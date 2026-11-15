@@ -29,7 +29,7 @@
 
 - 文档改动运行 `pnpm run docs:check`；必要时运行 `pnpm run docs:freshness`。
 - 后端改动运行受影响的 `php artisan test`；前端按受影响应用运行 `pnpm run build`，重构按各应用规范补充 `verify:refactor`。
-- 每个子任务先展示改动与验证摘要；得到用户确认后独立提交，格式为 `Fix:中文描述`、`Feat:中文描述` 或 `Refactor:中文描述`。
+- 每个子任务完成必要验证并给出改动与验证摘要后，可直接独立提交，无需用户确认；提交格式为 `Fix:中文描述`、`Feat:中文描述` 或 `Refactor:中文描述`。
 
 ## 5. 生产部署
 
