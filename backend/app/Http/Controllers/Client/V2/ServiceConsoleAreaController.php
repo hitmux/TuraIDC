@@ -22,7 +22,7 @@ class ServiceConsoleAreaController extends Controller
 {
     private const AREA_TICKET_COOKIE_PREFIX = 'tura_console_area_ticket_';
 
-      public function __construct(
+    public function __construct(
         private readonly ClientServiceConsoleService $clientServiceConsoleService,
     ) {}
 

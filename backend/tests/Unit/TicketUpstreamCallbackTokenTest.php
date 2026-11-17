@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Tests\Unit;
 
 use App\Services\Ticket\TicketUpstreamCallbackToken;
-use PHPUnit\Framework\TestCase;
 use InvalidArgumentException;
+use PHPUnit\Framework\TestCase;
 
 final class TicketUpstreamCallbackTokenTest extends TestCase
 {

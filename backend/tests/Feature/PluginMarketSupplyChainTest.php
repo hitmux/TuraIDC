@@ -134,7 +134,6 @@ class PluginMarketSupplyChainTest extends TestCase
         }
     }
 
-
     public function test_manually_supplied_local_php_manifest_is_supported_only_when_explicitly_trusted(): void
     {
         $pluginRoot = $this->tmp.DIRECTORY_SEPARATOR.'trusted-manual-package';

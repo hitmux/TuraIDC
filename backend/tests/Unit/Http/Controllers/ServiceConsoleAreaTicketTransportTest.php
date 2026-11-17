@@ -60,7 +60,6 @@ class ServiceConsoleAreaTicketTransportTest extends TestCase
         $this->assertSame('/api/v2/client/services/3458/console-area', $path->invoke($controller, 3458));
     }
 
-
     #[Test]
     public function actions_require_same_origin_metadata_when_using_cookie(): void
     {
