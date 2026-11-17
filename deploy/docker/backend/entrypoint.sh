@@ -4,8 +4,8 @@
 #   1. 由容器环境变量生成 backend/.env（单一配置源 = deploy/docker/.env）
 #   2. 等待 MySQL 就绪；非生产空库首次安装生成的 APP_KEY 写入持久化卷
 #   3. 空库 -> install_db.py 全量初始化（含默认管理员）；有数据 -> migrate --force
-#   4. 建目录、修权限、装 crontab、生成生产配置缓存
-#   5. 交给 Supervisor 拉起 php-fpm / nginx / cron / vnc:relay
+#   4. 建目录、修权限、生成生产配置缓存
+#   5. 交给非 root Supervisor 拉起 php-fpm / nginx / scheduler / vnc:relay
 # ============================================================================
 set -euo pipefail
 
@@ -105,7 +105,7 @@ export REDIS_CLIENT="${REDIS_CLIENT:-phpredis}"
 export MAIL_MAILER="${MAIL_MAILER:-log}"
 # QUEUE_CONNECTION 写空会让 config('queue.default') 变成 ''，QueueDrainService 判定
 # 非 database 直接跳过，而本镜像没有常驻 worker、queue:drain 是唯一消费者，
-# 结果是队列永不执行且容器仍显示 healthy（与此前 cron PATH 事故同一类"整体静默失效"）。
+# 结果是队列永不执行且容器仍显示 healthy（与此前调度 PATH 事故同一类"整体静默失效"）。
 export QUEUE_CONNECTION="${QUEUE_CONNECTION:-database}"
 export CACHE_STORE="${CACHE_STORE:-redis}"
 export SESSION_DRIVER="${SESSION_DRIVER:-file}"
@@ -161,6 +161,7 @@ printf '%s\n' \
   'DB_TIMEZONE="+08:00"' \
   >> .env
 
+chmod 600 .env
 chown www-data:www-data .env
 
 # ---------------------------------------------------------------------------
@@ -204,6 +205,7 @@ if [ -z "$(grep '^APP_KEY=' .env | cut -d'=' -f2-)" ]; then
   printf 'APP_KEY=%s\n' "$APP_KEY_VAL" > "$APP_KEY_FILE"
   chmod 600 "$APP_KEY_FILE"
   sed -i "s|^APP_KEY=.*$|APP_KEY=$APP_KEY_VAL|" .env
+  chmod 600 .env
 fi
 
 # ---------------------------------------------------------------------------
@@ -242,27 +244,11 @@ fi
 chown -R www-data:www-data storage bootstrap/cache
 
 # ---------------------------------------------------------------------------
-# 6. crontab（每分钟 schedule:run，驱动心跳与队列消费；与宝塔口径一致）
-# ---------------------------------------------------------------------------
-# cron 的默认 PATH 只有 /usr/bin:/bin，而官方 PHP 镜像把二进制装在 /usr/local/bin/php，
-# 裸 php 在 cron 环境下必然 command not found；再叠加 >> /dev/null 2>&1 把错误全部丢弃，
-# 结果是 crond 正常运行但 schedule:run 从未成功执行一次，且没有任何日志线索——
-# 心跳与 queue:drain 永不触发，/api/ready 始终 scheduler=false，队列永不消费。
-# 因此显式声明 PATH 并使用绝对路径（printf 保证结尾换行，否则 crontab 拒绝安装）。
+# 6. 非 root 调度
 #
-# 第二行是心跳存活探针的独立入口。SchedulerLivenessCommand 自称"由系统 Cron 每分钟
-# 独立驱动，不依赖心跳命令是否存活"，但它同时也注册在 routes/console.php 里、
-# 由 schedule:run 驱动——一旦 schedule:run 整体不执行（正是上面那次 PATH 事故的形态），
-# 探针会和被它监护的心跳一起死掉，不会发出任何告警。这里给它单独排一行，
-# 让"看门狗"与"被看护对象"不再共享同一个单点。
-# routes/console.php 里的注册保留不动：宝塔等部署方式只配一行 schedule:run，
-# 删掉会让那些部署彻底失去探针。本命令是只读检查且可重复执行，多跑一次无副作用。
-printf '%s\n%s\n%s\n' \
-  'PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin' \
-  '* * * * * cd /var/www/backend && /usr/local/bin/php artisan schedule:run >> /dev/null 2>&1' \
-  '* * * * * cd /var/www/backend && /usr/local/bin/php artisan scheduler:liveness >> /dev/null 2>&1' \
-  | crontab -u www-data -
-
+# 容器不再启动需要 root 权限的系统 cron。调度循环由 Supervisor 以
+# www-data 身份运行，和 PHP-FPM、Nginx、VNC relay 保持同一运行用户。
+# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # 7. 生产配置缓存
 # 注意：routes/ 含闭包路由，route:cache 会失败，只做 config:cache
@@ -273,5 +259,5 @@ php artisan config:cache || log "警告：config:cache 失败，继续启动（�
 # ---------------------------------------------------------------------------
 # 8. 交给 Supervisor
 # ---------------------------------------------------------------------------
-log "启动 Supervisor（php-fpm / nginx / cron / vnc:relay）"
-exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf
+log "启动非 root Supervisor（php-fpm / nginx / scheduler / vnc:relay）"
+exec /usr/bin/gosu www-data /usr/bin/supervisord -n -c /etc/supervisor/supervisord-rootless.conf

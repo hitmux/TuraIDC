@@ -183,6 +183,24 @@ APP_ENV=testing php vendor/bin/phpstan analyse app/...
 
 测试依赖：`idc_test` 测试库（基线 `database/schema/mysql-schema.sql` 导入后补跑 `php artisan migrate --env=testing --force`）；本机无 Redis 时 `phpunit.xml.dist` 已把 `redis_volatile` store 切为 `array`（`CACHE_VOLATILE_DRIVER`），无需真实 Redis。
 
+运行 Feature 测试前，先用当前 shell 的测试环境变量执行连接自检，避免把数据库凭据错误误判成代码回归：
+
+```bash
+cd backend
+APP_ENV=testing DB_HOST=127.0.0.1 DB_PORT=3306 DB_DATABASE=idc_test \
+  DB_USERNAME="$TEST_DB_USERNAME" DB_PASSWORD="$TEST_DB_PASSWORD" \
+  php scripts/test_db_preflight.php
+```
+
+自检只接受本机地址和名称中含 `test` 的数据库，不会创建库，也不会输出密码。没有可用的本机 MySQL 凭据时，使用仓库内对齐 CI 的隔离编排（它会启动临时 MySQL、导入 schema、执行迁移和 Feature 测试）：
+
+```bash
+cd ..
+bash deploy/docker/ci/run-ci-local.sh backend
+```
+
+不要把测试密码写入仓库；在本机 shell、密码管理器或 CI secret 中提供 `DB_USERNAME`/`DB_PASSWORD`。如果自检报 `1045`，先修复测试用户对 `idc_test` 的授权，再运行 PHPUnit。
+
 ### 6.2 CI 上跑的后端测试
 
 `.github/workflows/ci.yml` 的 `backend-tests` 作业在每次推送 `main` 与 PR 时执行，步骤与本地一致：

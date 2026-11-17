@@ -6,6 +6,7 @@ use App\Constants\PaymentGatewayCode;
 use App\Models\Concerns\EnsuresTraceId;
 use App\Models\Concerns\NormalizesTraceId;
 use App\Support\DatabaseSchema;
+use App\Support\SensitiveDataSanitizer;
 use App\Support\VersionedJson;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -135,6 +136,7 @@ class Payment extends Model
     public function setCallbackRawAttribute(mixed $value): void
     {
         $payload = VersionedJson::decodeToArray($value);
+        $payload = $payload === null ? null : SensitiveDataSanitizer::sanitize($payload);
         $this->attributes['callback_raw'] = $payload === null
             ? null
             : json_encode(VersionedJson::paymentCallback($payload, 'payment'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

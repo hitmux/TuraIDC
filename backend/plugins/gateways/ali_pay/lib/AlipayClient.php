@@ -33,6 +33,9 @@ class AlipayClient
 
     private bool $enabled;
 
+    /** 原始网关响应，用于按支付宝协议截取响应节点并验签。 */
+    private string $lastResponseBody = '';
+
     /**
      * @param  array<string, mixed>  $config
      */
@@ -237,10 +240,21 @@ class AlipayClient
 
         $data = $result['alipay_trade_query_response'] ?? [];
 
+        if (($data['code'] ?? '') === '10000' && ! $this->verifyQueryResponseSignature($result)) {
+            Log::warning('[支付宝当面付] 主动查询响应验签失败，拒绝入账', [
+                'out_trade_no' => $outTradeNo,
+                'has_sign' => trim((string) ($result['sign'] ?? '')) !== '',
+            ]);
+
+            throw new BusinessException('支付宝订单查询响应验签失败，请稍后重试');
+        }
+
         return [
             'trade_status' => $data['trade_status'] ?? '',
             'trade_no' => $data['trade_no'] ?? '',
-            'out_trade_no' => $data['out_trade_no'] ?? $outTradeNo,
+            // 供应商未返回第三方订单号时保持为空，不能用请求值伪造绑定结果；
+            // PaymentService 会因此 fail-closed，避免串单响应被采信。
+            'out_trade_no' => $data['out_trade_no'] ?? '',
             'total_amount' => $data['total_amount'] ?? '0.00',
             'raw' => $data,
         ];
@@ -386,6 +400,8 @@ class AlipayClient
 
         $body = $response->body();
 
+        $this->lastResponseBody = $body;
+
         // 支付宝网关始终返回 GBK 编码，需转为 UTF-8 才能 json_decode
         if (! json_decode($body)) {
             $body = mb_convert_encoding($body, 'UTF-8', 'GBK');
@@ -403,6 +419,87 @@ class AlipayClient
         }
 
         return $result;
+    }
+
+    /**
+     * 支付宝同步响应的签名对象是响应节点在原始 JSON 中的紧凑片段，不能重新编码数组。
+     * 主动查询成功但缺少签名、公钥或原始片段时一律失败，避免把未认证的成功状态交给入账层。
+     *
+     * @param  array<string, mixed>  $result
+     */
+    private function verifyQueryResponseSignature(array $result): bool
+    {
+        $sign = trim((string) ($result['sign'] ?? ''));
+        if ($sign === '' || trim($this->alipayPublicKey) === '') {
+            return false;
+        }
+
+        $segment = $this->extractResponseSegment($this->lastResponseBody, 'alipay_trade_query_response');
+        if ($segment === null) {
+            return false;
+        }
+
+        $publicKey = "-----BEGIN PUBLIC KEY-----\n"
+            .wordwrap($this->alipayPublicKey, 64, "\n", true)
+            ."\n-----END PUBLIC KEY-----";
+        $publicKeyResource = openssl_pkey_get_public($publicKey);
+        if ($publicKeyResource === false) {
+            return false;
+        }
+
+        return openssl_verify(
+            $segment,
+            base64_decode($sign, true) ?: '',
+            $publicKeyResource,
+            OPENSSL_ALGO_SHA256
+        ) === 1;
+    }
+
+    private function extractResponseSegment(string $body, string $node): ?string
+    {
+        $needle = '"'.$node.'"';
+        $start = strpos($body, $needle);
+        if ($start === false) {
+            return null;
+        }
+
+        $start = strpos($body, '{', $start + strlen($needle));
+        if ($start === false) {
+            return null;
+        }
+
+        $depth = 0;
+        $inString = false;
+        $escaped = false;
+        $length = strlen($body);
+
+        for ($index = $start; $index < $length; $index++) {
+            $char = $body[$index];
+            if ($inString) {
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($char === '\\') {
+                    $escaped = true;
+                } elseif ($char === '"') {
+                    $inString = false;
+                }
+
+                continue;
+            }
+
+            if ($char === '"') {
+                $inString = true;
+            } elseif ($char === '{') {
+                $depth++;
+            } elseif ($char === '}') {
+                $depth--;
+                if ($depth === 0) {
+                    return substr($body, $start, $index - $start + 1);
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

@@ -9,6 +9,7 @@ use App\Services\Ticket\TicketDeliveryService;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
 use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use App\Support\ApiResponseBuilder;
+use App\Support\IpAllowlistMatcher;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -36,8 +37,8 @@ final class VerifyTicketUpstreamCallbackSignature
         $payload = $request->all();
 
         // 3.8.0 起上游默认用 v2 签名（HMAC-SHA256 + timestamp + nonce），
-        // 3.7.6 及更早仍只有 legacy（id/token/rand_str 的 md5）。两条都收，
-        // 按请求自己声明的 signature_version 走对应分支。
+        // 3.7.6 及更早仍只有 legacy（id/token/rand_str 的 md5）。legacy 只有在
+        // 显式开关、来源白名单均满足时才进入兼容分支。
         $signatureVersion = strtolower(trim((string) ($payload['signature_version'] ?? '')));
         if ($signatureVersion !== '' && $signatureVersion !== ZjmfSyncSignature::VERSION_V2 && $signatureVersion !== 'legacy') {
             $this->recordLegacyFailure($isTicketReply, $request, 'unsupported_signature_version', '上游回调签名版本不受支持');
@@ -47,6 +48,27 @@ final class VerifyTicketUpstreamCallbackSignature
 
         if (ZjmfSyncSignature::isV2($payload)) {
             return $this->verifySyncV2($request, $next, $isTicketReply);
+        }
+
+        if (! (bool) config('zjmf_upstream.allow_inbound_legacy_sync_signatures', false)) {
+            $this->recordLegacyFailure($isTicketReply, $request, 'legacy_signature_disabled', '上游回调 legacy 签名兼容已关闭');
+            Log::warning('上游回调 legacy 签名已拒绝', [
+                'callback_path' => $request->path(),
+                'reason' => 'legacy_signature_disabled',
+            ]);
+
+            return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
+        }
+
+        $legacyAllowedIps = $this->legacyAllowedIps();
+        if ($legacyAllowedIps === [] || ! IpAllowlistMatcher::matchesAny((string) $request->ip(), $legacyAllowedIps)) {
+            $this->recordLegacyFailure($isTicketReply, $request, 'legacy_source_not_allowed', '上游回调 legacy 来源不在白名单');
+            Log::warning('上游回调 legacy 来源被拒绝', [
+                'callback_path' => $request->path(),
+                'reason' => 'legacy_source_not_allowed',
+            ]);
+
+            return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
         }
 
         $id = (int) ($payload['id'] ?? 0);
@@ -258,5 +280,18 @@ final class VerifyTicketUpstreamCallbackSignature
         }
 
         return TicketUpstreamCallbackToken::forServiceId((int) $service->id);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function legacyAllowedIps(): array
+    {
+        $raw = trim((string) config('zjmf_upstream.inbound_legacy_sync_allowed_ips', ''));
+
+        return array_values(array_filter(
+            array_map('trim', preg_split('/[\\s,]+/', $raw) ?: []),
+            static fn (string $entry): bool => $entry !== ''
+        ));
     }
 }

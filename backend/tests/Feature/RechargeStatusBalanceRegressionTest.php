@@ -143,6 +143,79 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         $this->assertSame('15.00', User::query()->findOrFail($user->id)->balance);
     }
 
+    public function test_query_recharge_status_rejects_provider_order_mismatch_without_crediting_balance(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::query()->create([
+            'email' => 'recharge-mismatch-'.$suffix.'@example.com',
+            'password' => 'Temp@123456',
+            'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+            'status' => 1,
+            'nickname' => 'Recharge Mismatch',
+            'real_name' => '',
+            'id_card' => '',
+            'verification_status' => 0,
+            'verification_message' => '',
+            'verification_certify_id' => null,
+            'member_level_id' => null,
+            'total_sales_amount' => '0.00',
+            'referrer_user_id' => null,
+            'verified_at' => null,
+        ]);
+        $user->forceFill(['balance' => '10.00'])->save();
+
+        $payment = Payment::query()->create([
+            'payment_no' => Payment::generatePaymentNo(),
+            'user_id' => (int) $user->id,
+            'invoice_id' => null,
+            'gateway' => PaymentGatewayCode::EPAY,
+            'amount' => '5.00',
+            'status' => PaymentStatus::PENDING,
+        ]);
+
+        $gateway = $this->makeFakePaymentGateway([
+            'key' => PaymentGatewayCode::EPAY,
+            'query' => fn (): array => [
+                'trade_status' => 'TRADE_SUCCESS',
+                'trade_no' => 'EPAY-MISMATCH-'.strtoupper($suffix),
+                'out_trade_no' => 'OTHER-PAYMENT',
+                'total_amount' => '5.00',
+                'raw' => [
+                    'trade_status' => 'TRADE_SUCCESS',
+                    'trade_no' => 'EPAY-MISMATCH-'.strtoupper($suffix),
+                    'out_trade_no' => 'OTHER-PAYMENT',
+                    'money' => '5.00',
+                ],
+            ],
+        ]);
+
+        $service = new PaymentService(
+            $this->createMock(ProvisionService::class),
+            $this->makePaymentGatewayManagerForTest($gateway),
+            $this->createMock(ServiceRenewService::class),
+            $this->createMock(ReferralService::class),
+            $this->createMock(PaidOrderBusinessFlowDispatcher::class),
+            $this->createMock(AdminOrderNotificationService::class),
+            $this->createMock(CouponService::class),
+            new InvoiceService,
+        );
+
+        $result = $service->queryRechargeStatus($payment);
+
+        $this->assertFalse($result['paid']);
+        $this->assertDatabaseHas('payments', [
+            'id' => (int) $payment->id,
+            'status' => PaymentStatus::PENDING,
+            'trade_no' => null,
+        ]);
+        $this->assertSame('10.00', User::query()->findOrFail($user->id)->balance);
+        $this->assertSame(0, AccountTransaction::query()
+            ->where('user_id', (int) $user->id)
+            ->where('event_type', 'recharge')
+            ->where('source_id', (int) $payment->id)
+            ->count());
+    }
+
     public function test_query_recharge_status_supports_non_alipay_third_party_gateway(): void
     {
         $suffix = bin2hex(random_bytes(4));

@@ -33,4 +33,22 @@ class VersionedJsonWriteSemanticsTest extends TestCase
         $this->assertStringContainsString('"_schema_version":1', $payment->getAttributes()['callback_raw']);
         $this->assertStringContainsString('"payment_callback.payment"', $payment->getAttributes()['callback_raw']);
     }
+
+    public function test_payment_callback_mirror_does_not_store_secret_fields(): void
+    {
+        $payment = new Payment;
+        $payment->callback_raw = [
+            'trade_no' => 'TRADE-SAFE',
+            'sign' => 'secret-signature',
+            'password' => 'secret-password',
+            'authorization' => 'Bearer secret-token',
+        ];
+
+        $stored = $payment->getAttributes()['callback_raw'];
+
+        $this->assertStringContainsString('TRADE-SAFE', $stored);
+        $this->assertStringNotContainsString('secret-signature', $stored);
+        $this->assertStringNotContainsString('secret-password', $stored);
+        $this->assertStringNotContainsString('secret-token', $stored);
+    }
 }

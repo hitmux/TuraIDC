@@ -1,6 +1,6 @@
 # TuraIDC Docker 一键部署
 
-`docker compose` 一键拉起：MySQL 8 + Redis 7 + 后端（PHP-FPM/Nginx/Cron/VNC Relay）+ 前端三端合一（Nginx 三端口）。
+`docker compose` 一键拉起：MySQL 8 + Redis 7 + 后端（PHP-FPM/Nginx/非 root 调度/VNC Relay）+ 前端三端合一（Nginx 三端口）。
 
 ## 快速开始
 
@@ -13,6 +13,8 @@ cp .env.example .env
 # docker compose run --rm --no-deps --entrypoint php app -r 'echo "base64:", base64_encode(random_bytes(32)), PHP_EOL;'
 # 已有数据库或升级旧版本必须恢复原 APP_KEY，不能生成新密钥。
 # 生产拉取模式必须启用仓库标签不可变策略，或每次部署核对实际镜像 digest；不要使用 latest。
+# 部署前校验不可变镜像标签（只输出通过/失败，不读取其它密钥）：
+IMAGE_TAG=sha-<commit-short-or-full> ./verify-config.sh
 
 # 2a. 拉取模式（推荐，CI 已推送镜像到 GHCR）
 docker compose pull && docker compose up -d
@@ -45,6 +47,7 @@ curl http://127.0.0.1:8080/api/ready    # 就绪检查（DB/Cache/Storage/Schedu
 ```
 deploy/docker/
 ├── .env.example        # 环境变量模板（复制为 .env 后编辑）
+├── verify-config.sh     # 校验不可变 IMAGE_TAG
 ├── docker-compose.yml  # 服务编排（镜像地址由 .env 的 REGISTRY/IMAGE_NAMESPACE/IMAGE_TAG 控制）
 ├── backup.sh           # 数据库备份脚本
 ├── backend/            # 后端镜像：Dockerfile / entrypoint.sh / nginx.conf / php.ini / supervisord.conf
@@ -72,7 +75,7 @@ deploy/docker/
 
 - 生产 HTTPS 由 1Panel / 宿主机 Nginx / Cloudflare 反代终止，容器内部保持 HTTP；`.env` 中四个地址仍填 `https://` 域名。
 - 官网 SEO：公开页面（首页、产品、落地页、公告/帮助等）由后端 Laravel 动态渲染完整 HTML，`frontends` 容器内 Nginx 已把公开路径转发到 `app` 容器的 `/seo/www/{path}`，无需额外配置。站点名/Logo/meta 实时读数据库；sitemap.xml 与 robots.txt 由后端动态生成（`/sitemap.xml`、`/robots.txt`）。
-- 如需限制端口仅本机访问（配合反代），将 `.env` 中端口改为 `127.0.0.1:8080` 形式。
+- 默认端口只绑定 `127.0.0.1`；通过 `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS` 配合反代。端口变量只填写数字，不要再写 `127.0.0.1:8080` 形式。
 - 升级服务器：`git pull`（更新 .env 与 compose 文件）→ `docker compose pull && docker compose up -d`，后端增量迁移由容器启动时自动执行。
 - 详细部署与运维指南见 `docs/guide/deploy/docker-1panel.md`。
 
@@ -91,3 +94,10 @@ php artisan optimize:clear && php artisan app:warmup-site-cache    # 预热缓�
 ```
 
 > 📖 完整分步教程（含生产踩坑记录）：[从智简魔方财务系统迁移](../../docs/guide/migrate/zjmf-finance.md)
+
+### 容器运行用户
+
+`app` 镜像在完成数据库迁移、目录初始化等一次性启动准备后，使用 `gosu` 将
+Supervisor 及 PHP-FPM、Nginx、调度循环、VNC relay 全部降权到 `www-data`；
+`frontends` 镜像直接以无特权 `nginx` 用户运行。后端容器内部监听 8080，
+宿主机端口仍由 `API_PORT` 控制，默认只绑定到 127.0.0.1。

@@ -528,9 +528,11 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             $alias = (string) $rawAlias;
             $query = is_array($request['query'] ?? null) ? $request['query'] : [];
             $urlsAlias = $this->normalizePoolAlias($alias);
+            $rawUrl = $this->buildUrl($baseUrl, (string) ($request['uri'] ?? ''), $query);
             $requestsByAlias[$alias] = [
                 'pool_alias' => $urlsAlias,
-                'url' => $this->buildUrl($baseUrl, (string) ($request['uri'] ?? ''), $query),
+                'url' => $rawUrl,
+                'curl_resolve' => $this->curlResolveForUrl($rawUrl),
                 'connect_timeout' => max((int) ($request['connect_timeout'] ?? $this->serviceConfig['connect_timeout']), 1),
                 // 批量请求允许调用方按请求覆盖超时，但同样受全局硬上限约束，
                 // 避免某个调用点写出比 php-fpm request_terminate_timeout 更大的值。
@@ -550,7 +552,9 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
                     ->withHeaders($headerMap)
                     ->connectTimeout((int) $requestMeta['connect_timeout'])
                     ->timeout((int) $requestMeta['timeout'])
-                    ->withOptions($httpOptions);
+                    ->withOptions(array_merge($httpOptions, [
+                        'curl' => [CURLOPT_RESOLVE => $requestMeta['curl_resolve']],
+                    ]));
 
                 if ($this->serviceConfig['user_agent'] !== '') {
                     $request = $request->withUserAgent($this->serviceConfig['user_agent']);
@@ -669,11 +673,17 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             $uri,
             $method === 'GET' ? array_merge($query, is_array($payload) ? $payload : []) : $query
         );
-        $requestHeaders = $this->buildHeaders($jwt, $headers);
+        $connection = $this->pinUrlToResolvedAddress($url);
+        $url = $connection['url'];
+        $requestHeaders = $this->withPinnedHostHeader(
+            $this->buildHeaders($jwt, $headers),
+            $connection['host'],
+            $connection['port']
+        );
         $body = $this->buildRequestBody($method, $payload);
 
         $startedAt = microtime(true);
-        $context = stream_context_create($this->buildContextOptions($method, $requestHeaders, $body));
+        $context = stream_context_create($this->buildContextOptions($method, $requestHeaders, $body, $connection['host']));
         error_clear_last();
         $output = @file_get_contents($url, false, $context);
         $lastError = error_get_last();
@@ -761,11 +771,17 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             $uri,
             $method === 'GET' ? array_merge($query, is_array($payload) ? $payload : []) : $query
         );
-        $requestHeaders = $this->buildHeaders($jwt, $headers);
+        $connection = $this->pinUrlToResolvedAddress($url);
+        $url = $connection['url'];
+        $requestHeaders = $this->withPinnedHostHeader(
+            $this->buildHeaders($jwt, $headers),
+            $connection['host'],
+            $connection['port']
+        );
         $body = $this->buildRequestBody($method, $payload);
 
         $startedAt = microtime(true);
-        $context = stream_context_create($this->buildContextOptions($method, $requestHeaders, $body));
+        $context = stream_context_create($this->buildContextOptions($method, $requestHeaders, $body, $connection['host']));
         error_clear_last();
         $output = @file_get_contents($url, false, $context);
         $lastError = error_get_last();
@@ -803,7 +819,7 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
                 ]);
 
                 $retryHeaders = [...$requestHeaders, 'Cookie: '.$challengeCookie];
-                $retryContext = stream_context_create($this->buildContextOptions($method, $retryHeaders, $body));
+                $retryContext = stream_context_create($this->buildContextOptions($method, $retryHeaders, $body, $connection['host']));
                 error_clear_last();
                 $retryOutput = @file_get_contents($url, false, $retryContext);
                 $retryHeadersRaw = is_array($http_response_header ?? null) ? $http_response_header : [];
@@ -988,7 +1004,7 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             ->all();
     }
 
-    private function buildContextOptions(string $method, array $headers, ?string $body): array
+    private function buildContextOptions(string $method, array $headers, ?string $body, ?string $peerName = null): array
     {
         $sslVerify = $this->serviceConfig['ssl_verify'];
         $httpOptions = [
@@ -1020,6 +1036,12 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             'verify_peer_name' => $sslVerify,
         ];
 
+        if ($peerName !== null && trim($peerName) !== '') {
+            // URL 已替换为本次校验得到的 IP，证书和 SNI 仍按原 hostname 校验。
+            $sslOptions['peer_name'] = trim($peerName);
+            $sslOptions['SNI_server_name'] = trim($peerName);
+        }
+
         if ($sslVerify && $this->serviceConfig['ca_bundle'] !== '' && is_file($this->serviceConfig['ca_bundle'])) {
             $sslOptions['cafile'] = $this->serviceConfig['ca_bundle'];
         }
@@ -1028,6 +1050,106 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             'http' => $httpOptions,
             'ssl' => $sslOptions,
         ];
+    }
+
+    /**
+     * 解析并固定本次 stream 连接的目标地址，避免校验后继续按 hostname 建连。
+     * local 与测试专用 .test 域名保留既有隔离行为；预发布/生产必须使用已解析 IP。
+     *
+     * @return array{url: string, host: string, port: int}
+     */
+    private function pinUrlToResolvedAddress(string $url): array
+    {
+        $parts = parse_url(trim($url));
+        if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            throw new BusinessException('供应商接口地址格式不正确', 42200);
+        }
+
+        $scheme = strtolower((string) $parts['scheme']);
+        $host = strtolower(trim((string) $parts['host']));
+        $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
+
+        if (app()->environment('local') || $this->shouldBypassDnsLookupForLocalTestHost($host)) {
+            return ['url' => $url, 'host' => $host, 'port' => $port];
+        }
+
+        $addresses = $this->resolveHostAddresses($host);
+        foreach ($addresses as $address) {
+            if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
+            }
+        }
+
+        $address = (string) ($addresses[0] ?? '');
+        if ($address === '') {
+            throw new BusinessException('无法解析供应商接口域名', 42200);
+        }
+
+        $parts['host'] = $address;
+
+        return [
+            'url' => $this->rebuildUrl($parts),
+            'host' => $host,
+            'port' => $port,
+        ];
+    }
+
+    /** @return list<string> */
+    private function curlResolveForUrl(string $url): array
+    {
+        $parts = parse_url(trim($url));
+        if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            throw new BusinessException('供应商接口地址格式不正确', 42200);
+        }
+
+        $scheme = strtolower((string) $parts['scheme']);
+        $host = strtolower(trim((string) $parts['host']));
+        $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
+        if (app()->environment('local') || $this->shouldBypassDnsLookupForLocalTestHost($host)) {
+            return [];
+        }
+
+        $resolve = [];
+        foreach ($this->resolveHostAddresses($host) as $address) {
+            if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
+            }
+            $formatted = str_contains($address, ':') ? '['.$address.']' : $address;
+            $resolve[] = $host.':'.$port.':'.$formatted;
+        }
+
+        if ($resolve === []) {
+            throw new BusinessException('无法解析供应商接口域名', 42200);
+        }
+
+        return $resolve;
+    }
+
+    /** @param array<string, mixed> $parts */
+    private function rebuildUrl(array $parts): string
+    {
+        $scheme = (string) ($parts['scheme'] ?? 'https');
+        $host = (string) ($parts['host'] ?? '');
+        $host = str_contains($host, ':') && ! str_starts_with($host, '[') ? '['.$host.']' : $host;
+        $port = isset($parts['port']) ? ':'.(int) $parts['port'] : '';
+        $path = (string) ($parts['path'] ?? '');
+        $query = isset($parts['query']) && $parts['query'] !== '' ? '?'.(string) $parts['query'] : '';
+        $fragment = isset($parts['fragment']) && $parts['fragment'] !== '' ? '#'.(string) $parts['fragment'] : '';
+
+        return $scheme.'://'.$host.$port.$path.$query.$fragment;
+    }
+
+    /** @param list<string> $headers @return list<string> */
+    private function withPinnedHostHeader(array $headers, string $host, int $port): array
+    {
+        $headers = array_values(array_filter(
+            $headers,
+            static fn (string $header): bool => ! preg_match('/^host\s*:/i', trim($header))
+        ));
+        $formattedHost = str_contains($host, ':') && ! str_starts_with($host, '[') ? '['.$host.']' : $host;
+        $headers[] = 'Host: '.$formattedHost.($port > 0 && ! in_array($port, [80, 443], true) ? ':'.$port : '');
+
+        return $headers;
     }
 
     private function hasUserAgentHeader(array $headers): bool
@@ -1118,6 +1240,8 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
      */
     public function submitCustomModuleAction(Supplier $supplier, string $endpoint, array $data, ?string $jwt = null): array
     {
+        $this->assertCustomActionEndpoint($endpoint);
+
         return $this->post($supplier, $endpoint, $data, $jwt);
     }
 
@@ -1168,9 +1292,12 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
         $basePath = trim((string) parse_url($baseUrl, PHP_URL_PATH));
         $normalizedBasePath = $basePath === '' ? '' : '/'.trim($basePath, '/');
 
-        $url = preg_match('#^https?://#i', $uri)
-            ? $uri
-            : $baseUrl.'/'.ltrim($this->normalizeRelativeUri($uri, $normalizedBasePath), '/');
+        if (preg_match('#^https?://#i', $uri)) {
+            $this->assertSameOriginEndpoint($baseUrl, $uri);
+            $url = $uri;
+        } else {
+            $url = $baseUrl.'/'.ltrim($this->normalizeRelativeUri($uri, $normalizedBasePath), '/');
+        }
 
         if ($query === []) {
             return $url;
@@ -1179,6 +1306,43 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
         $separator = str_contains($url, '?') ? '&' : '?';
 
         return $url.$separator.http_build_query($query);
+    }
+
+    private function assertSameOriginEndpoint(string $baseUrl, string $endpoint): void
+    {
+        $base = parse_url(trim($baseUrl));
+        $target = parse_url(trim($endpoint));
+        if (! is_array($base) || ! is_array($target)) {
+            throw new BusinessException('供应商动作地址格式不正确', 42200);
+        }
+
+        $baseScheme = strtolower((string) ($base['scheme'] ?? ''));
+        $targetScheme = strtolower((string) ($target['scheme'] ?? ''));
+        $baseHost = strtolower((string) ($base['host'] ?? ''));
+        $targetHost = strtolower((string) ($target['host'] ?? ''));
+        $basePort = (int) ($base['port'] ?? ($baseScheme === 'https' ? 443 : 80));
+        $targetPort = (int) ($target['port'] ?? ($targetScheme === 'https' ? 443 : 80));
+
+        if ($baseScheme === '' || $baseHost === '' || $targetScheme === '' || $targetHost === '') {
+            throw new BusinessException('供应商动作地址格式不正确', 42200);
+        }
+
+        if ($baseScheme !== $targetScheme || $baseHost !== $targetHost || $basePort !== $targetPort) {
+            throw new BusinessException('供应商动作地址必须与供应商接口同源', 42200);
+        }
+
+        if (isset($target['user']) || isset($target['pass'])) {
+            throw new BusinessException('供应商动作地址不允许携带用户凭据', 42200);
+        }
+    }
+
+    private function assertCustomActionEndpoint(string $endpoint): void
+    {
+        $parts = parse_url(trim($endpoint));
+        $path = is_array($parts) ? (string) ($parts['path'] ?? '') : '';
+        if ($path === '' || preg_match('#^/provision/custom/\d+$#', $path) !== 1 || ! empty($parts['query']) || ! empty($parts['fragment'])) {
+            throw new BusinessException('供应商动作地址路径无效', 42200);
+        }
     }
 
     private function normalizeRelativeUri(string $uri, string $normalizedBasePath): string

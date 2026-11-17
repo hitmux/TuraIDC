@@ -5,6 +5,10 @@
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "description": "TuraIDC 项目官网首页（单页营销站），Astro 静态构建，零客户端运行时。",
+  "engines": {
+    "node": ">=22.23.4",
+    "npm": ">=9.6.5"
+  },
   "scripts": {
     "dev": "astro dev",
     "prebuild": "node scripts/fetch-github.mjs",
@@ -15,9 +19,9 @@
     "sync:data": "node scripts/fetch-github.mjs"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.7.4",
-    "@astrojs/vue": "^5.1.4",
-    "astro": "^5.18.2",
+    "@astrojs/sitemap": "3.7.5",
+    "@astrojs/vue": "7.1.6",
+    "astro": "7.4.12",
     "tdesign-icons-vue-next": "^0.4.4"
   },
   "devDependencies": {

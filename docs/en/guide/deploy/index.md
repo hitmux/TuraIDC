@@ -1,36 +1,26 @@
 ---
 source: guide/deploy/index.md
-sourceHash: ceee0050b1ed01fc7d0608ad966805a2c7c6e27b45c09dddc16fcbfb2449d7ee
-translatedAt: 2026-10-26
+sourceHash: f80a3303eb7dfb41a858704df620e3e88ef2c4a4d71f115460702c3b99e4b001
+translatedAt: 2026-11-15
 ---
 
 # Deployment and Installation
 
-Deploy TuraIDC to a production environment. First choose from the table below the method that matches your server and operations workflow, then after deployment follow [Deployment and Scheduling](scheduling.md) to configure the scheduled task, queue, and readiness check — skip this step and automatic provisioning, automatic renewal, and notifications will not run.
+Choose a deployment method below, then configure the required scheduled tasks, queue groups, and readiness probe after deployment.
 
 <DeploymentSelector />
 
-## 1. Choose a Method
+## After Deployment
 
-| Method                                        | When to use                                                                                                                        |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| [Generic deployment](generic.md)              | Not tied to a panel or container: set up the backend, frontend, and process supervision manually per your environment requirements |
-| [BaoTa Panel deployment](bt-panel.md)         | The server already runs BaoTa Panel to manage PHP, Nginx, and scheduled tasks                                                      |
-| [Bare-metal source deployment](bare-metal.md) | No panel and no containers: run natively on nginx + PHP-FPM + systemd + cron                                                       |
-| [Docker and 1Panel](docker-1panel.md)         | Deploy with Docker Compose, or manage containers centrally with 1Panel                                                             |
+1. **Verify dependent services**: ensure the application and database are running.
+2. **Enable scheduling**: follow [Deployment and Scheduling](scheduling.md) to configure scheduled tasks, queue groups, probes, and the VNC Relay process.
+3. **Run a health check**: under `backend/`, run `php artisan app:doctor` to verify PHP, extensions, and disabled functions.
+4. **Test before launch**: use a test account to run the order → payment → automatic provisioning → notification flow.
 
-## 2. Required After Deployment
+## Requirements
 
-1. **Verify dependent services**: the application, database, and Redis are all running; Redis is required in production (distributed locks and cache).
-2. **Configure scheduling**: per [Deployment and Scheduling](scheduling.md), set up the once-per-minute scheduled task, queue group, and heartbeat probe, and configure the VNC Relay long-running process.
-3. **Check the environment**: run `php artisan app:doctor` under `backend/` to confirm the PHP version, required extensions, and disabled functions all meet the requirements.
-4. **Run one real end-to-end flow**: use one small-value order to walk through "order placement → payment → automatic provisioning → notification".
-
-## 3. Related Constraints
-
-- The database must be compatible with MySQL 5.7.44 at minimum; 8.x is recommended. SQL must be compatible with both versions at the same time.
-- Do not use `php artisan serve` in production; the backend entry point goes through PHP-FPM.
-- Version upgrades run only newly added migrations; never drop tables, columns, or indexes.
+- The database must be compatible with MySQL 5.7.44 at minimum; 8.3 or later is recommended. SQL must support both versions.
+- Do not use `php artisan serve` in production; run the backend through PHP-FPM.
 
 ## Related Documentation
 

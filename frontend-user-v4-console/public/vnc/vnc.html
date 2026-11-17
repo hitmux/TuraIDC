@@ -779,10 +779,8 @@
     try {
       const resolved = new URL(path, location.origin)
       if (/(?:^|\/)(?:uploads|media)\//i.test(path)) {
-        const apiBase = String(q('api_base', '') || '').trim()
-        if (/^https?:\/\//i.test(apiBase)) {
-          return new URL(path, `${apiBase.replace(/\/+$/, '')}/`).toString()
-        }
+        const apiBase = resolveTrustedApiBase()
+        if (apiBase) return new URL(path, `${apiBase}/`).toString()
       }
       return resolved.toString()
     } catch {
@@ -840,6 +838,48 @@
     return String(readCookieValue('client_token') || '').trim()
   }
 
+  function isTrustedApiOrigin(origin) {
+    try {
+      const candidate = new URL(String(origin || ''), location.origin)
+      if (!/^https?:$/i.test(candidate.protocol)) return false
+      if (location.protocol === 'https:' && candidate.protocol !== 'https:') return false
+      if (candidate.origin === location.origin) return true
+
+      const pageHost = String(location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '')
+      const apiHost = String(candidate.hostname || '').toLowerCase().replace(/^\[|\]$/g, '')
+      if (!pageHost || !apiHost) return false
+
+      // 生产默认使用 console.<domain> 与 api.<domain> 两个同站 origin；
+      // 开发环境允许同一 loopback 主机的不同端口。任意第三方 origin 均拒绝。
+      if (/^(?:localhost|127\.0\.0\.1|::1)$/i.test(pageHost)) {
+        return apiHost === pageHost
+      }
+
+      const pageLabels = pageHost.split('.').filter(Boolean)
+      if (pageLabels.length < 2) return false
+      const siblingApiHost = `api.${pageLabels.slice(1).join('.')}`
+      // 非标准端口必须通过 loopback 开发环境或后端显式 origin 机制接入；
+      // 生产同站 sibling 只接受 URL 默认端口，避免把任意同站端口当成 API。
+      if (apiHost !== siblingApiHost || candidate.port !== '') return false
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function resolveTrustedApiBase() {
+    const raw = String(q('api_base', '') || '').trim().replace(/\/+$/, '')
+    if (!raw) return ''
+
+    try {
+      const parsed = new URL(raw)
+      if (!isTrustedApiOrigin(parsed.origin)) return ''
+      return parsed.origin
+    } catch {
+      return ''
+    }
+  }
+
   function buildRequestHeaders(extraHeaders = {}) {
     const token = getAuthToken()
     return {
@@ -850,14 +890,24 @@
     }
   }
 
-  // 跨域 iframe 场景下 location.origin 指向 noVNC 宿主，相对路径无法命中业务后端，
-  // 因此允许宿主通过 URL 参数 api_base 显式指定业务 API 的绝对基址。
+  // 跨域 iframe 场景下 location.origin 指向 noVNC 宿主，相对路径无法命中业务后端。
+  // api_base 只能指向当前站点的可信 api sibling origin，不能由 URL 任意改写。
   function resolveApiUrl(path) {
     const rawPath = String(path || '')
-    if (/^https?:\/\//i.test(rawPath)) return rawPath
+    if (/^https?:\/\//i.test(rawPath)) {
+      try {
+        const absolute = new URL(rawPath)
+        if (!isTrustedApiOrigin(absolute.origin)) {
+          throw new Error('VNC API 地址不可信')
+        }
+        return absolute.toString()
+      } catch {
+        throw new Error('VNC API 地址不可信')
+      }
+    }
 
-    const apiBase = String(q('api_base', '') || '').trim().replace(/\/+$/, '')
-    if (!/^https?:\/\//i.test(apiBase)) {
+    const apiBase = resolveTrustedApiBase()
+    if (!apiBase) {
       throw new Error('VNC API 基址缺失或无效')
     }
     return new URL(rawPath, `${apiBase}/`).toString()
@@ -893,8 +943,8 @@
     if (!token || !relayPath) return ''
 
     // relay_path 属于 API 站点；不能按 noVNC 页面所在 console 域名解析。
-    const apiBase = String(q('api_base', '') || '').trim().replace(/\/+$/, '')
-    if (!/^https?:\/\//i.test(apiBase)) return ''
+    const apiBase = resolveTrustedApiBase()
+    if (!apiBase) return ''
 
     const relayUrl = new URL(relayPath, `${apiBase}/`)
     if (relayUrl.protocol === 'https:') {
@@ -1009,8 +1059,8 @@
 
     const freshLocation = new URL(freshUrl, location.origin)
     freshLocation.searchParams.set('service_id', String(id))
-    // 如果后端未回填 api_base，则继承当前页面的 api_base，避免 renew 后跨域请求失效
-    const currentApiBase = q('api_base', '')
+    // 如果后端未回填 api_base，则只继承已经通过 origin 校验的基址。
+    const currentApiBase = resolveTrustedApiBase()
     if (currentApiBase && !freshLocation.searchParams.get('api_base')) {
       freshLocation.searchParams.set('api_base', currentApiBase)
     }

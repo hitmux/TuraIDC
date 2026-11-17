@@ -34,7 +34,8 @@ Route::get('/v2/site/notices/{article}', [V2SiteContentController::class, 'notic
 Route::get('/v2/site/help-articles', [V2SiteContentController::class, 'helpArticles']);
 Route::get('/v2/site/help-articles/{article}', [V2SiteContentController::class, 'helpDetail']);
 Route::get('/health', [HealthController::class, 'live']);
-Route::get('/ready', [HealthController::class, 'ready']);
+Route::get('/ready', [HealthController::class, 'ready'])
+    ->middleware('throttle:health-ready');
 Route::post('/ticket_reply/sync', [TicketUpstreamCallbackController::class, 'reply'])
     ->middleware(['throttle:60,1,ticket-upstream-callback', 'verify.ticket.upstream.callback']);
 Route::post('/host/sync', [HostUpstreamSyncController::class, 'sync'])

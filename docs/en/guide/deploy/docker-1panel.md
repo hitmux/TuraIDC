@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/docker-1panel.md
-sourceHash: 2fca07f7cf72bbbdc6ea0b74c128e4a5d4818476fce2febe8393222fdd30a14d
+sourceHash: ff30cfb8f53b5280e9a799a5909cc7364b38c8ae1cdd4513b1bff26590fe0f48
 translatedAt: 2026-10-26
 ---
 
@@ -67,7 +67,8 @@ vim .env
 | `DB_DATABASE` / `DB_USERNAME` / `DB_PASSWORD` / `DB_ROOT_PASSWORD` | Yes      | Database name and accounts; used by both the mysql container and the app container (remote mode still requires them so app can connect)                                                                                                                                                                                                                             |
 | `REDIS_HOST` / `REDIS_PORT`                                        | No       | Redis source: leave empty to use the redis container in the stack (default); fill in a remote address and the local redis is neither pulled nor started, app connects directly to the remote one, port defaults to 6379                                                                                                                                             |
 | `REDIS_PASSWORD`                                                   | No       | Redis password; empty by default. Never expose 6379 on the public network; in remote mode it must match the remote instance                                                                                                                                                                                                                                         |
-| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | No       | Host-mapped ports, defaults to 8080/8081/8082/8083                                                                                                                                                                                                                                                                                                                  |
+| `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS`                      | No       | Host bind addresses, both default to `127.0.0.1`; keep localhost binding in production and expose the services through Nginx/1Panel                                                                                                                       |
+| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | No       | Host-mapped ports; each value must be numeric, defaulting to 8080/8081/8082/8083. The bind address is configured separately with the `*_BIND_ADDRESS` variables                                                                                           |
 | `CACHE_STORE` / `QUEUE_CONNECTION` / `SESSION_DRIVER`              | No       | Consistent with live production conventions: redis / database / file, usually no change needed                                                                                                                                                                                                                                                                      |
 | `SENTRY_LARAVEL_DSN`                                               | No       | Sentry DSN, leave empty to disable                                                                                                                                                                                                                                                                                                                                  |
 | `MAIL_FROM_ADDRESS`                                                | No       | Default sender address; SMTP credentials are configured through the admin panel's "mail plugin"                                                                                                                                                                                                                                                                     |
@@ -222,11 +223,17 @@ Panel → Certificates → Request certificate (Let's Encrypt; the four domains 
 
 ### 6.5 Hardening
 
-Once the reverse proxy works, change the four ports in `.env` to listen on localhost only (to prevent direct public access to ports such as 8080), then recreate the containers:
+Once the reverse proxy works, set the two bind-address variables in `.env` to localhost only (to prevent direct public access to ports such as 8080), keep the port variables numeric, and recreate the containers:
 
 ```bash
 cd /opt/turaidc/deploy/docker
-# 例如 API_PORT=127.0.0.1:8080 其余同理
+# 绑定地址与端口分开配置，端口变量只能写纯数字
+API_BIND_ADDRESS=127.0.0.1
+FRONTEND_BIND_ADDRESS=127.0.0.1
+API_PORT=8080
+WWW_PORT=8081
+CONSOLE_PORT=8082
+ADMIN_PORT=8083
 docker compose up -d
 ```
 
@@ -296,7 +303,7 @@ For the frontend sites, simply drop the WebSocket section. Requirements: all fou
 
 `X-Forwarded-Proto: https` is the only signal the backend uses to detect HTTPS: inside the container `deploy/docker/backend/nginx.conf` uses `map` to turn it into `fastcgi_param HTTPS on`, so that Laravel's `isSecure()` returns true. If the reverse proxy does not pass this header, the backend still treats requests as HTTP even in an HTTPS environment.
 
-> **Source IP contract**: the backend `trustProxies` only trusts loopback and RFC1918/ULA private ranges and honors `X-Forwarded-For`; `request()->ip()` and the `/upload_image` whitelist/rate limiting both depend on it. The `$proxy_add_x_forwarded_for` above preserves the XFF the client sends, which public clients can use to forge their source. A single trusted reverse proxy should reset this header to `$remote_addr` (appending is acceptable only with multiple trusted proxies that sanitize hop by hop), and the API port should be bound to localhost only (`127.0.0.1:8080`); do not expose container ports to the public network. For the full contract, see "Trusted Proxies and Source IP Contract" in the [Deployment and Scheduling Guide](scheduling.md).
+> **Source IP contract**: the backend `trustProxies` only trusts loopback and RFC1918/ULA private ranges and honors `X-Forwarded-For`; `request()->ip()` and the `/upload_image` whitelist/rate limiting both depend on it. The `$proxy_add_x_forwarded_for` above preserves the XFF the client sends, which public clients can use to forge their source. A single trusted reverse proxy should reset this header to `$remote_addr` (appending is acceptable only with multiple trusted proxies that sanitize hop by hop). Keep `API_BIND_ADDRESS` at `127.0.0.1` and `API_PORT` as the numeric value `8080`; do not expose container ports to the public network. For the full contract, see "Trusted Proxies and Source IP Contract" in the [Deployment and Scheduling Guide](scheduling.md).
 
 Compression is already handled inside the containers: the `frontends` container configures gzip and `gzip_static` for static assets (preferring the `.gz` files generated at build time), and `backend/nginx.conf` also enables gzip for API JSON responses. Host Nginx does **not** need to configure it again for these two kinds of responses — Nginx does not compress twice when a proxied response already carries `Content-Encoding`.
 

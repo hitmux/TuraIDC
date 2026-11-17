@@ -97,6 +97,7 @@ class AppServiceProvider extends ServiceProvider
         $this->loadSiteNameFromSettings();
         $this->registerOpenApiRateLimiter();
         $this->registerZjmfUpstreamRateLimiter();
+        $this->registerHealthRateLimiter();
 
         // 心跳任务超时被杀时，Worker 在 SIGKILL 前同步派发 JobTimedOut；
         // 监听器把运行台账收敛为 retrying/failed，避免队列重试被状态 CAS 永久拒绝。
@@ -189,6 +190,17 @@ class AppServiceProvider extends ServiceProvider
             $accountId = (int) $request->attributes->get('zjmf_upstream_user')?->id;
 
             return Limit::perMinute($perMinute)->by('zjmf-write:'.$accountId.':'.$request->ip());
+        });
+    }
+
+    /**
+     * 就绪探针会执行数据库、缓存、存储、调度和队列检查，不能允许公网无限触发。
+     * 按来源 IP 限制为每分钟 30 次；/api/health 存活探针保持轻量且不受此限制。
+     */
+    private function registerHealthRateLimiter(): void
+    {
+        RateLimiter::for('health-ready', function (Request $request) {
+            return Limit::perMinute(30)->by('health-ready:'.(string) $request->ip());
         });
     }
 

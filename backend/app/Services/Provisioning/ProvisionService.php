@@ -378,7 +378,7 @@ class ProvisionService
                 // 非 BusinessException（Undefined array key、TypeError 等）的用户可见文案
                 // 是固定兜底句，原始原因只在异常里。不记 raw_message 时，线上跑了多少轮
                 // 都看不出开通到底为什么失败——上面那条缺键告警就是这么被藏起来的。
-                'raw_message' => $exception->getMessage(),
+                'raw_message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 

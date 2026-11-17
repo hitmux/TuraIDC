@@ -32,6 +32,13 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
     /** @var list<string> */
     private array $paths = [];
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config()->set('zjmf_upstream.allow_inbound_legacy_sync_signatures', true);
+        config()->set('zjmf_upstream.inbound_legacy_sync_allowed_ips', '127.0.0.1/32,::1/128');
+    }
+
     protected function tearDown(): void
     {
         foreach ($this->paths as $path) {

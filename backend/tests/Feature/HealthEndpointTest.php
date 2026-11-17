@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Services\System\ProductionReadinessService;
+use Illuminate\Support\Facades\RateLimiter;
 use Tests\TestCase;
 
 class HealthEndpointTest extends TestCase
@@ -37,6 +38,19 @@ class HealthEndpointTest extends TestCase
             ->assertJsonPath('code', 50300)
             ->assertJsonPath('data.status', 'not_ready')
             ->assertJsonMissingPath('data.error');
+    }
+
+    public function test_readiness_endpoint_is_rate_limited_without_limiting_liveness(): void
+    {
+        $this->app->instance(ProductionReadinessService::class, $this->fakeReadiness(true));
+        RateLimiter::clear('health-ready:127.0.0.1');
+
+        for ($index = 0; $index < 30; $index++) {
+            $this->getJson('/api/ready')->assertOk();
+        }
+
+        $this->getJson('/api/ready')->assertTooManyRequests();
+        $this->getJson('/api/health')->assertOk();
     }
 
     private function fakeReadiness(bool $ready): ProductionReadinessService

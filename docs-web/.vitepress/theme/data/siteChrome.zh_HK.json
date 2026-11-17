@@ -25,13 +25,13 @@
   "hero": {
     "title": "TuraIDC",
     "titleTail": "業務/財務系統",
-    "description": "文檔按讀者身份分成兩區：要部署並運營這套系統的站長進入使用者文檔，要改代碼、對接接口或參與維護的開發者進入開發者文檔。",
+    "description": "部署並運營該系統，請進入使用者文檔；修改代碼、對接接口或參與維護的開發者，請進入開發者文檔。",
     "primary": {
-      "text": "我是使用者 · 部署與運營",
+      "text": "我是使用者",
       "href": "/zh-hk/guide/"
     },
     "secondary": {
-      "text": "我是開發者 · 開發與對接",
+      "text": "我是開發者",
       "href": "/zh-hk/develop/"
     }
   },
@@ -237,21 +237,21 @@
     {
       "kicker": "通用",
       "title": "通用部署指南",
-      "description": "不綁定具體面板或容器：按環境要求手工完成後端、前端與進程守護的部署。",
+      "description": "適用於需手動執行部署的情況",
       "link": "/zh-hk/guide/deploy/generic",
       "action": "查看通用部署指南"
     },
     {
       "kicker": "面板部署",
       "title": "寶塔部署",
-      "description": "適用於使用寶塔面板管理 PHP、Nginx 與計劃任務的伺服器。",
+      "description": "適用於使用寶塔面板管理的伺服器。",
       "link": "/zh-hk/guide/deploy/bt-panel",
       "action": "查看寶塔部署指南"
     },
     {
       "kicker": "裸機部署",
       "title": "裸機源碼部署",
-      "description": "適用於不使用面板與容器、以 nginx + PHP-FPM + systemd + cron 原生服務運行的伺服器。",
+      "description": "適用於不使用面板與容器，原生服務運行的伺服器。",
       "link": "/zh-hk/guide/deploy/bare-metal",
       "action": "查看裸機源碼部署指南"
     },

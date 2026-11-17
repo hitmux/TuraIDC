@@ -9,6 +9,7 @@ use App\Services\Ticket\TicketUpstreamCallbackToken;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\HttpFoundation\Response;
 
 final class VerifyTicketUpstreamUploadToken
@@ -30,6 +31,17 @@ final class VerifyTicketUpstreamUploadToken
             if ($id > 0 && $token !== '') {
                 return $this->verifyCredential($request, $next, $id, $token);
             }
+
+            if (! (bool) config('ticket_upstream.upload_legacy_anonymous_enabled', false)
+                || ! $this->isAllowedLegacyAnonymousSource((string) $request->ip())) {
+                Log::warning('上游工单附件上传兼容模式拒绝无凭证请求', [
+                    'reason' => 'legacy_anonymous_source_not_allowed',
+                    'ip' => $request->ip(),
+                ]);
+
+                return response()->json(['status' => 400, 'msg' => '上传失败'], 200);
+            }
+
             Log::warning('上游工单附件上传在兼容模式下放行（未配置凭证校验）', [
                 'reason' => 'upload_token_required_disabled',
                 'ip' => $request->ip(),
@@ -65,5 +77,20 @@ final class VerifyTicketUpstreamUploadToken
         }
 
         return $next($request);
+    }
+
+    private function isAllowedLegacyAnonymousSource(string $ip): bool
+    {
+        if ($ip === '') {
+            return false;
+        }
+
+        $raw = (string) config('ticket_upstream.upload_allowed_ips', '');
+        $allowed = array_values(array_filter(array_map(
+            static fn (string $item): string => trim($item),
+            preg_split('/[\s,]+/', $raw) ?: []
+        ), static fn (string $item): bool => $item !== ''));
+
+        return $allowed !== [] && IpUtils::checkIp($ip, $allowed);
     }
 }

@@ -8,6 +8,7 @@ use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Models\Service;
 use App\Models\ZjmfUpstreamBinding;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -130,7 +131,9 @@ class ZjmfDownstreamPushService
 
         $result = $this->send($url.'/api/host/sync', array_merge($payload, $signed));
 
-        if (! $result['ok'] && ZjmfSyncSignature::isSignatureRejected($result['body'])) {
+        if (! $result['ok']
+            && (bool) config('zjmf_upstream.allow_outbound_legacy_sync_fallback', false)
+            && ZjmfSyncSignature::isSignatureRejected($result['body'])) {
             Log::info('[zjmf-upstream] 下游拒绝 v2 签名，回退 legacy 重发', [
                 'service_id' => (int) $service->id,
                 'binding_id' => (int) $binding->id,
@@ -167,13 +170,18 @@ class ZjmfDownstreamPushService
     private function send(string $url, array $payload): array
     {
         try {
+            $endpoint = OutboundEndpointPolicy::validate($url, httpsOnly: true);
             $response = Http::asForm()
+                ->withOptions([
+                    'allow_redirects' => false,
+                    'curl' => [CURLOPT_RESOLVE => $endpoint['curl_resolve']],
+                ])
                 ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
                 ->timeout(self::TIMEOUT_SECONDS)
                 ->post($url, $payload);
         } catch (\Throwable $exception) {
             Log::warning('[zjmf-upstream] 下游状态推送失败', [
-                'url' => $url,
+                'url' => $this->maskEndpoint($url),
                 'error' => $exception->getMessage(),
             ]);
 
@@ -188,6 +196,21 @@ class ZjmfDownstreamPushService
             'http_status' => $response->status(),
             'body' => $body,
         ];
+    }
+
+    private function maskEndpoint(string $url): string
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts) || empty($parts['host'])) {
+            return '[endpoint]';
+        }
+
+        $scheme = isset($parts['scheme']) ? strtolower((string) $parts['scheme']).'://' : '';
+        $host = (string) $parts['host'];
+        $port = isset($parts['port']) ? ':'.(int) $parts['port'] : '';
+        $path = ! empty($parts['path']) ? '/***' : '';
+
+        return $scheme.$host.$port.$path;
     }
 
     /**

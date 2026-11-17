@@ -1,5 +1,5 @@
 import { useAppStore } from "@/stores/app";
-import { setToken } from "@/utils/auth";
+import { removeToken } from "@/utils/auth";
 import { applyRouteMeta } from "@/utils/pageMeta";
 
 const DEFAULT_PUBLIC_SITE_URL = "https://www.coyjs.cn";
@@ -16,7 +16,9 @@ export function registerClientGuards(router) {
       return true;
     }
 
-    setToken(token.trim());
+    // URL 中的 token 可能被访问日志、Referer、历史记录或第三方链接记录。
+    // 该兼容入口不再把它写入客户端会话；同时清除旧会话，避免历史链接继续复用泄漏凭据。
+    removeToken();
     const query = { ...to.query };
     delete query._token;
 

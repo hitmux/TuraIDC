@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # ============================================================================
 # TuraIDC 后端镜像：PHP 8.3-FPM + Nginx + Supervisor
-# Supervisor 统一托管：php-fpm、nginx、cron(schedule:run)、vnc:relay
+# Supervisor 统一托管：php-fpm、nginx、非 root 调度循环、vnc:relay
 # 构建上下文 = 仓库根目录（compose 中 context: ../..）
 # ============================================================================
 
@@ -10,19 +10,19 @@
 FROM php:8.3-fpm-bookworm@sha256:d7677e2a3c1579fbe52848cc446bc24860187c876c383a43b7d4b8e06dce537e AS base
 
 # ---- 系统依赖（运行时保留的部分）----
-# 这里只装最终镜像真正需要的包：nginx/supervisor/cron 由 Supervisor 托管，
+# 这里只装最终镜像真正需要的包：nginx/supervisor 由 Supervisor 托管，
 # default-mysql-client 供 entrypoint 探活与 MySqlSchemaState 加载 schema dump 使用，
 # python3 供 install_db.py 初始化空库。git/unzip 保留给 composer（lock 变化时
 # 可能需要源码安装），curl 供健康检查。
 RUN apt-get update && apt-get install -y --no-install-recommends \
         nginx \
         supervisor \
-        cron \
         default-mysql-client \
         python3 \
         unzip \
         git \
         curl \
+        gosu \
     # PHP 扩展在运行时链接的共享库。必须在这一层显式安装（而非依赖 *-dev 包
     # 顺带带入），否则下一层 purge 掉 *-dev 时会把它们当孤儿依赖一并删除，
     # 表现为 gd/zip 等扩展在容器启动时报 "cannot open shared object file"。
@@ -132,13 +132,22 @@ RUN composer dump-autoload --no-dev --optimize --no-scripts
 
 # ---- 运行时配置 ----
 COPY deploy/docker/backend/php.ini /usr/local/etc/php/conf.d/zz-turaidc.ini
+COPY deploy/docker/backend/php-fpm-rootless.conf /usr/local/etc/php-fpm-rootless.conf
 COPY deploy/docker/backend/nginx.conf /etc/nginx/sites-available/turaidc
 RUN ln -sf /etc/nginx/sites-available/turaidc /etc/nginx/sites-enabled/turaidc \
-    && rm -f /etc/nginx/sites-enabled/default
+    && rm -f /etc/nginx/sites-enabled/default \
+    && sed -ri 's#^[[:space:]]*pid[[:space:]]+[^;]+;#pid /tmp/nginx.pid;#' /etc/nginx/nginx.conf \
+    && sed -ri 's#^[[:space:]]*error_log[[:space:]]+[^;]+;#error_log /dev/stderr warn;#' /etc/nginx/nginx.conf \
+    && mkdir -p /var/cache/nginx /var/log/nginx /tmp/nginx-client-body /tmp/nginx-proxy /tmp/nginx-fastcgi \
+    && chown -R www-data:www-data /var/cache/nginx /var/log/nginx /tmp/nginx-client-body /tmp/nginx-proxy /tmp/nginx-fastcgi
 
 COPY deploy/docker/backend/supervisord.conf /etc/supervisor/conf.d/turaidc.conf
+COPY deploy/docker/backend/supervisord-rootless.conf /etc/supervisor/supervisord-rootless.conf
 COPY deploy/docker/backend/entrypoint.sh /usr/local/bin/turaidc-entrypoint
-RUN chmod +x /usr/local/bin/turaidc-entrypoint
+COPY deploy/docker/backend/scheduler-loop.sh /usr/local/bin/turaidc-scheduler-loop
+RUN chmod +x /usr/local/bin/turaidc-entrypoint /usr/local/bin/turaidc-scheduler-loop
+RUN php-fpm -tt -y /usr/local/etc/php-fpm-rootless.conf \
+    && nginx -t
 
-EXPOSE 80
+EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/turaidc-entrypoint"]

@@ -41,6 +41,7 @@ class UploadSecurityTest extends TestCase
             'upload_image_enabled' => '1',
             'block_non_whitelisted' => '0',
         ]);
+        config()->set('ticket_upstream.upload_legacy_anonymous_enabled', false);
     }
 
     private array $mediaFileIds = [];
@@ -221,7 +222,11 @@ class UploadSecurityTest extends TestCase
 
     public function test_upstream_ticket_upload_returns_legacy_savename_contract(): void
     {
-        // 显式开启接口：旧上游（不携带凭证）上传应成功，保证回调附件可用
+        // 只有显式兼容开关和来源白名单同时开启时，旧上游无凭证上传才可用。
+        config()->set('ticket_upstream.upload_token_required', false);
+        config()->set('ticket_upstream.upload_legacy_anonymous_enabled', true);
+        config()->set('ticket_upstream.upload_allowed_ips', '127.0.0.1/32');
+
         $response = $this->post('/upload_image', [
             'file' => UploadedFile::fake()->image('logo.png', 16, 16)->size(8),
         ]);
@@ -238,6 +243,17 @@ class UploadSecurityTest extends TestCase
         $this->assertMatchesRegularExpression('/\\.png$/', $filename);
         $this->assertFileExists($absolutePath);
         $this->assertNotEmpty($filename);
+    }
+
+    public function test_legacy_anonymous_upload_is_rejected_without_explicit_compatibility_switch(): void
+    {
+        config()->set('ticket_upstream.upload_token_required', false);
+        config()->set('ticket_upstream.upload_legacy_anonymous_enabled', false);
+        config()->set('ticket_upstream.upload_allowed_ips', '127.0.0.1/32');
+
+        $this->post('/upload_image', [
+            'file' => UploadedFile::fake()->image('blocked.png', 16, 16)->size(8),
+        ])->assertJsonPath('status', 400);
     }
 
     public function test_upstream_ticket_upload_does_not_call_get_size_after_move(): void
@@ -460,6 +476,11 @@ class UploadSecurityTest extends TestCase
 
     public function test_upstream_upload_throttle_respects_whitelist_and_rate_limit(): void
     {
+        $service = $this->createUpstreamUploadService();
+        $credentials = [
+            'id' => (string) $service->id,
+            'token' => TicketUpstreamCallbackToken::forServiceId((int) $service->id),
+        ];
         Setting::forgetCachedGroup('ticket_upstream');
         foreach (['203.0.113.10', '198.51.100.20', '198.51.100.30'] as $ip) {
             RateLimiter::clear('ticket-upstream-upload:'.$ip);
@@ -472,7 +493,7 @@ class UploadSecurityTest extends TestCase
         ]);
         for ($i = 0; $i < 3; $i++) {
             $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.10'])
-                ->post('/upload_image', [
+                ->post('/upload_image', $credentials + [
                     'file' => UploadedFile::fake()->image('whitelist-'.$i.'.png', 8, 8)->size(4),
                 ])
                 ->assertJsonPath('status', 200);
@@ -480,12 +501,12 @@ class UploadSecurityTest extends TestCase
 
         // 非白名单 IP 限速：第 1 次成功，第 2 次被拒（429）
         $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.20'])
-            ->post('/upload_image', [
+            ->post('/upload_image', $credentials + [
                 'file' => UploadedFile::fake()->image('limited-1.png', 8, 8)->size(4),
             ])
             ->assertJsonPath('status', 200);
         $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.20'])
-            ->post('/upload_image', [
+            ->post('/upload_image', $credentials + [
                 'file' => UploadedFile::fake()->image('limited-2.png', 8, 8)->size(4),
             ])
             ->assertJsonPath('status', 429);
@@ -497,7 +518,7 @@ class UploadSecurityTest extends TestCase
         ]);
         for ($i = 0; $i < 3; $i++) {
             $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.30'])
-                ->post('/upload_image', [
+                ->post('/upload_image', $credentials + [
                     'file' => UploadedFile::fake()->image('unlimited-'.$i.'.png', 8, 8)->size(4),
                 ])
                 ->assertJsonPath('status', 200);
@@ -506,6 +527,11 @@ class UploadSecurityTest extends TestCase
 
     public function test_upstream_upload_throttle_blocks_non_whitelisted_when_enabled(): void
     {
+        $service = $this->createUpstreamUploadService();
+        $credentials = [
+            'id' => (string) $service->id,
+            'token' => TicketUpstreamCallbackToken::forServiceId((int) $service->id),
+        ];
         Setting::forgetCachedGroup('ticket_upstream');
         Setting::setValues('ticket_upstream', [
             'allowed_ips' => '203.0.113.10',
@@ -515,19 +541,19 @@ class UploadSecurityTest extends TestCase
 
         // 白名单 IP 正常上传
         $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.10'])
-            ->post('/upload_image', [
+            ->post('/upload_image', $credentials + [
                 'file' => UploadedFile::fake()->image('whitelisted-block.png', 8, 8)->size(4),
             ])
             ->assertJsonPath('status', 200);
 
         // 非白名单 IP 直接拒绝（即使 rate_limit=0）
         $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.40'])
-            ->post('/upload_image', [
+            ->post('/upload_image', $credentials + [
                 'file' => UploadedFile::fake()->image('blocked-1.png', 8, 8)->size(4),
             ])
             ->assertJsonPath('status', 403);
         $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.40'])
-            ->post('/upload_image', [
+            ->post('/upload_image', $credentials + [
                 'file' => UploadedFile::fake()->image('blocked-2.png', 8, 8)->size(4),
             ])
             ->assertJsonPath('status', 403);
@@ -539,12 +565,12 @@ class UploadSecurityTest extends TestCase
             'block_non_whitelisted' => '1',
         ]);
         $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.50'])
-            ->post('/upload_image', [
+            ->post('/upload_image', $credentials + [
                 'file' => UploadedFile::fake()->image('cidr-whitelisted.png', 8, 8)->size(4),
             ])
             ->assertJsonPath('status', 200);
         $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.60'])
-            ->post('/upload_image', [
+            ->post('/upload_image', $credentials + [
                 'file' => UploadedFile::fake()->image('cidr-blocked.png', 8, 8)->size(4),
             ])
             ->assertJsonPath('status', 403);

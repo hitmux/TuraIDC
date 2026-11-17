@@ -251,6 +251,34 @@ class EpayGatewayPluginTest extends TestCase
         $this->assertSame([], $result['data']['list'] ?? null);
     }
 
+    public function test_epay_is_disabled_for_plain_http_endpoint(): void
+    {
+        $this->loadEpayPlugin();
+
+        $client = new EpayClient(array_merge($this->config(), [
+            'api_endpoint' => 'http://gateway.example.test',
+        ]));
+
+        $this->assertFalse($client->isEnabled());
+        $this->assertSame([], (new EpayPlugin)->execute([
+            'action' => 'payment.options',
+            'config' => array_merge($this->config(), [
+                'api_endpoint' => 'http://gateway.example.test',
+            ]),
+        ])['data']['list'] ?? null);
+    }
+
+    public function test_epay_is_disabled_for_unknown_sign_type(): void
+    {
+        $this->loadEpayPlugin();
+
+        $client = new EpayClient(array_merge($this->config(), [
+            'sign_type' => 'MD5_OR_RSA',
+        ]));
+
+        $this->assertFalse($client->isEnabled());
+    }
+
     public function test_epay_payment_options_follow_enabled_payment_types(): void
     {
         $this->loadEpayPlugin();
@@ -323,6 +351,110 @@ class EpayGatewayPluginTest extends TestCase
         $this->assertSame('EPAY202607020001', $requests[1]['trade_no'] ?? null);
     }
 
+    public function test_epay_query_rejects_missing_provider_order_binding(): void
+    {
+        $this->loadEpayPlugin();
+
+        Http::fake(fn () => Http::response([
+            'code' => 1,
+            'msg' => '查询订单号成功！',
+            'trade_no' => 'EPAY202607020006',
+            'pid' => 'merchant-10001',
+            'money' => '12.30',
+            'status' => 1,
+        ]));
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('易支付订单查询响应异常');
+
+        (new EpayClient($this->config()))->query('PAY202607020006');
+    }
+
+    public function test_epay_query_rejects_paid_response_without_trade_number_or_amount(): void
+    {
+        $this->loadEpayPlugin();
+
+        Http::fake(fn () => Http::response([
+            'code' => 1,
+            'msg' => '查询订单号成功！',
+            'pid' => 'merchant-10001',
+            'out_trade_no' => 'PAY202607020007',
+            'status' => 1,
+        ]));
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('易支付订单查询响应异常');
+
+        (new EpayClient($this->config()))->query('PAY202607020007');
+    }
+
+    public function test_epay_query_accepts_equivalent_money_formats_but_rejects_conflicting_amount(): void
+    {
+        $this->loadEpayPlugin();
+
+        Http::fake(fn () => Http::response([
+            'code' => 1,
+            'pid' => 'merchant-10001',
+            'out_trade_no' => 'PAY202607020008',
+            'trade_no' => 'EPAY202607020008',
+            'money' => '12.30',
+            'amount' => '12.300',
+            'status' => 1,
+        ]));
+
+        $query = (new EpayClient($this->config()))->query('PAY202607020008');
+
+        $this->assertSame('12.30', $query['total_amount']);
+
+        Http::fake(fn () => Http::response([
+            'code' => 1,
+            'pid' => 'merchant-10001',
+            'out_trade_no' => 'PAY202607020009',
+            'trade_no' => 'EPAY202607020009',
+            'money' => '12.30',
+            'amount' => '12.31',
+            'status' => 1,
+        ]));
+
+        $this->expectException(BusinessException::class);
+        (new EpayClient($this->config()))->query('PAY202607020009');
+    }
+
+    public function test_epay_query_rejects_missing_status(): void
+    {
+        $this->loadEpayPlugin();
+
+        Http::fake(fn () => Http::response([
+            'code' => 1,
+            'pid' => 'merchant-10001',
+            'out_trade_no' => 'PAY202607020010',
+            'trade_no' => 'EPAY202607020010',
+            'money' => '12.30',
+            'status' => null,
+        ]));
+
+        $this->expectException(BusinessException::class);
+        (new EpayClient($this->config()))->query('PAY202607020010');
+    }
+
+    public function test_epay_query_rejects_conflicting_status(): void
+    {
+        $this->loadEpayPlugin();
+
+        Http::fake(fn () => Http::response([
+            'code' => 1,
+            'pid' => 'merchant-10001',
+            'out_trade_no' => 'PAY202607020011',
+            'trade_no' => 'EPAY202607020011',
+            'money' => '12.30',
+            'status' => 1,
+            'trade_status' => 'TRADE_CLOSED',
+        ]));
+
+        $this->expectException(BusinessException::class);
+        (new EpayClient($this->config()))->query('PAY202607020011');
+    }
+
     public function test_epay_notify_verification_uses_md5_canonical_payload(): void
     {
         $this->loadEpayPlugin();
@@ -373,6 +505,29 @@ class EpayGatewayPluginTest extends TestCase
         $this->assertTrue($client->verifyNotify($payload));
 
         $payload['money'] = '13.30';
+        $this->assertFalse($client->verifyNotify($payload));
+    }
+
+    public function test_epay_notify_rejects_payload_selected_algorithm_downgrade(): void
+    {
+        $this->loadEpayPlugin();
+        $client = new EpayClient($this->config());
+        $payload = [
+            'pid' => 'merchant-10001',
+            'name' => '图拉云 算法降级测试',
+            'money' => '12.30',
+            'out_trade_no' => 'PAY202607020005',
+            'trade_no' => 'EPAY202607020005',
+            'param' => '',
+            'trade_status' => 'TRADE_SUCCESS',
+            'type' => 'alipay',
+            'sign_type' => 'RSA',
+        ];
+        $payload['sign'] = $this->sign(array_merge($payload, ['sign_type' => 'MD5']));
+
+        $this->assertFalse($client->verifyNotify($payload));
+
+        unset($payload['sign_type']);
         $this->assertFalse($client->verifyNotify($payload));
     }
 

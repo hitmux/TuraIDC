@@ -61,7 +61,8 @@ vim .env
 | `DB_DATABASE` / `DB_USERNAME` / `DB_PASSWORD` / `DB_ROOT_PASSWORD` | 是   | 数据库名与账号；同时用于 mysql 容器和 app 容器（远程模式仍需填写供 app 连接）                                                                                                                                                     |
 | `REDIS_HOST` / `REDIS_PORT`                                        | 否   | Redis 来源：留空使用编排内 redis 容器（默认）；填写远程地址则本地 redis 不拉取不启动，app 直连远程，端口默认 6379                                                                                                                 |
 | `REDIS_PASSWORD`                                                   | 否   | Redis 密码；默认空。公网切勿放行 6379；远程模式必须与远程实例一致                                                                                                                                                                 |
-| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | 否   | 宿主机映射端口，默认 8080/8081/8082/8083                                                                                                                                                                                          |
+| `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS`                      | 否   | 宿主机绑定地址，默认均为 `127.0.0.1`；生产环境保持本机监听，由 Nginx/1Panel 反代对外提供服务                                                                                                                                    |
+| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | 否   | 宿主机映射端口，必须填写纯数字，默认分别为 8080/8081/8082/8083；绑定地址由上面的 `*_BIND_ADDRESS` 单独控制                                                                                                                        |
 | `CACHE_STORE` / `QUEUE_CONNECTION` / `SESSION_DRIVER`              | 否   | 与现网口径一致：redis / database / file，一般不用改                                                                                                                                                                               |
 | `SENTRY_LARAVEL_DSN`                                               | 否   | Sentry DSN，留空关闭                                                                                                                                                                                                              |
 | `MAIL_FROM_ADDRESS`                                                | 否   | 默认发件人；SMTP 凭据由管理端"邮件插件"配置                                                                                                                                                                                       |
@@ -216,11 +217,17 @@ vim .env
 
 ### 6.5 安全收口
 
-反代生效后，把 `.env` 中四个端口改成仅本机监听（避免公网直连 8080 等端口），然后重建容器：
+反代生效后，把 `.env` 中两个绑定地址设为仅本机监听（避免公网直连 8080 等端口），端口变量保持纯数字，然后重建容器：
 
 ```bash
 cd /opt/turaidc/deploy/docker
-# 例如 API_PORT=127.0.0.1:8080 其余同理
+# 绑定地址与端口分开配置，端口变量只能写纯数字
+API_BIND_ADDRESS=127.0.0.1
+FRONTEND_BIND_ADDRESS=127.0.0.1
+API_PORT=8080
+WWW_PORT=8081
+CONSOLE_PORT=8082
+ADMIN_PORT=8083
 docker compose up -d
 ```
 
@@ -290,7 +297,7 @@ server {
 
 `X-Forwarded-Proto: https` 是后端识别 HTTPS 的唯一依据：容器内 `deploy/docker/backend/nginx.conf` 用 `map` 把它转成 `fastcgi_param HTTPS on`，Laravel 的 `isSecure()` 才会返回 true。反代若不传该头，HTTPS 环境下后端仍按 HTTP 处理。
 
-> **来源 IP 契约**：后端 `trustProxies` 只信任回环与 RFC1918/ULA 私网段并采信 `X-Forwarded-For`，`request()->ip()` 与 `/upload_image` 白名单/限流都依赖它。上面的 `$proxy_add_x_forwarded_for` 会保留客户端自带 XFF，公网客户端可借此伪造来源。单层受信反代应把该头重置为 `$remote_addr`（多层受信代理且逐级清洗时才可追加），并把 API 端口改为仅本机绑定（`127.0.0.1:8080`），不要向公网暴露容器端口。完整契约见 [部署与调度指南](scheduling.md) 的“受信代理与来源 IP 契约”。
+> **来源 IP 契约**：后端 `trustProxies` 只信任回环与 RFC1918/ULA 私网段并采信 `X-Forwarded-For`，`request()->ip()` 与 `/upload_image` 白名单/限流都依赖它。上面的 `$proxy_add_x_forwarded_for` 会保留客户端自带 XFF，公网客户端可借此伪造来源。单层受信反代应把该头重置为 `$remote_addr`（多层受信代理且逐级清洗时才可追加），并把 `API_BIND_ADDRESS` 保持为 `127.0.0.1`、`API_PORT` 保持为纯数字 `8080`，不要向公网暴露容器端口。完整契约见 [部署与调度指南](scheduling.md) 的“受信代理与来源 IP 契约”。
 
 压缩已由容器内部负责：`frontends` 容器对静态资源配置了 gzip 与 `gzip_static`（优先返回构建期生成的 `.gz`），`backend/nginx.conf` 也已为 API 的 JSON 响应开启 gzip。宿主机 Nginx **不需要**为这两类响应再配一遍——代理响应带 `Content-Encoding` 时 Nginx 不会二次压缩。
 

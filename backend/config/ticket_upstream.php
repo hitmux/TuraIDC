@@ -12,13 +12,17 @@ return [
         FILTER_NULL_ON_FAILURE
     ) ?? false,
 
-    // 上游 /upload_image 是否强制凭证校验。
-    // 魔方财务（上游 zjmfv376）的 pushTicketReply 上传不支持携带 id/token 校验参数，
-    // 因此该开关必须保持默认 false，放行无凭证上传以保证回调附件可用（fail-open）。
-    // 带凭证的上传仍会强制匹配校验，不受此开关影响；
-    // 将来上游支持携带凭证后可改回 true（fail-closed）。
+    // 上游 /upload_image 是否强制凭证校验，默认必须开启。
+    // 旧上游若暂时不能携带 id/token，只能额外显式打开兼容开关并配置来源白名单。
     'upload_token_required' => filter_var(
-        env('TICKET_UPSTREAM_UPLOAD_TOKEN_REQUIRED', false),
+        env('TICKET_UPSTREAM_UPLOAD_TOKEN_REQUIRED', true),
+        FILTER_VALIDATE_BOOLEAN,
+        FILTER_NULL_ON_FAILURE
+    ) ?? true,
+
+    // 迁移窗口兼容开关：无 token 请求还必须来自 upload_allowed_ips，默认关闭。
+    'upload_legacy_anonymous_enabled' => filter_var(
+        env('TICKET_UPSTREAM_UPLOAD_LEGACY_ANONYMOUS_ENABLED', false),
         FILTER_VALIDATE_BOOLEAN,
         FILTER_NULL_ON_FAILURE
     ) ?? false,

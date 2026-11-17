@@ -1,8 +1,8 @@
 # 后端 API 清单
 
-- 生成时间: `2026-10-27 18:59:09`
-- API 总数: `544`
-- 分组统计: `公共 / 健康检查=1, 公共 / 其他=75, 公共 / 安全资源=1, 客户端 / VNC Token=1, 客户端 / 优惠券=5, 客户端 / 充值=3, 客户端 / 其他=24, 客户端 / 内容=8, 客户端 / 分销=6, 客户端 / 实名认证=8, 客户端 / 工单=11, 客户端 / 支付回调=2, 客户端 / 支付记录=3, 客户端 / 服务=42, 客户端 / 订单=4, 客户端 / 认证=16, 客户端 / 认证入口=3, 客户端 / 财务=6, 客户端 / 账单=9, 客户端 / 通知=5, 站点 / 产品=10, 站点 / 内容=5, 站点 / 首页=3, 管理端 / Integration Plugins=10, 管理端 / 产品=28, 管理端 / 产品分组=12, 管理端 / 产品类型=5, 管理端 / 仪表盘=3, 管理端 / 优惠券=18, 管理端 / 会员等级=4, 管理端 / 供应商=13, 管理端 / 其他=43, 管理端 / 内容=10, 管理端 / 分销=6, 管理端 / 员工=8, 管理端 / 媒体=5, 管理端 / 实名认证=6, 管理端 / 工单=14, 管理端 / 日志=5, 管理端 / 服务=3, 管理端 / 用户=62, 管理端 / 站点=2, 管理端 / 规格目录=4, 管理端 / 角色权限=7, 管理端 / 订单=2, 管理端 / 认证=5, 管理端 / 设置=5, 管理端 / 调度=2, 管理端 / 财务=8, 管理端 / 账单=3`
+- 生成时间: `2026-11-15 13:39:12`
+- API 总数: `550`
+- 分组统计: `公共 / 健康检查=1, 公共 / 其他=80, 公共 / 安全资源=1, 客户端 / VNC Token=1, 客户端 / 优惠券=5, 客户端 / 充值=3, 客户端 / 其他=12, 客户端 / 内容=8, 客户端 / 分销=6, 客户端 / 实名认证=8, 客户端 / 工单=11, 客户端 / 支付回调=2, 客户端 / 支付记录=3, 客户端 / 服务=50, 客户端 / 订单=4, 客户端 / 认证=16, 客户端 / 认证入口=3, 客户端 / 财务=6, 客户端 / 账单=9, 客户端 / 通知=5, 站点 / 产品=10, 站点 / 内容=5, 站点 / 首页=3, 管理端 / Integration Plugins=10, 管理端 / 产品=30, 管理端 / 产品分组=12, 管理端 / 产品类型=5, 管理端 / 仪表盘=3, 管理端 / 优惠券=18, 管理端 / 会员等级=4, 管理端 / 供应商=13, 管理端 / 其他=37, 管理端 / 内容=10, 管理端 / 分销=6, 管理端 / 员工=8, 管理端 / 媒体=5, 管理端 / 实名认证=6, 管理端 / 工单=14, 管理端 / 日志=5, 管理端 / 服务=3, 管理端 / 用户=71, 管理端 / 站点=2, 管理端 / 规格目录=4, 管理端 / 角色权限=7, 管理端 / 订单=2, 管理端 / 认证=5, 管理端 / 设置=5, 管理端 / 调度=2, 管理端 / 财务=8, 管理端 / 账单=3`
 
 > **自动生成**，由 `backend/scripts/export_api_inventory.php` 扫描 Laravel 路由表导出，**不要手工编辑**。
 >
@@ -13,7 +13,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 公共 / 健康检查 | `GET` | `/api/health` | `App\Http\Controllers\System\HealthController@live` | `public` | `api` |
 | 公共 / 其他 | `POST` | `/api/host/sync` | `App\Http\Controllers\Client\V2\HostUpstreamSyncController@sync` | `public` | `api, throttle:60,1,ticket-upstream-callback, verify.ticket.upstream.callback` |
-| 公共 / 其他 | `GET` | `/api/ready` | `App\Http\Controllers\System\HealthController@ready` | `public` | `api` |
+| 公共 / 其他 | `GET` | `/api/ready` | `App\Http\Controllers\System\HealthController@ready` | `public` | `api, throttle:health-ready` |
 | 公共 / 其他 | `POST` | `/api/ticket_reply/sync` | `App\Http\Controllers\Client\V2\TicketUpstreamCallbackController@reply` | `public` | `api, throttle:60,1,ticket-upstream-callback, verify.ticket.upstream.callback` |
 | 公共 / 其他 | `GET` | `/api/v2/open/balance` | `App\Http\Controllers\Open\V2\OpenFinanceController@balance` | `public` | `api, throttle:open-api, api.key:finance,read` |
 | 公共 / 其他 | `GET` | `/api/v2/open/keys/self` | `App\Http\Controllers\Open\V2\OpenServiceController@selfKey` | `public` | `api, throttle:open-api, api.key` |
@@ -27,11 +27,16 @@
 | 公共 / 其他 | `GET` | `/api/v2/open/products/{product}/quotes` | `App\Http\Controllers\Open\V2\OpenProductController@quotes` | `public` | `api, throttle:open-api, api.key:products,read` |
 | 公共 / 其他 | `GET` | `/api/v2/open/services` | `App\Http\Controllers\Open\V2\OpenServiceController@index` | `public` | `api, throttle:open-api, api.key:services,read` |
 | 公共 / 其他 | `GET` | `/api/v2/open/services/{service}` | `App\Http\Controllers\Open\V2\OpenServiceController@show` | `public` | `api, throttle:open-api, api.key:services,read` |
+| 公共 / 其他 | `GET` | `/api/v2/open/services/{service}/flow-packages` | `App\Http\Controllers\Open\V2\OpenServiceController@flowPackages` | `public` | `api, throttle:open-api, api.key:services,read` |
+| 公共 / 其他 | `POST` | `/api/v2/open/services/{service}/flow-packages/orders` | `App\Http\Controllers\Open\V2\OpenServiceController@createFlowPackageOrder` | `public` | `api, throttle:open-api, api.key:services,write, throttle:open-api-write` |
 | 公共 / 其他 | `POST` | `/api/v2/open/services/{service}/power` | `App\Http\Controllers\Open\V2\OpenServiceController@power` | `public` | `api, throttle:open-api, api.key:services,write, throttle:open-api-write` |
 | 公共 / 其他 | `POST` | `/api/v2/open/services/{service}/reinstall` | `App\Http\Controllers\Open\V2\OpenServiceController@reinstall` | `public` | `api, throttle:open-api, api.key:services,write, throttle:open-api-write` |
 | 公共 / 其他 | `GET` | `/api/v2/open/services/{service}/reinstall-options` | `App\Http\Controllers\Open\V2\OpenServiceController@reinstallOptions` | `public` | `api, throttle:open-api, api.key:services,read` |
 | 公共 / 其他 | `POST` | `/api/v2/open/services/{service}/renew` | `App\Http\Controllers\Open\V2\OpenServiceController@renew` | `public` | `api, throttle:open-api, api.key:services,write, throttle:open-api-write` |
 | 公共 / 其他 | `GET` | `/api/v2/open/services/{service}/renewals` | `App\Http\Controllers\Open\V2\OpenServiceController@renewPreview` | `public` | `api, throttle:open-api, api.key:services,read` |
+| 公共 / 其他 | `GET` | `/api/v2/open/services/{service}/upgrades` | `App\Http\Controllers\Open\V2\OpenServiceController@upgrades` | `public` | `api, throttle:open-api, api.key:services,read` |
+| 公共 / 其他 | `POST` | `/api/v2/open/services/{service}/upgrades/orders` | `App\Http\Controllers\Open\V2\OpenServiceController@createUpgradeOrder` | `public` | `api, throttle:open-api, api.key:services,write, throttle:open-api-write` |
+| 公共 / 其他 | `POST` | `/api/v2/open/services/{service}/upgrades/quotes` | `App\Http\Controllers\Open\V2\OpenServiceController@quoteUpgrade` | `public` | `api, throttle:open-api, api.key:services,write, throttle:open-api-write` |
 | 公共 / 其他 | `GET` | `/api/v2/zjmf/api/product/prodetail` | `App\Http\Controllers\ZjmfUpstream\ProductController@proDetail` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
 | 公共 / 其他 | `GET` | `/api/v2/zjmf/api/product/proinfo` | `App\Http\Controllers\ZjmfUpstream\ProductController@proInfo` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/api/ticket_reply/sync` | `App\Http\Controllers\ZjmfUpstream\PushController@ticketReplySync` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
@@ -54,6 +59,7 @@
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/check_reinstall` | `App\Http\Controllers\ZjmfUpstream\DcimController@checkReinstall` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/crack_pass` | `App\Http\Controllers\ZjmfUpstream\DcimController@crackPass` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/detail` | `App\Http\Controllers\ZjmfUpstream\DcimController@detail` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/flow_packet_order_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@flowPacketOrderStatus` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/hide_result` | `App\Http\Controllers\ZjmfUpstream\DcimController@hideResult` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/ikvm` | `App\Http\Controllers\ZjmfUpstream\DcimController@ikvm` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/kvm` | `App\Http\Controllers\ZjmfUpstream\DcimController@kvm` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
@@ -83,7 +89,6 @@
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/checkout_upgrade_product` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@checkoutProduct` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/upgrade_config_post` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@configPost` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/upgrade_product_post` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@productPost` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/upload_image` | `App\Http\Controllers\ZjmfUpstream\PushController@uploadImage` | `public` | `api, throttle:60,1` |
 | 公共 / 其他 | `GET` | `/api/v2/zjmf/user_info` | `App\Http\Controllers\ZjmfUpstream\CartController@userInfo` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/zjmf_api/provision/custom/content` | `App\Http\Controllers\ZjmfUpstream\HostController@customContent` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/zjmf_api_login` | `App\Http\Controllers\ZjmfUpstream\AuthController@login` | `public` | `api, throttle:20,1` |
@@ -97,18 +102,6 @@
 | 客户端 / 充值 | `POST` | `/api/v2/client/recharge` | `App\Http\Controllers\Client\V2\RechargeController@store` | `client` | `api, auth:sanctum, ensure.client, throttle:6,1,client-recharge-store` |
 | 客户端 / 充值 | `GET` | `/api/v2/client/recharge/gateways` | `App\Http\Controllers\Client\V2\RechargeController@gateways` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 充值 | `GET` | `/api/v2/client/recharge/{paymentNo}/status` | `App\Http\Controllers\Client\V2\RechargeController@status` | `client` | `api, auth:sanctum, ensure.client, throttle:30,1,client-recharge-status` |
-| 客户端 / 其他 | `POST` | `/api/v2/client/agent/apply` | `TuraIDC\Plugins\Addons\ZjmfBridge\Http\Controllers\AgentController@store` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 其他 | `GET` | `/api/v2/client/agent/info` | `TuraIDC\Plugins\Addons\ZjmfBridge\Http\Controllers\AgentController@info` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 其他 | `POST` | `/api/v2/client/ai/actions/{action}/confirm` | `App\Http\Controllers\Client\V2\AiController@confirmAction` | `client` | `api, auth:sanctum, ensure.client, throttle:30,1,client-ai-confirm` |
-| 客户端 / 其他 | `POST` | `/api/v2/client/ai/actions/{action}/reject` | `App\Http\Controllers\Client\V2\AiController@rejectAction` | `client` | `api, auth:sanctum, ensure.client, throttle:30,1,client-ai-reject` |
-| 客户端 / 其他 | `GET` | `/api/v2/client/ai/bootstrap` | `App\Http\Controllers\Client\V2\AiController@bootstrap` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 其他 | `GET` | `/api/v2/client/ai/conversations` | `App\Http\Controllers\Client\V2\AiController@conversations` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 其他 | `POST` | `/api/v2/client/ai/conversations` | `App\Http\Controllers\Client\V2\AiController@storeConversation` | `client` | `api, auth:sanctum, ensure.client, throttle:20,1,client-ai-conversation-store` |
-| 客户端 / 其他 | `DELETE` | `/api/v2/client/ai/conversations/{conversation}` | `App\Http\Controllers\Client\V2\AiController@destroyConversation` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 其他 | `GET` | `/api/v2/client/ai/conversations/{conversation}` | `App\Http\Controllers\Client\V2\AiController@showConversation` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 其他 | `PATCH` | `/api/v2/client/ai/conversations/{conversation}` | `App\Http\Controllers\Client\V2\AiController@updateConversation` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 其他 | `POST` | `/api/v2/client/ai/messages` | `App\Http\Controllers\Client\V2\AiController@messages` | `client` | `api, auth:sanctum, ensure.client, throttle:20,1,client-ai-message` |
-| 客户端 / 其他 | `POST` | `/api/v2/client/ai/messages/stream` | `App\Http\Controllers\Client\V2\AiController@stream` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-ai-stream` |
 | 客户端 / 其他 | `GET` | `/api/v2/client/api-keys` | `App\Http\Controllers\Client\V2\ApiKeyController@index` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 其他 | `POST` | `/api/v2/client/api-keys` | `App\Http\Controllers\Client\V2\ApiKeyController@store` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-api-key-store` |
 | 客户端 / 其他 | `DELETE` | `/api/v2/client/api-keys/{id}` | `App\Http\Controllers\Client\V2\ApiKeyController@destroy` | `client` | `api, auth:sanctum, ensure.client` |
@@ -163,7 +156,11 @@
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/grouped-overview` | `App\Http\Controllers\Client\V2\ServiceConsoleController@groupedOverview` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/config` | `App\Http\Controllers\Client\V2\ServiceConsoleController@config` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/console/capabilities` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@capabilities` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 服务 | `POST` | `/api/v2/client/services/{id}/console/tickets` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@createTicket` | `client` | `api, auth:sanctum, ensure.client, throttle:20,1,client-service-area-ticket` |
+| 客户端 / 服务 | `POST` | `/api/v2/client/services/{id}/console/tickets` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@createTicket` | `client` | `api, auth:sanctum, ensure.client, throttle:6,1,client-service-area-ticket` |
+| 客户端 / 服务 | `DELETE` | `/api/v2/client/services/{id}/iso` | `App\Http\Controllers\Client\V2\ServiceConsoleController@unmountIso` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-iso-unmount` |
+| 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/iso` | `App\Http\Controllers\Client\V2\ServiceConsoleController@isoPanel` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 服务 | `POST` | `/api/v2/client/services/{id}/iso` | `App\Http\Controllers\Client\V2\ServiceConsoleController@mountIso` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-iso-mount` |
+| 客户端 / 服务 | `PUT` | `/api/v2/client/services/{id}/iso/bootorder` | `App\Http\Controllers\Client\V2\ServiceConsoleController@setBootOrder` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-iso-bootorder` |
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/module-status` | `App\Http\Controllers\Client\V2\ServiceConsoleController@moduleStatus` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/monitor` | `App\Http\Controllers\Client\V2\ServiceConsoleController@monitor` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/monitor/batch` | `App\Http\Controllers\Client\V2\ServiceConsoleController@monitorBatch` | `client` | `api, auth:sanctum, ensure.client` |
@@ -184,6 +181,10 @@
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/security-groups/{groupId}/rules` | `App\Http\Controllers\Client\V2\ServiceConsoleController@securityGroupRules` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 服务 | `POST` | `/api/v2/client/services/{id}/security-groups/{groupId}/rules` | `App\Http\Controllers\Client\V2\ServiceConsoleController@createSecurityRule` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-security-rule-create` |
 | 客户端 / 服务 | `DELETE` | `/api/v2/client/services/{id}/security-groups/{groupId}/rules/{ruleId}` | `App\Http\Controllers\Client\V2\ServiceConsoleController@deleteSecurityRule` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-security-rule-delete` |
+| 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/snapshots` | `App\Http\Controllers\Client\V2\ServiceConsoleController@snapshots` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 服务 | `POST` | `/api/v2/client/services/{id}/snapshots` | `App\Http\Controllers\Client\V2\ServiceConsoleController@createSnapshot` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-snapshot-create` |
+| 客户端 / 服务 | `DELETE` | `/api/v2/client/services/{id}/snapshots/{snapshotId}` | `App\Http\Controllers\Client\V2\ServiceConsoleController@deleteSnapshot` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-snapshot-delete` |
+| 客户端 / 服务 | `POST` | `/api/v2/client/services/{id}/snapshots/{snapshotId}/restore` | `App\Http\Controllers\Client\V2\ServiceConsoleController@restoreSnapshot` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-snapshot-restore` |
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/traffic-packages` | `App\Http\Controllers\Client\V2\ServiceConsoleController@trafficPackages` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 服务 | `POST` | `/api/v2/client/services/{id}/traffic-packages/orders` | `App\Http\Controllers\Client\V2\ServiceConsoleController@createTrafficPackageOrder` | `client` | `api, auth:sanctum, ensure.client, throttle:6,1,client-service-traffic-package-order` |
 | 客户端 / 服务 | `POST` | `/api/v2/client/services/{id}/traffic-packages/quote` | `App\Http\Controllers\Client\V2\ServiceConsoleController@quoteTrafficPackage` | `client` | `api, auth:sanctum, ensure.client, throttle:12,1,client-service-traffic-package-quote` |
@@ -193,9 +194,9 @@
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{id}/vnc` | `App\Http\Controllers\Client\V2\ServiceConsoleController@vnc` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{service}` | `App\Http\Controllers\Client\V2\ServiceController@show` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 服务 | `GET` | `/api/v2/client/services/{service}/connection` | `App\Http\Controllers\Client\V2\ServiceController@connection` | `client` | `api, auth:sanctum, ensure.client` |
-| 客户端 / 服务 | `POST` | `/api/v2/client/services/{service}/console-area/actions` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@actions` | `public` | `api, throttle:30,1,client-service-area-action` |
-| 客户端 / 服务 | `GET` | `/api/v2/client/services/{service}/console-area/asset` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@asset` | `public` | `api, throttle:600,1,client-service-area-asset` |
-| 客户端 / 服务 | `GET` | `/api/v2/client/services/{service}/console-area/content` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@content` | `public` | `api, throttle:120,1,client-service-area-content` |
+| 客户端 / 服务 | `POST` | `/api/v2/client/services/{service}/console-area/actions` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@actions` | `public` | `api, throttle:12,1,client-service-area-action` |
+| 客户端 / 服务 | `GET` | `/api/v2/client/services/{service}/console-area/asset` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@asset` | `public` | `api, throttle:120,1,client-service-area-asset` |
+| 客户端 / 服务 | `GET` | `/api/v2/client/services/{service}/console-area/content` | `App\Http\Controllers\Client\V2\ServiceConsoleAreaController@content` | `public` | `api, throttle:30,1,client-service-area-content` |
 | 客户端 / 服务 | `POST` | `/api/v2/client/services/{service}/password-resets` | `App\Http\Controllers\Client\V2\ActionController@resetPassword` | `client` | `api, auth:sanctum, ensure.client, throttle:6,1,client-service-password-reset` |
 | 客户端 / 服务 | `POST` | `/api/v2/client/services/{service}/power-actions` | `App\Http\Controllers\Client\V2\ActionController@power` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-service-power` |
 | 客户端 / 服务 | `POST` | `/api/v2/client/services/{service}/reinstallations` | `App\Http\Controllers\Client\V2\ActionController@reinstall` | `client` | `api, auth:sanctum, ensure.client, throttle:6,1,client-service-reinstall` |
@@ -289,6 +290,7 @@
 | 管理端 / 产品 | `POST` | `/api/v2/admin/products/splits` | `App\Http\Controllers\Admin\V2\ProductController@split` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.manage` |
 | 管理端 / 产品 | `GET` | `/api/v2/admin/products/summary` | `App\Http\Controllers\Admin\V2\ProductController@summary` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.list` |
 | 管理端 / 产品 | `POST` | `/api/v2/admin/products/traffic-package-pulls` | `App\Http\Controllers\Admin\V2\ProductController@pullTrafficPackageCatalog` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.sync` |
+| 管理端 / 产品 | `GET` | `/api/v2/admin/products/traffic-package-pulls/{task}` | `App\Http\Controllers\Admin\V2\ProductController@trafficPackagePullStatus` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.sync` |
 | 管理端 / 产品 | `DELETE` | `/api/v2/admin/products/{product}` | `App\Http\Controllers\Admin\V2\ProductController@destroy` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.manage` |
 | 管理端 / 产品 | `GET` | `/api/v2/admin/products/{product}` | `App\Http\Controllers\Admin\V2\ProductController@show` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.list` |
 | 管理端 / 产品 | `PUT` | `/api/v2/admin/products/{product}` | `App\Http\Controllers\Admin\V2\ProductController@update` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.manage` |
@@ -296,6 +298,7 @@
 | 管理端 / 产品 | `POST` | `/api/v2/admin/products/{product}/description/sync` | `App\Http\Controllers\Admin\V2\ProductDescriptionSyncController@syncProduct` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.sync` |
 | 管理端 / 产品 | `DELETE` | `/api/v2/admin/products/{product}/force` | `App\Http\Controllers\Admin\V2\ProductController@forceDelete` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.manage` |
 | 管理端 / 产品 | `GET` | `/api/v2/admin/products/{product}/owners` | `App\Http\Controllers\Admin\V2\ProductController@owners` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.list` |
+| 管理端 / 产品 | `PUT` | `/api/v2/admin/products/{product}/pricing/copy` | `App\Http\Controllers\Admin\V2\ProductController@copyPricing` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.manage` |
 | 管理端 / 产品 | `POST` | `/api/v2/admin/products/{product}/restorations` | `App\Http\Controllers\Admin\V2\ProductController@restore` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.manage` |
 | 管理端 / 产品 | `GET` | `/api/v2/admin/products/{product}/spec-highlight` | `App\Http\Controllers\Admin\V2\ProductSpecHighlightController@show` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.list` |
 | 管理端 / 产品 | `POST` | `/api/v2/admin/products/{product}/spec-highlight` | `App\Http\Controllers\Admin\V2\ProductSpecHighlightController@update` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.manage` |
@@ -361,12 +364,6 @@
 | 管理端 / 其他 | `POST` | `/api/v2/admin/agent-groups` | `App\Http\Controllers\Admin\V2\AgentGroupController@store` | `admin` | `api, auth:sanctum, ensure.admin, permission:agent_discount.manage` |
 | 管理端 / 其他 | `DELETE` | `/api/v2/admin/agent-groups/{agentGroup}` | `App\Http\Controllers\Admin\V2\AgentGroupController@destroy` | `admin` | `api, auth:sanctum, ensure.admin, permission:agent_discount.manage` |
 | 管理端 / 其他 | `PUT` | `/api/v2/admin/agent-groups/{agentGroup}` | `App\Http\Controllers\Admin\V2\AgentGroupController@update` | `admin` | `api, auth:sanctum, ensure.admin, permission:agent_discount.manage` |
-| 管理端 / 其他 | `GET` | `/api/v2/admin/ai/conversations` | `App\Http\Controllers\Admin\V2\AiAdminController@conversations` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.view` |
-| 管理端 / 其他 | `GET` | `/api/v2/admin/ai/conversations/{conversation}` | `App\Http\Controllers\Admin\V2\AiAdminController@showConversation` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.view` |
-| 管理端 / 其他 | `GET` | `/api/v2/admin/ai/settings` | `App\Http\Controllers\Admin\V2\AiAdminController@settings` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.view` |
-| 管理端 / 其他 | `PUT` | `/api/v2/admin/ai/settings` | `App\Http\Controllers\Admin\V2\AiAdminController@updateSettings` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.manage` |
-| 管理端 / 其他 | `POST` | `/api/v2/admin/ai/settings/test` | `App\Http\Controllers\Admin\V2\AiAdminController@test` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.manage` |
-| 管理端 / 其他 | `GET` | `/api/v2/admin/ai/usage` | `App\Http\Controllers\Admin\V2\AiAdminController@usage` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.view` |
 | 管理端 / 其他 | `POST` | `/api/v2/admin/database/backups` | `App\Http\Controllers\Admin\V2\DatabaseStatusController@exportBackup` | `admin` | `api, auth:sanctum, ensure.admin, permission:database.manage` |
 | 管理端 / 其他 | `POST` | `/api/v2/admin/database/optimizations` | `App\Http\Controllers\Admin\V2\DatabaseStatusController@optimize` | `admin` | `api, auth:sanctum, ensure.admin, permission:database.manage` |
 | 管理端 / 其他 | `GET` | `/api/v2/admin/database/status` | `App\Http\Controllers\Admin\V2\DatabaseStatusController@status` | `admin` | `api, auth:sanctum, ensure.admin, permission:database.view` |
@@ -452,9 +449,9 @@
 | 管理端 / 日志 | `GET` | `/api/v2/admin/log-summaries/{channel}` | `App\Http\Controllers\Admin\V2\LogController@summary` | `admin` | `api, auth:sanctum, ensure.admin, permission:log.list` |
 | 管理端 / 日志 | `GET` | `/api/v2/admin/logs/{channel}` | `App\Http\Controllers\Admin\V2\LogController@index` | `admin` | `api, auth:sanctum, ensure.admin, permission:log.list` |
 | 管理端 / 日志 | `GET` | `/api/v2/admin/logs/{channel}/{log}` | `App\Http\Controllers\Admin\V2\LogController@show` | `admin` | `api, auth:sanctum, ensure.admin, permission:log.list` |
-| 管理端 / 服务 | `GET` | `/api/v2/admin/os-options` | `App\Http\Controllers\Admin\V2\UserController@osOptions` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
+| 管理端 / 服务 | `GET` | `/api/v2/admin/os-options` | `App\Http\Controllers\Admin\V2\UserController@osOptions` | `admin` | `api, auth:sanctum, ensure.admin, permission:service.view` |
 | 管理端 / 服务 | `GET` | `/api/v2/admin/services` | `App\Http\Controllers\Admin\V2\ServiceController@index` | `admin` | `api, auth:sanctum, ensure.admin, permission:product.list` |
-| 管理端 / 服务 | `POST` | `/api/v2/admin/services/custom-hostnames/batch` | `App\Http\Controllers\Admin\V2\ServiceController@batchUpdateCustomHostnames` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
+| 管理端 / 服务 | `POST` | `/api/v2/admin/services/custom-hostnames/batch` | `App\Http\Controllers\Admin\V2\ServiceController@batchUpdateCustomHostnames` | `admin` | `api, auth:sanctum, ensure.admin, permission:service.manage` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users` | `App\Http\Controllers\Admin\V2\UserController@index` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.list` |
 | 管理端 / 用户 | `POST` | `/api/v2/admin/users` | `App\Http\Controllers\Admin\V2\UserController@store` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
 | 管理端 / 用户 | `DELETE` | `/api/v2/admin/users/{user}` | `App\Http\Controllers\Admin\V2\UserController@destroy` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
@@ -477,6 +474,11 @@
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/services/{service}/connection` | `App\Http\Controllers\Admin\V2\UserServiceController@connection` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/services/{service}/console/capabilities` | `App\Http\Controllers\Admin\V2\UserServiceController@capabilities` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
 | 管理端 / 用户 | `POST` | `/api/v2/admin/users/{user}/services/{service}/console/tickets` | `App\Http\Controllers\Admin\V2\UserServiceController@createAreaTicket` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:20,1,admin-service-area-ticket` |
+| 管理端 / 用户 | `POST` | `/api/v2/admin/users/{user}/services/{service}/host-config` | `App\Http\Controllers\Admin\V2\UserServiceController@changeHostConfig` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-host-config` |
+| 管理端 / 用户 | `DELETE` | `/api/v2/admin/users/{user}/services/{service}/iso` | `App\Http\Controllers\Admin\V2\UserServiceController@unmountIso` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-iso-unmount` |
+| 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/services/{service}/iso` | `App\Http\Controllers\Admin\V2\UserServiceController@isoPanel` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
+| 管理端 / 用户 | `POST` | `/api/v2/admin/users/{user}/services/{service}/iso` | `App\Http\Controllers\Admin\V2\UserServiceController@mountIso` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-iso-mount` |
+| 管理端 / 用户 | `PUT` | `/api/v2/admin/users/{user}/services/{service}/iso/bootorder` | `App\Http\Controllers\Admin\V2\UserServiceController@setIsoBootOrder` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-iso-bootorder` |
 | 管理端 / 用户 | `PUT` | `/api/v2/admin/users/{user}/services/{service}/meta` | `App\Http\Controllers\Admin\V2\UserServiceController@updateMeta` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/services/{service}/module-status` | `App\Http\Controllers\Admin\V2\UserServiceController@moduleStatus` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/services/{service}/monitor` | `App\Http\Controllers\Admin\V2\UserServiceController@monitor` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
@@ -504,6 +506,10 @@
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/services/{service}/security-groups/{group}/rules` | `App\Http\Controllers\Admin\V2\UserServiceController@securityGroupRules` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
 | 管理端 / 用户 | `POST` | `/api/v2/admin/users/{user}/services/{service}/security-groups/{group}/rules` | `App\Http\Controllers\Admin\V2\UserServiceController@createSecurityRule` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-security-rule-create` |
 | 管理端 / 用户 | `DELETE` | `/api/v2/admin/users/{user}/services/{service}/security-groups/{group}/rules/{rule}` | `App\Http\Controllers\Admin\V2\UserServiceController@deleteSecurityRule` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-security-rule-delete` |
+| 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/services/{service}/snapshots` | `App\Http\Controllers\Admin\V2\UserServiceController@snapshots` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
+| 管理端 / 用户 | `POST` | `/api/v2/admin/users/{user}/services/{service}/snapshots` | `App\Http\Controllers\Admin\V2\UserServiceController@createSnapshot` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-snapshot-create` |
+| 管理端 / 用户 | `DELETE` | `/api/v2/admin/users/{user}/services/{service}/snapshots/{snapshot}` | `App\Http\Controllers\Admin\V2\UserServiceController@deleteSnapshot` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-snapshot-delete` |
+| 管理端 / 用户 | `POST` | `/api/v2/admin/users/{user}/services/{service}/snapshots/{snapshot}/restore` | `App\Http\Controllers\Admin\V2\UserServiceController@restoreSnapshot` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:10,1,admin-service-snapshot-restore` |
 | 管理端 / 用户 | `POST` | `/api/v2/admin/users/{user}/services/{service}/suspend` | `App\Http\Controllers\Admin\V2\UserController@suspendService` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/services/{service}/traffic-packages` | `App\Http\Controllers\Admin\V2\UserServiceController@trafficPackages` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
 | 管理端 / 用户 | `POST` | `/api/v2/admin/users/{user}/services/{service}/traffic-packages/orders` | `App\Http\Controllers\Admin\V2\UserServiceController@createTrafficPackageOrder` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage, throttle:6,1,admin-service-traffic-package-order` |

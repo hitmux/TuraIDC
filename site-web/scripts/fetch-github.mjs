@@ -28,6 +28,28 @@ const RELEASE_COUNT = 5;
 /** 语言只展示前五种，其余合并成 Other：一长串 0.1% 的条目对访客没有意义 */
 const LANGUAGE_LIMIT = 5;
 
+function trustedGithubUrl(value, fallback, pathPrefix) {
+  try {
+    const url = new URL(String(value ?? ""));
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    const normalizedPrefix = pathPrefix.replace(/\/+$/, "");
+    if (
+      url.protocol !== "https:" ||
+      url.hostname !== "github.com" ||
+      url.username !== "" ||
+      url.password !== "" ||
+      url.port !== "" ||
+      (pathname !== normalizedPrefix &&
+        !pathname.startsWith(`${normalizedPrefix}/`))
+    ) {
+      return fallback;
+    }
+    return url.toString();
+  } catch {
+    return fallback;
+  }
+}
+
 /** 只保留页面要用的字段：多存一份详情没有意义，还会让快照 diff 变噪音 */
 function pick(repo, releases) {
   return {
@@ -37,12 +59,20 @@ function pick(repo, releases) {
       openIssues: repo.open_issues_count,
       license: repo.license?.spdx_id ?? "",
       pushedAt: repo.pushed_at ?? "",
-      url: repo.html_url ?? `https://github.com/${REPO}`,
+      url: trustedGithubUrl(
+        repo.html_url,
+        `https://github.com/${REPO}`,
+        `/${REPO}`,
+      ),
     },
     releases: releases.slice(0, RELEASE_COUNT).map((release) => ({
       tag: release.tag_name,
       publishedAt: release.published_at ?? release.created_at,
-      url: release.html_url,
+      url: trustedGithubUrl(
+        release.html_url,
+        `https://github.com/${REPO}/releases`,
+        `/${REPO}/releases/`,
+      ),
     })),
   };
 }

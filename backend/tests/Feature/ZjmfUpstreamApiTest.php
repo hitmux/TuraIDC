@@ -20,10 +20,8 @@ use App\Services\ZjmfUpstream\UpstreamProvisionService;
 use App\Support\UpstreamJwt;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
@@ -1238,21 +1236,15 @@ class ZjmfUpstreamApiTest extends TestCase
     }
 
     /**
-     * 魔方 curlUpload（zjmf376 common.php）上传工单附件时不带任何鉴权头，
-     * 端点挂在 zjmf.upstream 组内会得到 405，附件被下游静默丢弃。
+     * /api/v2/zjmf/upload_image 曾绕过上传鉴权直接落盘；重复入口必须不存在。
      */
     #[Test]
-    public function upload_image_accepts_anonymous_attachment_upload(): void
+    public function legacy_v2_upload_image_route_is_not_exposed(): void
     {
-        $response = $this->post('/api/v2/zjmf/upload_image', [
-            'file' => UploadedFile::fake()->image('attachment.png', 8, 8),
-        ]);
-
-        $response->assertOk()->assertJsonPath('status', 200);
-        $savename = (string) $response->json('savename');
-        $this->assertNotSame('', $savename);
-
-        File::delete(storage_path('app/private/'.$savename));
+        $this->post('/api/v2/zjmf/upload_image')
+            ->assertOk()
+            ->assertJsonPath('status', 400)
+            ->assertJsonPath('msg', '接口不存在');
     }
 
     /**

@@ -527,8 +527,12 @@ class InstallService
             }
         }
 
-        if (file_put_contents(base_path('.env'), implode(PHP_EOL, $lines).PHP_EOL) === false) {
+        $envPath = base_path('.env');
+        if (file_put_contents($envPath, implode(PHP_EOL, $lines).PHP_EOL) === false) {
             throw new InstallException('写入 .env 失败，请检查 backend 目录权限');
+        }
+        if (! chmod($envPath, 0600)) {
+            throw new InstallException('.env 权限收紧失败，请检查 backend 目录权限');
         }
     }
 
@@ -582,6 +586,9 @@ class InstallService
 
         if (file_put_contents($envPath, (string) $updated) === false) {
             throw new InstallException('写入 APP_KEY 失败');
+        }
+        if (! chmod($envPath, 0600)) {
+            throw new InstallException('.env 权限收紧失败，请检查 backend 目录权限');
         }
 
         return $key;

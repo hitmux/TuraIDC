@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/docker-1panel.md
-sourceHash: 2fca07f7cf72bbbdc6ea0b74c128e4a5d4818476fce2febe8393222fdd30a14d
+sourceHash: ff30cfb8f53b5280e9a799a5909cc7364b38c8ae1cdd4513b1bff26590fe0f48
 generated: zh-tw
 ---
 
@@ -68,7 +68,8 @@ vim .env
 | `DB_DATABASE` / `DB_USERNAME` / `DB_PASSWORD` / `DB_ROOT_PASSWORD` | 是   | 資料庫名與賬號；同時用於 mysql 容器和 app 容器（遠端模式仍需填寫供 app 連線）                                                                                                                                                     |
 | `REDIS_HOST` / `REDIS_PORT`                                        | 否   | Redis 來源：留空使用編排內 redis 容器（預設）；填寫遠端地址則本地 redis 不拉取不啟動，app 直連遠端，埠預設 6379                                                                                                                 |
 | `REDIS_PASSWORD`                                                   | 否   | Redis 密碼；預設空。公網切勿放行 6379；遠端模式必須與遠端例項一致                                                                                                                                                                 |
-| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | 否   | 宿主機對映埠，預設 8080/8081/8082/8083                                                                                                                                                                                          |
+| `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS`                      | 否   | 宿主機繫結地址，預設均為 `127.0.0.1`；生產環境保持本機監聽，由 Nginx/1Panel 反代對外提供服務                                                                                                                                    |
+| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | 否   | 宿主機對映埠，必須填寫純數字，預設分別為 8080/8081/8082/8083；繫結地址由上面的 `*_BIND_ADDRESS` 單獨控制                                                                                                                        |
 | `CACHE_STORE` / `QUEUE_CONNECTION` / `SESSION_DRIVER`              | 否   | 與現網口徑一致：redis / database / file，一般不用改                                                                                                                                                                               |
 | `SENTRY_LARAVEL_DSN`                                               | 否   | Sentry DSN，留空關閉                                                                                                                                                                                                              |
 | `MAIL_FROM_ADDRESS`                                                | 否   | 預設發件人；SMTP 憑據由管理端"郵件外掛"配置                                                                                                                                                                                       |
@@ -223,11 +224,17 @@ vim .env
 
 ### 6.5 安全收口
 
-反代生效後，把 `.env` 中四個埠改成僅本機監聽（避免公網直連 8080 等埠），然後重建容器：
+反代生效後，把 `.env` 中兩個繫結地址設為僅本機監聽（避免公網直連 8080 等埠），埠變數保持純數字，然後重建容器：
 
 ```bash
 cd /opt/turaidc/deploy/docker
-# 例如 API_PORT=127.0.0.1:8080 其余同理
+# 绑定地址与端口分开配置，端口变量只能写纯数字
+API_BIND_ADDRESS=127.0.0.1
+FRONTEND_BIND_ADDRESS=127.0.0.1
+API_PORT=8080
+WWW_PORT=8081
+CONSOLE_PORT=8082
+ADMIN_PORT=8083
 docker compose up -d
 ```
 
@@ -297,7 +304,7 @@ server {
 
 `X-Forwarded-Proto: https` 是後端識別 HTTPS 的唯一依據：容器內 `deploy/docker/backend/nginx.conf` 用 `map` 把它轉成 `fastcgi_param HTTPS on`，Laravel 的 `isSecure()` 才會返回 true。反代若不傳該頭，HTTPS 環境下後端仍按 HTTP 處理。
 
-> **來源 IP 契約**：後端 `trustProxies` 只信任迴環與 RFC1918/ULA 私網段並採信 `X-Forwarded-For`，`request()->ip()` 與 `/upload_image` 白名單/限流都依賴它。上面的 `$proxy_add_x_forwarded_for` 會保留客戶端自帶 XFF，公網客戶端可藉此偽造來源。單層受信反代應把該頭重置為 `$remote_addr`（多層受信代理且逐級清洗時才可追加），並把 API 埠改為僅本機繫結（`127.0.0.1:8080`），不要向公網暴露容器埠。完整契約見 [部署與排程指南](scheduling.md) 的“受信代理與來源 IP 契約”。
+> **來源 IP 契約**：後端 `trustProxies` 只信任迴環與 RFC1918/ULA 私網段並採信 `X-Forwarded-For`，`request()->ip()` 與 `/upload_image` 白名單/限流都依賴它。上面的 `$proxy_add_x_forwarded_for` 會保留客戶端自帶 XFF，公網客戶端可藉此偽造來源。單層受信反代應把該頭重置為 `$remote_addr`（多層受信代理且逐級清洗時才可追加），並把 `API_BIND_ADDRESS` 保持為 `127.0.0.1`、`API_PORT` 保持為純數字 `8080`，不要向公網暴露容器埠。完整契約見 [部署與排程指南](scheduling.md) 的“受信代理與來源 IP 契約”。
 
 壓縮已由容器內部負責：`frontends` 容器對靜態資源配置了 gzip 與 `gzip_static`（優先返回構建期生成的 `.gz`），`backend/nginx.conf` 也已為 API 的 JSON 響應開啟 gzip。宿主機 Nginx **不需要**為這兩類響應再配一遍——代理響應帶 `Content-Encoding` 時 Nginx 不會二次壓縮。
 

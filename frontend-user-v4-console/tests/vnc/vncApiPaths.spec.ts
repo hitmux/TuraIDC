@@ -26,6 +26,13 @@ assert.match(source, /\/api\/v2\/client\/vnc-tokens\/\$\{encodeURIComponent\(fre
 assert.match(source, /\/api\/v2\/client\/vnc-tokens\/\$\{encodeURIComponent\(token\)\}/);
 assert.match(source, /new URL\(relayPath, `\$\{apiBase\}\/`\)/);
 assert.doesNotMatch(source, /apiBase \|\| location\.origin/);
+assert.match(source, /function isTrustedApiOrigin\(origin\)/);
+assert.match(source, /const siblingApiHost = `api\.\$\{pageLabels\.slice\(1\)\.join\('\.'\)\}`/);
+assert.match(source, /apiHost !== siblingApiHost \|\| candidate\.port !== ''/);
+assert.match(source, /if \(!isTrustedApiOrigin\(parsed\.origin\)\) return ''/);
+assert.match(source, /const apiBase = resolveTrustedApiBase\(\)/);
+assert.match(source, /if \(!isTrustedApiOrigin\(absolute\.origin\)\)/);
+assert.doesNotMatch(source, /const apiBase = String\(q\('api_base', ''\) \|\| ''\)\.trim\(\)\.replace/);
 assert.match(source, /relayUrl\.protocol === 'https:'/);
 assert.match(source, /relayUrl\.protocol === 'http:'/);
 

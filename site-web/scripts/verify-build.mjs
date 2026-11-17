@@ -91,6 +91,36 @@ for (const snippet of expectText) {
 const github = JSON.parse(
   readFileSync(resolve(root, "src/data/github.json"), "utf8"),
 );
+const trustedGithubPath = (value, suffix = "") => {
+  try {
+    const url = new URL(String(value));
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    const normalizedPrefix = `/25Cloud/TuraIDC${suffix}`.replace(/\/+$/, "");
+    return (
+      url.protocol === "https:" &&
+      url.hostname === "github.com" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.port === "" &&
+      (pathname === normalizedPrefix ||
+        pathname.startsWith(`${normalizedPrefix}/`))
+    );
+  } catch {
+    return false;
+  }
+};
+check(
+  "GitHub 仓库快照来源可信",
+  trustedGithubPath(github.repo?.url),
+  String(github.repo?.url ?? ""),
+);
+for (const release of github.releases ?? []) {
+  check(
+    "GitHub release 快照来源可信",
+    trustedGithubPath(release.url, "/releases/"),
+    String(release.url ?? ""),
+  );
+}
 const latestTag = github.releases[0]?.tag ?? "";
 check("项目动态展示最新版本号", visibleText.includes(latestTag), latestTag);
 check(
@@ -348,6 +378,11 @@ for (const page of PAGES) {
   if (!ldMatch) {
     check(`${page.file} 结构化数据`, false, "未找到 ld+json");
   } else {
+    check(
+      `${page.file} 结构化数据不会提前闭合 script`,
+      !/<\/?script/i.test(ldMatch[1]) && !/[<&]/.test(ldMatch[1]),
+      ldMatch[1].slice(0, 200),
+    );
     try {
       const parsed = JSON.parse(ldMatch[1]);
       const graph = parsed["@graph"] ?? [parsed];

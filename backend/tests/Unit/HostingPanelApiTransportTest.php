@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use App\Exceptions\BusinessException;
 use App\Models\Supplier;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
 use ReflectionClass;
@@ -23,6 +24,23 @@ class HostingPanelApiTransportTest extends TestCase
 
         $this->assertSame(0, $options['http']['follow_location']);
         $this->assertSame(0, $options['http']['max_redirects']);
+    }
+
+    public function test_it_pins_public_ip_and_keeps_original_host_for_stream_tls(): void
+    {
+        $transport = new HostingPanelApiTransport;
+
+        $connection = $this->invokePrivateMethod($transport, 'pinUrlToResolvedAddress', [
+            'https://8.8.8.8/v1/user?x=1',
+        ]);
+
+        $this->assertSame('https://8.8.8.8/v1/user?x=1', $connection['url']);
+        $this->assertSame('8.8.8.8', $connection['host']);
+        $this->assertSame(['Host: 8.8.8.8'], $this->invokePrivateMethod($transport, 'withPinnedHostHeader', [[], '8.8.8.8', 443]));
+
+        $context = $this->invokePrivateMethod($transport, 'buildContextOptions', ['GET', [], null, 'panel.example.test']);
+        $this->assertSame('panel.example.test', $context['ssl']['peer_name']);
+        $this->assertSame('panel.example.test', $context['ssl']['SNI_server_name']);
     }
 
     public function test_it_disables_automatic_redirects_in_http_client_options(): void
@@ -65,6 +83,37 @@ class HostingPanelApiTransportTest extends TestCase
         ]);
 
         $this->assertSame('https://panel.example.test/v1/login_api?account=demo', $url);
+    }
+
+    public function test_it_rejects_absolute_custom_endpoint_on_a_different_origin(): void
+    {
+        $transport = new HostingPanelApiTransport;
+
+        $this->expectException(BusinessException::class);
+        $this->invokePrivateMethod($transport, 'buildUrl', [
+            'https://panel.example.test',
+            'https://attacker.example.test/provision/custom/1',
+        ]);
+    }
+
+    public function test_it_accepts_absolute_custom_endpoint_only_on_supplier_origin(): void
+    {
+        $transport = new HostingPanelApiTransport;
+
+        $url = $this->invokePrivateMethod($transport, 'buildUrl', [
+            'https://panel.example.test',
+            'https://panel.example.test/provision/custom/1',
+        ]);
+
+        $this->assertSame('https://panel.example.test/provision/custom/1', $url);
+    }
+
+    public function test_custom_action_endpoint_is_limited_to_numeric_provision_path(): void
+    {
+        $transport = new HostingPanelApiTransport;
+
+        $this->expectException(BusinessException::class);
+        $this->invokePrivateMethod($transport, 'assertCustomActionEndpoint', ['/admin/delete-users']);
     }
 
     public function test_generic_hosting_panel_driver_does_not_claim_zjmf_cloud_config_template_types(): void

@@ -98,7 +98,9 @@ final readonly class PluginPaymentGateway implements PaymentGatewayInterface
         return new PaymentQueryResult(
             tradeStatus: (string) ($data['trade_status'] ?? ''),
             tradeNo: (string) ($data['trade_no'] ?? ''),
-            outTradeNo: (string) ($data['out_trade_no'] ?? $outTradeNo),
+            // 插件没有返回第三方订单号时必须保持为空，由统一入账边界拒绝；
+            // 不能把本地请求值回填成供应商确认值。
+            outTradeNo: (string) ($data['out_trade_no'] ?? ''),
             totalAmount: (string) ($data['total_amount'] ?? ''),
             raw: is_array($data['raw'] ?? null) ? $data['raw'] : $data,
         );

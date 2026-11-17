@@ -104,5 +104,11 @@ return [
                 ['label' => '微信支付', 'value' => 'wxpay'],
             ],
         ],
+        'query_response_notice' => [
+            'title' => '主动查询安全边界',
+            'type' => 'notice',
+            'theme' => 'warning',
+            'content' => '易支付标准 api.php 查询响应通常没有统一的响应签名。系统不会以请求单号回填响应；查询响应必须同时回显 pid、out_trade_no、trade_no、money/amount 和状态字段，缺失或冲突即拒绝。请优先使用已验证的 HTTPS 回调；主动查询响应签名协议须由服务商提供后再单独接入。',
+        ],
     ],
 ];

@@ -1141,7 +1141,7 @@ const isHomeRoute = computed(
 );
 
 // 登录态恢复放到 onMounted，避免 setup 顶层产生路由跳转副作用
-// 跨端口登录传递仍走 query _token（与控制台 v4-console 约定保持一致），收到后立即持久化并从 URL 剥离
+// 不再从 query _token 接收或持久化 Bearer；跨端口登录统一使用一次性 code exchange。
 onMounted(() => {
   // 仅在本地已有 token 时才拉取用户信息，避免未登录时触发 401；
   // 有 token 时用户区先显示等尺寸骨架，请求结束（成功或失败）后再切真实内容

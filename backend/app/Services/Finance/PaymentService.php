@@ -37,6 +37,7 @@ use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Referral\ReferralService;
 use App\Services\User\AccountService;
+use App\Support\SensitiveDataSanitizer;
 use App\Support\StockReservation;
 use App\Support\VersionedJson;
 use Carbon\CarbonImmutable;
@@ -356,7 +357,7 @@ class PaymentService
                 Log::warning('[账务] 0 元账单自动收口失败，已跳过', [
                     'invoice_id' => (int) $invoice->id,
                     'invoice_no' => (string) $invoice->invoice_no,
-                    'message' => $exception->getMessage(),
+                    'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                     'exception' => $exception::class,
                 ]);
             }
@@ -777,6 +778,15 @@ class PaymentService
         $result = $this->queryGatewayPayment($gateway, $payment->payment_no);
 
         if (in_array($result['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED', 'SUCCESS'], true)) {
+            if (! $this->queryResultMatchesPayment($payment, $result)) {
+                return [
+                    'paid' => false,
+                    'trade_no' => (string) ($result['trade_no'] ?? ''),
+                    'trade_status' => (string) $result['trade_status'],
+                    'message' => '支付订单号未与本地订单绑定，请核对后重试',
+                ];
+            }
+
             // 与订单侧主动查询同口径做金额校验：网关实收与支付单金额不符（或缺失）时拒绝入账。
             // 少校验的后果是同一笔网关流水可以给充值单反复入账，用户余额与账实不符。
             $queryAmount = round((float) ($result['total_amount'] ?? 0), 2);
@@ -1786,7 +1796,7 @@ class PaymentService
             Log::warning("[{$gatewayLabel}回调] 处理失败", [
                 'payment_no' => $paymentNo,
                 'trade_no' => $tradeNo,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
             ]);
 
             return false;
@@ -1794,7 +1804,7 @@ class PaymentService
             Log::error("[{$gatewayLabel}回调] 处理异常", [
                 'payment_no' => $paymentNo,
                 'trade_no' => $tradeNo,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -2059,7 +2069,7 @@ class PaymentService
             Log::warning('[支付宝回调] 处理失败', [
                 'payment_no' => $paymentNo,
                 'trade_no' => $tradeNo,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
             ]);
 
             return false;
@@ -2067,7 +2077,7 @@ class PaymentService
             Log::error('[支付宝回调] 处理异常', [
                 'payment_no' => $paymentNo,
                 'trade_no' => $tradeNo,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -2150,6 +2160,10 @@ class PaymentService
     {
         $tradeNo = $queryResult['trade_no'] ?? '';
         $tradeStatus = $queryResult['trade_status'] ?? '';
+
+        if (! $this->queryResultMatchesPayment($payment, $queryResult)) {
+            return;
+        }
 
         // 金额校验（total_amount 缺失或为零均视为异常，拒绝入账）
         $queryAmount = round((float) ($queryResult['total_amount'] ?? 0), 2);
@@ -2316,7 +2330,7 @@ class PaymentService
             Log::error('[支付宝主动查询] 入账处理异常', [
                 'payment_no' => $payment->payment_no,
                 'trade_no' => $tradeNo,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
             ]);
 
             return;
@@ -2815,7 +2829,7 @@ class PaymentService
                 'invoice_id' => (int) $invoice->id,
                 'invoice_no' => (string) ($invoice->invoice_no ?? ''),
                 'trace_id' => (string) ($traceId ?? ''),
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
         }
@@ -2830,7 +2844,7 @@ class PaymentService
                 'invoice_id' => (int) $invoice->id,
                 'invoice_no' => (string) ($invoice->invoice_no ?? ''),
                 'trace_id' => (string) ($traceId ?? ''),
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
         }
@@ -2877,7 +2891,7 @@ class PaymentService
             Log::error('[支付后自动开通] 基于账单的开通失败', [
                 'invoice_id' => $invoice->id,
                 'invoice_no' => $invoice->invoice_no ?? '',
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -2898,7 +2912,7 @@ class PaymentService
                     'invoice_id' => $invoice->id,
                     'invoice_no' => $invoice->invoice_no ?? '',
                     'trace_id' => $traceId,
-                    'message' => $exception->getMessage(),
+                    'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                     'exception' => $exception::class,
                 ]);
             }
@@ -2928,7 +2942,7 @@ class PaymentService
                 'order_id' => $order->id,
                 'order_no' => $order->order_no,
                 'trace_id' => $traceId,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -2989,7 +3003,7 @@ class PaymentService
         } catch (Throwable $exception) {
             Log::warning('[支付后自动开通] 订单履约锁不可用，降级继续履约', [
                 'order_id' => $orderId,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -3128,7 +3142,7 @@ class PaymentService
             Log::error('[支付后自动开通] 调用开通服务失败', [
                 'invoice_id' => $invoice->id,
                 'order_id' => $order->id,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -3717,6 +3731,34 @@ class PaymentService
     }
 
     /**
+     * 主动查询成功响应必须绑定当前支付单。
+     *
+     * 供应商返回的 out_trade_no 不能由本地请求单号回填；缺失、串单或缺少
+     * provider trade_no 时一律保持待支付，不进入任何到账流程。
+     *
+     * @param  array<string, mixed>  $queryResult
+     */
+    private function queryResultMatchesPayment(Payment $payment, array $queryResult): bool
+    {
+        $expectedOutTradeNo = trim((string) $payment->payment_no);
+        $actualOutTradeNo = trim((string) ($queryResult['out_trade_no'] ?? ''));
+        $tradeNo = trim((string) ($queryResult['trade_no'] ?? ''));
+
+        if ($expectedOutTradeNo === '' || $actualOutTradeNo === '' || $tradeNo === '' || $actualOutTradeNo !== $expectedOutTradeNo) {
+            Log::warning('[支付主动查询] 供应商订单绑定校验失败，拒绝入账', [
+                'payment_no' => $expectedOutTradeNo,
+                'gateway' => $payment->gatewayKey(),
+                'has_provider_out_trade_no' => $actualOutTradeNo !== '',
+                'has_trade_no' => $tradeNo !== '',
+            ]);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
      * @deprecated 使用 queryGatewayPayment() 替代
      */
     private function queryAlipayPayment(string $outTradeNo): array
@@ -4256,9 +4298,12 @@ class PaymentService
             $payload['trace_id'] = $resolvedTraceId;
         }
 
+        $storedPayload = SensitiveDataSanitizer::sanitize($payload);
+        $storedPayload = is_array($storedPayload) ? $storedPayload : [];
+
         $row = [
             'gateway_trade_no' => $this->nullableString($gatewayTradeNo ?? $payload['trade_no'] ?? $payment->trade_no ?? null),
-            'payload_json' => $this->encodeJson(VersionedJson::paymentCallback($payload, $callbackType)),
+            'payload_json' => $this->encodeJson(VersionedJson::paymentCallback($storedPayload, $callbackType)),
             'is_verified' => $isVerified ? 1 : 0,
             'received_at' => $payload['send_pay_date'] ?? $payload['refunded_at'] ?? $payload['gmt_refund_pay'] ?? $now,
             'updated_at' => $now,
@@ -4278,11 +4323,17 @@ class PaymentService
         }
 
         if (Schema::hasColumn('payment_callbacks', 'operator')) {
-            $row['operator'] = $this->nullableString($payload['operator'] ?? null);
+            $operator = $payload['operator'] ?? null;
+            $row['operator'] = $this->nullableString(
+                is_string($operator) ? SensitiveDataSanitizer::sanitizeText($operator) : $operator
+            );
         }
 
         if (Schema::hasColumn('payment_callbacks', 'remark')) {
-            $row['remark'] = $this->nullableString($payload['remark'] ?? $payload['refund_reason'] ?? null);
+            $remark = $payload['remark'] ?? $payload['refund_reason'] ?? null;
+            $row['remark'] = $this->nullableString(
+                is_string($remark) ? SensitiveDataSanitizer::sanitizeText($remark) : $remark
+            );
         }
 
         DB::table('payment_callbacks')->updateOrInsert(

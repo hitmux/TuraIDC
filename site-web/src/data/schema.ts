@@ -3,6 +3,20 @@ import type { LocaleEntry } from "../i18n";
 import { CONTACT_MAIL, REPO_URL } from "./site";
 
 /**
+ * JSON-LD is emitted inside a raw script element by Astro. JSON.stringify
+ * alone does not prevent a value containing </script> from closing that
+ * element, so escape HTML-significant characters while keeping valid JSON.
+ */
+export function serializeJsonLd(value: unknown): string {
+  return (JSON.stringify(value) ?? "")
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+/**
  * 结构化数据与页面可见内容同源：FAQ 直接取当前语言的 FAQ 数据，
  * offers 取定价卡片的真实数值，避免结构化数据和正文两套口径。
  */

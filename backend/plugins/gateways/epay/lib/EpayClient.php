@@ -77,6 +77,7 @@ class EpayClient
     public function isEnabled(): bool
     {
         return $this->enabled
+            && in_array($this->signType, self::SUPPORTED_SIGN_TYPES, true)
             && $this->merchantId !== ''
             && $this->hasSigningCredentials()
             && $this->apiBaseUrl !== ''
@@ -180,15 +181,70 @@ class EpayClient
             throw new BusinessException('易支付订单查询失败，请稍后重试');
         }
 
-        $tradeStatus = (int) ($result['status'] ?? 0) === 1 ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY';
+        $responsePid = trim((string) ($result['pid'] ?? ''));
+        $responseOutTradeNo = trim((string) ($result['out_trade_no'] ?? ''));
+        $providerTradeStatus = strtoupper(trim((string) ($result['trade_status'] ?? '')));
+        $responseStatus = trim((string) ($result['status'] ?? ''));
+        $paidTradeStatuses = ['TRADE_SUCCESS', 'TRADE_FINISHED', 'SUCCESS'];
+        $pendingTradeStatuses = [
+            'WAIT_BUYER_PAY',
+            'TRADE_CLOSED',
+            'CLOSED',
+            'FAIL',
+            'FAILED',
+            'CANCEL',
+            'CANCELED',
+            'CANCELLED',
+        ];
+        $tradeStatusPaid = in_array($providerTradeStatus, $paidTradeStatuses, true);
+        $tradeStatusKnown = $tradeStatusPaid || in_array($providerTradeStatus, $pendingTradeStatuses, true);
+        $statusKnown = in_array($responseStatus, ['0', '1'], true);
+        $statusPresent = array_key_exists('status', $result);
+        $tradeStatusPresent = $providerTradeStatus !== '';
+        $isPaid = $responseStatus === '1' || $tradeStatusPaid;
+        $statusConflict = $statusKnown && $tradeStatusKnown
+            && (($responseStatus === '1') !== $tradeStatusPaid);
+        $hasProviderStatus = ($statusKnown || $tradeStatusKnown)
+            && (! $statusPresent || $statusKnown)
+            && (! $tradeStatusPresent || $tradeStatusKnown)
+            && ! $statusConflict;
+        $responseTradeNo = trim((string) ($result['trade_no'] ?? ''));
+        $responseMoney = trim((string) ($result['money'] ?? $result['amount'] ?? ''));
+        $moneyConflict = array_key_exists('money', $result) && array_key_exists('amount', $result)
+            && $this->normalizeMoney($result['money']) !== $this->normalizeMoney($result['amount']);
+        // 供应商主动查询响应没有统一的响应签名协议；在协议确认前，至少
+        // 要求成功响应自带完整的订单绑定和金额字段，绝不以请求单号回填。
+        // 即使是待支付响应也必须回显完整的供应商订单字段；字段缺失时
+        // 不返回「等待」状态，避免把畸形/未绑定响应当成可信查询结果。
+        $missingRequiredFields = $responseTradeNo === '' || $responseMoney === ''
+            || ! is_numeric($responseMoney) || (float) $responseMoney <= 0 || $moneyConflict;
+        if ($responsePid === '' || ! $this->matchesMerchantId($responsePid)
+            || $responseOutTradeNo === '' || $responseOutTradeNo !== trim($outTradeNo)
+            || ! $hasProviderStatus || $missingRequiredFields) {
+            $this->recordFailure('query', '订单查询响应与当前商户或订单不匹配', $outTradeNo, $payload, $result);
+            throw new BusinessException('易支付订单查询响应异常，请稍后重试');
+        }
+
+        $tradeStatus = $isPaid ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY';
 
         return [
             'trade_status' => $tradeStatus,
             'trade_no' => (string) ($result['trade_no'] ?? ''),
-            'out_trade_no' => (string) ($result['out_trade_no'] ?? $outTradeNo),
-            'total_amount' => number_format((float) ($result['money'] ?? 0), 2, '.', ''),
+            // 不使用请求单号回填供应商响应，避免把未绑定的成功响应伪装成本地订单。
+            'out_trade_no' => (string) ($result['out_trade_no'] ?? ''),
+            'total_amount' => number_format((float) ($result['money'] ?? $result['amount'] ?? 0), 2, '.', ''),
             'raw' => $result,
         ];
+    }
+
+    private function normalizeMoney(mixed $value): ?string
+    {
+        $text = trim((string) $value);
+        if ($text === '' || ! is_numeric($text) || ! is_finite((float) $text)) {
+            return null;
+        }
+
+        return number_format((float) $text, 2, '.', '');
     }
 
     /**
@@ -233,9 +289,11 @@ class EpayClient
     public function verifyNotify(array $payload): bool
     {
         $sign = trim((string) ($payload['sign'] ?? ''));
-        $signType = $this->normalizeSignType((string) ($payload['sign_type'] ?? $this->signType));
+        $signType = strtoupper(trim((string) ($payload['sign_type'] ?? '')));
 
-        if ($sign === '') {
+        // 验签算法只能由服务端配置决定。回调报文的 sign_type 只用于声明，
+        // 缺失、未知或与配置不一致时必须拒绝，不能让报文选择 MD5 降级。
+        if ($sign === '' || $this->signType === '' || $signType !== $this->signType) {
             return false;
         }
 
@@ -267,7 +325,7 @@ class EpayClient
     {
         $normalized = strtoupper(trim($signType));
 
-        return in_array($normalized, self::SUPPORTED_SIGN_TYPES, true) ? $normalized : self::SIGN_TYPE_MD5;
+        return in_array($normalized, self::SUPPORTED_SIGN_TYPES, true) ? $normalized : '';
     }
 
     private function hasSigningCredentials(): bool
@@ -376,7 +434,8 @@ class EpayClient
         $parts = parse_url($apiEndpoint);
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
         $host = trim((string) ($parts['host'] ?? ''));
-        if (! in_array($scheme, ['http', 'https'], true) || $host === '') {
+        // 商户 key 会随查询/退款请求发送；生产链路必须拒绝明文 HTTP。
+        if ($scheme !== 'https' || $host === '') {
             return '';
         }
 
@@ -416,7 +475,7 @@ class EpayClient
         } catch (ConnectionException $exception) {
             Log::error('[易支付] 网关请求失败', [
                 'url' => $url,
-                'message' => $exception->getMessage(),
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -484,6 +543,9 @@ class EpayClient
     private function sign(array $payload, ?string $signType = null): string
     {
         $selectedSignType = $this->normalizeSignType($signType ?? (string) ($payload['sign_type'] ?? $this->signType));
+        if ($selectedSignType === '' || $this->signType === '' || $selectedSignType !== $this->signType) {
+            throw new BusinessException('易支付签名算法配置无效或不匹配');
+        }
         $content = $this->canonicalString($payload);
 
         return $selectedSignType === self::SIGN_TYPE_RSA

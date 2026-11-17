@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/testing.md
-sourceHash: 10c8bb00c260244f926c3ed3dd4b05ba37cdc5ae446a77132b767c6815492615
+sourceHash: 4aaa73e4f930d2e7bf90be26f32713317e80989e9bef5b6ea3a048d449c01e3d
 translatedAt: 2026-10-26
 ---
 
@@ -185,6 +185,24 @@ APP_ENV=testing php vendor/bin/phpstan analyse app/...
 Local database settings also drive the full-suite time (measured 2026-11-08: a 64-test subset went from 31.8 s to 28.0 s): keep `innodb_buffer_pool_size` above 64M and set `innodb_flush_log_at_trx_commit=2` (a test database can afford one less flush). The full suite of 2400+ tests takes about 7.5 minutes locally and is a pre-release step, not something to run after every edit.
 
 Test dependencies: the `idc_test` test database (import the baseline `database/schema/mysql-schema.sql`, then run `php artisan migrate --env=testing --force`); when the local machine has no Redis, `phpunit.xml.dist` already switches the `redis_volatile` store to `array` (`CACHE_VOLATILE_DRIVER`), so no real Redis is needed.
+
+Before running Feature tests, use the test environment variables from the current shell to check the database connection. This prevents invalid database credentials from being mistaken for a code regression:
+
+```bash
+cd backend
+APP_ENV=testing DB_HOST=127.0.0.1 DB_PORT=3306 DB_DATABASE=idc_test \
+  DB_USERNAME="$TEST_DB_USERNAME" DB_PASSWORD="$TEST_DB_PASSWORD" \
+  php scripts/test_db_preflight.php
+```
+
+The preflight accepts only a local host and a database name containing `test`; it does not create databases or print passwords. If local MySQL credentials are unavailable, use the repository's CI-aligned isolated orchestration (it starts temporary MySQL, imports the schema, runs migrations, and executes Feature tests):
+
+```bash
+cd ..
+bash deploy/docker/ci/run-ci-local.sh backend
+```
+
+Do not write test passwords into the repository. Provide `DB_USERNAME` and `DB_PASSWORD` through the local shell, a password manager, or CI secrets. If the preflight reports `1045`, grant the test user access to `idc_test` before running PHPUnit.
 
 ### 6.2 Backend tests in CI
 

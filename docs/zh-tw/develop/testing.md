@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/testing.md
-sourceHash: 10c8bb00c260244f926c3ed3dd4b05ba37cdc5ae446a77132b767c6815492615
+sourceHash: 4aaa73e4f930d2e7bf90be26f32713317e80989e9bef5b6ea3a048d449c01e3d
 generated: zh-tw
 ---
 
@@ -186,6 +186,24 @@ APP_ENV=testing php vendor/bin/phpstan analyse app/...
 本機測試庫引數也直接決定全量速度（2026-11-08 實測，64 條用例的子集 31.8 秒 → 28.0 秒）：`innodb_buffer_pool_size` 別停在 64M、`innodb_flush_log_at_trx_commit=2`（測試庫可以少一次落盤）。全量 2400+ 條在本機約 7.5 分鐘，屬於釋出前動作，不必每次改動都跑。
 
 測試依賴：`idc_test` 測試庫（基線 `database/schema/mysql-schema.sql` 匯入後補跑 `php artisan migrate --env=testing --force`）；本機無 Redis 時 `phpunit.xml.dist` 已把 `redis_volatile` store 切為 `array`（`CACHE_VOLATILE_DRIVER`），無需真實 Redis。
+
+執行 Feature 測試前，先用當前 shell 的測試環境變數執行連線自檢，避免把資料庫憑據錯誤誤判成程式碼迴歸：
+
+```bash
+cd backend
+APP_ENV=testing DB_HOST=127.0.0.1 DB_PORT=3306 DB_DATABASE=idc_test \
+  DB_USERNAME="$TEST_DB_USERNAME" DB_PASSWORD="$TEST_DB_PASSWORD" \
+  php scripts/test_db_preflight.php
+```
+
+自檢只接受本機地址和名稱中含 `test` 的資料庫，不會建立庫，也不會輸出密碼。沒有可用的本機 MySQL 憑據時，使用倉庫內對齊 CI 的隔離編排（它會啟動臨時 MySQL、匯入 schema、執行遷移和 Feature 測試）：
+
+```bash
+cd ..
+bash deploy/docker/ci/run-ci-local.sh backend
+```
+
+不要把測試密碼寫入倉庫；在本機 shell、密碼管理器或 CI secret 中提供 `DB_USERNAME`/`DB_PASSWORD`。如果自檢報 `1045`，先修復測試使用者對 `idc_test` 的授權，再執行 PHPUnit。
 
 ### 6.2 CI 上跑的後端測試
 

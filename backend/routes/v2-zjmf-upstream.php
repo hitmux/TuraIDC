@@ -109,8 +109,5 @@ Route::middleware(['zjmf.upstream', 'throttle:zjmf-upstream-write'])->group(func
     Route::post('/api/ticket_reply/sync', [PushController::class, 'ticketReplySync']);
 });
 
-// 魔方财务的 curlUpload（common.php）上传工单附件时【不带任何鉴权头】，
-// 该端点不能挂 zjmf.upstream：Bearer 缺失会返回 405，附件被下游静默丢弃。
-// 防护依赖 PushService 的 MIME 白名单/大小限制/随机文件名 + 独立限流。
-Route::post('/upload_image', [PushController::class, 'uploadImage'])
-    ->middleware('throttle:60,1');
+// /upload_image 只保留 routes/web.php 中带上传开关、来源白名单和凭证校验的入口。
+// 此处曾存在一个绕过全部上传防护的重复路由，已删除，避免匿名请求直接落盘。

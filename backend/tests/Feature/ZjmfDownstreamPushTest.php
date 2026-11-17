@@ -101,6 +101,7 @@ class ZjmfDownstreamPushTest extends TestCase
     #[Test]
     public function retries_with_legacy_signature_when_downstream_rejects_v2(): void
     {
+        config()->set('zjmf_upstream.allow_outbound_legacy_sync_fallback', true);
         Http::fake([
             '*' => Http::sequence()
                 ->push(['status' => 400, 'msg' => '签名验证失败'])

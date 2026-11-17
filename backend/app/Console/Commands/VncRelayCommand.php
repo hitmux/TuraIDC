@@ -491,7 +491,7 @@ class VncRelayCommand extends Command
         }
 
         // SSRF 纵深防护：拒绝内网/保留地址，避免上游或 Redis 受控时把 relay 变成内网 TCP 桥。
-        $this->assertPublicUpstreamTarget($host);
+        $connectHost = $this->assertPublicUpstreamTarget($host);
 
         $timeout = max(1, (int) config('idc.vnc_relay.connect_timeout', 10));
         $contextOptions = [];
@@ -514,7 +514,7 @@ class VncRelayCommand extends Command
 
         $context = stream_context_create($contextOptions);
         $transport = $secure ? 'tls' : 'tcp';
-        $address = sprintf('%s://%s:%d', $transport, $host, $port);
+        $address = sprintf('%s://%s:%d', $transport, $this->formatSocketHost($connectHost), $port);
         $errno = 0;
         $errstr = '';
 
@@ -527,7 +527,7 @@ class VncRelayCommand extends Command
         stream_set_timeout($socket, $timeout);
 
         $requestPath = $path === '' ? '/' : '/'.$path;
-        $hostHeader = $host;
+        $hostHeader = $this->formatSocketHost($host);
         if ((! $secure && $port !== 80) || ($secure && $port !== 443)) {
             $hostHeader .= ':'.$port;
         }
@@ -582,17 +582,18 @@ class VncRelayCommand extends Command
      * 目标 host 虽来自上游 VNC 地址或缓存连接数据（非用户直接输入），但上游或 Redis
      * 受控时可能被导向内网任意主机端口，形成内网 TCP 桥。此处解析目标并拦截内网段。
      */
-    private function assertPublicUpstreamTarget(string $host): void
+    private function assertPublicUpstreamTarget(string $host): string
     {
         // 代理 fake-ip 环境（Clash TUN 等）域名统一解析为保留地址，DNS 校验不可靠；
         // 该环境仅限本地联调，Relay 只监听内网端口，默认跳过，生产保持严格。
-        if ((bool) config('idc.vnc_relay.allow_private_upstream', false)) {
-            return;
+        if ((bool) config('idc.vnc_relay.allow_private_upstream', false)
+            && app()->environment('local', 'testing')) {
+            return $host;
         }
 
         $host = trim($host);
         if ($host === '') {
-            return;
+            throw new \RuntimeException('上游 VNC 目标不能为空');
         }
 
         $lower = strtolower($host);
@@ -606,8 +607,7 @@ class VncRelayCommand extends Command
 
         $resolved = $this->resolveTargetIps($host);
         if ($resolved === []) {
-            // 无法解析（DNS 不可用或下游有解析能力），交由连接层处理，不阻断合法目标。
-            return;
+            throw new \RuntimeException('上游 VNC 目标无法解析，已拒绝连接');
         }
 
         foreach ($resolved as $ip) {
@@ -615,6 +615,9 @@ class VncRelayCommand extends Command
                 throw new \RuntimeException('上游 VNC 目标解析到内网/保留地址，已拒绝连接');
             }
         }
+
+        // 连接必须使用本次校验得到的地址，避免校验后再次按 hostname 解析造成 DNS TOCTOU。
+        return (string) $resolved[0];
     }
 
     /**
@@ -643,11 +646,18 @@ class VncRelayCommand extends Command
                     }
                 }
             } catch (Throwable) {
-                // DNS 解析失败不阻断合法目标，交由连接层处理。
+                // 解析失败由调用方统一 fail-closed，不能把未校验 hostname 交给连接层。
             }
         }
 
         return $ips;
+    }
+
+    private function formatSocketHost(string $host): string
+    {
+        return str_contains($host, ':') && ! str_starts_with($host, '[')
+            ? '['.$host.']'
+            : $host;
     }
 
     private function isPrivateOrReservedIp(string $ip): bool

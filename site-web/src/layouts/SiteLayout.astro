@@ -1,6 +1,6 @@
 ---
 import SiteShell from "../components/SiteShell.vue";
-import { buildJsonLd } from "../data/schema";
+import { buildJsonLd, serializeJsonLd } from "../data/schema";
 import { LOCALES, SITE_URL, absoluteUrl, getLocale } from "../i18n";
 import "../styles/tokens.css";
 
@@ -47,7 +47,7 @@ const jsonLd = buildJsonLd(entry);
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={messages.meta.title} />
     <meta name="twitter:description" content={messages.meta.description} />
-    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+    <script type="application/ld+json" set:html={serializeJsonLd(jsonLd)} />
 
     <!--
       主题在首帧前定好，避免闪一下白底：存储偏好 > 跟随系统。
