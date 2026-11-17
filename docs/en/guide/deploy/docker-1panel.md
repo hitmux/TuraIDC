@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/docker-1panel.md
-sourceHash: ff30cfb8f53b5280e9a799a5909cc7364b38c8ae1cdd4513b1bff26590fe0f48
+sourceHash: 09b456bd29bd7933f92db9aa39f2a5f56e98e9ebc84ca3e267dd2150c74baa16
 translatedAt: 2026-10-26
 ---
 
@@ -59,7 +59,8 @@ vim .env
 | ------------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | Yes      | The four public addresses: distinct from each other, same protocol, no path; in the form `https://api.example.com`                                                                                                                                                                                                                                                  |
 | `CLIENT_SESSION_COOKIE_DOMAIN`                                     | No       | Fill in the parent domain such as `.example.com` when the site and console share login state across subdomains; leave empty for a single domain                                                                                                                                                                                                                     |
-| `REGISTRY` / `IMAGE_NAMESPACE` / `IMAGE_TAG`                       | No       | Image registry address, defaults to `ghcr.io` / `25cloud` / `latest`; Compose appends `:${IMAGE_TAG}`. A commit SHA or release tag is only a tag and is not immutable by itself, so production must enforce immutable tags in the registry or verify the actual image digest on every deployment. Do not put a full digest in `IMAGE_TAG` or use `latest`           |
+| `REGISTRY` / `IMAGE_NAMESPACE`                                     | No       | Image registry and owner namespace.                                                                                                                                                                                                                                                                                                                                 |
+| `BACKEND_IMAGE_DIGEST` / `FRONTENDS_IMAGE_DIGEST`                  | Yes      | Copy both `sha256:<64 hex>` digests from the same successful release manifest. Compose pulls images by digest; tags alone are not accepted.                                                                                                                                                                                                                         |
 | `APP_KEY`                                                          | Yes      | Production deployments must set and persist it explicitly. Only an empty database on a first deployment may use the command below to generate the `base64:...` value from the app image; an existing database or an upgrade must keep its original key and must not generate a new one. Container rebuilds never rotate it, and entrypoint exits when it is missing |
 | `INSTALL_ADMIN_PASSWORD`                                           | Yes      | Password of the default administrator `cerbo` on first initialization, at least 12 characters of a strong password, takes effect only once on an empty database                                                                                                                                                                                                     |
 | `SESSION_SECURE_COOKIE`                                            | Yes      | `true` in HTTPS environments, `false` in plain HTTP environments                                                                                                                                                                                                                                                                                                    |
@@ -67,8 +68,8 @@ vim .env
 | `DB_DATABASE` / `DB_USERNAME` / `DB_PASSWORD` / `DB_ROOT_PASSWORD` | Yes      | Database name and accounts; used by both the mysql container and the app container (remote mode still requires them so app can connect)                                                                                                                                                                                                                             |
 | `REDIS_HOST` / `REDIS_PORT`                                        | No       | Redis source: leave empty to use the redis container in the stack (default); fill in a remote address and the local redis is neither pulled nor started, app connects directly to the remote one, port defaults to 6379                                                                                                                                             |
 | `REDIS_PASSWORD`                                                   | No       | Redis password; empty by default. Never expose 6379 on the public network; in remote mode it must match the remote instance                                                                                                                                                                                                                                         |
-| `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS`                      | No       | Host bind addresses, both default to `127.0.0.1`; keep localhost binding in production and expose the services through Nginx/1Panel                                                                                                                       |
-| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | No       | Host-mapped ports; each value must be numeric, defaulting to 8080/8081/8082/8083. The bind address is configured separately with the `*_BIND_ADDRESS` variables                                                                                           |
+| `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS`                       | No       | Host bind addresses, both default to `127.0.0.1`; keep localhost binding in production and expose the services through Nginx/1Panel                                                                                                                                                                                                                                 |
+| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | No       | Host-mapped ports; each value must be numeric, defaulting to 8080/8081/8082/8083. The bind address is configured separately with the `*_BIND_ADDRESS` variables                                                                                                                                                                                                     |
 | `CACHE_STORE` / `QUEUE_CONNECTION` / `SESSION_DRIVER`              | No       | Consistent with live production conventions: redis / database / file, usually no change needed                                                                                                                                                                                                                                                                      |
 | `SENTRY_LARAVEL_DSN`                                               | No       | Sentry DSN, leave empty to disable                                                                                                                                                                                                                                                                                                                                  |
 | `MAIL_FROM_ADDRESS`                                                | No       | Default sender address; SMTP credentials are configured through the admin panel's "mail plugin"                                                                                                                                                                                                                                                                     |
@@ -80,16 +81,16 @@ vim .env
 >
 > Remote database / Redis mode: once `DB_HOST` or `REDIS_HOST` is set to a remote address, the corresponding local container is not created and `docker compose pull` does not pull its image either. This requires Compose v2.20+ on the server (it relies on skipping with `required: false`); for a remote database you must create the database yourself and authorize the server IP; the database schema and initialization are still performed by the app container entrypoint at startup.
 
-For a first deployment with an empty database, if the deployment host has no PHP and the repository does not have `backend/vendor/` installed, prepare the app image first and run the following from `deploy/docker`. Use `docker compose pull app` for a CI image, or `docker compose build app` when no image registry is available. Put the complete output in `.env` as `APP_KEY=` before starting Compose:
+For a first deployment with an empty database, if the deployment host has no PHP and the repository does not have `backend/vendor/` installed, prepare the app image first and run the following from `deploy/docker`. Use `docker compose pull app` for a CI image, after setting both digests from the release manifest. Put the complete output in `.env` as `APP_KEY=` before starting Compose:
 
 ```bash
 # CI 镜像
 docker compose pull app
-# 无镜像仓库时改用：docker compose build app
+# 使用同一份发布清单的两个 digest
 docker compose run --rm --no-deps --entrypoint php app -r 'echo "base64:", base64_encode(random_bytes(32)), PHP_EOL;'
 ```
 
-A commit SHA or release tag alone does not prove that image contents cannot be replaced. Production should enable immutable tag enforcement in the image registry; if the registry cannot enforce it, read and verify the actual image digest before every `docker compose up -d`.
+The release manifest is generated only after the exact source commit passes the full CI and both image builds. It records the source SHA, CI run, both digests and frontend build addresses. Run `./verify-config.sh`, verify that both images can be pulled, retain the previous manifest, then run `docker compose pull && docker compose up -d`.
 
 ### 3.1 Existing databases and upgrades
 
@@ -161,7 +162,7 @@ vim .env            # 填写四个地址、APP_KEY、密码等
 # 拉取 CI 推送的镜像并启动（推荐）
 docker compose pull && docker compose up -d
 # 或本地直接构建（无镜像仓库时）
-docker compose up -d --build
+docker compose up -d
 ```
 
 Before production startup, set the `APP_KEY` saved with the matching database backup in `.env`. On first startup (empty database) `install_db.py` runs automatically: it imports the schema baseline, runs incremental migrations, writes the default configuration, and creates the administrator `cerbo`. In non-production, an empty install state may generate `APP_KEY` once and persist it in the `app-storage` volume; existing data with a missing key makes entrypoint exit.
@@ -335,11 +336,12 @@ docker compose ps
 
 ### 8.2 Rollback
 
-Re-launch with an old image tag:
+Restore both image digests from the previous release manifest. A rollback must not re-enable unapproved API access or unauthenticated payment queries:
 
 ```bash
 cd deploy/docker
-sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=<上一版本或 sha-xxx>/' .env
+# 将 .env 中两个 digest 恢复为上一份发布清单的值，保留当前清单供排查。
+./verify-config.sh
 docker compose pull && docker compose up -d
 ```
 

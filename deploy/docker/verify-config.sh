@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 只校验部署所需的不可变镜像标签，不读取或打印其它 .env 密钥。
-image_tag="${IMAGE_TAG:-}"
-if [[ -z "$image_tag" && -f .env ]]; then
-  image_tag="$(awk -F= '$1 == "IMAGE_TAG" { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }' .env)"
-fi
-
-if [[ ! "$image_tag" =~ ^sha-[0-9a-fA-F]{7,64}$ ]]; then
-  echo 'IMAGE_TAG 必须是不可变 sha-<commit> 标签（7-64 位十六进制）' >&2
-  exit 1
-fi
-
-echo 'Docker deployment image tag policy passed.'
+# 只读取两个非秘密镜像摘要，不执行或打印 .env 中其他配置。
+for name in BACKEND_IMAGE_DIGEST FRONTENDS_IMAGE_DIGEST; do
+  value="${!name:-}"
+  if [[ -z "$value" && -f .env ]]; then
+    value="$(awk -F= -v key="$name" '$1 == key {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' .env)"
+  fi
+  if [[ ! "$value" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "$name 必须是发布清单中的 sha256:<64 位十六进制> 摘要" >&2
+    exit 1
+  fi
+done
+echo '双镜像 digest 配置校验通过；仍须拉取并核验实际产物。'

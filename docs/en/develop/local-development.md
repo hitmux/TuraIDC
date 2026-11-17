@@ -1,6 +1,6 @@
 ---
 source: develop/local-development.md
-sourceHash: 5007427a2f90628d183db4330d00d80cc6bae8a00138e5776971808ac531f5b9
+sourceHash: 00b81c5067122087b5fac9cd387c1039fb9f75d801ee7cf44f4829e94a69b78b
 translatedAt: 2026-10-26
 ---
 
@@ -131,7 +131,7 @@ python backend/scripts/migrate_legacy_dump.py --dump "你的dump文件.sql" --dr
 python backend/scripts/migrate_legacy_dump.py --dump "你的dump文件.sql"
 ```
 
-Before running them, confirm the target database, the backup, and `.env`.
+Before running them, confirm the target database, the backup, and `.env`. Initial setup requires `INSTALL_ADMIN_PASSWORD` through `.env` or a controlled environment. An empty value blocks initialization in every environment; the script never generates and prints an administrator password to logs.
 
 ## Related Documentation
 

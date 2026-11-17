@@ -8,6 +8,7 @@ use App\Models\AdminUser;
 use App\Models\Role;
 use App\Services\Admin\Rbac\BuiltinAdminRoleService;
 use App\Support\EnvironmentRequirements;
+use App\Support\PrivateFileWriter;
 use Database\Seeders\SettingsSeeder;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -528,11 +529,10 @@ class InstallService
         }
 
         $envPath = base_path('.env');
-        if (file_put_contents($envPath, implode(PHP_EOL, $lines).PHP_EOL) === false) {
-            throw new InstallException('写入 .env 失败，请检查 backend 目录权限');
-        }
-        if (! chmod($envPath, 0600)) {
-            throw new InstallException('.env 权限收紧失败，请检查 backend 目录权限');
+        try {
+            PrivateFileWriter::write($envPath, implode(PHP_EOL, $lines).PHP_EOL);
+        } catch (RuntimeException $exception) {
+            throw new InstallException('写入私有 .env 失败，请检查 backend 目录权限');
         }
     }
 
@@ -584,11 +584,10 @@ class InstallService
             ? preg_replace('/^APP_KEY=.*$/m', 'APP_KEY='.$key, $content)
             : $content.PHP_EOL.'APP_KEY='.$key.PHP_EOL;
 
-        if (file_put_contents($envPath, (string) $updated) === false) {
-            throw new InstallException('写入 APP_KEY 失败');
-        }
-        if (! chmod($envPath, 0600)) {
-            throw new InstallException('.env 权限收紧失败，请检查 backend 目录权限');
+        try {
+            PrivateFileWriter::write($envPath, (string) $updated);
+        } catch (RuntimeException $exception) {
+            throw new InstallException('写入私有 APP_KEY 失败');
         }
 
         return $key;

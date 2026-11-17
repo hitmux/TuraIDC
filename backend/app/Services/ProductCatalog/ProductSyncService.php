@@ -1011,16 +1011,6 @@ class ProductSyncService
                     continue;
                 }
 
-                if ($remoteStock === (int) ($product->stock ?? 0)) {
-                    // 值没变也要盖同步时间戳，否则该商品会永远排在轮转队首，
-                    // 把后面的商品饿死。
-                    $this->touchStockSyncedAt($product);
-                    $this->recordProductStockSnapshot($product, $supplier, $supplierProductId, $remoteStock);
-                    $summary['skipped_products']++;
-
-                    continue;
-                }
-
                 $this->persistProductWithStructuredSync($product, [
                     'stock' => $remoteStock,
                 ]);
@@ -1342,10 +1332,8 @@ class ProductSyncService
                     true
                 );
 
-                // 回写的是上游原始值，不是上面那份已扣过在途预留的净值：
-                // 净值落库会把预留重复扣一次（预留在 products.stock 的 decrement 和
-                // queryOpenStockReservations 里已经各算过一遍），下一轮定时同步又会按
-                // 上游值纠回来，products.stock 会在两个口径之间来回跳。
+                // products.stock 保存可售净值；绑定快照与缓存保存上游原始观测值。
+                // 写入时重新锁商品并查询在途预留，避免旧模型覆盖并发预扣。
                 if ($allowSnapshotWrite && $product instanceof Product) {
                     $this->persistSyncedStock($product, $remoteStock);
                 }
@@ -1463,24 +1451,18 @@ class ProductSyncService
         }
 
         $productId = (int) $product->id;
-        $currentStock = (int) ($product->stock ?? -1);
-        $changed = $currentStock !== $remoteStock;
-
-        DB::afterCommit(function () use ($productId, $remoteStock, $changed): void {
-            try {
-                $payload = ['stock_synced_at' => now()];
-                if ($changed) {
-                    $payload['stock'] = $remoteStock;
+        DB::afterCommit(function () use ($productId, $remoteStock): void {
+            DB::transaction(function () use ($productId, $remoteStock): void {
+                $locked = Product::query()->lockForUpdate()->find($productId);
+                if (! $locked instanceof Product) {
+                    return;
                 }
-
-                DB::table('products')->where('id', $productId)->update($payload);
-            } catch (\Throwable $exception) {
-                // 回写是旁路优化，失败不能影响下单或页面渲染
-                Log::warning('[商品库存] 回写上游库存失败', [
-                    'product_id' => $productId,
-                    'message' => $exception->getMessage(),
-                ]);
-            }
+                $reserved = $this->queryOpenStockReservations([$productId]);
+                $locked->forceFill([
+                    'stock' => $this->resolveLiveStockValue((int) $locked->stock, $remoteStock, (int) ($reserved[$productId] ?? 0), true),
+                    'stock_synced_at' => now(),
+                ])->saveQuietly();
+            });
         });
     }
 
@@ -2764,8 +2746,13 @@ class ProductSyncService
         $bindingPayload = $this->extractUpstreamBindingPayload($payload);
         unset($payload['upstream_binding']);
 
-        Product::withoutEvents(function () use ($product, $payload): void {
-            $product->fill($payload)->save();
+        DB::transaction(function () use ($product, $payload): void {
+            $locked = Product::withTrashed()->lockForUpdate()->findOrFail($product->id);
+            if (array_key_exists('stock', $payload)) {
+                $reserved = $this->queryOpenStockReservations([(int) $product->id]);
+                $payload['stock'] = $this->resolveLiveStockValue((int) $locked->stock, (int) $payload['stock'], (int) ($reserved[$product->id] ?? 0), true);
+            }
+            Product::withoutEvents(fn () => $locked->fill($payload)->save());
         });
 
         if ($product->trashed()) {

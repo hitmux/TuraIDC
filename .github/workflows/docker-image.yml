@@ -17,7 +17,7 @@
 #   （CLIENT_SESSION_COOKIE_DOMAIN 跨子域共享登录态时再配，未配置则传空）
 #   未配 Variables 时回落读取同名 Secrets；两者都没配则前端构建失败，以提示你补全。
 #   注意：不想用 CI 也可本地构建——deploy/docker/.env 直接提供这些值，
-#   运行 docker compose up -d --build 即可，GitHub 侧无需任何配置。
+#   本地自行构建并推送后，把两个不可变 digest 填入 .env，再运行 docker compose up -d。
 # ============================================================================
 name: Docker Image Build & Push
 
@@ -74,7 +74,7 @@ jobs:
           # 核心文件：会被编译进前后端镜像的内容——后端代码、前端三端、
           # 共享层、镜像构建定义（deploy/ 含 Dockerfile）、根构建清单、
           # 被前端镜像 COPY 的根公共静态资产（theme.css / logo.png / favicon.png）
-          CORE_PATTERN='^(backend/|frontend-admin-v3/|frontend-user-v3-www/|frontend-user-v4-console/|shared/|deploy/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$|theme\.css$|logo\.png$|favicon\.png$)'
+          CORE_PATTERN='^(.github/workflows/(ci|docker-image)\.yml$|backend/|frontend-admin-v3/|frontend-user-v3-www/|frontend-user-v4-console/|shared/|deploy/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$|theme\.css$|logo\.png$|favicon\.png$)'
 
           if echo "$CHANGED" | grep -Eq "$CORE_PATTERN"; then
             echo "检测到核心文件变更，执行镜像构建"
@@ -84,11 +84,21 @@ jobs:
             echo "should_build=false" >> "$GITHUB_OUTPUT"
           fi
 
-  backend:
-    name: Build & push turaidc-app
+  ci:
+    name: 同提交完整 CI 门禁
     needs: changes
     if: needs.changes.outputs.should_build == 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  backend:
+    name: Build & push turaidc-app
+    needs: [changes, ci]
+    if: needs.changes.outputs.should_build == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -122,12 +132,8 @@ jobs:
             type=sha
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Validate immutable deployment tag
-        env:
-          IMAGE_TAG: sha-${{ github.sha }}
-        run: ./deploy/docker/verify-config.sh
-
       - name: Build and push
+        id: build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
@@ -148,9 +154,11 @@ jobs:
 
   frontends:
     name: Build & push turaidc-frontends
-    needs: changes
+    needs: [changes, ci]
     if: needs.changes.outputs.should_build == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -186,12 +194,8 @@ jobs:
             type=sha
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Validate immutable deployment tag
-        env:
-          IMAGE_TAG: sha-${{ github.sha }}
-        run: ./deploy/docker/verify-config.sh
-
       - name: Build and push
+        id: build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
@@ -215,3 +219,43 @@ jobs:
           echo "## 前端镜像已推送（三端合一）" >> "$GITHUB_STEP_SUMMARY"
           echo "- ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/turaidc-frontends" >> "$GITHUB_STEP_SUMMARY"
           echo "- Tags: ${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
+
+  release-manifest:
+    name: 发布双镜像摘要清单
+    needs: [ci, backend, frontends]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 写入精确提交及镜像摘要
+        env:
+          BACKEND_DIGEST: ${{ needs.backend.outputs.digest }}
+          FRONTENDS_DIGEST: ${{ needs.frontends.outputs.digest }}
+          SOURCE_SHA: ${{ github.sha }}
+          CI_RUN: ${{ github.run_id }}
+          IMAGE_OWNER: ${{ github.repository_owner }}
+          APP_URL: ${{ vars.APP_URL || secrets.APP_URL }}
+          FRONTEND_URL: ${{ vars.FRONTEND_URL || secrets.FRONTEND_URL }}
+          CLIENT_CONSOLE_URL: ${{ vars.CLIENT_CONSOLE_URL || secrets.CLIENT_CONSOLE_URL }}
+          ADMIN_URL: ${{ vars.ADMIN_URL || secrets.ADMIN_URL }}
+          CLIENT_SESSION_COOKIE_DOMAIN: ${{ vars.CLIENT_SESSION_COOKIE_DOMAIN || secrets.CLIENT_SESSION_COOKIE_DOMAIN }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, re
+          from pathlib import Path
+          for key in ('BACKEND_DIGEST', 'FRONTENDS_DIGEST'):
+              if not re.fullmatch(r'sha256:[0-9a-f]{64}', os.environ[key]):
+                  raise SystemExit('缺少合法镜像摘要')
+          owner = os.environ['IMAGE_OWNER'].lower()
+          manifest = {
+              'source_sha': os.environ['SOURCE_SHA'], 'ci_run': os.environ['CI_RUN'],
+              'backend': f"ghcr.io/{owner}/turaidc-app@{os.environ['BACKEND_DIGEST']}",
+              'frontends': f"ghcr.io/{owner}/turaidc-frontends@{os.environ['FRONTENDS_DIGEST']}",
+              'frontend_config': {key: os.environ[key] for key in ('APP_URL', 'FRONTEND_URL', 'CLIENT_CONSOLE_URL', 'ADMIN_URL', 'CLIENT_SESSION_COOKIE_DOMAIN')},
+          }
+          Path('release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          PYTHON
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-manifest-${{ github.sha }}
+          path: release-manifest.json

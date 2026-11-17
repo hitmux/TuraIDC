@@ -11,6 +11,7 @@ use App\Models\TicketReplyDelivery;
 use App\Models\TicketUpstreamBinding;
 use App\Services\Notification\UserNotificationService;
 use App\Services\Upstream\ProviderKey;
+use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use App\Support\TextSanitizer;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -67,6 +68,7 @@ final class TicketUpstreamCallbackService
                 ->exists();
         throw_if(! $supplierEnabled, new BusinessException('上游供应商已停用', 42200));
 
+        $v2 = ZjmfSyncSignature::isV2($payload);
         $eventId = trim((string) ($payload['event_id'] ?? ''));
         if ($eventId === '' && $legacy) {
             $replyId = trim((string) ($payload['rid'] ?? ''));
@@ -85,6 +87,16 @@ final class TicketUpstreamCallbackService
             ]));
         }
 
+        if ($v2) {
+            // 绑定隔离事件命名空间，防止不同供应商的 event_id 相撞。
+            $eventId = hash('sha256', $binding->id.'|'.$eventId);
+        }
+        $nonceKey = $v2 ? hash('sha256', $binding->id.'|'.strtolower((string) $payload['nonce'])) : null;
+        $payloadHash = hash('sha256', ZjmfSyncSignature::canonicalPayload($payload));
+        $eventPayload = $payload;
+        unset($eventPayload['signature'], $eventPayload['token'], $eventPayload['timestamp'], $eventPayload['nonce'], $eventPayload['rand_str']);
+        $eventHash = hash('sha256', ZjmfSyncSignature::canonicalPayload($eventPayload));
+
         $duplicate = false;
         $replyId = null;
         // 附件校验/归一化到 TicketReply::create() 落库（事务提交）期间，持有按文件名共享的缓存锁，
@@ -94,8 +106,24 @@ final class TicketUpstreamCallbackService
         // 锁 TTL 仅作防死锁兜底（60s 远大于回调事务耗时），一致性边界是事务提交后的显式释放而非 TTL。
         $locks = $this->acquireInboundAttachmentLocks($rawAttachments);
         try {
-            DB::transaction(function () use ($binding, $payload, $content, $eventId, $rawAttachments, &$duplicate, &$replyId): void {
+            DB::transaction(function () use ($binding, $payload, $content, $eventId, $rawAttachments, $nonceKey, $payloadHash, $eventHash, &$duplicate, &$replyId): void {
                 $binding = TicketUpstreamBinding::query()->lockForUpdate()->findOrFail($binding->id);
+                if ($nonceKey !== null) {
+                    $receipt = DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->first();
+                    if ($receipt !== null) {
+                        throw_unless(hash_equals($receipt->payload_hash, $payloadHash), new BusinessException('回调 nonce 已用于不同载荷', 40100));
+                        $duplicate = true;
+                        $replyId = (int) $receipt->reply_id;
+
+                        return;
+                    }
+                    $event = DB::table('ticket_callback_receipts')->where('event_key', $eventId)->first();
+                    throw_if($event !== null && ! hash_equals($event->event_hash, $eventHash), new BusinessException('回调事件与原载荷不一致', 40100));
+                    DB::table('ticket_callback_receipts')->insert([
+                        'binding_id' => $binding->id, 'nonce_key' => $nonceKey, 'payload_hash' => $payloadHash,
+                        'event_key' => $eventId, 'event_hash' => $eventHash, 'created_at' => now(),
+                    ]);
+                }
                 $existing = TicketReplyDelivery::query()
                     ->where('direction', TicketDeliveryService::DIRECTION_INBOUND)
                     ->where('remote_event_id', $eventId)
@@ -104,6 +132,9 @@ final class TicketUpstreamCallbackService
                 if ($existing !== null) {
                     $duplicate = true;
                     $replyId = (int) $existing->ticket_reply_id;
+                    if ($nonceKey !== null) {
+                        DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->update(['reply_id' => $replyId]);
+                    }
 
                     return;
                 }
@@ -131,6 +162,9 @@ final class TicketUpstreamCallbackService
                 ]);
                 $ticket->update(['status' => TicketService::STATUS_STAFF_REPLY]);
                 $replyId = (int) $reply->id;
+                if ($nonceKey !== null) {
+                    DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->update(['reply_id' => $replyId]);
+                }
             });
         } finally {
             $this->releaseInboundAttachmentLocks($locks);
@@ -250,6 +284,11 @@ final class TicketUpstreamCallbackService
         throw_if($provided === '', new BusinessException('上游回调签名不能为空', 40100));
 
         $secret = $this->legacyToken($binding);
+        if (ZjmfSyncSignature::isV2($payload)) {
+            throw_unless(ZjmfSyncSignature::verifyV2($payload, $secret), new BusinessException('上游回调签名无效', 40100));
+
+            return;
+        }
         if ($legacy) {
             throw_if($secret === '', new BusinessException('上游回调 token 未配置', 40100));
             $signed = [

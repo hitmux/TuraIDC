@@ -3704,8 +3704,7 @@
       "fieldMin": "{label}不能小于 {min}",
       "fieldMax": "{label}不能大于 {max}",
       "fieldPattern": "{label}格式不正确",
-      "defaultTitle": "设置",
-      "productDescriptionSync": "商品描述同步"
+      "defaultTitle": "设置"
     }
   },
   "system": {
@@ -5532,6 +5531,33 @@
       "noManagePermission": "没有商品策略的修改权限",
       "windowHoursRequired": "请填写时间窗口",
       "windowHoursInvalid": "时间窗口必须大于 0"
+    }
+  },
+  "apiAccess": {
+    "reviewTitle": "API 接入审批",
+    "applyTitle": "API 接入申请",
+    "statusLabel": "审批状态：",
+    "reasonLabel": "申请用途：",
+    "emptyReason": "未填写",
+    "refresh": "刷新状态",
+    "approve": "批准 API 接入",
+    "reject": "拒绝 API 申请",
+    "revoke": "撤销 API 接入",
+    "purpose": "API 申请用途",
+    "purposePlaceholder": "请说明 API 对接用途",
+    "submit": "提交 API 申请",
+    "description": "外部系统对接须经管理员批准；普通登录与站内功能可正常使用。",
+    "loadFailed": "加载 API 审批状态失败，请重试",
+    "reviewSuccess": "API 审批状态已更新",
+    "reviewFailed": "API 审批失败，请刷新状态后重试",
+    "applySuccess": "API 申请已提交",
+    "applyFailed": "提交 API 申请失败，请重试",
+    "status": {
+      "none": "未申请",
+      "pending": "待审核",
+      "approved": "已批准",
+      "rejected": "已拒绝",
+      "revoked": "已撤销"
     }
   }
 }

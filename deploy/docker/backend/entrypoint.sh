@@ -8,6 +8,7 @@
 #   5. 交给非 root Supervisor 拉起 php-fpm / nginx / scheduler / vnc:relay
 # ============================================================================
 set -euo pipefail
+umask 077
 
 log() { echo "[entrypoint] $*"; }
 
@@ -27,6 +28,13 @@ fi
 # 不能把密钥只写进 /var/www/backend/.env，否则容器重建后会生成新钥匙。
 APP_KEY_FILE="$BACKEND_DIR/storage/app/app.key"
 mkdir -p "$(dirname "$APP_KEY_FILE")"
+if [[ -L "$APP_KEY_FILE" ]] || [[ -e "$APP_KEY_FILE" && ! -f "$APP_KEY_FILE" ]] || [[ "$(realpath -e "$(dirname "$APP_KEY_FILE")")" != "$(dirname "$APP_KEY_FILE")" ]]; then
+  log '错误：持久化密钥路径必须是可信真实目录中的普通文件。'
+  exit 1
+fi
+if [[ -f "$APP_KEY_FILE" ]]; then
+  chmod 600 "$APP_KEY_FILE"
+fi
 if [ "$APP_ENV_VAL" != "production" ] && [ -z "$APP_KEY_VAL" ] && [ -s "$APP_KEY_FILE" ]; then
   # 旧版持久化文件按 APP_KEY=base64:... 写入；读取时兼容该前缀。
   APP_KEY_VAL="$(head -n 1 "$APP_KEY_FILE")"
@@ -96,7 +104,13 @@ for chk_var in "INSTALL_ADMIN_PASSWORD:$INSTALL_ADMIN_PASSWORD_VAL" \
 done
 unset INSTALL_ADMIN_PASSWORD_VAL DB_PASSWORD_VAL DB_ROOT_PASSWORD_VAL
 
-: > .env
+if [[ -L .env ]] || [[ -L "$APP_KEY_FILE" ]] || [[ "$(realpath -e "$(dirname "$APP_KEY_FILE")")" != "$(dirname "$APP_KEY_FILE")" ]]; then
+  log '错误：配置路径不允许包含符号链接。'
+  exit 1
+fi
+ENV_TMP_FILE="$(mktemp "$BACKEND_DIR/.env.XXXXXXXX")"
+KEY_TMP_FILE=''
+trap 'rm -f -- "$ENV_TMP_FILE"; if [[ -n "$KEY_TMP_FILE" ]]; then rm -f -- "$KEY_TMP_FILE"; fi' EXIT
 # 空值兜底：这些键若容器环境未提供，显式给默认值，避免"写空覆盖 Laravel 默认"。
 # 下面的 for 循环对未设置的键会写出 KEY=""，而 phpdotenv 把"存在但为空"视为有值，
 # env('KEY', '默认值') 因此返回空串而非默认值——即写空会静默覆盖掉 Laravel 的默认。
@@ -116,7 +130,7 @@ export TURAIDC_PROVISION_QUEUES="${TURAIDC_PROVISION_QUEUES:-provision}"
 export TURAIDC_SCHEDULE_QUEUE="${TURAIDC_SCHEDULE_QUEUE:-automation}"
 # APP_KEY 不走引号模板：Laravel 读取 base64:... 时必须保留原值，单独写裸值。
 for var in \
-  APP_NAME APP_ENV APP_DEBUG \
+  APP_NAME APP_ENV APP_DEBUG LOG_FINGERPRINT_KEY LOG_FINGERPRINT_KEY_ID \
   APP_URL FRONTEND_URL CLIENT_CONSOLE_URL ADMIN_URL CLIENT_SESSION_COOKIE_DOMAIN \
   SESSION_SECURE_COOKIE INSTALL_ADMIN_PASSWORD \
   DB_DATABASE DB_USERNAME DB_PASSWORD \
@@ -125,11 +139,11 @@ for var in \
   TURAIDC_PROVISION_QUEUES TURAIDC_BUSINESS_QUEUES TURAIDC_SCHEDULE_QUEUE \
   SENTRY_LARAVEL_DSN MAIL_MAILER MAIL_FROM_ADDRESS; do
   val="$(printenv "$var" || true)"
-  printf '%s="%s"\n' "$var" "$val" >> .env
+  printf '%s="%s"\n' "$var" "$val" >> "$ENV_TMP_FILE"
 done
 
 # APP_KEY 裸值写入（不用引号）
-printf 'APP_KEY=%s\n' "$APP_KEY_VAL" >> .env
+printf 'APP_KEY=%s\n' "$APP_KEY_VAL" >> "$ENV_TMP_FILE"
 
 # 数据库与 Redis 指向：优先保留编排注入的值（远程模式为远程地址与端口），
 # 未提供时回落到 compose 网络服务名与默认端口（本地容器模式）。
@@ -159,10 +173,11 @@ printf '%s\n' \
   "REDIS_HOST=\"$REDIS_HOST\"" \
   "REDIS_PORT=\"$REDIS_PORT\"" \
   'DB_TIMEZONE="+08:00"' \
-  >> .env
+  >> "$ENV_TMP_FILE"
 
-chmod 600 .env
-chown www-data:www-data .env
+chmod 600 "$ENV_TMP_FILE"
+chown www-data:www-data "$ENV_TMP_FILE"
+mv -T -- "$ENV_TMP_FILE" .env
 
 # ---------------------------------------------------------------------------
 # 2. 等待 MySQL 就绪
@@ -202,11 +217,20 @@ if [ -z "$(grep '^APP_KEY=' .env | cut -d'=' -f2-)" ]; then
 
   log "非生产空库安装态 APP_KEY 为空，生成并持久化一次..."
   APP_KEY_VAL="base64:$(openssl rand -base64 32 | tr -d '\n')"
-  printf 'APP_KEY=%s\n' "$APP_KEY_VAL" > "$APP_KEY_FILE"
-  chmod 600 "$APP_KEY_FILE"
+  KEY_TMP_FILE="$(mktemp "$(dirname "$APP_KEY_FILE")/.app.key.XXXXXXXX")"
+  printf 'APP_KEY=%s\n' "$APP_KEY_VAL" > "$KEY_TMP_FILE"
+  chmod 600 "$KEY_TMP_FILE"
+  chown www-data:www-data "$KEY_TMP_FILE"
+  # 不覆盖任何并发创建的持久化密钥。
+  ln -T -- "$KEY_TMP_FILE" "$APP_KEY_FILE"
+  rm -f -- "$KEY_TMP_FILE"
+  KEY_TMP_FILE=''
   sed -i "s|^APP_KEY=.*$|APP_KEY=$APP_KEY_VAL|" .env
   chmod 600 .env
 fi
+
+# 容器可能显式传入空 APP_KEY；子进程环境优先于 .env，必须同步已恢复/生成的实际值。
+export APP_KEY="$APP_KEY_VAL"
 
 # ---------------------------------------------------------------------------
 # 4. 建目录、权限、storage 软链
@@ -254,10 +278,10 @@ chown -R www-data:www-data storage bootstrap/cache
 # 注意：routes/ 含闭包路由，route:cache 会失败，只做 config:cache
 # ---------------------------------------------------------------------------
 log "生成 config 缓存"
-php artisan config:cache || log "警告：config:cache 失败，继续启动（不影响可用性）"
+/usr/sbin/gosu www-data /usr/local/bin/php artisan config:cache
 
 # ---------------------------------------------------------------------------
 # 8. 交给 Supervisor
 # ---------------------------------------------------------------------------
 log "启动非 root Supervisor（php-fpm / nginx / scheduler / vnc:relay）"
-exec /usr/bin/gosu www-data /usr/bin/supervisord -n -c /etc/supervisor/supervisord-rootless.conf
+exec /usr/sbin/gosu www-data /usr/bin/supervisord -n -c /etc/supervisor/supervisord-rootless.conf

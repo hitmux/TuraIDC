@@ -21,7 +21,10 @@ use App\Models\TicketUpstreamBinding;
 use App\Models\User;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
 use App\Services\Upstream\ProviderKey;
+use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use App\Support\AdminPermissions;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
@@ -47,6 +50,41 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
             }
         }
         parent::tearDown();
+    }
+
+    public function test_v2_on_legacy_url_is_persistent_idempotent_and_rejects_nonce_rebinding(): void
+    {
+        config(['zjmf_upstream.allow_inbound_legacy_sync_signatures' => false]);
+        [$ticket, $serviceId] = $this->createBindingFixture();
+        $payload = ['id' => (string) $serviceId, 'tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
+            'event_id' => 'event-'.$this->suffix(), 'content' => '完整载荷签名回复'];
+        $token = TicketUpstreamCallbackToken::forServiceId($serviceId);
+        $payload = array_merge($payload, ZjmfSyncSignature::signV2($payload, $token));
+        $first = $this->postJson('/api/ticket_reply/sync', $payload)->assertOk()->assertJsonPath('status', 200);
+        $replyId = $first->json('data.reply_id');
+        Cache::flush();
+        $this->postJson('/api/ticket_reply/sync', $payload)->assertOk()->assertJsonPath('status', 200)
+            ->assertJsonPath('data.duplicate', true)->assertJsonPath('data.reply_id', $replyId);
+        $payload['content'] = '不同内容';
+        $payload['signature'] = strtoupper(hash_hmac('sha256', ZjmfSyncSignature::canonicalPayload($payload), $token));
+        $this->postJson('/api/ticket_reply/sync', $payload)->assertOk()->assertJsonPath('status', 400);
+        $this->assertSame(1, TicketReply::query()->where('ticket_id', $ticket->id)->count());
+    }
+
+    public function test_v2_transaction_failure_does_not_consume_nonce(): void
+    {
+        [$ticket, $serviceId] = $this->createBindingFixture();
+        $filename = 'retry-'.$this->suffix().'.png';
+        $payload = ['id' => (string) $serviceId, 'tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
+            'event_id' => 'retry-'.$this->suffix(), 'content' => '失败后重试', 'attachment' => [['savename' => $filename]]];
+        $payload = array_merge($payload, ZjmfSyncSignature::signV2($payload, TicketUpstreamCallbackToken::forServiceId($serviceId)));
+        $this->postJson('/api/ticket_reply/sync', $payload)->assertOk()->assertJsonPath('status', 400);
+        $this->assertSame(0, DB::table('ticket_callback_receipts')->where('binding_id', $ticket->upstreamBinding->id)->count());
+        $file = storage_path('app/private/tickets/upstream/'.$filename);
+        File::ensureDirectoryExists(dirname($file));
+        File::put($file, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII='));
+        $this->paths[] = $file;
+        $this->postJson('/api/ticket_reply/sync', $payload)->assertOk()->assertJsonPath('status', 200);
     }
 
     public function test_upstream_callback_local_attachment_is_visible_in_client_replies(): void

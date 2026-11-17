@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/docker-1panel.md
-sourceHash: ff30cfb8f53b5280e9a799a5909cc7364b38c8ae1cdd4513b1bff26590fe0f48
+sourceHash: 09b456bd29bd7933f92db9aa39f2a5f56e98e9ebc84ca3e267dd2150c74baa16
 generated: zh-tw
 ---
 
@@ -56,41 +56,42 @@ cp .env.example .env
 vim .env
 ```
 
-| 配置項                                                             | 必填 | 說明                                                                                                                                                                                                                              |
-| ------------------------------------------------------------------ | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | 是   | 四個公開地址，互不相同、同一協議、無路徑；`https://api.example.com` 形式                                                                                                                                                          |
-| `CLIENT_SESSION_COOKIE_DOMAIN`                                     | 否   | 官網/控制台跨子域共享登入態時填父域如 `.example.com`；單域留空                                                                                                                                                                    |
-| `REGISTRY` / `IMAGE_NAMESPACE` / `IMAGE_TAG`                       | 否   | 映象倉庫地址；Compose 當前按 `:${IMAGE_TAG}` 拼接映象名。提交 SHA 或版本 tag 只是標籤，本身不保證不可變；生產必須用倉庫策略強制標籤不可變，或每次部署校驗實際映象 digest。不要把完整 digest 填進 `IMAGE_TAG`，也不要使用 `latest` |
-| `APP_KEY`                                                          | 是   | 生產部署必須顯式填寫並持久化儲存。僅首次部署的空庫可按下方命令從 app 映象生成 `base64:...` 值；已有資料庫或升級舊版本必須繼續使用原金鑰，不得生成新金鑰。容器重建不會隨機換鑰，缺失時 entrypoint 直接退出                         |
-| `INSTALL_ADMIN_PASSWORD`                                           | 是   | 首次初始化預設管理員 `cerbo` 的密碼，至少 12 位強密碼，僅空庫首次生效                                                                                                                                                             |
-| `SESSION_SECURE_COOKIE`                                            | 是   | HTTPS 環境 `true`，純 HTTP 環境 `false`                                                                                                                                                                                           |
-| `DB_HOST` / `DB_PORT`                                              | 否   | 資料庫來源：留空使用編排內 mysql 容器（預設）；填寫遠端地址則本地 mysql 不拉取不啟動，app 直連遠端庫，埠預設 3306                                                                                                               |
-| `DB_DATABASE` / `DB_USERNAME` / `DB_PASSWORD` / `DB_ROOT_PASSWORD` | 是   | 資料庫名與賬號；同時用於 mysql 容器和 app 容器（遠端模式仍需填寫供 app 連線）                                                                                                                                                     |
-| `REDIS_HOST` / `REDIS_PORT`                                        | 否   | Redis 來源：留空使用編排內 redis 容器（預設）；填寫遠端地址則本地 redis 不拉取不啟動，app 直連遠端，埠預設 6379                                                                                                                 |
-| `REDIS_PASSWORD`                                                   | 否   | Redis 密碼；預設空。公網切勿放行 6379；遠端模式必須與遠端例項一致                                                                                                                                                                 |
-| `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS`                      | 否   | 宿主機繫結地址，預設均為 `127.0.0.1`；生產環境保持本機監聽，由 Nginx/1Panel 反代對外提供服務                                                                                                                                    |
-| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | 否   | 宿主機對映埠，必須填寫純數字，預設分別為 8080/8081/8082/8083；繫結地址由上面的 `*_BIND_ADDRESS` 單獨控制                                                                                                                        |
-| `CACHE_STORE` / `QUEUE_CONNECTION` / `SESSION_DRIVER`              | 否   | 與現網口徑一致：redis / database / file，一般不用改                                                                                                                                                                               |
-| `SENTRY_LARAVEL_DSN`                                               | 否   | Sentry DSN，留空關閉                                                                                                                                                                                                              |
-| `MAIL_FROM_ADDRESS`                                                | 否   | 預設發件人；SMTP 憑據由管理端"郵件外掛"配置                                                                                                                                                                                       |
-| `SEO_SITE_URL`                                                     | 否   | 官網公開地址，用於 canonical / sitemap / JSON-LD；預設取 `APP_URL`，多域名部署時建議顯式填官網域名                                                                                                                                |
-| `SEO_FRONTEND_SHELL_URL`                                           | 否   | 官網 index.html 模板地址，預設 `http://frontends:8081/index.html`（compose 內部網路，一般無需配置）                                                                                                                               |
-| `SEO_SHELL_CACHE_TTL` / `SEO_CACHE_TTL`                            | 否   | shell 模板 / 頁面渲染結果快取秒數，預設 600 / 300；前端重新構建後最長延遲對應時長才生效                                                                                                                                           |
+| 配置項                                                             | 必填 | 說明                                                                                                                                                                                                      |
+| ------------------------------------------------------------------ | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | 是   | 四個公開地址，互不相同、同一協議、無路徑；`https://api.example.com` 形式                                                                                                                                  |
+| `CLIENT_SESSION_COOKIE_DOMAIN`                                     | 否   | 官網/控制台跨子域共享登入態時填父域如 `.example.com`；單域留空                                                                                                                                            |
+| `REGISTRY` / `IMAGE_NAMESPACE`                                     | 否   | 映象倉庫與名稱空間。                                                                                                                                                                                      |
+| `BACKEND_IMAGE_DIGEST` / `FRONTENDS_IMAGE_DIGEST`                  | 是   | 從同一份成功釋出清單複製兩個 `sha256:<64 位十六进制>` 摘要；Compose 按 digest 拉取，不接受僅有 tag。                                                                                                      |
+| `APP_KEY`                                                          | 是   | 生產部署必須顯式填寫並持久化儲存。僅首次部署的空庫可按下方命令從 app 映象生成 `base64:...` 值；已有資料庫或升級舊版本必須繼續使用原金鑰，不得生成新金鑰。容器重建不會隨機換鑰，缺失時 entrypoint 直接退出 |
+| `INSTALL_ADMIN_PASSWORD`                                           | 是   | 首次初始化預設管理員 `cerbo` 的密碼，至少 12 位強密碼，僅空庫首次生效                                                                                                                                     |
+| `SESSION_SECURE_COOKIE`                                            | 是   | HTTPS 環境 `true`，純 HTTP 環境 `false`                                                                                                                                                                   |
+| `DB_HOST` / `DB_PORT`                                              | 否   | 資料庫來源：留空使用編排內 mysql 容器（預設）；填寫遠端地址則本地 mysql 不拉取不啟動，app 直連遠端庫，埠預設 3306                                                                                       |
+| `DB_DATABASE` / `DB_USERNAME` / `DB_PASSWORD` / `DB_ROOT_PASSWORD` | 是   | 資料庫名與賬號；同時用於 mysql 容器和 app 容器（遠端模式仍需填寫供 app 連線）                                                                                                                             |
+| `REDIS_HOST` / `REDIS_PORT`                                        | 否   | Redis 來源：留空使用編排內 redis 容器（預設）；填寫遠端地址則本地 redis 不拉取不啟動，app 直連遠端，埠預設 6379                                                                                         |
+| `REDIS_PASSWORD`                                                   | 否   | Redis 密碼；預設空。公網切勿放行 6379；遠端模式必須與遠端例項一致                                                                                                                                         |
+| `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS`                       | 否   | 宿主機繫結地址，預設均為 `127.0.0.1`；生產環境保持本機監聽，由 Nginx/1Panel 反代對外提供服務                                                                                                              |
+| `API_PORT` / `WWW_PORT` / `CONSOLE_PORT` / `ADMIN_PORT`            | 否   | 宿主機對映埠，必須填寫純數字，預設分別為 8080/8081/8082/8083；繫結地址由上面的 `*_BIND_ADDRESS` 單獨控制                                                                                                |
+| `CACHE_STORE` / `QUEUE_CONNECTION` / `SESSION_DRIVER`              | 否   | 與現網口徑一致：redis / database / file，一般不用改                                                                                                                                                       |
+| `SENTRY_LARAVEL_DSN`                                               | 否   | Sentry DSN，留空關閉                                                                                                                                                                                      |
+| `MAIL_FROM_ADDRESS`                                                | 否   | 預設發件人；SMTP 憑據由管理端"郵件外掛"配置                                                                                                                                                               |
+| `SEO_SITE_URL`                                                     | 否   | 官網公開地址，用於 canonical / sitemap / JSON-LD；預設取 `APP_URL`，多域名部署時建議顯式填官網域名                                                                                                        |
+| `SEO_FRONTEND_SHELL_URL`                                           | 否   | 官網 index.html 模板地址，預設 `http://frontends:8081/index.html`（compose 內部網路，一般無需配置）                                                                                                       |
+| `SEO_SHELL_CACHE_TTL` / `SEO_CACHE_TTL`                            | 否   | shell 模板 / 頁面渲染結果快取秒數，預設 600 / 300；前端重新構建後最長延遲對應時長才生效                                                                                                                   |
 
 > 約束：密碼與地址值不要包含雙引號 `"` 和反斜槓 `\`，避免破壞 `.env` 解析。`.env` 已被 `.dockerignore` 排除，不會進映象、不會入庫。
 >
 > 遠端資料庫 / Redis 模式：`DB_HOST` 或 `REDIS_HOST` 填寫遠端地址後，對應本地容器不會被建立，`docker compose pull` 也不拉取其映象。要求伺服器 Compose v2.20+（依賴跳過用 `required: false`）；遠端庫需自行建庫、對伺服器 IP 授權；資料庫結構與初始化仍由 app 容器 entrypoint 在啟動時執行。
 
-首次部署且使用空庫時，宿主機沒有 PHP 或倉庫尚未安裝 `backend/vendor/`，可在 `deploy/docker` 目錄先準備 app 映象，再執行下面的命令生成金鑰；把輸出的整行寫入 `.env` 的 `APP_KEY=` 後再啟動 Compose。使用 CI 映象時執行 `docker compose pull app`；沒有映象倉庫時改用 `docker compose build app`：
+首次部署且使用空庫時，宿主機沒有 PHP 或倉庫尚未安裝 `backend/vendor/`，可在 `deploy/docker` 目錄先準備 app 映象，再執行下面的命令生成金鑰；把輸出的整行寫入 `.env` 的 `APP_KEY=` 後再啟動 Compose。使用 CI 映象時執行 `docker compose pull app`，並先從釋出清單設定兩個 digest：
 
 ```bash
 # CI 镜像
 docker compose pull app
-# 无镜像仓库时改用：docker compose build app
+# 使用同一份发布清单的两个 digest
 docker compose run --rm --no-deps --entrypoint php app -r 'echo "base64:", base64_encode(random_bytes(32)), PHP_EOL;'
 ```
 
-提交 SHA 或版本 tag 不能單獨證明映象內容未被替換。生產環境應在映象倉庫啟用標籤不可變策略；若倉庫不支援該策略，每次部署前都要讀取並核對實際映象 digest，再執行 `docker compose up -d`。
+釋出清單由同一提交的完整 CI 與雙映象構建成功後生成，記錄原始碼 SHA、CI run、兩個 digest 與前端構建地址。部署前執行 `./verify-config.sh`，確認摘要可拉取，保留上一版清單，再執行 `docker compose pull && docker compose up -d`。
 
 ### 3.1 已有資料庫或舊版本升級
 
@@ -162,7 +163,7 @@ vim .env            # 填写四个地址、APP_KEY、密码等
 # 拉取 CI 推送的镜像并启动（推荐）
 docker compose pull && docker compose up -d
 # 或本地直接构建（无镜像仓库时）
-docker compose up -d --build
+docker compose up -d
 ```
 
 生產環境啟動前必須先在 `.env` 配置與資料庫備份同批次儲存的 `APP_KEY`。首次啟動（空庫）自動執行 `install_db.py`：匯入 schema baseline、執行增量遷移、寫入預設配置、建立管理員 `cerbo`。非生產環境空庫安裝態缺少 `APP_KEY` 時入口指令碼只生成一次並寫入 `app-storage` 持久化卷；已有資料缺失金鑰會直接退出。
@@ -336,11 +337,12 @@ docker compose ps
 
 ### 8.2 回滾
 
-指定舊映象 tag 重新拉起：
+恢復上一份釋出清單中的兩個映象 digest 重新拉起；回滾不能重新放開未審批 API 或未認證支付查詢：
 
 ```bash
 cd deploy/docker
-sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=<上一版本或 sha-xxx>/' .env
+# 将 .env 中两个 digest 恢复为上一份发布清单的值，保留当前清单供排查。
+./verify-config.sh
 docker compose pull && docker compose up -d
 ```
 

@@ -84,6 +84,18 @@ class CheckoutStockRestoreTest extends TestCase
         $this->assertSame(1, (int) $product->refresh()->stock);
     }
 
+    public function test_cancelling_a_finite_reservation_preserves_later_unlimited_stock(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        [$user, $product] = $this->createUserAndProduct($suffix, 1);
+        $checkout = $this->makeCheckoutService();
+        $invoice = $this->createCheckoutInvoice($checkout, $user, $product, $suffix);
+        $product->forceFill(['stock' => -1])->save();
+        $checkout->cancel($invoice, ['actor_type' => 'client']);
+        $this->assertSame(-1, (int) $product->refresh()->stock);
+        $this->assertSame(InvoiceStatus::CANCELLED, (int) $invoice->refresh()->status);
+    }
+
     public function test_legacy_order_without_stock_reserved_preserves_historical_restore(): void
     {
         $suffix = bin2hex(random_bytes(4));

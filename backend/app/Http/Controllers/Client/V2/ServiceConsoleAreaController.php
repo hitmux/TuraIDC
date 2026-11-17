@@ -75,6 +75,12 @@ class ServiceConsoleAreaController extends Controller
             }
 
             return response($html, 200, $this->panelResponseHeaders($html));
+        } catch (BusinessException $exception) {
+            // 无效票据和业务拒绝不是上游服务故障；错误页不回显票据或对端异常。
+            $status = $exception->getCode();
+
+            return response($this->errorPage('访问凭证已失效或当前功能页不可用，请刷新页面后重试'),
+                $status >= 400 && $status < 500 ? $status : 422, $this->panelResponseHeaders());
         } catch (\Throwable $exception) {
             Log::warning('[服务控制台] 自定义区域内容加载失败', [
                 'service_id' => (int) $service,

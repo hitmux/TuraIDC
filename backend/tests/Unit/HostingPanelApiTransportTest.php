@@ -12,6 +12,24 @@ use Tests\TestCase;
 
 class HostingPanelApiTransportTest extends TestCase
 {
+    public function test_public_http_supplier_is_allowed_and_url_credentials_are_rejected(): void
+    {
+        $transport = new HostingPanelApiTransport;
+        $this->invokePrivateMethod($transport, 'assertTrustedBaseUrl', ['http://8.8.8.8']);
+        $this->expectException(BusinessException::class);
+        $this->invokePrivateMethod($transport, 'assertTrustedBaseUrl', ['http://user:password@8.8.8.8']);
+    }
+
+    public function test_nonstandard_scheme_ports_are_kept_in_host_header(): void
+    {
+        $transport = new HostingPanelApiTransport;
+        foreach ([['http', 443, ':443'], ['https', 80, ':80'], ['http', 80, ''], ['https', 443, '']] as [$scheme, $port, $suffix]) {
+            $this->assertSame(['Host: panel.example.test'.$suffix], $this->invokePrivateMethod(
+                $transport, 'withPinnedHostHeader', [[], 'panel.example.test', $port, $scheme]
+            ));
+        }
+    }
+
     public function test_it_disables_automatic_redirects_in_stream_context(): void
     {
         $transport = new HostingPanelApiTransport;
@@ -36,7 +54,7 @@ class HostingPanelApiTransportTest extends TestCase
 
         $this->assertSame('https://8.8.8.8/v1/user?x=1', $connection['url']);
         $this->assertSame('8.8.8.8', $connection['host']);
-        $this->assertSame(['Host: 8.8.8.8'], $this->invokePrivateMethod($transport, 'withPinnedHostHeader', [[], '8.8.8.8', 443]));
+        $this->assertSame(['Host: 8.8.8.8'], $this->invokePrivateMethod($transport, 'withPinnedHostHeader', [[], '8.8.8.8', 443, 'https']));
 
         $context = $this->invokePrivateMethod($transport, 'buildContextOptions', ['GET', [], null, 'panel.example.test']);
         $this->assertSame('panel.example.test', $context['ssl']['peer_name']);

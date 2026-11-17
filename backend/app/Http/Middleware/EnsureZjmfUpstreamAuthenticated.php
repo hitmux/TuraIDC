@@ -54,6 +54,12 @@ class EnsureZjmfUpstreamAuthenticated
 
         // JWT 有效期（约 2 小时）内策略可能被改动：关闭对接、凭据过期、IP 白名单收紧。
         // 因此每个请求都要重新判定，不能只在登录时判一次。
+        if (! isset($claims['api_version']) || (int) $claims['api_version'] !== (int) $user->api_access_version
+            || ! is_string($claims['credential'] ?? null)
+            || ! hash_equals(hash_hmac('sha256', (string) $user->api_password, $this->service->jwtKey()), $claims['credential'])) {
+            return $this->unauthorized($request, 'credential_revoked', $userId, 'API 凭据已撤销');
+        }
+
         $reason = $this->policy->rejectionReason($user, (string) $request->ip());
         if ($reason !== '') {
             return $this->unauthorized($request, 'policy_rejected', $userId, $reason);

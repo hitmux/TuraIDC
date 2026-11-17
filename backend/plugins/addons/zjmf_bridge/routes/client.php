@@ -6,4 +6,5 @@ use Illuminate\Support\Facades\Route;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Http\Controllers\AgentController;
 
 Route::post('/agent/apply', [AgentController::class, 'store']);
+Route::post('/agent/rotate', [AgentController::class, 'rotate'])->middleware('throttle:10,1,bridge-api-rotate');
 Route::get('/agent/info', [AgentController::class, 'info']);

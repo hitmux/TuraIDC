@@ -37,7 +37,7 @@ use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Referral\ReferralService;
 use App\Services\User\AccountService;
-use App\Support\SensitiveDataSanitizer;
+use App\Support\SecretLogData;
 use App\Support\StockReservation;
 use App\Support\VersionedJson;
 use Carbon\CarbonImmutable;
@@ -357,7 +357,7 @@ class PaymentService
                 Log::warning('[账务] 0 元账单自动收口失败，已跳过', [
                     'invoice_id' => (int) $invoice->id,
                     'invoice_no' => (string) $invoice->invoice_no,
-                    'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                    'message' => SecretLogData::text($exception->getMessage()),
                     'exception' => $exception::class,
                 ]);
             }
@@ -1796,7 +1796,7 @@ class PaymentService
             Log::warning("[{$gatewayLabel}回调] 处理失败", [
                 'payment_no' => $paymentNo,
                 'trade_no' => $tradeNo,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return false;
@@ -1804,7 +1804,7 @@ class PaymentService
             Log::error("[{$gatewayLabel}回调] 处理异常", [
                 'payment_no' => $paymentNo,
                 'trade_no' => $tradeNo,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -2069,7 +2069,7 @@ class PaymentService
             Log::warning('[支付宝回调] 处理失败', [
                 'payment_no' => $paymentNo,
                 'trade_no' => $tradeNo,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return false;
@@ -2077,7 +2077,7 @@ class PaymentService
             Log::error('[支付宝回调] 处理异常', [
                 'payment_no' => $paymentNo,
                 'trade_no' => $tradeNo,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -2330,7 +2330,7 @@ class PaymentService
             Log::error('[支付宝主动查询] 入账处理异常', [
                 'payment_no' => $payment->payment_no,
                 'trade_no' => $tradeNo,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return;
@@ -2829,7 +2829,7 @@ class PaymentService
                 'invoice_id' => (int) $invoice->id,
                 'invoice_no' => (string) ($invoice->invoice_no ?? ''),
                 'trace_id' => (string) ($traceId ?? ''),
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
         }
@@ -2844,7 +2844,7 @@ class PaymentService
                 'invoice_id' => (int) $invoice->id,
                 'invoice_no' => (string) ($invoice->invoice_no ?? ''),
                 'trace_id' => (string) ($traceId ?? ''),
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
         }
@@ -2891,7 +2891,7 @@ class PaymentService
             Log::error('[支付后自动开通] 基于账单的开通失败', [
                 'invoice_id' => $invoice->id,
                 'invoice_no' => $invoice->invoice_no ?? '',
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -2912,7 +2912,7 @@ class PaymentService
                     'invoice_id' => $invoice->id,
                     'invoice_no' => $invoice->invoice_no ?? '',
                     'trace_id' => $traceId,
-                    'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                    'message' => SecretLogData::text($exception->getMessage()),
                     'exception' => $exception::class,
                 ]);
             }
@@ -2942,7 +2942,7 @@ class PaymentService
                 'order_id' => $order->id,
                 'order_no' => $order->order_no,
                 'trace_id' => $traceId,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -3003,7 +3003,7 @@ class PaymentService
         } catch (Throwable $exception) {
             Log::warning('[支付后自动开通] 订单履约锁不可用，降级继续履约', [
                 'order_id' => $orderId,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -3142,7 +3142,7 @@ class PaymentService
             Log::error('[支付后自动开通] 调用开通服务失败', [
                 'invoice_id' => $invoice->id,
                 'order_id' => $order->id,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -4048,12 +4048,18 @@ class PaymentService
             return;
         }
 
+        $snapshot = (array) $order->config_snapshot;
+        if ((bool) ($snapshot['stock_restored'] ?? false)) {
+            return;
+        }
         $product = Product::query()
             ->lockForUpdate()
             ->find($order->product_id);
 
-        if ($product instanceof Product && (int) $product->stock >= 0) {
-            $product->increment('stock', max((int) ($order->quantity ?? 1), 1));
+        if ($product instanceof Product) {
+            StockReservation::restore($product, $snapshot, (int) ($order->quantity ?? 1));
+            $snapshot['stock_restored'] = true;
+            $order->forceFill(['config_snapshot' => $snapshot])->save();
         }
     }
 
@@ -4298,7 +4304,7 @@ class PaymentService
             $payload['trace_id'] = $resolvedTraceId;
         }
 
-        $storedPayload = SensitiveDataSanitizer::sanitize($payload);
+        $storedPayload = SecretLogData::sanitize($payload);
         $storedPayload = is_array($storedPayload) ? $storedPayload : [];
 
         $row = [
@@ -4325,14 +4331,14 @@ class PaymentService
         if (Schema::hasColumn('payment_callbacks', 'operator')) {
             $operator = $payload['operator'] ?? null;
             $row['operator'] = $this->nullableString(
-                is_string($operator) ? SensitiveDataSanitizer::sanitizeText($operator) : $operator
+                is_string($operator) ? SecretLogData::text($operator) : $operator
             );
         }
 
         if (Schema::hasColumn('payment_callbacks', 'remark')) {
             $remark = $payload['remark'] ?? $payload['refund_reason'] ?? null;
             $row['remark'] = $this->nullableString(
-                is_string($remark) ? SensitiveDataSanitizer::sanitizeText($remark) : $remark
+                is_string($remark) ? SecretLogData::text($remark) : $remark
             );
         }
 

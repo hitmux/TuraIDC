@@ -109,7 +109,9 @@ class ZjmfBridgeReconcileTest extends TestCase
     {
         $suffix = bin2hex(random_bytes(4));
 
-        return User::query()->create([
+        return User::query()->forceCreate([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => 'zjmf-reconcile-'.$suffix.'@example.com',
             'phone' => '135'.random_int(10000000, 99999999),
             'password' => 'Secret123!',

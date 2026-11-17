@@ -418,7 +418,9 @@ class OpenServiceUpgradeApiTest extends TestCase
     {
         $unique = 'open-upgrade-'.bin2hex(random_bytes(4));
 
-        return User::query()->create([
+        return User::query()->forceCreate([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => $unique.'@example.test',
             'password' => 'Temp@123456',
             'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),

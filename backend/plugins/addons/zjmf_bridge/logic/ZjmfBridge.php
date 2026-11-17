@@ -7,6 +7,7 @@ namespace TuraIDC\Plugins\Addons\ZjmfBridge\Logic;
 use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Services\Auth\AuthService;
+use App\Services\OpenApi\ApiAccessService;
 use Laravel\Sanctum\PersonalAccessToken;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Models\AgentApplication;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Services\ZjmfErrorMapper;
@@ -180,10 +181,15 @@ class ZjmfBridge
 
         $user = (array) ($result['user'] ?? []);
         $userId = (int) ($user['id'] ?? 0);
+        $approvedUser = User::query()->findOrFail($userId);
+        app(ApiAccessService::class)->assertApproved($approvedUser);
         $ttl = (int) config('zjmf_bridge.token_ttl', 7200);
         $jwt = $this->tokens->issue([
             'sub' => 'client:'.$userId,
             'uid' => $userId,
+            'api_version' => (int) $approvedUser->api_access_version,
+            'credential_kind' => 'password',
+            'credential' => hash('sha256', (string) $approvedUser->password),
             'scope' => $this->clientScopes(),
         ], $ttl);
 
@@ -215,8 +221,8 @@ class ZjmfBridge
         }
 
         $application = AgentApplication::query()
-            ->where('api_key', $apiKey)
-            ->whereIn('status', ['approved', 'pending'])
+            ->where('api_key_hash', hash('sha256', $apiKey))
+            ->where('status', 'approved')
             ->first();
 
         if (! $application) {
@@ -224,15 +230,20 @@ class ZjmfBridge
         }
 
         $user = User::query()->with(['account', 'memberLevel'])->find($application->user_id);
-        if (! $user) {
-            return $this->apiFail('关联用户不存在');
+        if (! $user || (int) $application->api_access_version !== (int) $user->api_access_version) {
+            return $this->apiFail('关联用户不可用或 API 凭据已撤销');
         }
 
         $userId = (int) $user->id;
+        $approvedUser = User::query()->findOrFail($userId);
+        app(ApiAccessService::class)->assertApproved($approvedUser);
         $ttl = (int) config('zjmf_bridge.token_ttl', 7200);
         $jwt = $this->tokens->issue([
             'sub' => 'client:'.$userId,
             'uid' => $userId,
+            'api_version' => (int) $approvedUser->api_access_version,
+            'credential_kind' => 'api_key',
+            'credential' => (string) $application->api_key_hash,
             'scope' => $this->clientScopes(),
         ], $ttl);
 

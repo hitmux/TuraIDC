@@ -177,6 +177,7 @@ class ZjmfUpstreamApiTest extends TestCase
         $now = time();
         $jwt = UpstreamJwt::encode([
             'uid' => (int) $user->id,
+            'api_version' => (int) $user->api_access_version,
             'is_api' => 1,
             'iat' => $now,
             'exp' => $now + 600,
@@ -1409,7 +1410,9 @@ class ZjmfUpstreamApiTest extends TestCase
      */
     private function createApiUser(string $suffix, array $overrides): User
     {
-        $user = User::query()->create([
+        $user = User::query()->forceCreate([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => 'zjmfapi-'.$suffix.'@example.com',
             'password' => 'Temp@123456',
             'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),

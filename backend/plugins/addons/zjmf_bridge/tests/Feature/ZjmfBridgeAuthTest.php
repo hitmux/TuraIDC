@@ -7,9 +7,13 @@ namespace Tests\Feature;
 require_once __DIR__.'/../Support/InstallsZjmfBridgeAddon.php';
 
 use App\Models\User;
+use Illuminate\Encryption\MissingAppKeyException;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\PersonalAccessToken;
+use Laravel\Sanctum\Sanctum;
 use Tests\Support\InstallsZjmfBridgeAddon;
 use Tests\TestCase;
 
@@ -87,11 +91,76 @@ class ZjmfBridgeAuthTest extends TestCase
             ->assertJsonPath('msg', '未登录或登录已过期');
     }
 
+    public function test_pending_password_login_cannot_obtain_api_jwt(): void
+    {
+        $user = $this->createClientUser();
+        $user->forceFill(['api_access_status' => 'pending'])->save();
+        $payload = ['account' => $user->email, 'password' => 'Secret123!'];
+        $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $response = $this->withHeaders($this->signedHeaders('POST', '/zjmf/v1/login_api', body: $body ?: ''))
+            ->postJson('/zjmf/v1/login_api', $payload);
+        $this->assertNotSame(200, $response->json('status'));
+        $response->assertJsonMissingPath('data.jwt')->assertJsonMissingPath('jwt');
+    }
+
+    public function test_api_key_rotation_invalidates_old_key_and_issued_jwt(): void
+    {
+        $user = $this->createClientUser();
+        Sanctum::actingAs($user);
+        $this->postJson('/api/v2/client/agent/apply')->assertOk();
+        $first = $this->getJson('/api/v2/client/agent/info')->assertOk();
+        $key = $first->json('data.secret');
+        $this->assertNotEmpty($key);
+        $stored = DB::table('agent_applications')->where('user_id', $user->id)->first();
+        $this->assertNull($stored->api_key);
+        $this->assertStringNotContainsString($key, $stored->api_key_ciphertext);
+        $login = $this->postJson('/zjmf/v1/zjmf_api_login', ['api_key' => $key])->assertOk()->assertJsonPath('status', 200);
+        $jwt = $login->json('jwt');
+        $this->assertNotEmpty($jwt);
+        $this->postJson('/api/v2/client/agent/rotate')->assertOk();
+        $this->withHeaders(['Authorization' => 'JWT '.$jwt])->getJson('/zjmf/v1/user')->assertUnauthorized();
+        $this->postJson('/zjmf/v1/zjmf_api_login', ['api_key' => $key])->assertJsonPath('status', 400);
+    }
+
+    public function test_legacy_plaintext_keys_are_migrated_idempotently_without_approving_access(): void
+    {
+        $user = $this->createClientUser();
+        $user->forceFill(['api_access_status' => 'none', 'api_access_version' => 0])->save();
+        $key = bin2hex(random_bytes(32));
+        $id = DB::table('agent_applications')->insertGetId(['user_id' => $user->id, 'status' => 'approved', 'api_key' => $key]);
+        $migration = require dirname(__DIR__, 2).'/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php';
+        $applicationKey = config('app.key');
+        config(['app.key' => '']);
+        Crypt::clearResolvedInstance('encrypter');
+        app()->forgetInstance('encrypter');
+        try {
+            $migration->up();
+            $this->fail('缺少加密密钥时迁移必须拒绝');
+        } catch (MissingAppKeyException) {
+            $this->assertSame($key, DB::table('agent_applications')->find($id)->api_key);
+        } finally {
+            config(['app.key' => $applicationKey]);
+            Crypt::clearResolvedInstance('encrypter');
+            app()->forgetInstance('encrypter');
+        }
+        $migration->up();
+        $stored = DB::table('agent_applications')->find($id);
+        $this->assertNull($stored->api_key);
+        $this->assertSame(hash('sha256', $key), $stored->api_key_hash);
+        $this->assertSame($key, Crypt::decryptString($stored->api_key_ciphertext));
+        $migration->up();
+        $this->assertSame($stored->api_key_ciphertext, DB::table('agent_applications')->find($id)->api_key_ciphertext);
+        $this->assertSame('none', $user->fresh()->api_access_status);
+        $this->postJson('/zjmf/v1/zjmf_api_login', ['api_key' => $key])->assertJsonPath('status', 403);
+    }
+
     private function createClientUser(): User
     {
         $suffix = bin2hex(random_bytes(4));
 
-        return User::query()->create([
+        return User::query()->forceCreate([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => 'zjmf-client-'.$suffix.'@example.com',
             'phone' => '139'.random_int(10000000, 99999999),
             'password' => 'Secret123!',

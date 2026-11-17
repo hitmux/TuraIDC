@@ -70,8 +70,19 @@ class ZjmfBridgeProductTest extends TestCase
             ->assertOk()
             ->assertJsonPath('status', 200);
 
-        $ids = collect($response->json('data.list'))->pluck('id')->map(fn ($id): int => (int) $id)->all();
-        $item = collect($response->json('data.list'))->firstWhere('id', (int) $product->id);
+        // 共享基线可能已有同一级菜单的商品，完整翻页再核对，不能假定新夹具在第一页。
+        $items = collect($response->json('data.list'));
+        $pages = (int) ceil((int) $response->json('data.total') / max(1, (int) $response->json('data.page_size')));
+        for ($page = 2; $page <= $pages; $page++) {
+            $pageQuery = array_merge($query, ['page' => $page]);
+            $pageResponse = $this->withHeaders($this->signedHeaders('GET', '/zjmf/v1/products', query: $pageQuery))
+                ->get($this->url('/zjmf/v1/products', $pageQuery), ['Accept' => 'application/json'])
+                ->assertOk()->assertJsonPath('status', 200);
+            $this->assertLessThan(50 * 1024, strlen((string) $pageResponse->getContent()));
+            $items = $items->concat($pageResponse->json('data.list'));
+        }
+        $ids = $items->pluck('id')->map(fn ($id): int => (int) $id)->all();
+        $item = $items->firstWhere('id', (int) $product->id);
         $this->assertIsArray($item);
         $this->assertSame(ProductType::CLOUD_SERVER, $item['product_type'] ?? null);
         $this->assertSame(ProductType::CLOUD_SERVER, $item['type'] ?? null);
@@ -127,7 +138,6 @@ class ZjmfBridgeProductTest extends TestCase
             ->withHeaders($this->signedHeaders('GET', '/zjmf/v1/productsconfig', query: $query))
             ->get($this->url('/zjmf/v1/productsconfig', $query), ['Accept' => 'application/json']);
 
-        fwrite(STDERR, 'BODY500:'.$response->getContent()."\n");
         $response
             ->assertOk()
             ->assertJsonPath('status', 200)
@@ -292,7 +302,9 @@ class ZjmfBridgeProductTest extends TestCase
     {
         $suffix = bin2hex(random_bytes(4));
 
-        return User::query()->create([
+        return User::query()->forceCreate([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => 'zjmf-product-'.$suffix.'@example.com',
             'phone' => '136'.random_int(10000000, 99999999),
             'password' => 'Secret123!',
@@ -395,6 +407,9 @@ class ZjmfBridgeProductTest extends TestCase
         return app(ZjmfTokenService::class)->issue([
             'sub' => 'client:'.(int) $user->id,
             'uid' => (int) $user->id,
+            'api_version' => (int) $user->api_access_version,
+            'credential_kind' => 'password',
+            'credential' => hash('sha256', (string) $user->password),
             'scope' => $scopes,
         ], 7200);
     }

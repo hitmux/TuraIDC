@@ -8,7 +8,7 @@
 - 空库时优先导入由真实库导出的 schema baseline
 - 清理 Laravel 缓存
 - 执行数据库迁移
-- 自动创建默认管理员 cerbo（密码由 INSTALL_ADMIN_PASSWORD 指定，未配置时随机生成并打印一次）
+- 自动创建默认管理员 cerbo（密码由 INSTALL_ADMIN_PASSWORD 指定，缺失即拒绝，绝不输出密码）
 
 schema baseline 更新方式：
     php backend/scripts/export_schema_baseline.php
@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import secrets
 import shlex
 import shutil
 import subprocess
@@ -167,19 +166,10 @@ def resolve_admin_password(app_env: str) -> str:
 
         return configured
 
-    if configured:
-        return configured
+    if not configured:
+        fail(f"请通过 .env 或受控环境设置 {ADMIN_PASSWORD_ENV_KEY}，初始化密码不会写入日志")
 
-    # 未配置时随机生成强口令，仅本次运行打印一次，杜绝固定默认密码入库。
-    # 注意：仅当管理员账号为新创建时才会使用该密码；重复安装不会重置已有密码。
-    generated = secrets.token_urlsafe(18)
-    print(
-        f"[install-db] 未配置 {ADMIN_PASSWORD_ENV_KEY}，已生成一次性管理员密码（仅新建管理员时生效）：{generated}",
-        file=sys.stderr,
-    )
-    print("[install-db] 请立即记录该密码，脚本不会重复显示。", file=sys.stderr)
-
-    return generated
+    return configured
 
 
 def ensure_file(path: Path, message: str) -> None:

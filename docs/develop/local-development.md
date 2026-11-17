@@ -125,7 +125,7 @@ python backend/scripts/migrate_legacy_dump.py --dump "你的dump文件.sql" --dr
 python backend/scripts/migrate_legacy_dump.py --dump "你的dump文件.sql"
 ```
 
-执行前必须确认目标库、备份和 `.env`。
+执行前必须确认目标库、备份和 `.env`。首次初始化须通过 `.env` 或受控环境提供 `INSTALL_ADMIN_PASSWORD`；任何环境留空都拒绝初始化，脚本不会生成并向日志输出管理员密码。
 
 ## 关联文档
 

@@ -7,6 +7,8 @@ namespace App\Services\ZjmfUpstream;
 use App\Exceptions\BusinessException;
 use App\Models\ApiKey;
 use App\Models\User;
+use App\Services\OpenApi\ApiAccessService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
@@ -61,6 +63,16 @@ class UpstreamApiCredentialService
      */
     public function enable(User $user, array $policyPayload = []): array
     {
+        return DB::transaction(function () use ($user, $policyPayload): array {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+
+            return $this->enableLocked($locked, $policyPayload);
+        });
+    }
+
+    private function enableLocked(User $user, array $policyPayload): array
+    {
+        app(ApiAccessService::class)->assertApproved($user->fresh());
         $username = $this->generateUsername($user);
         $password = $this->generatePassword();
 
@@ -93,6 +105,14 @@ class UpstreamApiCredentialService
      */
     public function disable(User $user): void
     {
+        DB::transaction(function () use ($user): void {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+            $this->disableLocked($locked);
+        });
+    }
+
+    private function disableLocked(User $user): void
+    {
         $user->forceFill([
             'api_open' => 0,
             'api_username' => null,
@@ -113,6 +133,15 @@ class UpstreamApiCredentialService
      * @return array<string, mixed>
      */
     public function resetPassword(User $user): array
+    {
+        return DB::transaction(function () use ($user): array {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+
+            return $this->resetPasswordLocked($locked);
+        });
+    }
+
+    private function resetPasswordLocked(User $user): array
     {
         $this->assertEnabled($user);
 
@@ -153,6 +182,7 @@ class UpstreamApiCredentialService
 
     private function assertEnabled(User $user): void
     {
+        app(ApiAccessService::class)->assertApproved($user->fresh());
         if ((int) $user->api_open !== 1 || trim((string) $user->api_username) === '') {
             throw new BusinessException('请先开启上游 API 接入', 42200);
         }

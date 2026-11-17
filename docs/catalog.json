@@ -496,6 +496,12 @@
       "review_by": "2026-12-08"
     },
     {
+      "path": "internal/execution-plans/active/security-audit-remediation-2026-11-17.md",
+      "status": "active",
+      "summary": "Bug.md 安全整改实施与分层验收。",
+      "review_by": "2026-12-17"
+    },
+    {
       "path": "internal/execution-plans/active/site-web-landing-2026-10-24.md",
       "status": "active",
       "summary": "项目官网首页落地：site-web 骨架、九段内容、产物自检与 EdgeOne Pages 上线。",
@@ -639,6 +645,11 @@
       "path": "internal/fix-records/2026-10-27-production-api-stability-and-log-bloat-fix.md",
       "status": "archived",
       "summary": "20261027 增量补丁记录：修复资金流水空指针导致 ledger 与 balance-logs 稳定 500、上游连接失败被未定义变量警告掩盖真实网络错误、ZJMF 状态同步失败刷屏无上下文，并治理上游响应 INFO 日志与 1.2GB 未轮转日志。"
+    },
+    {
+      "path": "internal/fix-records/2026-11-17-security-audit-baseline.md",
+      "status": "needs-review",
+      "summary": "2026-11-17 安全整改前的原始审查证据。"
     },
     {
       "path": "internal/frontend-v3/admin-v3-final-acceptance-report.md",

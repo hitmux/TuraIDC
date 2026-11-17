@@ -298,7 +298,7 @@ class EpayGatewayPluginTest extends TestCase
         ], $client->paymentOptions());
     }
 
-    public function test_epay_query_and_refund_map_provider_responses(): void
+    public function test_epay_unsigned_query_is_rejected_and_refund_maps_provider_response(): void
     {
         $this->loadEpayPlugin();
         $requests = [];
@@ -331,7 +331,12 @@ class EpayGatewayPluginTest extends TestCase
         });
 
         $client = new EpayClient($this->config());
-        $query = $client->query('PAY202607020001');
+        try {
+            $client->query('PAY202607020001');
+            $this->fail('完整未认证响应不得采信');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('响应认证协议尚未确认', $exception->getMessage());
+        }
         $refund = $client->refund(new PaymentRefundRequest(
             outTradeNo: 'PAY202607020001',
             refundAmount: 12.3,
@@ -340,9 +345,6 @@ class EpayGatewayPluginTest extends TestCase
             outRequestNo: 'RF202607020001',
         ));
 
-        $this->assertSame('TRADE_SUCCESS', $query['trade_status']);
-        $this->assertSame('EPAY202607020001', $query['trade_no']);
-        $this->assertSame('12.30', $query['total_amount']);
         $this->assertSame('12.30', $refund['refund_fee']);
         $this->assertSame('PAY202607020001', $refund['out_trade_no']);
         $this->assertSame('merchant-10001', $requests[0]['pid'] ?? null);
@@ -365,7 +367,7 @@ class EpayGatewayPluginTest extends TestCase
         ]));
 
         $this->expectException(BusinessException::class);
-        $this->expectExceptionMessage('易支付订单查询响应异常');
+        $this->expectExceptionMessage('响应认证协议尚未确认');
 
         (new EpayClient($this->config()))->query('PAY202607020006');
     }
@@ -383,41 +385,21 @@ class EpayGatewayPluginTest extends TestCase
         ]));
 
         $this->expectException(BusinessException::class);
-        $this->expectExceptionMessage('易支付订单查询响应异常');
+        $this->expectExceptionMessage('响应认证协议尚未确认');
 
         (new EpayClient($this->config()))->query('PAY202607020007');
     }
 
-    public function test_epay_query_accepts_equivalent_money_formats_but_rejects_conflicting_amount(): void
+    public function test_epay_complete_unsigned_query_is_rejected_even_with_consistent_fields(): void
     {
         $this->loadEpayPlugin();
-
         Http::fake(fn () => Http::response([
-            'code' => 1,
-            'pid' => 'merchant-10001',
-            'out_trade_no' => 'PAY202607020008',
-            'trade_no' => 'EPAY202607020008',
-            'money' => '12.30',
-            'amount' => '12.300',
-            'status' => 1,
+            'code' => 1, 'pid' => 'merchant-10001', 'out_trade_no' => 'PAY202607020008',
+            'trade_no' => 'EPAY202607020008', 'money' => '12.30', 'amount' => '12.300', 'status' => 1,
         ]));
-
-        $query = (new EpayClient($this->config()))->query('PAY202607020008');
-
-        $this->assertSame('12.30', $query['total_amount']);
-
-        Http::fake(fn () => Http::response([
-            'code' => 1,
-            'pid' => 'merchant-10001',
-            'out_trade_no' => 'PAY202607020009',
-            'trade_no' => 'EPAY202607020009',
-            'money' => '12.30',
-            'amount' => '12.31',
-            'status' => 1,
-        ]));
-
         $this->expectException(BusinessException::class);
-        (new EpayClient($this->config()))->query('PAY202607020009');
+        $this->expectExceptionMessage('响应认证协议尚未确认');
+        (new EpayClient($this->config()))->query('PAY202607020008');
     }
 
     public function test_epay_query_rejects_missing_status(): void

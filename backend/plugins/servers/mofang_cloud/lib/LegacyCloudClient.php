@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Servers\MofangCloud\Lib;
 
+use App\Support\OutboundEndpointPolicy;
+use GuzzleHttp\Handler\CurlHandler;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
@@ -211,7 +213,7 @@ final class LegacyCloudClient implements CloudApiClient
      */
     private function http(): PendingRequest
     {
-        return Http::acceptJson();
+        return Http::acceptJson()->setHandler(new CurlHandler)->withOptions(OutboundEndpointPolicy::httpOptions($this->credentials->baseUrl));
     }
 
     /**

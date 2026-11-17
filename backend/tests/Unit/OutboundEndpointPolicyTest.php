@@ -12,7 +12,7 @@ final class OutboundEndpointPolicyTest extends TestCase
 {
     public function test_private_and_metadata_targets_are_rejected(): void
     {
-        foreach (['https://127.0.0.1/callback', 'https://10.0.0.5/callback', 'https://169.254.169.254/latest'] as $url) {
+        foreach (['https://127.0.0.1/callback', 'https://10.0.0.5/callback', 'https://169.254.169.254/latest', 'https://100.64.0.1/', 'https://192.0.2.1/', 'https://198.18.0.1/', 'https://224.0.0.1/', 'https://[ff02::1]/', 'https://[2001:db8::1]/', 'https://[::ffff:127.0.0.1]/'] as $url) {
             try {
                 OutboundEndpointPolicy::validate($url);
                 $this->fail('private endpoint was accepted: '.$url);

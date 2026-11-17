@@ -63,6 +63,7 @@ class ZjmfUpstreamFlowPacketTest extends TestCase
     {
         parent::setUp();
 
+        Setting::setValues('traffic_package', ['traffic_package_enabled' => '1']);
         $this->originalCatalog = (string) Setting::getValue('traffic_package_catalog', 'items', '[]');
     }
 
@@ -440,7 +441,9 @@ class ZjmfUpstreamFlowPacketTest extends TestCase
 
     private function createApiUser(string $suffix): User
     {
-        $user = User::query()->create([
+        $user = User::query()->forceCreate([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => 'zjmffp-'.$suffix.'@example.com',
             'password' => 'Temp@123456',
             'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),

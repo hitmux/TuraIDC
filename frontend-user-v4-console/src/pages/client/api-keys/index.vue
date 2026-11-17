@@ -1,6 +1,7 @@
 <template>
   <section class="record-page client-api-keys">
-    <t-card class="record-card api-key-hero" :bordered="false">
+    <api-access-panel @approval="apiApproved = $event" />
+    <t-card v-if="apiApproved" class="record-card api-key-hero" :bordered="false">
       <div class="api-key-hero__body">
         <div>
           <h3 class="api-key-hero__title">{{ $t('apiKeys.title') }}</h3>
@@ -13,7 +14,7 @@
       </div>
     </t-card>
 
-    <t-card class="record-card" :bordered="false">
+    <t-card v-if="apiApproved" class="record-card" :bordered="false">
       <t-tabs v-model="activeTab">
         <t-tab-panel value="keys" :label="$t('apiKeys.openApiLabel')">
           <div class="api-key-panel">
@@ -227,9 +228,11 @@ import {
 import { t } from '@/locales';
 import type { ApiKeyRecord } from '@/types/client';
 
+import ApiAccessPanel from './components/ApiAccessPanel.vue';
 import UpstreamApiPanel from './components/UpstreamApiPanel.vue';
 
 type CredentialTab = 'keys' | 'upstream';
+const apiApproved = ref(false);
 
 const route = useRoute();
 const router = useRouter();

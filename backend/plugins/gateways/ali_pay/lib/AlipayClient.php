@@ -6,7 +6,7 @@ use App\Constants\PaymentGatewayCode;
 use App\Exceptions\BusinessException;
 use App\Models\Setting;
 use App\Services\System\GatewayLogService;
-use App\Support\SensitiveDataSanitizer;
+use App\Support\SecretLogData;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
@@ -195,7 +195,7 @@ class AlipayClient
             ]);
         }
 
-        Log::info('[支付宝当面付] precreate 响应', SensitiveDataSanitizer::sanitize([
+        Log::info('[支付宝当面付] precreate 响应', SecretLogData::sanitize([
             'out_trade_no' => $outTradeNo,
             'response' => $result,
         ]));
@@ -203,7 +203,7 @@ class AlipayClient
         $data = $result['alipay_trade_precreate_response'] ?? [];
 
         if (($data['code'] ?? '') !== '10000') {
-            Log::error('[支付宝当面付] 预下单失败', SensitiveDataSanitizer::sanitize(['data' => $data]));
+            Log::error('[支付宝当面付] 预下单失败', SecretLogData::sanitize(['data' => $data]));
             app(GatewayLogService::class)->recordFailure(
                 gateway: PaymentGatewayCode::ALIPAY,
                 action: 'precreate',
@@ -240,7 +240,11 @@ class AlipayClient
 
         $data = $result['alipay_trade_query_response'] ?? [];
 
-        if (($data['code'] ?? '') === '10000' && ! $this->verifyQueryResponseSignature($result)) {
+        if (! is_array($data) || ($data['code'] ?? null) !== '10000') {
+            throw new BusinessException('支付宝订单查询响应异常，请稍后重试');
+        }
+
+        if (! $this->verifyQueryResponseSignature($result)) {
             Log::warning('[支付宝当面付] 主动查询响应验签失败，拒绝入账', [
                 'out_trade_no' => $outTradeNo,
                 'has_sign' => trim((string) ($result['sign'] ?? '')) !== '',
@@ -303,7 +307,7 @@ class AlipayClient
             throw $exception;
         }
 
-        Log::info('[支付宝当面付] refund 响应', SensitiveDataSanitizer::sanitize([
+        Log::info('[支付宝当面付] refund 响应', SecretLogData::sanitize([
             'out_trade_no' => $outTradeNo,
             'trade_no' => $tradeNo,
             'out_request_no' => $outRequestNo,
@@ -313,7 +317,7 @@ class AlipayClient
         $data = $result['alipay_trade_refund_response'] ?? [];
 
         if (($data['code'] ?? '') !== '10000') {
-            Log::error('[支付宝当面付] 退款失败', SensitiveDataSanitizer::sanitize(['data' => $data]));
+            Log::error('[支付宝当面付] 退款失败', SecretLogData::sanitize(['data' => $data]));
             app(GatewayLogService::class)->recordFailure(
                 gateway: PaymentGatewayCode::ALIPAY,
                 action: 'refund',
@@ -391,7 +395,7 @@ class AlipayClient
         } catch (ConnectionException $exception) {
             Log::error('[支付宝当面付] 网关请求失败', [
                 'gateway' => $this->gateway,
-                'message' => $exception->getMessage(),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -412,7 +416,7 @@ class AlipayClient
         if (! is_array($result)) {
             Log::error('[支付宝当面付] 响应解析失败', [
                 'http_status' => $response->status(),
-                'body' => mb_substr($response->body(), 0, 500),
+                'body_fingerprint' => SecretLogData::fingerprint($response->body(), 'payment-invalid-response'),
             ]);
 
             return [];
@@ -457,49 +461,58 @@ class AlipayClient
 
     private function extractResponseSegment(string $body, string $node): ?string
     {
-        $needle = '"'.$node.'"';
-        $start = strpos($body, $needle);
-        if ($start === false) {
-            return null;
-        }
-
-        $start = strpos($body, '{', $start + strlen($needle));
-        if ($start === false) {
-            return null;
-        }
-
-        $depth = 0;
-        $inString = false;
-        $escaped = false;
+        // 逐层检查重复键（含 Unicode 转义同名键），并仅提取根对象的目标节点。
+        // json_decode 对重复键取最后值，不能再用 strpos 取首节点验签。
+        $stack = [];
+        $start = null;
+        $segment = null;
         $length = strlen($body);
-
-        for ($index = $start; $index < $length; $index++) {
+        for ($index = 0; $index < $length; $index++) {
             $char = $body[$index];
-            if ($inString) {
-                if ($escaped) {
-                    $escaped = false;
-                } elseif ($char === '\\') {
-                    $escaped = true;
-                } elseif ($char === '"') {
-                    $inString = false;
-                }
-
-                continue;
-            }
-
             if ($char === '"') {
-                $inString = true;
-            } elseif ($char === '{') {
-                $depth++;
-            } elseif ($char === '}') {
-                $depth--;
-                if ($depth === 0) {
-                    return substr($body, $start, $index - $start + 1);
+                $stringStart = $index++;
+                for (; $index < $length; $index++) {
+                    if ($body[$index] === '\\') {
+                        $index++;
+                    } elseif ($body[$index] === '"') {
+                        break;
+                    }
                 }
+                $next = $index + 1;
+                while ($next < $length && ctype_space($body[$next])) {
+                    $next++;
+                }
+                if (($body[$next] ?? '') !== ':') {
+                    continue;
+                }
+                $key = json_decode(substr($body, $stringStart, $index - $stringStart + 1));
+                $depth = count($stack) - 1;
+                if (! is_string($key) || $depth < 0 || isset($stack[$depth][$key])) {
+                    return null;
+                }
+                $stack[$depth][$key] = true;
+                if ($depth === 0 && $key === $node) {
+                    $next++;
+                    while ($next < $length && ctype_space($body[$next])) {
+                        $next++;
+                    }
+                    if (($body[$next] ?? '') !== '{') {
+                        return null;
+                    }
+                    $start = $next;
+                }
+            } elseif ($char === '{' || $char === '[') {
+                $stack[] = [];
+            } elseif ($char === '}' || $char === ']') {
+                if ($start !== null && count($stack) === 2) {
+                    $segment = substr($body, $start, $index - $start + 1);
+                    $start = null;
+                }
+                array_pop($stack);
             }
         }
 
-        return null;
+        return $segment;
     }
 
     /**

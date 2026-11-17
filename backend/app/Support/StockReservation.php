@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Exceptions\BusinessException;
 use App\Models\Product;
 
 /**
  * 库存预扣与恢复对称工具。
  *
- * 下单时仅在有限正库存（stock > 0）下预扣，并在订单/账单快照记录实际预扣量 stock_reserved；
+ * 下单时在商品行锁内拒绝有限库存不足，并在订单/账单快照记录实际预扣量 stock_reserved；
  * 取消/退款恢复时按该记录精确回补，避免对未预扣订单（库存 0 或 -1 无上限）误加库存。
  * 旧数据未记录 stock_reserved 时回退历史行为（仅有限库存才回补），不改变既有数据语义。
  */
@@ -20,8 +21,11 @@ final class StockReservation
      */
     public static function reserve(Product $product, int $quantity): int
     {
-        $quantity = max($quantity, 1);
-        $reserved = (int) $product->stock > 0 ? $quantity : 0;
+        $stock = (int) $product->stock;
+        if ($quantity < 1 || $stock < -1 || ($stock !== -1 && $stock < $quantity)) {
+            throw new BusinessException('商品库存不足');
+        }
+        $reserved = $stock === -1 ? 0 : $quantity;
 
         if ($reserved > 0) {
             $product->decrement('stock', $reserved);
@@ -37,6 +41,10 @@ final class StockReservation
      */
     public static function restore(Product $product, ?array $snapshot, int $quantity): bool
     {
+        // 已切为不限量时不存在有限计数器，不能把 -1 回补为 0 或正数。
+        if ((int) $product->stock === -1) {
+            return false;
+        }
         if (is_array($snapshot) && array_key_exists('stock_reserved', $snapshot)) {
             $reserved = max((int) $snapshot['stock_reserved'], 0);
 

@@ -38,21 +38,21 @@ class NotificationMailQueueRetryTest extends TestCase
 
         RetryProbeMailJob::dispatch('transient')->onQueue(self::PROBE_QUEUE);
 
-        $this->assertSame(1, DB::table('jobs')->count());
+        $this->assertSame(1, DB::table('jobs')->where('queue', self::PROBE_QUEUE)->count());
 
         // 第 1、2 次失败：任务回到队列，尚未判死
         foreach ([1, 2] as $attempt) {
             $this->workOneJob();
 
-            $this->assertSame(0, DB::table('failed_jobs')->count(), "第 {$attempt} 次失败不应判终态");
-            $this->assertSame(1, DB::table('jobs')->count(), "第 {$attempt} 次失败后任务应回到队列");
+            $this->assertSame(0, DB::table('failed_jobs')->where('queue', self::PROBE_QUEUE)->count(), "第 {$attempt} 次失败不应判终态");
+            $this->assertSame(1, DB::table('jobs')->where('queue', self::PROBE_QUEUE)->count(), "第 {$attempt} 次失败后任务应回到队列");
         }
 
         // 第 3 次（$tries 用尽）：转终态
         $this->workOneJob();
 
-        $this->assertSame(0, DB::table('jobs')->count());
-        $this->assertSame(1, DB::table('failed_jobs')->count());
+        $this->assertSame(0, DB::table('jobs')->where('queue', self::PROBE_QUEUE)->count());
+        $this->assertSame(1, DB::table('failed_jobs')->where('queue', self::PROBE_QUEUE)->count());
     }
 
     public function test_permanent_failure_is_never_redelivered(): void
@@ -64,10 +64,10 @@ class NotificationMailQueueRetryTest extends TestCase
         $this->workOneJob();
 
         // 一次判死：没有剩余重试，也不会再回到队列
-        $this->assertSame(0, DB::table('jobs')->count());
-        $this->assertSame(1, DB::table('failed_jobs')->count());
+        $this->assertSame(0, DB::table('jobs')->where('queue', self::PROBE_QUEUE)->count());
+        $this->assertSame(1, DB::table('failed_jobs')->where('queue', self::PROBE_QUEUE)->count());
 
-        $failed = DB::table('failed_jobs')->first();
+        $failed = DB::table('failed_jobs')->where('queue', self::PROBE_QUEUE)->first();
         $this->assertNotNull($failed);
         $this->assertStringContainsString('收件人邮箱为空或格式非法', (string) ($failed->exception ?? ''));
     }

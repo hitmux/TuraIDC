@@ -8,6 +8,8 @@ use App\Exceptions\BusinessException;
 use App\Models\ApiKey;
 use App\Models\User;
 use App\Support\IpAllowlistMatcher;
+use App\Support\UpstreamJwt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class ApiKeyService
@@ -30,6 +32,15 @@ class ApiKeyService
         ?string $expiresAt = null,
         array $ipAllowlist = [],
     ): array {
+        return DB::transaction(function () use ($user, $name, $scopes, $expiresAt, $ipAllowlist): array {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+
+            return $this->createApprovedKey($locked, $name, $scopes, $expiresAt, $ipAllowlist);
+        });
+    }
+
+    private function createApprovedKey(User $user, string $name, array $scopes, ?string $expiresAt, array $ipAllowlist): array
+    {
         $this->assertCanCreate($user);
 
         $plain = Str::random(32);
@@ -37,6 +48,7 @@ class ApiKeyService
 
         $key = ApiKey::query()->create([
             'user_id' => (int) $user->id,
+            'api_access_version' => (int) $user->api_access_version,
             'name' => $name,
             'key_prefix' => $prefix,
             'secret_hash' => $this->hashSecret($plain),
@@ -59,6 +71,7 @@ class ApiKeyService
      */
     public function assertCanCreate(User $user): void
     {
+        app(ApiAccessService::class)->assertApproved($user);
         if (! $this->config->enabled()) {
             throw new BusinessException('系统未开放 API 密钥功能', 40300, 403);
         }
@@ -100,6 +113,12 @@ class ApiKeyService
 
         if ($candidate->isExpired()) {
             throw new BusinessException('API 密钥已过期', 40100, 401);
+        }
+
+        $user = User::query()->findOrFail($candidate->user_id);
+        app(ApiAccessService::class)->assertApproved($user);
+        if ((int) $candidate->api_access_version !== (int) $user->api_access_version) {
+            throw new BusinessException('API 密钥已撤销，请重新生成', 40100, 401);
         }
 
         return $candidate;
@@ -160,6 +179,10 @@ class ApiKeyService
 
     public function hashSecret(string $secret): string
     {
+        if (! UpstreamJwt::isUsableKey((string) config('app.key', ''))) {
+            throw new BusinessException('API 密钥校验配置无效', 50300, 503);
+        }
+
         return hash('sha256', $secret.config('app.key'));
     }
 

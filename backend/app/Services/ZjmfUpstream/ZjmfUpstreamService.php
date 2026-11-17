@@ -108,6 +108,8 @@ class ZjmfUpstreamService
         $now = time();
         $claims = [
             'uid' => (int) $user->id,
+            'api_version' => (int) $user->api_access_version,
+            'credential' => hash_hmac('sha256', (string) $user->api_password, $this->jwtKey()),
             'is_api' => 1,
             'iat' => $now,
             'nbf' => $now,

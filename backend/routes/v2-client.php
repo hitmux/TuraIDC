@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Client\V2\ActionController;
+use App\Http\Controllers\Client\V2\ApiAccessController;
 use App\Http\Controllers\Client\V2\ApiKeyController;
 use App\Http\Controllers\Client\V2\AuthController;
 use App\Http\Controllers\Client\V2\ContentController;
@@ -66,6 +67,8 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::put('/auth/phone', [AuthController::class, 'updatePhone']);
     Route::put('/auth/email', [AuthController::class, 'updateEmail']);
 
+    Route::get('/api-access', [ApiAccessController::class, 'show']);
+    Route::post('/api-access', [ApiAccessController::class, 'store'])->middleware('throttle:10,1,api-access-apply');
     Route::get('/api-keys', [ApiKeyController::class, 'index']);
     Route::post('/api-keys', [ApiKeyController::class, 'store'])->middleware('throttle:10,1,client-api-key-store');
     Route::put('/api-keys/{id}', [ApiKeyController::class, 'update']);

@@ -14,6 +14,21 @@ use App\Exceptions\BusinessException;
  */
 final class OutboundEndpointPolicy
 {
+    /** HTTP 插件使用相同准入及 cURL 连接固定，不跟随跳转或环境代理。 */
+    public static function httpOptions(string $url): array
+    {
+        $target = self::validate($url, httpsOnly: false);
+        if (! extension_loaded('curl')) {
+            throw new BusinessException('安全外部请求需要 cURL 扩展', 50000);
+        }
+
+        return [
+            'curl' => [CURLOPT_RESOLVE => $target['curl_resolve']],
+            'allow_redirects' => false,
+            'proxy' => '',
+        ];
+    }
+
     /**
      * @return array{url: string, host: string, port: int, addresses: list<string>, curl_resolve: list<string>}
      */
@@ -26,7 +41,7 @@ final class OutboundEndpointPolicy
         }
 
         $scheme = strtolower((string) $parts['scheme']);
-        $host = strtolower(trim((string) $parts['host']));
+        $host = strtolower(trim((string) $parts['host'], '[] '));
         if (($httpsOnly && $scheme !== 'https') || (! $httpsOnly && ! in_array($scheme, ['http', 'https'], true))) {
             throw new BusinessException('外部接口地址必须使用 HTTPS', 42200);
         }
@@ -46,7 +61,7 @@ final class OutboundEndpointPolicy
         }
 
         foreach ($addresses as $address) {
-            if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            if (! PublicIpPolicy::allows($address)) {
                 throw new BusinessException('外部接口地址禁止解析到内网或保留地址', 42200);
             }
         }
@@ -77,8 +92,7 @@ final class OutboundEndpointPolicy
             return [$host];
         }
 
-        if (app()->environment('local', 'testing')
-            && (str_ends_with($host, '.example.test') || str_ends_with($host, '.localhost'))) {
+        if (app()->environment('testing') && str_ends_with($host, '.test')) {
             return ['8.8.8.8'];
         }
 

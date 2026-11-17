@@ -606,6 +606,24 @@ class ZjmfFinanceTransportTest extends TestCase
         }
     }
 
+    public function test_upload_rejects_private_target_before_login_or_cached_token_use(): void
+    {
+        Http::fake();
+        $supplier = (new Supplier)->forceFill(['id' => 901, 'api_url' => 'https://127.0.0.1']);
+        $inner = new HostingPanelApiTransport;
+        $transport = new ZjmfFinanceTransport($inner, new ZjmfAuthManager($inner));
+        $path = $this->createUploadAttachmentFile('blocked-upload.png');
+        try {
+            $transport->uploadTicketAttachment($supplier, $path);
+            $this->fail('私网附件请求未被阻止');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+            Http::assertNothingSent();
+        } finally {
+            File::delete(storage_path('app/'.$path));
+        }
+    }
+
     private function createUploadAttachmentFile(string $name): string
     {
         $directory = storage_path('app/private/tickets/upstream');

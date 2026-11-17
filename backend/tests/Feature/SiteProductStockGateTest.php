@@ -148,7 +148,7 @@ class SiteProductStockGateTest extends TestCase
         $this->assertSame(1, $catalog->stockCalls, '缓存全过期后浏览路径只能回退快照，不得发起上游调用');
     }
 
-    public function test_stock_endpoint_writes_raw_snapshot_without_double_deducting_reservations(): void
+    public function test_stock_endpoint_writes_available_snapshot_without_double_deducting_reservations(): void
     {
         $catalog = new GateRecordingCatalog(stocks: [self::UPSTREAM_PRODUCT_ID => 6]);
         $this->bindUpstreamCatalog($catalog);
@@ -170,9 +170,9 @@ class SiteProductStockGateTest extends TestCase
 
         $this->assertSame(1, $catalog->stockCalls, '/stock 命中缓存时不得回打上游');
         $this->assertSame(
-            6,
+            4,
             (int) Product::query()->findOrFail($productId)->stock,
-            '快照回写的必须是上游原始值；写净值会把在途预留扣两次'
+            '快照保存可售净值；缓存仍保存上游原始值，不重复减预留'
         );
 
         // 再取一次：既不再打上游，也不把快照再减一次
@@ -180,7 +180,7 @@ class SiteProductStockGateTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.stock', 4);
         $this->assertSame(1, $catalog->stockCalls);
-        $this->assertSame(6, (int) Product::query()->findOrFail($productId)->stock);
+        $this->assertSame(4, (int) Product::query()->findOrFail($productId)->stock);
     }
 
     public function test_strict_checkout_fails_fast_inside_failure_backoff_window(): void

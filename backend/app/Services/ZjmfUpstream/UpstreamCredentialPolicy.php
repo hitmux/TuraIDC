@@ -28,6 +28,10 @@ final class UpstreamCredentialPolicy
             return '账号已停用';
         }
 
+        if ($user->api_access_status !== 'approved') {
+            return 'API 接入尚未经管理员批准';
+        }
+
         if ((int) $user->api_open !== 1) {
             return '未开启上游 API 接入';
         }

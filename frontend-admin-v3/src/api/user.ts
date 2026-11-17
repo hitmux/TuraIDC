@@ -201,6 +201,10 @@ async function v2UserServiceDetail(id: number | string, serviceId: number | stri
 }
 
 export const userApi = {
+  apiAccess: (id: string) =>
+    request.get<{ status: string; reason: string }>({ url: `/v2/admin/users/${id}/api-access` }),
+  reviewApiAccess: (id: string, decision: 'approved' | 'rejected' | 'revoked') =>
+    request.put<{ status: string; reason: string }>({ url: `/v2/admin/users/${id}/api-access`, data: { decision } }),
   list: (params: UserListParams) =>
     request.get<{ list?: AdminUser[]; total?: number; page?: number; page_size?: number }>({
       url: '/v2/admin/users',

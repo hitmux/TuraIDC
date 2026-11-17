@@ -72,6 +72,7 @@ class BackfillTrafficPackageCatalogTest extends TestCase
         ]);
 
         $this->artisan('traffic:backfill-catalog', [
+            '--category' => [(string) $categoryId],
             '--markup-type' => 'percent',
             '--markup-value' => '20',
             '--ignore-bindings' => true,
@@ -103,7 +104,7 @@ class BackfillTrafficPackageCatalogTest extends TestCase
             ['label' => '500G', 'target_value' => 500, 'price' => '48.00'],
         ]);
 
-        $this->artisan('traffic:backfill-catalog', ['--ignore-bindings' => true])->assertExitCode(0);
+        $this->artisan('traffic:backfill-catalog', ['--category' => [(string) $product->product_group_id], '--ignore-bindings' => true])->assertExitCode(0);
 
         $items = collect(app(SettingService::class)->getTrafficPackageCatalog())
             ->where('category_id', (int) $product->product_group_id)

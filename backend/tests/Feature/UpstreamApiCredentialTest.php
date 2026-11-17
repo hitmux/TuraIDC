@@ -313,11 +313,24 @@ class UpstreamApiCredentialTest extends TestCase
         $this->assertNotNull($status['expires_at']);
     }
 
+    public function test_password_rotation_invalidates_already_issued_jwt(): void
+    {
+        $user = $this->makeUser();
+        $credential = app(UpstreamApiCredentialService::class)->enable($user);
+        $login = $this->postJson('/api/v2/zjmf/zjmf_api_login', $credential)->assertJsonPath('status', 200);
+        $jwt = $login->json('jwt');
+        app(UpstreamApiCredentialService::class)->resetPassword($user->fresh());
+        $this->withHeaders(['Authorization' => 'Bearer '.$jwt])->getJson('/api/v2/zjmf/user_info')
+            ->assertOk()->assertJsonPath('status', 405);
+    }
+
     private function makeUser(): User
     {
         $suffix = bin2hex(random_bytes(4));
 
-        $user = User::query()->create([
+        $user = User::query()->forceCreate([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => "upstream-api-{$suffix}@example.test",
             'password' => 'Temp@123456',
             'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),

@@ -220,7 +220,9 @@ class OpenApiWriteEndpointsTest extends TestCase
                 ->value('id');
             $productBindingId = (int) $base['product_binding_id'];
         } else {
-            $user = User::query()->create([
+            $user = User::query()->forceCreate([
+                'api_access_status' => 'approved',
+                'api_access_version' => 1,
                 'email' => $unique.'@example.test',
                 'password' => 'Temp@123456',
                 'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),

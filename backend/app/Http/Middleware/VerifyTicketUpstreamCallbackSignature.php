@@ -12,7 +12,6 @@ use App\Support\ApiResponseBuilder;
 use App\Support\IpAllowlistMatcher;
 use Closure;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -198,24 +197,8 @@ final class VerifyTicketUpstreamCallbackSignature
             return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
         }
 
-        // 工单回调继续用共享缓存做一次性消费；主机同步由 HostSyncPushReceiver
-        // 在服务更新事务内用 (service_id, nonce_hash) 唯一索引持久消费，避免
-        // 业务失败后缓存已占用而无法重试，也能覆盖缓存重启/多实例场景。
-        if ($request->is('api/host/sync')) {
-            return $next($request);
-        }
-
-        // 按回调路径隔离 nonce 命名空间，避免同一上游在工单与主机回调中复用
-        // nonce 时互相误判；Cache::add 在 Redis 等共享缓存后端上是原子消费。
-        $nonceKey = sprintf(
-            'zjmf:sync:v2:nonce:%s',
-            hash('sha256', $request->path().'|'.$token.'|'.(string) $payload['nonce'])
-        );
-        if (! Cache::add($nonceKey, time(), 86400)) {
-            $this->recordLegacyFailure($isTicketReply, $request, 'v2_nonce_replayed', '上游回调 v2 nonce 重放');
-
-            return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
-        }
+        // nonce 与工单回复在同一数据库事务内消费；失败回滚后允许重试。
+        $request->attributes->set('upstream_signature_version', ZjmfSyncSignature::VERSION_V2);
 
         return $next($request);
     }
