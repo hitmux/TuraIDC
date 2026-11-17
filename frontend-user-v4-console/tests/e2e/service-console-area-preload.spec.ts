@@ -79,7 +79,7 @@ async function mockConsoleApi(page: Page, preloadAll?: boolean, contentHtml?: st
       });
     }
 
-    if (url.pathname === `/v2/client/services/${SERVICE_ID}`) return respond(serviceDetail());
+    if (url.pathname === `/api/v2/client/services/${SERVICE_ID}`) return respond({ service: serviceDetail() });
     if (url.pathname.endsWith(`/services/${SERVICE_ID}/console/capabilities`)) {
       return respond(capabilities);
     }
@@ -92,7 +92,7 @@ async function mockConsoleApi(page: Page, preloadAll?: boolean, contentHtml?: st
     if (url.pathname.endsWith(`/services/${SERVICE_ID}/console-area/content`)) {
       const module = url.searchParams.get('module') || '';
       return route.fulfill({
-        contentType: 'text/html',
+        contentType: 'text/html; charset=utf-8',
         body: contentHtml || `<!DOCTYPE html><html><body><p>面板 ${module}</p></body></html>`,
       });
     }
@@ -159,6 +159,7 @@ test('净化后的面板仍可通过本地运行时提交表单动作', async ({
   );
   await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
 
+  await sidebarItem(page, '设置').click();
   const panel = page.frameLocator('iframe.area-frame').first();
   await panel.getByRole('button', { name: '提交动作' }).click();
   await expect(panel.locator('[data-tura-result]')).toHaveText('操作已提交');
