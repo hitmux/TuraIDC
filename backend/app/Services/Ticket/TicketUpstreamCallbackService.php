@@ -86,10 +86,10 @@ final class TicketUpstreamCallbackService
             ]));
         }
 
-        if ($v2) {
-            // 绑定隔离事件命名空间，防止不同供应商的 event_id 相撞。
-            $eventId = hash('sha256', $binding->id.'|'.$eventId);
-        }
+        // 升级期间两种协议可能交错投递。历史键只在同一个工单内参与去重。
+        $scopedEventId = hash('sha256', $binding->id.'|'.$eventId);
+        $deliveryEventIds = $zjmf ? [$eventId, $scopedEventId] : [$eventId];
+        $eventId = $v2 ? $scopedEventId : $eventId;
         $nonceKey = $v2 ? hash('sha256', $binding->id.'|'.strtolower((string) $payload['nonce'])) : null;
         $payloadHash = hash('sha256', ZjmfSyncSignature::canonicalPayload($payload));
         $eventPayload = $payload;
@@ -104,7 +104,7 @@ final class TicketUpstreamCallbackService
         // 锁在事务提交后才释放，避免清理任务在提交瞬间读到尚未落库的引用结论。
         $locks = TicketUpstreamAttachmentService::acquireLocks($this->inboundAttachmentFilenames($rawAttachments));
         try {
-            DB::transaction(function () use ($binding, $payload, $content, $eventId, $rawAttachments, $nonceKey, $payloadHash, $eventHash, $locks, &$duplicate, &$replyId): void {
+            DB::transaction(function () use ($binding, $payload, $content, $eventId, $deliveryEventIds, $rawAttachments, $nonceKey, $payloadHash, $eventHash, $locks, &$duplicate, &$replyId): void {
                 $binding = TicketUpstreamBinding::query()->lockForUpdate()->findOrFail($binding->id);
                 if ($nonceKey !== null) {
                     $receipt = DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->first();
@@ -124,7 +124,9 @@ final class TicketUpstreamCallbackService
                 }
                 $existing = TicketReplyDelivery::query()
                     ->where('direction', TicketDeliveryService::DIRECTION_INBOUND)
-                    ->where('remote_event_id', $eventId)
+                    ->whereIn('remote_event_id', $deliveryEventIds)
+                    ->whereHas('reply', fn ($query) => $query->where('ticket_id', $binding->ticket_id))
+                    ->orderByRaw('remote_event_id = ? DESC', [$eventId])
                     ->lockForUpdate()
                     ->first();
                 if ($existing !== null) {

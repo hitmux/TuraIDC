@@ -519,7 +519,7 @@ class ZjmfFinanceTransportTest extends TestCase
             {
                 $this->resolvedHosts[] = $host;
 
-                return ['8.8.8.8'];
+                return ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111'];
             }
         };
 
@@ -530,7 +530,7 @@ class ZjmfFinanceTransportTest extends TestCase
             $uploadUrl = 'https://zjmf-pinned-upload.example.com/api/v2/zjmf/upload_image';
             $prepared = $inner->prepareAttachmentRequest($supplier);
             $this->assertSame($uploadUrl, $prepared['url']);
-            $this->assertSame(['zjmf-pinned-upload.example.com:443:8.8.8.8'], $prepared['options']['curl'][CURLOPT_RESOLVE]);
+            $this->assertSame(['zjmf-pinned-upload.example.com:443:8.8.8.8,1.1.1.1,[2606:4700:4700::1111]'], $prepared['options']['curl'][CURLOPT_RESOLVE]);
             $this->assertSame('', $prepared['options']['proxy']);
             $this->assertFalse($prepared['options']['allow_redirects']);
             $this->assertFalse($prepared['options']['verify']);

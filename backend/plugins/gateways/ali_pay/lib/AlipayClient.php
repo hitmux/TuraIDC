@@ -237,6 +237,19 @@ class AlipayClient
         $data = $this->verifiedQueryResponse($this->sendRequest($params)->body(), $outTradeNo);
 
         if (($data['code'] ?? null) !== '10000') {
+            // 预创建后的同步窗口内可能短暂查不到交易，允许客户端继续轮询。
+            if (($data['code'] ?? null) === '40004'
+                && ($data['sub_code'] ?? null) === 'ACQ.TRADE_NOT_EXIST'
+                && ($data['trade_status'] ?? '') === '') {
+                return [
+                    'trade_status' => 'ACQ.TRADE_NOT_EXIST',
+                    'trade_no' => '',
+                    'out_trade_no' => '',
+                    'total_amount' => '0.00',
+                    'raw' => $data,
+                ];
+            }
+
             throw new BusinessException('支付宝订单查询响应异常，请稍后重试');
         }
 

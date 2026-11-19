@@ -283,5 +283,12 @@ log "生成 config 缓存"
 # ---------------------------------------------------------------------------
 # 8. 交给 Supervisor
 # ---------------------------------------------------------------------------
+# Docker 的匿名日志管道可能归 root 所有，Supervisor 降权后仍需要重新打开它们。
+for fd in 1 2; do
+  fd_path="/proc/$$/fd/$fd"
+  if [[ "$(readlink -- "$fd_path")" == pipe:\[*\] ]] && ! /usr/sbin/gosu www-data test -w "/proc/self/fd/$fd"; then
+    chown --dereference www-data:www-data "$fd_path"
+  fi
+done
 log "启动非 root Supervisor（php-fpm / nginx / scheduler / vnc:relay）"
 exec /usr/sbin/gosu www-data /usr/bin/supervisord -n -c /etc/supervisor/supervisord-rootless.conf

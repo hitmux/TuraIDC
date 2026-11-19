@@ -1112,20 +1112,20 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             return [];
         }
 
-        $resolve = [];
+        $addresses = [];
         foreach ($this->resolveHostAddresses($host) as $address) {
             if (! PublicIpPolicy::allows($address)) {
                 throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
             }
-            $formatted = str_contains($address, ':') ? '['.$address.']' : $address;
-            $resolve[] = $host.':'.$port.':'.$formatted;
+            $addresses[] = str_contains($address, ':') ? '['.$address.']' : $address;
         }
 
-        if ($resolve === []) {
+        if ($addresses === []) {
             throw new BusinessException('无法解析供应商接口域名', 42200);
         }
 
-        return $resolve;
+        // 同一主机和端口的记录会相互覆盖，须用单条记录保留全部已校验地址。
+        return [$host.':'.$port.':'.implode(',', $addresses)];
     }
 
     /** @param array<string, mixed> $parts */

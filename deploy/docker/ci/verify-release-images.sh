@@ -139,10 +139,14 @@ done
 # 以真实前端产物验证静态资源和 SPA 回退，再检查 Laravel 渲染及查询参数转发。
 for port in 8081 8082 8083; do
   shell=$("${app_curl[@]}" -fsS "http://frontends:$port/index.html")
-  asset=$(sed -n 's/.*<script type="module"[^>]*src="\(\/assets\/[^" ]*\.js\)".*/\1/p' <<< "$shell")
-  [[ -n "$asset" ]]
-  content_type=$("${app_curl[@]}" -fsS -o /dev/null -w '%{content_type}' "http://frontends:$port$asset")
-  [[ "$content_type" == *javascript* ]]
+  if ! assets=$(python3 "$script_dir/frontend-entry-assets.py" <<< "$shell"); then
+    echo "前端端口 $port 的入口 HTML 缺少可验收的模块脚本" >&2
+    exit 1
+  fi
+  while IFS= read -r asset; do
+    content_type=$("${app_curl[@]}" -fsS -o /dev/null -w '%{content_type}' "http://frontends:$port$asset")
+    [[ "$content_type" == *javascript* ]]
+  done <<< "$assets"
   fallback=$("${app_curl[@]}" -fsS "http://frontends:$port/release-check/spa")
   [[ "$fallback" == "$shell" ]]
 done

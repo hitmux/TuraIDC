@@ -107,6 +107,53 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
             ->where('type', UserNotificationType::TICKET_STAFF_REPLY)->count());
     }
 
+    public function test_stable_reply_id_deduplicates_across_both_signature_versions(): void
+    {
+        foreach ([false, true] as $v2First) {
+            [$ticket, $serviceId] = $this->createBindingFixture();
+            $binding = $ticket->upstreamBinding;
+            $payload = [
+                'id' => (string) $serviceId, 'tid' => (string) $binding->upstream_ticket_id,
+                'rid' => 'reply-'.$this->suffix(), 'content' => '签名协议切换后重试',
+            ];
+            $token = TicketUpstreamCallbackToken::forServiceId($serviceId);
+            $legacy = array_merge($payload, ZjmfSyncSignature::signLegacy($payload, $token));
+            $v2 = array_merge($payload, ZjmfSyncSignature::signV2($payload, $token));
+            [$first, $retry] = $v2First ? [$v2, $legacy] : [$legacy, $v2];
+
+            $replyId = $this->postJson('/api/ticket_reply/sync', $first)->assertOk()->assertJsonPath('status', 200)
+                ->assertJsonPath('data.duplicate', false)->json('data.reply_id');
+            foreach ([$retry, $v2] as $signed) {
+                $this->postJson('/api/ticket_reply/sync', $signed)->assertOk()->assertJsonPath('status', 200)
+                    ->assertJsonPath('data.duplicate', true)->assertJsonPath('data.reply_id', $replyId);
+            }
+
+            $this->assertSame(1, $ticket->replies()->count());
+            $this->assertSame(1, UserNotification::query()->where('user_id', $ticket->user_id)
+                ->where('type', UserNotificationType::TICKET_STAFF_REPLY)->count());
+            $this->assertDatabaseHas('ticket_callback_receipts', ['binding_id' => $binding->id, 'reply_id' => $replyId]);
+        }
+    }
+
+    public function test_v2_does_not_reuse_a_legacy_event_id_from_another_ticket(): void
+    {
+        [$legacyTicket, $legacyServiceId] = $this->createBindingFixture();
+        [$v2Ticket, $v2ServiceId] = $this->createBindingFixture();
+        $payload = ['event_id' => 'shared-'.$this->suffix(), 'content' => '不同工单使用同一个事件标识'];
+
+        $legacy = $payload + ['id' => (string) $legacyServiceId, 'tid' => $legacyTicket->upstreamBinding->upstream_ticket_id];
+        $legacy += ZjmfSyncSignature::signLegacy($legacy, TicketUpstreamCallbackToken::forServiceId($legacyServiceId));
+        $this->postJson('/api/ticket_reply/sync', $legacy)->assertOk()->assertJsonPath('status', 200)
+            ->assertJsonPath('data.duplicate', false);
+
+        $v2 = $payload + ['id' => (string) $v2ServiceId, 'tid' => $v2Ticket->upstreamBinding->upstream_ticket_id];
+        $v2 += ZjmfSyncSignature::signV2($v2, TicketUpstreamCallbackToken::forServiceId($v2ServiceId));
+        $replyId = $this->postJson('/api/ticket_reply/sync', $v2)->assertOk()->assertJsonPath('status', 200)
+            ->assertJsonPath('data.duplicate', false)->json('data.reply_id');
+
+        $this->assertSame((int) $v2Ticket->id, (int) TicketReply::query()->findOrFail($replyId)->ticket_id);
+    }
+
     public function test_v2_on_legacy_url_requires_stable_event_id_without_consuming_nonce(): void
     {
         [$ticket, $serviceId] = $this->createBindingFixture();

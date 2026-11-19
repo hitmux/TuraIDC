@@ -35,19 +35,71 @@ final class SecretLogDataTest extends TestCase
 
     public function test_final_logger_processor_removes_wrapped_exception_secrets(): void
     {
+        config(['logging.fingerprint_key' => str_repeat('synthetic', 8), 'logging.fingerprint_key_id' => 'test-1']);
         $handler = new TestHandler;
         $logger = new \Illuminate\Log\Logger(new Logger('secret-test', [$handler]));
         (new ProtectLogSecrets)($logger);
+        $cause = new \LogicException('Authorization: Bearer synthetic-original-token');
+        $exception = new \RuntimeException('password=synthetic-password', previous: $cause);
         $logger->error('https://gateway.test/?key=synthetic-log-key', [
-            'exception' => new \RuntimeException('password=synthetic-password'),
+            'exception' => $exception,
             'code' => 10000, 'ip' => '192.0.2.1',
         ]);
         $record = $handler->getRecords()[0];
         $encoded = json_encode([$record->message, $record->context]);
         $this->assertStringNotContainsString('synthetic-log-key', $encoded);
         $this->assertStringNotContainsString('synthetic-password', $encoded);
+        $this->assertStringNotContainsString('synthetic-original-token', $encoded);
+        $loggedException = $record->context['exception'];
+        $this->assertSame(\RuntimeException::class, $loggedException['type']);
+        $this->assertSame(__FILE__, $loggedException['file']);
+        $this->assertSame($exception->getLine(), $loggedException['line']);
+        $this->assertSame(__FUNCTION__, $loggedException['trace'][0]['function']);
+        $this->assertSame(\LogicException::class, $loggedException['previous']['type']);
+        $this->assertSame($cause->getLine(), $loggedException['previous']['line']);
+        $this->assertStringContainsString('[SECRET:hmac-sha256-v1:test-1:', $loggedException['previous']['message']);
         $this->assertSame(10000, $record->context['code']);
         $this->assertSame('192.0.2.1', $record->context['ip']);
+    }
+
+    public function test_exception_context_limits_trace_and_causes_and_omits_arguments(): void
+    {
+        $previous = null;
+        for ($index = 0; $index < 6; $index++) {
+            $previous = new \LogicException('原因 '.$index, previous: $previous);
+        }
+        $ignoreArgs = ini_get('zend.exception_ignore_args');
+        ini_set('zend.exception_ignore_args', '0');
+        try {
+            $exception = $this->exceptionWithDeepTrace(25, $previous, 'synthetic-argument', (object) ['payload' => 'synthetic-object']);
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $ignoreArgs);
+        }
+
+        $this->assertContains('synthetic-argument', $exception->getTrace()[0]['args']);
+        $context = SecretLogData::sanitize($exception);
+        $this->assertCount(20, $context['trace']);
+        $this->assertTrue($context['trace_truncated']);
+        $this->assertStringNotContainsString('synthetic-', (string) json_encode($context));
+        foreach ($context['trace'] as $frame) {
+            $this->assertArrayNotHasKey('args', $frame);
+            $this->assertArrayNotHasKey('object', $frame);
+        }
+        for ($depth = 1; $depth < 5; $depth++) {
+            $context = $context['previous'];
+        }
+        $this->assertSame('原因 2', $context['message']);
+        $this->assertTrue($context['previous_truncated']);
+        $this->assertArrayNotHasKey('previous', $context);
+    }
+
+    private function exceptionWithDeepTrace(int $remaining, \Throwable $previous, string $argument, object $object): \RuntimeException
+    {
+        if ($remaining === 0) {
+            return new \RuntimeException('异常', previous: $previous);
+        }
+
+        return $this->exceptionWithDeepTrace($remaining - 1, $previous, $argument, $object);
     }
 
     public function test_final_logger_processor_preserves_task_and_provider_identifiers(): void

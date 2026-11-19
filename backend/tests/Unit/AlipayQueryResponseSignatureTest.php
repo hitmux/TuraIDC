@@ -92,7 +92,8 @@ final class AlipayQueryResponseSignatureTest extends TestCase
     public function test_invalid_business_codes_cannot_smuggle_a_paid_status(): void
     {
         [$privateKey, $publicKey] = $this->keyPair();
-        $codes = [['code' => 10000], ['code' => ['10000']], [], ['code' => '40004']];
+        $codes = [['code' => 10000], ['code' => ['10000']], [], ['code' => '40004'],
+            ['code' => '40004', 'sub_code' => 'ACQ.TRADE_NOT_EXIST']];
         $responses = Http::fakeSequence();
         foreach ($codes as $code) {
             $body = $this->signedResponse($code + [
@@ -109,6 +110,30 @@ final class AlipayQueryResponseSignatureTest extends TestCase
                 $this->assertStringContainsString('查询响应异常', $exception->getMessage());
             }
         }
+    }
+
+    public function test_signed_trade_not_exist_stays_pending_until_a_later_successful_query(): void
+    {
+        [$privateKey, $publicKey] = $this->keyPair();
+        $pending = ['code' => '40004', 'sub_code' => 'ACQ.TRADE_NOT_EXIST'];
+        $paid = [
+            'code' => '10000', 'trade_status' => 'TRADE_SUCCESS', 'out_trade_no' => 'ORDER-1',
+            'trade_no' => 'TRADE-1', 'total_amount' => '1.00',
+        ];
+        Http::fakeSequence()->push($this->signedResponse($pending, $privateKey))
+            ->push($this->signedResponse($paid, $privateKey))
+            ->push(json_encode(['alipay_trade_query_response' => $pending]));
+        $client = $this->client($privateKey, $publicKey);
+
+        $this->assertSame([
+            'trade_status' => 'ACQ.TRADE_NOT_EXIST', 'trade_no' => '', 'out_trade_no' => '',
+            'total_amount' => '0.00', 'raw' => $pending,
+        ], $client->query('ORDER-1'));
+        $this->assertSame('TRADE_SUCCESS', $client->query('ORDER-1')['trade_status']);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('验签失败');
+        $client->query('ORDER-1');
     }
 
     public function test_query_response_requires_matching_public_key(): void

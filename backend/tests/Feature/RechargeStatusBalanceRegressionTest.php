@@ -57,10 +57,16 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         ]);
 
         $tradeNo = 'TRADE-'.strtoupper(bin2hex(random_bytes(4)));
+        $pendingQueries = 2;
 
         $alipayGateway = $this->makeFakePaymentGateway([
-            'query' => function (string $outTradeNo) use ($payment, $tradeNo): array {
+            'query' => function (string $outTradeNo) use ($payment, $tradeNo, &$pendingQueries): array {
                 $this->assertSame((string) $payment->payment_no, $outTradeNo);
+                if ($pendingQueries > 0) {
+                    $pendingQueries--;
+
+                    return ['trade_status' => 'ACQ.TRADE_NOT_EXIST'];
+                }
 
                 return [
                     'trade_status' => 'TRADE_SUCCESS',
@@ -87,6 +93,14 @@ class RechargeStatusBalanceRegressionTest extends TestCase
             $this->createMock(CouponService::class),
             new InvoiceService,
         );
+
+        $this->assertSame(['paid' => false, 'trade_status' => 'ACQ.TRADE_NOT_EXIST'], $service->queryAlipayStatus($payment));
+        $pending = $service->queryRechargeStatus($payment);
+        $this->assertFalse($pending['paid']);
+        $this->assertSame('ACQ.TRADE_NOT_EXIST', $pending['trade_status']);
+        $this->assertSame(PaymentStatus::PENDING, (int) $payment->refresh()->status);
+        $this->assertNull($payment->invoice_id);
+        $this->assertSame('10.00', $user->fresh()->balance);
 
         $result = $service->queryRechargeStatus($payment);
 
@@ -129,7 +143,7 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         $resultAgain = $service->queryRechargeStatus($payment->fresh());
 
         $this->assertTrue($resultAgain['paid']);
-        $this->assertSame(1, $alipayGateway->countCalls('query'));
+        $this->assertSame(3, $alipayGateway->countCalls('query'));
         $this->assertSame(1, AccountTransaction::query()
             ->where('user_id', (int) $user->id)
             ->where('event_type', 'recharge')

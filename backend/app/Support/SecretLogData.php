@@ -11,6 +11,10 @@ final class SecretLogData
 
     private const MARKER = '\[SECRET:(?:fingerprint-unavailable|hmac-sha256-v1:[a-zA-Z0-9._-]{1,32}:[a-f0-9]{16})\]';
 
+    private const MAX_EXCEPTION_DEPTH = 5;
+
+    private const MAX_TRACE_FRAMES = 20;
+
     public static function fingerprint(string $value, string $purpose): string
     {
         if (preg_match('/^'.self::MARKER.'$/D', $value) === 1) {
@@ -52,13 +56,43 @@ final class SecretLogData
             return $value;
         }
         if ($value instanceof \Throwable) {
-            return ['type' => $value::class, 'message' => self::text($value->getMessage())];
+            return self::exceptionContext($value);
         }
         if (is_object($value)) {
             return self::fingerprint($value::class, 'opaque-object');
         }
 
         return is_string($value) ? self::text($value) : $value;
+    }
+
+    /** @return array<string, mixed> */
+    private static function exceptionContext(\Throwable $exception, int $depth = 1): array
+    {
+        $trace = $exception->getTrace();
+        $locationFields = array_flip(['file', 'line', 'class', 'type', 'function']);
+        $context = [
+            'type' => $exception::class,
+            'message' => self::text($exception->getMessage()),
+            'file' => self::text($exception->getFile()),
+            'line' => $exception->getLine(),
+            'trace' => array_map(
+                static fn (array $frame) => self::sanitize(array_intersect_key($frame, $locationFields)),
+                array_slice($trace, 0, self::MAX_TRACE_FRAMES),
+            ),
+        ];
+        if (count($trace) > self::MAX_TRACE_FRAMES) {
+            $context['trace_truncated'] = true;
+        }
+        $previous = $exception->getPrevious();
+        if ($previous !== null) {
+            if ($depth < self::MAX_EXCEPTION_DEPTH) {
+                $context['previous'] = self::exceptionContext($previous, $depth + 1);
+            } else {
+                $context['previous_truncated'] = true;
+            }
+        }
+
+        return $context;
     }
 
     public static function text(string $text): string
