@@ -25,7 +25,8 @@ while (( term == 0 )); do
   slot=$(( $(date +%s) / 60 ))
   if (( slot > last_slot )); then
     last_slot=$slot
-    timeout --signal=TERM --kill-after=5s 300s "${TURAIDC_SCHEDULER_PHP:-/usr/local/bin/php}" artisan "$command_name" &
+    # 文件锁仅由循环持有，Artisan 及其后台任务不继承锁描述符。
+    timeout --signal=TERM --kill-after=5s 300s "${TURAIDC_SCHEDULER_PHP:-/usr/local/bin/php}" artisan "$command_name" 9>&- &
     child=$!
     if wait "$child"; then
       echo "[scheduler] mode=${mode} slot=${slot} exit=0"

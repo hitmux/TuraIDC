@@ -6,6 +6,8 @@ namespace Tests\Feature;
 
 use App\Models\Product;
 use App\Models\Supplier;
+use App\Services\Integrations\Plugins\PluginFileLoader;
+use App\Services\Integrations\Plugins\PluginScanner;
 use App\Services\ProductCatalog\ProductSyncService;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\UpstreamDriver;
@@ -16,6 +18,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
+use TuraIDC\Plugins\Servers\KangHostx\Logic\KangHostx;
 
 class ProductStockSyncServiceTest extends TestCase
 {
@@ -92,6 +95,48 @@ class ProductStockSyncServiceTest extends TestCase
         $this->assertSame('scheduled_stock_sync', $decoded['source'] ?? null);
     }
 
+    public function test_explicit_unlimited_stock_updates_zero_and_unknown_stock_keeps_local_values(): void
+    {
+        $service = $this->serviceWithUpstreamStocks([1001 => '-1', 1002 => null, 1003 => -2, 1004 => '']);
+        $unlimited = $this->bindZjmfProduct(1001, 0);
+        $missing = $this->bindZjmfProduct(1002, 8);
+        $invalid = $this->bindZjmfProduct(1003, 5);
+        $empty = $this->bindZjmfProduct(1004, 3);
+
+        $summary = $service->syncUpstreamProductStocks(ProviderKey::ZJMF_FINANCE_API, pacingMs: 0);
+
+        $this->assertSame(1, $summary['synced_products']);
+        $this->assertSame(3, $summary['skipped_products']);
+        $this->assertSame(-1, Product::query()->findOrFail($unlimited)->stock);
+        $this->assertSame(8, Product::query()->findOrFail($missing)->stock);
+        $this->assertSame(5, Product::query()->findOrFail($invalid)->stock);
+        $this->assertSame(3, Product::query()->findOrFail($empty)->stock);
+        $snapshot = Product::query()->findOrFail($unlimited)->upstreamBindings()->firstOrFail()->upstream_product_snapshot_json;
+        $this->assertSame(-1, $snapshot['stock']);
+        $this->assertSame(0, $snapshot['stock_reservation_deficit']);
+    }
+
+    public function test_kanghostx_template_keeps_locally_managed_stock(): void
+    {
+        app(PluginFileLoader::class)->ensureLoaded(app(PluginScanner::class)->requireManifest('upstream', 'kanghostx'));
+        $registry = new ProviderRegistry([new KangHostx]);
+        app()->instance(ProviderRegistry::class, $registry);
+        $service = new ProductSyncService(new ProviderResolver($registry));
+
+        $supplier = $this->insertSupplier('KangHostx Supplier');
+        $plugin = $this->insertPlugin('kanghostx', 'kanghostx');
+        $supplierBinding = $this->insertSupplierBinding($supplier, $plugin, 'kanghostx');
+        $productId = $this->insertProduct(2);
+        $this->insertProductBinding($productId, $supplierBinding, $plugin, 'kanghostx', '1');
+
+        $summary = $service->syncUpstreamProductStocks('kanghostx');
+        $this->assertSame(1, $summary['skipped_products']);
+        $this->assertSame(0, $summary['synced_products']);
+        $product = Product::query()->findOrFail($productId);
+        $service->assertProductCanBeProvisioned($product, 2);
+        $this->assertSame(2, $product->refresh()->stock);
+    }
+
     /**
      * 上游加购/结算是唯一的真实库存闸门，返回的 qty 只是展示口径。
      * 被「库存不足」拒绝后必须立刻校准，否则用户会继续按虚高的陈旧快照付款，
@@ -115,7 +160,7 @@ class ProductStockSyncServiceTest extends TestCase
         $decoded = json_decode((string) $snapshot, true);
         $this->assertSame(0, (int) ($decoded['stock'] ?? -1), '绑定快照中的库存也必须归零');
 
-        // 模拟浏览回写把上游展示口径的陈旧 qty 又写回快照（覆盖窗口内这完全可能发生）。
+        // 模拟其它入口更新本地库存，覆盖窗口内即便读到上游仍有库存也要归零。
         // 覆盖的意义正在于此：下一轮同步读到的上游值仍是 9，落库也必须是 0。
         DB::table('products')->where('id', $productId)->update(['stock' => 9]);
         $service->syncUpstreamProductStocks(ProviderKey::ZJMF_FINANCE_API);
@@ -377,7 +422,7 @@ final class RecordingStockCatalog implements ProvidesConsoleCatalog
     public array $requestedProductIds = [];
 
     /**
-     * @param  array<int, int>  $stocks
+     * @param  array<int, int|string|null>  $stocks
      */
     public function __construct(private readonly array $stocks) {}
 

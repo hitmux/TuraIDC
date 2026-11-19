@@ -15,6 +15,9 @@ final class ApiAccessReviewRequest extends FormRequest
 
     public function rules(): array
     {
-        return ['decision' => ['required', 'in:approved,rejected,revoked']];
+        return [
+            'decision' => ['required', 'in:approved,rejected,revoked'],
+            'version' => ['required', 'integer:strict', 'min:0', 'max:4294967295'],
+        ];
     }
 }

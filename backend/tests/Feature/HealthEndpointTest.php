@@ -5,11 +5,30 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Services\System\ProductionReadinessService;
-use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Redis;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class HealthEndpointTest extends TestCase
 {
+    private string $limiterDirectory;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->limiterDirectory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'turaidc-ready-test-'.Str::uuid();
+        config(['health.readiness_limiter_path' => $this->limiterDirectory]);
+    }
+
+    protected function tearDown(): void
+    {
+        File::deleteDirectory($this->limiterDirectory);
+
+        parent::tearDown();
+    }
+
     public function test_liveness_endpoint_does_not_depend_on_downstream_services(): void
     {
         $this->getJson('/api/health')
@@ -43,7 +62,7 @@ class HealthEndpointTest extends TestCase
     public function test_readiness_endpoint_is_rate_limited_without_limiting_liveness(): void
     {
         $this->app->instance(ProductionReadinessService::class, $this->fakeReadiness(true));
-        RateLimiter::clear('health-ready:127.0.0.1');
+        $this->freezeTime();
 
         for ($index = 0; $index < 30; $index++) {
             $this->getJson('/api/ready')->assertOk();
@@ -51,6 +70,60 @@ class HealthEndpointTest extends TestCase
 
         $this->getJson('/api/ready')->assertTooManyRequests();
         $this->getJson('/api/health')->assertOk();
+        $this->travel(-1)->minute();
+        $this->getJson('/api/ready')->assertTooManyRequests();
+        $this->travel(2)->minutes();
+        $this->getJson('/api/ready')->assertOk();
+    }
+
+    public function test_readiness_projects_redis_failure_even_for_browser_requests(): void
+    {
+        config(['cache.default' => 'redis', 'session.driver' => 'redis', 'sanctum.stateful' => ['www.example.test']]);
+        Redis::shouldReceive('connection')->andThrow(new \RuntimeException('synthetic Redis failure'));
+
+        $this->getJson('/api/ready', ['Origin' => 'http://www.example.test'])
+            ->assertStatus(503)
+            ->assertJsonPath('data.checks.cache', false)
+            ->assertJsonPath('data.checks.storage', true)
+            ->assertJsonMissingPath('data.error');
+        $this->getJson('/api/health', ['Origin' => 'http://www.example.test'])->assertOk();
+    }
+
+    public function test_readiness_projects_application_storage_failure(): void
+    {
+        $this->app->useStoragePath($this->limiterDirectory.'/missing-storage');
+
+        $this->getJson('/api/ready')
+            ->assertStatus(503)
+            ->assertJsonPath('data.checks.cache', true)
+            ->assertJsonPath('data.checks.storage', false);
+    }
+
+    public function test_readiness_returns_structured_503_when_its_limiter_cannot_write(): void
+    {
+        config(['health.readiness_limiter_path' => __FILE__]);
+
+        $this->getJson('/api/ready')
+            ->assertStatus(503)
+            ->assertJsonPath('code', 50300)
+            ->assertJsonPath('data.status', 'not_ready')
+            ->assertJsonPath('data.checks.rate_limit', false);
+        $this->getJson('/api/health')->assertOk();
+    }
+
+    public function test_limiter_recovers_from_an_interrupted_storage_update(): void
+    {
+        $this->app->instance(ProductionReadinessService::class, $this->fakeReadiness(true));
+        $this->freezeTime();
+        $this->getJson('/api/ready')->assertOk()->assertHeader('X-RateLimit-Remaining', '29');
+
+        $temporary = $this->limiterDirectory.'/requests.json.tmp';
+        File::makeDirectory($temporary);
+        $this->getJson('/api/ready')->assertStatus(503)->assertJsonPath('data.checks.rate_limit', false);
+        File::deleteDirectory($temporary);
+        File::put($temporary, '{');
+
+        $this->getJson('/api/ready')->assertOk()->assertHeader('X-RateLimit-Remaining', '28');
     }
 
     private function fakeReadiness(bool $ready): ProductionReadinessService

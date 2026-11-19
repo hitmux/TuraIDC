@@ -10,6 +10,7 @@ use App\Models\Supplier;
 use App\Services\Admin\V2\AdminConfigurationV2QueryService;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
+use App\Services\Integrations\Plugins\UpstreamBindingWriter;
 use App\Services\ProductCatalog\InstanceSpecCatalogService;
 use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductSyncService;
@@ -21,6 +22,7 @@ use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class SupplierBatchConnectRegressionTest extends TestCase
@@ -38,7 +40,17 @@ class SupplierBatchConnectRegressionTest extends TestCase
         $this->activateIntegrationPluginForTest('upstream', 'zjmf_finance');
     }
 
-    public function test_bulk_connect_supplier_products_creates_local_products_from_upstream_catalog(): void
+    public static function importStockValues(): array
+    {
+        return [
+            '明确限量' => [8, 8],
+            '明确不限量' => [-1, -1],
+            '未知库存' => [null, 0],
+        ];
+    }
+
+    #[DataProvider('importStockValues')]
+    public function test_bulk_connect_supplier_products_creates_local_products_from_upstream_catalog(?int $remoteStock, int $expectedStock): void
     {
         $suffix = bin2hex(random_bytes(4));
 
@@ -84,7 +96,7 @@ class SupplierBatchConnectRegressionTest extends TestCase
                     'product_price' => '99.00',
                     'monthly_price' => '99.00',
                     'setup_fee' => '10.00',
-                    'stock' => 8,
+                    'stock' => $remoteStock,
                 ]],
             ]);
 
@@ -117,6 +129,7 @@ class SupplierBatchConnectRegressionTest extends TestCase
 
         $this->assertNotNull($product);
         $this->assertSame('99.00', $product->pricing['monthly'] ?? null);
+        $this->assertSame($expectedStock, $product->stock);
         $this->assertSame('cloud_server', $product->product_type);
         $this->assertSame('cloud_server', $product->service_type_code);
         $this->assertSame(1, (int) $product->status);
@@ -182,6 +195,7 @@ class SupplierBatchConnectRegressionTest extends TestCase
             'name' => '高质量云电脑 2核 2GB A型 '.$suffix,
             'product_type' => 'cloud_server',
             'pricing' => ['monthly' => '99.00'],
+            'stock' => 4,
             'status' => 1,
         ]);
         DB::table('product_upstream_bindings')->insert([
@@ -206,7 +220,7 @@ class SupplierBatchConnectRegressionTest extends TestCase
                 'product_price' => '99.00',
                 'monthly_price' => '99.00',
                 'setup_fee' => '0.00',
-                'stock' => 8,
+                'stock' => null,
             ]],
         ]);
         $this->app->instance(ProviderResolver::class, $this->makeProviderResolver($transport));
@@ -252,6 +266,57 @@ class SupplierBatchConnectRegressionTest extends TestCase
         $this->assertFalse($product->refresh()->trashed());
         $this->assertSame('cloud_server', $product->refresh()->product_type);
         $this->assertSame('99.00', $product->refresh()->pricing['monthly'] ?? null);
+        $this->assertSame(4, $product->stock);
+    }
+
+    public function test_manual_sync_discards_sample_after_rebinding_to_other_supplier_with_same_remote_id(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $oldSupplier = Supplier::query()->create(['name' => '原供应商 '.$suffix, 'code' => 'old-'.$suffix, 'status' => 1]);
+        $newSupplier = Supplier::query()->create(['name' => '新供应商 '.$suffix, 'code' => 'new-'.$suffix, 'status' => 1]);
+        $this->bindSupplierToZjmf($oldSupplier);
+        $this->bindSupplierToZjmf($newSupplier);
+        $product = Product::query()->create([
+            'name' => '待重新绑定商品 '.$suffix,
+            'product_type' => 'cloud_server',
+            'pricing' => ['monthly' => '99.00'],
+            'stock' => 4,
+            'status' => 1,
+        ]);
+        $writer = app(UpstreamBindingWriter::class);
+        $this->assertNotNull($writer->syncSupplierBinding($oldSupplier, [
+            'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+            'base_url' => 'https://stock-supplier.example.test',
+            'account_name' => 'fixture-account',
+        ]));
+        $this->assertNotNull($writer->syncProductBinding($product, $oldSupplier, '1001'));
+
+        $transport = $this->createMock(HostingPanelApiTransport::class);
+        $transport->method('getProductCatalog')->willReturn([
+            'products' => [['id' => 1001, 'billingcycle' => 'monthly', 'monthly_price' => '12.00']],
+        ]);
+        $transport->expects($this->once())->method('fetchBatchProductStocks')->willReturnCallback(
+            function (Supplier $sampledSupplier, array $ids) use ($oldSupplier, $newSupplier, $product, $writer): array {
+                $this->assertSame((int) $oldSupplier->id, (int) $sampledSupplier->id);
+                $this->assertSame('https://stock-supplier.example.test', $sampledSupplier->api_url);
+                $this->assertSame('fixture-account', $sampledSupplier->api_username);
+                $this->assertSame([1001], $ids);
+                $this->assertNotNull($writer->syncProductBinding($product, $newSupplier, '1001'));
+
+                return [1001 => ['stock' => -1]];
+            }
+        );
+        $service = new ProductSyncService($this->makeProviderResolver($transport));
+
+        $result = $service->batchSyncProducts(['product_ids' => [$product->id], 'sync_pricing' => 1]);
+
+        $this->assertSame(0, $result['synced_count']);
+        $this->assertSame(1, $result['skipped_count']);
+        $this->assertSame('商品的上游绑定已变更，请重新同步', $result['items'][0]['reason']);
+        $this->assertSame(4, $product->refresh()->stock);
+        $this->assertSame('99.00', $product->pricing['monthly']);
+        $newBinding = $product->upstreamBindings()->orderByDesc('id')->firstOrFail();
+        $this->assertArrayNotHasKey('stock', $newBinding->upstream_product_snapshot_json);
     }
 
     public function test_display_name_resolver_reads_cpu_and_memory_from_default_config_items(): void

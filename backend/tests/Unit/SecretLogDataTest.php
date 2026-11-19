@@ -50,6 +50,33 @@ final class SecretLogDataTest extends TestCase
         $this->assertSame('192.0.2.1', $record->context['ip']);
     }
 
+    public function test_final_logger_processor_preserves_task_and_provider_identifiers(): void
+    {
+        foreach (['', str_repeat('synthetic', 8)] as $key) {
+            config(['logging.fingerprint_key' => $key, 'logging.fingerprint_key_id' => 'test-1']);
+            $handler = new TestHandler;
+            $logger = new \Illuminate\Log\Logger(new Logger('secret-test', [$handler]));
+            (new ProtectLogSecrets)($logger);
+            $logger->info('调度供应商任务', [
+                'provider_key' => 'zjmf_finance',
+                'taskKey' => 'upstream:stock-sync',
+                'provider_api_key' => 'synthetic-provider-secret',
+                'nested' => ['task_key' => ['id' => 'scheduler:refresh', 'key' => 'synthetic-nested-secret']],
+                'details' => ['provider_key' => 'Authorization: Bearer synthetic-text-secret'],
+            ]);
+
+            $context = $handler->getRecords()[0]->context;
+            $this->assertSame('zjmf_finance', $context['provider_key']);
+            $this->assertSame('upstream:stock-sync', $context['taskKey']);
+            $this->assertSame('scheduler:refresh', $context['nested']['task_key']['id']);
+            $marker = $key === '' ? '[SECRET:fingerprint-unavailable]' : '[SECRET:hmac-sha256-v1:test-1:';
+            $this->assertStringStartsWith($marker, $context['provider_api_key']);
+            $this->assertStringStartsWith($marker, $context['nested']['task_key']['key']);
+            $this->assertStringContainsString($marker, $context['details']['provider_key']);
+            $this->assertStringNotContainsString('synthetic-', (string) json_encode($context));
+        }
+    }
+
     public function test_encoded_separators_and_basic_authorization_cannot_leak_secret_suffixes(): void
     {
         config(['logging.fingerprint_key' => str_repeat('a', 32), 'logging.fingerprint_key_id' => 'edge']);

@@ -24,7 +24,6 @@ use App\Services\Upstream\Support\CloudConfigTemplate;
 use App\Services\Upstream\Support\WebSessionCookieParser;
 use App\Support\PublicIpPolicy;
 use App\Support\SensitiveDataSanitizer;
-use GuzzleHttp\Handler\CurlHandler;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
@@ -1203,15 +1202,15 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
     {
         $url = $this->buildUrl((string) $supplier->getAttribute('api_url'), '/upload_image');
         $resolve = $this->curlResolveForUrl($url);
+        if (! extension_loaded('curl')) {
+            throw new BusinessException('附件安全传输需要 cURL 扩展', 50000);
+        }
+
         $options = $this->httpClientOptions();
         $options['allow_redirects'] = false;
+        $options['proxy'] = '';
         if ($resolve !== []) {
-            if (! extension_loaded('curl')) {
-                throw new BusinessException('附件安全传输需要 cURL 扩展', 50000);
-            }
-            $options['handler'] = new CurlHandler;
             $options['curl'] = [CURLOPT_RESOLVE => $resolve];
-            $options['proxy'] = '';
         }
 
         return ['url' => $url, 'options' => $options];

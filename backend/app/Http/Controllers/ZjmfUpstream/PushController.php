@@ -9,7 +9,6 @@ use App\Models\User;
 use App\Services\ZjmfUpstream\PushService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\UploadedFile;
 
 /**
  * 上游推送/透传接口（被魔方财务对接）。
@@ -24,17 +23,6 @@ class PushController extends Controller
     public function ticketReplySync(Request $request): JsonResponse
     {
         return response()->json($this->push->ticketReplySync($request->all()), 200);
-    }
-
-    public function uploadImage(Request $request): JsonResponse
-    {
-        $file = $request->file('file');
-
-        if (! $file instanceof UploadedFile) {
-            return response()->json(['status' => 400, 'msg' => '缺少文件参数 file'], 200);
-        }
-
-        return response()->json($this->push->uploadImage($file), 200);
     }
 
     public function provisionCustom(Request $request, string $id): JsonResponse

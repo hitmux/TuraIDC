@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="referrer" content="strict-origin" />
   <title>VNC 控制台</title>
   <!-- 先声明 rel="icon"（同 console 首页），后端站点 favicon 会在运行期覆盖它 -->
   <link rel="icon" href="/favicon.ico" />
@@ -751,11 +752,11 @@
   // ---- 站点图标同步 ----
   // vnc.html 是独立静态页，拿不到控制台的 Pinia store，
   // 因此直接读公开的站点配置接口，让 favicon 跟随后台「站点 Favicon」设置。
-  function applyFavicon(href) {
+  function applyFavicon(href, apiBase) {
     const value = String(href || '').trim()
     if (!value) return
 
-    const resolved = resolveBrandAsset(value)
+    const resolved = resolveBrandAsset(value, apiBase)
     if (!resolved) return
 
     let link = document.querySelector("link[rel~='icon']")
@@ -770,19 +771,15 @@
 
   // 后端返回的站点图标可能是相对路径：/uploads、/media 由 API 域托管，
   // 其余相对路径（如默认 /branding/logo1.svg）属于 console 域，需要按来源分别解析。
-  function resolveBrandAsset(value) {
+  function resolveBrandAsset(value, apiBase) {
     if (/^(?:https?:)?\/\//i.test(value) || value.startsWith('data:')) return value
 
     const normalized = value.replace(/\\/g, '/')
     const path = normalized.startsWith('/') ? normalized : `/${normalized}`
 
     try {
-      const resolved = new URL(path, location.origin)
-      if (/(?:^|\/)(?:uploads|media)\//i.test(path)) {
-        const apiBase = resolveTrustedApiBase()
-        if (apiBase) return new URL(path, `${apiBase}/`).toString()
-      }
-      return resolved.toString()
+      const origin = /(?:^|\/)(?:uploads|media)\//i.test(path) ? apiBase.origin : location.origin
+      return new URL(path, origin).toString()
     } catch {
       return path
     }
@@ -790,8 +787,9 @@
 
   async function syncSiteFavicon() {
     try {
-      const data = await readJson('/api/v2/site/config', {}, '站点图标获取失败')
-      applyFavicon(data?.site_favicon)
+      const apiBase = await trustedApiBase
+      const data = await readJson(apiBase, '/v2/site/config', '站点图标获取失败')
+      applyFavicon(data?.site_favicon, apiBase)
     } catch {
       // 图标属于非关键路径，接口失败时保留 <head> 中原有的默认 favicon
     }
@@ -838,97 +836,58 @@
     return String(readCookieValue('client_token') || '').trim()
   }
 
-  function isTrustedApiOrigin(origin) {
-    try {
-      const candidate = new URL(String(origin || ''), location.origin)
-      if (!/^https?:$/i.test(candidate.protocol)) return false
-      if (location.protocol === 'https:' && candidate.protocol !== 'https:') return false
-      if (candidate.origin === location.origin) return true
-
-      const pageHost = String(location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '')
-      const apiHost = String(candidate.hostname || '').toLowerCase().replace(/^\[|\]$/g, '')
-      if (!pageHost || !apiHost) return false
-
-      // 生产默认使用 console.<domain> 与 api.<domain> 两个同站 origin；
-      // 开发环境允许同一 loopback 主机的不同端口。任意第三方 origin 均拒绝。
-      if (/^(?:localhost|127\.0\.0\.1|::1)$/i.test(pageHost)) {
-        return apiHost === pageHost
-      }
-
-      const pageLabels = pageHost.split('.').filter(Boolean)
-      if (pageLabels.length < 2) return false
-      const siblingApiHost = `api.${pageLabels.slice(1).join('.')}`
-      // 非标准端口必须通过 loopback 开发环境或后端显式 origin 机制接入；
-      // 生产同站 sibling 只接受 URL 默认端口，避免把任意同站端口当成 API。
-      if (apiHost !== siblingApiHost || candidate.port !== '') return false
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  function resolveTrustedApiBase() {
-    const raw = String(q('api_base', '') || '').trim().replace(/\/+$/, '')
-    if (!raw) return ''
+  function parseApiBase(value) {
+    const raw = typeof value === 'string' ? value.trim() : ''
+    if (/[\\\s?#]/.test(raw) || !/^(?:https?:\/\/[^/]|\/(?!\/))/i.test(raw)) return null
 
     try {
-      const parsed = new URL(raw)
-      if (!isTrustedApiOrigin(parsed.origin)) return ''
-      return parsed.origin
-    } catch {
-      return ''
-    }
-  }
-
-  function buildRequestHeaders(extraHeaders = {}) {
-    const token = getAuthToken()
-    return {
-      Accept: 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...extraHeaders,
-    }
-  }
-
-  // 跨域 iframe 场景下 location.origin 指向 noVNC 宿主，相对路径无法命中业务后端。
-  // api_base 只能指向当前站点的可信 api sibling origin，不能由 URL 任意改写。
-  function resolveApiUrl(path) {
-    const rawPath = String(path || '')
-    if (/^https?:\/\//i.test(rawPath)) {
-      try {
-        const absolute = new URL(rawPath)
-        if (!isTrustedApiOrigin(absolute.origin)) {
-          throw new Error('VNC API 地址不可信')
-        }
-        return absolute.toString()
-      } catch {
-        throw new Error('VNC API 地址不可信')
+      const parsed = new URL(raw, location.origin)
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
+          (location.protocol === 'https:' && parsed.protocol !== 'https:')) {
+        return null
       }
+      return parsed
+    } catch {
+      return null
     }
+  }
 
-    const apiBase = resolveTrustedApiBase()
-    if (!apiBase) {
+  function matchesApiBase(apiBase, launchBase) {
+    const launch = parseApiBase(launchBase)
+    if (!launch || launch.origin !== apiBase.origin) return false
+
+    const apiPath = apiBase.pathname.replace(/\/+$/, '')
+    const launchPath = launch.pathname.replace(/\/+$/, '')
+    // 后端使用公开 APP_URL 发链接，控制台构建在同一路径下追加 /api。
+    return launchPath === apiPath || launchPath === apiPath.replace(/\/api$/, '')
+  }
+
+  async function loadTrustedApiBase() {
+    const config = await fetch(new URL('./deployment-config.json', location.href), {
+      mode: 'same-origin',
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+    }).then((response) => response.ok ? response.json() : null).catch(() => null)
+
+    const apiBase = parseApiBase(config?.apiBase)
+    const candidates = new URLSearchParams(location.search).getAll('api_base')
+    if (!apiBase || candidates.length !== 1 || !matchesApiBase(apiBase, candidates[0])) {
       throw new Error('VNC API 基址缺失或无效')
     }
-    return new URL(rawPath, `${apiBase}/`).toString()
+    return apiBase
   }
 
-  function isCrossOriginRequest(resolvedUrl) {
-    if (!/^https?:\/\//i.test(resolvedUrl)) return false
-    try {
-      return new URL(resolvedUrl).origin !== location.origin
-    } catch {
-      return false
-    }
-  }
-
-  async function readJson(url, options = {}, fallbackMessage = '请求失败') {
-    const resolvedUrl = resolveApiUrl(url)
-    const res = await fetch(resolvedUrl, {
-      // 跨域请求默认不带凭证，避免 CORS 预检失败；同域保留 include 以兼容 Cookie Session
-      credentials: isCrossOriginRequest(resolvedUrl) ? 'omit' : 'include',
-      headers: buildRequestHeaders(options.headers || {}),
-      ...options,
+  async function readJson(apiBase, path, fallbackMessage, authenticated = false) {
+    const token = authenticated ? getAuthToken() : ''
+    const res = await fetch(`${apiBase.href.replace(/\/+$/, '')}${path}`, {
+      credentials: authenticated && apiBase.origin === location.origin ? 'same-origin' : 'omit',
+      redirect: 'error',
+      headers: {
+        Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
     })
     const json = await res.json().catch(() => ({}))
     if (!res.ok || json.code !== 0) {
@@ -937,29 +896,24 @@
     return json.data || {}
   }
 
-  function buildRelayUrl(p) {
-    const token = String(p.token || '').trim()
-    const relayPath = String(p.relay_path || '').trim()
-    if (!token || !relayPath) return ''
-
-    // relay_path 属于 API 站点；不能按 noVNC 页面所在 console 域名解析。
-    const apiBase = resolveTrustedApiBase()
-    if (!apiBase) return ''
-
-    const relayUrl = new URL(relayPath, `${apiBase}/`)
-    if (relayUrl.protocol === 'https:') {
-      relayUrl.protocol = 'wss:'
-    } else if (relayUrl.protocol === 'http:') {
-      relayUrl.protocol = 'ws:'
-    }
-    relayUrl.searchParams.set('token', token)
-    return relayUrl.toString()
+  function isVncToken(token) {
+    return typeof token === 'string' && /^[a-f0-9]{48}$/.test(token)
   }
 
-  function buildWsUrl(p) {
-    const relayUrl = buildRelayUrl(p)
-    if (relayUrl) return relayUrl
-    return ''
+  function buildRelayUrl(apiBase, { token, relay_path: relayPath }) {
+    if (!isVncToken(token) || typeof relayPath !== 'string' ||
+        !/^\/(?!\/)/.test(relayPath) || /[\\\s]/.test(relayPath)) {
+      throw new Error('VNC 中转地址无效')
+    }
+
+    // relay_path 由换票接口返回，是 API 站点根下的路径（常见为 /ws/vnc）。
+    const relayUrl = new URL(relayPath, apiBase.origin)
+    if (relayUrl.origin !== apiBase.origin || relayUrl.hash) {
+      throw new Error('VNC 中转地址无效')
+    }
+    relayUrl.protocol = apiBase.protocol === 'https:' ? 'wss:' : 'ws:'
+    relayUrl.searchParams.set('token', token)
+    return relayUrl.toString()
   }
 
   function buildInitialCredentials(params) {
@@ -1006,13 +960,6 @@
     return Object.keys(credentials).length > 0 ? credentials : null
   }
 
-  function mergeVncCredentials(params, credentials) {
-    const normalized = normalizeVncCredentialsPayload(credentials)
-    if (!normalized) return params
-
-    return { ...params, ...normalized }
-  }
-
   function readAndForgetStoredVncCredentials(token) {
     const key = `${VNC_CREDENTIAL_STORAGE_PREFIX}${String(token || '').trim()}`
     if (key === VNC_CREDENTIAL_STORAGE_PREFIX) return null
@@ -1040,87 +987,73 @@
     return null
   }
 
-  function withStoredVncCredentials(publicToken, params, fallbackCredentials = null) {
-    return mergeVncCredentials(params, fallbackCredentials || readAndForgetStoredVncCredentials(publicToken))
+  async function exchangeVncToken(apiBase, token) {
+    if (!isVncToken(token)) throw new Error('VNC 启动凭据无效')
+    return await readJson(apiBase, `/v2/client/vnc-tokens/${encodeURIComponent(token)}`, 'VNC 链接已失效，请重新获取')
   }
 
-  async function renewParamsByServiceId(serviceId) {
+  function resolveConnection(apiBase, launchToken, relaySession, freshCredentials) {
+    const url = buildRelayUrl(apiBase, relaySession)
+    const localCredentials = normalizeVncCredentialsPayload(freshCredentials) || readAndForgetStoredVncCredentials(launchToken)
+    const params = { username: relaySession.username, target: relaySession.target, ...localCredentials }
+    return { url, credentials: buildInitialCredentials(params) }
+  }
+
+  async function renewConnection(apiBase, serviceId) {
     const id = Number(serviceId || 0)
-    if (!Number.isFinite(id) || id <= 0) {
+    if (!Number.isSafeInteger(id) || id <= 0) {
       throw new Error('服务编号无效，无法重新获取 VNC 连接')
     }
 
-    const data = await readJson(`/api/v2/client/services/${id}/vnc`, {}, '重新获取 VNC 连接失败')
+    const data = await readJson(apiBase, `/v2/client/services/${id}/vnc`, '重新获取 VNC 连接失败', true)
     const freshUrl = String(data.url || '').trim()
     if (!freshUrl) {
       throw new Error('未获取到新的 VNC 链接')
     }
-    const freshCredentials = normalizeVncCredentialsPayload(data.vnc_credentials)
 
     const freshLocation = new URL(freshUrl, location.origin)
-    freshLocation.searchParams.set('service_id', String(id))
-    // 如果后端未回填 api_base，则只继承已经通过 origin 校验的基址。
-    const currentApiBase = resolveTrustedApiBase()
-    if (currentApiBase && !freshLocation.searchParams.get('api_base')) {
-      freshLocation.searchParams.set('api_base', currentApiBase)
-    }
-    history.replaceState(null, '', freshLocation.toString())
-
-    const freshToken = freshLocation.searchParams.get('token')
-    const freshRelayPath = freshLocation.searchParams.get('relay_path')
-    if (freshToken) {
-      const relaySession = await readJson(`/api/v2/client/vnc-tokens/${encodeURIComponent(freshToken)}`, {}, '新的 VNC 链接已失效')
-      return withStoredVncCredentials(freshToken, {
-        token: freshToken,
-        ...relaySession,
-        relay_path: freshRelayPath || relaySession.relay_path || '',
-      }, freshCredentials)
+    const freshApiBases = freshLocation.searchParams.getAll('api_base')
+    if (freshLocation.origin !== location.origin || freshLocation.pathname !== location.pathname ||
+        freshLocation.username || freshLocation.password ||
+        freshApiBases.length > 1 || (freshApiBases.length && !matchesApiBase(apiBase, freshApiBases[0]))) {
+      throw new Error('新的 VNC 链接地址无效')
     }
 
-    return mergeVncCredentials({
-      host: freshLocation.searchParams.get('host') || '',
-      port: freshLocation.searchParams.get('port') || '',
-      password: freshLocation.searchParams.get('password') || '',
-      path: freshLocation.searchParams.get('path') || 'websockify',
-      encrypt: freshLocation.searchParams.get('encrypt') || (location.protocol === 'https:' ? '1' : '0'),
-      username: freshLocation.searchParams.get('username') || '',
-      target: freshLocation.searchParams.get('target') || '',
-    }, freshCredentials)
+    const freshTokens = freshLocation.searchParams.getAll('token')
+    if (freshTokens.length !== 1 || !isVncToken(freshTokens[0])) {
+      throw new Error('新的 VNC 链接缺少启动凭据')
+    }
+    const [freshToken] = freshTokens
+    const relaySession = await exchangeVncToken(apiBase, freshToken)
+    const connection = resolveConnection(apiBase, freshToken, relaySession, data.vnc_credentials)
+
+    const viewerUrl = new URL(location.href)
+    viewerUrl.search = new URLSearchParams({ api_base: q('api_base'), service_id: String(id), token: freshToken }).toString()
+    history.replaceState(null, '', viewerUrl)
+    return connection
   }
 
-  async function resolveParams() {
+  async function resolveConnectionForViewer(apiBase) {
     const token = q('token')
-    const relayPath = q('relay_path')
     const serviceId = q('service_id') || q('sid')
     if (token) {
+      let relaySession
       try {
-        const relaySession = await readJson(`/api/v2/client/vnc-tokens/${encodeURIComponent(token)}`, {}, 'VNC 链接已失效，请重新获取')
-        return withStoredVncCredentials(token, {
-          token,
-          ...relaySession,
-          relay_path: relayPath || relaySession.relay_path || '',
-        })
+        relaySession = await exchangeVncToken(apiBase, token)
       } catch (error) {
         if (serviceId) {
-          return await renewParamsByServiceId(serviceId)
+          return await renewConnection(apiBase, serviceId)
         }
         throw error
       }
+      return resolveConnection(apiBase, token, relaySession)
     }
 
-    if (serviceId && !q('host') && !q('port')) {
-      return await renewParamsByServiceId(serviceId)
+    if (serviceId) {
+      return await renewConnection(apiBase, serviceId)
     }
 
-    return {
-      host: q('host', location.hostname),
-      port: q('port', location.port),
-      path: q('path', 'websockify'),
-      encrypt: q('encrypt', location.protocol === 'https:' ? '1' : '0'),
-      username: q('username'),
-      target: q('target'),
-      password: q('password') || q('pass'),
-    }
+    throw new Error('VNC 连接参数无效')
   }
 
   // ---- 主连接逻辑 ----
@@ -1132,12 +1065,8 @@
     transEl.classList.add('show')
 
     try {
-      const params = await resolveParams()
-      const url = buildWsUrl(params)
-      if (!url) throw new Error('VNC 连接参数无效')
-
-      const creds = buildInitialCredentials(params)
-
+      const apiBase = await trustedApiBase
+      const { url, credentials: creds } = await resolveConnectionForViewer(apiBase)
       rfb = new RFB(container, url, { credentials: creds })
       rfb.scaleViewport = true
       // 部分上游 VNC 服务不支持 noVNC 的远程分辨率协商，开启后会持续警告 Invalid screen layout。
@@ -1190,7 +1119,8 @@
 
   window.addEventListener('beforeunload', () => { try { rfb?.disconnect() } catch (_) {} })
 
-  // 图标同步与 VNC 建连互不依赖，并行发起，避免拖慢控制台出现时间。
+  // 图标同步与建连共同等待可信配置，通过校验后分别发起。
+  const trustedApiBase = loadTrustedApiBase()
   syncSiteFavicon()
   connectVnc()
 </script>

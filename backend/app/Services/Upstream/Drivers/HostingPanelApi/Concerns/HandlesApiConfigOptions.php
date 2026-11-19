@@ -6,6 +6,7 @@ namespace App\Services\Upstream\Drivers\HostingPanelApi\Concerns;
 
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
+use App\Support\UpstreamStockValue;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -216,9 +217,9 @@ trait HandlesApiConfigOptions
         }
 
         return [
-            'stock_control' => (int) ($product['stock_control'] ?? 0),
-            'qty' => is_numeric($product['qty'] ?? null) ? max((int) $product['qty'], 0) : null,
-            'stock' => $this->normalizeCatalogStock($product),
+            'stock_control' => UpstreamStockValue::finite($product['stock_control'] ?? null),
+            'qty' => UpstreamStockValue::finite($product['qty'] ?? null),
+            'stock' => UpstreamStockValue::fromControlledProduct($product),
             'allow_qty' => (int) ($product['allow_qty'] ?? 0),
         ];
     }

@@ -23,6 +23,7 @@ use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\UpstreamStockCache;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -139,7 +140,7 @@ class SiteProductStockGateTest extends TestCase
         $this->assertSame(1, $catalog->stockCalls, '陈旧层命中时不得回打上游');
 
         // 陈旧层也过期 → 只剩本地快照，依旧零上游调用。
-        // 上一步的回写把快照刷成了 5，这里再改旧一次，才能区分「回退快照」与「命中缓存」。
+        // 严格路径已把快照刷成 5，改成 3 就能区分本地快照和缓存命中。
         $this->travel(UpstreamStockCache::STALE_TTL_SECONDS + 60)->seconds();
         DB::table('products')->where('id', $productId)->update(['stock' => 3]);
         $this->getJson('/api/v2/site/products/'.$productId.'/stock')
@@ -148,7 +149,7 @@ class SiteProductStockGateTest extends TestCase
         $this->assertSame(1, $catalog->stockCalls, '缓存全过期后浏览路径只能回退快照，不得发起上游调用');
     }
 
-    public function test_stock_endpoint_writes_available_snapshot_without_double_deducting_reservations(): void
+    public function test_stock_endpoint_serves_available_stock_even_when_snapshot_cannot_be_written(): void
     {
         $catalog = new GateRecordingCatalog(stocks: [self::UPSTREAM_PRODUCT_ID => 6]);
         $this->bindUpstreamCatalog($catalog);
@@ -159,28 +160,31 @@ class SiteProductStockGateTest extends TestCase
 
         $this->strictLiveStock($productId);
         $this->assertSame(1, $catalog->stockCalls);
+        $this->assertSame(4, (int) Product::query()->findOrFail($productId)->stock);
 
-        // 模拟快照再次漂移，让 /stock 真的走一次回写
+        // 模拟快照与缓存不同且商品暂时不可写。
         DB::table('products')->where('id', $productId)->update(['stock' => 9]);
+        DB::unprepared("CREATE TEMP TRIGGER reject_stock_write BEFORE UPDATE OF stock ON products BEGIN SELECT RAISE(ABORT, 'stock write unavailable'); END");
         $this->travel(120)->seconds();
 
+        $start = hrtime(true);
         $this->getJson('/api/v2/site/products/'.$productId.'/stock')
             ->assertOk()
             ->assertJsonPath('data.stock', 4);
+        $this->assertLessThan(2_000_000_000, hrtime(true) - $start);
 
         $this->assertSame(1, $catalog->stockCalls, '/stock 命中缓存时不得回打上游');
-        $this->assertSame(
-            4,
-            (int) Product::query()->findOrFail($productId)->stock,
-            '快照保存可售净值；缓存仍保存上游原始值，不重复减预留'
-        );
+        $this->assertSame(9, (int) Product::query()->findOrFail($productId)->stock);
 
         // 再取一次：既不再打上游，也不把快照再减一次
         $this->getJson('/api/v2/site/products/'.$productId.'/stock')
             ->assertOk()
             ->assertJsonPath('data.stock', 4);
         $this->assertSame(1, $catalog->stockCalls);
-        $this->assertSame(4, (int) Product::query()->findOrFail($productId)->stock);
+        $this->assertSame(9, (int) Product::query()->findOrFail($productId)->stock);
+
+        $this->expectException(QueryException::class);
+        $this->strictLiveStock($productId);
     }
 
     public function test_strict_checkout_fails_fast_inside_failure_backoff_window(): void
@@ -263,7 +267,7 @@ class SiteProductStockGateTest extends TestCase
 
         // 把 60 秒「成品响应」缓存清掉，强制第二个请求重新走一次库存叠加，
         // 否则它会停在展示缓存里，测不到去重锁。
-        Cache::store('redis_volatile')->forget('site_product_stock:'.$productId);
+        Cache::store('redis_volatile')->forget('site_product_stock:v2:'.$productId);
         $this->travel(5)->seconds();
 
         $this->getJson('/api/v2/site/products/'.$productId.'/stock')
@@ -294,7 +298,7 @@ class SiteProductStockGateTest extends TestCase
         $this->assertSame(2, $catalog->stockCalls);
 
         Queue::fake();
-        Cache::store('redis_volatile')->forget('site_product_stock:'.$productId);
+        Cache::store('redis_volatile')->forget('site_product_stock:v2:'.$productId);
 
         $this->getJson('/api/v2/site/products/'.$productId.'/stock')
             ->assertOk()

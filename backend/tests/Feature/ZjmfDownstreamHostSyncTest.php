@@ -87,6 +87,23 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
     }
 
     #[Test]
+    public function host_sync_legacy_signature_is_rejected_with_an_invalid_source_prefix(): void
+    {
+        $this->enableLegacyInbound();
+        config()->set('zjmf_upstream.inbound_legacy_sync_allowed_ips', '127.0.0.0/invalid');
+        $service = $this->makeService();
+        $payload = $this->basePayload((int) $service->id);
+        $payload['signature'] = $this->legacySignature($payload, (int) $service->id, intId: true);
+
+        $this->postJson('/api/host/sync', $payload)
+            ->assertOk()
+            ->assertJsonPath('status', 400);
+
+        $this->assertSame(ServiceStatus::ACTIVE, (int) $service->fresh()->status);
+        $this->assertDatabaseMissing('zjmf_host_sync_events', ['service_id' => (int) $service->id]);
+    }
+
+    #[Test]
     public function host_sync_push_mirrors_upstream_state_with_int_id_signature(): void
     {
         $this->enableLegacyInbound();

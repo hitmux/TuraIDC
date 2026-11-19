@@ -12,6 +12,7 @@ use App\Models\ZjmfUpstreamBinding;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
 use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -54,7 +55,15 @@ class ZjmfDownstreamPushTest extends TestCase
     #[Test]
     public function pushes_signed_payload_to_downstream_host_sync(): void
     {
-        Http::fake(['*' => Http::response(['status' => 200, 'msg' => '更新成功'])]);
+        Http::preventStrayRequests()->fake(function (Request $request, array $options) {
+            $host = $request->toPsrRequest()->getUri()->getHost();
+            $this->assertSame('', $options['proxy']);
+            $this->assertSame([$host.':443:8.8.8.8'], $options['curl'][CURLOPT_RESOLVE]);
+            $this->assertFalse($options['allow_redirects']);
+            $this->assertTrue($options['verify']);
+
+            return Http::response(['status' => 200, 'msg' => '更新成功']);
+        });
 
         $token = str_repeat('d', 32);
         [$service, $binding] = $this->makeServiceWithBinding($token);

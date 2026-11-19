@@ -219,7 +219,7 @@ function resolveAuth(array $middleware): string
         return 'client';
     }
 
-    if (str_contains($middlewareText, 'auth:sanctum')) {
+    if (str_contains($middlewareText, 'auth:sanctum') || in_array('zjmf.upstream', $middleware, true)) {
         return 'auth';
     }
 

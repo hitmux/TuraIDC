@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ProductType;
+use App\Constants\UserNotificationType;
 use App\Models\AdminUser;
 use App\Models\FirstProductGroup;
 use App\Models\IntegrationPlugin;
@@ -19,6 +20,7 @@ use App\Models\Ticket;
 use App\Models\TicketReply;
 use App\Models\TicketUpstreamBinding;
 use App\Models\User;
+use App\Models\UserNotification;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
 use App\Services\Upstream\ProviderKey;
 use App\Services\ZjmfUpstream\ZjmfSyncSignature;
@@ -69,6 +71,93 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
         $payload['signature'] = strtoupper(hash_hmac('sha256', ZjmfSyncSignature::canonicalPayload($payload), $token));
         $this->postJson('/api/ticket_reply/sync', $payload)->assertOk()->assertJsonPath('status', 400);
         $this->assertSame(1, TicketReply::query()->where('ticket_id', $ticket->id)->count());
+    }
+
+    public function test_v2_on_legacy_url_matches_resigned_retries_by_stable_reply_id(): void
+    {
+        [$ticket, $serviceId] = $this->createBindingFixture();
+        $binding = $ticket->upstreamBinding;
+        $payload = ['id' => (string) $serviceId, 'tid' => (string) $binding->upstream_ticket_id,
+            'rid' => 'reply-'.$this->suffix(), 'content' => '重签后仍是同一条回复'];
+        $token = TicketUpstreamCallbackToken::forServiceId($serviceId);
+        $first = array_merge($payload, ZjmfSyncSignature::signV2($payload, $token));
+        $retry = array_merge($payload, ZjmfSyncSignature::signV2($payload, $token));
+        $this->assertNotSame($first['nonce'], $retry['nonce']);
+        $replyId = $this->postJson('/api/ticket_reply/sync', $first)->assertOk()->assertJsonPath('status', 200)
+            ->assertJsonPath('data.duplicate', false)->json('data.reply_id');
+        $this->postJson('/api/ticket_reply/sync', $retry)->assertOk()->assertJsonPath('status', 200)
+            ->assertJsonPath('data.duplicate', true)->assertJsonPath('data.reply_id', $replyId);
+
+        $previousKey = 'legacy:'.hash('sha256', implode('|', [
+            (string) $binding->provider_key,
+            (string) $binding->supplier_id,
+            (string) $binding->upstream_ticket_id,
+            'rid:'.$payload['rid'],
+        ]));
+        $this->assertSame(2, DB::table('ticket_callback_receipts')
+            ->where('binding_id', $binding->id)
+            ->where('event_key', hash('sha256', $binding->id.'|'.$previousKey))
+            ->where('reply_id', $replyId)->count());
+
+        $conflict = array_replace($payload, ['content' => '相同事件号不能替换内容']);
+        $this->postJson('/api/ticket_reply/sync', array_merge($conflict, ZjmfSyncSignature::signV2($conflict, $token)))
+            ->assertOk()->assertJsonPath('status', 400);
+        $this->assertSame(1, $ticket->replies()->count());
+        $this->assertSame(1, UserNotification::query()->where('user_id', $ticket->user_id)
+            ->where('type', UserNotificationType::TICKET_STAFF_REPLY)->count());
+    }
+
+    public function test_v2_on_legacy_url_requires_stable_event_id_without_consuming_nonce(): void
+    {
+        [$ticket, $serviceId] = $this->createBindingFixture();
+        $payload = ['id' => (string) $serviceId, 'tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
+            'content' => '缺少事件标识'];
+        $signed = array_merge($payload, ZjmfSyncSignature::signV2($payload, TicketUpstreamCallbackToken::forServiceId($serviceId)));
+        $this->postJson('/api/ticket_reply/sync', $signed)->assertOk()->assertJsonPath('status', 400)
+            ->assertJsonPath('msg', '缺少上游工单事件标识 event_id 或 rid');
+        $this->assertSame(0, DB::table('ticket_callback_receipts')->where('binding_id', $ticket->upstreamBinding->id)->count());
+        $this->assertSame(0, $ticket->replies()->count());
+    }
+
+    public function test_modern_callback_uses_its_own_hmac_and_explicit_event_id(): void
+    {
+        [$ticket] = $this->createBindingFixture();
+        $secret = bin2hex(random_bytes(32));
+        config(['ticket_upstream.callback_secret' => $secret]);
+        $payload = ['tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
+            'content' => '现代入口仍使用自己的签名', 'signature_version' => '2'];
+        $sign = static function (array $payload) use ($secret): array {
+            ksort($payload);
+            $payload['signature'] = hash_hmac('sha256', (string) json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $secret);
+
+            return $payload;
+        };
+        $first = $sign($payload + ['event_id' => 'modern-'.$this->suffix()]);
+        $second = $sign($payload + ['event_id' => 'modern-'.$this->suffix()]);
+        $path = '/api/v2/client/tickets/upstream/replies';
+        $replyId = $this->postJson($path, $first)->assertOk()->assertJsonPath('data.duplicate', false)->json('data.reply_id');
+        $this->postJson($path, $first)->assertOk()->assertJsonPath('data.duplicate', true)->assertJsonPath('data.reply_id', $replyId);
+        $this->postJson($path, $second)->assertOk()->assertJsonPath('data.duplicate', false);
+        $this->assertSame(0, DB::table('ticket_callback_receipts')->where('binding_id', $ticket->upstreamBinding->id)->count());
+        $this->assertSame(2, $ticket->replies()->count());
+    }
+
+    public function test_legacy_ticket_callback_rejects_a_malformed_source_allowlist(): void
+    {
+        config(['zjmf_upstream.inbound_legacy_sync_allowed_ips' => '127.0.0.1/invalid']);
+        [$ticket, $serviceId] = $this->createBindingFixture();
+        $payload = [
+            'id' => (string) $serviceId,
+            'tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
+            'rand_str' => $this->suffix(),
+            'content' => '来源规则校验',
+        ];
+        $payload['signature'] = $this->legacySignature($payload, $serviceId);
+
+        $this->postJson('/api/ticket_reply/sync', $payload)->assertOk()->assertJsonPath('status', 400)
+            ->assertJsonPath('msg', '签名验证失败');
+        $this->assertSame(0, $ticket->replies()->count());
+        $this->assertSame(0, DB::table('ticket_callback_receipts')->where('binding_id', $ticket->upstreamBinding->id)->count());
     }
 
     public function test_v2_transaction_failure_does_not_consume_nonce(): void
@@ -168,7 +257,7 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
         $this->assertStringContainsString('/api/secure-assets/view', (string) $adminReplies->json('data.list.0.attachments.0.url'));
     }
 
-    public function test_upstream_callback_legacy_savename_list_is_persisted(): void
+    public function test_upstream_callback_legacy_integer_id_and_savename_list_are_supported(): void
     {
         [$ticket, $serviceId] = $this->createBindingFixture();
         $filename = 'callback-list-'.$this->suffix().'.png';
@@ -178,15 +267,14 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
         $this->paths[] = $absolutePath;
 
         $payload = [
-            'id' => (string) $serviceId,
+            'id' => $serviceId,
             'tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
             'rid' => 'remote-list-'.$this->suffix(),
-            'rand_str' => Str::lower(Str::random(12)),
             'content' => '列表附件',
             'attachment' => [$filename],
             'admin_name' => '上游客服',
         ];
-        $payload['signature'] = $this->legacySignature($payload, $serviceId);
+        $payload = array_merge($payload, ZjmfSyncSignature::signLegacy($payload, TicketUpstreamCallbackToken::forServiceId($serviceId)));
 
         $response = $this->postJson('/api/ticket_reply/sync', $payload)
             ->assertOk()

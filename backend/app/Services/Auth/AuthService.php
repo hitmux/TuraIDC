@@ -9,6 +9,7 @@ use App\Jobs\SendClientLoginEmailAlertJob;
 use App\Jobs\SendClientLoginFailureEmailAlertJob;
 use App\Models\AdminUser;
 use App\Models\User;
+use App\Services\OpenApi\ApiAccessService;
 use App\Services\Referral\ReferralService;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
@@ -63,83 +64,12 @@ class AuthService
      */
     public function clientLogin(string $account, string $password, string $ip, ?string $userAgent = null): array
     {
-        $accountType = AccountIdentifier::detectType($account);
-        if (! $accountType) {
-            throw new BusinessException('请输入正确的邮箱或手机号', 42200, 422);
-        }
-
-        $normalizedAccount = AccountIdentifier::normalizeAccount($account);
-        $user = $this->findClientByAccount($accountType, $normalizedAccount);
-
-        // 旧站迁移账号（密码为 ###+MD5 等非 bcrypt 格式）不再支持直接登录，
-        // 强制用户走“忘记密码”流程重置密码，避免 Hash::check 对非 bcrypt 抛 RuntimeException。
-        if ($user instanceof User && ! $this->isBcryptHash((string) ($user->password ?? ''))) {
-            throw new BusinessException('该账号为旧站迁移账号，请使用忘记密码重置密码', 40100, 422);
-        }
-
-        $needsPasswordRehash = false;
-        $passwordValid = $user
-            ? $this->verifyPassword($password, $user->password ?? '', $needsPasswordRehash)
-            : Hash::check($password, self::PASSWORD_TIMING_GUARD_HASH);
-
-        if (! $user) {
-            throw new BusinessException('账号或密码错误', 40100, 422);
-        }
-
-        if (! $passwordValid) {
-            throw new BusinessException('账号或密码错误', 40100, 422);
-        }
-
-        if ($user->status !== 1) {
-            throw new BusinessException('账号已被禁用', 40300, 403);
-        }
-
-        $loginAt = now();
-
-        // 与「改密即吊销全部 token」序列化，消除竞态。
-        //
-        // 上面的校验是无锁快照读：本次登录可能已用旧密码通过校验，随后管理员改密并
-        // 吊销全部 token 的事务提交，而本次登录才执行 createToken——于是吊销之后又长出
-        // 一个有效 token，「处置盗号」这条通道恰好失效。改密侧的 UPDATE users 虽然持有
-        // 行锁，但拦不住无锁读。
-        //
-        // 锁住 users 行后重新读哈希再验一次即可闭合：改密事务先提交，这里读到新哈希、
-        // 旧密码校验失败，登录被拒；本次登录先提交，改密事务的 tokens()->delete() 能看到
-        // 并删掉刚签发的 token。两种交错都安全。
-        //
-        // 上面的校验保留不动——它让无效登录快速失败，不必进入事务与行锁，同时保住对
-        // 不存在账号的时序防护（假 hash 比对）。
-        $token = DB::transaction(function () use ($user, $password): string {
-            $lockedUser = User::query()->lockForUpdate()->find((int) $user->id);
-
-            if (! $lockedUser instanceof User) {
-                throw new BusinessException('账号或密码错误', 40100, 422);
-            }
-
-            $rehashAfterLock = false;
-            if (! $this->isBcryptHash((string) ($lockedUser->password ?? ''))
-                || ! $this->verifyPassword($password, (string) ($lockedUser->password ?? ''), $rehashAfterLock)) {
-                throw new BusinessException('账号或密码错误', 40100, 422);
-            }
-
-            if ((int) $lockedUser->status !== 1) {
-                throw new BusinessException('账号已被禁用', 40300, 403);
-            }
-
-            return $lockedUser->createToken('client-token')->plainTextToken;
-        });
-
-        $this->finishClientLoginAfterResponse(
-            userId: (int) $user->id,
-            loginAt: $loginAt->format('Y-m-d H:i:s'),
-            ip: $ip,
-            email: trim((string) $user->email),
-            displayName: (string) $user->display_name,
-            userAgent: $userAgent,
-            loginNotifyEnabled: (bool) (($user->login_notify ?? null) ?? $user->login_email_alert),
-            loginLocationAlertEnabled: (bool) ($user->login_location_alert ?? true),
-            previousIp: trim((string) ($user->last_login_ip ?? '')),
-            passwordToRehash: $needsPasswordRehash ? $password : null,
+        ['user' => $user, 'login_at' => $loginAt, 'result' => $token] = $this->authenticateClientPassword(
+            $account,
+            $password,
+            $ip,
+            $userAgent,
+            static fn (User $lockedUser): string => $lockedUser->createToken('client-token')->plainTextToken,
         );
 
         return [
@@ -163,10 +93,111 @@ class AuthService
                 'referral_available_balance' => (string) $user->referral_available_amount,
                 'referral_pending_withdrawal_balance' => (string) $user->referral_withdrawing_amount,
                 'referral_withdrawn_balance' => (string) $user->referral_withdrawn_amount,
-                'last_login_at' => $loginAt->format('Y-m-d H:i:s'),
+                'last_login_at' => $loginAt,
                 'last_login_ip' => $ip,
             ],
         ];
+    }
+
+    /**
+     * 仅供外部对接令牌签发使用。凭据摘要与审批代次来自同一次持锁验密。
+     *
+     * @return array{user_id: int, api_version: int, credential: string}
+     */
+    public function clientIntegrationPasswordLogin(string $account, string $password, string $ip, ?string $userAgent = null): array
+    {
+        $login = $this->authenticateClientPassword($account, $password, $ip, $userAgent, static function (User $lockedUser): array {
+            app(ApiAccessService::class)->assertApproved($lockedUser);
+
+            return [
+                'user_id' => (int) $lockedUser->id,
+                'api_version' => (int) $lockedUser->api_access_version,
+                'credential' => hash('sha256', (string) $lockedUser->password),
+            ];
+        });
+
+        return $login['result'];
+    }
+
+    /**
+     * @template T
+     *
+     * @param  callable(User): T  $onVerified
+     * @return array{user: User, login_at: string, result: T}
+     */
+    private function authenticateClientPassword(string $account, string $password, string $ip, ?string $userAgent, callable $onVerified): array
+    {
+        $accountType = AccountIdentifier::detectType($account);
+        if (! $accountType) {
+            throw new BusinessException('请输入正确的邮箱或手机号', 42200, 422);
+        }
+
+        $normalizedAccount = AccountIdentifier::normalizeAccount($account);
+        $user = $this->findClientByAccount($accountType, $normalizedAccount);
+
+        // 旧站迁移账号（密码为 ###+MD5 等非 bcrypt 格式）不再支持直接登录，
+        // 强制用户走“忘记密码”流程重置密码，避免 Hash::check 对非 bcrypt 抛 RuntimeException。
+        if ($user instanceof User && ! $this->isBcryptHash((string) ($user->password ?? ''))) {
+            throw new BusinessException('该账号为旧站迁移账号，请使用忘记密码重置密码', 40100, 422);
+        }
+
+        $passwordValid = $user
+            ? $this->verifyPassword($password, $user->password ?? '')
+            : Hash::check($password, self::PASSWORD_TIMING_GUARD_HASH);
+
+        if (! $user) {
+            throw new BusinessException('账号或密码错误', 40100, 422);
+        }
+
+        if (! $passwordValid) {
+            throw new BusinessException('账号或密码错误', 40100, 422);
+        }
+
+        if ($user->status !== 1) {
+            throw new BusinessException('账号已被禁用', 40300, 403);
+        }
+
+        $loginAt = now()->format('Y-m-d H:i:s');
+
+        // 无锁校验用来快速拒绝错误凭据。持锁后重新验密，并在同一事务内签发站内令牌
+        // 或取得外部令牌所需的版本快照，使改密、撤销审批与签发使用一致的状态。
+        $result = DB::transaction(function () use ($user, $password, $onVerified) {
+            $lockedUser = User::query()->lockForUpdate()->find((int) $user->id);
+
+            if (! $lockedUser instanceof User) {
+                throw new BusinessException('账号或密码错误', 40100, 422);
+            }
+
+            $rehashAfterLock = false;
+            if (! $this->isBcryptHash((string) ($lockedUser->password ?? ''))
+                || ! $this->verifyPassword($password, (string) ($lockedUser->password ?? ''), $rehashAfterLock)) {
+                throw new BusinessException('账号或密码错误', 40100, 422);
+            }
+
+            if ((int) $lockedUser->status !== 1) {
+                throw new BusinessException('账号已被禁用', 40300, 403);
+            }
+
+            if ($rehashAfterLock) {
+                $lockedUser->forceFill(['password' => Hash::make($password)])->save();
+            }
+
+            return $onVerified($lockedUser);
+        });
+
+        $this->finishClientLoginAfterResponse(
+            userId: (int) $user->id,
+            loginAt: $loginAt,
+            ip: $ip,
+            email: trim((string) $user->email),
+            displayName: (string) $user->display_name,
+            userAgent: $userAgent,
+            loginNotifyEnabled: (bool) (($user->login_notify ?? null) ?? $user->login_email_alert),
+            loginLocationAlertEnabled: (bool) ($user->login_location_alert ?? true),
+            previousIp: trim((string) ($user->last_login_ip ?? '')),
+        );
+
+        return ['user' => $user, 'login_at' => $loginAt, 'result' => $result];
     }
 
     /**
@@ -1006,8 +1037,7 @@ class AuthService
         ?string $userAgent,
         bool $loginNotifyEnabled,
         bool $loginLocationAlertEnabled,
-        string $previousIp,
-        ?string $passwordToRehash = null
+        string $previousIp
     ): void {
         app()->terminating(function () use (
             $userId,
@@ -1018,10 +1048,9 @@ class AuthService
             $userAgent,
             $loginNotifyEnabled,
             $loginLocationAlertEnabled,
-            $previousIp,
-            $passwordToRehash
+            $previousIp
         ): void {
-            $this->persistClientLoginState($userId, $loginAt, $ip, $passwordToRehash);
+            $this->persistClientLoginState($userId, $loginAt, $ip);
 
             if ($email !== '' && $loginNotifyEnabled) {
                 $this->dispatchClientLoginEmailAlert($userId, $email, $displayName, $loginAt, $ip, $userAgent);
@@ -1038,21 +1067,12 @@ class AuthService
         });
     }
 
-    private function persistClientLoginState(int $userId, string $loginAt, string $ip, ?string $passwordToRehash = null): void
+    private function persistClientLoginState(int $userId, string $loginAt, string $ip): void
     {
         try {
-            $payload = [
-                'last_login_at' => $loginAt,
-                'last_login_ip' => $ip,
-            ];
-
-            if ($passwordToRehash !== null && $passwordToRehash !== '') {
-                $payload['password'] = Hash::make($passwordToRehash);
-            }
-
             User::query()
                 ->whereKey($userId)
-                ->update($payload);
+                ->update(['last_login_at' => $loginAt, 'last_login_ip' => $ip]);
         } catch (\Throwable $exception) {
             Log::warning('登录后更新用户登录状态失败', SensitiveDataSanitizer::sanitize([
                 'user_id' => $userId,

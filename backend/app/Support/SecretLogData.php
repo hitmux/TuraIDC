@@ -40,7 +40,7 @@ final class SecretLogData
             }
             $field = preg_replace('/([a-z0-9])([A-Z])/', '$1_$2', $field) ?? $field;
         }
-        $metadata = ['signature_version', 'sign_type', 'token_type', 'key_id', 'fingerprint_key_id', 'has_password', 'has_api_key', 'has_secret', 'credential_kind'];
+        $metadata = ['signature_version', 'sign_type', 'token_type', 'key_id', 'fingerprint_key_id', 'has_password', 'has_api_key', 'has_secret', 'credential_kind', 'provider_key', 'task_key'];
         if ($field !== null && ! in_array(strtolower($field), $metadata, true) && preg_match('/(?:^|[-_])'.self::FIELD.'(?:$|[-_])/i', $field) === 1) {
             return self::fingerprint(is_string($value) ? $value : (string) json_encode($value), 'field:'.strtolower($field));
         }

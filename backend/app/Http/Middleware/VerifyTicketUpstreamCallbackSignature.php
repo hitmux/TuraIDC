@@ -104,7 +104,7 @@ final class VerifyTicketUpstreamCallbackSignature
             return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
         }
 
-        if (! $this->legacySignatureMatches($id, $token, $rand, $signature)) {
+        if (! ZjmfSyncSignature::verifyLegacy($id, $token, $rand, $signature)) {
             $this->recordLegacyFailure($isTicketReply, $request, 'legacy_signature_mismatch', '上游回调 legacy 签名验证失败');
             Log::warning('上游回调签名验证失败', [
                 'callback_path' => $request->path(),
@@ -116,27 +116,6 @@ final class VerifyTicketUpstreamCallbackSignature
         }
 
         return $next($request);
-    }
-
-    /**
-     * 对齐魔方财务 createSign：strtoupper(md5(json_encode(ksort(['id','token','rand_str']))))。
-     * 兼容 id 的 int/string 两种 json 形式（魔方 createSign 传 int，本系统历史实现传 string）。
-     */
-    private function legacySignatureMatches(int $id, string $token, string $rand, string $signature): bool
-    {
-        $candidates = [
-            ['id' => $id, 'token' => $token, 'rand_str' => $rand],
-            ['id' => (string) $id, 'token' => $token, 'rand_str' => $rand],
-        ];
-
-        foreach ($candidates as $signed) {
-            ksort($signed, SORT_STRING);
-            if (hash_equals(strtoupper(md5((string) json_encode($signed))), $signature)) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**

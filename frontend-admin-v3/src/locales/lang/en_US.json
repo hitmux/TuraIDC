@@ -5550,6 +5550,7 @@
     "loadFailed": "Unable to load API approval status. Please retry.",
     "reviewSuccess": "API approval status updated",
     "reviewFailed": "Unable to review this application. Refresh the status and retry.",
+    "reviewConflict": "The API application has changed. Review the latest application before submitting again.",
     "applySuccess": "API application submitted",
     "applyFailed": "Unable to submit the API application. Please retry.",
     "status": {

@@ -20,6 +20,11 @@ final class ApiAccessController extends Controller
 
     public function update(ApiAccessReviewRequest $request, User $user, ApiAccessService $access): JsonResponse
     {
-        return $this->success($access->review($user, $request->validated('decision'), (int) $request->user()->id), 'API 审批状态已更新');
+        return $this->success($access->review(
+            $user,
+            $request->validated('decision'),
+            $request->validated('version'),
+            (int) $request->user()->id,
+        ), 'API 审批状态已更新');
     }
 }

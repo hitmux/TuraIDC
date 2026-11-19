@@ -768,13 +768,24 @@ class PaymentService
      */
     public function queryRechargeStatus(Payment $payment): array
     {
+        $gateway = $payment->gatewayKey();
+        if ($gateway === PaymentGatewayCode::EPAY && (int) $payment->status === PaymentStatus::PENDING && $this->isPaymentWindowExpired($payment)) {
+            $payment = $this->cancelExpiredPendingRecharge($payment, [
+                'reason' => 'payment_window_expired',
+                'actor_name' => 'recharge-status-poll',
+            ]);
+        }
+
         if ((int) $payment->status === PaymentStatus::SUCCESS) {
             $this->ensureRechargeInvoiceProjection($payment);
 
             return ['paid' => true, 'trade_no' => $payment->trade_no];
         }
 
-        $gateway = $payment->gatewayKey();
+        if ($gateway === PaymentGatewayCode::EPAY) {
+            return $this->callbackPaymentStatus($payment);
+        }
+
         $result = $this->queryGatewayPayment($gateway, $payment->payment_no);
 
         if (in_array($result['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED', 'SUCCESS'], true)) {
@@ -2094,9 +2105,7 @@ class PaymentService
     /**
      * 轮询第三方网关支付状态（通用入口）
      *
-     * 注意：主动查询的响应数据格式与异步通知不同，
-     *       不能复用 handleGatewayNotify() 的签名验证逻辑，
-     *       需要独立处理支付成功的入账流程。
+     * 支持主动查单的网关由插件验证查询响应。易支付只读取已验签回调写入的状态。
      */
     public function queryGatewayPaymentStatus(Payment $payment): array
     {
@@ -2105,10 +2114,14 @@ class PaymentService
         }
 
         $gateway = $payment->gatewayKey();
+        if ($gateway === PaymentGatewayCode::EPAY) {
+            return $this->callbackPaymentStatus($payment);
+        }
+
         $result = $this->queryGatewayPayment($gateway, $payment->payment_no);
 
         if (in_array($result['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED', 'SUCCESS'], true)) {
-            // 主动查询确认已支付，直接走入账流程（不经过签名验证）
+            // 插件已确认响应来源，入账层仍校验订单绑定和金额。
             $this->completePaymentFromQuery($payment, $result);
             $payment->refresh();
 
@@ -2122,12 +2135,28 @@ class PaymentService
         return ['paid' => false, 'trade_status' => $result['trade_status']];
     }
 
+    private function callbackPaymentStatus(Payment $payment): array
+    {
+        $status = (int) $payment->status;
+
+        return [
+            'paid' => false,
+            'trade_status' => match ($status) {
+                PaymentStatus::PENDING => 'WAITING_CALLBACK',
+                PaymentStatus::CANCELLED => 'TRADE_CLOSED',
+                PaymentStatus::FAILED => 'FAILED',
+                PaymentStatus::REFUNDED => 'REFUNDED',
+                default => 'UNKNOWN',
+            },
+            'status' => $status,
+            'status_label' => PaymentStatus::$labels[$status] ?? '未知',
+        ];
+    }
+
     /**
      * 轮询支付宝订单状态
      *
-     * 注意：主动查询（alipay.trade.query）的响应数据格式与异步通知不同，
-     *       不能复用 handleAlipayNotify() 的签名验证逻辑，
-     *       需要独立处理支付成功的入账流程。
+     * 支付宝插件按同步查单协议验证网关响应。
      */
     public function queryAlipayStatus(Payment $payment): array
     {
@@ -2138,7 +2167,7 @@ class PaymentService
         $result = $this->queryAlipayPayment($payment->payment_no);
 
         if (in_array($result['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED'])) {
-            // 主动查询确认已支付，直接走入账流程（不经过签名验证）
+            // 插件已确认响应来源，入账层仍校验订单绑定和金额。
             $this->completePaymentFromQuery($payment, $result);
             $payment->refresh();
 
@@ -2154,7 +2183,7 @@ class PaymentService
 
     /**
      * 主动查询确认支付成功后的入账处理
-     * 与异步通知共享相同的入账逻辑，但跳过签名验证（主动查询响应无签名）
+     * 查询响应由插件验证，此处校验订单绑定、金额和入账幂等性。
      */
     private function completePaymentFromQuery(Payment $payment, array $queryResult): void
     {
@@ -2556,10 +2585,11 @@ class PaymentService
                     );
                 }
 
+                $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id);
                 $lockedOrder->forceFill([
                     'status' => OrderStatus::REFUNDED,
                 ])->save();
-                $this->restoreOrderProductStockIfNeeded($lockedOrder);
+                $this->restoreOrderProductStockIfNeeded($lockedOrder, $wasInFlight);
 
                 Log::info('[支付宝退款] 订单退款成功', [
                     'order_id' => $lockedOrder->id,
@@ -2610,6 +2640,7 @@ class PaymentService
                     new BusinessException('该账单款项已通过重复支付转入余额，无需再退款')
                 );
 
+                /** @var Order|null $order */
                 $order = $lockedInvoice->order;
 
                 if ($order && (int) $order->status === OrderStatus::REFUNDED) {
@@ -2737,11 +2768,12 @@ class PaymentService
                 $scope = (array) ($payload['scope'] ?? ['order', 'payment']);
 
                 if ($isFullyRefunded && $order && in_array('order', $scope, true)) {
+                    $wasInFlight = StockReservation::countsAsOpen($order, (int) $order->product_id);
                     $order->forceFill([
                         'status' => OrderStatus::REFUNDED,
                     ])->save();
 
-                    $this->restoreOrderProductStockIfNeeded($order);
+                    $this->restoreOrderProductStockIfNeeded($order, $wasInFlight);
                 }
 
                 Log::info('[账单退款] 已退回用户余额', [
@@ -3347,9 +3379,9 @@ class PaymentService
         }
 
         $invoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
-        $this->cancelLinkedPendingOrderForInvoice($invoice);
+        $wasInFlight = $this->cancelLinkedPendingOrderForInvoice($invoice);
         $this->couponService->releaseInvoiceCoupon($invoice);
-        $this->restoreStockForCancelledInvoice($invoice);
+        $this->restoreStockForCancelledInvoice($invoice, $wasInFlight);
         // 账单作废：兄弟支付预扣的余额没换到任何服务，必须退回用户。
         $this->closeOtherPendingPayments($invoice, (int) $payment->id, 'payment_window_expired', true);
     }
@@ -3357,9 +3389,9 @@ class PaymentService
     private function cancelExpiredInvoiceAfterCapturedPayment(Invoice $invoice, Payment $payment): void
     {
         $invoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
-        $this->cancelLinkedPendingOrderForInvoice($invoice);
+        $wasInFlight = $this->cancelLinkedPendingOrderForInvoice($invoice);
         $this->couponService->releaseInvoiceCoupon($invoice);
-        $this->restoreStockForCancelledInvoice($invoice);
+        $this->restoreStockForCancelledInvoice($invoice, $wasInFlight);
         // 账单作废：兄弟支付预扣的余额没换到任何服务，必须退回用户。
         $this->closeOtherPendingPayments($invoice, (int) $payment->id, 'payment_window_expired', true);
     }
@@ -3466,7 +3498,7 @@ class PaymentService
         return round(max((float) $invoice->amount - (float) ($invoice->paid_amount ?? 0), 0), 2);
     }
 
-    private function restoreStockForCancelledInvoice(Invoice $invoice): void
+    private function restoreStockForCancelledInvoice(Invoice $invoice, bool $wasInFlight): void
     {
         if (! in_array((string) $invoice->type, [InvoiceType::NEW_PURCHASE, 'normal'], true) || ! $invoice->product_id) {
             return;
@@ -3477,22 +3509,22 @@ class PaymentService
             return;
         }
 
-        // 必须走 StockReservation::restore 按快照精确回补，不能只看当前库存。
-        // 商品本地 stock=0 但上游 live_stock>0 时下单是放行的（strict 校验读 live_stock），
-        // 此时 reserve() 因 stock>0 不成立而预扣 0；如果这里按「stock>=0 就 += quantity」
-        // 回补，每取消一次就凭空多出可售库存，越滚越多最终超卖。
-        // CheckoutService 的取消路径已经用了同一份真源，这里不能另写一套。
-        StockReservation::restore($product, $invoice->config_snapshot, (int) ($invoice->quantity ?? 1));
+        StockReservation::restore($product, $invoice->config_snapshot, (int) ($invoice->quantity ?? 1), $wasInFlight);
     }
 
-    private function cancelLinkedPendingOrderForInvoice(Invoice $invoice): void
+    private function cancelLinkedPendingOrderForInvoice(Invoice $invoice): bool
     {
         $orderId = (int) ($invoice->order_id ?? $invoice->order?->id ?? 0);
         $order = $orderId > 0 ? Order::query()->lockForUpdate()->find($orderId) : null;
 
         if ($order instanceof Order && (int) $order->status === OrderStatus::PENDING) {
+            $wasInFlight = StockReservation::countsAsOpen($order, (int) $invoice->product_id);
             $order->forceFill(['status' => OrderStatus::CANCELLED])->save();
+
+            return $wasInFlight;
         }
+
+        return false;
     }
 
     private function closeOtherPendingPaymentsForOrder(Order $order, int $excludePaymentId, string $reason): void
@@ -4042,7 +4074,7 @@ class PaymentService
         return $payment?->gatewayKey() ?? '';
     }
 
-    private function restoreOrderProductStockIfNeeded(Order $order): void
+    private function restoreOrderProductStockIfNeeded(Order $order, bool $wasInFlight): void
     {
         if ((string) $order->type !== 'new' || (int) ($order->service_id ?? 0) > 0 || ! $order->product_id) {
             return;
@@ -4057,7 +4089,7 @@ class PaymentService
             ->find($order->product_id);
 
         if ($product instanceof Product) {
-            StockReservation::restore($product, $snapshot, (int) ($order->quantity ?? 1));
+            StockReservation::restore($product, $snapshot, (int) ($order->quantity ?? 1), $wasInFlight);
             $snapshot['stock_restored'] = true;
             $order->forceFill(['config_snapshot' => $snapshot])->save();
         }

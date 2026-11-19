@@ -293,6 +293,7 @@ class Product extends Model
         return $this->hasMany(Service::class);
     }
 
+    /** @return HasMany<ProductUpstreamBinding, $this> */
     public function upstreamBindings(): HasMany
     {
         return $this->hasMany(ProductUpstreamBinding::class, 'product_id');

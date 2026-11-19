@@ -9,6 +9,8 @@ use App\Models\Supplier;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
+use Illuminate\Http\Client\Request;
+use Illuminate\Http\Client\StrayRequestException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -477,13 +479,13 @@ class ZjmfFinanceTransportTest extends TestCase
         $this->assertSame('zjmf-jwt', $innerTransport->captured[1]['jwt']);
     }
 
-    public function test_upload_ticket_attachment_applies_shared_tls_options_and_returns_savename(): void
+    public function test_pinned_attachment_request_preserves_the_multipart_and_fake_middleware(): void
     {
         config(['idc.hosting_panel_api.jwt_cache_store' => 'array']);
         $supplier = (new Supplier)->forceFill([
             'id' => 700,
             'interface_type' => 'zjmf_finance_api',
-            'api_url' => 'https://zjmf.example.test',
+            'api_url' => 'https://zjmf-pinned-upload.example.com/api/v2/zjmf',
             'api_username' => 'demo',
             'api_key' => 'secret',
         ]);
@@ -491,6 +493,8 @@ class ZjmfFinanceTransportTest extends TestCase
         $inner = new class extends HostingPanelApiTransport
         {
             public bool $httpOptionsRead = false;
+
+            public array $resolvedHosts = [];
 
             public function request(
                 Supplier $supplier,
@@ -510,21 +514,49 @@ class ZjmfFinanceTransportTest extends TestCase
 
                 return ['verify' => false, 'allow_redirects' => false];
             }
+
+            protected function lookupHostAddresses(string $host): array
+            {
+                $this->resolvedHosts[] = $host;
+
+                return ['8.8.8.8'];
+            }
         };
 
         $transport = new ZjmfFinanceTransport($inner, new ZjmfAuthManager($inner));
         $relativePath = $this->createUploadAttachmentFile('zjmf-upload-test.png');
 
         try {
-            Http::fake([
-                '*/upload_image' => Http::response(['status' => 200, 'data' => ['savename' => 'upstream-saved.png']], 200),
+            $uploadUrl = 'https://zjmf-pinned-upload.example.com/api/v2/zjmf/upload_image';
+            $prepared = $inner->prepareAttachmentRequest($supplier);
+            $this->assertSame($uploadUrl, $prepared['url']);
+            $this->assertSame(['zjmf-pinned-upload.example.com:443:8.8.8.8'], $prepared['options']['curl'][CURLOPT_RESOLVE]);
+            $this->assertSame('', $prepared['options']['proxy']);
+            $this->assertFalse($prepared['options']['allow_redirects']);
+            $this->assertFalse($prepared['options']['verify']);
+            $this->assertArrayNotHasKey('handler', $prepared['options']);
+            $this->assertSame(['zjmf-pinned-upload.example.com'], $inner->resolvedHosts);
+
+            Http::preventStrayRequests()->fake([
+                $uploadUrl => function (Request $request) {
+                    $this->assertTrue($request->hasHeader('Authorization', 'Bearer zjmf-plugin-jwt'));
+                    $this->assertStringStartsWith('multipart/form-data; boundary=', $request->header('Content-Type')[0]);
+                    $this->assertTrue($request->hasFile('file', filename: 'zjmf-upload-test.png'));
+                    $this->assertStringContainsString('fake-image-bytes', $request->body());
+
+                    return Http::response(['status' => 200, 'data' => ['savename' => 'upstream-saved.png']], 200);
+                },
             ]);
 
             $name = $transport->uploadTicketAttachment($supplier, $relativePath);
 
             $this->assertSame('upstream-saved.png', $name);
             $this->assertTrue($inner->httpOptionsRead);
-            Http::assertSent(fn ($request) => $request->url() === 'https://zjmf.example.test/upload_image');
+            Http::assertSentCount(1);
+
+            $supplier->forceFill(['api_url' => 'https://unregistered-upload.example.com/api/v2/zjmf']);
+            $this->expectException(StrayRequestException::class);
+            $transport->uploadTicketAttachment($supplier, $relativePath);
         } finally {
             File::delete(storage_path('app/'.$relativePath));
         }

@@ -18,6 +18,7 @@ import { reportRequestError } from '@/utils/error';
 import { formatMoney } from '@/utils/format';
 
 import { resolveQuickDateRange } from './dateFilters';
+import { epayTerminalPaymentMessage } from './paymentStatus';
 
 export type PayMethodKey = string;
 
@@ -701,14 +702,19 @@ export function useInvoiceDetail() {
   async function pollAlipayStatus(silent = false) {
     if (!invoiceId.value || !alipayPollingReady.value) return;
 
+    const id = invoiceId.value;
+    const paymentNo = alipayPaymentNo.value;
+    const pollToken = alipayPollToken.value;
     polling.value = true;
     try {
-      const res = await clientApi.queryInvoiceAlipayStatus(invoiceId.value, {
-        payment_no: alipayPaymentNo.value,
-        poll_token: alipayPollToken.value,
+      const res = await clientApi.queryInvoiceAlipayStatus(id, {
+        payment_no: paymentNo,
+        poll_token: pollToken,
         ...(alipayGateway.value ? { gateway: alipayGateway.value } : {}),
       });
+      if (id !== invoiceId.value || paymentNo !== alipayPaymentNo.value || pollToken !== alipayPollToken.value) return;
       const payload = res.data || {};
+      const terminalMessage = epayTerminalPaymentMessage(alipayGateway.value, payload.trade_status);
       if (payload.paid) {
         clearPollingTimer();
         resetPaymentPayload();
@@ -716,11 +722,15 @@ export function useInvoiceDetail() {
         await refreshClientInfo();
         detail.value = payload.invoice || detail.value;
         await loadDetail();
+      } else if (terminalMessage) {
+        resetPaymentPayload();
+        MessagePlugin.warning(terminalMessage);
+        await loadDetail();
       } else if (!silent) {
         MessagePlugin.info(payload.message || t('finance.messages.notPaidYet'));
       }
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('finance.messages.queryPaymentStatusFailed')));
+      reportRequestError(error, t('finance.messages.queryPaymentStatusFailed'));
     } finally {
       polling.value = false;
     }

@@ -266,6 +266,31 @@ class TuraOpenApiDriverTest extends TestCase
         $this->assertSame('monthly', (string) ($hydrated[0]['billingcycle'] ?? ''));
     }
 
+    public function test_stock_lookup_preserves_explicit_values_and_unknown_items(): void
+    {
+        $this->fakeUpstream(static fn (string $url): array => [
+            'code' => 0,
+            'data' => [
+                'list' => [
+                    ['id' => 1, 'stock' => '-1'],
+                    ['id' => 2, 'stock' => 0],
+                    ['id' => 3, 'stock' => 7],
+                    ['id' => 4],
+                    ['id' => 5, 'stock' => -2],
+                ],
+                'total' => 5,
+            ],
+        ]);
+        $stack = $this->makeServiceStack();
+
+        $stocks = (new TuraOpenApi)->fetchBatchProductStocks($this->withRuntimeCredentials($stack['supplier']), [1, 2, 3, 4, 5, 6]);
+
+        $this->assertSame([1 => -1, 2 => 0, 3 => 7, 4 => null, 5 => null, 6 => null], array_map(
+            static fn (array $row): ?int => $row['stock'],
+            $stocks,
+        ));
+    }
+
     /**
      * 供应商凭据只存在于绑定表加密 secret_json，运行时由 PluginBindingResolver 注入；
      * 直接调用驱动（不经过编排层）时需要模拟这一步。

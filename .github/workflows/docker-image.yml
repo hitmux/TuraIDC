@@ -7,7 +7,7 @@
 #   - push 到 main / master 且变更涉及核心文件（backend/、前端三端、shared/、
 #     deploy/、根构建清单等）；纯文档类变更（docs/、docs-web/、*.md 等）不构建
 #
-# 产物（推送到 GHCR，镜像名全部小写）：
+# 产物（先按摘要推送到 GHCR，运行验证通过后再加发布标签）：
 #   ghcr.io/<owner>/turaidc-app         后端（PHP-FPM + Nginx + Cron + VNC Relay）
 #   ghcr.io/<owner>/turaidc-frontends   前端三端合一（www:8081 / console:8082 / admin:8083）
 #
@@ -93,12 +93,13 @@ jobs:
       contents: read
 
   backend:
-    name: Build & push turaidc-app
+    name: 按摘要构建并暂存 turaidc-app
     needs: [changes, ci]
     if: needs.changes.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.build.outputs.digest }}
+      metadata: ${{ steps.meta.outputs.json }}
     permissions:
       contents: read
       packages: write
@@ -132,33 +133,27 @@ jobs:
             type=sha
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Build and push
+      - name: Build and push by digest
         id: build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
           file: deploy/docker/backend/Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/turaidc-app,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
           provenance: mode=max
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Job summary
-        run: |
-          echo "## 后端镜像已推送" >> "$GITHUB_STEP_SUMMARY"
-          echo "- ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/turaidc-app" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Tags: ${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
-
   frontends:
-    name: Build & push turaidc-frontends
+    name: 按摘要构建并暂存 turaidc-frontends
     needs: [changes, ci]
     if: needs.changes.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.build.outputs.digest }}
+      metadata: ${{ steps.meta.outputs.json }}
     permissions:
       contents: read
       packages: write
@@ -194,7 +189,7 @@ jobs:
             type=sha
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Build and push
+      - name: Build and push by digest
         id: build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
@@ -206,34 +201,69 @@ jobs:
             CLIENT_CONSOLE_URL=${{ vars.CLIENT_CONSOLE_URL || secrets.CLIENT_CONSOLE_URL }}
             ADMIN_URL=${{ vars.ADMIN_URL || secrets.ADMIN_URL }}
             CLIENT_SESSION_COOKIE_DOMAIN=${{ vars.CLIENT_SESSION_COOKIE_DOMAIN || secrets.CLIENT_SESSION_COOKIE_DOMAIN }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/turaidc-frontends,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
           provenance: mode=max
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Job summary
-        run: |
-          echo "## 前端镜像已推送（三端合一）" >> "$GITHUB_STEP_SUMMARY"
-          echo "- ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/turaidc-frontends" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Tags: ${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
-
   release-manifest:
-    name: 发布双镜像摘要清单
+    name: 验收镜像并发布双摘要清单
     needs: [ci, backend, frontends]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
+      packages: write
+    env:
+      BACKEND_DIGEST: ${{ needs.backend.outputs.digest }}
+      FRONTENDS_DIGEST: ${{ needs.frontends.outputs.digest }}
+      SOURCE_SHA: ${{ github.sha }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: 设置镜像命名空间
+        run: echo "IMAGE_NAMESPACE=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@18ce135bb5112fa8ce4ed6c17ab05699d7f3a5e0 # v3.11.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1 # v3.5.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 拉取同提交镜像并运行隔离验收
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          bash deploy/docker/ci/verify-release-images.sh
+
+      - name: 为通过验收的原始摘要添加发布标签
+        env:
+          BACKEND_METADATA: ${{ needs.backend.outputs.metadata }}
+          FRONTENDS_METADATA: ${{ needs.frontends.outputs.metadata }}
+        run: |
+          promote() {
+            local image="$1" digest="$2" metadata="$3" tags tag
+            local -a args=()
+            tags=$(jq -er '.tags[]' <<< "$metadata")
+            while IFS= read -r tag; do
+              [[ "$tag" == "$image:"* ]]
+              args+=(--tag "$tag")
+            done <<< "$tags"
+            docker buildx imagetools create --prefer-index=false \
+              --metadata-file "$RUNNER_TEMP/promoted-image.json" "${args[@]}" "$image@$digest"
+            jq -e --arg digest "$digest" '."containerimage.descriptor".digest == $digest' "$RUNNER_TEMP/promoted-image.json"
+          }
+          promote "$REGISTRY/$IMAGE_NAMESPACE/turaidc-app" "$BACKEND_DIGEST" "$BACKEND_METADATA"
+          promote "$REGISTRY/$IMAGE_NAMESPACE/turaidc-frontends" "$FRONTENDS_DIGEST" "$FRONTENDS_METADATA"
+
       - name: 写入精确提交及镜像摘要
         env:
-          BACKEND_DIGEST: ${{ needs.backend.outputs.digest }}
-          FRONTENDS_DIGEST: ${{ needs.frontends.outputs.digest }}
-          SOURCE_SHA: ${{ github.sha }}
           CI_RUN: ${{ github.run_id }}
-          IMAGE_OWNER: ${{ github.repository_owner }}
           APP_URL: ${{ vars.APP_URL || secrets.APP_URL }}
           FRONTEND_URL: ${{ vars.FRONTEND_URL || secrets.FRONTEND_URL }}
           CLIENT_CONSOLE_URL: ${{ vars.CLIENT_CONSOLE_URL || secrets.CLIENT_CONSOLE_URL }}
@@ -246,16 +276,17 @@ jobs:
           for key in ('BACKEND_DIGEST', 'FRONTENDS_DIGEST'):
               if not re.fullmatch(r'sha256:[0-9a-f]{64}', os.environ[key]):
                   raise SystemExit('缺少合法镜像摘要')
-          owner = os.environ['IMAGE_OWNER'].lower()
+          repository = f"{os.environ['REGISTRY']}/{os.environ['IMAGE_NAMESPACE']}"
           manifest = {
               'source_sha': os.environ['SOURCE_SHA'], 'ci_run': os.environ['CI_RUN'],
-              'backend': f"ghcr.io/{owner}/turaidc-app@{os.environ['BACKEND_DIGEST']}",
-              'frontends': f"ghcr.io/{owner}/turaidc-frontends@{os.environ['FRONTENDS_DIGEST']}",
+              'backend': f"{repository}/turaidc-app@{os.environ['BACKEND_DIGEST']}",
+              'frontends': f"{repository}/turaidc-frontends@{os.environ['FRONTENDS_DIGEST']}",
               'frontend_config': {key: os.environ[key] for key in ('APP_URL', 'FRONTEND_URL', 'CLIENT_CONSOLE_URL', 'ADMIN_URL', 'CLIENT_SESSION_COOKIE_DOMAIN')},
           }
-          Path('release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          (Path(os.environ['RUNNER_TEMP']) / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
           PYTHON
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-manifest-${{ github.sha }}
-          path: release-manifest.json
+          path: ${{ runner.temp }}/release-manifest.json
+          if-no-files-found: error

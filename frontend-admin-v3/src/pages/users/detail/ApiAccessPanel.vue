@@ -44,16 +44,20 @@
   </section>
 </template>
 <script setup lang="ts">
+import { isAxiosError } from 'axios';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
+import type { ApiAccessStatus } from '@/api/user';
 import { userApi } from '@/api/user';
 
 const props = defineProps<{ userId: string; canManage: boolean }>();
 const { t } = useI18n();
-const status = ref('none');
-const reason = ref('');
+const snapshot = ref<(ApiAccessStatus & { userId: string }) | null>(null);
+const current = computed(() => (snapshot.value?.userId === props.userId ? snapshot.value : null));
+const status = computed(() => current.value?.status ?? 'none');
+const reason = computed(() => current.value?.reason ?? '');
 const loading = ref(false);
 const saving = ref(false);
 const labels = computed<Record<string, string>>(() => ({
@@ -64,37 +68,61 @@ const labels = computed<Record<string, string>>(() => ({
   revoked: t('apiAccess.status.revoked'),
 }));
 let requestSequence = 0;
+
+function isCurrentRequest(sequence: number, userId: string) {
+  return sequence === requestSequence && userId === props.userId;
+}
+
 async function load() {
   const sequence = ++requestSequence;
   const userId = props.userId;
+  snapshot.value = null;
   loading.value = true;
   try {
-    const result = await userApi.apiAccess(props.userId);
-    if (sequence !== requestSequence || userId !== props.userId) return;
-    status.value = result.status;
-    reason.value = result.reason;
+    const result = await userApi.apiAccess(userId);
+    if (isCurrentRequest(sequence, userId)) snapshot.value = { ...result, userId };
   } catch {
-    MessagePlugin.error(t('apiAccess.loadFailed'));
+    if (isCurrentRequest(sequence, userId)) MessagePlugin.error(t('apiAccess.loadFailed'));
   } finally {
-    loading.value = false;
+    if (isCurrentRequest(sequence, userId)) loading.value = false;
   }
 }
+
 async function review(decision: 'approved' | 'rejected' | 'revoked') {
-  if (loading.value || saving.value) return;
+  const application = current.value;
+  if (!props.canManage || !application || loading.value || saving.value) return;
+
+  const { userId, version } = application;
   saving.value = true;
   const sequence = ++requestSequence;
-  const userId = props.userId;
   try {
-    const result = await userApi.reviewApiAccess(userId, decision);
-    if (sequence !== requestSequence || userId !== props.userId) return;
-    status.value = result.status;
-    reason.value = result.reason;
+    const result = await userApi.reviewApiAccess(userId, decision, version);
+    if (!isCurrentRequest(sequence, userId)) return;
+    snapshot.value = { ...result, userId };
     MessagePlugin.success(t('apiAccess.reviewSuccess'));
-  } catch {
-    MessagePlugin.error(t('apiAccess.reviewFailed'));
+  } catch (error) {
+    if (!isCurrentRequest(sequence, userId)) return;
+    if (isAxiosError(error) && error.response?.status === 409) {
+      MessagePlugin.warning(t('apiAccess.reviewConflict'));
+      saving.value = false;
+      await load();
+    } else {
+      MessagePlugin.error(t('apiAccess.reviewFailed'));
+    }
   } finally {
-    saving.value = false;
+    if (isCurrentRequest(sequence, userId)) saving.value = false;
   }
 }
-watch(() => props.userId, load, { immediate: true });
+
+watch(
+  () => props.userId,
+  () => {
+    saving.value = false;
+    void load();
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  requestSequence++;
+});
 </script>

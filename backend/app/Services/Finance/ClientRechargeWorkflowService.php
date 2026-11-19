@@ -92,12 +92,14 @@ class ClientRechargeWorkflowService
             ->whereGatewayKeyIn(PaymentGatewayCode::thirdPartyGateways())
             ->firstOrFail();
 
-        $payment = $this->payments->cancelExpiredPendingRecharge($payment, [
-            'actor_type' => 'system',
-            'actor_name' => 'recharge-status-poll',
-            'reason' => 'payment_window_expired',
-        ]);
         $this->checkoutSecurity->assertRechargePollToken($pollToken, $payment, (int) $user->id, $ipAddress);
+        if ($payment->gatewayKey() !== PaymentGatewayCode::EPAY) {
+            $payment = $this->payments->cancelExpiredPendingRecharge($payment, [
+                'actor_type' => 'system',
+                'actor_name' => 'recharge-status-poll',
+                'reason' => 'payment_window_expired',
+            ]);
+        }
 
         $result = $this->payments->queryRechargeStatus($payment);
         if ($result['paid']) {

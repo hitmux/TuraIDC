@@ -187,7 +187,7 @@ class RainyunRcs implements ProvidesBatchStatusSync, ProvidesBrowserConsole, Pro
         $plans = array_column($this->catalog->plans($supplier), null, 'id');
         $result = [];
         foreach ($productIds as $id) {
-            $stock = ($plans[$id]['is_selling'] ?? false) ? (int) ($plans[$id]['available_stock'] ?? 0) : 0;
+            $stock = $this->catalog->stock($plans[$id] ?? []);
             $result[(int) $id] = ['stock' => $stock, 'qty' => $stock, 'stock_control' => 1];
         }
 

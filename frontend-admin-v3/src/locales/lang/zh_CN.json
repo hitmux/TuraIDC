@@ -5550,6 +5550,7 @@
     "loadFailed": "加载 API 审批状态失败，请重试",
     "reviewSuccess": "API 审批状态已更新",
     "reviewFailed": "API 审批失败，请刷新状态后重试",
+    "reviewConflict": "API 申请已更新，请查看最新申请后重新确认",
     "applySuccess": "API 申请已提交",
     "applyFailed": "提交 API 申请失败，请重试",
     "status": {

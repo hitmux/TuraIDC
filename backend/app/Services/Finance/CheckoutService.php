@@ -171,6 +171,7 @@ class CheckoutService
                     // 预扣库存并把实际预扣量写入快照：取消/退款侧（StockReservation::restore）
                     // 按该记录精确回补，避免对未预扣订单（库存 0 或 -1 无上限）误加库存
                     $invoiceConfigSnapshot['stock_reserved'] = StockReservation::reserve($product, $quantity);
+                    $invoiceConfigSnapshot['stock_unlimited_at_reserve'] = (int) $product->stock === -1;
                     throw_if($amount <= 0, new BusinessException('无效的计费周期'));
 
                     $couponPayload = $this->couponService->reserveOwnedCouponForInvoice(
@@ -324,7 +325,9 @@ class CheckoutService
             $linkedOrder = $lockedInvoice->order_id
                 ? Order::query()->lockForUpdate()->find((int) $lockedInvoice->order_id)
                 : null;
+            $wasInFlight = false;
             if ($linkedOrder instanceof Order && (int) $linkedOrder->status === OrderStatus::PENDING) {
+                $wasInFlight = StockReservation::countsAsOpen($linkedOrder, (int) $lockedInvoice->product_id);
                 $linkedOrder->forceFill(['status' => OrderStatus::CANCELLED])->save();
             }
 
@@ -334,7 +337,7 @@ class CheckoutService
             if (in_array((string) $lockedInvoice->type, [InvoiceType::NEW_PURCHASE, 'normal'], true) && $lockedInvoice->product_id) {
                 $product = Product::query()->lockForUpdate()->find($lockedInvoice->product_id);
                 if ($product instanceof Product) {
-                    StockReservation::restore($product, $lockedInvoice->config_snapshot, (int) ($lockedInvoice->quantity ?? 1));
+                    StockReservation::restore($product, $lockedInvoice->config_snapshot, (int) ($lockedInvoice->quantity ?? 1), $wasInFlight);
                 }
             }
 

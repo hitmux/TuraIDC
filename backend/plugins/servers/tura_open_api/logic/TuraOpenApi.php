@@ -29,6 +29,7 @@ use App\Services\Upstream\Contracts\ProvidesSupplierFormSchema;
 use App\Services\Upstream\Contracts\ProvidesUpstreamQuoting;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Support\ProductConfigOptionPresenter;
+use App\Support\UpstreamStockValue;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use TuraIDC\Plugins\Servers\TuraOpenApi\Lib\TuraOpenApiClient;
@@ -879,16 +880,16 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
     {
         $stockById = [];
         foreach ($this->fetchServiceProductList($supplier) as $item) {
-            $stockById[(int) ($item['id'] ?? 0)] = (int) ($item['stock'] ?? -1);
+            $stockById[(int) ($item['id'] ?? 0)] = UpstreamStockValue::parse($item['stock'] ?? null);
         }
 
         $items = [];
         foreach ($productIds as $productId) {
-            $stock = $stockById[(int) $productId] ?? -1;
+            $stock = $stockById[(int) $productId] ?? null;
             $items[(int) $productId] = [
                 'stock' => $stock,
                 'qty' => $stock,
-                'stock_control' => $stock >= 0 ? 1 : 0,
+                'stock_control' => $stock === null ? null : (int) ($stock >= 0),
             ];
         }
 
@@ -2207,7 +2208,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
      */
     private function catalogProduct(array $item, ?array $remotePath = null): array
     {
-        $stock = (int) ($item['stock'] ?? -1);
+        $stock = UpstreamStockValue::parse($item['stock'] ?? null);
         $name = $this->normalizeCatalogName((string) ($item['name'] ?? ''));
         $type = trim((string) ($item['product_type'] ?? ''));
         $typeLabel = $this->productTypeLabel($type);
@@ -2231,7 +2232,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
             'monthly_price' => null,
             'setup_fee' => '0.00',
             'allow_qty' => 1,
-            'stock_control' => $stock >= 0 ? 1 : 0,
+            'stock_control' => $stock === null ? null : (int) ($stock >= 0),
             'qty' => $stock,
             'stock' => $stock,
             'group_name' => $groupName,

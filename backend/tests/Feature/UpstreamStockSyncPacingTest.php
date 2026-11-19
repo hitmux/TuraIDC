@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Services\ProductCatalog\ProductSyncService;
+use App\Support\UpstreamStockCache;
+use Illuminate\Support\Facades\Cache;
 use ReflectionMethod;
 use Tests\TestCase;
 
@@ -60,6 +62,20 @@ class UpstreamStockSyncPacingTest extends TestCase
             (string) $this->realtimeMethodSource(),
             '实时库存查询路径不得引入批间等待'
         );
+    }
+
+    public function test_old_stock_cache_cannot_supply_implicit_unlimited_value(): void
+    {
+        $supplierId = 100;
+        $ids = [500];
+        $hash = sha1(implode(',', $ids));
+        Cache::store('redis_volatile')->put("upstream_stock:fresh:{$supplierId}:{$hash}", [500 => -1], 60);
+        Cache::store('redis_volatile')->put("upstream_stock:stale:{$supplierId}:{$hash}", [500 => -1], 60);
+
+        $cache = app(UpstreamStockCache::class);
+        $this->assertSame(UpstreamStockCache::SOURCE_EMPTY, $cache->read($supplierId, $ids)['source']);
+        $this->assertSame([500 => null], $cache->remember($supplierId, $ids, static fn (): array => [500 => null])['stocks']);
+        $this->assertTrue($cache->refreshRequestDue($supplierId));
     }
 
     private function realtimeMethodSource(): string

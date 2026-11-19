@@ -15,12 +15,13 @@ use App\Exceptions\BusinessException;
 final class OutboundEndpointPolicy
 {
     /** HTTP 插件使用相同准入及 cURL 连接固定，不跟随跳转或环境代理。 */
-    public static function httpOptions(string $url): array
+    public static function httpOptions(string $url, bool $httpsOnly = false): array
     {
-        $target = self::validate($url, httpsOnly: false);
         if (! extension_loaded('curl')) {
             throw new BusinessException('安全外部请求需要 cURL 扩展', 50000);
         }
+
+        $target = self::validate($url, httpsOnly: $httpsOnly);
 
         return [
             'curl' => [CURLOPT_RESOLVE => $target['curl_resolve']],
@@ -41,7 +42,10 @@ final class OutboundEndpointPolicy
         }
 
         $scheme = strtolower((string) $parts['scheme']);
-        $host = strtolower(trim((string) $parts['host'], '[] '));
+        $urlHost = strtolower((string) $parts['host']);
+        $host = str_starts_with($urlHost, '[') && str_ends_with($urlHost, ']')
+            ? substr($urlHost, 1, -1)
+            : $urlHost;
         if (($httpsOnly && $scheme !== 'https') || (! $httpsOnly && ! in_array($scheme, ['http', 'https'], true))) {
             throw new BusinessException('外部接口地址必须使用 HTTPS', 42200);
         }
@@ -50,12 +54,19 @@ final class OutboundEndpointPolicy
             throw new BusinessException('外部接口地址不允许携带用户凭据', 42200);
         }
 
+        $isIp = filter_var($host, FILTER_VALIDATE_IP) !== false;
+        // cURL 可能把省略分段、八进制或十六进制写法识别为 IP 字面量。
+        if (! $isIp && (filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false
+            || preg_match('/\A(?:[0-9]+|0x[0-9a-f]+)(?:\.(?:[0-9]+|0x[0-9a-f]+)){0,3}\.?\z/', $host))) {
+            throw new BusinessException('外部接口主机名无效', 42200);
+        }
+
         $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
         if ($port < 1) {
             throw new BusinessException('外部接口端口无效', 42200);
         }
 
-        $addresses = self::resolveAddresses($host);
+        $addresses = $isIp ? [$host] : self::resolveAddresses($host);
         if ($addresses === []) {
             throw new BusinessException('无法解析外部接口地址', 42200);
         }
@@ -66,18 +77,15 @@ final class OutboundEndpointPolicy
             }
         }
 
-        $resolve = [];
-        foreach ($addresses as $address) {
-            $resolveAddress = str_contains($address, ':') ? '['.$address.']' : $address;
-            $resolve[] = $host.':'.$port.':'.$resolveAddress;
-        }
+        // 同一主机的多个地址须写在同一条记录中。字面 IP 已经指定了实际连接地址。
+        $resolveAddresses = array_map(static fn (string $address): string => str_contains($address, ':') ? '['.$address.']' : $address, $addresses);
 
         return [
             'url' => $url,
             'host' => $host,
             'port' => $port,
             'addresses' => $addresses,
-            'curl_resolve' => $resolve,
+            'curl_resolve' => $isIp ? [] : [$host.':'.$port.':'.implode(',', $resolveAddresses)],
         ];
     }
 
@@ -88,10 +96,6 @@ final class OutboundEndpointPolicy
      */
     private static function resolveAddresses(string $host): array
     {
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return [$host];
-        }
-
         if (app()->environment('testing') && str_ends_with($host, '.test')) {
             return ['8.8.8.8'];
         }

@@ -6,6 +6,9 @@ namespace Tests\Unit;
 
 use App\Exceptions\BusinessException;
 use App\Support\OutboundEndpointPolicy;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 
 final class OutboundEndpointPolicyTest extends TestCase
@@ -35,5 +38,97 @@ final class OutboundEndpointPolicyTest extends TestCase
         $this->assertSame('panel.example.test', $result['host']);
         $this->assertSame(443, $result['port']);
         $this->assertSame(['panel.example.test:443:8.8.8.8'], $result['curl_resolve']);
+    }
+
+    public function test_http_options_preserve_http_plugins_but_allow_https_to_be_required(): void
+    {
+        $url = 'http://panel.example.test:8080/callback';
+        $options = OutboundEndpointPolicy::httpOptions($url);
+
+        $this->assertSame(['panel.example.test:8080:8.8.8.8'], $options['curl'][CURLOPT_RESOLVE]);
+        $this->assertFalse($options['allow_redirects']);
+        $this->assertSame('', $options['proxy']);
+
+        $this->expectException(BusinessException::class);
+        OutboundEndpointPolicy::httpOptions($url, httpsOnly: true);
+    }
+
+    public function test_public_ip_literal_does_not_require_a_dns_pin(): void
+    {
+        $result = OutboundEndpointPolicy::validate('https://[2606:4700:4700::1111]:8443/callback');
+
+        $this->assertSame(['2606:4700:4700::1111'], $result['addresses']);
+        $this->assertSame([], $result['curl_resolve']);
+    }
+
+    #[DataProvider('noncanonicalHosts')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_noncanonical_host_is_refused_before_resolution(string $host): void
+    {
+        require __DIR__.'/../Fakes/OutboundEndpointDns.php';
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('外部接口主机名无效');
+        OutboundEndpointPolicy::validate('https://'.$host.'/callback');
+    }
+
+    public static function noncanonicalHosts(): array
+    {
+        return [
+            '主机名含空格' => ['invalid host.example.test'],
+            '单段十进制' => ['134744072'],
+            '省略分段' => ['8.526344'],
+            '八进制分段' => ['010.010.010.010'],
+            '十六进制' => ['0x08080808'],
+            '混合进制' => ['0x08.8.0x08.010'],
+            '带根标签的数值形式' => ['8.8.8.8.'],
+        ];
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_dns_labels_can_start_with_a_digit(): void
+    {
+        require __DIR__.'/../Fakes/OutboundEndpointDns.php';
+
+        $result = OutboundEndpointPolicy::validate('https://2panel.3example/callback');
+
+        $this->assertSame(['8.8.8.8'], $result['addresses']);
+        $this->assertSame(['2panel.3example:443:8.8.8.8'], $result['curl_resolve']);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_all_approved_dns_addresses_for_one_host_share_a_single_pin(): void
+    {
+        require __DIR__.'/../Fakes/OutboundEndpointDns.php';
+
+        $result = OutboundEndpointPolicy::validate('https://dual-stack.invalid:8443/callback');
+
+        $this->assertSame(['8.8.8.8', '2606:4700:4700::1111'], $result['addresses']);
+        $this->assertSame(['dual-stack.invalid:8443:8.8.8.8,[2606:4700:4700::1111]'], $result['curl_resolve']);
+    }
+
+    #[DataProvider('disallowedDnsAnswers')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_mixed_or_unavailable_dns_is_rejected(string $host, string $message): void
+    {
+        require __DIR__.'/../Fakes/OutboundEndpointDns.php';
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage($message);
+        OutboundEndpointPolicy::validate('https://'.$host.'/callback');
+    }
+
+    public static function disallowedDnsAnswers(): array
+    {
+        return [
+            '共享 IPv4 和公网 IPv6' => ['shared-address.invalid', '外部接口地址禁止解析到内网或保留地址'],
+            '公网 IPv4 和映射到共享 IPv4 的 IPv6' => ['mapped-address.invalid', '外部接口地址禁止解析到内网或保留地址'],
+            '公网 IPv4 和兼容形式的 IPv6' => ['embedded-address.invalid', '外部接口地址禁止解析到内网或保留地址'],
+            '解析失败且无 IPv4 回退' => ['unresolved.invalid', '无法解析外部接口地址'],
+        ];
     }
 }

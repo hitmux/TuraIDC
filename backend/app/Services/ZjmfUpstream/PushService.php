@@ -10,16 +10,11 @@ use App\Models\ZjmfUpstreamBinding;
 use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\ClientServiceConsole\ServiceTransformService;
-use App\Support\UploadedImage;
-use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Str;
 
 /**
  * 上游推送/透传接口（被魔方财务对接）：
  *   - api/ticket_reply/sync：下游工单回复推送，用绑定表 downstream_token 验签
- *   - upload_image：multipart 上传（字段 file），返回 savename
  *   - provision/custom/{id}：自定义面板动作，转发给供应商（无供应商时幂等受理）
  */
 class PushService
@@ -160,38 +155,6 @@ class PushService
         ]);
 
         return ['status' => 200, 'msg' => '操作成功'];
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    public function uploadImage(UploadedFile $file): array
-    {
-        if (! $file->isValid()) {
-            return ['status' => 400, 'msg' => '文件上传失败'];
-        }
-
-        // 按 MIME 嗅探取扩展名并走白名单（与工单附件同基线），客户端扩展名不可信。
-        try {
-            $extension = UploadedImage::extension($file);
-        } catch (\Throwable) {
-            return ['status' => 400, 'msg' => '仅支持 JPG、PNG、WEBP 图片'];
-        }
-
-        if ((int) $file->getSize() > 5 * 1024 * 1024) {
-            return ['status' => 400, 'msg' => '图片大小不能超过 5MB'];
-        }
-
-        $directoryPath = 'zjmf/'.now()->format('Ym');
-        $directory = storage_path('app/private/uploads/'.$directoryPath);
-        File::ensureDirectoryExists($directory);
-
-        $filename = Str::lower(Str::random(16)).'.'.$extension;
-        $file->move($directory, $filename);
-
-        $savename = 'uploads/'.$directoryPath.'/'.$filename;
-
-        return ['status' => 200, 'msg' => '操作成功', 'savename' => $savename];
     }
 
     /**

@@ -40,11 +40,14 @@ final class IpAllowlistMatcher
         }
 
         [$subnet, $bitsRaw] = explode('/', $entry, 2);
-        $bits = (int) $bitsRaw;
+        if (! preg_match('/\A[0-9]+\z/', $bitsRaw)) {
+            return false;
+        }
+
         $ipBin = @inet_pton($ip);
         $subnetBin = @inet_pton(trim($subnet));
 
-        if ($ipBin === false || $subnetBin === false || $bits < 0) {
+        if ($ipBin === false || $subnetBin === false) {
             return false;
         }
 
@@ -54,10 +57,11 @@ final class IpAllowlistMatcher
         }
 
         $maxBits = strlen($ipBin) * 8;
-        if ($bits > $maxBits) {
+        if ($bitsRaw > $maxBits) {
             return false;
         }
 
+        $bits = (int) $bitsRaw;
         $fullBytes = intdiv($bits, 8);
         if (substr($ipBin, 0, $fullBytes) !== substr($subnetBin, 0, $fullBytes)) {
             return false;

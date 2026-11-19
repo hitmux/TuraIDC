@@ -38,6 +38,7 @@ final class ApiAccessService
             if (! in_array($locked->api_access_status, ['pending', 'approved'], true)) {
                 $locked->forceFill([
                     'api_access_status' => 'pending', 'api_access_reason' => $reason,
+                    'api_access_version' => (int) $locked->api_access_version + 1,
                     'api_access_requested_at' => now(), 'api_access_reviewed_by' => null,
                     'api_access_reviewed_at' => null,
                 ])->save();
@@ -47,10 +48,14 @@ final class ApiAccessService
         });
     }
 
-    public function review(User $user, string $decision, int $administratorId): array
+    public function review(User $user, string $decision, int $expectedVersion, int $administratorId): array
     {
-        return DB::transaction(function () use ($user, $decision, $administratorId): array {
+        return DB::transaction(function () use ($user, $decision, $expectedVersion, $administratorId): array {
             $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+            if ((int) $locked->api_access_version !== $expectedVersion) {
+                throw new BusinessException('API 申请状态已变化，请刷新后重试', 40900, 409);
+            }
+
             $allowed = $decision === 'revoked' ? $locked->api_access_status === 'approved' : $locked->api_access_status === 'pending';
             if (! $allowed || ! in_array($decision, ['approved', 'rejected', 'revoked'], true) || $administratorId < 1) {
                 throw new BusinessException('API 申请状态已变化，请刷新后重试', 40900, 409);

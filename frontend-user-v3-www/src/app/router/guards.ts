@@ -1,5 +1,4 @@
 import { useAppStore } from "@/stores/app";
-import { removeToken } from "@/utils/auth";
 import { applyRouteMeta } from "@/utils/pageMeta";
 
 const DEFAULT_PUBLIC_SITE_URL = "https://www.coyjs.cn";
@@ -9,16 +8,11 @@ const dynamicImportErrorPattern =
 
 export function registerClientGuards(router) {
   router.beforeEach((to) => {
-    const rawToken = to.query?._token;
-    const token = Array.isArray(rawToken) ? rawToken[0] : rawToken;
-
-    if (typeof token !== "string" || token.trim() === "") {
+    if (!Object.prototype.hasOwnProperty.call(to.query, "_token")) {
       return true;
     }
 
-    // URL 中的 token 可能被访问日志、Referer、历史记录或第三方链接记录。
-    // 该兼容入口不再把它写入客户端会话；同时清除旧会话，避免历史链接继续复用泄漏凭据。
-    removeToken();
+    // 兼容旧链接时仅剥离 URL 参数，已有会话仍由正常的会话流程处理。
     const query = { ...to.query };
     delete query._token;
 

@@ -13,9 +13,6 @@ use App\Services\Notification\UserNotificationService;
 use App\Services\Upstream\ProviderKey;
 use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use App\Support\TextSanitizer;
-use Illuminate\Contracts\Cache\Lock;
-use Illuminate\Contracts\Cache\LockTimeoutException;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
@@ -33,7 +30,7 @@ final class TicketUpstreamCallbackService
      * @param  array<string, mixed>  $payload
      * @return array{accepted: bool, duplicate: bool, reply_id: int|null}
      */
-    public function receiveReply(array $payload, bool $legacy = true): array
+    public function receiveReply(array $payload, bool $zjmf, bool $v2): array
     {
         $upstreamTicketId = trim((string) ($payload['tid'] ?? ''));
         $content = TextSanitizer::cleanHtml((string) ($payload['content'] ?? ''), true);
@@ -45,8 +42,8 @@ final class TicketUpstreamCallbackService
                 'attachment_types' => $this->attachmentFieldTypes($payload),
             ]);
         }
-        throw_if($legacy && trim((string) ($payload['id'] ?? '')) === '', new BusinessException('回调服务标识不能为空', 42200));
-        throw_if($legacy && trim((string) ($payload['rand_str'] ?? '')) === '', new BusinessException('回调随机串不能为空', 42200));
+        throw_if($zjmf && trim((string) ($payload['id'] ?? '')) === '', new BusinessException('回调服务标识不能为空', 42200));
+        throw_if($zjmf && ! $v2 && trim((string) ($payload['rand_str'] ?? '')) === '', new BusinessException('回调随机串不能为空', 42200));
         throw_if($upstreamTicketId === '', new BusinessException('上游工单号不能为空', 42200));
         throw_if($content === '' && ! $hasAttachments, new BusinessException('上游回复内容或图片至少填写一项', 42200));
 
@@ -56,10 +53,10 @@ final class TicketUpstreamCallbackService
             ->where('upstream_ticket_id', $upstreamTicketId)
             ->first();
         throw_if($binding === null, new BusinessException('未找到对应的本地工单', 40400));
-        if ($legacy) {
+        if ($zjmf) {
             throw_if((int) ($payload['id'] ?? 0) !== (int) ($binding->ticket?->service_id ?? 0), new BusinessException('回调服务与工单不匹配', 40300));
         }
-        $this->verifySignature($payload, $binding, $legacy);
+        $this->verifySignature($payload, $binding, $zjmf, $v2);
         $supplierEnabled = DB::table('suppliers')->where('id', $binding->supplier_id)->where('status', 1)->exists()
             && DB::table('supplier_plugin_bindings')
                 ->where('supplier_id', $binding->supplier_id)
@@ -68,10 +65,12 @@ final class TicketUpstreamCallbackService
                 ->exists();
         throw_if(! $supplierEnabled, new BusinessException('上游供应商已停用', 42200));
 
-        $v2 = ZjmfSyncSignature::isV2($payload);
-        $eventId = trim((string) ($payload['event_id'] ?? ''));
-        if ($eventId === '' && $legacy) {
-            $replyId = trim((string) ($payload['rid'] ?? ''));
+        $eventId = $this->eventIdentifier($payload['event_id'] ?? null);
+        if ($eventId === '' && $zjmf) {
+            $replyId = $this->eventIdentifier($payload['rid'] ?? null);
+            throw_if($v2 && $replyId === '', new BusinessException('缺少上游工单事件标识 event_id 或 rid', 42200));
+
+            // 保留存量 rid 的派生方式，升级前已处理的显式事件仍会被同一键识别。
             $eventId = 'legacy:'.hash('sha256', implode('|', [
                 (string) $binding->provider_key,
                 (string) $binding->supplier_id,
@@ -99,14 +98,13 @@ final class TicketUpstreamCallbackService
 
         $duplicate = false;
         $replyId = null;
-        // 附件校验/归一化到 TicketReply::create() 落库（事务提交）期间，持有按文件名共享的缓存锁，
+        // 附件校验/归一化到 TicketReply::create() 落库（事务提交）期间，持有附件文件锁，
         // 与 cleanupOrphanUploads() 使用同一把锁：清理任务在锁内重新查询引用后再删除，
         // 避免其在校验后、引用写入数据库前误删文件，导致记录指向已删除文件。
         // 锁在事务提交后才释放，避免清理任务在提交瞬间读到尚未落库的引用结论。
-        // 锁 TTL 仅作防死锁兜底（60s 远大于回调事务耗时），一致性边界是事务提交后的显式释放而非 TTL。
-        $locks = $this->acquireInboundAttachmentLocks($rawAttachments);
+        $locks = TicketUpstreamAttachmentService::acquireLocks($this->inboundAttachmentFilenames($rawAttachments));
         try {
-            DB::transaction(function () use ($binding, $payload, $content, $eventId, $rawAttachments, $nonceKey, $payloadHash, $eventHash, &$duplicate, &$replyId): void {
+            DB::transaction(function () use ($binding, $payload, $content, $eventId, $rawAttachments, $nonceKey, $payloadHash, $eventHash, $locks, &$duplicate, &$replyId): void {
                 $binding = TicketUpstreamBinding::query()->lockForUpdate()->findOrFail($binding->id);
                 if ($nonceKey !== null) {
                     $receipt = DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->first();
@@ -140,7 +138,7 @@ final class TicketUpstreamCallbackService
                 }
 
                 $ticket = $binding->ticket()->lockForUpdate()->firstOrFail();
-                $attachments = $this->normalizeInboundAttachments($rawAttachments);
+                $attachments = $this->normalizeInboundAttachments($rawAttachments, $locks);
                 $reply = TicketReply::create([
                     'ticket_id' => $ticket->id,
                     'user_id' => 0,
@@ -167,7 +165,7 @@ final class TicketUpstreamCallbackService
                 }
             });
         } finally {
-            $this->releaseInboundAttachmentLocks($locks);
+            TicketUpstreamAttachmentService::releaseLocks($locks);
         }
 
         $ticket = $binding->ticket()->first();
@@ -194,6 +192,11 @@ final class TicketUpstreamCallbackService
         }
 
         return ['accepted' => true, 'duplicate' => $duplicate, 'reply_id' => $replyId];
+    }
+
+    private function eventIdentifier(mixed $value): string
+    {
+        return is_string($value) || is_int($value) ? trim((string) $value) : '';
     }
 
     /** @param array<string, mixed> $payload */
@@ -278,27 +281,25 @@ final class TicketUpstreamCallbackService
     }
 
     /** @param array<string, mixed> $payload */
-    private function verifySignature(array $payload, TicketUpstreamBinding $binding, bool $legacy): void
+    private function verifySignature(array $payload, TicketUpstreamBinding $binding, bool $zjmf, bool $v2): void
     {
         $provided = trim((string) ($payload['signature'] ?? ''));
         throw_if($provided === '', new BusinessException('上游回调签名不能为空', 40100));
 
-        $secret = $this->legacyToken($binding);
-        if (ZjmfSyncSignature::isV2($payload)) {
-            throw_unless(ZjmfSyncSignature::verifyV2($payload, $secret), new BusinessException('上游回调签名无效', 40100));
+        if ($v2) {
+            throw_unless(ZjmfSyncSignature::verifyV2($payload, $this->legacyToken($binding)), new BusinessException('上游回调签名无效', 40100));
 
             return;
         }
-        if ($legacy) {
+        if ($zjmf) {
+            $secret = $this->legacyToken($binding);
             throw_if($secret === '', new BusinessException('上游回调 token 未配置', 40100));
-            $signed = [
-                'id' => (string) ($payload['id'] ?? ''),
-                'token' => $secret,
-                'rand_str' => (string) ($payload['rand_str'] ?? ''),
-            ];
-            ksort($signed, SORT_STRING);
-            $expected = strtoupper(md5((string) json_encode($signed)));
-            throw_unless(hash_equals($expected, strtoupper($provided)), new BusinessException('上游回调签名无效', 40100));
+            throw_unless(ZjmfSyncSignature::verifyLegacy(
+                (int) ($payload['id'] ?? 0),
+                $secret,
+                trim((string) ($payload['rand_str'] ?? '')),
+                $provided
+            ), new BusinessException('上游回调签名无效', 40100));
 
             return;
         }
@@ -312,8 +313,11 @@ final class TicketUpstreamCallbackService
         throw_unless(hash_equals($expected, $provided), new BusinessException('上游回调签名无效', 40100));
     }
 
-    /** @return list<array<string, mixed>> */
-    private function normalizeInboundAttachments(mixed $raw): array
+    /**
+     * @param  array<string, resource|null>  $locks
+     * @return list<array<string, mixed>>
+     */
+    private function normalizeInboundAttachments(mixed $raw, array $locks): array
     {
         if ($raw === null || $raw === '') {
             return [];
@@ -328,21 +332,9 @@ final class TicketUpstreamCallbackService
         $attachments = [];
         foreach ($raw as $item) {
             $filename = $this->localAttachmentFilename($item);
-            throw_if($filename === '' || basename($filename) !== $filename || str_contains($filename, '..'), new BusinessException('上游附件名称无效', 42200));
-            $path = 'private/tickets/upstream/'.$filename;
-            $absolutePath = storage_path('app/'.str_replace('/', DIRECTORY_SEPARATOR, $path));
-            throw_if(! File::exists($absolutePath), new BusinessException('上游附件不存在', 42200));
-            throw_if((int) File::size($absolutePath) > 5 * 1024 * 1024, new BusinessException('上游附件大小超限', 42200));
-            $mimeType = strtolower((string) File::mimeType($absolutePath));
-            throw_if(! in_array($mimeType, ['image/jpeg', 'image/png', 'image/webp'], true), new BusinessException('上游附件类型无效', 42200));
+            throw_unless(TicketUpstreamAttachmentService::isCallbackFilename($filename), new BusinessException('上游附件名称无效', 42200));
             $name = is_array($item) ? trim((string) ($item['name'] ?? $filename)) : $filename;
-            $attachments[] = [
-                'name' => $name !== '' ? basename($name) : $filename,
-                'path' => $path,
-                'size' => (int) File::size($absolutePath),
-                'mime_type' => $mimeType,
-                'type' => 'image',
-            ];
+            $attachments[] = TicketUpstreamAttachmentService::metadata($filename, $locks[$filename] ?? null, $name);
         }
 
         return $attachments;
@@ -371,55 +363,12 @@ final class TicketUpstreamCallbackService
         $filenames = [];
         foreach ($raw as $item) {
             $filename = $this->localAttachmentFilename($item);
-            if ($filename !== '') {
+            if (TicketUpstreamAttachmentService::isCallbackFilename($filename)) {
                 $filenames[] = $filename;
             }
         }
 
         return array_values(array_unique($filenames));
-    }
-
-    /**
-     * 按附件文件名逐个获取共享缓存锁；已获取的锁由调用方在 finally 中配对释放。
-     * 任一文件锁等待超时（cleanupOrphanUploads() 正持有锁）时，释放已获取的锁并抛出可重试的业务异常。
-     * 锁 TTL 为防死锁兜底，一致性由调用方在事务提交后的 finally 显式释放保证。
-     *
-     * @param  mixed  $raw  回调原始附件数据
-     * @return list<Lock>
-     */
-    private function acquireInboundAttachmentLocks(mixed $raw): array
-    {
-        $locks = [];
-        try {
-            // 先排序再统一顺序获取，避免两个并发回调以相反顺序取同一批附件锁时互相等待。
-            $filenames = $this->inboundAttachmentFilenames($raw);
-            sort($filenames, SORT_STRING);
-            foreach ($filenames as $filename) {
-                $lock = Cache::lock('ticket-upstream-upload:'.$filename, 60);
-                $lock->block(10);
-                $locks[] = $lock;
-            }
-        } catch (LockTimeoutException $exception) {
-            foreach ($locks as $acquired) {
-                $acquired->release();
-            }
-
-            throw new BusinessException('上游附件正在处理，请稍后重试', 42900);
-        }
-
-        return $locks;
-    }
-
-    /**
-     * 释放 receiveReply() 持有的附件缓存锁，与 acquireInboundAttachmentLocks() 配对使用。
-     *
-     * @param  list<Lock>  $locks
-     */
-    private function releaseInboundAttachmentLocks(array $locks): void
-    {
-        foreach ($locks as $lock) {
-            $lock->release();
-        }
     }
 
     private function localAttachmentFilename(mixed $item): string
@@ -455,7 +404,7 @@ final class TicketUpstreamCallbackService
 
     /**
      * 清理上游附件上传目录中的孤儿文件：超过保留期且未被任何工单回复引用的文件会被删除。
-     * 对每个待删文件先获取与 receiveReply() 共享的按文件名缓存锁，并在锁内重新查询引用后再删除，
+     * 对每个待删文件先获取与 receiveReply() 共享的附件文件锁，并在锁内重新查询引用后再删除，
      * 避免回调刚校验附件但引用尚未写入数据库时误删文件；File::delete 返回 false 时计入 errors。
      * 锁被回调持有而跳过删除的文件计入 skipped（此时引用结论未知，不归入 referenced）。
      * 上游系统无法强制携带上传凭证时，该任务用于缓解匿名上传造成的磁盘占用。
@@ -465,8 +414,8 @@ final class TicketUpstreamCallbackService
     public function cleanupOrphanUploads(?int $retentionMinutes = null, ?string $directory = null, int $limit = 100): array
     {
         $retentionMinutes = $retentionMinutes ?? (int) config('ticket_upstream.upload_unused_retention_minutes', 5);
-        $directory = $directory ?? storage_path('app/private/tickets/upstream');
-        if (! is_dir($directory)) {
+        $directory = $directory ?? storage_path('app/'.TicketUpstreamAttachmentService::DIRECTORY);
+        if ($limit <= 0 || ! is_dir($directory)) {
             return ['checked' => 0, 'deleted' => 0, 'referenced' => 0, 'errors' => 0, 'skipped' => 0];
         }
 
@@ -474,14 +423,32 @@ final class TicketUpstreamCallbackService
         $files = collect(File::files($directory))
             ->sortBy(fn (\SplFileInfo $file): int => $file->getMTime())
             ->values();
-        $candidateFiles = $files->filter(
+        $candidateFiles = $files->lazy()->filter(
             fn (\SplFileInfo $file): bool => now()->createFromTimestamp($file->getMTime(), config('app.timezone'))->lte($cutoff)
-        )->take($limit)->values();
-        $candidatePaths = $candidateFiles
-            ->map(static fn (\SplFileInfo $file): string => 'private/tickets/upstream/'.$file->getFilename())
-            ->all();
-        $referencedPaths = $this->referencedUploadPaths($candidatePaths);
-        $checked = $candidateFiles->count();
+        );
+        $checked = 0;
+        $referenced = 0;
+        $unreferencedFiles = [];
+
+        // 每批限制引用查询的文件数，已被长久引用的文件不能用完本轮清理预算。
+        foreach ($candidateFiles->chunk($limit) as $batch) {
+            $paths = $batch->map(static fn (\SplFileInfo $file): string => TicketUpstreamAttachmentService::DIRECTORY.'/'.$file->getFilename())->all();
+            $referencedPaths = $this->referencedUploadPaths($paths);
+            foreach ($batch as $index => $file) {
+                $checked++;
+                if (isset($referencedPaths[$paths[$index]])) {
+                    $referenced++;
+
+                    continue;
+                }
+
+                $unreferencedFiles[] = $file;
+                if (count($unreferencedFiles) >= $limit) {
+                    break 2;
+                }
+            }
+        }
+
         $deleted = 0;
         $errors = 0;
         $skipped = 0;
@@ -489,19 +456,12 @@ final class TicketUpstreamCallbackService
         $lockedFiles = [];
 
         // 所有文件锁按文件名排序获取，和 receiveReply() 保持一致，避免锁顺序反转。
-        $unreferencedFiles = $candidateFiles
-            ->filter(static fn (\SplFileInfo $file): bool => ! array_key_exists(
-                'private/tickets/upstream/'.$file->getFilename(),
-                $referencedPaths
-            ))
-            ->sortBy(static fn (\SplFileInfo $file): string => $file->getFilename())
-            ->values();
-        $referenced = $candidateFiles->count() - $unreferencedFiles->count();
+        usort($unreferencedFiles, static fn (\SplFileInfo $a, \SplFileInfo $b): int => strcmp($a->getFilename(), $b->getFilename()));
 
         foreach ($unreferencedFiles as $file) {
-            $lock = Cache::lock('ticket-upstream-upload:'.$file->getFilename(), 60);
             try {
-                if (! $lock->get()) {
+                $lock = TicketUpstreamAttachmentService::tryLockFile($file->getPathname());
+                if ($lock === null) {
                     $skipped++;
 
                     continue;
@@ -520,13 +480,13 @@ final class TicketUpstreamCallbackService
 
         try {
             $lockedPaths = array_map(
-                static fn (string $filename): string => 'private/tickets/upstream/'.$filename,
+                static fn (string $filename): string => TicketUpstreamAttachmentService::DIRECTORY.'/'.$filename,
                 array_keys($lockedFiles)
             );
             $referencedAfterLock = $this->referencedUploadPaths($lockedPaths);
 
             foreach ($lockedFiles as $filename => $file) {
-                $path = 'private/tickets/upstream/'.$filename;
+                $path = TicketUpstreamAttachmentService::DIRECTORY.'/'.$filename;
                 if (array_key_exists($path, $referencedAfterLock)) {
                     $referenced++;
 
@@ -555,9 +515,7 @@ final class TicketUpstreamCallbackService
                 'message' => $exception->getMessage(),
             ]);
         } finally {
-            foreach ($locks as $lock) {
-                $lock->release();
-            }
+            TicketUpstreamAttachmentService::releaseLocks($locks);
         }
 
         return [

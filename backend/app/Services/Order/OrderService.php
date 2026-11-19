@@ -103,6 +103,7 @@ class OrderService
                 }
             }
 
+            $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id);
             $lockedOrder->forceFill([
                 'status' => OrderStatus::CANCELLED,
             ])->save();
@@ -118,7 +119,7 @@ class OrderService
                     ->find($lockedOrder->product_id);
 
                 if ($product instanceof Product) {
-                    StockReservation::restore($product, $lockedOrder->config_snapshot, (int) ($lockedOrder->quantity ?? 1));
+                    StockReservation::restore($product, $lockedOrder->config_snapshot, (int) ($lockedOrder->quantity ?? 1), $wasInFlight);
                 }
             }
 

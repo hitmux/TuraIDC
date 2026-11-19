@@ -9,6 +9,7 @@ use App\Services\ZjmfUpstream\UpstreamCredentialPolicy;
 use App\Services\ZjmfUpstream\ZjmfUpstreamService;
 use App\Support\UpstreamJwt;
 use Closure;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
@@ -23,7 +24,7 @@ use Symfony\Component\HttpFoundation\Response;
  * UpstreamCredentialPolicy，与登录端点共用同一份判定。两边条件一旦不一致，
  * 就会出现「登录成功 → 业务请求 405 → 强制重登 → 再登录成功 → 再 405」的死循环。
  */
-class EnsureZjmfUpstreamAuthenticated
+class EnsureZjmfUpstreamAuthenticated implements AuthenticatesRequests
 {
     public function __construct(
         private readonly ZjmfUpstreamService $service,

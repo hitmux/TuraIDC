@@ -14,15 +14,21 @@ use App\Models\Ticket;
 use App\Models\User;
 use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServicePowerService;
+use App\Services\OpenApi\OpenApiConfig;
 use App\Services\Provisioning\ProvisionService;
+use App\Services\Ticket\TicketUpstreamAttachmentService;
+use App\Services\Ticket\TicketUpstreamCallbackService;
 use App\Services\ZjmfUpstream\DcimService;
 use App\Services\ZjmfUpstream\UpstreamProvisionService;
 use App\Support\UpstreamJwt;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
+use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -47,6 +53,8 @@ class ZjmfUpstreamApiTest extends TestCase
     /** @var list<int> */
     private array $userIds = [];
 
+    private ?string $ticketStorage = null;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -70,6 +78,10 @@ class ZjmfUpstreamApiTest extends TestCase
      */
     protected function tearDown(): void
     {
+        if ($this->ticketStorage !== null) {
+            File::deleteDirectory($this->ticketStorage);
+        }
+
         // 绑定行必须显式删：本类的父级数据（user/service/product）已在这里硬删，
         // 而 zjmf_upstream_bindings 没有随父级级联删除。漏删会留下一条引用已不存在
         // user/service 的孤儿行，被 DatabaseEngineeringCommandTest 的
@@ -1054,6 +1066,129 @@ class ZjmfUpstreamApiTest extends TestCase
             ->assertJsonPath('status', 400);
     }
 
+    #[Test]
+    public function ticket_upload_is_scoped_to_the_authenticated_account_and_downloadable_after_consumption(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $owner = $this->createApiUser($suffix, ['status' => 1, 'api_open' => 1]);
+        $service = $this->createCdnService($owner, $suffix);
+        $ownerHeaders = ['Authorization' => 'Bearer '.$this->apiJwt($suffix)];
+        $otherSuffix = $suffix.'other';
+        $other = $this->createApiUser($otherSuffix, ['status' => 1, 'api_open' => 1]);
+        $otherService = $this->createCdnService($other, $otherSuffix);
+        $otherHeaders = ['Authorization' => 'Bearer '.$this->apiJwt($otherSuffix)];
+
+        $this->isolateTicketStorage($suffix);
+        $uploadPath = '/api/v2/zjmf/upload_image';
+        $this->post($uploadPath, ['file' => UploadedFile::fake()->image('guest.png')])
+            ->assertOk()->assertJsonPath('status', 405);
+        $this->post($uploadPath, ['file' => UploadedFile::fake()->createWithContent('note.txt', 'ordinary text')], $ownerHeaders)
+            ->assertOk()->assertJsonPath('status', 400);
+        $this->post($uploadPath, ['file' => UploadedFile::fake()->image('too-large.png')->size(5121)], $ownerHeaders)
+            ->assertOk()->assertJsonPath('status', 400);
+
+        $upload = $this->post($uploadPath, ['file' => UploadedFile::fake()->image('first.png')], $ownerHeaders)
+            ->assertOk()->assertJsonPath('status', 200);
+        $first = $upload->json('data.savename');
+        $this->assertIsString($first);
+        $upload->assertJsonPath('savename', $first);
+        $firstPath = TicketUpstreamAttachmentService::DIRECTORY.'/'.$first;
+        $this->assertFileExists(storage_path('app/'.$firstPath));
+        $this->assertFileDoesNotExist(public_path($first));
+
+        $this->postJson('/api/v2/zjmf/ticket/create', [
+            'hostid' => (int) $otherService->id,
+            'title' => '附件归属校验',
+            'content' => '本账号工单',
+            'attachment' => [$first],
+        ], $otherHeaders)->assertOk()->assertJsonPath('status', 400);
+        $this->assertFalse(Ticket::query()->where('user_id', $other->id)->exists());
+
+        $created = $this->postJson('/api/v2/zjmf/ticket/create', [
+            'hostid' => (int) $service->id,
+            'title' => '带图工单',
+            'content' => '首条消息',
+            'attachment' => [$first],
+        ], $ownerHeaders)->assertOk()->assertJsonPath('status', 200);
+        $ticket = Ticket::query()->findOrFail($created->json('data.tid'));
+        $firstReply = $ticket->replies()->firstOrFail();
+        $this->assertSame($firstPath, $firstReply->attachments[0]['path']);
+
+        $second = $this->post($uploadPath, ['file' => UploadedFile::fake()->image('second.png')], $ownerHeaders)
+            ->assertOk()->assertJsonPath('status', 200)->json('data.savename');
+        $this->postJson('/api/v2/zjmf/ticket/reply', [
+            'tid' => (int) $ticket->id,
+            'attachment' => [$second],
+        ], $ownerHeaders)->assertOk()->assertJsonPath('status', 200);
+        $this->assertSame(2, $ticket->replies()->count());
+
+        Sanctum::actingAs($owner);
+        $replyPath = '/api/v2/client/tickets/'.$ticket->id.'/replies?page=1&page_size=100';
+        $replyList = $this->getJson($replyPath)->assertOk()->assertJsonPath('code', 0)->json('data.list');
+        $this->assertCount(2, $replyList);
+        foreach ($replyList as $item) {
+            $this->get($item['attachments'][0]['url'])->assertOk()->assertHeader('Content-Type', 'image/png');
+        }
+        Sanctum::actingAs($other);
+        $this->getJson($replyPath)->assertNotFound();
+        $this->get('/api/secure-assets/view?'.http_build_query(['path' => $firstPath]))->assertForbidden();
+
+        $orphan = $this->post($uploadPath, ['file' => UploadedFile::fake()->image('orphan.png')], $ownerHeaders)
+            ->assertOk()->assertJsonPath('status', 200)->json('data.savename');
+        $orphanPath = storage_path('app/'.TicketUpstreamAttachmentService::DIRECTORY.'/'.$orphan);
+        touch(storage_path('app/'.$firstPath), now()->subHours(2)->timestamp);
+        touch($orphanPath, now()->subHour()->timestamp);
+        $lock = TicketUpstreamAttachmentService::tryLockFile($orphanPath);
+        $this->assertIsResource($lock);
+        $cleanup = app(TicketUpstreamCallbackService::class);
+        try {
+            $this->assertSame(1, $cleanup->cleanupOrphanUploads(limit: 1)['skipped']);
+        } finally {
+            fclose($lock);
+        }
+        $this->assertFileExists($orphanPath);
+        $result = $cleanup->cleanupOrphanUploads(limit: 1);
+        $this->assertSame(1, $result['deleted']);
+        $this->assertSame(1, $result['referenced']);
+        $this->assertFileDoesNotExist($orphanPath);
+        $this->assertFileExists(storage_path('app/'.$firstPath));
+
+        $owner->forceFill(['api_access_status' => 'revoked'])->save();
+        $this->post($uploadPath, ['file' => UploadedFile::fake()->image('revoked.png')], $ownerHeaders)
+            ->assertOk()->assertJsonPath('status', 405);
+    }
+
+    #[Test]
+    public function ticket_upload_uses_the_account_write_limit(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $this->createApiUser($suffix, ['status' => 1, 'api_open' => 1]);
+        $headers = ['Authorization' => 'Bearer '.$this->apiJwt($suffix)];
+        $this->createApiUser($suffix.'other', ['status' => 1, 'api_open' => 1]);
+        $otherHeaders = ['Authorization' => 'Bearer '.$this->apiJwt($suffix.'other')];
+        $limiter = $this->createMock(OpenApiConfig::class);
+        $limiter->method('rateLimitPerMinute')->willReturn(60);
+        $limiter->method('writeRateLimitPerMinute')->willReturn(1);
+        $this->app->instance(OpenApiConfig::class, $limiter);
+        $this->isolateTicketStorage($suffix);
+
+        $this->post('/api/v2/zjmf/upload_image', ['file' => UploadedFile::fake()->image('guest.png')])
+            ->assertOk()->assertJsonPath('status', 405);
+        $this->post('/api/v2/zjmf/upload_image', ['file' => UploadedFile::fake()->image('first.png')], $headers)
+            ->assertOk()->assertJsonPath('status', 200);
+        $this->post('/api/v2/zjmf/upload_image', ['file' => UploadedFile::fake()->image('second.png')], $headers)
+            ->assertOk()->assertJsonPath('status', 400)->assertJsonPath('msg', '请求过于频繁，请稍后再试');
+        $this->post('/api/v2/zjmf/upload_image', ['file' => UploadedFile::fake()->image('other.png')], $otherHeaders)
+            ->assertOk()->assertJsonPath('status', 200);
+        $this->assertCount(2, File::files(storage_path('app/'.TicketUpstreamAttachmentService::DIRECTORY)));
+    }
+
+    private function isolateTicketStorage(string $suffix): void
+    {
+        $this->ticketStorage = sys_get_temp_dir().'/turaidc-zjmf-ticket-'.$suffix;
+        $this->app->useStoragePath($this->ticketStorage);
+    }
+
     /**
      * 中间层透传：本服务接入可控供应商时，host/header 必须原样下发供应商的
      * module_button / module_client_area / module_chart / module_client_main_area
@@ -1234,18 +1369,6 @@ class ZjmfUpstreamApiTest extends TestCase
             ->assertJsonPath('status', 200)
             ->assertJsonPath('data.product.ontrial', 0)
             ->assertJsonPath('data.product.qty', 0);
-    }
-
-    /**
-     * /api/v2/zjmf/upload_image 曾绕过上传鉴权直接落盘；重复入口必须不存在。
-     */
-    #[Test]
-    public function legacy_v2_upload_image_route_is_not_exposed(): void
-    {
-        $this->post('/api/v2/zjmf/upload_image')
-            ->assertOk()
-            ->assertJsonPath('status', 400)
-            ->assertJsonPath('msg', '接口不存在');
     }
 
     /**

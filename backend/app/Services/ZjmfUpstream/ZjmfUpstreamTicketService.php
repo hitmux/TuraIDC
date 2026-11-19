@@ -4,16 +4,15 @@ declare(strict_types=1);
 
 namespace App\Services\ZjmfUpstream;
 
+use App\Exceptions\BusinessException;
 use App\Models\Service;
 use App\Models\Ticket;
 use App\Models\TicketReply;
 use App\Models\User;
-use App\Support\SecureAsset;
+use App\Services\Ticket\TicketUpstreamAttachmentService;
 use App\Support\TextSanitizer;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -59,12 +58,11 @@ class ZjmfUpstreamTicketService
             return ['status' => 400, 'msg' => '服务不存在'];
         }
 
-        $attachments = $this->normalizeAttachments($data['attachment'] ?? null);
         $priority = (int) ($data['priority'] ?? 2);
         $priority = in_array($priority, self::PRIORITIES, true) ? $priority : 2;
 
         try {
-            $ticket = DB::transaction(function () use ($user, $service, $title, $content, $attachments, $priority): Ticket {
+            $ticket = $this->writeWithAttachments($user, $data['attachment'] ?? null, function (array $attachments) use ($user, $service, $title, $content, $priority): Ticket {
                 $ticket = Ticket::create([
                     'user_id' => (int) $user->id,
                     'department' => 'support',
@@ -87,6 +85,8 @@ class ZjmfUpstreamTicketService
 
                 return $ticket->fresh() ?? $ticket;
             });
+        } catch (BusinessException $exception) {
+            return ['status' => 400, 'msg' => $exception->getMessage()];
         } catch (Throwable $exception) {
             Log::warning('[zjmf-upstream] 下游工单创建失败', [
                 'user_id' => (int) $user->id,
@@ -113,11 +113,6 @@ class ZjmfUpstreamTicketService
     public function reply(User $user, array $data): array
     {
         $content = trim((string) ($data['content'] ?? ''));
-        $attachments = $this->normalizeAttachments($data['attachment'] ?? null);
-        if ($content === '' && $attachments === []) {
-            return ['status' => 400, 'msg' => '回复内容不能为空'];
-        }
-
         $ticket = Ticket::query()->where('user_id', (int) $user->id)->find((int) ($data['tid'] ?? 0));
         if (! $ticket instanceof Ticket) {
             return ['status' => 400, 'msg' => '工单不存在'];
@@ -127,7 +122,11 @@ class ZjmfUpstreamTicketService
         }
 
         try {
-            DB::transaction(function () use ($user, $ticket, $content, $attachments): void {
+            $this->writeWithAttachments($user, $data['attachment'] ?? null, function (array $attachments) use ($user, $ticket, $content): void {
+                throw_if($content === '' && $attachments === [], new BusinessException('回复内容不能为空'));
+                $ticket = Ticket::query()->lockForUpdate()->findOrFail($ticket->id);
+                throw_if((int) $ticket->status === self::STATUS_CLOSED, new BusinessException('工单已关闭'));
+
                 TicketReply::create([
                     'ticket_id' => (int) $ticket->id,
                     'user_id' => (int) $user->id,
@@ -141,6 +140,8 @@ class ZjmfUpstreamTicketService
 
                 $ticket->update(['status' => self::STATUS_CLIENT_REPLY]);
             });
+        } catch (BusinessException $exception) {
+            return ['status' => 400, 'msg' => $exception->getMessage()];
         } catch (Throwable $exception) {
             Log::warning('[zjmf-upstream] 下游工单回复失败', [
                 'user_id' => (int) $user->id,
@@ -155,49 +156,24 @@ class ZjmfUpstreamTicketService
     }
 
     /**
-     * 附件 savename -> 工单附件元数据。
+     * 持有和孤儿清理共享的锁，直至工单回复引用提交。
      *
-     * 只接受本系统 /upload_image 下发的 uploads/zjmf/ 路径，
-     * 与 TicketService 附件元数据结构同构，展示层无需特判。
+     * @template TResult
      *
-     * @return list<array{name:string,path:string,size:int,mime_type:string,type:string}>
+     * @param  callable(list<array{name: string, path: string, size: int, mime_type: string, type: string}>): TResult  $write
+     * @return TResult
      */
-    private function normalizeAttachments(mixed $attachment): array
+    private function writeWithAttachments(User $user, mixed $input, callable $write): mixed
     {
-        $items = is_array($attachment) ? $attachment : array_filter([$attachment]);
-
-        $result = [];
-        foreach ($items as $item) {
-            if (! is_string($item)) {
-                continue;
-            }
-            $path = trim($item);
-            if ($path === '' || ! str_starts_with($path, 'uploads/zjmf/') || Str::contains($path, ['..', '\\'])) {
-                continue;
-            }
-
-            try {
-                $absolutePath = SecureAsset::absolutePath($path);
-                if (! File::exists($absolutePath)) {
-                    continue;
-                }
-                $mimeType = (string) (File::mimeType($absolutePath) ?: '');
-                if (! str_starts_with($mimeType, 'image/')) {
-                    continue;
-                }
-
-                $result[] = [
-                    'name' => basename($path),
-                    'path' => $path,
-                    'size' => (int) File::size($absolutePath),
-                    'mime_type' => $mimeType,
-                    'type' => 'image',
-                ];
-            } catch (Throwable) {
-                continue;
-            }
+        $filenames = TicketUpstreamAttachmentService::accountFilenames((int) $user->id, $input);
+        $locks = TicketUpstreamAttachmentService::acquireLocks($filenames);
+        try {
+            return DB::transaction(fn () => $write(array_map(
+                static fn (string $filename): array => TicketUpstreamAttachmentService::metadata($filename, $locks[$filename]),
+                $filenames
+            )));
+        } finally {
+            TicketUpstreamAttachmentService::releaseLocks($locks);
         }
-
-        return $result;
     }
 }

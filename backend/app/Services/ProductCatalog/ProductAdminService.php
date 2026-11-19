@@ -324,11 +324,13 @@ class ProductAdminService
                 'id' => (int) $product->id,
             ]));
             Product::withoutEvents(fn () => $product->update($prepared['base']));
+            $stockChanged = $product->wasChanged('stock');
             $product->refresh()->loadMissing('supplier');
             $this->upstreamBindingWriter()->syncProductBinding(
                 $product,
                 $prepared['binding_supplier'],
                 $prepared['upstream_product_id'],
+                resetStockObservation: $stockChanged,
             );
 
             return $this->loadProductSnapshot($product);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\InvoiceStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Exceptions\BusinessException;
@@ -12,6 +13,7 @@ use App\Models\IntegrationPlugin;
 use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\User;
+use App\Services\Finance\CheckoutSecurityService;
 use App\Services\Integrations\Payments\Data\PaymentRefundRequest;
 use App\Services\Integrations\Payments\PaymentGatewayManager;
 use App\Services\Integrations\Payments\PaymentGatewayRegistry;
@@ -24,6 +26,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 use TuraIDC\Plugins\Gateways\Epay\EpayPlugin;
 use TuraIDC\Plugins\Gateways\Epay\Lib\EpayClient;
@@ -61,6 +64,7 @@ class EpayGatewayPluginTest extends TestCase
         $this->assertSame(EpayPlugin::class, $manifest->entryClass);
         $this->assertContains('precreate', $manifest->capabilities);
         $this->assertContains('notify_verify', $manifest->capabilities);
+        $this->assertNotContains('query', $manifest->capabilities);
 
         $configKeys = collect($manifest->configSchema)->pluck('key')->all();
         $this->assertContains('api_endpoint', $configKeys);
@@ -298,31 +302,31 @@ class EpayGatewayPluginTest extends TestCase
         ], $client->paymentOptions());
     }
 
-    public function test_epay_unsigned_query_is_rejected_and_refund_maps_provider_response(): void
+    public function test_epay_query_is_disabled_before_sending_a_request(): void
+    {
+        $this->activateEpayPlugin();
+        Http::preventStrayRequests();
+        Http::fake([]);
+
+        try {
+            app(PaymentGatewayManager::class)->gateway(PaymentGatewayCode::EPAY)->query('PAY202607020001');
+            $this->fail('主动查单未关闭');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('响应认证协议尚未确认', $exception->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_epay_refund_maps_provider_response(): void
     {
         $this->loadEpayPlugin();
         $requests = [];
 
         Http::fake(function ($request) use (&$requests) {
-            $queryPayload = [];
-            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $queryPayload);
-            $bodyPayload = [];
-            parse_str($request->body(), $bodyPayload);
-            $payload = array_merge($queryPayload, $bodyPayload);
+            $payload = [];
+            parse_str($request->body(), $payload);
             $requests[] = $payload;
-
-            if (($payload['act'] ?? '') === 'order') {
-                return Http::response([
-                    'code' => 1,
-                    'msg' => '查询订单号成功！',
-                    'trade_no' => 'EPAY202607020001',
-                    'out_trade_no' => 'PAY202607020001',
-                    'type' => 'alipay',
-                    'pid' => 'merchant-10001',
-                    'money' => '12.30',
-                    'status' => 1,
-                ]);
-            }
+            $this->assertSame('POST', $request->method());
 
             return Http::response([
                 'code' => 1,
@@ -331,12 +335,6 @@ class EpayGatewayPluginTest extends TestCase
         });
 
         $client = new EpayClient($this->config());
-        try {
-            $client->query('PAY202607020001');
-            $this->fail('完整未认证响应不得采信');
-        } catch (BusinessException $exception) {
-            $this->assertStringContainsString('响应认证协议尚未确认', $exception->getMessage());
-        }
         $refund = $client->refund(new PaymentRefundRequest(
             outTradeNo: 'PAY202607020001',
             refundAmount: 12.3,
@@ -349,92 +347,9 @@ class EpayGatewayPluginTest extends TestCase
         $this->assertSame('PAY202607020001', $refund['out_trade_no']);
         $this->assertSame('merchant-10001', $requests[0]['pid'] ?? null);
         $this->assertSame('secret-key', $requests[0]['key'] ?? null);
-        $this->assertSame('refund', $requests[1]['act'] ?? null);
-        $this->assertSame('EPAY202607020001', $requests[1]['trade_no'] ?? null);
-    }
-
-    public function test_epay_query_rejects_missing_provider_order_binding(): void
-    {
-        $this->loadEpayPlugin();
-
-        Http::fake(fn () => Http::response([
-            'code' => 1,
-            'msg' => '查询订单号成功！',
-            'trade_no' => 'EPAY202607020006',
-            'pid' => 'merchant-10001',
-            'money' => '12.30',
-            'status' => 1,
-        ]));
-
-        $this->expectException(BusinessException::class);
-        $this->expectExceptionMessage('响应认证协议尚未确认');
-
-        (new EpayClient($this->config()))->query('PAY202607020006');
-    }
-
-    public function test_epay_query_rejects_paid_response_without_trade_number_or_amount(): void
-    {
-        $this->loadEpayPlugin();
-
-        Http::fake(fn () => Http::response([
-            'code' => 1,
-            'msg' => '查询订单号成功！',
-            'pid' => 'merchant-10001',
-            'out_trade_no' => 'PAY202607020007',
-            'status' => 1,
-        ]));
-
-        $this->expectException(BusinessException::class);
-        $this->expectExceptionMessage('响应认证协议尚未确认');
-
-        (new EpayClient($this->config()))->query('PAY202607020007');
-    }
-
-    public function test_epay_complete_unsigned_query_is_rejected_even_with_consistent_fields(): void
-    {
-        $this->loadEpayPlugin();
-        Http::fake(fn () => Http::response([
-            'code' => 1, 'pid' => 'merchant-10001', 'out_trade_no' => 'PAY202607020008',
-            'trade_no' => 'EPAY202607020008', 'money' => '12.30', 'amount' => '12.300', 'status' => 1,
-        ]));
-        $this->expectException(BusinessException::class);
-        $this->expectExceptionMessage('响应认证协议尚未确认');
-        (new EpayClient($this->config()))->query('PAY202607020008');
-    }
-
-    public function test_epay_query_rejects_missing_status(): void
-    {
-        $this->loadEpayPlugin();
-
-        Http::fake(fn () => Http::response([
-            'code' => 1,
-            'pid' => 'merchant-10001',
-            'out_trade_no' => 'PAY202607020010',
-            'trade_no' => 'EPAY202607020010',
-            'money' => '12.30',
-            'status' => null,
-        ]));
-
-        $this->expectException(BusinessException::class);
-        (new EpayClient($this->config()))->query('PAY202607020010');
-    }
-
-    public function test_epay_query_rejects_conflicting_status(): void
-    {
-        $this->loadEpayPlugin();
-
-        Http::fake(fn () => Http::response([
-            'code' => 1,
-            'pid' => 'merchant-10001',
-            'out_trade_no' => 'PAY202607020011',
-            'trade_no' => 'EPAY202607020011',
-            'money' => '12.30',
-            'status' => 1,
-            'trade_status' => 'TRADE_CLOSED',
-        ]));
-
-        $this->expectException(BusinessException::class);
-        (new EpayClient($this->config()))->query('PAY202607020011');
+        $this->assertSame('refund', $requests[0]['act'] ?? null);
+        $this->assertSame('EPAY202607020001', $requests[0]['trade_no'] ?? null);
+        Http::assertSentCount(1);
     }
 
     public function test_epay_notify_verification_uses_md5_canonical_payload(): void
@@ -516,6 +431,8 @@ class EpayGatewayPluginTest extends TestCase
     public function test_epay_get_notify_callback_completes_recharge_idempotently(): void
     {
         $this->activateEpayPlugin();
+        Http::preventStrayRequests();
+        Http::fake([]);
 
         $suffix = bin2hex(random_bytes(4));
         $tradeNo = 'EPAY'.now()->format('YmdHis').strtoupper($suffix);
@@ -546,6 +463,13 @@ class EpayGatewayPluginTest extends TestCase
             'status' => PaymentStatus::PENDING,
             'trace_id' => 'test-epay-callback',
         ]);
+        $security = app(CheckoutSecurityService::class)->issueRechargePollToken($payment, (int) $user->id);
+        $statusUrl = '/api/v2/client/recharge/'.$payment->payment_no.'/status?poll_token='.$security['poll_token'];
+        Sanctum::actingAs($user);
+        $this->getJson($statusUrl)
+            ->assertOk()
+            ->assertJsonPath('data.paid', false)
+            ->assertJsonPath('data.trade_status', 'WAITING_CALLBACK');
 
         $payload = [
             'pid' => 'merchant-10001',
@@ -582,6 +506,87 @@ class EpayGatewayPluginTest extends TestCase
             ->count());
         $this->assertSame('12.30', User::query()->findOrFail($user->id)->balance);
         $this->assertInstanceOf(Invoice::class, Invoice::query()->find((int) $payment->invoice_id));
+
+        $this->getJson($statusUrl)
+            ->assertOk()
+            ->assertJsonPath('data.paid', true)
+            ->assertJsonPath('data.trade_no', $tradeNo)
+            ->assertJsonPath('data.balance', '12.30');
+        Http::assertNothingSent();
+    }
+
+    public function test_epay_invoice_poll_uses_only_local_payment_status(): void
+    {
+        $this->activateEpayPlugin();
+        Http::preventStrayRequests();
+        Http::fake([]);
+
+        $user = User::factory()->create();
+        Sanctum::actingAs($user);
+        $invoice = Invoice::query()->create([
+            'invoice_no' => Invoice::generateInvoiceNo(),
+            'user_id' => $user->id,
+            'type' => 'normal',
+            'amount' => '12.30',
+            'paid_amount' => '0.00',
+            'status' => InvoiceStatus::UNPAID,
+            'due_date' => now()->addDay(),
+        ]);
+        $pollUrl = function (Payment $payment) use ($user, $invoice): string {
+            $security = app(CheckoutSecurityService::class)->issueInvoicePaymentPollToken($payment, $invoice, (int) $user->id);
+
+            return '/api/v2/client/invoices/'.$invoice->id.'/pay/alipay/status?'.http_build_query([
+                'payment_no' => $payment->payment_no,
+                'poll_token' => $security['poll_token'],
+                'gateway' => PaymentGatewayCode::EPAY,
+            ]);
+        };
+
+        $payment = Payment::query()->create([
+            'payment_no' => Payment::generatePaymentNo(),
+            'user_id' => $user->id,
+            'invoice_id' => $invoice->id,
+            'gateway' => PaymentGatewayCode::EPAY,
+            'amount' => '12.30',
+            'status' => PaymentStatus::PENDING,
+        ]);
+        $statusUrl = $pollUrl($payment);
+        $this->getJson($statusUrl)
+            ->assertOk()
+            ->assertJsonPath('data.paid', false)
+            ->assertJsonPath('data.trade_status', 'WAITING_CALLBACK');
+
+        foreach ([PaymentStatus::FAILED => 'FAILED', PaymentStatus::CANCELLED => 'TRADE_CLOSED'] as $status => $tradeStatus) {
+            $closedAttempt = $payment->replicate()->forceFill([
+                'payment_no' => Payment::generatePaymentNo(),
+                'status' => $status,
+            ]);
+            $closedAttempt->save();
+            $this->getJson($pollUrl($closedAttempt))
+                ->assertOk()
+                ->assertJsonPath('data.paid', false)
+                ->assertJsonPath('data.trade_status', $tradeStatus)
+                ->assertJsonPath('data.status', $status);
+        }
+
+        $payload = [
+            'pid' => 'merchant-10001',
+            'money' => '12.30',
+            'out_trade_no' => $payment->payment_no,
+            'trade_no' => 'EPAY'.strtoupper(bin2hex(random_bytes(8))),
+            'trade_status' => 'TRADE_SUCCESS',
+            'type' => 'alipay',
+            'sign_type' => 'MD5',
+        ];
+        $payload['sign'] = $this->sign($payload);
+        $this->get('/api/v2/client/payment/notify/epay?'.http_build_query($payload))->assertOk()->assertSeeText('success');
+
+        $this->getJson($statusUrl)
+            ->assertOk()
+            ->assertJsonPath('data.paid', true)
+            ->assertJsonPath('data.trade_no', $payload['trade_no']);
+        $this->assertSame(InvoiceStatus::PAID, (int) $invoice->refresh()->status);
+        Http::assertNothingSent();
     }
 
     /**

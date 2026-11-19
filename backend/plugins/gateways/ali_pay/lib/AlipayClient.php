@@ -9,6 +9,7 @@ use App\Services\System\GatewayLogService;
 use App\Support\SecretLogData;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -32,9 +33,6 @@ class AlipayClient
     private string $timeout;
 
     private bool $enabled;
-
-    /** 原始网关响应，用于按支付宝协议截取响应节点并验签。 */
-    private string $lastResponseBody = '';
 
     /**
      * @param  array<string, mixed>  $config
@@ -236,21 +234,23 @@ class AlipayClient
     {
         $bizContent = ['out_trade_no' => $outTradeNo];
         $params = $this->buildRequestParams('alipay.trade.query', $bizContent);
-        $result = $this->request($params);
+        $data = $this->verifiedQueryResponse($this->sendRequest($params)->body(), $outTradeNo);
 
-        $data = $result['alipay_trade_query_response'] ?? [];
-
-        if (! is_array($data) || ($data['code'] ?? null) !== '10000') {
+        if (($data['code'] ?? null) !== '10000') {
             throw new BusinessException('支付宝订单查询响应异常，请稍后重试');
         }
 
-        if (! $this->verifyQueryResponseSignature($result)) {
-            Log::warning('[支付宝当面付] 主动查询响应验签失败，拒绝入账', [
-                'out_trade_no' => $outTradeNo,
-                'has_sign' => trim((string) ($result['sign'] ?? '')) !== '',
-            ]);
-
-            throw new BusinessException('支付宝订单查询响应验签失败，请稍后重试');
+        foreach (['trade_status', 'trade_no', 'out_trade_no'] as $field) {
+            if (isset($data[$field]) && ! is_string($data[$field])) {
+                throw new BusinessException('支付宝订单查询响应异常，请稍后重试');
+            }
+        }
+        $paid = in_array($data['trade_status'] ?? '', ['TRADE_SUCCESS', 'TRADE_FINISHED', 'SUCCESS'], true);
+        $amount = $data['total_amount'] ?? ($paid ? '' : '0.00');
+        // 金额按十进制文本验收。有小数时须使用字符串，避免 JSON 浮点解码改变精度。
+        if ((! is_string($amount) && ! is_int($amount))
+            || preg_match('/\A[0-9]+(?:\.[0-9]{1,2})?\z/', (string) $amount) !== 1) {
+            throw new BusinessException('支付宝订单查询响应异常，请稍后重试');
         }
 
         return [
@@ -259,7 +259,7 @@ class AlipayClient
             // 供应商未返回第三方订单号时保持为空，不能用请求值伪造绑定结果；
             // PaymentService 会因此 fail-closed，避免串单响应被采信。
             'out_trade_no' => $data['out_trade_no'] ?? '',
-            'total_amount' => $data['total_amount'] ?? '0.00',
+            'total_amount' => $amount,
             'raw' => $data,
         ];
     }
@@ -387,11 +387,32 @@ class AlipayClient
      */
     private function request(array $params): array
     {
+        $response = $this->sendRequest($params);
+        $body = $response->body();
+        $result = json_decode($body, true);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            $result = json_decode(mb_convert_encoding($body, 'UTF-8', 'GBK'), true);
+        }
+
+        if (! is_array($result)) {
+            Log::error('[支付宝当面付] 响应解析失败', [
+                'http_status' => $response->status(),
+                'body_fingerprint' => SecretLogData::fingerprint($body, 'payment-invalid-response'),
+            ]);
+
+            return [];
+        }
+
+        return $result;
+    }
+
+    private function sendRequest(array $params): Response
+    {
         // charset 必须放在 URL 查询字符串中，否则支付宝按 GBK 解码 POST body 导致中文签名不一致
         $url = $this->gateway.'?charset='.$this->charset;
 
         try {
-            $response = $this->buildHttpClient()->post($url, $params);
+            return $this->buildHttpClient()->post($url, $params);
         } catch (ConnectionException $exception) {
             Log::error('[支付宝当面付] 网关请求失败', [
                 'gateway' => $this->gateway,
@@ -401,45 +422,59 @@ class AlipayClient
 
             throw new BusinessException('支付网关暂时不可用，请稍后重试', 42200, 422);
         }
-
-        $body = $response->body();
-
-        $this->lastResponseBody = $body;
-
-        // 支付宝网关始终返回 GBK 编码，需转为 UTF-8 才能 json_decode
-        if (! json_decode($body)) {
-            $body = mb_convert_encoding($body, 'UTF-8', 'GBK');
-        }
-
-        $result = json_decode($body, true);
-
-        if (! is_array($result)) {
-            Log::error('[支付宝当面付] 响应解析失败', [
-                'http_status' => $response->status(),
-                'body_fingerprint' => SecretLogData::fingerprint($response->body(), 'payment-invalid-response'),
-            ]);
-
-            return [];
-        }
-
-        return $result;
     }
 
     /**
-     * 支付宝同步响应的签名对象是响应节点在原始 JSON 中的紧凑片段，不能重新编码数组。
-     * 主动查询成功但缺少签名、公钥或原始片段时一律失败，避免把未认证的成功状态交给入账层。
+     * 整体解析仅验证信封结构并读取签名。业务字段只从验签通过的原始片段解码。
      *
-     * @param  array<string, mixed>  $result
+     * @return array<string, mixed>
      */
-    private function verifyQueryResponseSignature(array $result): bool
+    private function verifiedQueryResponse(string $body, string $outTradeNo): array
     {
-        $sign = trim((string) ($result['sign'] ?? ''));
-        if ($sign === '' || trim($this->alipayPublicKey) === '') {
-            return false;
+        $isUtf8 = mb_check_encoding($body, 'UTF-8');
+        $utf8Body = $isUtf8 ? $body : mb_convert_encoding($body, 'UTF-8', 'GBK');
+        if (! $isUtf8 && mb_convert_encoding($utf8Body, 'GBK', 'UTF-8') !== $body) {
+            throw new BusinessException('支付宝订单查询响应异常，请稍后重试');
         }
 
-        $segment = $this->extractResponseSegment($this->lastResponseBody, 'alipay_trade_query_response');
-        if ($segment === null) {
+        $envelope = json_decode($utf8Body);
+        if (! $envelope instanceof \stdClass) {
+            throw new BusinessException('支付宝订单查询响应异常，请稍后重试');
+        }
+
+        $sign = $envelope->sign ?? null;
+        $segment = $this->extractResponseSegment($utf8Body, 'alipay_trade_query_response');
+        if ($segment !== null && is_string($sign)) {
+            [$offset, $utf8Segment] = $segment;
+            if ($isUtf8) {
+                $rawSegment = $utf8Segment;
+            } else {
+                // GBK 的尾字节可能与 JSON 转义字符相同。按 UTF-8 扫描后映回原始字节边界。
+                $rawOffset = strlen(mb_convert_encoding(substr($utf8Body, 0, $offset), 'GBK', 'UTF-8'));
+                $rawLength = strlen(mb_convert_encoding($utf8Segment, 'GBK', 'UTF-8'));
+                $rawSegment = substr($body, $rawOffset, $rawLength);
+            }
+
+            if ($this->verifyQueryResponseSignature($rawSegment, $sign)) {
+                $data = json_decode($isUtf8 ? $rawSegment : mb_convert_encoding($rawSegment, 'UTF-8', 'GBK'), true);
+                if (is_array($data)) {
+                    return $data;
+                }
+            }
+        }
+
+        Log::warning('[支付宝当面付] 主动查询响应验签失败，拒绝入账', [
+            'out_trade_no' => $outTradeNo,
+            'has_sign' => is_string($sign) && trim($sign) !== '',
+        ]);
+
+        throw new BusinessException('支付宝订单查询响应验签失败，请稍后重试');
+    }
+
+    private function verifyQueryResponseSignature(string $segment, string $sign): bool
+    {
+        $signature = base64_decode(trim($sign), true);
+        if ($signature === false || $signature === '' || trim($this->alipayPublicKey) === '') {
             return false;
         }
 
@@ -453,13 +488,14 @@ class AlipayClient
 
         return openssl_verify(
             $segment,
-            base64_decode($sign, true) ?: '',
+            $signature,
             $publicKeyResource,
             OPENSSL_ALGO_SHA256
         ) === 1;
     }
 
-    private function extractResponseSegment(string $body, string $node): ?string
+    /** @return array{int, string}|null */
+    private function extractResponseSegment(string $body, string $node): ?array
     {
         // 逐层检查重复键（含 Unicode 转义同名键），并仅提取根对象的目标节点。
         // json_decode 对重复键取最后值，不能再用 strpos 取首节点验签。
@@ -505,7 +541,7 @@ class AlipayClient
                 $stack[] = [];
             } elseif ($char === '}' || $char === ']') {
                 if ($start !== null && count($stack) === 2) {
-                    $segment = substr($body, $start, $index - $start + 1);
+                    $segment = [$start, substr($body, $start, $index - $start + 1)];
                     $start = null;
                 }
                 array_pop($stack);

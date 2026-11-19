@@ -123,7 +123,7 @@ class EpayClient
         }
 
         $payload['sign'] = $this->sign($payload);
-        $result = $this->request('post', $this->endpoint('mapi.php'), $payload);
+        $result = $this->request($this->endpoint('mapi.php'), $payload);
 
         if (! $this->isSuccessCode($result['code'] ?? null)) {
             $this->recordFailure('precreate', (string) ($result['msg'] ?? '预下单失败'), $outTradeNo, $payload, $result);
@@ -167,22 +167,7 @@ class EpayClient
      */
     public function query(string $outTradeNo): array
     {
-        $payload = [
-            'act' => 'order',
-            'pid' => $this->merchantId,
-            'out_trade_no' => $outTradeNo,
-        ];
-        $payload = $this->withApiCredentials($payload);
-
-        $result = $this->request('get', $this->endpoint('api.php'), $payload);
-
-        if ((string) ($result['code'] ?? '') !== '1') {
-            $this->recordFailure('query', (string) ($result['msg'] ?? '订单查询失败'), $outTradeNo, $payload, $result);
-            throw new BusinessException('易支付订单查询失败，请稍后重试');
-        }
-
-        // 供应商尚未提供查询响应认证协议，字段完整也不能证明响应来源。
-        // 保留已验签异步回调及人工核账；不得把未认证查询解释成已支付或未支付。
+        // 供应商尚未提供查询响应认证协议，主动查单在发送请求之前关闭。
         throw new BusinessException('易支付查询响应认证协议尚未确认，请通过支付回调或人工核账确认');
     }
 
@@ -203,7 +188,7 @@ class EpayClient
         }
         $payload = $this->withApiCredentials($payload);
 
-        $result = $this->request('post', $this->endpoint('api.php'), $payload);
+        $result = $this->request($this->endpoint('api.php'), $payload);
 
         if ((string) ($result['code'] ?? '') !== '1') {
             $this->recordFailure('refund', (string) ($result['msg'] ?? '退款失败'), $request->outTradeNo, $payload, $result);
@@ -405,12 +390,10 @@ class EpayClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    private function request(string $method, string $url, array $payload): array
+    private function request(string $url, array $payload): array
     {
         try {
-            $response = $method === 'get'
-                ? $this->buildHttpClient()->get($url, $payload)
-                : $this->buildHttpClient()->post($url, $payload);
+            $response = $this->buildHttpClient()->post($url, $payload);
         } catch (ConnectionException $exception) {
             Log::error('[易支付] 网关请求失败', [
                 'url' => $url,
@@ -437,7 +420,7 @@ class EpayClient
 
         Log::info('[易支付] 网关响应', SecretLogData::sanitize([
             'url' => $url,
-            'method' => $method,
+            'method' => 'post',
             'out_trade_no' => (string) ($payload['out_trade_no'] ?? ''),
             'response' => $result,
         ]));

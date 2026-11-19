@@ -12,7 +12,7 @@ return [
         'name' => '易支付',
         'version' => '1.0.0',
         'entry' => EpayPlugin::class,
-        'capabilities' => ['precreate', 'query', 'refund', 'notify_verify'],
+        'capabilities' => ['precreate', 'refund', 'notify_verify'],
     ],
     'config' => [
         'epay_notice' => [
@@ -60,7 +60,7 @@ return [
             'required' => false,
             'secret' => true,
             'placeholder' => 'MD5 签名时请输入商户密钥 KEY',
-            'description' => '签名方式为 MD5 时必填；查询/退款接口如果服务商仍要求 KEY，也需要填写。',
+            'description' => '签名方式为 MD5 时必填；退款接口如果服务商仍要求 KEY，也需要填写。',
             'visible_when' => [
                 'field' => 'sign_type',
                 'operator' => 'eq',
@@ -108,7 +108,7 @@ return [
             'title' => '主动查询安全边界',
             'type' => 'notice',
             'theme' => 'warning',
-            'content' => '易支付标准 api.php 查询响应通常没有统一的响应签名。系统不会以请求单号回填响应；查询响应必须同时回显 pid、out_trade_no、trade_no、money/amount 和状态字段，缺失或冲突即拒绝。请优先使用已验证的 HTTPS 回调；主动查询响应签名协议须由服务商提供后再单独接入。',
+            'content' => '账单和充值页面轮询本地支付状态，付款成功后由签名验证通过的回调入账。主动查询须待服务商提供可验证的响应签名与订单绑定协议后接入。',
         ],
     ],
 ];
