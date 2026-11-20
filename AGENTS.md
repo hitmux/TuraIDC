@@ -101,6 +101,13 @@
 
 以上是法律与产品口径，优先级高于本文件中的一般工程偏好。
 
+## 私有安全 PR 推送与 diff 交付
+
+- 获准交付安全修复时，按 [私有 PR 与提交规则](SECURITY.md#pr-与提交规则) 完成本地提交、私有推送、编号 diff 和结果核验。交付摘要逐项记录本地提交、远端 PR、实际 CI 状态与 diff 回读结果。受阻时写明对应步骤和原因。
+- 本轮安全整改使用 [私有 GHSA PR #1](https://github.com/caokai674/TuraIDC-ghsa-r2ww-p8mm-3367/pull/1)。源分支是 `caokai674/TuraIDC-ghsa-r2ww-p8mm-3367:fix/security-audit-20261117`，目标分支是 `caokai674/TuraIDC:main`，按 `SECURITY.md` 中的 GHSA 私有跨仓例外核验。推送前确认 PR 两端均为私有、仓库与分支符合授权、远端源分支与 PR head 一致，且预期提交可快进。核验通过后只推送到指定源分支，再复核远端分支与 PR head 均指向交付提交并查询 CI。
+- PR #1 每个交付提交均从固定基线 `2757a504` 用 `git diff --binary` 生成累计补丁，文件名为 `/gdrive/TuraIDC/turaidc-pr1-x.diff`，`x` 按交付顺序递增。用独立的临时 Git 索引应用补丁并核对生成的文件树与目标提交完全一致。
+- 确认 `/gdrive` 已挂载且可写后，用 Bash 直接创建下一编号的文件，保留已有编号。校验 `Google:TuraIDC` 的远端文件哈希并逐字节回读，确认同步完成。补丁仅向获准审阅者交付。
+
 ## 长期记忆（deja）
 
 - 开工前用 `deja_recall` 按具体 token 检索（文件路径、报错原文、功能名），已有结论不要重复排查。
