@@ -22,6 +22,7 @@ use App\Services\Upstream\Drivers\HostingPanelApi\Concerns\HandlesCatalogNormali
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\Support\CloudConfigTemplate;
 use App\Services\Upstream\Support\WebSessionCookieParser;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\PublicIpPolicy;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
@@ -549,13 +550,17 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             $pendingRequests = [];
 
             foreach ($requestsByAlias as $requestMeta) {
+                $options = $httpOptions;
+                if ($requestMeta['curl_resolve'] !== []) {
+                    $options['curl'] = [CURLOPT_RESOLVE => $requestMeta['curl_resolve']];
+                    $options['proxy'] = '';
+                }
+
                 $request = $pool->as($requestMeta['pool_alias'])
                     ->withHeaders($headerMap)
                     ->connectTimeout((int) $requestMeta['connect_timeout'])
                     ->timeout((int) $requestMeta['timeout'])
-                    ->withOptions(array_merge($httpOptions, [
-                        'curl' => [CURLOPT_RESOLVE => $requestMeta['curl_resolve']],
-                    ]));
+                    ->withOptions($options);
 
                 if ($this->serviceConfig['user_agent'] !== '') {
                     $request = $request->withUserAgent($this->serviceConfig['user_agent']);
@@ -1112,20 +1117,18 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             return [];
         }
 
-        $addresses = [];
-        foreach ($this->resolveHostAddresses($host) as $address) {
+        $addresses = $this->resolveHostAddresses($host);
+        foreach ($addresses as $address) {
             if (! PublicIpPolicy::allows($address)) {
                 throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
             }
-            $addresses[] = str_contains($address, ':') ? '['.$address.']' : $address;
         }
 
         if ($addresses === []) {
             throw new BusinessException('无法解析供应商接口域名', 42200);
         }
 
-        // 同一主机和端口的记录会相互覆盖，须用单条记录保留全部已校验地址。
-        return [$host.':'.$port.':'.implode(',', $addresses)];
+        return OutboundEndpointPolicy::curlResolveForValidatedAddresses($host, $port, $addresses);
     }
 
     /** @param array<string, mixed> $parts */

@@ -14,6 +14,8 @@ use Illuminate\Http\Client\StrayRequestException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfAuthManager;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfCatalogService;
@@ -479,8 +481,11 @@ class ZjmfFinanceTransportTest extends TestCase
         $this->assertSame('zjmf-jwt', $innerTransport->captured[1]['jwt']);
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_pinned_attachment_request_preserves_the_multipart_and_fake_middleware(): void
     {
+        require __DIR__.'/../Fakes/OutboundEndpointCurl.php';
         config(['idc.hosting_panel_api.jwt_cache_store' => 'array']);
         $supplier = (new Supplier)->forceFill([
             'id' => 700,

@@ -34,6 +34,7 @@ final class TicketUpstreamCallbackService
     {
         $upstreamTicketId = trim((string) ($payload['tid'] ?? ''));
         $content = TextSanitizer::cleanHtml((string) ($payload['content'] ?? ''), true);
+        $senderName = trim((string) ($payload['admin_name'] ?? '')) ?: '上游客服';
         $rawAttachments = $this->rawAttachments($payload);
         $hasAttachments = $rawAttachments !== [];
         if ($rawAttachments === []) {
@@ -87,9 +88,8 @@ final class TicketUpstreamCallbackService
         }
 
         // 升级期间两种协议可能交错投递。历史键只在同一个工单内参与去重。
-        $scopedEventId = hash('sha256', $binding->id.'|'.$eventId);
-        $deliveryEventIds = $zjmf ? [$eventId, $scopedEventId] : [$eventId];
-        $eventId = $v2 ? $scopedEventId : $eventId;
+        $historicalEventId = $eventId;
+        $eventId = hash('sha256', $binding->id.'|'.$historicalEventId);
         $nonceKey = $v2 ? hash('sha256', $binding->id.'|'.strtolower((string) $payload['nonce'])) : null;
         $payloadHash = hash('sha256', ZjmfSyncSignature::canonicalPayload($payload));
         $eventPayload = $payload;
@@ -104,8 +104,9 @@ final class TicketUpstreamCallbackService
         // 锁在事务提交后才释放，避免清理任务在提交瞬间读到尚未落库的引用结论。
         $locks = TicketUpstreamAttachmentService::acquireLocks($this->inboundAttachmentFilenames($rawAttachments));
         try {
-            DB::transaction(function () use ($binding, $payload, $content, $eventId, $deliveryEventIds, $rawAttachments, $nonceKey, $payloadHash, $eventHash, $locks, &$duplicate, &$replyId): void {
+            DB::transaction(function () use ($binding, $content, $senderName, $eventId, $historicalEventId, $rawAttachments, $nonceKey, $payloadHash, $eventHash, $locks, &$duplicate, &$replyId): void {
                 $binding = TicketUpstreamBinding::query()->lockForUpdate()->findOrFail($binding->id);
+                $event = null;
                 if ($nonceKey !== null) {
                     $receipt = DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->first();
                     if ($receipt !== null) {
@@ -124,12 +125,17 @@ final class TicketUpstreamCallbackService
                 }
                 $existing = TicketReplyDelivery::query()
                     ->where('direction', TicketDeliveryService::DIRECTION_INBOUND)
-                    ->whereIn('remote_event_id', $deliveryEventIds)
+                    ->whereIn('remote_event_id', [$eventId, $historicalEventId])
                     ->whereHas('reply', fn ($query) => $query->where('ticket_id', $binding->ticket_id))
                     ->orderByRaw('remote_event_id = ? DESC', [$eventId])
                     ->lockForUpdate()
                     ->first();
                 if ($existing !== null) {
+                    // 没有已核对的签名回执时，事件号相同仍须核对实际保存的业务内容。
+                    if ($event === null) {
+                        $reply = TicketReply::query()->findOrFail($existing->ticket_reply_id);
+                        $this->assertMatchingReply($reply, $content, $senderName, $rawAttachments);
+                    }
                     $duplicate = true;
                     $replyId = (int) $existing->ticket_reply_id;
                     if ($nonceKey !== null) {
@@ -147,7 +153,7 @@ final class TicketUpstreamCallbackService
                     'content' => $content,
                     'is_staff' => true,
                     'sender_type' => 'upstream_admin',
-                    'sender_name' => trim((string) ($payload['admin_name'] ?? '')) ?: '上游客服',
+                    'sender_name' => $senderName,
                     'attachments' => $attachments,
                     'created_at' => now(),
                 ]);
@@ -194,6 +200,29 @@ final class TicketUpstreamCallbackService
         }
 
         return ['accepted' => true, 'duplicate' => $duplicate, 'reply_id' => $replyId];
+    }
+
+    private function assertMatchingReply(TicketReply $reply, string $content, string $senderName, array $rawAttachments): void
+    {
+        $incoming = array_map(
+            static fn (array $attachment): array => [
+                'path' => TicketUpstreamAttachmentService::DIRECTORY.'/'.$attachment['filename'],
+                'name' => basename($attachment['name']),
+            ],
+            $this->inboundAttachmentReferences($rawAttachments),
+        );
+        $stored = array_map(
+            static fn (mixed $attachment): array => [
+                'path' => data_get($attachment, 'path'),
+                'name' => data_get($attachment, 'name'),
+            ],
+            $reply->attachments ?? [],
+        );
+
+        throw_unless(
+            $reply->content === $content && $reply->sender_name === $senderName && $stored === $incoming,
+            new BusinessException('回调事件与原回复内容不一致', 40100)
+        );
     }
 
     private function eventIdentifier(mixed $value): string
@@ -319,27 +348,31 @@ final class TicketUpstreamCallbackService
      * @param  array<string, resource|null>  $locks
      * @return list<array<string, mixed>>
      */
-    private function normalizeInboundAttachments(mixed $raw, array $locks): array
+    private function normalizeInboundAttachments(array $raw, array $locks): array
     {
-        if ($raw === null || $raw === '') {
-            return [];
+        $attachments = [];
+        foreach ($this->inboundAttachmentReferences($raw) as $reference) {
+            $filename = $reference['filename'];
+            $attachments[] = TicketUpstreamAttachmentService::metadata($filename, $locks[$filename] ?? null, $reference['name']);
         }
-        if (is_string($raw)) {
-            $decoded = json_decode($raw, true);
-            $raw = is_array($decoded) ? $decoded : [$raw];
-        }
-        throw_if(! is_array($raw), new BusinessException('上游附件格式无效', 42200));
+
+        return $attachments;
+    }
+
+    /** @return list<array{filename: string, name: string}> */
+    private function inboundAttachmentReferences(array $raw): array
+    {
         throw_if(count($raw) > 9, new BusinessException('上游附件数量超限', 42200));
 
-        $attachments = [];
+        $references = [];
         foreach ($raw as $item) {
             $filename = $this->localAttachmentFilename($item);
             throw_unless(TicketUpstreamAttachmentService::isCallbackFilename($filename), new BusinessException('上游附件名称无效', 42200));
             $name = is_array($item) ? trim((string) ($item['name'] ?? $filename)) : $filename;
-            $attachments[] = TicketUpstreamAttachmentService::metadata($filename, $locks[$filename] ?? null, $name);
+            $references[] = ['filename' => $filename, 'name' => $name === '' ? $filename : $name];
         }
 
-        return $attachments;
+        return $references;
     }
 
     /**

@@ -77,16 +77,46 @@ final class OutboundEndpointPolicy
             }
         }
 
-        // 同一主机的多个地址须写在同一条记录中。字面 IP 已经指定了实际连接地址。
-        $resolveAddresses = array_map(static fn (string $address): string => str_contains($address, ':') ? '['.$address.']' : $address, $addresses);
-
         return [
             'url' => $url,
             'host' => $host,
             'port' => $port,
             'addresses' => $addresses,
-            'curl_resolve' => $isIp ? [] : [$host.':'.$port.':'.implode(',', $resolveAddresses)],
+            'curl_resolve' => $isIp ? [] : self::curlResolveForValidatedAddresses($host, $port, $addresses),
         ];
+    }
+
+    /**
+     * 按 PHP 进程实际使用的 libcurl 生成地址固定规则。
+     *
+     * @param  list<string>  $addresses  调用方已校验的公网 IP
+     * @return list<string>
+     */
+    public static function curlResolveForValidatedAddresses(string $host, int $port, array $addresses): array
+    {
+        if (! extension_loaded('curl')) {
+            throw new BusinessException('安全外部请求需要 cURL 扩展', 50000);
+        }
+
+        $curl = curl_version();
+        $version = $curl['version_number'];
+        if (($curl['features'] & CURL_VERSION_IPV6) === 0) {
+            $addresses = array_values(array_filter($addresses, static fn (string $address): bool => ! str_contains($address, ':')));
+        }
+        if ($addresses === []) {
+            throw new BusinessException('没有当前 cURL 支持的外部接口地址', 42200);
+        }
+
+        // 7.59.0 以前会忽略逗号分隔的规则。旧版只固定首个受支持的地址。
+        if ($version < 0x073B00) {
+            $addresses = [$addresses[0]];
+        }
+        if ($version >= 0x073900) {
+            $addresses = array_map(static fn (string $address): string => str_contains($address, ':') ? '['.$address.']' : $address, $addresses);
+        }
+
+        // 同一主机和端口的地址必须放在一条规则内。
+        return [$host.':'.$port.':'.implode(',', $addresses)];
     }
 
     /**
