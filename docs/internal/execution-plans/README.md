@@ -8,6 +8,8 @@
 
 ## 进行中（active/）
 
+- [Docker 前端启动配置](active/docker-frontend-runtime-config-2026-11-21.md)：共享前端镜像、启动配置及发布验收。
+
 - [PR #3 计费与 NAT 回归修复](active/pr3-checkout-nat-regressions-2026-11-21.md)
 
 - [上游修复同步](active/upstream-fixes-2026-11-21.md) 核对并同步控制台、主机名、计费、配置同步及 E2E 修复。

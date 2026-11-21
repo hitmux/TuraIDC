@@ -341,7 +341,17 @@ class SeoRenderService
         // 不必再等 shell_cache_ttl（默认 600 秒）自然过期——否则新构建的资源名最长要
         // 延迟 10 分钟才对外可见，期间页面会引用到已被删除的旧 chunk。
         $localPath = str_starts_with($url, 'file://') ? substr($url, 7) : null;
-        $shellVersion = $localPath !== null && is_file($localPath) ? (string) filemtime($localPath) : 'remote';
+        // 容器重建后，挂有旧缓存的后端仍需要读取新的入口页及运行配置。
+        $shellVersion = $localPath !== null && is_file($localPath)
+            ? (string) filemtime($localPath)
+            : hash('sha256', serialize([
+                $url,
+                config('idc.seo.frontend_image_digest'),
+                config('app.url'),
+                config('app.frontend_url'),
+                config('app.client_console_url'),
+                config('idc.seo.frontend_cookie_domain'),
+            ]));
 
         return Cache::remember(
             self::SHELL_CACHE_KEY.':'.$shellVersion,

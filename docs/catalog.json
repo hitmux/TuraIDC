@@ -436,6 +436,12 @@
       "review_by": "2026-12-09"
     },
     {
+      "path": "internal/execution-plans/active/docker-frontend-runtime-config-2026-11-21.md",
+      "status": "active",
+      "summary": "Docker 前端地址启动配置、共享镜像与发布验收。",
+      "reviewAfter": "2027-02-21"
+    },
+    {
       "path": "internal/execution-plans/active/expert-review-remediation-2026-08-12.md",
       "status": "active",
       "summary": "专家团审查结论中的换绑安全、密码策略、履约锁、升级锁、共享状态常量、回调 URL 与文档索引修复。",

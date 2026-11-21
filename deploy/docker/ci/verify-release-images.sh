@@ -23,6 +23,7 @@ frontends="$REGISTRY/$IMAGE_NAMESPACE/turaidc-frontends@$FRONTENDS_DIGEST"
 [[ "$BACKEND_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$FRONTENDS_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
 unset DB_HOST DB_PORT DB_DATABASE DB_USERNAME DB_PASSWORD DB_ROOT_PASSWORD REDIS_HOST REDIS_PORT REDIS_PASSWORD
 unset BACKEND_IMAGE_DIGEST FRONTENDS_IMAGE_DIGEST COMPOSE_PROFILES
+unset APP_URL FRONTEND_URL CLIENT_CONSOLE_URL ADMIN_URL CLIENT_SESSION_COOKIE_DOMAIN
 cp "$script_dir/../docker-compose.yml" "$workspace/docker-compose.yml"
 
 cat > "$workspace/.env" <<EOF
@@ -74,6 +75,16 @@ docker run --rm --pull=never --network=none --entrypoint sh "$frontends" -ec '
   test "$(id -un)" = nginx
   test ! -e /tmp/nginx.pid
 '
+
+# 缺失或非法地址必须在 Nginx 启动前明确拒绝。
+for invalid_api in '' 'https://api.example.com/?query=1'; do
+  if invalid_output=$(docker run --rm --pull=never \
+    -e "APP_URL=$invalid_api" "$frontends" nginx -t 2>&1); then
+    echo '前端容器接受了非法 APP_URL' >&2
+    exit 1
+  fi
+  grep -Fq 'APP_URL 必须配置为有效的 HTTP(S) 公开地址' <<< "$invalid_output"
+done
 
 "${compose[@]}" up -d --pull never --wait --wait-timeout 420
 "${compose[@]}" run --rm --no-deps frontends nginx -t
@@ -136,20 +147,42 @@ while true; do
   sleep 2
 done
 
-# 以真实前端产物验证静态资源和 SPA 回退，再检查 Laravel 渲染及查询参数转发。
-for port in 8081 8082 8083; do
-  shell=$("${app_curl[@]}" -fsS "http://frontends:$port/index.html")
-  if ! assets=$(python3 "$script_dir/frontend-entry-assets.py" <<< "$shell"); then
-    echo "前端端口 $port 的入口 HTML 缺少可验收的模块脚本" >&2
-    exit 1
-  fi
-  while IFS= read -r asset; do
-    content_type=$("${app_curl[@]}" -fsS -o /dev/null -w '%{content_type}' "http://frontends:$port$asset")
-    [[ "$content_type" == *javascript* ]]
-  done <<< "$assets"
-  fallback=$("${app_curl[@]}" -fsS "http://frontends:$port/release-check/spa")
-  [[ "$fallback" == "$shell" ]]
-done
+# 验证三端的实际入口、运行配置、静态资源和直接访问 SPA 路由时的回退。
+check_frontends() {
+  local api=$1 website=$2 console=$3 cookie=$4 console_base=$5 admin_base=$6
+  local port base shell config assets asset content_type fallback
+  for port in 8081 8082 8083; do
+    case "$port" in
+      8081) base=/ ;;
+      8082) base=$console_base ;;
+      8083) base=$admin_base ;;
+    esac
+    shell=$("${app_curl[@]}" -fsS "http://frontends:$port/index.html")
+    grep -Fq "<base href=\"$base\"" <<< "$shell"
+    config=$(sed -n 's/.*__TURAIDC_DOCKER_CONFIG__ = Object.freeze(\({.*}\));.*/\1/p' <<< "$shell")
+    jq -e --arg api "$api/api" --arg www "$website" --arg console "$console" --arg cookie "$cookie" --arg base "$base" \
+      '. == {apiBase:$api,websiteUrl:$www,consoleUrl:$console,cookieDomain:$cookie,base:$base}' <<< "$config"
+    if [[ "$port" == 8081 ]]; then
+      grep -Fq "rel=\"preconnect\" href=\"$api/api\"" <<< "$shell"
+      grep -Fq "var base = '$api/api'" <<< "$shell"
+    else
+      grep -E "script-src[^;]+ $api([ ;]|$)" <<< "$shell" >/dev/null
+    fi
+    if ! assets=$(python3 "$script_dir/frontend-entry-assets.py" <<< "$shell"); then
+      echo "前端端口 $port 的入口 HTML 缺少可验收的模块脚本" >&2
+      exit 1
+    fi
+    while IFS= read -r asset; do
+      content_type=$("${app_curl[@]}" -fsS -o /dev/null -w '%{content_type}' "http://frontends:$port$asset")
+      [[ "$content_type" == *javascript* ]]
+    done <<< "$assets"
+    fallback=$("${app_curl[@]}" -fsS "http://frontends:$port/release-check/spa")
+    [[ "$fallback" == "$shell" ]]
+  done
+  "${app_curl[@]}" -fsS http://frontends:8082/vnc/deployment-config.json | jq -e --arg api "$api/api" '. == {apiBase:$api}'
+}
+
+check_frontends https://api.example.com https://www.example.com https://console.example.com '' / /
 
 check_seo_home() {
   "${app_curl[@]}" -fsS http://frontends:8081/ | grep -F 'rel="canonical"' >/dev/null
@@ -189,4 +222,21 @@ until check_seo_home; do
   fi
   sleep 2
 done
-echo '双镜像通过冷启动、重启、非 root、调度、三端静态资源与 SEO 验收'
+# 以同一对摘要重建容器，复用缓存与数据库卷，验证地址变更后没有旧的 SEO 配置。
+cat >> "$workspace/.env" <<'ENV'
+APP_URL=http://api.second.example.net
+FRONTEND_URL=http://www.second.example.net
+CLIENT_CONSOLE_URL=http://www.second.example.net/console
+ADMIN_URL=http://www.second.example.net/admin
+CLIENT_SESSION_COOKIE_DOMAIN=.second.example.net
+ENV
+"${compose[@]}" up -d --pull never --force-recreate --wait --wait-timeout 420 app frontends
+wait_backend
+check_frontends http://api.second.example.net http://www.second.example.net http://www.second.example.net/console .second.example.net /console/ /admin/
+seo_home=$("${app_curl[@]}" -fsS http://frontends:8081/)
+grep -Fq '"apiBase":"http://api.second.example.net/api"' <<< "$seo_home"
+if grep -Fq 'https://api.example.com' <<< "$seo_home"; then
+  echo '官网 SEO 仍返回旧站点地址' >&2
+  exit 1
+fi
+echo '双镜像通过冷启动、重启、非 root、调度、两套前端地址配置与 SEO 验收'

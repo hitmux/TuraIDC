@@ -10,6 +10,7 @@ import { loadEnv } from 'vite';
 import svgLoader from 'vite-svg-loader';
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs';
+import { createDockerRuntimeConfigPlugin } from '../shared/vite/dockerRuntimeConfigPlugin.mjs';
 
 const CWD = process.cwd();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -233,6 +234,7 @@ export default ({ mode }: ConfigEnv): UserConfig => {
     },
 
     plugins: [
+      createDockerRuntimeConfigPlugin(env.VITE_API_BASE_URL),
       vue(),
       vueJsx(),
       // vite-svg-loader 未声明 vite peer，其类型 import 在 pnpm .pnpm 层级可能解析到

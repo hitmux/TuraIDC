@@ -302,9 +302,9 @@ php artisan schedule:work
 
 `docker compose` 一键拉起 MySQL 8 + Redis 7 + 后端（PHP-FPM / Nginx / Cron / VNC Relay）+ 前端三端合一，共 4 个容器。详细说明见 [Docker 与 1Panel 部署指南](docs/guide/deploy/docker-1panel.md)。
 
-### 1. 配置 CI Secrets（自动构建镜像）
+### 1. 配置站点地址
 
-CI（`.github/workflows/docker-image.yml`）在推送到 `main`、打 tag 或手动触发时，自动构建 2 个镜像推送到 GHCR（`GITHUB_TOKEN` 由 GitHub 自动注入，无需配置）。进入仓库 **Settings → Secrets and variables → Actions**，在 **Variables** 标签页（推荐，明文非敏感）或 Secrets 中添加：
+CI 在推送到 `main`、打标签或手动触发时构建通用镜像。部署时在 `deploy/docker/.env` 填写公开地址，由前后端容器启动时读取。
 
 | 变量                           | 必填 | 说明                                     | 示例                          |
 | ------------------------------ | ---- | ---------------------------------------- | ----------------------------- |
@@ -314,9 +314,7 @@ CI（`.github/workflows/docker-image.yml`）在推送到 `main`、打 tag 或手
 | `ADMIN_URL`                    | 是   | 管理端地址                               | `https://admin.example.com`   |
 | `CLIENT_SESSION_COOKIE_DOMAIN` | 否   | 跨子域共享登录态时填父域，单域部署可不配 | `.example.com`                |
 
-四个地址必须互不相同、同一协议、无路径。未配置时前端构建会直接失败以提醒补全。
-
-> 地址在构建时被 Vite 静态编译进前端产物，无法运行时注入，因此 CI 构建必须在 GitHub 侧配置。不使用 CI 时可走本地构建（`docker compose up -d --build`），地址直接读 `deploy/docker/.env`，GitHub 侧零配置。
+四个地址使用相同的 HTTP(S) 协议，三个前端地址互不相同。修改地址后执行 `docker compose up -d app frontends` 以应用新配置。
 
 ### 2. 服务器上启动
 

@@ -122,6 +122,12 @@ services:
     image: ${REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-25cloud}/turaidc-frontends@${FRONTENDS_IMAGE_DIGEST:?请设置发布清单中的前端 sha256 摘要}
     container_name: turaidc-frontends
     restart: unless-stopped
+    environment:
+      APP_URL: ${APP_URL:?请配置 APP_URL}
+      FRONTEND_URL: ${FRONTEND_URL:?请配置 FRONTEND_URL}
+      CLIENT_CONSOLE_URL: ${CLIENT_CONSOLE_URL:?请配置 CLIENT_CONSOLE_URL}
+      ADMIN_URL: ${ADMIN_URL:?请配置 ADMIN_URL}
+      CLIENT_SESSION_COOKIE_DOMAIN: ${CLIENT_SESSION_COOKIE_DOMAIN:-}
     ports:
       - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${WWW_PORT:-8081}:8081"
       - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${CONSOLE_PORT:-8082}:8082"

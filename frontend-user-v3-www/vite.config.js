@@ -5,6 +5,7 @@ import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:z
 import { defineConfig, loadEnv } from 'vite'
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs'
+import { createDockerRuntimeConfigPlugin } from '../shared/vite/dockerRuntimeConfigPlugin.mjs'
 import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
@@ -214,6 +215,7 @@ export default defineConfig(({ mode, command }) => {
   return {
     base: assetBase,
     plugins: [
+      createDockerRuntimeConfigPlugin(env.VITE_API_BASE_URL),
       vue(),
       AutoImport({
         imports: ['vue', 'vue-router', 'pinia'],
@@ -230,8 +232,8 @@ export default defineConfig(({ mode, command }) => {
         transformIndexHtml(html) {
           // 为主入口 script 标签添加 fetchpriority="high"，优化首屏 LCP
           return html.replace(
-            /<script type="module" crossorigin src="\/assets\/js\/index-([^"]+)\.js"><\/script>/g,
-            '<script type="module" crossorigin fetchpriority="high" src="/assets/js/index-$1.js"></script>'
+            /(<script type="module" crossorigin) src="((?:\.\/|\/)assets\/js\/index-[^"]+\.js)"><\/script>/g,
+            '$1 fetchpriority="high" src="$2"></script>'
           )
         },
       },

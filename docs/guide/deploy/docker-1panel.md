@@ -51,7 +51,7 @@ vim .env
 
 | 配置项                                                             | 必填 | 说明                                                                                                                                                                                                      |
 | ------------------------------------------------------------------ | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | 是   | 四个公开地址，互不相同、同一协议、无路径；`https://api.example.com` 形式                                                                                                                                  |
+| `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | 是   | 容器启动时读取的公开地址。四个地址协议一致，三个前端地址互不相同，如 `https://api.example.com`。子路径部署由反代剥离公开路径前缀。                                                                        |
 | `CLIENT_SESSION_COOKIE_DOMAIN`                                     | 否   | 官网/控制台跨子域共享登录态时填父域如 `.example.com`；单域留空                                                                                                                                            |
 | `REGISTRY` / `IMAGE_NAMESPACE`                                     | 否   | 镜像仓库与命名空间。                                                                                                                                                                                      |
 | `BACKEND_IMAGE_DIGEST` / `FRONTENDS_IMAGE_DIGEST`                  | 是   | 从同一份成功发布清单复制两个 `sha256:<64 位十六进制>` 摘要；Compose 按 digest 拉取，不接受仅有 tag。                                                                                                      |
@@ -84,7 +84,7 @@ docker compose pull app
 docker compose run --rm --no-deps --entrypoint php app -r 'echo "base64:", base64_encode(random_bytes(32)), PHP_EOL;'
 ```
 
-发布清单由同一提交的完整 CI 与双镜像构建成功后生成，记录源码 SHA、CI run、两个 digest 与前端构建地址。部署前运行 `./verify-config.sh`，确认摘要可拉取，保留上一版清单，再执行 `docker compose pull && docker compose up -d`。
+发布清单由同一提交的完整 CI 与双镜像构建成功后生成，记录源码 SHA、CI run、两个镜像 digest。部署前运行 `./verify-config.sh`，确认摘要可拉取，保留上一版清单，再执行 `docker compose pull && docker compose up -d`。
 
 ### 3.1 已有数据库或旧版本升级
 
@@ -113,21 +113,11 @@ ghcr.io/<owner>/turaidc-app
 ghcr.io/<owner>/turaidc-frontends
 ```
 
-### 4.1 首次使用需要配置
+### 4.1 站点地址与镜像拉取
 
-1. 仓库 **Settings → Secrets and variables → Actions → New repository secret**，新增：
+工作流构建可以重复部署的镜像。请在部署机的 `deploy/docker/.env` 填写四个公开地址，前端容器启动时读取。官网与控制台跨子域共享登录态时，将共同父域填入 `CLIENT_SESSION_COOKIE_DOMAIN`。
 
-   | Secret                         | 示例                          | 说明                                           |
-   | ------------------------------ | ----------------------------- | ---------------------------------------------- |
-   | `APP_URL`                      | `https://api.example.com`     | 必填，前端构建注入 API 地址                    |
-   | `FRONTEND_URL`                 | `https://www.example.com`     | 必填                                           |
-   | `CLIENT_CONSOLE_URL`           | `https://console.example.com` | 必填                                           |
-   | `ADMIN_URL`                    | `https://admin.example.com`   | 必填                                           |
-   | `CLIENT_SESSION_COOKIE_DOMAIN` | `.example.com`                | 选填，跨子域共享登录态时配置；不配置则构建传空 |
-
-   四个公开地址未配置时前端构建会直接失败（`build_frontends.mjs` 校验），这是有意的，提醒你补全。
-
-2. 首次推送后，打开 GitHub → 头像 → Your packages（或仓库右侧 Packages），把 2 个 `turaidc-*` 包设为 **public**，服务器才能匿名拉取；私有包需要在服务器 `docker login ghcr.io`。
+首次推送后，按镜像的交付对象设置 GHCR 包可见性。私有镜像需要在部署机通过 `docker login ghcr.io` 登录后拉取。
 
 ### 4.2 切换镜像仓库（如腾讯云 TCR / 阿里云 ACR）
 
@@ -399,7 +389,6 @@ docker compose restart app               # 重启后端
 
 ### 11.4 CI 构建失败
 
-- 检查仓库 Actions secrets 是否配齐四个公开地址（失败信息里会提示"必须是 HTTP(S) 根地址"或缺失）
 - 检查 `ghcr.io` 登录：首次构建需 GITHUB_TOKEN 具备 `packages: write`（workflow 已声明 permissions）
 
 ### 11.5 页面刷新 404
@@ -416,13 +405,13 @@ app 容器 `TZ=Asia/Shanghai` 已在编排中设置；MySQL 通过 `--default-ti
 
 ### 11.8 改了 .env 不生效
 
-容器启动时由 entrypoint 重新生成 `backend/.env` 并 `config:cache`，因此修改 `deploy/docker/.env` 后必须重启容器：
+修改 `deploy/docker/.env` 中的公开地址后，重建前后端容器以读取新配置。
 
 ```bash
-docker compose up -d --force-recreate app
+docker compose up -d --force-recreate app frontends
 ```
 
-四个公开地址变更需要重新构建/拉取前端镜像（前端是构建期注入）。
+后端启动时刷新配置缓存，前端启动时生成入口页和 VNC 配置。
 
 ### 11.9 VNC 控制台连不上
 
