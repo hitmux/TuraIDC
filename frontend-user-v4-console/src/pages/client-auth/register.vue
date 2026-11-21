@@ -71,7 +71,7 @@
             id="register-referral"
             v-model="form.referral_code"
             size="large"
-            maxlength="24"
+            :maxlength="REFERRAL_CODE_MAX_LENGTH"
             :placeholder="$t('clientAuth.register.referralPlaceholder')"
           />
         </div>
@@ -168,6 +168,8 @@ interface RuntimeHandledError {
   message?: string;
 }
 
+const REFERRAL_CODE_MAX_LENGTH = 24;
+
 const route = useRoute();
 const router = useRouter();
 const userStore = useUserStore();
@@ -193,11 +195,13 @@ const {
 });
 let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
+const referralQuery = route.query.ref;
+const referralCode = typeof referralQuery === 'string' ? referralQuery.trim() : '';
 const form = reactive<RegisterForm>({
   account: '',
   code: '',
   nickname: '',
-  referral_code: '',
+  referral_code: referralCode.length <= REFERRAL_CODE_MAX_LENGTH ? referralCode : '',
   password: '',
   password_confirmation: '',
 });
@@ -228,7 +232,14 @@ const rules: Record<keyof RegisterForm, FormRule[]> = {
     { len: 6, message: t('clientAuth.register.codeLength'), type: 'error', trigger: 'blur' },
   ],
   nickname: [{ max: 50, message: t('clientAuth.register.nicknameTooLong'), type: 'error', trigger: 'blur' }],
-  referral_code: [{ max: 24, message: t('clientAuth.register.referralCodeTooLong'), type: 'error', trigger: 'blur' }],
+  referral_code: [
+    {
+      max: REFERRAL_CODE_MAX_LENGTH,
+      message: t('clientAuth.register.referralCodeTooLong'),
+      type: 'error',
+      trigger: 'blur',
+    },
+  ],
   password: [
     { required: true, message: t('clientAuth.register.passwordRequired'), type: 'error', trigger: 'blur' },
     // 与后端 RegisterRequest 的 min:8 对齐；写 6 会让用户输 6-7 位时前端放行、后端 422。
@@ -340,7 +351,7 @@ function validateForm() {
   if (form.nickname.length > 50) {
     errors.nickname = t('clientAuth.register.nicknameTooLong');
   }
-  if (form.referral_code.length > 24) {
+  if (form.referral_code.length > REFERRAL_CODE_MAX_LENGTH) {
     errors.referral_code = t('clientAuth.register.referralCodeTooLong');
   }
   if (!form.password) {
