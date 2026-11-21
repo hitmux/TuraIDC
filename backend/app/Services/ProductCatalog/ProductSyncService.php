@@ -2264,9 +2264,18 @@ class ProductSyncService
                 : $pricing;
         }
 
-        $directPricing = $this->normalizePricing($this->normalizeImportedPricingKeys($pricingData));
+        $cyclePrices = $this->normalizeImportedPricingKeys($pricingData);
+        $explicitZeroPrices = [];
+        foreach ($cyclePrices as $cycle => $amount) {
+            if (is_numeric($amount) && (float) $amount === 0.0) {
+                $explicitZeroPrices[$cycle] = '0.00';
+            }
+        }
+
+        // 选配可在某个周期明确免费，其余周期仍沿用已有回填规则。
+        $directPricing = $this->normalizePricing($cyclePrices);
         if ($directPricing !== []) {
-            return $directPricing;
+            return array_replace($directPricing, $explicitZeroPrices);
         }
 
         $monthlyBasePrice = $this->resolveMonthlyBaseAmount(
@@ -2276,7 +2285,7 @@ class ProductSyncService
         );
 
         if ($monthlyBasePrice === null) {
-            return [];
+            return $explicitZeroPrices;
         }
 
         $normalized = [];
@@ -2284,7 +2293,7 @@ class ProductSyncService
             $normalized[$cycle] = number_format($monthlyBasePrice * $months, 2, '.', '');
         }
 
-        return $normalized;
+        return array_replace($normalized, $explicitZeroPrices);
     }
 
     private function normalizeImportedPricingKeys(array $pricingData): array
