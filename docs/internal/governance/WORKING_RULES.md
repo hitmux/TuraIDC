@@ -30,10 +30,11 @@
 - 文档改动运行 `pnpm run docs:check`；必要时运行 `pnpm run docs:freshness`。
 - 后端改动运行受影响的 `php artisan test`；前端按受影响应用运行 `pnpm run build`，重构按各应用规范补充 `verify:refactor`。
 - 每个子任务完成必要验证并给出改动与验证摘要后，可直接独立提交，无需用户确认；提交格式为 `Fix:中文描述`、`Feat:中文描述` 或 `Refactor:中文描述`。
+- 所有改动均通过 `caokai674/TuraIDC` 的同仓 PR 交付，详见 [主仓库 PR 与安全补丁交付](../../../AGENTS.md#主仓库-pr-与安全补丁交付)。
 
 ## 5. 生产部署
 
-改动推送到 `origin/main` 之后必须完成生产增量部署才算交付；只推代码不部署视为未完成。
+PR 合并到主仓库 `main` 后必须完成生产增量部署才算交付。
 
 - 生产机为宝塔面板 + 独立站点目录 `/www/wwwroot/TuraIDC`，站点域名：`idc.25y.cn`（官网）、`admin.25y.cn`（管理端）、`dash.25y.cn`（控制台）、`api.25y.cn`（API）。nginx 各站点的 root 分别指向对应前端应用的 `dist`。
 - 执行 PHP 命令必须显式用面板内的版本路径（`/www/server/php/83/bin/php`）：系统默认 `php` 指向另一个版本，会加载到不存在的扩展目录并刷启动告警。
