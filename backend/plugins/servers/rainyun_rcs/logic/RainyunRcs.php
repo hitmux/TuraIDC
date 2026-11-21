@@ -10,6 +10,7 @@ use App\Models\Order;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
 use App\Services\Upstream\Contracts\ProvidesBrowserConsole;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
@@ -27,6 +28,7 @@ use App\Services\Upstream\Contracts\ProvidesStatusSync;
 use App\Services\Upstream\Contracts\ProvidesSupplierBalance;
 use App\Services\Upstream\Contracts\ProvidesSupplierFormSchema;
 use App\Services\Upstream\Contracts\UpstreamDriver;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 use TuraIDC\Plugins\Servers\RainyunRcs\Lib\RainyunActions;
 use TuraIDC\Plugins\Servers\RainyunRcs\Lib\RainyunApiException;
 use TuraIDC\Plugins\Servers\RainyunRcs\Lib\RainyunBinding;
@@ -38,7 +40,7 @@ use TuraIDC\Plugins\Servers\RainyunRcs\Lib\RainyunPanel;
 use TuraIDC\Plugins\Servers\RainyunRcs\Lib\RainyunPurchases;
 use TuraIDC\Plugins\Servers\RainyunRcs\Lib\RainyunValues;
 
-class RainyunRcs implements ProvidesBatchStatusSync, ProvidesBrowserConsole, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsolePurchaseFulfillment, ProvidesConsoleRuntime, ProvidesHostTermination, ProvidesInvoiceRenewal, ProvidesLocalConsoleActions, ProvidesOrderProvisioning, ProvidesReinstallTimeout, ProvidesRenewableCycleFiltering, ProvidesStatusSync, ProvidesSupplierBalance, ProvidesSupplierFormSchema, UpstreamDriver
+class RainyunRcs implements ProvidesBatchStatusSync, ProvidesBoundedCustomModulePage, ProvidesBrowserConsole, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsolePurchaseFulfillment, ProvidesConsoleRuntime, ProvidesHostTermination, ProvidesInvoiceRenewal, ProvidesLocalConsoleActions, ProvidesOrderProvisioning, ProvidesReinstallTimeout, ProvidesRenewableCycleFiltering, ProvidesStatusSync, ProvidesSupplierBalance, ProvidesSupplierFormSchema, UpstreamDriver
 {
     public const CAPABILITIES = [ProvidesConsoleCatalog::class, ProvidesConsoleRuntime::class, ProvidesConsoleAccess::class,
         ProvidesBrowserConsole::class, ProvidesProvisioning::class, ProvidesOrderProvisioning::class, ProvidesRenewal::class,
@@ -310,6 +312,27 @@ class RainyunRcs implements ProvidesBatchStatusSync, ProvidesBrowserConsole, Pro
     public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, ?string $jwt = null, string $apiUrl = ''): string
     {
         return (new RainyunPanel)->render($this->client->detail($supplier, $hostId), $moduleKey, $apiUrl ?: $this->getCustomModuleActionEndpoint($supplier, $hostId));
+    }
+
+    public function fetchCustomModulePageWithin(
+        Supplier $supplier,
+        int $hostId,
+        string $moduleKey,
+        string $jwt,
+        UpstreamRequestDeadline $deadline,
+        bool $fallback = false,
+    ): string {
+        $remaining = $deadline->remainingMilliseconds() / 1000;
+        if ($fallback || $remaining <= 0) {
+            return '';
+        }
+
+        $detail = $this->client->detail($supplier, $hostId, $remaining);
+        if (($detail['Data']['MainIPv4'] ?? '') !== '-') {
+            return '';
+        }
+
+        return (new RainyunPanel)->render($detail, $moduleKey, $this->getCustomModuleActionEndpoint($supplier, $hostId));
     }
 
     public function getCustomModuleActionEndpoint(Supplier $supplier, int $hostId): string

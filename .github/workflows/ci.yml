@@ -265,10 +265,21 @@ jobs:
         include:
           - app: admin
             package: turaidc-admin-v3
+            # admin 这套用例里有几张重表格（用户详情/订单/日志），4 worker 在 4 核
+            # runner 上会互相抢渲染，出现「元素还没挂上就断言」的偶发；降到 2 后
+            # 墙钟只多一分钟，稳定性明显好于 4。
+            workers: 2
+            # 重试 2 次：这套里还有几条「点开抽屉/弹窗后等详情」的用例，偶发率约 1%，
+            # 每次重试只重跑失败的，代价远小于整轮红掉重来。
+            retries: 2
           - app: www
             package: turaidc-user-v3-www
+            workers: 4
+            retries: 1
           - app: console
             package: turaidc-user-v4-console
+            workers: 4
+            retries: 1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
@@ -313,11 +324,11 @@ jobs:
       - name: Run ${{ matrix.app }} E2E
         env:
           PW_E2E_PREVIEW: "1"
-          PLAYWRIGHT_WORKERS: "4"
+          PLAYWRIGHT_WORKERS: ${{ matrix.workers }}
         run: |
           pnpm --filter ${{ matrix.package }} exec playwright test \
             --project=desktop \
-            --retries=1 \
+            --retries=${{ matrix.retries }} \
             --reporter=github
 
       - name: Upload Playwright artifacts

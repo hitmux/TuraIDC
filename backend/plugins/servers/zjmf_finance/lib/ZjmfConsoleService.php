@@ -6,6 +6,7 @@ namespace TuraIDC\Plugins\Servers\ZjmfFinance\Lib;
 
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 
 final class ZjmfConsoleService
 {
@@ -159,8 +160,9 @@ final class ZjmfConsoleService
         string $moduleKey,
         ?string $jwt = null,
         string $apiUrl = '',
+        ?UpstreamRequestDeadline $deadline = null,
     ): string {
-        $resolvedJwt = $this->resolveJwt($supplier, $jwt);
+        $resolvedJwt = $deadline === null ? $this->resolveJwt($supplier, $jwt) : (string) $jwt;
 
         // 走魔方财务 API 协议端点（home/provision/postClientAreaContent）：
         // 入参 post.id = 上游主机 id、post.key = 自定义 tab 标识、post.now_jwt = API JWT、
@@ -176,19 +178,47 @@ final class ZjmfConsoleService
             $payloadData['api_url'] = trim($apiUrl);
         }
 
-        $response = $this->transport->post(
-            $supplier,
-            '/zjmf_api/provision/custom/content',
-            $payloadData,
-            $resolvedJwt,
-            self::FORM_HEADERS,
-            ['jwt' => $resolvedJwt],
-        );
+        $uri = '/zjmf_api/provision/custom/content';
+        $query = ['jwt' => $resolvedJwt];
+        if ($deadline === null) {
+            $response = $this->transport->post($supplier, $uri, $payloadData, $resolvedJwt, self::FORM_HEADERS, $query);
+        } else {
+            $boundedResponse = $this->transport->requestWithin($supplier, 'POST', $uri, $resolvedJwt, $deadline, $payloadData, self::FORM_HEADERS, $query);
+            $response = $boundedResponse->successful() ? $boundedResponse->json() : null;
+        }
+
+        if (! is_array($response)) {
+            return '';
+        }
 
         $payload = is_array($response['data'] ?? null) ? $response['data'] : $response;
         $html = $payload['html'] ?? null;
 
         return is_string($html) ? $this->normalizeModulePageBody($html) : '';
+    }
+
+    public function fetchCustomModulePageWithin(
+        Supplier $supplier,
+        int $hostId,
+        string $moduleKey,
+        string $jwt,
+        UpstreamRequestDeadline $deadline,
+        bool $fallback,
+    ): string {
+        if (! $fallback) {
+            return $this->fetchCustomModulePage($supplier, $hostId, $moduleKey, $jwt, deadline: $deadline);
+        }
+
+        $response = $this->transport->requestWithin(
+            $supplier,
+            'GET',
+            "/v1/hosts/{$hostId}/module/custom",
+            $jwt,
+            $deadline,
+            query: ['key' => $moduleKey],
+        );
+
+        return $response->successful() ? $response->body() : '';
     }
 
     /**

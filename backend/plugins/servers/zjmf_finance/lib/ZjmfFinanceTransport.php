@@ -8,8 +8,10 @@ use App\Exceptions\BusinessException;
 use App\Exceptions\UpstreamStockShortageException;
 use App\Models\Supplier;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 use App\Services\Upstream\Support\WebSessionCookieParser;
 use GuzzleHttp\Handler\CurlHandler;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -676,6 +678,25 @@ final class ZjmfFinanceTransport
         }
 
         $this->authManager->forgetIfUnauthorizedResponse($supplier, 0, $response, $resolvedJwt);
+
+        return $response;
+    }
+
+    public function requestWithin(
+        Supplier $supplier,
+        string $method,
+        string $uri,
+        string $jwt,
+        UpstreamRequestDeadline $deadline,
+        array $payload = [],
+        array $headers = [],
+        array $query = [],
+    ): Response {
+        $response = $this->transport->requestWithin(
+            $supplier, $method, $uri, $jwt, $deadline, $payload, $this->withBearerAuthorization($jwt, $headers), $query,
+        );
+        $body = $response->json();
+        $this->authManager->forgetIfUnauthorizedResponse($supplier, $response->status(), is_array($body) ? $body : [], $jwt);
 
         return $response;
     }

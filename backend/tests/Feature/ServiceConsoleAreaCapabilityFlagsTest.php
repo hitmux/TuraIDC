@@ -4,13 +4,18 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Jobs\RefreshNatCapabilityJob;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\ClientServiceConsole\NatModulePageReader;
 use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServiceConsoleAssetService;
 use App\Services\ClientServiceConsole\ServiceDetailService;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Queue;
 use ReflectionClass;
 use Tests\TestCase;
 
@@ -90,10 +95,54 @@ class ServiceConsoleAreaCapabilityFlagsTest extends TestCase
         $this->assertFalse($payload['iso_supported']);
     }
 
+    public function test_slow_nat_probe_uses_one_budget_and_queues_recovery(): void
+    {
+        config(['queue.default' => 'database']);
+        Queue::fake();
+        $runtime = $this->createMock(ProvidesBoundedCustomModulePage::class);
+        $runtime->expects($this->once())->method('fetchCustomModulePageWithin')
+            ->willReturnCallback(function (Supplier $supplier, int $hostId, string $key, string $jwt, UpstreamRequestDeadline $deadline): string {
+                $remaining = $deadline->remainingMilliseconds();
+                $this->assertGreaterThan(0, $remaining);
+                $this->assertLessThanOrEqual(2000, $remaining);
+                usleep(($remaining + 5) * 1000);
+
+                return '';
+            });
+
+        $started = hrtime(true);
+        $this->assertFalse($this->capabilitiesWith($runtime)['nat_supported']);
+        $this->assertLessThan(3000, (hrtime(true) - $started) / 1_000_000);
+        Queue::assertPushed(RefreshNatCapabilityJob::class, 1);
+        Queue::assertPushed(RefreshNatCapabilityJob::class, fn (RefreshNatCapabilityJob $job) => $job->uniqueId() === '11:77');
+    }
+
+    public function test_concurrent_capability_probe_for_same_host_returns_without_starting_another_probe(): void
+    {
+        config(['queue.default' => 'database']);
+        Queue::fake();
+        $lock = NatModulePageReader::lock(11, 77);
+        $this->assertTrue($lock->get());
+
+        $runtime = $this->createMock(ProvidesBoundedCustomModulePage::class);
+        // 仅在锁释放后获取一次页面。调用端通过同一供应商实例键竞争。
+        $runtime->expects($this->once())->method('fetchCustomModulePageWithin')->willReturn('<section>NAT</section>');
+        try {
+            $this->assertFalse($this->capabilitiesWith($runtime)['nat_supported']);
+            Queue::assertNothingPushed();
+        } finally {
+            $lock->release();
+        }
+
+        // 缓存中的能力响应仍保留短 TTL，用另一次独立的本地服务查询同一上游主机。
+        $this->assertTrue($this->capabilitiesWith($runtime, serviceId: 3459)['nat_supported']);
+        Queue::assertNothingPushed();
+    }
+
     /**
      * @return array<string, mixed>
      */
-    private function capabilitiesWith(object $runtime, bool $throwOnModules = false): array
+    private function capabilitiesWith(object $runtime, bool $throwOnModules = false, int $serviceId = 3458): array
     {
         $detailService = $this->getMockBuilder(ServiceDetailService::class)
             ->disableOriginalConstructor()
@@ -101,7 +150,7 @@ class ServiceConsoleAreaCapabilityFlagsTest extends TestCase
             ->getMock();
 
         $service = (new ReflectionClass(Service::class))->newInstanceWithoutConstructor();
-        $service->id = 3458;
+        $service->id = $serviceId;
         $service->user_id = 2041;
 
         $user = (new ReflectionClass(User::class))->newInstanceWithoutConstructor();
@@ -121,6 +170,6 @@ class ServiceConsoleAreaCapabilityFlagsTest extends TestCase
         }
 
         return (new ServiceConsoleAreaService($detailService, new ServiceConsoleAssetService))
-            ->capabilitiesForUser($user, 3458);
+            ->capabilitiesForUser($user, $serviceId);
     }
 }

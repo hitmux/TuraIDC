@@ -9,6 +9,7 @@ use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\System\OperationLogService;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -22,7 +23,22 @@ class ServiceNatService
 {
     private const NAT_ACL_CONTEXT_CACHE_TTL_SECONDS = 120;
 
-    private const CUSTOM_MODULE_CONTENT_UNAVAILABLE_TTL_SECONDS = 600;
+    private const CUSTOM_MODULE_CONTENT_UNAVAILABLE_TTL_SECONDS = 60;
+
+    private const CUSTOM_MODULE_FETCH_ATTEMPTS = 6;
+
+    private const CUSTOM_MODULE_FETCH_RETRY_DELAY_MS = 250;
+
+    private const CUSTOM_MODULE_FETCH_RETRY_DELAY_MS_WHEN_UNAVAILABLE = 500;
+
+    private const NAT_CONTEXT_PAGE_BUDGET_MS = 3000;
+
+    /** 部分供应商返回 HTTP 200 的占位错误页。 */
+    private const MODULE_PAGE_PLACEHOLDER_MARKERS = [
+        '抱歉找不到页面',
+        '<title>404</title>',
+        'maintain-box',
+    ];
 
     private const NAT_ACL_MODULE_KEYWORDS = ['nat_acl', 'natacl', 'nat转发', 'nat 转发', '端口转发', '端口映射', '端口转发规则'];
 
@@ -228,38 +244,77 @@ class ServiceNatService
             return [$runtime, $supplier, $hostId, '', $cached];
         }
 
+        throw_if(! $runtime instanceof ProvidesBoundedCustomModulePage, new BusinessException('当前主机未开放 NAT 转发模块', 42200));
+
         $jwt = $runtime->login($supplier);
-        $modules = $this->detailService->fetchSupportedModules($supplier, $hostId, $jwt);
+
+        // 模块列表本身也会抖（/host/header 会间歇性返回只剩「安全组」甚至直接报错）。
+        // 拿不到列表不该让面板整个失败：退化成空列表，后面靠探模块页面定夺。
+        try {
+            $modules = $this->detailService->fetchSupportedModules($supplier, $hostId, $jwt);
+        } catch (\Throwable $exception) {
+            $modules = [];
+
+            Log::warning('[端口转发] 读取上游模块列表失败，改为直接探测 NAT 模块页面', [
+                'service_id' => (int) $service->id,
+                'host_id' => $hostId,
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+            ]);
+        }
+
         $module = collect($modules)->first(fn ($item) => is_array($item) && $this->isNatAclModule($item));
 
-        throw_if(! is_array($module), new BusinessException('当前主机未开放 NAT 转发模块', 42200));
+        // 模块列表可能漏报 NAT，缺失时以默认模块名探测页面。
+        $moduleKey = is_array($module) ? (trim((string) ($module['function'] ?? '')) ?: 'nat_acl') : 'nat_acl';
+        $moduleName = is_array($module) ? (trim((string) ($module['name'] ?? '')) ?: 'NAT 转发') : 'NAT 转发';
 
-        $moduleKey = trim((string) ($module['function'] ?? '')) ?: 'nat_acl';
-        $moduleName = trim((string) ($module['name'] ?? '')) ?: 'NAT 转发';
-        $html = is_callable([$runtime, 'fetchCustomModulePage'])
-            ? $runtime->fetchCustomModulePage($supplier, $hostId, $moduleKey, $jwt)
-            : $this->fetchCustomModulePage($runtime, $supplier, $hostId, $jwt, $moduleKey);
         // 动作地址优先取本系统同源路由（供应商根地址 + 本系统主机 ID）：
         // 面板片段里的 url 可能是中间层再上游的绝对地址，既跨域也带对方主机 ID，不能直接回发。
         $actionEndpoint = is_callable([$runtime, 'getCustomModuleActionEndpoint'])
             ? $runtime->getCustomModuleActionEndpoint($supplier, $hostId)
             : null;
-        $page = $this->parseNatAclPage($html, $actionEndpoint);
 
-        throw_if(trim((string) ($page['endpoint'] ?? '')) === '', new BusinessException('未解析到 NAT 转发请求地址', 50000));
+        $lock = NatModulePageReader::lock((int) $supplier->id, $hostId);
+        throw_if(! $lock->get(), new BusinessException('NAT 转发面板正在更新，请稍后重试', 50000));
 
-        $context = [
-            'module_key' => $moduleKey,
-            'module_name' => $moduleName,
-            'endpoint' => (string) ($page['endpoint'] ?? ''),
-            'protocols' => is_array($page['protocols'] ?? null) ? $page['protocols'] : [],
-            'can_create' => (bool) ($page['can_create'] ?? false),
-            'list' => is_array($page['list'] ?? null) ? $page['list'] : [],
-        ];
+        try {
+            $cached = ! $fresh ? Cache::get($cacheKey) : null;
+            if (is_array($cached)) {
+                return [$runtime, $supplier, $hostId, '', $cached];
+            }
 
-        Cache::put($cacheKey, $context, now()->addSeconds(self::NAT_ACL_CONTEXT_CACHE_TTL_SECONDS));
+            // 空页、残缺片段和备用端点共用一次预算。
+            $page = NatModulePageReader::read(
+                $runtime, $supplier, $hostId, $jwt, $moduleKey,
+                function (string $html) use ($actionEndpoint): ?array {
+                    $page = $this->parseNatAclPage($html, $actionEndpoint);
 
-        return [$runtime, $supplier, $hostId, $jwt, $context];
+                    return $page['protocols'] !== [] || $page['list'] !== [] ? $page : null;
+                },
+                self::NAT_CONTEXT_PAGE_BUDGET_MS,
+                attempts: self::CUSTOM_MODULE_FETCH_ATTEMPTS + 1,
+                usableAttempts: 3,
+                tryFallback: true,
+            );
+
+            throw_if($page === null, new BusinessException('读取 NAT 转发面板失败，请稍后重试', 50000));
+            throw_if(trim((string) ($page['endpoint'] ?? '')) === '', new BusinessException('未解析到 NAT 转发请求地址', 50000));
+
+            $context = [
+                'module_key' => $moduleKey,
+                'module_name' => $moduleName,
+                'endpoint' => (string) $page['endpoint'],
+                'protocols' => $page['protocols'],
+                'can_create' => $page['can_create'],
+                'list' => $page['list'],
+            ];
+
+            Cache::put($cacheKey, $context, now()->addSeconds(self::NAT_ACL_CONTEXT_CACHE_TTL_SECONDS));
+
+            return [$runtime, $supplier, $hostId, $jwt, $context];
+        } finally {
+            $lock->release();
+        }
     }
 
     /**
@@ -550,15 +605,21 @@ class ServiceNatService
         return preg_replace('/\s+/u', '', mb_strtolower(trim($value), 'UTF-8')) ?? '';
     }
 
-    /**
-     * 读取实例自定义模块页面 HTML，供 NAT / 安全组等模块复用。
-     */
+    /** 空响应和占位错误页都需要重试，NAT 和安全组共用。 */
+    /** 安全组的旧版文本适配。NAT 取页统一由 NatModulePageReader 限时。 */
     public function fetchCustomModulePage(object $runtime, Supplier $supplier, int $hostId, string $jwt, string $moduleKey): string
     {
         $html = '';
         $contentUnavailableCacheKey = $this->buildCustomModuleContentUnavailableCacheKey($supplier->id, $hostId, $moduleKey);
 
-        if (! Cache::get($contentUnavailableCacheKey)) {
+        $attempts = self::CUSTOM_MODULE_FETCH_ATTEMPTS;
+
+        // 短期失败标记只延长重试间隔。
+        $retryDelayMs = Cache::get($contentUnavailableCacheKey)
+            ? self::CUSTOM_MODULE_FETCH_RETRY_DELAY_MS_WHEN_UNAVAILABLE
+            : self::CUSTOM_MODULE_FETCH_RETRY_DELAY_MS;
+
+        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
             try {
                 // 走上游 API 协议端点取自定义面板 HTML（魔方财务用 API JWT 鉴权）；
                 // 客户区路由 GET /provision/custom/content 只认客户区登录会话。
@@ -574,24 +635,65 @@ class ServiceNatService
                 $html = '';
             }
 
-            if (trim($html) === '') {
-                Cache::put($contentUnavailableCacheKey, true, now()->addSeconds(self::CUSTOM_MODULE_CONTENT_UNAVAILABLE_TTL_SECONDS));
+            if (self::isUsableModulePage($html)) {
+                // 拿到内容就撤掉「不可用」标记，避免上一次抖动残留继续压低后续重试预算
+                Cache::forget($contentUnavailableCacheKey);
+
+                break;
+            }
+
+            if ($attempt < $attempts) {
+                usleep($retryDelayMs * 1000);
             }
         }
 
-        if (trim($html) === '') {
-            $moduleResponse = $runtime->getText(
-                $supplier,
-                "/v1/hosts/{$hostId}/module/custom",
-                $jwt,
-                ['key' => $moduleKey]
-            );
-            $html = $this->normalizeModulePageBody($moduleResponse);
+        if (! self::isUsableModulePage($html)) {
+            Cache::put($contentUnavailableCacheKey, true, now()->addSeconds(self::CUSTOM_MODULE_CONTENT_UNAVAILABLE_TTL_SECONDS));
         }
 
-        throw_if(trim($html) === '', new BusinessException('自定义模块页面为空', 50000));
+        if (! self::isUsableModulePage($html)) {
+            // 另一套上游（魔方云 v1）的模块内容端点，魔方财务没有这个路由。
+            // 它失败时同样会回 404 模板页，所以必须用同一套可用性判定，不能只看非空。
+            try {
+                $html = $this->normalizeModulePageBody((string) $runtime->getText(
+                    $supplier,
+                    "/v1/hosts/{$hostId}/module/custom",
+                    $jwt,
+                    ['key' => $moduleKey]
+                ));
+            } catch (\Throwable) {
+                $html = '';
+            }
+
+            // 兜底源拿到内容同样要撤标记，否则标记会一直压低后续请求的重试预算
+            if (self::isUsableModulePage($html)) {
+                Cache::forget($contentUnavailableCacheKey);
+            }
+        }
+
+        throw_if(! self::isUsableModulePage($html), new BusinessException('自定义模块页面为空', 50000));
 
         return $html;
+    }
+
+    /**
+     * 判断一段上游响应是不是「真页面」。
+     *
+     * 抽成公开静态纯函数：它是「面板能不能用」的唯一判据，必须能脱离网络单测。
+     */
+    public static function isUsableModulePage(string $html): bool
+    {
+        if (trim($html) === '') {
+            return false;
+        }
+
+        foreach (self::MODULE_PAGE_PLACEHOLDER_MARKERS as $marker) {
+            if (str_contains($html, $marker)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function normalizeModulePageBody(string $body): string

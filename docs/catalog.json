@@ -454,6 +454,12 @@
       "review_by": "2026-09-30"
     },
     {
+      "path": "internal/execution-plans/active/pr3-checkout-nat-regressions-2026-11-21.md",
+      "status": "active",
+      "summary": "修复有效规格范围校验及 NAT 探测预算与去重。",
+      "review_by": "2026-12-21"
+    },
+    {
       "path": "internal/execution-plans/active/product-cart-display-mode-and-description-2026-10-15.md",
       "status": "active",
       "summary": "购物车列表式 / 卡片式切换与商品描述：描述复用规格维度识别自动生成，管理端双模式编辑。",
@@ -518,6 +524,11 @@
       "status": "active",
       "summary": "工单上游转发事件日志、管理端状态展示与自动转发未触发原因排查。",
       "review_by": "2026-12-13"
+    },
+    {
+      "path": "internal/execution-plans/active/upstream-fixes-2026-11-21.md",
+      "status": "active",
+      "summary": "同步并验证控制台、开通主机名、计费、商品配置和 E2E 修复。"
     },
     {
       "path": "internal/execution-plans/active/zjmf-upstream-integration-2026-09-15.md",

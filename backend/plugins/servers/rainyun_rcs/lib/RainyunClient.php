@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Http;
 
 final class RainyunClient
 {
-    public function request(Supplier $supplier, string $method, string $path, array $payload = [], array $query = [], int $timeout = 30): mixed
+    public function request(Supplier $supplier, string $method, string $path, array $payload = [], array $query = [], int|float $timeout = 30): mixed
     {
         $method = strtoupper($method);
         $key = trim((string) $supplier->api_key);
@@ -53,7 +53,7 @@ final class RainyunClient
         return $body['data'] ?? null;
     }
 
-    public function detail(Supplier $supplier, int $hostId, int $timeout = 30): array
+    public function detail(Supplier $supplier, int $hostId, int|float $timeout = 30): array
     {
         $data = $this->request($supplier, 'GET', $this->hostPath($hostId), timeout: $timeout);
         throw_if(! is_array($data) || ! is_array($data['Data'] ?? null), new RainyunApiException('实例详情格式不正确'));
