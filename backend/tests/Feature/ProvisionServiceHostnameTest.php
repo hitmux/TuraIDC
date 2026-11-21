@@ -27,6 +27,7 @@ use ArrayObject;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class ProvisionServiceHostnameTest extends TestCase
@@ -129,7 +130,8 @@ class ProvisionServiceHostnameTest extends TestCase
         $rule = $this->invokeResolveUpstreamProvisionHostnameRule($service, $order);
 
         $this->assertSame('ser', $rule['prefix'] ?? null);
-        $this->assertSame(15, $rule['length'] ?? null);
+        // len_num 是「前缀 + 主机名」的总位数：12 就是总长 12，不是随机位 12
+        $this->assertSame(12, $rule['length'] ?? null);
         $this->assertSame('0123456789', $rule['pool'] ?? null);
     }
 
@@ -173,7 +175,8 @@ class ProvisionServiceHostnameTest extends TestCase
         $hostname = $this->invokeResolveProvisionHostname($service, $order);
 
         $this->assertStringStartsWith('ser', $hostname);
-        $this->assertSame(15, mb_strlen($hostname));
+        // 上游 len_num=12 是总位数，前缀 3 位 + 随机 9 位 = 12
+        $this->assertSame(12, mb_strlen($hostname));
         $this->assertNotSame('snapshot-host', $hostname);
         $this->assertSame($hostname, (string) (($order->config_snapshot ?? [])['hostname'] ?? ''));
     }
@@ -413,7 +416,9 @@ class ProvisionServiceHostnameTest extends TestCase
     }
 
     #[Test]
-    public function it_enforces_system_hostname_rule_even_when_product_rule_uses_fixed_hostname(): void
+    #[TestWith(['enforce'])]
+    #[TestWith(['unify_prefix'])]
+    public function it_enforces_system_hostname_rule_even_when_product_rule_uses_fixed_hostname(string $setting): void
     {
         $service = new ProvisionService(
             $this->makeProviderResolver(new class extends HostingPanelApiTransport
@@ -435,12 +440,14 @@ class ProvisionServiceHostnameTest extends TestCase
                     return ['data' => ['first_group' => []]];
                 }
             }),
-            new class extends SettingService
+            new class($setting) extends SettingService
             {
+                public function __construct(private readonly string $setting) {}
+
                 public function getProvisionHostnameConfig(): array
                 {
                     return [
-                        'enforce' => true,
+                        $this->setting => true,
                         'prefix' => 'sys',
                         'length' => 12,
                         'pool' => '0123456789',

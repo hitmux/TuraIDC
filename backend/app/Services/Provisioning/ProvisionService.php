@@ -1208,10 +1208,11 @@ class ProvisionService
         $productHostnameRule = ProductProvisionHostname::fromPurchaseRequires(
             is_array($order->product?->purchase_requires ?? null) ? $order->product->purchase_requires : []
         );
-        $upstreamHostnameRule = $this->resolveUpstreamProvisionHostnameRule($order);
+        $unifyPrefix = (bool) ($hostnameConfig['unify_prefix'] ?? false);
+        $upstreamHostnameRule = $unifyPrefix ? [] : $this->resolveUpstreamProvisionHostnameRule($order);
         $snapshotHostname = $this->settingService->normalizeHostname((string) ($configSnapshot['hostname'] ?? ''));
         $hostnameMode = (string) ($productHostnameRule['mode'] ?? ProductProvisionHostname::MODE_SYSTEM);
-        $enforceSystemRule = (bool) ($hostnameConfig['enforce'] ?? false);
+        $enforceSystemRule = $unifyPrefix || (bool) ($hostnameConfig['enforce'] ?? false);
         $hostname = $enforceSystemRule
             ? $this->generateProvisionHostname(
                 $order,
@@ -1247,6 +1248,12 @@ class ProvisionService
                 ProductProvisionHostname::buildGenerationRule($hostnameConfig)
             );
         }
+
+        // 固定或沿用订单主机名时也遵守供应商兼容上限。
+        $hostname = ProductProvisionHostname::clamp(
+            $hostname,
+            (int) ($hostnameConfig['max_length'] ?? ProductProvisionHostname::DEFAULT_MAX_LENGTH)
+        );
 
         if (($configSnapshot['hostname'] ?? '') !== $hostname) {
             $configSnapshot['hostname'] = $hostname;
@@ -1468,7 +1475,7 @@ class ProvisionService
 
         return [
             'prefix' => $prefix,
-            'length' => max(4, min(63, $length)),
+            'length' => max(ProductProvisionHostname::MIN_LENGTH, min(ProductProvisionHostname::MAX_LENGTH_CEILING, $length)),
             'pool' => $pool !== '' ? $pool : '0123456789',
         ];
     }
@@ -1488,6 +1495,7 @@ class ProvisionService
         return is_array($decoded) ? $decoded : [];
     }
 
+    /** 供应商的 len_num 已包含前缀长度。 */
     private function resolveUpstreamProvisionHostnameLength(
         array $hostRule,
         array $hostRuleRule,
@@ -1507,8 +1515,9 @@ class ProvisionService
             $hostRuleRule['length'] ?? null,
         ]);
 
+        // len_num 已是总位数：直接取它，不再叠加前缀长度。
         if ($ruleLength > 0) {
-            $length = max($length, $ruleLength + mb_strlen($prefix));
+            $length = max($length, $ruleLength);
         }
 
         if ($sampleHostname !== '') {
@@ -1551,8 +1560,11 @@ class ProvisionService
     private function generateProvisionHostname(Order $order, array $config): string
     {
         $prefix = (string) ($config['prefix'] ?? 'srv');
+        $maxLength = (int) ($config['max_length'] ?? ProductProvisionHostname::DEFAULT_MAX_LENGTH);
         $length = max((int) ($config['length'] ?? 12), mb_strlen($prefix));
         $pool = (string) ($config['pool'] ?? '0123456789');
+        // 前缀 + 随机位的总长度必须收在上限内，否则前缀越长越多，最终越界。
+        $length = min($length, max($maxLength, mb_strlen($prefix)));
         $randomLength = max($length - mb_strlen($prefix), 0);
 
         if ($randomLength === 0) {

@@ -520,6 +520,11 @@
       "review_by": "2026-12-13"
     },
     {
+      "path": "internal/execution-plans/active/upstream-fixes-2026-11-21.md",
+      "status": "active",
+      "summary": "同步并验证控制台、开通主机名、计费、商品配置和 E2E 修复。"
+    },
+    {
       "path": "internal/execution-plans/active/zjmf-upstream-integration-2026-09-15.md",
       "status": "active",
       "summary": "上游 API 自助凭据入口、provision/default 全 func 分发、ZJMF 协议固定 200 兜底与剩余缺口清单。",

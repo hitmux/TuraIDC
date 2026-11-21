@@ -473,10 +473,11 @@ class ServiceVncService
             parse_str($queryStr, $queryParams);
         }
 
-        // 情形一：含 base64 WSS（ZJMF/美得云格式）
-        $encodedWssUrl = trim((string) ($queryParams['url'] ?? ''));
-        if ($encodedWssUrl !== '') {
-            $wssUrl = base64_decode($encodedWssUrl, true);
+        // 上游的 base64 参数可能直接拼入查询串，或额外进行一层 URL 编码。
+        $encodedWssUrl = $queryParams['url'] ?? null;
+        if (is_string($encodedWssUrl) && $encodedWssUrl !== '') {
+            // parse_str 把未转义的 + 当成空格，先还原再解析 base64。
+            $wssUrl = base64_decode(rawurldecode(str_replace(' ', '+', $encodedWssUrl)), true);
             if ($wssUrl !== false && preg_match('#^wss?://#i', trim($wssUrl))) {
                 return $this->parseWssUrlToParams(trim($wssUrl), $queryParams);
             }

@@ -41,7 +41,17 @@ class ServiceConsoleAreaService
 
     private const CAPABILITIES_CACHE_TTL_SECONDS = 300;
 
+    private const CAPABILITIES_CACHE_TTL_SECONDS_WITHOUT_NAT = 20;
+
     private const RAW_CONTENT_CACHE_TTL_SECONDS = 30;
+
+    private const NAT_CAPABILITY_MEMORY_TTL_SECONDS = 21600;
+
+    private const NAT_PROBE_MISS_TTL_SECONDS = 60;
+
+    private const NAT_PROBE_ATTEMPTS = 8;
+
+    private const NAT_PROBE_RETRY_DELAY_MS = 120;
 
     private const NAT_MODULE_KEYWORDS = [
         'nat_acl', 'natacl', 'nat转发', 'nat 转发', '端口转发', '端口映射', '端口转发规则',
@@ -142,8 +152,16 @@ class ServiceConsoleAreaService
             $capabilities['fetchable'] = is_callable([$runtime, 'fetchCustomModulePage']);
             $capabilities['snapshot_supported'] = $snapshotSupported;
             $capabilities['iso_supported'] = $isoSupported;
+            $capabilities = $this->applyNatCapabilityMemory($runtime, $supplier, $hostId, $jwt, $capabilities);
 
-            Cache::put($cacheKey, $capabilities, now()->addSeconds(self::CAPABILITIES_CACHE_TTL_SECONDS));
+            // nat_supported 为 false 时不能跟着缓存 300 秒：上游抖动会让这一轮探不到，
+            // 一旦被缓存，客户在接下来 5 分钟里刷新多少次都看不到端口转发 tab，
+            // 重试逻辑等于白做。这种「疑似缺能力」的结果只留很短一段时间，让下一次刷新重试。
+            $ttl = ($capabilities['nat_supported'] ?? false) === true
+                ? self::CAPABILITIES_CACHE_TTL_SECONDS
+                : self::CAPABILITIES_CACHE_TTL_SECONDS_WITHOUT_NAT;
+
+            Cache::put($cacheKey, $capabilities, now()->addSeconds($ttl));
 
             return $this->withPreloadPolicy($capabilities);
         } catch (\Throwable $exception) {
@@ -608,26 +626,14 @@ class ServiceConsoleAreaService
                 continue;
             }
 
-            // header 数据没有 type 字段，按空传即可让关键字生效（matchesNatModule 允许空 type）
-            $isNatModule = $this->matchesNatModule($key, $name, '');
+            // NAT 优先分流，避免被安全组的 acl 关键字匹配。
+            if ($this->matchesNatModule($key, $name, '')) {
+                $capabilities['nat_supported'] = true;
 
-            // NAT 转发：内置「端口转发」tab 已经承载（nat_supported）时，header 这一项
-            // 就是第二个入口。
-            //
-            // 这里必须以 nat_supported 为前提，不能只看关键字：nat_supported 为 false 说明
-            // supported_modules 里根本没有 NAT 模块，header 这一项就是唯一入口，跳掉会让
-            // NAT 功能整个消失。
-            if ($isNatModule && ($capabilities['nat_supported'] ?? false) === true) {
                 continue;
             }
 
-            // 安全组：由内置「安全组」tab 承载（BUILTIN_TABS_ORDER 固定下发），口径与
-            // deriveModuleCapabilities 一致 —— 那里是无条件跳过的，这里跟着无条件跳过。
-            //
-            // 必须排除 NAT 模块：安全组关键字表里有 'acl'，会连 nat_acl 一起吃掉。
-            // deriveModuleCapabilities 里 NAT 分流排在安全组分流之前正是为了避开这一点，
-            // 这里保持同样的顺序语义，否则 nat_supported 为 false 时 NAT 区域会被误杀。
-            if (! $isNatModule && $this->matchesSecurityGroupModule($key, $name)) {
+            if ($this->matchesSecurityGroupModule($key, $name)) {
                 continue;
             }
 
@@ -639,6 +645,107 @@ class ServiceConsoleAreaService
         }
 
         return $capabilities;
+    }
+
+    /**
+     * 保留最近确认的 NAT 能力。冷启动可探测模块页，探测失败只保留短期标记。
+     *
+     * @param  array<string, mixed>  $capabilities
+     * @return array<string, mixed>
+     */
+    private function applyNatCapabilityMemory(
+        object $runtime,
+        Supplier $supplier,
+        int $hostId,
+        string $jwt,
+        array $capabilities
+    ): array {
+        $supplierId = (int) ($supplier->id ?? 0);
+        $current = ($capabilities['nat_supported'] ?? false) === true;
+
+        // 上游 id 或主机 id 缺失时无从定位，按本次探测结果下发，不制造跨主机串味的记忆。
+        if ($supplierId <= 0 || $hostId <= 0) {
+            return $capabilities;
+        }
+
+        $key = $this->buildNatCapabilityMemoryKey($supplierId, $hostId);
+        $probedKey = $this->buildNatProbedCacheKey($supplierId, $hostId);
+
+        try {
+            $remembered = $current ? true : Cache::get($key) === true;
+
+            // 首次没有记忆可用时才探页；探不到也要记一笔短时负向标记，
+            // 否则一台确实没有 NAT 的主机会被每次进控制台都白探一次上游页面。
+            if (! $current && ! $remembered && ! Cache::get($probedKey)) {
+                $current = $this->probeNatModulePage($runtime, $supplier, $hostId, $jwt);
+
+                if (! $current) {
+                    Cache::put($probedKey, true, now()->addSeconds(self::NAT_PROBE_MISS_TTL_SECONDS));
+                }
+            }
+
+            if ($current) {
+                Cache::put($key, true, now()->addSeconds(self::NAT_CAPABILITY_MEMORY_TTL_SECONDS));
+                Cache::forget($probedKey);
+            }
+        } catch (\Throwable) {
+            // 缓存读写失败不该让控制台能力接口跟着挂：没有记忆就是没有记忆，
+            // 退回本次探测结果即可，行为等同修复前（但不会更差）。
+            return $capabilities;
+        }
+
+        $capabilities['nat_supported'] = self::resolveNatSupportedFlag($current, $remembered);
+
+        return $capabilities;
+    }
+
+    private function probeNatModulePage(object $runtime, Supplier $supplier, int $hostId, string $jwt): bool
+    {
+        if (! is_callable([$runtime, 'fetchCustomModulePage'])) {
+            return false;
+        }
+
+        for ($attempt = 1; $attempt <= self::NAT_PROBE_ATTEMPTS; $attempt++) {
+            try {
+                $html = (string) $runtime->fetchCustomModulePage($supplier, $hostId, 'nat_acl', $jwt);
+            } catch (\Throwable) {
+                $html = '';
+            }
+
+            if (ServiceNatService::isUsableModulePage($html)) {
+                return true;
+            }
+
+            if ($attempt < self::NAT_PROBE_ATTEMPTS) {
+                usleep(self::NAT_PROBE_RETRY_DELAY_MS * 1000);
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 纯函数：本次探测结果与粘性记忆取并集。
+     *
+     * 抽成静态纯函数是为了能脱离缓存单测口径 —— 它是「NAT tab 会不会闪没」的唯一判据。
+     */
+    public static function resolveNatSupportedFlag(bool $current, bool $remembered): bool
+    {
+        return $current || $remembered;
+    }
+
+    private function buildNatCapabilityMemoryKey(int $supplierId, int $hostId): string
+    {
+        return 'service_console:nat_capability:'.$supplierId.':'.$hostId;
+    }
+
+    /**
+     * 与正向记忆分开一把键：正向是「有」，负向是「探过了、确实没有」。
+     * 混用同一个键会让负向标记在探到 NAT 后立刻变成正向记忆，语义就乱了。
+     */
+    private function buildNatProbedCacheKey(int $supplierId, int $hostId): string
+    {
+        return 'service_console:nat_probed_miss:'.$supplierId.':'.$hostId;
     }
 
     private function matchesNatModule(string $function, string $name, string $type): bool
