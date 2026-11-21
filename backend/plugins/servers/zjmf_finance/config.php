@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleNetwork;
@@ -11,8 +12,10 @@ use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\ProvidesRenewal;
 use App\Services\Upstream\Contracts\ProvidesScheduledAuthRefresh;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
+use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfActiveServiceSyncTask;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfInventoryAndServiceSyncHook;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfInventoryAndServiceSyncTask;
+use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfPendingServiceSyncTask;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfScheduledAuthRefreshHook;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfScheduledAuthRefreshTask;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Providers\ZjmfFinanceServiceProvider;
@@ -28,6 +31,7 @@ return [
         'entry' => ZjmfFinancePlugin::class,
         'provider' => ZjmfFinanceServiceProvider::class,
         'capabilities' => [
+            ProvidesCheckoutStock::class,
             ProvidesConsoleAccess::class,
             ProvidesConsoleCatalog::class,
             ProvidesConsoleNetwork::class,
@@ -42,6 +46,8 @@ return [
             'scheduled_tasks' => [
                 ZjmfScheduledAuthRefreshTask::class,
                 ZjmfInventoryAndServiceSyncTask::class,
+                ZjmfActiveServiceSyncTask::class,
+                ZjmfPendingServiceSyncTask::class,
             ],
             'schedule_hooks' => [
                 'plugins.zjmf_finance.auth_refresh' => [

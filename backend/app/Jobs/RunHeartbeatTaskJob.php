@@ -15,6 +15,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
@@ -39,6 +40,7 @@ class RunHeartbeatTaskJob implements ShouldQueue
         public ?int $adminUserId = null,
         public string $source = 'heartbeat',
         ?int $taskTimeout = null,
+        public ?string $executionSlot = null,
     ) {
         $this->timeout = max(1, $taskTimeout ?? $this->timeout);
         $this->onQueue((string) config('queue.turaidc_schedule_queue', 'automation'));
@@ -98,6 +100,7 @@ class RunHeartbeatTaskJob implements ShouldQueue
             adminUserId: $this->adminUserId,
             attempt: $this->currentAttempt(),
             triggeredAt: CarbonImmutable::now(),
+            executionSlot: $this->executionSlot ?? null,
         ), $finalFailure);
 
         Log::debug('[心跳定时任务] 执行完成', [
@@ -147,7 +150,7 @@ class RunHeartbeatTaskJob implements ShouldQueue
 
     private function isFinalAttempt(): bool
     {
-        return $this->currentAttempt() >= max(1, $this->tries);
+        return $this->job instanceof SyncJob || $this->currentAttempt() >= max(1, $this->tries);
     }
 
     private function resolveTask(?HeartbeatTaskRegistry $registry = null): ?ScheduledTask

@@ -90,7 +90,7 @@ final class ZjmfFinanceTransport
      * 读上游账单详情。
      *
      * 只有 3.7.6 及更早有 /v1/invoices/{id}；3.8.0 起整套 /v1 被删，
-     * 这里返回 null 表示「读不到」，由调用方改用 /apply_credit 的结果判断支付状态。
+     * 这里仅在接口不存在时返回 null，由调用方改用 /check_order 确认原账单。
      *
      * @return array<string, mixed>|null
      */
@@ -113,7 +113,7 @@ final class ZjmfFinanceTransport
                 $this->resolveJwt($supplier, $jwt)
             );
         } catch (ZjmfEndpointMissingException) {
-            // 这条上游没有 /v1：调用方改用 /apply_credit 的结果判断支付状态
+            // 这条上游没有 /v1：调用方改用 /check_order 核对原账单。
             return null;
         } catch (\Throwable $exception) {
             // 5xx / 连接错误绝不能当成「读不到就当作没付」：那会导致重复扣款
@@ -129,6 +129,11 @@ final class ZjmfFinanceTransport
         $response = is_array($meta['response'] ?? null) ? $meta['response'] : [];
         $httpCode = (int) ($meta['http_code'] ?? 0);
         $status = (int) ($response['status'] ?? 0);
+        $message = trim((string) ($response['msg'] ?? $response['message'] ?? ''));
+
+        if ($httpCode === 404 && in_array(strtolower(rtrim($message, '.。 ')), ['接口不存在', '路由不存在', 'endpoint not found', 'route not found'], true)) {
+            return null;
+        }
 
         if ($httpCode >= 500) {
             throw new BusinessException(sprintf('读取上游账单失败（HTTP %d）', $httpCode));
@@ -141,8 +146,35 @@ final class ZjmfFinanceTransport
         // 业务层拒答（如账单不存在）：无法确认支付状态，按失败处理，禁止继续补付
         throw new BusinessException(sprintf(
             '读取上游账单失败：%s',
-            trim((string) ($response['msg'] ?? $response['message'] ?? '上游返回异常')) ?: '上游返回异常'
+            $message !== '' ? $message : '上游返回异常'
         ));
+    }
+
+    /**
+     * 用原账单号查询。未明确读到「未支付」时，调用方不能用余额补付。
+     */
+    public function readInvoicePaymentStatus(Supplier $supplier, int $invoiceId, string $jwt): string
+    {
+        if ($invoiceId <= 0) {
+            throw new BusinessException('上游账单编号无效，无法核对付款');
+        }
+
+        $response = $this->fetchInvoice($supplier, $invoiceId, $jwt) ?? ZjmfUpstreamResponse::withHttpCode(
+            $this->requestWithMeta($supplier, 'POST', '/check_order', ['id' => $invoiceId], $jwt)
+        );
+        $status = ZjmfUpstreamResponse::status($response);
+        if (! ZjmfUpstreamResponse::hasSuccessfulHttpStatus($response) || ! in_array($status, [0, 200, 1000, 1001], true)) {
+            throw new BusinessException('供应商账单查询未成功，暂不能确认付款状态');
+        }
+
+        $invoiceStatus = ZjmfUpstreamResponse::invoiceStatus($response);
+        if (in_array($status, [1000, 1001], true) && $invoiceStatus !== '' && $invoiceStatus !== 'paid') {
+            throw new BusinessException('供应商账单状态存在冲突，暂不能确认付款状态');
+        }
+
+        return ZjmfUpstreamResponse::isInvoicePaid($response)
+            ? 'paid'
+            : $invoiceStatus;
     }
 
     /**

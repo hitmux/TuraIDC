@@ -411,6 +411,41 @@ final class ZjmfCatalogService
         return $results;
     }
 
+    public function fetchCheckoutStocks(Supplier $supplier, array $productIds): array
+    {
+        $jwt = $this->transport->login($supplier);
+        $stocks = [];
+
+        foreach ($productIds as $productId) {
+            $response = $this->transport->get($supplier, '/cart/stock_control', $jwt, ['pid' => $productId]);
+            $product = $response['data']['product'] ?? null;
+            if (! in_array($response['status'] ?? null, [200, '200'], true) || ! is_array($product)
+                || (isset($product['id']) && UpstreamStockValue::finite($product['id']) !== $productId)) {
+                $stocks[$productId] = null;
+
+                continue;
+            }
+
+            $controlled = match ($product['stock_control'] ?? null) {
+                false, 0, '0' => false,
+                true, 1, '1' => true,
+                default => null,
+            };
+
+            $stocks[$productId] = match ($product['hidden'] ?? null) {
+                true, 1, '1' => 0,
+                false, 0, '0' => match ($controlled) {
+                    true => UpstreamStockValue::finite($product['qty'] ?? null),
+                    false => -1,
+                    null => null,
+                },
+                default => null,
+            };
+        }
+
+        return $stocks;
+    }
+
     private function normalizeProductCatalog(array $response): array
     {
         $payload = is_array($response['data'] ?? null) ? $response['data'] : $response;

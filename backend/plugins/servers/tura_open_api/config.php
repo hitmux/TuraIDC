@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
+use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
 use App\Services\Upstream\Contracts\ProvidesInvoiceRenewal;
@@ -28,6 +29,7 @@ return [
         // 编排层以 ProvidesProvisioning/ProvidesRenewal/ProvidesStatusSync 作为能力门槛
         'capabilities' => [
             ProvidesBatchStatusSync::class,
+            ProvidesCheckoutStock::class,
             ProvidesConsoleCatalog::class,
             ProvidesConsoleRuntime::class,
             ProvidesInvoiceRenewal::class,

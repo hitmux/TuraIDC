@@ -52,13 +52,19 @@ import re
 import sys
 from configparser import RawConfigParser
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterable
+from zoneinfo import ZoneInfo
 
 import pymysql
 from pymysql.cursors import DictCursor
+from mofang_catalog_history import CATALOG_AUX_TABLES, CatalogHistory
+from mofang_history import ARCHIVE_FIELDS, History, money
 
 logger = logging.getLogger("migrator")
+LEGACY_BILLING_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 # =============================================================================
 # 一、SQL INSERT 流式解析器
@@ -73,7 +79,7 @@ INSERT_RE = re.compile(
 
 
 def _parse_column_list(cols_text: str) -> list[str]:
-    """解析 INSERT 语句中的列名列表 `(\`a\`,\`b\`,\`c\`)`"""
+    """解析 INSERT 语句中的列名列表，例如 (`a`,`b`,`c`)。"""
     if not cols_text:
         return []
     cols: list[str] = []
@@ -163,7 +169,7 @@ def _parse_sql_value(raw: str) -> Any:
     """解析单个 SQL 值字面量 → Python 对象
 
     - NULL → None
-    - 数字 → int/float
+    - 数字 → int/Decimal
     - 字符串 'xxx' → str（去引号、反转义）
     - 二进制 _binary 'xxx' 或 0x... → str
     """
@@ -183,9 +189,11 @@ def _parse_sql_value(raw: str) -> Any:
         return _unescape_sql_string(s[1:-1])
     # 数字
     try:
-        if "." in s:
-            return float(s)
-        return int(s)
+        if re.fullmatch(r"[+-]?\d+", s):
+            return int(s)
+        return Decimal(s)
+    except InvalidOperation:
+        return s
     except ValueError:
         return s
 
@@ -375,19 +383,22 @@ def ts_to_datetime(ts: Any) -> str | None:
     if ts is None or ts == 0 or ts == "":
         return None
     try:
-        import time
         t = int(ts)
-        if t <= 0:
+        # MySQL 5.7/8.0 TIMESTAMP 共享 UTC 范围。
+        if not 0 < t <= 2147483647:
             return None
-        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
-    except (ValueError, TypeError, OSError):
+        return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, TypeError, OSError, OverflowError):
         return None
 
 
 def ts_to_date(ts: Any) -> str | None:
     """Unix 时间戳 → 'YYYY-MM-DD'"""
-    dt = ts_to_datetime(ts)
-    return dt[:10] if dt else None
+    try:
+        value = int(ts or 0)
+        return datetime.fromtimestamp(value, LEGACY_BILLING_TIMEZONE).date().isoformat() if value > 0 else None
+    except (ValueError, TypeError, OSError, OverflowError):
+        return None
 
 
 def to_int(v: Any, default: int = 0) -> int:
@@ -400,15 +411,6 @@ def to_int(v: Any, default: int = 0) -> int:
             return int(float(v))
         except (ValueError, TypeError):
             return default
-
-
-def to_float(v: Any, default: float = 0.0) -> float:
-    if v is None or v == "":
-        return default
-    try:
-        return float(v)
-    except (ValueError, TypeError):
-        return default
 
 
 def to_str(v: Any, default: str = "") -> str:
@@ -584,7 +586,7 @@ MAPPERS: list[TableMapper] = [
             FieldMap(src=None, tgt="phone_change_alert", static=1),
             FieldMap(src=None, tgt="email_change_alert", static=1),
             FieldMap(src="marketing_emails_opt_in", tgt="marketing_alert", fn=lambda v: to_int(v)),
-            FieldMap(src="email_verified", tgt="is_verified", fn=lambda v: to_int(v)),
+            FieldMap(src=None, tgt="is_verified", static=0),  # 目标字段表示实名，不能用邮箱确认代替
             FieldMap(src=None, tgt="real_name", static=""),
             FieldMap(src=None, tgt="id_card", static=""),
             FieldMap(src=None, tgt="verification_status", static=0),
@@ -607,8 +609,8 @@ MAPPERS: list[TableMapper] = [
         order=51,
         fields=[
             FieldMap(src="id", tgt="user_id"),
-            FieldMap(src="credit", tgt="cash_balance", fn=to_float),
-            FieldMap(src="credit_limit", tgt="credit_limit", fn=to_float),
+            FieldMap(src="credit", tgt="cash_balance", fn=money),
+            FieldMap(src="credit_limit", tgt="credit_limit", fn=money),
             FieldMap(src=None, tgt="referral_frozen_balance", static=0),
             FieldMap(src=None, tgt="referral_available_balance", static=0),
             FieldMap(src=None, tgt="referral_pending_withdrawal_balance", static=0),
@@ -665,10 +667,10 @@ MAPPERS: list[TableMapper] = [
             FieldMap(src=None, tgt="coupon_id", static=None),
             FieldMap(src=None, tgt="user_coupon_id", static=None),
             FieldMap(src="promo_code", tgt="coupon_code", fn=nullable_str),
-            FieldMap(src="amount", tgt="amount", fn=to_float),
+            FieldMap(src="amount", tgt="amount", fn=money),
             FieldMap(src=None, tgt="currency", static="CNY"),
-            FieldMap(src="promo_value", tgt="discount", fn=to_float),
-            FieldMap(src="amount", tgt="paid_amount", fn=to_float),  # 简化：订单总额作为已付
+            FieldMap(src="promo_value", tgt="discount", fn=money),
+            FieldMap(src=None, tgt="paid_amount", static=0),
             FieldMap(src=None, tgt="billing_cycle", static=None),
             FieldMap(src=None, tgt="quantity", static=1),
             FieldMap(src=None, tgt="config_snapshot", static=None),
@@ -710,15 +712,15 @@ MAPPERS: list[TableMapper] = [
             FieldMap(src=None, tgt="user_coupon_id", static=None),
             FieldMap(src=None, tgt="coupon_code", static=None),
             FieldMap(src="type", tgt="type", fn=lambda v: {"recharge": "recharge", "product": "new", "renew": "renew"}.get(str(v).strip(), "normal")),
-            FieldMap(src="total", tgt="amount", fn=to_float),
+            FieldMap(src="subtotal", tgt="amount", fn=money),
             FieldMap(src=None, tgt="currency", static="CNY"),
-            FieldMap(src="credit", tgt="discount", fn=to_float),
+            FieldMap(src=None, tgt="discount", static=0),
             FieldMap(src=None, tgt="billing_cycle", static=None),
             FieldMap(src=None, tgt="quantity", static=1),
             FieldMap(src=None, tgt="config_snapshot", static=None),
             FieldMap(src=None, tgt="config_pricing_snapshot", static=None),
             FieldMap(src=None, tgt="coupon_snapshot", static=None),
-            FieldMap(src="subtotal", tgt="paid_amount", fn=to_float),
+            FieldMap(src=None, tgt="paid_amount", static=0),
             FieldMap(
                 src="status",
                 tgt="status",
@@ -754,7 +756,7 @@ MAPPERS: list[TableMapper] = [
             FieldMap(src="domain", tgt="name", fn=lambda v: to_str(v) or "service"),
             FieldMap(src="domain", tgt="domain", fn=to_str),
             FieldMap(src="billingcycle", tgt="billing_cycle", fn=lambda v: to_str(v) or "monthly"),
-            FieldMap(src="amount", tgt="amount", fn=to_float),
+            FieldMap(src="amount", tgt="amount", fn=money),
             FieldMap(src=None, tgt="locked_pricing", static=None),
             FieldMap(
                 src="domainstatus",
@@ -795,7 +797,7 @@ MAPPERS: list[TableMapper] = [
                 fn=lambda v: {"1": 0, "2": 1, "3": 2, "4": 3}.get(str(v).strip(), 0),
             ),
             FieldMap(src="host_id", tgt="service_id", fn=lambda v: to_int(v) or None),
-            FieldMap(src="admin_id", tgt="assignee_id", fn=lambda v: to_int(v) or None),
+            FieldMap(src=None, tgt="assignee_id", static=None),  # 旧站管理员主键与目标无已验证映射
             FieldMap(src="create_time", tgt="created_at", fn=_ts),
             FieldMap(src="update_time", tgt="updated_at", fn=_ts),
             FieldMap(src=None, tgt="close_reason", static=None),
@@ -883,13 +885,13 @@ MAPPERS: list[TableMapper] = [
         fields=[
             FieldMap(src="id", tgt="id"),
             FieldMap(src=None, tgt="coupon_campaign_id", static=None),
-            FieldMap(src="code", tgt="name", fn=lambda v: to_str(v) or "promo"),
-            FieldMap(src="code", tgt="code", fn=lambda v: to_str(v) or "PROMO"),
+            FieldMap(src="code", tgt="name", fn=nullable_str),
+            FieldMap(src="code", tgt="code", fn=nullable_str),
             FieldMap(src=None, tgt="description", static=None),
             FieldMap(src=None, tgt="distribution_type", static="public"),
             FieldMap(src=None, tgt="discount_scope", static="first_month"),
-            FieldMap(src="type", tgt="discount_type", fn=lambda v: to_str(v) or "percent"),
-            FieldMap(src="value", tgt="discount_value", fn=to_float),
+            FieldMap(src="type", tgt="discount_type", fn=lambda v: "percentage" if v == "percent" else to_str(v)),
+            FieldMap(src="value", tgt="discount_value", fn=money),
             FieldMap(src=None, tgt="min_amount", static=0),
             FieldMap(src=None, tgt="max_discount_amount", static=None),
             FieldMap(src=None, tgt="billing_cycles", static=None),
@@ -898,7 +900,7 @@ MAPPERS: list[TableMapper] = [
             FieldMap(src="max_times", tgt="total_usage_limit", fn=lambda v: to_int(v) or None),
             FieldMap(src="once_per_client", tgt="per_user_limit", fn=lambda v: 1 if to_int(v) else None),
             FieldMap(src="used", tgt="used_count", fn=lambda v: to_int(v)),
-            FieldMap(src=None, tgt="status", static=1),
+            FieldMap(src=None, tgt="status", static=0),  # 旧优惠限制与生效范围需独立验证后启用
             FieldMap(src=None, tgt="sort_order", static=0),
             FieldMap(src="start_time", tgt="starts_at", fn=_ts),
             FieldMap(src="expiration_time", tgt="expires_at", fn=_ts),
@@ -1095,7 +1097,8 @@ class Migrator:
 
         # 辅助表：用于后处理（不直接迁移，但需扫描保留数据）
         # 例如 shd_pricing 用于 products.pricing JSON 转换
-        self.auxiliary_tables: set[str] = {"shd_pricing"}
+        self.auxiliary_tables: set[str] = {"shd_clients", "shd_products", *CATALOG_AUX_TABLES, *ARCHIVE_FIELDS}
+        self._buffers = {}
 
     def _stats_for(self, source: str, target: str) -> MigrationStats:
         key = (source, target)
@@ -1131,18 +1134,6 @@ class Migrator:
             logger.error("dump 文件不存在: %s", self.dump_path)
             return 2
 
-        if not self.dry_run:
-            self.conn = self._connect()
-            logger.info("已连接目标库")
-            # 禁用外键检查：源库与目标库分组结构不同，外键约束会阻止部分 INSERT
-            # 迁移完成后在 finally 中重新启用
-            with self.conn.cursor() as cur:
-                cur.execute("SET FOREIGN_KEY_CHECKS=0")
-            self.conn.commit()
-            logger.info("已禁用外键检查 (SET FOREIGN_KEY_CHECKS=0)")
-            if self.truncate_first:
-                self._truncate_targets()
-
         # 先扫描全部 INSERT 语句，按源表分组缓存
         # 由于同一源表的多条 INSERT 可能分散，先收集
         source_rows: dict[str, list[tuple[list[str], list[tuple]]]] = {}
@@ -1161,8 +1152,6 @@ class Migrator:
         # 第 2 遍：流式扫描 INSERT 语句
         logger.info("第 2 遍：扫描 INSERT 语句 ...")
         for table, columns, rows in scanner.scan():
-            if self.only_tables and table not in self.only_tables:
-                continue
             # 收集映射表或辅助表（如 shd_pricing 用于后处理）
             if table not in self._source_to_mappers and table not in self.auxiliary_tables:
                 continue
@@ -1173,73 +1162,140 @@ class Migrator:
             total = sum(len(r) for _, r in batches)
             logger.info("  %s: %d 行（%d 批次）", t, total, len(batches))
 
-        # 按迁移顺序处理
-        for mapper in self._ordered_mappers:
-            if mapper.source_table not in source_rows:
-                continue
-            self._migrate_table(mapper, source_rows[mapper.source_table])
-
-        # 后处理：products.pricing JSON 转换
-        if not self.dry_run and self.conn is not None:
-            self._post_process_pricing(source_rows.get("shd_pricing", []))
-            # 将 third_product_groups 补齐为 second_product_groups 的副本
-            # （源库只有两级组，目标库 products.product_group_id 外键指向 third_product_groups）
-            self._sync_third_product_groups(source_rows.get("shd_product_groups", []))
-
-        # 打印汇总
-        self._print_summary()
-
-        if self.conn is not None and not self.dry_run:
-            # 重新启用外键检查
-            with self.conn.cursor() as cur:
-                cur.execute("SET FOREIGN_KEY_CHECKS=1")
-            self.conn.commit()
-            logger.info("已重新启用外键检查")
-            self.conn.close()
-            logger.info("已关闭数据库连接")
-        return 0
-
-    def _truncate_targets(self) -> None:
-        """迁移前清空目标表
-
-        使用 TRUNCATE（DDL，快；实测 19 张表 4 秒完成）。
-        连接断开时自动重连并继续。
-        """
-        assert self.conn is not None
-        targets = sorted({m.target_table for m in self._ordered_mappers})
-        logger.info("清空目标表（%d 张，TRUNCATE）...", len(targets))
-        # 外键检查已在 run() 中禁用，保持禁用直到迁移结束
-        for t in targets:
-            for attempt in range(3):
-                try:
-                    with self.conn.cursor() as cur:
-                        cur.execute(f"TRUNCATE TABLE `{t}`")
-                    self.conn.commit()
-                    logger.info("  TRUNCATE %s", t)
-                    break
-                except Exception as e:
-                    if attempt == 2:
-                        logger.warning("  TRUNCATE %s 失败（3 次重试）: %s", t, e)
-                        break
-                    logger.warning("  TRUNCATE %s 失败，重连重试: %s", t, e)
-                    self._ensure_conn()
-        self.conn.commit()
-
-    def _ensure_conn(self) -> None:
-        """确保数据库连接可用；连接失效时自动重建，同步禁用外键检查"""
+        self.history = History(source_rows)
+        self.catalog = CatalogHistory(source_rows)
+        selected = [m for m in self._ordered_mappers
+                    if m.source_table in source_rows and (not self.only_tables or m.source_table in self.only_tables)]
+        targets = {m.target_table for m in selected}
         try:
-            # ping 无 reconnect 参数，失败则走新建连接
-            if self.conn is None:
-                raise RuntimeError("conn is None")
-            self.conn.ping()
-        except Exception:
-            try:
+            if not self.dry_run:
                 self.conn = self._connect()
                 with self.conn.cursor() as cur:
+                    cur.execute("SET time_zone = '+00:00'")
+                    # orders、invoices 和 services 的历史外键形成循环。
                     cur.execute("SET FOREIGN_KEY_CHECKS=0")
-                self.conn.commit()
-            except Exception as err:
-                logger.warning("重建连接失败: %s", err)
+                if self.truncate_first:
+                    self._truncate_targets()
+            for mapper in selected:
+                self._migrate_table(mapper, source_rows[mapper.source_table])
+            if self.conn is not None:
+                if "second_product_groups" in targets:
+                    self._sync_third_product_groups(source_rows["shd_product_groups"])
+                if "invoices" in targets:
+                    self._insert_rows("mofang_migration_evidence", self.history.evidence_rows())
+                    self._insert_rows("invoice_items", self.history.invoice_items())
+                if targets & {"products", "first_product_groups", "second_product_groups"}:
+                    self._insert_rows("mofang_migration_evidence", self._catalog_evidence())
+                if any(entry.failed or entry.skipped for entry in self.stats):
+                    self.conn.rollback()
+                else:
+                    if "second_product_groups" in targets:
+                        targets.add("third_product_groups")
+                    if "invoices" in targets:
+                        targets.add("invoice_items")
+                    self._check_relations(targets)
+                    self.conn.commit()
+        except Exception as error:
+            if self.conn is not None:
+                self.conn.rollback()
+            logger.error("迁移批次未提交: %s (%s)", type(error).__name__, error.args[0] if error.args else "unknown")
+            return 2
+        finally:
+            if self.conn is not None:
+                self.conn.close()
+                self.conn = None
+            self._print_summary()
+        return 2 if any(entry.failed or entry.skipped for entry in self.stats) else 0
+
+    def _insert_rows(self, table, rows) -> None:
+        batch = []
+        for row in rows:
+            batch.append(row)
+            if len(batch) >= self.batch_size:
+                self._batch_insert(table, batch)
+                batch.clear()
+        if batch:
+            self._batch_insert(table, batch)
+
+    def _catalog_evidence(self):
+        for key, payload in self.catalog.product_evidence.items():
+            yield {"source_table": "shd_products", "source_id": key, "payload": payload}
+        for (table, key), payload in self.catalog.group_evidence.items():
+            source_table = "shd_product_first_groups" if table == "first_product_groups" else "shd_product_groups"
+            yield {"source_table": source_table, "source_id": key, "payload": payload}
+
+    def _foreign_keys(self, cursor):
+        cursor.execute("""
+            SELECT TABLE_NAME AS child, COLUMN_NAME AS link,
+                   REFERENCED_TABLE_NAME AS parent, REFERENCED_COLUMN_NAME AS parent_key
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE()
+        """)
+        return cursor.fetchall()
+
+    def _check_relations(self, targets: set[str]) -> None:
+        """外键可因循环关联而暂缓，提交前校验恢复完整性。"""
+        with self.conn.cursor() as cursor:
+            for key in self._foreign_keys(cursor):
+                child, parent, link, parent_key = (key[name] for name in ("child", "parent", "link", "parent_key"))
+                if child not in targets:
+                    continue
+                missing = f"p.`{parent_key}` IS NULL" if parent in targets else "1=1"
+                # 业务数据和它的身份父级同批导入，防止仅凭相同数字连接其他来源的记录。
+                sql = f"""
+                    SELECT 1 FROM `{child}` AS c
+                    LEFT JOIN `{parent}` AS p ON c.`{link}` = p.`{parent_key}`
+                    WHERE c.`{link}` IS NOT NULL AND {missing}
+                    LIMIT 1
+                """
+                cursor.execute(sql)
+                if cursor.fetchone():
+                    raise ValueError(f"需在同批导入并核对父记录 {child}.{link} → {parent}")
+            for child, col, parent in (("invoices", "order_id", "orders"), ("invoices", "service_id", "services"),
+                                       ("orders", "service_id", "services"), ("services", "order_id", "orders"),
+                                       ("services", "invoice_id", "invoices"), ("tickets", "service_id", "services")):
+                if child not in targets or parent not in targets:
+                    continue
+                cursor.execute(f"""
+                    SELECT 1 FROM `{child}` AS c JOIN `{parent}` AS p ON c.`{col}` = p.id
+                    WHERE c.user_id <> p.user_id LIMIT 1
+                """)
+                if cursor.fetchone():
+                    raise ValueError(f"关联双方客户不一致 {child}.{col} → {parent}")
+
+    def _truncate_targets(self) -> None:
+        """按显式清空选项替换目标投影，在迁移事务中保留回滚能力。"""
+        assert self.conn is not None
+        targets = {m.target_table for m in self._ordered_mappers
+                   if not self.only_tables or m.source_table in self.only_tables}
+        if "second_product_groups" in targets:
+            targets.add("third_product_groups")
+        if "invoices" in targets:
+            targets.add("invoice_items")
+        logger.info("清空目标投影表（%d 张）...", len(targets))
+        with self.conn.cursor() as cur:
+            for foreign_key in self._foreign_keys(cur):
+                child, parent, link, parent_key = (
+                    foreign_key[name] for name in ("child", "parent", "link", "parent_key")
+                )
+                if parent not in targets or child in targets:
+                    continue
+                cur.execute(f"""
+                    SELECT 1 FROM `{child}` AS c
+                    JOIN `{parent}` AS p ON c.`{link}` = p.`{parent_key}`
+                    LIMIT 1
+                """)
+                if cur.fetchone():
+                    raise ValueError(f"不能替换仍被批次外数据引用的父表 {parent} ← {child}.{link}")
+            evidence = set(ARCHIVE_FIELDS) if "invoices" in targets else set()
+            evidence.update(m.source_table for m in self._ordered_mappers
+                            if m.target_table in targets & {"products", "first_product_groups", "second_product_groups"})
+            if evidence:
+                placeholders = ",".join(["%s"] * len(evidence))
+                cur.execute(f"DELETE FROM mofang_migration_evidence WHERE source_table IN ({placeholders})",
+                            sorted(evidence))
+            for table in sorted(targets):
+                cur.execute(f"DELETE FROM `{table}`")
 
     def _post_map_fix(self, mapper: "TableMapper", mapped: dict) -> None:
         """行级后处理：修复特定表的数据兼容性问题"""
@@ -1295,6 +1351,19 @@ class Migrator:
 
                 # 行级后处理：修复特定表的数据兼容性
                 self._post_map_fix(mapper, mapped)
+                self.history.adapt(mapper.target_table, source_dict, mapped)
+                if mapper.target_table in {"orders", "invoices", "services"}:
+                    mapped["deleted_at"] = _ts(source_dict.get("delete_time"))
+                    if to_int(source_dict.get("delete_time")) > 0 and mapped["deleted_at"] is None:
+                        raise ValueError(f"归档时间超出目标范围 {mapper.source_table}:{mapped['id']}")
+                if mapper.target_table == "coupons" and not mapped.get("code"):
+                    mapped["code"] = f"LEGACY-PROMO-{mapped['id']}"
+                    mapped["name"] = f"历史优惠 {mapped['id']}"
+                elif mapper.target_table == "coupons" and not mapped.get("name"):
+                    mapped["name"] = mapped["code"]
+                if not self.catalog.patch_row(mapper.target_table, source_dict, mapped):
+                    stats.skipped += 1
+                    continue
 
                 if self.dry_run:
                     stats.inserted += 1
@@ -1308,9 +1377,6 @@ class Migrator:
             self._flush_buffer(mapper, stats)
 
         logger.info("[%s → %s] 完成", mapper.source_table, mapper.target_table)
-
-    # 批量插入缓冲（per-mapper）
-    _buffers: dict[str, list[dict]] = {}
 
     def _buffer_insert(self, mapper: TableMapper, row: dict, stats: MigrationStats) -> None:
         key = f"{mapper.source_table}::{mapper.target_table}"
@@ -1328,43 +1394,14 @@ class Migrator:
         try:
             self._batch_insert(mapper.target_table, buf)
             stats.inserted += len(buf)
-        except Exception as e:
+        except Exception:
             stats.failed += len(buf)
-            err_msg = f"批量插入失败（{len(buf)} 行）: {type(e).__name__}: {e}"
-            stats.errors.append(err_msg)
-            logger.error("[%s] %s", mapper.target_table, err_msg)
-            # 尝试重连后重试一次批量
-            self._ensure_conn()
-            try:
-                self._batch_insert(mapper.target_table, buf)
-                stats.inserted += len(buf)
-                stats.failed -= len(buf)
-                logger.info("[%s] 重连后批量插入成功 %d 行", mapper.target_table, len(buf))
-                return
-            except Exception as e3:
-                logger.warning("[%s] 重连后仍失败: %s", mapper.target_table, e3)
-            # 尝试单行降级
-            logger.info("[%s] 尝试单行降级插入 ...", mapper.target_table)
-            ok = 0
-            for r in buf:
-                try:
-                    self._batch_insert(mapper.target_table, [r])
-                    ok += 1
-                except Exception as e2:
-                    stats.failed += 0  # 已计
-                    if len(stats.errors) < 50:
-                        stats.errors.append(f"单行失败 id={r.get('id')}: {e2}")
-            stats.inserted += ok
-            stats.failed -= ok  # 调整：单行成功的从失败中剔除
-            logger.info("[%s] 单行降级完成，成功 %d/%d", mapper.target_table, ok, len(buf))
+            raise
 
     def _batch_insert(self, table: str, rows: list[dict]) -> None:
         if not rows:
             return
         assert self.conn is not None
-        # 连接保活：远程数据库可能因超时断开
-        self._ensure_conn()
-
         cols = list(rows[0].keys())
         # 统一所有行的列（处理可选字段差异）
         all_cols = set(cols)
@@ -1381,7 +1418,6 @@ class Migrator:
         with self.conn.cursor() as cur:
             cur.executemany(sql, values)
             affected = cur.rowcount
-        self.conn.commit()
         # 调试：如果 affected 与 len(rows) 不匹配，打印警告
         if affected != len(rows) and affected != -1:
             logger.warning("[%s] executemany 影响 %d 行，但预期 %d 行", table, affected, len(rows))
@@ -1399,17 +1435,15 @@ class Migrator:
         assert self.conn is not None
         logger.info("[third_groups] 同步二级组数据到 third_product_groups")
 
-        # 清空 third_product_groups（外键检查已禁用）
+        source_ids = sorted({int(dict(zip(columns, row))["id"])
+                             for columns, rows in product_groups_batches for row in rows})
+        placeholders = ",".join(["%s"] * len(source_ids))
         with self.conn.cursor() as cur:
-            cur.execute("TRUNCATE TABLE third_product_groups")
-
-        # 从已迁移的 second_product_groups 表读取数据
-        with self.conn.cursor() as cur:
-            cur.execute("""
+            cur.execute(f"""
                 SELECT id, first_product_group_id, name, slug, description,
                        sort_order, is_visible, created_at, updated_at
-                FROM second_product_groups
-            """)
+                FROM second_product_groups WHERE id IN ({placeholders})
+            """, source_ids)
             rows = cur.fetchall()
 
         if not rows:
@@ -1423,14 +1457,13 @@ class Migrator:
         col_names = ",".join(f"`{c}`" for c in cols)
         sql = f"INSERT INTO `third_product_groups` ({col_names}) VALUES ({placeholders})"
         values = [
-            (r["id"], r["first_product_group_id"], r["name"], r["slug"],
+            (r["id"], r["id"], r["name"], r["slug"],
              r["description"], r["sort_order"], r["is_visible"],
              r["created_at"], r["updated_at"])
             for r in rows
         ]
         with self.conn.cursor() as cur:
             cur.executemany(sql, values)
-        self.conn.commit()
         logger.info("[third_groups] 完成，写入 %d 行", len(values))
 
     @staticmethod
@@ -1439,99 +1472,10 @@ class Migrator:
         if v is None:
             return None
         if isinstance(v, (dict, list)):
-            return json.dumps(v, ensure_ascii=False)
+            return json.dumps(v, ensure_ascii=False, default=str)
         if isinstance(v, bool):
             return 1 if v else 0
         return v
-
-    def _post_process_pricing(self, pricing_batches: list[tuple[list[str], list[tuple]]]) -> None:
-        """从 shd_pricing 表合并周期价格到 products.pricing 字段
-
-        源 shd_pricing 结构：
-        - type: 'product' 表示产品定价
-        - relid: 关联 products.id
-        - currency: 货币 ID（默认 0）
-        - 多个周期列：monthly/quarterly/semiannually/annually/biennially/triennially/hour/day/ontrial/onetime
-
-        目标 products.pricing 为扁平格式 {周期: 金额}；一次性初装费写入 products.setup_fee。
-        """
-        if not pricing_batches:
-            logger.info("[pricing] 源 shd_pricing 表无数据，跳过 JSON 转换")
-            return
-        assert self.conn is not None
-        logger.info("[pricing] 开始处理 products.pricing JSON 转换")
-
-        # 周期字段 → JSON key 映射
-        cycle_fields = {
-            "monthly": "monthly",
-            "quarterly": "quarterly",
-            "semiannually": "semiannually",
-            "annually": "annually",
-            "biennially": "biennially",
-            "triennially": "triennially",
-            "hour": "hour",
-            "day": "day",
-            "ontrial": "ontrial",
-            "onetime": "onetime",
-        }
-
-        # 按 relid 聚合
-        pricing_by_product: dict[int, list[dict]] = {}
-        for columns, rows in pricing_batches:
-            for row in rows:
-                d = dict(zip(columns, row))
-                if to_str(d.get("type")) != "product":
-                    continue
-                relid = to_int(d.get("relid"))
-                if relid <= 0:
-                    continue
-                pricing_by_product.setdefault(relid, []).append(d)
-
-        logger.info("[pricing] 涉及 %d 个产品的定价记录", len(pricing_by_product))
-
-        # 先构建全部 UPDATE 参数，再分批 executemany（每批 100，避免大事务+连接超时）
-        updates: list[tuple] = []
-        for product_id, rows in pricing_by_product.items():
-            # 合并同一产品的多条定价记录（不同 currency），取 currency=0 或第一条
-            row = rows[0]
-            if len(rows) > 1:
-                for r in rows:
-                    if to_int(r.get("currency")) == 0:
-                        row = r
-                        break
-
-            pricing_json: dict[str, Any] = {}
-            setup_fee = to_float(row.get("osetupfee", 0))
-
-            # 目标 products.pricing 为扁平格式 {周期: 金额}（当前模型与结算链路均按扁平解析）
-            for src_col, json_key in cycle_fields.items():
-                val = to_float(row.get(src_col), -1)
-                if val > 0:
-                    pricing_json[json_key] = val
-
-            if not pricing_json:
-                continue
-            updates.append((json.dumps(pricing_json, ensure_ascii=False), setup_fee, product_id))
-
-        if not updates:
-            logger.info("[pricing] 没有可写入的定价，跳过")
-            return
-
-        sql = "UPDATE `products` SET `pricing` = %s, `setup_fee` = %s WHERE `id` = %s"
-        updated = 0
-        batch = 100
-        for i in range(0, len(updates), batch):
-            chunk = updates[i:i + batch]
-            # 连接保活
-            self._ensure_conn()
-            with self.conn.cursor() as cur:
-                cur.executemany(sql, chunk)
-                updated += cur.rowcount
-            self.conn.commit()
-            if (i // batch) % 5 == 0:
-                logger.info("[pricing] 进度 %d/%d", i + len(chunk), len(updates))
-
-        logger.info("[pricing] 完成，更新 %d 个产品的 pricing JSON", updated)
 
     def _print_summary(self) -> None:
         print("\n" + "=" * 90)

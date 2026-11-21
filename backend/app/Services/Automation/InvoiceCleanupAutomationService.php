@@ -41,8 +41,8 @@ class InvoiceCleanupAutomationService
 
         return [
             'zero_amount_invoices_settled' => $zeroAmountSettled,
-            'invoices_cancelled' => $this->cleanupPendingInvoices($config),
-            'orders_cancelled' => $this->cleanupPendingOrders($config),
+            'invoices_cancelled' => $config['pending_order_cleanup_enabled'] ? $this->cleanupPendingInvoices() : 0,
+            'orders_cancelled' => $config['pending_order_cleanup_enabled'] ? $this->cleanupPendingOrders() : 0,
             'recharges_expired' => $this->cleanupPendingRecharges($config),
             'supplier_balance_logs_purged' => $this->cleanupSupplierBalanceLogs($config),
         ];
@@ -82,7 +82,7 @@ class InvoiceCleanupAutomationService
         return filter_var($snapshot['admin_manual'] ?? false, FILTER_VALIDATE_BOOL);
     }
 
-    private function cleanupPendingInvoices(array $config): int
+    private function cleanupPendingInvoices(): int
     {
         $ttlSeconds = CheckoutSecurityService::paymentSessionTtlSeconds();
         $threshold = now()->subSeconds($ttlSeconds);
@@ -138,7 +138,7 @@ class InvoiceCleanupAutomationService
         return $count;
     }
 
-    private function cleanupPendingOrders(array $config): int
+    private function cleanupPendingOrders(): int
     {
         // 续费账单已在 cleanupPendingInvoices 豁免 5 分钟支付会话取消，
         // 其影子续费订单必须同步豁免——OrderService::cancel 会级联取消关联账单，

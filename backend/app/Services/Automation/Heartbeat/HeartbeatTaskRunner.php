@@ -68,11 +68,12 @@ class HeartbeatTaskRunner
             return $summary;
         } catch (\Throwable $exception) {
             $durationMs = (int) (microtime(true) * 1000) - $startedAt;
+            $summary = $exception instanceof ScheduleTaskIncomplete ? $exception->summary : null;
             if ($finalFailure) {
-                $this->taskRuns->markTerminalFailed($context->taskRunId, $exception->getMessage(), $durationMs);
+                $this->taskRuns->markTerminalFailed($context->taskRunId, $exception->getMessage(), $durationMs, $summary);
             } else {
                 // 队列仍会重试，记录保持 active，阻止新的心跳/手动触发重复入队。
-                $this->taskRuns->markRetrying($context->taskRunId, $exception->getMessage(), $durationMs);
+                $this->taskRuns->markRetrying($context->taskRunId, $exception->getMessage(), $durationMs, $summary);
             }
 
             throw $exception;

@@ -246,9 +246,18 @@ class ProductCatalogService
         ?string $providerKey = null,
         int $batchSize = 0,
         ?int $pacingMs = null,
-        array $excludedProviderKeys = []
+        array $excludedProviderKeys = [],
+        ?array $onlyProductIds = null,
+        bool $requireKnownStocks = false,
     ): array {
-        return $this->syncService->syncUpstreamProductStocks($providerKey, $batchSize, $pacingMs, $excludedProviderKeys);
+        return $this->syncService->syncUpstreamProductStocks(
+            $providerKey,
+            $batchSize,
+            $pacingMs,
+            $excludedProviderKeys,
+            $onlyProductIds,
+            $requireKnownStocks,
+        );
     }
 
     public function applyLiveStockToProduct(Product $product, bool $strict = false): Product

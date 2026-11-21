@@ -36,6 +36,12 @@ $heartbeat = Schedule::command('scheduler:heartbeat')
     ->everyMinute()
     ->name('scheduler-heartbeat');
 
+// 30 秒只读上游轮询在独立进程运行，避免等待每分钟队列消费；任务仍由插件清单注册。
+Schedule::command('scheduler:half-minute')
+    ->everyThirtySeconds()
+    ->name('scheduler-half-minute')
+    ->runInBackground();
+
 // 队列消费与心跳解耦：queue:drain 在后台子进程中运行，长任务不会阻塞
 // schedule:run 与心跳派发；drain 锁保证同一队列不并发消费。
 Schedule::command('queue:drain')

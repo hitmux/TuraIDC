@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Servers\ZjmfFinance\Lib;
 
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
+use App\Services\Upstream\Contracts\ProvidesCheckpointedInvoiceRenewal;
+use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleNetwork;
@@ -29,6 +31,8 @@ final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, UpstreamDri
 {
     private const CAPABILITIES = [
         ProvidesBatchStatusSync::class,
+        ProvidesCheckpointedInvoiceRenewal::class,
+        ProvidesCheckoutStock::class,
         ProvidesConsoleAccess::class,
         ProvidesConsoleCatalog::class,
         ProvidesConsoleNetwork::class,

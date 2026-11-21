@@ -297,7 +297,7 @@ class ScheduleTaskExecutionCoverageTest extends TestCase
         ]);
 
         $productCatalogService = $this->createMock(ProductCatalogService::class);
-        $productCatalogService->expects($this->once())
+        $productCatalogService->expects($this->exactly(2))
             ->method('syncUpstreamProductStocks')
             ->with(ProviderKey::ZJMF_FINANCE_API)
             ->willReturn([
@@ -330,6 +330,7 @@ class ScheduleTaskExecutionCoverageTest extends TestCase
         $this->assertSame('第三方任务', $task['source_label'] ?? null);
 
         RunHeartbeatTaskJob::dispatchSync(ZjmfInventoryAndServiceSyncTask::KEY, null, null, 1, 'manual_trigger');
+        RunHeartbeatTaskJob::dispatchSync(ZjmfInventoryAndServiceSyncTask::KEY, null, null, null, 'stock_cache_stale');
     }
 
     public function test_sync_processing_order_status_command_is_a_compatibility_no_op(): void

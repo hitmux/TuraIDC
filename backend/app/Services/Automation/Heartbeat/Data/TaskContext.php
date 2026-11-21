@@ -16,6 +16,7 @@ final readonly class TaskContext
         public ?int $adminUserId = null,
         public int $attempt = 1,
         public ?CarbonImmutable $triggeredAt = null,
+        public ?string $executionSlot = null,
     ) {}
 
     /**
@@ -27,7 +28,7 @@ final readonly class TaskContext
             'task_key' => $this->taskKey,
             'source' => $this->source,
             'tick_id' => $this->tick?->id,
-            'tick_slot' => $this->tick?->slotStartedAt->toDateTimeString(),
+            'tick_slot' => $this->tick?->slotStartedAt->toDateTimeString() ?? $this->executionSlot,
             'tick_number' => $this->tick?->globalNumber,
             'daily_tick_index' => $this->tick?->dailyIndex,
             'task_run_id' => $this->taskRunId,

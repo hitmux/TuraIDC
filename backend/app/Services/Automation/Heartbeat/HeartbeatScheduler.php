@@ -6,6 +6,7 @@ namespace App\Services\Automation\Heartbeat;
 
 use App\Jobs\RunHeartbeatTaskJob;
 use App\Models\ScheduleTick;
+use App\Services\Automation\Heartbeat\Contracts\HalfMinuteScheduledTask;
 use App\Services\Automation\Heartbeat\Contracts\ScheduledTask;
 use App\Services\Automation\Heartbeat\Data\TickContext;
 use App\Services\Automation\Heartbeat\Data\TickSummary;
@@ -68,6 +69,61 @@ class HeartbeatScheduler
         $this->reportHealth($slot, $queued, $skipped, $duplicates, $reclaimed, $dispatchFailed);
 
         return new TickSummary($tick, $queued, $skipped, $duplicates, []);
+    }
+
+    public function runHalfMinuteTasks(CarbonImmutable $now): bool
+    {
+        $success = true;
+        $slot = $now->setSecond($now->second < 30 ? 0 : 30)->setMicrosecond(0);
+
+        foreach ($this->registry->enabledTasks() as $task) {
+            if (! $task instanceof HalfMinuteScheduledTask) {
+                continue;
+            }
+
+            $lock = $this->acquireTaskTriggerLock($task);
+            if ($lock === null) {
+                continue;
+            }
+
+            $run = null;
+            try {
+                $this->taskRuns->reclaimStaleRunsForTask(
+                    $task->key(),
+                    max($task->lockTtlSeconds(), $task->timeout() + 60),
+                    'heartbeat_fast',
+                );
+                if ($this->taskRuns->activeRunForTask($task->key()) !== null) {
+                    continue;
+                }
+
+                $run = $this->taskRuns->markHalfMinuteQueued($task, $slot);
+                if ($run !== null) {
+                    RunHeartbeatTaskJob::dispatchSync(
+                        taskKey: $task->key(),
+                        taskRunId: (int) $run->id,
+                        source: 'heartbeat_fast',
+                        taskTimeout: $task->timeout(),
+                        executionSlot: $slot->toDateTimeString(),
+                    );
+                }
+            } catch (\Throwable $exception) {
+                if ($run !== null) {
+                    // 同步执行失败由 Runner 收口；仅派发前失败仍处于 queued。
+                    $this->taskRuns->markDispatchFailed((int) $run->id, '同步任务派发失败：'.$exception->getMessage());
+                }
+                $success = false;
+                Log::warning('[调度] 30 秒任务执行或登记失败', [
+                    'task' => $task->key(),
+                    'slot' => $slot->toIso8601String(),
+                    'message' => $exception->getMessage(),
+                ]);
+            } finally {
+                $lock->release();
+            }
+        }
+
+        return $success;
     }
 
     /**

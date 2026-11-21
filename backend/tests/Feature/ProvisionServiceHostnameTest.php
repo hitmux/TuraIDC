@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
@@ -881,12 +883,19 @@ class ProvisionServiceHostnameTest extends TestCase
             }
         );
 
-        $order = $this->makeOrder('ser-binding-only', 506);
-        $order->forceFill([
+        $seedOrder = $this->makeOrder('ser-binding-only', 506);
+        $order = Order::query()->create([
+            'order_no' => 'binding-only-'.bin2hex(random_bytes(4)),
+            'user_id' => $seedOrder->user_id,
+            'product_id' => $seedOrder->product_id,
             'type' => 'new',
             'status' => OrderStatus::PAID,
+            'billing_cycle' => 'monthly',
+            'amount' => '5.00',
+            'paid_amount' => '5.00',
+            'paid_at' => now(),
         ]);
-        $order->exists = true;
+        $order->setRelation('product', $seedOrder->product);
         $order->product->forceFill([
             'provision_module' => ProviderKey::ZJMF_FINANCE_API,
         ]);
@@ -897,6 +906,7 @@ class ProvisionServiceHostnameTest extends TestCase
         $service = Service::query()->create([
             'user_id' => (int) $order->user_id,
             'product_id' => (int) $order->product->id,
+            'order_id' => (int) $order->id,
             'name' => 'Binding Only Service',
             'domain' => 'ser-binding-only',
             'billing_cycle' => 'monthly',
@@ -909,6 +919,19 @@ class ProvisionServiceHostnameTest extends TestCase
             ],
         ]);
         $order->setRelation('service', $service);
+        $order->forceFill(['service_id' => $service->id])->save();
+        Invoice::query()->create([
+            'invoice_no' => 'binding-only-'.bin2hex(random_bytes(4)),
+            'order_id' => $order->id,
+            'user_id' => $service->user_id,
+            'product_id' => $service->product_id,
+            'type' => 'normal',
+            'amount' => '5.00',
+            'paid_amount' => '5.00',
+            'status' => InvoiceStatus::PAID,
+            'paid_at' => now(),
+            'due_date' => now(),
+        ]);
 
         $pluginId = (int) DB::table('integration_plugins')
             ->where('domain', 'upstream')
@@ -930,7 +953,7 @@ class ProvisionServiceHostnameTest extends TestCase
         $result = $provisionService->processPaidOrder($order);
 
         $this->assertSame((int) $service->id, (int) $result?->id);
-        $this->assertSame(OrderStatus::COMPLETED, (int) $order->status);
+        $this->assertSame(OrderStatus::COMPLETED, (int) Order::query()->findOrFail($order->id)->status);
     }
 
     private function makeOrder(

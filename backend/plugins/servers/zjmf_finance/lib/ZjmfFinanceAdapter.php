@@ -8,6 +8,8 @@ use App\Models\Order;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
+use App\Services\Upstream\Contracts\ProvidesCheckpointedInvoiceRenewal;
+use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleNetwork;
@@ -16,15 +18,15 @@ use App\Services\Upstream\Contracts\ProvidesConsoleSecurity;
 use App\Services\Upstream\Contracts\ProvidesContextualRenewalRecovery;
 use App\Services\Upstream\Contracts\ProvidesHostSuspension;
 use App\Services\Upstream\Contracts\ProvidesHostTermination;
-use App\Services\Upstream\Contracts\ProvidesInvoiceRenewal;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesRenewableCycleFiltering;
 use App\Services\Upstream\Contracts\ProvidesScheduledAuthRefresh;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
 use App\Services\Upstream\Contracts\ProvidesSupplierBalance;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
+use Closure;
 
-final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesContextualRenewalRecovery, ProvidesHostSuspension, ProvidesHostTermination, ProvidesInvoiceRenewal, ProvidesOrderProvisioning, ProvidesRenewableCycleFiltering, ProvidesScheduledAuthRefresh, ProvidesStatusSync, ProvidesSupplierBalance
+final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesCheckpointedInvoiceRenewal, ProvidesCheckoutStock, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesContextualRenewalRecovery, ProvidesHostSuspension, ProvidesHostTermination, ProvidesOrderProvisioning, ProvidesRenewableCycleFiltering, ProvidesScheduledAuthRefresh, ProvidesStatusSync, ProvidesSupplierBalance
 {
     private readonly ZjmfFinanceTransport $transport;
 
@@ -131,6 +133,11 @@ final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesConso
         return $this->catalogService->fetchBatchProductStocks($supplier, $productIds, $chunkSize);
     }
 
+    public function fetchCheckoutStocks(Supplier $supplier, array $productIds): array
+    {
+        return $this->catalogService->fetchCheckoutStocks($supplier, $productIds);
+    }
+
     public function getProductConfigTemplate(Supplier $supplier, int $productId): array
     {
         return $this->catalogService->getProductConfigTemplate($supplier, $productId);
@@ -182,6 +189,15 @@ final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesConso
     public function renewServiceInvoice(Supplier $supplier, int $hostId, string $billingCycle): array
     {
         return $this->renewService->renewServiceInvoice($supplier, $hostId, $billingCycle);
+    }
+
+    public function renewServiceInvoiceWithCheckpoint(
+        Supplier $supplier,
+        int $hostId,
+        string $billingCycle,
+        Closure $checkpoint,
+    ): array {
+        return $this->renewService->renewServiceInvoice($supplier, $hostId, $billingCycle, $checkpoint);
     }
 
     public function recoverRenewInvoice(Supplier $supplier, int $hostId, int $upstreamInvoiceId): ?array

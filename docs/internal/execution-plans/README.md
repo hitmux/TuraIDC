@@ -8,6 +8,8 @@
 
 ## 进行中（active/）
 
+- [魔方旧站迁移修复与验收](active/mofang-migration-remediation.md)：账务和目录对账、履约、调度、最终水位与恢复。
+
 - [2026-11-17 安全整改](active/security-audit-remediation-2026-11-17.md)：按 Bug.md 修复库存、网络、支付、备份、日志、发布及 API 审批问题；分列本地与生产门禁。
 
 - [雨云 RCS 插件移植](active/rainyun-rcs-plugin-2026-10-21.md)：实现与安装包已交付，自动重装、官方终端直连已验证；真实收费联调等待套餐、销售价格与消费预算。

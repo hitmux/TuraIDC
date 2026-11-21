@@ -13,7 +13,6 @@ use App\Services\Upstream\Contracts\ProvidesUpstreamQuoting;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\Money;
 use App\Support\ProductConfigOptionPresenter;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 trait HandlesOrderCalculation
@@ -72,13 +71,23 @@ trait HandlesOrderCalculation
     public function quote(Product $product, string $billingCycle, array $config = [], int $quantity = 1): array
     {
         $config = $this->normalizeConfig($product, $config);
-        $baseAmount = (float) $product->getPriceByBillingCycle($billingCycle);
-        $quantity = max($quantity, 1);
 
+        return $this->composeQuote($product, $billingCycle, $config, $quantity, $this->requireQuoteBaseAmount($product, $billingCycle),
+            $this->resolveUpstreamConfigQuote($product, $config, $billingCycle));
+    }
+
+    private function requireQuoteBaseAmount(Product $product, string $billingCycle): float
+    {
+        $baseAmount = (float) $product->getPriceByBillingCycle($billingCycle);
         throw_if($baseAmount <= 0, new BusinessException('无效的计费周期'));
 
+        return $baseAmount;
+    }
+
+    private function composeQuote(Product $product, string $billingCycle, array $config, int $quantity, float $baseAmount, ?array $upstreamQuote): array
+    {
+        $quantity = max($quantity, 1);
         $quote = $this->buildQuoteBreakdown($product, $billingCycle, $config);
-        $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle);
         if ($upstreamQuote !== null) {
             $quote['config_amount'] = (float) ($upstreamQuote['config_amount'] ?? 0);
             $quote['items'] = $this->mapUpstreamQuoteItems((array) ($upstreamQuote['items'] ?? []));
@@ -118,9 +127,15 @@ trait HandlesOrderCalculation
     public function buildConfigPricingSnapshot(Product $product, string $billingCycle, array $config = [], int $quantity = 1): array
     {
         $config = $this->normalizeConfig($product, $config);
+
+        return $this->composeConfigPricingSnapshot($product, $billingCycle, $config, $quantity,
+            $this->resolveUpstreamConfigQuote($product, $config, $billingCycle));
+    }
+
+    private function composeConfigPricingSnapshot(Product $product, string $billingCycle, array $config, int $quantity, ?array $upstreamQuote): array
+    {
         $baseAmount = (float) $product->getPriceByBillingCycle($billingCycle);
         $quote = $this->buildConfigPricingBreakdown($product, $billingCycle, $config);
-        $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle);
         if ($upstreamQuote !== null) {
             $quote['config_amount'] = (float) ($upstreamQuote['config_amount'] ?? 0);
             $quote['items'] = $this->mapUpstreamQuoteItems((array) ($upstreamQuote['items'] ?? []));
@@ -365,11 +380,9 @@ trait HandlesOrderCalculation
             return null;
         }
 
-        $binding = DB::table('product_upstream_bindings')
-            ->where('product_id', (int) $product->id)
-            ->first();
-
-        if ($binding === null || (int) ($binding->upstream_product_id ?? 0) <= 0) {
+        $bindings = app(PluginBindingResolver::class);
+        $upstreamProductId = (int) $bindings->upstreamProductIdForProduct($product);
+        if ($upstreamProductId <= 0) {
             return null;
         }
 
@@ -389,18 +402,8 @@ trait HandlesOrderCalculation
             return null;
         }
 
-        // product_upstream_bindings 只持 supplier_plugin_binding_id，需再连 supplier_plugin_bindings 取 supplier_id
-        $pluginBinding = DB::table('supplier_plugin_bindings')
-            ->where('id', (int) ($binding->supplier_plugin_binding_id ?? 0))
-            ->first();
-
-        if ($pluginBinding === null) {
-            return null;
-        }
-
-        $rawSupplier = Supplier::find((int) ($pluginBinding->supplier_id ?? 0));
-
-        if ($rawSupplier === null) {
+        $rawSupplier = $bindings->supplierForProduct($product);
+        if (! $rawSupplier instanceof Supplier) {
             return null;
         }
 
@@ -408,8 +411,7 @@ trait HandlesOrderCalculation
         // 须经绑定解析器注入运行时凭证（base_url -> api_url），否则 quoteUpstreamProduct 读到空地址。
         // 解析过程涉及查库与解密，异常时降级到后台定价兜底，不让整个报价流程失败。
         try {
-            $supplier = app(PluginBindingResolver::class)
-                ->supplierWithRuntimeCredentials($rawSupplier);
+            $supplier = $bindings->supplierWithRuntimeCredentials($rawSupplier);
         } catch (\Throwable $exception) {
             return $this->buildFallbackConfigQuote($product, $config, $billingCycle);
         }
@@ -424,7 +426,7 @@ trait HandlesOrderCalculation
                 $config
             );
 
-            $data = $capability->quoteUpstreamProduct($supplier, (int) $binding->upstream_product_id, $upstreamConfig, $billingCycle, 1);
+            $data = $capability->quoteUpstreamProduct($supplier, $upstreamProductId, $upstreamConfig, $billingCycle, 1);
         } catch (\Throwable $exception) {
             $data = null;
         }

@@ -129,7 +129,12 @@ class AutoRenewServiceTest extends TestCase
                 $this->callback(fn (array $context): bool => ($context['auto_renew'] ?? false) === true)
             );
 
-        $summary = (new AutoRenewService($renewService, $paymentService))->handle();
+        $automation = new AutoRenewService($renewService, $paymentService);
+        $service->forceFill(['provision_data' => ['legacy' => ['lifecycle_review_pending' => true]]])->save();
+        $this->assertSame(0, $automation->handle()['matched']);
+
+        $service->forceFill(['provision_data' => []])->save();
+        $summary = $automation->handle();
 
         $this->assertSame(1, $summary['matched']);
         $this->assertSame(1, $summary['paid']);

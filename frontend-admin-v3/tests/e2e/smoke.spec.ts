@@ -6140,6 +6140,73 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     expect(loginAsRequestCount).toBe(0);
   });
 
+  test('补录已有上游实例时提交原服务信息，不发送账务开关', async ({ page }) => {
+    await page.route('**/*', (route) => {
+      const host = new URL(route.request().url()).hostname;
+      return host === '127.0.0.1' || host === 'localhost' ? route.fallback() : route.abort();
+    });
+    await mockAdminInfo(page);
+    await mockUserDetail(page);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('admin_token', 'test-token');
+      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
+    });
+    const submits: Record<string, unknown>[] = [];
+    await page.route('**/api/v2/admin/users/1/services', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      submits.push(route.request().postDataJSON());
+      return route.fulfill({ json: { code: 0, data: { service: { id: 9021 } } } });
+    });
+
+    await page.goto('/admin/users/1?tab=services', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: '添加实例' }).click();
+    const dialog = page.locator('.t-dialog:visible');
+    await expect(dialog.getByText('自动创建订单', { exact: true })).toBeVisible();
+    await dialog.getByText('补录已有上游实例', { exact: true }).click();
+    await expect(dialog.getByText('从余额扣款', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByText('自动创建账单', { exact: true })).toHaveCount(0);
+    await dialog.getByText('创建本地实例', { exact: true }).click();
+    await expect(dialog.getByText('从余额扣款', { exact: true })).toBeVisible();
+    await dialog.getByText('补录已有上游实例', { exact: true }).click();
+
+    await dialog.locator('.binding-tree-select input').click();
+    const popup = page.locator('.binding-tree-select-popup:visible');
+    await expect(popup).toBeVisible();
+    for (const label of ['云服务器', '特价云服务器', '高宽']) {
+      await popup
+        .locator('.t-tree__item')
+        .filter({ has: page.getByText(label, { exact: true }) })
+        .last()
+        .locator('.t-tree__icon')
+        .first()
+        .click();
+    }
+    const productDetail = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/products/101'));
+    await popup.getByText('高宽云服务器 2C4G', { exact: true }).click();
+    await productDetail;
+    await dialog.getByPlaceholder('monthly').fill('quarterly');
+    await dialog.locator('.t-form__item', { hasText: '上游实例 ID' }).locator('input').fill('76001');
+    await dialog.locator('.t-form__item', { hasText: '原客户价格' }).locator('input').fill('29.75');
+    await dialog.locator('.t-form__item', { hasText: '归属凭证' }).locator('input').fill('旧站工单 3025');
+    await dialog.getByRole('button', { name: '确认创建' }).click();
+
+    await expect.poll(() => submits).toEqual([
+      expect.objectContaining({
+        source_type: 'upstream_import',
+        product_id: 101,
+        upstream_host_id: 76001,
+        billing_cycle: 'quarterly',
+        amount: 29.75,
+        auto_renew: 0,
+        import_reference: '旧站工单 3025',
+      }),
+    ]);
+    for (const field of ['create_order', 'create_invoice', 'deduct_balance']) {
+      expect(submits[0]).not.toHaveProperty(field);
+    }
+    await expect(dialog).toHaveCount(0);
+  });
+
   test('opens user detail deep service and invoice actions', async ({ page }) => {
     // 这条要跑「详情 → 添加实例 → 实例控制台 → 账单抽屉」四段，负载高时单段就接近默认
     // 30 秒预算，按 Playwright 的 slow 语义放大三倍（不是给某个断言单独加 timeout）。
@@ -6157,10 +6224,8 @@ test.describe('frontend-admin-v3 shell smoke', () => {
         new URL(request.url()).pathname.endsWith('/api/v2/admin/coupon-product-groups/tree') &&
         request.method() === 'GET',
     );
-    await page.goto('/admin/users/1', { waitUntil: 'domcontentloaded' });
+    await page.goto('/admin/users/1?tab=services', { waitUntil: 'domcontentloaded' });
     await productTreeRequest;
-
-    await userDetailTab(page, '实例').click();
     await page.getByRole('button', { name: '添加实例' }).click();
     const addServiceDialog = page.locator('.t-dialog:visible');
     const selectedProductRequests: string[] = [];
@@ -6190,8 +6255,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     await expect(page).toHaveURL(/\/admin\/services\/11/);
     await expect(page.getByText('实例详情')).toBeVisible();
 
-    await page.goto('/admin/users/1', { waitUntil: 'domcontentloaded' });
-    await userDetailTab(page, '账单').click();
+    await page.goto('/admin/users/1?tab=invoices', { waitUntil: 'domcontentloaded' });
     await page.locator('.table-scroll').getByRole('button', { name: '详情', exact: true }).first().click();
     const invoiceDrawer = page.locator('.t-drawer:visible');
     // 抽屉先播动画再取详情，CI 上（4 核 + 并发）首个断言偶尔会赶在请求回来之前，

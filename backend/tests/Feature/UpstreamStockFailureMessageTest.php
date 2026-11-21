@@ -225,6 +225,7 @@ class UpstreamStockFailureMessageTest extends TestCase
 
         // 下单占用校验会统计同商品的在途订单，这里只需要空表让查询能跑通。
         Schema::connection('sqlite')->create('orders', function (Blueprint $table): void {
+            $table->json('config_snapshot')->nullable();
             $table->id();
             $table->unsignedBigInteger('product_id')->nullable();
             $table->unsignedBigInteger('service_id')->nullable();

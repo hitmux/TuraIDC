@@ -33,9 +33,8 @@ final class ZjmfRenewService
     /**
      * 上游认可的该主机可续周期（/host/renewpage 的 data.cycle）。
      *
-     * 上游不可达、响应异常或结构不符合预期时返回 null，调用方应回退本地周期集合，
-     * 保证续费预览/建单不因上游抖动而失败；上游明确返回的空列表会原样缓存并返回，
-     * 表示该主机（如金额被单独改过的主机）只允许按当前周期续费。
+     * 上游不可达、响应异常或结构不符合预期时返回 null。
+     * 上游明确返回的空列表原样记录，未确认可续周期时不建立新账单。
      *
      * @return list<string>|null
      */
@@ -56,7 +55,7 @@ final class ZjmfRenewService
             $response = $this->transport->getRenewPage($supplier, $hostId, $this->transport->login($supplier));
             $this->assertUpstreamSuccess($response, [200], '读取上游可续周期');
         } catch (\Throwable $exception) {
-            Log::warning('[ZJMF 财务续费] 读取上游可续周期失败，续费周期回退本地集合', [
+            Log::warning('[ZJMF 财务续费] 读取上游可续周期失败', [
                 'supplier_id' => (int) $supplier->id,
                 'host_id' => $hostId,
                 'message' => $exception->getMessage(),
@@ -69,7 +68,7 @@ final class ZjmfRenewService
         $payload = $this->extractPayload($response);
         $cycles = $payload['cycle'] ?? $response['cycle'] ?? null;
         if (! is_array($cycles)) {
-            Log::warning('[ZJMF 财务续费] 上游可续周期响应结构异常，续费周期回退本地集合', [
+            Log::warning('[ZJMF 财务续费] 上游可续周期响应结构异常', [
                 'supplier_id' => (int) $supplier->id,
                 'host_id' => $hostId,
             ]);
@@ -85,11 +84,15 @@ final class ZjmfRenewService
             }
         }
 
-        return $billingCycles;
+        return $cycles !== [] && $billingCycles === [] ? null : $billingCycles;
     }
 
-    public function renewServiceInvoice(Supplier $supplier, int $hostId, string $billingCycle): array
-    {
+    public function renewServiceInvoice(
+        Supplier $supplier,
+        int $hostId,
+        string $billingCycle,
+        ?\Closure $checkpoint = null,
+    ): array {
         $jwt = $this->transport->login($supplier);
         $renewResponse = $this->submitRenewal($supplier, $hostId, $billingCycle, $jwt);
         $this->assertUpstreamSuccess($renewResponse, [200], '提交上游续费');
@@ -100,6 +103,9 @@ final class ZjmfRenewService
 
         $payment = $this->extractPaymentMethod($renewResponse, $renewPayload);
         $recoveryContext = $this->buildRecoveryContext($payment);
+        if ($checkpoint !== null) {
+            $checkpoint($upstreamInvoiceId, $recoveryContext);
+        }
 
         try {
             $paymentResponse = $this->payAndCheckInvoice($supplier, $upstreamInvoiceId, $payment, $jwt);
@@ -177,8 +183,9 @@ final class ZjmfRenewService
 
         if (! $this->isPaymentCompleted($paymentResponse)) {
             $payment = trim((string) ($recoveryContext['payment'] ?? ''));
-            if ($payment === '') {
-                return $this->recoveredPendingInvoice($upstreamInvoiceId, $paymentResponse, '上游续费账单仍未支付完成，请检查供应商余额');
+            if ($payment === '' || ZjmfUpstreamResponse::invoiceStatus($paymentResponse) !== 'unpaid'
+                || in_array($this->extractPaymentStatus($paymentResponse), [1000, 1001], true)) {
+                return $this->recoveredPendingInvoice($upstreamInvoiceId, $paymentResponse, '上游续费账单的未付款状态或付款方式尚未确认，暂不能补付');
             }
 
             try {

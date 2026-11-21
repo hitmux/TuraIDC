@@ -310,11 +310,11 @@ class TuraOpenApiDriverTest extends TestCase
                 return ['code' => 0, 'message' => 'ok', 'data' => ['total_amount' => '50.00', 'quote_token' => 'tok-provision']];
             }
 
-            // 结账库存校验会拉商品列表（fetchBatchProductStocks）
-            if (str_contains($url, '/api/v2/open/products?page=')) {
+            // 结账库存直接确认指定商品。
+            if (str_ends_with($url, '/api/v2/open/products/51001')) {
                 return [
                     'code' => 0, 'message' => 'ok',
-                    'data' => ['list' => [['id' => self::UPSTREAM_PRODUCT_ID, 'name' => 'Upstream VPS', 'stock' => -1]], 'total' => 1],
+                    'data' => ['id' => self::UPSTREAM_PRODUCT_ID, 'name' => 'Upstream VPS', 'stock' => -1],
                 ];
             }
 
@@ -354,6 +354,9 @@ class TuraOpenApiDriverTest extends TestCase
     private function fakeUpstreamForRenew(): void
     {
         $this->fakeUpstream(function (string $url): array {
+            if (str_ends_with($url, '/api/v2/open/services/52001/renewals')) {
+                return ['code' => 0, 'data' => ['cycles' => [['billing_cycle' => 'monthly']]]];
+            }
             if (str_contains($url, '/api/v2/open/services/52001/renew')) {
                 return ['code' => 0, 'message' => 'ok', 'data' => ['invoice_id' => 91002, 'amount' => '99.00', 'paid' => true]];
             }

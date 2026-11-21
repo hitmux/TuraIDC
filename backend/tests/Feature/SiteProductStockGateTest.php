@@ -210,6 +210,23 @@ class SiteProductStockGateTest extends TestCase
         $this->assertSame(2, $catalog->stockCalls);
     }
 
+    public function test_checkout_ignores_fresh_browsing_stock_after_supplier_sells_out(): void
+    {
+        $catalog = new GateRecordingCatalog(stocks: [self::UPSTREAM_PRODUCT_ID => 5]);
+        $this->bindUpstreamCatalog($catalog);
+        [$productId] = $this->createSaleProduct(stock: 5);
+
+        $this->strictLiveStock($productId);
+        $this->getJson('/api/v2/site/products/'.$productId.'/stock')->assertJsonPath('data.stock', 5);
+        $catalog->replaceStocks([self::UPSTREAM_PRODUCT_ID => 0]);
+
+        $failure = $this->strictStockFailure($productId);
+        $this->assertSame('该商品库存不足，无法继续下单', $failure->getMessage());
+        $this->assertSame(2, $catalog->stockCalls);
+        $this->assertSame(0, (int) Product::query()->findOrFail($productId)->stock);
+        $this->assertSame(0, DB::table('orders')->where('product_id', $productId)->count());
+    }
+
     /**
      * 陈旧命中要「立刻返回 + 推一次后台刷新」：响应不等上游，任务走队列。
      */
@@ -628,6 +645,7 @@ class SiteProductStockGateTest extends TestCase
         });
 
         Schema::connection('sqlite')->create('orders', function (Blueprint $table): void {
+            $table->json('config_snapshot')->nullable();
             $table->id();
             $table->unsignedBigInteger('product_id')->nullable();
             $table->unsignedBigInteger('service_id')->nullable();
@@ -798,7 +816,7 @@ final class GateRecordingCatalog implements ProvidesConsoleCatalog
      * @param  array<int, int>  $stocks
      */
     public function __construct(
-        private readonly array $stocks = [],
+        private array $stocks = [],
         private ?\Throwable $failure = null,
     ) {}
 
@@ -806,6 +824,11 @@ final class GateRecordingCatalog implements ProvidesConsoleCatalog
     public function failWith(\Throwable $failure): void
     {
         $this->failure = $failure;
+    }
+
+    public function replaceStocks(array $stocks): void
+    {
+        $this->stocks = $stocks;
     }
 
     public function fetchBatchProductStocks(Supplier $supplier, array $productIds, int $chunkSize = 8): array

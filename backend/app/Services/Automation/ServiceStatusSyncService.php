@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Automation;
 
+use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Models\Product;
@@ -12,6 +13,7 @@ use App\Models\Supplier;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Support\ProviderErrorMapper;
+use App\Services\Provisioning\ProvisionService;
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
 use App\Services\Upstream\ProviderResolver;
@@ -20,13 +22,19 @@ use App\Support\ServiceHostname;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 class ServiceStatusSyncService
 {
     private const DEFAULT_SERVICE_CHUNK_SIZE = 100;
+
+    public const SYNC_FAST_PROVISIONING = 'fast_provisioning';
+
+    public const SYNC_ACTIVE_INVENTORY = 'active_inventory';
 
     private const DEFAULT_SUPPLIER_REQUEST_CHUNK_SIZE = 10;
 
@@ -54,12 +62,14 @@ class ServiceStatusSyncService
         int $serviceChunkSize = self::DEFAULT_SERVICE_CHUNK_SIZE,
         int $supplierRequestChunkSize = self::DEFAULT_SUPPLIER_REQUEST_CHUNK_SIZE,
         array $excludedProviderKeys = [],
+        ?array $onlyServiceIds = null,
     ): array {
         $summary = [
             'scanned' => 0,
             'synced' => 0,
             'failed' => 0,
             'skipped' => 0,
+            'failures' => [],
         ];
 
         Service::query()
@@ -71,6 +81,7 @@ class ServiceStatusSyncService
                 ServiceStatus::SUSPENDED,
                 ServiceStatus::EXPIRED,
             ])
+            ->when($onlyServiceIds !== null, fn ($query) => $query->whereKey($onlyServiceIds))
             ->tap(fn ($query) => $this->applySyncableUpstreamBindingScope($query, null, $excludedProviderKeys))
             ->chunkById(max(1, $serviceChunkSize), function (EloquentCollection $services) use (&$summary, $supplierRequestChunkSize) {
                 $summary['scanned'] += $services->count();
@@ -84,12 +95,15 @@ class ServiceStatusSyncService
         string $providerKey,
         int $serviceChunkSize = self::DEFAULT_SERVICE_CHUNK_SIZE,
         int $supplierRequestChunkSize = self::DEFAULT_SUPPLIER_REQUEST_CHUNK_SIZE,
+        ?array $onlyServiceIds = null,
+        ?string $scope = null,
     ): array {
         $summary = [
             'scanned' => 0,
             'synced' => 0,
             'failed' => 0,
             'skipped' => 0,
+            'failures' => [],
         ];
 
         $normalizedProviderKey = trim($providerKey);
@@ -97,7 +111,7 @@ class ServiceStatusSyncService
             return $summary;
         }
 
-        Service::query()
+        $query = Service::query()
             ->select(['services.id', 'services.name', 'services.domain', 'services.status', 'services.provision_data', 'services.expires_at', 'services.product_id'])
             ->join('products', 'services.product_id', '=', 'products.id')
             ->whereIn('services.status', [
@@ -106,13 +120,74 @@ class ServiceStatusSyncService
                 ServiceStatus::SUSPENDED,
                 ServiceStatus::EXPIRED,
             ])
-            ->tap(fn ($query) => $this->applySyncableUpstreamBindingScope($query, $normalizedProviderKey))
-            ->chunkById(max(1, $serviceChunkSize), function (EloquentCollection $services) use (&$summary, $supplierRequestChunkSize) {
-                $summary['scanned'] += $services->count();
-                $this->syncChunk($services, max(1, $supplierRequestChunkSize), $summary);
-            }, 'services.id', 'id');
+            ->when($onlyServiceIds !== null, fn ($query) => $query->whereKey($onlyServiceIds))
+            ->tap(fn ($query) => $this->applySyncableUpstreamBindingScope($query, $normalizedProviderKey));
+
+        if ($scope !== null) {
+            $this->applyStatusPollingScope($query, $scope);
+        }
+
+        if ($scope === self::SYNC_ACTIVE_INVENTORY && $onlyServiceIds === null) {
+            // 活动实例每次只扫描 20 台；轮询位置独立于快速补 IP 和失败重试。
+            $cursorKey = 'scheduled-service-active-cursor:'.$normalizedProviderKey;
+            $cursor = (int) Cache::get($cursorKey, 0);
+            $batch = (clone $query)->where('services.id', '>', $cursor)->orderBy('services.id')->limit(20)->get();
+            if ($batch->isEmpty() && $cursor > 0) {
+                $batch = $query->orderBy('services.id')->limit(20)->get();
+            }
+
+            if ($batch->isNotEmpty()) {
+                $summary['scanned'] = $batch->count();
+                $this->syncChunk($batch, max(1, $supplierRequestChunkSize), $summary);
+                Cache::forever($cursorKey, (int) $batch->last()->id);
+            }
+
+            return $summary;
+        }
+
+        $query->chunkById(max(1, $serviceChunkSize), function (EloquentCollection $services) use (&$summary, $supplierRequestChunkSize) {
+            $summary['scanned'] += $services->count();
+            $this->syncChunk($services, max(1, $supplierRequestChunkSize), $summary);
+        }, 'services.id', 'id');
 
         return $summary;
+    }
+
+    private function applyStatusPollingScope($query, string $scope): void
+    {
+        $query->leftJoin('third_product_groups as service_group', 'service_group.id', '=', 'products.product_group_id')
+            ->leftJoin('second_product_groups as service_parent', 'service_parent.id', '=', 'service_group.second_product_group_id')
+            ->leftJoin('first_product_groups as service_root', 'service_root.id', '=', 'service_parent.first_product_group_id');
+
+        $hasDedicatedIp = static function ($ipQuery): void {
+            $ipQuery->selectRaw('1')->from('service_connection_snapshots')
+                ->whereColumn('service_connection_snapshots.service_id', 'services.id')
+                ->where('connection_type', 'default')
+                ->whereNotNull('ip_address')
+                ->whereRaw("TRIM(ip_address) <> ''");
+        };
+        $eligibleActive = static function ($active) use ($hasDedicatedIp, $scope): void {
+            $active->where('services.status', ServiceStatus::ACTIVE)
+                ->whereRaw(
+                    "COALESCE(NULLIF(TRIM(service_root.product_type), ''),"
+                    ." CASE WHEN service_root.code = ? THEN ? END,"
+                    ." NULLIF(TRIM(products.product_type), ''), products.service_type_code, '') <> ?",
+                    [ProductType::DOMAIN, ProductType::CLOUD_DESKTOP, ProductType::CLOUD_DESKTOP],
+                );
+            if ($scope === self::SYNC_FAST_PROVISIONING) {
+                $active->whereNotExists($hasDedicatedIp);
+            } else {
+                $active->whereExists($hasDedicatedIp);
+            }
+        };
+
+        if ($scope === self::SYNC_FAST_PROVISIONING) {
+            $query->where(fn ($fast) => $fast->where('services.status', ServiceStatus::PENDING)->orWhere($eligibleActive));
+
+            return;
+        }
+
+        $query->where($eligibleActive);
     }
 
     public function syncServices(
@@ -124,6 +199,7 @@ class ServiceStatusSyncService
             'synced' => 0,
             'failed' => 0,
             'skipped' => 0,
+            'failures' => [],
         ];
 
         $syncableServices = $services
@@ -181,7 +257,9 @@ class ServiceStatusSyncService
                 $supplier = $suppliers->get((int) $supplierId);
 
                 if (! $supplier instanceof Supplier) {
-                    $summary['skipped'] += $group->count();
+                    foreach ($group as $service) {
+                        $this->recordSyncFailure($summary, $service, (int) $supplierId, '供应商不可用或已停用');
+                    }
 
                     Log::warning('[定时任务] 用户产品状态同步跳过：供应商不可用', [
                         'supplier_id' => (int) $supplierId,
@@ -235,12 +313,8 @@ class ServiceStatusSyncService
         try {
             $jwt = $statusSync->login($supplier);
         } catch (\Throwable $exception) {
-            $summary['failed'] += $services->count();
-
             foreach ($services as $service) {
-                if ($service instanceof Service) {
-                    $this->markSyncFailure($service, $exception->getMessage());
-                }
+                $this->recordSyncFailure($summary, $service, (int) $supplier->id, $exception->getMessage());
             }
 
             Log::error('[定时任务] 用户产品状态同步失败：供应商登录失败', [
@@ -261,12 +335,8 @@ class ServiceStatusSyncService
                     $jwt = $requestResult['jwt'];
                     $responses = $requestResult['responses'];
                 } catch (\Throwable $exception) {
-                    $summary['failed'] += $batch->count();
-
                     foreach ($batch as $service) {
-                        if ($service instanceof Service) {
-                            $this->markSyncFailure($service, $exception->getMessage());
-                        }
+                        $this->recordSyncFailure($summary, $service, (int) $supplier->id, $exception->getMessage());
                     }
 
                     Log::error('[定时任务] 用户产品状态同步失败：批量请求异常', [
@@ -297,11 +367,10 @@ class ServiceStatusSyncService
                             $this->logRuntimeDegraded($service, $supplier, $runtime['error']);
                         }
 
-                        $this->syncServiceSnapshot($service, $host, $runtime['payload'], $runtime['error']);
+                        $this->syncServiceSnapshot($service, (int) $supplier->id, $host, $runtime['payload'], $runtime['error']);
                         $summary['synced']++;
                     } catch (\Throwable $exception) {
-                        $summary['failed']++;
-                        $this->markSyncFailure($service, $exception->getMessage());
+                        $this->recordSyncFailure($summary, $service, (int) $supplier->id, $exception->getMessage());
 
                         Log::warning('[定时任务] 用户产品状态同步失败', [
                             'service_id' => $service->id,
@@ -334,12 +403,8 @@ class ServiceStatusSyncService
                     );
                     $responses = is_array($requestResult['services'] ?? null) ? $requestResult['services'] : [];
                 } catch (\Throwable $exception) {
-                    $summary['failed'] += $batch->count();
-
                     foreach ($batch as $service) {
-                        if ($service instanceof Service) {
-                            $this->markSyncFailure($service, $exception->getMessage());
-                        }
+                        $this->recordSyncFailure($summary, $service, (int) $supplier->id, $exception->getMessage());
                     }
 
                     Log::error('[定时任务] 用户产品状态同步失败：插件批量请求异常', [
@@ -384,11 +449,10 @@ class ServiceStatusSyncService
                             throw new BusinessException('读取主机详情失败：上游未返回实例数据', 42200);
                         }
 
-                        $this->syncServiceSnapshot($service, $host, $runtime, $runtimeError !== '' ? $runtimeError : null);
+                        $this->syncServiceSnapshot($service, (int) $supplier->id, $host, $runtime, $runtimeError !== '' ? $runtimeError : null);
                         $summary['synced']++;
                     } catch (\Throwable $exception) {
-                        $summary['failed']++;
-                        $this->markSyncFailure($service, $exception->getMessage());
+                        $this->recordSyncFailure($summary, $service, (int) $supplier->id, $exception->getMessage());
 
                         Log::warning('[定时任务] 用户产品状态同步失败', [
                             'service_id' => $service->id,
@@ -651,7 +715,35 @@ class ServiceStatusSyncService
         return is_array($response['data'] ?? null) ? $response['data'] : $response;
     }
 
-    private function syncServiceSnapshot(Service $service, array $host, array $runtime = [], ?string $runtimeError = null): void
+    private function syncServiceSnapshot(Service $service, int $observedSupplierId, array $host, array $runtime, ?string $runtimeError): void
+    {
+        $observedHostId = $this->resolveHostId($service);
+        $synced = DB::transaction(function () use ($service, $host, $runtime, $runtimeError, $observedHostId, $observedSupplierId): ?Service {
+            $current = Service::query()->with('product')->lockForUpdate()->find($service->id);
+            $this->bindingResolver()->forgetService((int) $service->id);
+            if (! $current instanceof Service
+                || ! $this->isSyncableService($current)
+                || $this->resolveHostId($current) !== $observedHostId
+                || $this->resolveSupplierId($current, $current->product) !== $observedSupplierId) {
+                return null;
+            }
+
+            $this->persistServiceSnapshot($current, $host, $runtime, $runtimeError);
+
+            return $current;
+        }, 3);
+
+        if (! $synced instanceof Service) {
+            throw new BusinessException('读取状态时实例绑定已变更，请按当前绑定重新同步');
+        }
+
+        if (strtolower(trim((string) ($host['domainstatus'] ?? ''))) === 'active'
+            && empty($synced->provision_data['upstream_provision_uncertain_at'])) {
+            app(ProvisionService::class)->reconcileActiveOrder($synced);
+        }
+    }
+
+    private function persistServiceSnapshot(Service $service, array $host, array $runtime, ?string $runtimeError): void
     {
         $now = now()->format('Y-m-d H:i:s');
         $currentProvisionData = $this->serviceProvisionData($service, includeSecrets: true);
@@ -659,6 +751,10 @@ class ServiceStatusSyncService
         $normalizedHostStatus = strtolower(trim((string) ($host['domainstatus'] ?? '')));
         $resolvedUpstreamStatus = $this->resolveServiceStatusFromUpstream((string) ($host['domainstatus'] ?? ''));
         $resolvedServiceStatus = $this->resolveSyncedServiceStatus($service, $resolvedUpstreamStatus);
+        if ((int) $service->status === ServiceStatus::PENDING && ! empty($currentProvisionData['upstream_provision_uncertain_at'])
+            && $resolvedServiceStatus === ServiceStatus::ACTIVE) {
+            $resolvedServiceStatus = ServiceStatus::PENDING;
+        }
 
         if ($resolvedServiceStatus === ServiceStatus::ACTIVE
             && (int) $service->status === ServiceStatus::ACTIVE
@@ -743,19 +839,41 @@ class ServiceStatusSyncService
         ]);
     }
 
-    private function markSyncFailure(Service $service, string $message): void
+    private function recordSyncFailure(array &$summary, Service $service, int $supplierId, string $message): void
+    {
+        $hostId = $this->resolveHostId($service);
+        $reason = mb_substr(SensitiveDataSanitizer::sanitizeText($message), 0, 500);
+        $summary['failed']++;
+        $summary['failures'][(int) $service->id] = [
+            'supplier_id' => $supplierId,
+            'upstream_service_id' => $hostId,
+            'reason' => $reason,
+        ];
+        $this->markSyncFailure($service, $hostId, $reason);
+    }
+
+    private function markSyncFailure(Service $service, int $hostId, string $message): void
     {
         try {
-            $provisionData = $this->serviceProvisionData($service);
-            $provisionData['last_status_sync_attempt_at'] = now()->format('Y-m-d H:i:s');
-            $provisionData['status_sync_error'] = mb_substr(trim($message), 0, 200);
+            DB::transaction(function () use ($service, $hostId, $message): void {
+                $current = Service::query()->lockForUpdate()->find($service->id);
+                $this->bindingResolver()->forgetService((int) $service->id);
+                if ($current === null || $hostId <= 0 || $this->resolveHostId($current) !== $hostId) {
+                    return;
+                }
 
-            $service->forceFill([
-                'provision_data' => $provisionData,
-            ])->save();
+                // 只写诊断字段，保留并行开通或续费在上游读取期间提交的业务检查点。
+                $provisionData = is_array($current->provision_data) ? $current->provision_data : [];
+                $provisionData['last_status_sync_attempt_at'] = now()->format('Y-m-d H:i:s');
+                $provisionData['status_sync_error'] = mb_substr($message, 0, 200);
+                $current->forceFill(['provision_data' => $provisionData])->saveQuietly();
 
-            $service->refresh()->loadMissing('product.supplier');
-            $this->bindingWriter()->syncServiceState($service, $service->product, $provisionData);
+                $current->upstreamBinding()
+                    ->where('upstream_service_id', (string) $hostId)
+                    ->where('provider_key', $this->bindingResolver()->providerKeyForService($current))
+                    ->update(['last_sync_error' => $message]);
+                $this->bindingResolver()->forgetService((int) $current->id);
+            }, 3);
         } catch (\Throwable $exception) {
             Log::warning('[定时任务] 用户产品状态同步失败记录写入异常', [
                 'service_id' => $service->id,

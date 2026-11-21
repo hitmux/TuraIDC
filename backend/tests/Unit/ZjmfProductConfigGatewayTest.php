@@ -245,6 +245,31 @@ class ZjmfProductConfigGatewayTest extends TestCase
         ));
     }
 
+    public function test_checkout_reads_exact_product_and_disallows_hidden_or_invalid_stock(): void
+    {
+        $products = [
+            1 => ['hidden' => '1', 'stock_control' => 0],
+            2 => ['hidden' => 0, 'stock_control' => true, 'qty' => '0'],
+            3 => ['hidden' => false, 'stock_control' => '0'],
+            4 => ['stock_control' => 0],
+            5 => ['hidden' => 0, 'stock_control' => 1, 'qty' => -1],
+            6 => ['id' => 30, 'hidden' => 0, 'stock_control' => 0],
+            7 => ['hidden' => '0', 'stock_control' => 1, 'qty' => '4'],
+        ];
+        $calls = [];
+        $transport = $this->transport([
+            'GET /cart/stock_control' => static fn ($method, $uri, $payload, $query) => [
+                'status' => 200, 'data' => ['product' => $products[$query['pid']] ?? []],
+            ],
+        ], $calls);
+
+        $catalog = new ZjmfCatalogService($transport, app(ZjmfCloudConfigTemplate::class));
+        $productIds = [1, 2, 3, 4, 5, 6, 7, 8];
+        $this->assertSame([1 => 0, 2 => 0, 3 => -1, 4 => null, 5 => null, 6 => null, 7 => 4, 8 => null],
+            $catalog->fetchCheckoutStocks($this->supplier(), $productIds));
+        $this->assertSame($productIds, collect($calls)->where('uri', '/cart/stock_control')->pluck('query.pid')->values()->all());
+    }
+
     public function test_falls_back_to_cart_when_prodetail_is_missing(): void
     {
         $calls = [];

@@ -38,6 +38,7 @@ final class StockReservation
             ->whereIn('product_id', $productIds)
             ->where('type', OrderType::NEW)
             ->whereIn('status', self::OPEN_ORDER_STATUSES)
+            ->whereNull('config_snapshot->legacy->source_status')
             ->where(function ($query): void {
                 // 服务仍处于开通中时，上游尚未确认消耗这份库存。
                 $query->whereNull('service_id')
@@ -53,6 +54,7 @@ final class StockReservation
     {
         return (int) $order->product_id === $productId
             && $order->type === OrderType::NEW
+            && data_get($order->config_snapshot, 'legacy.source_status') === null
             && in_array((int) $order->status, self::OPEN_ORDER_STATUSES, true)
             && ($order->service_id === null || $order->service()->where('status', ServiceStatus::PENDING)->exists());
     }
@@ -64,11 +66,20 @@ final class StockReservation
 
     public static function lockUpstreamBinding(Product $product): ?ProductUpstreamBinding
     {
+        return self::upstreamBinding($product, lock: true);
+    }
+
+    public static function upstreamBinding(Product $product, bool $lock = false): ?ProductUpstreamBinding
+    {
         if (! DatabaseSchema::hasTable('product_upstream_bindings')) {
             return null;
         }
 
-        return $product->upstreamBindings()->orderByDesc('status')->orderByDesc('id')->lockForUpdate()->first();
+        return $product->upstreamBindings()
+            ->orderByDesc('status')
+            ->orderByDesc('id')
+            ->when($lock, fn ($query) => $query->lockForUpdate())
+            ->first();
     }
 
     /**

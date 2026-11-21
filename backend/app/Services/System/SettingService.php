@@ -332,7 +332,7 @@ class SettingService
             'ticket_auto_close_after_hours' => $this->getInt('automation', 'ticket_auto_close_after_hours', $defaults['ticket_auto_close_after_hours'], 1, 720),
             'ticket_auto_close_schedule_mode' => $this->getScheduleMode('automation', 'ticket_auto_close_schedule_mode', $defaults['ticket_auto_close_schedule_mode']),
             'ticket_auto_close_schedule_time' => $this->getScheduleTime('automation', 'ticket_auto_close_schedule_time', $defaults['ticket_auto_close_schedule_time']),
-            'pending_order_cleanup_enabled' => $this->getBool('automation', 'pending_order_cleanup_enabled', $defaults['pending_order_cleanup_enabled']),
+            'pending_order_cleanup_enabled' => $this->pendingOrderCleanupEnabled(),
             'pending_order_cleanup_after_hours' => $this->getInt('automation', 'pending_order_cleanup_after_hours', $defaults['pending_order_cleanup_after_hours'], 1, 720),
             'pending_recharge_cleanup_enabled' => $this->getBool('automation', 'pending_recharge_cleanup_enabled', $defaults['pending_recharge_cleanup_enabled']),
             'pending_recharge_cleanup_after_days' => $this->getInt('automation', 'pending_recharge_cleanup_after_days', $defaults['pending_recharge_cleanup_after_days'], 0, 365),
@@ -784,6 +784,11 @@ class SettingService
         $value = is_numeric($value) ? (int) $value : $default;
 
         return max($min, min($max, $value));
+    }
+
+    public function pendingOrderCleanupEnabled(): bool
+    {
+        return $this->getBool('automation', 'pending_order_cleanup_enabled', self::defaultAutomationConfig()['pending_order_cleanup_enabled']);
     }
 
     private function getBool(string $group, string $key, bool $default): bool

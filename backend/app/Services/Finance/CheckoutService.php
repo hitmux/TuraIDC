@@ -14,15 +14,19 @@ use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
+use App\Models\ProductUpstreamBinding;
+use App\Models\Supplier;
 use App\Models\User;
 use App\Services\Order\Concerns\HandlesOrderCalculation;
 use App\Services\ProductCatalog\ProductCatalogService;
 use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductFullPathResolver;
 use App\Services\System\OperationLogService;
+use App\Services\System\SettingService;
 use App\Support\OrderInvoiceNoGenerator;
 use App\Support\StockReservation;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -83,7 +87,8 @@ class CheckoutService
                 $idempotencyKey,
                 $context
             ) {
-                $idempotentInvoiceId = $this->checkoutSecurityService->resolveIdempotentInvoiceId($userId, $idempotencyKey);
+                $idempotentInvoiceId = $this->checkoutSecurityService->resolveIdempotentInvoiceId($userId, $idempotencyKey)
+                    ?: (int) Invoice::query()->where('user_id', $userId)->where('idempotency_key', $idempotencyKey)->value('id');
                 if ($idempotentInvoiceId) {
                     $existing = $this->freshCheckoutInvoice($idempotentInvoiceId);
                     if ($existing) {
@@ -91,33 +96,40 @@ class CheckoutService
                     }
                 }
 
-                // 上游实时库存校验放在事务外：它会打一次上游面板并回写 products.stock，
-                // 持着 products 行锁做这件事会把同商品的所有并发下单串行化到上游往返时长上。
-                $this->inspectStockBeforeCheckout($productId, $quantity);
+                // 远端报价和库存读取都必须在本地预留事务之前完成。
+                $preflight = $this->inspectBeforeCheckout($productId, $billingCycle, $quantity, $rawConfig);
 
                 return DB::transaction(function () use (
                     $userId,
                     $productId,
                     $billingCycle,
                     $quantity,
-                    $rawConfig,
                     $quoteToken,
                     $userCouponId,
                     $idempotencyKey,
-                    $context
+                    $context,
+                    $preflight,
                 ) {
+                    $supplierId = (int) ($preflight['binding']['supplier_id'] ?? 0);
+                    if ($supplierId > 0) {
+                        // 同供应商的多个本地商品可能共享同一份上游库存。只在本地预留阶段互斥。
+                        $supplier = Supplier::query()->lockForUpdate()->find($supplierId);
+                        throw_if(! $supplier instanceof Supplier || (int) $supplier->status !== 1,
+                            new BusinessException('商品的上游供应商不可用，请稍后重试', 50301, 503));
+                    }
                     $product = Product::query()->lockForUpdate()->findOrFail($productId);
                     throw_if($product->status !== 1, new BusinessException('产品已下架'));
+                    throw_if(
+                        $this->checkoutBindingIdentity(StockReservation::lockUpstreamBinding($product), lock: true) !== $preflight['binding'],
+                        new BusinessException('商品的上游绑定已变更，请稍后重试', 50301, 503)
+                    );
+                    throw_if($this->checkoutPricingIdentity($product) !== $preflight['pricing'],
+                        new BusinessException('商品价格或选配已更新，请刷新配置后重试'));
                     $product->loadMissing('supplier');
                     $user = User::query()->findOrFail($userId);
-                    // 上游实时库存校验已移到事务外（见 inspectStockBeforeCheckout）。
-                    // 它走 strict 模式：不读缓存、直接打上游面板，并把结果回写 products.stock。
-                    // 原来在这里执行 = 持着 products 行锁做一次网络往返（最坏 60 秒），
-                    // 同一商品的其他用户全部阻塞在这把行锁上，超过
-                    // innodb_lock_wait_timeout（默认 50 秒）直接 SQLSTATE 1205 → 下单 500。
                     $this->assertPurchaseRequires($product, $userId);
 
-                    $normalizedConfig = $this->normalizeConfig($product, $rawConfig);
+                    $normalizedConfig = $preflight['config'];
                     $fingerprint = $this->checkoutSecurityService->buildCheckoutFingerprint(
                         $product->id, $billingCycle, $quantity, $normalizedConfig, $userCouponId
                     );
@@ -151,7 +163,7 @@ class CheckoutService
                         }
                     }
 
-                    $quote = $this->quote($product, $billingCycle, $normalizedConfig, $quantity);
+                    $quote = $preflight['quote'];
                     $originalAmount = (float) ($quote['total_amount'] ?? 0);
                     $agentPricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $originalAmount);
                     $amount = (float) $agentPricing['discounted_amount'];
@@ -164,12 +176,23 @@ class CheckoutService
                     $quote['agent_group_id'] = $agentPricing['agent_group_id'];
                     $quote['product_discount_group_id'] = $agentPricing['product_discount_group_id'];
                     $quote['cost_rate'] = $this->formatAmount($agentPricing['cost_rate']);
-                    $configPricingSnapshot = $this->buildConfigPricingSnapshot($product, $billingCycle, $normalizedConfig, $quantity);
+                    $configPricingSnapshot = $preflight['pricing_snapshot'];
                     $displayNamePayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product, $normalizedConfig);
                     $productDisplayName = $this->resolveCheckoutProductDisplayName($displayNamePayload);
                     $invoiceConfigSnapshot = $this->withProductDisplaySnapshot($product, $normalizedConfig, $productDisplayName);
                     // 预扣库存并把实际预扣量写入快照：取消/退款侧（StockReservation::restore）
                     // 按该记录精确回补，避免对未预扣订单（库存 0 或 -1 无上限）误加库存
+                    if (is_int($preflight['remote_stock']) && $preflight['remote_stock'] >= 0 && $supplierId > 0) {
+                        $aliasIds = ProductUpstreamBinding::query()
+                            ->where('upstream_product_id', $preflight['binding']['upstream_product_id'])
+                            ->whereHas('supplierPluginBinding', fn ($query) => $query->where('supplier_id', $supplierId))
+                            ->distinct()
+                            ->pluck('product_id')
+                            ->map(fn ($id): int => (int) $id)
+                            ->all();
+                        $reserved = array_sum(StockReservation::openQuantities($aliasIds));
+                        throw_if($preflight['remote_stock'] - $reserved < $quantity, new BusinessException('该商品库存不足，无法继续下单'));
+                    }
                     $invoiceConfigSnapshot['stock_reserved'] = StockReservation::reserve($product, $quantity);
                     $invoiceConfigSnapshot['stock_unlimited_at_reserve'] = (int) $product->stock === -1;
                     throw_if($amount <= 0, new BusinessException('无效的计费周期'));
@@ -294,6 +317,11 @@ class CheckoutService
                 new BusinessException('当前账单状态不支持取消')
             );
 
+            throw_if(
+                $lockedInvoice->requiresPaymentReconciliation(),
+                new BusinessException('历史交易仍在对账，暂不能取消账单')
+            );
+
             $pendingPayments = Payment::query()
                 ->where('invoice_id', $lockedInvoice->id)
                 ->where('status', PaymentStatus::PENDING)
@@ -378,7 +406,7 @@ class CheckoutService
             return $freshInvoice;
         }
 
-        if (! $this->checkoutSecurityService->isPaymentSessionExpired($freshInvoice)) {
+        if (! $this->checkoutSecurityService->invoiceAutoCancellationExpired($freshInvoice)) {
             return $freshInvoice;
         }
 
@@ -391,6 +419,10 @@ class CheckoutService
 
     public function cancelExpiredUnpaidInvoicesForUser(int $userId, array $context = []): int
     {
+        if (! app(SettingService::class)->pendingOrderCleanupEnabled()) {
+            return 0;
+        }
+
         $threshold = now()->subSeconds(CheckoutSecurityService::paymentSessionTtlSeconds());
         $invoices = Invoice::query()
             ->where('user_id', $userId)
@@ -478,29 +510,7 @@ class CheckoutService
         return '';
     }
 
-    /**
-     * 校验商品的购买前置条件。
-     *
-     * 实名与手机号都按商品维度的 purchase_requires 开关判定：管理端 StoreProductRequest
-     * 校验该开关、AdminProductDetailResource 与 ProductResource 对外暴露它，官网也据此
-     * 渲染购买条件，因此后端必须真正读取，否则整条链路是在对管理员撒谎。
-     *
-     * 注意：中国大陆的 IDC / 云服务受实名制约束，面向大陆主体的部署应在商品上开启
-     * require_verification；本系统同时存在非大陆主体的部署场景，故不在此处硬编码强制。
-     */
-    /**
-     * 下单前的上游实时库存校验（在 DB::transaction 之外执行）。
-     *
-     * assertProductCanBeProvisioned 走 strict 模式：不读缓存、直接打上游面板
-     * （单次请求有 60 秒硬上限），并把结果回写 products.stock。这个动作必须在
-     * products 行锁之外完成——否则同一商品的所有并发下单都被串行化到上游往返
-     * 时长上，后来的请求等锁超过 innodb_lock_wait_timeout（默认 50 秒）就是
-     * SQLSTATE 1205 → 下单 500，热门商品的成交能力与上游延迟成反比。
-     *
-     * 事务内仍然保留 lockForUpdate() + StockReservation::reserve()，
-     * 保证「预扣库存 + 建单」原子；两者之间只隔毫秒级。
-     */
-    private function inspectStockBeforeCheckout(int $productId, int $quantity): void
+    private function inspectBeforeCheckout(int $productId, string $billingCycle, int $quantity, array $rawConfig): array
     {
         $product = Product::query()->with('supplier')->find($productId);
 
@@ -510,7 +520,68 @@ class CheckoutService
 
         throw_if($product->status !== 1, new BusinessException('产品已下架'));
 
+        $binding = StockReservation::upstreamBinding($product);
+        $binding?->loadMissing('supplierPluginBinding.supplier');
+        $identity = $this->checkoutBindingIdentity($binding);
+        if ($binding !== null) {
+            throw_if(
+                $identity['status'] !== 1 || $identity['supplier_status'] !== 1
+                    || $identity['provider_key'] !== $identity['supplier_provider_key']
+                    || (int) $binding->supplierPluginBinding?->supplier?->status !== 1,
+                new BusinessException('商品缺少可用的上游绑定，请联系管理员', 50301, 503));
+            $product->setRelation('upstreamBindings', new Collection([$binding]));
+        }
+
+        // 同一次上游选配报价用于应收计算与账单明细。
+        $pricing = $this->checkoutPricingIdentity($product);
+        $config = $this->normalizeConfig($product, $rawConfig);
+        $baseAmount = $this->requireQuoteBaseAmount($product, $billingCycle);
+        $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle);
+        $quote = $this->composeQuote($product, $billingCycle, $config, $quantity, $baseAmount, $upstreamQuote);
+        $pricingSnapshot = $this->composeConfigPricingSnapshot($product, $billingCycle, $config, $quantity, $upstreamQuote);
         $this->productCatalogService->assertProductCanBeProvisioned($product, $quantity);
+
+        return [
+            'binding' => $identity,
+            'pricing' => $pricing,
+            'config' => $config,
+            'quote' => $quote,
+            'pricing_snapshot' => $pricingSnapshot,
+            'remote_stock' => $product->getAttribute('checked_remote_stock'),
+        ];
+    }
+
+    private function checkoutPricingIdentity(Product $product): array
+    {
+        return [
+            $product->getRawOriginal('pricing'),
+            $product->getRawOriginal('config_options'),
+            $product->getRawOriginal('setup_fee'),
+        ];
+    }
+
+    private function checkoutBindingIdentity(?ProductUpstreamBinding $binding, bool $lock = false): ?array
+    {
+        if ($binding === null) {
+            return null;
+        }
+
+        $supplierBinding = $lock
+            ? $binding->supplierPluginBinding()->lockForUpdate()->first()
+            : $binding->supplierPluginBinding;
+
+        return [
+            'id' => (int) $binding->id,
+            'status' => (int) $binding->status,
+            'provider_key' => (string) $binding->provider_key,
+            'upstream_product_id' => (string) $binding->upstream_product_id,
+            'supplier_binding_id' => (int) $binding->supplier_plugin_binding_id,
+            'supplier_id' => (int) ($supplierBinding?->supplier_id ?? 0),
+            'supplier_status' => (int) ($supplierBinding?->status ?? 0),
+            'supplier_provider_key' => (string) ($supplierBinding?->provider_key ?? ''),
+            'supplier_base_url' => (string) ($supplierBinding?->base_url ?? ''),
+            'supplier_account_name' => (string) ($supplierBinding?->account_name ?? ''),
+        ];
     }
 
     /**

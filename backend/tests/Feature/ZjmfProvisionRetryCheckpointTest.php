@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Exceptions\ProvisionRetryNotAllowedException;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
@@ -158,6 +159,124 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
         }
 
         $this->assertNotContains('/v1/invoices/'.self::UPSTREAM_INVOICE_ID.'/fund', array_column($upstream->metaCalls, 'uri'));
+    }
+
+    public function test_removed_invoice_endpoint_can_read_payment_via_check_order_but_missing_invoice_cannot(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: true);
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->invoiceHttpCode = 404;
+        $upstream->invoiceErrorMessage = '接口不存在';
+        $driver = $this->makeProvisionService($upstream, $supplier);
+
+        $result = $driver->provisionOrder($order, $supplier, $service->fresh());
+        $this->assertSame(self::UPSTREAM_HOST_ID, $result['upstream_host_id']);
+        $this->assertContains('/check_order', array_column($upstream->metaCalls, 'uri'));
+
+        $upstream->metaCalls = [];
+        $upstream->invoiceErrorMessage = '账单不存在';
+        try {
+            $driver->provisionOrder($order, $supplier, $service->fresh());
+            $this->fail('供应商报告账单不存在时不得继续补付');
+        } catch (BusinessException) {
+            $this->assertNotContains('/check_order', array_column($upstream->metaCalls, 'uri'));
+            $this->assertSame(0, $upstream->debits);
+        }
+    }
+
+    public function test_conflicting_upstream_payment_status_does_not_trigger_a_debit(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: true);
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->invoiceStatus = 'Unpaid';
+        $upstream->invoiceBusinessStatus = 1001;
+
+        try {
+            $this->makeProvisionService($upstream, $supplier)->provisionOrder($order, $supplier, $service->fresh());
+            $this->fail('上游账单状态与业务码冲突时须保留原尝试');
+        } catch (BusinessException) {
+            $this->assertSame(0, $upstream->debits);
+            $this->assertNotContains('/v1/invoices/77/fund', array_column($upstream->metaCalls, 'uri'));
+        }
+    }
+
+    public function test_lost_settlement_response_reuses_unique_invoice_and_host_found_on_second_page(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->loseSettlementResponse = true;
+        $driver = $this->makeProvisionService($upstream, $supplier);
+
+        try {
+            $driver->provisionOrder($order, $supplier, $service);
+            $this->fail('上游已受理但断连必须保留不确定状态');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('supplier accepted and disconnected', $exception->getMessage());
+        }
+
+        $checkpoint = $service->fresh()->provision_data;
+        $this->assertNotEmpty($checkpoint['upstream_provision_uncertain_at']);
+        $this->assertNotEmpty($checkpoint['upstream_provision_submit']['id']);
+        $this->assertSame((int) $order->id, $checkpoint['upstream_provision_submit']['order_id']);
+
+        $result = $driver->provisionOrder($order, $supplier, $service->fresh());
+        $again = $driver->provisionOrder($order, $supplier, $service->fresh());
+        $this->assertSame(self::UPSTREAM_HOST_ID, $result['upstream_host_id']);
+        $this->assertSame(self::UPSTREAM_HOST_ID, $again['upstream_host_id']);
+        $this->assertSame(1, $upstream->settlements);
+        $this->assertSame(1, $upstream->debits);
+        $this->assertContains(2, array_map(fn (array $call) => $call['query']['page'] ?? null, $upstream->metaCalls));
+        $this->assertArrayNotHasKey('upstream_provision_uncertain_at', $service->fresh()->provision_data);
+        $this->assertSame(self::UPSTREAM_INVOICE_ID, $service->fresh()->provision_data['upstream_provision_submit']['invoice_id']);
+    }
+
+    public function test_delayed_or_ambiguous_settlement_result_never_places_another_order(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->loseSettlementResponse = true;
+        $driver = $this->makeProvisionService($upstream, $supplier);
+
+        try {
+            $driver->provisionOrder($order, $supplier, $service);
+            $this->fail('预期上游结算响应丢失');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('supplier accepted and disconnected', $exception->getMessage());
+        }
+
+        foreach (['delayed', 'ambiguous'] as $visibility) {
+            $upstream->hostVisibility = $visibility;
+            try {
+                $driver->provisionOrder($order, $supplier, $service->fresh());
+                $this->fail('实例延迟可见或重名时需要继续等待对账');
+            } catch (ProvisionRetryNotAllowedException) {
+                $this->assertNotEmpty($service->fresh()->provision_data['upstream_provision_submit']['id']);
+            }
+        }
+        $this->assertSame(1, $upstream->settlements);
+        $this->assertSame(0, $upstream->debits);
+    }
+
+    public function test_lost_supplier_payment_response_does_not_debit_again(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->losePaymentResponse = true;
+        $driver = $this->makeProvisionService($upstream, $supplier);
+
+        try {
+            $driver->provisionOrder($order, $supplier, $service);
+            $this->fail('预期供应商已扣款但响应丢失');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('supplier debited and disconnected', $exception->getMessage());
+        }
+
+        $this->assertSame(self::UPSTREAM_INVOICE_ID, $service->fresh()->provision_data['upstream_provision_submit']['invoice_id']);
+        $result = $driver->provisionOrder($order, $supplier, $service->fresh());
+        $this->assertSame(self::UPSTREAM_HOST_ID, $result['upstream_host_id']);
+        $this->assertSame(1, $upstream->settlements);
+        $this->assertSame(1, $upstream->debits);
+        $this->assertNotContains('/v1/invoices/77/fund', array_column($upstream->metaCalls, 'uri'));
     }
 
     public function test_upstream_5xx_on_fund_is_treated_as_failure(): void
@@ -463,9 +582,23 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
 
             public int $invoiceHttpCode = 200;
 
+            public int $invoiceBusinessStatus = 200;
+
+            public string $invoiceErrorMessage = '账单不存在';
+
             public int $fundHttpCode = 200;
 
             public bool $creditShortage = false;
+
+            public bool $loseSettlementResponse = false;
+
+            public bool $losePaymentResponse = false;
+
+            public string $hostVisibility = 'normal';
+
+            public int $settlements = 0;
+
+            public int $debits = 0;
 
             public function __construct(private readonly string $hostname) {}
 
@@ -497,24 +630,63 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                 $this->metaCalls[] = ['method' => $method, 'uri' => $uri, 'payload' => $payload, 'query' => $query];
 
                 // 与上游真实响应同形：账单状态在 data.invoices.status，顶层 status 是业务码
-                if ($uri === '/v1/invoices/77') {
+                if (in_array($uri, ['/v1/invoices/77', '/check_order'], true)) {
+                    $httpCode = $uri === '/check_order' ? 200 : $this->invoiceHttpCode;
                     return [
-                        'response' => [
-                            'status' => 200,
+                        'response' => $httpCode === 404 ? [
+                            'status' => 404,
+                            'msg' => $this->invoiceErrorMessage,
+                        ] : [
+                            'status' => $this->invoiceBusinessStatus,
                             'msg' => 'ok',
                             'data' => ['invoices' => ['status' => $this->invoiceStatus]],
                         ],
                         'headers' => [],
-                        'http_code' => $this->invoiceHttpCode,
+                        'http_code' => $httpCode,
                         'content_type' => 'application/json',
                     ];
                 }
 
                 if ($uri === '/v1/invoices/77/fund') {
+                    if ($this->fundHttpCode === 200 && $this->invoiceStatus === 'Unpaid') {
+                        $this->invoiceStatus = 'Paid';
+                        $this->debits++;
+                    }
+
                     return [
                         'response' => ['status' => 1001, 'msg' => '支付完成', 'data' => ['hostid' => [601]]],
                         'headers' => [],
                         'http_code' => $this->fundHttpCode,
+                        'content_type' => 'application/json',
+                    ];
+                }
+
+                if ($uri === '/cart/settle') {
+                    $this->settlements++;
+                    $this->invoiceStatus = 'Unpaid';
+                    if ($this->loseSettlementResponse) {
+                        throw new \RuntimeException('supplier accepted and disconnected');
+                    }
+                }
+
+                if ($uri === '/host/list') {
+                    $list = [
+                        ['id' => 600, 'domain' => 'another.example.test'],
+                    ];
+                    if ($this->settlements > 0 && $this->hostVisibility !== 'delayed') {
+                        $list[] = ['id' => 601, 'domain' => $this->hostname, 'invoiceid' => 77, 'productid' => 11];
+                        if ($this->hostVisibility === 'ambiguous') {
+                            $list[] = ['id' => 602, 'domain' => $this->hostname, 'invoiceid' => 78, 'productid' => 11];
+                        }
+                    }
+
+                    return [
+                        'response' => ['status' => 200, 'data' => [
+                            'list' => array_slice($list, (int) ($query['page'] ?? 1) - 1, 1),
+                            'total' => count($list),
+                        ]],
+                        'headers' => [],
+                        'http_code' => 200,
                         'content_type' => 'application/json',
                     ];
                 }
@@ -529,6 +701,14 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                         'http_code' => 200,
                         'content_type' => 'application/json',
                     ];
+                }
+
+                if ($uri === '/apply_credit' && $this->invoiceStatus === 'Unpaid') {
+                    $this->invoiceStatus = 'Paid';
+                    $this->debits++;
+                    if ($this->losePaymentResponse) {
+                        throw new \RuntimeException('supplier debited and disconnected');
+                    }
                 }
 
                 return match ($uri) {
@@ -581,12 +761,6 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                     ],
                     '/cart/clear' => [
                         'response' => ['status' => 200, 'msg' => 'SUCCESS MESSAGE'],
-                        'headers' => [],
-                        'http_code' => 200,
-                        'content_type' => 'application/json',
-                    ],
-                    '/host/list' => [
-                        'response' => ['status' => 200, 'msg' => 'ok', 'data' => ['list' => []]],
                         'headers' => [],
                         'http_code' => 200,
                         'content_type' => 'application/json',

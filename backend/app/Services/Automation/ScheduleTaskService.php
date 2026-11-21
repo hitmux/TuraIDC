@@ -4,6 +4,7 @@ namespace App\Services\Automation;
 
 use App\Models\ScheduleRunLog;
 use App\Models\ScheduleTaskRun;
+use App\Services\Automation\Heartbeat\Contracts\HalfMinuteScheduledTask;
 use App\Services\Automation\Heartbeat\Contracts\ScheduledTask;
 use App\Services\Automation\Heartbeat\Contracts\ScheduledTaskCadence;
 use App\Services\Automation\Heartbeat\HeartbeatTaskRegistry;
@@ -119,6 +120,11 @@ class ScheduleTaskService
             ->map(fn ($rule): string => $rule->describe())
             ->filter()
             ->implode('；');
+        $halfMinute = $task instanceof HalfMinuteScheduledTask;
+        if ($halfMinute) {
+            $nextRunAt = $now->copy()->startOfMinute()->addSeconds($now->second < 30 ? 30 : 60);
+            $expression = '每 30 秒';
+        }
         $sourceType = isset($thirdPartyTaskKeys[$task->key()]) ? 'third_party' : 'system';
 
         return [
@@ -128,15 +134,15 @@ class ScheduleTaskService
             'source_type' => $sourceType,
             'source_label' => $sourceType === 'third_party' ? '第三方任务' : '系统任务',
             'description' => $task->description(),
-            'declared_cadence' => $task instanceof ScheduledTaskCadence ? $task->declaredCadence() : null,
-            'effective_cadence' => $this->effectiveCadenceFor($task),
+            'declared_cadence' => $halfMinute ? 'every_thirty_seconds' : ($task instanceof ScheduledTaskCadence ? $task->declaredCadence() : null),
+            'effective_cadence' => $halfMinute ? '30秒' : $this->effectiveCadenceFor($task),
             'manual_triggerable' => $this->scheduleTaskTriggerService->supports($task->key()),
             'expression' => $expression !== '' ? $expression : '手动触发',
             'summary' => $expression !== '' ? $expression : '手动触发',
             'timezone' => $appTimezone,
             'next_run_at' => $nextRunAt?->setTimezone($appTimezone)->format('Y-m-d H:i:s'),
             'without_overlapping' => true,
-            'run_in_background' => false,
+            'run_in_background' => $halfMinute,
             'overlap_expires_minutes' => max(1, (int) ceil($task->lockTtlSeconds() / 60)),
             'last_log' => $this->taskRuns->latestRunForTask($task->key()) ?? $this->latestLegacyLogForTask($task->title(), $task->key()),
         ];

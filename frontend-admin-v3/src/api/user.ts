@@ -83,7 +83,7 @@ export interface UserDetailResponse {
 export interface UserServicePayload {
   product_id: number;
   billing_cycle: string;
-  source_type?: 'manual' | 'upstream';
+  source_type?: 'manual' | 'upstream' | 'upstream_import';
   status: number | string;
   name?: string;
   amount: number;
@@ -93,6 +93,7 @@ export interface UserServicePayload {
   deduct_balance?: number;
   upstream_host_id?: number | null;
   upstream_status?: string;
+  import_reference?: string;
   os?: string;
   remark?: string;
 }

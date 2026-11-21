@@ -169,7 +169,7 @@ class ZjmfProvisionCartSessionTest extends TestCase
                         'response' => [
                             'status' => 200,
                             'msg' => 'Payment completed',
-                            'data' => [],
+                            'data' => ['invoices' => ['status' => 'Paid']],
                         ],
                         'headers' => [],
                         'http_code' => 200,
@@ -369,7 +369,7 @@ class ZjmfProvisionCartSessionTest extends TestCase
                 'content_type' => 'application/json',
             ],
             '/apply_credit' => [
-                'response' => ['status' => 200, 'data' => []],
+                'response' => ['status' => 1001, 'data' => []],
                 'headers' => [],
                 'http_code' => 200,
                 'content_type' => 'application/json',
@@ -587,7 +587,7 @@ class ZjmfProvisionCartSessionTest extends TestCase
                         'content_type' => 'application/json',
                     ],
                     '/apply_credit' => [
-                        'response' => ['status' => 200, 'data' => []],
+                        'response' => ['status' => 1001, 'data' => []],
                         'headers' => [],
                         'http_code' => 200,
                         'content_type' => 'application/json',

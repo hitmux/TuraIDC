@@ -448,6 +448,12 @@
       "review_by": "2026-12-13"
     },
     {
+      "path": "internal/execution-plans/active/mofang-migration-remediation.md",
+      "status": "active",
+      "summary": "魔方旧站迁移修复、逐笔对账、支付履约和切换恢复门槛。",
+      "review_by": "2026-12-21"
+    },
+    {
       "path": "internal/execution-plans/active/open-api-2026-08-24.md",
       "status": "active",
       "summary": "开放 API v2 实施计划：api_keys 表、open 网关中间件、Open 控制器与三端配置管理界面。",

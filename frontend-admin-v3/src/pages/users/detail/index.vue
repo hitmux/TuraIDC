@@ -508,7 +508,10 @@
       @cancel="addServiceVisible = false"
       @confirm="handleSubmitAddService"
     >
-      <t-alert theme="info" :message="$t('users.detail.addInstanceHint')" />
+      <t-alert
+        theme="info"
+        :message="$t(importExistingService ? 'users.detail.importExistingHint' : 'users.detail.addInstanceHint')"
+      />
       <t-form
         ref="addServiceFormRef"
         :data="addServiceForm"
@@ -517,6 +520,12 @@
         class="dialog-form"
       >
         <div class="dialog-grid">
+          <t-form-item :label="$t('users.detail.instanceCreationMode')" class="form-item-full">
+            <t-radio-group v-model="addServiceForm.source_type" @change="handleAddServiceModeChange">
+              <t-radio value="manual">{{ $t('users.detail.createLocalInstance') }}</t-radio>
+              <t-radio value="upstream_import">{{ $t('users.detail.importExistingInstance') }}</t-radio>
+            </t-radio-group>
+          </t-form-item>
           <t-form-item :label="$t('users.detail.selectProduct')" name="product_id" class="form-item-full">
             <product-binding-tree-select
               v-model="addServiceProductIdArray"
@@ -525,7 +534,14 @@
             />
           </t-form-item>
           <t-form-item :label="$t('users.detail.billingCycle')" name="billing_cycle">
+            <t-input
+              v-if="importExistingService"
+              v-model="addServiceForm.billing_cycle"
+              placeholder="monthly"
+              :maxlength="20"
+            />
             <t-select
+              v-else
               v-model="addServiceForm.billing_cycle"
               :placeholder="$t('users.detail.selectBillingCycle')"
               @change="syncAddServiceAmountFromCycle"
@@ -538,7 +554,14 @@
               />
             </t-select>
           </t-form-item>
-          <t-form-item :label="$t('users.detail.systemType')">
+          <t-form-item
+            v-if="importExistingService"
+            :label="$t('users.detail.existingUpstreamHostId')"
+            name="upstream_host_id"
+          >
+            <t-input-number v-model="addServiceForm.upstream_host_id" :min="1" :decimal-places="0" style="width: 100%" />
+          </t-form-item>
+          <t-form-item v-if="!importExistingService" :label="$t('users.detail.systemType')">
             <t-select
               v-model="addServiceForm.os"
               clearable
@@ -554,7 +577,7 @@
               />
             </t-select>
           </t-form-item>
-          <t-form-item :label="$t('users.detail.serviceStatusLabel')" name="status">
+          <t-form-item v-if="!importExistingService" :label="$t('users.detail.serviceStatusLabel')" name="status">
             <t-select v-model="addServiceForm.status" :placeholder="$t('users.detail.selectStatus')">
               <t-option
                 v-for="item in serviceStatusOptions"
@@ -564,13 +587,19 @@
               />
             </t-select>
           </t-form-item>
-          <t-form-item :label="$t('users.detail.serviceAmount')" name="amount">
+          <t-form-item
+            :label="$t(importExistingService ? 'users.detail.originalServiceAmount' : 'users.detail.serviceAmount')"
+            name="amount"
+          >
             <t-input-number v-model="addServiceForm.amount" :min="0" :decimal-places="2" style="width: 100%" />
           </t-form-item>
           <t-form-item :label="$t('users.detail.serviceNameLabel')">
             <t-input v-model="addServiceForm.name" :placeholder="$t('users.detail.defaultNameHint')" />
           </t-form-item>
-          <t-form-item class="form-item-full">
+          <t-form-item v-if="importExistingService" :label="$t('users.detail.importReference')" class="form-item-full">
+            <t-input v-model="addServiceForm.import_reference" :maxlength="200" />
+          </t-form-item>
+          <t-form-item v-else class="form-item-full">
             <div class="add-service-automation-switches">
               <div class="add-service-automation-switch">
                 <span>{{ $t('users.detail.autoRenew') }}</span>
@@ -599,7 +628,7 @@
             </div>
           </t-form-item>
         </div>
-        <t-form-item :label="$t('users.detail.remarkLabel')">
+        <t-form-item v-if="!importExistingService" :label="$t('users.detail.remarkLabel')">
           <t-textarea
             v-model="addServiceForm.remark"
             :maxlength="200"
@@ -1199,10 +1228,13 @@ const rechargeForm = reactive({ email: '', type: 'increase', amount: 0, remark: 
 const rechargeIdempotencyKey = ref(buildIdempotencyKey('admin-balance-adjust'));
 const addServiceForm = reactive({
   product_id: undefined as number | undefined,
+  source_type: 'manual' as 'manual' | 'upstream_import',
+  upstream_host_id: undefined as number | undefined,
+  import_reference: '',
   billing_cycle: '',
   status: 1,
   name: '',
-  amount: 0,
+  amount: 0 as number | undefined,
   auto_renew: 1,
   create_order: 1,
   create_invoice: 1,
@@ -1312,6 +1344,7 @@ const addServiceRules: Record<string, FormRule[]> = {
   billing_cycle: [required(t('users.detail.billingCycleRequired'))],
   status: [required(t('users.detail.statusRequired'))],
   amount: [required(t('users.detail.serviceAmountRequired'))],
+  upstream_host_id: [required(t('users.detail.existingUpstreamHostIdRequired'))],
 };
 const serviceUpstreamRules: Record<string, FormRule[]> = {
   supplier_id: [{ validator: validateUpstreamPair, message: t('users.detail.upstreamIdRequired'), type: 'error' }],
@@ -1410,6 +1443,7 @@ const recentReferrals = computed(() =>
   Array.isArray(referral.value.recent_referrals) ? referral.value.recent_referrals : [],
 );
 const addServiceBillingOptions = computed(() => resolveBillingOptions(addServiceProductDetail.value));
+const importExistingService = computed(() => addServiceForm.source_type === 'upstream_import');
 const addServiceOsFlatOptions = computed(() => flattenOptionTree(addServiceOsOptions.value));
 const serviceActions = computed(() => serviceDrawer.detail.actions || {});
 const serviceSpecs = computed(() =>
@@ -1786,6 +1820,9 @@ async function openAddServiceDialog() {
 function resetAddServiceForm() {
   Object.assign(addServiceForm, {
     product_id: undefined,
+    source_type: 'manual',
+    upstream_host_id: undefined,
+    import_reference: '',
     billing_cycle: '',
     status: 1,
     name: '',
@@ -1802,6 +1839,12 @@ function resetAddServiceForm() {
   addServiceFormRef.value?.clearValidate?.();
 }
 
+function handleAddServiceModeChange() {
+  addServiceForm.billing_cycle = importExistingService.value ? '' : addServiceBillingOptions.value[0]?.value || '';
+  addServiceForm.amount = importExistingService.value ? undefined : addServiceBillingOptions.value[0]?.amount || 0;
+  addServiceFormRef.value?.clearValidate?.();
+}
+
 async function handleAddServiceProductChange(
   payload: { binding_ids?: unknown; bindings?: ProductBindingRecord[] } | string | number | Array<string | number>,
 ) {
@@ -1813,7 +1856,7 @@ async function handleAddServiceProductChange(
   addServiceForm.product_id = productId || undefined;
   addServiceProductDetail.value = null;
   addServiceForm.billing_cycle = '';
-  addServiceForm.amount = 0;
+  addServiceForm.amount = importExistingService.value ? undefined : 0;
   addServiceForm.os = '';
   addServiceOsOptions.value = [];
   if (!productId) return;
@@ -1824,9 +1867,11 @@ async function handleAddServiceProductChange(
     addServiceProductDetail.value = detail;
     addServiceForm.name = productLabel(detail);
     const firstCycle = addServiceBillingOptions.value[0];
-    addServiceForm.billing_cycle = firstCycle?.value || '';
-    addServiceForm.amount = firstCycle?.amount || 0;
-    await fetchAddServiceOsOptions();
+    if (!importExistingService.value) {
+      addServiceForm.billing_cycle = firstCycle?.value || '';
+      addServiceForm.amount = firstCycle?.amount || 0;
+      await fetchAddServiceOsOptions();
+    }
   } catch (error) {
     MessagePlugin.error(errorMessage(error, t('users.detail.loadProductFailed')));
   } finally {
@@ -1862,18 +1907,29 @@ async function handleSubmitAddService() {
   if (!isValidationPass(result)) return;
   addServiceSubmitting.value = true;
   try {
+    const mode = importExistingService.value
+      ? {
+          source_type: 'upstream_import' as const,
+          upstream_host_id: addServiceForm.upstream_host_id,
+          import_reference: addServiceForm.import_reference.trim(),
+          auto_renew: 0,
+        }
+      : {
+          source_type: 'manual' as const,
+          auto_renew: Number(addServiceForm.auto_renew ? 1 : 0),
+          create_order: Number(addServiceForm.create_order ? 1 : 0),
+          create_invoice: Number(addServiceForm.create_invoice ? 1 : 0),
+          deduct_balance: Number(addServiceForm.deduct_balance ? 1 : 0),
+          os: addServiceForm.os,
+          remark: addServiceForm.remark,
+        };
     await userApi.storeService(userId.value, {
       product_id: Number(addServiceForm.product_id || 0),
-      billing_cycle: addServiceForm.billing_cycle,
+      billing_cycle: addServiceForm.billing_cycle.trim(),
       status: addServiceForm.status,
       name: addServiceForm.name,
       amount: toNumber(addServiceForm.amount),
-      auto_renew: Number(addServiceForm.auto_renew ? 1 : 0),
-      create_order: Number(addServiceForm.create_order ? 1 : 0),
-      create_invoice: Number(addServiceForm.create_invoice ? 1 : 0),
-      deduct_balance: Number(addServiceForm.deduct_balance ? 1 : 0),
-      os: addServiceForm.os,
-      remark: addServiceForm.remark,
+      ...mode,
     });
     MessagePlugin.success(t('users.detail.instanceCreated'));
     addServiceVisible.value = false;

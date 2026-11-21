@@ -356,7 +356,8 @@ class InvoiceService
             ])->values()->all(),
             'items' => $this->buildInvoiceItems($invoice, $scene),
             'logs' => $this->buildInvoiceLogs($invoice, $scene),
-            'can_cancel' => in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
+            'can_cancel' => ! $invoice->requiresPaymentReconciliation()
+                && in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
         ];
     }
 
@@ -1228,14 +1229,15 @@ class InvoiceService
         $syncBusinessFlow = (bool) ($payload['sync_business_flow'] ?? false);
         $traceId = trim((string) ($context['trace_id'] ?? ''));
 
-        $updatedInvoice = DB::transaction(function () use ($invoice, $paidAt, $requestedAmount, $traceId, $paymentGateway, $tradeNo, $remark, $context): Invoice {
+        $updatedInvoice = DB::transaction(function () use ($invoice, $paidAt, $requestedAmount, $traceId, $paymentGateway, $tradeNo, $remark, $context, $syncBusinessFlow): Invoice {
             $lockedInvoice = Invoice::query()
                 ->lockForUpdate()
                 ->with('order')
                 ->findOrFail((int) $invoice->id);
 
             throw_if(
-                ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
+                $lockedInvoice->requiresPaymentReconciliation()
+                    || ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
                 new BusinessException('当前账单状态不支持手动入账')
             );
 
@@ -1268,7 +1270,7 @@ class InvoiceService
                 'invoice_id' => (int) $lockedInvoice->id,
                 'gateway' => PaymentGatewayCode::MANUAL,
                 'trade_no' => $tradeNo !== '' ? $tradeNo : null,
-                'amount' => $lockedInvoice->amount,
+                'amount' => $payableAmount,
                 'status' => PaymentStatus::SUCCESS,
                 'paid_at' => $paidAt,
                 'trace_id' => $traceId,
@@ -1296,6 +1298,10 @@ class InvoiceService
                 'paid_amount' => $lockedInvoice->amount,
                 'paid_at' => $paidAt,
             ])->save();
+
+            if ($syncBusinessFlow) {
+                app(PaymentService::class)->recordInvoiceFulfillment($lockedInvoice);
+            }
 
             return $lockedInvoice->fresh(['order', 'items', 'payments']) ?? $lockedInvoice;
         });

@@ -30,7 +30,7 @@ function acceptVncConnection(socket: WebSocketRoute) {
   socket.send(Buffer.from('RFB 003.008\n'));
 }
 
-async function captureUnregisteredRequests(page: Page, viewerOrigin: string) {
+async function captureUnregisteredRequests(page: Page, viewerOrigin: string, onSocket?: (socket: WebSocketRoute) => void) {
   const requests: string[] = [];
   const sockets: string[] = [];
   await page.route(
@@ -43,6 +43,7 @@ async function captureUnregisteredRequests(page: Page, viewerOrigin: string) {
   await page.routeWebSocket(/.*/, (socket) => {
     sockets.push(socket.url());
     acceptVncConnection(socket);
+    onSocket?.(socket);
   });
   await page.addInitScript(() => {
     document.addEventListener('readystatechange', () => {
@@ -193,4 +194,23 @@ test('认证续票请求拒绝重定向', async ({ page, context, baseURL }) => 
   await expect(page.locator('#noVNC_error')).toHaveClass(/show/);
   expect(requests).toEqual([]);
   expect(sockets).toEqual([]);
+});
+
+test('连接建立后上游正常关闭仍显示重新尝试', async ({ page, baseURL }) => {
+  let upstream: WebSocketRoute | undefined;
+  await captureUnregisteredRequests(page, new URL(baseURL!).origin, (socket) => {
+    upstream = socket;
+  });
+  await page.route(`${localApi}/api/v2/site/config`, (route) => fulfillApi(route, {}));
+  await page.route(`${localApi}/api/v2/client/vnc-tokens/${launchToken}`, (route) =>
+    fulfillApi(route, { token: relayToken, relay_path: '/ws/vnc' }),
+  );
+
+  await page.goto(viewerUrl(localApi, { service_id: '7' }));
+  await expect(page.locator('#btn_disconnect')).toBeEnabled();
+  expect(upstream).toBeDefined();
+  await upstream!.close({ code: 1000 });
+
+  await expect(page.locator('#btn_retry')).toBeVisible();
+  await expect(page.locator('#btn_disconnect')).toBeDisabled();
 });

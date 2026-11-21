@@ -8,6 +8,7 @@ use App\Jobs\RunHeartbeatTaskJob;
 use App\Models\ScheduleTaskRun;
 use App\Models\ScheduleTick;
 use App\Services\Automation\Heartbeat\CallbackScheduledTask;
+use App\Services\Automation\Heartbeat\Contracts\HalfMinuteScheduledTask;
 use App\Services\Automation\Heartbeat\Contracts\ScheduledTask;
 use App\Services\Automation\Heartbeat\Data\TaskContext;
 use App\Services\Automation\Heartbeat\HeartbeatScheduler;
@@ -18,6 +19,7 @@ use App\Services\Automation\Heartbeat\ScheduleTaskRunRepository;
 use App\Services\Automation\Heartbeat\ScheduleTickRepository;
 use App\Services\Automation\Heartbeat\TickSlot;
 use App\Services\Automation\Heartbeat\TriggerRuleMatcher;
+use App\Services\Automation\Heartbeat\UpstreamSyncResult;
 use App\Services\Automation\ScheduleTaskTriggerService;
 use App\Services\System\ProductionReadinessService;
 use Carbon\CarbonImmutable;
@@ -54,14 +56,141 @@ class HeartbeatSchedulerTest extends TestCase
         $output = Artisan::output();
 
         $this->assertSame(1, substr_count($output, 'scheduler:heartbeat'));
+        $this->assertSame(1, substr_count($output, 'scheduler:half-minute'));
         $this->assertSame(1, substr_count($output, 'scheduler:liveness'));
         $this->assertSame(1, substr_count($output, 'queue:drain'));
-        // 分钟级除心跳/存活/排空外，另有工单上游附件清理任务共用同一频率。
+        // 心跳、存活、队列排空、附件清理与 30 秒调度入口均对齐分钟。
         // 不能按字面 '* * * * *' 计数：schedule:list 的输出会把表达式渲染成 '*  * * * *'（首个星号后两个空格），
         // 字面量比对会恒为 0，因此按"四个星号被空白分隔"来数。
         preg_match_all('/\*\s+\*\s+\*\s+\*/', $output, $minuteLevelMatches);
-        $this->assertSame(4, count($minuteLevelMatches[0]));
+        $this->assertSame(5, count($minuteLevelMatches[0]));
         $this->assertStringNotContainsString('接口认证刷新', $output);
+    }
+
+    public function test_half_minute_tasks_keep_a_separate_run_for_each_slot(): void
+    {
+        $task = new class implements HalfMinuteScheduledTask
+        {
+            public int $calls = 0;
+
+            public function key(): string
+            {
+                return 'heartbeat-test-half-minute';
+            }
+
+            public function title(): string
+            {
+                return '30 秒调度测试';
+            }
+
+            public function description(): string
+            {
+                return '验证每半分钟运行记录与去重';
+            }
+
+            public function category(): string
+            {
+                return '测试';
+            }
+
+            public function triggers(): array
+            {
+                return [];
+            }
+
+            public function handle(TaskContext $context): array
+            {
+                $this->calls++;
+
+                return ['slot' => $context->executionSlot];
+            }
+
+            public function queue(): string
+            {
+                return 'automation';
+            }
+
+            public function timeout(): int
+            {
+                return 10;
+            }
+
+            public function lockTtlSeconds(): int
+            {
+                return 70;
+            }
+
+            public function manualTriggerable(): bool
+            {
+                return false;
+            }
+        };
+        $registry = Mockery::mock(HeartbeatTaskRegistry::class);
+        $registry->shouldReceive('enabledTasks')->andReturn([$task]);
+        $registry->shouldReceive('get')->with($task->key())->andReturn($task);
+        $this->app->instance(HeartbeatTaskRegistry::class, $registry);
+        ScheduleTaskRun::query()->where('task_key', $task->key())->delete();
+
+        $scheduler = app(HeartbeatScheduler::class);
+        $at = CarbonImmutable::parse('2026-11-21 20:30:03');
+        $this->assertTrue($scheduler->runHalfMinuteTasks($at));
+        $this->assertTrue($scheduler->runHalfMinuteTasks($at->addSeconds(12)));
+        $this->assertTrue($scheduler->runHalfMinuteTasks($at->addSeconds(32)));
+
+        $runs = ScheduleTaskRun::query()->where('task_key', $task->key())->orderBy('id')->get();
+        $this->assertCount(2, $runs);
+        $this->assertSame(2, $task->calls);
+        $this->assertSame(['2026-11-21 20:30:00', '2026-11-21 20:30:30'], $runs->map(fn ($run) => $run->summary['slot'])->all());
+        $this->assertSame([ScheduleTaskRun::STATUS_SUCCESS, ScheduleTaskRun::STATUS_SUCCESS], $runs->pluck('status')->all());
+    }
+
+    public function test_fast_reclaim_does_not_expire_the_manual_queue_lease(): void
+    {
+        $taskKey = 'heartbeat-test-half-minute-stale';
+        ScheduleTaskRun::query()->where('task_key', $taskKey)->delete();
+        $at = now()->subMinutes(10);
+        foreach (['heartbeat_fast', 'manual_trigger'] as $source) {
+            $run = ScheduleTaskRun::query()->create([
+                'task_key' => $taskKey,
+                'task_name' => '30 秒任务租约测试',
+                'source' => $source,
+                'status' => ScheduleTaskRun::STATUS_RUNNING,
+                'queued_at' => $at,
+            ]);
+            $run->forceFill(['updated_at' => $at])->save();
+        }
+
+        $this->assertSame(1, app(ScheduleTaskRunRepository::class)->reclaimStaleRunsForTask($taskKey, 360, 'heartbeat_fast'));
+        $this->assertDatabaseHas('schedule_task_runs', ['task_key' => $taskKey, 'source' => 'heartbeat_fast', 'status' => ScheduleTaskRun::STATUS_FAILED]);
+        $this->assertDatabaseHas('schedule_task_runs', ['task_key' => $taskKey, 'source' => 'manual_trigger', 'status' => ScheduleTaskRun::STATUS_RUNNING]);
+    }
+
+    public function test_half_minute_retries_are_targeted_and_bounded(): void
+    {
+        $task = new CallbackScheduledTask(
+            key: 'heartbeat-test-half-minute-error',
+            title: '失败对象测试',
+            description: '模拟库存或实例部分重试',
+            category: '测试',
+            triggers: [ScheduleRule::everyTicks(1)],
+            handler: fn (): array => [],
+        );
+        $repository = app(ScheduleTaskRunRepository::class);
+        ScheduleTaskRun::query()->where('task_key', $task->key())->delete();
+        $slot = CarbonImmutable::parse('2026-11-21 20:30:00');
+
+        for ($i = 0; $i < 3; $i++) {
+            $run = $repository->markHalfMinuteQueued($task, $slot->addSeconds(30 * $i));
+            $summary = $repository->retrySummary((int) $run->id);
+            $this->assertSame($i === 0 ? null : [11], UpstreamSyncResult::retryIds($summary));
+            $this->assertTrue($repository->markTerminalFailed((int) $run->id, '上游暂不可用', 0, [
+                'outcome' => 'partial_failure',
+                'failures' => [11 => ['reason' => 'HTTP 503']],
+            ]));
+        }
+
+        $run = $repository->markHalfMinuteQueued($task, $slot->addSeconds(90));
+        $this->assertNull($repository->retrySummary((int) $run->id));
     }
 
     public function test_all_registered_heartbeat_tasks_use_the_automation_queue(): void

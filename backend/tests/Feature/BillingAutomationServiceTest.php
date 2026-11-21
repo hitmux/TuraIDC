@@ -72,7 +72,12 @@ class BillingAutomationServiceTest extends TestCase
 
         Schema::connection('sqlite')->create('invoices', function (Blueprint $table) {
             $table->id();
+            $table->string('type')->nullable();
+            $table->unsignedBigInteger('order_id')->nullable();
+            $table->unsignedBigInteger('service_id')->nullable();
             $table->unsignedTinyInteger('status')->default(InvoiceStatus::UNPAID);
+            $table->json('config_snapshot')->nullable();
+            $table->timestamp('paid_at')->nullable();
             $table->date('due_date')->nullable();
             $table->timestamps();
             $table->softDeletes();
@@ -239,6 +244,47 @@ class BillingAutomationServiceTest extends TestCase
         $summary = $serviceInstance->handle();
 
         $this->assertSame(0, $summary['renew_orders_created']);
+    }
+
+    public function test_review_pending_service_does_not_receive_renewal_notices_or_overdue_reminders(): void
+    {
+        $user = User::query()->create(['email' => 'review@example.test', 'nickname' => '待核客户']);
+        $service = Service::query()->create([
+            'user_id' => $user->id,
+            'name' => '待核服务',
+            'billing_cycle' => 'monthly',
+            'status' => ServiceStatus::ACTIVE,
+            'auto_renew' => 1,
+            'expires_at' => now()->addDay(),
+            'provision_data' => ['legacy' => ['lifecycle_review_pending' => true]],
+        ]);
+        DB::table('invoices')->insert([
+            'type' => 'renew',
+            'service_id' => $service->id,
+            'status' => InvoiceStatus::UNPAID,
+            'due_date' => now()->subDay()->toDateString(),
+        ]);
+
+        $notification = $this->createMock(NotificationService::class);
+        $notification->expects($this->never())->method('sendTemplateEmail');
+        $renew = $this->createMock(ServiceRenewService::class);
+        $renew->expects($this->never())->method('createRenewInvoiceForUser');
+        $automation = new BillingAutomationService(
+            $this->fakeSettingService([
+                'renew_notice_enabled' => true,
+                'renew_create_invoice_enabled' => true,
+                'invoice_unpaid_reminder_enabled' => true,
+                'invoice_overdue_reminder_days' => [1],
+            ]),
+            $notification,
+            $renew,
+            $this->createMock(UserNotificationService::class),
+        );
+
+        $result = $automation->handle();
+        $this->assertSame(0, $result['renew_notice_sent']);
+        $this->assertSame(0, $result['renew_orders_created']);
+        $this->assertSame(0, $result['invoice_overdue_sent']);
     }
 
     private function fakeSettingService(array $config): SettingService

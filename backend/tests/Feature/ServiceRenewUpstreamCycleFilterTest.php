@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Models\Product;
+use App\Models\Invoice;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
@@ -21,6 +23,7 @@ use App\Services\Upstream\Contracts\ProvidesRenewal;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
+use App\Support\Money;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -47,6 +50,9 @@ class ServiceRenewUpstreamCycleFilterTest extends TestCase
      */
     protected function tearDown(): void
     {
+        DB::table('invoices')->whereIn('user_id', $this->userIds)->delete();
+        DB::table('orders')->whereIn('user_id', $this->userIds)->delete();
+        DB::table('mofang_migration_evidence')->whereIn('legacy_user_id', $this->userIds)->delete();
         DB::connection()->table('services')->whereIn('product_id', $this->productIds)->delete();
         DB::connection()->table('products')->whereIn('id', $this->productIds)->delete();
         DB::connection()->table('users')->whereIn('id', $this->userIds)->delete();
@@ -79,32 +85,46 @@ class ServiceRenewUpstreamCycleFilterTest extends TestCase
     }
 
     #[Test]
-    public function renew_preview_falls_back_to_local_cycles_when_upstream_is_unreachable(): void
+    public function renew_checkout_stops_when_upstream_cycle_query_fails(): void
     {
         ['user' => $user, 'service' => $service] = $this->createUpstreamServiceFixture();
 
         $capability = new UpstreamCycleFilterCapability(null);
-        $preview = $this->makeRenewService($capability)->previewForUser($user, (int) $service->id);
+        $renew = $this->makeRenewService($capability);
+        $preview = $renew->previewForUser($user, (int) $service->id);
 
-        $this->assertSame(
-            ['monthly', 'quarterly', 'semiannually', 'annually'],
-            array_column($preview['cycles'], 'billing_cycle'),
-        );
-        $this->assertSame('monthly', $preview['default_cycle']);
+        $this->assertSame([], $preview['cycles']);
+        $this->assertTrue($preview['upstream_cycles_unavailable']);
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('暂时无法确认上游续费周期，请稍后重试');
+        $renew->createRenewInvoiceForUser($user, (int) $service->id, 'monthly');
     }
 
     #[Test]
-    public function renew_preview_falls_back_when_upstream_cycles_have_no_overlap_with_local_pricing(): void
+    public function renew_checkout_stops_when_upstream_cycles_have_no_overlap_with_local_pricing(): void
     {
         ['user' => $user, 'service' => $service] = $this->createUpstreamServiceFixture();
 
         $capability = new UpstreamCycleFilterCapability(['fourly']);
-        $preview = $this->makeRenewService($capability)->previewForUser($user, (int) $service->id);
+        $renew = $this->makeRenewService($capability);
+        $preview = $renew->previewForUser($user, (int) $service->id);
 
-        $this->assertSame(
-            ['monthly', 'quarterly', 'semiannually', 'annually'],
-            array_column($preview['cycles'], 'billing_cycle'),
-        );
+        $this->assertSame([], $preview['cycles']);
+        $this->assertFalse($preview['upstream_cycles_unavailable']);
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('当前服务不支持所选续费周期');
+        $renew->createRenewOrderForUser($user, (int) $service->id, 'monthly');
+    }
+
+    #[Test]
+    public function renew_preview_keeps_explicit_empty_upstream_cycles(): void
+    {
+        ['user' => $user, 'service' => $service] = $this->createUpstreamServiceFixture();
+        $preview = $this->makeRenewService(new UpstreamCycleFilterCapability([]))->previewForUser($user, (int) $service->id);
+
+        $this->assertSame([], $preview['cycles']);
+        $this->assertSame('', $preview['default_cycle']);
+        $this->assertFalse($preview['upstream_cycles_unavailable']);
     }
 
     #[Test]
@@ -120,7 +140,42 @@ class ServiceRenewUpstreamCycleFilterTest extends TestCase
         );
     }
 
-    private function makeRenewService(object $capability): ServiceRenewService
+    #[Test]
+    public function legacy_renewal_rejects_promo_below_floor_but_accepts_exact_half(): void
+    {
+        ['user' => $user, 'service' => $service] = $this->createUpstreamServiceFixture();
+        DB::table('mofang_migration_evidence')->insert([
+            'source_table' => 'shd_host',
+            'source_id' => $service->id,
+            'legacy_user_id' => $user->id,
+            'payload' => '{}',
+        ]);
+        $coupons = $this->createMock(CouponService::class);
+        $coupons->method('reserveOwnedCouponForInvoice')->willReturnOnConsecutiveCalls(
+            ['discount_amount' => '24.01'], ['discount_amount' => '24.00'],
+        );
+        $renew = $this->makeRenewService(new BareRenewalCapability, $coupons);
+        try {
+            $renew->createRenewInvoiceForUser($user, (int) $service->id, 'monthly', 1);
+            $this->fail('迁入实例续费低于优惠前价格一半应拒绝建单');
+        } catch (BusinessException $exception) {
+            $this->assertSame('支付金额低于原续费金额的50%，已自动拦截', $exception->getMessage());
+        }
+        $this->assertFalse(Invoice::query()->where('user_id', $user->id)->exists());
+
+        $invoice = $renew->createRenewInvoiceForUser($user, (int) $service->id, 'monthly', 1);
+        $this->assertSame('24.00', (string) $invoice->amount);
+        $this->assertSame('48.00', $invoice->config_snapshot['legacy_renew_promo_base']);
+        $this->assertFalse(Money::paysAtLeastHalf(0.03, 0.01));
+        $this->assertTrue(Money::paysAtLeastHalf(0.03, 0.02));
+        $invoice->forceFill(['amount' => '23.99'])->save();
+        $this->assertTrue($invoice->fresh()->requiresPaymentReconciliation());
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('当前账单状态不支持手动入账');
+        app(InvoiceService::class)->markPaidManually($invoice, []);
+    }
+
+    private function makeRenewService(object $capability, ?CouponService $coupons = null): ServiceRenewService
     {
         $supplier = new Supplier(['name' => 'Fake cycle filter supplier']);
         $bindingResolver = new UpstreamCycleFilterBindingResolver($supplier);
@@ -133,7 +188,7 @@ class ServiceRenewUpstreamCycleFilterTest extends TestCase
                 ]),
                 $bindingResolver,
             ),
-            $this->createMock(CouponService::class),
+            $coupons ?? $this->createMock(CouponService::class),
             $this->createMock(OperationLogService::class),
             new class extends SettingService
             {
@@ -250,7 +305,7 @@ class ServiceRenewUpstreamCycleFilterTest extends TestCase
 
 /**
  * 模拟实现了 renewableCycles 的上游插件（如 zjmf_finance）。
- * cycles 为 null 表示上游不可达（回退本地集合）。
+ * cycles 为 null 表示上游不可达。
  */
 final class UpstreamCycleFilterCapability implements ProvidesRenewableCycleFiltering
 {
