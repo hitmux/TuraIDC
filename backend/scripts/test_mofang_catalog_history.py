@@ -1,5 +1,6 @@
 """验证目录导入的库存、分组、价格及可售策略。"""
 
+import json
 import unittest
 
 from mofang_catalog_history import CatalogHistory
@@ -40,6 +41,43 @@ def catalog(**overrides):
 
 
 class CatalogHistoryTest(unittest.TestCase):
+    def test_reads_production_billing_json_without_releasing_unsupported_modes(self):
+        history = catalog(pricing=[{**PRICE, "onetime": "65.00", "osetupfee": "3.00"}])
+        for mode in ("free", "onetime"):
+            with self.subTest(mode=mode):
+                source = {**PRODUCT, "pay_type": json.dumps({"pay_type": mode, "pay_ontrial_status": 0})}
+                row = {}
+                history.patch_row("products", source, row)
+                evidence = history.product_evidence[42]
+                self.assertEqual(evidence["billing_mode"], mode)
+                self.assertEqual(row["pricing"], {})
+                self.assertEqual(row["status"], 0)
+                self.assertIn(f"target_checkout_unsupported:{mode}", evidence["reasons"])
+                self.assertEqual(evidence["pricing_rows"][0]["periods"]["onetime"], {
+                    "amount": "65.00", "setup_fee": "3.00",
+                })
+
+        history = catalog()
+        row = {}
+        history.patch_row("products", {
+            **PRODUCT, "pay_type": '{"pay_type":"recurring","pay_ontrial_status":0}',
+        }, row)
+        self.assertEqual(row["status"], 1)
+        self.assertEqual(row["pricing"]["monthly"], "15.12")
+
+    def test_corrupt_billing_data_and_trial_policy_remain_blocked(self):
+        for value, reason in (
+            ('{"pay_type":', "unknown_or_unsupported_payment_terms"),
+            ('{"pay_type":"recurring","pay_ontrial_status":1}', "source_trial_policy_unsupported"),
+            ('{"pay_type":["recurring"]}', "unknown_or_unsupported_payment_terms"),
+        ):
+            with self.subTest(value=value):
+                history = catalog()
+                row = {}
+                history.patch_row("products", {**PRODUCT, "pay_type": value}, row)
+                self.assertEqual(row["status"], 0)
+                self.assertIn(reason, history.product_evidence[42]["reasons"])
+
     def test_finite_sold_out_and_unlimited_are_distinct(self):
         history = catalog()
         for source, expected in (

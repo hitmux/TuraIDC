@@ -14,7 +14,90 @@ def source_invoice(**extra):
             "subtotal": "25.00", "total": "25.00", "credit": "0.00", **extra}
 
 
+def zpay_intent(**extra):
+    return {"id": 99, "out_trade_no": "10", "merchant_id": "TestMerchant", "platform_trade_no": "fixture-trade-1",
+            "expected_type": "alipay", "status": "paid", "expected_amount": "25.00", "paid_time": 100, **extra}
+
+
+def zpay_account(**extra):
+    return {"id": 49, "invoice_id": 10, "uid": 7, "gateway": "Zpay", "currency": "CNY",
+            "trans_id": "fixture-trade-1", "amount_in": "25.00", **extra}
+
+
 class MofangFinanceTest(unittest.TestCase):
+    def test_paid_zpay_is_reconciled_but_not_an_operational_payment(self):
+        history = History({
+            "shd_invoices": batch(source_invoice(payment="Zpay")),
+            "shd_zpay_intent": batch(zpay_intent(callback_token="fixture-must-not-be-archived")),
+            "shd_accounts": batch(zpay_account()),
+        })
+        self.assertEqual(history.invoices[10]["paid_amount"], Decimal("25.00"))
+        snapshot = history.invoices[10]["config_snapshot"]
+        self.assertEqual(snapshot["migration_payment_state"], "legacy_posted")
+        self.assertEqual(snapshot["legacy"]["zpay_intent_id"], 99)
+        self.assertEqual(snapshot["legacy"]["reasons"], [])
+        archived = next(row for row in history.evidence_rows() if row["source_table"] == "shd_zpay_intent")
+        self.assertEqual(archived["payload"]["reconciliation"], {
+            "state": "confirmed_paid", "invoice_id": 10, "account_id": 49,
+        })
+        self.assertNotIn("callback_token", archived["payload"])
+
+    def test_zpay_rejects_wrong_receipts_and_ambiguous_source_identity(self):
+        cases = (
+            ([zpay_intent(merchant_id=None)], [zpay_account()]),
+            ([zpay_intent(expected_amount="24.99")], [zpay_account()]),
+            ([zpay_intent()], [zpay_account(uid=8)]),
+            ([zpay_intent()], [zpay_account(currency="USD")]),
+            ([zpay_intent()], [zpay_account(trans_id="unrelated")]),
+            ([zpay_intent(platform_trade_no="INVALID TRADE")], [zpay_account(trans_id="INVALID TRADE")]),
+            ([zpay_intent(platform_trade_no=" fixture-trade-1")], [zpay_account(trans_id=" fixture-trade-1")]),
+            ([zpay_intent()], [zpay_account(delete_time=100)]),
+            ([zpay_intent()], [zpay_account(refund=15)]),
+            ([zpay_intent(invoice_id=11)], [zpay_account()]),
+            ([zpay_intent(), zpay_intent(id=100, out_trade_no="11", merchant_id="DifferentMerchant")],
+             [zpay_account()]),
+            ([zpay_intent()], [zpay_account(), zpay_account(id=50, invoice_id=11, trans_id="FIXTURE-TRADE-1")]),
+            ([zpay_intent(), zpay_intent(id=100, platform_trade_no="another-trade")], [zpay_account()]),
+            ([zpay_intent(), zpay_intent(id=100, invoice_id=11, platform_trade_no="another-trade")], [zpay_account()]),
+        )
+        for intents, accounts in cases:
+            with self.subTest(intents=intents, accounts=accounts):
+                history = History({
+                    "shd_invoices": batch(source_invoice(payment="Zpay")),
+                    "shd_zpay_intent": batch(*intents),
+                    "shd_accounts": batch(*accounts),
+                })
+                self.assertEqual(history.zpay_intents[99]["state"], "needs_reconciliation")
+                self.assertEqual(history.invoices[10]["config_snapshot"]["migration_payment_state"],
+                                 "needs_reconciliation")
+
+    def test_initiated_dispositions_do_not_release_a_payment_session(self):
+        for status, expected in (("Unpaid", "unpaid"), ("Cancelled", "cancelled"), (None, "missing")):
+            with self.subTest(status=status):
+                history = History({
+                    "shd_invoices": batch(source_invoice(status=status, payment="Zpay")) if status else [],
+                    "shd_zpay_intent": batch(zpay_intent(status="initiated", paid_time=0, platform_trade_no="")),
+                })
+                self.assertEqual(history.zpay_intents[99]["state"], "initiated_invoice_" + expected)
+                if status == "Unpaid":
+                    self.assertEqual(history.invoices[10]["config_snapshot"]["migration_payment_state"],
+                                     "needs_reconciliation")
+
+    def test_same_owner_and_amount_on_renewal_never_confirms_usercustom_purchase(self):
+        history = History({
+            "shd_invoices": batch(source_invoice(payment="UserCustom"),
+                                  source_invoice(id=11, type="renew", payment="Zpay")),
+            "shd_accounts": batch(zpay_account(invoice_id=11)),
+            "shd_zpay_intent": batch(zpay_intent(out_trade_no="11")),
+            "shd_orders": batch({"id": 30, "uid": 7, "invoiceid": 10, "status": "Active"}),
+        })
+        self.assertEqual(history.invoices[10]["paid_amount"], Decimal("0.00"))
+        self.assertEqual(history.invoices[11]["paid_amount"], Decimal("25.00"))
+        self.assertIn("finance_paid_evidence_missing", history.invoices[10]["config_snapshot"]["legacy"]["reasons"])
+        order = {}
+        history.adapt("orders", history.rows["shd_orders"][30], order)
+        self.assertIs(order["config_snapshot"]["legacy"]["payment_review_pending"], True)
+
     def test_partial_balance_and_gateway_postings_are_separate(self):
         invoice = source_invoice(credit="19.90", total="5.10")
         item = {"uid": 7, "type": "host", "amount": "25.00"}

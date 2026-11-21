@@ -1,5 +1,6 @@
 """旧站账务证据和关系的统一解释。这里不会触发收款或履约。"""
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
 
@@ -40,6 +41,18 @@ def money(value):
 
 def active(row):
     return not int(row.get("delete_time") or 0)
+
+
+def zpay_invoice_id(row):
+    original = str(row.get("out_trade_no") or "")
+    if not re.fullmatch(r"[0-9]{1,32}", original):
+        return None
+    value = int(original)
+    return value if 0 < value <= 2**64 - 1 else None
+
+
+def receipt_trade(row, field):
+    return str(row.get(field) or "")
 
 
 def invoice_amounts(invoice, items, accounts):
@@ -124,9 +137,73 @@ class History:
         self.renewals = self.index("shd_renew_cycle", "relid")
         self.services = self.index("shd_host", "orderid")
         self.orders = self.index("shd_orders", "invoiceid")
+        self.zpay_intents, self.zpay_paid_invoices = self.reconcile_zpay()
         self.invoices = {}
         for key, row in self.rows["shd_invoices"].items():
             self.invoices[key] = self.invoice(key, row)
+
+    def reconcile_zpay(self):
+        intents = self.rows["shd_zpay_intent"]
+        invoice_ids = {key: zpay_invoice_id(intent) for key, intent in intents.items()}
+        invoice_counts = Counter(invoice_ids.values())
+        trades = Counter(receipt_trade(intent, "platform_trade_no").strip().casefold() for intent in intents.values())
+        receipt_counts = Counter(
+            receipt_trade(row, "trans_id").strip().casefold()
+            for row in self.rows["shd_accounts"].values()
+            if active(row) and row.get("gateway") == "Zpay" and money(row.get("amount_in")) > ZERO
+        )
+        dispositions = {}
+        paid_invoices = {}
+        for key, intent in intents.items():
+            invoice_id = invoice_ids[key]
+            row = self.rows["shd_invoices"].get(invoice_id)
+            trade = receipt_trade(intent, "platform_trade_no")
+            disposition = {"state": "needs_reconciliation", "invoice_id": invoice_id}
+            dispositions[key] = disposition
+            supplied_invoice_id = intent.get("invoice_id")
+            if (
+                invoice_id is None or invoice_counts[invoice_id] != 1
+                or (supplied_invoice_id not in (None, "", 0, "0") and str(supplied_invoice_id) != str(invoice_id))
+                or not re.fullmatch(r"[A-Za-z0-9]{1,64}", str(intent.get("merchant_id") or ""))
+                or intent.get("expected_type") not in ("alipay", "wxpay")
+                or money(intent.get("expected_amount")) <= ZERO
+            ):
+                continue
+            if intent.get("status") == "initiated" and not trade and not int(intent.get("paid_time") or 0):
+                if row is None:
+                    disposition["state"] = "initiated_invoice_missing"
+                elif active(row) and money(intent.get("expected_amount")) == money(row.get("total")) and (
+                    not int(row.get("paid_time") or 0) and row.get("payment_status") != "Paid"
+                    and not self.accounts[invoice_id]
+                    and row.get("status") in ("Unpaid", "Cancelled")
+                ):
+                    disposition["state"] = "initiated_invoice_" + row["status"].lower()
+                continue
+            if (
+                intent.get("status") != "paid" or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", trade)
+                or trades[trade.casefold()] != 1
+                or receipt_counts[trade.casefold()] != 1 or not int(intent.get("paid_time") or 0)
+                or row is None or not active(row) or row.get("status") != "Paid" or row.get("payment") != "Zpay"
+            ):
+                continue
+            ledger = self.accounts[invoice_id]
+            if len(ledger) != 1:
+                continue
+            receipt = ledger[0]
+            if (
+                receipt.get("gateway") != "Zpay" or receipt.get("currency") != "CNY"
+                or not self.owned(ledger, int(row.get("uid") or 0))
+                or receipt_trade(receipt, "trans_id") != trade
+                or money(receipt.get("amount_out")) != ZERO or int(receipt.get("refund") or 0)
+                or int(receipt.get("refund_credit") or 0)
+                or money(receipt.get("amount_in")) != money(intent.get("expected_amount"))
+                or money(row.get("total")) != money(intent.get("expected_amount"))
+                or invoice_amounts(row, self.items[invoice_id], ledger)["reasons"]
+            ):
+                continue
+            disposition.update(state="confirmed_paid", account_id=int(receipt["id"]))
+            paid_invoices[invoice_id] = key
+        return dispositions, paid_invoices
 
     def index(self, table, field):
         by_key = defaultdict(list)
@@ -181,13 +258,18 @@ class History:
                 not source_service or source_service.get("domainstatus") != "Active"
             ):
                 reasons.append("renewal_service_not_active")
+        verified_zpay = self.zpay_paid_invoices.get(key)
         if row["status"] in ("Unpaid", "Overdue"):
             # 只有不存在旧支付尝试且业务对象可执行的账单才能开启新会话。
             if row.get("payment") or row.get("payment_status") or result["paid_amount"]:
                 reasons.append("legacy_payment_attempt_unverified")
             reasons.append("legacy_invoice_action_unverified")
-        elif row["status"] in ("Paid", "Refunded") and result["external_received"]:
+        elif row["status"] in ("Paid", "Refunded") and result["external_received"] and verified_zpay is None:
             reasons.append("legacy_external_transaction_identity_unverified")
+        payment_state = "needs_reconciliation" if reasons else "verified"
+        if payment_state == "verified" and verified_zpay is not None:
+            # 已核对历史入账。仍由原网关负责后续资金操作，不能将旧流水变成目标可退支付。
+            payment_state = "legacy_posted"
         return {
             **{name: result[name] for name in ("amount", "discount", "paid_amount", "status", "refund_amount")},
             "order_id": order_id,
@@ -195,7 +277,7 @@ class History:
             "product_id": service["productid"] if service and service["productid"] in self.rows["shd_products"] else None,
             "billing_cycle": cycle or (service.get("billingcycle") if service and row.get("type") != "renew" else None),
             "config_snapshot": {
-                "migration_payment_state": "needs_reconciliation" if reasons else "verified",
+                "migration_payment_state": payment_state,
                 "stock_reserved": 0,
                 "legacy": {"source_status": row["status"], "reasons": sorted(set(reasons)),
                            "renewal_completed": (
@@ -204,7 +286,8 @@ class History:
                                len(renew_details) == 1 and (renew_details[0]["paid"],
                                    renew_details[0]["status"]) == ("Y", "Completed")
                            ),
-                           "renewals": renew_details},
+                           "renewals": renew_details,
+                           **({"zpay_intent_id": verified_zpay} if verified_zpay is not None else {})},
             },
         }
 
@@ -259,6 +342,7 @@ class History:
             elif linked["status"] == 1:
                 mapped["status"] = 0
                 mapped["config_snapshot"]["legacy"]["reasons"] = ["finance_paid_evidence_missing"]
+                mapped["config_snapshot"]["legacy"]["payment_review_pending"] = True
         elif target == "services":
             order = int(row.get("orderid") or 0)
             source_order = self.rows["shd_orders"].get(order)
@@ -289,15 +373,14 @@ class History:
                 if table == "shd_host":
                     order = self.rows["shd_orders"].get(int(row.get("orderid") or 0), {})
                     invoice_id = int(order.get("invoiceid") or 0)
-                if table == "shd_zpay_intent" and not invoice_id:
-                    original = str(row.get("out_trade_no") or "")
-                    if original.isascii() and original.isdecimal() and len(original) <= 20:
-                        key_invoice = int(original)
-                        if key_invoice in self.rows["shd_invoices"]:
-                            invoice_id = key_invoice
+                payload = {name: row[name] for name in fields if name in row}
+                if table == "shd_zpay_intent":
+                    reconciliation = self.zpay_intents[key]
+                    invoice_id = reconciliation["invoice_id"]
+                    payload["reconciliation"] = reconciliation
                 yield {"source_table": table, "source_id": key, "legacy_invoice_id": invoice_id or None,
                        "legacy_user_id": int(row.get("uid") or 0) or None,
-                       "payload": {name: row[name] for name in fields if name in row}}
+                       "payload": payload}
 
     def invoice_items(self):
         for key, rows in self.items.items():

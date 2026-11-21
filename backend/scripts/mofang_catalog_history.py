@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -77,6 +78,27 @@ def _text(value: Any) -> str:
 def _row_value(row: dict, key: str) -> str | None:
     value = row.get(key)
     return None if value is None else str(value)
+
+
+def _billing_mode(value: Any, reasons: list[str]) -> str | None:
+    """生产使用 pay_type JSON，兼容早期导出的裸计费类型。"""
+    modes = ("recurring", "free", "onetime")
+    raw = _text(value)
+    settings = value if isinstance(value, dict) else None
+    if settings is None and raw.startswith("{"):
+        try:
+            settings = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+    if settings is None:
+        return raw if raw in modes else None
+    if not isinstance(settings, dict):
+        return None
+    if "pay_ontrial_status" in settings and _integer(settings["pay_ontrial_status"]) != 0:
+        reasons.append("source_trial_policy_unsupported")
+    mode = settings.get("pay_type")
+    return mode if mode in modes else None
+
 
 
 def _group_rows(rows: list[dict], field: str) -> dict[int, list[dict]]:
@@ -182,8 +204,11 @@ class CatalogHistory:
             reasons.append("missing_provision_strategy")
         elif auto_setup not in ("", "payment"):
             reasons.append("unsupported_provision_strategy")
-        if source.get("pay_type") != "recurring" or source.get("pay_method") != "prepayment":
+        billing_mode = _billing_mode(source.get("pay_type"), reasons)
+        if billing_mode is None or source.get("pay_method") != "prepayment":
             reasons.append("unknown_or_unsupported_payment_terms")
+        elif billing_mode in ("free", "onetime"):
+            reasons.append(f"target_checkout_unsupported:{billing_mode}")
         if _integer(source.get("allow_qty")) != 0:
             reasons.append("unknown_or_unsupported_purchase_quantity_policy")
         if _integer(source.get("tax")) != 0 or _integer(source.get("prorata_billing")) != 0:
@@ -210,7 +235,12 @@ class CatalogHistory:
         elif auto_setup == "payment":
             reasons.append("native_automatic_provisioner_unverified")
 
-        pricing, setup_fee, prices = self._map_pricing(product_id, reasons)
+        if billing_mode in ("free", "onetime"):
+            # 保留原周期、一次性价格与安装费，避免把旧参考月价当成可下单周期。
+            pricing, setup_fee = {}, "0.00"
+            prices = [self._price_evidence(row) for row in self.pricing.get(product_id, [])]
+        else:
+            pricing, setup_fee, prices = self._map_pricing(product_id, reasons)
         configuration = self._configuration_evidence(product_id, reasons)
         config_options = (
             self._map_config_options(pricing, configuration)
@@ -250,6 +280,7 @@ class CatalogHistory:
             "target_stock": stock,
             "provision_strategy": auto_setup,
             "pay_type": _row_value(source, "pay_type"),
+            "billing_mode": billing_mode,
             "pay_method": _row_value(source, "pay_method"),
             "require_verification": requires_verification,
             "upstream": provider,
