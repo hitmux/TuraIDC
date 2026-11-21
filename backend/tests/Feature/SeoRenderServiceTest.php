@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Models\Product;
 use App\Services\Site\SeoRenderService;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 /**
@@ -101,6 +102,24 @@ HTML);
         $this->assertSame(200, $rendered['status']);
         $this->assertStringNotContainsString('content="noindex"', $rendered['html']);
         $this->assertStringContainsString('rel="canonical" href=', $rendered['html']);
+    }
+
+    public function test_remote_shell_cache_is_refreshed_when_the_deployment_address_changes(): void
+    {
+        $url = 'http://frontends:8081/index.html';
+        config(['idc.seo.frontend_shell_url' => $url, 'app.url' => 'https://api.first.example']);
+        Http::fake([
+            $url => Http::sequence()
+                ->push('<html><head></head><body><script src="https://api.first.example/setup.js"></script><div id="app"></div></body></html>')
+                ->push('<html><head></head><body><script src="https://api.second.example/setup.js"></script><div id="app"></div></body></html>'),
+        ]);
+
+        $service = $this->app->make(SeoRenderService::class);
+        $this->assertStringContainsString('https://api.first.example/setup.js', $service->render('about')['html']);
+
+        config(['app.url' => 'https://api.second.example']);
+        $this->assertStringContainsString('https://api.second.example/setup.js', $service->render('about')['html']);
+        Http::assertSentCount(2);
     }
 
     public function test_unknown_path_returns_noindex_brand_404_shell(): void

@@ -18,6 +18,11 @@ class FrontendEntryAssetsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, '/assets/js/index-H3_j9.js\n')
 
+    def test_relative_entry_from_the_runtime_configured_html_base(self):
+        result = self.parse('<base href="/console/"><script type="module" src="./assets/index.js"></script>')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '/assets/index.js\n')
+
     def test_missing_or_external_module_fails(self):
         for src in ('//cdn.example/assets/index.js', 'https://cdn.example/assets/index.js', '/console/../assets/index.js'):
             with self.subTest(src=src):

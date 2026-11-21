@@ -103,6 +103,8 @@ return [
         ),
         // shell 模板缓存秒数（构建产物 hash 变化后最长延迟该时长生效）
         'shell_cache_ttl' => (int) env('SEO_SHELL_CACHE_TTL', 600),
+        'frontend_image_digest' => (string) env('FRONTENDS_IMAGE_DIGEST', ''),
+        'frontend_cookie_domain' => (string) env('CLIENT_SESSION_COOKIE_DOMAIN', ''),
         // 整页渲染结果缓存秒数（内容版本变化会自动失效，见 ContentPublishedCacheVersion）
         'cache_ttl' => (int) env('SEO_CACHE_TTL', 300),
         // 站点公开地址，用于 canonical / sitemap / JSON-LD。

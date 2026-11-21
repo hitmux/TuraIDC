@@ -47,7 +47,7 @@ deploy/docker/
 ├── docker-compose.yml  # 服务编排（镜像地址由 .env 的 REGISTRY/IMAGE_NAMESPACE 与两个 digest 控制）
 ├── backup.sh           # 数据库备份脚本
 ├── backend/            # 后端镜像：Dockerfile / entrypoint.sh / nginx.conf / php.ini / supervisord.conf
-└── frontends/          # 前端镜像：Dockerfile / nginx-default.conf
+└── frontends/          # 前端镜像：Dockerfile / nginx-default.conf / 40-runtime-config.sh
 ```
 
 ## CI 自动打包推送
@@ -55,17 +55,9 @@ deploy/docker/
 `.github/workflows/docker-image.yml` 在推送到 `main`、打 `v*` tag 或手动触发时，
 用 buildx 构建并推送 2 个镜像到镜像仓库（默认 `ghcr.io/<owner>/turaidc-*`）。
 
-使用前需在仓库 **Settings → Secrets and variables → Actions** 配置：
+将 `APP_URL`、`FRONTEND_URL`、`CLIENT_CONSOLE_URL`、`ADMIN_URL` 与选填的 `CLIENT_SESSION_COOKIE_DOMAIN` 写入部署机器的 `.env`，前端容器启动时读取这些变量。修改地址后执行 `docker compose up -d app frontends`。
 
-| Secret                         | 说明                                               |
-| ------------------------------ | -------------------------------------------------- |
-| `APP_URL`                      | API 公开地址，如 `https://api.example.com`         |
-| `FRONTEND_URL`                 | 官网地址                                           |
-| `CLIENT_CONSOLE_URL`           | 控制台地址                                         |
-| `ADMIN_URL`                    | 管理端地址                                         |
-| `CLIENT_SESSION_COOKIE_DOMAIN` | 跨子域共享登录态父域，不需要可留空（未配置则不传） |
-
-同提交的 CI 失败、取消、缺失或必要任务未执行时，发布任务不运行。`release-manifest-<source-sha>` 工件记录源码 SHA、CI run、双镜像 digest 与构建地址配置。生产 Compose 仅按 digest 拉取；本地 Dockerfile 构建不等于发布验收。
+同提交的 CI 失败、取消、缺失或必要任务未执行时，发布任务不运行。`release-manifest-<source-sha>` 工件记录源码 SHA、CI run、双镜像 digest。生产 Compose 仅按 digest 拉取；本地 Dockerfile 构建不等于发布验收。
 
 首次推送后需在 GHCR 页面把 2 个 `turaidc-*` 包设为 **public**（或服务器 `docker login ghcr.io`）。
 
