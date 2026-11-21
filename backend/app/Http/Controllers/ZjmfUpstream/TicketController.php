@@ -6,6 +6,7 @@ namespace App\Http\Controllers\ZjmfUpstream;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\Ticket\TicketUpstreamAttachmentService;
 use App\Services\ZjmfUpstream\ZjmfUpstreamTicketService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -21,6 +22,11 @@ class TicketController extends Controller
     public function __construct(
         private readonly ZjmfUpstreamTicketService $tickets,
     ) {}
+
+    public function upload(Request $request, TicketUpstreamAttachmentService $attachments): JsonResponse
+    {
+        return response()->json($attachments->upload($request->file('file'), (int) $this->user($request)->id), 200);
+    }
 
     public function create(Request $request): JsonResponse
     {

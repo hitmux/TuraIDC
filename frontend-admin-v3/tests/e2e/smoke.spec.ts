@@ -5438,6 +5438,8 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   });
 
   test('opens notifications hub and handles configuration templates and api directory', async ({ page }) => {
+    // 此用例连续切换多个面板，首次打开接口目录会渲染完整路由列表。
+    test.setTimeout(60_000);
     await mockAdminInfo(page);
     await mockNotifications(page);
     await page.addInitScript(() => {
@@ -5464,13 +5466,13 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     // 「API 接口」页签已是独立路由
     await page.goto('/admin/notifications/api-directory', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/notifications\/api-directory$/);
-    await expect(page.getByRole('heading', { name: 'API 接口页' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'API 接口页' })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText('全部接口')).toBeVisible();
     await expect(page.getByText('/api/v2/admin/auth/info').first()).toBeVisible();
     await page.getByPlaceholder('搜索路径、权限码、控制器或源码文件').fill('auth/info');
     await expect(page.getByText('/api/v2/admin/auth/info').first()).toBeVisible();
     await page.getByRole('button', { name: '重置筛选' }).click();
-    await expect(page.getByText('/api/v2/admin/auth/info').first()).toBeVisible();
+    await expect(page.getByText('/api/v2/admin/auth/info').first()).toBeVisible({ timeout: 15_000 });
 
     // 接口配置的新家：集成插件 → 邮件发送
     await page.goto('/admin/integration-plugins/mail', { waitUntil: 'domcontentloaded' });

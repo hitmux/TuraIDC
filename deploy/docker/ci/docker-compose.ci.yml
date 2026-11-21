@@ -26,7 +26,16 @@ services:
       MYSQL_DATABASE: finance
       MYSQL_ROOT_PASSWORD: root
     healthcheck:
-      test: ['CMD', 'mysqladmin', 'ping', '-h127.0.0.1', '-uroot', '-proot', '--silent']
+      test:
+        [
+          "CMD",
+          "mysqladmin",
+          "ping",
+          "-h127.0.0.1",
+          "-uroot",
+          "-proot",
+          "--silent",
+        ]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -50,7 +59,7 @@ services:
       APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       DB_CONNECTION: mysql
       DB_HOST: 127.0.0.1
-      DB_PORT: '3306'
+      DB_PORT: "3306"
       DB_DATABASE: idc_test
       DB_USERNAME: root
       DB_PASSWORD: root
@@ -68,6 +77,7 @@ services:
           -e "CREATE DATABASE IF NOT EXISTS idc_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
         mysql -h127.0.0.1 -P3306 -uroot -proot idc_test < database/schema/mysql-schema.sql
         php artisan migrate --force
+        php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php
         php artisan package:discover --ansi
         composer format:check
         composer analyse

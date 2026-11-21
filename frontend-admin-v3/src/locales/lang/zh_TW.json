@@ -3704,8 +3704,7 @@
       "fieldMin": "{label}不能小於 {min}",
       "fieldMax": "{label}不能大於 {max}",
       "fieldPattern": "{label}格式不正確",
-      "defaultTitle": "設定",
-      "productDescriptionSync": "商品描述同步"
+      "defaultTitle": "設定"
     }
   },
   "system": {
@@ -5532,6 +5531,34 @@
       "noManagePermission": "沒有商品策略的修改許可權",
       "windowHoursRequired": "請填寫時間視窗",
       "windowHoursInvalid": "時間視窗必須大於 0"
+    }
+  },
+  "apiAccess": {
+    "reviewTitle": "API 接入審批",
+    "applyTitle": "API 接入申請",
+    "statusLabel": "審批狀態：",
+    "reasonLabel": "申請用途：",
+    "emptyReason": "未填寫",
+    "refresh": "重新整理狀態",
+    "approve": "批准 API 接入",
+    "reject": "拒絕 API 申請",
+    "revoke": "撤銷 API 接入",
+    "purpose": "API 申請用途",
+    "purposePlaceholder": "請說明 API 對接用途",
+    "submit": "提交 API 申請",
+    "description": "外部系統對接須經管理員批准；普通登入與站內功能可正常使用。",
+    "loadFailed": "載入 API 審批狀態失敗，請重試",
+    "reviewSuccess": "API 審批狀態已更新",
+    "reviewFailed": "API 審批失敗，請重新整理狀態後重試",
+    "reviewConflict": "API 申請已更新，請查看最新申請後重新確認",
+    "applySuccess": "API 申請已提交",
+    "applyFailed": "提交 API 申請失敗，請重試",
+    "status": {
+      "none": "未申請",
+      "pending": "待稽核",
+      "approved": "已批准",
+      "rejected": "已拒絕",
+      "revoked": "已撤銷"
     }
   }
 }

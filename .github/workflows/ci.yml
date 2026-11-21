@@ -7,6 +7,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -47,6 +48,9 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: 运行容器调度回归测试
+        run: python3 ../deploy/docker/scheduler_test.py
+
       # UpstreamJwt intentionally rejects the all-zero placeholder key; use a fresh test key.
       - name: Generate APP key for feature tests
         run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\\n')" >> "$GITHUB_ENV"
@@ -58,7 +62,7 @@ jobs:
           # 8.3.36 起修复 CVE-2026-109618 / CVE-2026-109619——两个未认证远程代码执行（CVSS 9.2），
           # 可在应用代码执行前触发。不要把版本钉到具体补丁号，避免停在修复前的旧补丁。
           php-version: "8.3"
-          extensions: pdo_mysql, mbstring, openssl, redis
+          extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
           coverage: none
           tools: composer:v2
 
@@ -137,7 +141,7 @@ jobs:
         uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
         with:
           php-version: "8.3"
-          extensions: pdo_mysql, mbstring, openssl, redis
+          extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
           coverage: none
           tools: composer:v2
 
@@ -174,6 +178,9 @@ jobs:
 
       - name: Migrate test database
         run: php artisan migrate --force
+
+      - name: Migrate Bridge credential storage
+        run: php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php
 
       - name: Discover Laravel packages
         run: php artisan package:discover --ansi
@@ -333,7 +340,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22.23.4
+          node-version: 24.11.0
           cache: npm
           cache-dependency-path: site-web/package-lock.json
 

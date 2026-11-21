@@ -9,6 +9,7 @@ use App\Exceptions\UpstreamStockShortageException;
 use App\Models\Supplier;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
 use App\Services\Upstream\Support\WebSessionCookieParser;
+use GuzzleHttp\Handler\CurlHandler;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -555,6 +556,7 @@ final class ZjmfFinanceTransport
             throw new BusinessException('上游附件上传失败', 50000);
         }
 
+        $prepared = $this->transport->prepareAttachmentRequest($supplier);
         $jwt = $this->login($supplier);
         $handle = fopen($absolutePath, 'rb');
         if ($handle === false) {
@@ -563,10 +565,11 @@ final class ZjmfFinanceTransport
 
         try {
             $response = Http::timeout(30)
-                ->withOptions($this->transport->httpClientOptions())
+                ->setHandler(new CurlHandler)
+                ->withOptions($prepared['options'])
                 ->withToken($jwt)
                 ->attach('file', $handle, basename($absolutePath))
-                ->post(rtrim((string) $supplier->api_url, '/').'/upload_image');
+                ->post($prepared['url']);
         } finally {
             fclose($handle);
         }

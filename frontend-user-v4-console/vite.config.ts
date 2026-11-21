@@ -7,7 +7,7 @@ import vue from '@vitejs/plugin-vue';
 import vueJsx from '@vitejs/plugin-vue-jsx';
 import { TDesignResolver } from 'unplugin-vue-components/resolvers';
 import Components from 'unplugin-vue-components/vite';
-import type { ConfigEnv, PluginOption, UserConfig } from 'vite';
+import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
 import { loadEnv } from 'vite';
 import svgLoader from 'vite-svg-loader';
 
@@ -174,6 +174,31 @@ function createIndexNetworkHintsPlugin(assetBase: string) {
   };
 }
 
+function createVncDeploymentConfigPlugin(apiBase = ''): Plugin {
+  const fileName = 'vnc/deployment-config.json';
+  const source = JSON.stringify({ apiBase });
+
+  return {
+    name: 'client-vnc-deployment-config',
+    configureServer(server) {
+      const url = `${server.config.base}${fileName}`;
+      server.middlewares.use((request, response, next) => {
+        if (request.method !== 'GET' || request.url?.split('?')[0] !== url) {
+          next();
+          return;
+        }
+
+        response.setHeader('Content-Type', 'application/json; charset=utf-8');
+        response.setHeader('Cache-Control', 'no-store');
+        response.end(source);
+      });
+    },
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName, source });
+    },
+  };
+}
+
 function resolveAssetFileName(assetInfo: { name?: string }) {
   const name = String(assetInfo.name || '');
   const extension = path.extname(name).toLowerCase();
@@ -246,6 +271,7 @@ export default ({ mode }: ConfigEnv): UserConfig => {
       // 运行时实际解析为本端 vite@6，仅做类型对齐避免双 vite 类型伪冲突。
       svgLoader() as unknown as PluginOption,
       createIndexNetworkHintsPlugin(assetBase),
+      createVncDeploymentConfigPlugin(env.VITE_API_BASE_URL),
       // 极验脚本由后端代理下发（/api/v2/client/auth/captcha-script），控制台与 API 不同源：
       // 开发态 http 源站要补进 connect/img/media/frame-src，脚本本身还要补进 script-src
       createApiConnectSrcPlugin(env, { scriptDirective: 'script-src' }),

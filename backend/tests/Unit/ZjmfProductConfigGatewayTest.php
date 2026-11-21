@@ -12,6 +12,8 @@ use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
 use Tests\TestCase;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfAuthManager;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfCapabilityMemory;
+use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfCatalogService;
+use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfCloudConfigTemplate;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfCompatibilityProfile;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfFinanceTransport;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfProductConfigGateway;
@@ -222,6 +224,25 @@ class ZjmfProductConfigGatewayTest extends TestCase
         $this->assertSame([559], $prodetailCall['query']['pids']);
         // 走通一次之后不再打 cart/get_product_config
         $this->assertNull(collect($calls)->firstWhere('uri', '/cart/get_product_config'));
+    }
+
+    public function test_stock_detail_distinguishes_unlimited_sold_out_and_unknown_control(): void
+    {
+        $response = $this->prodetailPayload(1, 2, 3, 4);
+        $response['data']['detail'][1]['stock_control'] = '0';
+        $response['data']['detail'][2]['qty'] = '0';
+        unset($response['data']['detail'][3]['stock_control']);
+        $response['data']['detail'][4]['qty'] = -2;
+        $calls = [];
+        $transport = $this->transport(['GET /api/product/prodetail' => $response], $calls);
+
+        $catalog = new ZjmfCatalogService($transport, app(ZjmfCloudConfigTemplate::class));
+        $stocks = $catalog->fetchBatchProductStocks($this->supplier(), [1, 2, 3, 4]);
+
+        $this->assertSame([1 => -1, 2 => 0, 3 => null, 4 => null], array_map(
+            static fn (array $row): ?int => $row['stock'],
+            $stocks
+        ));
     }
 
     public function test_falls_back_to_cart_when_prodetail_is_missing(): void

@@ -1,19 +1,26 @@
 <?php
 
 declare(strict_types=1);
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Routing\Route;
 
 $backendDir = dirname(__DIR__);
 $rootDir = dirname($backendDir);
 
 chdir($backendDir);
 
-$routeJson = shell_exec('php artisan route:list --json');
-$routes = json_decode($routeJson ?: '[]', true);
+require $backendDir.'/vendor/autoload.php';
+$app = require $backendDir.'/bootstrap/app.php';
+$app->make(Kernel::class)->bootstrap();
 
-if (! is_array($routes)) {
-    fwrite(STDERR, "Failed to read Laravel route list.\n");
-    exit(1);
-}
+// 使用运行路由保留 auth/permission 别名；route:list 会展开类名，原匹配器会误标为公开。
+$routes = collect(Illuminate\Support\Facades\Route::getRoutes()->getRoutes())
+    ->map(fn (Route $route): array => [
+        'uri' => $route->uri(),
+        'method' => implode('|', $route->methods()),
+        'action' => $route->getActionName(),
+        'middleware' => $route->middleware(),
+    ])->all();
 
 $scopeLabels = [
     'admin' => '管理端',
@@ -113,7 +120,7 @@ $payload = [
         'generatedAt' => date('Y-m-d H:i:s'),
         'total' => count($items),
         'baseURL' => '/api/v2',
-        'dataSource' => 'php artisan route:list --json v2-only',
+        'dataSource' => 'Laravel route collection v2-only',
         'scopeLabels' => $scopeLabels,
         'sourceAppLabels' => $sourceAppLabels,
         'accessLabels' => $accessLabels,

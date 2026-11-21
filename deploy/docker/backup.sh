@@ -15,36 +15,59 @@
 #   - 校验通过才清理旧备份；校验失败保留文件并报警
 # ============================================================================
 set -euo pipefail
+umask 077
 
 cd "$(dirname "$0")"
 
 RETENTION_DAYS="${1:-14}"
+if [[ ! "$RETENTION_DAYS" =~ ^[1-9][0-9]{0,3}$ ]] || (( $# > 1 )); then
+  echo '[backup] 保留天数必须为 1 至 9999 的整数' >&2
+  exit 1
+fi
 BACKUP_DIR="backups"
 STAMP="$(date +%Y%m%d_%H%M%S)"
-OUT_FILE="${BACKUP_DIR}/turaidc-${STAMP}.sql.gz"
 
+if [[ -L "$BACKUP_DIR" ]] || [[ -e "$BACKUP_DIR" && ! -d "$BACKUP_DIR" ]]; then
+  echo '[backup] 备份目录必须为真实目录' >&2
+  exit 1
+fi
 mkdir -p "$BACKUP_DIR"
+if [[ "$(stat -c %u "$BACKUP_DIR")" != "$(id -u)" ]]; then
+  echo '[backup] 备份目录必须归当前操作用户所有' >&2
+  exit 1
+fi
+chmod 700 "$BACKUP_DIR"
+TMP_FILE="$(mktemp "${BACKUP_DIR}/.turaidc-${STAMP}.XXXXXXXX.sql.gz")"
+OUT_FILE="${BACKUP_DIR}/turaidc-${STAMP}-${TMP_FILE##*.turaidc-${STAMP}.}"
+trap 'rm -f -- "$TMP_FILE"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "[backup] 开始备份 -> ${OUT_FILE}"
 
 # 凭据直接取自 mysql 容器环境，无需在宿主机存密码
 # pipefail 保证 mysqldump 失败时管道整体失败，不会生成截断文件
 if ! docker compose exec -T mysql sh -c \
-  'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction --routines --triggers "$MYSQL_DATABASE"' \
-  | gzip > "$OUT_FILE"; then
-  echo "[backup] 错误：mysqldump 失败，删除不完整的备份文件"
-  rm -f "$OUT_FILE"
+  'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysqldump -uroot --single-transaction --routines --triggers "$MYSQL_DATABASE"' \
+  | gzip > "$TMP_FILE"; then
+  echo "[backup] 错误：mysqldump 失败，清理本次临时文件" >&2
   exit 1
 fi
 
 # 校验 gzip 完整性
-if ! gzip -t "$OUT_FILE" 2>/dev/null; then
-  echo "[backup] 错误：备份文件校验失败（gzip 损坏），保留文件以供排查：${OUT_FILE}"
+if ! gzip -t "$TMP_FILE" 2>/dev/null; then
+  echo "[backup] 错误：备份文件校验失败（gzip 损坏）" >&2
+  exit 1
+fi
+
+# 同目录硬链接是原子的无覆盖发布；失败只清理本进程的临时文件。
+if ! ln -T -- "$TMP_FILE" "$OUT_FILE"; then
+  echo '[backup] 错误：归档发布失败，已有备份保持不变' >&2
   exit 1
 fi
 
 echo "[backup] 完成：$(du -h "$OUT_FILE" | cut -f1)（已校验完整性）"
 
 # 清理过期备份（仅在校验通过后执行）
-find "$BACKUP_DIR" -name 'turaidc-*.sql.gz' -mtime +"${RETENTION_DAYS}" -delete
+find "$BACKUP_DIR" -maxdepth 1 -type f -name 'turaidc-*.sql.gz' -mtime +"${RETENTION_DAYS}" -delete
 echo "[backup] 已清理 ${RETENTION_DAYS} 天前的备份"

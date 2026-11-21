@@ -6,10 +6,10 @@ namespace App\Http\Middleware;
 
 use App\Models\Service;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
+use App\Support\IpAllowlistMatcher;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
-use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\HttpFoundation\Response;
 
 final class VerifyTicketUpstreamUploadToken
@@ -91,6 +91,6 @@ final class VerifyTicketUpstreamUploadToken
             preg_split('/[\s,]+/', $raw) ?: []
         ), static fn (string $item): bool => $item !== ''));
 
-        return $allowed !== [] && IpUtils::checkIp($ip, $allowed);
+        return IpAllowlistMatcher::matchesAny($ip, $allowed);
     }
 }

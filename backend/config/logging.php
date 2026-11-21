@@ -1,5 +1,6 @@
 <?php
 
+use App\Support\ProtectLogSecrets;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Processor\PsrLogMessageProcessor;
@@ -7,7 +8,9 @@ use Monolog\Processor\PsrLogMessageProcessor;
 $production = env('APP_ENV') === 'production';
 $defaultLevel = $production ? 'info' : 'debug';
 
-return [
+$configuration = [
+    'fingerprint_key' => env('LOG_FINGERPRINT_KEY', ''),
+    'fingerprint_key_id' => env('LOG_FINGERPRINT_KEY_ID', ''),
     'default' => env('LOG_CHANNEL', $production ? 'daily' : 'stack'),
 
     'deprecations' => [
@@ -70,3 +73,12 @@ return [
         ],
     ],
 ];
+
+foreach ($configuration['channels'] as &$channel) {
+    if (in_array($channel['driver'] ?? '', ['single', 'daily', 'monolog', 'syslog', 'errorlog', 'slack'], true)) {
+        $channel['tap'][] = ProtectLogSecrets::class;
+    }
+}
+unset($channel);
+
+return $configuration;

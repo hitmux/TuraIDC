@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
+use App\Services\Upstream\Contracts\ProvidesLocalProductStock;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\ProvidesRenewal;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
@@ -20,6 +21,7 @@ return [
         'capabilities' => [
             ProvidesConsoleCatalog::class,
             ProvidesConsoleRuntime::class,
+            ProvidesLocalProductStock::class,
             ProvidesProvisioning::class,
             ProvidesRenewal::class,
             ProvidesStatusSync::class,

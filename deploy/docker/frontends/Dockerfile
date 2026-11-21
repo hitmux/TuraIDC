@@ -76,13 +76,17 @@ COPY --from=builder /app/frontend-user-v3-www/dist     /usr/share/nginx/html/www
 COPY --from=builder /app/frontend-user-v4-console/dist /usr/share/nginx/html/console
 COPY --from=builder /app/frontend-admin-v3/dist        /usr/share/nginx/html/admin
 
-COPY deploy/docker/frontends/nginx-default.conf /etc/nginx/conf.d/default.conf
+COPY deploy/docker/frontends/nginx-default.conf /etc/nginx/templates/default.conf.template
+
+# 官方入口把容器网络的 DNS 写入模板，仅替换这一个变量，保留 Nginx 请求变量。
+ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
+    NGINX_ENVSUBST_FILTER=^NGINX_LOCAL_RESOLVERS$
 
 # Nginx 三个监听端口均高于 1024，运行时降权到无特权 nginx 用户。
 RUN mkdir -p /var/cache/nginx /var/log/nginx /tmp/nginx-client-body /tmp/nginx-proxy \
+  && rm -f /etc/nginx/conf.d/default.conf \
   && sed -ri 's#^[[:space:]]*pid[[:space:]]+[^;]+;#pid /tmp/nginx.pid;#' /etc/nginx/nginx.conf \
   && sed -ri 's#^[[:space:]]*error_log[[:space:]]+[^;]+;#error_log /dev/stderr warn;#' /etc/nginx/nginx.conf \
   && chown -R nginx:nginx /usr/share/nginx/html /etc/nginx /var/cache/nginx /var/log/nginx /tmp/nginx-client-body /tmp/nginx-proxy
-RUN nginx -t
 USER nginx
 CMD ["nginx", "-g", "daemon off;"]

@@ -2588,6 +2588,9 @@
             "qrGenerated": "{method} QR code generated",
             "qrGenerateFailed": "Failed to generate the {method} QR code",
             "notPaidYet": "Payment has not succeeded yet",
+            "paymentAttemptFailed": "This payment failed",
+            "paymentAttemptClosed": "This payment was closed",
+            "paymentAttemptRefunded": "This payment was refunded",
             "queryPaymentStatusFailed": "Failed to check the payment status",
             "detailLoadFailed": "Failed to load details",
             "paymentRecordsLoadFailed": "Failed to load third-party payment records",
@@ -2737,8 +2740,13 @@
     },
     "ai": {
         "close": "Close",
-        "reasoning": { "live": "Thinking…", "done": "Reasoning" },
-        "recent": { "title": "Recent" },
+        "reasoning": {
+            "live": "Thinking…",
+            "done": "Reasoning"
+        },
+        "recent": {
+            "title": "Recent"
+        },
         "title": "AI Assistant",
         "launcherLabel": "Open AI assistant",
         "openPageTitle": "Open in full page",
@@ -2807,6 +2815,33 @@
         },
         "quota": {
             "remaining": "{remaining} / {total} messages left today"
+        }
+    },
+    "apiAccess": {
+        "reviewTitle": "API access review",
+        "applyTitle": "API access application",
+        "statusLabel": "Review status:",
+        "reasonLabel": "Purpose:",
+        "emptyReason": "Not provided",
+        "refresh": "Refresh status",
+        "approve": "Approve API access",
+        "reject": "Reject API application",
+        "revoke": "Revoke API access",
+        "purpose": "API application purpose",
+        "purposePlaceholder": "Describe how you will use the API",
+        "submit": "Submit API application",
+        "description": "External integrations require administrator approval. Sign-in and other account features remain available.",
+        "loadFailed": "Unable to load API approval status. Please retry.",
+        "reviewSuccess": "API approval status updated",
+        "reviewFailed": "Unable to review this application. Refresh the status and retry.",
+        "applySuccess": "API application submitted",
+        "applyFailed": "Unable to submit the API application. Please retry.",
+        "status": {
+            "none": "Not applied",
+            "pending": "Pending administrator review",
+            "approved": "Approved",
+            "rejected": "Rejected",
+            "revoked": "Revoked"
         }
     }
 }

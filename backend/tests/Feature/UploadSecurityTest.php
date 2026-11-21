@@ -19,11 +19,11 @@ use App\Models\TicketReply;
 use App\Models\User;
 use App\Services\Content\MediaFileService;
 use App\Services\Ticket\TicketService;
+use App\Services\Ticket\TicketUpstreamAttachmentService;
 use App\Services\Ticket\TicketUpstreamCallbackService;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
 use App\Support\AdminPermissions;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\RateLimiter;
@@ -256,6 +256,19 @@ class UploadSecurityTest extends TestCase
         ])->assertJsonPath('status', 400);
     }
 
+    public function test_legacy_anonymous_upload_requires_a_well_formed_source_allowlist(): void
+    {
+        config([
+            'ticket_upstream.upload_token_required' => false,
+            'ticket_upstream.upload_legacy_anonymous_enabled' => true,
+            'ticket_upstream.upload_allowed_ips' => '127.0.0.1/invalid',
+        ]);
+
+        $this->post('/upload_image', [
+            'file' => UploadedFile::fake()->image('blocked.png'),
+        ])->assertOk()->assertJsonPath('status', 400);
+    }
+
     public function test_upstream_ticket_upload_does_not_call_get_size_after_move(): void
     {
         $service = $this->createUpstreamUploadService();
@@ -456,8 +469,8 @@ class UploadSecurityTest extends TestCase
         $this->uploadedFiles[] = $otherPath;
 
         // 模拟回调正持有该文件锁：锁竞争的文件跳过删除，不计入 referenced
-        $lock = Cache::lock('ticket-upstream-upload:'.$lockedName, 60);
-        $this->assertTrue($lock->get());
+        $lock = TicketUpstreamAttachmentService::tryLockFile($lockedPath);
+        $this->assertIsResource($lock);
         try {
             $result = app(TicketUpstreamCallbackService::class)->cleanupOrphanUploads(
                 retentionMinutes: 7,
@@ -465,7 +478,7 @@ class UploadSecurityTest extends TestCase
                 limit: 100,
             );
         } finally {
-            $lock->release();
+            fclose($lock);
         }
 
         $this->assertSame(1, $result['skipped']);

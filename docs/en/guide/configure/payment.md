@@ -1,6 +1,6 @@
 ---
 source: guide/configure/payment.md
-sourceHash: 980cc9898f8ce4c4f95cf77013bfe42609dd7f0dd4f82bd36a96d1c9b4ee0f59
+sourceHash: ce5055af9733dab4fc636577bd621e443d998639d1e23b9282467f0c5d921e03
 translatedAt: 2026-10-26
 ---
 
@@ -61,13 +61,15 @@ When a callback arrives, the `verify.alipay.callback` middleware verifies the si
 
 ## 4. YiPay (`epay`)
 
+**Active query restriction**: authentication of provider query responses has not been confirmed. Active queries cannot automatically credit payments, and query errors are never treated as an unpaid result. Keep verified asynchronous callbacks reachable. If a callback fails, compare the provider transaction with the local payment record using the checks below.
+
 Fields (`backend/plugins/gateways/epay/config.php`):
 
 | Field                                           | Default     | Consequence If Left Empty                                                                                    |
 | ----------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------ |
 | `enabled` Enable                                | On          | When off, the channel is not offered as an available payment method                                          |
 | `merchant_id` Merchant ID                       | Empty       | `isEnabled()` is false; callback verification also rejects everything because the merchant number is empty   |
-| `api_endpoint` API endpoint                     | Empty       | Only http/https URLs with a host name are accepted; an invalid value is treated as unconfigured              |
+| `api_endpoint` API endpoint                     | Empty       | Production requests require a public HTTPS endpoint; invalid targets are rejected                            |
 | `sign_type` Signature method                    | `MD5`       | An invalid value silently falls back to `MD5`                                                                |
 | `merchant_key` MD5 merchant key                 | Empty       | Required in MD5 mode; also fill it in for query / refund endpoints if the provider still requires a KEY      |
 | `merchant_private_key` RSA merchant private key | Empty       | Required in RSA mode, shown only when RSA is selected                                                        |

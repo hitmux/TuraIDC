@@ -104,10 +104,8 @@ Route::middleware(['zjmf.upstream', 'throttle:zjmf-upstream-write'])->group(func
     Route::post('/apply_credit', [CreditController::class, 'applyCredit']);
     Route::post('/apply_credit_limit', [CreditController::class, 'applyCreditLimit']);
     // 下游工单投递（ticketDeliver / ticketReplyDeliver）
+    Route::post('/upload_image', [TicketController::class, 'upload'])->middleware('throttle:zjmf-upstream-api');
     Route::post('/ticket/create', [TicketController::class, 'create']);
     Route::post('/ticket/reply', [TicketController::class, 'reply']);
     Route::post('/api/ticket_reply/sync', [PushController::class, 'ticketReplySync']);
 });
-
-// /upload_image 只保留 routes/web.php 中带上传开关、来源白名单和凭证校验的入口。
-// 此处曾存在一个绕过全部上传防护的重复路由，已删除，避免匿名请求直接落盘。

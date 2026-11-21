@@ -123,6 +123,7 @@ class UpstreamBindingWriter
         mixed $upstreamProductId = null,
         ?array $upstreamSnapshot = null,
         ?array $optionSchema = null,
+        bool $resetStockObservation = false,
     ): ?int {
         if (! $this->hasTables(['supplier_plugin_bindings', 'product_upstream_bindings', 'integration_plugins'])) {
             return null;
@@ -183,6 +184,11 @@ class UpstreamBindingWriter
                 ->insertGetId(array_merge($payload, ['created_at' => $now]));
 
             return $bindingId > 0 ? $bindingId : null;
+        }
+
+        if ($upstreamSnapshot === null && ! $resetStockObservation) {
+            // 盘点只在商品行锁内更新。其它绑定元数据写入不覆盖盘点快照。
+            unset($payload['upstream_product_snapshot_json']);
         }
 
         // 库存同步每个槽位都会为全部已绑定商品回写快照，服务详情每次访问也会调到这里；

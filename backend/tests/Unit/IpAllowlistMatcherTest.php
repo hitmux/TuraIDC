@@ -82,8 +82,22 @@ class IpAllowlistMatcherTest extends TestCase
             'v4 /9 second octet high bit' => ['203.128.0.1', '203.128.0.0/9', true],
             'v4 /9 low octet' => ['203.1.0.1', '203.128.0.0/9', false],
             'v4 /0 matches all' => ['8.8.8.8', '0.0.0.0/0', true],
+            'v4 /32 excludes adjacent address' => ['203.0.113.11', '203.0.113.10/32', false],
+            'v4 /33 exceeds address length' => ['203.0.113.10', '203.0.113.10/33', false],
             'v6 /16' => ['2001:db8::1', '2001:db8::/16', true],
             'v6 /16 other' => ['2002:db8::1', '2001:db8::/16', false],
+            'v6 /0 matches all' => ['2001:db8::1', '::/0', true],
+            'v6 /0 excludes IPv4' => ['203.0.113.10', '::/0', false],
+            'v6 /128 excludes adjacent address' => ['2001:db8::2', '2001:db8::1/128', false],
+            'v6 /129 exceeds address length' => ['2001:db8::1', '2001:db8::1/129', false],
+            'empty prefix' => ['203.0.113.10', '203.0.113.0/', false],
+            'nonnumeric prefix' => ['203.0.113.10', '203.0.113.0/invalid', false],
+            'trailing characters' => ['203.0.113.10', '203.0.113.0/24invalid', false],
+            'signed prefix' => ['203.0.113.10', '203.0.113.0/+24', false],
+            'space before prefix' => ['203.0.113.10', '203.0.113.0/ 24', false],
+            'decimal point in prefix' => ['2001:db8::1', '2001:db8::/32.0', false],
+            'multiple separators' => ['2001:db8::1', '2001:db8::/32/0', false],
+            'prefix too large to cast' => ['2001:db8::1', '2001:db8::/99999999999999999999999', false],
         ];
     }
 }

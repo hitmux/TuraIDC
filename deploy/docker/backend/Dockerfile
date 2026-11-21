@@ -23,6 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         curl \
         gosu \
+        util-linux \
     # PHP 扩展在运行时链接的共享库。必须在这一层显式安装（而非依赖 *-dev 包
     # 顺带带入），否则下一层 purge 掉 *-dev 时会把它们当孤儿依赖一并删除，
     # 表现为 gd/zip 等扩展在容器启动时报 "cannot open shared object file"。
@@ -147,7 +148,8 @@ COPY deploy/docker/backend/entrypoint.sh /usr/local/bin/turaidc-entrypoint
 COPY deploy/docker/backend/scheduler-loop.sh /usr/local/bin/turaidc-scheduler-loop
 RUN chmod +x /usr/local/bin/turaidc-entrypoint /usr/local/bin/turaidc-scheduler-loop
 RUN php-fpm -tt -y /usr/local/etc/php-fpm-rootless.conf \
-    && nginx -t
+    && nginx -t \
+    && rm -f /tmp/nginx.pid
 
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/turaidc-entrypoint"]

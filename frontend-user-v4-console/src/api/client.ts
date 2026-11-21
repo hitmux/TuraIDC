@@ -284,6 +284,8 @@ function v2TicketDetail(id: number | string) {
 }
 
 const clientApi = {
+  apiAccessStatus: () => getEnvelope<{ status: string; reason: string }>('/v2/client/api-access'),
+  applyApiAccess: (reason: string) => postEnvelope('/v2/client/api-access', { reason }),
   services: (params?: QueryParams) => getEnvelope<PagedList<ServiceInstance>>('/v2/client/services', { params }),
   groupedOverview: () => getEnvelope<ServiceOverviewPayload>('/v2/client/services/grouped-overview'),
   serviceDetail: (id: number | string, config?: RequestConfig) => v2ServiceDetail(id, { silentError: true, ...config }),

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Upstream\Drivers\HostingPanelApi\Concerns;
 
 use App\Models\Supplier;
+use App\Support\UpstreamStockValue;
 
 trait HandlesCatalogNormalization
 {
@@ -55,9 +56,9 @@ trait HandlesCatalogNormalization
                         'monthly_price' => $this->resolveCatalogMonthlyPrice($product),
                         'setup_fee' => $this->normalizeCatalogAmount($product['setup_fee'] ?? null),
                         'allow_qty' => (int) ($product['allow_qty'] ?? 0),
-                        'stock_control' => (int) ($product['stock_control'] ?? 0),
-                        'qty' => is_numeric($product['qty'] ?? null) ? max((int) $product['qty'], 0) : null,
-                        'stock' => $this->normalizeCatalogStock($product),
+                        'stock_control' => UpstreamStockValue::finite($product['stock_control'] ?? null),
+                        'qty' => UpstreamStockValue::finite($product['qty'] ?? null),
+                        'stock' => UpstreamStockValue::fromControlledProduct($product),
                         'first_group_name' => $firstGroupName,
                         'group_name' => $groupName,
                         'group_label' => $groupLabel,
@@ -102,20 +103,6 @@ trait HandlesCatalogNormalization
         }
 
         return $this->normalizeCatalogAmount($product['product_price'] ?? null);
-    }
-
-    private function normalizeCatalogStock(array $product): int
-    {
-        if ((int) ($product['stock_control'] ?? 0) !== 1) {
-            return -1;
-        }
-
-        $qty = $product['qty'] ?? null;
-        if ($qty === null || $qty === '' || ! is_numeric($qty)) {
-            return 0;
-        }
-
-        return max((int) $qty, 0);
     }
 
     private function normalizeCatalogAmount(mixed $value): ?string

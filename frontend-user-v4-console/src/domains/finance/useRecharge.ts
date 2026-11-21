@@ -14,6 +14,8 @@ import type {
 import { getErrorMessage, reportRequestError } from '@/utils/error';
 import { copyText, formatMoney } from '@/utils/format';
 
+import { epayTerminalPaymentMessage } from './paymentStatus';
+
 const ACTIVE_SERVICE_STATUS = 1;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -182,6 +184,7 @@ export function useRecharge() {
     // 先失效在途的订单创建/状态轮询，再清槽位：晚返回的旧结果不得写回
     paymentRequestSeq += 1;
     clearPollingTimer();
+    polling.value = false;
     rechargePaid.value = false;
     paymentPayload.value = null;
   }
@@ -241,6 +244,8 @@ export function useRecharge() {
       const response = await clientApi.rechargeStatus(pollPaymentNo, { poll_token: pollToken });
       if (seq !== paymentRequestSeq) return;
       const payload = response.data || {};
+      const gateway = paymentPayload.value?.gateway || paymentPayload.value?.gateway_key;
+      const terminalMessage = epayTerminalPaymentMessage(gateway, payload.trade_status);
       if (payload.paid) {
         rechargePaid.value = true;
         paymentPayload.value = {
@@ -255,13 +260,17 @@ export function useRecharge() {
         );
         notifyScreenReader(t('finance.messages.payArrived'));
         MessagePlugin.success(t('recharge.successBalanceRefreshed'));
+      } else if (terminalMessage) {
+        clearPaymentPayload();
+        notifyScreenReader(terminalMessage);
+        MessagePlugin.warning(terminalMessage);
       } else if (!options.silentPending) {
         notifyScreenReader(t('finance.messages.stillProcessing'));
         MessagePlugin.info(payload.message || t('finance.messages.notPaidYet'));
       }
     } catch (error: unknown) {
       if (seq !== paymentRequestSeq) return;
-      MessagePlugin.error(getErrorMessage(error, t('finance.messages.queryRechargeStatusFailed')));
+      reportRequestError(error, t('finance.messages.queryRechargeStatusFailed'));
     } finally {
       if (seq === paymentRequestSeq) {
         polling.value = false;

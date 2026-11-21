@@ -66,6 +66,24 @@ class RainyunRcsPluginTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_stock_lookup_keeps_zero_and_distinguishes_missing_plans_and_values(): void
+    {
+        Http::fake(['*/product/rcs/plans' => $this->ok([
+            ['id' => 1, 'is_selling' => true, 'available_stock' => '8'],
+            ['id' => 2, 'is_selling' => true, 'available_stock' => 0],
+            ['id' => 3, 'is_selling' => false, 'available_stock' => 8],
+            ['id' => 4, 'is_selling' => true],
+            ['id' => 5, 'is_selling' => true, 'available_stock' => -1],
+        ])]);
+
+        $stocks = (new RainyunRcs)->fetchBatchProductStocks($this->supplier(), [1, 2, 3, 4, 5, 6]);
+
+        $this->assertSame([1 => 8, 2 => 0, 3 => 0, 4 => null, 5 => null, 6 => null], array_map(
+            static fn (array $row): ?int => $row['stock'],
+            $stocks,
+        ));
+    }
+
     public function test_reinstall_stops_then_waits_before_changing_os(): void
     {
         $seen = [];

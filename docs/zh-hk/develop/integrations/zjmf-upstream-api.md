@@ -1,6 +1,6 @@
 ---
 source: develop/integrations/zjmf-upstream-api.md
-sourceHash: 191333e84adb12d145e628dfcf9e641386c31805574d0d3b7eaf4d05b26e5775
+sourceHash: 6bc55f79d9a6cc060c4cc402475c72bd22d1aa165509d33ef02d0e33147da46c
 generated: zh-hk
 ---
 
@@ -9,12 +9,15 @@ generated: zh-hk
 
 TuraIDC 實現了魔方財務的上游服務商協議：魔方財務在「上游」裡把 TuraIDC 配置為 API 類型上游，其客戶購買/續費/控制 TuraIDC 側產品時由本協議承載。路由定義見 `backend/routes/v2-zjmf-upstream.php`，實現位於 `backend/app/Http/Controllers/ZjmfUpstream/` 與 `backend/app/Services/ZjmfUpstream/`。
 
+啟用或升級 Bridge 附加插件時，在部署維護窗口執行該插件的受控遷移：`php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php`。插件不自行註冊系統遷移，生產需顯式執行；未升級時憑據生成拒絕服務，不回退明文。遷移會把舊 Bridge 明文 key 轉為密文和 verifier 並清空明文字段；按行加鎖，缺少 APP_KEY 時中斷，恢復正確密鑰後可重跑，不自動批准舊授權。維護前備份數據庫與對應 APP_KEY；遷移完成並盤點舊授權後，再開放管理員審批。核心用戶審批字段與工單回執由普通 `php artisan migrate --force` 升級。
+
 ## 下游側配置（魔方財務管理端）
 
 - 上游 API 地址（hostname）：`https://你的域名/api/v2/zjmf`。**必須帶 `/api/v2/zjmf` 前綴**，漏掉前綴時登錄請求會命中不到路由（HTTP 404，魔方財務側表現為「請求失敗,HTTP狀態碼:404」）。
-- 賬號：使用 TuraIDC 的一個普通客戶賬號。**由客戶自己在控制台「API 憑據」頁的「魔方財務對接」分區開啟**（`/client/api-keys?tab=upstream`，接口 `/api/v2/client/upstream-api/*`），開啟後系統生成獨立的 `api_username` 與 `api_password`（密碼僅顯示一次，可隨時重置），並確保賬號 `status=1`。該憑據與賬號登錄密碼、與同頁「開放接口密鑰」分區的密鑰都是獨立的，互不影響。
+- 賬號：使用 TuraIDC 的一個普通客戶賬號。**客戶先在控制台「API 憑據」頁提交申請，由有用戶管理權限的管理員在用戶詳情「API 接入審批」中批准，再進入「魔方財務對接」分區生成憑據**（`/client/api-keys?tab=upstream`，接口 `/api/v2/client/upstream-api/*`），開啟後系統生成獨立的 `api_username` 與 `api_password`（密碼僅顯示一次，可隨時重置），並確保賬號 `status=1`。該憑據與賬號登錄密碼、與同頁「開放接口密鑰」分區的密鑰都是獨立的，互不影響。
 - 憑據治理與開放接口密鑰同口徑：可設 **IP 白名單**（只允許白名單內 IP 換取 JWT）與**有效期**（到期即拒絕換 JWT），並同樣計入調用審計（`api_key_usage_logs.channel = zjmf_upstream`，控制台分區可查最近 50 條）。兩個字段留空即不限制。
-- 賬號條件在登錄與鑑權兩處強制一致：賬號被停用、關閉上游 API 接入、憑據過期或 IP 不在白名單，登錄直接返回 `status=400`，業務請求返回 `status=405`，不會出現「登錄成功但每次請求 405」的死循環。
+- API 審批覆蓋 Bridge、開放接口和魔方對接。`pending/rejected/revoked` 均不可生成憑據或取得 API JWT。存量自助授權不會自動批准，上線前須盤點並安排管理員重新審核；普通網頁登錄和站內功能不受影響。
+- 賬號條件在登錄與鑑權兩處強制一致：賬號被停用、審批未通過或已撤銷、關閉上游 API 接入、憑據過期或 IP 不在白名單，登錄直接返回 `status=400`，業務請求返回 `status=405`，不會出現「登錄成功但每次請求 405」的死循環。
 - **聯動失效**：在控制台關閉魔方財務對接時，同賬號下所有開放接口密鑰一併停用。反向不成立（停用某把開放接口密鑰不影響魔方鏈路）——這是為了避免遺留一把被遺忘的全權憑據。
 
 > 注意：魔方財務對接（本頁協議 `/api/v2/zjmf`）與自有開放接口（`/api/v2/open`）在**協議層是兩套獨立鑑權**，無法用同一份密鑰同時工作：魔方財務只會向 `/zjmf_api_login` 提交用戶名 + 密碼換 JWT，從不發送 Bearer API 密鑰（`zjmf376/app/zjmf.php` 的 `zjmfCurl` 調用點可證）。因此「一套憑據通吃兩條鏈路」在協議上不成立，控制台改為把兩套憑據**合併到同一頁分區管理、治理能力對齊**。魔方財務只走本頁協議；另一個 TuraIDC 實例對接才用開放接口密鑰（配 `tura_open_api` 插件）。
@@ -24,6 +27,8 @@ TuraIDC 實現了魔方財務的上游服務商協議：魔方財務在「上游
 1. 魔方財務調用 `POST /zjmf_api_login`（form 編碼的 `username` / `password`），成功返回 `{"jwt": "...", "status": 200}`。
 2. 後續業務請求攜帶 `Authorization: Bearer <jwt>`。
 3. JWT 為 HS256 自籤自驗，有效期 7200 秒（對齊魔方財務 `createJwt`）。魔方財務會長期快取 JWT，僅在收到 `status=405` 時強制重登一次，重登仍 405 則報「API賬號密碼錯誤」——因此每約 2 小時會出現一次協議內的 405 自愈請求，屬正常現象。
+
+JWT 綁定當前審批版本及上游密碼憑據。撤銷或密碼輪換後，舊 JWT 在下一請求立即失敗；重新批准不會恢復舊密鑰或舊密碼。Bridge 的 API key 使用加密存儲和獨立 verifier，輪換入口為 `POST /api/v2/client/agent/rotate`，舊 key 及其 JWT 均失效。
 
 ## 響應約定
 

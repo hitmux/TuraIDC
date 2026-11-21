@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Admin\V2\AgentGroupController;
 use App\Http\Controllers\Admin\V2\AgentGroupDiscountController;
+use App\Http\Controllers\Admin\V2\ApiAccessController;
 use App\Http\Controllers\Admin\V2\AuthController;
 use App\Http\Controllers\Admin\V2\ContentArticleController;
 use App\Http\Controllers\Admin\V2\ContentCategoryController;
@@ -100,6 +101,7 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
 
     Route::middleware(['permission:'.AdminPermissions::USER_DETAIL])->group(function (): void {
         Route::get('/users/{user}', [UserController::class, 'show']);
+        Route::get('/users/{user}/api-access', [ApiAccessController::class, 'show']);
         Route::get('/users/{user}/services', [UserServiceController::class, 'index']);
         Route::get('/users/{user}/invoices', [UserController::class, 'invoices']);
         Route::get('/users/{user}/invoices/{invoice}', [UserController::class, 'invoiceDetail']);
@@ -138,6 +140,7 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::middleware(['permission:'.AdminPermissions::USER_MANAGE])->group(function (): void {
         Route::post('/users', [UserController::class, 'store']);
         Route::put('/users/{user}', [UserController::class, 'update']);
+        Route::put('/users/{user}/api-access', [ApiAccessController::class, 'update']);
         Route::delete('/users/{user}', [UserController::class, 'destroy']);
         Route::patch('/users/{user}/status', [UserController::class, 'updateStatus']);
         Route::post('/users/{user}/services', [UserServiceController::class, 'store']);

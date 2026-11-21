@@ -17,7 +17,7 @@ class AgentApplication extends Model
 
     protected function casts(): array
     {
-        return [];
+        return ['api_key_ciphertext' => 'encrypted'];
     }
 
     /**

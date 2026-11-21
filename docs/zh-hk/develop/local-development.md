@@ -1,6 +1,6 @@
 ---
 source: develop/local-development.md
-sourceHash: 5007427a2f90628d183db4330d00d80cc6bae8a00138e5776971808ac531f5b9
+sourceHash: 00b81c5067122087b5fac9cd387c1039fb9f75d801ee7cf44f4829e94a69b78b
 generated: zh-hk
 ---
 
@@ -132,7 +132,7 @@ python backend/scripts/migrate_legacy_dump.py --dump "你的dump文件.sql" --dr
 python backend/scripts/migrate_legacy_dump.py --dump "你的dump文件.sql"
 ```
 
-執行前必須確認目標庫、備份和 `.env`。
+執行前必須確認目標庫、備份和 `.env`。首次初始化須通過 `.env` 或受控環境提供 `INSTALL_ADMIN_PASSWORD`；任何環境留空都拒絕初始化，腳本不會生成並向日志輸出管理員密碼。
 
 ## 關聯文檔
 

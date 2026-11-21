@@ -7,7 +7,7 @@ namespace TuraIDC\Plugins\Addons\ZjmfBridge\Logic;
 use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Services\Auth\AuthService;
-use Laravel\Sanctum\PersonalAccessToken;
+use App\Services\OpenApi\ApiAccessService;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Models\AgentApplication;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Services\ZjmfErrorMapper;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Services\ZjmfFinanceService;
@@ -157,8 +157,7 @@ class ZjmfBridge
      */
     private function login(array $payload, array $context): array
     {
-        // 必须在校验参数与真正登录之前拦：放在后面的话，参数为空时先抛 422 盖掉配置错误，
-        // 而参数正确时会先完成一次真实认证、签发再删掉内部令牌，白做一轮副作用才报错。
+        // 在校验参数与登录之前检查配置，确保配置错误明确返回 503，且不产生认证副作用。
         if (($misconfigured = $this->tokenSecretMisconfigured()) !== null) {
             return $misconfigured;
         }
@@ -170,20 +169,20 @@ class ZjmfBridge
             throw new BusinessException('账号和密码不能为空', 42200, 422);
         }
 
-        $result = $this->auth->clientLogin(
+        $snapshot = $this->auth->clientIntegrationPasswordLogin(
             $account,
             $password,
             (string) ($context['ip_address'] ?? ''),
             (string) ($context['user_agent'] ?? '')
         );
-        $this->deleteInternalToken((string) ($result['token'] ?? ''));
-
-        $user = (array) ($result['user'] ?? []);
-        $userId = (int) ($user['id'] ?? 0);
+        $userId = $snapshot['user_id'];
         $ttl = (int) config('zjmf_bridge.token_ttl', 7200);
         $jwt = $this->tokens->issue([
             'sub' => 'client:'.$userId,
             'uid' => $userId,
+            'api_version' => $snapshot['api_version'],
+            'credential_kind' => 'password',
+            'credential' => $snapshot['credential'],
             'scope' => $this->clientScopes(),
         ], $ttl);
 
@@ -215,8 +214,8 @@ class ZjmfBridge
         }
 
         $application = AgentApplication::query()
-            ->where('api_key', $apiKey)
-            ->whereIn('status', ['approved', 'pending'])
+            ->where('api_key_hash', hash('sha256', $apiKey))
+            ->where('status', 'approved')
             ->first();
 
         if (! $application) {
@@ -224,15 +223,20 @@ class ZjmfBridge
         }
 
         $user = User::query()->with(['account', 'memberLevel'])->find($application->user_id);
-        if (! $user) {
-            return $this->apiFail('关联用户不存在');
+        if (! $user || (int) $application->api_access_version !== (int) $user->api_access_version) {
+            return $this->apiFail('关联用户不可用或 API 凭据已撤销');
         }
 
         $userId = (int) $user->id;
+        $approvedUser = User::query()->findOrFail($userId);
+        app(ApiAccessService::class)->assertApproved($approvedUser);
         $ttl = (int) config('zjmf_bridge.token_ttl', 7200);
         $jwt = $this->tokens->issue([
             'sub' => 'client:'.$userId,
             'uid' => $userId,
+            'api_version' => (int) $approvedUser->api_access_version,
+            'credential_kind' => 'api_key',
+            'credential' => (string) $application->api_key_hash,
             'scope' => $this->clientScopes(),
         ], $ttl);
 
@@ -481,16 +485,6 @@ class ZjmfBridge
             'last_login_ip' => (string) ($user->last_login_ip ?? ''),
             'created_at' => $user->created_at?->format('Y-m-d H:i:s'),
         ];
-    }
-
-    private function deleteInternalToken(string $plainTextToken): void
-    {
-        $tokenId = (int) strtok($plainTextToken, '|');
-        if ($tokenId <= 0) {
-            return;
-        }
-
-        PersonalAccessToken::query()->whereKey($tokenId)->delete();
     }
 
     /**

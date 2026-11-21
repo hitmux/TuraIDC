@@ -9,6 +9,7 @@ use App\Services\ZjmfUpstream\UpstreamCredentialPolicy;
 use App\Services\ZjmfUpstream\ZjmfUpstreamService;
 use App\Support\UpstreamJwt;
 use Closure;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
@@ -23,7 +24,7 @@ use Symfony\Component\HttpFoundation\Response;
  * UpstreamCredentialPolicy，与登录端点共用同一份判定。两边条件一旦不一致，
  * 就会出现「登录成功 → 业务请求 405 → 强制重登 → 再登录成功 → 再 405」的死循环。
  */
-class EnsureZjmfUpstreamAuthenticated
+class EnsureZjmfUpstreamAuthenticated implements AuthenticatesRequests
 {
     public function __construct(
         private readonly ZjmfUpstreamService $service,
@@ -54,6 +55,12 @@ class EnsureZjmfUpstreamAuthenticated
 
         // JWT 有效期（约 2 小时）内策略可能被改动：关闭对接、凭据过期、IP 白名单收紧。
         // 因此每个请求都要重新判定，不能只在登录时判一次。
+        if (! isset($claims['api_version']) || (int) $claims['api_version'] !== (int) $user->api_access_version
+            || ! is_string($claims['credential'] ?? null)
+            || ! hash_equals(hash_hmac('sha256', (string) $user->api_password, $this->service->jwtKey()), $claims['credential'])) {
+            return $this->unauthorized($request, 'credential_revoked', $userId, 'API 凭据已撤销');
+        }
+
         $reason = $this->policy->rejectionReason($user, (string) $request->ip());
         if ($reason !== '') {
             return $this->unauthorized($request, 'policy_rejected', $userId, $reason);

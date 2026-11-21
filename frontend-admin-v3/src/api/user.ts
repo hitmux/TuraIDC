@@ -13,6 +13,12 @@ export interface PageParams {
   [key: string]: unknown;
 }
 
+export interface ApiAccessStatus {
+  status: string;
+  reason: string;
+  version: number;
+}
+
 export interface AdminUser {
   id: number | string;
   phone?: string;
@@ -201,6 +207,9 @@ async function v2UserServiceDetail(id: number | string, serviceId: number | stri
 }
 
 export const userApi = {
+  apiAccess: (id: string) => request.get<ApiAccessStatus>({ url: `/v2/admin/users/${id}/api-access` }),
+  reviewApiAccess: (id: string, decision: 'approved' | 'rejected' | 'revoked', version: number) =>
+    request.put<ApiAccessStatus>({ url: `/v2/admin/users/${id}/api-access`, data: { decision, version } }),
   list: (params: UserListParams) =>
     request.get<{ list?: AdminUser[]; total?: number; page?: number; page_size?: number }>({
       url: '/v2/admin/users',

@@ -13,6 +13,7 @@ use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
 use App\Services\Upstream\Contracts\ProvidesInvoiceRenewal;
+use App\Services\Upstream\Contracts\ProvidesLocalProductStock;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\ProvidesRenewal;
@@ -22,7 +23,7 @@ use App\Services\Upstream\Contracts\ProvidesSupplierFormSchema;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use TuraIDC\Plugins\Servers\KangHostx\Lib\KangHostxClient;
 
-class KangHostx implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, ProvidesConsoleRuntime, ProvidesInvoiceRenewal, ProvidesOrderProvisioning, ProvidesProvisioning, ProvidesRenewal, ProvidesRenewalRecovery, ProvidesStatusSync, ProvidesSupplierFormSchema, UpstreamDriver
+class KangHostx implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, ProvidesConsoleRuntime, ProvidesInvoiceRenewal, ProvidesLocalProductStock, ProvidesOrderProvisioning, ProvidesProvisioning, ProvidesRenewal, ProvidesRenewalRecovery, ProvidesStatusSync, ProvidesSupplierFormSchema, UpstreamDriver
 {
     private const KEY = 'kanghostx';
 
@@ -37,6 +38,7 @@ class KangHostx implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Prov
         ProvidesConsoleCatalog::class,
         ProvidesConsoleRuntime::class,
         ProvidesInvoiceRenewal::class,
+        ProvidesLocalProductStock::class,
         ProvidesOrderProvisioning::class,
         ProvidesProvisioning::class,
         ProvidesRenewal::class,
@@ -186,20 +188,6 @@ class KangHostx implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Prov
         $items = [];
         foreach ($productIds as $productId) {
             $items[(int) $productId] = $this->getProductConfigTemplate($supplier, (int) $productId);
-        }
-
-        return $items;
-    }
-
-    public function fetchBatchProductStocks(Supplier $supplier, array $productIds, int $chunkSize = 8): array
-    {
-        $items = [];
-        foreach ($productIds as $productId) {
-            $items[(int) $productId] = [
-                'stock' => -1,
-                'qty' => -1,
-                'stock_control' => 0,
-            ];
         }
 
         return $items;

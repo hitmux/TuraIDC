@@ -637,11 +637,31 @@ class OrderPaymentOrderBindingRegressionTest extends TestCase
                 'total_amount' => '30.00',
             ],
         ];
+
+        $balanceBeforeQuery = $user->fresh()->balance;
+        $ledgerCountBeforeQuery = AccountTransaction::query()->where('user_id', $user->id)->count();
+        foreach ([['out_trade_no' => 'OTHER-PAYMENT'], ['total_amount' => '90.00']] as $invalidFields) {
+            $mismatchedGateway = $this->makeFakePaymentGateway(['query' => array_replace($queryResult, $invalidFields)]);
+            $result = $this->makePaymentService($mismatchedGateway)->queryAlipayStatus($payment);
+
+            $this->assertFalse($result['paid']);
+            $this->assertSame(PaymentStatus::PENDING, (int) $payment->refresh()->status);
+            $this->assertSame(InvoiceStatus::UNPAID, (int) $invoice->refresh()->status);
+            $this->assertSame(OrderStatus::PENDING, (int) $order->refresh()->status);
+            $this->assertSame($balanceBeforeQuery, $user->fresh()->balance);
+            $this->assertSame($ledgerCountBeforeQuery, AccountTransaction::query()->where('user_id', $user->id)->count());
+        }
+
         $alipayGateway = $this->makeFakePaymentGateway([
             'query' => $queryResult,
         ]);
 
-        $this->makePaymentService($alipayGateway)->queryAlipayStatus($payment);
+        $service = $this->makePaymentService($alipayGateway);
+        $this->assertTrue($service->queryAlipayStatus($payment)['paid']);
+        $ledgerCountAfterQuery = AccountTransaction::query()->where('user_id', $user->id)->count();
+        $this->assertTrue($service->queryAlipayStatus($payment)['paid']);
+        $this->assertSame(1, $alipayGateway->countCalls('query'));
+        $this->assertSame($ledgerCountAfterQuery, AccountTransaction::query()->where('user_id', $user->id)->count());
 
         $this->assertDatabaseHas('orders', [
             'id' => (int) $order->id,

@@ -2588,6 +2588,9 @@
             "qrGenerated": "{method}二維碼已生成",
             "qrGenerateFailed": "生成{method}二維碼失敗",
             "notPaidYet": "當前仍未支付成功",
+            "paymentAttemptFailed": "這筆付款失敗",
+            "paymentAttemptClosed": "這筆付款已關閉",
+            "paymentAttemptRefunded": "這筆付款已退款",
             "queryPaymentStatusFailed": "查詢支付狀態失敗",
             "detailLoadFailed": "詳情載入失敗",
             "paymentRecordsLoadFailed": "第三方支付記錄載入失敗",
@@ -2737,8 +2740,13 @@
     },
     "ai": {
         "close": "關閉",
-        "reasoning": { "live": "思考中…", "done": "已深度思考" },
-        "recent": { "title": "最近對話" },
+        "reasoning": {
+            "live": "思考中…",
+            "done": "已深度思考"
+        },
+        "recent": {
+            "title": "最近對話"
+        },
         "title": "AI 助理",
         "launcherLabel": "開啟 AI 助理",
         "openPageTitle": "在獨立頁開啟",
@@ -2807,6 +2815,33 @@
         },
         "quota": {
             "remaining": "今日剩餘 {remaining} / {total} 則"
+        }
+    },
+    "apiAccess": {
+        "reviewTitle": "API 接入審批",
+        "applyTitle": "API 接入申請",
+        "statusLabel": "審批狀態：",
+        "reasonLabel": "申請用途：",
+        "emptyReason": "未填寫",
+        "refresh": "重新整理狀態",
+        "approve": "批准 API 接入",
+        "reject": "拒絕 API 申請",
+        "revoke": "撤銷 API 接入",
+        "purpose": "API 申請用途",
+        "purposePlaceholder": "請說明 API 對接用途",
+        "submit": "提交 API 申請",
+        "description": "外部系統對接須經管理員批准；普通登入與站內功能可正常使用。",
+        "loadFailed": "載入 API 審批狀態失敗，請重試",
+        "reviewSuccess": "API 審批狀態已更新",
+        "reviewFailed": "API 審批失敗，請重新整理狀態後重試",
+        "applySuccess": "API 申請已提交",
+        "applyFailed": "提交 API 申請失敗，請重試",
+        "status": {
+            "none": "未申請",
+            "pending": "待管理員稽核",
+            "approved": "已批准",
+            "rejected": "已拒絕",
+            "revoked": "已撤銷"
         }
     }
 }

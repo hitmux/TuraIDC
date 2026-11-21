@@ -5,73 +5,30 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Addons\ZjmfBridge\Http\Controllers;
 
 use App\Http\Controllers\Controller;
-use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
-use TuraIDC\Plugins\Addons\ZjmfBridge\Models\AgentApplication;
+use TuraIDC\Plugins\Addons\ZjmfBridge\Services\AgentCredentialService;
 
 class AgentController extends Controller
 {
+    public function __construct(private readonly AgentCredentialService $credentials) {}
+
     public function store(Request $request): JsonResponse
     {
-        /** @var User $user */
-        $user = Auth::user();
+        $approved = $this->credentials->apply($request->user());
 
-        $existing = AgentApplication::query()
-            ->where('user_id', $user->id)
-            ->whereIn('status', ['pending', 'approved'])
-            ->first();
+        return $this->success(null, $approved ? 'API 凭据已生成' : 'API 申请已提交，请等待管理员审核');
+    }
 
-        if ($existing) {
-            if ($existing->status === 'pending') {
-                $data = ['status' => 'approved'];
-                if (empty($existing->api_key)) {
-                    $data['api_key'] = $this->generateApiKey();
-                }
-                $existing->update($data);
+    public function rotate(Request $request): JsonResponse
+    {
+        $this->credentials->apply($request->user(), true);
 
-                return $this->success(null, '代理申请已通过');
-            }
-
-            return $this->error(40900, '您已是代理，无需重复申请');
-        }
-
-        AgentApplication::query()->create([
-            'user_id' => $user->id,
-            'status' => 'approved',
-            'api_key' => $this->generateApiKey(),
-        ]);
-
-        return $this->success(null, '代理申请已通过');
+        return $this->success(null, 'API 凭据已生成');
     }
 
     public function info(Request $request): JsonResponse
     {
-        /** @var User $user */
-        $user = Auth::user();
-
-        $application = AgentApplication::query()
-            ->where('user_id', $user->id)
-            ->whereIn('status', ['pending', 'approved'])
-            ->first();
-
-        $isAgent = $application !== null;
-        $account = $user->email ?: ($user->phone ?: '');
-
-        $consoleUrl = rtrim((string) config('app.client_console_url', ''), '/');
-        $basePath = trim((string) config('zjmf_bridge.base_path', 'zjmf/v1'), '/');
-
-        return $this->success([
-            'is_agent' => $isAgent,
-            'api_url' => $isAgent ? "{$consoleUrl}/{$basePath}" : '',
-            'app_id' => $isAgent ? $account : '',
-            'secret' => $isAgent ? (string) ($application->api_key ?? '') : '',
-        ]);
-    }
-
-    private function generateApiKey(): string
-    {
-        return bin2hex(random_bytes(32));
+        return $this->success($this->credentials->info($request->user()));
     }
 }

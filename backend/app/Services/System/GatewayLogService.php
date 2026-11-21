@@ -7,7 +7,7 @@ namespace App\Services\System;
 use App\Models\GatewayLog;
 use App\Models\Payment;
 use App\Services\Integrations\Plugins\PaymentGatewayBindingResolver;
-use App\Support\SensitiveDataSanitizer;
+use App\Support\SecretLogData;
 use Illuminate\Support\Facades\Schema;
 
 class GatewayLogService
@@ -41,10 +41,10 @@ class GatewayLogService
             'out_trade_no' => $outTradeNo,
             'trade_no' => $tradeNo,
             'invoice_id' => $invoiceId,
-            'request_data' => SensitiveDataSanitizer::sanitize($requestData),
-            'response_data' => SensitiveDataSanitizer::sanitize($responseData),
+            'request_data' => SecretLogData::sanitize($requestData),
+            'response_data' => SecretLogData::sanitize($responseData),
             'result_status' => $resultStatus,
-            'error_msg' => $errorMsg,
+            'error_msg' => $errorMsg === null ? null : SecretLogData::text($errorMsg),
             'ip_address' => $ipAddress,
         ];
 

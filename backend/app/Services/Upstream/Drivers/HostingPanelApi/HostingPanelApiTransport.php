@@ -22,6 +22,8 @@ use App\Services\Upstream\Drivers\HostingPanelApi\Concerns\HandlesCatalogNormali
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\Support\CloudConfigTemplate;
 use App\Services\Upstream\Support\WebSessionCookieParser;
+use App\Support\OutboundEndpointPolicy;
+use App\Support\PublicIpPolicy;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Client\Pool;
@@ -548,13 +550,17 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             $pendingRequests = [];
 
             foreach ($requestsByAlias as $requestMeta) {
+                $options = $httpOptions;
+                if ($requestMeta['curl_resolve'] !== []) {
+                    $options['curl'] = [CURLOPT_RESOLVE => $requestMeta['curl_resolve']];
+                    $options['proxy'] = '';
+                }
+
                 $request = $pool->as($requestMeta['pool_alias'])
                     ->withHeaders($headerMap)
                     ->connectTimeout((int) $requestMeta['connect_timeout'])
                     ->timeout((int) $requestMeta['timeout'])
-                    ->withOptions(array_merge($httpOptions, [
-                        'curl' => [CURLOPT_RESOLVE => $requestMeta['curl_resolve']],
-                    ]));
+                    ->withOptions($options);
 
                 if ($this->serviceConfig['user_agent'] !== '') {
                     $request = $request->withUserAgent($this->serviceConfig['user_agent']);
@@ -678,7 +684,8 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
         $requestHeaders = $this->withPinnedHostHeader(
             $this->buildHeaders($jwt, $headers),
             $connection['host'],
-            $connection['port']
+            $connection['port'],
+            (string) parse_url($url, PHP_URL_SCHEME)
         );
         $body = $this->buildRequestBody($method, $payload);
 
@@ -776,7 +783,8 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
         $requestHeaders = $this->withPinnedHostHeader(
             $this->buildHeaders($jwt, $headers),
             $connection['host'],
-            $connection['port']
+            $connection['port'],
+            (string) parse_url($url, PHP_URL_SCHEME)
         );
         $body = $this->buildRequestBody($method, $payload);
 
@@ -1075,7 +1083,7 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
 
         $addresses = $this->resolveHostAddresses($host);
         foreach ($addresses as $address) {
-            if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            if (! PublicIpPolicy::allows($address)) {
                 throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
             }
         }
@@ -1109,20 +1117,18 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             return [];
         }
 
-        $resolve = [];
-        foreach ($this->resolveHostAddresses($host) as $address) {
-            if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+        $addresses = $this->resolveHostAddresses($host);
+        foreach ($addresses as $address) {
+            if (! PublicIpPolicy::allows($address)) {
                 throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
             }
-            $formatted = str_contains($address, ':') ? '['.$address.']' : $address;
-            $resolve[] = $host.':'.$port.':'.$formatted;
         }
 
-        if ($resolve === []) {
+        if ($addresses === []) {
             throw new BusinessException('无法解析供应商接口域名', 42200);
         }
 
-        return $resolve;
+        return OutboundEndpointPolicy::curlResolveForValidatedAddresses($host, $port, $addresses);
     }
 
     /** @param array<string, mixed> $parts */
@@ -1140,14 +1146,14 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
     }
 
     /** @param list<string> $headers @return list<string> */
-    private function withPinnedHostHeader(array $headers, string $host, int $port): array
+    private function withPinnedHostHeader(array $headers, string $host, int $port, string $scheme): array
     {
         $headers = array_values(array_filter(
             $headers,
             static fn (string $header): bool => ! preg_match('/^host\s*:/i', trim($header))
         ));
         $formattedHost = str_contains($host, ':') && ! str_starts_with($host, '[') ? '['.$host.']' : $host;
-        $headers[] = 'Host: '.$formattedHost.($port > 0 && ! in_array($port, [80, 443], true) ? ':'.$port : '');
+        $headers[] = 'Host: '.$formattedHost.($port > 0 && $port !== (strtolower($scheme) === 'https' ? 443 : 80) ? ':'.$port : '');
 
         return $headers;
     }
@@ -1192,6 +1198,25 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
     public function httpClientOptions(): array
     {
         return $this->buildHttpClientOptions();
+    }
+
+    /** 附件在登录前准备目标；与普通请求共用域名准入和连接固定。 */
+    public function prepareAttachmentRequest(Supplier $supplier): array
+    {
+        $url = $this->buildUrl((string) $supplier->getAttribute('api_url'), '/upload_image');
+        $resolve = $this->curlResolveForUrl($url);
+        if (! extension_loaded('curl')) {
+            throw new BusinessException('附件安全传输需要 cURL 扩展', 50000);
+        }
+
+        $options = $this->httpClientOptions();
+        $options['allow_redirects'] = false;
+        $options['proxy'] = '';
+        if ($resolve !== []) {
+            $options['curl'] = [CURLOPT_RESOLVE => $resolve];
+        }
+
+        return ['url' => $url, 'options' => $options];
     }
 
     /**
@@ -1374,8 +1399,8 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             throw new BusinessException('供应商接口地址格式不正确', 42200);
         }
 
-        if ($scheme !== 'https' && ! app()->environment('local')) {
-            throw new BusinessException('供应商接口地址必须使用 HTTPS', 42200);
+        if (! in_array($scheme, ['http', 'https'], true) || isset($parsed['user']) || isset($parsed['pass'])) {
+            throw new BusinessException('供应商接口地址仅支持不含用户凭据的 HTTP 或 HTTPS', 42200);
         }
 
         $shouldBypassLocalTestDns = $this->shouldBypassDnsLookupForLocalTestHost($host);
@@ -1396,8 +1421,7 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
         }
 
         foreach ($this->resolveHostAddresses($host) as $ipAddress) {
-            $publicIp = filter_var($ipAddress, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
-            if ($publicIp === false) {
+            if (! PublicIpPolicy::allows($ipAddress)) {
                 throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
             }
         }

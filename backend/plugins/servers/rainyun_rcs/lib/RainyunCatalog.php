@@ -6,6 +6,7 @@ namespace TuraIDC\Plugins\Servers\RainyunRcs\Lib;
 
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
+use App\Support\UpstreamStockValue;
 
 final class RainyunCatalog
 {
@@ -57,6 +58,7 @@ final class RainyunCatalog
     public function product(array $plan): array
     {
         $price = RainyunValues::money(RainyunValues::cents($plan['price'] ?? '0', '套餐价格'));
+        $stock = $this->stock($plan);
 
         return [
             'id' => (int) $plan['id'], 'name' => (string) ($plan['chinese'] ?? $plan['plan_name']),
@@ -64,10 +66,19 @@ final class RainyunCatalog
             'description' => ($plan['region'] ?? '').' / '.($plan['line'] ?? '').' / '.($plan['machine'] ?? ''),
             'billingcycle' => 'monthly', 'product_price' => $price, 'monthly_price' => $price,
             'setup_fee' => '0.00', 'allow_qty' => 1, 'stock_control' => 1,
-            'stock' => (int) ($plan['available_stock'] ?? 0), 'qty' => (int) ($plan['available_stock'] ?? 0),
+            'stock' => $stock, 'qty' => $stock,
             'first_group_name' => '云服务器', 'second_group_name' => (string) ($plan['region'] ?? ''),
             'group_name' => ($plan['region'] ?? '').' / '.($plan['line'] ?? ''),
         ];
+    }
+
+    public function stock(array $plan): ?int
+    {
+        return match ($plan['is_selling'] ?? null) {
+            true, 1, '1' => UpstreamStockValue::finite($plan['available_stock'] ?? null),
+            false, 0, '0' => 0,
+            default => null,
+        };
     }
 
     public function template(Supplier $supplier, int $id): array

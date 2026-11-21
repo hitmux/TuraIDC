@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use App\Exceptions\BusinessException;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
 use Illuminate\Http\Client\Request as ClientRequest;
@@ -34,6 +35,32 @@ class MofangCloudHttpClientTest extends TestCase
         );
 
         Cache::flush();
+        Http::preventStrayRequests();
+    }
+
+    public function test_private_target_receives_no_login_or_cached_credentials_on_real_socket(): void
+    {
+        $listener = stream_socket_server('tcp://127.0.0.1:0', $errno, $message);
+        $this->assertIsResource($listener);
+        $address = stream_socket_get_name($listener, false);
+        try {
+            foreach ([CloudApiMode::Legacy, CloudApiMode::Dcims] as $mode) {
+                $credentials = new CloudCredentials(987, 'http://'.$address, 'synthetic-user', 'synthetic-secret', $mode);
+                Cache::put($credentials->tokenCacheKey(), 'synthetic-cached-token');
+                $client = $mode === CloudApiMode::Legacy ? new LegacyCloudClient($credentials) : new DcimsCloudClient($credentials);
+                try {
+                    $client->request('GET', '/test');
+                    $this->fail('私网目标未拒绝');
+                } catch (BusinessException $exception) {
+                    $this->assertSame(42200, $exception->getErrorCode());
+                }
+            }
+            $read = [$listener];
+            $write = $except = [];
+            $this->assertSame(0, stream_select($read, $write, $except, 0, 50000));
+        } finally {
+            fclose($listener);
+        }
     }
 
     public function test_dcims_client_signs_the_exact_payload_it_sends(): void

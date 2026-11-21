@@ -3704,8 +3704,7 @@
       "fieldMin": "{label} must not be less than {min}",
       "fieldMax": "{label} must not be greater than {max}",
       "fieldPattern": "{label} has an invalid format",
-      "defaultTitle": "Settings",
-      "productDescriptionSync": "Product description sync"
+      "defaultTitle": "Settings"
     }
   },
   "system": {
@@ -5532,6 +5531,34 @@
       "noManagePermission": "No permission to change product rules",
       "windowHoursRequired": "Enter the window in hours",
       "windowHoursInvalid": "The window must be greater than 0"
+    }
+  },
+  "apiAccess": {
+    "reviewTitle": "API access review",
+    "applyTitle": "API access application",
+    "statusLabel": "Review status:",
+    "reasonLabel": "Purpose:",
+    "emptyReason": "Not provided",
+    "refresh": "Refresh status",
+    "approve": "Approve API access",
+    "reject": "Reject API application",
+    "revoke": "Revoke API access",
+    "purpose": "API application purpose",
+    "purposePlaceholder": "Describe how you will use the API",
+    "submit": "Submit API application",
+    "description": "External integrations require administrator approval. Sign-in and other account features remain available.",
+    "loadFailed": "Unable to load API approval status. Please retry.",
+    "reviewSuccess": "API approval status updated",
+    "reviewFailed": "Unable to review this application. Refresh the status and retry.",
+    "reviewConflict": "The API application has changed. Review the latest application before submitting again.",
+    "applySuccess": "API application submitted",
+    "applyFailed": "Unable to submit the API application. Please retry.",
+    "status": {
+      "none": "Not applied",
+      "pending": "Pending review",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "revoked": "Revoked"
     }
   }
 }

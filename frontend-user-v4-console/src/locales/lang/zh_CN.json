@@ -2588,6 +2588,9 @@
             "qrGenerated": "{method}二维码已生成",
             "qrGenerateFailed": "生成{method}二维码失败",
             "notPaidYet": "当前仍未支付成功",
+            "paymentAttemptFailed": "该笔支付失败",
+            "paymentAttemptClosed": "该笔支付已关闭",
+            "paymentAttemptRefunded": "该笔支付已退款",
             "queryPaymentStatusFailed": "查询支付状态失败",
             "detailLoadFailed": "详情加载失败",
             "paymentRecordsLoadFailed": "第三方支付记录加载失败",
@@ -2737,8 +2740,13 @@
     },
     "ai": {
         "close": "关闭",
-        "reasoning": { "live": "思考中…", "done": "已深度思考" },
-        "recent": { "title": "最近对话" },
+        "reasoning": {
+            "live": "思考中…",
+            "done": "已深度思考"
+        },
+        "recent": {
+            "title": "最近对话"
+        },
         "title": "AI 助手",
         "launcherLabel": "打开 AI 助手",
         "openPageTitle": "在独立页打开",
@@ -2807,6 +2815,33 @@
         },
         "quota": {
             "remaining": "今日剩余 {remaining} / {total} 条"
+        }
+    },
+    "apiAccess": {
+        "reviewTitle": "API 接入审批",
+        "applyTitle": "API 接入申请",
+        "statusLabel": "审批状态：",
+        "reasonLabel": "申请用途：",
+        "emptyReason": "未填写",
+        "refresh": "刷新状态",
+        "approve": "批准 API 接入",
+        "reject": "拒绝 API 申请",
+        "revoke": "撤销 API 接入",
+        "purpose": "API 申请用途",
+        "purposePlaceholder": "请说明 API 对接用途",
+        "submit": "提交 API 申请",
+        "description": "外部系统对接须经管理员批准；普通登录与站内功能可正常使用。",
+        "loadFailed": "加载 API 审批状态失败，请重试",
+        "reviewSuccess": "API 审批状态已更新",
+        "reviewFailed": "API 审批失败，请刷新状态后重试",
+        "applySuccess": "API 申请已提交",
+        "applyFailed": "提交 API 申请失败，请重试",
+        "status": {
+            "none": "未申请",
+            "pending": "待管理员审核",
+            "approved": "已批准",
+            "rejected": "已拒绝",
+            "revoked": "已撤销"
         }
     }
 }

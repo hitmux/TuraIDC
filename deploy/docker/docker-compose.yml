@@ -8,7 +8,7 @@
 #   2. 本地构建模式（无镜像仓库时）：
 #        docker compose up -d --build
 #
-# 镜像地址由 .env 控制：REGISTRY / IMAGE_NAMESPACE / IMAGE_TAG
+# 镜像地址由 .env 控制：REGISTRY / IMAGE_NAMESPACE 与前后端独立 digest
 # 数据库与 Redis 来源由 .env 控制：
 #   DB_HOST / REDIS_HOST 留空 -> 拉起本地 mysql / redis 容器（默认）
 #   填写远程地址 -> 本地容器不拉取不启动，app 直连远程
@@ -76,11 +76,8 @@ services:
 
   # 后端：PHP-FPM + Nginx + Cron(schedule:run) + VNC Relay，supervisor 统一托管
   app:
-    # 生产必须显式提供不可变 tag（推荐 sha-<commit>），不再静默回退 latest。
-    image: ${REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-25cloud}/turaidc-app:${IMAGE_TAG:?请在 .env 设置不可变 IMAGE_TAG}
-    build:
-      context: ../..
-      dockerfile: deploy/docker/backend/Dockerfile
+    # 生产按发布清单固定镜像 digest。
+    image: ${REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-25cloud}/turaidc-app@${BACKEND_IMAGE_DIGEST:?请设置发布清单中的后端 sha256 摘要}
     container_name: turaidc-app
     restart: unless-stopped
     env_file: .env
@@ -121,17 +118,8 @@ services:
 
   # 前端：三端合一，容器内 8081(www) / 8082(console) / 8083(admin) 三端口
   frontends:
-    # 生产必须显式提供不可变 tag（推荐 sha-<commit>），不再静默回退 latest。
-    image: ${REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-25cloud}/turaidc-frontends:${IMAGE_TAG:?请在 .env 设置不可变 IMAGE_TAG}
-    build:
-      context: ../..
-      dockerfile: deploy/docker/frontends/Dockerfile
-      args:
-        APP_URL: ${APP_URL:?请在 .env 设置 APP_URL}
-        FRONTEND_URL: ${FRONTEND_URL:?请在 .env 设置 FRONTEND_URL}
-        CLIENT_CONSOLE_URL: ${CLIENT_CONSOLE_URL:?请在 .env 设置 CLIENT_CONSOLE_URL}
-        ADMIN_URL: ${ADMIN_URL:?请在 .env 设置 ADMIN_URL}
-        CLIENT_SESSION_COOKIE_DOMAIN: ${CLIENT_SESSION_COOKIE_DOMAIN:-}
+    # 生产按发布清单固定镜像 digest。
+    image: ${REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-25cloud}/turaidc-frontends@${FRONTENDS_IMAGE_DIGEST:?请设置发布清单中的前端 sha256 摘要}
     container_name: turaidc-frontends
     restart: unless-stopped
     ports:

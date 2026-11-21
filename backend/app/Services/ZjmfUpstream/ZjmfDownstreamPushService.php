@@ -9,6 +9,7 @@ use App\Exceptions\BusinessException;
 use App\Models\Service;
 use App\Models\ZjmfUpstreamBinding;
 use App\Support\OutboundEndpointPolicy;
+use GuzzleHttp\Handler\CurlHandler;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -170,12 +171,10 @@ class ZjmfDownstreamPushService
     private function send(string $url, array $payload): array
     {
         try {
-            $endpoint = OutboundEndpointPolicy::validate($url, httpsOnly: true);
+            $options = OutboundEndpointPolicy::httpOptions($url, httpsOnly: true);
             $response = Http::asForm()
-                ->withOptions([
-                    'allow_redirects' => false,
-                    'curl' => [CURLOPT_RESOLVE => $endpoint['curl_resolve']],
-                ])
+                ->setHandler(new CurlHandler)
+                ->withOptions($options)
                 ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
                 ->timeout(self::TIMEOUT_SECONDS)
                 ->post($url, $payload);

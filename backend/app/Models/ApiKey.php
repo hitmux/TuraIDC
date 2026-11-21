@@ -20,7 +20,7 @@ class ApiKey extends Model
     public const KEY_PREFIX = 'tura_';
 
     protected $fillable = [
-        'user_id', 'name', 'key_prefix', 'secret_hash', 'secret_last4',
+        'api_access_version', 'user_id', 'name', 'key_prefix', 'secret_hash', 'secret_last4',
         'scopes', 'expires_at', 'ip_allowlist', 'status', 'last_used_at',
     ];
 

@@ -114,6 +114,24 @@ final class ZjmfSyncSignature
         ];
     }
 
+    /** 魔方发送整数服务 ID，本系统历史版本曾使用字符串。 */
+    public static function verifyLegacy(int $id, string $token, string $randStr, string $signature): bool
+    {
+        if ($id <= 0 || $token === '' || $randStr === '' || $signature === '') {
+            return false;
+        }
+
+        foreach ([$id, (string) $id] as $signedId) {
+            $signed = ['id' => $signedId, 'token' => $token, 'rand_str' => $randStr];
+            ksort($signed, SORT_STRING);
+            if (hash_equals(strtoupper(md5((string) json_encode($signed))), strtoupper($signature))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * 校验 v2 签名。timestamp / nonce 的基本合法性也在这里挡掉。
      *

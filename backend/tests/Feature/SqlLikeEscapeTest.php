@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Support\SqlLike;
-use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
@@ -17,14 +17,14 @@ use Tests\TestCase;
  * 断言，把这一契约钉死——一旦有人改了 sql mode 或转义语义被破坏，本测试会
  * 当场红掉，而不是静默退化成通配符注入。
  *
- * 刻意使用 settings 表（结构最简单、RefreshDatabase 迁移链必然覆盖），通过
+ * 使用已迁移测试库的 settings 表，事务回滚夹具，避免在共享回归过程中重建整库。通过
  * 查询构造器直接构造 LIKE 条件，与各搜索服务的生产写法同构。造数的键前缀
  * `nlrow-` 刻意不含 `_`/`%`/`\`：通配符关键词是否被字面化，靠"哪几行命中"
  * 就能精确区分，不能让前缀自身混入待匹配字符。
  */
 final class SqlLikeEscapeTest extends TestCase
 {
-    use RefreshDatabase;
+    use DatabaseTransactions;
 
     protected function setUp(): void
     {
@@ -45,6 +45,7 @@ final class SqlLikeEscapeTest extends TestCase
     private function matchNames(string $keyword): array
     {
         return DB::table('settings')
+            ->where('group_key', 'sql_like_test')
             ->where('item_key', 'like', SqlLike::contains($keyword))
             ->orderBy('item_key')
             ->pluck('item_key')

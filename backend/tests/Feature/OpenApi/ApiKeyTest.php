@@ -26,7 +26,9 @@ class ApiKeyTest extends TestCase
     {
         $suffix = bin2hex(random_bytes(4));
 
-        return User::query()->create(array_merge([
+        return User::query()->forceCreate(array_merge([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => "open-api-{$suffix}@example.com",
             'password' => 'Temp@123456',
             'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),

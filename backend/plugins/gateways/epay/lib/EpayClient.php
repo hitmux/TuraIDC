@@ -9,7 +9,7 @@ use App\Exceptions\BusinessException;
 use App\Services\Integrations\Payments\Data\PaymentRefundRequest;
 use App\Services\System\GatewayLogService;
 use App\Support\DatabaseSchema;
-use App\Support\SensitiveDataSanitizer;
+use App\Support\SecretLogData;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
@@ -123,7 +123,7 @@ class EpayClient
         }
 
         $payload['sign'] = $this->sign($payload);
-        $result = $this->request('post', $this->endpoint('mapi.php'), $payload);
+        $result = $this->request($this->endpoint('mapi.php'), $payload);
 
         if (! $this->isSuccessCode($result['code'] ?? null)) {
             $this->recordFailure('precreate', (string) ($result['msg'] ?? '预下单失败'), $outTradeNo, $payload, $result);
@@ -167,84 +167,8 @@ class EpayClient
      */
     public function query(string $outTradeNo): array
     {
-        $payload = [
-            'act' => 'order',
-            'pid' => $this->merchantId,
-            'out_trade_no' => $outTradeNo,
-        ];
-        $payload = $this->withApiCredentials($payload);
-
-        $result = $this->request('get', $this->endpoint('api.php'), $payload);
-
-        if ((string) ($result['code'] ?? '') !== '1') {
-            $this->recordFailure('query', (string) ($result['msg'] ?? '订单查询失败'), $outTradeNo, $payload, $result);
-            throw new BusinessException('易支付订单查询失败，请稍后重试');
-        }
-
-        $responsePid = trim((string) ($result['pid'] ?? ''));
-        $responseOutTradeNo = trim((string) ($result['out_trade_no'] ?? ''));
-        $providerTradeStatus = strtoupper(trim((string) ($result['trade_status'] ?? '')));
-        $responseStatus = trim((string) ($result['status'] ?? ''));
-        $paidTradeStatuses = ['TRADE_SUCCESS', 'TRADE_FINISHED', 'SUCCESS'];
-        $pendingTradeStatuses = [
-            'WAIT_BUYER_PAY',
-            'TRADE_CLOSED',
-            'CLOSED',
-            'FAIL',
-            'FAILED',
-            'CANCEL',
-            'CANCELED',
-            'CANCELLED',
-        ];
-        $tradeStatusPaid = in_array($providerTradeStatus, $paidTradeStatuses, true);
-        $tradeStatusKnown = $tradeStatusPaid || in_array($providerTradeStatus, $pendingTradeStatuses, true);
-        $statusKnown = in_array($responseStatus, ['0', '1'], true);
-        $statusPresent = array_key_exists('status', $result);
-        $tradeStatusPresent = $providerTradeStatus !== '';
-        $isPaid = $responseStatus === '1' || $tradeStatusPaid;
-        $statusConflict = $statusKnown && $tradeStatusKnown
-            && (($responseStatus === '1') !== $tradeStatusPaid);
-        $hasProviderStatus = ($statusKnown || $tradeStatusKnown)
-            && (! $statusPresent || $statusKnown)
-            && (! $tradeStatusPresent || $tradeStatusKnown)
-            && ! $statusConflict;
-        $responseTradeNo = trim((string) ($result['trade_no'] ?? ''));
-        $responseMoney = trim((string) ($result['money'] ?? $result['amount'] ?? ''));
-        $moneyConflict = array_key_exists('money', $result) && array_key_exists('amount', $result)
-            && $this->normalizeMoney($result['money']) !== $this->normalizeMoney($result['amount']);
-        // 供应商主动查询响应没有统一的响应签名协议；在协议确认前，至少
-        // 要求成功响应自带完整的订单绑定和金额字段，绝不以请求单号回填。
-        // 即使是待支付响应也必须回显完整的供应商订单字段；字段缺失时
-        // 不返回「等待」状态，避免把畸形/未绑定响应当成可信查询结果。
-        $missingRequiredFields = $responseTradeNo === '' || $responseMoney === ''
-            || ! is_numeric($responseMoney) || (float) $responseMoney <= 0 || $moneyConflict;
-        if ($responsePid === '' || ! $this->matchesMerchantId($responsePid)
-            || $responseOutTradeNo === '' || $responseOutTradeNo !== trim($outTradeNo)
-            || ! $hasProviderStatus || $missingRequiredFields) {
-            $this->recordFailure('query', '订单查询响应与当前商户或订单不匹配', $outTradeNo, $payload, $result);
-            throw new BusinessException('易支付订单查询响应异常，请稍后重试');
-        }
-
-        $tradeStatus = $isPaid ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY';
-
-        return [
-            'trade_status' => $tradeStatus,
-            'trade_no' => (string) ($result['trade_no'] ?? ''),
-            // 不使用请求单号回填供应商响应，避免把未绑定的成功响应伪装成本地订单。
-            'out_trade_no' => (string) ($result['out_trade_no'] ?? ''),
-            'total_amount' => number_format((float) ($result['money'] ?? $result['amount'] ?? 0), 2, '.', ''),
-            'raw' => $result,
-        ];
-    }
-
-    private function normalizeMoney(mixed $value): ?string
-    {
-        $text = trim((string) $value);
-        if ($text === '' || ! is_numeric($text) || ! is_finite((float) $text)) {
-            return null;
-        }
-
-        return number_format((float) $text, 2, '.', '');
+        // 供应商尚未提供查询响应认证协议，主动查单在发送请求之前关闭。
+        throw new BusinessException('易支付查询响应认证协议尚未确认，请通过支付回调或人工核账确认');
     }
 
     /**
@@ -264,7 +188,7 @@ class EpayClient
         }
         $payload = $this->withApiCredentials($payload);
 
-        $result = $this->request('post', $this->endpoint('api.php'), $payload);
+        $result = $this->request($this->endpoint('api.php'), $payload);
 
         if ((string) ($result['code'] ?? '') !== '1') {
             $this->recordFailure('refund', (string) ($result['msg'] ?? '退款失败'), $request->outTradeNo, $payload, $result);
@@ -466,16 +390,14 @@ class EpayClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    private function request(string $method, string $url, array $payload): array
+    private function request(string $url, array $payload): array
     {
         try {
-            $response = $method === 'get'
-                ? $this->buildHttpClient()->get($url, $payload)
-                : $this->buildHttpClient()->post($url, $payload);
+            $response = $this->buildHttpClient()->post($url, $payload);
         } catch (ConnectionException $exception) {
             Log::error('[易支付] 网关请求失败', [
                 'url' => $url,
-                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                'message' => SecretLogData::text($exception->getMessage()),
                 'exception' => $exception::class,
             ]);
 
@@ -490,15 +412,15 @@ class EpayClient
         if (! is_array($result)) {
             Log::error('[易支付] 响应解析失败', [
                 'http_status' => $response->status(),
-                'body' => mb_substr($response->body(), 0, 500),
+                'body_fingerprint' => SecretLogData::fingerprint($response->body(), 'payment-invalid-response'),
             ]);
 
             throw new BusinessException('易支付响应异常，请稍后重试', 42200, 422);
         }
 
-        Log::info('[易支付] 网关响应', SensitiveDataSanitizer::sanitize([
+        Log::info('[易支付] 网关响应', SecretLogData::sanitize([
             'url' => $url,
-            'method' => $method,
+            'method' => 'post',
             'out_trade_no' => (string) ($payload['out_trade_no'] ?? ''),
             'response' => $result,
         ]));
@@ -525,6 +447,9 @@ class EpayClient
      */
     private function withApiCredentials(array $payload): array
     {
+        if ($this->signType === self::SIGN_TYPE_MD5 && $this->merchantKey === '') {
+            throw new BusinessException('易支付商户密钥未配置');
+        }
         if ($this->merchantKey !== '') {
             $payload['key'] = $this->merchantKey;
         }
@@ -545,6 +470,9 @@ class EpayClient
         $selectedSignType = $this->normalizeSignType($signType ?? (string) ($payload['sign_type'] ?? $this->signType));
         if ($selectedSignType === '' || $this->signType === '' || $selectedSignType !== $this->signType) {
             throw new BusinessException('易支付签名算法配置无效或不匹配');
+        }
+        if ($selectedSignType === self::SIGN_TYPE_MD5 && $this->merchantKey === '') {
+            throw new BusinessException('易支付商户密钥未配置');
         }
         $content = $this->canonicalString($payload);
 
@@ -683,24 +611,9 @@ class EpayClient
         );
     }
 
-    /**
-     * 易支付查询/退款 API 的商户密钥字段名就是 key，通用脱敏器不会把普通 key
-     * 全局视为敏感字段，这里在插件边界显式遮蔽。
-     *
-     * @param  array<string, mixed>  $requestData
-     * @return array<string, mixed>
-     */
+    /** @param array<string, mixed> $requestData */
     private function sanitizeGatewayRequestData(array $requestData): array
     {
-        $sanitized = SensitiveDataSanitizer::sanitize($requestData);
-        if (! is_array($sanitized)) {
-            return [];
-        }
-
-        if (array_key_exists('key', $sanitized) && trim((string) $sanitized['key']) !== '') {
-            $sanitized['key'] = '[REDACTED]';
-        }
-
-        return $sanitized;
+        return SecretLogData::sanitize($requestData);
     }
 }

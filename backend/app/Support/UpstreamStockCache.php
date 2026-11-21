@@ -23,7 +23,7 @@ use Throwable;
  * 口径（与上游那份改动的第 2 条一致）：缓存里只放**上游原始口径**的库存，未减本地在途预留。
  * 预留由读取方按 `queryOpenStockReservations()` 实时扣减；把净值写进缓存会被下一层再扣一次。
  *
- * 键的形状：`upstream_stock:{层}:{供应商}:{id 集合哈希}`。
+ * 键的形状：`upstream_stock:v2:{层}:{供应商}:{id 集合哈希}`。
  * 库存查询本身就是批量的（一次 /cart 拿一批），因此按「供应商 + 完整 id 集合」聚合成一个键，
  * 不做部分命中拼装：集合变化即换键，命中率由调用方的分批策略决定（见 STOCK_SYNC_CHUNK_SIZE）。
  */
@@ -170,7 +170,9 @@ final class UpstreamStockCache
         );
         // 上游恢复后立刻放行下一次真实请求，不必等退避窗口自然过期。
         $this->store()->forget($this->key($supplierId, $ids, 'blocked'));
-        $this->markSynced($supplierId);
+        if (array_filter($stocks, static fn (?int $stock): bool => $stock !== null) !== []) {
+            $this->markSynced($supplierId);
+        }
 
         return ['stocks' => $stocks, 'source' => self::SOURCE_FETCHED, 'error' => null];
     }
@@ -220,12 +222,12 @@ final class UpstreamStockCache
 
     private function syncedAtKey(int $supplierId): string
     {
-        return 'upstream_stock:synced_at:'.$supplierId;
+        return 'upstream_stock:v2:synced_at:'.$supplierId;
     }
 
     private function refreshLockKey(int $supplierId): string
     {
-        return 'upstream_stock:refresh_lock:'.$supplierId;
+        return 'upstream_stock:v2:refresh_lock:'.$supplierId;
     }
 
     /**
@@ -269,7 +271,7 @@ final class UpstreamStockCache
      */
     private function key(int $supplierId, array $ids, string $layer): string
     {
-        return sprintf('upstream_stock:%s:%d:%s', $layer, $supplierId, sha1(implode(',', $ids)));
+        return sprintf('upstream_stock:v2:%s:%d:%s', $layer, $supplierId, sha1(implode(',', $ids)));
     }
 
     private function store(): Repository

@@ -1,8 +1,8 @@
 # 后端 API 清单
 
-- 生成时间: `2026-11-15 13:39:12`
-- API 总数: `550`
-- 分组统计: `公共 / 健康检查=1, 公共 / 其他=80, 公共 / 安全资源=1, 客户端 / VNC Token=1, 客户端 / 优惠券=5, 客户端 / 充值=3, 客户端 / 其他=12, 客户端 / 内容=8, 客户端 / 分销=6, 客户端 / 实名认证=8, 客户端 / 工单=11, 客户端 / 支付回调=2, 客户端 / 支付记录=3, 客户端 / 服务=50, 客户端 / 订单=4, 客户端 / 认证=16, 客户端 / 认证入口=3, 客户端 / 财务=6, 客户端 / 账单=9, 客户端 / 通知=5, 站点 / 产品=10, 站点 / 内容=5, 站点 / 首页=3, 管理端 / Integration Plugins=10, 管理端 / 产品=30, 管理端 / 产品分组=12, 管理端 / 产品类型=5, 管理端 / 仪表盘=3, 管理端 / 优惠券=18, 管理端 / 会员等级=4, 管理端 / 供应商=13, 管理端 / 其他=37, 管理端 / 内容=10, 管理端 / 分销=6, 管理端 / 员工=8, 管理端 / 媒体=5, 管理端 / 实名认证=6, 管理端 / 工单=14, 管理端 / 日志=5, 管理端 / 服务=3, 管理端 / 用户=71, 管理端 / 站点=2, 管理端 / 规格目录=4, 管理端 / 角色权限=7, 管理端 / 订单=2, 管理端 / 认证=5, 管理端 / 设置=5, 管理端 / 调度=2, 管理端 / 财务=8, 管理端 / 账单=3`
+- 生成时间: `2026-11-19 11:49:40`
+- API 总数: `571`
+- 分组统计: `公共 / 健康检查=1, 公共 / 其他=81, 公共 / 安全资源=1, 客户端 / VNC Token=1, 客户端 / 优惠券=5, 客户端 / 充值=3, 客户端 / 其他=24, 客户端 / 内容=8, 客户端 / 分销=6, 客户端 / 实名认证=8, 客户端 / 工单=11, 客户端 / 支付回调=2, 客户端 / 支付记录=3, 客户端 / 服务=50, 客户端 / 订单=4, 客户端 / 认证=16, 客户端 / 认证入口=3, 客户端 / 财务=6, 客户端 / 账单=9, 客户端 / 通知=5, 站点 / 产品=10, 站点 / 内容=5, 站点 / 首页=3, 管理端 / Integration Plugins=10, 管理端 / 产品=30, 管理端 / 产品分组=12, 管理端 / 产品类型=5, 管理端 / 仪表盘=3, 管理端 / 优惠券=18, 管理端 / 会员等级=4, 管理端 / 供应商=13, 管理端 / 其他=43, 管理端 / 内容=10, 管理端 / 分销=6, 管理端 / 员工=8, 管理端 / 媒体=5, 管理端 / 实名认证=6, 管理端 / 工单=14, 管理端 / 日志=5, 管理端 / 服务=3, 管理端 / 用户=73, 管理端 / 站点=2, 管理端 / 规格目录=4, 管理端 / 角色权限=7, 管理端 / 订单=2, 管理端 / 认证=5, 管理端 / 设置=5, 管理端 / 调度=2, 管理端 / 财务=8, 管理端 / 账单=3`
 
 > **自动生成**，由 `backend/scripts/export_api_inventory.php` 扫描 Laravel 路由表导出，**不要手工编辑**。
 >
@@ -13,7 +13,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 公共 / 健康检查 | `GET` | `/api/health` | `App\Http\Controllers\System\HealthController@live` | `public` | `api` |
 | 公共 / 其他 | `POST` | `/api/host/sync` | `App\Http\Controllers\Client\V2\HostUpstreamSyncController@sync` | `public` | `api, throttle:60,1,ticket-upstream-callback, verify.ticket.upstream.callback` |
-| 公共 / 其他 | `GET` | `/api/ready` | `App\Http\Controllers\System\HealthController@ready` | `public` | `api, throttle:health-ready` |
+| 公共 / 其他 | `GET` | `/api/ready` | `App\Http\Controllers\System\HealthController@ready` | `public` | `api, App\Http\Middleware\ThrottleReadiness` |
 | 公共 / 其他 | `POST` | `/api/ticket_reply/sync` | `App\Http\Controllers\Client\V2\TicketUpstreamCallbackController@reply` | `public` | `api, throttle:60,1,ticket-upstream-callback, verify.ticket.upstream.callback` |
 | 公共 / 其他 | `GET` | `/api/v2/open/balance` | `App\Http\Controllers\Open\V2\OpenFinanceController@balance` | `public` | `api, throttle:open-api, api.key:finance,read` |
 | 公共 / 其他 | `GET` | `/api/v2/open/keys/self` | `App\Http\Controllers\Open\V2\OpenServiceController@selfKey` | `public` | `api, throttle:open-api, api.key` |
@@ -37,60 +37,61 @@
 | 公共 / 其他 | `GET` | `/api/v2/open/services/{service}/upgrades` | `App\Http\Controllers\Open\V2\OpenServiceController@upgrades` | `public` | `api, throttle:open-api, api.key:services,read` |
 | 公共 / 其他 | `POST` | `/api/v2/open/services/{service}/upgrades/orders` | `App\Http\Controllers\Open\V2\OpenServiceController@createUpgradeOrder` | `public` | `api, throttle:open-api, api.key:services,write, throttle:open-api-write` |
 | 公共 / 其他 | `POST` | `/api/v2/open/services/{service}/upgrades/quotes` | `App\Http\Controllers\Open\V2\OpenServiceController@quoteUpgrade` | `public` | `api, throttle:open-api, api.key:services,write, throttle:open-api-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/api/product/prodetail` | `App\Http\Controllers\ZjmfUpstream\ProductController@proDetail` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/api/product/proinfo` | `App\Http\Controllers\ZjmfUpstream\ProductController@proInfo` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/api/ticket_reply/sync` | `App\Http\Controllers\ZjmfUpstream\PushController@ticketReplySync` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/apply_credit` | `App\Http\Controllers\ZjmfUpstream\CreditController@applyCredit` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/apply_credit_limit` | `App\Http\Controllers\ZjmfUpstream\CreditController@applyCreditLimit` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/cart/add_to_shop` | `App\Http\Controllers\ZjmfUpstream\CartController@addToShop` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/all` | `App\Http\Controllers\ZjmfUpstream\ProductController@all` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/cart/clear` | `App\Http\Controllers\ZjmfUpstream\CartController@clear` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/credit` | `App\Http\Controllers\ZjmfUpstream\CartController@credit` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/get_product_config` | `App\Http\Controllers\ZjmfUpstream\ProductController@config` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/hostinfo` | `App\Http\Controllers\ZjmfUpstream\CartController@hostInfo` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/ontrialmax` | `App\Http\Controllers\ZjmfUpstream\ProductController@trialLimit` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/cart/settle` | `App\Http\Controllers\ZjmfUpstream\CartController@settle` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/stock_control` | `App\Http\Controllers\ZjmfUpstream\ProductController@stockControl` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/summary` | `App\Http\Controllers\ZjmfUpstream\CartController@summary` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/bmc` | `App\Http\Controllers\ZjmfUpstream\DcimController@bmc` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/buy_flow_packet` | `App\Http\Controllers\ZjmfUpstream\DcimController@buyFlowPacket` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/buy_reinstall_times` | `App\Http\Controllers\ZjmfUpstream\DcimController@buyReinstallTimes` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/cancel_task` | `App\Http\Controllers\ZjmfUpstream\DcimController@cancelTask` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/check_reinstall` | `App\Http\Controllers\ZjmfUpstream\DcimController@checkReinstall` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/crack_pass` | `App\Http\Controllers\ZjmfUpstream\DcimController@crackPass` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/detail` | `App\Http\Controllers\ZjmfUpstream\DcimController@detail` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/flow_packet_order_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@flowPacketOrderStatus` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/hide_result` | `App\Http\Controllers\ZjmfUpstream\DcimController@hideResult` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/ikvm` | `App\Http\Controllers\ZjmfUpstream\DcimController@ikvm` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/kvm` | `App\Http\Controllers\ZjmfUpstream\DcimController@kvm` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/novnc` | `App\Http\Controllers\ZjmfUpstream\DcimController@novnc` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/off` | `App\Http\Controllers\ZjmfUpstream\DcimController@off` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/on` | `App\Http\Controllers\ZjmfUpstream\DcimController@on` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/reboot` | `App\Http\Controllers\ZjmfUpstream\DcimController@reboot` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/refresh_all_power_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@refreshAllPowerStatus` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/refresh_power_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@refreshPowerStatus` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/reinstall` | `App\Http\Controllers\ZjmfUpstream\DcimController@reinstall` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/rescue` | `App\Http\Controllers\ZjmfUpstream\DcimController@rescue` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/resintall_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@reinstallStatus` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/traffic` | `App\Http\Controllers\ZjmfUpstream\DcimController@traffic` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/traffic_usage` | `App\Http\Controllers\ZjmfUpstream\DcimController@trafficUsage` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/host/cancel` | `App\Http\Controllers\ZjmfUpstream\HostController@cancel` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/host/header` | `App\Http\Controllers\ZjmfUpstream\HostController@header` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/host/renew` | `App\Http\Controllers\ZjmfUpstream\HostController@renew` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/host/setdownstream` | `App\Http\Controllers\ZjmfUpstream\HostController@setDownstream` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/host/trafficusage` | `App\Http\Controllers\ZjmfUpstream\DcimController@trafficUsage` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/provision/button` | `App\Http\Controllers\ZjmfUpstream\ProvisionController@button` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/provision/chart/{id}` | `App\Http\Controllers\ZjmfUpstream\PushController@chart` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/provision/custom/{id}` | `App\Http\Controllers\ZjmfUpstream\PushController@provisionCustom` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/provision/default` | `App\Http\Controllers\ZjmfUpstream\ProvisionController@execute` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/ticket/create` | `App\Http\Controllers\ZjmfUpstream\TicketController@create` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/ticket/reply` | `App\Http\Controllers\ZjmfUpstream\TicketController@reply` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/checkout_config_upgrade` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@checkoutConfig` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/checkout_upgrade_product` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@checkoutProduct` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/upgrade_config_post` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@configPost` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/upgrade_product_post` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@productPost` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `GET` | `/api/v2/zjmf/user_info` | `App\Http\Controllers\ZjmfUpstream\CartController@userInfo` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/zjmf_api/provision/custom/content` | `App\Http\Controllers\ZjmfUpstream\HostController@customContent` | `public` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/api/product/prodetail` | `App\Http\Controllers\ZjmfUpstream\ProductController@proDetail` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/api/product/proinfo` | `App\Http\Controllers\ZjmfUpstream\ProductController@proInfo` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/api/ticket_reply/sync` | `App\Http\Controllers\ZjmfUpstream\PushController@ticketReplySync` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/apply_credit` | `App\Http\Controllers\ZjmfUpstream\CreditController@applyCredit` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/apply_credit_limit` | `App\Http\Controllers\ZjmfUpstream\CreditController@applyCreditLimit` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/cart/add_to_shop` | `App\Http\Controllers\ZjmfUpstream\CartController@addToShop` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/all` | `App\Http\Controllers\ZjmfUpstream\ProductController@all` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/cart/clear` | `App\Http\Controllers\ZjmfUpstream\CartController@clear` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/credit` | `App\Http\Controllers\ZjmfUpstream\CartController@credit` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/get_product_config` | `App\Http\Controllers\ZjmfUpstream\ProductController@config` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/hostinfo` | `App\Http\Controllers\ZjmfUpstream\CartController@hostInfo` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/ontrialmax` | `App\Http\Controllers\ZjmfUpstream\ProductController@trialLimit` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/cart/settle` | `App\Http\Controllers\ZjmfUpstream\CartController@settle` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/stock_control` | `App\Http\Controllers\ZjmfUpstream\ProductController@stockControl` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/cart/summary` | `App\Http\Controllers\ZjmfUpstream\CartController@summary` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/bmc` | `App\Http\Controllers\ZjmfUpstream\DcimController@bmc` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/buy_flow_packet` | `App\Http\Controllers\ZjmfUpstream\DcimController@buyFlowPacket` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/buy_reinstall_times` | `App\Http\Controllers\ZjmfUpstream\DcimController@buyReinstallTimes` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/cancel_task` | `App\Http\Controllers\ZjmfUpstream\DcimController@cancelTask` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/check_reinstall` | `App\Http\Controllers\ZjmfUpstream\DcimController@checkReinstall` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/crack_pass` | `App\Http\Controllers\ZjmfUpstream\DcimController@crackPass` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/detail` | `App\Http\Controllers\ZjmfUpstream\DcimController@detail` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/flow_packet_order_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@flowPacketOrderStatus` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/hide_result` | `App\Http\Controllers\ZjmfUpstream\DcimController@hideResult` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/ikvm` | `App\Http\Controllers\ZjmfUpstream\DcimController@ikvm` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/kvm` | `App\Http\Controllers\ZjmfUpstream\DcimController@kvm` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/novnc` | `App\Http\Controllers\ZjmfUpstream\DcimController@novnc` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/off` | `App\Http\Controllers\ZjmfUpstream\DcimController@off` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/on` | `App\Http\Controllers\ZjmfUpstream\DcimController@on` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/reboot` | `App\Http\Controllers\ZjmfUpstream\DcimController@reboot` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/refresh_all_power_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@refreshAllPowerStatus` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/refresh_power_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@refreshPowerStatus` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/reinstall` | `App\Http\Controllers\ZjmfUpstream\DcimController@reinstall` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/rescue` | `App\Http\Controllers\ZjmfUpstream\DcimController@rescue` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/resintall_status` | `App\Http\Controllers\ZjmfUpstream\DcimController@reinstallStatus` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/dcim/traffic` | `App\Http\Controllers\ZjmfUpstream\DcimController@traffic` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/dcim/traffic_usage` | `App\Http\Controllers\ZjmfUpstream\DcimController@trafficUsage` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/host/cancel` | `App\Http\Controllers\ZjmfUpstream\HostController@cancel` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/host/header` | `App\Http\Controllers\ZjmfUpstream\HostController@header` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/host/renew` | `App\Http\Controllers\ZjmfUpstream\HostController@renew` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/host/setdownstream` | `App\Http\Controllers\ZjmfUpstream\HostController@setDownstream` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/host/trafficusage` | `App\Http\Controllers\ZjmfUpstream\DcimController@trafficUsage` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/provision/button` | `App\Http\Controllers\ZjmfUpstream\ProvisionController@button` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/provision/chart/{id}` | `App\Http\Controllers\ZjmfUpstream\PushController@chart` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/provision/custom/{id}` | `App\Http\Controllers\ZjmfUpstream\PushController@provisionCustom` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/provision/default` | `App\Http\Controllers\ZjmfUpstream\ProvisionController@execute` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/ticket/create` | `App\Http\Controllers\ZjmfUpstream\TicketController@create` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/ticket/reply` | `App\Http\Controllers\ZjmfUpstream\TicketController@reply` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/checkout_config_upgrade` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@checkoutConfig` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/checkout_upgrade_product` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@checkoutProduct` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/upgrade_config_post` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@configPost` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/upgrade_product_post` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@productPost` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/upload_image` | `App\Http\Controllers\ZjmfUpstream\TicketController@upload` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `GET` | `/api/v2/zjmf/user_info` | `App\Http\Controllers\ZjmfUpstream\CartController@userInfo` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/zjmf_api/provision/custom/content` | `App\Http\Controllers\ZjmfUpstream\HostController@customContent` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/zjmf_api_login` | `App\Http\Controllers\ZjmfUpstream\AuthController@login` | `public` | `api, throttle:20,1` |
 | 公共 / 安全资源 | `GET` | `/api/secure-assets/view` | `App\Http\Controllers\SecureAssetController@show` | `public` | `web, signed:relative` |
 | 客户端 / VNC Token | `GET` | `/api/v2/client/vnc-tokens/{token}` | `App\Http\Controllers\Client\V2\ServiceConsoleController@vncToken` | `public` | `api, throttle:30,1,client-vnc-token` |
@@ -102,6 +103,18 @@
 | 客户端 / 充值 | `POST` | `/api/v2/client/recharge` | `App\Http\Controllers\Client\V2\RechargeController@store` | `client` | `api, auth:sanctum, ensure.client, throttle:6,1,client-recharge-store` |
 | 客户端 / 充值 | `GET` | `/api/v2/client/recharge/gateways` | `App\Http\Controllers\Client\V2\RechargeController@gateways` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 充值 | `GET` | `/api/v2/client/recharge/{paymentNo}/status` | `App\Http\Controllers\Client\V2\RechargeController@status` | `client` | `api, auth:sanctum, ensure.client, throttle:30,1,client-recharge-status` |
+| 客户端 / 其他 | `POST` | `/api/v2/client/ai/actions/{action}/confirm` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@confirmAction` | `client` | `api, auth:sanctum, ensure.client, throttle:30,1,client-ai-confirm` |
+| 客户端 / 其他 | `POST` | `/api/v2/client/ai/actions/{action}/reject` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@rejectAction` | `client` | `api, auth:sanctum, ensure.client, throttle:30,1,client-ai-reject` |
+| 客户端 / 其他 | `GET` | `/api/v2/client/ai/bootstrap` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@bootstrap` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 其他 | `GET` | `/api/v2/client/ai/conversations` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@conversations` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 其他 | `POST` | `/api/v2/client/ai/conversations` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@storeConversation` | `client` | `api, auth:sanctum, ensure.client, throttle:20,1,client-ai-conversation-store` |
+| 客户端 / 其他 | `DELETE` | `/api/v2/client/ai/conversations/{conversation}` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@destroyConversation` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 其他 | `GET` | `/api/v2/client/ai/conversations/{conversation}` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@showConversation` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 其他 | `PATCH` | `/api/v2/client/ai/conversations/{conversation}` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@updateConversation` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 其他 | `POST` | `/api/v2/client/ai/messages` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@messages` | `client` | `api, auth:sanctum, ensure.client, throttle:20,1,client-ai-message` |
+| 客户端 / 其他 | `POST` | `/api/v2/client/ai/messages/stream` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Client\AiController@stream` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-ai-stream` |
+| 客户端 / 其他 | `GET` | `/api/v2/client/api-access` | `App\Http\Controllers\Client\V2\ApiAccessController@show` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 其他 | `POST` | `/api/v2/client/api-access` | `App\Http\Controllers\Client\V2\ApiAccessController@store` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,api-access-apply` |
 | 客户端 / 其他 | `GET` | `/api/v2/client/api-keys` | `App\Http\Controllers\Client\V2\ApiKeyController@index` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 其他 | `POST` | `/api/v2/client/api-keys` | `App\Http\Controllers\Client\V2\ApiKeyController@store` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-api-key-store` |
 | 客户端 / 其他 | `DELETE` | `/api/v2/client/api-keys/{id}` | `App\Http\Controllers\Client\V2\ApiKeyController@destroy` | `client` | `api, auth:sanctum, ensure.client` |
@@ -364,6 +377,12 @@
 | 管理端 / 其他 | `POST` | `/api/v2/admin/agent-groups` | `App\Http\Controllers\Admin\V2\AgentGroupController@store` | `admin` | `api, auth:sanctum, ensure.admin, permission:agent_discount.manage` |
 | 管理端 / 其他 | `DELETE` | `/api/v2/admin/agent-groups/{agentGroup}` | `App\Http\Controllers\Admin\V2\AgentGroupController@destroy` | `admin` | `api, auth:sanctum, ensure.admin, permission:agent_discount.manage` |
 | 管理端 / 其他 | `PUT` | `/api/v2/admin/agent-groups/{agentGroup}` | `App\Http\Controllers\Admin\V2\AgentGroupController@update` | `admin` | `api, auth:sanctum, ensure.admin, permission:agent_discount.manage` |
+| 管理端 / 其他 | `GET` | `/api/v2/admin/ai/conversations` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Admin\AiAdminController@conversations` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.view` |
+| 管理端 / 其他 | `GET` | `/api/v2/admin/ai/conversations/{conversation}` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Admin\AiAdminController@showConversation` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.view` |
+| 管理端 / 其他 | `GET` | `/api/v2/admin/ai/settings` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Admin\AiAdminController@settings` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.view` |
+| 管理端 / 其他 | `PUT` | `/api/v2/admin/ai/settings` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Admin\AiAdminController@updateSettings` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.manage` |
+| 管理端 / 其他 | `POST` | `/api/v2/admin/ai/settings/test` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Admin\AiAdminController@test` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.manage` |
+| 管理端 / 其他 | `GET` | `/api/v2/admin/ai/usage` | `TuraIDC\Plugins\Addons\AiAssistant\Http\Controllers\Admin\AiAdminController@usage` | `admin` | `api, auth:sanctum, ensure.admin, permission:ai.view` |
 | 管理端 / 其他 | `POST` | `/api/v2/admin/database/backups` | `App\Http\Controllers\Admin\V2\DatabaseStatusController@exportBackup` | `admin` | `api, auth:sanctum, ensure.admin, permission:database.manage` |
 | 管理端 / 其他 | `POST` | `/api/v2/admin/database/optimizations` | `App\Http\Controllers\Admin\V2\DatabaseStatusController@optimize` | `admin` | `api, auth:sanctum, ensure.admin, permission:database.manage` |
 | 管理端 / 其他 | `GET` | `/api/v2/admin/database/status` | `App\Http\Controllers\Admin\V2\DatabaseStatusController@status` | `admin` | `api, auth:sanctum, ensure.admin, permission:database.view` |
@@ -457,6 +476,8 @@
 | 管理端 / 用户 | `DELETE` | `/api/v2/admin/users/{user}` | `App\Http\Controllers\Admin\V2\UserController@destroy` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}` | `App\Http\Controllers\Admin\V2\UserController@show` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
 | 管理端 / 用户 | `PUT` | `/api/v2/admin/users/{user}` | `App\Http\Controllers\Admin\V2\UserController@update` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
+| 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/api-access` | `App\Http\Controllers\Admin\V2\ApiAccessController@show` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
+| 管理端 / 用户 | `PUT` | `/api/v2/admin/users/{user}/api-access` | `App\Http\Controllers\Admin\V2\ApiAccessController@update` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.manage` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/balance-logs` | `App\Http\Controllers\Admin\V2\UserController@balanceLogs` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/email-logs` | `App\Http\Controllers\Admin\V2\UserController@emailLogs` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |
 | 管理端 / 用户 | `GET` | `/api/v2/admin/users/{user}/invoices` | `App\Http\Controllers\Admin\V2\UserController@invoices` | `admin` | `api, auth:sanctum, ensure.admin, permission:user.detail` |

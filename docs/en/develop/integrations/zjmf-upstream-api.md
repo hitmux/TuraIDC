@@ -1,6 +1,6 @@
 ---
 source: develop/integrations/zjmf-upstream-api.md
-sourceHash: 191333e84adb12d145e628dfcf9e641386c31805574d0d3b7eaf4d05b26e5775
+sourceHash: 6bc55f79d9a6cc060c4cc402475c72bd22d1aa165509d33ef02d0e33147da46c
 translatedAt: 2026-10-26
 ---
 
@@ -8,11 +8,16 @@ translatedAt: 2026-10-26
 
 TuraIDC implements the ZJMF Finance upstream provider protocol: ZJMF Finance configures TuraIDC as an API-type upstream under "Upstream", and this protocol carries its customers when they purchase, renew, or control products on the TuraIDC side. Routes are defined in `backend/routes/v2-zjmf-upstream.php`; the implementation lives in `backend/app/Http/Controllers/ZjmfUpstream/` and `backend/app/Services/ZjmfUpstream/`.
 
+Before enabling or upgrading the Bridge addon, run its controlled migration during maintenance: `php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php`. The addon does not register system migrations. Credential creation refuses service until the migration is applied and never falls back to plaintext. Inventory existing integrations before allowing administrator approval. Core approval fields and ticket receipts use the normal `php artisan migrate --force` command.
+
+The Bridge migration encrypts legacy plaintext keys, stores a verifier, and clears the plaintext field. It locks each row and stops if APP_KEY is missing; restore the correct key before rerunning. It never approves legacy access automatically. Back up the database and its matching APP_KEY before maintenance.
+
 ## Downstream Configuration (ZJMF Finance Admin Side)
 
 - Upstream API address (hostname): `https://你的域名/api/v2/zjmf`. **The `/api/v2/zjmf` prefix is mandatory**; without it the login request matches no route (HTTP 404, which ZJMF Finance shows as "request failed, HTTP status code: 404").
-- Account: an ordinary TuraIDC customer account. **The customer enables it in the console, on the "API Credentials" page, in the "ZJMF Finance Integration" section** (`/client/api-keys?tab=upstream`, API `/api/v2/client/upstream-api/*`). Once enabled, the system generates a dedicated `api_username` and `api_password` (the password is displayed only once and can be reset at any time), and the account must keep `status=1`. This credential is independent of the account login password and of the keys in the "Open API Keys" section on the same page; neither affects the other.
+- Account: an ordinary TuraIDC customer account. **The customer first applies on the console API Credentials page. An administrator with user management permission approves the request in the user detail API Access Review tab before credentials can be generated in ZJMF Finance Integration** (`/client/api-keys?tab=upstream`, API `/api/v2/client/upstream-api/*`). Once enabled, the system generates a dedicated `api_username` and `api_password` (the password is displayed only once and can be reset at any time), and the account must keep `status=1`. This credential is independent of the account login password and of the keys in the "Open API Keys" section on the same page; neither affects the other.
 - Credential governance follows the same rules as open API keys: you can set an **IP allowlist** (only allowlisted IPs may exchange for a JWT) and an **expiry** (once expired, JWT exchange is rejected), and usage is counted in the call audit log (`api_key_usage_logs.channel = zjmf_upstream`; the console section lists the 50 most recent entries). Leaving either field empty means no restriction.
+- Approval applies to Bridge, Open API and ZJMF integration. Pending, rejected and revoked users cannot generate credentials or obtain API JWTs. Existing self-enabled integrations are not automatically approved: inventory and administrator review are required before rollout. Ordinary website login and internal client functions are unaffected.
 - Account conditions are enforced identically at login and at authentication: if the account is disabled, upstream API access is turned off, the credential has expired, or the IP is not allowlisted, login returns `status=400` and business requests return `status=405`, so the dead loop of "login succeeds but every request returns 405" never happens.
 - **Linked revocation**: turning off ZJMF Finance integration in the console disables every open API key of the same account as well. The reverse does not hold (disabling one open API key does not affect the ZJMF Finance path) — this avoids leaving behind a forgotten full-privilege credential.
 
@@ -23,6 +28,8 @@ TuraIDC implements the ZJMF Finance upstream provider protocol: ZJMF Finance con
 1. ZJMF Finance calls `POST /zjmf_api_login` (form-encoded `username` / `password`); on success it returns `{"jwt": "...", "status": 200}`.
 2. Subsequent business requests carry `Authorization: Bearer <jwt>`.
 3. The JWT is HS256, signed and verified locally, valid for 7200 seconds (matching ZJMF Finance's `createJwt`). ZJMF Finance caches the JWT long-term and forces exactly one re-login when it receives `status=405`; if the re-login still returns 405 it reports "API account or password incorrect" — so one in-protocol 405 self-healing request appears roughly every 2 hours, which is normal.
+
+JWTs bind the current approval version and upstream password credential. Revocation or password rotation invalidates old JWTs on the next request. Reapproval never restores old keys or passwords. Bridge API keys use encrypted storage and a separate verifier; `POST /api/v2/client/agent/rotate` invalidates the old key and its JWTs.
 
 ## Response Conventions
 

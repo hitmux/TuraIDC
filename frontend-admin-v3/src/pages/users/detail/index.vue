@@ -41,6 +41,7 @@
 
     <t-card :bordered="false">
       <t-tabs :value="activeTab" @change="handleTabChange">
+        <t-tab-panel value="api-access" :label="$t('apiAccess.reviewTitle')" />
         <t-tab-panel value="basic" :label="$t('users.detail.tabBasic')" />
         <t-tab-panel value="referral" :label="$t('users.detail.tabReferral')" />
         <t-tab-panel value="services" :label="$t('users.detail.tabServices')" />
@@ -51,7 +52,8 @@
         <t-tab-panel value="notices" :label="$t('users.detail.tabNotices')" />
       </t-tabs>
 
-      <section v-if="activeTab === 'basic'" class="user-detail-section">
+      <api-access-panel v-if="activeTab === 'api-access'" :user-id="userId" :can-manage="canManageUsers" />
+      <section v-else-if="activeTab === 'basic'" class="user-detail-section">
         <div class="basic-grid">
           <t-card :header="$t('users.detail.basicInfo')" :bordered="true">
             <div class="info-grid">
@@ -1109,7 +1111,10 @@ import { errorMessage } from '@/utils/userMessage';
 
 defineOptions({ name: 'AdminUserDetail' });
 
-type TabName = 'basic' | 'referral' | 'services' | 'invoices' | 'balance' | 'tickets' | 'logs' | 'notices';
+import ApiAccessPanel from './ApiAccessPanel.vue';
+
+type TabName =
+  'api-access' | 'basic' | 'referral' | 'services' | 'invoices' | 'balance' | 'tickets' | 'logs' | 'notices';
 type Row = Record<string, any>;
 
 interface PageState {
@@ -1132,6 +1137,7 @@ const saveLoading = ref(false);
 const rechargeLoading = ref(false);
 const loginAsLoading = ref(false);
 const VALID_DETAIL_TABS: TabName[] = [
+  'api-access',
   'basic',
   'referral',
   'services',

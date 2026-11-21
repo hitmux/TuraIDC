@@ -109,12 +109,6 @@ parameters:
 			path: app/Console/Commands/VncRelayCommand.php
 
 		-
-			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Console/Commands/VncRelayCommand.php
-
-		-
 			message: '#^Offset 2 on array\{non\-falsy\-string, non\-falsy\-string, non\-empty\-string\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
@@ -4449,7 +4443,7 @@ parameters:
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$status\.$#'
 			identifier: property.notFound
-			count: 3
+			count: 1
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -4502,12 +4496,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$order of method App\\Services\\ClientServiceConsole\\ServiceUpgradeService\:\:processPaidUpgradeOrder\(\) expects App\\Models\\Order, Illuminate\\Database\\Eloquent\\Model given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Finance/PaymentService.php
-
-		-
-			message: '#^Parameter \#1 \$order of method App\\Services\\Finance\\PaymentService\:\:restoreOrderProductStockIfNeeded\(\) expects App\\Models\\Order, Illuminate\\Database\\Eloquent\\Model given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Finance/PaymentService.php
@@ -5715,12 +5703,6 @@ parameters:
 		-
 			message: '#^Constant App\\Services\\ProductCatalog\\ProductSyncService\:\:SITE_ROOT_GROUPS_CACHE_KEY is unused\.$#'
 			identifier: classConstant.unused
-			count: 1
-			path: app/Services/ProductCatalog/ProductSyncService.php
-
-		-
-			message: '#^Instanceof between App\\Models\\Product and App\\Models\\Product will always evaluate to true\.$#'
-			identifier: instanceof.alwaysTrue
 			count: 1
 			path: app/Services/ProductCatalog/ProductSyncService.php
 

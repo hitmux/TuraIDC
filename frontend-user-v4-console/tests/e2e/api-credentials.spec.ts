@@ -43,6 +43,7 @@ async function mockClientApi(page: Page, options: { onPolicySave?: (body: unknow
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 
+    if (url.pathname.endsWith('/api-access')) return respond({ status: 'approved', reason: '测试批准' });
     if (url.pathname.endsWith('/auth/info')) {
       return respond(USER_INFO);
     }
@@ -133,4 +134,35 @@ test.describe('API 凭据页（开放接口密钥 + 魔方财务对接合并）'
       expires_at: '2026-12-31 00:00',
     });
   });
+});
+
+test('API 接入申请须审核，拒绝后可重申，撤销后隐藏凭据功能', async ({ page }) => {
+  await mockClientApi(page);
+  let status = 'none';
+  await page.route('**/api/v2/client/api-access', async (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ reason: '供应商自动化对接' });
+      status = 'pending';
+    }
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data: { status } }) });
+  });
+  await page.goto('/client/api-keys');
+  const panel = page.getByRole('region', { name: 'API 接入申请' });
+  await expect(panel).toContainText('未申请');
+  await panel.getByRole('textbox', { name: 'API 申请用途' }).fill('供应商自动化对接');
+  await panel.getByRole('button', { name: '提交 API 申请' }).click();
+  await expect(panel).toContainText('待管理员审核');
+  await expect(page.locator('.api-key-hero')).toHaveCount(0);
+  status = 'rejected';
+  await panel.getByRole('button', { name: '刷新状态' }).click();
+  await expect(panel).toContainText('已拒绝');
+  await panel.getByRole('button', { name: '提交 API 申请' }).click();
+  await expect(panel).toContainText('待管理员审核');
+  status = 'approved';
+  await panel.getByRole('button', { name: '刷新状态' }).click();
+  await expect(page.locator('.api-key-hero')).toBeVisible();
+  status = 'revoked';
+  await panel.getByRole('button', { name: '刷新状态' }).click();
+  await expect(panel).toContainText('已撤销');
+  await expect(page.locator('.api-key-hero')).toHaveCount(0);
 });

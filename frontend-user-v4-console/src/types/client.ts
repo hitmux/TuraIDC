@@ -1417,6 +1417,7 @@ export interface InvoiceAlipayPaymentPayload {
 
 export interface InvoiceAlipayStatusPayload {
   paid?: boolean;
+  trade_status?: string;
   message?: string;
   invoice?: InvoiceRecord | null;
   [key: string]: unknown;

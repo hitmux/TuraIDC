@@ -9,18 +9,14 @@
 cd deploy/docker
 cp .env.example .env
 # 编辑 .env：填四个公开地址、APP_KEY、数据库密码、管理员初始密码、镜像仓库等
-# 首次部署空库且没有宿主机 PHP 时，CI 镜像先执行 docker compose pull app；无镜像仓库时改用 docker compose build app，再执行：
+# 首次部署空库且没有宿主机 PHP 时，先按发布清单配置两个 digest，再执行 docker compose pull app；随后：
 # docker compose run --rm --no-deps --entrypoint php app -r 'echo "base64:", base64_encode(random_bytes(32)), PHP_EOL;'
 # 已有数据库或升级旧版本必须恢复原 APP_KEY，不能生成新密钥。
-# 生产拉取模式必须启用仓库标签不可变策略，或每次部署核对实际镜像 digest；不要使用 latest。
-# 部署前校验不可变镜像标签（只输出通过/失败，不读取其它密钥）：
-IMAGE_TAG=sha-<commit-short-or-full> ./verify-config.sh
+# 从同一份 release-manifest.json 填入 BACKEND_IMAGE_DIGEST 与 FRONTENDS_IMAGE_DIGEST。
+# 发布清单仅在精确提交的完整 CI 与两个镜像构建通过后生成。
+./verify-config.sh
 
-# 2a. 拉取模式（推荐，CI 已推送镜像到 GHCR）
 docker compose pull && docker compose up -d
-
-# 2b. 本地构建模式（无镜像仓库时）
-docker compose up -d --build
 
 # 3. 查看状态与日志
 docker compose ps
@@ -47,8 +43,8 @@ curl http://127.0.0.1:8080/api/ready    # 就绪检查（DB/Cache/Storage/Schedu
 ```
 deploy/docker/
 ├── .env.example        # 环境变量模板（复制为 .env 后编辑）
-├── verify-config.sh     # 校验不可变 IMAGE_TAG
-├── docker-compose.yml  # 服务编排（镜像地址由 .env 的 REGISTRY/IMAGE_NAMESPACE/IMAGE_TAG 控制）
+├── verify-config.sh     # 校验前后端两个镜像 digest
+├── docker-compose.yml  # 服务编排（镜像地址由 .env 的 REGISTRY/IMAGE_NAMESPACE 与两个 digest 控制）
 ├── backup.sh           # 数据库备份脚本
 ├── backend/            # 后端镜像：Dockerfile / entrypoint.sh / nginx.conf / php.ini / supervisord.conf
 └── frontends/          # 前端镜像：Dockerfile / nginx-default.conf
@@ -69,9 +65,13 @@ deploy/docker/
 | `ADMIN_URL`                    | 管理端地址                                         |
 | `CLIENT_SESSION_COOKIE_DOMAIN` | 跨子域共享登录态父域，不需要可留空（未配置则不传） |
 
+同提交的 CI 失败、取消、缺失或必要任务未执行时，发布任务不运行。`release-manifest-<source-sha>` 工件记录源码 SHA、CI run、双镜像 digest 与构建地址配置。生产 Compose 仅按 digest 拉取；本地 Dockerfile 构建不等于发布验收。
+
 首次推送后需在 GHCR 页面把 2 个 `turaidc-*` 包设为 **public**（或服务器 `docker login ghcr.io`）。
 
 ## 生产注意
+
+升级前必须盘点已有 API 授权，安排管理员复核及维护窗口。新增审批默认不放行存量自助授权；Bridge 还须显式执行其凭据迁移（见对接文档），不能只拉镜像就宣称接入已恢复。
 
 - 生产 HTTPS 由 1Panel / 宿主机 Nginx / Cloudflare 反代终止，容器内部保持 HTTP；`.env` 中四个地址仍填 `https://` 域名。
 - 官网 SEO：公开页面（首页、产品、落地页、公告/帮助等）由后端 Laravel 动态渲染完整 HTML，`frontends` 容器内 Nginx 已把公开路径转发到 `app` 容器的 `/seo/www/{path}`，无需额外配置。站点名/Logo/meta 实时读数据库；sitemap.xml 与 robots.txt 由后端动态生成（`/sitemap.xml`、`/robots.txt`）。

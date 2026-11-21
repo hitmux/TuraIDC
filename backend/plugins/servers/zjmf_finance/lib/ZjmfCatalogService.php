@@ -6,6 +6,7 @@ namespace TuraIDC\Plugins\Servers\ZjmfFinance\Lib;
 
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
+use App\Support\UpstreamStockValue;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -479,9 +480,10 @@ final class ZjmfCatalogService
                 'monthly_price' => null,
                 'setup_fee' => null,
                 'allow_qty' => (int) ($entry['allow_qty'] ?? 0),
-                'stock_control' => (int) ($entry['stock_control'] ?? 0),
-                'qty' => is_numeric($entry['qty'] ?? null) ? max((int) $entry['qty'], 0) : null,
-                'stock' => $this->normalizeCatalogStock($entry),
+                'stock_control' => UpstreamStockValue::finite($entry['stock_control'] ?? null),
+                'qty' => UpstreamStockValue::finite($entry['qty'] ?? null),
+                // /cart/all 的库存控制与详情有实测差异，目录只用于导入元数据。
+                'stock' => null,
                 'group_name' => $groupLabel,
                 'group_label' => $groupLabel,
             ]);
@@ -500,9 +502,9 @@ final class ZjmfCatalogService
         }
 
         return [
-            'stock_control' => (int) ($product['stock_control'] ?? 0),
-            'qty' => is_numeric($product['qty'] ?? null) ? max((int) $product['qty'], 0) : null,
-            'stock' => $this->normalizeCatalogStock($product),
+            'stock_control' => UpstreamStockValue::finite($product['stock_control'] ?? null),
+            'qty' => UpstreamStockValue::finite($product['qty'] ?? null),
+            'stock' => UpstreamStockValue::fromControlledProduct($product),
             'allow_qty' => (int) ($product['allow_qty'] ?? 0),
         ];
     }
@@ -744,20 +746,6 @@ final class ZjmfCatalogService
         }
 
         return $this->normalizeCatalogAmount($product['product_price'] ?? null);
-    }
-
-    private function normalizeCatalogStock(array $product): int
-    {
-        if ((int) ($product['stock_control'] ?? 0) !== 1) {
-            return -1;
-        }
-
-        $qty = $product['qty'] ?? null;
-        if ($qty === null || $qty === '' || ! is_numeric($qty)) {
-            return 0;
-        }
-
-        return max((int) $qty, 0);
     }
 
     private function normalizeCatalogAmount(mixed $value): ?string

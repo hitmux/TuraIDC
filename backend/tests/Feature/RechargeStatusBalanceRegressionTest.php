@@ -57,10 +57,16 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         ]);
 
         $tradeNo = 'TRADE-'.strtoupper(bin2hex(random_bytes(4)));
+        $pendingQueries = 2;
 
         $alipayGateway = $this->makeFakePaymentGateway([
-            'query' => function (string $outTradeNo) use ($payment, $tradeNo): array {
+            'query' => function (string $outTradeNo) use ($payment, $tradeNo, &$pendingQueries): array {
                 $this->assertSame((string) $payment->payment_no, $outTradeNo);
+                if ($pendingQueries > 0) {
+                    $pendingQueries--;
+
+                    return ['trade_status' => 'ACQ.TRADE_NOT_EXIST'];
+                }
 
                 return [
                     'trade_status' => 'TRADE_SUCCESS',
@@ -87,6 +93,14 @@ class RechargeStatusBalanceRegressionTest extends TestCase
             $this->createMock(CouponService::class),
             new InvoiceService,
         );
+
+        $this->assertSame(['paid' => false, 'trade_status' => 'ACQ.TRADE_NOT_EXIST'], $service->queryAlipayStatus($payment));
+        $pending = $service->queryRechargeStatus($payment);
+        $this->assertFalse($pending['paid']);
+        $this->assertSame('ACQ.TRADE_NOT_EXIST', $pending['trade_status']);
+        $this->assertSame(PaymentStatus::PENDING, (int) $payment->refresh()->status);
+        $this->assertNull($payment->invoice_id);
+        $this->assertSame('10.00', $user->fresh()->balance);
 
         $result = $service->queryRechargeStatus($payment);
 
@@ -129,7 +143,7 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         $resultAgain = $service->queryRechargeStatus($payment->fresh());
 
         $this->assertTrue($resultAgain['paid']);
-        $this->assertSame(1, $alipayGateway->countCalls('query'));
+        $this->assertSame(3, $alipayGateway->countCalls('query'));
         $this->assertSame(1, AccountTransaction::query()
             ->where('user_id', (int) $user->id)
             ->where('event_type', 'recharge')
@@ -168,21 +182,21 @@ class RechargeStatusBalanceRegressionTest extends TestCase
             'payment_no' => Payment::generatePaymentNo(),
             'user_id' => (int) $user->id,
             'invoice_id' => null,
-            'gateway' => PaymentGatewayCode::EPAY,
+            'gateway' => PaymentGatewayCode::WECHAT,
             'amount' => '5.00',
             'status' => PaymentStatus::PENDING,
         ]);
 
         $gateway = $this->makeFakePaymentGateway([
-            'key' => PaymentGatewayCode::EPAY,
+            'key' => PaymentGatewayCode::WECHAT,
             'query' => fn (): array => [
                 'trade_status' => 'TRADE_SUCCESS',
-                'trade_no' => 'EPAY-MISMATCH-'.strtoupper($suffix),
+                'trade_no' => 'WECHAT-MISMATCH-'.strtoupper($suffix),
                 'out_trade_no' => 'OTHER-PAYMENT',
                 'total_amount' => '5.00',
                 'raw' => [
                     'trade_status' => 'TRADE_SUCCESS',
-                    'trade_no' => 'EPAY-MISMATCH-'.strtoupper($suffix),
+                    'trade_no' => 'WECHAT-MISMATCH-'.strtoupper($suffix),
                     'out_trade_no' => 'OTHER-PAYMENT',
                     'money' => '5.00',
                 ],
@@ -203,6 +217,7 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         $result = $service->queryRechargeStatus($payment);
 
         $this->assertFalse($result['paid']);
+        $this->assertSame(1, $gateway->countCalls('query'));
         $this->assertDatabaseHas('payments', [
             'id' => (int) $payment->id,
             'status' => PaymentStatus::PENDING,
@@ -221,11 +236,11 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         $suffix = bin2hex(random_bytes(4));
 
         $user = User::query()->create([
-            'email' => 'recharge-epay-'.$suffix.'@example.com',
+            'email' => 'recharge-wechat-'.$suffix.'@example.com',
             'password' => 'Temp@123456',
             'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
             'status' => 1,
-            'nickname' => 'Recharge Epay',
+            'nickname' => 'Recharge Wechat',
             'real_name' => '',
             'id_card' => '',
             'verification_status' => 0,
@@ -242,14 +257,14 @@ class RechargeStatusBalanceRegressionTest extends TestCase
             'payment_no' => Payment::generatePaymentNo(),
             'user_id' => (int) $user->id,
             'invoice_id' => null,
-            'gateway' => PaymentGatewayCode::EPAY,
+            'gateway' => PaymentGatewayCode::WECHAT,
             'amount' => '7.00',
             'status' => PaymentStatus::PENDING,
         ]);
 
-        $tradeNo = 'YIPAY-'.strtoupper(bin2hex(random_bytes(4)));
+        $tradeNo = 'WECHAT-'.strtoupper(bin2hex(random_bytes(4)));
         $gateway = $this->makeFakePaymentGateway([
-            'key' => PaymentGatewayCode::EPAY,
+            'key' => PaymentGatewayCode::WECHAT,
             'query' => function (string $outTradeNo) use ($payment, $tradeNo): array {
                 $this->assertSame((string) $payment->payment_no, $outTradeNo);
 
@@ -285,7 +300,7 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         $this->assertSame($tradeNo, $result['trade_no']);
         $this->assertDatabaseHas('payments', [
             'id' => (int) $payment->id,
-            'gateway_key' => PaymentGatewayCode::EPAY,
+            'gateway_key' => PaymentGatewayCode::WECHAT,
             'status' => PaymentStatus::SUCCESS,
             'trade_no' => $tradeNo,
         ]);
@@ -453,22 +468,7 @@ class RechargeStatusBalanceRegressionTest extends TestCase
             'updated_at' => $createdAt,
         ])->save();
 
-        $gateway = $this->makeFakePaymentGateway([
-            'key' => PaymentGatewayCode::EPAY,
-            'query' => function (string $outTradeNo) use ($payment): array {
-                $this->assertSame((string) $payment->payment_no, $outTradeNo);
-
-                return [
-                    'trade_status' => 'WAIT_BUYER_PAY',
-                    'trade_no' => '',
-                    'out_trade_no' => (string) $payment->payment_no,
-                    'raw' => [
-                        'trade_status' => 'WAIT_BUYER_PAY',
-                        'out_trade_no' => (string) $payment->payment_no,
-                    ],
-                ];
-            },
-        ]);
+        $gateway = $this->makeFakePaymentGateway(['key' => PaymentGatewayCode::EPAY]);
 
         $service = new PaymentService(
             $this->createMock(ProvisionService::class),
@@ -484,6 +484,8 @@ class RechargeStatusBalanceRegressionTest extends TestCase
         $result = $service->queryRechargeStatus($payment->refresh());
 
         $this->assertFalse($result['paid']);
+        $this->assertSame(0, $gateway->countCalls('query'));
+        $this->assertSame('TRADE_CLOSED', $result['trade_status']);
         $this->assertSame(PaymentStatus::CANCELLED, $result['status']);
         $this->assertSame('已取消', $result['status_label']);
         $this->assertDatabaseHas('payments', [

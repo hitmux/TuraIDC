@@ -109,7 +109,9 @@ class ZjmfBridgeServiceTest extends TestCase
     {
         $suffix = bin2hex(random_bytes(4));
 
-        return User::query()->create([
+        return User::query()->forceCreate([
+            'api_access_status' => 'approved',
+            'api_access_version' => 1,
             'email' => 'zjmf-'.$prefix.'-'.$suffix.'@example.com',
             'phone' => '136'.random_int(10000000, 99999999),
             'password' => 'Secret123!',
@@ -220,6 +222,9 @@ class ZjmfBridgeServiceTest extends TestCase
         return app(ZjmfTokenService::class)->issue([
             'sub' => 'client:'.(int) $user->id,
             'uid' => (int) $user->id,
+            'api_version' => (int) $user->api_access_version,
+            'credential_kind' => 'password',
+            'credential' => hash('sha256', (string) $user->password),
             'scope' => $scopes,
         ], 7200);
     }
