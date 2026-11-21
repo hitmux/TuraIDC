@@ -333,7 +333,8 @@ final class ProductConfigOptionPresenter
      */
     public static function presentOne(array $item): array
     {
-        $isRange = self::isRangeOptionType($item['option_type'] ?? 0);
+        $isRangeType = self::isRangeOptionType($item['option_type'] ?? 0);
+        $isRange = $isRangeType || trim((string) ($item['option_mode'] ?? '')) === 'range';
         $parameter = trim((string) ($item['parameter'] ?? ''));
         $subOptions = self::presentSubOptions($item['sub'] ?? $item['sub_items'] ?? [], $parameter);
         $name = trim((string) ($item['name'] ?? $item['option_name'] ?? ''));
@@ -349,7 +350,7 @@ final class ProductConfigOptionPresenter
         // 而历史数据里区间项存的是字符串 'quantity'，(int) 后为 0：
         // 购买页的 QTY_OPTION_TYPES 判定落空，滑块被渲染成没有子项的选择项。
         // 这里统一成一个真实的区间型数值，让所有下游都不必各自兼容历史写法。
-        if ($isRange) {
+        if ($isRangeType) {
             $rawType = (int) ($item['option_type'] ?? 0);
             $item['option_type'] = in_array($rawType, self::RANGE_OPTION_TYPES, true)
                 ? $rawType

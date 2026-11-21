@@ -165,7 +165,7 @@ trait HandlesOrderCalculation
                 continue;
             }
 
-            $value = $this->normalizeConfigValue($item, $config[$field]);
+            $value = $this->normalizeConfigValue($item, $field, $config[$field]);
             if ($value === null || $value === '') {
                 continue;
             }
@@ -193,8 +193,7 @@ trait HandlesOrderCalculation
      * 数量型回传数量，单选型回传所选子项的 sub id。单选型这里把 sub id
      * 反查回子项真实值（option_name_first 优先），保证 config 落的是业务值
      * 而非内部 id；反查不到时保留原值（与直接提交值的行为一致）。
-     * 无法匹配的项直接丢弃——normalizeConfig() 会把不合法取值归一为 null
-     * 并跳过，因此最坏情况退化为「忽略该配置项」，不会打断下单。
+     * 无法匹配的项直接丢弃；匹配到的数量还需通过 normalizeConfig() 的有效范围校验。
      *
      * @param  array<string|int, mixed>  $submitted
      * @return array<string, mixed>
@@ -894,7 +893,7 @@ trait HandlesOrderCalculation
         $rangeMin = (int) ($item['qty_minimum'] ?? 0);
         $rangeMax = (int) ($item['qty_maximum'] ?? 0);
         $rangeStep = max((int) ($item['qty_stage'] ?? 1), 1);
-        $value = max((int) ($config[$field] ?? $rangeMin), $rangeMin);
+        $value = (int) $config[$field];
         $visibleSubCount = 0;
         // 上游把「首档免费」写成 qty_minimum=0、qty_maximum=0 的占位 sub（如数据盘 0GB），
         // 若先命中的是这种零价档位，它的 0 元会被直接返回，后面真正的计费档
@@ -981,8 +980,7 @@ trait HandlesOrderCalculation
         // 超出所有阶梯且不存在"无上限"兜底段：拒绝按 0 元计费，防止超大配置值绕过定价。
         // 无可见阶梯的历史配置保持原行为（按 0 元），避免误伤既有产品。
         if ($visibleSubCount > 0) {
-            $label = trim((string) ($item['name'] ?? $field));
-            throw new BusinessException($label !== '' ? "配置项「{$label}」超出可选范围" : '配置值超出可选范围');
+            throw $this->rangeOptionOutOfBounds($item, $field);
         }
 
         return [
@@ -1115,7 +1113,7 @@ trait HandlesOrderCalculation
         return trim((string) ($item['option_mode'] ?? '')) === 'text';
     }
 
-    private function normalizeConfigValue(array $item, mixed $value): string|int|null
+    private function normalizeConfigValue(array $item, string $field, mixed $value): string|int|null
     {
         if (is_array($value)) {
             return null;
@@ -1126,7 +1124,17 @@ trait HandlesOrderCalculation
             || trim((string) ($item['option_mode'] ?? '')) === 'range';
 
         if ($isRange) {
+            if ($value === null || $value === '') {
+                return null;
+            }
+
             $number = (int) $value;
+            $min = (int) ($item['qty_minimum'] ?? 0);
+            $max = (int) ($item['qty_maximum'] ?? 0);
+
+            if ($number < $min || ($max > 0 && $number > $max)) {
+                throw $this->rangeOptionOutOfBounds($item, $field);
+            }
 
             return $number > 0 ? $number : null;
         }
@@ -1137,6 +1145,13 @@ trait HandlesOrderCalculation
         }
 
         return Str::limit($text, 100, '');
+    }
+
+    private function rangeOptionOutOfBounds(array $item, string $field): BusinessException
+    {
+        $label = trim((string) ($item['name'] ?? $field));
+
+        return new BusinessException($label !== '' ? "配置项「{$label}」超出可选范围" : '配置值超出可选范围');
     }
 
     private function normalizeHostname(string $hostname): string

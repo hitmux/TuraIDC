@@ -38,8 +38,6 @@ use Illuminate\Support\Facades\Log;
 
 class ProvisionService
 {
-    private const RANGE_TYPES = [4, 7, 9, 11, 14, 15, 16, 17, 18, 19];
-
     private const OS_TYPES = [5];
 
     private const TYPE_FIELD_MAP = [
@@ -864,13 +862,13 @@ class ProvisionService
         foreach (ProductConfigOptionPresenter::present($product->config_options) as $item) {
             $optionId = $this->resolveOptionId($item);
             $field = $this->parseField($item);
-            $type = (int) ($item['option_type'] ?? -1);
 
             if ($optionId <= 0 || $field === '') {
                 continue;
             }
 
-            if (in_array($type, self::RANGE_TYPES, true)) {
+            if (ProductConfigOptionPresenter::isRangeOptionType($item['option_type'] ?? 0)
+                || ($item['option_mode'] ?? '') === 'range') {
                 $value = $configSnapshot[$field] ?? null;
                 if ($value === null || $value === '') {
                     continue;
