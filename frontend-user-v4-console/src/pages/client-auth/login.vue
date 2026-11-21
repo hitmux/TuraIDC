@@ -168,6 +168,7 @@ import { useGeeTestCaptcha } from '@/composables/useGeeTestCaptcha';
 import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import { buildAccountPayload, detectAccountType, normalizeAccountValue } from '@/utils/account';
+import { authEntryQuery } from '@/utils/referralCode';
 import { toUserMessage } from '@/utils/userMessage';
 
 interface LoginForm {
@@ -278,7 +279,7 @@ const redirectPath = computed(() => {
 
 const registerLink = computed(() => ({
   path: '/client/register',
-  query: route.query.redirect ? { redirect: route.query.redirect } : {},
+  query: authEntryQuery(route.query),
 }));
 
 const heroTitle = t('clientAuth.login.heroTitle');

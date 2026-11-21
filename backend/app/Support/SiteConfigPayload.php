@@ -6,6 +6,7 @@ namespace App\Support;
 
 use App\Models\Setting;
 use App\Services\ProductCatalog\ProductDescriptionService;
+use App\Services\System\SettingService;
 
 /**
  * Builds the public site branding/config payload from basic settings.
@@ -131,6 +132,7 @@ class SiteConfigPayload
                 )
             ),
             'frontend_url' => (string) config('app.frontend_url', ''),
+            'referral_cookie_ttl_days' => (string) app(SettingService::class)->getReferralCookieTtlDays(),
         ];
     }
 

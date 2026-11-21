@@ -10,11 +10,18 @@ use App\Support\AutomationScheduleExpression;
 use App\Support\ContentPublishedCacheVersion;
 use App\Support\ProductProvisionHostname;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 
 class SettingService
 {
     /** 账户策略（实名 / 手机号 / 邮箱是否强制）所用设置分组 */
     public const ACCOUNT_POLICY_GROUP = 'account';
+
+    public const REFERRAL_COOKIE_TTL_KEY = 'cookie_ttl_days';
+
+    public const DEFAULT_REFERRAL_COOKIE_TTL_DAYS = 30;
+
+    public const MAX_REFERRAL_COOKIE_TTL_DAYS = 365;
 
     private const FIXED_RENEW_NOTICE_DAYS = [7, 3, 1];
 
@@ -114,6 +121,17 @@ class SettingService
             'require_phone' => $this->getBool(self::ACCOUNT_POLICY_GROUP, 'require_phone', $defaults['require_phone']),
             'require_email' => $this->getBool(self::ACCOUNT_POLICY_GROUP, 'require_email', $defaults['require_email']),
         ];
+    }
+
+    public function getReferralCookieTtlDays(): int
+    {
+        return $this->getInt(
+            'referral',
+            self::REFERRAL_COOKIE_TTL_KEY,
+            self::DEFAULT_REFERRAL_COOKIE_TTL_DAYS,
+            0,
+            self::MAX_REFERRAL_COOKIE_TTL_DAYS,
+        );
     }
 
     public static function defaultAutomationConfig(): array
@@ -589,6 +607,7 @@ class SettingService
                 fn (bool $enabled): string => $enabled ? '1' : '0',
                 self::defaultAccountPolicyConfig()
             ),
+            'referral' => [self::REFERRAL_COOKIE_TTL_KEY => (string) self::DEFAULT_REFERRAL_COOKIE_TTL_DAYS],
             'traffic_package' => [
                 'traffic_package_enabled' => '1',
                 'traffic_package_display_threshold_percent' => '0',
@@ -682,9 +701,31 @@ class SettingService
 
         $this->validateAutomationScheduleSettings($group, $settings);
         $this->validateLogArchiveSettings($group, $settings);
+        $this->validateReferralCookieTtl($group, $settings);
         $settings = $this->prepareAccountPolicySettings($group, $settings);
 
         return $settings;
+    }
+
+    private function validateReferralCookieTtl(string $group, array $settings): void
+    {
+        if (strcasecmp($group, 'referral') !== 0) {
+            return;
+        }
+
+        foreach ($settings as $key => $value) {
+            if (strcasecmp(rtrim((string) $key), self::REFERRAL_COOKIE_TTL_KEY) !== 0) {
+                continue;
+            }
+            $days = is_int($value) || is_string($value)
+                ? filter_var($value, FILTER_VALIDATE_INT, [
+                    'options' => ['min_range' => 0, 'max_range' => self::MAX_REFERRAL_COOKIE_TTL_DAYS],
+                ])
+                : false;
+            if ($group !== 'referral' || $key !== self::REFERRAL_COOKIE_TTL_KEY || $days === false) {
+                throw ValidationException::withMessages([self::REFERRAL_COOKIE_TTL_KEY => '邀请码 Cookie 有效期配置无效']);
+            }
+        }
     }
 
     /**

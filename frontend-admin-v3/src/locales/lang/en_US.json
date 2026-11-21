@@ -3584,6 +3584,8 @@
       "rewardRate": "Default reward rate (%)",
       "rewardRateHint": "Used when the referrer matches no member level; levels use their own rate. Reward = order amount × rate.",
       "rewardFreezeDays": "Reward freeze period (days)",
+      "referralCookieTtl": "Referral cookie lifetime (days)",
+      "referralCookieTtlHint": "Applies to invitation links opened from now on. Set to 0 to use the referral code only during the current visit.",
       "rewardFreezeDaysHint": "Rewards land in the frozen balance and can be withdrawn after this many days, covering refunds and disputes.",
       "withdrawMin": "Minimum withdrawal (CNY)",
       "withdrawMinHint": "A user cannot withdraw less than this amount.",

@@ -142,7 +142,7 @@
 import { LockOnIcon } from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule, FormValidateMessage, SubmitContext } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { clientAuthApi } from '@/api/auth';
@@ -152,6 +152,13 @@ import { useGeeTestCaptcha } from '@/composables/useGeeTestCaptcha';
 import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import { buildAccountPayload, detectAccountType, normalizeAccountValue } from '@/utils/account';
+import {
+  authEntryQuery,
+  normalizeReferralCode,
+  readReferralCodeCookie,
+  REFERRAL_CODE_MAX_LENGTH,
+  rememberReferralCode,
+} from '@/utils/referralCode';
 import { toUserMessage } from '@/utils/userMessage';
 
 interface RegisterForm {
@@ -167,8 +174,6 @@ interface RuntimeHandledError {
   __handled?: boolean;
   message?: string;
 }
-
-const REFERRAL_CODE_MAX_LENGTH = 24;
 
 const route = useRoute();
 const router = useRouter();
@@ -195,20 +200,30 @@ const {
 });
 let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
-const referralQuery = route.query.ref;
-const referralCode = typeof referralQuery === 'string' ? referralQuery.trim() : '';
 const form = reactive<RegisterForm>({
   account: '',
   code: '',
   nickname: '',
-  referral_code: referralCode.length <= REFERRAL_CODE_MAX_LENGTH ? referralCode : '',
+  referral_code: normalizeReferralCode(route.query.ref) || readReferralCodeCookie(),
   password: '',
   password_confirmation: '',
 });
 
+watch(
+  () => route.query.ref,
+  (value) => {
+    const code = normalizeReferralCode(value);
+    if (!code) return;
+
+    form.referral_code = code;
+    void rememberReferralCode(code);
+  },
+  { immediate: true },
+);
+
 const loginLink = computed(() => ({
   path: '/client/login',
-  query: route.query.redirect ? { redirect: route.query.redirect } : {},
+  query: authEntryQuery(route.query),
 }));
 
 const redirectPath = computed(() => {
