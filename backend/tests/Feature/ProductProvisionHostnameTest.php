@@ -140,8 +140,8 @@ class ProductProvisionHostnameTest extends TestCase
     public function it_clamps_an_over_long_hostname_to_the_cap(): void
     {
         $this->assertSame(
-            'testhost6811979',
-            ProductProvisionHostname::clamp('testhost681197919307', 16)
+            'testhost12345678',
+            ProductProvisionHostname::clamp('testhost1234567890', 16)
         );
         $this->assertSame('shorthost', ProductProvisionHostname::clamp('shorthost', 16));
         $this->assertSame('', ProductProvisionHostname::clamp('', 16));
