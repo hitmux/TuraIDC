@@ -8,6 +8,8 @@
 
 ## 进行中（active/）
 
+- [PR #3 计费与 NAT 回归修复](active/pr3-checkout-nat-regressions-2026-11-21.md)
+
 - [上游修复同步](active/upstream-fixes-2026-11-21.md) 核对并同步控制台、主机名、计费、配置同步及 E2E 修复。
 
 - [2026-11-17 安全整改](active/security-audit-remediation-2026-11-17.md)：按 Bug.md 修复库存、网络、支付、备份、日志、发布及 API 审批问题；分列本地与生产门禁。

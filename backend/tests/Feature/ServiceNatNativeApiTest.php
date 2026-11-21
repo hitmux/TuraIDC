@@ -12,6 +12,8 @@ use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\ClientServiceConsole\ServiceNatService;
 use App\Services\ClientServiceConsole\ServiceTransformService;
 use App\Services\System\OperationLogService;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 use Mockery;
 use Tests\TestCase;
 
@@ -91,7 +93,7 @@ class ServiceNatNativeApiTest extends TestCase
     {
         $supplier = $this->makeSupplier();
         $localService = $this->makeService(922);
-        $runtime = new class
+        $runtime = new class implements ProvidesBoundedCustomModulePage
         {
             public string $html = '<div class="table-responsive"><table><tbody>'
                 .'<tr><td>官网</td><td>1.2.3.4:8080</td><td>80</td><td>TCP</td>'
@@ -105,7 +107,7 @@ class ServiceNatNativeApiTest extends TestCase
                 return 'custom-jwt';
             }
 
-            public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, string $jwt): string
+            public function fetchCustomModulePageWithin(Supplier $supplier, int $hostId, string $moduleKey, string $jwt, UpstreamRequestDeadline $deadline, bool $fallback = false): string
             {
                 return $this->html;
             }
@@ -348,7 +350,7 @@ class ServiceNatNativeApiTest extends TestCase
         $supplier = $this->makeSupplier();
         $localService = $this->makeService(927);
 
-        $runtime = new class
+        $runtime = new class implements ProvidesBoundedCustomModulePage
         {
             public int $pageCalls = 0;
 
@@ -357,7 +359,7 @@ class ServiceNatNativeApiTest extends TestCase
                 return 'custom-jwt';
             }
 
-            public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, string $jwt): string
+            public function fetchCustomModulePageWithin(Supplier $supplier, int $hostId, string $moduleKey, string $jwt, UpstreamRequestDeadline $deadline, bool $fallback = false): string
             {
                 $this->pageCalls++;
 
@@ -407,14 +409,14 @@ class ServiceNatNativeApiTest extends TestCase
         $supplier = $this->makeSupplier();
         $localService = $this->makeService(928);
 
-        $runtime = new class
+        $runtime = new class implements ProvidesBoundedCustomModulePage
         {
             public function login(Supplier $supplier): string
             {
                 return 'custom-jwt';
             }
 
-            public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, string $jwt): string
+            public function fetchCustomModulePageWithin(Supplier $supplier, int $hostId, string $moduleKey, string $jwt, UpstreamRequestDeadline $deadline, bool $fallback = false): string
             {
                 return '<div><table><tbody></tbody></table></div>'
                     .'<select name="select-protocol"><option value="tcp">TCP</option><option value="udp">UDP</option></select>'
@@ -488,7 +490,7 @@ class ServiceNatNativeApiTest extends TestCase
         $supplier = $this->makeSupplier();
         $localService = $this->makeService(929);
 
-        $runtime = new class
+        $runtime = new class implements ProvidesBoundedCustomModulePage
         {
             public int $pageCalls = 0;
 
@@ -497,7 +499,7 @@ class ServiceNatNativeApiTest extends TestCase
                 return 'custom-jwt';
             }
 
-            public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, string $jwt): string
+            public function fetchCustomModulePageWithin(Supplier $supplier, int $hostId, string $moduleKey, string $jwt, UpstreamRequestDeadline $deadline, bool $fallback = false): string
             {
                 $this->pageCalls++;
 

@@ -9,6 +9,7 @@ use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\System\OperationLogService;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -30,7 +31,7 @@ class ServiceNatService
 
     private const CUSTOM_MODULE_FETCH_RETRY_DELAY_MS_WHEN_UNAVAILABLE = 500;
 
-    private const NAT_CONTEXT_PARSE_ATTEMPTS = 3;
+    private const NAT_CONTEXT_PAGE_BUDGET_MS = 3000;
 
     /** 部分供应商返回 HTTP 200 的占位错误页。 */
     private const MODULE_PAGE_PLACEHOLDER_MARKERS = [
@@ -243,6 +244,8 @@ class ServiceNatService
             return [$runtime, $supplier, $hostId, '', $cached];
         }
 
+        throw_if(! $runtime instanceof ProvidesBoundedCustomModulePage, new BusinessException('当前主机未开放 NAT 转发模块', 42200));
+
         $jwt = $runtime->login($supplier);
 
         // 模块列表本身也会抖（/host/header 会间歇性返回只剩「安全组」甚至直接报错）。
@@ -271,48 +274,47 @@ class ServiceNatService
             ? $runtime->getCustomModuleActionEndpoint($supplier, $hostId)
             : null;
 
-        // 残缺片段可能没有协议和规则，尝试重新取页。
-        $page = [];
+        $lock = NatModulePageReader::lock((int) $supplier->id, $hostId);
+        throw_if(! $lock->get(), new BusinessException('NAT 转发面板正在更新，请稍后重试', 50000));
+
         try {
-            for ($parseAttempt = 1; $parseAttempt <= self::NAT_CONTEXT_PARSE_ATTEMPTS; $parseAttempt++) {
-                $html = $this->fetchCustomModulePage($runtime, $supplier, $hostId, $jwt, $moduleKey);
-                $page = $this->parseNatAclPage($html, $actionEndpoint);
-
-                if (($page['protocols'] ?? []) !== [] || ($page['list'] ?? []) !== []) {
-                    break;
-                }
-
-                if ($parseAttempt < self::NAT_CONTEXT_PARSE_ATTEMPTS) {
-                    usleep(self::CUSTOM_MODULE_FETCH_RETRY_DELAY_MS * 1000);
-                }
+            $cached = ! $fresh ? Cache::get($cacheKey) : null;
+            if (is_array($cached)) {
+                return [$runtime, $supplier, $hostId, '', $cached];
             }
-        } catch (\Throwable $exception) {
-            // 列表里有 NAT 却取不到页面 = 上游这一刻真的挂了，报可重试的错误；
-            // 列表里没有 NAT 且页面也探不到，才敢判定这台主机确实没开放 NAT。
-            throw new BusinessException(
-                is_array($module) ? '读取 NAT 转发面板失败，请稍后重试' : '当前主机未开放 NAT 转发模块',
-                is_array($module) ? 50000 : 42200
+
+            // 空页、残缺片段和备用端点共用一次预算。
+            $page = NatModulePageReader::read(
+                $runtime, $supplier, $hostId, $jwt, $moduleKey,
+                function (string $html) use ($actionEndpoint): ?array {
+                    $page = $this->parseNatAclPage($html, $actionEndpoint);
+
+                    return $page['protocols'] !== [] || $page['list'] !== [] ? $page : null;
+                },
+                self::NAT_CONTEXT_PAGE_BUDGET_MS,
+                attempts: self::CUSTOM_MODULE_FETCH_ATTEMPTS + 1,
+                usableAttempts: 3,
+                tryFallback: true,
             );
+
+            throw_if($page === null, new BusinessException('读取 NAT 转发面板失败，请稍后重试', 50000));
+            throw_if(trim((string) ($page['endpoint'] ?? '')) === '', new BusinessException('未解析到 NAT 转发请求地址', 50000));
+
+            $context = [
+                'module_key' => $moduleKey,
+                'module_name' => $moduleName,
+                'endpoint' => (string) $page['endpoint'],
+                'protocols' => $page['protocols'],
+                'can_create' => $page['can_create'],
+                'list' => $page['list'],
+            ];
+
+            Cache::put($cacheKey, $context, now()->addSeconds(self::NAT_ACL_CONTEXT_CACHE_TTL_SECONDS));
+
+            return [$runtime, $supplier, $hostId, $jwt, $context];
+        } finally {
+            $lock->release();
         }
-
-        throw_if(
-            $page['protocols'] === [] && $page['list'] === [],
-            new BusinessException('读取 NAT 转发面板失败，请稍后重试', 50000)
-        );
-        throw_if(trim((string) ($page['endpoint'] ?? '')) === '', new BusinessException('未解析到 NAT 转发请求地址', 50000));
-
-        $context = [
-            'module_key' => $moduleKey,
-            'module_name' => $moduleName,
-            'endpoint' => (string) ($page['endpoint'] ?? ''),
-            'protocols' => is_array($page['protocols'] ?? null) ? $page['protocols'] : [],
-            'can_create' => (bool) ($page['can_create'] ?? false),
-            'list' => is_array($page['list'] ?? null) ? $page['list'] : [],
-        ];
-
-        Cache::put($cacheKey, $context, now()->addSeconds(self::NAT_ACL_CONTEXT_CACHE_TTL_SECONDS));
-
-        return [$runtime, $supplier, $hostId, $jwt, $context];
     }
 
     /**
@@ -604,6 +606,7 @@ class ServiceNatService
     }
 
     /** 空响应和占位错误页都需要重试，NAT 和安全组共用。 */
+    /** 安全组的旧版文本适配。NAT 取页统一由 NatModulePageReader 限时。 */
     public function fetchCustomModulePage(object $runtime, Supplier $supplier, int $hostId, string $jwt, string $moduleKey): string
     {
         $html = '';

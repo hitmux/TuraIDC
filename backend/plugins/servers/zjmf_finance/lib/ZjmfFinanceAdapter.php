@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleNetwork;
@@ -23,8 +24,9 @@ use App\Services\Upstream\Contracts\ProvidesScheduledAuthRefresh;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
 use App\Services\Upstream\Contracts\ProvidesSupplierBalance;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 
-final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesContextualRenewalRecovery, ProvidesHostSuspension, ProvidesHostTermination, ProvidesInvoiceRenewal, ProvidesOrderProvisioning, ProvidesRenewableCycleFiltering, ProvidesScheduledAuthRefresh, ProvidesStatusSync, ProvidesSupplierBalance
+final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesBoundedCustomModulePage, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesContextualRenewalRecovery, ProvidesHostSuspension, ProvidesHostTermination, ProvidesInvoiceRenewal, ProvidesOrderProvisioning, ProvidesRenewableCycleFiltering, ProvidesScheduledAuthRefresh, ProvidesStatusSync, ProvidesSupplierBalance
 {
     private readonly ZjmfFinanceTransport $transport;
 
@@ -286,6 +288,17 @@ final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesConso
         string $apiUrl = '',
     ): string {
         return $this->consoleService->fetchCustomModulePage($supplier, $hostId, $moduleKey, $jwt, $apiUrl);
+    }
+
+    public function fetchCustomModulePageWithin(
+        Supplier $supplier,
+        int $hostId,
+        string $moduleKey,
+        string $jwt,
+        UpstreamRequestDeadline $deadline,
+        bool $fallback = false,
+    ): string {
+        return $this->consoleService->fetchCustomModulePageWithin($supplier, $hostId, $moduleKey, $jwt, $deadline, $fallback);
     }
 
     public function getHostUpgradeConfigOptions(Supplier $supplier, int $hostId, ?string $jwt = null): array

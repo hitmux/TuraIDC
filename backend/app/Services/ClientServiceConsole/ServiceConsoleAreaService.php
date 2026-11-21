@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Services\ClientServiceConsole;
 
 use App\Exceptions\BusinessException;
+use App\Jobs\RefreshNatCapabilityJob;
 use App\Models\Service;
 use App\Models\Setting;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
 use App\Services\Upstream\Contracts\ProvidesLocalConsoleActions;
 use App\Support\SensitiveDataSanitizer;
 use DOMDocument;
@@ -49,9 +51,9 @@ class ServiceConsoleAreaService
 
     private const NAT_PROBE_MISS_TTL_SECONDS = 60;
 
-    private const NAT_PROBE_ATTEMPTS = 8;
+    private const NAT_PROBE_BUDGET_MS = 2000;
 
-    private const NAT_PROBE_RETRY_DELAY_MS = 120;
+    private const NAT_BACKGROUND_PROBE_BUDGET_MS = 8000;
 
     private const NAT_MODULE_KEYWORDS = [
         'nat_acl', 'natacl', 'nat转发', 'nat 转发', '端口转发', '端口映射', '端口转发规则',
@@ -152,7 +154,7 @@ class ServiceConsoleAreaService
             $capabilities['fetchable'] = is_callable([$runtime, 'fetchCustomModulePage']);
             $capabilities['snapshot_supported'] = $snapshotSupported;
             $capabilities['iso_supported'] = $isoSupported;
-            $capabilities = $this->applyNatCapabilityMemory($runtime, $supplier, $hostId, $jwt, $capabilities);
+            $capabilities = $this->applyNatCapabilityMemory($service, $runtime, $supplier, $hostId, $jwt, $capabilities);
 
             // nat_supported 为 false 时不能跟着缓存 300 秒：上游抖动会让这一轮探不到，
             // 一旦被缓存，客户在接下来 5 分钟里刷新多少次都看不到端口转发 tab，
@@ -654,6 +656,7 @@ class ServiceConsoleAreaService
      * @return array<string, mixed>
      */
     private function applyNatCapabilityMemory(
+        Service $service,
         object $runtime,
         Supplier $supplier,
         int $hostId,
@@ -674,23 +677,13 @@ class ServiceConsoleAreaService
         try {
             $remembered = $current ? true : Cache::get($key) === true;
 
-            // 首次没有记忆可用时才探页；探不到也要记一笔短时负向标记，
-            // 否则一台确实没有 NAT 的主机会被每次进控制台都白探一次上游页面。
-            if (! $current && ! $remembered && ! Cache::get($probedKey)) {
-                $current = $this->probeNatModulePage($runtime, $supplier, $hostId, $jwt);
-
-                if (! $current) {
-                    Cache::put($probedKey, true, now()->addSeconds(self::NAT_PROBE_MISS_TTL_SECONDS));
-                }
-            }
-
             if ($current) {
-                Cache::put($key, true, now()->addSeconds(self::NAT_CAPABILITY_MEMORY_TTL_SECONDS));
-                Cache::forget($probedKey);
+                $this->rememberNatCapability($key, $probedKey);
+            } elseif (! $remembered && $runtime instanceof ProvidesBoundedCustomModulePage && ! Cache::get($probedKey)) {
+                $remembered = $this->probeNatCapability($service, $runtime, $supplier, $hostId, $jwt, $key, $probedKey);
             }
         } catch (\Throwable) {
-            // 缓存读写失败不该让控制台能力接口跟着挂：没有记忆就是没有记忆，
-            // 退回本次探测结果即可，行为等同修复前（但不会更差）。
+            // 缓存失效时仍可返回上游已声明的能力。
             return $capabilities;
         }
 
@@ -699,29 +692,105 @@ class ServiceConsoleAreaService
         return $capabilities;
     }
 
-    private function probeNatModulePage(object $runtime, Supplier $supplier, int $hostId, string $jwt): bool
-    {
-        if (! is_callable([$runtime, 'fetchCustomModulePage'])) {
-            return false;
+    private function probeNatCapability(
+        Service $service,
+        ProvidesBoundedCustomModulePage $runtime,
+        Supplier $supplier,
+        int $hostId,
+        string $jwt,
+        string $key,
+        string $probedKey,
+    ): bool {
+        $lock = NatModulePageReader::lock((int) $supplier->id, $hostId);
+        if (! $lock->get()) {
+            return Cache::get($key) === true;
         }
 
-        for ($attempt = 1; $attempt <= self::NAT_PROBE_ATTEMPTS; $attempt++) {
-            try {
-                $html = (string) $runtime->fetchCustomModulePage($supplier, $hostId, 'nat_acl', $jwt);
-            } catch (\Throwable) {
-                $html = '';
-            }
-
-            if (ServiceNatService::isUsableModulePage($html)) {
+        try {
+            if (Cache::get($key) === true) {
                 return true;
             }
 
-            if ($attempt < self::NAT_PROBE_ATTEMPTS) {
-                usleep(self::NAT_PROBE_RETRY_DELAY_MS * 1000);
+            if (Cache::get($probedKey)) {
+                return false;
             }
+
+            if ($this->probeNatModulePage($runtime, $supplier, $hostId, $jwt, self::NAT_PROBE_BUDGET_MS, 2)) {
+                $this->rememberNatCapability($key, $probedKey);
+
+                return true;
+            }
+
+            Cache::put($probedKey, true, self::NAT_PROBE_MISS_TTL_SECONDS);
+
+            // sync 驱动会在当前请求运行任务，不能用来承接持续探测。
+            $connection = config('queue.default');
+            if ((int) $service->id > 0 && is_string($connection) && config("queue.connections.{$connection}.driver") !== 'sync') {
+                RefreshNatCapabilityJob::dispatch((int) $service->id, (int) $supplier->id, $hostId)
+                    ->delay(now()->addSeconds(3));
+            }
+
+            return false;
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function refreshNatCapability(int $serviceId, int $supplierId, int $hostId): void
+    {
+        $lock = NatModulePageReader::lock($supplierId, $hostId);
+        if (! $lock->get()) {
+            return;
         }
 
-        return false;
+        try {
+            $key = $this->buildNatCapabilityMemoryKey($supplierId, $hostId);
+            if (Cache::get($key) === true) {
+                return;
+            }
+
+            $service = Service::query()->find($serviceId);
+            if (! $service || ! $this->detailService->canManageService($service)) {
+                return;
+            }
+
+            [$supplier, $boundHostId] = $this->detailService->resolveManagedSupplierAndHost($service);
+            if ((int) $supplier->id !== $supplierId || $boundHostId !== $hostId) {
+                return;
+            }
+
+            $runtime = $this->detailService->resolveRuntimeCapabilityForSupplier($supplier);
+            if ($runtime instanceof ProvidesBoundedCustomModulePage
+                && $this->probeNatModulePage($runtime, $supplier, $hostId, $runtime->login($supplier), self::NAT_BACKGROUND_PROBE_BUDGET_MS, 8)
+            ) {
+                $this->rememberNatCapability($key, $this->buildNatProbedCacheKey($supplierId, $hostId));
+                Cache::forget($this->buildCapabilitiesCacheKey($service));
+            }
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function probeNatModulePage(
+        ProvidesBoundedCustomModulePage $runtime,
+        Supplier $supplier,
+        int $hostId,
+        string $jwt,
+        int $budgetMs,
+        int $attempts,
+    ): bool {
+        return NatModulePageReader::read(
+            $runtime, $supplier, $hostId, $jwt, 'nat_acl',
+            static fn (string $html): bool => true,
+            $budgetMs,
+            $attempts,
+        ) === true;
+    }
+
+    private function rememberNatCapability(string $key, string $probedKey): void
+    {
+        Cache::put($key, true, self::NAT_CAPABILITY_MEMORY_TTL_SECONDS);
+        Cache::forget($probedKey);
     }
 
     /**

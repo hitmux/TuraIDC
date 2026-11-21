@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
+use App\Jobs\RefreshNatCapabilityJob;
 use App\Models\FirstProductGroup;
 use App\Models\Product;
 use App\Models\SecondProductGroup;
@@ -13,6 +14,8 @@ use App\Models\Setting;
 use App\Models\Supplier;
 use App\Models\ThirdProductGroup;
 use App\Models\User;
+use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
+use App\Services\ClientServiceConsole\ServiceConsoleAssetService;
 use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\ClientServiceConsole\ServiceNatService;
 use App\Services\ClientServiceConsole\ServiceResolverService;
@@ -23,12 +26,14 @@ use App\Services\ClientServiceConsole\ServiceVncService;
 use App\Services\Finance\InvoiceService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 use App\Support\CacheKey;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
@@ -164,6 +169,32 @@ class ServiceConsolePayloadSnapshotTest extends TestCase
         $this->assertContains(['method' => 'login', 'supplier_id' => (int) $fixture['supplier']->id], $driver->calls);
         $this->assertContains(['method' => 'modules', 'supplier_id' => (int) $fixture['supplier']->id, 'host_id' => 88001], $driver->calls);
         $this->assertContains(['method' => 'module_action_endpoint', 'supplier_id' => (int) $fixture['supplier']->id, 'host_id' => 88001], $driver->calls);
+    }
+
+    #[Test]
+    public function background_nat_probe_rechecks_binding_and_clears_stale_negative_capability(): void
+    {
+        $fixture = $this->makeBoundServiceFixture();
+        $driver = $this->makeSnapshotDriver();
+        $this->bindProviderResolver($driver);
+
+        $service = $fixture['service'];
+        $supplierId = (int) $fixture['supplier']->id;
+        $cacheKey = "service_console:capabilities:{$service->id}:{$service->user_id}";
+        $missKey = "service_console:nat_probed_miss:{$supplierId}:88001";
+        Cache::put($cacheKey, ['nat_supported' => false], 60);
+        Cache::put($missKey, true, 60);
+
+        $areas = new ServiceConsoleAreaService($this->makeDetailService(), new ServiceConsoleAssetService);
+        (new RefreshNatCapabilityJob((int) $service->id, $supplierId, 88002))->handle($areas);
+        $this->assertTrue(Cache::has($cacheKey));
+        $this->assertSame([], $driver->calls);
+
+        (new RefreshNatCapabilityJob((int) $service->id, $supplierId, 88001))->handle($areas);
+        $this->assertTrue(Cache::get("service_console:nat_capability:{$supplierId}:88001"));
+        $this->assertFalse(Cache::has($cacheKey));
+        $this->assertFalse(Cache::has($missKey));
+        $this->assertContains(['method' => 'module_page', 'supplier_id' => $supplierId, 'host_id' => 88001, 'module_key' => 'nat_acl'], $driver->calls);
     }
 
     #[Test]
@@ -442,7 +473,7 @@ class ServiceConsolePayloadSnapshotTest extends TestCase
 
     private function makeSnapshotDriver(): UpstreamDriver
     {
-        return new class implements ProvidesConsoleCatalog, ProvidesConsoleRuntime, UpstreamDriver
+        return new class implements ProvidesBoundedCustomModulePage, ProvidesConsoleCatalog, ProvidesConsoleRuntime, UpstreamDriver
         {
             /** @var list<array<string, mixed>> */
             public array $calls = [];
@@ -492,6 +523,11 @@ class ServiceConsolePayloadSnapshotTest extends TestCase
                         ],
                     ],
                 ];
+            }
+
+            public function fetchCustomModulePageWithin(Supplier $supplier, int $hostId, string $moduleKey, string $jwt, UpstreamRequestDeadline $deadline, bool $fallback = false): string
+            {
+                return $this->fetchCustomModulePage($supplier, $hostId, $moduleKey, $jwt);
             }
 
             public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, string $jwt): string
