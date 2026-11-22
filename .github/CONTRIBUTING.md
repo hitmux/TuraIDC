@@ -39,10 +39,11 @@
 
 ## 提交 Pull Request
 
-1. Fork 仓库并在本地创建分支
-2. 提交前确保 `format:check`、`lint:frontends`、`typecheck:frontends` 全部通过
-3. 在 PR 描述中说明改动目的、影响范围与验证方式
-4. 保持 PR 聚焦单一改动，避免夹带无关修改
+1. 在主仓库 `caokai674/TuraIDC` 创建任务分支，推送改动后直接提交同仓 PR，默认目标为 `main`
+2. 所有改动均使用同仓 PR，包括安全修复和草稿 PR
+3. 提交前确保 `format:check`、`lint:frontends`、`typecheck:frontends` 全部通过
+4. 在 PR 描述中说明改动目的、影响范围与验证方式
+5. 保持 PR 聚焦单一改动，避免夹带无关修改
 
 ## 安全问题
 
