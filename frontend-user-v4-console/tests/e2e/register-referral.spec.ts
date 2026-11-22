@@ -53,6 +53,21 @@ test('普通注册链接和无效推荐参数保留空白推荐码', async ({ pa
   }
 });
 
+test('无效推荐参数会回退到已有的有效 Cookie', async ({ page, context, baseURL }) => {
+  await context.addCookies([
+    {
+      name: referralCookieName,
+      value: encodeURIComponent(JSON.stringify({ code: 'STORED123', capturedAt: Date.now() })),
+      url: baseURL!,
+    },
+  ]);
+
+  for (const query of ['', '?ref=%20', '?ref=FIRST&ref=SECOND', `?ref=${'A'.repeat(25)}`]) {
+    await page.goto(`/client/register${query}`, { waitUntil: 'domcontentloaded' });
+    await expect(page.getByPlaceholder(referralPlaceholder)).toHaveValue('STORED123');
+  }
+});
+
 test('关闭 Cookie 时登录和注册往返仍保留推荐码及来源页面', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: referralCookieName, value: 'OLD123', url: baseURL! }]);
   await page.route('**/api/v2/site/config', (route) =>
@@ -111,4 +126,31 @@ test('旧标签页的延迟配置响应不会覆盖新邀请', async ({ page, co
   await oldPage.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
   await page.goto('/client/register', { waitUntil: 'domcontentloaded' });
   await expect(page.getByPlaceholder(referralPlaceholder)).toHaveValue('LATEST123');
+});
+
+test('TTL 0 的新配置不会被旧标签页的延迟响应重新写入', async ({ page, context }) => {
+  const oldPage = await context.newPage();
+  let releaseOldResponse!: () => void;
+  const oldResponseReleased = new Promise<void>((resolve) => {
+    releaseOldResponse = resolve;
+  });
+
+  await oldPage.route('**/api/v2/site/config', async (route) => {
+    await oldResponseReleased;
+    await route.fulfill({ json: { code: 0, data: { referral_cookie_ttl_days: '30' } } });
+  });
+  await page.route('**/api/v2/site/config', (route) =>
+    route.fulfill({ json: { code: 0, data: { referral_cookie_ttl_days: '0' } } }),
+  );
+
+  await oldPage.goto('/client/register?ref=OLDER123', { waitUntil: 'domcontentloaded' });
+  await expect(oldPage.getByPlaceholder(referralPlaceholder)).toHaveValue('OLDER123');
+  await page.goto('/client/register?ref=LATEST123', { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => referralCookie(context)).toBeUndefined();
+
+  const delayedResponse = oldPage.waitForResponse('**/api/v2/site/config');
+  releaseOldResponse();
+  await (await delayedResponse).finished();
+  await oldPage.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  await expect.poll(() => referralCookie(context)).toBeUndefined();
 });
