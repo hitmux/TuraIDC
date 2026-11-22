@@ -144,3 +144,7 @@ zjmf376/
 
 # AI IDE工具自动生成
 .workbuddy/
+
+# AOCI agent host integration (machine-bound; do not commit)
+.codex/config.toml
+.codex/config.toml.backup.*
