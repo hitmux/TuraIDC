@@ -8,7 +8,7 @@
 .gitattributes[FG4T]: F:声明 Git 检出换行及媒体、归档和数据库文件的处理方式 | R:code:.editorconfig | A:- | S:Windows 脚本使用 CRLF，SQL 禁用文本差异显示
 .gitignore[FG5S]: F:过滤本地环境、依赖、测试产物、Laravel 运行数据及数据库备份 | R:code:.dockerignore | A:- | S:性能审计自动产物路径锚定在指定前端目录，保留人工审计结论文档
 .prettierignore[XQ3T]: F:跳过两种繁体文档镜像及 VitePress 生成目录的格式化 | R:code:docs/README.md | A:- | S:繁体格式由生成器控制，手工格式化会导致重生成差异
-AGENTS.md[SG7M]: F:为维护者和自动化代理导航仓库规则，规定验证、同仓 PR、防御性审计与 AOCI 工作流 | R:code:docs/internal/governance/WORKING_RULES.md,code:docs/README.md,code:SECURITY.md | A:- | S:业务事实优先核对运行代码和测试。AOCI 正式语义应由模型依据当前工具绑定的证据撰写，按机器签发的完整批次提交
+AGENTS.md[SG7T]: F:为维护者和自动化代理提供仓库规则、任务入口、验证矩阵、交付边界与 AOCI 导航 | R:code:docs/internal/governance/WORKING_RULES.md,code:docs/README.md,code:SECURITY.md | A:- | S:详细工程规则由领域文档、工具合同和运行代码测试决定，根文件只保留导航与项目级约束
 Bug.md[SQ4S]: F:汇总安全整改回归评审的判定、证据状态和待验收事项 | R:code:Plan.md | A:- | S:-
 CLA.md[SG4M]: F:记录个人和组织贡献者的授权、签署方式及双许可相关约定 | R:code:LICENSE,code:LICENSE-COMMERCIAL.md | A:- | S:-
 CLAUDE.md[SG3T]: F:将 Claude Code 的项目规则统一指向 AGENTS.md | R:code:AGENTS.md | A:- | S:-
@@ -19,7 +19,7 @@ LICENSE-COMMERCIAL.md[SG4S]: F:记录商业授权草案的范围、计价、排�
 Plan.md[SQ5S]: F:分批安排安全整改回归修复并记录验收、进度和决策 | R:code:Bug.md | A:- | S:-
 README.md[SG6L]: F:介绍 TuraIDC 能力、智简魔方兼容、架构、开发启动和容器部署方式 | R:code:docs/README.md,code:LICENSE,code:LICENSE-COMMERCIAL.md | A:- | S:-
 SECURITY.md[SS6T]: F:规定受支持版本、安全问题私下披露、同仓修复 PR 和维护者响应流程 | R:code:.github/SECURITY.md,code:AGENTS.md | A:- | S:修复分支默认向主仓库 main 开同仓 PR；补丁仅发给授权审阅者，修复前不得公开技术细节
-codex-security-strategy.md[SS4T]: F:规定授权安全审计范围、证据标准、修复验证与披露边界 | R:code:SECURITY.md | A:- | S:仅限本地离线审计，禁止真实目标与武器化利用
+codex-security-strategy.md[SS4T]: F:规定 TuraIDC 授权防御性安全审计的范围、角色分工、证据报告、修复验证与 Codex Security 工作流 | R:code:SECURITY.md,code:AGENTS.md | A:- | S:默认只读离线审计，真实目标、真实凭据、公开未修复细节和武器化利用均禁止
 edgeone.json[SV7T]: F:定義文檔站安裝、檢查、構建指令和輸出目錄 | R:code:backend/scripts/check_docs.mjs | A:- | S:文檔檢查先於建構，產物位於docs-web dist
 eslint.config.js[SQ7T]: F:配置根級ESLint flat config供lint-staged及各語言解析器使用 | R:code:package.json | A:- | S:根設定不替代子包lint，排除生成物和快取
 package.json[FC7S]: F:声明控制台工作区包名、运行脚本、构建与检查命令及依赖 | R:code:pnpm-workspace.yaml | A:- | S:build先执行vue-tsc类型检查再运行Vite生产构建

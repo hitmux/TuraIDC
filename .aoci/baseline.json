@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T10:54:08Z",
-  "updated_at": "2026-11-21T19:38:29Z",
+  "updated_at": "2026-11-22T02:50:20Z",
   "files": {
     ".coderabbit.yaml": {
       "role": "index",
@@ -88,10 +88,9 @@
       "normalized_sha256": "9bf2339afc3ffb3de425fdc7190d8ec7e77fd18ce6743acdf5448cf81f3f646e"
     },
     ".gitignore": {
-      "role": "index",
-      "sha256": "a11a49889d012251c6e626260ce6d5bf4b6d64ee4950a6746b0d5b8542348a62",
-      "size": 2932,
-      "normalized_sha256": "a11a49889d012251c6e626260ce6d5bf4b6d64ee4950a6746b0d5b8542348a62"
+      "sha256": "92db41f57f041642bf75890498e4638a56ece6d22f745d3afea8705e4375cb9d",
+      "size": 3042,
+      "normalized_sha256": "92db41f57f041642bf75890498e4638a56ece6d22f745d3afea8705e4375cb9d"
     },
     ".husky/commit-msg": {
       "role": "index",
@@ -112,10 +111,9 @@
       "normalized_sha256": "4fe3528325173cf437837b0eae728c07d9823206112c29a1afa5d156adecc2f3"
     },
     "AGENTS.md": {
-      "role": "index",
-      "sha256": "b4319a14be9552a9df04a57ebc32c14758928ca708e8b625d32298a01689e79f",
-      "size": 32212,
-      "normalized_sha256": "b4319a14be9552a9df04a57ebc32c14758928ca708e8b625d32298a01689e79f"
+      "sha256": "4582c3eba2a910bca1f646f663edee63f11c457d9f273c659ca4b134c3a98847",
+      "size": 21044,
+      "normalized_sha256": "4582c3eba2a910bca1f646f663edee63f11c457d9f273c659ca4b134c3a98847"
     },
     "Bug.md": {
       "role": "index",
@@ -179,9 +177,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "9fa839ba45c44b8a803d67bfbd80a05f6636e3f7fd137491e10c17b6de45c559",
-      "size": 763471,
-      "normalized_sha256": "9fa839ba45c44b8a803d67bfbd80a05f6636e3f7fd137491e10c17b6de45c559"
+      "sha256": "994521c7a279c3ce8ff2316a7f43a1544a70dce6b17ee3d97f350c9b3ebe5406",
+      "size": 763539,
+      "normalized_sha256": "994521c7a279c3ce8ff2316a7f43a1544a70dce6b17ee3d97f350c9b3ebe5406"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -12654,9 +12652,9 @@
     },
     "codex-security-strategy.md": {
       "role": "index",
-      "sha256": "a4731567ecb045e75818bead3ae9a49a767ef27cfbfaddc9b00079467b5167d3",
-      "size": 6562,
-      "normalized_sha256": "a4731567ecb045e75818bead3ae9a49a767ef27cfbfaddc9b00079467b5167d3"
+      "sha256": "cc8a66ff3cdf027dc0c174ed949de59b0fe685563dd5eb1032819372e924726b",
+      "size": 7010,
+      "normalized_sha256": "cc8a66ff3cdf027dc0c174ed949de59b0fe685563dd5eb1032819372e924726b"
     },
     "demo/README.md": {
       "role": "index",
