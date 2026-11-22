@@ -6,6 +6,9 @@ namespace Tests\Feature;
 
 use App\Models\Supplier;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionClass;
 use Tests\TestCase;
@@ -41,6 +44,7 @@ class HostingPanelApiTransportContractTest extends TestCase
         'request',
         'requestText',
         'requestWithMeta',
+        'requestWithin',
         'refreshJwt',
         'resolveSupplierRootUrl',
     ];
@@ -79,5 +83,38 @@ class HostingPanelApiTransportContractTest extends TestCase
         $bare = new Supplier;
         $bare->forceFill(['api_url' => 'https://example.com/']);
         $this->assertSame('https://example.com', $transport->resolveSupplierRootUrl($bare));
+    }
+
+    #[Test]
+    public function nat_page_transport_clamps_connection_and_total_timeout_to_the_remaining_budget(): void
+    {
+        config([
+            'idc.hosting_panel_api.connect_timeout' => 60,
+            'idc.hosting_panel_api.timeout' => 60,
+        ]);
+        $options = [];
+        Http::globalMiddleware(static function (callable $handler) use (&$options): callable {
+            return static function ($request, array $requestOptions) use ($handler, &$options) {
+                $options = $requestOptions;
+
+                return $handler($request, $requestOptions);
+            };
+        });
+        Http::fake(['nat.example.test/*' => Http::response(['status' => 200, 'data' => ['html' => '<section>NAT</section>']])]);
+
+        $supplier = new Supplier;
+        $supplier->forceFill(['api_url' => 'https://nat.example.test/panel']);
+        $html = (new HostingPanelApiTransport)->fetchCustomModulePageWithin(
+            $supplier, 77, 'nat_acl', 'fixture-token', new UpstreamRequestDeadline(500),
+        );
+
+        $this->assertSame('<section>NAT</section>', $html);
+        $this->assertGreaterThan(0, $options['timeout']);
+        $this->assertLessThanOrEqual(0.5, $options['timeout']);
+        $this->assertSame($options['timeout'], $options['connect_timeout']);
+        $this->assertFalse($options['allow_redirects']);
+        Http::assertSent(fn (Request $request) => $request->url() === 'https://nat.example.test/zjmf_api/provision/custom/content'
+            && $request->method() === 'POST'
+            && $request->toPsrRequest()->getHeaderLine('Authorization') === 'JWT fixture-token');
     }
 }

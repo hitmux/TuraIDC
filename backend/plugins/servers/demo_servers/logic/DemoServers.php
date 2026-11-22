@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleNetwork;
@@ -24,8 +25,9 @@ use App\Services\Upstream\Contracts\ProvidesStatusSync;
 use App\Services\Upstream\Contracts\ProvidesSupplierBalance;
 use App\Services\Upstream\Contracts\ProvidesSupplierFormSchema;
 use App\Services\Upstream\Contracts\UpstreamDriver;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 
-class DemoServers implements ProvidesBatchStatusSync, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesHostSuspension, ProvidesInvoiceRenewal, ProvidesOrderProvisioning, ProvidesProvisioning, ProvidesRenewal, ProvidesRenewalRecovery, ProvidesScheduledAuthRefresh, ProvidesStatusSync, ProvidesSupplierBalance, ProvidesSupplierFormSchema, UpstreamDriver
+class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModulePage, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesHostSuspension, ProvidesInvoiceRenewal, ProvidesOrderProvisioning, ProvidesProvisioning, ProvidesRenewal, ProvidesRenewalRecovery, ProvidesScheduledAuthRefresh, ProvidesStatusSync, ProvidesSupplierBalance, ProvidesSupplierFormSchema, UpstreamDriver
 {
     private const CAPABILITIES = [
         ProvidesBatchStatusSync::class,
@@ -504,6 +506,19 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesConsoleAccess, Pro
     public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, ?string $jwt = null): string
     {
         return '<div data-demo-module="'.htmlspecialchars($moduleKey, ENT_QUOTES, 'UTF-8').'">Demo module page</div>';
+    }
+
+    public function fetchCustomModulePageWithin(
+        Supplier $supplier,
+        int $hostId,
+        string $moduleKey,
+        string $jwt,
+        UpstreamRequestDeadline $deadline,
+        bool $fallback = false,
+    ): string {
+        return $fallback || $deadline->remainingMilliseconds() <= 0
+            ? ''
+            : $this->fetchCustomModulePage($supplier, $hostId, $moduleKey, $jwt);
     }
 
     public function submitCustomModuleAction(Supplier $supplier, string $endpoint, array $payload, ?string $jwt = null): array

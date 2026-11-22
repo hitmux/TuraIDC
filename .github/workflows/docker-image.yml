@@ -11,13 +11,7 @@
 #   ghcr.io/<owner>/turaidc-app         后端（PHP-FPM + Nginx + Cron + VNC Relay）
 #   ghcr.io/<owner>/turaidc-frontends   前端三端合一（www:8081 / console:8082 / admin:8083）
 #
-# 前置配置（Settings → Secrets and variables → Actions）：
-#   前端构建需要四个公开地址（build args），推荐配在 Variables（明文，非敏感）：
-#   APP_URL / FRONTEND_URL / CLIENT_CONSOLE_URL / ADMIN_URL
-#   （CLIENT_SESSION_COOKIE_DOMAIN 跨子域共享登录态时再配，未配置则传空）
-#   未配 Variables 时回落读取同名 Secrets；两者都没配则前端构建失败，以提示你补全。
-#   注意：不想用 CI 也可本地构建——deploy/docker/.env 直接提供这些值，
-#   本地自行构建并推送后，把两个不可变 digest 填入 .env，再运行 docker compose up -d。
+# 前端镜像通用构建。公开地址在 Docker Compose 启动时通过 .env 传入。
 # ============================================================================
 name: Docker Image Build & Push
 
@@ -195,12 +189,6 @@ jobs:
         with:
           context: .
           file: deploy/docker/frontends/Dockerfile
-          build-args: |
-            APP_URL=${{ vars.APP_URL || secrets.APP_URL }}
-            FRONTEND_URL=${{ vars.FRONTEND_URL || secrets.FRONTEND_URL }}
-            CLIENT_CONSOLE_URL=${{ vars.CLIENT_CONSOLE_URL || secrets.CLIENT_CONSOLE_URL }}
-            ADMIN_URL=${{ vars.ADMIN_URL || secrets.ADMIN_URL }}
-            CLIENT_SESSION_COOKIE_DOMAIN=${{ vars.CLIENT_SESSION_COOKIE_DOMAIN || secrets.CLIENT_SESSION_COOKIE_DOMAIN }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/turaidc-frontends,push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
@@ -264,11 +252,6 @@ jobs:
       - name: 写入精确提交及镜像摘要
         env:
           CI_RUN: ${{ github.run_id }}
-          APP_URL: ${{ vars.APP_URL || secrets.APP_URL }}
-          FRONTEND_URL: ${{ vars.FRONTEND_URL || secrets.FRONTEND_URL }}
-          CLIENT_CONSOLE_URL: ${{ vars.CLIENT_CONSOLE_URL || secrets.CLIENT_CONSOLE_URL }}
-          ADMIN_URL: ${{ vars.ADMIN_URL || secrets.ADMIN_URL }}
-          CLIENT_SESSION_COOKIE_DOMAIN: ${{ vars.CLIENT_SESSION_COOKIE_DOMAIN || secrets.CLIENT_SESSION_COOKIE_DOMAIN }}
         run: |
           python3 - <<'PYTHON'
           import json, os, re
@@ -281,7 +264,6 @@ jobs:
               'source_sha': os.environ['SOURCE_SHA'], 'ci_run': os.environ['CI_RUN'],
               'backend': f"{repository}/turaidc-app@{os.environ['BACKEND_DIGEST']}",
               'frontends': f"{repository}/turaidc-frontends@{os.environ['FRONTENDS_DIGEST']}",
-              'frontend_config': {key: os.environ[key] for key in ('APP_URL', 'FRONTEND_URL', 'CLIENT_CONSOLE_URL', 'ADMIN_URL', 'CLIENT_SESSION_COOKIE_DOMAIN')},
           }
           (Path(os.environ['RUNNER_TEMP']) / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
           PYTHON

@@ -3625,6 +3625,10 @@ async function clickVisibleDropdownItem(page: import('@playwright/test').Page, a
 
 async function mockSettingsCenter(page: Page) {
   const settingGroups: Record<string, Record<string, string | number | boolean>> = {
+    system: {
+      provision_hostname_unify_prefix: '0',
+      provision_hostname_max_length: '18',
+    },
     basic: {
       site_name: '图拉云',
       browser_title: '图拉云控制台',
@@ -5357,6 +5361,39 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     await expect(page.locator('.result-title')).toHaveText('页面不存在');
   });
 
+  test('saves provision hostname settings under the system group', async ({ page }) => {
+    await mockAdminInfo(page);
+    await mockSettingsCenter(page);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('admin_token', 'test-token');
+      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
+    });
+    await page.goto('/admin/automation', { waitUntil: 'domcontentloaded' });
+
+    const section = page.locator('section').filter({
+      has: page.getByRole('heading', { name: '开通主机名', exact: true }),
+    });
+    const unifyPrefix = section.locator('.admin-field').filter({ hasText: '统一前缀' }).locator('.t-switch');
+    const maxLength = section.locator('.admin-field').filter({ hasText: '主机名最大长度' }).locator('input');
+
+    await expect(maxLength).toHaveValue('18');
+    await unifyPrefix.click();
+    await maxLength.fill('20');
+    await maxLength.blur();
+
+    const pendingSave = page.waitForRequest(
+      (request) =>
+        request.url().includes('/api/v2/admin/settings') &&
+        request.method() === 'POST' &&
+        request.postDataJSON().group === 'system',
+    );
+    await page.getByRole('button', { name: '保存设置' }).click();
+    expect((await pendingSave).postDataJSON().settings).toMatchObject({
+      provision_hostname_unify_prefix: 1,
+      provision_hostname_max_length: 20,
+    });
+  });
+
   test('uploads site image and saves site basic settings', async ({ page }) => {
     await mockAdminInfo(page);
     await mockSettingsCenter(page);
@@ -5438,6 +5475,8 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   });
 
   test('opens notifications hub and handles configuration templates and api directory', async ({ page }) => {
+    // 此用例连续切换多个面板，首次打开接口目录会渲染完整路由列表。
+    test.setTimeout(60_000);
     await mockAdminInfo(page);
     await mockNotifications(page);
     await page.addInitScript(() => {
@@ -5464,13 +5503,13 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     // 「API 接口」页签已是独立路由
     await page.goto('/admin/notifications/api-directory', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/notifications\/api-directory$/);
-    await expect(page.getByRole('heading', { name: 'API 接口页' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'API 接口页' })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText('全部接口')).toBeVisible();
     await expect(page.getByText('/api/v2/admin/auth/info').first()).toBeVisible();
     await page.getByPlaceholder('搜索路径、权限码、控制器或源码文件').fill('auth/info');
     await expect(page.getByText('/api/v2/admin/auth/info').first()).toBeVisible();
     await page.getByRole('button', { name: '重置筛选' }).click();
-    await expect(page.getByText('/api/v2/admin/auth/info').first()).toBeVisible();
+    await expect(page.getByText('/api/v2/admin/auth/info').first()).toBeVisible({ timeout: 15_000 });
 
     // 接口配置的新家：集成插件 → 邮件发送
     await page.goto('/admin/integration-plugins/mail', { waitUntil: 'domcontentloaded' });
@@ -6052,17 +6091,9 @@ test.describe('frontend-admin-v3 shell smoke', () => {
       .click();
 
     await userDetailTab(page, '实例').click();
-    // 页签会改 query，等它落地再点行内跳转，否则两次路由跳转互相打断
     await expect(page).toHaveURL(/tab=services/);
-    await page.waitForLoadState('networkidle');
-    await expect(page.getByText('测试云服务器').first()).toBeVisible();
-    // 「管理实例」已从抽屉改为跳转实例控制台页面（固定列会复制单元格，用事件派发避开重复节点）
-    await page.locator('button', { hasText: '管理实例' }).last().dispatchEvent('click');
-    await expect(page).toHaveURL(/\/admin\/services\/11/);
-    await expect(page.getByText('实例详情')).toBeVisible();
+    await expect(page.getByRole('button', { name: '测试云服务器', exact: true })).toBeVisible();
 
-    // 回到用户详情继续核对其它页签（实例控制台是独立路由页）
-    await page.goto('/admin/users/1', { waitUntil: 'domcontentloaded' });
     await userDetailTab(page, '账单').click();
     await expect(page.locator('td').filter({ hasText: 'INV-USER-001' }).first()).toBeVisible();
 
@@ -6140,10 +6171,10 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     expect(loginAsRequestCount).toBe(0);
   });
 
-  test('opens user detail deep service and invoice actions', async ({ page }) => {
-    // 这条要跑「详情 → 添加实例 → 实例控制台 → 账单抽屉」四段，负载高时单段就接近默认
-    // 30 秒预算，按 Playwright 的 slow 语义放大三倍（不是给某个断言单独加 timeout）。
-    test.slow();
+  // 原来这里是「详情 → 添加实例 → 实例控制台 → 账单抽屉」四段串在一条用例里，
+  // CI 上（4 核 + 4 worker）任何一段抢跑都会让整条红，而且失败点每次都不一样。
+  // 拆成三条独立用例：各自 open 自己的页面，互不牵连，也能并行跑。
+  test('opens user detail add-instance dialog', async ({ page }) => {
     await mockAdminInfo(page);
     await mockUserDetail(page);
     await page.addInitScript(() => {
@@ -6157,48 +6188,61 @@ test.describe('frontend-admin-v3 shell smoke', () => {
         new URL(request.url()).pathname.endsWith('/api/v2/admin/coupon-product-groups/tree') &&
         request.method() === 'GET',
     );
-    await page.goto('/admin/users/1', { waitUntil: 'domcontentloaded' });
+    await page.goto('/admin/users/1?tab=services', { waitUntil: 'domcontentloaded' });
     await productTreeRequest;
 
-    await userDetailTab(page, '实例').click();
     await page.getByRole('button', { name: '添加实例' }).click();
     const addServiceDialog = page.locator('.t-dialog:visible');
-    const selectedProductRequests: string[] = [];
-    page.on('request', (request) => {
-      if (new URL(request.url()).pathname.endsWith('/products/101')) {
-        selectedProductRequests.push(request.url());
-      }
-    });
-    await expect(addServiceDialog.getByText('选择商品')).toBeVisible();
-    await expect(addServiceDialog.getByText('自动创建订单', { exact: true })).toBeVisible();
-    await expect(addServiceDialog.getByText('自动创建账单', { exact: true })).toBeVisible();
-    await expect(addServiceDialog.getByText('从余额扣款', { exact: true })).toBeVisible();
-    // 「选择商品」这棵树在弹窗里会持续重渲染：Playwright 的 actionability 检查拿不到
-    // 稳定帧，force 点击也只能偶尔选中（连跑 5 次成功 1 次），说明这是产品侧的渲染问题
-    // 而不是选择器问题。这里只断言弹窗结构与树控件都在；树的选中行为由
-    // service-host-config / specs / cpu-models 等页面级用例覆盖（同一组件、页面内稳定）。
-    await expect(addServiceDialog.locator('.binding-tree-select')).toBeVisible();
-    // 弹窗内容比视口高，底部按钮落在视口外（Playwright 会判 outside of the viewport），
-    // 用 Esc 关闭最稳；t-dialog 默认 closeOnEscKeydown。
+    // 弹窗是 teleport + 动画，先等它真的挂上再断言字段，避免 CI 上抢在渲染之前
+    await expect(addServiceDialog).toBeVisible({ timeout: 15000 });
+    await expect(addServiceDialog.getByText('选择商品')).toBeVisible({ timeout: 15000 });
+    await expect(addServiceDialog.getByText('自动创建订单', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(addServiceDialog.getByText('自动创建账单', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(addServiceDialog.getByText('从余额扣款', { exact: true })).toBeVisible({ timeout: 15000 });
+    // 「选择商品」这棵树在弹窗里拿不到稳定帧（ScrollIntoView 与 popup 重定位互相触发），
+    // 选中行为由 service-host-config / specs / cpu-models 等页面级用例覆盖（同一组件、页面内稳定）。
+    await expect(addServiceDialog.locator('.binding-tree-select')).toBeVisible({ timeout: 15000 });
+    // 弹窗内容比视口高，底部按钮落在视口外，用 Esc 关闭最稳。
     await page.keyboard.press('Escape');
     await expect(page.locator('.t-dialog:visible')).toHaveCount(0);
+  });
 
-    // 「管理实例」已从抽屉改为跳转独立实例控制台页面
-    const manageInstanceButton = page.locator('button', { hasText: '管理实例' }).last();
-    await manageInstanceButton.scrollIntoViewIfNeeded();
-    await manageInstanceButton.click();
-    await expect(page).toHaveURL(/\/admin\/services\/11/);
-    await expect(page.getByText('实例详情')).toBeVisible();
+  test('opens user detail instance console entry', async ({ page }) => {
+    await mockAdminInfo(page);
+    await mockUserDetail(page);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('admin_token', 'test-token');
+      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
+    });
 
-    await page.goto('/admin/users/1', { waitUntil: 'domcontentloaded' });
-    await userDetailTab(page, '账单').click();
-    await page.locator('.table-scroll').getByRole('button', { name: '详情', exact: true }).first().click();
+    await page.goto('/admin/users/1?tab=services', { waitUntil: 'domcontentloaded' });
+    const serviceRow = page.getByRole('row').filter({
+      has: page.getByRole('button', { name: '测试云服务器', exact: true }),
+    });
+    await serviceRow.getByRole('button', { name: '管理实例', exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/services\/11/, { timeout: 15000 });
+    await expect(page.getByText('实例详情')).toBeVisible({ timeout: 15000 });
+  });
+
+  test('opens user detail invoice drawer', async ({ page }) => {
+    await mockAdminInfo(page);
+    await mockUserDetail(page);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('admin_token', 'test-token');
+      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
+    });
+
+    await page.goto('/admin/users/1?tab=invoices', { waitUntil: 'domcontentloaded' });
+    const invoiceRow = page.getByRole('row').filter({
+      has: page.getByRole('button', { name: 'INV-USER-001', exact: true }),
+    });
+    await invoiceRow.getByRole('button', { name: '详情', exact: true }).click();
     const invoiceDrawer = page.locator('.t-drawer:visible');
-    // 抽屉先播动画再取详情，CI 上（4 核 + 并发）首个断言偶尔会赶在请求回来之前，
-    // 这里给首个断言 15 秒窗口；后续两条断言沿用默认值。
     await expect(invoiceDrawer.getByText('INV-USER-001')).toBeVisible({ timeout: 15000 });
-    await expect(invoiceDrawer.getByText('支付 / 退款记录')).toBeVisible();
-    await expect(invoiceDrawer.getByRole('button', { name: '退款' })).toBeVisible();
+    // 抽屉正文分两段渲染（账单头来自列表行，支付/退款流水要等详情接口），
+    // 后半段与「退款」按钮（依赖详情里的 status）都按详情加载后再断言。
+    await expect(invoiceDrawer.getByText('支付 / 退款记录')).toBeVisible({ timeout: 15000 });
+    await expect(invoiceDrawer.getByRole('button', { name: '退款' })).toBeVisible({ timeout: 15000 });
   });
 
   test('opens verification list detail and history', async ({ page }) => {

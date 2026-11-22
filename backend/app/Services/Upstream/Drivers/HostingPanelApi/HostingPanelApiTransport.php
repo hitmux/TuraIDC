@@ -6,6 +6,7 @@ namespace App\Services\Upstream\Drivers\HostingPanelApi;
 
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
+use App\Services\Upstream\Contracts\ProvidesBoundedCustomModulePage;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleNetwork;
@@ -21,6 +22,7 @@ use App\Services\Upstream\Drivers\HostingPanelApi\Concerns\HandlesApiConfigOptio
 use App\Services\Upstream\Drivers\HostingPanelApi\Concerns\HandlesCatalogNormalization;
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\Support\CloudConfigTemplate;
+use App\Services\Upstream\Support\UpstreamRequestDeadline;
 use App\Services\Upstream\Support\WebSessionCookieParser;
 use App\Support\OutboundEndpointPolicy;
 use App\Support\PublicIpPolicy;
@@ -34,7 +36,7 @@ use Illuminate\Support\Facades\Log;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
-class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesHostSuspension, ProvidesProvisioning, ProvidesRenewal, ProvidesScheduledAuthRefresh, ProvidesStatusSync, ProvidesSupplierBalance
+class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, ProvidesConsoleAccess, ProvidesConsoleCatalog, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesHostSuspension, ProvidesProvisioning, ProvidesRenewal, ProvidesScheduledAuthRefresh, ProvidesStatusSync, ProvidesSupplierBalance
 {
     use HandlesApiConfigOptions, HandlesCatalogNormalization;
 
@@ -752,6 +754,51 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
     }
 
     /**
+     * cURL 的总超时涵盖连接和完整响应，避免流读超时随每次收到数据而重新计时。
+     */
+    public function requestWithin(
+        Supplier $supplier,
+        string $method,
+        string $uri,
+        string $jwt,
+        UpstreamRequestDeadline $deadline,
+        array $payload = [],
+        array $headers = [],
+        array $query = [],
+    ): Response {
+        throw_if(trim($jwt) === '', new BusinessException('上游会话不可用', 50000));
+        throw_if(! extension_loaded('curl'), new BusinessException('限时上游请求需要 cURL 扩展', 50000));
+
+        $url = $this->buildUrl(trim((string) $supplier->getAttribute('api_url')), $uri, $query, $deadline);
+        $resolve = $this->curlResolveForUrl($url, $deadline);
+        $remaining = $deadline->remainingMilliseconds() / 1000;
+        throw_if($remaining <= 0, new BusinessException('上游请求超时', 50000));
+
+        $options = $this->buildHttpClientOptions();
+        $options['timeout'] = min($remaining, $this->serviceConfig['timeout']);
+        $options['connect_timeout'] = min($remaining, $this->serviceConfig['connect_timeout']);
+        $options['proxy'] = '';
+        if ($resolve !== []) {
+            $options['curl'] = [CURLOPT_RESOLVE => $resolve];
+        }
+
+        $requestHeaders = $this->buildHeaders($jwt, $headers);
+        if (! $this->hasUserAgentHeader($requestHeaders)) {
+            $requestHeaders[] = 'User-Agent: '.$this->serviceConfig['user_agent'];
+        }
+
+        $response = Http::withHeaders($this->buildHeaderMap($requestHeaders))
+            ->withOptions($options)
+            ->send($method, $url, ['body' => $this->buildRequestBody($method, $payload)]);
+
+        if ($this->shouldForgetJwtCacheForResponse($response->status(), $response->json(), $jwt)) {
+            $this->forgetJwtCache($supplier);
+        }
+
+        return $response;
+    }
+
+    /**
      * 发送主机面板接口请求，并返回响应头等元信息。
      *
      * @return array{response: array, headers: array<int, string>, http_code: int, content_type: string}
@@ -1103,7 +1150,7 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
     }
 
     /** @return list<string> */
-    private function curlResolveForUrl(string $url): array
+    private function curlResolveForUrl(string $url, ?UpstreamRequestDeadline $deadline = null): array
     {
         $parts = parse_url(trim($url));
         if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
@@ -1117,7 +1164,7 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             return [];
         }
 
-        $addresses = $this->resolveHostAddresses($host);
+        $addresses = $this->resolveHostAddresses($host, $deadline);
         foreach ($addresses as $address) {
             if (! PublicIpPolicy::allows($address)) {
                 throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
@@ -1260,6 +1307,36 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
         return trim((string) ($response['data']['html'] ?? ''));
     }
 
+    public function fetchCustomModulePageWithin(
+        Supplier $supplier,
+        int $hostId,
+        string $moduleKey,
+        string $jwt,
+        UpstreamRequestDeadline $deadline,
+        bool $fallback = false,
+    ): string {
+        if ($fallback) {
+            $response = $this->requestWithin($supplier, 'GET', "/v1/hosts/{$hostId}/module/custom", $jwt, $deadline, query: ['key' => $moduleKey]);
+
+            return $response->successful() ? $response->body() : '';
+        }
+
+        $response = $this->requestWithin(
+            $supplier,
+            'POST',
+            $this->resolveSupplierRootUrl($supplier).'/zjmf_api/provision/custom/content',
+            $jwt,
+            $deadline,
+            ['id' => $hostId, 'key' => $moduleKey, 'api_url' => '', 'now_jwt' => $jwt],
+            ['Content-Type: application/x-www-form-urlencoded'],
+        );
+        $html = $response->json('data.html');
+
+        return $response->successful() && (int) $response->json('status') === 200 && is_string($html)
+            ? trim($html)
+            : '';
+    }
+
     /**
      * 把下游提交的面板动作表单转发给上游（魔方财务 POST /provision/custom/{hostId}）。
      */
@@ -1308,9 +1385,9 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
         ];
     }
 
-    private function buildUrl(string $baseUrl, string $uri, array $query = []): string
+    private function buildUrl(string $baseUrl, string $uri, array $query = [], ?UpstreamRequestDeadline $deadline = null): string
     {
-        $this->assertTrustedBaseUrl($baseUrl);
+        $this->assertTrustedBaseUrl($baseUrl, $deadline);
 
         $baseUrl = rtrim($baseUrl, '/');
         $uri = trim($uri);
@@ -1385,7 +1462,7 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
         return $normalizedUri;
     }
 
-    private function assertTrustedBaseUrl(string $baseUrl): void
+    private function assertTrustedBaseUrl(string $baseUrl, ?UpstreamRequestDeadline $deadline = null): void
     {
         $parsed = parse_url(trim($baseUrl));
         if (! is_array($parsed)) {
@@ -1420,14 +1497,14 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             return;
         }
 
-        foreach ($this->resolveHostAddresses($host) as $ipAddress) {
+        foreach ($this->resolveHostAddresses($host, $deadline) as $ipAddress) {
             if (! PublicIpPolicy::allows($ipAddress)) {
                 throw new BusinessException('供应商接口地址禁止解析到内网或保留地址', 42200);
             }
         }
     }
 
-    private function resolveHostAddresses(string $host): array
+    private function resolveHostAddresses(string $host, ?UpstreamRequestDeadline $deadline = null): array
     {
         if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
             return [$host];
@@ -1444,7 +1521,15 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
             return $cached;
         }
 
-        $addresses = $this->lookupHostAddresses($host);
+        if ($deadline === null) {
+            $addresses = $this->lookupHostAddresses($host);
+        } else {
+            $timeout = min($deadline->remainingMilliseconds() / 1000, $this->serviceConfig['dns_resolver_timeout']);
+            throw_if($timeout <= 0, new BusinessException('上游 DNS 解析超时', 50000));
+            // 子进程失败时直接返回错误，避免同步系统解析突破剩余预算。
+            $addresses = $this->resolveDnsInProcess($host, $timeout);
+            throw_if($addresses === [], new BusinessException('无法解析供应商接口域名', 42200));
+        }
         Cache::put($cacheKey, $addresses, now()->addSeconds(self::DNS_CACHE_TTL_SECONDS));
 
         return $addresses;
@@ -1519,6 +1604,12 @@ class HostingPanelApiTransport implements ProvidesConsoleAccess, ProvidesConsole
      */
     protected function runDnsLookupProcess(string $host, int $timeoutSeconds): array
     {
+        return $this->resolveDnsInProcess($host, max($timeoutSeconds, 1));
+    }
+
+    /** @return list<string> */
+    private function resolveDnsInProcess(string $host, float $timeoutSeconds): array
+    {
         $phpBinary = trim((string) PHP_BINARY);
         if ($phpBinary === '') {
             return [];
@@ -1557,7 +1648,7 @@ echo json_encode(array_values(array_unique($addresses)));
 PHP;
 
         $process = new Process([$phpBinary, '-r', $script, $host]);
-        $process->setTimeout(max($timeoutSeconds, 1));
+        $process->setTimeout($timeoutSeconds);
         $process->run();
 
         if (! $process->isSuccessful()) {

@@ -436,6 +436,12 @@
       "review_by": "2026-12-09"
     },
     {
+      "path": "internal/execution-plans/active/docker-frontend-runtime-config-2026-11-21.md",
+      "status": "active",
+      "summary": "Docker 前端地址启动配置、共享镜像与发布验收。",
+      "reviewAfter": "2027-02-21"
+    },
+    {
       "path": "internal/execution-plans/active/expert-review-remediation-2026-08-12.md",
       "status": "active",
       "summary": "专家团审查结论中的换绑安全、密码策略、履约锁、升级锁、共享状态常量、回调 URL 与文档索引修复。",
@@ -452,6 +458,12 @@
       "status": "active",
       "summary": "开放 API v2 实施计划：api_keys 表、open 网关中间件、Open 控制器与三端配置管理界面。",
       "review_by": "2026-09-30"
+    },
+    {
+      "path": "internal/execution-plans/active/pr3-checkout-nat-regressions-2026-11-21.md",
+      "status": "active",
+      "summary": "修复有效规格范围校验及 NAT 探测预算与去重。",
+      "review_by": "2026-12-21"
     },
     {
       "path": "internal/execution-plans/active/product-cart-display-mode-and-description-2026-10-15.md",
@@ -518,6 +530,11 @@
       "status": "active",
       "summary": "工单上游转发事件日志、管理端状态展示与自动转发未触发原因排查。",
       "review_by": "2026-12-13"
+    },
+    {
+      "path": "internal/execution-plans/active/upstream-fixes-2026-11-21.md",
+      "status": "active",
+      "summary": "同步并验证控制台、开通主机名、计费、商品配置和 E2E 修复。"
     },
     {
       "path": "internal/execution-plans/active/zjmf-upstream-integration-2026-09-15.md",

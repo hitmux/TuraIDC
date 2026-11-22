@@ -43,6 +43,7 @@
                     theme="normal"
                     :min="field.min"
                     :max="field.max"
+                    :decimal-places="field.decimalPlaces"
                     :placeholder="field.placeholder"
                     @update:model-value="(value: unknown) => (form[field.key] = value as FieldNumberValue)"
                   />
@@ -699,6 +700,7 @@ interface SettingField {
   options?: FieldOption[];
   min?: number;
   max?: number;
+  decimalPlaces?: number;
   rows?: number;
   wide?: boolean;
   required?: boolean;
@@ -1039,6 +1041,16 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             help: t('settings.index.rewardRateHint'),
           },
           {
+            key: 'cookie_ttl_days',
+            label: t('settings.index.referralCookieTtl'),
+            type: 'number',
+            default: 30,
+            min: 0,
+            max: 365,
+            decimalPlaces: 0,
+            help: t('settings.index.referralCookieTtlHint'),
+          },
+          {
             key: 'reward_freeze_days',
             label: t('settings.index.rewardFreezeDays'),
             type: 'number',
@@ -1304,6 +1316,78 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             max: 720,
             wide: true,
             help: t('settings.index.balanceAlertHint'),
+          },
+        ],
+      },
+      {
+        // 开通主机名规则落在 system 组，但它的作用域是「自动开通」，所以挂在自动化页：
+        // 单独开一页会让「改主机名」和「开通行为」分处两个菜单，排查开通问题时来回跳。
+        key: 'provision_hostname',
+        title: t('settings.index.provisionHostname'),
+        description: t('settings.index.provisionHostnameDesc'),
+        fields: [
+          {
+            key: 'provision_hostname_enforce',
+            label: t('settings.index.provisionHostnameEnforce'),
+            type: 'switch',
+            default: false,
+            group: 'system',
+            help: t('settings.index.provisionHostnameEnforceHint'),
+          },
+          {
+            key: 'provision_hostname_unify_prefix',
+            label: t('settings.index.provisionHostnameUnify'),
+            type: 'switch',
+            default: false,
+            group: 'system',
+            help: t('settings.index.provisionHostnameUnifyHint'),
+          },
+          {
+            key: 'provision_hostname_prefix',
+            label: t('settings.index.provisionHostnamePrefix'),
+            type: 'input',
+            default: 'srv',
+            maxlength: 10,
+            group: 'system',
+            placeholder: 'srv',
+            help: t('settings.index.provisionHostnamePrefixHint'),
+            pattern: /^[a-z]{1,10}$/i,
+            patternMessage: t('settings.index.provisionHostnamePrefixPattern'),
+          },
+          {
+            key: 'provision_hostname_max_length',
+            label: t('settings.index.provisionHostnameMaxLength'),
+            type: 'number',
+            default: 16,
+            min: 4,
+            max: 63,
+            group: 'system',
+            help: t('settings.index.provisionHostnameMaxLengthHint'),
+          },
+          {
+            key: 'provision_hostname_length',
+            label: t('settings.index.provisionHostnameLength'),
+            type: 'number',
+            default: 12,
+            min: 4,
+            max: 63,
+            group: 'system',
+            help: t('settings.index.provisionHostnameLengthHint'),
+          },
+          {
+            key: 'provision_hostname_charsets',
+            label: t('settings.index.provisionHostnameCharsets'),
+            type: 'select',
+            default: 'number',
+            group: 'system',
+            options: [
+              { label: t('settings.index.charsetNumber'), value: 'number' },
+              { label: t('settings.index.charsetLowercase'), value: 'lowercase' },
+              { label: t('settings.index.charsetNumberLowercase'), value: 'number,lowercase' },
+              { label: t('settings.index.charsetNumberUppercase'), value: 'number,uppercase' },
+              { label: t('settings.index.charsetAll'), value: 'number,uppercase,lowercase' },
+            ],
+            help: t('settings.index.provisionHostnameCharsetsHint'),
           },
         ],
       },

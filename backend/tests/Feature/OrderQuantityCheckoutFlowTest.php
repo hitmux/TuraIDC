@@ -24,8 +24,10 @@ use App\Services\ProductCatalog\ProductCatalogService;
 use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Referral\ReferralService;
+use App\Services\Site\SiteProductQuoteService;
 use App\Services\System\OperationLogService;
 use Laravel\Sanctum\Sanctum;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class OrderQuantityCheckoutFlowTest extends TestCase
@@ -236,6 +238,89 @@ class OrderQuantityCheckoutFlowTest extends TestCase
         $this->assertSame('通用NAT', (string) $invoice->product_spec_snapshot);
         $this->assertSame('通用NAT', (string) $invoice->order?->product_spec_snapshot);
         $this->assertStringNotContainsString('-2vcpu', (string) $invoice->product_spec_snapshot);
+    }
+
+    #[DataProvider('rangeOptionShapes')]
+    public function test_range_quantity_matches_quote_checkout_snapshots_and_upstream_mapping(array $shape): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::query()->create([
+            'email' => "invoice-range-{$suffix}@example.com",
+            'password' => 'secret123',
+            'phone' => '138'.str_pad((string) random_int(0, 99999999), 8, '0', STR_PAD_LEFT),
+            'status' => 1,
+            'is_verified' => 1,
+            'verification_status' => 2,
+        ]);
+        $product = Product::query()->create([
+            'name' => '区间计费商品',
+            'product_type' => 'server',
+            'pricing' => ['monthly' => '5.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [$shape + [
+                'id' => 3101,
+                'field' => 'bw',
+                'name' => '带宽',
+                'qty_minimum' => 0,
+                'qty_maximum' => 100,
+                'qty_stage' => 10,
+                'sub' => [['id' => 3102, 'option_name_first' => '50', 'qty_minimum' => 50, 'qty_maximum' => 100, 'pricing' => ['monthly' => '1.50']]],
+            ]],
+            'purchase_requires' => [],
+            'stock' => 10,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+        $quoteService = app(SiteProductQuoteService::class);
+        $checkout = app(CheckoutService::class);
+
+        foreach ([20, 101] as $outOfRange) {
+            try {
+                $quoteService->quoteForUser($product, ['billing_cycle' => 'monthly', 'config' => ['bw' => $outOfRange]], $user);
+                $this->fail('范围外的数量不得签发报价');
+            } catch (BusinessException $exception) {
+                $this->assertStringContainsString('超出可选范围', $exception->getMessage());
+            }
+        }
+
+        $quote = $quoteService->quoteForUser($product, ['billing_cycle' => 'monthly', 'config' => ['bw' => 50]], $user);
+        $this->assertSame('1.50', $quote['config_amount']);
+        $this->assertSame('9.00', $checkout->quote($product, 'monthly', ['bw' => 100])['config_amount']);
+
+        $orderData = [
+            'product_id' => (int) $product->id,
+            'billing_cycle' => 'monthly',
+            'quote_token' => $quote['quote_token'],
+        ];
+        try {
+            $checkout->create($user->id, $orderData + ['config' => ['bw' => 20]], ['idempotency_key' => "range-invalid-{$suffix}"]);
+            $this->fail('范围外的数量不得建单');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('超出可选范围', $exception->getMessage());
+        }
+        $this->assertDatabaseMissing('invoices', ['user_id' => (int) $user->id]);
+        $this->assertDatabaseMissing('orders', ['user_id' => (int) $user->id]);
+        $this->assertSame(10, (int) $product->refresh()->stock);
+
+        $invoice = $checkout->create($user->id, $orderData + ['config' => ['bw' => 50]], ['idempotency_key' => "range-valid-{$suffix}"]);
+        $invoice->refresh()->load('order');
+
+        $this->assertSame('6.50', (string) $invoice->amount);
+        $this->assertSame(50, $invoice->config_snapshot['bw']);
+        $this->assertSame('1.50', $invoice->config_pricing_snapshot['config_amount']);
+        $this->assertSame('50', $invoice->config_pricing_snapshot['items'][0]['value']);
+        $this->assertSame(50, $invoice->order?->config_snapshot['bw']);
+
+        $map = new \ReflectionMethod(ProvisionService::class, 'buildUpstreamConfigOptionMap');
+        $this->assertSame([3101 => 50], $map->invoke(app(ProvisionService::class), $product, $invoice->order?->config_snapshot));
+    }
+
+    public static function rangeOptionShapes(): array
+    {
+        return [
+            '标准数量类型' => [['option_type' => 11]],
+            '显式区间模式' => [['option_type' => 0, 'option_mode' => 'range']],
+        ];
     }
 
     public function test_quote_token_and_fingerprint_include_quantity(): void

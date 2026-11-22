@@ -15,11 +15,11 @@ class EntryAssets(HTMLParser):
 
         # 外层反代移除公开子路径，Nginx 的各端口均从自己的 dist 根目录提供资源。
         match = re.fullmatch(
-            r'(?:/[A-Za-z0-9_-]+)*(/assets/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9._-]+\.js)',
+            r'(?:\./|/(?:[A-Za-z0-9_-]+/)*)(assets/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9._-]+\.js)',
             attributes.get('src') or '',
         )
         if match:
-            self.paths.append(match[1])
+            self.paths.append('/' + match[1])
 
 
 if __name__ == '__main__':

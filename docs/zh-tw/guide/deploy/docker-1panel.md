@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/docker-1panel.md
-sourceHash: 09b456bd29bd7933f92db9aa39f2a5f56e98e9ebc84ca3e267dd2150c74baa16
+sourceHash: e76ee2228e874819e340ac9ff915009571f4960df68fd9f2d8276ba2d6620595
 generated: zh-tw
 ---
 
@@ -58,7 +58,7 @@ vim .env
 
 | 配置項                                                             | 必填 | 說明                                                                                                                                                                                                      |
 | ------------------------------------------------------------------ | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | 是   | 四個公開地址，互不相同、同一協議、無路徑；`https://api.example.com` 形式                                                                                                                                  |
+| `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | 是   | 容器啟動時讀取的公開地址。四個地址協議一致，三個前端地址互不相同，如 `https://api.example.com`。子路徑部署由反代剝離公開路徑字首。                                                                        |
 | `CLIENT_SESSION_COOKIE_DOMAIN`                                     | 否   | 官網/控制台跨子域共享登入態時填父域如 `.example.com`；單域留空                                                                                                                                            |
 | `REGISTRY` / `IMAGE_NAMESPACE`                                     | 否   | 映象倉庫與名稱空間。                                                                                                                                                                                      |
 | `BACKEND_IMAGE_DIGEST` / `FRONTENDS_IMAGE_DIGEST`                  | 是   | 從同一份成功釋出清單複製兩個 `sha256:<64 位十六进制>` 摘要；Compose 按 digest 拉取，不接受僅有 tag。                                                                                                      |
@@ -91,7 +91,7 @@ docker compose pull app
 docker compose run --rm --no-deps --entrypoint php app -r 'echo "base64:", base64_encode(random_bytes(32)), PHP_EOL;'
 ```
 
-釋出清單由同一提交的完整 CI 與雙映象構建成功後生成，記錄原始碼 SHA、CI run、兩個 digest 與前端構建地址。部署前執行 `./verify-config.sh`，確認摘要可拉取，保留上一版清單，再執行 `docker compose pull && docker compose up -d`。
+釋出清單由同一提交的完整 CI 與雙映象構建成功後生成，記錄原始碼 SHA、CI run、兩個映象 digest。部署前執行 `./verify-config.sh`，確認摘要可拉取，保留上一版清單，再執行 `docker compose pull && docker compose up -d`。
 
 ### 3.1 已有資料庫或舊版本升級
 
@@ -120,21 +120,11 @@ ghcr.io/<owner>/turaidc-app
 ghcr.io/<owner>/turaidc-frontends
 ```
 
-### 4.1 首次使用需要配置
+### 4.1 站點地址與映象拉取
 
-1. 倉庫 **Settings → Secrets and variables → Actions → New repository secret**，新增：
+工作流構建可以重複部署的映象。請在部署機的 `deploy/docker/.env` 填寫四個公開地址，前端容器啟動時讀取。官網與控制台跨子域共享登入態時，將共同父域填入 `CLIENT_SESSION_COOKIE_DOMAIN`。
 
-   | Secret                         | 示例                          | 說明                                           |
-   | ------------------------------ | ----------------------------- | ---------------------------------------------- |
-   | `APP_URL`                      | `https://api.example.com`     | 必填，前端構建注入 API 地址                    |
-   | `FRONTEND_URL`                 | `https://www.example.com`     | 必填                                           |
-   | `CLIENT_CONSOLE_URL`           | `https://console.example.com` | 必填                                           |
-   | `ADMIN_URL`                    | `https://admin.example.com`   | 必填                                           |
-   | `CLIENT_SESSION_COOKIE_DOMAIN` | `.example.com`                | 選填，跨子域共享登入態時配置；不配置則構建傳空 |
-
-   四個公開地址未配置時前端構建會直接失敗（`build_frontends.mjs` 校驗），這是有意的，提醒你補全。
-
-2. 首次推送後，開啟 GitHub → 頭像 → Your packages（或倉庫右側 Packages），把 2 個 `turaidc-*` 包設為 **public**，伺服器才能匿名拉取；私有包需要在伺服器 `docker login ghcr.io`。
+首次推送後，按映象的交付物件設定 GHCR 包可見性。私有映象需要在部署機通過 `docker login ghcr.io` 登入後拉取。
 
 ### 4.2 切換映象倉庫（如騰訊雲 TCR / 阿里雲 ACR）
 
@@ -406,7 +396,6 @@ docker compose restart app               # 重启后端
 
 ### 11.4 CI 構建失敗
 
-- 檢查倉庫 Actions secrets 是否配齊四個公開地址（失敗資訊裡會提示"必須是 HTTP(S) 根地址"或缺失）
 - 檢查 `ghcr.io` 登入：首次構建需 GITHUB_TOKEN 具備 `packages: write`（workflow 已宣告 permissions）
 
 ### 11.5 頁面重新整理 404
@@ -423,13 +412,13 @@ app 容器 `TZ=Asia/Shanghai` 已在編排中設定；MySQL 通過 `--default-ti
 
 ### 11.8 改了 .env 不生效
 
-容器啟動時由 entrypoint 重新生成 `backend/.env` 並 `config:cache`，因此修改 `deploy/docker/.env` 後必須重啟容器：
+修改 `deploy/docker/.env` 中的公開地址後，重建前後端容器以讀取新配置。
 
 ```bash
-docker compose up -d --force-recreate app
+docker compose up -d --force-recreate app frontends
 ```
 
-四個公開地址變更需要重新構建/拉取前端映象（前端是構建期注入）。
+後端啟動時重新整理配置快取，前端啟動時生成入口頁和 VNC 配置。
 
 ### 11.9 VNC 控制台連不上
 

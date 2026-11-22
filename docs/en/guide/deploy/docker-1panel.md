@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/docker-1panel.md
-sourceHash: 09b456bd29bd7933f92db9aa39f2a5f56e98e9ebc84ca3e267dd2150c74baa16
+sourceHash: e76ee2228e874819e340ac9ff915009571f4960df68fd9f2d8276ba2d6620595
 translatedAt: 2026-10-26
 ---
 
@@ -57,7 +57,7 @@ vim .env
 
 | Config option                                                      | Required | Description                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | Yes      | The four public addresses: distinct from each other, same protocol, no path; in the form `https://api.example.com`                                                                                                                                                                                                                                                  |
+| `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`    | Yes      | Public URLs read at container startup. Use the same scheme and distinct URLs for the three frontends, e.g. `https://api.example.com`. The reverse proxy must strip any public path prefix.                                                                                                                                                                          |
 | `CLIENT_SESSION_COOKIE_DOMAIN`                                     | No       | Fill in the parent domain such as `.example.com` when the site and console share login state across subdomains; leave empty for a single domain                                                                                                                                                                                                                     |
 | `REGISTRY` / `IMAGE_NAMESPACE`                                     | No       | Image registry and owner namespace.                                                                                                                                                                                                                                                                                                                                 |
 | `BACKEND_IMAGE_DIGEST` / `FRONTENDS_IMAGE_DIGEST`                  | Yes      | Copy both `sha256:<64 hex>` digests from the same successful release manifest. Compose pulls images by digest; tags alone are not accepted.                                                                                                                                                                                                                         |
@@ -90,7 +90,7 @@ docker compose pull app
 docker compose run --rm --no-deps --entrypoint php app -r 'echo "base64:", base64_encode(random_bytes(32)), PHP_EOL;'
 ```
 
-The release manifest is generated only after the exact source commit passes the full CI and both image builds. It records the source SHA, CI run, both digests and frontend build addresses. Run `./verify-config.sh`, verify that both images can be pulled, retain the previous manifest, then run `docker compose pull && docker compose up -d`.
+The release manifest is generated only after the exact source commit passes the full CI and both image builds. It records the source SHA, CI run, both image digests. Run `./verify-config.sh`, verify that both images can be pulled, retain the previous manifest, then run `docker compose pull && docker compose up -d`.
 
 ### 3.1 Existing databases and upgrades
 
@@ -119,21 +119,11 @@ ghcr.io/<owner>/turaidc-app
 ghcr.io/<owner>/turaidc-frontends
 ```
 
-### 4.1 Configuration required on first use
+### 4.1 Site URLs and registry access
 
-1. In the repository, go to **Settings → Secrets and variables → Actions → New repository secret** and add:
+The workflow builds reusable images. Fill in the four public URLs in `deploy/docker/.env` on the deployment host. The frontend container reads them when it starts. Set `CLIENT_SESSION_COOKIE_DOMAIN` to the shared parent domain when the website and console share login state across subdomains.
 
-   | Secret                         | Example                       | Description                                                                                            |
-   | ------------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------ |
-   | `APP_URL`                      | `https://api.example.com`     | Required, injected as the API address during the frontend build                                        |
-   | `FRONTEND_URL`                 | `https://www.example.com`     | Required                                                                                               |
-   | `CLIENT_CONSOLE_URL`           | `https://console.example.com` | Required                                                                                               |
-   | `ADMIN_URL`                    | `https://admin.example.com`   | Required                                                                                               |
-   | `CLIENT_SESSION_COOKIE_DOMAIN` | `.example.com`                | Optional, set when sharing login state across subdomains; the build passes an empty value when not set |
-
-   When the four public addresses are not configured, the frontend build fails outright (`build_frontends.mjs` validation); this is intentional, to remind you to fill them in.
-
-2. After the first push, open GitHub → avatar → Your packages (or Packages on the right side of the repository) and set the 2 `turaidc-*` packages to **public**, so the server can pull them anonymously; private packages require `docker login ghcr.io` on the server.
+After the first push, choose the GHCR package visibility for the intended audience. Private images require `docker login ghcr.io` on the deployment host.
 
 ### 4.2 Switching the image registry (e.g. Tencent Cloud TCR / Alibaba Cloud ACR)
 
@@ -405,7 +395,6 @@ Confirm that `install_db.py` completed on the first startup with an empty databa
 
 ### 11.4 CI build fails
 
-- Check whether the repository Actions secrets have all four public addresses configured (the failure message mentions "must be an HTTP(S) root address" or reports them as missing)
 - Check the `ghcr.io` login: the first build requires GITHUB_TOKEN to have `packages: write` (the workflow already declares permissions)
 
 ### 11.5 Page refresh returns 404
@@ -422,13 +411,13 @@ The defaults are `client_max_body_size 100m`, `upload_max_filesize=100M`, `post_
 
 ### 11.8 Changes to .env do not take effect
 
-The entrypoint regenerates `backend/.env` and runs `config:cache` at container startup, so after modifying `deploy/docker/.env` you must restart the container:
+Recreate the app and frontend containers after changing the public URLs in `deploy/docker/.env`:
 
 ```bash
-docker compose up -d --force-recreate app
+docker compose up -d --force-recreate app frontends
 ```
 
-Changes to the four public addresses require rebuilding/pulling the frontend image (the frontends are injected at build time).
+The backend refreshes its configuration cache and the frontend generates the entry pages and VNC configuration from the environment when the containers start.
 
 ### 11.9 VNC console cannot connect
 

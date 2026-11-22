@@ -8,12 +8,20 @@ use App\Models\SystemSetting;
 use App\Models\ThirdProductGroup;
 use App\Support\AutomationScheduleExpression;
 use App\Support\ContentPublishedCacheVersion;
+use App\Support\ProductProvisionHostname;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 
 class SettingService
 {
     /** 账户策略（实名 / 手机号 / 邮箱是否强制）所用设置分组 */
     public const ACCOUNT_POLICY_GROUP = 'account';
+
+    public const REFERRAL_COOKIE_TTL_KEY = 'cookie_ttl_days';
+
+    public const DEFAULT_REFERRAL_COOKIE_TTL_DAYS = 30;
+
+    public const MAX_REFERRAL_COOKIE_TTL_DAYS = 365;
 
     private const FIXED_RENEW_NOTICE_DAYS = [7, 3, 1];
 
@@ -113,6 +121,17 @@ class SettingService
             'require_phone' => $this->getBool(self::ACCOUNT_POLICY_GROUP, 'require_phone', $defaults['require_phone']),
             'require_email' => $this->getBool(self::ACCOUNT_POLICY_GROUP, 'require_email', $defaults['require_email']),
         ];
+    }
+
+    public function getReferralCookieTtlDays(): int
+    {
+        return $this->getInt(
+            'referral',
+            self::REFERRAL_COOKIE_TTL_KEY,
+            self::DEFAULT_REFERRAL_COOKIE_TTL_DAYS,
+            0,
+            self::MAX_REFERRAL_COOKIE_TTL_DAYS,
+        );
     }
 
     public static function defaultAutomationConfig(): array
@@ -255,19 +274,37 @@ class SettingService
     public function getProvisionHostnameConfig(): array
     {
         $enforce = $this->getBool('system', 'provision_hostname_enforce', false);
+        $unifyPrefix = $this->getBool('system', 'provision_hostname_unify_prefix', false);
         $prefix = $this->sanitizeHostnamePrefix(
             $this->getString('system', 'provision_hostname_prefix', 'srv')
         );
         $charsets = $this->parseProvisionHostnameCharsets(
             $this->getString('system', 'provision_hostname_charsets', 'number')
         );
-        $length = $this->getInt('system', 'provision_hostname_length', 12, 4, 200);
+        $length = $this->getInt(
+            'system',
+            'provision_hostname_length',
+            12,
+            ProductProvisionHostname::MIN_LENGTH,
+            ProductProvisionHostname::MAX_LENGTH_CEILING
+        );
+        $maxLength = $this->getInt(
+            'system',
+            'provision_hostname_max_length',
+            ProductProvisionHostname::DEFAULT_MAX_LENGTH,
+            ProductProvisionHostname::MIN_LENGTH,
+            ProductProvisionHostname::MAX_LENGTH_CEILING
+        );
         $prefix = $prefix !== '' ? $prefix : 'srv';
 
         return [
             'enforce' => $enforce,
+            'unify_prefix' => $unifyPrefix,
             'prefix' => $prefix,
-            'length' => max($length, mb_strlen($prefix)),
+            // 生成长度不得超过硬上限：这两项都可由商家在后台改，但长度必须让位给上限，
+            // 否则「MySQL 用户名 16 位」这条约束会被配置值自身绕过。
+            'length' => min(max($length, mb_strlen($prefix)), $maxLength),
+            'max_length' => $maxLength,
             'charsets' => $charsets,
             'pool' => $this->buildProvisionHostnamePool($charsets),
         ];
@@ -554,13 +591,23 @@ class SettingService
     private function getGroupFallbackSettings(string $group): array
     {
         return match ($group) {
-            'system' => [],
+            // 开通主机名这几个键必须始终回显默认值：管理端只有在列表里拿到 key 才会渲染输入框，
+            // 老库没有这两条新配置时，界面会整段消失，商家以为功能不存在。
+            'system' => [
+                'provision_hostname_enforce' => '0',
+                'provision_hostname_unify_prefix' => '0',
+                'provision_hostname_prefix' => 'srv',
+                'provision_hostname_charsets' => 'number',
+                'provision_hostname_length' => '12',
+                'provision_hostname_max_length' => (string) ProductProvisionHostname::DEFAULT_MAX_LENGTH,
+            ],
             'log_archive' => self::defaultLogArchiveConfig(),
             // 账户策略三个开关始终回显（默认关闭），管理端不必等有人保存过一次才看得到开关
             self::ACCOUNT_POLICY_GROUP => array_map(
                 fn (bool $enabled): string => $enabled ? '1' : '0',
                 self::defaultAccountPolicyConfig()
             ),
+            'referral' => [self::REFERRAL_COOKIE_TTL_KEY => (string) self::DEFAULT_REFERRAL_COOKIE_TTL_DAYS],
             'traffic_package' => [
                 'traffic_package_enabled' => '1',
                 'traffic_package_display_threshold_percent' => '0',
@@ -654,9 +701,31 @@ class SettingService
 
         $this->validateAutomationScheduleSettings($group, $settings);
         $this->validateLogArchiveSettings($group, $settings);
+        $this->validateReferralCookieTtl($group, $settings);
         $settings = $this->prepareAccountPolicySettings($group, $settings);
 
         return $settings;
+    }
+
+    private function validateReferralCookieTtl(string $group, array $settings): void
+    {
+        if (strcasecmp($group, 'referral') !== 0) {
+            return;
+        }
+
+        foreach ($settings as $key => $value) {
+            if (strcasecmp(rtrim((string) $key), self::REFERRAL_COOKIE_TTL_KEY) !== 0) {
+                continue;
+            }
+            $days = is_int($value) || is_string($value)
+                ? filter_var($value, FILTER_VALIDATE_INT, [
+                    'options' => ['min_range' => 0, 'max_range' => self::MAX_REFERRAL_COOKIE_TTL_DAYS],
+                ])
+                : false;
+            if ($group !== 'referral' || $key !== self::REFERRAL_COOKIE_TTL_KEY || $days === false) {
+                throw ValidationException::withMessages([self::REFERRAL_COOKIE_TTL_KEY => '邀请码 Cookie 有效期配置无效']);
+            }
+        }
     }
 
     /**

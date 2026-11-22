@@ -64,6 +64,7 @@ class V2SiteHomeApiTest extends TestCase
             'product_detail_spec_compare',
             'product_page_layout',
             'product_page_max_width',
+            'referral_cookie_ttl_days',
         ], array_keys($response->json('data')));
         $this->assertNoSensitiveKeys($response->json());
         $this->assertLessThan(50 * 1024, strlen((string) $response->getContent()));

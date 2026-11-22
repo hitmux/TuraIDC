@@ -2,7 +2,7 @@
 # ============================================================================
 # TuraIDC 前端镜像：一个构建阶段产出三个 dist，一个 nginx 三端口运行时
 # 构建上下文 = 仓库根目录（compose 中 context: ../..）
-# 构建时通过 ARG 注入四个公开地址，供 backend/scripts/build_frontends.mjs 使用
+# 容器启动时通过环境变量配置公开地址，同一镜像可用于不同部署。
 # 运行时容器内监听 8081(www) / 8082(console) / 8083(admin)，按端口区分三端
 # ============================================================================
 
@@ -15,18 +15,7 @@ ENV HUSKY=0
 # corepack 在非 TTY 下载包管理器时不再等待确认
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
-ARG APP_URL
-ARG FRONTEND_URL
-ARG CLIENT_CONSOLE_URL
-ARG ADMIN_URL
-ARG CLIENT_SESSION_COOKIE_DOMAIN
-
 WORKDIR /app
-
-# 生成 build_frontends.mjs 读取的 backend/.env（仅四个公开地址，不含任何密钥）
-RUN mkdir -p backend \
-  && printf 'APP_URL=%s\nFRONTEND_URL=%s\nCLIENT_CONSOLE_URL=%s\nADMIN_URL=%s\nCLIENT_SESSION_COOKIE_DOMAIN=%s\n' \
-     "$APP_URL" "$FRONTEND_URL" "$CLIENT_CONSOLE_URL" "$ADMIN_URL" "$CLIENT_SESSION_COOKIE_DOMAIN" > backend/.env
 
 # 先拷贝清单文件并安装依赖（源码变更不重复安装，加速重建）
 # pnpm 工作区：lockfile 校验要求 pnpm-workspace.yaml 声明的全部成员清单都在场，
@@ -66,10 +55,10 @@ COPY frontend-user-v3-www ./frontend-user-v3-www
 COPY frontend-user-v4-console ./frontend-user-v4-console
 
 # 统一构建三个前端（产物分别在各自 dist/，互不写入 backend/public）
-RUN pnpm --config.verify-deps-before-run=false run build:frontends
+RUN node backend/scripts/build_frontends.mjs --docker
 
 # ---------- 运行时：三端合一（三端口） ----------
-FROM nginx:1.27-alpine@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
+FROM docker.io/library/nginx:1.27-alpine@sha256:62223d644fa234c3a1cc785ee14242ec47a77364226f1c811d2f669f96dc2ac8
 
 # 三个 dist 分别放置，nginx 按端口路由
 COPY --from=builder /app/frontend-user-v3-www/dist     /usr/share/nginx/html/www
@@ -77,13 +66,18 @@ COPY --from=builder /app/frontend-user-v4-console/dist /usr/share/nginx/html/con
 COPY --from=builder /app/frontend-admin-v3/dist        /usr/share/nginx/html/admin
 
 COPY deploy/docker/frontends/nginx-default.conf /etc/nginx/templates/default.conf.template
+COPY --chmod=755 deploy/docker/frontends/40-runtime-config.sh /docker-entrypoint.d/40-runtime-config.sh
 
 # 官方入口把容器网络的 DNS 写入模板，仅替换这一个变量，保留 Nginx 请求变量。
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
     NGINX_ENVSUBST_FILTER=^NGINX_LOCAL_RESOLVERS$
 
 # Nginx 三个监听端口均高于 1024，运行时降权到无特权 nginx 用户。
-RUN mkdir -p /var/cache/nginx /var/log/nginx /tmp/nginx-client-body /tmp/nginx-proxy \
+RUN mkdir -p /etc/turaidc/frontends \
+  && for site in www console admin; do \
+    mv "/usr/share/nginx/html/$site/index.html" "/etc/turaidc/frontends/$site.html"; \
+  done \
+  && mkdir -p /var/cache/nginx /var/log/nginx /tmp/nginx-client-body /tmp/nginx-proxy \
   && rm -f /etc/nginx/conf.d/default.conf \
   && sed -ri 's#^[[:space:]]*pid[[:space:]]+[^;]+;#pid /tmp/nginx.pid;#' /etc/nginx/nginx.conf \
   && sed -ri 's#^[[:space:]]*error_log[[:space:]]+[^;]+;#error_log /dev/stderr warn;#' /etc/nginx/nginx.conf \

@@ -1,4 +1,7 @@
-import { expect, test, type Page, type Route, type WebSocketRoute } from '@playwright/test';
+import { Buffer } from 'node:buffer';
+
+import type { Page, Route, WebSocketRoute } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 const launchToken = '1'.repeat(48);
 const freshToken = '2'.repeat(48);

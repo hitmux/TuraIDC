@@ -60,11 +60,16 @@ function readEnvFile(filePath) {
 }
 
 function parseArguments(argv) {
-  const options = { dryRun: false, target: 'all', printEnv: false };
+  const options = { dryRun: false, target: 'all', printEnv: false, docker: false };
   const rest = [];
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
+    if (argument === '--docker') {
+      options.docker = true;
+      continue;
+    }
+
     if (argument === '--dry-run') {
       options.dryRun = true;
       continue;
@@ -157,7 +162,16 @@ function runNpm(args, env) {
 
 const options = parseArguments(process.argv.slice(2));
 const backendEnv = readEnvFile(backendEnvPath);
-const value = (key) => String(process.env[key] || backendEnv[key] || '').trim();
+// 地址占位符仅用于生成 Docker 入口页模板，站点地址由容器启动时传入。
+const dockerTemplateUrls = {
+  APP_URL: 'http://turaidc-api.invalid',
+  FRONTEND_URL: 'http://turaidc-www.invalid',
+  CLIENT_CONSOLE_URL: 'http://turaidc-console.invalid',
+  ADMIN_URL: 'http://turaidc-admin.invalid',
+};
+const value = (key) => options.docker
+  ? dockerTemplateUrls[key] ?? ''
+  : String(process.env[key] || backendEnv[key] || '').trim();
 
 const apiUrl = normalizePublicUrl('APP_URL', value('APP_URL'));
 const websiteUrl = normalizePublicUrl('FRONTEND_URL', value('FRONTEND_URL'));
@@ -236,14 +250,20 @@ for (const [name, application] of selectedApplications) {
     ...baseBuildEnvironment,
     VITE_BASE_URL: appBase,
     [application.assetVariable]: appBase,
+    TURAIDC_DOCKER_FRONTENDS: options.docker ? '1' : '',
   };
+
+  const buildArguments = ['--filter', application.workspace, 'run', 'build'];
+  if (options.docker) {
+    buildArguments.unshift('--config.verify-deps-before-run=false');
+  }
 
   console.log(`构建 ${name} (${application.workspace})，base=${appBase} ...`);
   try {
-    await runNpm(['--filter', application.workspace, 'run', 'build'], buildEnvironment);
+    await runNpm(buildArguments, buildEnvironment);
   } catch (error) {
     console.warn(`构建 ${name} 首次失败，重试一次：${error instanceof Error ? error.message : error}`);
-    await runNpm(['--filter', application.workspace, 'run', 'build'], buildEnvironment);
+    await runNpm(buildArguments, buildEnvironment);
   }
 }
 
