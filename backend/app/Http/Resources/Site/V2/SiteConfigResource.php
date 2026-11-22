@@ -41,6 +41,7 @@ class SiteConfigResource extends JsonResource
         'product_detail_spec_compare',
         'product_page_layout',
         'product_page_max_width',
+        'referral_cookie_ttl_days',
     ];
 
     /**

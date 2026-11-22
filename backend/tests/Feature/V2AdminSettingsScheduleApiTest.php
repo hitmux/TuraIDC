@@ -7,14 +7,49 @@ namespace Tests\Feature;
 use App\Models\AdminUser;
 use App\Models\Role;
 use App\Models\Setting;
+use App\Models\SystemSetting;
 use App\Services\Automation\ScheduleTaskService;
 use App\Support\AdminPermissions;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Mockery\MockInterface;
 use Tests\TestCase;
 
 class V2AdminSettingsScheduleApiTest extends TestCase
 {
+    public function test_referral_cookie_lifetime_is_validated_saved_and_public(): void
+    {
+        DB::beginTransaction();
+        try {
+            SystemSetting::query()->where('group_key', 'referral')->where('item_key', 'cookie_ttl_days')->delete();
+            Setting::forgetCachedGroup('referral');
+            $this->getJson('/api/v2/site/config')->assertJsonPath('data.referral_cookie_ttl_days', '30');
+            Sanctum::actingAs($this->createAdmin([AdminPermissions::SETTINGS_MANAGE, AdminPermissions::SETTINGS_VIEW]));
+
+            $settings = ['group' => 'referral', 'settings' => ['cookie_ttl_days' => 17, 'enabled' => false]];
+            $this->postJson('/api/v2/admin/settings', $settings)->assertOk();
+            $this->assertSame('0', (string) Setting::getValue('referral', 'enabled'));
+            $this->getJson('/api/v2/site/config')->assertJsonPath('data.referral_cookie_ttl_days', '17');
+
+            foreach ([-1, 366, 1.5, null, true] as $invalid) {
+                $settings['settings']['cookie_ttl_days'] = $invalid;
+                $this->postJson('/api/v2/admin/settings', $settings)->assertUnprocessable();
+            }
+
+            $this->postJson('/api/v2/admin/settings', ['group' => 'REFERRAL', 'settings' => ['cookie_ttl_days' => 99]])
+                ->assertUnprocessable();
+            $this->postJson('/api/v2/admin/settings', ['group' => 'referral', 'settings' => ['COOKIE_TTL_DAYS' => 99]])
+                ->assertUnprocessable();
+            $this->getJson('/api/v2/site/config')->assertJsonPath('data.referral_cookie_ttl_days', '17');
+            $settings['settings']['cookie_ttl_days'] = 0;
+            $this->postJson('/api/v2/admin/settings', $settings)->assertOk();
+            $this->getJson('/api/v2/site/config')->assertJsonPath('data.referral_cookie_ttl_days', '0');
+        } finally {
+            DB::rollBack();
+            Setting::forgetCachedGroup('referral');
+        }
+    }
+
     public function test_settings_update_uses_manage_permission_and_compact_action_response(): void
     {
         Setting::setValue('system', 'provision_hostname_prefix', 'v2old');

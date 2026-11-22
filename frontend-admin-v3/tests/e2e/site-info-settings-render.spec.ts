@@ -23,6 +23,7 @@ async function seedAdminSession(page: Page) {
 
 /** 接管 /api/v2/admin，只回 auth/info 与 settings 两类必需响应。 */
 async function mockAdminApi(page: Page) {
+  await page.route('**/api/v2/site/config**', (route) => route.fulfill({ json: { code: 0, data: {} } }));
   await page.route('**/api/v2/admin/**', async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     const reply = (data: unknown) =>
@@ -47,6 +48,37 @@ async function mockAdminApi(page: Page) {
     return reply({ list: [], total: 0, page: 1, page_size: 20 });
   });
 }
+
+test('推广管理可以读取并保存邀请码 Cookie 有效期', async ({ page }) => {
+  await seedAdminSession(page);
+  await mockAdminApi(page);
+  await page.route('**/api/v2/admin/settings**', async (route) => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      return route.fulfill({ json: { code: 0, data: {} } });
+    }
+    if (new URL(request.url()).searchParams.get('group') === 'referral') {
+      return route.fulfill({
+        json: { code: 0, data: { list: [{ key: 'cookie_ttl_days', value: '30' }], total: 1 } },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto('/admin/referral-settings', { waitUntil: 'domcontentloaded' });
+  const field = page.locator('.admin-field').filter({ hasText: '邀请码 Cookie 有效期（天）' });
+  const input = field.locator('input');
+  await expect(input).toHaveValue('30');
+  await input.fill('18');
+  await input.blur();
+  const saveRequest = page.waitForRequest((request) => {
+    if (request.method() !== 'POST' || !new URL(request.url()).pathname.endsWith('/api/v2/admin/settings'))
+      return false;
+    return request.postDataJSON()?.group === 'referral';
+  });
+  await page.getByRole('button', { name: '保存设置' }).click();
+  expect((await saveRequest).postDataJSON()).toMatchObject({ settings: { cookie_ttl_days: 18 } });
+});
 
 test('站点设置页分段渲染且无未捕获错误', async ({ page }) => {
   const pageErrors: string[] = [];

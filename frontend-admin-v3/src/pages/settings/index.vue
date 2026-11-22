@@ -43,6 +43,7 @@
                     theme="normal"
                     :min="field.min"
                     :max="field.max"
+                    :decimal-places="field.decimalPlaces"
                     :placeholder="field.placeholder"
                     @update:model-value="(value: unknown) => (form[field.key] = value as FieldNumberValue)"
                   />
@@ -699,6 +700,7 @@ interface SettingField {
   options?: FieldOption[];
   min?: number;
   max?: number;
+  decimalPlaces?: number;
   rows?: number;
   wide?: boolean;
   required?: boolean;
@@ -1037,6 +1039,16 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             min: 0,
             max: 100,
             help: t('settings.index.rewardRateHint'),
+          },
+          {
+            key: 'cookie_ttl_days',
+            label: t('settings.index.referralCookieTtl'),
+            type: 'number',
+            default: 30,
+            min: 0,
+            max: 365,
+            decimalPlaces: 0,
+            help: t('settings.index.referralCookieTtlHint'),
           },
           {
             key: 'reward_freeze_days',

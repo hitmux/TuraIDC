@@ -3584,6 +3584,8 @@
       "rewardRate": "預設獎勵比例（%）",
       "rewardRateHint": "推薦人沒有對應到會員等級時按此比例計算，有等級時用等級自帶比例；獎勵 = 訂單金額 × 比例。",
       "rewardFreezeDays": "獎勵凍結天數",
+      "referralCookieTtl": "邀請碼 Cookie 有效期限（天）",
+      "referralCookieTtlHint": "適用於之後開啟的邀請連結。設為 0 天時，邀請碼僅供目前這次瀏覽使用。",
       "rewardFreezeDaysHint": "獎勵先進入凍結餘額，滿該天數後才可提現，用於涵蓋退款與爭議期。",
       "withdrawMin": "最低提現金額（元）",
       "withdrawMinHint": "使用者單筆提現不得低於該金額。",

@@ -3581,6 +3581,8 @@
       "sectionReferral": "推荐返利",
       "referralEnabled": "启用推荐返利",
       "referralEnabledHint": "关闭后不再给新订单发放推荐奖励，已发放的奖励不受影响。",
+      "referralCookieTtl": "邀请码 Cookie 有效期（天）",
+      "referralCookieTtlHint": "适用于之后打开的邀请链接。设为 0 天时，仅在当前访问使用邀请码。",
       "rewardRate": "默认奖励比例（%）",
       "rewardRateHint": "推荐人没有命中会员等级时按此比例计算，有等级时用等级自带比例；奖励 = 订单金额 × 比例。",
       "rewardFreezeDays": "奖励冻结天数",
