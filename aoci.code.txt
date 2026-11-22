@@ -8,7 +8,7 @@
 .gitattributes[FG4T]: F:声明 Git 检出换行及媒体、归档和数据库文件的处理方式 | R:code:.editorconfig | A:- | S:Windows 脚本使用 CRLF，SQL 禁用文本差异显示
 .gitignore[FG5S]: F:过滤本地环境、依赖、测试产物、Laravel 运行数据及数据库备份 | R:code:.dockerignore | A:- | S:性能审计自动产物路径锚定在指定前端目录，保留人工审计结论文档
 .prettierignore[XQ3T]: F:跳过两种繁体文档镜像及 VitePress 生成目录的格式化 | R:code:docs/README.md | A:- | S:繁体格式由生成器控制，手工格式化会导致重生成差异
-AGENTS.md[SG7T]: F:为维护者和自动化代理提供仓库规则、任务入口、验证矩阵、交付边界与 AOCI 导航 | R:code:docs/internal/governance/WORKING_RULES.md,code:docs/README.md,code:SECURITY.md | A:- | S:详细工程规则由领域文档、工具合同和运行代码测试决定，根文件只保留导航与项目级约束
+AGENTS.md[SG7T]: F:为维护者和自动化代理提供仓库规则、任务入口、验证矩阵、交付边界与 AOCI 导航 | R:code:docs/internal/governance/WORKING_RULES.md,code:docs/README.md,code:SECURITY.md | A:- | S:工程规则以领域文档、运行代码、测试和当前工具合同为准
 Bug.md[SQ4S]: F:汇总安全整改回归评审的判定、证据状态和待验收事项 | R:code:Plan.md | A:- | S:-
 CLA.md[SG4M]: F:记录个人和组织贡献者的授权、签署方式及双许可相关约定 | R:code:LICENSE,code:LICENSE-COMMERCIAL.md | A:- | S:-
 CLAUDE.md[SG3T]: F:将 Claude Code 的项目规则统一指向 AGENTS.md | R:code:AGENTS.md | A:- | S:-
@@ -17,8 +17,8 @@ CONTEXT.md[SB5T]: F:定义商品三级分组、商品归属和业务类型的领
 LICENSE[SG4L]: F:提供 GNU Affero General Public License v3 的正式条款文本 | R:code:README.md,code:LICENSE-COMMERCIAL.md | A:- | S:-
 LICENSE-COMMERCIAL.md[SG4S]: F:记录商业授权草案的范围、计价、排除项与终止条件 | R:code:LICENSE,code:CLA.md | A:- | S:正文列有发布前需处理的法务复核事项
 Plan.md[SQ5S]: F:分批安排安全整改回归修复并记录验收、进度和决策 | R:code:Bug.md | A:- | S:-
-README.md[SG6L]: F:介绍 TuraIDC 能力、智简魔方兼容、架构、开发启动和容器部署方式 | R:code:docs/README.md,code:LICENSE,code:LICENSE-COMMERCIAL.md | A:- | S:-
-SECURITY.md[SS6T]: F:规定受支持版本、安全问题私下披露、同仓修复 PR 和维护者响应流程 | R:code:.github/SECURITY.md,code:AGENTS.md | A:- | S:修复分支默认向主仓库 main 开同仓 PR；补丁仅发给授权审阅者，修复前不得公开技术细节
+README.md[SG6L]: F:介绍 TuraIDC 能力、智简魔方兼容、架构、开发启动、容器部署和许可 | R:code:docs/README.md,code:LICENSE,code:LICENSE-COMMERCIAL.md | A:- | S:对外服务的二次开发仍受 AGPL 约束，闭源商用需取得商业授权
+SECURITY.md[SS6T]: F:规定受支持版本、安全问题私下披露、同仓修复 PR、发布和安全港 | R:code:.github/SECURITY.md,code:AGENTS.md | A:- | S:安全修复只能从主仓任务分支向 main 提交同仓 PR，禁止 fork 跨仓提交或直接推送目标分支
 codex-security-strategy.md[SS4T]: F:规定 TuraIDC 授权防御性安全审计的范围、角色分工、证据报告、修复验证与 Codex Security 工作流 | R:code:SECURITY.md,code:AGENTS.md | A:- | S:默认只读离线审计，真实目标、真实凭据、公开未修复细节和武器化利用均禁止
 edgeone.json[SV7T]: F:定義文檔站安裝、檢查、構建指令和輸出目錄 | R:code:backend/scripts/check_docs.mjs | A:- | S:文檔檢查先於建構，產物位於docs-web dist
 eslint.config.js[SQ7T]: F:配置根級ESLint flat config供lint-staged及各語言解析器使用 | R:code:package.json | A:- | S:根設定不替代子包lint，排除生成物和快取
@@ -31,7 +31,7 @@ tsconfig.base.json[FC5T]: F:声明仓库TypeScript项目继承的公共编译器
 CODE_OF_CONDUCT.md[SG3T]: F:约定贡献者社区的行为标准、适用范围与执行责任 | R:code:CODE_OF_CONDUCT.md | A:- | S:-
 CONTRIBUTING.md[SG4T]: F:说明贡献者开发环境、提交前校验、同仓 PR 与 CLA 签署要求 | R:code:CLA.md,code:.github/SECURITY.md | A:- | S:-
 PULL_REQUEST_TEMPLATE.md[SQ3T]: F:要求 PR 描述改动类型、自检项目和测试情况 | R:code:.github/CONTRIBUTING.md | A:- | S:-
-SECURITY.md[SS4T]: F:说明 GitHub 侧受支持版本、私下报告渠道及漏洞修复发布流程 | R:code:SECURITY.md | A:- | S:-
+SECURITY.md[SS4T]: F:说明 GitHub 安全版本支持、同仓漏洞修复 PR 与披露纪律 | R:code:SECURITY.md | A:- | S:PR、测试夹具与日志禁止包含凭据和生产数据
 
 ===/<repository>/.github/ISSUE_TEMPLATE/===
 bug_report.md[SQ3T]: F:收集普通缺陷的现象、复现过程、预期和环境信息，并自动加 bug 标签 | R:code:.github/ISSUE_TEMPLATE/config.yml | A:- | S:-
@@ -39,8 +39,8 @@ config.yml[FS4T]: F:关闭空白 Issue 并将安全漏洞报告引导到私有 A
 feature_request.md[SU3T]: F:收集功能请求所要解决的问题、建议方案和备选思路 | R:code:.github/ISSUE_TEMPLATE/config.yml | A:- | S:-
 
 ===/<repository>/.github/workflows/===
-ci.yml[OQ7M]: F:运行 Laravel 质量和回归检查、前端构建与浏览器测试以及官网静态输出验证 | R:code:.github/workflows/docker-image.yml,code:backend/app/Console/Commands/AuditAdminRoutesCommand.php | A:CI 工作流，支持 workflow_call 和手动触发 | S:后端功能测试准备真实兼容的测试数据库与迁移，前端镜像构建上下文在前端作业先行检查
-docker-image.yml[OV7M]: F:按变更范围构建后端与前端镜像、运行隔离验收并发布 GHCR 镜像 | R:code:.github/workflows/ci.yml,code:.dockerignore | A:Docker Image Build & Push 工作流 | S:先按摘要推送候选镜像，验收拉取同一提交的镜像；发布标签只绑定通过验收的原始摘要
+ci.yml[OQ7M]: F:在推送、PR、标签和手动触发时运行后端质量检查、前端构建、浏览器测试及官网验证 | R:code:.github/workflows/docker-image.yml,code:backend/app/Console/Commands/AuditAdminRoutesCommand.php | A:CI 工作流 | S:PR与推送任务默认只读仓库，需写包权限的发布任务单独声明
+docker-image.yml[OV7M]: F:按变更范围构建并验收后端与前端镜像，向 GHCR 发布通过验证的摘要 | R:code:.github/workflows/ci.yml,code:.dockerignore | A:Docker Image Build & Push 工作流 | S:发布标签只绑定验收通过的原始镜像摘要
 
 ===/<repository>/.husky/===
 commit-msg[XQ3T]: F:在 Git 提交流程中让 commitlint 校验提交消息文件 | R:code:.commitlintrc.json | A:Git commit-msg 钩子 | S:-
@@ -919,6 +919,7 @@ ServiceConsoleSyncJob.php[AW5S]: F:异步拉取服务上游主机、运行时和
 SyncInvoiceCouponUsageJob.php[AW5T]: F:按账单异步同步优惠券占用并在任务失败后执行一次补偿同步 | R:code:backend/app/Services/Finance/CouponService.php | A:__construct,middleware,handle,failed | S:与已支付账单优惠券同步共用互斥键，账单删除时跳过补偿
 SyncPaidInvoiceCouponUsageJob.php[AW5T]: F:异步同步已支付账单的优惠券占用 | R:code:backend/app/Services/Finance/PaymentService.php | A:__construct,middleware,handle,failed | S:与SyncInvoiceCouponUsageJob共用账单互斥键，避免同账单并发同步
 SyncSupplierBalanceJob.php[AW5T]: F:在供应商开通后异步刷新上游余额并记录来源与订单关联 | R:code:backend/app/Services/Supplier/SupplierBalanceService.php | A:__construct,middleware,uniqueId,handle,failed | S:唯一键按供应商ID，刷新保留source与order_id以追溯具体余额消耗
+RefreshNatCapabilityJob.php[OW4T]: F:异步刷新服务 NAT 能力探测并提供唯一排队任务 | R:code:backend/app/Services/ClientServiceConsole/ServiceConsoleAreaService.php | A:handle,uniqueId | S:队列任务超时20秒且按服务、供应商和主机组合唯一
 
 ===/<repository>/backend/app/Listeners/===
 HeartbeatTaskTimedOutListener.php[MW5T]: F:收敛心跳任务超时后的运行状态并安排重试或终态失败 | R:code:backend/app/Services/Automation/Heartbeat/ScheduleTaskRunRepository.php | A:__construct,handle,resolveCommand | S:仅反序列化RunHeartbeatTaskJob及RunScheduleTaskJob白名单类型，并按尝试次数标记retrying或failed
@@ -1108,12 +1109,12 @@ ClientActionV2Service.php[AU6M]: F:编排客户端账单、订单、通知、服
 
 ===/<repository>/backend/app/Services/ClientServiceConsole/===
 ClientServiceConsoleService.php[AU7L]: F:作为客户端服务控制台门面协调服务详情、远程操作、监控、VNC、网络、安全组、快照和ISO能力 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:getDetailForUser,getRemoteStatusPatchForUser,getConsoleCapabilitiesForUser,powerActionForUser,getNatForwardingsForUser,getSnapshotsForUser | S:公开详情清理连接敏感字段；includeSensitiveConnection为false时清空密码并撤销has_password
-ServiceConsoleAreaService.php[IN7L]: F:管理服务控制台能力探测、短时iframe票据、上游面板代理、动作回发和资源地址改写 | R:code:backend/app/Services/ClientServiceConsole/ClientServiceConsoleService.php | A:capabilitiesForUser,areaTicketForUser,areaContentForTicket,submitAreaActionForTicket,areaAssetForTicket | S:区域票据短时缓存并绑定服务；代理HTML前清理URL、脚本、事件处理器和凭据，能力探测失败降级为不支持
+ServiceConsoleAreaService.php[IN7L]: F:管理服务控制台能力探测、区域票据、上游面板代理、动作回发、资源改写及 NAT 能力刷新 | R:code:backend/app/Services/ClientServiceConsole/ClientServiceConsoleService.php,code:backend/app/Jobs/RefreshNatCapabilityJob.php,code:backend/app/Services/ClientServiceConsole/NatModulePageReader.php | A:capabilitiesForUser,areaTicketForUser,areaContentForTicket,submitAreaActionForTicket,areaAssetForTicket,refreshNatCapability | S:区域票据短时绑定服务；代理HTML前清理URL、脚本、事件处理器和凭据，NAT探测失败降级为不支持
 ServiceConsoleAssetService.php[IN5L]: F:安全代理供应商控制台静态资源，校验路径与上游地址、缓存响应并改写CSS相对引用 | R:code:backend/app/Services/ClientServiceConsole/ServiceConsoleAreaService.php | A:fetch | S:拒绝协议主机上级路径和内网解析，限制跳转、响应大小及内容类型
 ServiceDetailService.php[AU5L]: F:提供客户服务配置、详情、远程状态、操作日志、备注更新及上游同步基础能力 | R:code:backend/app/Services/ClientServiceConsole/ClientServiceConsoleService.php | A:getServiceConfigForUser,getDetailForUser,getBaseDetailForUser,getRemoteStatusPatchForUser,getOperationLogsForUser,updateRemarkForUser | S:服务查询校验用户所有权；详情响应缓存30秒，远程快照缓存120秒
 ServiceHostConfigService.php[AU4S]: F:校验管理员实例规格白名单与范围并调用上游变更配置、同步详情和记录审计 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:changeConfigForService | S:仅允许字段白名单和值范围，空值剔除且至少提交一项
 ServiceIsoService.php[AU4M]: F:读取客户实例ISO面板并执行镜像挂载、卸载及启动项设置 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:getIsoPanelForUser,mountIsoForUser,unmountIsoForUser,setBootOrderForUser | S:启动项仅允许disk或cdrom，挂载结果提示需重启后生效
-ServiceNatService.php[AU5L]: F:读取并维护客户实例NAT端口转发，兼容上游原生规则API与HTML模块通道 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:getNatForwardingsForUser,createNatForwardingForUser,deleteNatForwardingForUser,resolveNatAclContext | S:客户端响应隐藏上游动作地址；NAT上下文缓存120秒
+ServiceNatService.php[AU5L]: F:读取并维护客户实例 NAT 端口转发，兼容上游原生规则 API 与 HTML 模块通道 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php,code:backend/app/Services/ClientServiceConsole/NatModulePageReader.php | A:getNatForwardingsForUser,createNatForwardingForUser,deleteNatForwardingForUser,resolveNatAclContext | S:客户端响应隐藏上游动作地址；NAT上下文缓存120秒并校验模块页面可用性
 ServiceOverviewService.php[AU5L]: F:按客户筛选分页、分组概览和汇总服务，并维护概览缓存 | R:code:backend/app/Services/ClientServiceConsole/ServiceTransformService.php | A:paginateForUser,groupedOverviewForUser,summaryForUser,forgetGroupedOverviewCache,forgetSummaryCache | S:列表包含已开通、开通中和已暂停服务，软删除服务由模型作用域排除
 ServicePowerService.php[AU5L]: F:执行客户实例电源、模块状态、重装、密码重置和救援操作并同步控制台状态 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:powerActionForUser,getModuleStatusForUser,getReinstallOptionsForUser,resetPasswordForUser,reinstallForUser,rescueForUser | S:电源与重装共用120秒互斥锁；重装选项缓存5分钟
 ServiceResolverService.php[CG5S]: F:解析服务所属商品分组、业务类型和控制台模式 | R:code:backend/app/Services/Integrations/Plugins/PluginBindingResolver.php | A:resolveServiceRootGroup,resolveGroupedOverviewTypeValue,resolveConsoleMode | S:显式console_mode仅接受default或nat，否则按商品类型、分组和上游商品名称识别NAT控制台
@@ -1123,7 +1124,8 @@ ServiceSuspensionService.php[AU6M]: F:执行服务暂停、解除暂停及到期
 ServiceTrafficPackageService.php[AU7L]: F:读取流量包目录、报价并创建及履约流量包升级账单 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:previewForUser,sellablePackagesForService,quoteForUser,pullCatalogTemplateForAdmin,createInvoiceForUser,processPaidTrafficPackageOrder | S:可售档位优先用本地目录；已完成订单幂等返回；仅履约成功后完成订单并同步快照
 ServiceTransformService.php[AU7L]: F:将服务及上游状态转换为列表、详情、运行时、操作日志和控制台能力数据 | R:code:backend/app/Services/Integrations/Plugins/PluginBindingResolver.php | A:transformListItem,transformListItems,transformDetail,sanitizeClientDetail,canManageService,canExecuteConsoleActions | S:客户端详情清理连接敏感字段；连接密码写入加密字段并从provision_data明文中剔除
 ServiceUpgradeService.php[AU7L]: F:读取主机升降级选项、报价并创建及履约升降级账单 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:previewForUser,quoteForUser,createInvoiceForUser,ensureHostUpgradeOrderForInvoice,processPaidUpgradeOrder | S:拒绝负差价降级；同配置未付账单复用，履约用主机升级锁防并发重入
-ServiceVncService.php[IN9L]: F:为用户获取上游VNC链接并生成受控noVNC和relay会话 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:getVncUrlForUser,previewVncToken,resolveVncToken,refreshUpstreamVncParams,resolvePublicVncTokenPayload | S:公开启动token在Redis锁临界区内读取、校验并立即删除；relay载荷与公开token不保存明文VNC密码且token短时有效
+ServiceVncService.php[IN9L]: F:为用户获取上游 VNC 链接并生成受控 noVNC 和 relay 会话 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:getVncUrlForUser,previewVncToken,resolveVncToken,refreshUpstreamVncParams,resolvePublicVncTokenPayload | S:公开启动token在Redis锁临界区内读取、校验并立即删除；relay载荷与公开token不保存明文VNC密码且token短时有效
+NatModulePageReader.php[IN7S]: F:在时限内串行读取上游 NAT 模块页面并用锁、重试和页面可用性判定收敛结果 | R:code:backend/app/Services/ClientServiceConsole/ServiceNatService.php,code:backend/app/Services/Upstream/Support/UpstreamRequestDeadline.php | A:lock,read | S:读取受共享锁保护并受剩余截止时间限制，失败不返回不可用模块页面
 
 ===/<repository>/backend/app/Services/ClientServiceConsole/Concerns/===
 HandlesClientServiceConsoleMonitoring.php[KP7L]: F:实现客户端监控单项和批量查询、上游图表抓取、时间序列归一化、摘要与缓存 | R:code:backend/app/Services/ClientServiceConsole/ClientServiceConsoleService.php | A:getMonitorForUser,getMonitorBatchForUser | S:缓存键隔离服务、主机、类型和时间范围；返回序列裁剪边界占位点并限制点数
@@ -1237,7 +1239,7 @@ OrderService.php[AB9L]: F:编排订单取消、过期关闭、人工支付状态
 PaidOrderBusinessFlowDispatcher.php[AR6S]: F:按订单类型和队列可用性派发支付后履约与推荐奖励流程 | R:code:backend/app/Jobs/ProcessPaidOrderFulfillmentJob.php | A:dispatchPaidInvoice | S:new与renew优先同步履约并在失败后回退队列；仅new派发推荐奖励，数据库队列表不可用时降级同步或afterResponse
 
 ===/<repository>/backend/app/Services/Order/Concerns/===
-HandlesOrderCalculation.php[KB9L]: F:规范商品配置并计算基础价、配置加价、安装费、数量和上游报价 | R:code:backend/app/Models/Product.php | A:calculateAmount,quote,buildConfigPricingSnapshot,normalizeConfig,normalizeUpstreamConfigOptions | S:数量至少为一且金额经Money计算；上游报价可覆盖配置项金额但基础价取本地转售价，负上游项金额钳制为零
+HandlesOrderCalculation.php[KB9L]: F:规范商品配置并计算基础价、配置加价、安装费、数量和上游报价 | R:code:backend/app/Models/Product.php,code:backend/app/Services/Finance/CheckoutSecurityService.php | A:calculateAmount,quote,buildConfigPricingSnapshot,normalizeConfig,normalizeUpstreamConfigOptions | S:数量至少为一且金额经Money计算；上游报价可覆盖配置项金额但基础价取本地转售价，负上游项金额钳制为零
 
 ===/<repository>/backend/app/Services/ProductCatalog/Concerns/===
 HandlesProductCatalogHelpers.php[AB6S]: F:提供站点商品缓存、库存、排序、价格和配置字段归一辅助 | R:code:backend/app/Services/ProductCatalog/SiteCatalogCacheInvalidator.php | A:siteCacheVersion,siteCacheKey,resolveDisplayStock,buildReorderedIds,normalizePricing,normalizeConfigOptions | S:站点缓存键必须带版本；live_stock缺失时回退stock，月价存在时补齐可续费周期价格
@@ -1246,7 +1248,7 @@ HandlesProductCatalogHelpers.php[AB6S]: F:提供站点商品缓存、库存、�
 CouponProductGroupQueryService.php[AB7M]: F:分页和批量查询三级商品分组及其商品树 | R:code:backend/app/Models/Product.php | A:paginateFirstGroups,paginateChildren,paginateProducts,batchProducts,fullTree | S:层级仅接受1至3，非法层级或不存在分组即报错；批量商品每组至多500条，结果按sort_order后id排序
 CpuModelCatalogService.php[FC6M]: F:读取、严格校验、规范化并保存CPU型号目录及其商品绑定价格 | R:code:backend/app/Models/Setting.php | A:getCatalog,saveCatalog,normalizeCatalog,normalizeBindings,resolveBindingDisplayPayload | S:保存拒绝重复分组或型号标识及无效绑定，成功后清理官网目录缓存
 InstanceSpecCatalogService.php[FC7L]: F:读取、筛选、规范化并保存实例规格目录，解析启用绑定到商品规格映射 | R:code:backend/app/Models/Setting.php | A:getCatalog,saveCatalog,resolveProductSpecMap,normalizeCatalog,filterCatalog,resolveBindingDisplayPayload | S:隐藏或禁用规格绑定不会进入商品规格映射；保存严格校验标识、绑定和价格并清理目录缓存
-ProductAdminService.php[DB9L]: F:编排管理端商品查询、创建更新、分类调整、批量操作、拆分、库存绑定和软删恢复 | R:code:backend/app/Models/Product.php | A:adminProductList,createProduct,updateProduct,batchUpdateCategory,batchDeleteProducts,splitProducts | S:商品写入与上游绑定同步在事务内完成；有服务实例时禁止普通或彻底删除，强删先处理关联引用和绑定后物理删除
+ProductAdminService.php[DB9L]: F:编排管理端商品查询、创建更新、分类调整、批量操作、拆分、库存绑定和软删恢复 | R:code:backend/app/Models/Product.php,code:backend/app/Services/Integrations/Plugins/ServiceUpstreamBindingWriter.php | A:adminProductList,createProduct,updateProduct,batchUpdateCategory,batchDeleteProducts,splitProducts | S:商品写入与上游绑定同步在事务内完成；有服务实例时禁止删除，强删先处理关联引用和绑定
 ProductCatalogService.php[DB8M]: F:统一管理端和站点商品分组、商品目录、库存、上游绑定及商品详情查询操作 | R:code:backend/app/Services/ProductCatalog/ProductCategoryService.php | A:adminSummary,adminGroupTree,createGroup,createCategory,siteProductStock,assertProductCanBeProvisioned | S:目录写操作后失效站点缓存；库存和开通资格由上游同步状态与商品库存共同决定
 ProductCategoryService.php[DB9L]: F:维护三级商品分组树、分类商品批量更新、排序移动、软删和级联物理删除 | R:code:backend/app/Models/FirstProductGroup.php | A:adminSummary,adminCategoryTree,createCategory,updateCategory,deleteCategory,forceDeleteCategory | S:普通删除要求无下级分组且无活动商品；强制删除事务级联处理关联记录并清理站点目录缓存
 ProductDescriptionService.php[KB6M]: F:解析商品手工、上游或规格自动描述并统一清洗和渲染HTML | R:code:backend/app/Services/ProductCatalog/ProductSpecHighlightService.php | A:resolve,normalizeUpstreamHtml,html,autoItems,sanitize,renderList | S:描述经过RichHtmlSanitizer；仅无手工或上游描述时生成规格列表，自动列表跳过system配置项
@@ -1261,7 +1263,7 @@ ProductRegionLabelResolver.php[DB4T]: F:从上游商品选项模式解析首个�
 ProductSiteService.php[DU8L]: F:查询并缓存官网商品类型、可见分组、商品目录、商品详情和CPU规格展示数据 | R:code:backend/app/Services/ProductCatalog/ProductGroupHierarchyService.php | A:siteProductTypes,siteRootGroups,siteChildGroups,siteGroupCatalog,siteProductsByGroupIds,siteProductDetail | S:目录只返回可见且在售商品；缓存按类型、分组和商品隔离，配置与描述经展示字段裁剪
 ProductSpecHighlightService.php[KA6L]: F:从商品名称、备注、配置项和后台覆盖提取规格亮点及一行摘要 | R:code:backend/app/Models/Product.php | A:resolveHighlightsForProduct,resolveHighlightText,dimensionOptions,overridesFor,saveOverrides | S:来源按商品名、备注、配置项、后台覆盖排序；细分磁盘或带宽存在时移除通用维度，保存覆盖后失效目录缓存
 ProductSpecSummaryBuilder.php[KA6L]: F:根据商品配置允许值和商品名解析CPU、内存及带宽并生成规范规格摘要 | R:code:backend/app/Models/Product.php | A:build | S:单一规格时配置值为权威；规格族须用允许值校验名称解析，缺少CPU或内存规格时返回空摘要
-ProductSyncService.php[IR9L]: F:同步上游商品目录、配置、描述和库存，维护本地分组、上游绑定及可售库存 | R:code:backend/app/Services/Upstream/ProviderResolver.php | A:batchSyncProducts,bulkConnectSupplierProducts,finalizeUpstreamBindings,syncUpstreamProductStocks,siteProductStock,assertProductCanBeProvisioned | S:浏览库存只读新鲜或陈旧缓存并回退本地快照；严格下单校验上游不可用即失败；库存写事务锁商品和绑定后扣在途预留，库存不足会写24小时售罄覆盖
+ProductSyncService.php[IR9L]: F:同步上游商品目录、配置、描述和库存，维护本地分组、上游绑定及可售库存 | R:code:backend/app/Services/Upstream/ProviderResolver.php,code:backend/app/Services/ProductCatalog/StockReservation.php | A:batchSyncProducts,bulkConnectSupplierProducts,finalizeUpstreamBindings,syncUpstreamProductStocks,siteProductStock,assertProductCanBeProvisioned | S:浏览库存使用新鲜或陈旧缓存并回退本地快照；严格下单校验上游不可用即失败，库存写事务锁商品和绑定后扣除在途预留
 ProductTypeService.php[DB5L]: F:维护商品类型与一级分组目录，提供列表、创建、更新、删除和排序并同步层级图标 | R:code:backend/app/Services/ProductCatalog/ProductGroupHierarchyService.php | A:list,create,update,delete,reorder | S:商品类型slug须全站唯一，更新后同步分组并失效目录缓存
 ProductV2QueryService.php[DB5M]: F:编排管理端与官网商品分页、详情、汇总、商品所有者和购买上下文查询 | R:code:backend/app/Services/ProductCatalog/ProductCatalogService.php | A:paginateAdminProducts,adminSummary,adminProductOwners,findAdminProduct,paginateSiteProducts,findSiteProduct | S:官网查询只返回在售且处于可见分组路径的商品；分页上限管理端100、官网50
 SiteCatalogCacheInvalidator.php[RP4S]: F:统一失效商品目录缓存、商品卡标签、优惠券商品树和进程内展示名缓存 | R:code:backend/app/Services/ProductCatalog/ProductSiteService.php | A:currentVersion,versionedKey,flush | S:失效在事务提交后执行，先清标签与旧键再递增目录版本
@@ -1278,7 +1280,7 @@ MemberLevelService.php[AB6M]: F:维护会员等级规则、缓存、用户等级
 ReferralService.php[AB8L]: F:协调推荐码绑定、推荐奖励发放与冲正、提现审核及推荐数据查询 | R:code:backend/app/Services/Finance/PaymentService.php,code:backend/app/Models/UserAccount.php | A:ensureReferralCode,bindReferrer,rewardForPaidOrder,createWithdrawal,processWithdrawal,releaseMaturedRewards | S:奖励和提现通过事务及账户行锁维护余额状态；奖励按订单或账单幂等，冻结释放与提现状态推进均校验当前状态
 
 ===/<repository>/backend/app/Services/Site/===
-SeoRenderService.php[EU6L]: F:为公开路径渲染带SEO head、JSON-LD、正文快照的完整HTML、robots和sitemap | R:code:backend/app/Services/Site/SiteHomeService.php | A:render,robots,sitemap | S:未知路径返回HTTP 404 noindex壳；页面缓存键绑定内容版本和前端shell指纹
+SeoRenderService.php[EU6L]: F:渲染公开页面SEO HTML、robots和sitemap | R:code:backend/app/Services/Site/SiteHomeService.php | A:render,robots,sitemap | S:未知路径返回404 noindex；缓存键绑定内容版本和shell指纹
 SiteHomeService.php[EU5M]: F:聚合站点配置、首页英雄区、公告帮助、根分组和商品目录并缓存 | R:code:backend/app/Services/Site/SiteProductReadService.php | A:overview,hero,overviewCacheKey | S:首页缓存键同时包含内容发布版本和商品目录版本，商品或分组变更可切换缓存键
 SiteProductQuoteService.php[EB7S]: F:校验在售商品并生成游客或用户报价、代理折扣、优惠券和报价凭证 | R:code:backend/app/Services/Finance/CheckoutSecurityService.php | A:resolveQuotePayload,quote,quoteForUser | S:报价仅允许在售且可见商品；用户报价先应用代理折扣再计算优惠券，并签发绑定商品、配置、用户和请求上下文的报价令牌
 SiteProductReadService.php[EB5M]: F:提供站点商品类型、分组、目录、批量目录映射、详情和库存读取 | R:code:backend/app/Services/ProductCatalog/ProductCatalogService.php | A:productsInit,productTypes,productGroups,childGroups,groupCatalog,groupCatalogMap | S:批量目录映射去重并校验正整数分组，只投影有效分组商品且每组预览最多三项
@@ -1316,7 +1318,7 @@ OperationLogService.php[OO6S]: F:写入操作日志和服务控制台审计日�
 ProductionReadinessService.php[RR6S]: F:检查数据库、缓存、存储、调度存活、任务观测和队列就绪状态 | R:code:backend/app/Models/ScheduleTick.php | A:check | S:task_readiness仅作观测，不参与ready阻断；数据库、缓存、存储、调度或队列失败才判未就绪
 RedisStatusService.php[RP6M]: F:读取Redis连接、服务、键空间、内存和统计状态并执行受锁保护的缓存清理 | R:code:backend/app/Services/System/OperationLogService.php | A:status,flushCache | S:flushCache使用30秒分布式锁防重复并记录管理员审计；连接逐个降级避免状态页500
 ScheduleRunLogService.php[OR8L]: F:以任务时间片指纹原子抢占、收口和查询定时任务运行台账及健康状态 | R:code:backend/app/Models/ScheduleRunLog.php | A:record,recordSkipped,getScheduleStatus,getHealthOverview | S:任务与时间片用唯一指纹和insertOrIgnore防重；重叠执行记skipped，同指纹终态重试复用原行并递增attempts
-SettingService.php[FC8L]: F:读取、校验、保存和展示系统分组配置，处理默认值、敏感值、插件所有权及调度归一化 | R:code:backend/app/Models/SystemSetting.php | A:getAccountPolicyConfig,getGroupSettings,saveGroupSettings,revealSensitiveSetting,getAutomationConfig,getLogArchiveConfig | S:敏感配置空值不覆盖旧密钥且管理端只回显掩码；插件拥有的配置键禁止普通设置写入；归档路径须为无..的绝对路径
+SettingService.php[FC8L]: F:读取校验保存系统分组配置并处理敏感值和插件所有权 | R:code:backend/app/Models/SystemSetting.php | A:getAccountPolicyConfig,getGroupSettings,saveGroupSettings,revealSensitiveSetting,getAutomationConfig | S:敏感配置空值不覆盖旧密钥且管理端只回显掩码
 SmsService.php[AM6L]: F:管理短信发送、验证码、模板变量、供应商路由和投递日志 | R:code:backend/app/Services/Sms/SmsDriverManager.php | A:send,sendVerifyCode,renderTemplate,deliver | S:发送路由按启用插件驱动优先并回退到短信配置；投递日志记录供应商和错误状态
 TraceIdBackfillService.php[OD5S]: F:检查和分批回填订单、账单、支付及操作日志的trace_id | R:code:backend/app/Models/Concerns/EnsuresTraceId.php | A:inspect,execute | S:inspect只读；execute先生成回滚SQL备份并拒绝未知表列
 UploadedAssetReferenceService.php[OO4T]: F:扫描上传目录并按模型引用清单识别孤儿媒体文件 | R:code:backend/app/Services/Content/MediaFileService.php | A:scan,referencedPaths,orphanPaths | S:只报告未被显式引用的文件，不执行删除
@@ -1362,6 +1364,7 @@ ProvidesUpstreamQuoting.php[IN5T]: F:定义上游驱动按商品配置、周期�
 UpstreamBillingRestoreProfile.php[IE3T]: F:定义上游账单恢复配置契约，包括确认短语、来源标识和账单支付交易号前缀 | R:code:backend/app/Services/Upstream/ProviderResolver.php | A:confirmationPhrases,defaultConfirmationPhrase,source,invoiceNoPrefix,paymentNoPrefix,tradeNoPrefix | S:实现须提供稳定确认短语和单号前缀供恢复流程识别并生成审计编号
 UpstreamDriver.php[IN3T]: F:定义上游驱动的键、标签、能力声明及能力解析契约 | R:code:backend/app/Services/Upstream/ProviderRegistry.php | A:key,label,capabilities,supports,resolve | S:能力支持由驱动显式声明，resolve对未声明能力可返回null
 WebSessionCredentialParser.php[IN3T]: F:定义从供应商备注文本解析Web会话Cookie的扩展契约 | R:code:backend/app/Services/Upstream/Support/WebSessionCookieParser.php | A:parseWebSessionCookie | S:解析器只返回Cookie头值字符串，调用方统一去除Cookie前缀和换行
+ProvidesBoundedCustomModulePage.php[IN5T]: F:定义截止时间内读取上游自定义模块页面的驱动契约 | R:- | A:fetchCustomModulePageWithin | S:调用方截止时间约束请求预算
 
 ===/<repository>/backend/app/Services/Upstream/Data/===
 UpstreamProviderDescriptor.php[IN4S]: F:将上游驱动转换为可审计的键、标签、能力和供应商表单描述数据 | R:code:backend/app/Services/Upstream/ProviderRegistry.php | A:fromDriver,toArray,toOption | S:供应商表单只保留非空key字段；驱动未提供表单时回退URL、用户名和密钥字段并标记secret
@@ -1372,7 +1375,7 @@ HandlesCatalogNormalization.php[IN4S]: F:读取主机面板商品目录并归一
 
 ===/<repository>/backend/app/Services/Upstream/Drivers/HostingPanelApi/===
 HostingPanelApiDriver.php[IN5T]: F:封装主机面板上游驱动的能力声明、解析、标识、标签和供应商表单配置 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php | A:key,label,capabilities,supports,resolve,supplierFormSchema | S:仅当传输层实现对应契约时报告能力可用
-HostingPanelApiTransport.php[IN7L]: F:实现主机面板上游认证、目录与配置、主机控制、支付续费、并发请求及安全HTTP传输 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiDriver.php | A:login,refreshJwt,request,requestWithMeta,parallelGet,getHostDetail | S:凭证缺失即拒绝；JWT限TTL缓存，超时不超过60秒；校验同源、公网解析和DNS固定，日志不记凭证
+HostingPanelApiTransport.php[IN7L]: F:实现主机面板认证、目录配置、控制、并发请求及安全传输 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiDriver.php,code:backend/app/Services/Upstream/Contracts/ProvidesBoundedCustomModulePage.php | A:login,refreshJwt,request,requestWithMeta,parallelGet,getHostDetail | S:凭证缺失拒绝；JWT限TTL缓存，超时不超过60秒且日志不记凭证
 
 ===/<repository>/backend/app/Services/Upstream/===
 ProviderKey.php[FN4T]: F:集中定义主机面板、魔方财务和魔方云上游provider key及历史key展示名回退 | R:code:backend/app/Services/Upstream/ProviderRegistry.php | A:label | S:同一provider key兼容不同接口代际，驱动展示名优先于通用回退标签
@@ -1383,6 +1386,7 @@ ResolvedProvider.php[IN6T]: F:封装上游驱动解析结果并查询标签、�
 ===/<repository>/backend/app/Services/Upstream/Support/===
 CloudConfigTemplate.php[FN5M]: F:为云或VPS商品生成主机面板开通配置模板并从描述提取规格参数 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php | A:supports,build | S:仅cloud与vps商品生成模板，来源固定为hosting_panel_api，参数从商品描述提取并回填默认值
 WebSessionCookieParser.php[IN4T]: F:从供应商备注或扩展凭据解析器提取并规范化Web会话Cookie头值 | R:code:backend/app/Services/Integrations/Plugins/UpstreamBindingWriter.php | A:__construct,parse | S:优先读取通用JSON或键值格式，再调用扩展解析器；统一移除Cookie前缀和换行
+UpstreamRequestDeadline.php[IN5T]: F:计算上游请求截止时间和剩余预算 | R:- | A:__construct,remainingMilliseconds,expired | S:预算耗尽必须停止新请求
 
 ===/<repository>/backend/app/Services/User/===
 AccountService.php[AB6S]: F:创建、读取和并发更新用户账户现金、信用及推荐余额 | R:code:backend/app/Models/UserAccount.php | A:ensureAccount,cashBalance,setCashBalance,updateAccount | S:账户缺失使用firstOrCreate防并发重复；锁定更新递增version，金额统一两位小数并清理余额缓存
@@ -1454,10 +1458,10 @@ PanelAccessExtractor.php[KN8L]: F:从上游主机数据、配置项、HTML和受
 PaymentChannelProjection.php[KB6S]: F:统一投影真实支付流水及无第三方流水时的余额或免费支付渠道 | R:code:backend/app/Services/Finance/InvoiceService.php | A:forInvoice,forOrder,derive,fromPayment,primaryThirdPartyPayment | S:仅已收口账单推导渠道；金额与已付金额矛盾时返回null，余额和免费投影标记derived
 PrivateFileWriter.php[RS4T]: F:以私有权限、持久化写入和原子替换方式发布配置文件 | R:code:backend/app/Services/System/SettingService.php | A:write,rejectSymlink | S:目录和目标拒绝符号链接；临时文件使用0600并fsync后rename，失败保留原文件
 ProductCatalogName.php[KA4T]: F:按商品规格摘要或展示名组合目录商品名称 | R:code:backend/app/Services/ProductCatalog/ProductDisplayNameResolver.php | A:compose | S:有规格摘要时仅输出摘要，否则回退规范化商品展示名，不重复拼接分组路径
-ProductConfigOptionPresenter.php[KA7L]: F:将商品配置选项转换为前端展示、表单键和按选项ID提交的归一配置 | R:code:backend/app/Http/Resources/Admin/V2/AdminProductDetailResource.php | A:present,submitConfigByOptionId,presentOne,isProcessorSpecOption,isRangeOptionType,presentSubOptions | S:区间选项规范化类型；提交值按选项与子项ID反查，展示字段不透传供应商原始结构
+ProductConfigOptionPresenter.php[KA7L]: F:将商品配置转换为前端展示和按选项ID提交的归一配置 | R:code:backend/app/Http/Resources/Admin/V2/AdminProductDetailResource.php | A:present,submitConfigByOptionId,presentOne,isRangeOptionType,presentSubOptions | S:提交值按选项与子项ID反查，展示不透传供应商结构
 ProductGroupHierarchyFields.php[DB6S]: F:从商品及三级分组关系提取统一层级ID、名称、类型、路径和标签字段 | R:code:backend/app/Http/Resources/Admin/V2/AdminProductGroupListResource.php | A:levelLabel,path,pathText,fromProduct | S:缺失层级只返回已有路径，不用父级名称填补；商品类型优先按一级分组解析并保留无分组回退
 ProductGroupIcon.php[EU5M]: F:规范化商品一级分组图标、文本、图片、缩写及前端图标载荷 | R:code:backend/app/Http/Resources/Admin/V2/AdminProductGroupListResource.php | A:normalizeIconName,fromInput,payload,abbr | S:图标模式和文本、图片、名称长度受白名单与上限约束，无法识别时回退abbr模式
-ProductProvisionHostname.php[DB5S]: F:解析商品开通主机名模式并生成系统、固定或前缀规则 | R:code:backend/app/Services/ProductCatalog/ProductCatalogService.php | A:modes,fromPurchaseRequires,labelOf,summary,buildGenerationRule | S:模式仅允许system、fixed、prefix；前缀限制4至63字符，字符池仅保留数字和大小写字母
+ProductProvisionHostname.php[DB5S]: F:解析商品开通主机名模式并生成规则 | R:code:backend/app/Services/ProductCatalog/ProductCatalogService.php | A:modes,fromPurchaseRequires,labelOf,summary,buildGenerationRule | S:仅允许system、fixed、prefix，前缀限制4至63字符
 ProtectLogSecrets.php[SS5T]: F:为日志处理器统一净化消息、上下文和附加字段中的秘密数据 | R:code:backend/bootstrap/app.php | A:__invoke | S:消息、context和extra写日志前统一经SecretLogData处理，避免保留原始异常敏感字段
 PublicIpPolicy.php[IS6T]: F:判断外部HTTP或VNC连接地址是否属于允许的全球单播IP | R:code:backend/app/Console/Commands/VncRelayCommand.php | A:allows | S:拒绝私网、回环、链路本地、文档保留、组播、未分配和非全球IPv6地址，IPv4映射IPv6先归一化判定
 PublicUrl.php[CG4T]: F:为API、官网、客户端控制台和管理端拼接受校验的公开URL | R:code:backend/app/Services/Site/SeoRenderService.php | A:api,website,console,admin | S:基址须为无账号信息、查询串和片段的HTTP(S)地址，路径仅在校验后的基址后追加
@@ -1466,7 +1470,7 @@ SecretLogData.php[KS7S]: F:为日志和支付审计递归识别秘密字段并�
 SecureAsset.php[KS7S]: F:限制安全资源路径、解析真实文件位置并生成临时签名访问URL | R:code:backend/app/Services/Ticket/TicketService.php | A:isAllowedPath,normalizePath,absolutePath,exists,temporaryUrl | S:仅允许预定义private或uploads前缀；拒绝空段、点段和NUL并用realpath确认根目录内，临时URL须签名且至少一分钟有效
 SensitiveDataSanitizer.php[KS7M]: F:按字段和文本模式递归遮盖凭据、身份、联系方式及网络标识 | R:code:backend/app/Services/System/AdminLogService.php | A:sanitize,sanitizeText | S:敏感字段替换为REDACTED；文本中的Bearer、邮箱、手机号和IPv4也遮盖，数组及可序列化对象递归处理
 ServiceHostname.php[CB5S]: F:解析服务实例名称、显示域名、连接主机名并写入自定义名称审计字段 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:resolveInstanceNameFromProduct,resolveInstanceName,resolveDisplayDomain,resolveConnectionHostname,writeCustomHostname,writeCustomServiceName | S:实例名按自定义、默认、现有值回退；显示域名按自定义、远端、服务域名和请求主机回退
-SiteConfigPayload.php[FC6M]: F:读取并规范化公开站点品牌、联系方式、商品展示和前端配置载荷 | R:code:backend/app/Services/ProductCatalog/ProductDescriptionService.php | A:payload,read,readFirstAvailable,resolveManagedAsset,normalizeColor,normalizePageMaxWidth | S:品牌颜色仅允许严格十六进制值，开关和版心布局使用白名单，异常值回退默认配置并通过UploadUrl解析托管资源
+SiteConfigPayload.php[FC6M]: F:读取规范化公开站点品牌、联系、商品和前端配置 | R:code:backend/app/Services/ProductCatalog/ProductDescriptionService.php | A:payload,read,readFirstAvailable,resolveManagedAsset,normalizeColor,normalizePageMaxWidth | S:颜色严格十六进制，开关和版心使用白名单，异常值回退默认
 SiteProductGroupQuery.php[DB5S]: F:构造站点可见二级和三级商品分组查询并按一级分组代码或业务类型筛选 | R:code:backend/app/Services/ProductCatalog/ProductGroupV2QueryService.php | A:visibleSecondGroups,visibleThirdGroups | S:显式一级分组代码不匹配时直接返回空集，不回退业务类型；站点查询同时要求各级分组可见并限制到允许业务类型
 SiteProductListCache.php[PP4T]: F:缓存公开商品列表响应并规范化筛选参数和失效标签 | R:code:backend/app/Services/ProductCatalog/ProductGroupV2QueryService.php | A:remember | S:缓存键包含用户和排序后的筛选条件，TTL为60秒；单元测试跳过缓存，缓存驱动异常时记录日志并直接回源查询
 SmsNotificationTemplateDefaults.php[FC3T]: F:提供非特定短信驱动使用的验证码短信默认模板 | R:code:backend/app/Services/System/NotificationTemplateService.php | A:templates | S:仅内置验证码模板，其他业务模板由管理端按供应商要求维护
@@ -1511,7 +1515,7 @@ cors.php[FN4T]: F:根据前端、控制台、管理端及额外环境来源生�
 database.php[FP5T]: F:配置MySQL连接、迁移表、Redis默认缓存与易失连接的环境映射和超时参数 | R:code:backend/app/Support/DatabaseSchema.php | A:default,connections,migrations,redis | S:MySQL连接启用strict与utf8mb4；Redis default、cache、volatile使用不同数据库编号
 filesystems.php[FR4T]: F:定义本地与公开文件系统磁盘根目录、URL、可见性及storage符号链接 | R:code:backend/app/Support/SecureAsset.php | A:default,disks,links | S:local磁盘位于storage/app/private，public磁盘位于storage/app/public；仅public目录通过storage链接暴露
 health.php[FO5T]: F:配置就绪检查限流路径、调度器最大年龄、任务失败窗口和队列积压阈值 | R:code:backend/app/Services/Automation/Heartbeat/HeartbeatScheduler.php | A:readiness_limiter_path,scheduler_max_age_seconds,scheduler_task_failure_window_seconds,queue_max_pending_jobs | S:未显式设置限流路径时按系统临时目录和仓库路径哈希生成，队列积压阈值默认10000
-idc.php[FC5S]: F:集中配置站点、账单周期、支付网关、实名、主机面板、验证码、VNC和SEO业务参数 | R:code:backend/app/Services/Automation/Heartbeat/Providers/CoreScheduledTaskProvider.php | A:site_name,order_auto_cancel_minutes,invoice_overdue_grace_days,service_terminate_days,auto_renew_days_before,billing_cycle_days | S:SEO站点地址优先SEO_SITE_URL再回退FRONTEND_URL，主机面板生产环境默认启用SSL校验，VNC私有上游默认仅本地环境允许
+idc.php[FC5S]: F:集中配置站点、账单周期、支付、实名、面板、验证码、VNC和SEO参数 | R:code:backend/app/Services/Automation/Heartbeat/Providers/CoreScheduledTaskProvider.php | A:site_name,order_auto_cancel_minutes,invoice_overdue_grace_days,service_terminate_days,auto_renew_days_before,billing_cycle_days | S:SEO地址优先SEO_SITE_URL；生产面板默认校验SSL
 install.php[FS5T]: F:配置Web安装向导使用的部署级安装令牌 | R:code:backend/app/Services/Install/InstallService.php | A:token | S:INSTALL_TOKEN留空时Web安装向导禁用，令牌只从请求头或参数读取且不写入生成的.env
 integrations.php[FE5T]: F:声明支付、实名、短信、邮件和上游集成的默认驱动及可用驱动元数据 | R:code:backend/app/Providers/IntegrationServiceProvider.php | A:payments,identity,sms,mail,upstream | S:上游preserve_provider_keys保留历史对接key，默认驱动由环境变量覆盖，具体实现由插件运行时注册表解析
 log_archive.php[FO5T]: F:配置日志归档保留期、归档报告目录、并发批量参数和归档表白名单 | R:code:backend/app/Services/System/LogArchiveService.php | A:retention_days,file_retention_days,archive_root,report_root,concurrency,batch_size | S:归档文件固定落在后端storage私有目录；payments、invoices、账户流水及schedule_task_runs等财务和运行台账表排除在线清理
@@ -1599,21 +1603,21 @@ UserFactory.php[TQ4T]: F:为客户测试生成唯一邮箱、手机号、启用�
 mysql-schema.sql[PC9L]: F:提供项目MySQL数据库的完整基线表结构、索引、外键、默认值和字符集定义 | R:code:backend/database/README.md | A:- | S:基线关闭外键检查导入，统一使用utf8mb4与InnoDB
 
 ===/<repository>/backend/database/seeders/===
-SettingsSeeder.php[FC6M]: F:幂等写入系统、站点、通知、自动化、商品、推荐、流量包、首页和工单默认配置及通知模板 | R:code:backend/app/Services/Install/InstallService.php | A:run | S:只补缺失配置，已自定义通知模板不覆盖
+SettingsSeeder.php[FC6M]: F:幂等写入系统和业务默认配置及通知模板 | R:code:backend/app/Services/Install/InstallService.php | A:run | S:只补缺失配置，不覆盖自定义模板
 
 ===/<repository>/backend/lang/en_US/===
-messages.php[SL5L]: F:维护以中文业务异常原文为键的英文消息翻译映射 | R:code:backend/app/Exceptions/BusinessException.php | A:- | S:未命中翻译时调用层保留中文原文
+messages.php[SL5L]: F:维护英文业务异常翻译映射 | R:code:backend/app/Exceptions/BusinessException.php | A:- | S:未命中翻译保留中文原文
 
 ===/<repository>/backend/lang/zh_CN/===
-messages.php[SL5L]: F:维护中文业务异常消息映射并由脚本从应用消息扫描生成 | R:code:backend/app/Exceptions/BusinessException.php | A:- | S:文件由构建脚本生成，新增业务消息后需重新扫描更新
+messages.php[SL5L]: F:维护中文业务异常消息映射并由脚本生成 | R:code:backend/app/Exceptions/BusinessException.php | A:- | S:新增业务消息后需重新扫描更新
 validation.php[SL6L]: F:提供简体中文Laravel验证规则消息和字段名称翻译 | R:- | A:- | S:键名与Laravel验证器契约保持一致，参数占位符必须保留
 
 ===/<repository>/backend/lang/zh_HK/===
-messages.php[SL6L]: F:提供繁体中文香港业务异常消息翻译资源 | R:code:backend/lang/zh_CN/messages.php | A:- | S:文件由业务消息生成脚本同步，禁止手工维护
+messages.php[SL6L]: F:提供繁体中文香港业务异常翻译资源 | R:code:backend/lang/zh_CN/messages.php | A:- | S:由业务消息生成脚本同步，禁止手工维护
 validation.php[SL6L]: F:提供繁体中文香港Laravel验证规则和属性翻译 | R:code:backend/lang/zh_CN/validation.php | A:- | S:繁体版本由简体中文验证资源生成，验证键和占位符需保持同构
 
 ===/<repository>/backend/lang/zh_TW/===
-messages.php[SL6L]: F:提供繁体中文台湾业务异常消息翻译资源 | R:code:backend/lang/zh_CN/messages.php | A:- | S:文件由业务消息生成脚本同步，禁止手工维护
+messages.php[SL6L]: F:提供繁体中文台湾业务异常翻译资源 | R:code:backend/lang/zh_CN/messages.php | A:- | S:由业务消息生成脚本同步，禁止手工维护
 validation.php[SL6L]: F:提供繁体中文台湾Laravel验证规则和属性翻译 | R:code:backend/lang/zh_CN/validation.php | A:- | S:繁体版本由简体中文验证资源生成，验证键和占位符需保持同构
 
 ===/<repository>/backend/plugins/addons/ai_assistant/===
@@ -2010,7 +2014,7 @@ README.md[SE4T]: F:说明Demo上游服务插件的扫描入口、模拟能力、
 config.php[FE5T]: F:声明Demo上游插件元数据、能力接口及模拟区域、供应商标识和启用配置 | R:code:backend/plugins/servers/demo_servers/DemoServersPlugin.php | A:- | S:仅声明已实现能力；演示插件不会请求真实上游
 
 ===/<repository>/backend/plugins/servers/demo_servers/logic/===
-DemoServers.php[IN8L]: F:实现Demo上游驱动、server动作和商品、开通、续费、同步、控制台等能力的模拟返回 | R:code:backend/app/Services/Integrations/Plugins/PluginProviderRegistry.php | A:key,label,capabilities,supports,resolve,execute | S:只模拟上游结果，不直接修改订单、账单、支付、余额或服务状态
+DemoServers.php[IN8L]: F:实现Demo上游驱动和商品、开通、续费、同步、控制台模拟返回 | R:code:backend/app/Services/Integrations/Plugins/PluginProviderRegistry.php | A:key,label,capabilities,supports,resolve,execute | S:只模拟上游结果，不修改订单账单支付余额或服务状态
 
 ===/<repository>/backend/plugins/servers/kanghostx/===
 DEVELOPMENT.md[SE3T]: F:记录KangHostx插件文件职责、康乐字段映射优先级及本地验证命令 | R:code:backend/plugins/servers/kanghostx/logic/KangHostx.php | A:- | S:套餐取订单config_snapshot优先，其次商品配置，最后兼容旧供应商配置
@@ -2054,7 +2058,7 @@ RainyunApiException.php[IR3T]: F:封装Rainyun上游错误码及结果不确定�
 RainyunBilling.php[DB4T]: F:计算RCS续费价格调整并执行订单余额退费及财务单据记录 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:renewalFields,refund | S:退费要求订单持有行锁并处于事务中，余额、流水和完成状态一起提交
 RainyunBinding.php[IN3T]: F:校验服务、供应商、实例主机和RCS插件绑定的一致性 | R:code:backend/plugins/servers/rainyun_rcs/lib/RainyunActions.php | A:require | S:绑定的provider、插件域标识、上游服务ID和供应商必须全部匹配
 RainyunCatalog.php[IN5S]: F:查询RCS套餐、镜像和库存并生成商品目录及配置模板 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:plans,plan,images,catalog,product,template | S:目录仅收录在售套餐；镜像按区域、子类型和机型过滤，库存未知保持null
-RainyunClient.php[IN7T]: F:封装雨云RCS请求、实例详情、路径构造和供应商地址校验 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:request,detail,hostPath,baseUrl | S:限制方法和RCS路径、禁止重定向并保持证书校验；写请求连接异常标记结果不明且不自动重发
+RainyunClient.php[IN7T]: F:封装雨云RCS请求、实例详情和供应商地址校验 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:request,detail,hostPath,baseUrl | S:禁止重定向并保持证书校验，写请求异常不自动重发
 RainyunConsole.php[IN8S]: F:映射雨云主机详情、状态、重装流程和监控图表数据 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:host,status,reinstall,chart | S:重装先校验镜像并确认实例停机后提交；监控时间窗最多七天且校验所需指标列
 RainyunLifecycle.php[IN9S]: F:编排雨云实例开通、配置校验、状态检查和余额续费生命周期 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:provision,provisionPayload,renew | S:开通checkpoint防重复购买并保存实例ID；续费扣上游余额后补查失败不否定扣款
 RainyunPanel.php[EU6T]: F:按白名单功能生成雨云控制台面板HTML及NAT转发表格 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:render | S:仅投影允许字段；NAT行和属性值HTML转义，未知面板键拒绝
@@ -2062,7 +2066,7 @@ RainyunPurchases.php[IN9M]: F:编排雨云附加资源报价、报价确认建�
 RainyunValues.php[KA6T]: F:提供雨云整数、周期、分金额、金额格式和布尔值的严格归一化 | R:code:backend/plugins/servers/rainyun_rcs/lib/RainyunPurchases.php | A:integer,months,cents,money,boolean | S:金额按两位小数转整数分；输入经范围或固定周期白名单校验，非法值抛错
 
 ===/<repository>/backend/plugins/servers/rainyun_rcs/logic/===
-RainyunRcs.php[IN8M]: F:实现RCS上游驱动的商品目录、配置库存、开通续费、状态同步、控制台、实例终止和供应商余额能力 | R:code:backend/plugins/servers/rainyun_rcs/lib/RainyunClient.php | A:getProductCatalog,provisionOrder,renewServiceInvoice,powerAction,browserConsole,syncServiceStatuses | S:控制台链接限raincs.cn；实例动作要求绑定且服务为active
+RainyunRcs.php[IN8M]: F:实现RCS商品、库存、开通续费、状态同步、控制台和余额能力 | R:code:backend/plugins/servers/rainyun_rcs/lib/RainyunClient.php | A:getProductCatalog,provisionOrder,renewServiceInvoice,powerAction,browserConsole,syncServiceStatuses | S:控制台链接限raincs.cn，实例动作要求绑定且服务active
 
 ===/<repository>/backend/plugins/servers/rainyun_rcs/resources/===
 panel.html[EU7L]: F:提供RCS实例备份、快照、云盘、流量、GPU、套餐IP和终端模块的自包含交互面板 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:- | S:付费动作先报价确认再checkout；终端链接限http(s)及raincs.cn且拒绝用户信息
@@ -2090,19 +2094,19 @@ ZjmfCapabilityMemory.php[CP4T]: F:按供应商缓存已探测成功或不可用�
 ZjmfCatalogService.php[IN9L]: F:拉取并规范化ZJMF商品目录、配置模板、实时配置项、价格与库存 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceAdapter.php | A:getProductCatalog,hydrateSelectedPricing,getProductConfigTemplate,fetchRealConfigOptions,fetchBatchProductConfigOptions,fetchBatchProductStocks | S:价格请求并发分块，未命中回退串行挑战页；配置按档位兼容新旧端点
 ZjmfCloudConfigTemplate.php[IE4T]: F:将ZJMF云商品识别为可配置模板并声明其配置来源 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfCatalogService.php | A:supports | S:是否支持由ZjmfProductTypeMapper判定，模板来源固定为zjmf_api
 ZjmfCompatibilityProfile.php[IE7S]: F:封装ZJMF版本档位、v1可用性及商品配置和账单支付候选顺序 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfCatalogService.php | A:fromSupplier,fromValues,productConfigOrder,invoicePayOrder,allowsV1,v1UnavailableMessage | S:auto优先新配置接口；支付v1优先并在404回退，never禁止v1
-ZjmfConsoleService.php[IN8L]: F:通过ZJMF传输层提供主机详情、VNC、电源、重装、模块和监控控制台能力 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceAdapter.php | A:getHostDetail,getVncUrl,powerAction,getSupportedModules,getMonitorChart,fetchCustomModulePage | S:自定义模块用API JWT读取；动作端点保持上游客户区路径
+ZjmfConsoleService.php[IN8L]: F:通过ZJMF提供主机详情、VNC、电源、重装、模块和监控能力 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceAdapter.php | A:getHostDetail,getVncUrl,powerAction,getSupportedModules,getMonitorChart,fetchCustomModulePage | S:自定义模块用JWT读取，动作端点保持客户区路径
 ZjmfCredentialParser.php[IS4T]: F:从供应商备注解析ZJMF专用Web会话Cookie并实现统一凭据解析契约 | R:code:backend/app/Services/Upstream/Support/WebSessionCookieParser.php | A:parseWebSessionCookie | S:仅接受ZJMF_前缀Cookie，支持独立Cookie行或带Cookie前缀行
 ZjmfEndpointMissingException.php[IE4T]: F:标识上游当前版本或站点缺失指定接口的可回退异常 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfCompatibilityProfile.php | A:- | S:仅此异常允许切换通道；5xx、业务失败和连接错误不视为接口缺失
-ZjmfFinanceAdapter.php[IN9L]: F:将ZJMF财务上游认证、目录、开通、续费、状态同步、控制台网络安全及余额能力适配为平台统一驱动契约 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php | A:login,getProductCatalog,provisionOrder,syncServiceStatuses,getHostDetail,powerAction | S:入口仅按平台契约委托，各版本兼容和响应归一由下层服务处理
+ZjmfFinanceAdapter.php[IN9L]: F:将ZJMF能力适配为平台统一驱动契约 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php | A:login,getProductCatalog,provisionOrder,syncServiceStatuses,getHostDetail,powerAction | S:入口按平台契约委托，兼容和响应归一由下层处理
 ZjmfFinanceDriver.php[IN7S]: F:声明ZJMF财务Provider标识与能力清单，解析适配器并提供供应商配置表单 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceAdapter.php | A:key,label,capabilities,supports,resolve,supplierFormSchema | S:基契约必须显式列入能力清单，否则不会命中supports
-ZjmfFinanceTransport.php[IN9L]: F:统一ZJMF认证、兼容版本请求、主机与目录读取、账单支付、工单接口、附件上传及响应元数据传输 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php | A:login,getBalance,payInvoiceWithCredit,request,requestWithMeta,uploadTicketAttachment | S:付款仅在接口缺失时切换；5xx、连接或业务失败不重试，防重复扣款
+ZjmfFinanceTransport.php[IN9L]: F:统一ZJMF认证、请求、主机目录、支付、工单和附件传输 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php | A:login,getBalance,payInvoiceWithCredit,request,requestWithMeta,uploadTicketAttachment | S:付款仅在接口缺失时切换，失败不重试防重复扣款
 ZjmfInventoryAndServiceSyncHook.php[AW7T]: F:执行ZJMF商品库存同步和已购服务状态同步，并记录带来源上下文的汇总日志 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfInventoryAndServiceSyncTask.php | A:handle | S:-
 ZjmfInventoryAndServiceSyncTask.php[AW7S]: F:注册并调度ZJMF财务库存与服务同步任务，调用Hook、汇总监听器结果并提供队列、超时、锁和手动触发策略 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfInventoryAndServiceSyncHook.php | A:key,triggers,handle,queue,lockTtlSeconds,manualTriggerable | S:失败监听器计数并合并数值摘要；锁1800秒、超时1200秒
 ZjmfLegacyPasswordVerifier.php[IS6T]: F:识别并验证ZJMF遗留###前缀MD5密码格式，成功后要求迁移到现代密码哈希 | R:code:backend/app/Services/Auth/LegacyPasswordVerifier.php | A:verify | S:仅匹配35位###加32位十六进制摘要；命中成功必须标记重哈希
 ZjmfNetworkService.php[IN8M]: F:编排ZJMF主机配置及套餐升级、优惠、流量包购买、账单支付和主机终止，并归一上游响应 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php | A:getHostUpgradeConfigOptions,terminateHost,fundInvoice,purchaseTrafficPackage,purchaseHostUpgrade,checkoutHostUpgrade | S:支付必须确认payment_completed；主机不存在时终止按幂等成功，库存不足上抛
 ZjmfProductConfigGateway.php[IE9L]: F:统一读取ZJMF商品配置并在新版详情接口和旧购物车接口间回退、批量分块及结构归一化 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfProvisionService.php | A:fetch,fetchMany,legacyEnvelopeFromProdetail | S:成功通道按供应商能力记忆；新版详情响应转为旧配置结构供解析链复用
 ZjmfProductTypeMapper.php[IN4T]: F:识别ZJMF商品云类型并生成统一商品类型标签 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfProductConfigGateway.php | A:supportsCloudTemplate,label,normalizeProduct | S:dcimcloud、cloud和vps统一标记为云服务器
-ZjmfProvisionService.php[IN9L]: F:编排ZJMF商品配置、购物车结算、余额支付、主机回查和开通恢复 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceDriver.php | A:provisionOrder,productConfig,checkpointUpstreamProvision,markProvisionUncertain,recoverProvision | S:已有主机先回查并复用；结算成功缺账单号时标记结果未知并禁止自动重试
+ZjmfProvisionService.php[IN9L]: F:编排ZJMF商品配置、购物车结算、余额支付、主机回查和开通恢复 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceDriver.php | A:provisionOrder,productConfig,checkpointUpstreamProvision,markProvisionUncertain,recoverProvision | S:已有主机先回查复用，结算缺账单号标记未知并禁自动重试
 ZjmfRenewService.php[IN8L]: F:执行ZJMF主机续费、周期查询、余额支付和未完成账单恢复 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceDriver.php | A:renewHost,renewableCycles,renewServiceInvoice,recoverRenewInvoice,recoverRenewInvoiceWithContext | S:上游周期不可达返回null供本地回退；未完成支付保留恢复上下文
 ZjmfScheduledAuthRefreshHook.php[AW5T]: F:遍历启用供应商并刷新ZJMF财务驱动认证会话 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfScheduledAuthRefreshTask.php | A:handle | S:仅处理ZJMF且支持刷新能力的供应商，单家失败不阻断整批
 ZjmfScheduledAuthRefreshTask.php[AW5S]: F:声明并执行ZJMF财务认证刷新定时任务 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfScheduledAuthRefreshHook.php | A:key,title,description,category,triggers,handle | S:每个心跳槽位运行；超时600秒、锁TTL660秒，支持人工触发
@@ -2263,6 +2267,7 @@ verify-release-images.sh[OV8S]: F:隔离验收发布镜像摘要、启动、权�
 ===/<repository>/deploy/docker/frontends/===
 Dockerfile[XV7T]: F:构建官网、用户控制台、管理端静态产物并以Nginx提供 | R:code:backend/scripts/build_frontends.mjs | A:- | S:构建参数不含密钥；运行容器使用非特权用户
 nginx-default.conf[IN5S]: F:为三端配置静态路由、SEO转发、SPA回退与缓存 | R:code:docs/develop/architecture.md | A:proxy_pass,try_files,add_header,gzip_static | S:hash资源长期缓存，入口不缓存
+40-runtime-config.sh[SV5T]: F:从环境变量生成前端运行时配置并校验公开地址 | R:code:deploy/docker/frontends/Dockerfile | A:- | S:配置生成失败时启动失败，不把空地址写入产物
 
 ===/<repository>/deploy/logrotate/===
 turaidc[DO3T]: F:按日轮转Laravel日志并压缩保留七份 | R:code:docs/guide/maintain/log-archive.md | A:install,logrotate | S:copytruncate适配Monolog长期持有的文件句柄
@@ -2508,6 +2513,9 @@ site-web-landing-2026-10-24.md[OV7T]: F:规划Astro官网结构、四语言SEO�
 ticket-pre-reply-2026-08-23.md[OW6T]: F:规划工单建单事务内管理员预回复、权限和前端设置 | R:code:backend/app/Services/Ticket/TicketService.php | A:- | S:预回复不推上游或通知；权限回填幂等
 ticket-upstream-delivery-logs-and-auto-delivery-troubleshooting-2026-08-20.md[OW7T]: F:规划工单上游转发日志、状态摘要和自动转发排障 | R:code:backend/app/Services/Ticket/TicketDeliveryService.php | A:- | S:不记录敏感请求；历史未入队工单不自动补发
 zjmf-upstream-integration-2026-09-15.md[SN8T]: F:跟踪ZJMF准入、协议、购物车、回推和凭据治理 | R:code:backend/app/Services/ZjmfUpstream/ZjmfUpstreamService.php | A:- | S:协议固定HTTP200；未知func返回业务失败
+docker-frontend-runtime-config-2026-11-21.md[EP3T]: F:记录Docker前端运行时配置实施计划、验证与回滚 | R:code:deploy/docker/frontends/40-runtime-config.sh | A:- | S:计划包含状态、证据和可逆回滚步骤
+pr3-checkout-nat-regressions-2026-11-21.md[EP3T]: F:记录结算数量与NAT回归修复范围、验证和交付状态 | R:code:backend/tests/Feature/OrderQuantityCheckoutFlowTest.php | A:- | S:计划保留测试证据和回滚边界
+upstream-fixes-2026-11-21.md[EP3T]: F:记录上游驱动修复、超时边界和回归验证 | R:code:backend/app/Services/Upstream/Support/UpstreamRequestDeadline.php | A:- | S:计划包含验证证据和可逆回滚边界
 
 ===/<repository>/docs/internal/execution-plans/completed/===
 README.md[SV3T]: F:规定完成计划的归档位置、索引入口和验收证据保留 | R:code:docs/internal/execution-plans/README.md | A:- | S:保留验收、遗留风险及关联发布记录
@@ -3477,7 +3485,7 @@ playwright.demo.config.ts[TE7T]: F:配置只运行静态演示产物的Playwrigh
 playwright.local-reuse.config.ts[TE5T]: F:配置复用既有本地服务的轻量桌面E2E运行选项 | R:code:frontend-user-v4-console/playwright.config.ts | A:- | S:不启动WebServer且关闭trace、截图和录像
 stylelint.config.js[FC5T]: F:定义控制台Less代码的Stylelint规则集 | R:- | A:- | S:配置应用于前端样式文件的静态检查
 tsconfig.json[FC5T]: F:配置控制台TypeScript目标、严格检查、模块别名和编译选项 | R:code:frontend-user-v4-console/src/types/globals.d.ts | A:- | S:noEmit并启用strict与noImplicitAny，解析Vue和共享源码别名
-vite.config.ts[FC8M]: F:配置控制台Vite生产构建的分块、压缩资源、网络提示和VNC部署地址 | R:code:frontend-user-v4-console/package.json | A:- | S:构建时根据资产前缀和API根地址生成网络提示及VNC运行参数
+vite.config.ts[FC8M]: F:配置控制台Vite生产构建分块、压缩资源、网络提示和VNC部署地址 | R:code:frontend-user-v4-console/package.json | A:- | S:构建时根据资产前缀和API根地址生成网络提示及VNC参数
 
 ===/<repository>/frontend-user-v4-console/.husky/===
 commit-msg[XQ3T]: F:提交时调用commitlint校验提交消息 | R:code:frontend-user-v4-console/commitlint.config.js | A:- | S:Windows使用npx.cmd且不下载依赖
@@ -3904,6 +3912,7 @@ publicSite.ts[FC5T]: F:构造官网公开商品路径并导航到公开商品页
 request.ts[FC9M]: F:统一构造Axios客户端、认证语言头、超时重试、会话过期及账户策略错误处理 | R:code:frontend-user-v4-console/src/app/runtime/session.ts,code:frontend-user-v4-console/src/utils/accountPolicy.ts | A:apiBaseUrl,request,httpClient | S:安全读请求可去重，失败重试受配置和请求类型约束；账户策略拦截由后端missing_items驱动
 userMessage.ts[FC4T]: F:仅向用户展示可信中文错误消息并为其他消息回退通用文案 | R:- | A:toUserMessage | S:只包含中文字符的非空消息才原样展示
 websiteCheckout.ts[CU7T]: F:生成幂等键并编码、读取、保存和清除官网结账续接数据 | R:code:frontend-user-v4-console/src/pages/client/checkout-resume/index.vue | A:buildIdempotencyKey,encodePendingWebsiteCheckout,decodePendingWebsiteCheckout,savePendingWebsiteCheckout,getPendingWebsiteCheckout,clearPendingWebsiteCheckout | S:待结算数据存于当前标签页sessionStorage，损坏或不可用时返回null
+referralCode.ts[CU7T]: F:规范注册推荐码、查询参数和Cookie持久化 | R:code:frontend-user-v4-console/src/pages/client-auth/register.vue | A:- | S:推荐码经过长度和字符校验后才写入Cookie或提交
 
 ===/<repository>/shared/===
 billingCycle.d.ts[FC6T]: F:声明共享账期模块的类型签名和可用方法 | R:code:shared/billingCycle.js | A:normalizeBillingCycle,billingCycleLabel,billingCycleMonths,billingCycleSortRank,advanceByBillingCycle,billingCycleOptions | S:声明与运行时JS模块的账期常量、别名和排序方法对应
@@ -3984,6 +3993,8 @@ index.ts[FC5T]: F:汇总共享用户端组件模块导出 | R:code:shared/user-v
 ===/<repository>/shared/vite/===
 apiConnectSrcPlugin.d.mts[FC5T]: F:声明API源站CSP注入插件的参数和返回类型 | R:code:shared/vite/apiConnectSrcPlugin.mjs | A:createApiConnectSrcPlugin | S:声明允许自定义占位符、资源指令和脚本指令
 apiConnectSrcPlugin.mjs[FC8S]: F:把API源站按需精确加入构建后HTML的Content-Security-Policy | R:code:shared/vite/apiConnectSrcPlugin.d.mts | A:createApiConnectSrcPlugin | S:仅开发HTTP源站补资源指令，script-src按调用方指定后精确加入地址，不使用通配放宽
+dockerRuntimeConfigPlugin.d.mts[LV3T]: F:声明Docker前端运行时配置Vite插件类型 | R:code:shared/vite/dockerRuntimeConfigPlugin.mjs | A:- | S:-
+dockerRuntimeConfigPlugin.mjs[LV4T]: F:在Vite构建期间注入Docker前端运行时配置 | R:code:shared/vite/dockerRuntimeConfigPlugin.d.mts | A:- | S:运行时配置生成失败时构建失败
 
 ===/<repository>/site-web/===
 .gitignore[SW3T]: F:排除官网构建产物、依赖和本地运行文件 | R:- | A:- | S:Git忽略规则不影响页面内容
