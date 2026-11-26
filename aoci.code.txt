@@ -3293,7 +3293,7 @@ routes.ts[EU9M]: F:聲明官網首頁、商品、SEO落地、內容和404路由 
 
 ===/<repository>/frontend-user-v3-www/src/app/runtime/===
 network.ts[CR4T]: F:封裝運行時連接提示初始化和資源預熱接口 | R:code:frontend-user-v3-www/src/app/bootstrap.ts | A:- | S:只委托共享runtime，不持有獨立連接狀態
-session.ts[CI8T]: F:绑定官网客户浏览器会话驱动，提供恢复、退出、CSRF头、活动追踪和跨标签身份同步 | R:code:shared/runtime/session.ts,code:frontend-user-v3-www/src/app/http/request.ts | A:ensureClientSession,acceptClientSession,logoutClientSession,clientSessionHeaders,observeClientSession,initClientSessionActivityTracking | S:角色固定client，与控制台共享后端Cookie语义；身份与CSRF只在内存，旧键用于迁移清理；focus或活动键清除后重查，身份变化重载页面
+session.ts[CI8T]: F:绑定官网客户浏览器会话驱动，提供恢复、退出、CSRF头、活动追踪和跨标签身份同步 | R:code:shared/runtime/session.ts,code:frontend-user-v3-www/src/app/http/request.ts | A:ensureClientSession,acceptClientSession,logoutClientSession,clientSessionHeaders,observeClientSession,initClientSessionActivityTracking | S:角色固定client，与控制台共享后端Cookie语义；身份与CSRF只在内存，旧键仅用于会话迁移与清理；focus或活动键清除后重查，初次恢复后身份变化才重载页面
 
 ===/<repository>/frontend-user-v3-www/src/app/stores/===
 siteBranding.ts[SI9L]: F:維護官網品牌、客服、合規、商品策略和布局狀態 | R:code:frontend-user-v3-www/src/app/bootstrap.ts | A:- | S:配置按引導值、快取和接口順序合併並歸一
