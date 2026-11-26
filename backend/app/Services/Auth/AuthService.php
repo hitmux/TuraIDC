@@ -17,6 +17,7 @@ use App\Services\User\AdminRoleBridgeService;
 use App\Support\AccountIdentifier;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\TextSanitizer;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -203,7 +204,7 @@ class AuthService
     /**
      * 客户验证码登录
      */
-    public function clientLoginByCode(string $account, string $code, string $ip, ?string $userAgent = null): array
+    public function clientLoginByCode(string $account, string $code, string $ip, ?string $userAgent = null, ?string $expectedPasswordHash = null): array
     {
         $accountType = AccountIdentifier::detectType($account);
         if (! $accountType) {
@@ -222,7 +223,25 @@ class AuthService
         }
 
         $loginAt = now();
-        $token = $user->createToken('client-token')->plainTextToken;
+        $token = DB::transaction(function () use ($user, $expectedPasswordHash): string {
+            $lockedUser = User::query()->lockForUpdate()->find((int) $user->id);
+
+            if (! $lockedUser instanceof User || (int) $lockedUser->status !== 1) {
+                throw new BusinessException('账号或验证码错误', 40100, 422);
+            }
+
+            // 验证码在控制器进入本方法前已被消费。将验证时的密码哈希绑定到
+            // 持锁签发阶段，避免密码重置先提交后，旧验证码又在锁释放后签发新会话。
+            if ($expectedPasswordHash !== null
+                && ! hash_equals(
+                    $expectedPasswordHash,
+                    (string) ($lockedUser->password ?? '')
+                )) {
+                throw new BusinessException('验证码已失效，请重新获取', 40100, 422);
+            }
+
+            return $lockedUser->createToken('client-token')->plainTextToken;
+        });
         $this->finishClientLoginAfterResponse(
             userId: (int) $user->id,
             loginAt: $loginAt->format('Y-m-d H:i:s'),
@@ -452,6 +471,11 @@ class AuthService
                 'password' => $password,
             ]);
             $lockedUser->tokens()->delete();
+            app(VerificationCodeService::class)->invalidateLoginCodes(
+                (int) $lockedUser->id,
+                (string) ($lockedUser->email ?? ''),
+                (string) ($lockedUser->phone ?? ''),
+            );
         });
     }
 
@@ -675,6 +699,12 @@ class AuthService
             ]);
 
             $lockedUser->tokens()->delete();
+
+            app(VerificationCodeService::class)->invalidateLoginCodes(
+                (int) $lockedUser->id,
+                (string) ($lockedUser->email ?? ''),
+                (string) ($lockedUser->phone ?? ''),
+            );
 
             $this->operationLogService->write(
                 userId: (int) $lockedUser->id,
@@ -931,31 +961,30 @@ class AuthService
             throw new BusinessException('代登录凭证不能为空', 42200, 422);
         }
 
-        $payload = Cache::store('redis_volatile')->pull($this->buildAdminLoginAsCacheKey($code));
-        if (! is_array($payload)) {
-            throw new BusinessException('代登录凭证已失效，请重新发起', 41000, 410);
+        $cache = Cache::store('redis_volatile');
+        $store = $cache->getStore();
+        if (! $store instanceof LockProvider) {
+            throw new BusinessException('代登录缓存不支持原子兑换，请联系管理员', 50000, 500);
         }
+        $cacheKey = $this->buildAdminLoginAsCacheKey($code);
+        // 所有兑换使用同一凭证锁，只在 UA 匹配后消费；错误浏览器不能使合法凭证失效。
+        $payload = $store->lock($cacheKey.':exchange', 10)->block(3, function () use ($cache, $cacheKey, $userAgent): array {
+            $payload = $cache->get($cacheKey);
+            if (! is_array($payload)) {
+                throw new BusinessException('代登录凭证已失效，请重新发起', 41000, 410);
+            }
 
-        // IP 校验已移除：生产环境 Admin 端与 Client 端可能经过不同代理链，
-        // IP 经常不一致；凭证本身已有 64 字符随机 + 单次消费 + 120s TTL 保护。
-
-        $issuedUserAgentHash = trim((string) ($payload['issued_user_agent_hash'] ?? ''));
-        $currentUserAgentHash = $this->hashLoginAsUserAgent((string) ($userAgent ?? ''));
-
-        // 签发时记录了 UA 就必须能对上；**交换侧 UA 为空一律拒绝**。
-        //
-        // 原实现要求两侧都非空才比对（$issued !== '' && $current !== '' && ! hash_equals），
-        // 而 issued 侧由管理员自己的请求写入、攻击者控制不了，攻击者能控制的只有交换侧：
-        // 截获 code 后发一个不带 User-Agent 的请求，$current 为空串，整段绑定校验被跳过。
-        // 也就是说这道防线对唯一会攻击它的人恰好失效。
-        //
-        // issued 为空（签发请求本身没带 UA，例如脚本化的管理端调用）时无从绑定，
-        // 维持放行——该情形不受攻击者摆布，凭证本身仍有 64 字符随机 + 单次消费 + 120s TTL。
-        if ($issuedUserAgentHash !== '') {
-            if ($currentUserAgentHash === '' || ! hash_equals($issuedUserAgentHash, $currentUserAgentHash)) {
+            $issuedUserAgentHash = trim((string) ($payload['issued_user_agent_hash'] ?? ''));
+            $currentUserAgentHash = $this->hashLoginAsUserAgent((string) ($userAgent ?? ''));
+            if ($issuedUserAgentHash !== ''
+                && ($currentUserAgentHash === '' || ! hash_equals($issuedUserAgentHash, $currentUserAgentHash))) {
                 throw new BusinessException('代登录环境校验失败，请在原浏览器窗口重新发起', 40300, 403);
             }
-        }
+
+            $cache->forget($cacheKey);
+
+            return $payload;
+        });
 
         $user = User::query()->find((int) ($payload['user_id'] ?? 0));
         if (! $user) {

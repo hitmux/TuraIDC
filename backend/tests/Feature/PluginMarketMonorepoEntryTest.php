@@ -189,14 +189,18 @@ class PluginMarketMonorepoEntryTest extends TestCase
      */
     private function fakeIndex(array $plugins): void
     {
-        Http::fake([
-            '*' => Http::response([
-                'schema' => 1,
-                'schema_version' => 2,
-                'updated_at' => '2026-10-29T00:00:00+08:00',
-                'plugins' => $plugins,
-            ]),
-        ]);
+        $keys = sodium_crypto_sign_keypair();
+        $payload = [
+            'schema' => 1,
+            'schema_version' => 2,
+            'updated_at' => '2026-10-29T00:00:00+08:00',
+            'plugins' => $plugins,
+        ];
+        $message = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $payload['signature'] = base64_encode(sodium_crypto_sign_detached($message, sodium_crypto_sign_secretkey($keys)));
+        $payload['signature_key_id'] = 'fixture';
+        config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(sodium_crypto_sign_publickey($keys))]]);
+        Http::fake(['*' => Http::response($payload)]);
     }
 
     private function locate(PluginMarketService $service, string $extractDir, string $path): string

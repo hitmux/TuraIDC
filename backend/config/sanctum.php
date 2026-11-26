@@ -36,7 +36,9 @@ return [
         'trim',
         explode(',', env('SANCTUM_STATEFUL_DOMAINS', implode(',', array_values(array_unique($defaultStatefulDomains)))))
     ))),
-    'guard' => ['web'],
+    // API 身份始终由 PAT 决定；浏览器仅把 PAT transport 换成 HttpOnly Cookie。
+    // 不回退 web guard，避免无效 Bearer 或管理端 Cookie 混用客户 session。
+    'guard' => [],
     'expiration' => env('SANCTUM_TOKEN_EXPIRATION', 1440),  // 默认 24 小时（分钟），可通过 .env 调整；配合 idle_timeout 双重保护
     'idle_timeout' => (int) env('SANCTUM_IDLE_TIMEOUT', 10800),
     'token_prefix' => env('SANCTUM_TOKEN_PREFIX', ''),

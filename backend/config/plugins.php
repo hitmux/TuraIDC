@@ -31,6 +31,13 @@ return [
             explode(',', (string) env('PLUGIN_MARKET_TRUSTED_REPOSITORIES', '25Cloud/TuraIDC,25Cloud/turaidc-plugin-ai-assistant'))
         ))),
 
+        // 索引发布者 Ed25519 公钥，格式为 key_id=base64_public_key, 多个值用逗号分隔。
+        // 未配置可信根时市场索引保持 fail-closed，不能退化为仅校验 archive 摘要。
+        'trusted_signing_keys' => array_values(array_filter(array_map(
+            static fn (string $value): string => trim($value),
+            explode(',', (string) env('PLUGIN_MARKET_TRUSTED_SIGNING_KEYS', ''))
+        ))),
+
         // 索引下载加速镜像前缀（拼在原始地址前），留空直连。
         'raw_mirror' => env('PLUGIN_MARKET_RAW_MIRROR', ''),
 

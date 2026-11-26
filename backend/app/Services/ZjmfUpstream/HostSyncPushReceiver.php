@@ -82,7 +82,7 @@ class HostSyncPushReceiver
     }
 
     /**
-     * @param  array{event_key: string, signature_version: string, nonce_hash: ?string, payload_hash: string}  $event
+     * @param  array{event_key: string, signature_version: string, nonce_hash: ?string, payload_hash: string, business_hash: string}  $event
      */
     private function claimEvent(int $serviceId, array $event): ?int
     {
@@ -93,6 +93,7 @@ class HostSyncPushReceiver
             'signature_version' => $event['signature_version'],
             'nonce_hash' => $event['nonce_hash'],
             'payload_hash' => $event['payload_hash'],
+            'business_hash' => $event['business_hash'],
             'status' => 'processing',
             'received_at' => $now,
             'created_at' => $now,
@@ -105,12 +106,19 @@ class HostSyncPushReceiver
                 ->value('id');
         }
 
-        if ($event['nonce_hash'] !== null && ZjmfHostSyncEvent::query()
-            ->where('service_id', $serviceId)
-            ->where('nonce_hash', $event['nonce_hash'])
-            ->lockForUpdate()
-            ->exists()) {
-            throw new BusinessException('签名验证失败', 42200);
+        if ($event['nonce_hash'] !== null) {
+            $nonceEvent = ZjmfHostSyncEvent::query()
+                ->where('service_id', $serviceId)
+                ->where('nonce_hash', $event['nonce_hash'])
+                ->lockForUpdate()
+                ->first();
+            if ($nonceEvent !== null) {
+                if (hash_equals((string) $nonceEvent->payload_hash, $event['payload_hash'])) {
+                    return null;
+                }
+
+                throw new BusinessException('签名验证失败', 42200);
+            }
         }
 
         $existing = ZjmfHostSyncEvent::query()
@@ -118,6 +126,15 @@ class HostSyncPushReceiver
             ->lockForUpdate()
             ->first();
         if ($existing !== null) {
+            // 完整载荷摘要含 nonce、timestamp 等重签元数据，不能用它比较同一事件。
+            // 历史记录没有业务摘要时只允许上面的相同 nonce/载荷精确重试。
+            if (! is_string($existing->business_hash) || $existing->business_hash === '') {
+                throw new BusinessException('历史主机同步事件缺少业务摘要，无法确认重签请求', 42200);
+            }
+            if (! hash_equals($existing->business_hash, $event['business_hash'])) {
+                throw new BusinessException('主机同步事件与原业务载荷不一致', 42200);
+            }
+
             return null;
         }
 
@@ -130,12 +147,14 @@ class HostSyncPushReceiver
      * 通过版本前缀隔离。
      *
      * @param  array<string, mixed>  $payload
-     * @return array{event_key: string, signature_version: string, nonce_hash: ?string, payload_hash: string}
+     * @return array{event_key: string, signature_version: string, nonce_hash: ?string, payload_hash: string, business_hash: string}
      */
     private function eventDescriptor(array $payload, int $serviceId): array
     {
-        $isV2 = ZjmfSyncSignature::isV2($payload);
-        $signatureVersion = $isV2 ? ZjmfSyncSignature::VERSION_V2 : 'legacy';
+        $isFullPayload = ZjmfSyncSignature::isV2($payload) || ZjmfSyncSignature::isLegacyFull($payload);
+        $signatureVersion = ZjmfSyncSignature::isV2($payload)
+            ? ZjmfSyncSignature::VERSION_V2
+            : (ZjmfSyncSignature::isLegacyFull($payload) ? ZjmfSyncSignature::VERSION_LEGACY_FULL : 'legacy');
         $eventId = trim((string) ($payload['event_id'] ?? $payload['request_id'] ?? ''));
 
         $businessPayload = $payload;
@@ -152,14 +171,15 @@ class HostSyncPushReceiver
         $nonce = strtolower(trim((string) ($payload['nonce'] ?? '')));
         $identity = $eventId !== ''
             ? 'event:'.$eventId
-            : ($isV2 && $nonce !== '' ? 'nonce:'.$nonce : 'payload:'.$businessHash);
+            : ($isFullPayload && $nonce !== '' ? 'nonce:'.$nonce : 'payload:'.$businessHash);
         $eventKey = hash('sha256', 'host-sync|'.$signatureVersion.'|'.$serviceId.'|'.$identity);
 
         return [
             'event_key' => $eventKey,
             'signature_version' => $signatureVersion,
-            'nonce_hash' => $isV2 && $nonce !== '' ? hash('sha256', $nonce) : null,
+            'nonce_hash' => $isFullPayload && $nonce !== '' ? hash('sha256', $nonce) : null,
             'payload_hash' => $payloadHash,
+            'business_hash' => $businessHash,
         ];
     }
 

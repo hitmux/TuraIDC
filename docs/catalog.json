@@ -510,7 +510,7 @@
     {
       "path": "internal/execution-plans/active/security-audit-remediation-2026-11-17.md",
       "status": "active",
-      "summary": "Bug.md 安全整改实施与分层验收。",
+      "summary": "Bug.md S1/S2/G 与历史安全批次的本地实施、会话迁移和分层验收真源。",
       "review_by": "2026-12-17"
     },
     {

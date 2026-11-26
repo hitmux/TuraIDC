@@ -46,7 +46,7 @@ class UpstreamApiCredentialTest extends TestCase
     {
         $user = $this->makeUser();
 
-        $enableResponse = $this->actingAs($user)
+        $enableResponse = $this->actingAs($user, 'sanctum')
             ->postJson('/api/v2/client/upstream-api/enable')
             ->assertOk()
             ->assertJsonPath('code', 0);
@@ -81,7 +81,7 @@ class UpstreamApiCredentialTest extends TestCase
         $credential = app(UpstreamApiCredentialService::class)->enable($user);
         $user->refresh();
 
-        $this->actingAs($user->refresh())
+        $this->actingAs($user->refresh(), 'sanctum')
             ->postJson('/api/v2/client/upstream-api/disable')
             ->assertOk()
             ->assertJsonPath('code', 0);
@@ -104,7 +104,7 @@ class UpstreamApiCredentialTest extends TestCase
     {
         $user = $this->makeUser();
 
-        $this->actingAs($user)
+        $this->actingAs($user, 'sanctum')
             ->getJson('/api/v2/client/upstream-api')
             ->assertOk()
             ->assertJsonPath('data.enabled', false)
@@ -113,7 +113,7 @@ class UpstreamApiCredentialTest extends TestCase
 
         app(UpstreamApiCredentialService::class)->enable($user);
 
-        $response = $this->actingAs($user->refresh())
+        $response = $this->actingAs($user->refresh(), 'sanctum')
             ->getJson('/api/v2/client/upstream-api')
             ->assertOk()
             ->assertJsonPath('data.enabled', true)
@@ -131,7 +131,7 @@ class UpstreamApiCredentialTest extends TestCase
         $original = app(UpstreamApiCredentialService::class)->enable($user);
         $user->refresh();
 
-        $resetResponse = $this->actingAs($user)
+        $resetResponse = $this->actingAs($user, 'sanctum')
             ->postJson('/api/v2/client/upstream-api/reset-password')
             ->assertOk()
             ->assertJsonPath('code', 0);
@@ -157,7 +157,7 @@ class UpstreamApiCredentialTest extends TestCase
     {
         $user = $this->makeUser();
 
-        $this->actingAs($user)
+        $this->actingAs($user, 'sanctum')
             ->postJson('/api/v2/client/upstream-api/reset-password')
             ->assertStatus(422);
     }
@@ -170,7 +170,7 @@ class UpstreamApiCredentialTest extends TestCase
 
         // 白名单只放行 203.0.113.0/24：默认的 127.0.0.1 必须被拒。
         // 白名单是「凭据泄漏后仍不可用」的最后一道，登录端点必须与中间件同口径。
-        $this->actingAs($user->refresh())
+        $this->actingAs($user->refresh(), 'sanctum')
             ->putJson('/api/v2/client/upstream-api/policy', [
                 'ip_allowlist' => ['203.0.113.0/24'],
             ])
@@ -241,7 +241,7 @@ class UpstreamApiCredentialTest extends TestCase
         $this->assertSame(0, (int) $log->api_key_id);
 
         // 控制台可见同一份记录
-        $this->actingAs($user->refresh())
+        $this->actingAs($user->refresh(), 'sanctum')
             ->getJson('/api/v2/client/upstream-api/usage-logs')
             ->assertOk()
             ->assertJsonPath('data.list.0.path', 'api/v2/zjmf/zjmf_api_login');
@@ -262,7 +262,7 @@ class UpstreamApiCredentialTest extends TestCase
         $this->assertSame(1, ApiKey::query()->where('user_id', (int) $user->id)->where('status', ApiKey::STATUS_ENABLED)->count());
 
         app(UpstreamApiCredentialService::class)->enable($user->refresh());
-        $this->actingAs($user->refresh())
+        $this->actingAs($user->refresh(), 'sanctum')
             ->postJson('/api/v2/client/upstream-api/disable')
             ->assertOk();
 
@@ -283,7 +283,7 @@ class UpstreamApiCredentialTest extends TestCase
         $credential = app(ApiKeyService::class)->createForUser($user, '反向联动测试', ['products' => 'read'])[0];
         app(UpstreamApiCredentialService::class)->enable($user->refresh());
 
-        $this->actingAs($user->refresh())
+        $this->actingAs($user->refresh(), 'sanctum')
             ->deleteJson('/api/v2/client/api-keys/'.$credential->id)
             ->assertOk();
 

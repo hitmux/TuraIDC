@@ -94,6 +94,8 @@ final class AiToolExecutor
     {
         $this->assertConfirmable($invocation, $token);
 
+        $this->claimPendingInvocation($invocation);
+
         $tool = $this->registry->get((string) $invocation->tool_name);
         if (! $tool instanceof AiTool) {
             $this->markFailed($invocation, '该能力不存在或未授权');
@@ -107,7 +109,7 @@ final class AiToolExecutor
             (string) ($invocation->conversation?->channel ?? 'console'),
             (string) ($invocation->conversation?->permission_mode ?? AiConversation::MODE_CONFIRM),
             'ai-confirm-'.$invocation->id,
-            'ai-inv-'.$invocation->id,
+            (string) $invocation->idempotency_key,
         );
 
         try {
@@ -118,27 +120,72 @@ final class AiToolExecutor
             return ['tool' => $tool->name(), 'risk' => $tool->risk(), 'status' => 'failed', 'summary' => $exception->getMessage(), 'data' => null];
         }
 
-        return $this->runAndRecord($context, $tool, $clean, $invocation);
+        return $this->runAndRecord($context, $tool, $clean, $invocation, AiToolInvocation::STATUS_CONFIRMED);
     }
 
     public function reject(AiToolInvocation $invocation): void
     {
-        $invocation->status = AiToolInvocation::STATUS_REJECTED;
-        $invocation->confirmed_at = now();
-        $invocation->save();
+        $updated = AiToolInvocation::query()
+            ->whereKey($invocation->getKey())
+            ->where('status', AiToolInvocation::STATUS_PENDING)
+            ->update([
+                'status' => AiToolInvocation::STATUS_REJECTED,
+                'confirmed_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        if ($updated !== 1) {
+            throw new BusinessException('该操作已处理，请刷新页面', 40900, 409);
+        }
+
+        $invocation->refresh();
     }
 
     public function assertConfirmable(AiToolInvocation $invocation, string $token): void
     {
+        if ($invocation->isProcessing()) {
+            if ($invocation->lease_expires_at?->isPast()) {
+                AiToolInvocation::query()
+                    ->whereKey($invocation->getKey())
+                    ->where('status', AiToolInvocation::STATUS_PROCESSING)
+                    ->where('lease_expires_at', '<=', now())
+                    ->update([
+                        'status' => AiToolInvocation::STATUS_UNKNOWN,
+                        'error_code' => 'processing_lease_expired',
+                        'lease_expires_at' => null,
+                        'updated_at' => now(),
+                    ]);
+
+                throw new BusinessException('该操作执行结果未知，请联系人工核对后再继续', 40900, 409);
+            }
+
+            throw new BusinessException('该操作正在处理中，请稍后查看结果', 40900, 409);
+        }
+
         if (! $invocation->isPending()) {
             throw new BusinessException('该操作已处理，请刷新页面', 40900, 409);
         }
 
         $expiresAt = $invocation->created_at?->copy()->addMinutes($this->config->confirmTtlMinutes());
         if (! $expiresAt || $expiresAt->isPast()) {
-            $invocation->status = AiToolInvocation::STATUS_FAILED;
-            $invocation->error_code = 'expired';
-            $invocation->save();
+            $expired = AiToolInvocation::query()->whereKey($invocation->getKey())
+                ->where('status', AiToolInvocation::STATUS_PENDING)
+                ->update([
+                    'status' => AiToolInvocation::STATUS_FAILED,
+                    'error_code' => 'expired',
+                    'updated_at' => now(),
+                ]);
+            $invocation->refresh();
+            if ($expired !== 1) {
+                if ($invocation->isProcessing()) {
+                    throw new BusinessException('该操作正在处理中，请稍后查看结果', 40900, 409);
+                }
+                if ($invocation->status === AiToolInvocation::STATUS_UNKNOWN) {
+                    throw new BusinessException('该操作执行结果未知，请联系人工核对后再继续', 40900, 409);
+                }
+
+                throw new BusinessException('该操作已处理，请刷新页面', 40900, 409);
+            }
 
             throw new BusinessException('确认已超时，请让助手重新发起该操作', 40900, 409);
         }
@@ -161,11 +208,13 @@ final class AiToolExecutor
             'tool_name' => $tool->name(),
             'risk' => $tool->risk(),
             'arguments' => $arguments,
-            'status' => AiToolInvocation::STATUS_DONE,
+            'status' => AiToolInvocation::STATUS_PROCESSING,
+            'processing_started_at' => now(),
+            'lease_expires_at' => now()->addMinutes(5),
             'idempotency_key' => 'ai-inv-'.Str::uuid()->toString(),
         ]);
 
-        $executed = $this->runAndRecord($context, $tool, $arguments, $invocation);
+        $executed = $this->runAndRecord($context, $tool, $arguments, $invocation, AiToolInvocation::STATUS_DONE);
 
         return [
             'tool' => $executed['tool'],
@@ -182,8 +231,13 @@ final class AiToolExecutor
      * @param  array<string, mixed>  $arguments
      * @return array{tool: string, risk: string, status: string, summary: string, data: mixed}
      */
-    private function runAndRecord(AiToolContext $context, AiTool $tool, array $arguments, AiToolInvocation $invocation): array
-    {
+    private function runAndRecord(
+        AiToolContext $context,
+        AiTool $tool,
+        array $arguments,
+        AiToolInvocation $invocation,
+        string $successStatus,
+    ): array {
         $startedAt = microtime(true);
 
         try {
@@ -191,27 +245,40 @@ final class AiToolExecutor
             $summary = (string) ($result['summary'] ?? '已完成');
             $data = $result['data'] ?? null;
 
-            $invocation->status = AiToolInvocation::STATUS_CONFIRMED;
+            $invocation->status = $successStatus;
             $invocation->result = ['summary' => $summary];
             $invocation->duration_ms = (int) round((microtime(true) - $startedAt) * 1000);
             $invocation->confirmed_at = now();
-            $invocation->save();
+            $invocation->lease_expires_at = null;
+            if (! $this->saveProcessingOutcome($invocation)) {
+                $summary = '该调用已进入对账流程，请查看核对记录';
+                $data = null;
+            }
         } catch (BusinessException $exception) {
             $summary = $exception->getMessage();
             $data = null;
-            $this->markFailed($invocation, $summary);
+            // 传输层也会将超时、断连等不确定结果包装为 BusinessException。
+            // 只有明确的业务拒绝可以判定失败，服务端故障必须交由人工核对。
+            if ($exception->getErrorCode() >= 50000 && $tool->risk() !== AiTool::RISK_READ) {
+                $summary = '操作结果未知，请联系人工核对，勿重复提交';
+                $this->markUnknown($invocation, $summary);
+            } else {
+                $this->markFailed($invocation, $summary);
+            }
         } catch (Throwable $exception) {
             // 第三方/上游异常统一中文兜底，原文只进日志
             report($exception);
-            $summary = '操作失败，请稍后重试或联系人工客服';
+            $summary = '操作结果未知，请联系人工核对，勿重复提交';
             $data = null;
-            $this->markFailed($invocation, $summary);
+            $this->markUnknown($invocation, $summary);
         }
 
         return [
             'tool' => $tool->name(),
             'risk' => $tool->risk(),
-            'status' => $invocation->status === AiToolInvocation::STATUS_CONFIRMED ? 'done' : 'failed',
+            'status' => in_array($invocation->status, [AiToolInvocation::STATUS_CONFIRMED, AiToolInvocation::STATUS_DONE], true)
+                ? 'done'
+                : ($invocation->status === AiToolInvocation::STATUS_UNKNOWN ? 'unknown' : 'failed'),
             'summary' => $summary,
             'data' => $data,
         ];
@@ -314,8 +381,66 @@ final class AiToolExecutor
         $invocation->status = AiToolInvocation::STATUS_FAILED;
         $invocation->result = ['summary' => $reason];
         $invocation->error_code = 'tool_failed';
+        $invocation->lease_expires_at = null;
         $invocation->confirmed_at = now();
-        $invocation->save();
+        $this->saveProcessingOutcome($invocation);
+    }
+
+    private function markUnknown(AiToolInvocation $invocation, string $reason): void
+    {
+        $invocation->status = AiToolInvocation::STATUS_UNKNOWN;
+        $invocation->error_code = 'external_result_unknown';
+        $invocation->result = ['summary' => $reason];
+        $invocation->lease_expires_at = null;
+        $invocation->confirmed_at = now();
+        $this->saveProcessingOutcome($invocation);
+    }
+
+    /** 过期租约或人工对账已经改变状态时，慢请求不得覆盖新的审计结论。 */
+    private function saveProcessingOutcome(AiToolInvocation $invocation): bool
+    {
+        $changed = AiToolInvocation::query()->whereKey($invocation->getKey())
+            ->where('status', AiToolInvocation::STATUS_PROCESSING)
+            ->update($invocation->getDirty());
+        $invocation->refresh();
+
+        return $changed === 1;
+    }
+
+    private function claimPendingInvocation(AiToolInvocation $invocation): void
+    {
+        $now = now();
+        $claimed = AiToolInvocation::query()
+            ->whereKey($invocation->getKey())
+            ->where('status', AiToolInvocation::STATUS_PENDING)
+            ->update([
+                'status' => AiToolInvocation::STATUS_PROCESSING,
+                'processing_started_at' => $now,
+                'lease_expires_at' => $now->copy()->addMinutes(5),
+                'updated_at' => $now,
+            ]);
+
+        if ($claimed === 1) {
+            $invocation->refresh();
+
+            return;
+        }
+
+        $current = AiToolInvocation::query()->find($invocation->getKey());
+        if ($current?->isProcessing() && $current->lease_expires_at?->isPast()) {
+            AiToolInvocation::query()
+                ->whereKey($invocation->getKey())
+                ->where('status', AiToolInvocation::STATUS_PROCESSING)
+                ->where('lease_expires_at', '<=', $now)
+                ->update([
+                    'status' => AiToolInvocation::STATUS_UNKNOWN,
+                    'error_code' => 'processing_lease_expired',
+                    'lease_expires_at' => null,
+                    'updated_at' => $now,
+                ]);
+        }
+
+        throw new BusinessException('该操作已被其他请求领取或结果未知，请联系人工核对', 40900, 409);
     }
 
     /**

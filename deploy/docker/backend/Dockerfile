@@ -77,9 +77,13 @@ RUN set -eux; \
         sockets \
         xml \
     ; \
-    pecl install redis; \
+    redis_version='6.1.0'; \
+    redis_sha256='f10405f639fe415e9ed4ec99538e72c90694d8dbd62868edcfcd6a453466b48c'; \
+    curl -fsSL "https://pecl.php.net/get/redis-${redis_version}.tgz" -o /tmp/redis.tgz; \
+    echo "${redis_sha256}  /tmp/redis.tgz" | sha256sum -c -; \
+    pecl install /tmp/redis.tgz; \
+    rm -f /tmp/redis.tgz; \
     docker-php-ext-enable redis; \
-    pecl clear-cache; \
     apt-mark auto '.*' > /dev/null; \
     [ -z "$savedAptMark" ] || apt-mark manual $savedAptMark > /dev/null; \
     apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false; \
@@ -102,7 +106,7 @@ RUN set -eux; \
         exit 1; \
     }
 
-# ---- Composer（国内镜像已在 backend/composer.json 配置为腾讯云源）----
+# ---- Composer（backend/composer.json 使用官方 Packagist 源）----
 COPY --from=composer:2@sha256:07cb23c4c9d528524a8b9a67c403d6ad7fef2268651eb1448e3874d40f28b789 /usr/bin/composer /usr/bin/composer
 
 WORKDIR /opt/backend-src
@@ -112,12 +116,14 @@ WORKDIR /opt/backend-src
 # 改一行业务代码不会再让这一层（约 57 MB + 全部网络下载）失效重跑。
 # 此前是先 COPY backend/ 再 install，任何代码变动都会连带重装依赖。
 COPY backend/composer.json backend/composer.lock /opt/backend-src/
+COPY backend/scripts/check_composer_lock.php /opt/backend-src/scripts/check_composer_lock.php
 
 # --no-scripts：post-autoload-dump 会触发 package:discover，而本项目部分
 # ServiceProvider 启动时查询 settings 表（需数据库）；构建期无 MySQL。
 # packages.php 会在容器启动、MySQL 就绪后由 Laravel 自动重建。
 # --no-autoloader：此时业务代码还没拷进来，autoload 类映射要等代码到位后再生成。
-RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts --no-autoloader
+RUN php scripts/check_composer_lock.php \
+    && composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts --no-autoloader
 
 # ---- 应用代码（vendor/.env/storage/tests 等由 .dockerignore 排除）----
 # 代码放在 /opt/backend-src（镜像层），entrypoint 启动时拷贝到

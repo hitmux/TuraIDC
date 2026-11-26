@@ -93,7 +93,14 @@ final class TicketUpstreamCallbackService
         $nonceKey = $v2 ? hash('sha256', $binding->id.'|'.strtolower((string) $payload['nonce'])) : null;
         $payloadHash = hash('sha256', ZjmfSyncSignature::canonicalPayload($payload));
         $eventPayload = $payload;
-        unset($eventPayload['signature'], $eventPayload['token'], $eventPayload['timestamp'], $eventPayload['nonce'], $eventPayload['rand_str']);
+        unset(
+            $eventPayload['signature'],
+            $eventPayload['token'],
+            $eventPayload['signature_version'],
+            $eventPayload['timestamp'],
+            $eventPayload['nonce'],
+            $eventPayload['rand_str']
+        );
         $eventHash = hash('sha256', ZjmfSyncSignature::canonicalPayload($eventPayload));
 
         $duplicate = false;
@@ -107,6 +114,7 @@ final class TicketUpstreamCallbackService
             DB::transaction(function () use ($binding, $content, $senderName, $eventId, $historicalEventId, $rawAttachments, $nonceKey, $payloadHash, $eventHash, $locks, &$duplicate, &$replyId): void {
                 $binding = TicketUpstreamBinding::query()->lockForUpdate()->findOrFail($binding->id);
                 $event = null;
+                $eventConflict = false;
                 if ($nonceKey !== null) {
                     $receipt = DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->first();
                     if ($receipt !== null) {
@@ -117,7 +125,7 @@ final class TicketUpstreamCallbackService
                         return;
                     }
                     $event = DB::table('ticket_callback_receipts')->where('event_key', $eventId)->first();
-                    throw_if($event !== null && ! hash_equals($event->event_hash, $eventHash), new BusinessException('回调事件与原载荷不一致', 40100));
+                    $eventConflict = $event !== null && ! hash_equals($event->event_hash, $eventHash);
                     DB::table('ticket_callback_receipts')->insert([
                         'binding_id' => $binding->id, 'nonce_key' => $nonceKey, 'payload_hash' => $payloadHash,
                         'event_key' => $eventId, 'event_hash' => $eventHash, 'created_at' => now(),
@@ -132,7 +140,7 @@ final class TicketUpstreamCallbackService
                     ->first();
                 if ($existing !== null) {
                     // 没有已核对的签名回执时，事件号相同仍须核对实际保存的业务内容。
-                    if ($event === null) {
+                    if ($event === null || $eventConflict || (string) $existing->remote_event_id !== $eventId) {
                         $reply = TicketReply::query()->findOrFail($existing->ticket_reply_id);
                         $this->assertMatchingReply($reply, $content, $senderName, $rawAttachments);
                     }
@@ -143,6 +151,10 @@ final class TicketUpstreamCallbackService
                     }
 
                     return;
+                }
+
+                if ($eventConflict) {
+                    throw new BusinessException('回调事件与原回复内容不一致', 40100);
                 }
 
                 $ticket = $binding->ticket()->lockForUpdate()->firstOrFail();
@@ -318,21 +330,15 @@ final class TicketUpstreamCallbackService
         throw_if($provided === '', new BusinessException('上游回调签名不能为空', 40100));
 
         if ($v2) {
-            throw_unless(ZjmfSyncSignature::verifyV2($payload, $this->legacyToken($binding)), new BusinessException('上游回调签名无效', 40100));
+            $valid = ZjmfSyncSignature::isLegacyFull($payload)
+                ? ZjmfSyncSignature::verifyLegacyFull($payload, $this->legacyToken($binding))
+                : ZjmfSyncSignature::verifyV2($payload, $this->legacyToken($binding));
+            throw_unless($valid, new BusinessException('上游回调签名无效', 40100));
 
             return;
         }
         if ($zjmf) {
-            $secret = $this->legacyToken($binding);
-            throw_if($secret === '', new BusinessException('上游回调 token 未配置', 40100));
-            throw_unless(ZjmfSyncSignature::verifyLegacy(
-                (int) ($payload['id'] ?? 0),
-                $secret,
-                trim((string) ($payload['rand_str'] ?? '')),
-                $provided
-            ), new BusinessException('上游回调签名无效', 40100));
-
-            return;
+            throw new BusinessException('上游回调旧版签名未绑定完整业务载荷', 40100);
         }
 
         $secret = trim((string) config('ticket_upstream.callback_secret', ''));

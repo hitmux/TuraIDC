@@ -2,7 +2,7 @@
  * AI 端点客户端：三端共用，只依赖原生 fetch。
  *
  * 统一响应外层仍是 `{code,message,data,timestamp}`；流式端点走 text/event-stream，
- * 事件类型见 sendMessageStream。认证头由调用方注入（三端 token 存放方式不同）。
+ * 事件类型见 sendMessageStream。三端共用 HttpOnly Cookie 与内存 CSRF 防护。
  */
 import { parseSseJson, readSseStream } from './sse';
 import type {
@@ -33,8 +33,8 @@ export class AiApiError extends Error {
 export interface AiClientOptions {
   /** API 根地址，例如 https://api.example.com/api；不要带尾斜杠 */
   baseURL: string;
-  /** 取当前登录 token，未登录返回 null */
-  getToken: () => string | null;
+  /** 恢复浏览器会话并提供 CSRF 请求头，不返回认证凭据。 */
+  sessionHeaders: (_method: string) => Promise<Record<string, string>>;
   /** 取当前语言，写入 X-Locale */
   locale?: () => string | null;
   /** 路径前缀，默认用户端；管理端传 '/v2/admin/ai' */
@@ -93,14 +93,10 @@ export function createAiClient(options: AiClientOptions): AiClient {
   const prefix = (options.prefix ?? '/v2/client/ai').replace(/\/+$/, '');
   const url = (path: string) => `${base}${prefix}${path}`;
 
-  const buildHeaders = (withBody: boolean, accept = 'application/json'): Record<string, string> => {
-    const headers: Record<string, string> = { Accept: accept };
+  const buildHeaders = async (method: string, withBody: boolean, accept = 'application/json'): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = { Accept: accept, ...await options.sessionHeaders(method) };
     if (withBody) {
       headers['Content-Type'] = 'application/json';
-    }
-    const token = options.getToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
     }
     const locale = options.locale?.();
     if (locale) {
@@ -114,7 +110,8 @@ export function createAiClient(options: AiClientOptions): AiClient {
     try {
       response = await doFetch(url(path), {
         ...init,
-        headers: buildHeaders(init?.body !== undefined, 'application/json'),
+        credentials: 'include',
+        headers: await buildHeaders(String(init?.method || 'GET'), init?.body !== undefined, 'application/json'),
       });
     } catch {
       // 底层 fetch 失败（断网、DNS、CORS）时只有一句人话提示，不把原始异常甩给用户
@@ -181,7 +178,8 @@ export function createAiClient(options: AiClientOptions): AiClient {
       try {
         response = await doFetch(url('/messages/stream'), {
           method: 'POST',
-          headers: buildHeaders(true, 'text/event-stream'),
+          credentials: 'include',
+          headers: await buildHeaders('POST', true, 'text/event-stream'),
           body: JSON.stringify(payload),
           signal,
         });

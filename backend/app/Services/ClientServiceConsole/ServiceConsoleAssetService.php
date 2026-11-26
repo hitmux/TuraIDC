@@ -61,9 +61,13 @@ final class ServiceConsoleAssetService
         'application/javascript',
         'application/x-javascript',
         'application/json',
-        'image/',
+        'image/jpeg',
+        'image/png',
+        'image/webp',
         'font/',
         'application/font',
+        'application/font-woff',
+        'application/font-sfnt',
         'application/vnd.ms-fontobject',
         'application/octet-stream',
     ];
@@ -114,7 +118,7 @@ final class ServiceConsoleAssetService
     private function prepareResponse(array $asset, string $path, callable $proxyUrlFactory): array
     {
         $body = (string) ($asset['body'] ?? '');
-        $contentType = (string) ($asset['content_type'] ?? 'text/plain; charset=UTF-8');
+        $contentType = $this->sanitizeContentType((string) ($asset['content_type'] ?? 'text/plain; charset=UTF-8'));
 
         return [
             'body' => $this->isStylesheet($contentType)
@@ -765,7 +769,7 @@ final class ServiceConsoleAssetService
         $bareType = strtolower(trim(explode(';', $contentType)[0]));
 
         foreach (self::ALLOWED_CONTENT_TYPES as $allowed) {
-            if ($bareType !== '' && str_starts_with($bareType, $allowed)) {
+            if ($bareType !== '' && (str_ends_with($allowed, '/') ? str_starts_with($bareType, $allowed) : $bareType === $allowed)) {
                 return $contentType !== '' ? $contentType : $bareType;
             }
         }

@@ -23,10 +23,14 @@ final class TicketUpstreamCallbackController extends Controller
     public function reply(Request $request): JsonResponse
     {
         $zjmf = $request->is('api/ticket_reply/sync');
-        $v2 = $zjmf && $request->attributes->get('upstream_signature_version') === ZjmfSyncSignature::VERSION_V2;
+        $signedPayload = $zjmf && in_array(
+            $request->attributes->get('upstream_signature_version'),
+            [ZjmfSyncSignature::VERSION_V2, ZjmfSyncSignature::VERSION_LEGACY_FULL],
+            true
+        );
 
         try {
-            $result = $this->callbacks->receiveReply($request->all(), zjmf: $zjmf, v2: $v2);
+            $result = $this->callbacks->receiveReply($request->all(), zjmf: $zjmf, v2: $signedPayload);
         } catch (BusinessException $exception) {
             $this->delivery->recordInboundCallbackFailure(
                 (string) $request->input('tid', ''),

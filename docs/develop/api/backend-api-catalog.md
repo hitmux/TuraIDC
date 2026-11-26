@@ -1,8 +1,8 @@
 # 后端 API 清单
 
-- 生成时间: `2026-11-19 11:49:40`
-- API 总数: `571`
-- 分组统计: `公共 / 健康检查=1, 公共 / 其他=81, 公共 / 安全资源=1, 客户端 / VNC Token=1, 客户端 / 优惠券=5, 客户端 / 充值=3, 客户端 / 其他=24, 客户端 / 内容=8, 客户端 / 分销=6, 客户端 / 实名认证=8, 客户端 / 工单=11, 客户端 / 支付回调=2, 客户端 / 支付记录=3, 客户端 / 服务=50, 客户端 / 订单=4, 客户端 / 认证=16, 客户端 / 认证入口=3, 客户端 / 财务=6, 客户端 / 账单=9, 客户端 / 通知=5, 站点 / 产品=10, 站点 / 内容=5, 站点 / 首页=3, 管理端 / Integration Plugins=10, 管理端 / 产品=30, 管理端 / 产品分组=12, 管理端 / 产品类型=5, 管理端 / 仪表盘=3, 管理端 / 优惠券=18, 管理端 / 会员等级=4, 管理端 / 供应商=13, 管理端 / 其他=43, 管理端 / 内容=10, 管理端 / 分销=6, 管理端 / 员工=8, 管理端 / 媒体=5, 管理端 / 实名认证=6, 管理端 / 工单=14, 管理端 / 日志=5, 管理端 / 服务=3, 管理端 / 用户=73, 管理端 / 站点=2, 管理端 / 规格目录=4, 管理端 / 角色权限=7, 管理端 / 订单=2, 管理端 / 认证=5, 管理端 / 设置=5, 管理端 / 调度=2, 管理端 / 财务=8, 管理端 / 账单=3`
+- 生成时间: `2026-11-24 19:28:30`
+- API 总数: `575`
+- 分组统计: `公共 / 健康检查=1, 公共 / 其他=81, 公共 / 安全资源=1, 客户端 / VNC Token=1, 客户端 / 优惠券=5, 客户端 / 充值=3, 客户端 / 其他=24, 客户端 / 内容=8, 客户端 / 分销=6, 客户端 / 实名认证=8, 客户端 / 工单=11, 客户端 / 支付回调=2, 客户端 / 支付记录=3, 客户端 / 服务=50, 客户端 / 订单=4, 客户端 / 认证=18, 客户端 / 认证入口=3, 客户端 / 财务=6, 客户端 / 账单=9, 客户端 / 通知=5, 站点 / 产品=10, 站点 / 内容=5, 站点 / 首页=3, 管理端 / Integration Plugins=10, 管理端 / 产品=30, 管理端 / 产品分组=12, 管理端 / 产品类型=5, 管理端 / 仪表盘=3, 管理端 / 优惠券=18, 管理端 / 会员等级=4, 管理端 / 供应商=13, 管理端 / 其他=43, 管理端 / 内容=10, 管理端 / 分销=6, 管理端 / 员工=8, 管理端 / 媒体=5, 管理端 / 实名认证=6, 管理端 / 工单=14, 管理端 / 日志=5, 管理端 / 服务=3, 管理端 / 用户=73, 管理端 / 站点=2, 管理端 / 规格目录=4, 管理端 / 角色权限=7, 管理端 / 订单=2, 管理端 / 认证=7, 管理端 / 设置=5, 管理端 / 调度=2, 管理端 / 财务=8, 管理端 / 账单=3`
 
 > **自动生成**，由 `backend/scripts/export_api_inventory.php` 扫描 Laravel 路由表导出，**不要手工编辑**。
 >
@@ -89,7 +89,7 @@
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/checkout_upgrade_product` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@checkoutProduct` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/upgrade_config_post` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@configPost` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/upgrade/upgrade_product_post` | `App\Http\Controllers\ZjmfUpstream\UpgradeController@productPost` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
-| 公共 / 其他 | `POST` | `/api/v2/zjmf/upload_image` | `App\Http\Controllers\ZjmfUpstream\TicketController@upload` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write, throttle:zjmf-upstream-api` |
+| 公共 / 其他 | `POST` | `/api/v2/zjmf/upload_image` | `App\Http\Controllers\ZjmfUpstream\TicketController@upload` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write, ticket.upstream.upload.throttle, verify.ticket.upstream.upload` |
 | 公共 / 其他 | `GET` | `/api/v2/zjmf/user_info` | `App\Http\Controllers\ZjmfUpstream\CartController@userInfo` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-api` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/zjmf_api/provision/custom/content` | `App\Http\Controllers\ZjmfUpstream\HostController@customContent` | `auth` | `api, zjmf.upstream, throttle:zjmf-upstream-write` |
 | 公共 / 其他 | `POST` | `/api/v2/zjmf/zjmf_api_login` | `App\Http\Controllers\ZjmfUpstream\AuthController@login` | `public` | `api, throttle:20,1` |
@@ -221,6 +221,8 @@
 | 客户端 / 订单 | `POST` | `/api/v2/client/orders/{order}/cancellations` | `App\Http\Controllers\Client\V2\ActionController@cancelOrder` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-orders-cancel` |
 | 客户端 / 认证 | `GET` | `/api/v2/client/auth/alipay-account` | `App\Http\Controllers\Client\V2\AuthController@alipayAccount` | `client` | `api, auth:sanctum, ensure.client` |
 | 客户端 / 认证 | `PUT` | `/api/v2/client/auth/alipay-account` | `App\Http\Controllers\Client\V2\AuthController@updateAlipayAccount` | `client` | `api, auth:sanctum, ensure.client` |
+| 客户端 / 认证 | `GET` | `/api/v2/client/auth/browser-session` | `App\Http\Controllers\BrowserSessionController@show` | `public` | `api, throttle:60,1,client-browser-session` |
+| 客户端 / 认证 | `POST` | `/api/v2/client/auth/browser-session` | `App\Http\Controllers\BrowserSessionController@migrate` | `client` | `api, auth:sanctum, ensure.client, throttle:10,1,client-browser-migrate` |
 | 客户端 / 认证 | `GET` | `/api/v2/client/auth/captcha-config` | `App\Http\Controllers\Client\V2\AuthController@captchaConfig` | `public` | `api` |
 | 客户端 / 认证 | `GET` | `/api/v2/client/auth/captcha-script` | `App\Http\Controllers\Client\V2\AuthController@captchaScript` | `public` | `api` |
 | 客户端 / 认证 | `PUT` | `/api/v2/client/auth/email` | `App\Http\Controllers\Client\V2\AuthController@updateEmail` | `client` | `api, auth:sanctum, ensure.client` |
@@ -559,6 +561,8 @@
 | 管理端 / 角色权限 | `POST` | `/api/v2/admin/roles/{role}/copies` | `App\Http\Controllers\Admin\V2\RoleController@copy` | `admin` | `api, auth:sanctum, ensure.admin, permission:role.manage` |
 | 管理端 / 订单 | `GET` | `/api/v2/admin/orders` | `App\Http\Controllers\Admin\V2\OrderController@index` | `admin` | `api, auth:sanctum, ensure.admin, permission:order.list` |
 | 管理端 / 订单 | `GET` | `/api/v2/admin/orders/{order}` | `App\Http\Controllers\Admin\V2\OrderController@show` | `admin` | `api, auth:sanctum, ensure.admin, permission:order.detail` |
+| 管理端 / 认证 | `GET` | `/api/v2/admin/auth/browser-session` | `App\Http\Controllers\BrowserSessionController@show` | `public` | `api, throttle:60,1,admin-browser-session` |
+| 管理端 / 认证 | `POST` | `/api/v2/admin/auth/browser-session` | `App\Http\Controllers\BrowserSessionController@migrate` | `admin` | `api, auth:sanctum, ensure.admin, throttle:10,1,admin-browser-migrate` |
 | 管理端 / 认证 | `GET` | `/api/v2/admin/auth/info` | `App\Http\Controllers\Admin\V2\AuthController@info` | `admin` | `api, auth:sanctum, ensure.admin` |
 | 管理端 / 认证 | `POST` | `/api/v2/admin/auth/logout` | `App\Http\Controllers\Admin\V2\AuthController@logout` | `admin` | `api, auth:sanctum, ensure.admin` |
 | 管理端 / 认证 | `PUT` | `/api/v2/admin/auth/password` | `App\Http\Controllers\Admin\V2\AuthController@updatePassword` | `admin` | `api, auth:sanctum, ensure.admin` |

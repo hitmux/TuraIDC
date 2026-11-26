@@ -9,14 +9,14 @@
 .gitignore[FG5S]: F:过滤本地环境、依赖、测试产物、Laravel 运行数据及数据库备份 | R:code:.dockerignore | A:- | S:性能审计自动产物路径锚定在指定前端目录，保留人工审计结论文档
 .prettierignore[XQ3T]: F:跳过两种繁体文档镜像及 VitePress 生成目录的格式化 | R:code:docs/README.md | A:- | S:繁体格式由生成器控制，手工格式化会导致重生成差异
 AGENTS.md[SG7T]: F:为维护者和自动化代理提供仓库规则、任务入口、验证矩阵、交付边界与 AOCI 导航 | R:code:docs/internal/governance/WORKING_RULES.md,code:docs/README.md,code:SECURITY.md | A:- | S:工程规则以领域文档、运行代码、测试和当前工具合同为准
-Bug.md[SQ4S]: F:汇总安全整改回归评审的判定、证据状态和待验收事项 | R:code:Plan.md | A:- | S:-
+Bug.md[SS8S]: F:记录安全审查的历史证据、问题等级、本地修复状态和关闭门禁 | R:code:Plan.md | A:供安全修复与复核追踪 | S:源码行号保留修复前报告；本地修复不能替代CI、staging及生产验收，长期进度以docs执行计划为准
 CLA.md[SG4M]: F:记录个人和组织贡献者的授权、签署方式及双许可相关约定 | R:code:LICENSE,code:LICENSE-COMMERCIAL.md | A:- | S:-
 CLAUDE.md[SG3T]: F:将 Claude Code 的项目规则统一指向 AGENTS.md | R:code:AGENTS.md | A:- | S:-
 CODE_OF_CONDUCT.md[SG3T]: F:维护 Contributor Covenant 中文行为准则与社区事件执行指南 | R:code:.github/CODE_OF_CONDUCT.md | A:- | S:-
 CONTEXT.md[SB5T]: F:定义商品三级分组、商品归属和业务类型的领域术语 | R:- | A:- | S:同一业务类型可对应多个一级分组，筛选时须精确匹配一级分组编码
 LICENSE[SG4L]: F:提供 GNU Affero General Public License v3 的正式条款文本 | R:code:README.md,code:LICENSE-COMMERCIAL.md | A:- | S:-
 LICENSE-COMMERCIAL.md[SG4S]: F:记录商业授权草案的范围、计价、排除项与终止条件 | R:code:LICENSE,code:CLA.md | A:- | S:正文列有发布前需处理的法务复核事项
-Plan.md[SQ5S]: F:分批安排安全整改回归修复并记录验收、进度和决策 | R:code:Bug.md | A:- | S:-
+Plan.md[SS7S]: F:按W0至W4安排安全整改的依赖顺序、验收与回滚 | R:code:Bug.md | A:指导认证、上传出站、支付供应链和发布治理 | S:外部动作不承诺exactly-once；unknown必须对账，CI缺失或未完成不算通过，生产与Redis恢复有独立边界
 README.md[SG6L]: F:介绍 TuraIDC 能力、智简魔方兼容、架构、开发启动、容器部署和许可 | R:code:docs/README.md,code:LICENSE,code:LICENSE-COMMERCIAL.md | A:- | S:对外服务的二次开发仍受 AGPL 约束，闭源商用需取得商业授权
 SECURITY.md[SS6T]: F:规定受支持版本、安全问题私下披露、同仓修复 PR、发布和安全港 | R:code:.github/SECURITY.md,code:AGENTS.md | A:- | S:安全修复只能从主仓任务分支向 main 提交同仓 PR，禁止 fork 跨仓提交或直接推送目标分支
 codex-security-strategy.md[SS4T]: F:规定 TuraIDC 授权防御性安全审计的范围、角色分工、证据报告、修复验证与 Codex Security 工作流 | R:code:SECURITY.md,code:AGENTS.md | A:- | S:默认只读离线审计，真实目标、真实凭据、公开未修复细节和武器化利用均禁止
@@ -39,7 +39,7 @@ config.yml[FS4T]: F:关闭空白 Issue 并将安全漏洞报告引导到私有 A
 feature_request.md[SU3T]: F:收集功能请求所要解决的问题、建议方案和备选思路 | R:code:.github/ISSUE_TEMPLATE/config.yml | A:- | S:-
 
 ===/<repository>/.github/workflows/===
-ci.yml[OQ7M]: F:在推送、PR、标签和手动触发时运行后端质量检查、前端构建、浏览器测试及官网验证 | R:code:.github/workflows/docker-image.yml,code:backend/app/Console/Commands/AuditAdminRoutesCommand.php | A:CI 工作流 | S:PR与推送任务默认只读仓库，需写包权限的发布任务单独声明
+ci.yml[OQ7M]: F:在推送和PR中执行后端质量与测试、依赖审计、三端构建和浏览器回归、官网验证 | R:code:backend/scripts/check_composer_lock.php,code:backend/app/Console/Commands/AuditAdminRoutesCommand.php | A:CI工作流 | S:测试库先导入安装schema再运行增量迁移；Composer安装禁用scripts，PR任务默认只读仓库
 docker-image.yml[OV7M]: F:按变更范围构建并验收后端与前端镜像，向 GHCR 发布通过验证的摘要 | R:code:.github/workflows/ci.yml,code:.dockerignore | A:Docker Image Build & Push 工作流 | S:发布标签只绑定验收通过的原始镜像摘要
 
 ===/<repository>/.husky/===
@@ -47,18 +47,18 @@ commit-msg[XQ3T]: F:在 Git 提交流程中让 commitlint 校验提交消息文�
 pre-commit[XQ3T]: F:在 Git 提交前运行 lint-staged 检查暂存内容 | R:code:package.json | A:Git pre-commit 钩子 | S:-
 
 ===/<repository>/backend/===
-.env.example[FC7M]: F:列出 Laravel 后端、数据库、队列、会话、站点与集成的环境变量契约 | R:code:backend/config/app.php,code:backend/config/database.php,code:backend/scripts/build_frontends.mjs | A:- | S:四个公开地址必须互异、同协议且为无路径的 HTTP(S) 根地址；真实凭据只由运行环境提供
+.env.example[FC7M]: F:提供后端环境变量、公开地址、数据库队列和插件市场信任配置示例 | R:code:backend/config/app.php,code:backend/config/plugins.php,code:backend/scripts/build_frontends.mjs | A:- | S:四个公开地址必须互异、同协议且无路径；密钥仅留空或占位，市场签名公钥需由运行环境配置
 artisan[XV3T]: F:加载Laravel应用并转发命令行输入、输出和终止状态 | R:code:backend/bootstrap/app.php | A:- | S:命令退出码原样返回给调用进程
-composer.json[LV4T]: F:声明Laravel后端项目的AGPL许可、PHP与框架依赖、自动加载、测试分析脚本及Composer仓库配置 | R:- | A:require,require-dev,autoload,scripts,config,repositories | S:运行时要求PHP8.3与Laravel12，项目许可证为AGPL-3.0-or-later
-phpstan-baseline.neon[XQ9L]: F:记录PHPStan已知静态分析告警的基线抑制规则 | R:- | A:- | S:每项绑定message、identifier、count、path；不扩大无关抑制
-phpstan.neon.dist[XQ3T]: F:配置PHPStan与Larastan的分析路径、级别、排除目录和错误基线 | R:- | A:- | S:分析范围为app，配置、迁移、脚本和测试目录排除
+composer.json[LV4T]: F:声明Laravel后端依赖、自动加载、质量脚本、许可及官方Composer源 | R:code:backend/scripts/check_composer_lock.php | A:require,require-dev,autoload,scripts,config,repositories | S:运行要求PHP8.3与Laravel12；使用官方Packagist源
+phpstan-baseline.neon[XQ9L]: F:按告警内容及路径记录PHPStan存量抑制基线 | R:code:backend/phpstan.neon.dist | A:ignoreErrors | S:每项绑定message、identifier、count和path；插件Transport改由scanFiles解析，不再用class.notFound抑制遮蔽
+phpstan.neon.dist[XQ3T]: F:配置Larastan与PHPStan级别5、app分析范围、基线和插件符号扫描 | R:code:backend/phpstan-baseline.neon | A:paths,scanFiles,level,excludePaths,checkModelProperties | S:插件Transport仅补符号解析，不扩大app分析范围
 phpunit.xml.dist[XQ3T]: F:配置PHPUnit的Feature、Unit和Plugins测试套件及测试环境变量 | R:- | A:- | S:测试环境使用array缓存、session和队列，默认连接测试数据库
 
 ===/<repository>/backend/app/Casts/===
 LegacyEncrypted.php[PS6S]: F:在 Eloquent 属性转换中读取遗留明文或解密密文并以密文写入 | R:- | A:LegacyEncrypted::get,LegacyEncrypted::set | S:已知列宽小于密文字节长度时抛错，禁止降级明文写入；列宽按连接、表和属性缓存
 
 ===/<repository>/backend/app/Console/Commands/===
-AuditAdminRoutesCommand.php[XI6L]: F:检查管理端已展开的路由权限中间件及权限代码覆盖 | R:code:backend/routes/v2-admin.php,code:backend/app/Support/AdminPermissions.php | A:audit:admin-routes | S:只有缺失或未知权限码令检查退出非零，重复及未使用的权限码保留在报告中
+AuditAdminRoutesCommand.php[XI6L]: F:审计已注册管理路由的权限中间件与权限码覆盖 | R:code:backend/routes/v2-admin.php,code:backend/app/Support/AdminPermissions.php | A:audit:admin-routes | S:白名单按method与URI精确匹配，含本人浏览器会话GET/POST；只有missing或unknown导致非零退出
 AuditLedgerConsistencyCommand.php[XB5S]: F:只读核对账户余额、现金流水来源和充值发票桥接，输出计数与有限样本 | R:- | A:finance:audit-ledger-consistency | S:只有 strict 模式才按异常判定非零退出
 AuditPaymentBoundaryCommand.php[XB5T]: F:调用财务边界审计检查 Payment 是否只承载第三方资金流入 | R:code:backend/app/Services/Finance/PaymentBoundaryAuditService.php | A:payment:audit-third-party-boundary | S:严格模式仅在历史非第三方记录数超过配置基线时失败
 BackfillConfigOptionsCommand.php[OB5S]: F:从备份连接为相同 ID 且配置为空的商品补齐配置选项 | R:code:backend/config/database.php | A:app:backfill-config-options | S:仅处理空选项，已有配置继续保留
@@ -98,6 +98,7 @@ PreviewProviderMismatchCommand.php[XB4T]: F:只读列出服务、供应商和商
 QueueDrainCommand.php[OW5T]: F:由 Laravel 调度器在后台触发业务与自动化队列单轮消费 | R:code:backend/app/Services/Automation/Heartbeat/QueueDrainService.php | A:queue:drain | S:消费与心跳派发分开，队列 drain 需要互斥
 ReconcileAccountBalanceCommand.php[OB5S]: F:将在线账户余额与各账户最新一笔流水的余额快照核对并告警 | R:code:backend/app/Console/Commands/AuditLedgerConsistencyCommand.php | A:reconcile:account-balance | S:以最新余额快照比较，只有差额超过一分才告警
 ReconcileInvoiceOrderCommand.php[OB5T]: F:审计与修复订单到账单绑定以及支付状态投影 | R:code:backend/app/Services/Finance/InvoiceOrderReconciliationService.php | A:trade:reconcile-invoice-order | S:默认只读，执行修复附带快照且 dry-run 可优先覆盖
+ReconcileOriginalRefundCommand.php[EB8T]: F:列出未决原路退款或登记人工核实的退款结果与证据 | R:code:backend/app/Services/Finance/PaymentService.php | A:finance:reconcile-original-refund | S:命令不调用退款网关；登记要求有效payment_id，租约未过期或结论抵触已知网关成功时由服务拒绝
 ReencryptIdCardsCommand.php[OS5M]: F:扫描存量身份证号的存储状态并按需将旧明文逐条加密回写 | R:code:backend/app/Casts/LegacyEncrypted.php,code:backend/app/Models/User.php,code:backend/app/Models/VerificationHistory.php | A:verification:reencrypt-id-cards | S:默认统计；写入使用显式属性转换和单条事务，不依赖两个模型的隐式转换
 ReleaseReferralRewardsCommand.php[OB4T]: F:从计划任务入口结算已届满冻结期的推荐奖励 | R:code:backend/app/Services/Referral/ReferralService.php | A:referral:release-rewards | S:-
 RenameMofangFinanceProviderCommand.php[OE5T]: F:预检或执行魔方财务上游绑定提供方键的受控迁移 | R:code:backend/app/Services/Integrations/Plugins/MofangFinanceProviderKeyMigrationService.php | A:db:rename-mofang-finance-provider | S:输出始终为 JSON；只有显式执行才进入事务写入
@@ -192,7 +193,7 @@ VerificationController.php[EI5S]: F:提供后台实名资料列表、汇总、�
 ActionController.php[EB4T]: F:汇集客户端取消订单账单、标记已读和部分服务与工单动作的入口 | R:code:backend/app/Services/Client/V2/ClientActionV2Service.php | A:cancelInvoice,cancelOrder,markNoticeRead,power,reinstall,recallTicketReply | S:-
 ApiAccessController.php[EI5T]: F:让登录用户查询集成 API 授权状态并提交开通申请 | R:code:backend/app/Services/OpenApi/ApiAccessService.php | A:show,store | S:-
 ApiKeyController.php[EI5S]: F:提供客户端开放接口密钥列表、创建、修改、启停、删除与调用日志查询 | R:code:backend/app/Services/OpenApi/ApiKeyService.php | A:index,store,update,setStatus,destroy,usageLogs | S:-
-AuthController.php[EI6L]: F:处理用户注册、密码与验证码登录、验证码发布、个人资料和会话状态 | R:code:backend/app/Services/Auth/AuthService.php,code:backend/app/Services/Auth/LoginRiskControlService.php,code:backend/app/Services/Auth/CaptchaPolicyService.php | A:login,loginByCode,register,captchaConfig,resetPassword,updatePassword | S:人机验证使用按场景的策略和公开配置，登录风控与验证码频控由各自服务执行
+AuthController.php[EI6L]: F:提供客户注册、密码和验证码登录、发码、资料及会话接口 | R:code:backend/app/Services/Auth/AuthService.php,code:backend/app/Jobs/SendLoginVerificationCodeJob.php | A:login,loginByCode,register,sendPhoneCode,sendEmailCode,resetPassword | S:登录发码对缺失和禁用账号统一响应且均限流，响应后再查账号发送；验证码消费前快照的密码哈希绑定持锁签发
 ContentController.php[EU4T]: F:提供用户控制台公告、帮助文章、概览以及公告未读查询与标记 | R:code:backend/app/Services/Content/ContentV2QueryService.php,code:backend/app/Services/Content/NoticeReadService.php | A:overview,notices,noticeDetail,noticeUnreadCount,markAllNoticesRead,helpDetail | S:-
 CouponController.php[EB4T]: F:提供用户优惠券与公开可领取优惠券查询，并处理领取请求 | R:code:backend/app/Services/Finance/CouponService.php | A:index,summary,publicIndex,publicSummary,claim | S:-
 FinanceController.php[EB4T]: F:查询客户端余额变动记录及筛选范围的汇总 | R:code:backend/app/Services/Finance/ClientFinanceQueryService.php | A:balanceLogs,balanceLogsSummary | S:-
@@ -211,13 +212,14 @@ ServiceConsoleAreaController.php[EN5M]: F:管理自定义服务控制台区域�
 ServiceConsoleController.php[EB5L]: F:提供客户端服务配置、续费与升级、流量包、监控、网络和控制台操作 | R:code:backend/app/Services/ClientServiceConsole/ClientServiceConsoleService.php,code:backend/app/Services/Provisioning/ServiceRenewService.php | A:index,config,renewPreview,updateAutoRenew,createRenewOrder,monitor | S:-
 ServiceController.php[EB4T]: F:查询客户端服务详情、连接信息和运行状态 | R:code:backend/app/Services/ClientServiceConsole/ClientServiceConsoleService.php | A:show,connection,runtime | S:-
 TicketController.php[EM4T]: F:向客户端查询指定工单的详情及回复列表 | R:code:backend/app/Services/Ticket/TicketService.php | A:show,replies | S:-
-TicketUpstreamCallbackController.php[IN5T]: F:接收上游工单回复通知并交给工单投递与回调服务处理 | R:code:backend/app/Services/Ticket/TicketUpstreamCallbackService.php,code:backend/app/Services/Ticket/TicketDeliveryService.php | A:reply | S:-
+TicketUpstreamCallbackController.php[IN5T]: F:接收上游工单回复并记录投递失败，适配现代与ZJMF响应格式 | R:code:backend/app/Services/Ticket/TicketUpstreamCallbackService.php,code:backend/app/Services/Ticket/TicketDeliveryService.php | A:reply | S:只有中间件标记的v2或legacy_full进入签名载荷幂等流程；ZJMF业务失败仍返回HTTP200和status400
 TicketUpstreamUploadController.php[IN5T]: F:将上游工单附件上传请求委托给附件服务并返回上传结果 | R:code:backend/app/Services/Ticket/TicketUpstreamAttachmentService.php | A:upload | S:-
 TicketWorkflowController.php[EM4S]: F:处理客户端工单列表、创建、服务选择、附件上传、回复、关闭与重开 | R:code:backend/app/Services/Ticket/TicketService.php | A:index,store,uploadImage,reply,close,reopen | S:-
 UpstreamApiController.php[EI5T]: F:让用户管理魔方财务上游协议凭据、访问策略和调用审计 | R:code:backend/app/Services/ZjmfUpstream/UpstreamApiCredentialService.php | A:status,enable,disable,resetPassword,updatePolicy,usageLogs | S:魔方协议凭据与开放接口密钥分别管理并保留独立调用渠道
 VerificationController.php[EI5M]: F:发起用户实名认证会话并提供认证链接、进度、重试、费用及回调处理 | R:code:backend/app/Services/Auth/VerificationService.php | A:init,qrcode,status,restart,feeConfig | S:回跳型和服务端通知型驱动的认证状态识别字段不同
 
 ===/<repository>/backend/app/Http/Controllers/===
+BrowserSessionController.php[EI8T]: F:查询当前浏览器会话并将显式PAT轮换为HttpOnly会话 | R:code:backend/app/Services/Auth/BrowserSessionService.php,code:backend/app/Http/Middleware/BrowserSessionTransport.php | A:show,migrate | S:迁移按user→token加锁复查，只替换指定PAT并保留name、abilities和剩余期限；匿名查询不清Cookie，避免覆盖另一标签页
 Controller.php[CG4T]: F:提供 API 控制器共享响应、授权验证和严格布尔查询参数处理 | R:code:backend/app/Traits/ApiResponse.php | A:Controller::booleanQuery | S:缺省或空串使用默认值，非法值返回字段验证错误
 InstallController.php[EO5S]: F:提供 Web 安装页面、环境检查、连接测试和执行安装入口 | R:code:backend/app/Services/Install/InstallService.php | A:index,requirements,test,run | S:已经安装或缺少有效部署令牌时拒绝继续向导
 SecureAssetController.php[ES5T]: F:规范化受控图片路径并以私有缓存策略返回已存在的图片 | R:code:backend/app/Support/SecureAsset.php,code:backend/app/Support/MediaAssetTypes.php | A:show | S:只允许明确许可的图片 MIME 类型，不使用通配图片前缀
@@ -255,6 +257,8 @@ UpgradeController.php[IN5T]: F:适配魔方协议的配置升级与商品升降�
 ===/<repository>/backend/app/Http/Middleware/===
 AppendSecurityHeaders.php[MS5T]: F:为 HTTP 响应补充浏览器安全头并处理特定嵌入场景 | R:code:backend/app/Http/Controllers/Client/V2/ServiceConsoleAreaController.php | A:handle | S:嵌入例外由控制器提供受信父页面策略，内部控制标记不返回客户端
 AuthenticateApiKey.php[MI5S]: F:检查开放接口启用状态、密钥有效性及路由权限范围，并记录调用审计 | R:code:backend/app/Services/OpenApi/ApiKeyService.php,code:backend/app/Services/OpenApi/ApiKeyUsageLogService.php | A:handle | S:路由给出所需权限范围时同时检查凭据权限
+BrowserAwareStatefulRequests.php[MI8T]: F:为显式PAT和浏览器会话请求隔离Sanctum的web会话回退 | R:code:backend/app/Http/Middleware/BrowserSessionTransport.php,code:backend/bootstrap/app.php | A:handle | S:只要Authorization头存在即绕过stateful识别，包括无效Bearer；普通stateful请求仍走父类CSRF栈
+BrowserSessionTransport.php[MI8T]: F:在受信浏览器请求中转换Cookie与SanctumPAT并隐藏登录响应凭据 | R:code:backend/app/Services/Auth/BrowserSessionService.php,code:backend/bootstrap/app.php | A:handle | S:显式Authorization绝不回退Cookie；Cookie写请求校验绑定角色的CSRF，后续仍由Sanctum验主体和吊销，成功登出才清Cookie
 CheckPermission.php[MI5T]: F:在请求进入管理业务前按路由声明检查后台权限 | R:code:backend/app/Support/AdminPermissions.php,code:backend/routes/v2-admin.php | A:handle | S:-
 EncryptCookies.php[MS5T]: F:扩展应用 Cookie 加密中间件，兼容控制台区域会话票据 | R:code:backend/app/Http/Controllers/Client/V2/ServiceConsoleAreaController.php | A:isDisabled | S:区域票据在嵌入请求中用服务路径、短期限和后端状态校验
 EnsureAdminAuthenticated.php[MI5T]: F:限制后台端点只接受已经通过管理端身份检查的请求 | R:code:backend/routes/v2-admin.php | A:handle | S:-
@@ -270,8 +274,8 @@ TicketUpstreamUploadThrottle.php[MS5S]: F:应用上游工单附件入口的启�
 VerifyAlipayCallbackSignature.php[MS5T]: F:在支付宝回调进入支付处理前调用网关验证通知签名 | R:code:backend/app/Services/Integrations/Payments/PaymentGatewayManager.php | A:handle | S:-
 VerifyCallbackSignature.php[MS5T]: F:按当前实名认证驱动校验回调并记录拒绝原因 | R:code:backend/app/Services/Verification/VerificationDriverManager.php | A:handle | S:日志使用标识和随机数的哈希关联事件
 VerifyPaymentCallbackSignature.php[MS5T]: F:解析回调网关及其插件绑定并验证第三方支付通知 | R:code:backend/app/Services/Integrations/Payments/PaymentGatewayManager.php,code:backend/app/Services/Integrations/Plugins/PaymentGatewayBindingResolver.php | A:handle | S:-
-VerifyTicketUpstreamCallbackSignature.php[MS5M]: F:统一验证上游工单回复及主机同步回调的凭据或签名 | R:code:backend/app/Services/Ticket/TicketDeliveryService.php,code:backend/app/Services/ZjmfUpstream/ZjmfSyncSignature.php | A:handle | S:现代签名、同步签名及配置允许的遗留兼容分别验证
-VerifyTicketUpstreamUploadToken.php[MS5T]: F:在上游附件上传前验证与工单关联的上传凭据及配置许可 | R:code:backend/app/Services/Ticket/TicketUpstreamCallbackToken.php | A:handle | S:-
+VerifyTicketUpstreamCallbackSignature.php[MS8M]: F:验证现代工单签名及ZJMF完整载荷HMAC，拒绝旧身份字段MD5 | R:code:backend/app/Services/ZjmfUpstream/ZjmfSyncSignature.php,code:backend/app/Services/Ticket/TicketUpstreamCallbackToken.php | A:handle | S:旧兼容开关不再放行identity-only签名；工单要求event_id或rid，nonce由业务事务消费；现代签名缺secret直接拒绝
+VerifyTicketUpstreamUploadToken.php[MS7S]: F:在附件上传前验证已认证ZJMF主体或服务上传凭据 | R:code:backend/app/Services/Ticket/TicketUpstreamCallbackToken.php | A:handle | S:JWT入口识别上游认证中间件写入的User属性；匿名兼容必须同时关闭token强制、显式开启匿名并命中来源白名单
 WebApplicationFirewall.php[MS5S]: F:在 API 中间件外层应用入站 WAF 规则和日志策略 | R:code:backend/config/waf.php,code:backend/bootstrap/app.php | A:handle | S:策略统一挂在 API 组，身份与授权由相应中间件承担
 
 ===/<repository>/backend/app/Http/Requests/Admin/V2/AgentDiscount/===
@@ -913,6 +917,7 @@ RunHeartbeatTaskJob.php[AW5S]: F:执行注册的心跳调度任务，建立任�
 RunScheduleTaskJob.php[AW3T]: F:包装管理端手动调度请求并以manual_trigger来源继承心跳任务执行 | R:code:backend/app/Jobs/RunHeartbeatTaskJob.php | A:__construct,handle | S:-
 SendClientLoginEmailAlertJob.php[AW5T]: F:异步发送客户登录邮件提醒，校验收件人并分类投递失败后记录上下文 | R:code:backend/app/Services/System/NotificationService.php | A:__construct,handle,failed | S:非法收件人跳过重试；可重试异常继续抛出
 SendClientLoginFailureEmailAlertJob.php[AW5T]: F:异步发送客户端登录失败提醒邮件并处理非法收件人、投递重试和失败日志 | R:code:backend/app/Services/System/NotificationService.php | A:__construct,handle,failed | S:非法收件人直接跳过且不消耗重试额度，投递通过统一deliveryKey防重
+SendLoginVerificationCodeJob.php[AI7T]: F:在匿名发码响应后向有效账号发送并存储登录验证码 | R:code:backend/app/Services/Auth/AuthService.php,code:backend/app/Services/Auth/VerificationCodeService.php | A:handle | S:供应商发送不持数据库锁；存码前持用户锁复查状态、密码哈希与联系方式，发送期间改密不能恢复旧码
 SendPaidInvoiceAdminNotificationJob.php[AW5T]: F:异步处理已支付账单的管理员通知并控制同账单并发 | R:code:backend/app/Services/Finance/PaymentService.php | A:__construct,middleware,handle,failed | S:同一账单使用WithoutOverlapping互斥键，任务提交在事务提交后执行
 SendTicketNotificationEmailJob.php[AW5T]: F:异步发送工单模板通知邮件并处理非法收件人、投递防重和失败日志 | R:code:backend/app/Services/System/NotificationService.php | A:__construct,handle,failed | S:非法收件人直接跳过且不占用重试额度，正常投递经guardDelivery分类重试
 ServiceConsoleSyncJob.php[AW5S]: F:异步拉取服务上游主机、运行时和NAT状态并同步本地快照 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:__construct,middleware,handle,failed | S:仅同步指定用户拥有且可管理的服务，快照签名变化时写入60秒变更标记
@@ -1042,13 +1047,14 @@ AdminUserActionV2Service.php[AB6M]: F:编排管理端用户状态、服务动作
 ===/<repository>/backend/app/Services/Auth/===
 AccountPolicyService.php[AI6S]: F:集中判定实名、手机和邮箱要求，生成账户策略载荷并拦截关键写操作 | R:code:backend/app/Services/System/SettingService.php | A:requirements,missingItems,payload,assertSatisfied,message | S:仅限制下单、支付、充值和提现等写入口；登录、只读接口及已有用户访问不因策略收紧而受限
 AdminVerificationQueryService.php[AI5M]: F:查询管理端实名用户分页、统计、详情及历史并应用管理员隐私策略 | R:code:backend/app/Services/Auth/VerificationService.php | A:paginate,summary,detail,history | S:实名历史表缺失时回退用户当前快照；邮箱、手机、姓名和证件均经AdminPrivacy处理
-AuthService.php[AI8L]: F:编排客户与管理员认证、注册、密码和资料变更、代登录令牌及认证通知 | R:code:backend/app/Models/User.php | A:clientLogin,clientLoginByCode,clientRegister,adminLogin,issueAdminLoginAsCode,resetClientPassword | S:密码验真后在事务内锁定用户并签发令牌；改密与令牌吊销保持同一临界区，旧非bcrypt账号必须走重置密码
+AuthService.php[AI8L]: F:编排客户和管理员认证、注册、资料改密、代登录及认证通知 | R:code:backend/app/Models/User.php,code:backend/app/Services/Auth/VerificationCodeService.php | A:clientLogin,clientLoginByCode,clientRegister,adminLogin,exchangeAdminLoginAsCode,resetClientPassword | S:签发与改密共用用户锁，验证码登录复查验证时密码哈希；改密清除guest和用户验证码及PAT；代登录锁内验UA后消费，错误UA保留凭证
+BrowserSessionService.php[DI8S]: F:定义角色隔离的加密会话Cookie、受信Origin及CSRF派生 | R:code:backend/app/Http/Middleware/BrowserSessionTransport.php,code:backend/config/sanctum.php | A:role,token,cookie,csrfToken,trustedOrigin,matchesRole | S:HTTPS配置使用__Host-Cookie且不设domain；Origin存在不回退Referer，角色允许域独立于CORS；APP_KEY为空拒绝派生CSRF
 CaptchaPolicyService.php[AI7M]: F:集中读取验证码插件场景开关、描述前端映射并判定是否需要行为验证 | R:code:backend/app/Services/Auth/GeeTestService.php | A:requiresCaptcha,isSceneEnabled,describeScenes,isMandatory,sceneMap,configKey | S:注册及邮箱、手机发码场景强制开启；插件未启用时不要求验证，异常开关值按安全默认开启处理
 GeeTestService.php[IS6M]: F:通过验证码插件运行时提供配置、脚本、渲染参数和行为验证适配 | R:code:backend/app/Services/Auth/CaptchaPolicyService.php | A:isEnabled,getCaptchaId,getProvider,getRenderMode,getApiEndpoint,verify | S:未启用驱动或配置不完整时关闭验证；插件执行异常统一失败并隐藏上游错误详情，渲染模式仅接受popup或inline
 LegacyPasswordVerifier.php[II3T]: F:按注册顺序委托多个遗留密码验证器并返回首个明确结果 | R:code:backend/app/Services/Auth/Contracts/LegacyPasswordVerifier.php | A:verify | S:验证器返回null时继续链式尝试，全部未识别才返回null
 LoginRiskControlService.php[IS7M]: F:隔离客户端、管理端和验证码通道的登录失败计数、软锁、人机验证和告警锁 | R:code:backend/app/Services/Auth/AuthService.php | A:isLoginLocked,shouldRequireCaptcha,recordFailedAttempt,clearSuccessfulLogin,acquireFailureAlertLock | S:作用域参与限流键哈希；非法作用域回退client；成功登录清除对应账号、IP及失败IP集合计数
 MessageRateLimitService.php[IS6M]: F:依据启用插件配置检查并记录短信或邮件按IP和目标地址的多级发送频率 | R:code:backend/app/Services/Integrations/Plugins/IntegrationDriverBindingResolver.php | A:check,hit | S:限流覆盖IP分钟、目标分钟、小时和滚动24小时窗口；无启用插件配置时不启用限制
-VerificationCodeService.php[IS6S]: F:在Redis易失缓存中存取并验证邮箱或手机验证码 | R:code:backend/app/Http/Controllers/Client/V2/AuthController.php | A:storeEmailCode,verifyEmailCode,storePhoneCode,verifyPhoneCode | S:验证成功后立即删除验证码；连续错误达到5次时同时作废验证码和尝试计数
+VerificationCodeService.php[IS6M]: F:在易失缓存存储邮箱和手机验证码，并在Redis原子验证消费 | R:code:backend/app/Services/Auth/AuthService.php,code:backend/app/Http/Controllers/Client/V2/AuthController.php | A:storeEmailCode,verifyEmailCode,storePhoneCode,verifyPhoneCode,invalidateLoginCodes | S:Redis故障拒绝验证，仅非Redis后端走兼容消费；Lua兼容原文和PHP序列化值，五次错误销毁码及计数
 VerificationService.php[IS8L]: F:编排实名认证初始化、二维码会话、状态同步、收费、解绑和管理员维护 | R:code:backend/app/Models/User.php,code:backend/app/Services/Verification/VerificationDriverManager.php | A:initVerification,startVerificationSession,generateQrCode,queryStatus,syncUserStatus,unbind | S:初始化、收费、用户状态和历史在同一事务；上游网络错误保留原认证状态；二维码远端地址仅缓存有效URL并限时失效
 
 ===/<repository>/backend/app/Services/Auth/Contracts/===
@@ -1110,7 +1116,7 @@ ClientActionV2Service.php[AU6M]: F:编排客户端账单、订单、通知、服
 ===/<repository>/backend/app/Services/ClientServiceConsole/===
 ClientServiceConsoleService.php[AU7L]: F:作为客户端服务控制台门面协调服务详情、远程操作、监控、VNC、网络、安全组、快照和ISO能力 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:getDetailForUser,getRemoteStatusPatchForUser,getConsoleCapabilitiesForUser,powerActionForUser,getNatForwardingsForUser,getSnapshotsForUser | S:公开详情清理连接敏感字段；includeSensitiveConnection为false时清空密码并撤销has_password
 ServiceConsoleAreaService.php[IN7L]: F:管理服务控制台能力探测、区域票据、上游面板代理、动作回发、资源改写及 NAT 能力刷新 | R:code:backend/app/Services/ClientServiceConsole/ClientServiceConsoleService.php,code:backend/app/Jobs/RefreshNatCapabilityJob.php,code:backend/app/Services/ClientServiceConsole/NatModulePageReader.php | A:capabilitiesForUser,areaTicketForUser,areaContentForTicket,submitAreaActionForTicket,areaAssetForTicket,refreshNatCapability | S:区域票据短时绑定服务；代理HTML前清理URL、脚本、事件处理器和凭据，NAT探测失败降级为不支持
-ServiceConsoleAssetService.php[IN5L]: F:安全代理供应商控制台静态资源，校验路径与上游地址、缓存响应并改写CSS相对引用 | R:code:backend/app/Services/ClientServiceConsole/ServiceConsoleAreaService.php | A:fetch | S:拒绝协议主机上级路径和内网解析，限制跳转、响应大小及内容类型
+ServiceConsoleAssetService.php[IN5L]: F:代理并缓存供应商面板静态资源，校验路径与地址并重写CSS引用 | R:code:backend/app/Services/ClientServiceConsole/ServiceConsoleAreaService.php | A:fetch | S:缓存命中也重验MIME；SVG和类型前缀伪装降为text/plain，图片只放行JPEG/PNG/WEBP；CSS随当前票据重写
 ServiceDetailService.php[AU5L]: F:提供客户服务配置、详情、远程状态、操作日志、备注更新及上游同步基础能力 | R:code:backend/app/Services/ClientServiceConsole/ClientServiceConsoleService.php | A:getServiceConfigForUser,getDetailForUser,getBaseDetailForUser,getRemoteStatusPatchForUser,getOperationLogsForUser,updateRemarkForUser | S:服务查询校验用户所有权；详情响应缓存30秒，远程快照缓存120秒
 ServiceHostConfigService.php[AU4S]: F:校验管理员实例规格白名单与范围并调用上游变更配置、同步详情和记录审计 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:changeConfigForService | S:仅允许字段白名单和值范围，空值剔除且至少提交一项
 ServiceIsoService.php[AU4M]: F:读取客户实例ISO面板并执行镜像挂载、卸载及启动项设置 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:getIsoPanelForUser,mountIsoForUser,unmountIsoForUser,setBootOrderForUser | S:启动项仅允许disk或cdrom，挂载结果提示需重启后生效
@@ -1160,7 +1166,7 @@ InvoiceService.php[DB9L]: F:创建和查询多类型账单、同步账单明细�
 InvoiceV2QueryService.php[DB5M]: F:查询管理端与客户端账单列表和详情，按用户、状态、类型、关键词及日期筛选并预载财务关联 | R:code:backend/app/Services/Finance/InvoiceService.php | A:paginateAdminInvoices,adminInvoiceDetail,paginateClientInvoices,findClientInvoice,clientInvoiceDetail | S:客户端查询强制限定user_id；分页大小限制为1至100
 OrderV2QueryService.php[DB5M]: F:查询管理端订单分页与详情，筛选订单状态类型日期关键词并投影商品、用户、账单和服务关联 | R:code:backend/app/Models/Order.php | A:paginateAdminOrders,findAdminOrder | S:分页大小限制为1至100，关键词跨订单、用户、账单和服务关联查询
 PaymentBoundaryAuditService.php[DO4T]: F:只读审计支付网关分布、第三方与历史非第三方数量及样本 | R:code:backend/app/Constants/PaymentGatewayCode.php | A:inspect | S:审计固定返回dry_run并只读查询，不修改支付记录
-PaymentService.php[DB9L]: F:编排余额与第三方支付、充值回调、状态查询、退款、账单收口及支付后履约 | R:code:backend/app/Services/Integrations/Payments/PaymentGatewayOperationService.php,code:backend/app/Services/Finance/InvoiceService.php | A:payByBalance,payByGateway,handleGatewayNotify,refundOrder,handlePaidInvoice,processPaidOrderFulfillmentById | S:余额与零元支付使用锁和事务且不伪造Payment；回调幂等更新并净化载荷；退款按已完成退款扣减可退额，履约失败标记需退款
+PaymentService.php[DB9L]: F:编排余额及网关支付、回调查单、退款对账和支付后履约 | R:code:backend/app/Services/Integrations/Payments/PaymentGatewayOperationService.php,code:backend/app/Services/Finance/InvoiceService.php,code:backend/app/Console/Commands/ReconcileOriginalRefundCommand.php | A:payOrderByBalance,handleGatewayNotify,refundOrderByAlipay,refundInvoiceToBalance,reconcileOriginalRefund,handlePaidInvoice | S:关联资金事务先锁Invoice；原路退款claim须独立提交后外呼，异常保留processing或unknown并阻断两种退款，租约过期不自动重发；claim_id防迟到响应覆写人工裁决，强制读取回执投影避免旧事务快照漏检；通用回调强制校验商户
 
 ===/<repository>/backend/app/Services/Install/===
 InstallException.php[CG4T]: F:标识安装流程中可预期且可直接展示给安装者的业务错误 | R:code:backend/app/Services/Install/InstallService.php | A:__construct | S:-
@@ -1202,7 +1208,7 @@ PluginFileLoader.php[IE5S]: F:按插件清单加载依赖目录、自动加载�
 PluginInstaller.php[IE8L]: F:安装、启用和停用插件并同步插件记录、驱动绑定、Provider运行时及调度声明 | R:code:backend/app/Services/Integrations/Plugins/PluginScanner.php | A:install,enable,disable | S:启用在事务内锁定任务和插件状态并校验配置；Provider激活失败回写disabled并回滚驱动绑定，禁止非法系统级扩展注册
 PluginLifecycleRunner.php[IE6S]: F:解析并调用插件标准安装、启用、停用、卸载和升级生命周期钩子 | R:code:backend/app/Contracts/Integrations/Plugins/PluginLifecycleInterface.php | A:install,enable,disable,uninstall,upgrade,resolve | S:未声明生命周期的旧插件为no-op；声明类必须实现PluginLifecycleInterface，否则直接失败
 PluginManifest.php[FE4T]: F:承载插件域、标识、版本、入口类、Provider、能力、配置模式和根目录清单 | R:code:backend/app/Services/Integrations/Plugins/PluginScanner.php | A:configPath,toArray | S:configPath始终限定在manifest的basePath下，toArray保留extra扩展字段
-PluginMarketService.php[IE8L]: F:拉取可信插件市场索引、下载校验固定提交版本压缩包并安全安装插件 | R:code:backend/app/Services/Integrations/Plugins/PluginInstaller.php | A:fetchIndex,list,findEntry,install | S:远程包必须通过可信主机、仓库、commit目录和SHA校验；拒绝路径穿越、超100MB解压体积及远程可执行config.php
+PluginMarketService.php[IE8L]: F:验证市场索引发布者、下载固定提交归档并在受控目录安装插件 | R:code:backend/config/plugins.php,code:backend/app/Services/Integrations/Plugins/IntegrationPluginService.php | A:fetchIndex,list,findEntry,install | S:Ed25519签名绑定去除签名元字段后的JSON原顺序，缓存命中按当前公钥重验；slug及realpath根校验先于目录操作，force先同目录备份、注册失败恢复；远程清单不执行PHP且归档校验提交与摘要
 PluginProviderRegistry.php[IE7S]: F:启动已启用插件Provider并阻止其注册越界系统路由、调度和全局中间件 | R:code:backend/app/Services/Integrations/Plugins/PluginInstaller.php | A:bootEnabledProviders,activate | S:Provider仅激活一次；非addons插件注册系统级路由、调度或全局中间件会被拒绝
 PluginRuntimeRegistry.php[IE8L]: F:解析已启用插件并执行动作，统一配置注入、结果归一化、运行日志和能力入口 | R:code:backend/app/Services/Integrations/Plugins/PluginScanner.php | A:execute,resolveEntries,healthCheck | S:动作仅允许已安装且启用插件；平台覆盖success、action、plugin和message归一化字段，未认证支付验签失败不记录运行日志
 PluginScanner.php[IE7M]: F:扫描插件目录、解析清单、缓存manifest并校验已安装清单内容哈希 | R:code:backend/app/Services/Integrations/Plugins/PluginManifest.php | A:scan,find,requireManifest,manifestContentHash,domainDirectory | S:缓存按清单mtime失效；requireManifest执行安装时校验哈希，域和插件路径均规范化
@@ -1235,7 +1241,7 @@ OpenApiConfig.php[FC5T]: F:读取开放接口启用、实名要求、密钥上�
 
 ===/<repository>/backend/app/Services/Order/===
 ClientOrderQueryService.php[AB7M]: F:按当前用户查询订单分页、汇总和详情并投影支付与商品信息 | R:code:backend/app/Services/Order/OrderService.php | A:paginate,summary,detail | S:所有订单查询限定user_id；查询先取消过期待付款订单，金额统一保留两位小数
-OrderService.php[AB9L]: F:编排订单取消、过期关闭、人工支付状态和退款业务 | R:code:backend/app/Services/Finance/PaymentService.php | A:cancel,cancelExpiredPendingOrder,cancelExpiredPendingOrdersForUser,adminList,adminDetail,updateManualPaymentStatus | S:取消事务按Invoice后Order顺序加锁；仅新购恢复预扣库存，组合支付先退回预扣余额，手工挂账不受支付窗口取消逻辑影响
+OrderService.php[AB9L]: F:编排订单取消、过期关闭、人工支付状态与退款 | R:code:backend/app/Services/Finance/PaymentService.php | A:cancel,cancelExpiredPendingOrder,adminList,adminDetail,updateManualPaymentStatus | S:取消和人工处理按Invoice→Order→Payment锁序，持锁后重查状态及应付额；真实第三方支付不能人工恢复未付，仅新购取消恢复预扣库存，组合支付先返预扣余额
 PaidOrderBusinessFlowDispatcher.php[AR6S]: F:按订单类型和队列可用性派发支付后履约与推荐奖励流程 | R:code:backend/app/Jobs/ProcessPaidOrderFulfillmentJob.php | A:dispatchPaidInvoice | S:new与renew优先同步履约并在失败后回退队列；仅new派发推荐奖励，数据库队列表不可用时降级同步或afterResponse
 
 ===/<repository>/backend/app/Services/Order/Concerns/===
@@ -1332,7 +1338,7 @@ TicketDeliveryService.php[IN8L]: F:协调工单和回复上游投递、回调验
 TicketPreReplyService.php[EM5S]: F:在客户新建工单后按配置以管理员身份插入自动预回复并更新工单状态 | R:code:backend/app/Services/Ticket/TicketDeliveryService.php,code:backend/app/Services/Ticket/TicketService.php | A:config,enabled,adminUserId,createAutoReply | S:命中上游投递规则且专用内容非空时优先使用；未配置或管理员无效时静默跳过，预回复不推上游也不发通知
 TicketService.php[DB9L]: F:编排工单创建、查询、回复、状态流转、分派、上游绑定与审计 | R:code:backend/app/Models/Ticket.php,code:backend/app/Services/Ticket/TicketDeliveryService.php | A:create,reply,close,reopen,assign,findUserTicket | S:用户访问始终限定工单所有权；状态和回复在事务内写入，重复回调按事件键去重
 TicketUpstreamAttachmentService.php[IN6M]: F:接收并安全保存上游工单图片、校验账号附件引用、读取元数据及协调文件锁 | R:code:backend/app/Services/Ticket/TicketUpstreamCallbackService.php | A:upload,accountFilenames,isCallbackFilename,metadata,tryLockFile,acquireLocks | S:图片仅允许JPG、PNG、WEBP且不超过5MB；账号附件按当前账号前缀校验，回调附件拒绝路径穿越并锁定inode
-TicketUpstreamCallbackService.php[IN7L]: F:验证上游工单回调、绑定本地工单、幂等接收回复和附件并记录投递结果 | R:code:backend/app/Services/ZjmfUpstream/ZjmfSyncSignature.php,code:backend/app/Services/Ticket/TicketDeliveryService.php | A:__construct,receiveReply,verifySignature,rawAttachments,normalizeInboundAttachments,inboundAttachmentReferences | S:回调须通过协议签名和供应商绑定；nonce与事件键绑定载荷哈希并事务去重，回复写入期间持附件锁
+TicketUpstreamCallbackService.php[IN7L]: F:绑定供应商工单并验签，幂等接收上游回复及附件 | R:code:backend/app/Services/ZjmfUpstream/ZjmfSyncSignature.php,code:backend/app/Services/Ticket/TicketDeliveryService.php | A:receiveReply | S:nonce回执与回复同事务；业务摘要去掉重签元数据，历史事件须比对已存内容；拒绝旧MD5，附件锁持至提交避免清理竞态
 TicketUpstreamCallbackToken.php[LS5T]: F:按服务编号和应用密钥生成上游工单回调HMAC令牌 | R:code:backend/app/Support/UpstreamJwt.php | A:forServiceId | S:服务编号必须为正整数且APP_KEY有效，算法和输入格式保持已部署上游兼容
 
 ===/<repository>/backend/app/Services/Upstream/Contracts/===
@@ -1375,7 +1381,7 @@ HandlesCatalogNormalization.php[IN4S]: F:读取主机面板商品目录并归一
 
 ===/<repository>/backend/app/Services/Upstream/Drivers/HostingPanelApi/===
 HostingPanelApiDriver.php[IN5T]: F:封装主机面板上游驱动的能力声明、解析、标识、标签和供应商表单配置 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php | A:key,label,capabilities,supports,resolve,supplierFormSchema | S:仅当传输层实现对应契约时报告能力可用
-HostingPanelApiTransport.php[IN7L]: F:实现主机面板认证、目录配置、控制、并发请求及安全传输 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiDriver.php,code:backend/app/Services/Upstream/Contracts/ProvidesBoundedCustomModulePage.php | A:login,refreshJwt,request,requestWithMeta,parallelGet,getHostDetail | S:凭证缺失拒绝；JWT限TTL缓存，超时不超过60秒且日志不记凭证
+HostingPanelApiTransport.php[IN7L]: F:提供主机面板认证、安全HTTP与并发GET、自定义模块请求 | R:code:backend/app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiDriver.php | A:login,refreshJwt,request,requestWithMeta,parallelGet,submitCustomModuleAction | S:普通请求和并发GET均禁代理及自动重定向；固定解析地址，local保留DNS例外；JWT按TTL缓存，自定义动作必须同源
 
 ===/<repository>/backend/app/Services/Upstream/===
 ProviderKey.php[FN4T]: F:集中定义主机面板、魔方财务和魔方云上游provider key及历史key展示名回退 | R:code:backend/app/Services/Upstream/ProviderRegistry.php | A:label | S:同一provider key兼容不同接口代际，驱动展示名优先于通用回退标签
@@ -1420,7 +1426,7 @@ CreditService.php[IN7M]: F:适配魔方财务余额支付、信用额请求、�
 DcimService.php[IN7L]: F:适配魔方财务主机电源、VNC、救援、重装、状态和流量接口 | R:code:backend/app/Services/ClientServiceConsole/ServicePowerService.php | A:on,off,reboot,hardOff,hardReboot,novnc | S:控制动作复用按用户授权的服务控制能力；不支持的交换机和KVM能力返回业务失败，重装标识先映射上游OS
 FlowPacketService.php[IB6M]: F:适配魔方财务转换流量包档位、查询使用记录、创建流量包账单并返回订单状态 | R:code:backend/app/Services/ClientServiceConsole/ServiceTrafficPackageService.php | A:packagesForService,usageForService,purchase,orderStatus | S:购买按用户服务归属和在售档位校验；幂等键24小时复用账单，已支付但订单未完成时返回Pending而非Paid
 HostService.php[IN7L]: F:提供上游主机头信息、自定义控制台区域、续费、下游绑定和取消服务接口 | R:code:backend/app/Services/ClientServiceConsole/ServiceDetailService.php | A:header,customAreaContent,renew,setDownstream,cancel | S:主机操作限定当前用户服务；下游绑定和控制台内容按服务上下文解析供应商与主机，不暴露凭据
-HostSyncPushReceiver.php[IN8M]: F:接收并幂等处理上游主机状态推送，更新服务状态、到期时间和加密连接快照 | R:code:backend/app/Models/ZjmfHostSyncEvent.php | A:receive | S:事件按版本、服务和event或nonce原子抢占并事务锁服务；重复推送返回duplicate，连接信息写入加密provision_data
+HostSyncPushReceiver.php[IN8M]: F:幂等接收上游主机推送并更新服务状态、到期及加密连接快照 | R:code:backend/app/Models/ZjmfHostSyncEvent.php,code:backend/app/Services/ZjmfUpstream/ZjmfSyncSignature.php | A:receive | S:事件claim与服务更新同事务；相同事件重签须业务摘要一致，旧无摘要记录只接受相同nonce与完整载荷重试；连接空字段沿用现值，凭据加密保存
 ProductService.php[IB8L]: F:将本地在售商品、价格、配置、试用和库存转换为魔方财务商品接口数据 | R:code:backend/app/Services/ZjmfUpstream/UpstreamCatalogCache.php | A:all,infos,details,config,trialLimit,stockControl | S:仅返回在售商品；目录按版本缓存并由商品变更递增版本失效，价格配置按本地快照生成
 PushService.php[IN7S]: F:处理上游自定义面板动作、图表透传和工单回复推送验签 | R:code:backend/app/Models/ZjmfUpstreamBinding.php | A:provisionCustom,chart,ticketReplySync | S:工单回复推送使用绑定downstream_token验签；无供应商接入时面板动作和图表按协议降级，不泄露上游异常
 UpgradeService.php[DB7L]: F:计算并创建用户服务商品或配置升级报价、账单及配置快照 | R:code:backend/app/Services/Finance/InvoiceService.php | A:productUpgrade,checkoutProductUpgrade,configUpgrade,checkoutConfigUpgrade | S:配置升级先比较旧配置并持久化差异快照；账单与服务配置变更沿支付履约链路，失败返回统一业务结果
@@ -1429,7 +1435,7 @@ UpstreamCatalogCache.php[RP4T]: F:按目录版本和请求指纹缓存上游商�
 UpstreamCredentialPolicy.php[IS6S]: F:统一判定上游API账号状态、管理员批准、开关、有效期和IP白名单准入 | R:code:backend/app/Services/ZjmfUpstream/UpstreamApiCredentialService.php | A:rejectionReason,isExpired,ipAllowed,ipAllowlist,fillableAttributes | S:未批准、未开启、过期或IP不匹配均拒绝；空白白名单才不限制，非法条目不放行，缺失更新字段保留旧值
 UpstreamProvisionService.php[IN5M]: F:承接魔方财务模块命令并校验服务归属、状态和账单后转发开通、暂停、电源、VNC、重装及救援操作 | R:code:backend/app/Services/Provisioning/ProvisionService.php,code:backend/app/Services/ClientServiceConsole/ServicePowerService.php | A:execute | S:服务须属于当前用户；未知命令失败，已取消或退款账单不可重新开通
 ZjmfDownstreamPushService.php[IN5M]: F:向已绑定魔方下游推送服务状态、连接信息和生命周期类型并处理签名与失败降级 | R:code:backend/app/Services/ZjmfUpstream/ZjmfSyncSignature.php | A:pushForService | S:优先v2签名，仅在明确签名拒绝且开关启用时回退legacy；推送失败不影响主流程
-ZjmfSyncSignature.php[IS5S]: F:生成和验证魔方同步v2及legacy签名，规范化载荷并识别签名拒绝响应 | R:code:backend/app/Services/ZjmfUpstream/ZjmfDownstreamPushService.php | A:canonicalPayload,signV2,signLegacy,verifyLegacy,verifyV2,isSignatureRejected | S:v2校验时间戳容差300秒、32位十六进制nonce和hash_equals；缺少token拒签
+ZjmfSyncSignature.php[IS5M]: F:规范化同步载荷，生成验证v2、完整兼容HMAC及旧出站MD5签名 | R:code:backend/app/Http/Middleware/VerifyTicketUpstreamCallbackSignature.php | A:canonicalPayload,signV2,signLegacyFull,verifyV2,verifyLegacyFull,signLegacy | S:空token拒签；HMAC校验300秒时间窗及32位nonce；legacy_full要求event_id，原v2允许省略；旧MD5不能作为入站授权
 ZjmfUpstreamService.php[II5S]: F:认证魔方上游API账号并签发带版本、受众和有效期声明的JWT，记录登录审计 | R:code:backend/app/Services/ZjmfUpstream/UpstreamCredentialPolicy.php | A:enabled,jwtIssuer,jwtAudience,jwtTtl,login | S:密码校验先于准入策略，JWT配置或凭据缺失即拒绝；令牌绑定api_access_version
 ZjmfUpstreamTicketService.php[IN5S]: F:处理魔方下游工单创建与回复，校验服务和工单归属并事务写入回复和附件元数据 | R:code:backend/app/Services/Ticket/TicketUpstreamAttachmentService.php | A:create,reply | S:回复锁定工单并拒绝已关闭状态；附件引用与工单写入在事务中完成
 
@@ -1499,7 +1505,7 @@ ApiResponse.php[CG4T]: F:为控制器提供统一成功、错误和分页JSON响
 HasUuid.php[CG3T]: F:在模型创建时自动填充可配置UUID列 | R:- | A:getUuidColumn | S:仅在UUID列为空时生成，已有业务UUID不会被覆盖
 
 ===/<repository>/backend/bootstrap/===
-app.php[EG8M]: F:构建Laravel应用路由、全局中间件、异常渲染、API协议和生产环境启动约束 | R:code:backend/bootstrap/providers.php | A:withRouting,withMiddleware,withExceptions | S:WAF位于认证业务前且全局异常按API与ZJMF协议分流；生产环境禁止APP_DEBUG=true，缺失APP_KEY仅允许受限初始化命令或安装路径
+app.php[EG8M]: F:组装Laravel路由、中间件、异常协议和生产启动约束 | R:code:backend/bootstrap/providers.php,code:backend/app/Http/Middleware/BrowserSessionTransport.php,code:backend/app/Http/Middleware/BrowserAwareStatefulRequests.php | A:withRouting,withMiddleware,withExceptions | S:浏览器transport先于stateful识别，API不再全局豁免CSRF；ZJMF异常保持HTTP200业务状态；生产禁debug，缺APP_KEY仅限初始化入口
 providers.php[RV3T]: F:声明应用启动时注册的核心、插件、集成和上游服务提供者 | R:code:backend/bootstrap/app.php | A:- | S:注册顺序为App、Plugin、Integration、Upstream，框架据此加载绑定与Hook
 
 ===/<repository>/backend/bootstrap/cache/===
@@ -1511,7 +1517,7 @@ app.php[FR4T]: F:声明应用名称、运行环境、公开站点地址、区域
 auth.php[FI4T]: F:配置客户与管理员session guard、Eloquent provider、密码重置存储及认证超时 | R:code:backend/app/Models/User.php | A:defaults,guards,providers,passwords,password_timeout | S:web与admin使用独立provider；密码重置令牌有效期和节流均为60秒
 cache.php[FP4T]: F:配置默认缓存驱动、数组文件数据库Redis及高频易失缓存存储和键前缀 | R:code:backend/app/Jobs/RunHeartbeatTaskJob.php | A:default,stores,prefix | S:redis_volatile使用Redis独立volatile连接并允许测试改用array，锁连接仍使用default
 catalog_migration.php[FC3T]: F:配置商品目录与供应商域迁移的源数据库连接和目标数据库连接 | R:- | A:source_connection,target_connection | S:源连接只读语义由迁移流程保证，目标连接承载写入
-cors.php[FN4T]: F:根据前端、控制台、管理端及额外环境来源生成CORS允许列表并声明请求头、预检缓存和凭证支持 | R:code:backend/bootstrap/app.php | A:allowed_origins,allowed_methods,allowed_headers,exposed_headers,max_age,supports_credentials | S:来源仅接受http或https并规范化主机端口；允许凭证且预检缓存7200秒
+cors.php[FN4T]: F:规范化三端及额外来源，配置API跨源方法、请求头与凭据 | R:code:backend/bootstrap/app.php | A:allowed_origins,allowed_methods,allowed_headers,max_age,supports_credentials | S:允许凭据且预检缓存7200秒；角色会话来源另由服务约束
 database.php[FP5T]: F:配置MySQL连接、迁移表、Redis默认缓存与易失连接的环境映射和超时参数 | R:code:backend/app/Support/DatabaseSchema.php | A:default,connections,migrations,redis | S:MySQL连接启用strict与utf8mb4；Redis default、cache、volatile使用不同数据库编号
 filesystems.php[FR4T]: F:定义本地与公开文件系统磁盘根目录、URL、可见性及storage符号链接 | R:code:backend/app/Support/SecureAsset.php | A:default,disks,links | S:local磁盘位于storage/app/private，public磁盘位于storage/app/public；仅public目录通过storage链接暴露
 health.php[FO5T]: F:配置就绪检查限流路径、调度器最大年龄、任务失败窗口和队列积压阈值 | R:code:backend/app/Services/Automation/Heartbeat/HeartbeatScheduler.php | A:readiness_limiter_path,scheduler_max_age_seconds,scheduler_task_failure_window_seconds,queue_max_pending_jobs | S:未显式设置限流路径时按系统临时目录和仓库路径哈希生成，队列积压阈值默认10000
@@ -1521,9 +1527,9 @@ integrations.php[FE5T]: F:声明支付、实名、短信、邮件和上游集成
 log_archive.php[FO5T]: F:配置日志归档保留期、归档报告目录、并发批量参数和归档表白名单 | R:code:backend/app/Services/System/LogArchiveService.php | A:retention_days,file_retention_days,archive_root,report_root,concurrency,batch_size | S:归档文件固定落在后端storage私有目录；payments、invoices、账户流水及schedule_task_runs等财务和运行台账表排除在线清理
 logging.php[FO5T]: F:配置日志默认通道、级别、文件轮转、标准错误输出和脱敏tap | R:code:backend/app/Support/ProtectLogSecrets.php | A:fingerprint_key,fingerprint_key_id,default,channels | S:single、daily、monolog、syslog、errorlog和slack通道统一挂载ProtectLogSecrets；生产默认daily/info，非生产默认stack/debug
 mail.php[FC4T]: F:定义默认邮件驱动、SMTP、日志和数组邮件传输及发件人配置 | R:- | A:mail.default,mail.mailers,mail.from | S:SMTP主机、账号、密码和发件人均来自环境变量，配置文件不固化凭据
-plugins.php[FC6T]: F:定义插件市场索引、可信主机仓库、下载镜像和超时配置 | R:code:backend/app/Services/Integrations/Plugins/PluginInstaller.php | A:market.index_url,trusted_hosts,trusted_repositories,archive_zip_url,timeout,monorepo_timeout | S:自定义索引、镜像和archive必须匹配可信主机与仓库白名单；archive ref要求索引提供四十位commit SHA，留空仓库白名单拒绝所有市场包
+plugins.php[FC6T]: F:配置市场索引、可信主机仓库、Ed25519公钥、镜像和下载参数 | R:code:backend/app/Services/Integrations/Plugins/PluginMarketService.php | A:market | S:未配签名信任根拒绝索引，空仓库白名单拒绝市场包；归档ref必须是索引给出的40位commit
 queue.php[FR7T]: F:定义默认队列驱动、业务队列分组、Worker超时重试和数据库、Redis连接 | R:code:backend/app/Services/Automation/Heartbeat/QueueDrainService.php | A:default,connections,worker_timeout,max_timeout,drain_lock_ttl,heartbeat_ttl | S:provision队列与业务队列分离避免上游开通队头阻塞；drain锁TTL覆盖最长任务，心跳TTL用于识别残锁，database retry_after保持长于Worker处理窗口
-sanctum.php[SI7T]: F:定义Sanctum状态域、Token有效期、空闲超时和会话中间件 | R:- | A:stateful,guard,expiration,idle_timeout,token_prefix,middleware | S:状态域从APP_URL、前台、控制台和管理端URL提取host:port；Token同时受总有效期和idle_timeout限制，默认总有效期为二十四小时
+sanctum.php[FI7T]: F:配置Sanctum状态域、PAT总有效期与空闲期限及会话中间件 | R:code:backend/app/Http/Middleware/BrowserAwareStatefulRequests.php | A:stateful,guard,expiration,idle_timeout,token_prefix,middleware | S:guard为空禁止回退web身份；HttpOnly仅替换PAT传输，默认总期限24小时、空闲3小时，四域提取host与port
 schedule_hooks.php[AW6T]: F:定义调度扩展Hook的监听器注册点和兼容频率声明 | R:code:backend/app/Services/Automation/ScheduleHookService.php | A:listeners | S:监听器失败由调度服务记录且不打断调度；旧every_minute等名称仅为兼容声明，实际执行粒度是十五分钟心跳且错过不补跑
 sentry.php[RO7S]: F:配置Sentry错误采样、追踪、面包屑、超时和忽略异常 | R:- | A:dsn,sample_rate,traces_sample_rate,ignore_exceptions,http_timeout,tracing | S:预期内业务、验证、认证、授权、404、方法错误和限流异常被忽略；http_timeout默认一秒，避免监控上报拖慢业务响应
 services.php[IN5T]: F:定义智简魔方上游服务开关及JWT签发校验参数 | R:code:backend/app/Services/ZjmfUpstream/UpstreamCredentialPolicy.php | A:zjmf_upstream.enabled,jwt_issuer,jwt_audience,jwt_ttl,jwt_clock_skew | S:JWT issuer为空时由业务回退APP_URL，audience默认zjmf-upstream；ttl至少一秒，clock_skew不得为负，签发与鉴权必须使用同一口径
@@ -1598,6 +1604,8 @@ UserFactory.php[TQ4T]: F:为客户测试生成唯一邮箱、手机号、启用�
 2026_11_08_000001_create_zjmf_host_sync_events_table.php[LN5T]: F:创建魔方主机同步事件审计表，保存服务、签名版本、nonce与载荷摘要及处理状态 | R:code:backend/app/Services/ZjmfUpstream/HostSyncPushReceiver.php | A:up,down | S:event_key和服务nonce唯一；down不删除新增审计事件
 2026_11_17_000001_add_api_access_approval.php[PI6T]: F:为用户和开放接口密钥增加API接入审批状态、版本、理由及审核时间字段 | R:code:backend/app/Services/OpenApi/ApiAccessService.php | A:up,down | S:存量授权不自动批准，down保留新增结构并通过停用功能回滚
 2026_11_17_000002_create_ticket_callback_receipts.php[PN6T]: F:创建上游工单回调nonce与事件回执表，记录载荷哈希并关联绑定和回复 | R:code:backend/app/Services/Ticket/TicketUpstreamCallbackService.php | A:up,down | S:nonce_key唯一，绑定删除受限；回执用于签名载荷一致性和重复回调判定
+2026_11_24_000001_add_ai_tool_invocation_processing_state.php[PD7T]: F:为AI调用新增处理开始时间、租约到期时间和状态租约索引 | R:code:backend/plugins/addons/ai_assistant/src/Models/AiToolInvocation.php | A:up,down | S:表不存在跳过，字段和索引逐项幂等；down保留结构，应用回滚不删除未决调用审计
+2026_11_24_000002_add_zjmf_host_sync_event_business_hash.php[PD7T]: F:为主机同步事件新增可空业务摘要字段 | R:code:backend/app/Services/ZjmfUpstream/HostSyncPushReceiver.php | A:up,down | S:旧记录没有原载荷，保持NULL而不猜测回填；down保留摘要以维持重放审计
 
 ===/<repository>/backend/database/schema/===
 mysql-schema.sql[PC9L]: F:提供项目MySQL数据库的完整基线表结构、索引、外键、默认值和字符集定义 | R:code:backend/database/README.md | A:- | S:基线关闭外键检查导入，统一使用utf8mb4与InnoDB
@@ -1645,6 +1653,7 @@ AiPruneConversationsTask.php[EW5T]: F:注册AI会话保留期清理心跳任务�
 ===/<repository>/backend/plugins/addons/ai_assistant/src/Console/===
 AiDoctorCommand.php[OE5S]: F:自检AI配置、数据表、工具注册和可选真实网关连通性 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiConfig.php | A:handle | S:仅输出密钥是否配置不输出密钥值；remote模式会消耗少量网关token并以失败数决定退出码
 AiPruneConversationsCommand.php[OE4T]: F:提供AI会话保留期清理的运维命令并支持预览模式 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiConversationPruner.php | A:handle | S:dry-run只统计不删除，实际删除统一委托AiConversationPruner执行
+AiReconcileInvocationsCommand.php[EA8T]: F:收敛过期AI处理租约并登记人工确认的调用结果 | R:code:backend/plugins/addons/ai_assistant/src/Models/AiToolInvocation.php | A:ai:reconcile-invocations | S:无参数只将过期processing转unknown；人工结论仅可从unknown转confirmed或failed，须核对依据，绝不重新执行工具
 
 ===/<repository>/backend/plugins/addons/ai_assistant/src/Contracts/===
 AiProviderInterface.php[IE4T]: F:定义AI模型供应商驱动的标识、协议标签和聊天调用契约 | R:code:backend/plugins/addons/ai_assistant/src/Services/Integrations/AiProviderManager.php | A:key,label,chat | S:流式回调只增量输出，chat返回包含完整文本、推理、工具调用和用量
@@ -1669,21 +1678,21 @@ UpdateConversationRequest.php[EU3T]: F:验证客户更新AI会话标题和权限
 ===/<repository>/backend/plugins/addons/ai_assistant/src/Models/===
 AiConversation.php[PA4T]: F:持久化用户AI会话、入口主题、权限档位、用量统计和生命周期并关联消息与工具调用 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiConversationService.php | A:user,messages,invocations | S:read_only会话禁止写工具；消息与调用按ID升序关联
 AiMessage.php[PA3T]: F:持久化AI用户、助手、工具和系统消息及推理、工具调用和令牌用量 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiConversationService.php | A:conversation | S:role限定user、assistant、tool、system
-AiToolInvocation.php[PS4T]: F:持久化AI工具调用参数、结果、风险、确认凭据、幂等键和执行状态 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiToolExecutor.php | A:conversation,user,isPending | S:写工具先pending待确认；idempotency_key保证重复确认只执行一次
+AiToolInvocation.php[PS4T]: F:保存AI调用参数、结果、确认凭证、执行状态和处理租约 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiToolExecutor.php | A:conversation,user,isPending,isProcessing | S:唯一键不替代执行前claim；processing与unknown均未决
 AiUsageDaily.php[PE4T]: F:持久化按用户按日统计的AI消息数、输入输出Token与成本 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiQuotaService.php | A:- | S:day与user_id按日用户唯一；数值字段转整数，day转日期
 
 ===/<repository>/backend/plugins/addons/ai_assistant/src/Providers/===
-AiAssistantServiceProvider.php[RE5T]: F:合并AI网关配置，注册运维命令并挂载客户端与管理端AI路由 | R:code:backend/plugins/addons/ai_assistant/config.php | A:register,boot | S:缓存路由时跳过挂载；命令仅控制台注册，路由分别带用户和管理员认证
+AiAssistantServiceProvider.php[RE5T]: F:合并AI配置，注册诊断清理对账命令及两端AI路由 | R:code:backend/plugins/addons/ai_assistant/src/Console/AiReconcileInvocationsCommand.php | A:register,boot | S:命令仅控制台注册，缓存路由不重复挂载；两端路由保持各自认证，插件不注册全局调度
 
 ===/<repository>/backend/plugins/addons/ai_assistant/src/Services/===
 AiChatService.php[AA8M]: F:编排模型对话、工具调用、权限执行、额度记录与最终消息持久化 | R:code:backend/plugins/addons/ai_assistant/src/Http/Controllers/Client/AiController.php | A:run | S:工具结果经脱敏和截断后回灌；写操作交执行器，不直执行业务动作
 AiConfig.php[AC7M]: F:统一读取ai设置并回落ai_gateway默认值，提供渠道、额度、权限和调用参数契约 | R:code:backend/plugins/addons/ai_assistant/src/Http/Controllers/Admin/AiAdminController.php | A:enabled,protocol,apiKey,channelEnabled,maxToolRounds,defaultPermissionMode | S:密钥支持provider_api_key回退旧键；枚举校验、数值范围统一钳制
 AiConfirmToken.php[LS6T]: F:为AI工具调用签发、哈希和校验确定性HMAC确认令牌 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiToolExecutor.php | A:issue,hash,verify | S:app.key缺失即拒绝签名；数据库只保存令牌哈希，不落明文
-AiConversationPruner.php[AI6T]: F:按保留期软删过期AI会话并清理软删满七天的会话、消息和工具调用 | R:code:backend/plugins/addons/ai_assistant/src/Automation/AiPruneConversationsTask.php | A:prune | S:空last_message_at回退created_at；物理删除按200分批事务先删子表后删会话
+AiConversationPruner.php[AI6S]: F:按保留期软删AI会话并分批清理软删七天后的子记录 | R:code:backend/plugins/addons/ai_assistant/src/Automation/AiPruneConversationsTask.php | A:prune | S:含processing或unknown的会话既不归档也不清除，物删前锁调用复查；每批200条事务先删子表，时间为空回退创建时间
 AiConversationService.php[AB7M]: F:管理AI会话、消息持久化、历史上下文、待确认动作和用量展示 | R:code:backend/plugins/addons/ai_assistant/src/Models/AiConversation.php | A:listForUser,createForUser,findForUser,appendMessage,recordUsage,pendingActions | S:按user_id和active隔离；历史不重放工具结果，权限不超站点上限
 AiQuotaService.php[AP7S]: F:执行用户、站点日消息令牌和成本三重AI配额 | R:code:backend/plugins/addons/ai_assistant/src/Models/AiUsageDaily.php | A:snapshot,assertWithinQuota,assertGlobalBudget,record | S:超限返回429；按日用户落库，成本按千token向上取整
 AiRedactor.php[KS6T]: F:在AI出站文本和工具结果中遮蔽手机号、身份证与邮箱 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiConfig.php | A:redact,redactArray | S:redactPii启用才处理；手机号、证件和邮箱仅留有限前后缀
-AiToolExecutor.php[AS8M]: F:按工具风险和会话权限执行、挂起、确认、拒绝并记录AI工具调用 | R:code:backend/plugins/addons/ai_assistant/src/Services/Tools/AiToolRegistry.php | A:dispatch,confirm,reject,assertConfirmable | S:read直执行；write按档位确认，dangerous必确认；只读拒写，令牌失效拒执行
+AiToolExecutor.php[AS8L]: F:按风险及会话权限分派AI工具，生成确认卡片并原子领取、执行和记录调用结果 | R:code:backend/plugins/addons/ai_assistant/src/Services/Tools/AiToolRegistry.php,code:backend/plugins/addons/ai_assistant/src/Models/AiToolInvocation.php | A:dispatch,confirm,reject,assertConfirmable | S:dangerous始终确认；pending以CAS领取5分钟租约，过期或写调用服务故障转unknown且不重跑；迟到结果仅能更新processing，不能覆盖人工核对
 
 ===/<repository>/backend/plugins/addons/ai_assistant/src/Services/Integrations/===
 AiProviderManager.php[IN6T]: F:按站点协议配置解析Chat Completions、Responses或Anthropic Messages驱动 | R:code:backend/plugins/addons/ai_assistant/src/Services/AiConfig.php | A:use,driver,configured | S:公网必配API密钥，私网可空；未知协议回退Chat Completions
@@ -1784,12 +1793,12 @@ AutoRefundProductRule.php[PB7M]: F:持久化按商品配置的退款类型、折
 AutoRefundServiceProvider.php[RE5T]: F:在插件启用时挂载客户端与管理端自助退款路由并复用核心认证中间件 | R:code:backend/app/Services/Integrations/Plugins/PluginProviderRegistry.php | A:boot | S:路由缓存时跳过注册，停用插件后路由不挂载且不新增全局鉴权入口
 
 ===/<repository>/backend/plugins/addons/auto_refund/src/Services/===
-AutoRefundApiClient.php[IN8M]: F:以表单POST调用上游AutoRefund的查询、提交和取消接口并规范化业务结果与审计摘要 | R:code:backend/plugins/addons/auto_refund/src/Services/AutoRefundSettings.php | A:query,submit,cancel | S:业务码只认JSON code，超时、非JSON或缺码均为unknown，取消接口不可重试
+AutoRefundApiClient.php[IN8M]: F:通过受控出站表单请求调用AutoRefund查询、申请与取消，区分业务拒绝和未知结果并记录脱敏审计 | R:code:backend/plugins/addons/auto_refund/src/Services/AutoRefundSettings.php,code:backend/app/Support/OutboundEndpointPolicy.php | A:query,submit,cancel | S:成功只认JSON业务code=200，受理不代表到账；超时、非JSON或缺码保持unknown，不释放上层幂等闸门；取消非幂等，不能自动重试
 AutoRefundPolicy.php[DB5L]: F:评估服务自助退款资格、九项前置校验、商品策略和按时长或按月预估金额 | R:code:backend/plugins/addons/auto_refund/src/Services/AutoRefundService.php | A:evaluate,ruleFor,resolveFirstPurchaseInvoice | S:预估金额不等于实退；Pending服务按全额估算
 AutoRefundProductRuleService.php[DB4S]: F:分页展示并保存逐商品退款策略，支持已配置与未配置商品筛选 | R:code:backend/plugins/addons/auto_refund/src/Models/AutoRefundProductRule.php | A:paginate,save | S:每商品仅一条策略，保存幂等并记录管理员
 AutoRefundService.php[DB6L]: F:编排自助退款开放判定、候选评估、申请提交、取消、审核结算、驳回关闭及台账查询 | R:code:backend/plugins/addons/auto_refund/src/Services/AutoRefundPolicy.php | A:tableReady,productRuleTableReady,isOpen,bootstrap,candidates,submit | S:实退金额以上游或管理员确认为准；申请状态变更在锁内收敛
 AutoRefundSettings.php[FC5M]: F:读取自助退款插件开关、上游与工单通道配置并提供就绪判定和脱敏快照 | R:code:backend/plugins/addons/auto_refund/src/Services/ZjfmTicketApiClient.php | A:pluginEnabled,enabled,apiBaseUrl,hasApiKey,requestTimeoutSeconds,ticketProtocol | S:snapshot不含密钥，raw配置仅供插件内部读取
-ZjfmTicketApiClient.php[IN5M]: F:按智简魔方工单协议登录获取JWT并提交退款工单，识别重定向或JSON成功响应 | R:code:backend/plugins/addons/auto_refund/src/Services/AutoRefundSettings.php | A:ready,submit | S:仅302或JSON code=200成功；JWT不记日志，取消不重试
+ZjfmTicketApiClient.php[IN6M]: F:按智简魔方工单协议登录取得JWT，再向经地址策略校验的上游提交退款工单 | R:code:backend/plugins/addons/auto_refund/src/Services/AutoRefundSettings.php,code:backend/app/Support/OutboundEndpointPolicy.php | A:ready,submit | S:JWT只从登录响应根级取且不记明文；成功须302且Location含supporttickets，或HTTP200且JSON code=200；禁止跟随跳转
 
 ===/<repository>/backend/plugins/addons/demo_style/===
 DEVELOPMENT.md[SE3T]: F:说明ZJMF插件目录约定及通过显式运行时动作映射管理、客户、公开页面和健康检查 | R:- | A:addon.metadata,addon.admin.index,addon.client.index,addon.public.assets,addon.health_check | S:页面调用显式后端动作，不动态加载插件控制器
@@ -1866,7 +1875,7 @@ CapPlugin.php[IE4T]: F:提供Cap验证码插件入口，继承CapCaptchaService�
 config.php[FC5T]: F:声明Cap验证码插件元数据、captcha_driver绑定及服务地址、站点标识和密钥配置 | R:code:backend/plugins/captcha/cap/CapPlugin.php | A:- | S:secret_key标记为服务端密钥；场景开关复用captcha域共享配置
 
 ===/<repository>/backend/plugins/captcha/cap/lib/===
-CapCaptchaService.php[IS7M]: F:提供Cap验证码配置、一次性token校验和前端widget脚本代理能力 | R:code:backend/app/Services/Auth/GeeTestService.php | A:key,label,execute | S:配置或token缺失、上游异常均失败关闭；脚本经缓存代理下发
+CapCaptchaService.php[IS7M]: F:提供Cap配置、受出站地址策略保护的一次性token校验及固定版本widget脚本缓存代理 | R:code:backend/app/Services/Auth/GeeTestService.php,code:backend/app/Support/OutboundEndpointPolicy.php | A:key,label,execute | S:配置、token或上游校验异常一律拒绝；配置必须声明inline，否则前端默认popup会隐藏内联卡片
 
 ===/<repository>/backend/plugins/captcha/corptcha/===
 CorptchaPlugin.php[IE4T]: F:提供Corptcha验证码插件入口，继承CorptchaCaptchaService驱动契约 | R:code:backend/plugins/captcha/corptcha/lib/CorptchaCaptchaService.php | A:key,label,execute | S:入口类不增加行为，运行契约由验证码服务实现
@@ -1940,7 +1949,7 @@ config.php[FC4T]: F:声明smapi插件元数据、verification_driver绑定及API
 
 ===/<repository>/backend/plugins/certification/smapi/logic/===
 Smapi.php[IE4S]: F:分发smapi实名认证初始化、扫码URL、轮询状态、回调响应和计费配置动作 | R:code:backend/plugins/certification/smapi/logic/SmapiClient.php | A:key,label,execute | S:查询非成功响应按处理中处理；回调固定返回501，关闭收费时retry_fee为0
-SmapiClient.php[IN7M]: F:封装聚合实名平台初始化、认证链接查询和认证状态查询HTTP协议 | R:code:backend/plugins/certification/smapi/logic/Smapi.php | A:initialize,scanUrl,queryStatus | S:HTTP 200或code=20000为成功；状态映射成功、失败、网络错误和处理中
+SmapiClient.php[IN7M]: F:封装聚合实名初始化、认证链接及状态查询，统一凭据头、出站地址约束和内部状态映射 | R:code:backend/plugins/certification/smapi/logic/Smapi.php,code:backend/app/Support/OutboundEndpointPolicy.php | A:initialize,scanUrl,queryStatus | S:业务成功依据JSON status=200或code=20000；查询业务拒绝映射处理中；系统CA校验不提供插件禁用开关
 
 ===/<repository>/backend/plugins/certification/stay33/===
 Stay33Plugin.php[IE4T]: F:提供Stay33实名认证插件入口，继承统一实名认证动作与回调逻辑 | R:code:backend/plugins/certification/stay33/logic/Stay33.php | A:key,label,execute | S:入口类不增加行为，驱动能力由Stay33实现
@@ -1948,7 +1957,7 @@ config.php[FE5T]: F:声明Stay33实名认证元数据、verification_driver绑�
 
 ===/<repository>/backend/plugins/certification/stay33/logic/===
 Stay33.php[IN7S]: F:编排Stay33实名认证初始化、扫码链接、状态查询、回调验签和费用配置动作 | R:code:backend/plugins/certification/stay33/logic/Stay33Client.php | A:key,label,execute | S:回调需签名、认证标识、时间戳和nonce；时间窗300秒并防重放
-Stay33Client.php[IN7M]: F:封装Stay33实名认证初始化、认证链接生成和状态查询HTTP客户端 | R:code:backend/plugins/certification/stay33/logic/Stay33.php | A:initialize,generateScanUrl,queryStatus | S:SSL校验固定开启，不读ssl_verify或ca_bundle；技术文案回退安全提示
+Stay33Client.php[IN7M]: F:封装Stay33实名初始化、扫码链接和状态查询，并固定已校验地址执行cURL请求 | R:code:backend/plugins/certification/stay33/logic/Stay33.php,code:backend/app/Support/OutboundEndpointPolicy.php | A:initialize,generateScanUrl,queryStatus | S:始终使用系统CA，不读ssl_verify或ca_bundle；禁代理和跳转；连续英文技术文案向用户回退安全提示
 
 ===/<repository>/backend/plugins/gateways/ali_pay/===
 AliPayPlugin.php[IE4T]: F:提供支付宝当面付网关入口，继承支付宝服务的支付动作执行能力 | R:code:backend/plugins/gateways/ali_pay/lib/AlipayService.php | A:key,name,execute | S:入口类不增加行为，预创建、查询、退款和通知验签由服务分派
@@ -1958,7 +1967,7 @@ config.php[FE5T]: F:声明支付宝网关元数据、能力、旧payment设置�
 IndexController.php[IN5T]: F:适配支付宝异步通知和返回处理，复用插件通知验签并构建响应 | R:code:backend/plugins/gateways/ali_pay/AliPayPlugin.php | A:notifyHandle,returnHandle,buildNotifyResponse | S:通知与return均复用verifyNotify；响应统一由网关构建成功或失败正文
 
 ===/<repository>/backend/plugins/gateways/ali_pay/lib/===
-AlipayClient.php[IN8L]: F:封装支付宝当面付配置、预下单、查询、退款和回调验签客户端 | R:code:backend/app/Services/System/GatewayLogService.php | A:isEnabled,matchesAppId,precreate,query,refund | S:异步通知优先回调API；商户号缺失拒绝匹配，缺少out_trade_no时保持空值
+AlipayClient.php[IN8L]: F:实现支付宝当面付配置、预下单、可信查单、原路退款及异步通知验签 | R:code:backend/app/Services/System/GatewayLogService.php,code:backend/app/Services/Finance/PaymentService.php | A:isEnabled,matchesAppId,precreate,query,refund,verifyNotify | S:通知必须显式RSA2且严格Base64；查单对原始JSON片段验签并拒重复键，业务只消费该片段；缺out_trade_no保留空值交由上层拒绝
 AlipayService.php[IN6T]: F:将支付宝客户端适配为插件支付动作分发入口 | R:code:backend/plugins/gateways/ali_pay/lib/AlipayClient.php | A:key,name,execute | S:仅支持支付启用、商户匹配、预下单、查询、退款和验签动作，未知动作失败
 
 ===/<repository>/backend/plugins/gateways/demo_pay/===
@@ -1981,7 +1990,7 @@ config.php[FC5S]: F:声明易支付插件能力及商户、端点、签名、支
 IndexController.php[IE3T]: F:接收易支付通知载荷并返回基础非空判定 | R:code:backend/plugins/gateways/epay/lib/EpayClient.php | A:notifyHandle | S:-
 
 ===/<repository>/backend/plugins/gateways/epay/lib/===
-EpayClient.php[IE9L]: F:实现易支付配置解析、预下单、退款、支付选项和回调验签 | R:code:backend/plugins/gateways/epay/lib/EpayService.php | A:isEnabled,matchesMerchantId,precreate,paymentOptions,refund,verifyNotify | S:回调签名算法必须匹配服务端配置；主动查单明确拒绝，依赖签名回调入账
+EpayClient.php[IE9L]: F:实现易支付配置、支付选项、预下单、原路退款和回调验签，并限制凭据出站连接 | R:code:backend/plugins/gateways/epay/lib/EpayService.php,code:backend/app/Support/OutboundEndpointPolicy.php | A:isEnabled,matchesMerchantId,precreate,paymentOptions,refund,verifyNotify | S:回调算法须匹配服务端配置，空商户拒绝匹配；查询响应认证协议未确认，主动查单在发请求前拒绝；凭据请求强制HTTPS并固定公网地址，禁代理和跳转
 EpayService.php[IE4T]: F:分派易支付启用检查、商户匹配、支付选项、预下单、退款和回调验签动作 | R:code:backend/plugins/gateways/epay/EpayPlugin.php | A:key,name,execute | S:所有支付动作委托EpayClient，未知动作返回失败结果
 
 ===/<repository>/backend/plugins/mail/demo_mail/===
@@ -2153,7 +2162,7 @@ Stay33Plugin.php[IE2T]: F:提供Stay33短信插件入口类，继承Stay33SmsSer
 config.php[FC4T]: F:声明MC云短信插件、sms_driver绑定及账号、密钥、签名和限流配置schema | R:code:backend/plugins/sms/stay33/lib/Stay33SmsService.php | A:- | S:api_key标记为密钥且不回显；provider固定stay33，模板和端点不可配置
 
 ===/<repository>/backend/plugins/sms/stay33/lib/===
-Stay33SmsClient.php[IN7M]: F:封装Stay33短信验证码与自定义短信发送、模板渲染、签名和备用端点重试 | R:code:backend/plugins/sms/stay33/lib/Stay33SmsService.php | A:sendVerifyCode,sendMessage | S:配置或参数缺失即失败；端点失败按备用地址重试，超时为1至60秒
+Stay33SmsClient.php[IN7M]: F:渲染Stay33短信模板与签名，以受控表单连接发送验证码或自定义短信并支持备用端点 | R:code:backend/plugins/sms/stay33/lib/Stay33SmsService.php,code:backend/app/Support/OutboundEndpointPolicy.php | A:sendVerifyCode,sendMessage | S:连接异常或非2xx才尝试备用端点；收到JSON业务失败即返回；每次发送重新校验并固定地址，禁代理和跳转
 Stay33SmsService.php[IN6S]: F:分派短信测试、验证码发送和自定义消息动作并统一结果结构 | R:code:backend/app/Services/Mail/SmsDriverManager.php | A:key,label,execute | S:测试码仅接受六位数字，否则生成六位码；缺手机号、验证码或正文拒绝
 
 ===/<repository>/backend/public/===
@@ -2168,10 +2177,10 @@ index.blade.php[EU7M]: F:呈现安装向导环境检测、配置填写、连接�
 ===/<repository>/backend/routes/===
 api.php[ER5T]: F:注册官网目录内容、健康探针及工单和主机上游回调API路由 | R:code:backend/app/Http/Controllers/Client/V2/TicketUpstreamCallbackController.php | A:- | S:就绪探针限流；两个上游回调均限流并统一签名校验
 console.php[AW7T]: F:声明每分钟心跳、队列排空、存活探针和上传及开放接口日志清理调度 | R:code:backend/app/Console/Commands/SchedulerHeartbeatCommand.php | A:- | S:心跳与队列消费后台解耦；插件AI清理任务不在核心调度表登记
-v2-admin.php[EI9L]: F:定义管理端V2认证、仪表盘、财务订单、用户服务、商品、工单、插件和系统配置路由 | R:code:backend/app/Support/AdminPermissions.php | A:AuthController@login,DashboardController@stats,UserController@index,UserServiceController@provisionUpstream,TicketController@index,IntegrationPluginController@index | S:登录限流；其余端点统一要求auth:sanctum、ensure.admin及声明式权限
-v2-client.php[EU9M]: F:定义客户端V2认证、账户财务、订单服务、控制台、工单、通知、推荐和API凭据路由 | R:code:backend/app/Http/Controllers/Client/V2/AuthController.php | A:AuthController@login,AuthController@register,InvoiceWorkflowController@payByBalance,ServiceConsoleController@index,TicketWorkflowController@store,ApiKeyController@store | S:认证组统一使用auth:sanctum与ensure.client；支付和上游回调入口分别限流验签
+v2-admin.php[EI9L]: F:声明管理端V2登录、浏览器会话迁移、财务用户、商品服务、工单插件及系统管理路由与权限分组 | R:code:backend/app/Support/AdminPermissions.php,code:backend/app/Http/Controllers/BrowserSessionController.php | A:AuthController@login,BrowserSessionController@show,BrowserSessionController@migrate | S:会话状态GET不强制认证，迁移POST需管理员认证；认证组自助资料、改密和退出不需业务权限，其余按AdminPermissions分组
+v2-client.php[EU9M]: F:声明客户端V2认证、浏览器会话、账户财务、服务控制台、工单通知及API凭据路由 | R:code:backend/app/Http/Controllers/Client/V2/AuthController.php,code:backend/app/Http/Controllers/BrowserSessionController.php | A:AuthController@login,AuthController@register,BrowserSessionController@show,BrowserSessionController@migrate,InvoiceWorkflowController@payByBalance,TicketWorkflowController@store | S:迁移及业务认证组需auth:sanctum与ensure.client；支付和工单回调独立限流验签，公开面板资源仍须票据准入
 v2-open.php[EN8T]: F:提供按API密钥scope访问的商品、订单、服务、余额及自助密钥开放接口 | R:code:backend/app/Http/Controllers/Open/V2/OpenOrderController.php | A:OpenProductController@index,OpenOrderController@index,OpenOrderController@store,OpenOrderController@payByBalance,OpenServiceController@createUpgradeOrder,OpenFinanceController@balance | S:读写scope分离；订单和服务写端点统一使用open-api-write限流
-v2-zjmf-upstream.php[EN9S]: F:定义供魔方财务调用的登录、商品目录、账户、主机、开通、DCIM、升级、支付、工单和推送协议路由 | R:code:backend/app/Http/Middleware/EnsureZjmfUpstreamAuthenticated.php | A:AuthController@login,ProductController@all,CartController@settle,ProvisionController@execute,DcimController@reinstall,CreditController@applyCredit | S:除登录外先验JWT再按读写限流；协议固定HTTP200，业务状态由响应体status表达
+v2-zjmf-upstream.php[EN9S]: F:声明供魔方财务调用的JWT登录、商品账户、下单开通、主机DCIM、升级支付和工单协议路由 | R:code:backend/app/Http/Middleware/EnsureZjmfUpstreamAuthenticated.php,code:backend/app/Http/Middleware/VerifyTicketUpstreamUploadToken.php | A:AuthController@login,ProductController@all,CartController@settle,ProvisionController@execute,TicketController@upload | S:除登录外先验JWT再按读写限流；上传还必须通过专用开关、IP策略、限流和凭证中间件；协议HTTP200，业务结果由body.status表达
 web.php[EU7T]: F:定义站点根响应、安装向导、SEO、机器人与站点地图、安全资源、上游附件上传及客户端注册跳转路由 | R:code:backend/app/Http/Controllers/InstallController.php | A:InstallController@index,InstallController@requirements,InstallController@test,InstallController@run,SeoController@render,SecureAssetController@show | S:安装向导剥离依赖APP_KEY的会话与CSRF中间件；安全资源须signed:relative
 
 ===/<repository>/backend/scripts/===
@@ -2180,6 +2189,7 @@ backup_mysql.sh[OR7T]: F:从backend/.env读取数据库连接配置，使用临�
 build_demo.mjs[XV6M]: F:构建演示站三端前端和可选官网副本并组装demo/dist静态产物 | R:code:backend/package.json | A:parseArguments,buildApplication,buildLanding,buildSiteCopy | S:演示构建固定demo模式和.invalid演示API，不读后端.env或访问真实业务接口
 build_frontends.mjs[XV6M]: F:读取后端环境并校验三端公开地址后构建管理端、官网和控制台前端 | R:code:backend/scripts/build_frontends.test.mjs | A:parseArguments,normalizePublicUrl,runNpm | S:公开地址须互异且同协议，构建失败仅自动重试一次
 build_frontends.test.mjs[XQ3T]: F:验证前端构建脚本默认目标、单目标、非法参数和废弃参数行为 | R:code:backend/scripts/build_frontends.mjs | A:run | S:测试仅执行dry-run，不触发真实前端构建
+check_composer_lock.php[XQ7T]: F:在CI及镜像安装依赖前拒绝来源、commit或归档摘要不满足固定规则的Composer锁文件 | R:code:backend/composer.lock,code:deploy/docker/backend/Dockerfile | A:CLI [lockPath] | S:同时检查生产和开发包；只允许GitHub HTTPS zipball的40位commit与reference一致且有40位摘要，禁止source回退；空包集失败
 check_docs.mjs[SV8L]: F:校验文档目录、链接、计划结构、语言镜像和目录覆盖约束 | R:code:docs/README.md | A:- | S:校验失败返回非零并报告具体文档路径，脚本不自动修正文档
 check_frontend_build_context.mjs[XV6M]: F:交叉检查三端跨目录构建依赖是否被Dockerfile复制并验证COPY源存在 | R:code:deploy/docker/frontends/Dockerfile | A:parseContextCopySources,collectTsconfigTargets,collectViteTargets,isCoveredByCopy | S:跨目录依赖未被COPY覆盖或源不存在均立即失败
 count_mofang_rows.py[XQ3T]: F:流式统计魔方SQL转储各表INSERT行数并输出关键表和非零表排行 | R:- | A:count_rows,main | S:按流式读取转储，不将完整文件载入内存
@@ -2247,7 +2257,7 @@ docker-compose.yml[OV8S]: F:编排生产数据库、Redis、后端及三端前�
 verify-config.sh[DO3T]: F:校验部署环境中的前后端镜像摘要格式 | R:code:deploy/docker/README.md | A:Bash | S:只校验格式，不证明镜像内容或来源
 
 ===/<repository>/deploy/docker/backend/===
-Dockerfile[XV6S]: F:构建含PHP扩展、Composer依赖、FPM与Nginx的后端镜像 | R:code:deploy/docker/docker-compose.yml | A:- | S:基础镜像固定digest并自检FPM和Nginx配置
+Dockerfile[OV7S]: F:构建PHP扩展、Composer生产依赖、FPM、Nginx及Supervisor组成的后端镜像并检查运行配置 | R:code:deploy/docker/backend/entrypoint.sh,code:backend/scripts/check_composer_lock.php | A:- | S:PHP及Composer镜像固定digest；Redis6.1.0归档先校验SHA256再编译；依赖安装先核lock且禁scripts，避免构建期Provider访问数据库
 entrypoint.sh[OR8M]: F:校验环境并完成数据库就绪、应用初始化后启动Supervisor | R:code:deploy/docker/backend/supervisord-rootless.conf | A:validate_port,mysqladmin,install_db.py,artisan migrate,supervisord | S:生产缺密钥或示例密码即退出；空库安装、已有库迁移
 nginx.conf[ON6T]: F:提供后端HTTP、Laravel回退、PHP-FPM及VNC代理入口 | R:code:deploy/docker/backend/entrypoint.sh | A:- | S:仅index.php进入FPM；VNC限本机且拒绝隐藏路径
 php-fpm-rootless.conf[OR5T]: F:配置前台PHP-FPM及可写PID和错误输出 | R:code:deploy/docker/backend/supervisord.conf | A:- | S:PID在/tmp，错误写标准错误，不依赖root目录
@@ -2299,10 +2309,10 @@ siteChrome.zh_TW.json[FU6M]: F:提供台湾繁体首页导航、指南和部署�
 
 ===/<repository>/docs/===
 README.md[SG7T]: F:规定docs长期知识分区、语言镜像和公开文档边界 | R:code:docs/catalog.json | A:- | S:代码测试及实库优先，generated文档须重生成
-catalog.json[FC7L]: F:维护文档路径、状态、摘要与复核日期机器目录 | R:code:docs/README.md | A:- | S:覆盖由docs:check校验，期限由docs:freshness扫描
+catalog.json[FC7L]: F:登记长期文档路径、机器状态、摘要与复核日期，供文档治理检查消费 | R:code:docs/README.md,code:docs/internal/governance/DOCUMENTATION_POLICY.md | A:- | S:生成快照登记generated；计划正文可用中文进行中，机器目录仍登记active；结构与覆盖由docs:check核对，期限由docs:freshness扫描
 
 ===/<repository>/docs/develop/api/===
-backend-api-catalog.md[SV8L]: F:记录导出的后端路由、方法、动作、鉴权和中间件清单 | R:code:backend/scripts/export_api_inventory.php | A:- | S:自动生成文件只能经导出脚本更新
+backend-api-catalog.md[SV8L]: F:保存从Laravel运行时路由表导出的后端API方法、路径、动作、鉴权及中间件清单 | R:code:backend/scripts/export_api_inventory.php,code:docs/develop/api/catalog-navigation.md | A:- | S:生成快照包含当次已启用插件路由，只能经导出脚本更新；业务导航另见catalog-navigation
 catalog-navigation.md[SV6S]: F:按业务流程导航管理端、客户端、开放API及插件接口 | R:code:docs/develop/api/backend-api-catalog.md | A:- | S:具体动作与鉴权信息以自动API清单为准
 format.md[SV8L]: F:规定API响应、业务码、分页、校验、鉴权和文件上传约定 | R:code:backend/app/Support/ApiResponseBuilder.php | A:- | S:成功码为0，参数校验失败使用42200
 index.md[SV7T]: F:作为API文档入口并指引规范、导航与自动清单 | R:code:backend/scripts/export_api_inventory.php | A:- | S:路由变更后导出清单并执行docs:check
@@ -2312,7 +2322,7 @@ architecture.md[SV8S]: F:描述后端、前端、共享层、插件及数据库�
 backend-structure.md[SG7M]: F:规定backend目录分层、新增PHP文件落点及按业务域渐进收敛规则 | R:code:backend/app/Services/ProductCatalog/ProductCatalogService.php | A:- | S:新增服务优先进业务子目录；不批量迁移稳定路径
 backend.md[SG9M]: F:定义Laravel后端分层、插件集成、API、审计和测试治理标准 | R:code:backend/app/Services/Integrations/Plugins/IntegrationPluginService.php | A:- | S:代码和运行行为优先；高风险写入须事务、幂等与审计
 contributing.md[SQ5T]: F:规定贡献改动边界、验证命令、CLA、提交格式与协作流程 | R:code:docs/internal/governance/WORKING_RULES.md | A:- | S:密钥、生产数据和凭据不得进入代码、文档或提交
-database.md[SB9L]: F:保存数据库information_schema结构快照及字段索引外键统计 | R:code:backend/scripts/export_database_structure.php | A:- | S:只记结构元数据，快照必须由导出脚本更新
+database.md[SD9L]: F:保存实库information_schema导出的表、字段、索引、外键及约束结构快照与统计 | R:code:backend/scripts/export_database_structure.php | A:- | S:不包含业务行数据，InnoDB行数仅为估算；结构必须由当前实库和导出脚本更新，不能从迁移文件推断替代
 design.md[SU5T]: F:规定管理端、官网和用户控制台视觉、布局与组件框架边界 | R:code:shared/user-v3/components/PageScaffold.vue | A:- | S:管理端和控制台用TDesign，官网用Element Plus
 financial-documents.md[SB9M]: F:定义财务单据权威关系、金额校验和六类资金操作规则 | R:code:backend/app/Services/Finance/FinanceDocumentService.php | A:- | S:退款建独立单据且不删原记录；金额统一decimal(12,2)
 frontend.md[SV8S]: F:规定三端Vue结构、UI隔离、runtime接入、共享组件和构建验证 | R:code:shared/user-v3/components/StatusTag.vue | A:- | S:UI框架不得混用，状态展示优先复用shared
@@ -2485,7 +2495,7 @@ index.md[DG3T]: F:索引设计文档并标明状态、主题与对应范围 | R:
 product-type-and-primary-menu-refactor.md[SB8L]: F:设计产品类型与一级菜单解耦、模板快照和插件型other能力 | R:code:backend/app/Services/ProductCatalog/ProductTypeService.php | A:- | S:产品类型限固定集合；other无schema时禁止在线购买
 
 ===/<repository>/docs/internal/execution-plans/===
-README.md[EP3T]: F:规定执行计划目录、状态、索引、归档和维护要求 | R:code:docs/internal/execution-plans/active/ai-assistant-2026-10-26.md | A:- | S:计划需含状态进度日志；完成后归档而不删除
+README.md[SW5T]: F:提供执行计划活动、完成和技术债索引，规定元数据、进度及归档要求 | R:code:docs/internal/execution-plans/active/security-audit-remediation-2026-11-17.md | A:- | S:计划必须含YAML状态、更新时间、owner及进度和决策日志；完成或不再排期后归档，保留决策依据
 
 ===/<repository>/docs/internal/execution-plans/active/===
 2026-08-20-agent-discount.md[SB9L]: F:规划代理折扣矩阵、成本保护、优惠券和新购续费计价 | R:code:backend/app/Services/Finance/AgentDiscountService.php | A:- | S:服务端重算并绑定报价及账单快照
@@ -2508,7 +2518,7 @@ rainyun-rcs-plugin-2026-10-21.md[SE8T]: F:规划RCS插件、库存购买续费�
 scheduler-refactor-2026-08-09.md[OW9L]: F:规划心跳、队列、运行台账、插件Hook和人工重跑重构 | R:code:backend/app/Services/Automation/Heartbeat/ScheduleTaskService.php | A:- | S:未知副作用不自动重放；重跑需权限、CAS和审计
 scheduler-vnc-provisioning-renewal-review-2026-08-13.md[OW9S]: F:记录调度、VNC、开通续费和账单恢复审查门禁 | R:code:backend/app/Services/Automation/Heartbeat/ScheduleTaskTriggerService.php | A:- | S:结果不明转人工核实；恢复操作失败关闭
 security-audit-remediation-2026-11-08.md[OS8T]: F:规划安全审查、依赖及CI整改的回滚和验证门禁 | R:code:SECURITY.md | A:- | S:限授权本地审查；修复需证据回归与私下披露
-security-audit-remediation-2026-11-17.md[OS9M]: F:统筹安全整改批次及支付、日志、容器和发布门禁 | R:code:SECURITY.md | A:- | S:每批保留回归及回滚证据；空密钥和未授权凭据拒绝
+security-audit-remediation-2026-11-17.md[SS9L]: F:统筹当前S1/S2/G安全整改、历史A/B/C记录、证据分层、兼容迁移及生产回滚门禁 | R:code:Bug.md,code:Plan.md,code:SECURITY.md | A:- | S:当前批次不继承历史关闭结论；本地实现与M1至M5分别验收，CI、供应商和生产门禁独立；未知外部结果禁止自动重放，结构回滚保留新增列及审计索引
 site-web-landing-2026-10-24.md[OV7T]: F:规划Astro官网结构、四语言SEO、截图和EdgeOne发布 | R:code:site-web/package.json | A:- | S:零客户端业务JS；域名与搜索提交仍待处理
 ticket-pre-reply-2026-08-23.md[OW6T]: F:规划工单建单事务内管理员预回复、权限和前端设置 | R:code:backend/app/Services/Ticket/TicketService.php | A:- | S:预回复不推上游或通知；权限回填幂等
 ticket-upstream-delivery-logs-and-auto-delivery-troubleshooting-2026-08-20.md[OW7T]: F:规划工单上游转发日志、状态摘要和自动转发排障 | R:code:backend/app/Services/Ticket/TicketDeliveryService.php | A:- | S:不记录敏感请求；历史未入队工单不自动补发
@@ -2772,13 +2782,13 @@ prepare-commit-msg[XQ3T]: F:在互動提交環境啟動git-cz協助生成提交�
 ===/<repository>/frontend-admin-v3/src/===
 App.vue[SI4T]: F:掛載TDesign語言配置和路由視圖並應用顯示模式 | R:code:frontend-admin-v3/src/locales/useLocale.ts | A:- | S:locale變化重建路由視圖，displayMode由根路由class傳遞
 main.ts[EA5T]: F:创建Vue应用并安装TDesign、Pinia、路由和i18n | R:code:frontend-admin-v3/src/App.vue | A:- | S:站点配置失败不阻断启动，品牌默认值沿用本地配置
-permission.ts[SI9S]: F:實現管理端導航進度、會話同步、動態路由和權限守衛 | R:code:frontend-admin-v3/src/router/index.ts | A:- | S:拒絕協議相對redirect，異常時保留令牌並轉登入
+permission.ts[MI9S]: F:注册管理端导航守卫、进度、浏览器会话恢复、动态路由、功能与权限准入 | R:code:frontend-admin-v3/src/router/index.ts,code:frontend-admin-v3/src/app/runtime/session.ts | A:- | S:恢复会话后再判准入；路由未构建或资料缺失才取用户；拒绝协议相对redirect；资料请求失败保留会话并转登录
 
 ===/<repository>/frontend-admin-v3/src/api/===
 admin-roles.ts[EB5T]: F:封裝管理角色、權限條目和角色增刪改查API | R:code:frontend-admin-v3/src/pages/admin/system/roles/index.vue | A:- | S:請求走request；角色字段含內置和鎖定狀態
 admin-staff.ts[EB6T]: F:封裝管理人員列表、角色、詳情和狀態密碼操作API | R:code:frontend-admin-v3/src/pages/admin/system/staff/index.vue | A:- | S:分頁攜帶page與page_size，重置密碼走獨立接口
 admin.ts[LV2T]: F:作為管理端舊API入口重導出模塊化admin/index | R:code:frontend-admin-v3/src/api/admin/index.ts | A:- | S:不定義請求，新API由模塊實作並經此暴露
-ai.ts[AA8L]: F:封裝管理端AI設定、測試、用量和會話審計 | R:code:frontend-admin-v3/src/pages/ai/settings.vue | A:- | S:密鑰只保存狀態與遮罩，聊天使用共享SSE
+ai.ts[AA8L]: F:封装管理端AI流式对话、设置及目录归一化、连通测试、用量和会话审计接口 | R:code:shared/runtime/ai/client.ts,code:frontend-admin-v3/src/app/runtime/session.ts,code:frontend-admin-v3/src/pages/ai/settings.vue | A:aiClient,aiAdminApi,normalizeAiSettings,AI_SETTINGS_DEFAULTS | S:聊天走共享fetch/SSE与HttpOnly会话头，普通JSON走request；连通测试保留原始信封message并单独放宽超时
 auth.ts[AI9T]: F:封裝管理員登入、身份、資料、改密碼和登出 | R:code:frontend-admin-v3/src/pages/login/index.vue | A:- | S:登入不重試且不帶token以避免觸發限流
 product.ts[AB9L]: F:封裝商品、定價、上下游、規格、描述同步和分組API | R:code:frontend-admin-v3/src/pages/products/index.vue | A:- | S:上游同步不自動重試，價格狀態由服務端決定
 service.ts[AB8T]: F:封裝服務實例列表和批量自定主機名更新 | R:code:frontend-admin-v3/src/pages/services/index.vue | A:- | S:分頁字段明確；批量更新不改寫金額或狀態
@@ -2793,7 +2803,7 @@ autoRefund.ts[AI9L]: F:封裝自助退款類型、策略、審核、結算及上
 content.ts[AI5T]: F:封裝內容分類、文章、媒體和首頁Hero管理接口 | R:code:frontend-admin-v3/src/pages/content/index.vue | A:- | S:媒體索引優先讀詳情，請求使用V2管理端路由
 coupon.ts[AI8M]: F:封裝優惠券活動、三級商品樹和產品批量加載API | R:code:frontend-admin-v3/src/pages/products/coupons/index.vue | A:- | S:整樹接口失敗時逐層分頁回退
 dashboard.ts[AI3T]: F:提供管理端統計、近期賬單和月收入唯讀查詢 | R:code:frontend-admin-v3/src/pages/dashboard/base/index.vue | A:- | S:三個獨立V2接口，不在API層合成業務數據
-database.ts[AI6S]: F:封裝資料庫狀態、優化執行和SQL備份導出 | R:code:frontend-admin-v3/src/pages/admin/system/database/index.vue | A:- | S:優化禁重試；拒絕把JSON錯誤當SQL下載
+database.ts[AD6S]: F:封装管理端数据库状态、优化任务及携带浏览器会话的SQL备份下载 | R:code:frontend-admin-v3/src/pages/admin/system/database/index.vue,code:frontend-admin-v3/src/app/runtime/session.ts | A:databaseApi.status,databaseApi.optimize,databaseApi.exportBackup | S:优化超时5分钟且禁自动重试；备份用include和写请求CSRF，非成功或JSON响应报错，不能当SQL下载
 finance.ts[AI7S]: F:封裝管理端發票、訂單、充值、續費和升級查詢 | R:code:frontend-admin-v3/src/pages/finance/orders/detail/index.vue | A:- | S:詳情兼容嵌套財務、支付鏈和審計結構
 index.ts[AI4T]: F:匯總各業務域API和共享類型形成統一adminApi入口 | R:code:frontend-admin-v3/src/pages/dashboard/base/index.vue | A:- | S:各域獨立實作後集中導出
 logs.ts[CU7S]: F:封裝多頻道日誌列表、摘要、詳情與清理接口 | R:code:frontend-admin-v3/src/utils/request.ts | A:- | S:摘要不分頁；詳情統一投影上下文
@@ -2809,7 +2819,7 @@ types.ts[CG8L]: F:集中定義管理端多業務API的TypeScript契約 | R:code:
 verification.ts[AI8T]: F:封裝實名列表、摘要、詳情、歷史、解綁和人工修改 | R:code:frontend-admin-v3/src/pages/users/verification/index.vue | A:- | S:解綁帶原因；人工更新限允許字段
 
 ===/<repository>/frontend-admin-v3/src/app/runtime/===
-session.ts[CI8T]: F:綁定共享會話驅動並暴露管理員令牌與活動追蹤操作 | R:code:frontend-admin-v3/src/utils/request/index.ts | A:- | S:使用固定管理員存儲鍵並清理舊本地存儲
+session.ts[CI8T]: F:绑定共享管理端浏览器会话驱动，暴露恢复、接受、退出、CSRF头及活动追踪并同步跨标签身份 | R:code:shared/runtime/session.ts,code:frontend-admin-v3/src/utils/request/index.ts | A:ensureAdminSession,acceptAdminSession,logoutAdminSession,adminSessionHeaders,observeAdminSession,initAdminSessionActivityTracking | S:角色固定admin；HttpOnly Cookie恢复与内存CSRF代替浏览器PAT存储；focus或活动键清除触发重查，身份变化重载页面以刷新账号相关状态
 
 ===/<repository>/frontend-admin-v3/src/components/admin-view-mode-switch/===
 index.vue[SU6S]: F:提供列表和卡片展示模式雙按鈕切換 | R:code:frontend-admin-v3/src/composables/useAdminViewMode.ts | A:- | S:重複選擇不派發事件，按鈕帶aria狀態
@@ -2877,7 +2887,7 @@ Content.vue[EU8T]: F:承載路由頁面過渡KeepAlive快取及iframe分流 | R:
 Footer.vue[EU5T]: F:渲染管理端版權年份與安全項目倉庫連結 | R:code:frontend-admin-v3/src/config/global.ts | A:- | S:移除Starter版權並安全打開外部鏈接
 FrameBlank.vue[EU3T]: F:提供路由常量識別的空白iframe佔位組件 | R:code:frontend-admin-v3/src/utils/route/constant.ts | A:- | S:保持空DOM和固定FrameBlank名稱
 FrameContent.vue[EU7S]: F:載入iframe頁面並按窗口與布局變化重算高度 | R:code:frontend-admin-v3/src/layouts/frame/index.vue | A:- | S:高度扣除頁頭標籤面包屑內距和頁腳並防抖
-Header.vue[EU9L]: F:实现管理端顶栏、移动侧栏、设置、密码修改和安全登出 | R:code:frontend-admin-v3/src/store/modules/user.ts | A:- | S:登出吊销令牌并清理用户、标签和动态路由
+Header.vue[EU9L]: F:实现管理端响应式顶栏、移动菜单、设置入口、密码修改和退出交互 | R:code:frontend-admin-v3/src/store/modules/user.ts,code:frontend-admin-v3/src/store/modules/permission.ts | A:- | S:先完成服务端退出，再清标签与动态路由并跳转登录；退出失败保留当前状态并提示，不能在finally中清空身份
 LayoutContent.vue[EU8M]: F:承载标签内容、面包屑、页脚及标签切换刷新关闭操作 | R:code:frontend-admin-v3/src/store/modules/tabs-router.ts | A:- | S:标签状态需同步路由store，刷新通过重建视图
 LayoutHeader.vue[EU5T]: F:按权限路由和设置计算顶栏菜单与布局属性 | R:code:frontend-admin-v3/src/store/modules/permission.ts | A:- | S:菜单来源权限路由树并按mix布局裁剪
 LayoutSideNav.vue[EU5T]: F:按权限路由和当前路径计算侧栏菜单 | R:code:frontend-admin-v3/src/store/modules/permission.ts | A:- | S:mix布局仅展示当前一级菜单子项
@@ -3187,7 +3197,7 @@ index.ts[CG8T]: F:創建管理端Pinia根實例、持久化插件並導出業務
 permission.ts[SI9L]: F:按真實路由、權限和插件能力構建側欄和訪問路由 | R:code:frontend-admin-v3/src/router/index.ts | A:- | S:插件不自注冊菜單，特性未啟用整組不生成
 setting.ts[SI9S]: F:管理Pinia布局、主題、側欄、品牌色和持久化配置 | R:code:frontend-admin-v3/src/layouts/setting.vue | A:- | S:auto主題監聽系統，品牌色受服務端校驗
 tabs-router.ts[SI8S]: F:維護管理端標籤、首頁、刷新關閉和keep-alive狀態 | R:code:frontend-admin-v3/src/layouts/components/Content.vue | A:- | S:最多20標籤，超限移除最早非首頁項
-user.ts[SA6S]: F:管理Pinia用戶會話、登入、資料、權限和登出清理 | R:code:frontend-admin-v3/src/api/auth.ts | A:- | S:Token由session管理，本地主要持久化userInfo
+user.ts[CI8T]: F:管理管理员资料、角色权限及认证状态，代理登录、资料恢复和服务端退出 | R:code:frontend-admin-v3/src/api/auth.ts,code:frontend-admin-v3/src/app/runtime/session.ts | A:useUserStore,login,getUserInfo,logout,resetLocalSession | S:只持久化userInfo，认证以共享会话为准；logout须撤销成功才清本地，失败向调用者传播
 
 ===/<repository>/frontend-admin-v3/src/style/===
 admin-field.less[SC6S]: F:統一設置表單標籤、說明、控件和響應式網格 | R:code:frontend-admin-v3/src/pages/settings/index.vue | A:- | S:窄屏切單列，說明文本獨占整行
@@ -3222,10 +3232,10 @@ productDescription.ts[KS8T]: F:在商品結構化描述行和安全HTML列表間
 userMessage.ts[SI8T]: F:解析字段校驗、可信後端消息和本地化回退 | R:code:frontend-admin-v3/src/pages/content/index.vue | A:- | S:優先結構化錯誤，非中文消息使用本地化
 
 ===/<repository>/frontend-admin-v3/src/utils/request/===
-Axios.ts[CR8M]: F:封裝Axios實例、攔截、轉換、HTTP方法和文件上傳 | R:code:frontend-admin-v3/src/utils/request/index.ts | A:- | S:FormData不深拷貝，重複請求默認取消
+Axios.ts[CN8M]: F:包装Axios实例、异步请求拦截、响应转换、HTTP方法、上传及可选节流防抖 | R:code:frontend-admin-v3/src/utils/request/AxiosTransform.ts,code:frontend-admin-v3/src/utils/request/index.ts | A:VAxios | S:异步拦截器必须等待会话准备完成；FormData保留原对象避免文件丢失；重复取消由ignoreCancelToken控制，不能将可选行为视为默认
 AxiosCancel.ts[CR6T]: F:按方法和URL維護待處理請求取消器 | R:code:frontend-admin-v3/src/utils/request/Axios.ts | A:- | S:同方法URL視為重複並取消舊請求
-AxiosTransform.ts[CG6T]: F:定義Axios配置、轉換和錯誤處理鉤子契約 | R:code:frontend-admin-v3/src/utils/request/Axios.ts | A:- | S:鉤子隔離傳輸層與業務響應協議
-index.ts[CR9M]: F:創建統一請求實例並注入基址認證語言與重試策略 | R:code:frontend-admin-v3/src/app/runtime/session.ts | A:- | S:缺API基址失敗，僅安全讀取可重試
+AxiosTransform.ts[CN6T]: F:声明Axios创建配置、请求前后转换及同步或异步请求拦截钩子契约 | R:code:frontend-admin-v3/src/utils/request/Axios.ts | A:CreateAxiosOptions,AxiosTransform | S:-
+index.ts[CN9M]: F:创建管理端统一请求实例，处理API基址、会话头、语言、业务信封、错误及安全读重试 | R:code:frontend-admin-v3/src/app/runtime/session.ts,code:frontend-admin-v3/src/utils/request/Axios.ts | A:request,UPSTREAM_SYNC_TIMEOUT,isSlowResponseError | S:携带Cookie并等待浏览器会话头；仅GET/HEAD/OPTIONS且非4xx才重试，写请求带请求ID；登录自身失败不清已有会话
 utils.ts[CG5T]: F:提供時間戳、日期遞歸格式和對象URL參數轉換 | R:code:frontend-admin-v3/src/utils/request/index.ts | A:- | S:URL參數統一編碼，時間戳可關閉
 
 ===/<repository>/frontend-admin-v3/src/utils/route/===
@@ -3264,26 +3274,26 @@ App.vue[EU7T]: F:提供官網Element Plus語言容器、路由回退和AI掛點 
 main.js[SR4T]: F:作為官網入口調用bootstrapClientApp啟動整個客戶端 | R:code:frontend-user-v3-www/src/app/bootstrap.ts | A:- | S:入口不重複安裝應用插件
 
 ===/<repository>/frontend-user-v3-www/src/api/===
-ai.ts[IA7T]: F:創建官網AI導購客戶端並復用共享fetch/SSE和語言狀態 | R:code:shared/runtime/ai/index.ts | A:- | S:流式AI走共享客戶端，避免普通axios信封處理
+ai.ts[AA7T]: F:创建官网AI导购客户端单例，绑定API基址、客户浏览器会话头及当前语言 | R:code:shared/runtime/ai/client.ts,code:frontend-user-v3-www/src/app/runtime/session.ts | A:aiClient | S:JSON与SSE均绕过普通axios，避免信封转换、超时及整请求重放；官网共用client角色HttpOnly会话
 auth.js[AI6T]: F:封裝客戶端認證狀態讀取和登出接口 | R:code:frontend-user-v3-www/src/app/runtime/session.ts | A:- | S:官網只讀認證和登出，登入註冊由控制台承載
 contentNormalizer.js[KA7S]: F:歸一站點、公告幫助分類文章和首頁響應字段 | R:code:frontend-user-v3-www/src/api/site.js | A:- | S:只轉換響應，資源地址走安全解析器
 productCatalogNormalizer.js[KB8M]: F:歸一產品類型、分組、商品和目錄詳情響應 | R:code:frontend-user-v3-www/src/api/site.js | A:- | S:統一補層級字段，不猜價格庫存
-site.js[AB9M]: F:封裝官網配置、目錄、報價和內容API及目錄快取 | R:code:frontend-user-v3-www/src/domains/products/useWebsiteProductsCatalog.js | A:- | S:快取按身份分區，報價始終服務端計算
+site.js[AB9M]: F:封装官网配置、商品目录详情与报价、内容API及归一化，并缓存聚合目录 | R:code:frontend-user-v3-www/src/app/runtime/session.ts,code:frontend-user-v3-www/src/domains/products/useWebsiteProductsCatalog.js | A:getCachedCatalog,setCachedCatalog,invalidateCatalogCache | S:目录按会话身份、分组、子组和深链ID分区，不能仅区分登录与游客；内存3分钟、sessionStorage1分钟；价格仍由服务端报价
 
 ===/<repository>/frontend-user-v3-www/src/app/===
 bootstrap.ts[OR8S]: F:創建官網Vue應用並控制首屏骨架和站點配置預取 | R:code:frontend-user-v3-www/src/main.ts | A:- | S:預取失敗不阻斷應用，骨架有最長兜底時間
 
 ===/<repository>/frontend-user-v3-www/src/app/http/===
-request.ts[CR9M]: F:建立官網統一Axios請求層並處理認證、語言、超時重試 | R:code:frontend-user-v3-www/src/api/site.js | A:- | S:安全讀請求可重試，寫請求附請求ID
+request.ts[CN9M]: F:创建官网Axios请求层，统一浏览器会话、语言、弱网超时、安全读合并重试及业务错误提示 | R:code:frontend-user-v3-www/src/app/runtime/session.ts,code:frontend-user-v3-www/src/api/site.js | A:request | S:带Cookie并等待会话和写请求CSRF；写操作带请求ID，不纳入安全读重放；登录失败不清已有身份，silent错误由调用者提示
 
 ===/<repository>/frontend-user-v3-www/src/app/router/===
-guards.ts[SI8T]: F:註冊舊參數清理、頁面元資料同步和動態模塊錯誤恢復 | R:code:frontend-user-v3-www/src/app/router/index.ts | A:- | S:只剝離舊_token，動態載入失敗最多重載一次
+guards.ts[EU8T]: F:注册官网路由会话恢复、旧参数清理、页面元数据同步和动态导入错误恢复 | R:code:frontend-user-v3-www/src/app/runtime/session.ts,code:frontend-user-v3-www/src/utils/pageMeta.js | A:registerClientGuards | S:先恢复正常浏览器会话；旧_token仅从URL剥离，绝不写入身份；动态模块失败对同一目标最多重载一次
 index.ts[EU7T]: F:創建官網客戶端路由並選擇演示hash或正式history | R:code:frontend-user-v3-www/src/app/router/routes.ts | A:- | S:base path取環境配置，滾動兼容保存位置與減少動效
 routes.ts[EU9M]: F:聲明官網首頁、商品、SEO落地、內容和404路由 | R:code:frontend-user-v3-www/src/app/router/index.ts | A:- | S:商品目錄noindex，SEO頁由元資料批量生成
 
 ===/<repository>/frontend-user-v3-www/src/app/runtime/===
 network.ts[CR4T]: F:封裝運行時連接提示初始化和資源預熱接口 | R:code:frontend-user-v3-www/src/app/bootstrap.ts | A:- | S:只委托共享runtime，不持有獨立連接狀態
-session.ts[CI8T]: F:綁定客戶端token、空閒過期和活動追蹤 | R:code:frontend-user-v3-www/src/app/http/request.ts | A:- | S:使用固定客戶端會話鍵並按配置Cookie域
+session.ts[CI8T]: F:绑定官网客户浏览器会话驱动，提供恢复、退出、CSRF头、活动追踪和跨标签身份同步 | R:code:shared/runtime/session.ts,code:frontend-user-v3-www/src/app/http/request.ts | A:ensureClientSession,acceptClientSession,logoutClientSession,clientSessionHeaders,observeClientSession,initClientSessionActivityTracking | S:角色固定client，与控制台共享后端Cookie语义；身份与CSRF只在内存，旧键用于迁移清理；focus或活动键清除后重查，身份变化重载页面
 
 ===/<repository>/frontend-user-v3-www/src/app/stores/===
 siteBranding.ts[SI9L]: F:維護官網品牌、客服、合規、商品策略和布局狀態 | R:code:frontend-user-v3-www/src/app/bootstrap.ts | A:- | S:配置按引導值、快取和接口順序合併並歸一
@@ -3337,7 +3347,7 @@ useWebsiteProductsPurchase.js[SV4T]: F:重導出商品購買Hook作為domains調
 
 ===/<repository>/frontend-user-v3-www/src/layout/===
 MegaMenuSkeleton.vue[SI5S]: F:提供頂欄Mega Menu卡片列和分類行骨架占位 | R:code:frontend-user-v3-www/src/layout/WebsiteLayout.vue | A:- | S:區分取數中與空結果，display contents減少布局跳動
-WebsiteLayout.vue[SL8L]: F:組裝官網品牌頂欄、多級導航、移動菜單和站點頁腳 | R:code:frontend-user-v3-www/src/layout/useNavProductMenu.js | A:- | S:菜單懶加載並合併請求，支持鍵盤焦點、ESC和loading骨架
+WebsiteLayout.vue[EU8L]: F:组装官网品牌顶栏、懒加载商品内容导航、移动菜单、用户区和站点页脚 | R:code:frontend-user-v3-www/src/layout/useNavProductMenu.js,code:frontend-user-v3-www/src/stores/user.js | A:- | S:从已恢复会话取用户并用骨架占位，不接收URL token；退出成功才刷新，失败保留身份并提示；移动菜单关闭时恢复页面滚动
 useNavContentMenu.js[SC6S]: F:管理公告和幫助Mega Menu分類、快取、篩選和重載 | R:code:frontend-user-v3-www/src/api/site.js | A:- | S:五分鐘快取且同類並發合併，錯誤不寫快取
 useNavProductMenu.js[SC8M]: F:管理頂欄產品類型和一級分組的載入、快取和切換 | R:code:frontend-user-v3-www/src/api/site.js | A:- | S:分組按目錄快取五分鐘並合併同類請求
 
@@ -3394,11 +3404,11 @@ en-locale.mjs[FC2T]: F:提供Element Plus英文locale的最小空結構替代 | 
 
 ===/<repository>/frontend-user-v3-www/src/stores/===
 app.js[SU4T]: F:將站點品牌Pinia狀態映射為布局所需app store接口 | R:code:frontend-user-v3-www/src/app/stores/siteBranding.ts | A:- | S:只作store façade，不復制品牌狀態
-user.js[SU6T]: F:管理客戶登入信息恢復、登出和本地令牌清理 | R:code:frontend-user-v3-www/src/api/auth.js | A:- | S:無token不請求，登出失敗仍清本地會話
+user.js[CI7T]: F:管理官网用户展示资料、资料拉取及依赖浏览器会话的退出清理 | R:code:frontend-user-v3-www/src/app/runtime/session.ts | A:useUserStore,fetchUserInfo,logout | S:无共享会话不取资料；瞬时请求失败仅在会话已失效时清资料；退出须后端撤销成功后才清本地，失败保留身份
 
 ===/<repository>/frontend-user-v3-www/src/utils/===
 apiAssetUrl.js[SD7T]: F:將後端uploads/media路徑安全解析至API域並重寫HTML資源 | R:code:frontend-user-v3-www/src/api/site.js | A:- | S:拒絕非HTTP API主機並保留其他靜態資源原值
-auth.js[SA5T]: F:暴露共享客戶端令牌、登入狀態和活動追蹤接口 | R:code:frontend-user-v3-www/src/app/runtime/session.ts | A:- | S:令牌管理完全委託shared session驅動
+auth.js[CI5T]: F:兼容导出官网客户会话状态、清理、空闲过期及活动追踪接口 | R:code:frontend-user-v3-www/src/app/runtime/session.ts | A:isLoggedIn,removeSession,isSessionExpired,touchSessionActivity,initSessionActivityTracking,getUserType | S:固定client角色，凭据管理委托共享驱动，不再暴露PAT读写
 brandTheme.ts[SC7T]: F:嚴格歸一品牌hex色並注入Element主色及圓角變量 | R:code:backend/app/Services/Site/SiteConfigPayload.php | A:- | S:只接受#RGB/#RRGGBB，圓角限0至24
 consoleUrl.js[SU8S]: F:按部署模式構建控制台地址並支持子路徑、hash和查詢 | R:code:frontend-user-v3-www/src/app/router/routes.ts | A:- | S:處理獨立域、www映射和單域名子路徑部署
 externalLink.js[SV3T]: F:僅允許HTTP或HTTPS格式化可用外鏈 | R:code:frontend-user-v3-www/src/views/website/Home/components/HomePartnerSection.vue | A:- | S:其他協議或非法URL返回空值
@@ -3427,7 +3437,7 @@ HomeSolutionSection.vue[SV9L]: F:按行业切换首页方案说明、特性和�
 index.vue[SV8L]: F:介绍开源许可、代码贡献和联系信息展示页 | R:code:frontend-user-v3-www/src/stores/app.js | A:- | S:联系配置未返回前显示骨架且不伪造联系方式
 
 ===/<repository>/frontend-user-v3-www/src/views/website/ProductDetail/===
-index.vue[SP9L]: F:承载商品详情配置、规格选择、报价、优惠券和购买流程 | R:code:frontend-user-v3-www/src/api/site.js | A:- | S:价格来自服务端报价，提交受库存身份和购买条件约束
+index.vue[EU9L]: F:承载官网商品详情、规格配置与对比、服务端报价、优惠券及控制台结算续接 | R:code:frontend-user-v3-www/src/api/site.js,code:frontend-user-v3-www/src/utils/productPurchaseRequirements.js,code:frontend-user-v3-www/src/utils/websiteCheckout.js | A:- | S:报价和库存未就绪时禁止续接；按浏览器会话核对购买条件；保存带quote_token及幂等键的待结算并跳控制台，不在官网直接下单
 
 ===/<repository>/frontend-user-v3-www/src/views/website/content/===
 ContentDetailPage.vue[SC9L]: F:展示公告或帮助文章详情、分类、目录和安全Markdown | R:code:frontend-user-v3-www/src/views/website/content/contentConfig.js | A:- | S:详情加载后同步SEO元数据，内容渲染使用共享安全管线
@@ -3454,7 +3464,7 @@ productPrice.js[CS8T]: F:格式化商品列表价格并选择卡片价格展示�
 useCatalogNavVisibility.js[SU5T]: F:管理商品目录导航显隐偏好及本地持久化 | R:code:frontend-user-v3-www/src/views/website/products/index.vue | A:- | S:存储读取失败时回退默认可见状态
 useProductDisplayMode.js[SU6T]: F:管理列表/卡片展示模式默认偏好与用户覆盖 | R:code:frontend-user-v3-www/src/views/website/products/index.vue | A:- | S:读取localStorage失败安全回退列表模式
 useProductDisplaySettings.js[SU8S]: F:管理商品页版心宽度、布局模式和跨页持久化 | R:code:frontend-user-v3-www/src/views/website/products/index.vue | A:- | S:宽度限制在预设范围并归一存储值
-useWebsiteProductCheckout.js[DU9L]: F:编排商品报价、优惠券、登录续接及订单提交幂等 | R:code:frontend-user-v3-www/src/views/website/ProductDetail/index.vue | A:- | S:价格由报价token校验，待登录结算存sessionStorage
+useWebsiteProductCheckout.js[AB9L]: F:编排商品详情预取、库存、报价优惠券、购买条件及向控制台传递幂等结算上下文 | R:code:frontend-user-v3-www/src/api/site.js,code:frontend-user-v3-www/src/utils/websiteCheckout.js,code:frontend-user-v3-www/src/utils/productPurchaseRequirements.js | A:useWebsiteProductCheckout | S:价格与quote_token来自服务端；库存或报价未就绪拒绝提交；有购买条件时先核浏览器会话与用户；切商品中止旧请求并按序号拒绝迟到结果
 useWebsiteProductConfigurator.js[DU8L]: F:按商品配置项构造官网表单、规格摘要和报价输入 | R:code:frontend-user-v3-www/src/utils/websiteProductConfig.js | A:selectOsGroup,resetConfigForm,buildConfigPayload,initProductDefaults | S:区间模式优先于旧option_type；单个sub保留真实传参值
 useWebsiteProductsCatalog.js[DU9L]: F:管理官网商品目录、分层分组、选中商品及路径同步 | R:code:frontend-user-v3-www/src/api/site.js | A:switchType,switchGroup,switchChild,selectProduct | S:分组缓存键带层级，防止二级与三级同ID覆盖
 useWebsiteProductsPage.js[AU6T]: F:组合官网商品目录和选购配置状态并按模式预取详情 | R:code:frontend-user-v3-www/src/views/website/products/useWebsiteProductsCatalog.js | A:useWebsiteProductsPage | S:卡片模式不批量预取详情，避免首屏额外请求
@@ -3565,7 +3575,7 @@ trees.js[KG8L]: F:构造deflate压缩使用的静态及动态Huffman树和符号
 zstream.js[KG4T]: F:承载pako zlib流的输入输出缓冲位置、计数及状态字段 | R:code:frontend-user-v4-console/public/vnc/vendor/pako/lib/zlib/inflate.js | A:ZStream | S:状态对象同时记录累计输入输出和adler校验值
 
 ===/<repository>/frontend-user-v4-console/public/vnc/===
-vnc.html[EU8L]: F:提供移动端noVNC全屏控制台页面、连接状态和软键盘交互 | R:code:frontend-user-v4-console/public/vnc/core/rfb.js | A:RFB | S:软键盘代理必须留在视口内，display:none无法唤起移动输入法
+vnc.html[EU8L]: F:提供移动及桌面noVNC连接、短票换取与续票、软键盘和连接状态交互 | R:code:frontend-user-v4-console/public/vnc/core/rfb.js | A:RFB | S:API基址来自同源deployment-config并须匹配唯一api_base；续票仅向该基址带Cookie和浏览器标记且拒跳转；临时凭据读后即删；软键盘代理必须留在视口内
 
 ===/<repository>/frontend-user-v4-console/scripts/===
 verify-refactor.mjs[XQ6S]: F:检查控制台迁移路由、依赖、占位页、固定像素和主题入口约束 | R:code:frontend-user-v4-console/package.json | A:- | S:脚本静态扫描源码，不连接真实业务服务
@@ -3573,10 +3583,10 @@ verify-refactor.mjs[XQ6S]: F:检查控制台迁移路由、依赖、占位页、
 ===/<repository>/frontend-user-v4-console/src/===
 App.vue[AU7T]: F:挂载TDesign语言配置、路由视图及未登录页AI入口 | R:code:frontend-user-v4-console/src/components/ai/AiAssistantLauncher.vue | A:- | S:登录保护页面由布局提供AI入口，避免重复挂载
 main.ts[FC6T]: F:创建控制台应用并挂载路由、Pinia、i18n与会话和网络运行时钩子 | R:code:frontend-user-v4-console/src/App.vue | A:- | S:主题偏好在挂载前同步到html，组件样式由入口显式加载
-permission.ts[EU8S]: F:注册客户端路由守卫并处理页面标题、会话、站点配置和访问跳转 | R:code:frontend-user-v4-console/src/app/runtime/session.ts | A:- | S:公共路由和已登录访问规则分流，重定向目标经过安全解析
+permission.ts[MI8S]: F:注册控制台路由守卫，恢复浏览器会话并处理访客、认证、可选功能、品牌标题及加载失败 | R:code:frontend-user-v4-console/src/app/runtime/session.ts,code:frontend-user-v4-console/src/store/modules/user.ts | A:- | S:先恢复Cookie会话再准入；ClientLoginAs允许已登录身份进入；拒绝协议相对redirect；资料拉取失败清本地状态并转登录
 
 ===/<repository>/frontend-user-v4-console/src/api/===
-ai.ts[IN5T]: F:创建复用共享SSE/HTTP运行时的客户端AI API实例 | R:code:shared/runtime/ai/index.ts | A:aiClient | S:鉴权令牌来自client session，语言跟随vue-i18n
+ai.ts[AA7T]: F:创建控制台AI客户端单例，复用API基址、客户会话头和语言供JSON及SSE调用 | R:code:shared/runtime/ai/client.ts,code:frontend-user-v4-console/src/app/runtime/session.ts | A:aiClient | S:默认走/v2/client/ai；原生fetch独立于Axios拦截器，必须显式注入HttpOnly会话与CSRF策略
 auth.ts[EI8T]: F:封装客户端登录、资料、安全、实名和通知偏好API | R:code:frontend-user-v4-console/src/utils/request/index.ts | A:login,register,info,initVerification,verificationStatus,logout | S:实名请求使用静默错误配置，避免重复弹通用提示
 client.ts[IN9L]: F:集中封装客户端服务、财务、工单、内容和账号API并归一旧响应 | R:code:frontend-user-v4-console/src/api/contentNormalizer.ts | A:serviceDetail,invoices,createInvoice,tickets,contentOverview,autoRefundCandidates | S:部分V2详情需把嵌套载荷投影为旧页面消费结构
 contentNormalizer.ts[KN7S]: F:兼容归一内容分类、文章、列表、详情和概览响应字段 | R:code:frontend-user-v4-console/src/types/client.ts | A:normalizeContentCategory,normalizeContentArticle,normalizeContentListPayload,normalizeContentDetailPayload,withNormalizedData | S:未知字段保留，非数组列表统一为空数组
@@ -3584,14 +3594,14 @@ site.ts[IN4T]: F:提供公开站点配置查询接口 | R:code:frontend-user-v4-
 
 ===/<repository>/frontend-user-v4-console/src/app/runtime/===
 network.ts[RN4T]: F:适配共享运行时连接提示初始化与预热入口 | R:code:shared/runtime/network.ts | A:initClientRuntimeConnectionHints,primeClientConnectionHints | S:自身不维护连接状态
-session.ts[RI7T]: F:绑定共享客户端会话令牌、过期和活动追踪操作 | R:code:shared/runtime/session.ts | A:getClientToken,setClientToken,removeClientToken,clearClientSessionArtifacts,isClientSessionExpired,initClientSessionActivityTracking | S:使用固定client_token键并清除本地用户资料
+session.ts[CI8T]: F:绑定控制台客户浏览器会话，提供恢复、退出、CSRF头、活动追踪及跨标签身份同步 | R:code:shared/runtime/session.ts,code:frontend-user-v4-console/src/utils/request.ts | A:ensureClientSession,acceptClientSession,logoutClientSession,clientSessionHeaders,initClientSessionActivityTracking,clearClientSessionArtifacts | S:固定client角色，身份与CSRF留在内存；focus或活动键清除后重查，身份变化重载页面；显式清理同时删除旧client_user展示资料
 
 ===/<repository>/frontend-user-v4-console/src/app/stores/===
 siteBranding.ts[AU8M]: F:维护站点品牌配置、首帧缓存、标题图标及主题状态 | R:code:frontend-user-v4-console/src/api/site.ts | A:toggleSidebar,applyPageTitle,hydrateSiteConfig,fetchSiteConfig | S:十分钟缓存并合并并发请求，缺配置时使用中性品牌
 
 ===/<repository>/frontend-user-v4-console/src/components/ai/===
-AiAssistantLauncher.vue[CU7S]: F:在登录且AI启用时显示跨页助手入口 | R:code:frontend-user-v4-console/src/store/modules/ai.ts | A:- | S:独立AI页或抽屉已打开时隐藏浮球
-AiChatDrawer.vue[CU9L]: F:编排客户端AI抽屉会话、消息、权限、历史和输入发送 | R:code:frontend-user-v4-console/src/store/modules/ai.ts | A:- | S:登录会话存在且AI启用才渲染抽屉
+AiAssistantLauncher.vue[EU7S]: F:按客户会话、AI能力和当前面板模式显示跨页助手浮球并按需初始化 | R:code:frontend-user-v4-console/src/store/modules/ai.ts,code:frontend-user-v4-console/src/app/runtime/session.ts | A:- | S:不能只信任上账号残留的bootstrap.enabled；无当前会话、AI关闭、抽屉已开或位于独立AI页均隐藏
+AiChatDrawer.vue[EU8L]: F:组织控制台AI抽屉中的历史会话、权限、额度、消息、输入发送停止及独立页切换 | R:code:frontend-user-v4-console/src/store/modules/ai.ts,code:frontend-user-v4-console/src/components/ai/AiMessageList.vue | A:- | S:消息列表按需异步加载；抽屉与独立页共用会话，切页先关闭抽屉；输入法组合中的Enter不触发发送
 AiConfirmCard.vue[AS8M]: F:展示AI写操作影响、风险、金额和过期时间并提交确认 | R:code:frontend-user-v4-console/src/store/modules/ai.ts | A:- | S:确认只传令牌给共享状态机，过期动作禁用
 AiMessageList.vue[AU9L]: F:渲染AI用户/助手/系统消息、思考过程、工具运行和确认卡 | R:code:frontend-user-v4-console/src/components/ai/AiConfirmCard.vue | A:- | S:流式期间纯文本显示，完成后才渲染禁HTML的Markdown
 AiPermissionSwitch.vue[AU4S]: F:从后端允许档位中选择AI会话权限模式并发出更新事件 | R:code:frontend-user-v4-console/src/components/ai/AiChatDrawer.vue | A:update:modelValue | S:未被allowedModes允许的档位不显示
@@ -3682,7 +3692,7 @@ Content.vue[FC7T]: F:切换缓存路由内容或渲染外部frame页面并显示
 Footer.vue[FC3T]: F:显示控制台页脚版权年份与统一前缀样式 | R:code:frontend-user-v4-console/src/config/global.ts | A:- | S:年份在渲染时取当前年份
 FrameBlank.vue[FC4T]: F:提供FrameBlank空组件作为无内容路由的命名布局 | R:- | A:- | S:不创建额外DOM结构或交互
 FrameContent.vue[FC7S]: F:在iframe加载时显示遮罩并按窗口和布局设置计算可用高度 | R:code:frontend-user-v4-console/src/config/global.ts | A:calcHeight,hideLoading | S:读取页脚、标签栏和面包屑显示状态计算iframe高度，窗口变化经过250毫秒防抖
-Header.vue[FC9L]: F:组织顶栏菜单、用户账户与余额、设置入口、收件箱和公告详情交互 | R:code:frontend-user-v4-console/src/domains/content/useInbox.ts | A:handleLogout,handleInboxItemClick,handleMarkAllReadClick,handleInboxDetailLink,formatInboxTime | S:公告正文通过共享markdown净化渲染；未读操作与公告跳转由当前收件箱状态驱动
+Header.vue[EU9L]: F:实现控制台顶栏菜单、账户余额、设置、收件箱公告详情和确认退出交互 | R:code:frontend-user-v4-console/src/domains/content/useInbox.ts,code:frontend-user-v4-console/src/store/modules/user.ts,code:frontend-user-v4-console/src/utils/markdown.ts | A:handleLogout,handleInboxItemClick,handleMarkAllReadClick,handleInboxDetailLink,formatInboxTime | S:公告正文经共享Markdown净化；退出须服务端成功才跳登录，失败提示且保留身份；跳转仅保存当前站内续接路径
 LayoutContent.vue[FC7S]: F:组合账户策略横幅、标签页导航、面包屑和路由内容区 | R:code:frontend-user-v4-console/src/layouts/components/AccountPolicyBanner.vue | A:handleChangeCurrentTab,handleRemove,handleRefresh,handleCloseAhead,handleCloseBehind,handleCloseOther | S:移除当前标签时导航至相邻存活标签，关闭其他标签后必要时恢复当前路由
 LayoutHeader.vue[FC6T]: F:根据布局设置条件渲染顶栏并从权限路由计算混合布局菜单 | R:code:frontend-user-v4-console/src/store/index.ts | A:- | S:只有mix布局产生顶栏菜单，splitMenu开启时仅保留顶级菜单项
 LayoutSideNav.vue[FC6T]: F:按布局模式、拆分菜单设置和当前路径筛选侧栏菜单 | R:code:frontend-user-v4-console/src/store/index.ts | A:- | S:mix与splitMenu同时启用时只显示匹配当前路由的子菜单
@@ -3877,12 +3887,12 @@ public-redirect.ts[EU5T]: F:将公开帮助和内容入口重定向到官网对�
 index.ts[FC5T]: F:创建Pinia实例并导出控制台store模块入口 | R:- | A:store | S:各store由统一Pinia实例共享
 
 ===/<repository>/frontend-user-v4-console/src/store/modules/===
-ai.ts[AI8S]: F:管理AI抽屉与独立会话页模式并代理会话、权限、确认和流式发送操作 | R:code:shared/runtime/ai/index.ts | A:openDrawer,closeDrawer,enterPageMode,openConversation,send,stop | S:会话与流式请求由共享ChatStore承载，切换面板模式保留会话
+ai.ts[AA8S]: F:管理控制台AI浮窗及独立页模式，代理共享聊天状态、会话、权限、确认和流式发送操作 | R:code:shared/runtime/ai/index.ts,code:frontend-user-v4-console/src/api/ai.ts | A:ensureReady,openDrawer,enterPageMode,openConversation,send,stop | S:模块单例保存消息且不持久化正文，只持久化open/panelMode；初始化先恢复会话，身份变化清旧消息再加载
 notification.ts[EU4T]: F:保存通知消息数据并提供读取和刷新动作 | R:code:frontend-user-v4-console/src/types/interface.d.ts | A:useNotificationStore,setMsgData,refreshMsgData | S:未读消息状态由store统一派生供布局组件读取
 permission.ts[EU6T]: F:将授权路由转换为权限菜单树并提供全局权限store读取入口 | R:code:frontend-user-v4-console/src/router/index.ts | A:usePermissionStore,getPermissionStore | S:菜单路由以授权store当前路由集合为来源
 setting.ts[FC9M]: F:管理控制台布局、主题、站点品牌色及系统主题跟随设置 | R:code:frontend-user-v4-console/src/config/style.ts | A:useSettingStore,changeMode,changeBrandTheme,applySiteBrandTokens,resetBrandThemeToSite,updateConfig | S:站点品牌token和用户覆盖色分别维护，自动主题模式监听系统偏好
 tabs-router.ts[FC7T]: F:维护路由标签的存活、追加、刷新与批量关闭状态 | R:code:frontend-user-v4-console/src/types/interface.d.ts | A:useTabsRouterStore,toggleTabRouterAlive,appendTabRouterList,subtractCurrentTabRouter,subtractTabRouterBehind,subtractTabRouterAhead | S:首页标签不可按普通标签关闭，关闭当前项的路由处理由布局层完成
-user.ts[CU9S]: F:管理用户信息、令牌会话、账户策略与可用功能并代理认证动作 | R:code:frontend-user-v4-console/src/app/runtime/session.ts | A:useUserStore,syncTokenFromSession,clearLocalSession,login,exchangeLoginAsCode,logout | S:会话凭据委托共享session运行时保存，注销同步清除用户资料和策略状态
+user.ts[CI9S]: F:管理控制台用户资料、浏览器认证状态、账号策略与可选能力并代理登录注册、代登录及退出 | R:code:frontend-user-v4-console/src/app/runtime/session.ts,code:frontend-user-v4-console/src/utils/accountPolicy.ts | A:useUserStore,syncTokenFromSession,clearLocalSession,login,exchangeLoginAsCode,logout | S:仅持久化展示资料，功能标记只认true；退出须服务端撤销成功，清理同时重置共享资料及账户策略，避免跨账号残留
 
 ===/<repository>/frontend-user-v4-console/src/style/===
 font-family.less[FC3T]: F:定义控制台全局字体族Less变量 | R:- | A:- | S:只声明样式变量，不加载字体文件
@@ -3893,7 +3903,7 @@ variables.less[FC5T]: F:集中定义控制台Less主题色、字号和间距变�
 
 ===/<repository>/frontend-user-v4-console/src/types/===
 axios.d.ts[FC4T]: F:为Axios配置、请求选项和响应载荷提供全局TypeScript类型 | R:code:frontend-user-v4-console/src/api/client.ts | A:- | S:Axios模块扩展补充客户端自定义请求选项类型
-client.ts[CU9L]: F:集中声明控制台认证、账户、服务、账单、营销及工单数据契约 | R:code:frontend-user-v4-console/src/api/client.ts | A:- | S:共享业务类型供API层、store和页面使用，不包含运行行为
+client.ts[CB9L]: F:集中声明控制台认证、账号策略、服务控制台、财务营销和工单API数据契约 | R:code:frontend-user-v4-console/src/api/client.ts,code:frontend-user-v4-console/src/store/modules/user.ts | A:ApiEnvelope,PagedList,ClientUserInfo,ClientAuthSessionPayload,ClientAccountPolicy | S:浏览器认证载荷声明authenticated及可空csrf_token，取代PAT字段；账户限制以服务端missing_items裁决，不能从展示资料推断授权
 env.d.ts[FC3T]: F:声明Vite客户端环境变量的ImportMeta类型 | R:- | A:- | S:将VITE_API_BASE_URL纳入编译期检查
 globals.d.ts[FC4T]: F:扩充Vue单文件组件、SVG、ClassName和通用记录类型的全局声明 | R:- | A:- | S:为.vue模块提供默认组件类型，供全端前端编译解析
 interface.d.ts[FC5T]: F:定义客户端菜单、用户通知、标签路由及标签操作的数据结构 | R:code:frontend-user-v4-console/src/store/modules/tabs-router.ts | A:- | S:MenuRoute承载LocalizedTitle与RouteMeta，标签项保留路径查询和存活状态
@@ -3909,7 +3919,7 @@ error.ts[FC5T]: F:统一提取请求错误消息、识别拦截器已提示错�
 format.ts[FC7T]: F:统一格式化金额、日期时间和复制文本交互 | R:- | A:formatMoney,formatDateTime,formatShortDateTime,copyText | S:空字符串和占位符不复制，日期格式化保留无法解析的原值或返回占位符
 markdown.ts[FC5T]: F:以共享Markdown渲染器生成控制台文章内容 | R:code:shared/content/createMarkdownRenderer.ts | A:renderMarkdown | S:标题降级和图片alt占位由当前共享渲染器配置决定
 publicSite.ts[FC5T]: F:构造官网公开商品路径并导航到公开商品页 | R:- | A:buildPublicSiteUrl,openPublicProducts | S:配置URL优先；console主机映射www并保留端口，本地开发用配置端口，其他主机回退相对路径
-request.ts[FC9M]: F:统一构造Axios客户端、认证语言头、超时重试、会话过期及账户策略错误处理 | R:code:frontend-user-v4-console/src/app/runtime/session.ts,code:frontend-user-v4-console/src/utils/accountPolicy.ts | A:apiBaseUrl,request,httpClient | S:安全读请求可去重，失败重试受配置和请求类型约束；账户策略拦截由后端missing_items驱动
+request.ts[CN9M]: F:构造控制台Axios请求层，统一浏览器会话、语言、弱网超时、安全读合并重试和结构化业务错误 | R:code:frontend-user-v4-console/src/app/runtime/session.ts,code:frontend-user-v4-console/src/utils/accountPolicy.ts | A:apiBaseUrl,request,httpClient | S:带Cookie并等待会话及写请求CSRF；写请求带请求ID，不作安全读重放；40301仅在data.scope=account_policy时弹补齐对话框，缺失项以该错误响应为准
 userMessage.ts[FC4T]: F:仅向用户展示可信中文错误消息并为其他消息回退通用文案 | R:- | A:toUserMessage | S:只包含中文字符的非空消息才原样展示
 websiteCheckout.ts[CU7T]: F:生成幂等键并编码、读取、保存和清除官网结账续接数据 | R:code:frontend-user-v4-console/src/pages/client/checkout-resume/index.vue | A:buildIdempotencyKey,encodePendingWebsiteCheckout,decodePendingWebsiteCheckout,savePendingWebsiteCheckout,getPendingWebsiteCheckout,clearPendingWebsiteCheckout | S:待结算数据存于当前标签页sessionStorage，损坏或不可用时返回null
 referralCode.ts[CU7T]: F:规范注册推荐码、查询参数和Cookie持久化 | R:code:frontend-user-v4-console/src/pages/client-auth/register.vue | A:- | S:推荐码经过长度和字符校验后才写入Cookie或提交
@@ -3951,11 +3961,11 @@ transport.ts[FC9M]: F:为演示构建安装本地Axios模拟传输、fixture匹�
 index.ts[FC8M]: F:归一化语言标签并解析存储、浏览器偏好和文档语言设置 | R:- | A:normalizeLocaleTag,isSupportedLocale,localeStorageKey,readStoredLocale,writeStoredLocale,clearStoredLocale | S:支持简中、台灣繁体、香港繁体和英文别名，并分别保存各应用语言偏好
 
 ===/<repository>/shared/runtime/ai/===
-client.ts[AI9M]: F:创建共享AI端点客户端并提供会话、消息、权限动作和流式请求 | R:code:shared/runtime/ai/sse.ts | A:createAiClient | S:认证令牌和语言由调用方注入，流式接口通过原生fetch读取
+client.ts[LA9M]: F:提供三端共用的AI原生fetch客户端，覆盖会话、消息、权限、动作确认及SSE事件分派 | R:code:shared/runtime/ai/sse.ts,code:shared/runtime/ai/types.ts | A:createAiClient,AiApiError,AiClientOptions,AiStreamHandlers | S:JSON与流式请求均include Cookie并异步取调用端会话及CSRF头，不读取PAT；默认客户前缀，管理端须显式覆盖；非SSE响应转结构化错误，由上层决定降级，客户端不自动重放
 composer.ts[AI9L]: F:管理跨端AI聊天状态、会话续接、流式发送与待确认动作 | R:code:shared/runtime/ai/client.ts,code:shared/runtime/ai/context.ts | A:useAiChat | S:流式失败回退普通发送，停止保留已生成内容，写操作必须经确认或拒绝动作
 context.ts[AI5T]: F:管理当前页面传给AI助手的商品、实例、账单或工单上下文 | R:code:shared/runtime/ai/types.ts | A:aiContext,describeSubject | S:页面卸载清理上下文，页面主体仅影响提示和默认参数而不授予资源权限
 index.ts[AI5T]: F:汇总共享AI会话类型、SSE、客户端、上下文与组合式状态 | R:code:shared/runtime/index.ts | A:- | S:AI能力通过共享runtime/ai子模块集中导出
-sse.ts[AI7T]: F:逐块解码服务端事件流并安全解析JSON事件数据 | R:- | A:readSseStream,parseSseJson | S:支持多data行和注释心跳，解析失败返回null而不向调用方抛出
+sse.ts[CN7T]: F:逐块解码UTF8服务端事件流，解析事件名、多行data及心跳并安全解码JSON | R:code:shared/runtime/ai/client.ts | A:readSseStream,parseSseJson | S:使用fetch以支持CSRF头，不能接普通Axios信封及重放；JSON无效返回null，退出读取时取消reader
 types.ts[CA6S]: F:定义三端共享的助手引导配置、权限、对话消息、工具待确认动作、发送结果与配额类型 | R:code:backend/plugins/addons/ai_assistant/src/Http/Controllers/Client/AiController.php | A:AiBootstrap,AiPendingAction,AiSendPayload,AiSendResult,AiConversationDetail,AiChatMessage | S:页面主体仅是提示和默认参数上下文；待确认动作提交后端给出的确认令牌
 
 ===/<repository>/shared/runtime/===
@@ -3965,7 +3975,7 @@ lazyRouteView.ts[CR4T]: F:用共享加载状态包装异步路由视图加载器
 monitor.ts[CO5S]: F:建立包含前端环境、用户及请求标识的错误报告并识别动态导入失败 | R:- | A:setErrorReportHandler,buildErrorReport,reportError,isDynamicImportError,shouldReloadForDynamicImportError,clearDynamicImportReloadRecord | S:同一路径连续导入失败时以sessionStorage标记拦住紧接的重复刷新；上报回调异常静默
 networkHints.ts[CN5S]: F:规范化候选来源并生成DNS预取、预连接提示和浏览器网络质量信息 | R:code:shared/runtime/http/core.ts | A:toOrigin,warmupOrigins,getNetworkProfile,waitFor,primeConnectionHints,initRuntimeConnectionHints | S:仅HTTP或HTTPS异源进入预热去重；省流或slow-2g、2g、3g判为弱连接
 routeLoading.ts[CR4T]: F:以并发计数表示异步路由视图的响应式加载状态 | R:code:shared/runtime/lazyRouteView.ts | A:isRouteLoading,beginRouteLoading | S:每次开始加载返回可幂等调用的结束函数
-session.ts[CI7M]: F:统一前端会话Cookie读写、旧存储迁移、空闲过期和活动跟踪 | R:code:frontend-user-v4-console/src/app/runtime/session.ts,code:frontend-admin-v3/src/app/runtime/session.ts | A:createSessionDriver,initSessionActivityTracking | S:Cookie最长24小时、SameSite=Lax且HTTPS下Secure；旧localStorage迁入Cookie后清除，默认空闲三小时，同键活动监听只初始化一次
+session.ts[CI9M]: F:按角色恢复HttpOnly浏览器会话并迁移旧PAT，管理内存CSRF、空闲吊销及跨标签活动追踪 | R:code:backend/app/Services/Auth/BrowserSessionService.php,code:frontend-admin-v3/src/app/runtime/session.ts,code:frontend-user-v4-console/src/app/runtime/session.ts | A:createSessionDriver,initSessionActivityTracking,BrowserSessionState,SessionDriver | S:旧PAT仅用于一次迁移POST，成功后清旧存储，普通请求不发Bearer；并发恢复合并且generation隔离迟到结果；恢复保留活动时间，默认3小时idle先完成后端吊销，失败保持过期并阻断请求；退出重新读取服务端会话
 
 ===/<repository>/shared/runtime/http/===
 core.ts[CN7S]: F:为共享Axios使用方提供方法分类、请求指纹、请求ID、安全请求合并和网络重试 | R:code:shared/runtime/networkHints.ts,code:frontend-user-v3-www/src/app/http/request.ts | A:buildSafeRequestKey,createRequestId,attachSafeRequestDedupe,retrySafeRequest,isRetryableNetworkError | S:只有调用方标记的安全请求可以重试；取消或离线即停止，延迟最多2.5秒

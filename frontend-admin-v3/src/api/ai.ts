@@ -9,7 +9,7 @@
 import type { AiConversation, AiConversationDetail, AiPermissionMode } from '@turaidc/shared/runtime';
 import { createAiClient } from '@turaidc/shared/runtime';
 
-import { getAdminToken } from '@/app/runtime/session';
+import { adminSessionHeaders } from '@/app/runtime/session';
 import { i18n } from '@/locales';
 import { request } from '@/utils/request';
 
@@ -179,7 +179,7 @@ export const AI_SETTINGS_DEFAULTS: AiAdminSettings = {
 };
 
 /**
- * AI 浮窗客户端（管理端）：prefix 走 /v2/admin/ai，token 取 admin_token。
+ * AI 浮窗客户端（管理端）：prefix 走 /v2/admin/ai，使用 HttpOnly 会话与内存 CSRF。
  * locale 一并透传，让后端业务提示与管理端界面语言一致。
  */
 const apiBaseUrl = String(import.meta.env.VITE_API_BASE_URL || '')
@@ -188,7 +188,7 @@ const apiBaseUrl = String(import.meta.env.VITE_API_BASE_URL || '')
 
 export const aiClient = createAiClient({
   baseURL: apiBaseUrl,
-  getToken: () => getAdminToken(),
+  sessionHeaders: adminSessionHeaders,
   locale: () => i18n.global.locale.value,
   prefix: '/v2/admin/ai',
 });

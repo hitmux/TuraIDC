@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Sms\Stay33\Lib;
 
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SmsTemplateCatalog;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -163,6 +164,7 @@ class Stay33SmsClient
         foreach ($this->endpoints() as $endpoint) {
             try {
                 $response = $this->http()
+                    ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
                     ->acceptJson()
                     ->timeout($this->timeout())
                     ->post($endpoint, $params);

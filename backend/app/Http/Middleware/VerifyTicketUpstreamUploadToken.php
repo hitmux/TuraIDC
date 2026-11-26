@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Models\Service;
+use App\Models\User;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
 use App\Support\IpAllowlistMatcher;
 use Closure;
@@ -16,6 +17,13 @@ final class VerifyTicketUpstreamUploadToken
 {
     public function handle(Request $request, Closure $next): Response
     {
+        // v2 ZJMF 路由已经由 EnsureZjmfUpstreamAuthenticated 校验 JWT、账号
+        // 准入和 IP 策略。该入口不携带 legacy service token，不能按旧协议
+        // 强行要求 id/token，否则合法 JWT 上传会全部被拒绝。
+        if ($request->attributes->get('zjmf_upstream_user') instanceof User) {
+            return $next($request);
+        }
+
         $id = (int) $request->input('id', 0);
         $token = trim((string) $request->input('token', ''));
 

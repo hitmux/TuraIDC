@@ -62,6 +62,37 @@ class CaptchaCapPluginTest extends TestCase
         });
     }
 
+    public function test_verify_rejects_private_endpoint_before_sending_secret(): void
+    {
+        Http::fake();
+        $result = $this->service()->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['token' => 'cap-token'],
+            'config' => array_replace(self::CONFIG, ['server_address' => 'http://169.254.169.254']),
+        ]);
+
+        $this->assertFalse($result['success']);
+        Http::assertNothingSent();
+    }
+
+    public function test_verify_pins_public_endpoint_and_disables_proxy_and_redirects(): void
+    {
+        Http::fake(function (Request $request, array $options) {
+            $this->assertSame(['captcha.example.test:80:8.8.8.8'], $options['curl'][CURLOPT_RESOLVE]);
+            $this->assertSame('', $options['proxy']);
+            $this->assertFalse($options['allow_redirects']);
+
+            return Http::response(['success' => true]);
+        });
+
+        $result = $this->service()->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['token' => 'cap-token'],
+            'config' => array_replace(self::CONFIG, ['server_address' => 'http://captcha.example.test']),
+        ]);
+        $this->assertTrue($result['success']);
+    }
+
     public function test_verify_rejects_when_upstream_returns_non_2xx(): void
     {
         Http::fake([

@@ -9,6 +9,7 @@ use App\Exceptions\BusinessException;
 use App\Services\Integrations\Payments\Data\PaymentRefundRequest;
 use App\Services\System\GatewayLogService;
 use App\Support\DatabaseSchema;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SecretLogData;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -393,7 +394,9 @@ class EpayClient
     private function request(string $url, array $payload): array
     {
         try {
-            $response = $this->buildHttpClient()->post($url, $payload);
+            $response = $this->buildHttpClient()
+                ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
+                ->post($url, $payload);
         } catch (ConnectionException $exception) {
             Log::error('[易支付] 网关请求失败', [
                 'url' => $url,

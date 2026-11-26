@@ -1,4 +1,4 @@
-import { getAdminToken } from '@/app/runtime/session';
+import { adminSessionHeaders } from '@/app/runtime/session';
 import { t } from '@/locales';
 import { request } from '@/utils/request';
 
@@ -68,12 +68,12 @@ export const databaseApi = {
       },
     ),
   exportBackup: async (): Promise<void> => {
-    const token = getAdminToken();
     const response = await fetch(`${resolveApiBase()}/v2/admin/database/backups`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         Accept: 'application/sql, application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(await adminSessionHeaders('POST')),
       },
     });
 

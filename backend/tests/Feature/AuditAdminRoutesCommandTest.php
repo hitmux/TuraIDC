@@ -86,6 +86,9 @@ class AuditAdminRoutesCommandTest extends TestCase
         $this->assertSame([], $result['report']['missing']);
         $this->assertSame([], $result['report']['unknown']);
         $this->assertSame([], $result['report']['duplicates']);
+        $browserSessionRoutes = array_values(array_filter($result['report']['whitelisted_routes'],
+            static fn (array $route): bool => $route['uri'] === 'api/v2/admin/auth/browser-session'));
+        $this->assertSame(['GET', 'POST'], array_column($browserSessionRoutes, 'method'));
     }
 
     /**

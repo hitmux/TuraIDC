@@ -12,7 +12,7 @@ import {
   resolveProductDisplayName,
 } from "@/utils/websiteProductConfig";
 import { useUserStore } from "@/stores/user";
-import { getToken } from "@/utils/auth";
+import { isLoggedIn } from "@/utils/auth";
 import { navigateToConsole } from "@/utils/consoleUrl";
 import {
   buildIdempotencyKey,
@@ -461,7 +461,7 @@ export function useWebsiteProductCheckout({
       return true;
     }
 
-    if (!getToken()) {
+    if (!isLoggedIn()) {
       ElMessage.warning(t("product.checkout.loginRequired"));
       navigateToConsole("/client/login");
       return false;

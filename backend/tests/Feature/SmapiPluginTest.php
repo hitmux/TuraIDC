@@ -17,6 +17,22 @@ use TuraIDC\Plugins\Certification\Smapi\Logic\Smapi;
 
 class SmapiPluginTest extends TestCase
 {
+    public function test_private_endpoint_is_rejected_before_sending_identity_and_secret(): void
+    {
+        Http::fake();
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('内网或保留地址');
+        try {
+            (new Smapi)->execute([
+                'action' => 'certification.initialize',
+                'payload' => ['real_name' => '测试', 'id_card' => '110101199001010011', 'return_url' => 'https://return.example.test'],
+                'config' => array_replace($this->defaultConfig(), ['api_url' => 'https://127.0.0.1']),
+            ]);
+        } finally {
+            Http::assertNothingSent();
+        }
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -48,12 +64,12 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/initialize*' => Http::response([
+            'smapi.example.test/api/realname/initialize*' => Http::response([
                 'status' => 200,
                 'msg' => 'success',
                 'data' => [
                     'id' => 'S-1001',
-                    'certify_page_url' => 'https://smapi.x1m1.cn/certify/S-1001',
+                    'certify_page_url' => 'https://smapi.example.test/certify/S-1001',
                 ],
             ], 200),
         ]);
@@ -72,7 +88,7 @@ class SmapiPluginTest extends TestCase
         $this->assertSame('certification.initialize', $result['action']);
         $this->assertSame(200, $result['data']['status']);
         $this->assertSame('S-1001', $result['data']['certify_id']);
-        $this->assertSame('https://smapi.x1m1.cn/certify/S-1001', $result['data']['raw']['certify_page_url']);
+        $this->assertSame('https://smapi.example.test/certify/S-1001', $result['data']['raw']['certify_page_url']);
     }
 
     public function test_initialize_sends_expected_payload(): void
@@ -80,7 +96,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/initialize*' => Http::response([
+            'smapi.example.test/api/realname/initialize*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1002'],
             ], 200),
@@ -111,7 +127,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/initialize*' => Http::response([
+            'smapi.example.test/api/realname/initialize*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1003'],
             ], 200),
@@ -152,7 +168,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/initialize*' => Http::response([
+            'smapi.example.test/api/realname/initialize*' => Http::response([
                 'status' => 400,
                 'msg' => '密钥校验失败',
             ], 200),
@@ -173,7 +189,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/initialize*' => Http::response([
+            'smapi.example.test/api/realname/initialize*' => Http::response([
                 'status' => 400,
                 'msg' => 'invalid AppSecret: bad signature',
             ], 200),
@@ -194,9 +210,9 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/initialize*' => Http::response([
+            'smapi.example.test/api/realname/initialize*' => Http::response([
                 'status' => 200,
-                'data' => ['certify_page_url' => 'https://smapi.x1m1.cn/certify/x'],
+                'data' => ['certify_page_url' => 'https://smapi.example.test/certify/x'],
             ], 200),
         ]);
 
@@ -215,7 +231,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/initialize*' => Http::response([
+            'smapi.example.test/api/realname/initialize*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1'],
             ], 200),
@@ -239,12 +255,12 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1001/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-1001/query*' => Http::response([
                 'status' => 200,
                 'data' => [
                     'id' => 'S-1001',
                     'status' => 'processing',
-                    'certify_page_url' => 'https://smapi.x1m1.cn/certify/S-1001',
+                    'certify_page_url' => 'https://smapi.example.test/certify/S-1001',
                 ],
             ], 200),
         ]);
@@ -258,7 +274,7 @@ class SmapiPluginTest extends TestCase
         $this->assertTrue($result['success']);
         $this->assertSame('certification.scan_url', $result['action']);
         $this->assertSame(200, $result['data']['status']);
-        $this->assertSame('https://smapi.x1m1.cn/certify/S-1001', $result['data']['url']);
+        $this->assertSame('https://smapi.example.test/certify/S-1001', $result['data']['url']);
     }
 
     public function test_scan_url_falls_back_to_alternate_url_fields(): void
@@ -266,9 +282,9 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-2/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-2/query*' => Http::response([
                 'status' => 200,
-                'data' => ['id' => 'S-2', 'status' => 'initialized', 'qrcode_url' => 'https://smapi.x1m1.cn/qr/S-2'],
+                'data' => ['id' => 'S-2', 'status' => 'initialized', 'qrcode_url' => 'https://smapi.example.test/qr/S-2'],
             ], 200),
         ]);
 
@@ -279,7 +295,7 @@ class SmapiPluginTest extends TestCase
         ]);
 
         $this->assertSame(200, $result['data']['status']);
-        $this->assertSame('https://smapi.x1m1.cn/qr/S-2', $result['data']['url']);
+        $this->assertSame('https://smapi.example.test/qr/S-2', $result['data']['url']);
     }
 
     public function test_scan_url_returns_400_when_url_missing(): void
@@ -287,7 +303,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-3/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-3/query*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-3', 'status' => 'processing'],
             ], 200),
@@ -312,7 +328,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-1/query*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1', 'status' => 'passed', 'passed_at' => '2026-08-01 10:00:00'],
             ], 200),
@@ -333,7 +349,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-1/query*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1', 'status' => 'failed', 'fail_reason' => '身份信息不一致'],
             ], 200),
@@ -354,7 +370,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-1/query*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1', 'status' => 'failed'],
             ], 200),
@@ -375,7 +391,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-1/query*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1', 'status' => 'updated'],
             ], 200),
@@ -395,7 +411,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-1/query*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1', 'status' => 'processing'],
             ], 200),
@@ -416,7 +432,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-1/query*' => Http::response([
                 'status' => 200,
                 'data' => ['id' => 'S-1', 'status' => 'initialized'],
             ], 200),
@@ -437,7 +453,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1/query*' => fn () => throw new ConnectionException('Connection refused'),
+            'smapi.example.test/api/realname/certifications/S-1/query*' => fn () => throw new ConnectionException('Connection refused'),
         ]);
 
         $result = $plugin->execute([
@@ -455,7 +471,7 @@ class SmapiPluginTest extends TestCase
         $plugin = new Smapi;
 
         Http::fake([
-            'smapi.x1m1.cn/api/realname/certifications/S-1/query*' => Http::response([
+            'smapi.example.test/api/realname/certifications/S-1/query*' => Http::response([
                 'status' => 400,
                 'msg' => '认证记录不存在',
             ], 200),
@@ -556,7 +572,7 @@ class SmapiPluginTest extends TestCase
     private function defaultConfig(): array
     {
         return [
-            'api_url' => 'https://smapi.x1m1.cn',
+            'api_url' => 'https://smapi.example.test',
             'app_key' => 'test-app-key',
             'secret_key' => 'test-secret-key',
             'product_code' => 'alipay_v3,支付宝身份认证',

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\BrowserSessionController;
 use App\Http\Controllers\Client\V2\ActionController;
 use App\Http\Controllers\Client\V2\ApiAccessController;
 use App\Http\Controllers\Client\V2\ApiKeyController;
@@ -28,6 +29,8 @@ use App\Http\Controllers\Client\V2\VerificationController;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,1,client-auth-login');
+Route::get('/auth/browser-session', [BrowserSessionController::class, 'show'])->middleware('throttle:60,1,client-browser-session');
+Route::post('/auth/browser-session', [BrowserSessionController::class, 'migrate'])->middleware(['auth:sanctum', 'ensure.client', 'throttle:10,1,client-browser-migrate']);
 Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:5,1,client-auth-register');
 Route::get('/auth/captcha-config', [AuthController::class, 'captchaConfig']);
 Route::get('/auth/captcha-script', [AuthController::class, 'captchaScript']);

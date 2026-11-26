@@ -101,6 +101,35 @@ class ZjmfSyncSignatureTest extends TestCase
         $this->assertTrue(ZjmfSyncSignature::verifyV2($received, self::TOKEN));
     }
 
+    public function test_legacy_full_signature_covers_payload_and_round_trips(): void
+    {
+        $payload = ['id' => 42, 'domain' => 'x.example.test', 'domainstatus' => 'Active'];
+        $signed = ZjmfSyncSignature::signLegacyFull($payload, self::TOKEN, 'event-42');
+        $received = array_merge($payload, $signed);
+
+        $this->assertSame(ZjmfSyncSignature::VERSION_LEGACY_FULL, $signed['signature_version']);
+        $this->assertTrue(ZjmfSyncSignature::isLegacyFull($received));
+        $this->assertTrue(ZjmfSyncSignature::verifyLegacyFull($received, self::TOKEN));
+
+        $received['domain'] = 'tampered.example.test';
+        $this->assertFalse(ZjmfSyncSignature::verifyLegacyFull($received, self::TOKEN));
+    }
+
+    public function test_legacy_full_signature_requires_event_id_and_timestamp_nonce(): void
+    {
+        $payload = ['id' => 42];
+        $signed = ZjmfSyncSignature::signLegacyFull($payload, self::TOKEN);
+        $received = array_merge($payload, $signed);
+        $received['event_id'] = '';
+        $received['signature'] = strtoupper(hash_hmac(
+            'sha256',
+            ZjmfSyncSignature::canonicalPayload($received),
+            self::TOKEN
+        ));
+
+        $this->assertFalse(ZjmfSyncSignature::verifyLegacyFull($received, self::TOKEN));
+    }
+
     public function test_verify_rejects_tampered_field(): void
     {
         $payload = ['id' => 42, 'domain' => 'x.example.test'];

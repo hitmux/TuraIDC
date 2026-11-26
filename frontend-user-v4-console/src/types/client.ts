@@ -117,7 +117,7 @@ export interface ClientUserInfo {
 }
 
 export interface ClientAuthSessionPayload {
-  token?: string;
+  browser_session?: { authenticated: boolean; csrf_token: string | null };
   user?: ClientUserInfo | null;
   [key: string]: unknown;
 }

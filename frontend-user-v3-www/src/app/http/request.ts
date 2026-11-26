@@ -11,7 +11,11 @@ import {
   retrySafeRequest,
 } from "@turaidc/shared/runtime";
 import { toUserMessage } from "@/utils/userMessage";
-import { getClientToken } from "@/app/runtime/session";
+import {
+  clientSessionHeaders,
+  observeClientSession,
+  removeClientSession,
+} from "@/app/runtime/session";
 import { installDemoTransport } from "@turaidc/shared/demo";
 
 const DEFAULT_TIMEOUT = 18000;
@@ -109,6 +113,7 @@ if (!apiBaseUrl) {
 const request = axios.create({
   baseURL: apiBaseUrl,
   timeout: DEFAULT_TIMEOUT,
+  withCredentials: true,
   headers: {
     Accept: "application/json",
   },
@@ -124,7 +129,7 @@ if (import.meta.env.VITE_DEMO_MODE === "true") {
 }
 
 request.interceptors.request.use(
-  (config) => {
+  async (config) => {
     const runtimeConfig = config as ClientRuntimeRequestConfig;
     const method = String(runtimeConfig.method || "get").toLowerCase();
     const safeRequest = isSafeRequest(method);
@@ -138,10 +143,7 @@ request.interceptors.request.use(
     runtimeConfig.headers["X-Locale"] = i18n.global.locale.value;
     runtimeConfig.timeout = resolveTimeout(runtimeConfig, safeRequest);
 
-    const token = getClientToken();
-    if (token) {
-      runtimeConfig.headers.Authorization = `Bearer ${token}`;
-    }
+    Object.assign(runtimeConfig.headers, await clientSessionHeaders(method));
 
     if (writeRequest && !runtimeConfig.headers["Content-Type"]) {
       runtimeConfig.headers["Content-Type"] = "application/json";
@@ -166,6 +168,8 @@ request.interceptors.request.use(
 request.interceptors.response.use(
   (response) => {
     const res = response.data;
+    if (res.code === 0)
+      observeClientSession(res.data, String(response.config.url || ""));
     const runtimeConfig = response.config as ClientRuntimeRequestConfig;
 
     if (res.code !== 0) {
@@ -173,6 +177,12 @@ request.interceptors.response.use(
       const captchaRequired = Boolean(res.data?.captcha_required);
 
       if (res.code === 40100) {
+        if (
+          !/\/auth\/(login|login-by-code)$/.test(
+            String(response.config.url || ""),
+          )
+        )
+          removeClientSession();
         return Promise.reject(new Error(msg));
       }
 
@@ -246,6 +256,10 @@ request.interceptors.response.use(
     }
 
     if (error.response?.status === 401) {
+      if (
+        !/\/auth\/(login|login-by-code)$/.test(String(error.config?.url || ""))
+      )
+        removeClientSession();
       return Promise.reject(error);
     }
 

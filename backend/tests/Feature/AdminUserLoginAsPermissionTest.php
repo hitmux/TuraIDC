@@ -4,14 +4,47 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Auth\AuthService;
 use App\Support\AdminPermissions;
 use Tests\TestCase;
 
 class AdminUserLoginAsPermissionTest extends TestCase
 {
+    public function test_wrong_user_agent_preserves_code_and_correct_exchange_only_succeeds_once(): void
+    {
+        config([
+            'app.client_console_url' => 'https://console.example.test',
+            'app.admin_url' => 'https://admin.example.test',
+        ]);
+        $user = User::factory()->create(['status' => 1]);
+        $auth = app(AuthService::class);
+        $issued = $auth->issueAdminLoginAsCode($user, ['user_agent' => 'OriginalBrowser']);
+
+        foreach (['WrongBrowser', ''] as $userAgent) {
+            try {
+                $auth->exchangeAdminLoginAsCode($issued['login_code'], '127.0.0.1', $userAgent);
+                $this->fail('错误 UA 不得兑换凭证');
+            } catch (BusinessException $exception) {
+                $this->assertSame(40300, $exception->getErrorCode());
+            }
+        }
+
+        $result = $auth->exchangeAdminLoginAsCode($issued['login_code'], '127.0.0.1', 'OriginalBrowser');
+        $this->assertNotEmpty($result['token']);
+        $this->assertSame(1, $user->tokens()->where('name', 'admin-login-as')->count());
+
+        try {
+            $auth->exchangeAdminLoginAsCode($issued['login_code'], '127.0.0.1', 'OriginalBrowser');
+            $this->fail('凭证不得重复兑换');
+        } catch (BusinessException $exception) {
+            $this->assertSame(41000, $exception->getErrorCode());
+        }
+    }
+
     public function test_user_manage_permission_is_not_enough_for_login_as(): void
     {
         $suffix = bin2hex(random_bytes(4));

@@ -4,16 +4,100 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Jobs\SendLoginVerificationCodeJob;
 use App\Models\User;
+use App\Services\Auth\AuthService;
 use App\Services\Auth\VerificationCodeService;
+use App\Services\System\NotificationService;
 use App\Services\System\SmsService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class ClientAuthBindingSecurityTest extends TestCase
 {
     use DatabaseTransactions;
+
+    public function test_login_code_response_does_not_disclose_missing_disabled_or_enabled_accounts(): void
+    {
+        Bus::fake();
+        $enabled = $this->createClientUser();
+        $disabled = $this->createClientUser(['status' => 0]);
+        foreach (['email', 'phone'] as $channel) {
+            $missing = $channel === 'email' ? 'missing-'.bin2hex(random_bytes(4)).'@example.test' : '139'.random_int(10000000, 99999999);
+            $response = null;
+            foreach ([$missing, $enabled->{$channel}, $disabled->{$channel}] as $target) {
+                RateLimiter::clear('client-auth-'.$channel.'-code|127.0.0.1');
+                $result = $this->postJson('/api/v2/client/auth/'.$channel.'-code', [$channel => $target, 'purpose' => 'login'])
+                    ->assertOk()->assertJsonPath('code', 0)->json();
+                unset($result['timestamp']);
+                $response ??= $result;
+                $this->assertSame($response, $result);
+            }
+        }
+        Bus::assertDispatchedAfterResponse(SendLoginVerificationCodeJob::class, 6);
+    }
+
+    public function test_login_code_job_sends_and_stores_a_single_use_code_for_enabled_account(): void
+    {
+        foreach (['sms', 'email'] as $channel) {
+            $user = $this->createClientUser();
+            $target = (string) ($channel === 'sms' ? $user->phone : $user->email);
+            $sentCode = '';
+            $sms = $this->createMock(SmsService::class);
+            $notifications = $this->createMock(NotificationService::class);
+            $sender = $channel === 'sms' ? $sms : $notifications;
+            $sender->expects($this->once())->method($channel === 'sms' ? 'sendVerifyCode' : 'sendEmailCode')
+                ->willReturnCallback(function (string $account, string $code) use ($target, &$sentCode): void {
+                    $this->assertSame($target, $account);
+                    $sentCode = $code;
+                });
+            $codes = app(VerificationCodeService::class);
+            (new SendLoginVerificationCodeJob($channel, $target, 'guest'))->handle(app(AuthService::class), $codes, $notifications, $sms);
+            $verify = $channel === 'sms' ? 'verifyPhoneCode' : 'verifyEmailCode';
+            $this->assertMatchesRegularExpression('/^[0-9]{6}$/', $sentCode);
+            $this->assertTrue($codes->{$verify}('guest', $target, $sentCode));
+            $this->assertFalse($codes->{$verify}('guest', $target, $sentCode));
+        }
+    }
+
+    public function test_login_code_job_does_not_send_for_missing_or_disabled_accounts(): void
+    {
+        $disabled = $this->createClientUser(['status' => 0]);
+        $sms = $this->createMock(SmsService::class);
+        $sms->expects($this->never())->method('sendVerifyCode');
+        $notifications = $this->createMock(NotificationService::class);
+        $notifications->expects($this->never())->method('sendEmailCode');
+        foreach ([['sms', $disabled->phone], ['email', $disabled->email], ['email', 'missing-'.bin2hex(random_bytes(4)).'@example.test']] as [$channel, $target]) {
+            (new SendLoginVerificationCodeJob($channel, $target, 'guest'))->handle(
+                app(AuthService::class), app(VerificationCodeService::class), $notifications, $sms,
+            );
+        }
+    }
+
+    public function test_login_code_job_cannot_restore_code_after_password_reset_during_delivery(): void
+    {
+        foreach (['sms', 'email'] as $channel) {
+            $user = $this->createClientUser();
+            $target = (string) ($channel === 'sms' ? $user->phone : $user->email);
+            $sentCode = '';
+            $sms = $this->createMock(SmsService::class);
+            $notifications = $this->createMock(NotificationService::class);
+            $sender = $channel === 'sms' ? $sms : $notifications;
+            $sender->expects($this->once())->method($channel === 'sms' ? 'sendVerifyCode' : 'sendEmailCode')
+                ->willReturnCallback(function (string $account, string $code) use ($user, &$sentCode): void {
+                    $sentCode = $code;
+                    app(AuthService::class)->resetClientPassword($user, 'Changed@123456');
+                });
+            $codes = app(VerificationCodeService::class);
+            (new SendLoginVerificationCodeJob($channel, $target, 'guest'))->handle(app(AuthService::class), $codes, $notifications, $sms);
+            $verify = $channel === 'sms' ? 'verifyPhoneCode' : 'verifyEmailCode';
+            $this->assertNotSame('', $sentCode);
+            $this->assertFalse($codes->{$verify}('guest', $target, $sentCode));
+        }
+    }
 
     private function createClientUser(array $attributes = []): User
     {

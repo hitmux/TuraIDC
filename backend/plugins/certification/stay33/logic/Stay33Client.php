@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Certification\Stay33\Logic;
 
 use App\Exceptions\BusinessException;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -147,6 +148,7 @@ class Stay33Client
             'Content-Type: application/x-www-form-urlencoded',
         ];
         $postfields = http_build_query($params);
+        $target = OutboundEndpointPolicy::validate($api, httpsOnly: false);
 
         $ch = curl_init();
         curl_setopt_array($ch, [
@@ -157,6 +159,9 @@ class Stay33Client
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_TIMEOUT => 30,
             CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_RESOLVE => $target['curl_resolve'],
+            CURLOPT_PROXY => '',
+            CURLOPT_FOLLOWLOCATION => false,
         ]);
         $this->applySslOptions($ch);
 

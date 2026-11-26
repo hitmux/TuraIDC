@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Addons\AutoRefund\Services;
 
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
@@ -123,6 +124,7 @@ final class AutoRefundApiClient
 
         try {
             $response = Http::asForm()
+                ->withOptions(OutboundEndpointPolicy::httpOptions($this->settings->apiBaseUrl()))
                 ->timeout($timeout)
                 ->connectTimeout(min($timeout, 10))
                 ->acceptJson()

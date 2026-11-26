@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Captcha\Cap\Lib;
 
 use App\Support\CacheKey;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -102,6 +103,7 @@ class CapCaptchaService
 
         try {
             $response = Http::timeout(10)
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
                 ->withHeaders(['Content-Type' => 'application/json'])
                 ->post($endpoint, [
                     'secret' => $this->secretKey($config),

@@ -808,20 +808,6 @@
     }
   }
 
-  function readCookieValue(name) {
-    try {
-      const prefix = `${encodeURIComponent(name)}=`
-      const segments = document.cookie ? document.cookie.split('; ') : []
-      for (const segment of segments) {
-        if (segment.startsWith(prefix)) {
-          return decodeURIComponent(segment.slice(prefix.length))
-        }
-      }
-    } catch {}
-
-    return ''
-  }
-
   // 读取 storage 前的属性访问本身就可能因跨域 iframe 限制抛出 SecurityError，
   // 因此统一在 getter 外层包裹 try/catch，任何异常都静默跳过当前候选。
   function safeResolveStorage(getter) {
@@ -830,10 +816,6 @@
     } catch {
       return null
     }
-  }
-
-  function getAuthToken() {
-    return String(readCookieValue('client_token') || '').trim()
   }
 
   function parseApiBase(value) {
@@ -879,14 +861,13 @@
   }
 
   async function readJson(apiBase, path, fallbackMessage, authenticated = false) {
-    const token = authenticated ? getAuthToken() : ''
     const res = await fetch(`${apiBase.href.replace(/\/+$/, '')}${path}`, {
-      credentials: authenticated && apiBase.origin === location.origin ? 'same-origin' : 'omit',
+      credentials: authenticated ? 'include' : 'omit',
       redirect: 'error',
       headers: {
         Accept: 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(authenticated ? { 'X-Browser-Session': 'v1' } : {}),
       },
     })
     const json = await res.json().catch(() => ({}))

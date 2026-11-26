@@ -1,5 +1,8 @@
 import request from "@/utils/request";
-import { getClientToken } from "@/app/runtime/session";
+import {
+  getClientSessionIdentity,
+  isClientLoggedIn,
+} from "@/app/runtime/session";
 import { t } from "@/locales";
 import {
   normalizeContentDetailPayload,
@@ -33,7 +36,7 @@ const catalogMemory = new Map();
 
 function catalogAuthScope() {
   // 登录用户与游客的代理折扣价不同，缓存必须按身份隔离，不能串价
-  return getClientToken() ? "auth" : "guest";
+  return isClientLoggedIn() ? `auth:${getClientSessionIdentity()}` : "guest";
 }
 
 function catalogCacheKey(groupId, childGroupId = 0, resolveId = 0) {

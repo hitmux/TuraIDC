@@ -110,7 +110,7 @@ export class VAxios {
     const axiosCanceler = new AxiosCanceler();
 
     // 请求拦截器
-    this.instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+    this.instance.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
       // 如果忽略取消令牌，则不会取消重复的请求
       // @ts-expect-error 请求参数通过嵌套赋值
       const { ignoreCancelToken } = config.requestOptions;
@@ -120,7 +120,7 @@ export class VAxios {
       config.headers['X-Locale'] = i18n.global.locale.value;
 
       if (requestInterceptors && isFunction(requestInterceptors)) {
-        config = requestInterceptors(config, this.options) as InternalAxiosRequestConfig;
+        config = (await requestInterceptors(config, this.options)) as InternalAxiosRequestConfig;
       }
 
       return config;

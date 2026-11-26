@@ -13,7 +13,7 @@ import type { AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 import axios from 'axios';
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
 
-import { getClientToken, removeClientToken } from '@/app/runtime/session';
+import { clientSessionHeaders, observeClientSession, removeClientSession } from '@/app/runtime/session';
 import { i18n } from '@/locales';
 import router from '@/router';
 import type { ClientAccountPolicyItem } from '@/types/client';
@@ -75,7 +75,7 @@ function redirectLogin() {
   }
 
   redirectingToLogin = true;
-  removeClientToken();
+  removeClientSession();
   if (typeof window !== 'undefined') {
     window.localStorage.removeItem('client_user');
   }
@@ -195,6 +195,7 @@ export { apiBaseUrl };
 const httpClient = axios.create({
   baseURL: apiBaseUrl,
   timeout: DEFAULT_TIMEOUT,
+  withCredentials: true,
   headers: {
     Accept: 'application/json',
   },
@@ -210,14 +211,11 @@ if (import.meta.env.VITE_DEMO_MODE === 'true') {
 }
 
 httpClient.interceptors.request.use(
-  (config) => {
+  async (config) => {
     const runtimeConfig = config as ClientRuntimeRequestConfig;
     const method = String(runtimeConfig.method || 'get').toLowerCase();
     const safeRequest = isSafeRequest(method);
     const writeRequest = isWriteRequest(method);
-    const requestUrl = String(runtimeConfig.url || '');
-    const isPublicSiteGetRequest = method === 'get' && requestUrl.startsWith('/v2/site/');
-    const token = getClientToken();
 
     runtimeConfig.silentError = Boolean(runtimeConfig.silentError || runtimeConfig.silent);
     runtimeConfig.__safeRequest = safeRequest;
@@ -225,9 +223,7 @@ httpClient.interceptors.request.use(
     runtimeConfig.headers['X-Locale'] = i18n.global.locale.value;
     runtimeConfig.timeout = resolveTimeout(runtimeConfig, safeRequest);
 
-    if (token && !isPublicSiteGetRequest) {
-      runtimeConfig.headers.Authorization = `Bearer ${token}`;
-    }
+    Object.assign(runtimeConfig.headers, await clientSessionHeaders(method));
 
     if (writeRequest && !runtimeConfig.headers['Content-Type']) {
       runtimeConfig.headers['Content-Type'] = 'application/json';
@@ -251,6 +247,7 @@ httpClient.interceptors.request.use(
 httpClient.interceptors.response.use(
   (response) => {
     const res = response.data;
+    if (res.code === 0) observeClientSession(res.data, String(response.config.url || ''));
     const runtimeConfig = response.config as ClientRuntimeRequestConfig;
 
     if (res.code !== 0) {

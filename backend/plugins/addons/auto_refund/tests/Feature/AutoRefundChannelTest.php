@@ -166,7 +166,10 @@ class AutoRefundChannelTest extends TestCase
             'refund_type' => AutoRefundProductRule::TYPE_API_TICKET,
         ]);
 
-        Http::fake(function (Request $request) {
+        Http::fake(function (Request $request, array $options) {
+            $this->assertSame(['upstream.example.test:443:8.8.8.8'], $options['curl'][CURLOPT_RESOLVE]);
+            $this->assertSame('', $options['proxy']);
+            $this->assertFalse($options['allow_redirects']);
             if (str_contains($request->url(), 'login_api')) {
                 return Http::response(['jwt' => $this->fakeJwt()], 200);
             }
@@ -523,7 +526,10 @@ class AutoRefundChannelTest extends TestCase
     {
         $data = array_map(static fn (string $id): array => ['hostid' => $id], $hostIds);
 
-        Http::fake(function (Request $request) use ($data, $submitResponse) {
+        Http::fake(function (Request $request, array $options) use ($data, $submitResponse) {
+            $this->assertSame(['upstream.example.test:443:8.8.8.8'], $options['curl'][CURLOPT_RESOLVE]);
+            $this->assertSame('', $options['proxy']);
+            $this->assertFalse($options['allow_redirects']);
             $action = (string) ($request['action'] ?? '');
 
             return match ($action) {

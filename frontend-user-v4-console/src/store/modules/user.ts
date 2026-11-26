@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 
 import { clientAuthApi } from '@/api/auth';
-import { getClientToken, removeClientToken, setClientToken } from '@/app/runtime/session';
+import { isClientLoggedIn, logoutClientSession, removeClientSession } from '@/app/runtime/session';
 import { resetProfileState } from '@/domains/account/profileState';
 import { store } from '@/store';
 import type { ClientAccountPolicy, ClientAuthSessionPayload, ClientUserInfo } from '@/types/client';
@@ -49,7 +49,7 @@ function normalizeUserInfo(raw: Record<string, unknown> = {}): ClientUserInfo {
 
 export const useUserStore = defineStore('user', {
   state: () => ({
-    token: getClientToken() || '',
+    authenticated: isClientLoggedIn(),
     profileHydrated: false,
     userInfo: { ...initUserInfo },
   }),
@@ -64,17 +64,17 @@ export const useUserStore = defineStore('user', {
   },
   actions: {
     syncTokenFromSession() {
-      this.token = getClientToken() || '';
-      if (!this.token) {
+      this.authenticated = isClientLoggedIn();
+      if (!this.authenticated) {
         this.profileHydrated = false;
       }
     },
     clearLocalSession() {
-      removeClientToken();
+      removeClientSession();
       if (typeof window !== 'undefined') {
         window.localStorage.removeItem('client_user');
       }
-      this.token = '';
+      this.authenticated = false;
       this.profileHydrated = false;
       this.userInfo = { ...initUserInfo };
       // 退出登录 / 会话失效时一并清空账户设置的共享资料，
@@ -86,11 +86,7 @@ export const useUserStore = defineStore('user', {
     async clientLogin(loginData: Record<string, unknown>) {
       const res = await clientAuthApi.login(loginData);
       const payload = res.data as ClientAuthSessionPayload | undefined;
-      const token = String(payload?.token || '');
-      if (token) {
-        setClientToken(token);
-        this.token = token;
-      }
+      this.authenticated = isClientLoggedIn();
       this.userInfo = normalizeUserInfo(payload?.user || {});
       this.profileHydrated = true;
       return res;
@@ -98,11 +94,7 @@ export const useUserStore = defineStore('user', {
     async clientLoginByCode(loginData: Record<string, unknown>) {
       const res = await clientAuthApi.loginByCode(loginData);
       const payload = res.data as ClientAuthSessionPayload | undefined;
-      const token = String(payload?.token || '');
-      if (token) {
-        setClientToken(token);
-        this.token = token;
-      }
+      this.authenticated = isClientLoggedIn();
       this.userInfo = normalizeUserInfo(payload?.user || {});
       this.profileHydrated = true;
       return res;
@@ -113,22 +105,14 @@ export const useUserStore = defineStore('user', {
     async clientRegister(data: Record<string, unknown>) {
       const res = await clientAuthApi.register(data);
       const payload = res.data as ClientAuthSessionPayload | undefined;
-      const token = String(payload?.token || '');
-      if (token) {
-        setClientToken(token);
-        this.token = token;
-      }
+      this.authenticated = isClientLoggedIn();
       this.userInfo = normalizeUserInfo(payload?.user || {});
       this.profileHydrated = true;
       return res;
     },
     async exchangeLoginAsCode(code: string) {
       const res = await clientAuthApi.exchangeLoginAsCode({ code });
-      const token = String(res.data?.token || '');
-      if (token) {
-        setClientToken(token);
-        this.token = token;
-      }
+      this.authenticated = isClientLoggedIn();
       await this.getUserInfo();
       return res;
     },
@@ -140,15 +124,8 @@ export const useUserStore = defineStore('user', {
       return this.userInfo;
     },
     async logout() {
-      try {
-        if (this.token) {
-          await clientAuthApi.logout();
-        }
-      } catch {
-        // Logout must always clear the local client session even if the API is unavailable.
-      } finally {
-        this.clearLocalSession();
-      }
+      await logoutClientSession();
+      this.clearLocalSession();
     },
   },
   persist: {

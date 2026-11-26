@@ -46,6 +46,7 @@ return [
         'Origin',
         'X-Requested-With',
         'X-CSRF-TOKEN',
+        'X-Browser-Session',
         'X-Request-Id',
         'X-Idempotency-Key',
         // 三端 i18n 请求拦截器都会带上它，SetLocale 中间件据此协商语言。

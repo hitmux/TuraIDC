@@ -65,7 +65,10 @@ async function captureUnregisteredRequests(page: Page, viewerOrigin: string) {
 async function fulfillApi(route: Route, data: Record<string, unknown>, status = 200) {
   await route.fulfill({
     status,
-    headers: { 'Access-Control-Allow-Origin': '*' },
+    headers: {
+      'Access-Control-Allow-Origin': route.request().headers().origin || '*',
+      'Access-Control-Allow-Credentials': 'true',
+    },
     json: { code: status === 200 ? 0 : status * 100, data },
   });
 }
@@ -85,7 +88,7 @@ for (const { title, apiBase, deployConfig, extraQuery } of [
   test(`API 基址不受信时不发起业务请求或连接（${title}）`, async ({ page, context, baseURL }) => {
     const { requests, sockets } = await captureUnregisteredRequests(page, new URL(baseURL!).origin);
     if (deployConfig !== undefined) await mockDeploymentConfig(page, deployConfig);
-    await context.addCookies([{ name: 'client_token', value: sessionToken, url: baseURL! }]);
+    await context.addCookies([{ name: 'tura_client_session', value: sessionToken, url: baseURL!, httpOnly: true }]);
     await page.addInitScript((token) => {
       sessionStorage.setItem(`turaidc:vnc-credentials:${token}`, JSON.stringify({ password: 'fixture' }));
     }, launchToken);
@@ -141,11 +144,12 @@ test('启动票据过期后向可信 API 续票，连接地址来自新的换票
   const { requests, sockets } = await captureUnregisteredRequests(page, viewerOrigin);
   const apiBase = `${independentApi}/gateway/api`;
   await mockDeploymentConfig(page, apiBase);
-  await context.addCookies([{ name: 'client_token', value: sessionToken, url: baseURL! }]);
+  await context.addCookies([{ name: 'tura_client_session', value: sessionToken, url: baseURL!, httpOnly: true }]);
   await page.route(`${apiBase}/v2/site/config`, (route) => fulfillApi(route, {}));
   await page.route(`${apiBase}/v2/client/vnc-tokens/${launchToken}`, (route) => fulfillApi(route, {}, 404));
   await page.route(`${apiBase}/v2/client/services/7/vnc`, async (route) => {
-    expect(route.request().headers().authorization).toBe(`Bearer ${sessionToken}`);
+    expect(route.request().headers().authorization).toBeUndefined();
+    expect(route.request().headers()['x-browser-session']).toBe('v1');
     await fulfillApi(route, {
       url: viewerUrl(`${independentApi}/gateway`, { token: freshToken, relay_path: '/ws/old-renewal-route' }),
     });
@@ -181,7 +185,7 @@ test('换票结果缺少站内相对 relay 路径时拒绝建立连接', async (
 
 test('认证续票请求拒绝重定向', async ({ page, context, baseURL }) => {
   const { requests, sockets } = await captureUnregisteredRequests(page, new URL(baseURL!).origin);
-  await context.addCookies([{ name: 'client_token', value: sessionToken, url: baseURL! }]);
+  await context.addCookies([{ name: 'tura_client_session', value: sessionToken, url: baseURL!, httpOnly: true }]);
   await page.route(`${localApi}/api/v2/site/config`, (route) => fulfillApi(route, {}));
   await page.route(`${localApi}/api/v2/client/vnc-tokens/${launchToken}`, (route) => fulfillApi(route, {}, 404));
   await page.route(`${localApi}/api/v2/client/services/7/vnc`, (route) =>

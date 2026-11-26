@@ -3,6 +3,8 @@
 use App\Exceptions\BusinessException;
 use App\Http\Middleware\AppendSecurityHeaders;
 use App\Http\Middleware\AuthenticateApiKey;
+use App\Http\Middleware\BrowserAwareStatefulRequests;
+use App\Http\Middleware\BrowserSessionTransport;
 use App\Http\Middleware\CheckPermission;
 use App\Http\Middleware\EnsureAdminAuthenticated;
 use App\Http\Middleware\EnsureClientAuthenticated;
@@ -30,7 +32,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
-use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 use Sentry\Laravel\Integration as SentryIntegration;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -103,7 +104,8 @@ return Application::configure(basePath: dirname(__DIR__))
                 SetLocale::class,
                 WebApplicationFirewall::class,
                 SetJsonEncodingOptions::class,
-                EnsureFrontendRequestsAreStateful::class,
+                BrowserSessionTransport::class,
+                BrowserAwareStatefulRequests::class,
             ],
             append: [
                 AppendSecurityHeaders::class,
@@ -120,7 +122,6 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $middleware->validateCsrfTokens(except: [
-            'api/*',
             'upload_image',
             // 安装向导运行于全新站点，session/cookie 域名与 HTTPS 可能尚未就绪，
             // 豁免 CSRF；防重放依赖安装锁（storage/app/install.lock）与限流。

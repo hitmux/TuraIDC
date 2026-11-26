@@ -1,41 +1,16 @@
 import {
-  getClientToken,
-  setClientToken,
-  removeClientToken,
   isClientLoggedIn,
+  removeClientSession,
   isClientSessionExpired,
   initClientSessionActivityTracking,
   touchClientSessionActivity,
-} from '@/app/runtime/session'
+} from "@/app/runtime/session";
 
-export function getToken() {
-  return getClientToken()
-}
-
-export function setToken(token) {
-  setClientToken(token)
-}
-
-export function removeToken() {
-  removeClientToken()
-}
-
-export function isLoggedIn() {
-  return isClientLoggedIn()
-}
-
-export function isSessionExpired() {
-  return isClientSessionExpired()
-}
-
+export const isLoggedIn = isClientLoggedIn;
+export const removeSession = removeClientSession;
+export const isSessionExpired = isClientSessionExpired;
+export const touchSessionActivity = touchClientSessionActivity;
+export const initSessionActivityTracking = initClientSessionActivityTracking;
 export function getUserType() {
-  return 'client'
-}
-
-export function touchSessionActivity() {
-  touchClientSessionActivity()
-}
-
-export function initSessionActivityTracking() {
-  initClientSessionActivityTracking()
+  return "client";
 }

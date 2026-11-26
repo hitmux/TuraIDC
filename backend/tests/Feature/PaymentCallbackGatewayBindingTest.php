@@ -24,6 +24,8 @@ use App\Services\Order\PaidOrderBusinessFlowDispatcher;
 use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Referral\ReferralService;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use ReflectionMethod;
 use Tests\TestCase;
 
@@ -177,6 +179,29 @@ class PaymentCallbackGatewayBindingTest extends TestCase
     }
 
     /** 同网关的正常回调不受影响。 */
+    public function test_same_gateway_notify_rejects_missing_or_mismatched_merchant_without_credit(): void
+    {
+        [$user, $order, $invoice] = $this->createUserOrderInvoice('merchant', '28.00');
+        $payment = $this->createPendingPayment($user, $order, $invoice, PaymentGatewayCode::EPAY, '28.00');
+        $epay = $this->makeFakePaymentGateway([
+            'key' => PaymentGatewayCode::EPAY,
+            'verify_notify' => true,
+            'matches_merchant' => false,
+        ]);
+        $service = $this->makePaymentService($epay);
+        foreach ([null, '', 'wrong-merchant', ['invalid']] as $merchant) {
+            $this->assertFalse($service->handleGatewayNotify(PaymentGatewayCode::EPAY, [
+                'out_trade_no' => $payment->payment_no,
+                'trade_status' => 'TRADE_SUCCESS',
+                'trade_no' => 'UNTRUSTED',
+                'money' => '28.00',
+                'pid' => $merchant,
+            ]));
+            $this->assertSame(PaymentStatus::PENDING, $payment->fresh()->status);
+            $this->assertSame(InvoiceStatus::UNPAID, $invoice->fresh()->status);
+        }
+    }
+
     public function test_same_gateway_notify_is_accepted(): void
     {
         [$user, $order, $invoice] = $this->createUserOrderInvoice('samegw', '88.00');
@@ -205,6 +230,107 @@ class PaymentCallbackGatewayBindingTest extends TestCase
             'id' => (int) $invoice->id,
             'status' => InvoiceStatus::PAID,
         ]);
+    }
+
+    public function test_callbacks_and_query_do_not_hold_payment_while_waiting_for_invoice(): void
+    {
+        foreach (['gateway', 'alipay', 'query'] as $mode) {
+            [$user, $order, $invoice] = $this->createUserOrderInvoice('lock'.$mode, '28.00');
+            $payment = $this->createPendingPayment($user, $order, $invoice, PaymentGatewayCode::ALIPAY, '28.00');
+            $service = $this->makePaymentService();
+            $params = [
+                'app_id' => 'mock-app-id',
+                'out_trade_no' => $payment->payment_no,
+                'trade_no' => 'LOCK-'.$payment->id,
+                'trade_status' => 'TRADE_SUCCESS',
+                'total_amount' => '28.00',
+            ];
+
+            $this->assertInvoiceLockPrecedesRow($invoice, 'payments', (int) $payment->id, function () use ($service, $payment, $params, $mode): void {
+                if ($mode === 'gateway') {
+                    $this->assertTrue($service->handleGatewayNotify(PaymentGatewayCode::ALIPAY, $params));
+                } elseif ($mode === 'alipay') {
+                    $this->assertTrue($service->handleAlipayNotify($params));
+                } else {
+                    (new ReflectionMethod(PaymentService::class, 'completePaymentFromQuery'))->invoke($service, $payment, $params);
+                }
+            });
+            $this->assertSame(PaymentStatus::SUCCESS, (int) $payment->fresh()->status);
+        }
+    }
+
+    public function test_mix_balance_restore_does_not_hold_payment_while_waiting_for_invoice(): void
+    {
+        [$user, $order, $invoice] = $this->createUserOrderInvoice('lockmix', '28.00');
+        $invoice->forceFill(['paid_amount' => '8.00'])->save();
+        $order->forceFill(['paid_amount' => '8.00'])->save();
+        $payment = $this->createPendingPayment($user, $order, $invoice, PaymentGatewayCode::ALIPAY, '20.00');
+        $payment->forceFill(['callback_raw' => ['mix_payment' => true, 'balance_amount' => '8.00']])->save();
+
+        $this->assertInvoiceLockPrecedesRow($invoice, 'payments', (int) $payment->id, function () use ($payment): void {
+            $this->assertTrue($this->makePaymentService()->restoreReservedMixBalance($payment));
+        });
+        $this->assertSame('8.00', $user->fresh()->balance);
+    }
+
+    public function test_order_balance_payment_does_not_hold_order_while_waiting_for_invoice(): void
+    {
+        [$user, $order, $invoice] = $this->createUserOrderInvoice('lockorder', '28.00');
+        $user->forceFill(['balance' => '28.00'])->save();
+
+        $this->assertInvoiceLockPrecedesRow($invoice, 'orders', (int) $order->id, function () use ($user, $order): void {
+            $this->makePaymentService()->payOrderByBalance($order, $user);
+        });
+        $this->assertSame(InvoiceStatus::PAID, (int) $invoice->fresh()->status);
+    }
+
+    /**
+     * 探针连接模拟取消方持有 Invoice；业务即将申请该行时，探针必须仍可申请下游行。
+     * 若业务已反向持有 Payment/Order，真实 MySQL 行锁会阻断探针，而非只比对 SQL 文本。
+     */
+    private function assertInvoiceLockPrecedesRow(Invoice $invoice, string $table, int $id, callable $operation): void
+    {
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            $this->markTestSkipped('需要 MySQL 双连接行锁');
+        }
+
+        $probeName = 'finance_lock_probe';
+        config(['database.connections.'.$probeName => config('database.connections.'.config('database.default'))]);
+        $probe = DB::connection($probeName);
+        $probe->statement('SET SESSION innodb_lock_wait_timeout = 1');
+        $probe->beginTransaction();
+        $probe->table('invoices')->where('id', $invoice->id)->lockForUpdate()->first();
+        $active = true;
+        $observed = false;
+        $downstreamAvailable = false;
+        DB::connection()->beforeExecuting(function (string $sql) use ($probe, $table, $id, &$active, &$observed, &$downstreamAvailable): void {
+            if (! $active || preg_match('/\bfrom\s+[`"]?invoices\b.*\bfor update\b/i', $sql) !== 1) {
+                return;
+            }
+            $active = false;
+            $observed = true;
+            try {
+                $probe->table($table)->where('id', $id)->lockForUpdate()->first();
+                $downstreamAvailable = true;
+            } catch (QueryException) {
+                $downstreamAvailable = false;
+            } finally {
+                $probe->rollBack();
+            }
+        });
+
+        try {
+            $operation();
+        } finally {
+            $active = false;
+            if ($probe->transactionLevel() > 0) {
+                $probe->rollBack();
+            }
+            DB::purge($probeName);
+        }
+
+        $this->assertTrue($observed, '业务必须申请 Invoice 行锁');
+        $this->assertTrue($downstreamAvailable, '等待 Invoice 前不得先占用 '.$table.' 行锁');
     }
 
     // ── 构造辅助 ──

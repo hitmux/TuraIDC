@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Addons\AutoRefund\Services;
 
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
@@ -81,7 +82,7 @@ final class ZjfmTicketApiClient
 
         try {
             $response = Http::withToken($jwt)
-                ->withOptions(['allow_redirects' => false])
+                ->withOptions(OutboundEndpointPolicy::httpOptions($url))
                 ->timeout($timeout)
                 ->connectTimeout(min($timeout, 10))
                 ->attach('title', $title)
@@ -144,7 +145,7 @@ final class ZjfmTicketApiClient
 
         try {
             $response = Http::asForm()
-                ->withOptions(['allow_redirects' => false])
+                ->withOptions(OutboundEndpointPolicy::httpOptions($host.'/v1/login_api'))
                 ->timeout($timeout)
                 ->connectTimeout(min($timeout, 10))
                 ->acceptJson()

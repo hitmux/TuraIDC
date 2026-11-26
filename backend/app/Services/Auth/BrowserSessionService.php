@@ -1,0 +1,126 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Auth;
+
+use App\Models\AdminUser;
+use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
+use LogicException;
+use Symfony\Component\HttpFoundation\Cookie;
+use Throwable;
+
+/** 浏览器只持有不可读 Cookie，继续复用 Sanctum PAT 的吊销与过期边界。 */
+final class BrowserSessionService
+{
+    public function role(Request $request): ?string
+    {
+        if ($request->is('api/v2/client', 'api/v2/client/*')) {
+            return 'client';
+        }
+
+        return $request->is('api/v2/admin', 'api/v2/admin/*') ? 'admin' : null;
+    }
+
+    public function isBrowser(Request $request): bool
+    {
+        return $request->header('X-Browser-Session') === 'v1';
+    }
+
+    public function cookieName(string $role): string
+    {
+        return ($this->configuredSecure() ? '__Host-' : '').'tura_'.$role.'_session_v1';
+    }
+
+    public function token(Request $request, string $role): ?string
+    {
+        $value = $request->cookie($this->cookieName($role));
+        if (! is_string($value) || $value === '') {
+            return null;
+        }
+        try {
+            $payload = json_decode(Crypt::decryptString($value), true, 512, JSON_THROW_ON_ERROR);
+
+            return is_array($payload) && ($payload['role'] ?? null) === $role
+                && is_string($payload['token'] ?? null) && $payload['token'] !== ''
+                ? $payload['token'] : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    public function csrfToken(string $role, string $token): string
+    {
+        $key = (string) config('app.key');
+        if (trim($key) === '') {
+            throw new LogicException('Browser session key is not configured');
+        }
+
+        return hash_hmac('sha256', 'browser-session/v1|'.$role.'|'.$token, $key);
+    }
+
+    public function cookie(Request $request, string $role, ?string $token): Cookie
+    {
+        return new Cookie(
+            $this->cookieName($role),
+            $token === null ? '' : Crypt::encryptString(json_encode(['role' => $role, 'token' => $token], JSON_THROW_ON_ERROR)),
+            $token === null ? 1 : now()->addMinutes(max(1, (int) config('sanctum.expiration', 1440))),
+            $this->configuredSecure() ? '/' : '/api/v2/'.$role,
+            null,
+            $request->isSecure() || $this->configuredSecure(),
+            true,
+            false,
+            Cookie::SAMESITE_LAX,
+        );
+    }
+
+    private function configuredSecure(): bool
+    {
+        return strtolower((string) parse_url((string) config('app.url'), PHP_URL_SCHEME)) === 'https';
+    }
+
+    public function matchesRole(mixed $user, string $role): bool
+    {
+        return ($role === 'admin' ? $user instanceof AdminUser : $user instanceof User)
+            && (int) $user->status === 1;
+    }
+
+    public function trustedOrigin(Request $request): bool
+    {
+        // Origin 存在时不能回退 Referer，否则不可信来源可借可信 Referer 绕过校验。
+        $source = $request->headers->has('Origin') ? $request->header('Origin') : $request->header('Referer');
+        $origin = $this->origin(is_string($source) ? $source : '');
+        if ($origin === '') {
+            return false;
+        }
+        // CORS 允许跨源 API 不等于授权共享浏览器身份；管理域与客户域独立。
+        $allowed = $this->role($request) === 'admin'
+            ? [(string) config('app.admin_url')]
+            : [(string) config('app.frontend_url'), (string) config('app.client_console_url')];
+        $allowed[] = (string) config('app.url');
+        foreach ($allowed as $url) {
+            if ($origin === $this->origin($url)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function origin(string $url): string
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts) || ! isset($parts['scheme'], $parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+            return '';
+        }
+        $scheme = strtolower($parts['scheme']);
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            return '';
+        }
+        $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
+
+        return $scheme.'://'.strtolower($parts['host']).':'.$port;
+    }
+}

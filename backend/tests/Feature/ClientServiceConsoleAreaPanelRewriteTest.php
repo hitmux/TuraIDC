@@ -478,6 +478,21 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
         $this->assertSame($js, $out['body'], '非样式表资源不得改写内容');
     }
 
+    #[Test]
+    public function cached_assets_cannot_serve_svg_or_mime_prefix_impostors(): void
+    {
+        $method = new ReflectionMethod(ServiceConsoleAssetService::class, 'prepareResponse');
+        $service = new ServiceConsoleAssetService;
+        foreach (['image/svg+xml', 'image/png-malicious', 'text/html', 'text/css-malicious'] as $mime) {
+            $out = $method->invoke($service, ['body' => '<svg onload="alert(1)"/>', 'content_type' => $mime], '/image.svg', fn ($p) => $p);
+            $this->assertSame('text/plain; charset=UTF-8', $out['content_type']);
+        }
+        foreach (['image/jpeg', 'image/png', 'image/webp', 'text/css; charset=UTF-8', 'application/javascript', 'application/font-woff', 'application/font-sfnt'] as $mime) {
+            $out = $method->invoke($service, ['body' => '', 'content_type' => $mime], '/asset', fn ($p) => $p);
+            $this->assertSame($mime, $out['content_type']);
+        }
+    }
+
     /**
      * 反代端点前缀与 routes/v2-client.php 的 console-area/asset 路由必须一致。
      * 路由未具名，这里手写了前缀，用本用例锁住两边不漂移。

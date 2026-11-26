@@ -8,11 +8,14 @@ const PASSWORD = 'Temp@123456';
 async function mockLoginApi(page: Page) {
   await page.route('**/api/v2/admin/**', async (route: Route) => {
     const url = new URL(route.request().url());
+    expect(route.request().headers().authorization).toBeUndefined();
+    expect(route.request().headers()['x-browser-session']).toBe('v1');
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 
+    if (url.pathname.endsWith('/auth/browser-session')) return respond({ authenticated: false, csrf_token: null });
     if (url.pathname.endsWith('/login')) {
-      return respond({ token: 'remember-account-test-token' });
+      return respond({ browser_session: { authenticated: true, csrf_token: 'remember-csrf' } });
     }
     if (url.pathname.endsWith('/auth/info')) {
       return respond({ admin: { id: 1, username: ACCOUNT, nickname: ACCOUNT, permissions: ['*'] } });
@@ -58,6 +61,8 @@ test('密码不落 localStorage', async ({ page }) => {
   // 这是财务系统的管理端，明文密码进 localStorage 等于把后台交给任意同源脚本。
   const dump = await page.evaluate(() => JSON.stringify(window.localStorage));
   expect(dump).not.toContain(PASSWORD);
+  expect(dump).not.toContain('admin_token');
+  expect(await page.evaluate(() => document.cookie)).not.toContain('admin_token');
 
   await page.goto('/admin/login', { waitUntil: 'domcontentloaded' });
   await expect(page.getByPlaceholder('请输入密码')).toHaveValue('');

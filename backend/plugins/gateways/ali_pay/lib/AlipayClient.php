@@ -367,7 +367,12 @@ class AlipayClient
     public function verifyNotify(array $params): bool
     {
         $sign = (string) ($params['sign'] ?? '');
-        $signType = $params['sign_type'] ?? 'RSA2';
+        // 支付宝通知协议只允许明确声明 RSA2。缺失或未知值必须 fail-closed，
+        // 不能让请求方选择 SHA1 等较弱算法。
+        $signType = $params['sign_type'] ?? null;
+        if (! is_string($signType) || $signType !== 'RSA2') {
+            return false;
+        }
 
         unset($params['sign'], $params['sign_type']);
         ksort($params);
@@ -390,9 +395,12 @@ class AlipayClient
             return false;
         }
 
-        $algorithm = $signType === 'RSA2' ? OPENSSL_ALGO_SHA256 : OPENSSL_ALGO_SHA1;
+        $decodedSignature = base64_decode($sign, true);
+        if ($decodedSignature === false) {
+            return false;
+        }
 
-        return openssl_verify($stringToSign, base64_decode($sign), $publicKeyResource, $algorithm) === 1;
+        return openssl_verify($stringToSign, $decodedSignature, $publicKeyResource, OPENSSL_ALGO_SHA256) === 1;
     }
 
     /**

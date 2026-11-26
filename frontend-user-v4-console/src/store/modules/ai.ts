@@ -3,7 +3,7 @@ import { useAiChat } from '@turaidc/shared/runtime';
 import { defineStore } from 'pinia';
 
 import aiClient from '@/api/ai';
-import { getClientToken } from '@/app/runtime/session';
+import { ensureClientSession, getClientSessionIdentity } from '@/app/runtime/session';
 
 /** 浮窗形态：drawer=页面右下角浮窗，page=独立完整页。两者共用同一份会话状态。 */
 export type AiPanelMode = 'drawer' | 'page';
@@ -28,7 +28,7 @@ const getChatStore = (): AiChatStore => {
 /** bootstrap 失败后允许下次挂载重试，所以不能把重试开关写进 state */
 let readyPromise: Promise<void> | null = null;
 
-/** 首次初始化用的 token：退出登录是软跳转（不刷新页面），换账号要靠它识别 */
+/** 非认证凭据的 CSRF 会话标识用于识别换号，避免复用上一位用户的消息。 */
 let activeToken: string | null = null;
 
 export const useAiStore = defineStore('ai', {
@@ -61,11 +61,12 @@ export const useAiStore = defineStore('ai', {
     /**
      * 首次挂载按需初始化。
      *
-     * 游客页（登录 / 注册 / 找回密码）没有 client_token，直接跳过：既避免必然失败的 401，
+     * 游客页（登录 / 注册 / 找回密码）没有浏览器会话，直接跳过：既避免必然失败的 401，
      * 也避免在未登录状态下消耗后端配额。
      */
     async ensureReady(): Promise<void> {
-      const token = getClientToken();
+      await ensureClientSession();
+      const token = getClientSessionIdentity();
       if (!token) {
         // 已登出或游客页：清掉内存里的上一份会话。消息只存在内存中，
         // 不会因为 401 被后端打回，必须在这里主动清，否则登录页还挂着别人的对话。

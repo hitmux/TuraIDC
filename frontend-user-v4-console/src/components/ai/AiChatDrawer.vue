@@ -145,7 +145,7 @@ import { AddIcon, CloseIcon, FullscreenIcon, SendIcon, StopCircleIcon } from 'td
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import { getClientToken } from '@/app/runtime/session';
+import { isClientLoggedIn } from '@/app/runtime/session';
 import AiPermissionSwitch from '@/components/ai/AiPermissionSwitch.vue';
 import AiRobotAvatar from '@/components/ai/AiRobotAvatar.vue';
 import { useDeviceLayout } from '@/composables/useDeviceLayout';
@@ -164,7 +164,7 @@ const store = useAiStore();
 const { isMobile, isWide, isDesktop } = useDeviceLayout();
 
 // 未登录（或刚退出）时不挂抽屉：bootstrap 的 enabled 是上一个账号留下的，不能作为依据
-const hasSession = Boolean(getClientToken());
+const hasSession = Boolean(isClientLoggedIn());
 
 /**
  * 尺寸基线由项目全局样式决定（src/style/reset.less 里 button 最小 32×32、≤768px 40×40；

@@ -41,6 +41,8 @@ final class AiConversationPruner
         $purgeable = AiConversation::query()
             ->where('status', AiConversation::STATUS_DELETED)
             ->where('updated_at', '<', $purgeCutoff)
+            ->whereDoesntHave('invocations', static fn (Builder $query) => $query
+                ->whereIn('status', [AiToolInvocation::STATUS_PROCESSING, AiToolInvocation::STATUS_UNKNOWN]))
             ->pluck('id')
             ->map(static fn ($id): int => (int) $id)
             ->all();
@@ -59,20 +61,31 @@ final class AiConversationPruner
             'updated_at' => now(),
         ]);
 
+        $purged = 0;
         foreach (array_chunk($purgeable, 200) as $ids) {
-            DB::transaction(static function () use ($ids): void {
+            $purged += DB::transaction(static function () use ($ids): int {
+                // 锁住本批调用后复查，避免候选计算后新出现的未决状态被物理清理。
+                $blocked = AiToolInvocation::query()->whereIn('conversation_id', $ids)->lockForUpdate()
+                    ->get(['conversation_id', 'status'])
+                    ->whereIn('status', [AiToolInvocation::STATUS_PROCESSING, AiToolInvocation::STATUS_UNKNOWN])
+                    ->pluck('conversation_id')->all();
+                $ids = array_values(array_diff($ids, $blocked));
+                if ($ids === []) {
+                    return 0;
+                }
                 // 先删子表再删会话：外键是 CASCADE，但显式删除让每张表的删除条数
                 // 可审计，也让「只删 AI 四张表」这条边界在代码里看得见。
                 AiToolInvocation::query()->whereIn('conversation_id', $ids)->delete();
                 AiMessage::query()->whereIn('conversation_id', $ids)->delete();
-                AiConversation::query()->whereIn('id', $ids)->delete();
+
+                return AiConversation::query()->whereIn('id', $ids)->delete();
             });
         }
 
         return [
             'retention_days' => $retentionDays,
             'archived' => (int) $archived,
-            'purged' => count($purgeable),
+            'purged' => $purged,
             'dry_run' => false,
         ];
     }
@@ -89,6 +102,8 @@ final class AiConversationPruner
     {
         return AiConversation::query()
             ->where('status', AiConversation::STATUS_ACTIVE)
+            ->whereDoesntHave('invocations', static fn (Builder $query) => $query
+                ->whereIn('status', [AiToolInvocation::STATUS_PROCESSING, AiToolInvocation::STATUS_UNKNOWN]))
             ->where(static function ($query) use ($softCutoff): void {
                 $query->where('last_message_at', '<', $softCutoff)
                     ->orWhere(static function ($inner) use ($softCutoff): void {
