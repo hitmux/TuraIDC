@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 const USER_INFO = {
   id: 1,
   name: 'e2e用户',
@@ -18,12 +20,9 @@ const USER_INFO = {
 async function mockClientApi(page: Page, options: { onChangePassword?: (body: unknown) => void } = {}) {
   const { onChangePassword } = options;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'profile-password-test-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown) =>

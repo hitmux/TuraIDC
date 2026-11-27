@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 账户策略（实名 / 手机 / 邮箱）在控制台的消费口径。
  *
@@ -48,12 +50,9 @@ async function mockClientApi(page: Page, options: MockOptions = {}): Promise<Moc
   };
   const includePolicyInInfo = options.includePolicyInInfo !== false;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'account-policy-e2e-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown, status = 200) =>

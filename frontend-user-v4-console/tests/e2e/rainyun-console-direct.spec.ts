@@ -3,14 +3,13 @@ import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 const officialUrl = 'https://fixture-vnc.raincs.cn/login?node=demo&data=abc%2Bdef%3D';
 
 async function mockConsole(page: Page, external: boolean) {
-  await page.addInitScript(() => {
-    localStorage.setItem('client_token', 'fixture-console-token');
-    localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
-  await page.route('**/api/v2/client/**', async (route) => {
+  await mockClientBrowserSession(page);
+  await page.route(clientApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) => route.fulfill({ json: { code: 0, data } });
     if (url.pathname.endsWith('/auth/info'))

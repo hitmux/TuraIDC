@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
 import type { ProductGroupV2Record } from '../../src/api/product';
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
 
 const secondGroupName = '云服务器';
 
@@ -101,12 +102,9 @@ async function clickGroupMenuItem(page: Page, groupName: string, item: string) {
 
 test.describe('商品描述同步上游', () => {
   test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'description-sync-test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
-    await page.route('**/api/v2/admin/**', async (route) => {
+    await page.route(adminApiExceptBrowserSession, async (route) => {
       const url = new URL(route.request().url());
       const respond = (data: unknown) =>
         route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

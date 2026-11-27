@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 const AGENT_GROUPS = [
   { id: 1, name: '金牌代理', code: 'gold', status: 1, sort_order: 0, remark: '', updated_at: '2026-08-20 10:00:00' },
   { id: 2, name: '银牌代理', code: 'silver', status: 1, sort_order: 1, remark: '', updated_at: '2026-08-20 10:00:00' },
@@ -38,12 +40,9 @@ const MATRIX_ROWS = [
 async function mockAdminApi(page: Page, options: { permissions?: string[]; onSave?: (body: unknown) => void } = {}) {
   const { permissions = ['*'], onSave } = options;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'agent-discounts-test-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown) =>

@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 「默认展示方式」对列表页初始形态的约束回归。
  *
@@ -12,9 +14,8 @@ import { expect, test } from '@playwright/test';
  */
 
 async function seedAdminSession(page: Page, viewModeDefault?: 'list' | 'card') {
+  await mockAdminBrowserSession(page);
   await page.addInitScript((defaultMode) => {
-    window.localStorage.setItem('admin_token', 'view-mode-default-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
     if (defaultMode) {
       window.localStorage.setItem('turaidc:admin-view-mode-default', defaultMode);
     }
@@ -22,7 +23,7 @@ async function seedAdminSession(page: Page, viewModeDefault?: 'list' | 'card') {
 }
 
 async function mockAdminApi(page: Page) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

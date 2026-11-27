@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 控制台「退款中心」。
  *
@@ -118,12 +120,9 @@ async function mockClientApi(page: Page, options: MockOptions = {}) {
     onSubmit,
   } = options;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'refunds-test-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown) =>

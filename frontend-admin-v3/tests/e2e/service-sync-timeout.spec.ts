@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端实例「同步信息」在慢上游下的回归。
  *
@@ -72,10 +74,7 @@ function moduleStatusOk(): StubResponse {
 }
 
 async function seedAdminSession(page: import('@playwright/test').Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'service-sync-timeout-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 async function mockConsoleApi(
@@ -83,7 +82,7 @@ async function mockConsoleApi(
   options: MockOptions,
   refreshCalls: { count: number },
 ) {
-  return page.route('**/api/v2/admin/**', async (route) => {
+  return page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname.replace(/^\/api/, '');
     const respond = (data: unknown) =>

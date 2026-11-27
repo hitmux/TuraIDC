@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 实例控制台「面板区域（魔方兼容 tab）」预热策略回归。
  *
@@ -45,10 +47,7 @@ function serviceDetail(): Record<string, unknown> {
  * @param preloadAll 缺省传 undefined，模拟后端不下发该字段（缺省按开启处理）。
  */
 async function mockConsoleApi(page: Page, preloadAll?: boolean, contentHtml?: string) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'area-preload-test-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
   const capabilities: Record<string, unknown> = {
     supported: true,
@@ -62,7 +61,7 @@ async function mockConsoleApi(page: Page, preloadAll?: boolean, contentHtml?: st
   };
   if (preloadAll !== undefined) capabilities.area_preload_all = preloadAll;
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

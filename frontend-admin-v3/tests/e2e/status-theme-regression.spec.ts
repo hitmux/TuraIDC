@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 // =====================================================================
 // 状态主题归一化回归测试（回应 PR #15 CodeRabbit 评审）
 //
@@ -41,15 +43,12 @@ async function mockAdminInfo(page: import('@playwright/test').Page) {
 
 /** 预置 admin 会话，避免路由守卫跳转登录页。 */
 async function seedAdminSession(page: import('@playwright/test').Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'status-theme-regression-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 /** 未被具体 mock 覆盖的 /api/v2/admin 请求统一回空数据，避免污染控制台。 */
 async function mockRemainingAdminApi(page: import('@playwright/test').Page) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data: {} }) });
   });
 }

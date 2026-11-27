@@ -4,6 +4,8 @@ import type { AiConversationDetail } from '@turaidc/shared/runtime';
 
 import type { AiAdminConversation } from '@/api/ai';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端「AI 会话审计」页的列表与详情抽屉回归。
  *
@@ -68,14 +70,11 @@ const DETAIL: AiConversationDetail = {
 };
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'ai-conversations-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 async function mockAdminApi(page: Page) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     const reply = (data: unknown) =>

@@ -1,6 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 开放接口配置页的数字开关回归。
  *
@@ -45,10 +47,7 @@ function configSwitch(page: Page, title: string): Locator {
 
 /** 预置 admin 会话并 mock 登录信息，避免路由守卫跳转登录页。 */
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'open-api-switch-test-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -56,7 +55,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('开关按接口返回的 1/0 渲染实际状态', async ({ page }) => {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
@@ -88,7 +87,7 @@ test('开关按接口返回的 1/0 渲染实际状态', async ({ page }) => {
 test('切换后保存提交数字且不被响应拽回关闭', async ({ page }) => {
   const captured: { body: Record<string, unknown> | null } = { body: null };
 
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

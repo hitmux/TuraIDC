@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 一级分组图标配置（管理端商品目录 → 管理一级分组）。
  *
@@ -93,15 +95,12 @@ function productTypes(): MockProductType[] {
 }
 
 async function mockAdminApi(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'product-group-icon-test-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
   const types = productTypes();
   const updatePayloads: Array<Record<string, unknown>> = [];
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const request = route.request();
     const url = new URL(request.url());
     const respond = (data: unknown) =>
