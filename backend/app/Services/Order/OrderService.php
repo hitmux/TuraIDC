@@ -289,6 +289,17 @@ class OrderService
         throw_if(abs($requestedAmount - $payableAmount) > 0.00001, new BusinessException('当前仅支持按账单应付金额全额入账'));
 
         DB::transaction(function () use ($order, $invoice, $paidAt, $paidAmount, $payableAmount, $paymentGateway, $tradeNo, $remark, $context) {
+            $invoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
+            $order = Order::query()->lockForUpdate()->findOrFail($order->id);
+            throw_if((int) $order->status !== OrderStatus::PENDING, new BusinessException('仅待付款订单支持手动设为已支付'));
+            throw_if(
+                ! in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
+                new BusinessException('当前账单状态不支持手动设为已支付')
+            );
+            $currentPayableAmount = round((float) $invoice->amount - (float) ($invoice->paid_amount ?? 0), 2);
+            throw_if($currentPayableAmount <= 0 || abs($payableAmount - $currentPayableAmount) > 0.00001, new BusinessException('账单应付金额已变化，请刷新后重新操作'));
+            $paidAmount = $invoice->amount;
+
             Payment::query()
                 ->where('invoice_id', $invoice->id)
                 ->where('status', PaymentStatus::PENDING)
@@ -407,7 +418,20 @@ class OrderService
         $remark = trim((string) ($payload['remark'] ?? ''));
 
         DB::transaction(function () use ($order, $invoice, $manualSuccessPayments) {
-            $payments = $manualSuccessPayments->get();
+            $invoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
+            $order = Order::query()->lockForUpdate()->findOrFail($order->id);
+            throw_if((int) $order->status !== OrderStatus::PAID, new BusinessException('仅已付款订单支持恢复为未支付'));
+            throw_if((int) ($order->service_id ?? 0) > 0, new BusinessException('订单已进入服务流程，不支持恢复为未支付'));
+            throw_if(
+                Payment::query()
+                    ->where(fn ($query) => $query->where('order_id', $order->id)->orWhere('invoice_id', $invoice->id))
+                    ->where('status', PaymentStatus::SUCCESS)
+                    ->whereGatewayKeyIn(PaymentGatewayCode::thirdPartyGateways())
+                    ->exists(),
+                new BusinessException('存在真实支付记录，不能直接恢复为未支付')
+            );
+            $payments = $manualSuccessPayments->lockForUpdate()->get();
+            throw_if($payments->isEmpty(), new BusinessException('仅支持回退后台手动设为已支付的订单'));
             $manualSuccessPayments->update([
                 'status' => PaymentStatus::FAILED,
                 'paid_at' => null,

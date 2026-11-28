@@ -1,243 +1,334 @@
-const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'scroll', 'focus']
-const ACTIVITY_TOUCH_INTERVAL_MS = 1000
+const ACTIVITY_EVENTS = ["pointerdown", "keydown", "scroll", "focus"];
+const ACTIVITY_TOUCH_INTERVAL_MS = 1000;
+
+export interface BrowserSessionState {
+  authenticated: boolean;
+  csrf_token: string | null;
+}
 
 export interface SessionDriverOptions {
-  tokenKey: string
-  lastActiveKey: string
-  idleTimeoutMs?: number
-  /**
-   * Cookie 作用域。设置后会话信息写入 Cookie 而非 localStorage，
-   * 以便在同一主域的不同子域 / 端口间共享登录态。
-   * 例如生产环境传 `.coyjs.cn`，开发环境可留空（同主机不同端口的 Cookie 默认共享）。
-   */
-  cookieDomain?: string
+  /** 仅用于迁移并删除历史 JS 凭证，新的认证 Cookie 完全由服务端管理。 */
+  tokenKey: string;
+  lastActiveKey: string;
+  apiBaseURL: string;
+  role: "client" | "admin";
+  idleTimeoutMs?: number;
+  cookieDomain?: string;
+  demo?: boolean;
+  fetchImpl?: typeof fetch;
 }
 
 export interface SessionDriver {
-  getToken: () => string | null
-  setToken: (_token: string) => void
-  removeToken: () => void
-  isLoggedIn: () => boolean
-  isSessionExpired: () => boolean
-  touchSessionActivity: () => void
-  readStorageItem: (_key: string) => string
+  ensureSession: (_force?: boolean) => Promise<boolean>;
+  acceptSession: (_state: BrowserSessionState) => void;
+  logout: () => Promise<void>;
+  clearSession: () => void;
+  isLoggedIn: () => boolean;
+  isSessionExpired: () => boolean;
+  getSessionIdentity: () => string;
+  requestHeaders: (_method?: string) => Promise<Record<string, string>>;
+  touchSessionActivity: () => void;
 }
 
-// 与后端 sanctum 令牌有效期（expiration=1440 分钟）对齐：Cookie 长于令牌只会在
-// 过期后留下永远无效的登录态，不会有任何功能收益，反而扩大令牌泄露窗口。
-const COOKIE_MAX_AGE_SECONDS = 24 * 60 * 60
+function readStorageItem(key: string) {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+}
 
-function readCookie(name: string) {
-  if (typeof document === 'undefined') {
-    return ''
+/** 仅首次迁移读取历史 bearer，不为普通 API 请求提供凭据。 */
+function readLegacyToken(key: string) {
+  if (typeof document !== "undefined") {
+    const prefix = `${encodeURIComponent(key)}=`;
+    const cookie = document.cookie
+      .split("; ")
+      .find((part) => part.startsWith(prefix));
+    if (cookie) {
+      try {
+        return decodeURIComponent(cookie.slice(prefix.length));
+      } catch {
+        return "";
+      }
+    }
+  }
+  return readStorageItem(key);
+}
+
+function deleteLegacyCookie(name: string, cookieDomain?: string) {
+  if (typeof document === "undefined") return;
+  document.cookie = `${encodeURIComponent(name)}=; path=/; max-age=0; SameSite=Lax${cookieDomain ? `; domain=${cookieDomain}` : ""}`;
+}
+
+export function createSessionDriver(
+  options: SessionDriverOptions,
+): SessionDriver {
+  const idleTimeoutMs = Number(options.idleTimeoutMs || 3 * 60 * 60 * 1000);
+  const base = String(options.apiBaseURL || "").replace(/\/+$/, "");
+  const endpoint = `${base}/v2/${options.role}/auth/browser-session`;
+  const doFetch: typeof fetch =
+    options.fetchImpl ?? ((input, init) => fetch(input, init));
+  let authenticated = false;
+  let csrfToken = "";
+  let ready = Boolean(options.demo);
+  let pending: Promise<boolean> | null = null;
+  let generation = 0;
+  let memoryLastActiveAt = 0;
+
+  function lastActiveAt() {
+    return (
+      Number(
+        readStorageItem(options.lastActiveKey) ||
+          readLegacyToken(options.lastActiveKey),
+      ) || memoryLastActiveAt
+    );
   }
 
-  const prefix = `${encodeURIComponent(name)}=`
-  const segments = document.cookie ? document.cookie.split('; ') : []
-  for (const segment of segments) {
-    if (segment.startsWith(prefix)) {
-      return decodeURIComponent(segment.slice(prefix.length))
+  function activityExpired() {
+    const last = lastActiveAt();
+    return last > 0 && Date.now() - last >= idleTimeoutMs;
+  }
+
+  function removeStorage(key: string) {
+    try {
+      if (typeof window !== "undefined") window.localStorage.removeItem(key);
+    } catch {
+      /* Storage may be unavailable. */
     }
   }
 
-  return ''
-}
-
-function writeCookie(name: string, value: string, cookieDomain?: string) {
-  if (typeof document === 'undefined') {
-    return
-  }
-
-  const secure = typeof window !== 'undefined' && window.location.protocol === 'https:'
-  const parts = [
-    `${encodeURIComponent(name)}=${encodeURIComponent(value)}`,
-    'path=/',
-    `max-age=${COOKIE_MAX_AGE_SECONDS}`,
-    'SameSite=Lax',
-  ]
-  if (cookieDomain) {
-    parts.push(`domain=${cookieDomain}`)
-  }
-  if (secure) {
-    parts.push('Secure')
-  }
-
-  document.cookie = parts.join('; ')
-}
-
-function deleteCookie(name: string, cookieDomain?: string) {
-  if (typeof document === 'undefined') {
-    return
-  }
-
-  const parts = [
-    `${encodeURIComponent(name)}=`,
-    'path=/',
-    'max-age=0',
-    'SameSite=Lax',
-  ]
-  if (cookieDomain) {
-    parts.push(`domain=${cookieDomain}`)
-  }
-
-  document.cookie = parts.join('; ')
-}
-
-function readStorageItem(_key: string) {
-  if (typeof window === 'undefined') {
-    return ''
-  }
-
-  return window.localStorage.getItem(_key) || ''
-}
-
-export function createSessionDriver(options: SessionDriverOptions): SessionDriver {
-  const idleTimeoutMs = Number(options.idleTimeoutMs || 3 * 60 * 60 * 1000)
-  const cookieDomain = options.cookieDomain || undefined
-
-  function readSession(key: string) {
-    const fromCookie = readCookie(key)
-    if (fromCookie) {
-      return fromCookie
+  function clearLegacy() {
+    deleteLegacyCookie(options.tokenKey);
+    deleteLegacyCookie(options.lastActiveKey);
+    if (options.cookieDomain) {
+      deleteLegacyCookie(options.tokenKey, options.cookieDomain);
+      deleteLegacyCookie(options.lastActiveKey, options.cookieDomain);
     }
-    // 平滑迁移：历史登录态存于 localStorage，读到后回写 Cookie
-    const legacy = readStorageItem(key)
-    if (legacy) {
-      writeCookie(key, legacy, cookieDomain)
-      window.localStorage.removeItem(key)
-      return legacy
+    removeStorage(options.tokenKey);
+  }
+
+  function touchSessionActivity() {
+    if (!authenticated) return;
+    if (activityExpired()) {
+      void ensureSession(true);
+      return;
     }
-    return ''
-  }
-
-  function getLastActiveAt() {
-    const raw = readSession(options.lastActiveKey)
-    const timestamp = Number(raw)
-
-    return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : 0
-  }
-
-  function setLastActiveAt(timestamp = Date.now()) {
-    writeCookie(options.lastActiveKey, String(timestamp), cookieDomain)
-  }
-
-  function clearStoredToken() {
-    deleteCookie(options.tokenKey, cookieDomain)
-    deleteCookie(options.lastActiveKey, cookieDomain)
-    // 清理历史遗留的 localStorage 数据，避免新旧机制并存
-    if (typeof window !== 'undefined') {
-      window.localStorage.removeItem(options.tokenKey)
-      window.localStorage.removeItem(options.lastActiveKey)
+    memoryLastActiveAt = Date.now();
+    try {
+      if (typeof window !== "undefined")
+        window.localStorage.setItem(
+          options.lastActiveKey,
+          String(memoryLastActiveAt),
+        );
+    } catch {
+      /* Keep activity in memory. */
     }
   }
 
   function isSessionExpired() {
-    const storedToken = readSession(options.tokenKey)
-
-    if (!storedToken) {
-      return false
-    }
-
-    const lastActiveAt = getLastActiveAt()
-
-    if (!lastActiveAt) {
-      setLastActiveAt()
-      return false
-    }
-
-    return Date.now() - lastActiveAt >= idleTimeoutMs
+    return authenticated && activityExpired();
   }
 
-  function getToken() {
-    const storedToken = readSession(options.tokenKey)
-
-    if (!storedToken) {
-      return null
+  function acceptSession(state: BrowserSessionState, restored = false) {
+    generation++;
+    authenticated = state?.authenticated === true;
+    csrfToken = authenticated ? String(state.csrf_token || "") : "";
+    ready = true;
+    if (authenticated) {
+      const previousActivity = lastActiveAt();
+      clearLegacy();
+      if (restored && previousActivity) {
+        memoryLastActiveAt = previousActivity;
+        try { if (typeof window !== "undefined") window.localStorage.setItem(options.lastActiveKey, String(previousActivity)); } catch { /* Keep activity in memory. */ }
+      }
+      if (!restored || !lastActiveAt()) {
+        if (!restored) {
+          memoryLastActiveAt = 0;
+          removeStorage(options.lastActiveKey);
+        }
+        touchSessionActivity();
+      }
     }
-
-    if (isSessionExpired()) {
-      clearStoredToken()
-      return null
-    }
-
-    if (!getLastActiveAt()) {
-      setLastActiveAt()
-    }
-
-    return storedToken
   }
 
-  function setToken(token: string) {
-    if (!token || typeof token !== 'string') {
-      return
-    }
-
-    writeCookie(options.tokenKey, token, cookieDomain)
-    setLastActiveAt()
+  function clearSession() {
+    generation++;
+    authenticated = false;
+    csrfToken = "";
+    ready = true;
+    clearLegacy();
+    memoryLastActiveAt = 0;
+    removeStorage(options.lastActiveKey);
   }
 
-  function touchSessionActivity() {
-    if (!readSession(options.tokenKey)) {
-      return
+  async function loadSession(): Promise<BrowserSessionState> {
+    const response = await doFetch(endpoint, {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
+      headers: { Accept: "application/json", "X-Browser-Session": "v1" },
+    });
+    const body = await response.json();
+    if (!response.ok || body.code !== 0) throw new Error("无法恢复登录会话");
+    let state = body.data as BrowserSessionState;
+    if (!state.authenticated) {
+      const legacy = readLegacyToken(options.tokenKey);
+      if (legacy) {
+        const migrated = await doFetch(endpoint, {
+          method: "POST",
+          credentials: "include",
+          cache: "no-store",
+          headers: {
+            Accept: "application/json",
+            "X-Browser-Session": "v1",
+            Authorization: `Bearer ${legacy}`,
+          },
+        });
+        const result = await migrated.json();
+        if (!migrated.ok || result.code !== 0) {
+          // 另一标签页可能已旋转旧凭据；只重读 Cookie 状态，绝不重复提交业务动作。
+          const restored = await doFetch(endpoint, {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+            headers: { Accept: "application/json", "X-Browser-Session": "v1" },
+          });
+          const restoredBody = await restored.json();
+          if (
+            !restored.ok ||
+            restoredBody.code !== 0 ||
+            restoredBody.data?.authenticated !== true
+          ) {
+            throw new Error("无法迁移登录会话");
+          }
+          state = restoredBody.data as BrowserSessionState;
+        } else {
+          state = result.data as BrowserSessionState;
+        }
+      }
     }
-
-    if (isSessionExpired()) {
-      clearStoredToken()
-      return
-    }
-
-    setLastActiveAt()
+    return state;
   }
 
-  function removeToken() {
-    clearStoredToken()
+  async function revokeSession(state: BrowserSessionState) {
+    if (!state.authenticated) return;
+    const response = await doFetch(`${base}/v2/${options.role}/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: {
+        Accept: "application/json",
+        "X-Browser-Session": "v1",
+        "X-CSRF-TOKEN": String(state.csrf_token || ""),
+      },
+    });
+    const result = await response.json();
+    if (
+      (!response.ok || result.code !== 0) &&
+      response.status !== 401 &&
+      result.code !== 40100
+    ) {
+      throw new Error("退出失败，请重试");
+    }
   }
 
-  function isLoggedIn() {
-    return !!getToken()
+  async function logout() {
+    if (!options.demo) {
+      if (pending) await pending;
+      // The server determines whether the HttpOnly session still exists, even after local idle expiry.
+      const state = await loadSession();
+      await revokeSession(state);
+    }
+    clearSession();
+  }
+
+  async function ensureSession(force = false): Promise<boolean> {
+    if (pending) return pending;
+    if (ready && !force && !activityExpired()) return authenticated;
+    if (options.demo) return authenticated;
+    const startedGeneration = generation;
+    pending = (async () => {
+      try {
+        const state = await loadSession();
+        if (generation !== startedGeneration) return authenticated;
+        if (state.authenticated && activityExpired()) {
+          await revokeSession(state);
+          if (generation === startedGeneration) clearSession();
+        } else if (generation === startedGeneration) acceptSession(state, true);
+      } catch {
+        // 网络故障时保留现有会话与待迁移凭证，后续请求可重新恢复。
+      } finally {
+        pending = null;
+      }
+      return authenticated && !activityExpired();
+    })();
+    return pending;
+  }
+
+  async function requestHeaders(
+    method = "GET",
+  ): Promise<Record<string, string>> {
+    await ensureSession();
+    if (activityExpired()) throw new Error("登录会话已过期");
+    const headers: Record<string, string> = { "X-Browser-Session": "v1" };
+    if (
+      !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()) &&
+      csrfToken
+    ) {
+      headers["X-CSRF-TOKEN"] = csrfToken;
+    }
+    return headers;
   }
 
   return {
-    getToken,
-    setToken,
-    removeToken,
-    isLoggedIn,
+    ensureSession,
+    acceptSession,
+    logout,
+    clearSession,
+    isLoggedIn: () => authenticated && !activityExpired(),
     isSessionExpired,
+    getSessionIdentity: () => csrfToken,
+    requestHeaders,
     touchSessionActivity,
-    readStorageItem,
-  }
+  };
 }
 
-const initializedTrackers = new Set<string>()
-const pendingTouchTimers = new Map<string, number>()
+const initializedTrackers = new Set<string>();
+const pendingTouchTimers = new Map<string, number>();
 
 export function initSessionActivityTracking(key: string, touch: () => void) {
-  if (initializedTrackers.has(key) || typeof window === 'undefined' || typeof document === 'undefined') {
-    return
+  if (
+    initializedTrackers.has(key) ||
+    typeof window === "undefined" ||
+    typeof document === "undefined"
+  ) {
+    return;
   }
 
   const scheduleTouch = () => {
     if (pendingTouchTimers.has(key)) {
-      return
+      return;
     }
 
     const timer = window.setTimeout(() => {
-      pendingTouchTimers.delete(key)
-      touch()
-    }, ACTIVITY_TOUCH_INTERVAL_MS)
+      pendingTouchTimers.delete(key);
+      touch();
+    }, ACTIVITY_TOUCH_INTERVAL_MS);
 
-    pendingTouchTimers.set(key, timer)
-  }
+    pendingTouchTimers.set(key, timer);
+  };
 
   ACTIVITY_EVENTS.forEach((eventName) => {
-    window.addEventListener(eventName, scheduleTouch, { passive: true })
-  })
+    window.addEventListener(eventName, scheduleTouch, { passive: true });
+  });
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      scheduleTouch()
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      scheduleTouch();
     }
-  })
+  });
 
-  initializedTrackers.add(key)
+  initializedTrackers.add(key);
 }

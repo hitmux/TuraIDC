@@ -14,7 +14,7 @@
 import { computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 
-import { getClientToken } from '@/app/runtime/session';
+import { isClientLoggedIn } from '@/app/runtime/session';
 import AiRobotAvatar from '@/components/ai/AiRobotAvatar.vue';
 import { useAiStore } from '@/store/modules/ai';
 
@@ -32,7 +32,7 @@ const store = useAiStore();
  * 4. 已在独立页 —— 页面本身就是完整对话区，再叠浮球会挡住输入框。
  */
 const visible = computed(
-  () => Boolean(getClientToken()) && store.enabled && !store.open && route.name !== AI_PAGE_ROUTE,
+  () => Boolean(isClientLoggedIn()) && store.enabled && !store.open && route.name !== AI_PAGE_ROUTE,
 );
 
 onMounted(() => {

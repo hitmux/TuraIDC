@@ -44,6 +44,31 @@ final class AlipayQueryResponseSignatureTest extends TestCase
         $this->assertSame($integerResponse, $integerResult['raw']);
     }
 
+    public function test_notify_requires_explicit_rsa2_sign_type(): void
+    {
+        [$privateKey, $publicKey] = $this->keyPair();
+        $params = ['app_id' => '2021000000000000', 'out_trade_no' => 'ORDER-1', 'trade_status' => 'TRADE_SUCCESS'];
+        $signature = $this->signNotify($params, $privateKey, OPENSSL_ALGO_SHA256);
+        $client = $this->client($privateKey, $publicKey);
+
+        $this->assertTrue($client->verifyNotify($params + ['sign_type' => 'RSA2', 'sign' => $signature]));
+        $this->assertFalse($client->verifyNotify($params + ['sign' => $signature]));
+        $this->assertFalse($client->verifyNotify($params + ['sign_type' => 'RSA', 'sign' => $signature]));
+    }
+
+    public function test_notify_rejects_sha1_and_malformed_base64_signatures(): void
+    {
+        [$privateKey, $publicKey] = $this->keyPair();
+        $params = ['app_id' => '2021000000000000', 'out_trade_no' => 'ORDER-1', 'trade_status' => 'TRADE_SUCCESS'];
+        $client = $this->client($privateKey, $publicKey);
+
+        $this->assertFalse($client->verifyNotify($params + [
+            'sign_type' => 'RSA2',
+            'sign' => $this->signNotify($params, $privateKey, OPENSSL_ALGO_SHA1),
+        ]));
+        $this->assertFalse($client->verifyNotify($params + ['sign_type' => 'RSA2', 'sign' => '%%%invalid%%%']));
+    }
+
     public function test_gbk_query_uses_raw_signature_bytes_and_decodes_the_verified_node(): void
     {
         [$privateKey, $publicKey] = $this->keyPair();
@@ -250,6 +275,16 @@ final class AlipayQueryResponseSignatureTest extends TestCase
         openssl_sign($segment, $signature, $privateKey, OPENSSL_ALGO_SHA256);
 
         return '{"alipay_trade_query_response":'.$segment.',"sign":"'.base64_encode($signature).'"}';
+    }
+
+    private function signNotify(array $params, string $privateKey, int $algorithm): string
+    {
+        ksort($params);
+        $stringToSign = urldecode(http_build_query($params));
+        $signature = '';
+        openssl_sign($stringToSign, $signature, $privateKey, $algorithm);
+
+        return base64_encode($signature);
     }
 
     /** @return array{0: string, 1: string} */

@@ -24,6 +24,7 @@ class DatabaseStatusServiceTest extends TestCase
 
     public function test_automatic_optimization_skips_tables_without_material_fragmentation(): void
     {
+        $this->mockDatabaseConnectionCleanup();
         $engineering = Mockery::mock(DatabaseEngineeringService::class);
         $operationLogs = Mockery::mock(OperationLogService::class);
 
@@ -56,6 +57,7 @@ class DatabaseStatusServiceTest extends TestCase
 
     public function test_manual_optimization_keeps_the_explicit_table_selection(): void
     {
+        $this->mockDatabaseConnectionCleanup();
         $engineering = Mockery::mock(DatabaseEngineeringService::class);
         $operationLogs = Mockery::mock(OperationLogService::class);
 
@@ -85,6 +87,7 @@ class DatabaseStatusServiceTest extends TestCase
 
     public function test_status_reports_candidates_estimated_reclaimable_space_and_cooldown(): void
     {
+        $this->mockDatabaseConnectionCleanup();
         Cache::put('system:database:optimize:last_completed_at', now()->timestamp, 30 * 60);
 
         $engineering = Mockery::mock(DatabaseEngineeringService::class);
@@ -115,6 +118,13 @@ class DatabaseStatusServiceTest extends TestCase
         $this->assertSame(12.0, $result['optimization']['candidates'][0]['reclaimable_mb']);
         $this->assertGreaterThan(0, $result['optimization']['cooldown_remaining_seconds']);
         $this->assertNotNull($result['optimization']['last_optimized_at']);
+    }
+
+    private function mockDatabaseConnectionCleanup(): void
+    {
+        // 保留框架 teardown 断开已解析连接的能力，不能把真实连接留在 mock 后面。
+        $connections = DB::getConnections();
+        DB::shouldReceive('getConnections')->andReturn($connections);
     }
 
     public function test_automatic_optimization_respects_the_cooldown_window(): void

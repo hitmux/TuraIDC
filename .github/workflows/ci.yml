@@ -69,13 +69,16 @@ jobs:
       - name: Validate composer.json
         run: composer validate --strict --no-check-publish
 
+      - name: Verify locked Composer archive integrity
+        run: php scripts/check_composer_lock.php
+
       - name: Cache Composer dependencies
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: backend/vendor
-          key: composer-${{ runner.os }}-${{ hashFiles('backend/composer.lock') }}
+          path: ~/.cache/composer/files
+          key: composer-archives-${{ runner.os }}-${{ hashFiles('backend/composer.lock') }}
           restore-keys: |
-            composer-${{ runner.os }}-
+            composer-archives-${{ runner.os }}-
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist --no-progress --no-scripts
@@ -148,10 +151,10 @@ jobs:
       - name: Cache Composer dependencies
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: backend/vendor
-          key: composer-${{ runner.os }}-${{ hashFiles('backend/composer.lock') }}
+          path: ~/.cache/composer/files
+          key: composer-archives-${{ runner.os }}-${{ hashFiles('backend/composer.lock') }}
           restore-keys: |
-            composer-${{ runner.os }}-
+            composer-archives-${{ runner.os }}-
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist --no-progress --no-scripts

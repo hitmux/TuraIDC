@@ -9,7 +9,6 @@ use App\Services\Ticket\TicketDeliveryService;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
 use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use App\Support\ApiResponseBuilder;
-use App\Support\IpAllowlistMatcher;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -35,87 +34,27 @@ final class VerifyTicketUpstreamCallbackSignature
 
         $payload = $request->all();
 
-        // 3.8.0 起上游默认用 v2 签名（HMAC-SHA256 + timestamp + nonce），
-        // 3.7.6 及更早仍只有 legacy（id/token/rand_str 的 md5）。legacy 只有在
-        // 显式开关、来源白名单均满足时才进入兼容分支。
+        // v2 与 legacy_full 都校验完整载荷；旧 identity-only MD5 不再接收入站。
         $signatureVersion = strtolower(trim((string) ($payload['signature_version'] ?? '')));
-        if ($signatureVersion !== '' && $signatureVersion !== ZjmfSyncSignature::VERSION_V2 && $signatureVersion !== 'legacy') {
+        if ($signatureVersion !== '' && $signatureVersion !== ZjmfSyncSignature::VERSION_V2 && $signatureVersion !== ZjmfSyncSignature::VERSION_LEGACY_FULL && $signatureVersion !== 'legacy') {
             $this->recordLegacyFailure($isTicketReply, $request, 'unsupported_signature_version', '上游回调签名版本不受支持');
 
             return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
         }
 
-        if (ZjmfSyncSignature::isV2($payload)) {
+        if (ZjmfSyncSignature::isV2($payload) || ZjmfSyncSignature::isLegacyFull($payload)) {
             return $this->verifySyncV2($request, $next, $isTicketReply);
         }
 
-        if (! (bool) config('zjmf_upstream.allow_inbound_legacy_sync_signatures', false)) {
-            $this->recordLegacyFailure($isTicketReply, $request, 'legacy_signature_disabled', '上游回调 legacy 签名兼容已关闭');
-            Log::warning('上游回调 legacy 签名已拒绝', [
-                'callback_path' => $request->path(),
-                'reason' => 'legacy_signature_disabled',
-            ]);
+        // 旧版 identity-only MD5 只覆盖 id/token/rand_str，不能绑定业务载荷。
+        // 即使历史兼容开关开启，也必须升级到 legacy_full 完整载荷 HMAC。
+        if ($signatureVersion === 'legacy' || $signatureVersion === '') {
+            $this->recordLegacyFailure($isTicketReply, $request, 'legacy_signature_unsupported', '上游回调旧版签名未绑定完整业务载荷');
 
             return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
         }
 
-        $legacyAllowedIps = $this->legacyAllowedIps();
-        if ($legacyAllowedIps === [] || ! IpAllowlistMatcher::matchesAny((string) $request->ip(), $legacyAllowedIps)) {
-            $this->recordLegacyFailure($isTicketReply, $request, 'legacy_source_not_allowed', '上游回调 legacy 来源不在白名单');
-            Log::warning('上游回调 legacy 来源被拒绝', [
-                'callback_path' => $request->path(),
-                'reason' => 'legacy_source_not_allowed',
-            ]);
-
-            return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
-        }
-
-        $id = (int) ($payload['id'] ?? 0);
-        $rand = trim((string) ($payload['rand_str'] ?? ''));
-        $signature = strtoupper(trim((string) ($payload['signature'] ?? '')));
-        if ($id <= 0 || $rand === '' || $signature === '') {
-            $this->recordLegacyFailure($isTicketReply, $request, 'missing_legacy_signature_fields', '上游回调缺少 legacy 签名字段');
-            Log::warning('上游回调参数缺失', [
-                'callback_path' => $request->path(),
-                'service_id' => $id > 0 ? $id : null,
-                'reason' => 'missing_legacy_signature_fields',
-            ]);
-
-            return response()->json(['status' => 400, 'msg' => '签名错误'], 200);
-        }
-
-        try {
-            $service = Service::query()->find($id);
-            $token = $this->legacyToken($service);
-        } catch (\Throwable $exception) {
-            Log::warning('上游回调 token 生成失败', ['service_id' => $id, 'message' => $exception->getMessage()]);
-
-            return response()->json(['status' => 400, 'msg' => '签名错误'], 200);
-        }
-
-        if ($token === '') {
-            $this->recordLegacyFailure($isTicketReply, $request, 'legacy_token_missing', '上游回调 token 未配置或服务不存在');
-            Log::warning('上游回调 token 为空', [
-                'callback_path' => $request->path(),
-                'service_id' => $id,
-                'reason' => 'legacy_token_missing',
-            ]);
-
-            return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
-        }
-
-        if (! ZjmfSyncSignature::verifyLegacy($id, $token, $rand, $signature)) {
-            $this->recordLegacyFailure($isTicketReply, $request, 'legacy_signature_mismatch', '上游回调 legacy 签名验证失败');
-            Log::warning('上游回调签名验证失败', [
-                'callback_path' => $request->path(),
-                'service_id' => $id,
-                'reason' => 'legacy_signature_mismatch',
-            ]);
-
-            return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
-        }
-
-        return $next($request);
+        return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
     }
 
     /**
@@ -125,6 +64,13 @@ final class VerifyTicketUpstreamCallbackSignature
     private function verifySyncV2(Request $request, Closure $next, bool $isTicketReply): Response
     {
         $payload = $request->all();
+        if ($isTicketReply
+            && trim((string) ($payload['event_id'] ?? '')) === ''
+            && trim((string) ($payload['rid'] ?? '')) === '') {
+            $this->recordLegacyFailure($isTicketReply, $request, 'missing_event_id', '上游工单回调缺少稳定事件标识');
+
+            return response()->json(['status' => 400, 'msg' => '缺少上游工单事件标识 event_id 或 rid'], 200);
+        }
         $id = (int) ($payload['id'] ?? 0);
 
         if ($id <= 0) {
@@ -165,7 +111,10 @@ final class VerifyTicketUpstreamCallbackSignature
             return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
         }
 
-        if (! ZjmfSyncSignature::verifyV2($payload, $token)) {
+        $valid = ZjmfSyncSignature::isLegacyFull($payload)
+            ? ZjmfSyncSignature::verifyLegacyFull($payload, $token)
+            : ZjmfSyncSignature::verifyV2($payload, $token);
+        if (! $valid) {
             $this->recordLegacyFailure($isTicketReply, $request, 'v2_signature_mismatch', '上游回调 v2 签名验证失败');
             Log::warning('上游回调 v2 签名验证失败', [
                 'callback_path' => $request->path(),
@@ -177,7 +126,12 @@ final class VerifyTicketUpstreamCallbackSignature
         }
 
         // nonce 与工单回复在同一数据库事务内消费；失败回滚后允许重试。
-        $request->attributes->set('upstream_signature_version', ZjmfSyncSignature::VERSION_V2);
+        $request->attributes->set(
+            'upstream_signature_version',
+            ZjmfSyncSignature::isLegacyFull($payload)
+                ? ZjmfSyncSignature::VERSION_LEGACY_FULL
+                : ZjmfSyncSignature::VERSION_V2
+        );
 
         return $next($request);
     }
@@ -242,18 +196,5 @@ final class VerifyTicketUpstreamCallbackSignature
         }
 
         return TicketUpstreamCallbackToken::forServiceId((int) $service->id);
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function legacyAllowedIps(): array
-    {
-        $raw = trim((string) config('zjmf_upstream.inbound_legacy_sync_allowed_ips', ''));
-
-        return array_values(array_filter(
-            array_map('trim', preg_split('/[\\s,]+/', $raw) ?: []),
-            static fn (string $entry): bool => $entry !== ''
-        ));
     }
 }

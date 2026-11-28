@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use TuraIDC\Plugins\Addons\AiAssistant\Console\AiDoctorCommand;
 use TuraIDC\Plugins\Addons\AiAssistant\Console\AiPruneConversationsCommand;
+use TuraIDC\Plugins\Addons\AiAssistant\Console\AiReconcileInvocationsCommand;
 
 /**
  * AI 助手插件的唯一注册入口。
@@ -15,7 +16,7 @@ use TuraIDC\Plugins\Addons\AiAssistant\Console\AiPruneConversationsCommand;
  * 只做三件事，全部落在插件自己的边界内：
  * 1. 把 config/ai.php 合并进 `ai_gateway` 配置键（沿用拆分前的键名，站长 .env 里的
  *    AI_GATEWAY_* 与既有文档继续有效）；
- * 2. 注册 AI 自己的两个运维命令；
+ * 2. 注册 AI 自己的运维命令；
  * 3. 注册 /api/v2/{client,admin}/ai/* 路由，中间件与拆分前逐条一致。
  *
  * 不注册全局中间件、不注册调度、不改核心路由文件。
@@ -30,11 +31,12 @@ class AiAssistantServiceProvider extends ServiceProvider
     public function boot(): void
     {
         // 只在控制台注册命令：Artisan::starting() 会解析 console kernel，
-        // 在 HTTP 请求里没必要为两个运维命令多拉一次内核。
+        // 在 HTTP 请求里没必要为运维命令多拉一次内核。
         if ($this->app->runningInConsole()) {
             $this->commands([
                 AiDoctorCommand::class,
                 AiPruneConversationsCommand::class,
+                AiReconcileInvocationsCommand::class,
             ]);
         }
 

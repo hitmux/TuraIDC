@@ -87,10 +87,8 @@ owner: backend-platform
 
 规范化载荷 = 去掉 `signature` 与 `token` 后，递归按键名 `SORT_STRING` 排序、`null` 归一成空串、标量统一转字符串，再用 `JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES` 编码。`timestamp` 容差 ±300 秒，`nonce` 必须是 32 位十六进制，且一次性。
 
-3.8.0 的接收端默认**拒绝 legacy**（除非它自己开了 `ALLOW_LEGACY_SYNC_SIGNATURES=1`），所以两边都按「v2 优先、被明确拒绝才回退 legacy」实现：
-
-- 出站 `App\Services\ZjmfUpstream\ZjmfDownstreamPushService`：先发 v2；下游回 `400 + 签名验证失败` 时用 legacy 重发一次
-- 入站 `App\Http\Middleware\VerifyTicketUpstreamCallbackSignature`：按请求声明的 `signature_version` 分支，v2 校验 timestamp/nonce/HMAC 并做 nonce 重放拦截，legacy 原样保留
+- 出站 `App\Services\ZjmfUpstream\ZjmfDownstreamPushService` 先发 v2。仅当 `ZJMF_ALLOW_OUTBOUND_LEGACY_SYNC_FALLBACK=true` 且下游明确拒绝签名时，才用旧版 MD5 重发一次。
+- 入站 `App\Http\Middleware\VerifyTicketUpstreamCallbackSignature` 在工单回复和主机状态同步入口接收 v2 和 `legacy_full`。两种协议都校验完整载荷 HMAC、时间戳与 nonce。原版 v2 工单回调可用 `rid` 标识事件。3.7.6 的旧版 MD5 回调被拒绝，升级前需通过[版本升级检查](../../../guide/maintain/upgrade.md)。
 
 算法只写在 `App\Services\ZjmfUpstream\ZjmfSyncSignature` 一处，两侧共用，避免「发 v2、收 legacy」的口径漂移。
 

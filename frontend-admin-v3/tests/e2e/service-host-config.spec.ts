@@ -1,6 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端「实例改配」入口与对话框回归。
  *
@@ -21,10 +23,7 @@ const SERVICE_ID = 3885;
 const DETAIL_PATH = `/v2/admin/users/${USER_ID}/services/${SERVICE_ID}`;
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'host-config-test-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 /**
@@ -32,7 +31,7 @@ async function seedAdminSession(page: Page) {
  * 请求带 `?_t=` 时间戳，匹配一律基于 pathname。
  */
 async function mockAdminConsoleApi(page: Page, detail: Record<string, unknown>) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const pathname = new URL(route.request().url()).pathname.replace(/^\/api/, '');
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

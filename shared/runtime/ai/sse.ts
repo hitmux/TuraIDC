@@ -3,7 +3,7 @@
  *
  * 为什么不复用各端 axios：三端拦截器都强制 `{code:0,data}` 信封、带 10~18s 超时、
  * 失败还会整请求重放，套在 text/event-stream 上必挂。原生 EventSource 又不能自定义
- * Authorization 头（token 存在 cookie 里），所以只能自己读流。
+ * 自定义 CSRF 请求头，因此使用 fetch 读取流。
  */
 
 export interface SseEvent {

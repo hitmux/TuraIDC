@@ -3,18 +3,42 @@ import { expect, test, type Page } from "@playwright/test";
 async function mockWebsiteApi(page: Page) {
   const authorizationHeaders: string[] = [];
   const profileRequests: string[] = [];
+  let authenticated = false;
 
-  await page.route("**/api/**", async (route) => {
+  await page.route("**/api/v2/**", async (route) => {
     const request = route.request();
     const authorization = request.headers().authorization || "";
     const isProfile = new URL(request.url()).pathname.endsWith("/auth/info");
+    const isSession = new URL(request.url()).pathname.endsWith(
+      "/auth/browser-session",
+    );
+    if (isSession && request.method() === "POST") {
+      expect(authorization).toBe(`Bearer ${sessionToken}`);
+      authenticated = true;
+      await page
+        .context()
+        .addCookies([
+          {
+            name: "tura_client_session",
+            value: "http-only-fixture",
+            url: "http://127.0.0.1:8000",
+            httpOnly: true,
+            sameSite: "Lax",
+          },
+        ]);
+    }
+    if (!isSession) expect(authorization).toBe("");
     authorizationHeaders.push(authorization);
     if (isProfile) profileRequests.push(authorization);
 
     await route.fulfill({
       json: {
         code: 0,
-        data: isProfile ? { nickname: "正常会话" } : { list: [], total: 0 },
+        data: isSession
+          ? { authenticated, csrf_token: authenticated ? "fixture-csrf" : null }
+          : isProfile
+            ? { nickname: "正常会话" }
+            : { list: [], total: 0 },
       },
     });
   });
@@ -47,21 +71,33 @@ for (const query of [
 
     await expect(page).toHaveURL(`/about?${preservedQuery}`);
     await expect(page.locator(".header-user-name")).toHaveText("正常会话");
-    expect(profileRequests).toEqual([`Bearer ${sessionToken}`]);
+    expect(profileRequests).toEqual([""]);
     expect(
       authorizationHeaders.every(
         (value) => !value || value === `Bearer ${sessionToken}`,
       ),
     ).toBe(true);
+    expect(
+      await page.evaluate(() => localStorage.getItem("client_token")),
+    ).toBeNull();
+    expect(await page.evaluate(() => document.cookie)).not.toContain(
+      sessionToken,
+    );
     expect(await context.cookies()).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ name: "client_token", value: sessionToken }),
+        expect.objectContaining({
+          name: "tura_client_session",
+          httpOnly: true,
+        }),
       ]),
     );
   });
 }
 
-test("兼容原有存储会话并继续用它请求用户资料", async ({ page, context }) => {
+test("迁移原有存储会话并用HttpOnly Cookie请求用户资料", async ({
+  page,
+  context,
+}) => {
   const { profileRequests } = await mockWebsiteApi(page);
   await page.addInitScript(
     (token) => localStorage.setItem("client_token", token),
@@ -72,10 +108,16 @@ test("兼容原有存储会话并继续用它请求用户资料", async ({ page,
 
   await expect(page).toHaveURL(`/?${preservedQuery}`);
   await expect(page.locator(".header-user-name")).toHaveText("正常会话");
-  expect(profileRequests).toEqual([`Bearer ${sessionToken}`]);
+  expect(profileRequests).toEqual([""]);
+  expect(
+    await page.evaluate(() => localStorage.getItem("client_token")),
+  ).toBeNull();
+  expect(await page.evaluate(() => document.cookie)).not.toContain(
+    sessionToken,
+  );
   expect(await context.cookies()).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ name: "client_token", value: sessionToken }),
+      expect.objectContaining({ name: "tura_client_session", httpOnly: true }),
     ]),
   );
 });
@@ -93,6 +135,63 @@ test("匿名访问清理参数后仍以匿名身份加载页面", async ({ page,
   expect(
     await page.evaluate(() => localStorage.getItem("client_token")),
   ).toBeNull();
+  expect(
+    (await context.cookies()).some((cookie) => cookie.name === "client_token"),
+  ).toBe(false);
+});
+
+test("退出请求失败保留登录，成功退出后刷新不会恢复", async ({
+  page,
+  context,
+}) => {
+  let authenticated = true;
+  let failLogout = true;
+  let logoutAttempts = 0;
+  await page.route("**/api/v2/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    expect(request.headers().authorization).toBeUndefined();
+    if (pathname.endsWith("/auth/browser-session")) {
+      return route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            authenticated,
+            csrf_token: authenticated ? "logout-csrf" : null,
+          },
+        },
+      });
+    }
+    if (pathname.endsWith("/auth/logout")) {
+      logoutAttempts++;
+      expect(request.headers()["x-csrf-token"]).toBe("logout-csrf");
+      if (failLogout) return route.abort("failed");
+      authenticated = false;
+    }
+    return route.fulfill({
+      json: {
+        code: 0,
+        data: pathname.endsWith("/auth/info")
+          ? { nickname: "退出测试用户" }
+          : { list: [], total: 0 },
+      },
+    });
+  });
+  await page.goto("/about");
+  await expect(page.locator(".header-user-name")).toHaveText("退出测试用户");
+  await page.locator(".header-user-trigger").click();
+  await page.locator(".user-menu-item.is-danger").click();
+  await expect(
+    page.getByText("退出失败，请重试", { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".header-user-name")).toHaveText("退出测试用户");
+  await page.reload();
+  await expect(page.locator(".header-user-name")).toHaveText("退出测试用户");
+  failLogout = false;
+  await page.locator(".header-user-trigger").click();
+  await page.locator(".user-menu-item.is-danger").click();
+  await expect(page.locator(".header-user-name")).toHaveCount(0);
+  expect(logoutAttempts).toBe(2);
   expect(
     (await context.cookies()).some((cookie) => cookie.name === "client_token"),
   ).toBe(false);

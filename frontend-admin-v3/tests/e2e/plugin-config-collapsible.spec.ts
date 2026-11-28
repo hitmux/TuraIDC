@@ -1,6 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 插件配置抽屉的「可折叠分组」与字段排版。
  *
@@ -94,12 +96,9 @@ function pluginRecord() {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'plugin-collapsible-test-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 服务控制台「快照/备份」与「ISO 挂载」两个面板。
  *
@@ -110,10 +112,7 @@ async function mockConsole(page: Page, options: MockOptions = {}): Promise<MockH
   const snapshotFlag = options.capabilities?.snapshot ?? true;
   const isoFlag = options.capabilities?.iso ?? true;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'snapshot-iso-e2e-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
   page.on('request', (request) => {
     if (request.method() === 'GET') return;
@@ -124,7 +123,7 @@ async function mockConsole(page: Page, options: MockOptions = {}): Promise<MockH
     }
   });
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

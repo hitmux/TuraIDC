@@ -46,10 +46,13 @@ use App\Http\Controllers\Admin\V2\TicketPreReplyController;
 use App\Http\Controllers\Admin\V2\UserController;
 use App\Http\Controllers\Admin\V2\UserServiceController;
 use App\Http\Controllers\Admin\V2\VerificationController;
+use App\Http\Controllers\BrowserSessionController;
 use App\Support\AdminPermissions;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,1,v2-admin-login');
+Route::get('/auth/browser-session', [BrowserSessionController::class, 'show'])->middleware('throttle:60,1,admin-browser-session');
+Route::post('/auth/browser-session', [BrowserSessionController::class, 'migrate'])->middleware(['auth:sanctum', 'ensure.admin', 'throttle:10,1,admin-browser-migrate']);
 
 Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::get('/auth/info', [AuthController::class, 'info']);

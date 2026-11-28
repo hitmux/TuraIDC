@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端「AI 设置」页的版式、生效值与提交回归。
  *
@@ -58,14 +60,11 @@ const EFFECTIVE_SETTINGS = {
 };
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'ai-settings-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 async function mockAdminApi(page: Page, state: { saved: unknown[]; tested: number }) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     const reply = (data: unknown, message = '操作成功') =>

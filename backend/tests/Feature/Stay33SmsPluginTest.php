@@ -16,15 +16,20 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Tests\TestCase;
 use TuraIDC\Plugins\Sms\Stay33\Lib\Stay33SmsClient;
 use TuraIDC\Plugins\Sms\Stay33\Stay33Plugin;
 
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 class Stay33SmsPluginTest extends TestCase
 {
     protected function setUp(): void
     {
         parent::setUp();
+        require_once __DIR__.'/../Fakes/OutboundEndpointDns.php';
         $this->cleanPluginTables();
     }
 

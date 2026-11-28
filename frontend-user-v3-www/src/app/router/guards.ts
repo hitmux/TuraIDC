@@ -1,5 +1,6 @@
 import { useAppStore } from "@/stores/app";
 import { applyRouteMeta } from "@/utils/pageMeta";
+import { ensureClientSession } from "@/app/runtime/session";
 
 const DEFAULT_PUBLIC_SITE_URL = "https://www.coyjs.cn";
 const DYNAMIC_IMPORT_RELOAD_KEY = "www-router-dynamic-import-reload";
@@ -7,7 +8,8 @@ const dynamicImportErrorPattern =
   /Failed to fetch dynamically imported module|Importing a module script failed/i;
 
 export function registerClientGuards(router) {
-  router.beforeEach((to) => {
+  router.beforeEach(async (to) => {
+    await ensureClientSession();
     if (!Object.prototype.hasOwnProperty.call(to.query, "_token")) {
       return true;
     }

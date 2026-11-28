@@ -7,7 +7,7 @@
  */
 import { createAiClient } from "@turaidc/shared/runtime";
 
-import { getClientToken } from "@/app/runtime/session";
+import { clientSessionHeaders } from "@/app/runtime/session";
 import { i18n } from "@/locales";
 
 // baseURL 与 src/app/http/request.ts 同一取值口径：环境变量决定，去掉尾斜杠
@@ -19,11 +19,11 @@ const apiBaseUrl = String(import.meta.env.VITE_API_BASE_URL || "")
  * 官网 AI 导购客户端。
  *
  * - prefix 用 shared 默认的 `/v2/client/ai`（官网是用户端渠道）；
- * - token 取 `client_token`，与控制台同源会话，未登录时为 null，后端按 401 拒绝；
+ * - HttpOnly Cookie 与 CSRF 策略和控制台一致；
  * - locale 写入 X-Locale，让后端业务提示与界面语言一致。
  */
 export const aiClient = createAiClient({
   baseURL: apiBaseUrl,
-  getToken: () => getClientToken(),
+  sessionHeaders: clientSessionHeaders,
   locale: () => i18n.global.locale.value,
 });

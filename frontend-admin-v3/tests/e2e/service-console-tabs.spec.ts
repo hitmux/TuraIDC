@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 服务实例控制台页签标题回归。
  *
@@ -24,10 +26,7 @@ const DETAIL_PATH = `/v2/admin/users/${USER_ID}/services/${SERVICE_ID}`;
 
 /** 预置 admin 会话，避免路由守卫跳转登录页。 */
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'service-console-tabs-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 /**
@@ -37,7 +36,7 @@ async function seedAdminSession(page: Page) {
  * 请求都带 `?_t=` 时间戳查询串，因此匹配必须基于 pathname，不能用整串 URL 做 `$` 锚定。
  */
 async function mockAdminConsoleApi(page: Page, detail: Record<string, unknown>, capabilities: unknown) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const pathname = new URL(route.request().url()).pathname.replace(/^\/api/, '');
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

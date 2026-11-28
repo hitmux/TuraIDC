@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端「切换上游绑定」后的补齐轮询回归。
  *
@@ -58,12 +60,9 @@ test('切换上游绑定后轮询本地详情直到上游数据回填', async ({
   const remoteStatusCalls = { count: 0 };
   const metaCalls = { count: 0 };
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'bind-poll-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname.replace(/^\/api/, '');
     const respond = (data: unknown) =>

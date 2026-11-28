@@ -1,15 +1,14 @@
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 test('用户详情中批准、拒绝与撤销 API 申请', async ({ page }) => {
   let status = 'pending';
   let version = 0;
   let reason = '供应商自动化对接';
   const decisions: { decision: string; version: number }[] = [];
-  await page.addInitScript(() => {
-    localStorage.setItem('admin_token', 'synthetic-api-review-token');
-    localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await mockAdminBrowserSession(page);
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const path = new URL(route.request().url()).pathname;
     let data: unknown = {};
     if (path.endsWith('/auth/info')) data = { admin: { id: 1, username: 'reviewer', permissions: ['*'] } };

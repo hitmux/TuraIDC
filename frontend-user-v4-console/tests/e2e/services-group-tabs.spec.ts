@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 控制台「服务实例」按一级分组切分。
  *
@@ -74,12 +76,9 @@ const SERVICES: Record<string, Array<Record<string, unknown>>> = {
 const listRequests: URLSearchParams[] = [];
 
 async function mockServicesApi(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'services-group-tabs-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

@@ -22,6 +22,9 @@ final class ZjmfSyncSignature
 {
     public const VERSION_V2 = '2';
 
+    /** 完整载荷 HMAC 兼容协议，供旧端升级期间使用。 */
+    public const VERSION_LEGACY_FULL = 'legacy_full';
+
     /** 3.8.0 校验的时间戳容差（秒） */
     public const TIMESTAMP_TOLERANCE = 300;
 
@@ -70,16 +73,42 @@ final class ZjmfSyncSignature
      */
     public static function signV2(array $params, string $token): array
     {
+        return self::signFullPayload($params, $token, self::VERSION_V2);
+    }
+
+    /**
+     * 生成覆盖完整业务载荷的兼容签名。
+     *
+     * @param  array<string, mixed>  $params
+     * @return array{signature: string, signature_version: string, timestamp: int, nonce: string, rand_str: string, event_id: string}
+     */
+    public static function signLegacyFull(array $params, string $token, ?string $eventId = null): array
+    {
+        return self::signFullPayload($params, $token, self::VERSION_LEGACY_FULL, $eventId);
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @return array{signature: string, signature_version: string, timestamp: int, nonce: string, rand_str: string, event_id: string}
+     */
+    private static function signFullPayload(array $params, string $token, string $version, ?string $eventId = null): array
+    {
         $token = trim($token);
         if ($token === '') {
             throw new BusinessException('回推凭据未配置，无法签名');
         }
 
+        $resolvedEventId = $eventId ?? trim((string) ($params['event_id'] ?? ''));
+        if ($resolvedEventId === '') {
+            $rid = trim((string) ($params['rid'] ?? ''));
+            $resolvedEventId = $rid !== '' ? 'rid:'.$rid : '';
+        }
         $meta = [
-            'signature_version' => self::VERSION_V2,
+            'signature_version' => $version,
             'timestamp' => time(),
             'nonce' => bin2hex(random_bytes(16)),
             'rand_str' => Str::lower(Str::random(6)),
+            'event_id' => $resolvedEventId !== '' ? $resolvedEventId : Str::uuid()->toString(),
         ];
 
         return array_merge($meta, [
@@ -139,9 +168,21 @@ final class ZjmfSyncSignature
      */
     public static function verifyV2(array $params, string $token): bool
     {
+        return self::verifyFullPayload($params, $token, self::VERSION_V2);
+    }
+
+    /** 校验完整载荷兼容签名，拒绝旧 identity-only legacy 签名。 */
+    public static function verifyLegacyFull(array $params, string $token): bool
+    {
+        return self::verifyFullPayload($params, $token, self::VERSION_LEGACY_FULL);
+    }
+
+    /** @param array<string, mixed> $params */
+    private static function verifyFullPayload(array $params, string $token, string $version): bool
+    {
         $token = trim($token);
         $signature = strtoupper(trim((string) ($params['signature'] ?? '')));
-        if ($token === '' || $signature === '') {
+        if ($token === '' || $signature === '' || trim((string) ($params['signature_version'] ?? '')) !== $version) {
             return false;
         }
 
@@ -152,6 +193,12 @@ final class ZjmfSyncSignature
         }
 
         if (preg_match('/^[a-f0-9]{32}$/', $nonce) !== 1) {
+            return false;
+        }
+
+        // 既有 v2 发送端允许省略 event_id；工单由 rid、主机由 nonce 保持幂等。
+        // 新的完整载荷兼容协议则显式要求稳定事件号。
+        if ($version === self::VERSION_LEGACY_FULL && trim((string) ($params['event_id'] ?? '')) === '') {
             return false;
         }
 
@@ -168,6 +215,12 @@ final class ZjmfSyncSignature
     public static function isV2(array $params): bool
     {
         return trim((string) ($params['signature_version'] ?? '')) === self::VERSION_V2;
+    }
+
+    /** @param array<string, mixed> $params */
+    public static function isLegacyFull(array $params): bool
+    {
+        return trim((string) ($params['signature_version'] ?? '')) === self::VERSION_LEGACY_FULL;
     }
 
     /**

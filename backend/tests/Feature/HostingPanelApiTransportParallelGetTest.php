@@ -78,4 +78,27 @@ class HostingPanelApiTransportParallelGetTest extends TestCase
         $this->assertSame(200, $result['202']['status_code']);
         $this->assertSame(202, $result['202']['response']['data']['id']);
     }
+
+    public function test_parallel_get_disables_proxy_for_public_ip_literal(): void
+    {
+        $requests = [];
+        Http::globalMiddleware(static function (callable $next) use (&$requests) {
+            return static function ($request, array $options) use ($next, &$requests) {
+                $requests[] = $options;
+
+                return $next($request, $options);
+            };
+        });
+        Http::preventStrayRequests()->fake([
+            'https://8.8.8.8/*' => Http::response(['status' => 200]),
+        ]);
+
+        $transport = new HostingPanelApiTransport;
+        $supplier = (new Supplier)->forceFill(['id' => 1, 'api_url' => 'https://8.8.8.8']);
+        $transport->parallelGet($supplier, [101 => ['uri' => '/v1/hosts/101']], 'test-jwt');
+
+        $this->assertCount(1, $requests);
+        $this->assertSame('', $requests[0]['proxy']);
+        $this->assertFalse($requests[0]['allow_redirects']);
+    }
 }

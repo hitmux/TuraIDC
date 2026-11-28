@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端列表页请求竞态防护回归。
  *
@@ -16,10 +18,7 @@ const OLD_EMAIL = 'race-old@example.test';
 const NEW_EMAIL = 'race-new@example.test';
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'list-request-race-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 test('用户列表：慢的旧响应不覆盖新筛选结果', async ({ page }, testInfo) => {
@@ -30,7 +29,7 @@ test('用户列表：慢的旧响应不覆盖新筛选结果', async ({ page }, 
   const releases: Array<() => void> = [];
   let userListCalls = 0;
 
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

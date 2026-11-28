@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端实例「同步信息」与电源状态解耦回归。
  *
@@ -49,7 +51,7 @@ function mockConsoleApi(
   moduleStatus: { status: number; body: Record<string, unknown> },
   refreshCalls: { count: number },
 ) {
-  return page.route('**/api/v2/admin/**', async (route) => {
+  return page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname.replace(/^\/api/, '');
     const respond = (data: unknown) =>
@@ -84,10 +86,7 @@ function mockConsoleApi(
 }
 
 async function seedAdminSession(page: import('@playwright/test').Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'service-sync-power-degraded-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 test('电源状态失败时仍刷新实例详情并提示部分成功', async ({ page }) => {

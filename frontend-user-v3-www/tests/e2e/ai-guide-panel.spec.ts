@@ -98,6 +98,10 @@ async function mockAiGuide(page: Page, options: { streamDelayMs?: number } = {})
     window.localStorage.setItem("client_last_active_at", String(Date.now()));
   });
 
+  await page.route("**/v2/client/auth/browser-session", (route) => route.fulfill({
+    json: { code: 0, data: { authenticated: true, csrf_token: 'ai-fixture-csrf' } },
+  }));
+
   // 站点会在启动时校验登录态，失败即清 token；这里直接给个假用户
   await page.route("**/v2/client/auth/info**", (route) =>
     route.fulfill({
@@ -114,6 +118,9 @@ async function mockAiGuide(page: Page, options: { streamDelayMs?: number } = {})
   );
 
   await page.route("**/v2/client/ai/messages/stream", async (route) => {
+    expect(route.request().headers().authorization).toBeUndefined();
+    expect(route.request().headers()['x-browser-session']).toBe('v1');
+    expect(route.request().headers()['x-csrf-token']).toBe('ai-fixture-csrf');
     if (options.streamDelayMs) {
       await new Promise((resolve) => setTimeout(resolve, options.streamDelayMs));
     }
@@ -241,4 +248,28 @@ test.describe("AI 浮窗", () => {
       .poll(async () => Math.round((await panel(page).boundingBox())?.width ?? 0))
       .toBe(400);
   });
+});
+
+test('首次恢复会话时窗口focus不会重载页面或丢失AI面板', async ({ page }) => {
+  await mockAiGuide(page);
+  let releaseBootstrap: () => void = () => {};
+  const bootstrapReleased = new Promise<void>((resolve) => { releaseBootstrap = resolve; });
+  await page.route('**/v2/client/auth/browser-session', async (route) => {
+    await bootstrapReleased;
+    await route.fulfill({ json: { code: 0, data: { authenticated: true, csrf_token: 'ai-fixture-csrf' } } });
+  });
+  let mainNavigations = 0;
+  page.on('request', (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) mainNavigations++;
+  });
+  const restoring = page.waitForRequest('**/v2/client/auth/browser-session');
+  await page.goto('/');
+  await restoring;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  releaseBootstrap();
+  await expect(launcher(page)).toBeVisible();
+  await launcher(page).click();
+  await expect(panel(page)).toBeVisible();
+  await expect(page.locator('.ai-messages__suggest')).toHaveCount(3);
+  expect(mainNavigations).toBe(1);
 });

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 服务实例详情「顶部信息卡片」结构与布局回归。
  *
@@ -40,10 +42,7 @@ function viewUserText(): string {
 
 /** 预置 admin 会话，避免路由守卫跳转登录页。 */
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'service-header-layout-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 /** 云主机实例详情：走通用控制台，顶部卡片即 ServiceHeaderPanel。 */
@@ -82,7 +81,7 @@ function cloudServiceDetail(): Record<string, unknown> {
 
 /** 接管控制台所需的实例详情、连接、能力与票据接口。 */
 async function mockDetailApi(page: Page) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const pathname = new URL(route.request().url()).pathname.replace(/^\/api/, '');
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

@@ -38,13 +38,6 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
 
     private string $currentSuffix = '';
 
-    protected function setUp(): void
-    {
-        parent::setUp();
-        config()->set('zjmf_upstream.allow_inbound_legacy_sync_signatures', false);
-        config()->set('zjmf_upstream.inbound_legacy_sync_allowed_ips', '127.0.0.1/32,::1/128');
-    }
-
     protected function tearDown(): void
     {
         DB::connection()->table('zjmf_host_sync_events')->whereIn('service_id', $this->serviceIds)->delete();
@@ -56,48 +49,15 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
     }
 
     #[Test]
-    public function host_sync_legacy_signature_is_rejected_when_compatibility_is_disabled(): void
+    public function host_sync_rejects_identity_only_legacy_signatures(): void
     {
         $service = $this->makeService();
         $payload = $this->basePayload((int) $service->id);
         $payload['signature'] = $this->legacySignature($payload, (int) $service->id, intId: true);
 
-        $this->postJson('/api/host/sync', $payload)
-            ->assertOk()
-            ->assertJsonPath('status', 400);
-
-        $this->assertSame(
-            0,
-            DB::table('zjmf_host_sync_events')->where('service_id', (int) $service->id)->count()
-        );
-    }
-
-    #[Test]
-    public function host_sync_legacy_signature_is_rejected_without_source_allowlist(): void
-    {
-        config()->set('zjmf_upstream.allow_inbound_legacy_sync_signatures', true);
-        config()->set('zjmf_upstream.inbound_legacy_sync_allowed_ips', '');
-        $service = $this->makeService();
-        $payload = $this->basePayload((int) $service->id);
-        $payload['signature'] = $this->legacySignature($payload, (int) $service->id, intId: true);
-
-        $this->postJson('/api/host/sync', $payload)
-            ->assertOk()
-            ->assertJsonPath('status', 400);
-    }
-
-    #[Test]
-    public function host_sync_legacy_signature_is_rejected_with_an_invalid_source_prefix(): void
-    {
-        $this->enableLegacyInbound();
-        config()->set('zjmf_upstream.inbound_legacy_sync_allowed_ips', '127.0.0.0/invalid');
-        $service = $this->makeService();
-        $payload = $this->basePayload((int) $service->id);
-        $payload['signature'] = $this->legacySignature($payload, (int) $service->id, intId: true);
-
-        $this->postJson('/api/host/sync', $payload)
-            ->assertOk()
-            ->assertJsonPath('status', 400);
+        $this->postJson('/api/host/sync', $payload)->assertOk()->assertJsonPath('status', 400);
+        $this->postJson('/api/host/sync', $payload + ['signature_version' => 'legacy'])
+            ->assertOk()->assertJsonPath('status', 400);
 
         $this->assertSame(ServiceStatus::ACTIVE, (int) $service->fresh()->status);
         $this->assertDatabaseMissing('zjmf_host_sync_events', ['service_id' => (int) $service->id]);
@@ -106,11 +66,10 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
     #[Test]
     public function host_sync_push_mirrors_upstream_state_with_int_id_signature(): void
     {
-        $this->enableLegacyInbound();
         $service = $this->makeService();
 
         $payload = $this->basePayload((int) $service->id);
-        $payload['signature'] = $this->legacySignature($payload, (int) $service->id, intId: true);
+        $payload = $this->legacyFullPayload($payload, (int) $service->id);
 
         $this->postJson('/api/host/sync', $payload)
             ->assertOk()
@@ -134,15 +93,81 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
     #[Test]
     public function host_sync_push_accepts_string_id_signature(): void
     {
-        $this->enableLegacyInbound();
         $service = $this->makeService();
 
         $payload = $this->basePayload((int) $service->id);
-        $payload['signature'] = $this->legacySignature($payload, (int) $service->id, intId: false);
+        $payload = $this->legacyFullPayload($payload, (int) $service->id);
 
         $this->postJson('/api/host/sync', $payload)
             ->assertOk()
             ->assertJsonPath('status', 200);
+    }
+
+    #[Test]
+    public function host_sync_accepts_original_v2_payload_without_event_id(): void
+    {
+        $service = $this->makeService();
+        $token = TicketUpstreamCallbackToken::forServiceId((int) $service->id);
+        // 手工构造既有 3.8.0 信封，不使用会自动补 event_id 的 signV2。
+        $payload = array_merge($this->basePayload((int) $service->id), [
+            'signature_version' => '2',
+            'timestamp' => time(),
+            'nonce' => bin2hex(random_bytes(16)),
+        ]);
+        $payload['signature'] = strtoupper(hash_hmac('sha256', ZjmfSyncSignature::canonicalPayload($payload), $token));
+
+        $this->postJson('/api/host/sync', $payload)->assertOk()
+            ->assertJsonPath('status', 200)->assertJsonPath('duplicate', false);
+        $this->postJson('/api/host/sync', $payload)->assertOk()
+            ->assertJsonPath('status', 200)->assertJsonPath('duplicate', true);
+        $this->assertSame(ServiceStatus::SUSPENDED, (int) $service->fresh()->status);
+        $this->assertSame(1, DB::table('zjmf_host_sync_events')->where('service_id', $service->id)->count());
+    }
+
+    #[Test]
+    public function host_sync_resigned_event_requires_the_same_business_payload(): void
+    {
+        $service = $this->makeService();
+        $token = TicketUpstreamCallbackToken::forServiceId((int) $service->id);
+        $payload = $this->basePayload((int) $service->id) + ['event_id' => 'host-'.$this->suffixLocal()];
+        $first = array_merge($payload, ZjmfSyncSignature::signV2($payload, $token));
+        $retry = array_merge($payload, ZjmfSyncSignature::signV2($payload, $token));
+        $this->assertNotSame($first['nonce'], $retry['nonce']);
+
+        $this->postJson('/api/host/sync', $first)->assertOk()
+            ->assertJsonPath('status', 200)->assertJsonPath('duplicate', false);
+        $this->postJson('/api/host/sync', $retry)->assertOk()
+            ->assertJsonPath('status', 200)->assertJsonPath('duplicate', true);
+        foreach (['domain' => 'changed.example.test', 'domainstatus' => 'Deleted', 'password' => 'Changed-password'] as $field => $value) {
+            $conflict = array_replace($payload, [$field => $value]);
+            $this->postJson('/api/host/sync', array_merge($conflict, ZjmfSyncSignature::signV2($conflict, $token)))
+                ->assertOk()->assertJsonPath('status', 400);
+        }
+
+        $service->refresh();
+        $this->assertSame($payload['domain'], $service->domain);
+        $this->assertSame(ServiceStatus::SUSPENDED, (int) $service->status);
+        $connection = json_decode(Crypt::decryptString($service->provision_data['connection_secret']), true);
+        $this->assertSame($payload['password'], $connection['password']);
+        $event = DB::table('zjmf_host_sync_events')->where('service_id', $service->id)->sole();
+        $this->assertNotNull($event->business_hash);
+    }
+
+    #[Test]
+    public function historical_host_event_only_accepts_an_exact_payload_retry(): void
+    {
+        $service = $this->makeService();
+        $token = TicketUpstreamCallbackToken::forServiceId((int) $service->id);
+        $payload = $this->basePayload((int) $service->id) + ['event_id' => 'historical-'.$this->suffixLocal()];
+        $first = array_merge($payload, ZjmfSyncSignature::signV2($payload, $token));
+        $this->postJson('/api/host/sync', $first)->assertOk()->assertJsonPath('status', 200);
+        DB::table('zjmf_host_sync_events')->where('service_id', $service->id)->update(['business_hash' => null]);
+
+        $this->postJson('/api/host/sync', $first)->assertOk()
+            ->assertJsonPath('status', 200)->assertJsonPath('duplicate', true);
+        $this->postJson('/api/host/sync', array_merge($payload, ZjmfSyncSignature::signV2($payload, $token)))
+            ->assertOk()->assertJsonPath('status', 400);
+        $this->assertSame(1, DB::table('zjmf_host_sync_events')->where('service_id', $service->id)->count());
     }
 
     #[Test]
@@ -160,7 +185,8 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
 
         $this->postJson('/api/host/sync', $payload)
             ->assertOk()
-            ->assertJsonPath('status', 400);
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('duplicate', true);
 
         $this->assertSame(
             1,
@@ -227,10 +253,9 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
     #[Test]
     public function host_sync_legacy_repeated_payload_isolated_and_idempotent(): void
     {
-        $this->enableLegacyInbound();
         $service = $this->makeService();
         $payload = $this->basePayload((int) $service->id);
-        $payload['signature'] = $this->legacySignature($payload, (int) $service->id, intId: true);
+        $payload = $this->legacyFullPayload($payload, (int) $service->id);
 
         $this->postJson('/api/host/sync', $payload)
             ->assertOk()
@@ -246,7 +271,7 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
             1,
             DB::table('zjmf_host_sync_events')
                 ->where('service_id', (int) $service->id)
-                ->where('signature_version', 'legacy')
+                ->where('signature_version', ZjmfSyncSignature::VERSION_LEGACY_FULL)
                 ->count()
         );
     }
@@ -270,13 +295,12 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
     #[Test]
     public function host_sync_push_terminate_marks_service_cancelled(): void
     {
-        $this->enableLegacyInbound();
         $service = $this->makeService();
 
         $payload = $this->basePayload((int) $service->id);
         $payload['domainstatus'] = 'Deleted';
         $payload['type'] = 'terminate';
-        $payload['signature'] = $this->legacySignature($payload, (int) $service->id, intId: true);
+        $payload = $this->legacyFullPayload($payload, (int) $service->id);
 
         $this->postJson('/api/host/sync', $payload)
             ->assertOk()
@@ -289,7 +313,6 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
     #[Test]
     public function host_sync_push_for_missing_service_is_rejected(): void
     {
-        $this->enableLegacyInbound();
         $payload = $this->basePayload(999999999);
         $payload['signature'] = $this->legacySignature($payload, 999999999, intId: true);
 
@@ -333,10 +356,17 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
         return strtoupper(md5((string) json_encode($signed)));
     }
 
-    private function enableLegacyInbound(): void
+    /** @param array<string, mixed> $payload */
+    private function legacyFullPayload(array $payload, int $serviceId): array
     {
-        config()->set('zjmf_upstream.allow_inbound_legacy_sync_signatures', true);
-        config()->set('zjmf_upstream.inbound_legacy_sync_allowed_ips', '127.0.0.1/32,::1/128');
+        return array_merge(
+            $payload,
+            ZjmfSyncSignature::signLegacyFull(
+                $payload,
+                TicketUpstreamCallbackToken::forServiceId($serviceId),
+                'host-sync-'.$serviceId.'-'.$this->suffixLocal()
+            )
+        );
     }
 
     private function makeService(): Service

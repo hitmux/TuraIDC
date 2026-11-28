@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端「退款商品策略」（按商品复刻上游 AutoRefund 的 type / rules / request）。
  *
@@ -70,16 +72,13 @@ const PRODUCT_RULES = [
 ];
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'auto-refund-product-rules-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 async function mockAdminApi(page: Page, options: { featureEnabled?: boolean; onSave?: (body: unknown) => void } = {}) {
   const { featureEnabled = true, onSave } = options;
 
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const reply = (data: unknown) =>

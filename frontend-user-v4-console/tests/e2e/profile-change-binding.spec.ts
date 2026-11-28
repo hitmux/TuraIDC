@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 const BOUND_PHONE = '13800000000';
 const BOUND_EMAIL = 'e2e@example.com';
 
@@ -33,12 +35,9 @@ interface ApiStub {
 // 装配账户安全分区用到的接口桩。captcha-config 返回空对象，useGeeTestCaptcha
 // 解析出 enabled=false，发码时不会真的唤起人机验证组件。
 async function mockClientApi(page: Page, stub: ApiStub = {}, user = BOUND_USER) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'profile-binding-test-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown) =>

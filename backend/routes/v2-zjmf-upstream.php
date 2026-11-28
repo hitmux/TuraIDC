@@ -104,7 +104,10 @@ Route::middleware(['zjmf.upstream', 'throttle:zjmf-upstream-write'])->group(func
     Route::post('/apply_credit', [CreditController::class, 'applyCredit']);
     Route::post('/apply_credit_limit', [CreditController::class, 'applyCreditLimit']);
     // 下游工单投递（ticketDeliver / ticketReplyDeliver）
-    Route::post('/upload_image', [TicketController::class, 'upload'])->middleware('throttle:zjmf-upstream-api');
+    // v2 上传必须同时经过 JWT 准入、上传开关/IP/限流和文件凭证校验。
+    // 不能只依赖上游 API 的通用限流，否则有效 JWT 可绕过上传专用策略。
+    Route::post('/upload_image', [TicketController::class, 'upload'])
+        ->middleware(['ticket.upstream.upload.throttle', 'verify.ticket.upstream.upload']);
     Route::post('/ticket/create', [TicketController::class, 'create']);
     Route::post('/ticket/reply', [TicketController::class, 'reply']);
     Route::post('/api/ticket_reply/sync', [PushController::class, 'ticketReplySync']);

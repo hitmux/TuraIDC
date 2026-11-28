@@ -277,10 +277,11 @@ const submitPassword = async () => {
 const handleLogout = async () => {
   try {
     await user.logout();
-  } finally {
     getTabsRouterStore().removeTabRouterList();
     await getPermissionStore().restoreRoutes();
     router.push({ path: '/admin/login' });
+  } catch (error) {
+    MessagePlugin.error(errorMessage(error, '退出失败，请重试'));
   }
 };
 </script>

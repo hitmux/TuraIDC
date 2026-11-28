@@ -1,6 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 「集成插件 → 上游」域面板区域预热开关回归。
  *
@@ -49,10 +51,7 @@ function panelSwitch(page: Page, title: string): Locator {
 
 /** 预置 admin 会话并统一接管 /api/v2/admin，避免路由守卫跳转登录页。 */
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'panel-preload-switch-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 interface SaveCapture {
@@ -67,7 +66,7 @@ interface SaveCapture {
  *                用于验证失败时开关会弹回。
  */
 async function mockAdminApi(page: Page, list: unknown, capture?: SaveCapture) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

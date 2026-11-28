@@ -1122,14 +1122,14 @@ import { useNavContentMenu } from "./useNavContentMenu";
 import MegaMenuSkeleton from "./MegaMenuSkeleton.vue";
 import SkeletonBlock from "@/components/common/SkeletonBlock.vue";
 import RouteLoadingFallback from "@/components/common/RouteLoadingFallback.vue";
-import { getToken } from "@/utils/auth";
+import { isLoggedIn } from "@/utils/auth";
 
 const route = useRoute();
 const appStore = useAppStore();
 const userStore = useUserStore();
 // 登录态恢复中：有 token 但用户信息尚未返回，顶栏用户区用骨架占位
 const userInfoPending = ref(
-  typeof window !== "undefined" && Boolean(getToken()),
+  typeof window !== "undefined" && Boolean(isLoggedIn()),
 );
 // 开源仓库地址：页脚「开源仓库」外链，与 README、/open-source 页面保持同一口径
 const repositoryUrl = "https://github.com/25Cloud/TuraIDC";
@@ -1252,9 +1252,15 @@ const userDisplayName = computed(() => {
 
 function handleUserMenuCommand(command) {
   if (command === "logout") {
-    userStore.logout().then(() => {
-      window.location.reload();
-    });
+    userStore
+      .logout()
+      .then(() => {
+        window.location.reload();
+      })
+      .catch(async () => {
+        const { ElMessage } = await import("element-plus");
+        ElMessage.error("退出失败，请重试");
+      });
   } else {
     window.location.href = command;
   }

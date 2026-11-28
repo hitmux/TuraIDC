@@ -1134,7 +1134,7 @@ import { aiContext } from "@turaidc/shared/runtime";
 import siteApi from "@/api/site";
 import { t } from "@/locales";
 import { useUserStore } from "@/stores/user";
-import { getToken } from "@/utils/auth";
+import { isLoggedIn } from "@/utils/auth";
 import {
   resolveMissingPurchaseRequirements,
   resolvePurchaseRequirementList,
@@ -1933,7 +1933,7 @@ async function ensurePurchaseRequirementsBeforeCheckout() {
     return true;
   }
 
-  if (!getToken()) {
+  if (!isLoggedIn()) {
     ElMessage.warning(t("product.checkout.loginRequired"));
     navigateToConsole("/client/login");
     return false;

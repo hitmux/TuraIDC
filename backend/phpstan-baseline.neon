@@ -4471,21 +4471,9 @@ parameters:
 			path: app/Services/Finance/PaymentService.php
 
 		-
-			message: '#^Offset ''already_refunded'' on array\{already_refunded\: false, order_id\: int, payment_id\: int, payment_no\: string, trade_no\: string, refund_amount\: float, refund_reason\: non\-empty\-string, out_request_no\: string\}\|array\{already_refunded\: true, order_id\: int, payment_id\: int\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Finance/PaymentService.php
-
-		-
 			message: '#^Offset ''trace_id'' on non\-empty\-array on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 16
-			path: app/Services/Finance/PaymentService.php
-
-		-
-			message: '#^Offset ''trade_no'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -7630,12 +7618,6 @@ parameters:
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$upstream_ticket_id\.$#'
 			identifier: property.notFound
 			count: 2
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
-			message: '#^Class TuraIDC\\Plugins\\Servers\\ZjmfFinance\\Lib\\ZjmfFinanceTransport not found\.$#'
-			identifier: class.notFound
-			count: 1
 			path: app/Services/Ticket/TicketDeliveryService.php
 
 		-

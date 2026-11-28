@@ -150,6 +150,7 @@ class PaymentService
 
         $paidInvoice = $this->withLock($lockKey, 30, function () use ($order, $user, $traceId, $context) {
             return DB::transaction(function () use ($order, $user, $traceId, $context) {
+                $this->lockInvoiceForOrder((int) $order->id);
                 $lockedOrder = Order::query()
                     ->lockForUpdate()
                     ->with('invoice')
@@ -1153,6 +1154,7 @@ class PaymentService
 
         $payload = $this->withLock($lockKey, 20, function () use ($order, $user, $traceId, $gateway) {
             return DB::transaction(function () use ($order, $user, $traceId, $gateway) {
+                $this->lockInvoiceForOrder((int) $order->id);
                 $lockedOrder = Order::query()
                     ->lockForUpdate()
                     ->with('invoice')
@@ -1507,6 +1509,7 @@ class PaymentService
 
         $payload = $this->withLock($lockKey, 20, function () use ($order, $user, $traceId) {
             return DB::transaction(function () use ($order, $user, $traceId) {
+                $this->lockInvoiceForOrder((int) $order->id);
                 $lockedOrder = Order::query()
                     ->lockForUpdate()
                     ->with('invoice')
@@ -1615,7 +1618,7 @@ class PaymentService
 
         // 商户号校验（支付宝: app_id, 微信: mch_id, 易支付: pid）
         $merchantId = $params['app_id'] ?? $params['mch_id'] ?? $params['pid'] ?? '';
-        if ($merchantId !== '' && ! $resolvedGateway->matchesMerchantId($merchantId)) {
+        if (! is_string($merchantId) || trim($merchantId) === '' || ! $resolvedGateway->matchesMerchantId($merchantId)) {
             Log::warning("[{$gatewayLabel}回调] 商户号不匹配", [
                 'payment_no' => $paymentNo,
                 'merchant_id' => $merchantId,
@@ -1671,6 +1674,7 @@ class PaymentService
         try {
             $result = $this->withLock($lockKey, 30, function () use ($payment, $tradeNo, $params, $gatewayLabel) {
                 return DB::transaction(function () use ($payment, $tradeNo, $params, $gatewayLabel) {
+                    $this->lockInvoiceForPayment($payment);
                     $lockedPayment = Payment::query()
                         ->lockForUpdate()
                         ->with(['invoice.order'])
@@ -1920,6 +1924,7 @@ class PaymentService
         try {
             $result = $this->withLock($lockKey, 30, function () use ($payment, $tradeNo, $params) {
                 return DB::transaction(function () use ($payment, $tradeNo, $params) {
+                    $this->lockInvoiceForPayment($payment);
                     $lockedPayment = Payment::query()
                         ->lockForUpdate()
                         ->with(['invoice.order'])
@@ -2236,6 +2241,7 @@ class PaymentService
         try {
             $result = $this->withLock($lockKey, 30, function () use ($payment, $tradeNo, $queryPayload) {
                 return DB::transaction(function () use ($payment, $tradeNo, $queryPayload) {
+                    $this->lockInvoiceForPayment($payment);
                     $lockedPayment = Payment::query()
                         ->lockForUpdate()
                         ->with(['invoice.order'])
@@ -2403,6 +2409,7 @@ class PaymentService
      */
     public function refundOrderByAlipay(Order $order, array $payload = [], array $context = []): array
     {
+        throw_if(DB::transactionLevel() > 0, new BusinessException('原路退款必须在独立事务边界发起'));
         // 与「退回余额」路径共用账单级锁：两把不同的锁挡不住同一账单同时走
         // 原路退款与余额退款的叠加超额退款。
         $invoiceIdForKey = (int) (Invoice::query()->where('order_id', (int) $order->id)->orderByDesc('id')->value('id') ?? 0);
@@ -2411,7 +2418,8 @@ class PaymentService
             : "lock:refund:alipay:order:{$order->id}";
 
         return $this->withLock($lockKey, 40, function () use ($order, $payload, $context) {
-            $snapshot = DB::transaction(function () use ($order, $payload) {
+            $snapshot = DB::transaction(function () use ($order, $payload, $context) {
+                $this->lockInvoiceForOrder((int) $order->id);
                 $lockedOrder = Order::query()
                     ->lockForUpdate()
                     ->with(['invoice.payments', 'service'])
@@ -2419,6 +2427,7 @@ class PaymentService
 
                 $invoice = $lockedOrder->invoice;
                 throw_if(! $invoice instanceof Invoice, new BusinessException('订单未关联账单，无法退款'));
+                $this->assertNoUnresolvedOriginalRefund($invoice);
 
                 if ((int) $lockedOrder->status === OrderStatus::REFUNDED) {
                     return [
@@ -2474,8 +2483,11 @@ class PaymentService
                     $refundReason = '后台发起支付宝原路退款';
                 }
 
-                return [
+                $payment = Payment::query()->lockForUpdate()->findOrFail($payment->id);
+                $snapshot = [
                     'already_refunded' => false,
+                    'invoice_id' => (int) $invoice->id,
+                    'claim_id' => bin2hex(random_bytes(16)),
                     'order_id' => (int) $lockedOrder->id,
                     'payment_id' => (int) $payment->id,
                     'payment_no' => (string) $payment->payment_no,
@@ -2484,129 +2496,316 @@ class PaymentService
                     'refund_reason' => $refundReason,
                     'out_request_no' => $this->buildAlipayRefundRequestNo($payment),
                 ];
+                $raw = (array) $payment->callback_raw;
+                $previous = (array) ($raw['original_refund'] ?? []);
+                $history = (array) ($previous['history'] ?? []);
+                unset($previous['history']);
+                if ($previous !== []) {
+                    $history[] = $previous;
+                }
+                $raw['original_refund'] = [
+                    'state' => 'processing',
+                    'claim_id' => $snapshot['claim_id'],
+                    'request_no' => $snapshot['out_request_no'],
+                    'claimed_at' => now()->toIso8601String(),
+                    'lease_expires_at' => now()->addMinutes(5)->toIso8601String(),
+                    'snapshot' => $snapshot,
+                    'history' => $history,
+                    'requested_by' => [
+                        'operator_id' => (int) ($context['operator_id'] ?? 0),
+                        'operator_name' => (string) ($context['operator_name'] ?? ''),
+                        'trace_id' => (string) ($context['trace_id'] ?? ''),
+                    ],
+                ];
+                $payment->forceFill(['callback_raw' => $raw])->save();
+                $this->syncProjection($payment);
+
+                return $snapshot;
             });
 
-            if (($snapshot['already_refunded'] ?? false) === true) {
+            if ($snapshot['already_refunded'] === true) {
                 return $snapshot;
             }
 
-            $refundResult = $this->refundAlipayPayment(
-                outTradeNo: (string) $snapshot['payment_no'],
-                refundAmount: (float) $snapshot['refund_amount'],
-                refundReason: (string) $snapshot['refund_reason'],
-                tradeNo: (string) ($snapshot['trade_no'] ?? ''),
-                outRequestNo: (string) $snapshot['out_request_no'],
-            );
+            try {
+                $refundResult = $this->refundAlipayPayment(
+                    outTradeNo: (string) $snapshot['payment_no'],
+                    refundAmount: (float) $snapshot['refund_amount'],
+                    refundReason: (string) $snapshot['refund_reason'],
+                    tradeNo: (string) $snapshot['trade_no'],
+                    outRequestNo: (string) $snapshot['out_request_no'],
+                );
+            } catch (Throwable $exception) {
+                $this->markOriginalRefundUnknown($snapshot, 'gateway_exception');
+                throw new BusinessException('退款结果待核对，禁止重复发起退款');
+            }
 
-            return DB::transaction(function () use ($snapshot, $refundResult, $context) {
-                $lockedOrder = Order::query()
-                    ->lockForUpdate()
-                    ->with('invoice')
-                    ->findOrFail((int) $snapshot['order_id']);
-                $payment = Payment::query()
-                    ->lockForUpdate()
-                    ->findOrFail((int) $snapshot['payment_id']);
+            try {
+                return $this->completeOriginalRefund($snapshot, $refundResult, $context);
+            } catch (Throwable $exception) {
+                $this->markOriginalRefundUnknown($snapshot, 'landing_exception', $refundResult);
+                throw new BusinessException('退款结果待核对，禁止重复发起退款');
+            }
+        }, '退款处理中，请勿重复提交');
+    }
 
-                if ($lockedOrder->invoice instanceof Invoice && (int) $payment->status !== PaymentStatus::REFUNDED) {
-                    // 落地终检：快照校验后、网关退款期间若发生并发退款，剩余可退额可能已不足。
-                    // 此时网关侧退款已执行，throw 回滚前必须写日志留痕，否则账实不符且无对账线索。
-                    $remainingRefundable = $this->remainingRefundableAmount($lockedOrder->invoice, $payment);
-                    if ((float) $snapshot['refund_amount'] - $remainingRefundable > 0.00001) {
-                        Log::error('[支付宝退款] 网关退款已执行但账单剩余可退金额不足，本次落地已回滚，请人工对账', [
-                            'order_id' => (int) $lockedOrder->id,
-                            'invoice_id' => (int) $lockedOrder->invoice->id,
-                            'payment_id' => (int) $payment->id,
-                            'payment_no' => (string) $payment->payment_no,
-                            'trade_no' => (string) ($payment->trade_no ?? ''),
-                            'out_request_no' => (string) $snapshot['out_request_no'],
-                            'gateway_refund_amount' => (float) $snapshot['refund_amount'],
-                            'remaining_refundable' => $remainingRefundable,
-                        ]);
+    /** Invoice 行锁必须先于调用；过期 processing 仍是未决结果，不能自动解锁重发。 */
+    private function assertNoUnresolvedOriginalRefund(Invoice $invoice): void
+    {
+        foreach (Payment::query()->where('invoice_id', $invoice->id)->lockForUpdate()->get() as $payment) {
+            $state = (string) data_get($this->resolvePaymentRawCallback($payment, true), 'original_refund.state', '');
+            throw_if(in_array($state, ['processing', 'unknown'], true), new BusinessException('存在未核对的原路退款，禁止继续退款'));
+        }
+    }
 
-                        throw new BusinessException('账单剩余可退金额已不足，请刷新后重新发起退款');
-                    }
+    private function markOriginalRefundUnknown(array $snapshot, string $reason, array $result = []): void
+    {
+        if ((int) ($snapshot['payment_id'] ?? 0) <= 0 || (int) ($snapshot['order_id'] ?? 0) <= 0 || (int) ($snapshot['invoice_id'] ?? 0) <= 0) {
+            return;
+        }
+        try {
+            DB::transaction(function () use ($snapshot, $reason, $result): void {
+                Invoice::query()->lockForUpdate()->findOrFail((int) $snapshot['invoice_id']);
+                $payment = Payment::query()->lockForUpdate()->findOrFail((int) $snapshot['payment_id']);
+                $raw = $this->resolvePaymentRawCallback($payment, true);
+                $attempt = (array) ($raw['original_refund'] ?? []);
+                if (($attempt['claim_id'] ?? '') !== ($snapshot['claim_id'] ?? '')
+                    || ! in_array($attempt['state'] ?? '', ['processing', 'unknown'], true)
+                    || isset($attempt['resolution'])) {
+                    return;
                 }
-
-                if ((int) $lockedOrder->status === OrderStatus::REFUNDED || (int) $payment->status === PaymentStatus::REFUNDED) {
-                    $refund = (array) data_get((array) ($payment->callback_raw ?? []), 'refund', []);
-                    if ($lockedOrder->invoice instanceof Invoice && (int) $lockedOrder->invoice->status !== InvoiceStatus::REFUNDED) {
-                        $this->markInvoiceRefunded(
-                            $lockedOrder->invoice,
-                            $refund,
-                            'alipay',
-                            (float) ($refund['refund_amount'] ?? $refund['refund_fee'] ?? 0),
-                            $context
-                        );
-                    }
-
-                    if ((int) $lockedOrder->status !== OrderStatus::REFUNDED) {
-                        $lockedOrder->forceFill(['status' => OrderStatus::REFUNDED])->save();
-                    }
-
-                    return [
-                        'already_refunded' => true,
-                        'order_id' => (int) $lockedOrder->id,
-                        'payment_id' => (int) $payment->id,
-                        'refund' => $refund,
-                    ];
+                $attempt['state'] = 'unknown';
+                $attempt['unknown_reason'] = $reason;
+                $attempt['unknown_at'] = now()->toIso8601String();
+                if ($result !== []) {
+                    $attempt['gateway_result'] = $result;
                 }
-
-                $refundRecord = [
-                    'out_request_no' => (string) $snapshot['out_request_no'],
-                    'refund_amount' => number_format((float) $snapshot['refund_amount'], 2, '.', ''),
-                    'refund_reason' => (string) $snapshot['refund_reason'],
-                    'trade_no' => (string) ($refundResult['trade_no'] ?? $payment->trade_no ?? ''),
-                    'refund_fee' => number_format((float) ($refundResult['refund_fee'] ?? $snapshot['refund_amount']), 2, '.', ''),
-                    'fund_change' => (string) ($refundResult['fund_change'] ?? ''),
-                    'gmt_refund_pay' => (string) ($refundResult['gmt_refund_pay'] ?? ''),
-                    'operator_id' => (int) ($context['operator_id'] ?? 0),
-                    'operator_name' => (string) ($context['operator_name'] ?? ''),
-                    'trace_id' => (string) ($context['trace_id'] ?? ''),
-                    'refunded_at' => now()->format('Y-m-d H:i:s'),
-                    'raw' => (array) ($refundResult['raw'] ?? []),
-                ];
-
-                $callbackRaw = (array) ($payment->callback_raw ?? []);
-                $callbackRaw['refund'] = $refundRecord;
-
-                $payment->forceFill([
-                    'status' => PaymentStatus::REFUNDED,
-                    'callback_raw' => $callbackRaw,
-                ])->save();
+                $raw['original_refund'] = $attempt;
+                $payment->forceFill(['callback_raw' => $raw])->save();
                 $this->syncProjection($payment);
+            });
+        } catch (Throwable $exception) {
+            // claim 已在外呼前提交，数据库故障时仍由 processing 持续阻断，绝不释放重发。
+            Log::error('[原路退款] 无法持久化未知结果，原 processing 记录必须人工核对', [
+                'payment_id' => (int) $snapshot['payment_id'],
+                'exception_class' => $exception::class,
+            ]);
+        }
+    }
 
-                if ($lockedOrder->invoice instanceof Invoice) {
+    public function inspectOriginalRefunds(?int $paymentId = null): array
+    {
+        $query = Payment::query()->whereIn('callback_raw->original_refund->state', ['processing', 'unknown']);
+        if ($paymentId !== null) {
+            $query->whereKey($paymentId);
+        }
+
+        return $query->orderBy('id')->limit(200)->get()->map(function (Payment $payment): array {
+            $attempt = (array) data_get($this->resolvePaymentRawCallback($payment, true), 'original_refund', []);
+            if (($attempt['state'] ?? '') === 'processing'
+                && isset($attempt['lease_expires_at'])
+                && now()->gte(CarbonImmutable::parse($attempt['lease_expires_at']))) {
+                $this->markOriginalRefundUnknown((array) ($attempt['snapshot'] ?? []), 'lease_expired');
+                $attempt = (array) data_get((array) $payment->refresh()->callback_raw, 'original_refund', []);
+            }
+
+            return [
+                'payment_id' => (int) $payment->id,
+                'order_id' => (int) $payment->order_id,
+                'state' => (string) ($attempt['state'] ?? ''),
+                'request_no' => (string) ($attempt['request_no'] ?? ''),
+                'lease_expires_at' => (string) ($attempt['lease_expires_at'] ?? ''),
+            ];
+        })->all();
+    }
+
+    /** 人工核实后登记结果；本方法没有任何网关请求。 */
+    public function reconcileOriginalRefund(int $paymentId, string $outcome, string $evidence): array
+    {
+        $evidence = trim((string) preg_replace('/[\x00-\x1F\x7F]/u', ' ', strip_tags($evidence)));
+        throw_if(! in_array($outcome, ['success', 'failed'], true), new BusinessException('核对结果只能为 success 或 failed'));
+        throw_if($evidence === '' || mb_strlen($evidence) > 1000, new BusinessException('请提供 1 到 1000 字的人工核对证据'));
+        $candidate = Payment::query()->findOrFail($paymentId);
+        $result = DB::transaction(function () use ($candidate, $outcome, $evidence): array {
+            $this->lockInvoiceForPayment($candidate);
+            if ((int) $candidate->order_id > 0) {
+                Order::query()->lockForUpdate()->findOrFail((int) $candidate->order_id);
+            }
+            $payment = Payment::query()->lockForUpdate()->findOrFail($candidate->id);
+            $raw = $this->resolvePaymentRawCallback($payment, true);
+            $attempt = (array) ($raw['original_refund'] ?? []);
+            $state = (string) ($attempt['state'] ?? '');
+            if ($state === 'completed' || ($state === 'failed' && $outcome === 'failed')) {
+                throw_if($state === 'completed' && $outcome !== 'success', new BusinessException('已完成的退款不能改为失败'));
+
+                return ['already_refunded' => $state === 'completed', 'payment_id' => (int) $payment->id, 'order_id' => (int) $payment->order_id, 'state' => $state];
+            }
+            throw_if(! in_array($state, ['processing', 'unknown'], true), new BusinessException('没有待核对的原路退款'));
+            throw_if(
+                $state === 'processing' && now()->lt(CarbonImmutable::parse((string) ($attempt['lease_expires_at'] ?? '9999-12-31'))),
+                new BusinessException('退款请求仍在有效处理租约内，暂不可人工收口')
+            );
+            $snapshot = (array) ($attempt['snapshot'] ?? []);
+            throw_if(
+                (int) ($snapshot['payment_id'] ?? 0) !== (int) $payment->id
+                    || (int) ($snapshot['invoice_id'] ?? 0) !== (int) $payment->invoice_id
+                    || (int) ($snapshot['order_id'] ?? 0) !== (int) $payment->order_id
+                    || ($snapshot['claim_id'] ?? '') !== ($attempt['claim_id'] ?? '')
+                    || ($snapshot['out_request_no'] ?? '') !== ($attempt['request_no'] ?? ''),
+                new BusinessException('原路退款快照不完整，需先核对数据')
+            );
+            throw_if($outcome === 'failed' && isset($attempt['gateway_result']), new BusinessException('网关已返回退款结果，不能登记为未退款'));
+            $attempt['resolution'] = ['outcome' => $outcome, 'evidence' => $evidence, 'recorded_at' => now()->toIso8601String(), 'source' => 'artisan'];
+            $attempt['state'] = $outcome === 'failed' ? 'failed' : 'unknown';
+            $raw['original_refund'] = $attempt;
+            $payment->forceFill(['callback_raw' => $raw])->save();
+            $this->syncProjection($payment);
+            if ($outcome === 'failed') {
+                return ['payment_id' => (int) $payment->id, 'order_id' => (int) $payment->order_id, 'state' => 'failed'];
+            }
+            $gatewayResult = (array) ($attempt['gateway_result'] ?? []);
+            $gatewayResult += ['trade_no' => (string) $snapshot['trade_no'], 'refund_fee' => (float) $snapshot['refund_amount'], 'raw' => ['manual_reconciliation' => true]];
+
+            return $this->completeOriginalRefund($snapshot, $gatewayResult, ['operator_name' => 'artisan', 'trace_id' => 'refund-reconcile:'.$attempt['claim_id']], true);
+        });
+        if ($outcome === 'success') {
+            $order = Order::query()->findOrFail((int) $result['order_id']);
+            $this->referralService->reverseRewardForRefundedOrder($order, 'refund:reconcile:'.$paymentId);
+        }
+
+        return $result;
+    }
+
+    private function completeOriginalRefund(array $snapshot, array $refundResult, array $context, bool $reconciled = false): array
+    {
+        return DB::transaction(function () use ($snapshot, $refundResult, $context, $reconciled) {
+            Invoice::query()->lockForUpdate()->findOrFail((int) $snapshot['invoice_id']);
+            $lockedOrder = Order::query()
+                ->lockForUpdate()
+                ->with('invoice')
+                ->findOrFail((int) $snapshot['order_id']);
+            $payment = Payment::query()
+                ->lockForUpdate()
+                ->findOrFail((int) $snapshot['payment_id']);
+            throw_if(
+                ! $lockedOrder->invoice instanceof Invoice
+                    || (int) $lockedOrder->invoice->id !== (int) $snapshot['invoice_id']
+                    || (int) $payment->invoice_id !== (int) $snapshot['invoice_id']
+                    || (int) $payment->order_id !== (int) $snapshot['order_id'],
+                new BusinessException('原路退款绑定已变化，需人工核对')
+            );
+            $attempt = (array) data_get($this->resolvePaymentRawCallback($payment, true), 'original_refund', []);
+            throw_if(
+                ($attempt['claim_id'] ?? '') !== ($snapshot['claim_id'] ?? '')
+                    || ! in_array($attempt['state'] ?? '', $reconciled ? ['unknown'] : ['processing'], true),
+                new BusinessException('退款处理权已变化，请核对现有记录')
+            );
+            $attempt['state'] = 'completed';
+            $attempt['completed_at'] = now()->toIso8601String();
+            $attempt['gateway_result'] = $refundResult;
+
+            if ((int) $payment->status !== PaymentStatus::REFUNDED) {
+                // 落地终检：快照校验后、网关退款期间若发生并发退款，剩余可退额可能已不足。
+                // 此时网关侧退款已执行，throw 回滚前必须写日志留痕，否则账实不符且无对账线索。
+                $remainingRefundable = $this->remainingRefundableAmount($lockedOrder->invoice, $payment);
+                if ((float) $snapshot['refund_amount'] - $remainingRefundable > 0.00001) {
+                    Log::error('[支付宝退款] 网关退款已执行但账单剩余可退金额不足，本次落地已回滚，请人工对账', [
+                        'order_id' => (int) $lockedOrder->id,
+                        'invoice_id' => (int) $lockedOrder->invoice->id,
+                        'payment_id' => (int) $payment->id,
+                        'payment_no' => (string) $payment->payment_no,
+                        'trade_no' => (string) ($payment->trade_no ?? ''),
+                        'out_request_no' => (string) $snapshot['out_request_no'],
+                        'gateway_refund_amount' => (float) $snapshot['refund_amount'],
+                        'remaining_refundable' => $remainingRefundable,
+                    ]);
+
+                    throw new BusinessException('账单剩余可退金额已不足，请刷新后重新发起退款');
+                }
+            }
+
+            if ((int) $lockedOrder->status === OrderStatus::REFUNDED || (int) $payment->status === PaymentStatus::REFUNDED) {
+                $callbackRaw = $this->resolvePaymentRawCallback($payment, true);
+                $callbackRaw['original_refund'] = $attempt;
+                $payment->forceFill(['callback_raw' => $callbackRaw])->save();
+                $this->syncProjection($payment);
+                $refund = (array) data_get($callbackRaw, 'refund', []);
+                if ((int) $lockedOrder->invoice->status !== InvoiceStatus::REFUNDED) {
                     $this->markInvoiceRefunded(
                         $lockedOrder->invoice,
-                        $refundRecord,
+                        $refund,
                         'alipay',
-                        (float) $snapshot['refund_amount'],
+                        (float) ($refund['refund_amount'] ?? $refund['refund_fee'] ?? 0),
                         $context
                     );
                 }
 
-                $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id);
-                $lockedOrder->forceFill([
-                    'status' => OrderStatus::REFUNDED,
-                ])->save();
-                $this->restoreOrderProductStockIfNeeded($lockedOrder, $wasInFlight);
-
-                Log::info('[支付宝退款] 订单退款成功', [
-                    'order_id' => $lockedOrder->id,
-                    'payment_id' => $payment->id,
-                    'payment_no' => $payment->payment_no,
-                    'refund_amount' => $refundRecord['refund_amount'],
-                    'out_request_no' => $refundRecord['out_request_no'],
-                ]);
+                if ((int) $lockedOrder->status !== OrderStatus::REFUNDED) {
+                    $lockedOrder->forceFill(['status' => OrderStatus::REFUNDED])->save();
+                }
 
                 return [
-                    'already_refunded' => false,
+                    'already_refunded' => true,
                     'order_id' => (int) $lockedOrder->id,
                     'payment_id' => (int) $payment->id,
-                    'refund' => $refundRecord,
+                    'refund' => $refund,
                 ];
-            });
-        }, '退款处理中，请勿重复提交');
+            }
+
+            $refundRecord = [
+                'out_request_no' => (string) $snapshot['out_request_no'],
+                'refund_amount' => number_format((float) $snapshot['refund_amount'], 2, '.', ''),
+                'refund_reason' => (string) $snapshot['refund_reason'],
+                'trade_no' => (string) ($refundResult['trade_no'] ?? $payment->trade_no ?? ''),
+                'refund_fee' => number_format((float) ($refundResult['refund_fee'] ?? $snapshot['refund_amount']), 2, '.', ''),
+                'fund_change' => (string) ($refundResult['fund_change'] ?? ''),
+                'gmt_refund_pay' => (string) ($refundResult['gmt_refund_pay'] ?? ''),
+                'operator_id' => (int) ($context['operator_id'] ?? 0),
+                'operator_name' => (string) ($context['operator_name'] ?? ''),
+                'trace_id' => (string) ($context['trace_id'] ?? ''),
+                'refunded_at' => now()->format('Y-m-d H:i:s'),
+                'raw' => (array) ($refundResult['raw'] ?? []),
+            ];
+
+            $callbackRaw = $this->resolvePaymentRawCallback($payment, true);
+            $callbackRaw['refund'] = $refundRecord;
+            $callbackRaw['original_refund'] = $attempt;
+
+            $payment->forceFill([
+                'status' => PaymentStatus::REFUNDED,
+                'callback_raw' => $callbackRaw,
+            ])->save();
+            $this->syncProjection($payment);
+
+            $this->markInvoiceRefunded(
+                $lockedOrder->invoice,
+                $refundRecord,
+                'alipay',
+                (float) $snapshot['refund_amount'],
+                $context
+            );
+
+            $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id);
+            $lockedOrder->forceFill([
+                'status' => OrderStatus::REFUNDED,
+            ])->save();
+            $this->restoreOrderProductStockIfNeeded($lockedOrder, $wasInFlight);
+
+            Log::info('[支付宝退款] 订单退款成功', [
+                'order_id' => $lockedOrder->id,
+                'payment_id' => $payment->id,
+                'payment_no' => $payment->payment_no,
+                'refund_amount' => $refundRecord['refund_amount'],
+                'out_request_no' => $refundRecord['out_request_no'],
+            ]);
+
+            return [
+                'already_refunded' => false,
+                'order_id' => (int) $lockedOrder->id,
+                'payment_id' => (int) $payment->id,
+                'refund' => $refundRecord,
+            ];
+        });
     }
 
     /**
@@ -2623,6 +2822,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with(['order', 'payments'])
                     ->findOrFail($invoice->id);
+                $this->assertNoUnresolvedOriginalRefund($lockedInvoice);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -3883,6 +4083,7 @@ class PaymentService
     public function restoreReservedMixBalance(Payment $payment, array $context = []): bool
     {
         return DB::transaction(function () use ($payment, $context) {
+            $this->lockInvoiceForPayment($payment);
             $lockedPayment = Payment::query()
                 ->lockForUpdate()
                 ->find((int) $payment->id);
@@ -4111,6 +4312,20 @@ class PaymentService
     private function getUserBalance(User $user): float
     {
         return $this->accounts()->cashBalance($user, true);
+    }
+
+    /** 已有关联账单的资金事务共用 Invoice 作为首个行锁，覆盖取消、人工处理与回调入口。 */
+    private function lockInvoiceForPayment(Payment $payment): void
+    {
+        $invoiceId = (int) Payment::query()->whereKey($payment->id)->value('invoice_id');
+        if ($invoiceId > 0) {
+            Invoice::query()->whereKey($invoiceId)->lockForUpdate()->first();
+        }
+    }
+
+    private function lockInvoiceForOrder(int $orderId): void
+    {
+        Invoice::query()->where('order_id', $orderId)->lockForUpdate()->first();
     }
 
     private function setUserBalance(User $user, float $balance): string

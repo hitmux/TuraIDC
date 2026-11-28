@@ -10,6 +10,7 @@ use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
+use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
@@ -28,6 +29,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
@@ -58,6 +60,13 @@ class ZjmfUpstreamApiTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        Setting::setValues('ticket_upstream', [
+            'upload_image_enabled' => '0',
+            'allowed_ips' => '',
+            'rate_limit' => '30',
+            'block_non_whitelisted' => '1',
+        ]);
 
         // 测试环境不加载生产 .env，使用进程内派生值覆盖 APP_KEY，避免既有上游回归
         // 因缺少部署密钥而全部落入 fail-closed 分支。
@@ -1079,6 +1088,7 @@ class ZjmfUpstreamApiTest extends TestCase
         $otherHeaders = ['Authorization' => 'Bearer '.$this->apiJwt($otherSuffix)];
 
         $this->isolateTicketStorage($suffix);
+        Setting::setValues('ticket_upstream', ['upload_image_enabled' => '1', 'allowed_ips' => '127.0.0.1']);
         $uploadPath = '/api/v2/zjmf/upload_image';
         $this->post($uploadPath, ['file' => UploadedFile::fake()->image('guest.png')])
             ->assertOk()->assertJsonPath('status', 405);
@@ -1171,6 +1181,7 @@ class ZjmfUpstreamApiTest extends TestCase
         $limiter->method('writeRateLimitPerMinute')->willReturn(1);
         $this->app->instance(OpenApiConfig::class, $limiter);
         $this->isolateTicketStorage($suffix);
+        Setting::setValues('ticket_upstream', ['upload_image_enabled' => '1', 'allowed_ips' => '127.0.0.1']);
 
         $this->post('/api/v2/zjmf/upload_image', ['file' => UploadedFile::fake()->image('guest.png')])
             ->assertOk()->assertJsonPath('status', 405);
@@ -1181,6 +1192,40 @@ class ZjmfUpstreamApiTest extends TestCase
         $this->post('/api/v2/zjmf/upload_image', ['file' => UploadedFile::fake()->image('other.png')], $otherHeaders)
             ->assertOk()->assertJsonPath('status', 200);
         $this->assertCount(2, File::files(storage_path('app/'.TicketUpstreamAttachmentService::DIRECTORY)));
+    }
+
+    #[Test]
+    public function jwt_upload_enforces_upload_switch_allowlist_and_dedicated_rate_limit(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $this->createApiUser($suffix, ['status' => 1, 'api_open' => 1]);
+        $headers = ['Authorization' => 'Bearer '.$this->apiJwt($suffix)];
+        $this->isolateTicketStorage($suffix);
+        $path = '/api/v2/zjmf/upload_image';
+        Setting::setValue('ticket_upstream', 'upload_image_enabled', '0');
+        $this->post($path, ['file' => UploadedFile::fake()->image('disabled.png')], $headers)
+            ->assertOk()->assertJsonPath('status', 400)->assertJsonPath('msg', '上传接口未启用');
+
+        Setting::setValues('ticket_upstream', [
+            'upload_image_enabled' => '1',
+            'allowed_ips' => '192.0.2.1',
+            'block_non_whitelisted' => '1',
+        ]);
+        $this->post($path, ['file' => UploadedFile::fake()->image('blocked.png')], $headers)
+            ->assertOk()->assertJsonPath('status', 403);
+        $this->assertDirectoryDoesNotExist(storage_path('app/'.TicketUpstreamAttachmentService::DIRECTORY));
+
+        Setting::setValues('ticket_upstream', ['block_non_whitelisted' => '0', 'rate_limit' => '1']);
+        RateLimiter::clear('ticket-upstream-upload:127.0.0.1');
+        try {
+            $this->post($path, ['file' => UploadedFile::fake()->image('first.png')], $headers)
+                ->assertOk()->assertJsonPath('status', 200);
+            $this->post($path, ['file' => UploadedFile::fake()->image('limited.png')], $headers)
+                ->assertOk()->assertJsonPath('status', 429);
+            $this->assertCount(1, File::files(storage_path('app/'.TicketUpstreamAttachmentService::DIRECTORY)));
+        } finally {
+            RateLimiter::clear('ticket-upstream-upload:127.0.0.1');
+        }
     }
 
     private function isolateTicketStorage(string $suffix): void

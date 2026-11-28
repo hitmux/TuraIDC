@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 const USER_ROW = {
   id: 1,
   email: 'existing@example.com',
@@ -19,12 +21,9 @@ const USER_ROW = {
 async function mockAdminApi(page: Page, options: { onCreate?: (body: unknown) => void } = {}) {
   const { onCreate } = options;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'users-create-test-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown) =>

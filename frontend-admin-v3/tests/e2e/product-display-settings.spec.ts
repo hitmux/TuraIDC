@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 「商品展示」独立设置页的渲染与保存回归。
  *
@@ -14,10 +16,7 @@ import { expect, test } from '@playwright/test';
  */
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'product-display-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 function settingItem(key: string, value: unknown) {
@@ -25,7 +24,7 @@ function settingItem(key: string, value: unknown) {
 }
 
 async function mockAdminApi(page: Page, savedPayloads: unknown[]) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     const reply = (data: unknown) =>

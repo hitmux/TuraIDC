@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Services\Auth\AuthService;
+use App\Services\Auth\VerificationCodeService;
 use App\Services\User\UserService;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
@@ -135,6 +137,47 @@ class PasswordChangeSessionRaceTest extends TestCase
             'account' => (string) $user->email,
             'password' => 'ResetSecret@123456',
         ])->assertOk();
+    }
+
+    /** 验证码在改密提交前已通过时，改密提交后也不得用旧快照签发新 token。 */
+    public function test_code_login_rejects_snapshot_after_password_reset(): void
+    {
+        $user = $this->makeClientUser();
+        $verifiedSnapshot = $user->fresh();
+
+        app(AuthService::class)->resetClientPassword($user, 'ResetSecret@123456');
+
+        try {
+            app(AuthService::class)->clientLoginByCode(
+                (string) $user->email,
+                '000000',
+                '127.0.0.1',
+                null,
+                (string) ($verifiedSnapshot->password ?? ''),
+            );
+            self::fail('密码重置后不应使用旧验证码快照签发 token');
+        } catch (BusinessException $exception) {
+            self::assertSame(40100, $exception->getErrorCode());
+        }
+    }
+
+    public function test_password_reset_invalidates_unused_email_and_phone_codes_in_both_scopes(): void
+    {
+        $user = $this->makeClientUser();
+        $codes = app(VerificationCodeService::class);
+        foreach (['guest', (int) $user->id] as $scope) {
+            $codes->storeEmailCode($scope, (string) $user->email, '123456');
+            $codes->storePhoneCode($scope, (string) $user->phone, '654321');
+        }
+
+        app(AuthService::class)->resetClientPassword($user, 'ResetSecret@123456');
+
+        foreach (['guest', (int) $user->id] as $scope) {
+            $this->assertFalse($codes->verifyEmailCode($scope, (string) $user->email, '123456'));
+            $this->assertFalse($codes->verifyPhoneCode($scope, (string) $user->phone, '654321'));
+        }
+        $codes->storePhoneCode('guest', (string) $user->phone, '999888');
+        $this->assertTrue($codes->verifyPhoneCode('guest', (string) $user->phone, '999888'));
     }
 
     /** 账号被禁用时，持锁后的复查仍要拦住登录。 */

@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 商品定价「按月价同步到其他周期」（Issue #77）。
  *
@@ -79,14 +81,11 @@ function syncResult(overwrite: boolean) {
 }
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'product-pricing-sync-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 async function mockAdminApi(page: Page, bodies: Array<Record<string, unknown>>) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname;
     const method = route.request().method();

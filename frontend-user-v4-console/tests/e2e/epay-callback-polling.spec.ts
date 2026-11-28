@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { mockClientBrowserSession } from './browser-session';
+
 const GATEWAY = { key: 'epay', option_key: 'epay:wxpay', name: '易支付', payment_type: 'wxpay' };
 const PAYMENT = {
   gateway: 'epay',
@@ -15,11 +17,10 @@ async function mockPaymentApi(page: Page, paymentPath: string, statusPath: strin
   let paid = false;
   let nextPollFails = false;
   let tradeStatus = 'WAITING_CALLBACK';
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'epay-e2e-session');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
-  await page.route('**/api/v2/**', async (route) => {
+  await mockClientBrowserSession(page);
+  const isPaymentApi = (url: URL) =>
+    url.pathname.startsWith('/api/v2/') && !url.pathname.endsWith('/auth/browser-session');
+  await page.route(isPaymentApi, async (route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * AI 工具调用记录：既是审计凭据，也是写操作确认协议的载体。
  *
- * 状态流转：pending（等待用户确认）→ done / failed / rejected；
+ * 状态流转：pending（等待用户确认）→ processing → confirmed / failed / unknown；
  * 只读工具不落 pending，直接以 done 记录，便于统计与排障。
  * idempotency_key 唯一，保证同一次确认重复提交只执行一次。
  */
@@ -19,11 +19,15 @@ class AiToolInvocation extends Model
 {
     public const STATUS_PENDING = 'pending';
 
+    public const STATUS_PROCESSING = 'processing';
+
     public const STATUS_CONFIRMED = 'confirmed';
 
     public const STATUS_REJECTED = 'rejected';
 
     public const STATUS_FAILED = 'failed';
+
+    public const STATUS_UNKNOWN = 'unknown';
 
     public const STATUS_DONE = 'done';
 
@@ -43,6 +47,8 @@ class AiToolInvocation extends Model
         'error_code',
         'duration_ms',
         'confirmed_at',
+        'processing_started_at',
+        'lease_expires_at',
     ];
 
     protected $casts = [
@@ -53,6 +59,8 @@ class AiToolInvocation extends Model
         'result' => 'array',
         'duration_ms' => 'integer',
         'confirmed_at' => 'datetime',
+        'processing_started_at' => 'datetime',
+        'lease_expires_at' => 'datetime',
     ];
 
     public function conversation(): BelongsTo
@@ -68,5 +76,10 @@ class AiToolInvocation extends Model
     public function isPending(): bool
     {
         return $this->status === self::STATUS_PENDING;
+    }
+
+    public function isProcessing(): bool
+    {
+        return $this->status === self::STATUS_PROCESSING;
     }
 }

@@ -1,9 +1,9 @@
 ---
 status: current
-updated: 2026-10-16
+updated: 2026-11-28
 owner: ops
 source: guide/maintain/upgrade.md
-sourceHash: 65a81737509953a27a6c5be081f5d729aaa7250b8f52d7f051682128f5162d83
+sourceHash: 1a24d2e5f5e02f0cbc6343360b318a761ed64561191a6e9335df94989d7b1462
 generated: zh-hk
 ---
 
@@ -23,6 +23,9 @@ generated: zh-hk
 | 當前版本留痕 | `git log --oneline -1`、`php artisan migrate:status \| tail -5`    | 記下提交號與最後一條遷移          |
 | 磁盤餘量     | `df -h`                                                            | 至少留出一次全量構建 + 備份的空間 |
 | 生產配置     | `node backend/scripts/production_preflight.mjs --env=backend/.env` | 全部 `[PASS]`，無 `[FAIL]`        |
+
+- 使用魔方財務工單與主機回調的站點，先盤點每個上游的實際簽名協議。僅支持 MD5 回調的 3.7.6 上游需先升級到支持 v2 的版本（協議基線為 3.8.0），或由供應商提供兼容的 `legacy_full` 簽名適配。預發必須用真實上游分別發送一次工單回覆和主機狀態回調，檢查業務響應、落庫和重複投遞。舊入站環境變量無法恢復 MD5 回調。
+- 依賴插件市場的站點，先取得發佈者的 Ed25519 簽名索引與公鑰，並配置 `PLUGIN_MARKET_INDEX_URL` 和 `PLUGIN_MARKET_TRUSTED_SIGNING_KEYS`。索引須包含簽名密鑰 ID，以及每個包的固定提交 `sha` 和歸檔 `sha256`。發佈前在預發驗證查詢和安裝。默認上游索引缺少這些簽名材料時，市場功能不能作為發佈驗收通過。
 
 ```bash
 TS=$(date +%Y%m%d-%H%M%S)

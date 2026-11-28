@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 require_once __DIR__.'/../Support/FakeAiProvider.php';
 
+use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\IntegrationPlugin;
 use App\Models\Role;
@@ -13,6 +14,7 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Services\Automation\Heartbeat\Contracts\ScheduledTask;
 use App\Services\Automation\Heartbeat\Providers\PluginScheduledTaskProvider;
+use App\Services\ClientServiceConsole\ClientServiceConsoleService;
 use App\Services\Integrations\Plugins\PluginDomain;
 use App\Services\Integrations\Plugins\PluginInstaller;
 use App\Services\Integrations\Plugins\PluginProviderRegistry;
@@ -26,6 +28,8 @@ use Tests\TestCase;
 use TuraIDC\Plugins\Addons\AiAssistant\Models\AiConversation;
 use TuraIDC\Plugins\Addons\AiAssistant\Models\AiToolInvocation;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\AiConfig;
+use TuraIDC\Plugins\Addons\AiAssistant\Services\AiConversationPruner;
+use TuraIDC\Plugins\Addons\AiAssistant\Services\AiToolExecutor;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\Integrations\AiProviderManager;
 
 /**
@@ -238,6 +242,234 @@ class AiAssistantTest extends TestCase
             ->assertStatus(409);
     }
 
+    public function test_confirm_claim_is_atomic_and_processing_invocation_cannot_run_again(): void
+    {
+        $this->fake->pushToolCall('power_action', ['service_id' => 999999, 'action' => 'on']);
+        $this->fake->pushText('请确认');
+
+        $response = $this->actingAs($this->user, 'sanctum')
+            ->postJson('/api/v2/client/ai/messages', ['message' => '开机'])
+            ->assertOk();
+        $action = $response->json('data.pending_actions.0');
+
+        AiToolInvocation::query()->whereKey($action['id'])->update([
+            'status' => AiToolInvocation::STATUS_PROCESSING,
+            'processing_started_at' => now(),
+            'lease_expires_at' => now()->addMinutes(5),
+        ]);
+
+        $this->actingAs($this->user, 'sanctum')
+            ->postJson('/api/v2/client/ai/actions/'.$action['id'].'/confirm', [
+                'confirm_token' => $action['confirm_token'],
+            ])
+            ->assertStatus(409);
+
+        $this->assertSame(
+            AiToolInvocation::STATUS_PROCESSING,
+            AiToolInvocation::query()->findOrFail($action['id'])->status,
+        );
+    }
+
+    public function test_two_pending_snapshots_only_execute_one_external_action(): void
+    {
+        $secondSnapshot = null;
+        $confirmToken = '';
+        $effects = 0;
+        $console = $this->createMock(ClientServiceConsoleService::class);
+        $console->expects($this->once())->method('powerActionForUser')
+            ->willReturnCallback(function () use (&$secondSnapshot, &$confirmToken, &$effects): array {
+                $effects++;
+                // 第二个请求已读取 pending，首个请求的外部调用尚未返回。
+                try {
+                    app(AiToolExecutor::class)->confirm($secondSnapshot, $confirmToken);
+                    $this->fail('第二个 pending 快照不得再次执行工具');
+                } catch (BusinessException $exception) {
+                    $this->assertSame(40900, $exception->getErrorCode());
+                }
+
+                return ['status' => 'queued'];
+            });
+        $this->app->instance(ClientServiceConsoleService::class, $console);
+        $this->fake->pushToolCall('power_action', ['service_id' => 123, 'action' => 'on']);
+        $this->fake->pushText('请确认');
+        $response = $this->actingAs($this->user, 'sanctum')
+            ->postJson('/api/v2/client/ai/messages', ['message' => '开机'])->assertOk();
+        $action = $response->json('data.pending_actions.0');
+        $firstSnapshot = AiToolInvocation::query()->findOrFail($action['id']);
+        $secondSnapshot = AiToolInvocation::query()->findOrFail($action['id']);
+        $confirmToken = $action['confirm_token'];
+
+        $result = app(AiToolExecutor::class)->confirm($firstSnapshot, $confirmToken);
+
+        $this->assertSame('done', $result['status']);
+        $this->assertSame(1, $effects);
+        $this->assertSame(AiToolInvocation::STATUS_CONFIRMED, $firstSnapshot->fresh()->status);
+    }
+
+    public function test_external_business_exception_with_uncertain_result_is_not_retryable(): void
+    {
+        $console = $this->createMock(ClientServiceConsoleService::class);
+        $console->expects($this->once())->method('powerActionForUser')
+            ->willThrowException(new BusinessException('供应商接口请求失败', 50000));
+        $this->app->instance(ClientServiceConsoleService::class, $console);
+        $this->fake->pushToolCall('power_action', ['service_id' => 123, 'action' => 'on']);
+        $this->fake->pushText('请确认');
+        $response = $this->actingAs($this->user, 'sanctum')
+            ->postJson('/api/v2/client/ai/messages', ['message' => '开机'])->assertOk();
+        $action = $response->json('data.pending_actions.0');
+        $invocation = AiToolInvocation::query()->findOrFail($action['id']);
+
+        $result = app(AiToolExecutor::class)->confirm($invocation, $action['confirm_token']);
+
+        $this->assertSame('unknown', $result['status']);
+        $this->assertSame(AiToolInvocation::STATUS_UNKNOWN, $invocation->fresh()->status);
+        $this->expectException(BusinessException::class);
+        app(AiToolExecutor::class)->confirm($invocation->fresh(), $action['confirm_token']);
+    }
+
+    public function test_expired_pending_snapshot_cannot_overwrite_an_already_claimed_or_resolved_action(): void
+    {
+        $console = $this->createMock(ClientServiceConsoleService::class);
+        $console->expects($this->never())->method('powerActionForUser');
+        $this->app->instance(ClientServiceConsoleService::class, $console);
+        $conversation = AiConversation::query()->create([
+            'user_id' => $this->user->id, 'channel' => 'console', 'permission_mode' => 'confirm',
+        ]);
+        foreach ([AiToolInvocation::STATUS_PROCESSING, AiToolInvocation::STATUS_UNKNOWN, AiToolInvocation::STATUS_CONFIRMED] as $currentStatus) {
+            $invocation = AiToolInvocation::query()->create([
+                'conversation_id' => $conversation->id,
+                'user_id' => $this->user->id,
+                'tool_name' => 'power_action',
+                'risk' => 'write',
+                'status' => AiToolInvocation::STATUS_PENDING,
+                'idempotency_key' => 'expiry-race-'.bin2hex(random_bytes(12)),
+            ]);
+            $invocation->forceFill(['created_at' => now()->subMinutes(31)])->save();
+            $snapshot = $invocation->fresh();
+            AiToolInvocation::query()->whereKey($invocation->id)->update([
+                'status' => $currentStatus,
+                'lease_expires_at' => now()->addMinute(),
+                'result' => json_encode(['summary' => '已登记的实际执行状态'], JSON_UNESCAPED_UNICODE),
+            ]);
+            try {
+                app(AiToolExecutor::class)->confirm($snapshot, 'stale-token');
+                $this->fail('过期快照必须拒绝确认');
+            } catch (BusinessException $exception) {
+                $this->assertSame(40900, $exception->getErrorCode());
+                $this->assertStringNotContainsString('重新发起', $exception->getMessage());
+            }
+            $this->assertSame($currentStatus, $invocation->fresh()->status);
+            $this->assertSame('已登记的实际执行状态', $invocation->fresh()->result['summary']);
+        }
+    }
+
+    public function test_processing_state_migration_can_run_again_after_nondestructive_rollback(): void
+    {
+        $migration = require base_path('database/migrations/2026_11_24_000001_add_ai_tool_invocation_processing_state.php');
+        $migration->down();
+        $migration->up();
+        $migration->up();
+        $this->assertTrue(Schema::hasColumn('ai_tool_invocations', 'processing_started_at'));
+        $this->assertTrue(Schema::hasColumn('ai_tool_invocations', 'lease_expires_at'));
+        $this->assertTrue(Schema::hasIndex('ai_tool_invocations', 'ai_tool_invocations_processing_lease_index'));
+    }
+
+    public function test_expired_processing_lease_becomes_unknown_without_executing_again(): void
+    {
+        $console = $this->createMock(ClientServiceConsoleService::class);
+        $console->expects($this->never())->method('powerActionForUser');
+        $this->app->instance(ClientServiceConsoleService::class, $console);
+        $this->fake->pushToolCall('power_action', ['service_id' => 123, 'action' => 'on']);
+        $this->fake->pushText('请确认');
+        $response = $this->actingAs($this->user, 'sanctum')
+            ->postJson('/api/v2/client/ai/messages', ['message' => '开机'])->assertOk();
+        $action = $response->json('data.pending_actions.0');
+        AiToolInvocation::query()->whereKey($action['id'])->update([
+            'status' => AiToolInvocation::STATUS_PROCESSING,
+            'processing_started_at' => now()->subMinutes(6),
+            'lease_expires_at' => now()->subMinute(),
+        ]);
+
+        $this->actingAs($this->user, 'sanctum')
+            ->postJson('/api/v2/client/ai/actions/'.$action['id'].'/confirm', [
+                'confirm_token' => $action['confirm_token'],
+            ])->assertStatus(409);
+        $this->assertSame(AiToolInvocation::STATUS_UNKNOWN,
+            AiToolInvocation::query()->findOrFail($action['id'])->status);
+    }
+
+    public function test_reconcile_command_expires_leases_and_requires_explicit_manual_evidence(): void
+    {
+        $conversation = AiConversation::query()->create([
+            'user_id' => $this->user->id, 'channel' => 'console', 'permission_mode' => 'confirm',
+        ]);
+        $invocations = [];
+        foreach ([['processing', -1], ['processing', 5], ['pending', -1]] as [$status, $minutes]) {
+            $invocations[] = AiToolInvocation::query()->create([
+                'conversation_id' => $conversation->id,
+                'user_id' => $this->user->id,
+                'tool_name' => 'power_action',
+                'risk' => 'write',
+                'status' => $status,
+                'idempotency_key' => 'test-reconcile-'.bin2hex(random_bytes(12)),
+                'lease_expires_at' => now()->addMinutes($minutes),
+                'result' => ['summary' => '原始调用记录'],
+            ]);
+        }
+
+        $this->artisan('ai:reconcile-invocations')->assertSuccessful();
+        $this->assertSame('unknown', $invocations[0]->fresh()->status);
+        $this->assertSame('processing', $invocations[1]->fresh()->status);
+        $this->assertSame('pending', $invocations[2]->fresh()->status);
+        $this->artisan('ai:reconcile-invocations', [
+            '--invocation' => $invocations[0]->id, '--outcome' => 'confirmed',
+        ])->assertFailed();
+        $this->assertSame('unknown', $invocations[0]->fresh()->status);
+        $this->artisan('ai:reconcile-invocations', [
+            '--invocation' => $invocations[0]->id, '--outcome' => 'pending', '--reason' => '禁止重新执行',
+        ])->assertFailed();
+
+        $options = ['--invocation' => $invocations[0]->id, '--outcome' => 'confirmed', '--reason' => '人工核对供应商任务记录确认执行成功'];
+        $this->artisan('ai:reconcile-invocations', $options)->assertSuccessful();
+        $record = $invocations[0]->fresh();
+        $this->assertSame('confirmed', $record->status);
+        $this->assertSame('原始调用记录', $record->result['summary']);
+        $this->assertSame($options['--reason'], $record->result['reconciliation']['reason']);
+        $this->artisan('ai:reconcile-invocations', $options)->assertFailed();
+        $this->artisan('ai:reconcile-invocations', [
+            '--invocation' => $invocations[1]->id, '--outcome' => 'failed', '--reason' => '尚在执行，不能提前裁决',
+        ])->assertFailed();
+    }
+
+    public function test_slow_external_response_cannot_overwrite_manual_reconciliation(): void
+    {
+        $actionId = 0;
+        $console = $this->createMock(ClientServiceConsoleService::class);
+        $console->expects($this->once())->method('powerActionForUser')
+            ->willReturnCallback(function () use (&$actionId): array {
+                AiToolInvocation::query()->whereKey($actionId)->update(['lease_expires_at' => now()->subMinute()]);
+                $this->artisan('ai:reconcile-invocations')->assertSuccessful();
+                $this->artisan('ai:reconcile-invocations', [
+                    '--invocation' => $actionId, '--outcome' => 'failed', '--reason' => '人工核对上游最终未执行',
+                ])->assertSuccessful();
+
+                return ['status' => 'queued'];
+            });
+        $this->app->instance(ClientServiceConsoleService::class, $console);
+        $this->fake->pushToolCall('power_action', ['service_id' => 123, 'action' => 'on']);
+        $this->fake->pushText('请确认');
+        $response = $this->actingAs($this->user, 'sanctum')
+            ->postJson('/api/v2/client/ai/messages', ['message' => '开机'])->assertOk();
+        $action = $response->json('data.pending_actions.0');
+        $actionId = $action['id'];
+        $invocation = AiToolInvocation::query()->findOrFail($actionId);
+
+        app(AiToolExecutor::class)->confirm($invocation, $action['confirm_token']);
+
+        $this->assertSame(AiToolInvocation::STATUS_FAILED, $invocation->fresh()->status);
+        $this->assertSame('人工核对上游最终未执行', $invocation->fresh()->result['reconciliation']['reason']);
+    }
+
     public function test_reject_marks_action_rejected(): void
     {
         $this->fake->pushToolCall('create_ticket', [
@@ -373,6 +605,49 @@ class AiAssistantTest extends TestCase
 
         // 运维入口仍在（--dry-run 只统计），生产执行者是上面那个心跳任务
         $this->artisan('ai:prune-conversations', ['--dry-run' => true])->assertSuccessful();
+    }
+
+    public function test_retention_preserves_unresolved_invocations_and_only_prunes_terminal_conversations(): void
+    {
+        $old = now()->subDays(app(AiConfig::class)->retentionDays() + 8);
+        $records = [];
+        foreach ([AiToolInvocation::STATUS_PROCESSING, AiToolInvocation::STATUS_UNKNOWN, AiToolInvocation::STATUS_CONFIRMED] as $toolStatus) {
+            foreach ([AiConversation::STATUS_ACTIVE, AiConversation::STATUS_DELETED] as $conversationStatus) {
+                $conversation = AiConversation::query()->create([
+                    'user_id' => $this->user->id,
+                    'channel' => 'console',
+                    'status' => $conversationStatus,
+                    'last_message_at' => $old,
+                ]);
+                $conversation->forceFill(['created_at' => $old, 'updated_at' => now()->subDays(8)])->save();
+                $invocation = AiToolInvocation::query()->create([
+                    'conversation_id' => $conversation->id,
+                    'user_id' => $this->user->id,
+                    'tool_name' => 'power_action',
+                    'risk' => 'write',
+                    'status' => $toolStatus,
+                    'idempotency_key' => 'prune-'.bin2hex(random_bytes(12)),
+                ]);
+                $records[] = [$conversation, $invocation, $conversationStatus, $toolStatus];
+            }
+        }
+        $pruner = app(AiConversationPruner::class);
+        $preview = $pruner->prune(true);
+        $this->assertSame(1, $preview['archived']);
+        $this->assertSame(1, $preview['purged']);
+        $actual = $pruner->prune();
+        $this->assertSame(1, $actual['archived']);
+        $this->assertSame(1, $actual['purged']);
+        foreach ($records as [$conversation, $invocation, $conversationStatus, $toolStatus]) {
+            if ($toolStatus === AiToolInvocation::STATUS_CONFIRMED && $conversationStatus === AiConversation::STATUS_DELETED) {
+                $this->assertNull($conversation->fresh());
+                $this->assertNull($invocation->fresh());
+            } else {
+                $expectedStatus = $toolStatus === AiToolInvocation::STATUS_CONFIRMED ? AiConversation::STATUS_DELETED : $conversationStatus;
+                $this->assertSame($expectedStatus, $conversation->fresh()->status);
+                $this->assertSame($toolStatus, $invocation->fresh()->status);
+            }
+        }
     }
 
     public function test_admin_settings_never_returns_raw_api_key(): void

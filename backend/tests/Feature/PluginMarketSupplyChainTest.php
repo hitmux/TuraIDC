@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Exceptions\BusinessException;
+use App\Services\Integrations\Plugins\IntegrationPluginService;
 use App\Services\Integrations\Plugins\PluginMarketService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
@@ -69,6 +70,245 @@ class PluginMarketSupplyChainTest extends TestCase
         } finally {
             Http::assertNothingSent();
         }
+    }
+
+    public function test_market_rejects_path_traversal_slug_before_fetching_index(): void
+    {
+        Http::fake();
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('插件 slug 非法');
+
+        try {
+            app(PluginMarketService::class)->findEntry('../escape');
+        } finally {
+            Http::assertNothingSent();
+        }
+    }
+
+    public function test_signed_index_is_verified_on_download_and_cache_hit(): void
+    {
+        $payload = $this->signedIndex();
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+        $service = app(PluginMarketService::class);
+
+        $this->assertSame('safe_plugin', $service->fetchIndex()['plugins'][0]['slug']);
+        $this->assertSame('safe_plugin', $service->findEntry('safe_plugin')['slug']);
+        Http::assertSentCount(1);
+    }
+
+    public function test_market_lists_finds_and_installs_a_signed_archive(): void
+    {
+        $sha = str_repeat('a', 40);
+        $archive = File::get($this->localPluginZip('example-plugin-'.$sha));
+        Http::preventStrayRequests();
+        Http::fake([
+            (string) config('plugins.market.index_url') => Http::response($this->signedIndex(hash('sha256', $archive))),
+            'https://github.com/25Cloud/example-plugin/archive/'.$sha.'.zip' => Http::response($archive),
+        ]);
+
+        $originalBasePath = app()->basePath();
+        $originalStoragePath = app()->storagePath();
+        app()->setBasePath($this->tmp.'/app');
+        app()->useStoragePath($this->tmp.'/storage');
+        File::ensureDirectoryExists(base_path('plugins'));
+        $pluginService = \Mockery::mock(IntegrationPluginService::class);
+        $pluginService->shouldReceive('install')->once()->with('addons', 'safe_plugin')->andReturn(['id' => 123]);
+        $market = new PluginMarketService($pluginService);
+
+        try {
+            $entries = $market->list();
+            $this->assertSame('safe_plugin', $entries[0]['slug']);
+            $this->assertSame($entries[0], $market->findEntry('safe_plugin'));
+            $this->assertSame(['plugin' => ['id' => 123], 'entry' => $entries[0]], $market->install('safe_plugin'));
+            $this->assertFileExists(base_path('plugins/addons/safe_plugin/new.txt'));
+            Http::assertSentCount(2);
+        } finally {
+            app()->setBasePath($originalBasePath);
+            app()->useStoragePath($originalStoragePath);
+        }
+    }
+
+    public function test_unsigned_index_is_rejected(): void
+    {
+        $payload = $this->signedIndex();
+        unset($payload['signature']);
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('缺少受信发布者签名');
+        app(PluginMarketService::class)->fetchIndex();
+    }
+
+    public function test_index_with_unknown_signing_key_is_rejected(): void
+    {
+        $payload = $this->signedIndex();
+        $payload['signature_key_id'] = 'unknown';
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('缺少受信发布者签名');
+        app(PluginMarketService::class)->fetchIndex();
+    }
+
+    public function test_index_signature_binds_the_archive_digest(): void
+    {
+        $payload = $this->signedIndex();
+        $payload['plugins'][0]['sha256'] = str_repeat('b', 64);
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('签名校验失败');
+        app(PluginMarketService::class)->fetchIndex();
+    }
+
+    public function test_index_with_malformed_signature_is_rejected(): void
+    {
+        $payload = $this->signedIndex();
+        $payload['signature'] = '%%%invalid%%%';
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('签名格式非法');
+        app(PluginMarketService::class)->fetchIndex();
+    }
+
+    public function test_cached_index_is_rejected_immediately_after_trust_root_revocation(): void
+    {
+        $payload = $this->signedIndex();
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+        $service = app(PluginMarketService::class);
+        $service->fetchIndex();
+        config(['plugins.market.trusted_signing_keys' => []]);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('缺少受信发布者签名');
+        try {
+            $service->findEntry('safe_plugin');
+        } finally {
+            Http::assertSentCount(1);
+        }
+    }
+
+    public function test_old_unsigned_cache_is_not_used_after_upgrade(): void
+    {
+        Cache::put('plugin_market_index_v1', [
+            'schema' => 1, 'updated_at' => '',
+            'plugins' => [['slug' => 'unsigned_fixture', 'domain' => 'addons']],
+        ], 300);
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($this->signedIndex())]);
+
+        $this->assertSame('safe_plugin', app(PluginMarketService::class)->fetchIndex()['plugins'][0]['slug']);
+        Http::assertSentCount(1);
+    }
+
+    public function test_force_install_restores_old_directory_when_registration_fails(): void
+    {
+        $originalBasePath = app()->basePath();
+        $originalStoragePath = app()->storagePath();
+        app()->setBasePath($this->tmp.'/app');
+        app()->useStoragePath($this->tmp.'/storage');
+        $destination = base_path('plugins/addons/safe_plugin');
+        File::ensureDirectoryExists($destination);
+        File::put($destination.'/old.txt', 'old-version');
+        $zipPath = $this->localPluginZip();
+        $pluginService = \Mockery::mock(IntegrationPluginService::class);
+        $pluginService->shouldReceive('install')->once()->with('addons', 'safe_plugin')
+            ->andReturnUsing(function () use ($destination): never {
+                $this->assertFileExists($destination.'/new.txt');
+                throw new \RuntimeException('registration failed');
+            });
+
+        try {
+            (new PluginMarketService($pluginService))->install('safe_plugin', $zipPath, true);
+            $this->fail('安装失败必须向调用方返回异常');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('registration failed', $exception->getMessage());
+            $this->assertSame('old-version', File::get($destination.'/old.txt'));
+            $this->assertFileDoesNotExist($destination.'/new.txt');
+            $this->assertSame([], glob($destination.'.backup-*'));
+            $this->assertSame([], File::allFiles(storage_path('app/private/plugin-market')));
+        } finally {
+            app()->setBasePath($originalBasePath);
+            app()->useStoragePath($originalStoragePath);
+        }
+    }
+
+    public function test_successful_force_install_replaces_old_directory_and_removes_backup(): void
+    {
+        $originalBasePath = app()->basePath();
+        $originalStoragePath = app()->storagePath();
+        app()->setBasePath($this->tmp.'/app');
+        app()->useStoragePath($this->tmp.'/storage');
+        $destination = base_path('plugins/addons/safe_plugin');
+        File::ensureDirectoryExists($destination);
+        File::put($destination.'/old.txt', 'old-version');
+        $pluginService = \Mockery::mock(IntegrationPluginService::class);
+        $pluginService->shouldReceive('install')->once()->with('addons', 'safe_plugin')->andReturn(['id' => 123]);
+
+        try {
+            $result = (new PluginMarketService($pluginService))->install('safe_plugin', $this->localPluginZip(), true);
+            $this->assertSame(123, $result['plugin']['id']);
+            $this->assertFileExists($destination.'/new.txt');
+            $this->assertFileDoesNotExist($destination.'/old.txt');
+            $this->assertSame([], glob($destination.'.backup-*'));
+        } finally {
+            app()->setBasePath($originalBasePath);
+            app()->useStoragePath($originalStoragePath);
+        }
+    }
+
+    public function test_destination_outside_plugin_root_is_rejected(): void
+    {
+        $root = $this->tmp.'/plugins';
+        $outside = $this->tmp.'/outside';
+        File::ensureDirectoryExists($root);
+        File::ensureDirectoryExists($outside);
+        File::put($outside.'/marker', 'unchanged');
+        $method = (new ReflectionClass(PluginMarketService::class))->getMethod('assertDestinationWithinRoot');
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('越出受控根目录');
+        try {
+            $method->invoke(app(PluginMarketService::class), $outside, $root);
+        } finally {
+            $this->assertSame('unchanged', File::get($outside.'/marker'));
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function signedIndex(?string $digest = null): array
+    {
+        $keyPair = sodium_crypto_sign_keypair();
+        config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(sodium_crypto_sign_publickey($keyPair))]]);
+        $payload = [
+            'schema' => 1,
+            'updated_at' => '2026-11-24T00:00:00Z',
+            'plugins' => [[
+                'slug' => 'safe_plugin', 'domain' => 'addons',
+                'repo' => '25Cloud/example-plugin', 'sha' => str_repeat('a', 40),
+                'sha256' => $digest ?? str_repeat('a', 64),
+            ]],
+        ];
+        $message = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $payload['signature_key_id'] = 'fixture';
+        $payload['signature'] = base64_encode(sodium_crypto_sign_detached($message, sodium_crypto_sign_secretkey($keyPair)));
+
+        return $payload;
+    }
+
+    private function localPluginZip(string $root = 'plugin'): string
+    {
+        $zipPath = $this->tmp.'/local-plugin.zip';
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE));
+        $zip->addFromString($root.'/plugin.json', json_encode([
+            'info' => ['domain' => 'addons', 'slug' => 'safe_plugin'],
+        ], JSON_THROW_ON_ERROR));
+        $zip->addFromString($root.'/new.txt', 'new-version');
+        $zip->close();
+
+        return $zipPath;
     }
 
     public function test_archive_repository_allowlist_is_enforced_before_request(): void

@@ -19,6 +19,7 @@ use App\Http\Requests\Client\V2\Auth\UpdateNotificationPreferencesRequest;
 use App\Http\Requests\Client\V2\Auth\UpdatePasswordRequest;
 use App\Http\Requests\Client\V2\Auth\UpdatePhoneRequest;
 use App\Http\Requests\Client\V2\Auth\UpdateProfileRequest;
+use App\Jobs\SendLoginVerificationCodeJob;
 use App\Models\User;
 use App\Services\Auth\AccountPolicyService;
 use App\Services\Auth\AuthService;
@@ -163,7 +164,8 @@ class AuthController extends Controller
             $account,
             $code,
             (string) $request->ip(),
-            $request->userAgent()
+            $request->userAgent(),
+            (string) ($user->password ?? ''),
         );
 
         $this->loginRiskControlService->clearSuccessfulLogin(
@@ -522,16 +524,8 @@ class AuthController extends Controller
 
         $phone = (string) $data['phone'];
 
-        // 登录场景：校验账号是否存在且正常
         if (($data['purpose'] ?? null) === 'login') {
-            $accountType = AccountIdentifier::detectType($phone);
-            $user = $this->authService->findClientByAccount($accountType, $phone);
-            if (! $user) {
-                return $this->error(42200, '手机号未注册');
-            }
-            if ($user->status !== 1) {
-                return $this->error(40300, '账号已被禁用');
-            }
+            return $this->sendAnonymousLoginCode($request, 'sms', $phone);
         }
 
         // 旧手机验证场景：目标必须是当前账号已绑定的手机，防止向任意号码发送旧码
@@ -611,16 +605,8 @@ class AuthController extends Controller
 
         $email = (string) $data['email'];
 
-        // 登录场景：校验账号是否存在且正常
         if (($data['purpose'] ?? null) === 'login') {
-            $accountType = AccountIdentifier::detectType($email);
-            $user = $this->authService->findClientByAccount($accountType, $email);
-            if (! $user) {
-                return $this->error(42200, '邮箱未注册');
-            }
-            if ($user->status !== 1) {
-                return $this->error(40300, '账号已被禁用');
-            }
+            return $this->sendAnonymousLoginCode($request, 'email', $email);
         }
 
         // 旧邮箱验证场景：目标必须是当前账号已绑定的邮箱，防止向任意邮箱发送旧码
@@ -651,6 +637,19 @@ class AuthController extends Controller
         $this->codeService->storeEmailCode($userId, $email, $code);
 
         return $this->success(null, '邮箱验证码已发送');
+    }
+
+    private function sendAnonymousLoginCode(Request $request, string $channel, string $target)
+    {
+        $ip = $request->ip();
+        if ($response = $this->ensureMessageRateLimitPassed($channel, $target, $ip)) {
+            return $response;
+        }
+        // 未注册和禁用账号也计入同一限流，避免通过响应或配额探测账号。
+        $this->messageRateLimitService->hit($channel, $target, $ip);
+        SendLoginVerificationCodeJob::dispatch($channel, $target, $this->resolveCodeOwnerId($request))->afterResponse();
+
+        return $this->success(null, '如账号可用，验证码将发送至对应联系方式');
     }
 
     public function resetPassword(ResetPasswordRequest $request)

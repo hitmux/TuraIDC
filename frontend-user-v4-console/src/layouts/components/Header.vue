@@ -427,7 +427,12 @@ const handleLogout = async () => {
   });
   if (!confirmed) return;
   const redirect = router.currentRoute.value.fullPath;
-  await user.logout();
+  try {
+    await user.logout();
+  } catch {
+    MessagePlugin.error('退出失败，请重试');
+    return;
+  }
   await router.push({
     path: '/client/login',
     query: { redirect: encodeURIComponent(redirect) },

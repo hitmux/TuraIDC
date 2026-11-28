@@ -25,7 +25,7 @@ use ZipArchive;
  */
 class PluginMarketService
 {
-    private const INDEX_CACHE_KEY = 'plugin_market_index_v1';
+    private const INDEX_CACHE_KEY = 'plugin_market_signed_index_v2';
 
     private const INDEX_CACHE_TTL = 300;
 
@@ -46,20 +46,21 @@ class PluginMarketService
      */
     public function fetchIndex(bool $force = false): array
     {
-        if (! $force && Cache::has(self::INDEX_CACHE_KEY)) {
-            return (array) Cache::get(self::INDEX_CACHE_KEY);
+        $payload = $force ? null : Cache::get(self::INDEX_CACHE_KEY);
+        $cached = $payload !== null;
+        if (! $cached) {
+            $url = trim((string) config('plugins.market.index_url'));
+            $mirror = (string) config('plugins.market.raw_mirror', '');
+            $this->assertTrustedUrl($url, '插件市场索引');
+            $requestUrl = $this->withMirror($mirror, $url, '索引下载镜像');
+            $response = $this->getTrustedResponse($requestUrl, $this->timeout(), '插件市场索引');
+            $payload = $response->json();
         }
-
-        $url = trim((string) config('plugins.market.index_url'));
-        $mirror = (string) config('plugins.market.raw_mirror', '');
-        $this->assertTrustedUrl($url, '插件市场索引');
-        $requestUrl = $this->withMirror($mirror, $url, '索引下载镜像');
-        $response = $this->getTrustedResponse($requestUrl, $this->timeout(), '插件市场索引');
-
-        $payload = $response->json();
         if (! is_array($payload) || ($payload['schema'] ?? null) !== 1 || ! is_array($payload['plugins'] ?? null)) {
             throw new BusinessException('插件市场索引格式非法，请检查索引仓库', 42200);
         }
+
+        $this->assertIndexSignature($payload);
 
         $index = [
             'schema' => 1,
@@ -67,9 +68,51 @@ class PluginMarketService
             'plugins' => $this->normalizeEntries($payload['plugins']),
         ];
 
-        Cache::put(self::INDEX_CACHE_KEY, $index, self::INDEX_CACHE_TTL);
+        // 保存原始签名载荷，命中缓存时也按当前公钥重验，立即生效信任根撤销。
+        if (! $cached) {
+            Cache::put(self::INDEX_CACHE_KEY, $payload, self::INDEX_CACHE_TTL);
+        }
 
         return $index;
+    }
+
+    /**
+     * 索引必须由固定信任根签名。archive SHA-256 只能证明下载内容完整，
+     * 不能证明索引条目的发布者身份。
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function assertIndexSignature(array $payload): void
+    {
+        $signature = trim((string) ($payload['signature'] ?? ''));
+        $keyId = trim((string) ($payload['signature_key_id'] ?? $payload['key_id'] ?? ''));
+        $configured = (array) config('plugins.market.trusted_signing_keys', []);
+        $keys = [];
+        foreach ($configured as $item) {
+            [$configuredId, $publicKey] = array_pad(explode('=', (string) $item, 2), 2, '');
+            $configuredId = trim($configuredId);
+            $publicKey = trim($publicKey);
+            if ($configuredId !== '' && $publicKey !== '') {
+                $keys[$configuredId] = $publicKey;
+            }
+        }
+
+        if ($signature === '' || $keyId === '' || $keys === [] || ! isset($keys[$keyId])) {
+            throw new BusinessException('插件市场索引缺少受信发布者签名，已拒绝使用', 42200);
+        }
+
+        $decodedSignature = base64_decode($signature, true);
+        $decodedKey = base64_decode($keys[$keyId], true);
+        if ($decodedSignature === false || $decodedKey === false || strlen($decodedSignature) !== SODIUM_CRYPTO_SIGN_BYTES
+            || strlen($decodedKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+            throw new BusinessException('插件市场索引签名格式非法，已拒绝使用', 42200);
+        }
+
+        unset($payload['signature'], $payload['signature_key_id'], $payload['key_id']);
+        $message = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        if (! sodium_crypto_sign_verify_detached($decodedSignature, $message, $decodedKey)) {
+            throw new BusinessException('插件市场索引签名校验失败，已拒绝使用', 42200);
+        }
     }
 
     /**
@@ -87,6 +130,8 @@ class PluginMarketService
      */
     public function findEntry(string $slug): array
     {
+        $this->assertSlug($slug);
+
         foreach ($this->fetchIndex()['plugins'] as $entry) {
             if ($entry['slug'] === $slug) {
                 return $entry;
@@ -106,6 +151,8 @@ class PluginMarketService
      */
     public function install(string $slug, ?string $zipPath = null, bool $force = false): array
     {
+        $this->assertSlug($slug);
+
         $entry = $zipPath === null ? $this->findEntry($slug) : null;
         $workDir = $this->workDir();
         $this->ensureDirectory($workDir);
@@ -113,6 +160,9 @@ class PluginMarketService
         $archive = null;
         $extractDir = null;
         $registered = null;
+        $destDir = null;
+        $backupDir = null;
+        $placed = false;
 
         try {
             $archive = $zipPath === null
@@ -134,8 +184,28 @@ class PluginMarketService
                 throw new BusinessException("插件目录已存在：{$destDir}（加 --force 覆盖）", 42200);
             }
 
+            if (is_dir($destDir)) {
+                // 同目录改名保留旧版，避免跨文件系统移动或后续注册失败丢失原插件。
+                $backupDir = $destDir.'.backup-'.bin2hex(random_bytes(6));
+                $this->assertDestinationWithinRoot($backupDir, base_path('plugins'));
+                if (! @rename($destDir, $backupDir)) {
+                    throw new BusinessException('无法备份现有插件目录，已停止安装', 42200);
+                }
+            }
+
             $this->moveIntoPlace($pluginRoot, $destDir);
+            $placed = true;
             $registered = $this->pluginService->install($manifest['domain'], $slug);
+        } catch (\Throwable $exception) {
+            if ($placed) {
+                $this->assertDestinationWithinRoot($destDir, base_path('plugins'));
+                $this->removeDirectory($destDir);
+            }
+            if ($backupDir !== null && is_dir($backupDir) && ! @rename($backupDir, $destDir)) {
+                throw new BusinessException("插件安装失败且旧目录恢复失败，备份保留在：{$backupDir}", 42200);
+            }
+
+            throw $exception;
         } finally {
             if ($archive !== null) {
                 @unlink($archive);
@@ -143,6 +213,10 @@ class PluginMarketService
             if ($extractDir !== null) {
                 $this->removeDirectory($extractDir);
             }
+        }
+
+        if ($backupDir !== null) {
+            $this->removeDirectory($backupDir);
         }
 
         return [
@@ -394,6 +468,8 @@ class PluginMarketService
      */
     private function readManifest(string $pluginRoot, string $slug, bool $allowLocalPhp = false): array
     {
+        $this->assertSlug($slug);
+
         $configPath = $pluginRoot.DIRECTORY_SEPARATOR.'config.php';
         $jsonPath = $pluginRoot.DIRECTORY_SEPARATOR.'plugin.json';
 
@@ -443,15 +519,24 @@ class PluginMarketService
 
     private function pluginDestination(string $domain, string $slug): string
     {
-        return base_path(
+        $this->assertSlug($slug);
+
+        $destination = base_path(
             'plugins'.DIRECTORY_SEPARATOR.PluginDomain::directoryName($domain).DIRECTORY_SEPARATOR.$slug
         );
+
+        $root = base_path('plugins');
+        $this->assertDestinationWithinRoot($destination, $root);
+
+        return $destination;
     }
 
     private function moveIntoPlace(string $pluginRoot, string $destDir): void
     {
-        if (is_dir($destDir)) {
-            $this->removeDirectory($destDir);
+        $this->assertDestinationWithinRoot($destDir, base_path('plugins'));
+
+        if (file_exists($destDir) || is_link($destDir)) {
+            throw new BusinessException('插件目标目录已被占用，已停止安装', 42200);
         }
 
         $parent = dirname($destDir);
@@ -477,7 +562,7 @@ class PluginMarketService
             }
             $slug = trim((string) ($entry['slug'] ?? ''));
             $domain = trim((string) ($entry['domain'] ?? ''));
-            if ($slug === '' || $domain === '') {
+            if ($slug === '' || $domain === '' || preg_match('/^[a-z0-9_]+$/', $slug) !== 1) {
                 continue;
             }
             $normalized[] = [
@@ -504,6 +589,45 @@ class PluginMarketService
         }
 
         return $normalized;
+    }
+
+    private function assertSlug(string $slug): void
+    {
+        if (preg_match('/\A[a-z0-9_]+\z/', $slug) !== 1) {
+            throw new BusinessException("插件 slug 非法：{$slug}", 42200);
+        }
+    }
+
+    private function assertDestinationWithinRoot(string $destination, string $root): void
+    {
+        if (is_link($destination)) {
+            throw new BusinessException('插件目标目录不能是符号链接，已拒绝安装', 42200);
+        }
+
+        $rootReal = realpath($root);
+        if ($rootReal === false) {
+            throw new BusinessException('插件目标根目录不存在，已拒绝安装', 42200);
+        }
+
+        $prefix = rtrim($rootReal, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
+        $destinationReal = realpath($destination);
+        if ($destinationReal !== false) {
+            $candidate = $destinationReal;
+        } else {
+            // 目标目录通常尚未创建，先解析已存在的父目录，捕获 domain
+            // 目录被符号链接到插件根之外的情况，再拼接最后一级 slug。
+            $parentReal = realpath(dirname($destination));
+            if ($parentReal !== false) {
+                $candidate = rtrim($parentReal, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.basename($destination);
+            } else {
+                $candidate = rtrim($rootReal, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR
+                    .basename(dirname($destination)).DIRECTORY_SEPARATOR.basename($destination);
+            }
+        }
+
+        if (! str_starts_with($candidate, $prefix)) {
+            throw new BusinessException('插件目标路径越出受控根目录，已拒绝安装', 42200);
+        }
     }
 
     private function workDir(): string

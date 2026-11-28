@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { mockAdminBrowserSession } from './browser-session';
+
 test('keeps core API fixtures on v2 admin contracts', () => {
   const source = readFileSync(new URL('./smoke.spec.ts', import.meta.url), 'utf8');
   const legacyPath = `/${['api', 'admin'].join('/')}/`;
@@ -3294,7 +3296,7 @@ async function mockLogin(page: import('@playwright/test').Page) {
         code: body.username && body.password ? 0 : 422,
         message: body.username && body.password ? '登录成功' : '参数错误',
         data: {
-          token: 'login-token',
+          browser_session: { authenticated: true, csrf_token: 'admin-fixture-csrf' },
           admin: {
             id: 1,
             username: 'cerbo',
@@ -3735,16 +3737,14 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test.beforeAll(async ({ browser }) => {
     const page = await browser.newPage();
     try {
-      await page.addInitScript(() => {
-        window.localStorage.setItem('admin_token', 'warmup-token');
-        window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-      });
       await page.route(/\/api\/v2\//, async (route) => {
         await route.fulfill({
           contentType: 'application/json',
           body: JSON.stringify({ code: 0, message: '操作成功', data: { list: [], total: 0 } }),
         });
       });
+      await mockAdminBrowserSession(page);
+      await mockAdminInfo(page);
       await page.goto('/admin/login', { waitUntil: 'domcontentloaded' });
       await page.waitForLoadState('networkidle');
       await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
@@ -3773,6 +3773,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   });
 
   test('submits admin login and opens dashboard', async ({ page }) => {
+    await mockAdminBrowserSession(page, false);
     await mockLogin(page);
     await mockAdminInfo(page);
     await mockDashboard(page);
@@ -3791,18 +3792,15 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     await expect(page.getByText('INV-TEST-001')).toBeVisible();
   });
 
-  test('redirects protected dashboard to login without token', async ({ page }) => {
+  test('redirects protected dashboard to login without a browser session', async ({ page }) => {
     await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/login/);
   });
 
-  test('opens dashboard with admin token and mocked profile', async ({ page }) => {
+  test('opens dashboard with a browser session and mocked profile', async ({ page }) => {
     await mockAdminInfo(page);
     await mockDashboard(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/dashboard/);
@@ -3818,10 +3816,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     await mockAdminInfo(page);
     await mockDashboard(page);
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
     const sidebar = page.locator('.tdesign-starter-side-nav');
@@ -3866,24 +3861,18 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     await expect(sidebar.getByText('Email Template Detail', { exact: true })).toHaveCount(0);
   });
 
-  test('shows not found page for unknown admin route with token', async ({ page }) => {
+  test('shows not found page for unknown admin route with a browser session', async ({ page }) => {
     await mockAdminInfo(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/missing-page', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/missing-page/);
     await expect(page.locator('.result-title')).toHaveText('页面不存在');
   });
 
-  test('does not expose starter example routes with token', async ({ page }) => {
+  test('does not expose starter example routes with a browser session', async ({ page }) => {
     await mockAdminInfo(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/result/success', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/result\/success/);
@@ -3902,10 +3891,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens users list and handles primary controls', async ({ page }) => {
     await mockAdminInfo(page);
     await mockUsers(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/users', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/users/);
@@ -3935,10 +3921,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens user recharge dialog', async ({ page }) => {
     await mockAdminInfo(page);
     await mockUserDetail(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/users/1', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/users\/1/);
@@ -3950,10 +3933,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens tickets list and handles filters and navigation entries', async ({ page }) => {
     await mockAdminInfo(page);
     await mockTickets(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/tickets', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/tickets/);
@@ -3980,10 +3960,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens ticket pre-reply settings, validates required fields and saves', async ({ page }) => {
     await mockAdminInfo(page);
     const preReplyMock = await mockTicketPreReplySettings(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/ticket-pre-reply-settings', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/ticket-pre-reply-settings/);
@@ -4077,10 +4054,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens ticket delivery settings and manages rules', async ({ page }) => {
     await mockAdminInfo(page);
     await mockTicketDeliverySettings(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/ticket-delivery-rules', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/ticket-delivery-rules/);
@@ -4142,10 +4116,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
         mask_keywords: '',
       },
     ]);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/ticket-delivery-rules', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/ticket-delivery-rules/);
@@ -4166,10 +4137,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('requires enabling upload_image before creating delivery rules', async ({ page }) => {
     await mockAdminInfo(page);
     await mockTicketDeliverySettings(page, false);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/ticket-delivery-rules', { waitUntil: 'domcontentloaded' });
     // 接口关闭时点击「新增规则」应弹出提示且不打开对话框
@@ -4231,10 +4199,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     await mockAdminInfo(page);
     // 无已保存的工单传递规则，上传接口初始为开启。
     await mockTicketDeliverySettings(page, true, []);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/ticket-delivery-rules', { waitUntil: 'domcontentloaded' });
 
@@ -4260,10 +4225,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens ticket conversation and handles core actions', async ({ page }) => {
     await mockAdminInfo(page);
     await mockTicketConversation(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/ticket-conversations/101', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/ticket-conversations\/101/);
@@ -4319,10 +4281,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     test.slow();
     await mockAdminInfo(page);
     await mockProductsHub(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     const initialCategoryTreeRequest = page.waitForRequest((request) => {
       const url = new URL(request.url());
@@ -4742,10 +4701,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     await mockAdminInfo(page);
     await mockCoupons(page);
     await mockUsers(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     const isMobileViewport = () => (page.viewportSize()?.width || 1440) <= 768;
     const clickRowAction = async (rowText: string, action: string) => {
@@ -4826,10 +4782,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens coupon campaigns and handles schedule actions', async ({ page }) => {
     await mockAdminInfo(page);
     await mockCouponCampaigns(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     const isMobileViewport = () => (page.viewportSize()?.width || 1440) <= 768;
     const clickRowAction = async (rowText: string, action: string) => {
@@ -4915,10 +4868,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens referral and handles rewards and withdrawals', async ({ page }) => {
     await mockAdminInfo(page);
     await mockReferral(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     const isMobileViewport = () => (page.viewportSize()?.width || 1440) <= 768;
     // 推广页已重构为路由级 Tab（页内不再有 t-tabs）：切页签等于换路由
@@ -5008,10 +4958,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens member levels and handles core actions', async ({ page }) => {
     await mockAdminInfo(page);
     await mockMemberLevels(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     const isMobileViewport = () => (page.viewportSize()?.width || 1440) <= 768;
     const clickLevelAction = async (rowText: string, action: string) => {
@@ -5098,10 +5045,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens content center and handles notice actions', async ({ page }) => {
     await mockAdminInfo(page);
     await mockContent(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     const isMobileViewport = () => (page.viewportSize()?.width || 1440) <= 768;
     const clickArticleAction = async (rowText: string, action: string) => {
@@ -5224,10 +5168,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens logs hub and handles filters pagination and detail drawers', async ({ page }) => {
     await mockAdminInfo(page);
     await mockLogs(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     // 日志页签已改为路由级（页内不再有 t-tabs）：切页签等于换路由
     const clickLogTab = async (path: string) => {
@@ -5288,10 +5229,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('handles log schedules and cleanup actions', async ({ page }) => {
     await mockAdminInfo(page);
     await mockLogs(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/logs?tab=schedules', { waitUntil: 'domcontentloaded' });
     await expect(page.getByText('业务与定时已分离')).toBeVisible();
@@ -5326,10 +5264,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('redirects log compatibility routes', async ({ page }) => {
     await mockAdminInfo(page);
     await mockLogs(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     // 旧的 ?tab=兼容跳转已下线：每个日志入口现在都是独立路由，直接渲染对应日志
     await page.goto('/admin/logs/api', { waitUntil: 'domcontentloaded' });
@@ -5351,10 +5286,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
 
   test('does not expose removed system settings page', async ({ page }) => {
     await mockAdminInfo(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/settings', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/settings/);
@@ -5364,10 +5296,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('saves provision hostname settings under the system group', async ({ page }) => {
     await mockAdminInfo(page);
     await mockSettingsCenter(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
     await page.goto('/admin/automation', { waitUntil: 'domcontentloaded' });
 
     const section = page.locator('section').filter({
@@ -5397,10 +5326,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('uploads site image and saves site basic settings', async ({ page }) => {
     await mockAdminInfo(page);
     await mockSettingsCenter(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     // /admin/settings 这条聚合页早已下线，站点设置现在是独立路由 /admin/site-info
     await page.goto('/admin/site-info', { waitUntil: 'domcontentloaded' });
@@ -5445,10 +5371,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('edits home hero and saves independent payload', async ({ page }) => {
     await mockAdminInfo(page);
     await mockSettingsCenter(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/site-hero', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/site-hero/);
@@ -5479,10 +5402,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     test.setTimeout(60_000);
     await mockAdminInfo(page);
     await mockNotifications(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/notifications', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/notifications/);
@@ -5525,10 +5445,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens notification email template detail and saves template', async ({ page }) => {
     await mockAdminInfo(page);
     await mockNotifications(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/notifications/email-templates/100001?tab=user', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/notifications\/email-templates\/100001\?tab=user/);
@@ -5573,10 +5490,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens finance invoices and handles detail and cancel', async ({ page }) => {
     await mockAdminInfo(page);
     await mockInvoices(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     const isMobileViewport = () => (page.viewportSize()?.width || 1440) <= 768;
     const clickRowAction = async (rowText: string, action: string) => {
@@ -5638,10 +5552,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens finance orders and handles filters and pagination', async ({ page }) => {
     await mockAdminInfo(page);
     await mockOrders(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/finance/orders', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/finance\/orders$/);
@@ -5675,10 +5586,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens new purchase order detail and shows instance snapshot', async ({ page }) => {
     await mockAdminInfo(page);
     await mockOrderDetail(page, 'new');
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/finance/orders/800', { waitUntil: 'domcontentloaded' });
     await expect(page.getByText('ORD-DETAIL-001').first()).toBeVisible();
@@ -5696,10 +5604,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('hides instance snapshot on renewal order detail', async ({ page }) => {
     await mockAdminInfo(page);
     await mockOrderDetail(page, 'renew');
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/finance/orders/800', { waitUntil: 'domcontentloaded' });
     await expect(page.getByText('ORD-DETAIL-001').first()).toBeVisible();
@@ -5712,10 +5617,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens finance renewal orders and handles filters and pagination', async ({ page }) => {
     await mockAdminInfo(page);
     await mockFinanceModeOrders(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/finance/renewals', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/finance\/orders\/renewals/);
@@ -5747,10 +5649,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens finance upgrade orders and handles filters and pagination', async ({ page }) => {
     await mockAdminInfo(page);
     await mockFinanceModeOrders(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/finance/upgrades', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/finance\/orders\/upgrades/);
@@ -5785,10 +5684,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens finance recharges and handles filters and pagination', async ({ page }) => {
     await mockAdminInfo(page);
     await mockRecharges(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/finance/recharges', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/finance\/recharges/);
@@ -5821,10 +5717,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens finance new customers and handles date range', async ({ page }) => {
     await mockAdminInfo(page);
     await mockNewCustomers(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/finance/new-customers', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/finance\/new-customers/);
@@ -5848,10 +5741,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens services and handles filters pagination and hostnames', async ({ page }) => {
     await mockAdminInfo(page);
     await mockServices(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/services', { waitUntil: 'domcontentloaded' });
     // 列表页已无页面标题 heading：以该页独有的搜索框与批量操作按钮作为落地锚点
@@ -5901,10 +5791,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('redirects finance product income to services', async ({ page }) => {
     await mockAdminInfo(page);
     await mockServices(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/finance/product-income', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/services/);
@@ -5914,10 +5801,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens instance specs and saves catalog bindings', async ({ page }) => {
     await mockAdminInfo(page);
     await mockInstanceSpecs(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/specs', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/specs/);
@@ -5988,10 +5872,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens CPU models and saves catalog bindings', async ({ page }) => {
     await mockAdminInfo(page);
     await mockCpuModels(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/cpu-models', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/cpu-models/);
@@ -6070,10 +5951,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens user detail and loads primary tabs', async ({ page }) => {
     await mockAdminInfo(page);
     await mockUserDetail(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/users/1', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/users\/1/);
@@ -6117,9 +5995,8 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens the client login page and hands over the login code without a URL query', async ({ page, context }) => {
     await mockAdminInfo(page);
     await mockUserDetail(page);
+    await mockAdminBrowserSession(page);
     await context.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
       window.addEventListener('message', (event) => {
         if (event.data?.type === 'turaidc:login-as-code') {
           (window as typeof window & { __loginAsCode?: unknown }).__loginAsCode = {
@@ -6151,9 +6028,8 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('does not issue a login code when the browser blocks the login-as popup', async ({ page }) => {
     await mockAdminInfo(page);
     await mockUserDetail(page);
+    await mockAdminBrowserSession(page);
     await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
       window.open = () => null;
     });
 
@@ -6177,10 +6053,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens user detail add-instance dialog', async ({ page }) => {
     await mockAdminInfo(page);
     await mockUserDetail(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     // 商品树改用整树接口一次性拉取（旧的 batch-products 逐组分页已不再是首屏加载路径）
     const productTreeRequest = page.waitForRequest(
@@ -6210,10 +6083,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens user detail instance console entry', async ({ page }) => {
     await mockAdminInfo(page);
     await mockUserDetail(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/users/1?tab=services', { waitUntil: 'domcontentloaded' });
     const serviceRow = page.getByRole('row').filter({
@@ -6227,10 +6097,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens user detail invoice drawer', async ({ page }) => {
     await mockAdminInfo(page);
     await mockUserDetail(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/users/1?tab=invoices', { waitUntil: 'domcontentloaded' });
     const invoiceRow = page.getByRole('row').filter({
@@ -6248,10 +6115,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens verification list detail and history', async ({ page }) => {
     await mockAdminInfo(page);
     await mockVerifications(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/users/verification', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/users\/verification/);
@@ -6275,10 +6139,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('opens verification route directly', async ({ page }) => {
     await mockAdminInfo(page);
     await mockVerifications(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     await page.goto('/admin/users/verification', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/admin\/users\/verification/);
@@ -6289,10 +6150,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
   test('saves verification settings', async ({ page }) => {
     await mockAdminInfo(page);
     await mockVerifications(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     // 实名设置现在是独立路由（页内已无 t-tabs）：实名管理 pane 由 /manage 路由承载
     await page.goto('/admin/users/verification/manage', { waitUntil: 'domcontentloaded' });
@@ -6326,10 +6184,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
         }),
       });
     });
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     // 邮件模板：测试发送收件人输入为邮箱地址
     await page.goto('/admin/notifications', { waitUntil: 'domcontentloaded' });
@@ -6401,10 +6256,7 @@ test.describe('frontend-admin-v3 shell smoke', () => {
         }),
       });
     });
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'test-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     // 奖励列表走独立路由 /admin/referral/rewards（重构后为路由级 Tab，无页内 Tab）
     await page.goto('/admin/referral/rewards', { waitUntil: 'domcontentloaded' });

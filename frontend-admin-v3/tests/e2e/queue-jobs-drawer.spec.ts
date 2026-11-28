@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
 import type { QueueJobsPage } from '../../src/api/admin/settings';
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
 
 /**
  * 队列任务抽屉回归：定时任务页环境卡片的「待执行/已失败」计数是抽屉入口。
@@ -74,14 +75,11 @@ function pendingJobsPage(connection = { runtime: 'database', inspected: 'databas
 }
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'queue-jobs-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 async function mockAdminApi(page: Page, options: { connection?: { runtime: string; inspected: string } } = {}) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

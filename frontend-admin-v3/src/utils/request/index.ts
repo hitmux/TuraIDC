@@ -3,7 +3,12 @@ import { installDemoTransport } from '@turaidc/shared/demo';
 import type { AxiosInstance } from 'axios';
 import { isString, merge } from 'lodash-es';
 
-import { getAdminToken, removeAdminToken, setAdminToken } from '@/app/runtime/session';
+import {
+  acceptAdminSession,
+  adminSessionHeaders,
+  observeAdminSession,
+  removeAdminSession,
+} from '@/app/runtime/session';
 import { ContentTypeEnum } from '@/constants';
 import { t } from '@/locales';
 import router from '@/router';
@@ -78,8 +83,8 @@ const transform: AxiosTransform = {
 
     const message = toUserMessage(data.message, t('common.requestFailedWithCode', { code }));
     // 登录接口自身的失败（用户名或密码错误）不需要清 token 或跳转，避免重复导航
-    if (code === 40100 && !String(res.config?.url ?? '').includes('/v2/admin/login')) {
-      removeAdminToken();
+    if (code === 40100 && !/\/(?:auth\/)?login$/.test(String(res.config?.url ?? ''))) {
+      removeAdminSession();
       router.push('/admin/login');
     }
     const apiError = new Error(message) as Error & {
@@ -151,15 +156,10 @@ const transform: AxiosTransform = {
   },
 
   // 请求拦截器处理
-  requestInterceptors: (config, options) => {
+  requestInterceptors: async (config) => {
     // 请求之前处理config
-    const token = getAdminToken();
-
     const headers = { ...((config as Recordable).headers || {}) };
-
-    if (token && (config as Recordable)?.requestOptions?.withToken !== false) {
-      headers.Authorization = `${options.authenticationScheme || 'Bearer'} ${token}`;
-    }
+    Object.assign(headers, await adminSessionHeaders(String(config.method || 'GET')));
 
     if (!SAFE_RETRY_METHODS.has(normalizeRequestMethod(config as Recordable))) {
       headers['X-Request-Id'] = String(headers['X-Request-Id'] || createRequestId());
@@ -172,12 +172,17 @@ const transform: AxiosTransform = {
 
   // 响应拦截器处理
   responseInterceptors: (res) => {
+    if (res.data?.code === 0) observeAdminSession(res.data.data, String(res.config.url || ''));
     return res;
   },
 
   // 响应错误处理
   responseInterceptorsCatch: (error: any, instance: AxiosInstance) => {
     const { config } = error;
+    if (error.response?.status === 401 && !/\/(?:auth\/)?login$/.test(String(config?.url || ''))) {
+      removeAdminSession();
+      router.push('/admin/login');
+    }
     const responseMessage = error?.response?.data?.message;
     if (responseMessage) {
       error.message = toUserMessage(responseMessage, error.message || t('common.requestFailed'));
@@ -263,7 +268,7 @@ if (import.meta.env.VITE_DEMO_MODE === 'true') {
     app: 'admin',
     loadFixtures: () => import('@demo-fixtures/admin.json'),
   });
-  setAdminToken('demo-token');
+  acceptAdminSession({ authenticated: true, csrf_token: 'demo-session' });
 }
 
 /**

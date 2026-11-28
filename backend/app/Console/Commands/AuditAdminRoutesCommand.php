@@ -75,6 +75,7 @@ class AuditAdminRoutesCommand extends Command
      * 免权限白名单：method + uri 精确匹配。
      *
      * - POST api/v2/admin/login：账号密码登录（未登录态）
+     * - GET/POST api/v2/admin/auth/browser-session：查询本人浏览器会话、迁移本人 PAT
      * - POST api/v2/admin/auth/logout：登出
      * - GET  api/v2/admin/auth/info：当前管理员信息
      * - PUT  api/v2/admin/auth/profile：修改本人资料
@@ -84,6 +85,8 @@ class AuditAdminRoutesCommand extends Command
      */
     private const array PERMISSION_FREE_ROUTES = [
         'POST api/v2/admin/login',
+        'GET api/v2/admin/auth/browser-session',
+        'POST api/v2/admin/auth/browser-session',
         'POST api/v2/admin/auth/logout',
         'GET api/v2/admin/auth/info',
         'PUT api/v2/admin/auth/profile',

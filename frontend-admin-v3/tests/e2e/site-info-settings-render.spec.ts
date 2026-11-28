@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 「站点设置」页渲染回归。
  *
@@ -15,16 +17,13 @@ import { expect, test } from '@playwright/test';
 
 /** 预置 admin 会话，避免路由守卫跳登录页。 */
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'site-info-render-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 /** 接管 /api/v2/admin，只回 auth/info 与 settings 两类必需响应。 */
 async function mockAdminApi(page: Page) {
   await page.route('**/api/v2/site/config**', (route) => route.fulfill({ json: { code: 0, data: {} } }));
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

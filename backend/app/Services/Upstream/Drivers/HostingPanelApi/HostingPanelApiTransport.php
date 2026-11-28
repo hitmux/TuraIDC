@@ -1381,6 +1381,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
 
         return [
             'allow_redirects' => false,
+            'proxy' => '',
             'verify' => $verify,
         ];
     }

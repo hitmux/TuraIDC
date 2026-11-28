@@ -1,6 +1,6 @@
 ---
 status: current
-updated: 2026-10-16
+updated: 2026-11-28
 owner: ops
 ---
 
@@ -19,6 +19,9 @@ owner: ops
 | 当前版本留痕 | `git log --oneline -1`、`php artisan migrate:status \| tail -5`    | 记下提交号与最后一条迁移          |
 | 磁盘余量     | `df -h`                                                            | 至少留出一次全量构建 + 备份的空间 |
 | 生产配置     | `node backend/scripts/production_preflight.mjs --env=backend/.env` | 全部 `[PASS]`，无 `[FAIL]`        |
+
+- 使用魔方财务工单与主机回调的站点，先盘点每个上游的实际签名协议。仅支持 MD5 回调的 3.7.6 上游需先升级到支持 v2 的版本（协议基线为 3.8.0），或由供应商提供兼容的 `legacy_full` 签名适配。预发必须用真实上游分别发送一次工单回复和主机状态回调，检查业务响应、落库和重复投递。旧入站环境变量无法恢复 MD5 回调。
+- 依赖插件市场的站点，先取得发布者的 Ed25519 签名索引与公钥，并配置 `PLUGIN_MARKET_INDEX_URL` 和 `PLUGIN_MARKET_TRUSTED_SIGNING_KEYS`。索引须包含签名密钥 ID，以及每个包的固定提交 `sha` 和归档 `sha256`。发布前在预发验证查询和安装。默认上游索引缺少这些签名材料时，市场功能不能作为发布验收通过。
 
 ```bash
 TS=$(date +%Y%m%d-%H%M%S)

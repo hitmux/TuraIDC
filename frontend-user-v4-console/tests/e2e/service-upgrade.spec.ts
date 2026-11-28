@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 服务控制台「配置项升级（补差价）」链路。
  *
@@ -58,12 +60,9 @@ async function mockClientApi(page: Page, options: MockOptions = {}): Promise<Moc
   let previewFailure: string | null = null;
   const previewOptions = options.previewOptions ?? DEFAULT_OPTIONS;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'service-upgrade-e2e-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const ok = (data: unknown) =>

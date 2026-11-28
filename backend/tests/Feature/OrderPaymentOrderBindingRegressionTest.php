@@ -1186,6 +1186,23 @@ class OrderPaymentOrderBindingRegressionTest extends TestCase
         ]);
     }
 
+    public function test_manual_paid_entry_rechecks_stale_order_and_invoice_under_lock(): void
+    {
+        [$user, $order, $invoice] = $this->createUserOrderInvoice('manualstale');
+        $order->setRelation('invoice', $invoice);
+        Order::query()->whereKey($order->id)->update(['status' => OrderStatus::PAID, 'paid_amount' => '50.00']);
+        Invoice::query()->whereKey($invoice->id)->update(['status' => InvoiceStatus::PAID, 'paid_amount' => '50.00']);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('仅待付款订单支持手动设为已支付');
+        try {
+            app(OrderService::class)->updateManualPaymentStatus($order, ['action' => 'mark_paid', 'amount' => '50.00']);
+        } finally {
+            $this->assertSame(0, Payment::query()->where('invoice_id', $invoice->id)->count());
+            $this->assertSame(InvoiceStatus::PAID, (int) $invoice->fresh()->status);
+        }
+    }
+
     public function test_admin_manual_invoice_entry_mark_unpaid_reverts_via_manual_payment_record(): void
     {
         [$user, $order, $invoice] = $this->createUserOrderInvoice('manualrevert');

@@ -33,6 +33,20 @@ use TuraIDC\Plugins\Gateways\Epay\Lib\EpayClient;
 
 class EpayGatewayPluginTest extends TestCase
 {
+    public function test_private_gateway_is_rejected_before_sending_merchant_credentials(): void
+    {
+        $this->loadEpayPlugin();
+        Http::fake();
+        $client = new EpayClient(array_replace($this->config(), ['api_endpoint' => 'https://127.0.0.1']));
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('内网或保留地址');
+        try {
+            $client->precreate('SYNTHETIC-PAYMENT', 12.3, '测试');
+        } finally {
+            Http::assertNothingSent();
+        }
+    }
+
     protected function setUp(): void
     {
         parent::setUp();

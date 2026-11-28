@@ -1,12 +1,93 @@
 ---
 status: active
-updated: 2026-11-20
+updated: 2026-11-28
 owner: security-remediation
 ---
 
 # Bug.md 安全整改与验收计划
 
 本计划依据 [Bug.md](../../fix-records/2026-11-17-security-audit-baseline.md)、当前源码及历史三组 SubAgent 独立审查制定，保留 A1–A14、B1–B11、C1–C3 共 28 个编号。目标是关闭已确认缺陷，为已有控制补齐实际验收，并明确供应商、旧系统和生产操作的边界。**已进入本地实施阶段；各项以本文件的实施记录为准，未部署生产。**
+
+## 2026-11-22 报告的当前修复批次
+
+本节是根目录 `Bug.md` / `Plan.md` 的 S1/S2/G 编号实施真源；下方 A/B/C 编号保留为历史批次，不继承其关闭结论。报告基线 `d536e2d5ef5501915a7c1626d4bcac4a88e58355` 与本地 HEAD `359a8a912b3ed87b4fa7681a54f64b28f6c01d1c` 不同，本轮依据当前源码实施；工作树包含用户原有文档与 AOCI 修改，未提交、未推送、未部署。
+
+| 范围                 | 当前本地实现                                                                                                                                           | 剩余验收                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| S1-01                | 拒绝 identity-only legacy；兼容入口仅接收完整载荷 HMAC；nonce/事件与业务同事务，主机事件保存独立业务摘要；保留旧 v2 的 rid/无 event_id 兼容            | 双进程并发、对端协议、CI、staging、生产开关回读与拒绝日志             |
+| S1-02                | pending→processing CAS、租约与 unknown；异常不自动重跑；新增插件内 `ai:reconcile-invocations` 过期扫描与人工结果登记，执行器与人工收口使用状态条件更新 | 真实外部副作用/崩溃屏障、CI、staging 与生产配置                       |
+| S2-01 / S2-02 / G-03 | Redis Lua 原子消费与故障拒绝；用户锁内签发和改密吊销，改密清除旧 OTP；错误 UA 不消费代登录票据                                                         | 双版本定向与双连接已通过；CI/staging 与部署回归                       |
+| S2-03 / G-05         | 支付宝仅 RSA2、严格 Base64；通用回调商户号类型、非空与匹配均强制                                                                                       | 真实支付协议联调、CI/staging 与生产验收                               |
+| S2-06                | AutoRefund、CAP、SMAPI、Stay33、Epay 在发送凭据前复用地址策略；HostingPanel/ZJMF/VNC 沿用现有连接控制                                                  | 受控 DNS/代理/重定向网络、真实 TLS Host/SNI、供应商例外依据           |
+| S2-07                | JWT 上传复用专用开关、IP 策略及限流；JWT 不要求 legacy service token，保留账号附件归属                                                                 | 生产有效配置和部署验收                                                |
+| S2-08 / G-01         | Ed25519 固定公钥；签名原载荷缓存每次重验；slug/realpath 根校验；force 失败恢复旧目录                                                                   | 发布方真实签名索引与信任根部署、CI/staging                            |
+| S2-09 / S2-10        | PECL Redis 6.1.0 URL/SHA-256 固定；Composer 官方来源、固定 commit/归档摘要及禁止 source 回退；更新 8 个安全补丁包；CI 缓存下载归档                     | 干净 Docker 重复构建、SBOM/release-manifest/镜像 digest、实际 Actions |
+| G-04 / G-07          | 登录发码统一匿名响应并延后查询/发送；账号统一限流；新旧缓存资源响应只放行 JPEG/PNG/WEBP 等明确 MIME                                                    | 浏览器定向已通过；真实发码时序观察                                    |
+| S2-04 / S2-05        | 三端使用角色隔离 HttpOnly Cookie；Cookie 写请求校验 CSRF/Origin；旧浏览器仅旋转并吊销其迁移的 PAT，普通 API bearer 保留原语义                          | 浏览器及双版本定向已通过；部署跨域配置、CI/staging                    |
+| G-02                 | 同账单资金入口先锁 Invoice；人工变更锁内重验；原路退款外呼前持久 claim，processing/unknown 阻断两种退款通道，新增人工对账命令                          | 双连接锁探针已通过；真实网关未知结果对账、CI/staging                  |
+| G-06                 | 已尝试读取 main 分支保护，GitHub API 返回 403：私有仓库当前套餐不支持该功能；未修改远端                                                                | 仓库所有者解决套餐/保护能力后配置 required checks 并回读              |
+
+执行顺序保持 W0→W1/W2→W3→W4。W0 生产缓解不由本地改码代替；没有本任务的具体生产授权，不操作生产配置、系统服务、GitHub 保护规则或真实凭据。S1/S2 均不因本地回归而直接关闭。
+
+兼容与回滚：旧主机事件没有原始业务摘要，只接受相同 nonce/载荷的精确重试；新 nonce 重签保守拒绝，需人工核对。市场无可信签名默认拒绝安装，部署前需发布方提供真实公钥与签名索引。新增数据库迁移只增结构，应用回滚保留列和审计索引，不恢复 Redis token/session/锁/队列。真实外部动作结果不确定时进入 unknown，禁止自动重放。
+
+浏览器迁移：浏览器请求显式声明 `X-Browser-Session: v1`，新登录响应不再返回 PAT。旧凭据只用于一次认证迁移，成功后清除旧 Cookie/localStorage；不批量吊销普通 API token。HTTPS 使用 `__Host-`、Secure、HttpOnly、无 Domain 的角色 Cookie。管理会话只信任 `ADMIN_URL` 和 API 同源，客户会话只信任 `FRONTEND_URL`、`CLIENT_CONSOLE_URL` 和 API 同源；全局 CORS 额外来源不能获得 Cookie 身份。显式无效 Bearer 不回退 Cookie/web guard。退出失败保留状态并报错，idle 超时须完成服务端撤销；恢复 GET 不删除 Cookie，避免迟到响应覆盖新会话。前后端须配套发布，回滚不能恢复已经撤销的旧 PAT。
+
+### PR #10 发布复核
+
+[CI #30](https://github.com/hitmux/TuraIDC/actions/runs/45955773027) 对提交 `b23b31278a089e676899bbb86b06c70f57afd7f0` 已通过。
+
+- 工单与主机同步依照[版本升级检查](../../../guide/maintain/upgrade.md)迁移到完整载荷签名。供应商联调须确认真实 3.8.0 对端对出站 `event_id` 的验签行为，并核对同一主机事件在 v2 与 `legacy_full` 间重发时的处理次数。当前主机事件键按签名版本隔离。
+- 默认官方市场索引缺少发布者签名和归档摘要。市场发布仍依赖官方索引、公钥发布和预发安装回读。
+- 匿名登录发码在 HTTP 响应结束后，通过 Laravel `dispatchSync()` 执行发送任务。预发验收关注短信和邮件送达及发送异常日志。管理端退出失败会保留登录态并显示错误，可再次点击退出。
+
+独立 SubAgent Review 已命中并修复 AI 过期快照覆写、未决调用被清理、保留结构后的迁移重跑，以及浏览器变量遮蔽、失败退出、idle、迟到恢复响应和跨角色 Origin 问题。代码回读无未决发现不替代运行验收。
+
+### S2-06 本轮出站 inventory
+
+本表限定本轮要求核对的调用面。共享策略在每次发送前解析 A/AAAA，任一非公网结果即拒绝；cURL 固定已核对的地址并保留 URL 主机名供 Host/SNI 使用，禁用重定向和环境代理。IP 字面量也须通过公网校验。表内的 fake/参数断言不等于真实 TLS、代理或 DNS rebinding 网络验收；未列出的直连仍未验收。
+
+| 调用面 / 凭据                                                    | 发送边界与连接控制                                                                                                 | 本地验证入口                                                  |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| AutoRefundApiClient / ZjfmTicketApiClient：API 密钥、登录体、JWT | 每次业务和登录请求调用 `OutboundEndpointPolicy::httpOptions`；保留现有 HTTP/HTTPS 协议                             | AutoRefundChannelTest、OutboundEndpointPolicyTest             |
+| CAP：captcha 凭据                                                | `CapCaptchaService::verify` 的 HTTP options；保留已有协议要求                                                      | CaptchaCapPluginTest                                          |
+| SMAPI：实名认证签名/密钥                                         | `SmapiClient` 发送前策略与现有 TLS 选项合并                                                                        | SmapiPluginTest                                               |
+| Stay33 实名：api/key headers                                     | `Stay33Client::apiRequest` 校验目标后设置 RESOLVE、空 PROXY、关闭 FOLLOWLOCATION；保留原 TLS 校验                  | Stay33ClientLoggingPolicyTest                                 |
+| Stay33 短信：API 凭据/手机号                                     | `Stay33SmsClient` 每次发送前策略                                                                                   | Stay33SmsPluginTest                                           |
+| Epay：商户密钥/签名                                              | `EpayClient::request` 强制 HTTPS 并固定连接，现有验签不变                                                          | EpayGatewayPluginTest                                         |
+| HostingPanel / ZJMF：登录体/JWT/附件                             | 原 stream 路径使用已审查 IP 与原 Host/TLS peer；限时请求、并发及附件走 cURL 地址固定；并发 IP 字面量补齐无代理约束 | HostingPanelApiTransportParallelGetTest 及既有 transport 回归 |
+| 魔方云两代客户端：供应商凭据                                     | LegacyCloudClient / DcimsCloudClient 沿用共享地址策略                                                              | 既有魔方云客户端回归，本轮未做真实供应商联调                  |
+| VNC：连接票据/握手                                               | VncRelayCommand 验证全部 A/AAAA，连接已审查 IP；TLS 使用原 peer_name/SNI，原 Host 保留端口，无 HTTP 代理           | VncRelayPrivateIpGuardTest；静态 VNC 页面浏览器续票回归       |
+
+HTTP 与不完整 CA 的现有供应商兼容条件没有扩大。具体例外的 owner、范围、到期日与供应商依据，以及实际 Host/SNI、恶意代理和重定向受控网络，仍需部署前单独验收。
+
+### G-02 当前资金路径锁图
+
+下表包含显式 `FOR UPDATE` 与 `UPDATE` 的隐式行锁，`new` 表示新插入对象。只记录实际审查的资金入口，不声称所有后续锁序相同或全站无死锁。
+
+| 路径                                | 当前锁序与外部动作边界                                                                                                                                                                                                   |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 账单余额 / 订单余额                 | Invoice → 可选 Order → User → UserAccount → new AccountTransaction → Invoice/Order 更新 → pending Payment；零额结算不动账户                                                                                              |
+| 第三方预创建                        | Invoice → 可选 Order → new/reused Payment；组合支付先在独立事务扣余额，再创建 Payment；网关 precreate 在事务提交后                                                                                                       |
+| 通用/支付宝回调与查单落账           | Invoice → Payment → Invoice/Order 更新 → 同账单其它 pending Payment；迟到款、重复款和组合恢复分支追加 User → UserAccount；真实查单在事务前，履约在事务后                                                                 |
+| restoreReservedMixBalance           | Invoice → Payment → User → UserAccount → new 流水 → Invoice/Order/Payment 更新                                                                                                                                           |
+| OrderService / CheckoutService 取消 | 均先 Invoice；前者随后 Order → pending Payment，后者 pending Payment → 可选恢复支路 → Order；最后释放 Product 库存，无外发退款                                                                                           |
+| 人工标记已付 / 未付                 | InvoiceService：Invoice → pending Payment → new manual Payment → Invoice/Order；OrderService：Invoice → Order → Payment，锁内重新核对状态与金额                                                                          |
+| 退余额                              | Invoice → Payment(s) 未决门禁 → User → UserAccount → new 流水/Refund/退款账单 → 可选 RechargeRecord → Payment/Invoice/Order 更新 → 可选 Product；auto_refund 外层还先持 Application，没有反向申请 Application 的资金路径 |
+| 支付宝原路退款                      | Cache 锁内先 Invoice → Order → Payment(s) 未决门禁 → 目标 Payment，持久 processing claim 后提交；随后外发退款，再以 Invoice → Order → Payment 落账；稳定 out_request_no，异常转 unknown，外发不在数据库自动重试块内      |
+| 新充值 / 手工余额调整               | 充值 Payment → User → UserAccount → new 流水/Invoice/RechargeRecord；调整余额 User → UserAccount → new 单据，不竞争既有 Invoice                                                                                          |
+
+Account 不存在时先创建再锁；上述资金入口先 User 后 Account。多账单维护命令 `InvoiceOrderReconciliation` 未纳入在线并发验收。原路退款外呼前提交 `callback_raw.original_refund` 快照、claim、租约和请求号，并同步结构化支付回执投影；`processing/unknown` 在 cache 锁失效后仍阻断原路退款和退余额。异常与过期租约进入 `unknown`，不自动重发；`finance:reconcile-original-refund` 只登记已人工核实的结果及证据，不调用网关。claim/state 条件防止慢响应覆盖人工收口或新 claim，原路落账保持既有 Payment/Invoice/Order 与库存行为，不额外创建 Refund/负账单。真实网关核对和部署演练仍须验收。
+
+本轮已观察到的验证：
+
+- PHP 8.3.36 与 MySQL 5.7.44 / 8.0.46 各通过核心定向 154 项、883 个断言，跳过 2 项（仓库未提供的历史 mapping/identity 迁移）；schema 基线、后续新增迁移及重复 migrate 通过。另各通过退款/连接策略/历史夹具扩展 69 项、370 个断言，包含真实双连接锁探针。最终退款 11 项、73 个断言在两版本再次通过，包含 RR 旧快照与结构化回执边界。
+- shared 24 项测试、typecheck，三端 typecheck 与 production build 通过。官网浏览器 15 项、VNC 12 项、管理端三种设备登录 9 项通过。`verify:refactor` 保留已有基线失败：官网 3 处模板检查、控制台 13 处 fixed px；未批量修改其余旧 token 业务 E2E 夹具。
+- 签名/回调定向 42 项、市场供应链 23 项、面板资源 18 项、登录发码 13 项通过。真实 Redis 双进程只消费一次；Composer audit 全部依赖无公告，121 个官方归档已安装并校验摘要，隔离 PHP 8.3 平台要求通过。
+- 宿主 PHP 8.4.28 / MySQL 8.4.13 完整后端首轮为 2783 项通过、6 项跳过、15 项失败（8462014 个断言）。该轮开始于最终修复前：管理路由白名单和 Upstream guard 夹具已修；Backfill 和 Bridge 产品类目受共享库残留数据影响；数据库状态 mock 已适配框架新增 `getConnections` 调用，3 项、24 个断言复测通过。首轮不计全绿，相关类单独复测，不据定向结果宣称最终完整后端全过。
+- 固定 PECL 归档的实际构建已通过 SHA-256 与编译安装，发现本地归档不创建 PECL cache，`pecl clear-cache` 因目录不存在令构建失败；已移除该不适用命令。全量 PHPStan 无错误；固定依赖层重建以实际执行结果为准，不继承历史镜像成功结论。
+
+完整重复镜像构建、SBOM/release-manifest/镜像 digest、实际 Actions、真实供应商及受控 TLS/代理网络、staging 与生产均未关闭。关闭映射必须包含问题编号、源码/测试、Actions job、artifact/receipt 和具体条件；skipped/cancelled/pending 均不计通过。
 
 ## 当前实施状态
 
@@ -313,16 +394,16 @@ owner: security-remediation
 
 ## 决策日志
 
-| 日期       | 决策与依据                                                                                         |
-| ---------- | -------------------------------------------------------------------------------------------------- |
-| 2026-11-17 | 用户要求进入实施，计划迁入长期文档系统；仅本地修复与隔离验证，保留外部协议和生产门禁。             |
-| 2026-11-17 | 用户决定保留固定 commit 与摘要，发布者验签暂不启用，G7 不标完成。                                  |
-| 2026-11-17 | 以当前源码及 Bug.md 的状态分层重建计划，撤回旧“全部本地已修复”推断。                               |
-| 2026-11-17 | 按用户指定输出根 Plan.md；实施前迁入长期文档系统，避免重复真源。                                   |
-| 2026-11-17 | 用户决定秘密不进日志，只留短哈希；不再因旧日志规则冲突暂停方案。                                   |
-| 2026-11-17 | 用户决定 API 向管理员申请批准，覆盖自助开启及全部鉴权旁路，存量授权显式迁移。                      |
-| 2026-11-17 | SubAgent 指出同步双扣、退款恢复、安装器权限、nonce 事务及解析/验签节点一致性，均纳入对应原编号。   |
-| 2026-11-17 | 插件 HTTP/CA 取舍保持，新增控制集中于目标分类、连接固定、认证与签名，不增加无依据的统一 TLS 要求。 |
+| 日期       | 决策与依据                                                                                                |
+| ---------- | --------------------------------------------------------------------------------------------------------- |
+| 2026-11-17 | 用户要求进入实施，计划迁入长期文档系统；仅本地修复与隔离验证，保留外部协议和生产门禁。                    |
+| 2026-11-17 | 用户决定保留固定 commit 与摘要，发布者验签暂不启用，G7 不标完成。                                         |
+| 2026-11-17 | 以当前源码及 Bug.md 的状态分层重建计划，撤回旧“全部本地已修复”推断。                                      |
+| 2026-11-17 | 按用户指定输出根 Plan.md；实施前迁入长期文档系统，避免重复真源。                                          |
+| 2026-11-17 | 用户决定秘密不进日志，只留短哈希；不再因旧日志规则冲突暂停方案。                                          |
+| 2026-11-17 | 用户决定 API 向管理员申请批准，覆盖自助开启及全部鉴权旁路，存量授权显式迁移。                             |
+| 2026-11-17 | SubAgent 指出同步双扣、退款恢复、安装器权限、nonce 事务及解析/验签节点一致性，均纳入对应原编号。          |
+| 2026-11-17 | 插件 HTTP/CA 取舍保持，新增控制集中于目标分类、连接固定、认证与签名，不增加无依据的统一 TLS 要求。        |
 | 2026-11-19 | 工单按绑定所属工单核对历史键；支付宝待同步响应仍须验签；异常日志恢复有限堆栈和原因链。                    |
 | 2026-11-19 | Docker 冷启动定位到 Supervisor 降权后无法重开继承的日志管道。仅转交确需调整的匿名管道，保留非 root 运行。 |
 | 2026-11-20 | 旧 libcurl 使用单地址固定。工单新投递统一使用绑定级事件键，并在历史投递缺少签名回执时核对已保存回复。     |

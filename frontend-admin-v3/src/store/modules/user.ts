@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 
 import { adminAuthApi } from '@/api/auth';
-import { getAdminToken, removeAdminToken, setAdminToken } from '@/app/runtime/session';
+import { ensureAdminSession, isAdminLoggedIn, logoutAdminSession, removeAdminSession } from '@/app/runtime/session';
 import { t } from '@/locales';
 import { usePermissionStore } from '@/store';
 import type { UserInfo } from '@/types/interface';
@@ -13,7 +13,7 @@ const InitUserInfo: UserInfo = {
 
 export const useUserStore = defineStore('user', {
   state: () => ({
-    token: getAdminToken() || '',
+    authenticated: isAdminLoggedIn(),
     userInfo: { ...InitUserInfo },
   }),
   getters: {
@@ -29,12 +29,10 @@ export const useUserStore = defineStore('user', {
         username,
       };
       const res = (await adminAuthApi.login(payload)) as {
-        token: string;
         admin?: Partial<UserInfo> & { permissions?: string[] };
         features?: Record<string, boolean>;
       };
-      setAdminToken(res.token);
-      this.token = res.token;
+      this.authenticated = isAdminLoggedIn();
       const admin = res.admin || {};
       const role = typeof admin.role === 'string' && admin.role ? admin.role : '';
       this.userInfo = {
@@ -46,16 +44,17 @@ export const useUserStore = defineStore('user', {
       };
     },
     syncTokenFromSession() {
-      this.token = getAdminToken() || '';
+      this.authenticated = isAdminLoggedIn();
     },
     async getUserInfo() {
-      const token = getAdminToken();
-      if (!token) {
-        this.token = '';
+      await ensureAdminSession();
+      const authenticated = isAdminLoggedIn();
+      if (!authenticated) {
+        this.authenticated = false;
         this.userInfo = { ...InitUserInfo };
         throw new Error(t('common.notLoggedIn'));
       }
-      this.token = token;
+      this.authenticated = authenticated;
       const res = (await adminAuthApi.info()) as {
         admin?: Partial<UserInfo> & { permissions?: string[] };
         features?: Record<string, boolean>;
@@ -69,29 +68,22 @@ export const useUserStore = defineStore('user', {
         features: res.features || {},
         ...admin,
       };
-      // 与 Cookie 中的最新 token 保持一致，避免 localStorage 残留旧值
+      // 同步内存中的会话状态。
       this.syncTokenFromSession();
       return this.userInfo;
     },
     async logout() {
-      try {
-        if (this.token) {
-          await adminAuthApi.logout();
-        }
-      } catch {
-        // 本地退出优先，接口失败不阻断清理 token。
-      } finally {
-        this.token = '';
-        this.userInfo = { ...InitUserInfo };
-        removeAdminToken();
-      }
+      await logoutAdminSession();
+      this.authenticated = false;
+      this.userInfo = { ...InitUserInfo };
+      removeAdminSession();
     },
     // 仅清理本地会话（token + userInfo），不调用后端 logout 接口。
     // 用于落地登录页时清理已失效的残留会话，避免误触发后端调用。
     resetLocalSession() {
-      this.token = '';
+      this.authenticated = false;
       this.userInfo = { ...InitUserInfo };
-      removeAdminToken();
+      removeAdminSession();
     },
   },
   persist: {
@@ -100,7 +92,7 @@ export const useUserStore = defineStore('user', {
       permissionStore.initRoutes();
     },
     key: 'user',
-    // token 单一由 Cookie/session 管理（setAdminToken），避免与 localStorage 双存储不同步。
+    // 认证 Cookie 由后端管理；仅持久化展示资料，不持久化登录凭据。
     // 仅持久化 userInfo，减少刷新后重复请求 getUserInfo。
     pick: ['userInfo'],
   },
