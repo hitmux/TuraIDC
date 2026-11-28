@@ -47,7 +47,7 @@ commit-msg[XQ3T]: F:在 Git 提交流程中让 commitlint 校验提交消息文�
 pre-commit[XQ3T]: F:在 Git 提交前运行 lint-staged 检查暂存内容 | R:code:package.json | A:Git pre-commit 钩子 | S:-
 
 ===/<repository>/backend/===
-.env.example[FC7M]: F:提供后端环境变量、公开地址、数据库队列和插件市场信任配置示例 | R:code:backend/config/app.php,code:backend/config/plugins.php,code:backend/scripts/build_frontends.mjs | A:- | S:四个公开地址必须互异、同协议且无路径；密钥仅留空或占位，市场签名公钥需由运行环境配置
+.env.example[FC7M]: F:提供后端环境变量、公开地址、数据库队列、回调协议和插件市场信任配置示例 | R:code:backend/config/app.php,code:backend/config/plugins.php,code:backend/config/zjmf_upstream.php | A:- | S:四个公开地址必须互异、同协议且无路径；市场公钥由部署注入；仅支持旧版MD5的工单与主机入站回调须先迁移
 artisan[XV3T]: F:加载Laravel应用并转发命令行输入、输出和终止状态 | R:code:backend/bootstrap/app.php | A:- | S:命令退出码原样返回给调用进程
 composer.json[LV4T]: F:声明Laravel后端依赖、自动加载、质量脚本、许可及官方Composer源 | R:code:backend/scripts/check_composer_lock.php | A:require,require-dev,autoload,scripts,config,repositories | S:运行要求PHP8.3与Laravel12；使用官方Packagist源
 phpstan-baseline.neon[XQ9L]: F:按告警内容及路径记录PHPStan存量抑制基线 | R:code:backend/phpstan.neon.dist | A:ignoreErrors | S:每项绑定message、identifier、count和path；插件Transport改由scanFiles解析，不再用class.notFound抑制遮蔽
@@ -1538,7 +1538,7 @@ ticket_pre_reply.php[FM3T]: F:配置工单自动预回复开关、管理员身�
 ticket_upstream.php[FS5T]: F:配置工单上游回调、附件上传认证、来源白名单、限速和未引用文件保留策略 | R:code:backend/app/Services/Ticket/TicketDeliveryService.php | A:- | S:附件上传令牌校验和白名单拦截默认开启；启用匿名兼容必须显式配置来源白名单，空白名单不得放行
 view.php[FC2T]: F:配置Blade视图源路径和编译缓存目录 | R:code:backend/config/app.php | A:- | S:编译到storage/framework/views，路径由VIEW_COMPILED_PATH覆写
 waf.php[FS7M]: F:定义入站WAF开关、观察模式、规则元数据、扫描限额、豁免路径和分类规则库 | R:code:backend/app/Http/Middleware/WebApplicationFirewall.php | A:- | S:WAF仅作纵深防御；认证授权、表单校验和富文本净化由各层负责，深度或编码异常拒绝
-zjmf_upstream.php[FN4T]: F:配置ZJMF上游同步协议的legacy入站签名和出站降级开关 | R:code:backend/app/Services/ZjmfUpstream/ZjmfSyncSignature.php | A:- | S:legacy签名及出站降级默认关闭；入站启用须配置非空来源白名单
+zjmf_upstream.php[FN4T]: F:配置ZJMF下游推送的旧协议出站回退 | R:code:backend/app/Services/ZjmfUpstream/ZjmfDownstreamPushService.php | A:allow_outbound_legacy_sync_fallback | S:默认关闭；无效布尔配置按关闭处理
 
 ===/<repository>/backend/database/===
 README.md[SV3T]: F:说明数据库结构快照、增量迁移、初始化、基线导出和历史归档目录的使用边界 | R:code:backend/scripts/install_db.py | A:- | S:部署只跑新增migrations；_archive不执行，结构修改后重导schema
@@ -2403,7 +2403,7 @@ backup.md[OR8S]: F:规定数据库、私有文件、媒体、配置和dist备份
 index.md[SO5T]: F:汇总升级、备份、日志归档和Nginx规则维护入口 | R:code:docs/en/guide/maintain/upgrade.md | A:- | S:维护前先备份，升级后确认调度和心跳恢复
 log-archive.md[SO7M]: F:说明业务日志归档、凭据、断点续传、MySQL日志与Binlog策略 | R:code:backend/app/Services/System/LogArchiveService.php | A:- | S:dry-run不归档或清理；生产禁止叠加直接归档Cron
 nginx-rules.md[SN7S]: F:定义四站点宝塔Nginx根目录、伪静态、SEO、缓存与VNC规则 | R:code:docs/en/guide/deploy/generic.md | A:- | S:前端站点不反代API、上传或WebSocket
-upgrade.md[SO8S]: F:规定生产升级预检、依赖、迁移、构建、刷新、验收与回滚 | R:code:backend/scripts/production_preflight.mjs | A:- | S:先备份再迁移，禁止生产回滚迁移
+upgrade.md[SO8S]: F:为英文读者说明生产升级预检、依赖、增量迁移、构建、验收与回滚 | R:code:docs/guide/maintain/upgrade.md,code:backend/scripts/production_preflight.mjs | A:- | S:先备份再迁移；旧版回调要迁移到完整载荷签名；依赖市场时须预发验证受信索引与归档安装
 
 ===/<repository>/docs/en/guide/migrate/===
 index.md[SR8T]: F:导航正式迁移、实验工具和本地IDC迁移路径与复核要求 | R:code:docs/en/guide/migrate/zjmf-finance.md | A:- | S:不得在生产试验；核对资金、实例和绑定后旧站只读保留
@@ -2447,7 +2447,7 @@ backup.md[OR9S]: F:规定数据库、文件、媒体、配置备份范围与隔�
 index.md[OR7T]: F:汇总升级、备份、日志、MySQL和Nginx例行维护入口 | R:code:docs/guide/maintain/upgrade.md | A:- | S:变更前备份，完成后确认调度队列和心跳
 log-archive.md[OR8M]: F:规定日志表归档、审计报告、凭据、续传及MySQL日志策略 | R:code:backend/config/log_archive.php | A:- | S:dry-run不归档或清理，生产仅保留schedule:run
 nginx-rules.md[ON8S]: F:提供四站点宝塔Nginx目录、重写、SEO、缓存与VNC规则 | R:code:docs/guide/deploy/generic.md | A:- | S:前端不反代API上传或WebSocket，宝塔仅改伪静态
-upgrade.md[OR9S]: F:规定生产升级预检、依赖、增量迁移、构建、验收与回滚 | R:code:backend/scripts/production_preflight.mjs | A:- | S:先备份；禁止生产migrate:rollback、fresh和reset
+upgrade.md[OR9S]: F:规定生产升级预检、依赖、增量迁移、构建、验收与回滚 | R:code:backend/scripts/production_preflight.mjs,code:backend/config/plugins.php | A:- | S:先备份；禁止生产migrate:rollback、fresh和reset；仅支持旧版MD5的上游须先迁移工单和主机回调，依赖市场须在预发验证签名索引和归档安装
 
 ===/<repository>/docs/guide/migrate/===
 index.md[SR7T]: F:区分ZJMF、实验工具和本地IDC迁移路径并规定备份演练与验收 | R:code:backend/scripts/migrate_legacy_dump.py | A:- | S:迁移前需非生产演练和可恢复备份；迁移后保留源站只读复核
@@ -2480,7 +2480,7 @@ log-and-archive-coordination-refactor.md[SO8S]: F:设计日志事件真源、归
 mofang-cloud-upstream.md[SI8S]: F:记录魔方云两代协议、代际探测、客户端适配和能力矩阵 | R:code:backend/plugins/servers/mofang_cloud/logic/MofangCloud.php | A:- | S:协议代际显式选择且禁止静默降级，签名报文须一致
 plugin-standard-v2-2026-10-27.md[DO8S]: F:定义插件清单、版本、生命周期、数据表、路由鉴权与升级兼容 | R:code:backend/app/Services/Integrations/Plugins/PluginScanner.php | A:- | S:生命周期须幂等；插件不得自建鉴权或核心调度
 rainyun-rcs-plugin.md[IN9T]: F:设计Rainyun RCS插件、实例生命周期、附加购买和计费重试边界 | R:code:backend/plugins/servers/rainyun_rcs/logic/RainyunRcs.php | A:- | S:报价令牌约束履约幂等；非幂等写操作不自动重试
-zjmf-finance-version-compatibility.md[IN9S]: F:记录ZJMF版本差异、接口回退、能力记忆与双代签名兼容 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php | A:- | S:v2签名优先，仅明确拒绝时回退legacy
+zjmf-finance-version-compatibility.md[IN9S]: F:记录ZJMF版本差异、接口回退、能力记忆及双向同步签名兼容 | R:code:backend/plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php,code:backend/app/Http/Middleware/VerifyTicketUpstreamCallbackSignature.php,code:backend/app/Services/ZjmfUpstream/ZjmfDownstreamPushService.php | A:- | S:入站工单和主机回调要求v2或legacy_full；原版v2工单支持rid；出站仅在显式开启且下游明确拒绝v2时回退旧版MD5
 zjmf-purchase-renewal-document-comparison.md[ES8S]: F:比较新购续费单据创建、支付履约和上游同步链路 | R:code:backend/app/Services/Finance/CheckoutService.php | A:- | S:订单与发票在同一事务绑定；同步失败才转异步履约
 zjmf-scheduler-analysis.md[AW8L]: F:分析调度分发、任务锁、双表台账、重试和插件钩子 | R:code:backend/app/Services/Automation/Heartbeat/ScheduleTaskService.php | A:- | S:cron负责分发，消费者执行；失败限次重试
 
@@ -2518,7 +2518,7 @@ rainyun-rcs-plugin-2026-10-21.md[SE8T]: F:规划RCS插件、库存购买续费�
 scheduler-refactor-2026-08-09.md[OW9L]: F:规划心跳、队列、运行台账、插件Hook和人工重跑重构 | R:code:backend/app/Services/Automation/Heartbeat/ScheduleTaskService.php | A:- | S:未知副作用不自动重放；重跑需权限、CAS和审计
 scheduler-vnc-provisioning-renewal-review-2026-08-13.md[OW9S]: F:记录调度、VNC、开通续费和账单恢复审查门禁 | R:code:backend/app/Services/Automation/Heartbeat/ScheduleTaskTriggerService.php | A:- | S:结果不明转人工核实；恢复操作失败关闭
 security-audit-remediation-2026-11-08.md[OS8T]: F:规划安全审查、依赖及CI整改的回滚和验证门禁 | R:code:SECURITY.md | A:- | S:限授权本地审查；修复需证据回归与私下披露
-security-audit-remediation-2026-11-17.md[SS9L]: F:统筹当前S1/S2/G安全整改、历史A/B/C记录、证据分层、兼容迁移及生产回滚门禁 | R:code:Bug.md,code:Plan.md,code:SECURITY.md | A:- | S:当前批次不继承历史关闭结论；本地实现与M1至M5分别验收，CI、供应商和生产门禁独立；未知外部结果禁止自动重放，结构回滚保留新增列及审计索引
+security-audit-remediation-2026-11-17.md[SS9L]: F:统筹当前S1/S2/G安全整改、历史A/B/C记录、证据分层、兼容迁移及生产回滚门禁 | R:code:Bug.md,code:Plan.md,code:SECURITY.md,code:docs/guide/maintain/upgrade.md | A:- | S:当前批次独立验收；PR #10的CI证明限于被测提交，真实上游event_id与跨签名重投及官方市场签名材料仍需验收；未知外部结果禁止自动重放，回滚保留新增列和审计索引
 site-web-landing-2026-10-24.md[OV7T]: F:规划Astro官网结构、四语言SEO、截图和EdgeOne发布 | R:code:site-web/package.json | A:- | S:零客户端业务JS；域名与搜索提交仍待处理
 ticket-pre-reply-2026-08-23.md[OW6T]: F:规划工单建单事务内管理员预回复、权限和前端设置 | R:code:backend/app/Services/Ticket/TicketService.php | A:- | S:预回复不推上游或通知；权限回填幂等
 ticket-upstream-delivery-logs-and-auto-delivery-troubleshooting-2026-08-20.md[OW7T]: F:规划工单上游转发日志、状态摘要和自动转发排障 | R:code:backend/app/Services/Ticket/TicketDeliveryService.php | A:- | S:不记录敏感请求；历史未入队工单不自动补发
@@ -2654,7 +2654,7 @@ backup.md[SR8S]: F:規定數據與文件備份、保留、隔離演練及生產�
 index.md[SR7T]: F:作為維護升級入口，導航備份、歸檔和例行檢查 | R:code:docs/zh-hk/guide/maintain/backup.md | A:- | S:schema只增不刪，完成後確認調度和心跳
 log-archive.md[DO8M]: F:規定資料庫日誌歸檔、斷點報告、MySQL及Binlog輪轉 | R:code:deploy/logrotate/turaidc | A:- | S:幂等狀態不得作普通日誌清理；保留批次審計
 nginx-rules.md[DO8S]: F:提供四端Nginx偽靜態、SEO、SPA回退、HTTPS和緩存規則 | R:code:deploy/docker/frontends/nginx-default.conf | A:- | S:index不緩存，hash資源長緩存；端點代理範圍明確
-upgrade.md[DO9S]: F:定義生產升級備份、預檢、遷移、構建、驗收和回滾 | R:code:backend/scripts/production_preflight.mjs | A:- | S:禁止生產fresh、reset、rollback和盲目重試
+upgrade.md[DO9S]: F:提供香港繁体版生产升级备份、预检、迁移、构建、验收与回滚说明 | R:code:docs/guide/maintain/upgrade.md,code:backend/scripts/production_preflight.mjs | A:- | S:禁止生产fresh、reset、rollback和盲目重试；依赖上游同步或市场时，升级前验证完整载荷回调和受信索引安装
 
 ===/<repository>/docs/zh-hk/guide/migrate/===
 index.md[LV4T]: F:區分ZJMF正式遷移、實驗工具和本地IDC遷移路徑 | R:code:docs/zh-hk/guide/migrate/zjmf-finance.md | A:- | S:遷移後核對財務和實例並保留源站只讀觀察
@@ -2731,7 +2731,7 @@ backup.md[SR8S]: F:規定資料庫文件備份、保留和隔離恢復演練 | R
 index.md[SM3T]: F:導航升級、備份、日誌和Nginx維護事項 | R:code:docs/guide/maintain/index.md | A:- | S:先備份；遷移只增不刪且確認調度恢復
 log-archive.md[SM7M]: F:說明業務日誌歸檔、MySQL輪轉和Binlog策略 | R:code:backend/config/log_archive.php | A:- | S:財務和支付審計資料不在刪除範圍
 nginx-rules.md[SN6S]: F:提供四站點Nginx偽靜態、SEO、回退與緩存 | R:code:docs/guide/deploy/scheduling.md | A:- | S:前端不反代API上傳或WebSocket
-upgrade.md[SM7S]: F:規定生產升級、遷移、構建、驗收和回滾 | R:code:backend/app/Support/EnvironmentRequirements.php | A:- | S:先備份並記錄版本；升級後驗ready
+upgrade.md[SM7S]: F:提供台湾繁体版的生产升级、迁移、构建、验收和回滚说明 | R:code:docs/guide/maintain/upgrade.md,code:backend/app/Support/EnvironmentRequirements.php | A:- | S:先备份并记录版本；仅支持旧版MD5的回调须先迁移；市场依赖站点须验证签名索引和归档安装
 
 ===/<repository>/docs/zh-tw/guide/migrate/===
 index.md[SM3T]: F:導航ZJMF、本地IDC和實驗遷移路徑 | R:code:docs/guide/migrate/zjmf-finance.md | A:- | S:先備份並預演，遷移後核對財務和實例

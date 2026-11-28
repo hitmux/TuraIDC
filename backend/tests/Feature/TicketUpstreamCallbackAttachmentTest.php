@@ -38,13 +38,6 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
     /** @var list<string> */
     private array $paths = [];
 
-    protected function setUp(): void
-    {
-        parent::setUp();
-        config()->set('zjmf_upstream.allow_inbound_legacy_sync_signatures', true);
-        config()->set('zjmf_upstream.inbound_legacy_sync_allowed_ips', '127.0.0.1/32,::1/128');
-    }
-
     protected function tearDown(): void
     {
         foreach ($this->paths as $path) {
@@ -82,7 +75,6 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
 
     public function test_v2_on_legacy_url_is_persistent_idempotent_and_rejects_nonce_rebinding(): void
     {
-        config(['zjmf_upstream.allow_inbound_legacy_sync_signatures' => false]);
         [$ticket, $serviceId] = $this->createBindingFixture();
         $payload = ['id' => (string) $serviceId, 'tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
             'event_id' => 'event-'.$this->suffix(), 'content' => '完整载荷签名回复'];
@@ -233,7 +225,6 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
             'remote_event_id' => $payload['event_id'],
             'idempotency_key' => 'inbound:'.$payload['event_id'],
         ]);
-        config(['zjmf_upstream.allow_inbound_legacy_sync_signatures' => false]);
 
         $v2 = array_replace($payload, [
             'content' => '已保存的正文',
@@ -299,20 +290,21 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
         $this->assertSame(2, $ticket->replies()->count());
     }
 
-    public function test_legacy_ticket_callback_rejects_a_malformed_source_allowlist(): void
+    public function test_ticket_callback_rejects_identity_only_legacy_signatures(): void
     {
-        config(['zjmf_upstream.inbound_legacy_sync_allowed_ips' => '127.0.0.1/invalid']);
         [$ticket, $serviceId] = $this->createBindingFixture();
         $payload = [
             'id' => (string) $serviceId,
             'tid' => (string) $ticket->upstreamBinding->upstream_ticket_id,
             'rand_str' => $this->suffix(),
-            'content' => '来源规则校验',
+            'content' => '旧版签名回调',
         ];
         $payload['signature'] = $this->legacySignature($payload, $serviceId);
 
         $this->postJson('/api/ticket_reply/sync', $payload)->assertOk()->assertJsonPath('status', 400)
             ->assertJsonPath('msg', '签名验证失败');
+        $this->postJson('/api/ticket_reply/sync', $payload + ['signature_version' => 'legacy'])
+            ->assertOk()->assertJsonPath('status', 400)->assertJsonPath('msg', '签名验证失败');
         $this->assertSame(0, $ticket->replies()->count());
         $this->assertSame(0, DB::table('ticket_callback_receipts')->where('binding_id', $ticket->upstreamBinding->id)->count());
     }

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-24
+updated: 2026-11-28
 owner: security-remediation
 ---
 
@@ -32,6 +32,14 @@ owner: security-remediation
 兼容与回滚：旧主机事件没有原始业务摘要，只接受相同 nonce/载荷的精确重试；新 nonce 重签保守拒绝，需人工核对。市场无可信签名默认拒绝安装，部署前需发布方提供真实公钥与签名索引。新增数据库迁移只增结构，应用回滚保留列和审计索引，不恢复 Redis token/session/锁/队列。真实外部动作结果不确定时进入 unknown，禁止自动重放。
 
 浏览器迁移：浏览器请求显式声明 `X-Browser-Session: v1`，新登录响应不再返回 PAT。旧凭据只用于一次认证迁移，成功后清除旧 Cookie/localStorage；不批量吊销普通 API token。HTTPS 使用 `__Host-`、Secure、HttpOnly、无 Domain 的角色 Cookie。管理会话只信任 `ADMIN_URL` 和 API 同源，客户会话只信任 `FRONTEND_URL`、`CLIENT_CONSOLE_URL` 和 API 同源；全局 CORS 额外来源不能获得 Cookie 身份。显式无效 Bearer 不回退 Cookie/web guard。退出失败保留状态并报错，idle 超时须完成服务端撤销；恢复 GET 不删除 Cookie，避免迟到响应覆盖新会话。前后端须配套发布，回滚不能恢复已经撤销的旧 PAT。
+
+### PR #10 发布复核
+
+[CI #30](https://github.com/hitmux/TuraIDC/actions/runs/45955773027) 对提交 `b23b31278a089e676899bbb86b06c70f57afd7f0` 已通过。
+
+- 工单与主机同步依照[版本升级检查](../../../guide/maintain/upgrade.md)迁移到完整载荷签名。供应商联调须确认真实 3.8.0 对端对出站 `event_id` 的验签行为，并核对同一主机事件在 v2 与 `legacy_full` 间重发时的处理次数。当前主机事件键按签名版本隔离。
+- 默认官方市场索引缺少发布者签名和归档摘要。市场发布仍依赖官方索引、公钥发布和预发安装回读。
+- 匿名登录发码在 HTTP 响应结束后，通过 Laravel `dispatchSync()` 执行发送任务。预发验收关注短信和邮件送达及发送异常日志。管理端退出失败会保留登录态并显示错误，可再次点击退出。
 
 独立 SubAgent Review 已命中并修复 AI 过期快照覆写、未决调用被清理、保留结构后的迁移重跑，以及浏览器变量遮蔽、失败退出、idle、迟到恢复响应和跨角色 Origin 问题。代码回读无未决发现不替代运行验收。
 

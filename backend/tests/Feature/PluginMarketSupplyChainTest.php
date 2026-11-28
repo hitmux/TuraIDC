@@ -97,6 +97,38 @@ class PluginMarketSupplyChainTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_market_lists_finds_and_installs_a_signed_archive(): void
+    {
+        $sha = str_repeat('a', 40);
+        $archive = File::get($this->localPluginZip('example-plugin-'.$sha));
+        Http::preventStrayRequests();
+        Http::fake([
+            (string) config('plugins.market.index_url') => Http::response($this->signedIndex(hash('sha256', $archive))),
+            'https://github.com/25Cloud/example-plugin/archive/'.$sha.'.zip' => Http::response($archive),
+        ]);
+
+        $originalBasePath = app()->basePath();
+        $originalStoragePath = app()->storagePath();
+        app()->setBasePath($this->tmp.'/app');
+        app()->useStoragePath($this->tmp.'/storage');
+        File::ensureDirectoryExists(base_path('plugins'));
+        $pluginService = \Mockery::mock(IntegrationPluginService::class);
+        $pluginService->shouldReceive('install')->once()->with('addons', 'safe_plugin')->andReturn(['id' => 123]);
+        $market = new PluginMarketService($pluginService);
+
+        try {
+            $entries = $market->list();
+            $this->assertSame('safe_plugin', $entries[0]['slug']);
+            $this->assertSame($entries[0], $market->findEntry('safe_plugin'));
+            $this->assertSame(['plugin' => ['id' => 123], 'entry' => $entries[0]], $market->install('safe_plugin'));
+            $this->assertFileExists(base_path('plugins/addons/safe_plugin/new.txt'));
+            Http::assertSentCount(2);
+        } finally {
+            app()->setBasePath($originalBasePath);
+            app()->useStoragePath($originalStoragePath);
+        }
+    }
+
     public function test_unsigned_index_is_rejected(): void
     {
         $payload = $this->signedIndex();
@@ -245,7 +277,7 @@ class PluginMarketSupplyChainTest extends TestCase
     }
 
     /** @return array<string, mixed> */
-    private function signedIndex(): array
+    private function signedIndex(?string $digest = null): array
     {
         $keyPair = sodium_crypto_sign_keypair();
         config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(sodium_crypto_sign_publickey($keyPair))]]);
@@ -255,7 +287,7 @@ class PluginMarketSupplyChainTest extends TestCase
             'plugins' => [[
                 'slug' => 'safe_plugin', 'domain' => 'addons',
                 'repo' => '25Cloud/example-plugin', 'sha' => str_repeat('a', 40),
-                'sha256' => str_repeat('a', 64),
+                'sha256' => $digest ?? str_repeat('a', 64),
             ]],
         ];
         $message = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
@@ -265,15 +297,15 @@ class PluginMarketSupplyChainTest extends TestCase
         return $payload;
     }
 
-    private function localPluginZip(): string
+    private function localPluginZip(string $root = 'plugin'): string
     {
         $zipPath = $this->tmp.'/local-plugin.zip';
         $zip = new \ZipArchive;
         $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE));
-        $zip->addFromString('plugin/plugin.json', json_encode([
+        $zip->addFromString($root.'/plugin.json', json_encode([
             'info' => ['domain' => 'addons', 'slug' => 'safe_plugin'],
         ], JSON_THROW_ON_ERROR));
-        $zip->addFromString('plugin/new.txt', 'new-version');
+        $zip->addFromString($root.'/new.txt', 'new-version');
         $zip->close();
 
         return $zipPath;
