@@ -638,7 +638,8 @@ class ProvisionService
 
         // 幂等键回查：如果 service 已有 upstream_host_id，先查上游确认 host 存在且 Active，
         // 直接返回而不重新走购物车流程，避免重复开通。
-        $existingService = $service ?? $order->service;
+        $orderService = $order->service instanceof Service ? $order->service : null;
+        $existingService = $service ?? $orderService;
         $reused = $this->tryReuseExistingUpstreamHost($order, $existingService, $supplier, $provisioning);
         if ($reused !== null) {
             return $reused;
@@ -659,7 +660,8 @@ class ProvisionService
                     $order->setRawAttributes($freshOrder->getAttributes(), true);
                 }
             }
-            $freshService = $this->refreshProvisionServiceModel($service ?? $order->service);
+            $orderService = $order->service instanceof Service ? $order->service : null;
+            $freshService = $this->refreshProvisionServiceModel($service ?? $orderService);
             if ($freshService instanceof Service) {
                 $this->assertNoUnresolvedUpstreamProvisionInvoice($freshService);
                 $reusedInsideLock = $this->tryReuseExistingUpstreamHost($order, $freshService, $supplier, $provisioning);

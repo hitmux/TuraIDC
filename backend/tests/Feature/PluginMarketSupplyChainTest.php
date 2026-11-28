@@ -51,10 +51,70 @@ class PluginMarketSupplyChainTest extends TestCase
 
         $this->assertSame('', $config['market']['raw_mirror']);
         $this->assertSame('', $config['market']['download_mirror']);
+        $this->assertSame('https://raw.githubusercontent.com/hitmux/turaidc-plugin-index/main/plugins.json', $config['market']['index_url']);
         $this->assertContains('raw.githubusercontent.com', $config['market']['trusted_hosts']);
         $this->assertContains('github.com', $config['market']['trusted_hosts']);
         $this->assertContains('codeload.github.com', $config['market']['trusted_hosts']);
         $this->assertContains('25cloud/turaidc-plugin-ai-assistant', $config['market']['trusted_repositories']);
+        $this->assertContains('hitmux/turaidc-plugin-ai-assistant', $config['market']['trusted_repositories']);
+        $this->assertNotEmpty($config['market']['trusted_signing_keys']);
+        $this->assertStringStartsWith('hitmux-2026-11=', (string) $config['market']['trusted_signing_keys'][0]);
+    }
+
+    public function test_default_index_contract_verifies_published_signature_and_entry_metadata(): void
+    {
+        $defaultConfig = require base_path('config/plugins.php');
+        config(['plugins' => $defaultConfig]);
+
+        $publishedIndex = [
+            'schema' => 1,
+            'schema_version' => 2,
+            'updated_at' => '2026-11-28T19:45:00+08:00',
+            'plugins' => [
+                [
+                    'key' => 'ai_assistant',
+                    'name' => 'AI 助手',
+                    'domain' => 'addons',
+                    'slug' => 'ai_assistant',
+                    'repo' => 'hitmux/turaidc-plugin-ai-assistant',
+                    'tag' => 'v1.1.0',
+                    'sha' => '9708b296bb47c3e701132011f50b7439b9b9204e',
+                    'version' => '1.1.0',
+                    'min_platform_version' => '1.0.0',
+                    'manifest_version' => 2,
+                    'summary' => '站内 AI 助手：导购、对话、工具调用与权限分级',
+                    'description' => '站内 AI 助手：导购、对话、工具调用与权限分级',
+                    'developer' => '25Cloud',
+                    'released_at' => '2026-10-29T00:00:00+08:00',
+                    'homepage' => 'https://github.com/hitmux/turaidc-plugin-ai-assistant',
+                    'license' => 'AGPL-3.0-or-later',
+                    'capabilities' => [
+                        'ai.chat',
+                        'ai.tools',
+                    ],
+                    'official' => true,
+                    'sha256' => '55db8890666f2ad8bf3a20b95dbd9d160a051ca001790c052394d8e3bb5b3973',
+                ],
+            ],
+            'signature_key_id' => 'hitmux-2026-11',
+            'signature' => '5MzvGjj/wvc/d3O6nP4lInrZ+8hCNP/xmaXZIYz4x01KcI4b8aBIbNZ83QToHoZ1PaqBtFvVdIB32ytnUJ7uAg==',
+        ];
+
+        Http::preventStrayRequests();
+        Http::fake([
+            (string) $defaultConfig['market']['index_url'] => Http::response($publishedIndex),
+        ]);
+
+        $service = app(PluginMarketService::class);
+        $entries = $service->list(true);
+
+        $this->assertCount(1, $entries);
+        $entry = $service->findEntry('ai_assistant');
+        $this->assertSame('ai_assistant', $entry['slug']);
+        $this->assertSame('hitmux/turaidc-plugin-ai-assistant', $entry['repo']);
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{40}$/i', (string) $entry['sha']);
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/i', (string) $entry['sha256']);
+        $this->assertContains(strtolower((string) $entry['repo']), $defaultConfig['market']['trusted_repositories']);
     }
 
     public function test_index_source_outside_allowlist_is_rejected_before_request(): void

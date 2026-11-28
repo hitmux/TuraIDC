@@ -11,6 +11,7 @@ use App\Constants\PaymentStatus;
 use App\Exceptions\BusinessException;
 use App\Models\AccountTransaction;
 use App\Models\Invoice;
+use App\Models\Order;
 use App\Models\Payment;
 use App\Models\RechargeRecord;
 use App\Models\Refund;
@@ -220,8 +221,9 @@ class FinanceDocumentService
                 ->whereKey($orderId)
                 ->where('user_id', (int) $invoice->user_id)
                 ->exists();
+        $relatedOrder = $invoice->order;
         $orderNo = $hasCollidingInvoice
-            ? trim((string) ($invoice->order?->order_no ?? $invoice->order()->value('order_no') ?? ''))
+            ? trim((string) (($relatedOrder instanceof Order ? $relatedOrder->order_no : null) ?? $invoice->order()->value('order_no') ?? ''))
             : '';
 
         $balanceAmount = -1 * (float) AccountTransaction::query()

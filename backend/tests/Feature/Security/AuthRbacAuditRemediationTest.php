@@ -11,7 +11,6 @@ use App\Exceptions\BusinessException;
 use App\Http\Middleware\BrowserAwareStatefulRequests;
 use App\Http\Middleware\BrowserSessionTransport;
 use App\Models\AdminUser;
-use App\Models\ApiKey;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
@@ -27,6 +26,7 @@ use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\GeeTestService;
 use App\Services\Auth\VerificationService;
 use App\Services\ClientServiceConsole\ServicePowerService;
+use App\Services\ClientServiceConsole\ServiceVncService;
 use App\Services\Integrations\Plugins\IntegrationDriverBindingResolver;
 use App\Services\OpenApi\ApiKeyService;
 use App\Services\Provisioning\ProvisionService;
@@ -588,7 +588,7 @@ class AuthRbacAuditRemediationTest extends TestCase
                 return ['status' => 'on'];
             });
 
-        $dcim = new DcimService($power, $this->createMock(\App\Services\ClientServiceConsole\ServiceVncService::class));
+        $dcim = new DcimService($power, $this->createMock(ServiceVncService::class));
         $inputIds = array_merge([0, -5, 1, 1, 2, 2], range(1, 70));
         $result = $dcim->refreshAllPowerStatus($user, $inputIds);
 

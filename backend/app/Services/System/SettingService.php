@@ -962,13 +962,6 @@ class SettingService
         }
     }
 
-    private function isAbsolutePathWithoutParentTraversal(string $path): bool
-    {
-        return $path !== ''
-            && (str_starts_with($path, '/') || preg_match('/^[A-Za-z]:[\\\\\/]/', $path) === 1)
-            && preg_match('#(^|[\\\\/])\.\.([\\\\/]|$)#', $path) !== 1;
-    }
-
     private function parseProvisionHostnameCharsets(string $value): array
     {
         $items = collect(explode(',', $value))

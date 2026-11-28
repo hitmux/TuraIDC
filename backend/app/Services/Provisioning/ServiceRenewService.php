@@ -733,7 +733,9 @@ class ServiceRenewService
                 'service_id' => $serviceId,
             ]);
 
-            return $invoice->fresh(['service.product.supplier'])?->service;
+            $freshService = $invoice->fresh(['service.product.supplier'])?->service;
+
+            return $freshService instanceof Service ? $freshService : null;
         }
     }
 
@@ -765,10 +767,8 @@ class ServiceRenewService
                 'superseded_by_invoice_no' => (string) ($newerPaidInvoice->invoice_no ?? ''),
             ]);
 
-            // 旧账单钱已收但不会履约，自动退余额（仅 PAID 状态执行一次，REFUNDED 幂等跳过）
-            if ((int) $invoice->status === InvoiceStatus::PAID) {
-                $this->autoRefundSupersededRenewInvoice($invoice);
-            }
+            // 旧账单钱已收但不会履约，自动退余额（此处已确认处于 PAID 状态，REFUNDED 幂等跳过）
+            $this->autoRefundSupersededRenewInvoice($invoice);
 
             return $service->fresh(['product.supplier']) ?? $service;
         }

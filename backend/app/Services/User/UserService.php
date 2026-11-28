@@ -16,6 +16,7 @@ use App\Models\AgentGroup;
 use App\Models\Invoice;
 use App\Models\MessageLog;
 use App\Models\OperationLog;
+use App\Models\Order;
 use App\Models\Payment;
 use App\Models\ReferralReward;
 use App\Models\ReferralWithdrawal;
@@ -518,7 +519,7 @@ class UserService
 
         // 账单关联订单时，与 refundOrder() 保持同一推广奖励可退性前置校验与审计留痕；
         // 实际追回动作在 PaymentService 退款事务内原子执行，杜绝跨入口绕过与 TOCTOU。
-        if ($invoice->order instanceof \App\Models\Order) {
+        if ($invoice->order instanceof Order) {
             $this->referralService->assertOrderRewardRefundable($invoice->order);
         }
 

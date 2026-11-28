@@ -1031,7 +1031,11 @@ class ReferralService
             $referrerAccount = $this->lockUserAccount((int) $referrer->id);
             $rewardAmount = round((float) $reward->reward_amount, 2);
             $previousStatus = (int) $reward->status;
-            $previousAvailableAt = $reward->available_at?->toIso8601String();
+            $rawAvailableAt = $reward->available_at;
+            $availableAt = $rawAvailableAt !== null && $rawAvailableAt !== ''
+                ? Carbon::parse($rawAvailableAt)
+                : null;
+            $previousAvailableAt = $availableAt?->toIso8601String();
             $holdUntil = now()->addHours(24);
 
             if ($previousStatus === ReferralReward::STATUS_FROZEN) {
@@ -1043,7 +1047,7 @@ class ReferralService
                     ),
                 );
 
-                if ($reward->available_at === null || $reward->available_at->lt($holdUntil)) {
+                if ($availableAt === null || $availableAt->lt($holdUntil)) {
                     $reward->forceFill([
                         'available_at' => $holdUntil,
                         'trace_id' => $traceId ?: $reward->trace_id,

@@ -322,7 +322,7 @@ class UpstreamProvisionService
             $reason = 'downstream_expired';
         }
 
-        $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+        $provisionData = (array) $service->provision_data;
         $provisionData['suspended_origin'] = 'downstream';
 
         $service->forceFill([
@@ -358,7 +358,7 @@ class UpstreamProvisionService
         }
 
         // 仅允许下游解除由下游自身发起的暂停；管理员人工停机或未知来源停机不可通过上游协议自行解封。
-        $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+        $provisionData = (array) $service->provision_data;
         if (($provisionData['suspended_origin'] ?? null) !== 'downstream') {
             return ['status' => 400, 'msg' => '该服务非下游发起暂停，无法通过上游接口解除暂停'];
         }

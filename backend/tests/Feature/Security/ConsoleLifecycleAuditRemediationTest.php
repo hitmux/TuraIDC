@@ -36,6 +36,7 @@ use App\Services\ClientServiceConsole\ServiceUpgradeService;
 use App\Services\Content\ContentArticleService;
 use App\Services\Finance\InvoiceService;
 use App\Services\Finance\PaymentService;
+use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Notification\UserNotificationService;
 use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
@@ -46,7 +47,6 @@ use App\Services\System\LogArchiveService;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
-use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Services\Upstream\ProviderRegistry;
@@ -254,12 +254,8 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
         $transformService = Mockery::mock(ServiceTransformService::class);
         $transformService->shouldReceive('canExecuteConsoleActions')->andReturn(true);
 
-        $sgService = new class(
-            Mockery::mock(OperationLogService::class),
-            $detailService,
-            $transformService,
-            Mockery::mock(ServiceNatService::class),
-        ) extends ServiceSecurityGroupService {
+        $sgService = new class(Mockery::mock(OperationLogService::class), $detailService, $transformService, Mockery::mock(ServiceNatService::class)) extends ServiceSecurityGroupService
+        {
             public function resolveSecurityGroupContext(Service $service, bool $fresh = false): array
             {
                 // 组 50 是共享默认安全组（visible / is_applied），但未绑定为本服务自有创建

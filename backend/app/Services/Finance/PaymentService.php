@@ -3395,7 +3395,8 @@ class PaymentService
                         ->processPaidTrafficPackageOrder($order);
                 }
 
-                if ((int) ($order->fresh()?->status ?? 0) !== OrderStatus::COMPLETED) {
+                $freshOrder = $order->fresh();
+                if (! $freshOrder instanceof Order || (int) $freshOrder->status !== OrderStatus::COMPLETED) {
                     return false;
                 }
 
@@ -4316,8 +4317,9 @@ class PaymentService
                 ->whereKey($orderId)
                 ->where('user_id', (int) $invoice->user_id)
                 ->exists();
+        $relatedOrder = $invoice->order;
         $orderNo = $hasCollidingInvoice
-            ? trim((string) ($invoice->order?->order_no ?? $invoice->order()->value('order_no') ?? ''))
+            ? trim((string) (($relatedOrder instanceof Order ? $relatedOrder->order_no : null) ?? $invoice->order()->value('order_no') ?? ''))
             : '';
 
         return AccountTransaction::query()

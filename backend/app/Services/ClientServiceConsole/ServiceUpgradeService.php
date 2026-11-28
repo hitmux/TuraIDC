@@ -495,9 +495,11 @@ class ServiceUpgradeService
             ]);
 
             // 上游升降级失败必须上抛受控异常，避免调用方误判为履约成功并清除 fulfillment_pending。
+            $upgradeError = trim((string) $provisionData['upgrade_error']);
+
             throw $exception instanceof BusinessException
                 ? $exception
-                : new BusinessException((string) ($provisionData['upgrade_error'] ?? '产品升降级失败，请联系管理员处理'), 50000);
+                : new BusinessException($upgradeError !== '' ? $upgradeError : '产品升降级失败，请联系管理员处理', 50000);
         }
     }
 

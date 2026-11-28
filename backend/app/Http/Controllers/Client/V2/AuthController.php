@@ -532,7 +532,7 @@ class AuthController extends Controller
         // 旧手机验证场景：目标必须是当前账号已绑定的手机，防止向任意号码发送旧码
         if (in_array((string) ($data['purpose'] ?? ''), ['verify_bound_phone', 'verify_phone'], true)) {
             $currentUser = $this->resolveAuthenticatedClient($request);
-            $currentPhone = trim((string) ($currentUser?->phone ?? ''));
+            $currentPhone = $currentUser instanceof User ? trim((string) ($currentUser->phone ?? '')) : '';
             if ($currentPhone === '' || $currentPhone !== $phone) {
                 return $this->error(42200, '目标手机号与当前绑定不一致');
             }
@@ -614,7 +614,7 @@ class AuthController extends Controller
         // 旧邮箱验证场景：目标必须是当前账号已绑定的邮箱，防止向任意邮箱发送旧码
         if (in_array((string) ($data['purpose'] ?? ''), ['verify_bound_email', 'change_email'], true)) {
             $currentUser = $this->resolveAuthenticatedClient($request);
-            $currentEmail = trim((string) ($currentUser?->email ?? ''));
+            $currentEmail = $currentUser instanceof User ? trim((string) ($currentUser->email ?? '')) : '';
             if ($currentEmail === '' || $currentEmail !== $email) {
                 return $this->error(42200, '目标邮箱与当前绑定不一致');
             }
@@ -756,7 +756,7 @@ class AuthController extends Controller
             return null;
         }
 
-        if (method_exists($user, 'trashed') && $user->trashed()) {
+        if ($user->trashed()) {
             return null;
         }
 
