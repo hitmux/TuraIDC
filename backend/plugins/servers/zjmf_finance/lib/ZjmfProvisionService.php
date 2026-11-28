@@ -588,6 +588,14 @@ final class ZjmfProvisionService
         // present() 补出商品内唯一的 form_key：官网按它提交，config_snapshot
         // 里的键也是它，这里必须同一口径才能取到值。
         foreach (ProductConfigOptionPresenter::present($product->config_options) as $item) {
+            if ((int) ($item['hidden'] ?? 0) === 1 || (bool) ($item['hidden'] ?? false) === true) {
+                continue;
+            }
+
+            if (trim((string) ($item['option_mode'] ?? '')) === ProductConfigOptionPresenter::MODE_TEXT) {
+                continue;
+            }
+
             $optionId = $this->resolveOptionId($item);
             $field = $this->parseField($item);
 
@@ -607,9 +615,12 @@ final class ZjmfProvisionService
             }
 
             if ($field === 'os' && ! empty($configSnapshot['os_sub_id'])) {
-                $result[$optionId] = (int) $configSnapshot['os_sub_id'];
+                $osSubId = $this->resolveSubId($item, $configSnapshot['os_sub_id']);
+                if ($osSubId !== null) {
+                    $result[$optionId] = $osSubId;
 
-                continue;
+                    continue;
+                }
             }
 
             $selected = $configSnapshot[$field] ?? null;
@@ -659,16 +670,32 @@ final class ZjmfProvisionService
         }
 
         foreach ((array) ($item['sub'] ?? []) as $sub) {
-            $subId = (int) ($sub['id'] ?? 0);
-            $optionNameFirst = trim((string) ($sub['option_name_first'] ?? ''));
-            $optionName = trim((string) ($sub['option_name'] ?? ''));
+            if (! is_array($sub)) {
+                continue;
+            }
 
-            if ($selected === (string) $subId || $selected === $optionNameFirst || $selected === $optionName) {
-                return $subId > 0 ? $subId : null;
+            if ((int) ($sub['hidden'] ?? 0) === 1 || (bool) ($sub['hidden'] ?? false) === true) {
+                continue;
+            }
+
+            $subId = (int) ($sub['id'] ?? 0);
+            if ($subId <= 0) {
+                continue;
+            }
+
+            if ($selected === (string) $subId) {
+                return $subId;
+            }
+
+            foreach (['value', 'option_name_first', 'option_name', 'version', 'label'] as $field) {
+                if (trim((string) ($sub[$field] ?? '')) === $selected) {
+                    return $subId;
+                }
             }
         }
 
-        return is_numeric($selected) ? (int) $selected : null;
+        // 不允许透传未出现在可见子项白名单中的任意数字 ID
+        return null;
     }
 
     private function parseField(array $item): string

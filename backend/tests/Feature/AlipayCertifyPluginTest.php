@@ -8,9 +8,13 @@ use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Tests\TestCase;
 use TuraIDC\Plugins\Certification\AlipayCertify\Logic\AlipayCertify;
 
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 class AlipayCertifyPluginTest extends TestCase
 {
     private string $privatePem = '';
@@ -20,6 +24,7 @@ class AlipayCertifyPluginTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        require_once __DIR__.'/../Fakes/OutboundEndpointDns.php';
 
         // 插件类走 PluginFileLoader 的 require_once 加载，不在 PSR-4 autoload 内，
         // 直接 new 之前必须先确保文件已载入。

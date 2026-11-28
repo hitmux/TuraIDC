@@ -56,9 +56,18 @@ class ServiceSuspensionService
         $this->detailService->assertSuccess($response, '暂停实例');
 
         $reason = trim((string) ($data['reason'] ?? ''));
+        $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+        $actorType = strtolower(trim((string) ($context['actor_type'] ?? $context['operator_type'] ?? '')));
+        if ($actorType === '' || $actorType === 'admin') {
+            $provisionData['suspended_origin'] = 'admin';
+        } else {
+            $provisionData['suspended_origin'] = $actorType;
+        }
+
         $service->forceFill([
             'status' => ServiceStatus::SUSPENDED,
             'suspended_reason' => $reason !== '' ? $reason : null,
+            'provision_data' => $provisionData,
         ])->save();
         $service->refresh();
 
@@ -103,9 +112,13 @@ class ServiceSuspensionService
             : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/unsuspend", [], $jwt);
         $this->detailService->assertSuccess($response, '解除暂停');
 
+        $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+        unset($provisionData['suspended_origin']);
+
         $service->forceFill([
             'status' => ServiceStatus::ACTIVE,
             'suspended_reason' => null,
+            'provision_data' => $provisionData,
         ])->save();
         $service->refresh();
 
@@ -200,9 +213,13 @@ class ServiceSuspensionService
             $this->detailService->assertSuccess($response, '解除暂停');
 
             if ((int) $service->status === ServiceStatus::SUSPENDED) {
+                $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+                unset($provisionData['suspended_origin']);
+
                 $service->forceFill([
                     'status' => ServiceStatus::ACTIVE,
                     'suspended_reason' => null,
+                    'provision_data' => $provisionData,
                 ])->save();
                 $service->refresh();
 

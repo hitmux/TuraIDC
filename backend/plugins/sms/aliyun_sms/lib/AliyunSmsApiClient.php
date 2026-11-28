@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Sms\AliyunSms\Lib;
 
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -276,15 +277,18 @@ class AliyunSmsApiClient
         }
         Log::info('[短信] 请求阿里云短信服务', $logContext);
 
+        $url = 'https://'.$endpoint.'/?'.$canonicalQuery;
+
         try {
             $response = Http::withHeaders(array_merge($headers, [
                 'Authorization' => $authorization,
                 'Content-Type' => 'application/x-www-form-urlencoded',
             ]))
                 // 不设置 verify：项目硬规则要求插件不提供 SSL 与 CA 配置，统一依赖系统 CA
+                ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
                 ->timeout($this->requestTimeout())
                 // body 必须为空：签名计算用的是空 body 的 sha256
-                ->send('POST', 'https://'.$endpoint.'/?'.$canonicalQuery);
+                ->send('POST', $url);
         } catch (\Throwable $exception) {
             Log::error('[短信] 阿里云短信服务请求异常', [
                 'action' => $action,

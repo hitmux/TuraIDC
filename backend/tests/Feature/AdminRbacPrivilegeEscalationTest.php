@@ -106,7 +106,23 @@ class AdminRbacPrivilegeEscalationTest extends TestCase
     {
         $ordinaryRole = $this->createRole([AdminPermissions::TICKET_LIST], 'esc-ordinary');
 
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::STAFF_MANAGE], 'esc-ordinary-op'));
+        // SEC-H1：未持有目标角色权限（ticket.list）的非超管操作者不得指派该角色
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::STAFF_MANAGE], 'esc-ordinary-unowned'));
+
+        $blockedSuffix = bin2hex(random_bytes(4));
+        $this->postJson('/api/v2/admin/staff', [
+            'username' => 'esc-ordinary-blocked-'.$blockedSuffix,
+            'password' => 'Staff#123456',
+            'nickname' => 'Blocked Ordinary Staff',
+            'email' => 'esc-ordinary-blocked-'.$blockedSuffix.'@example.com',
+            'role_id' => (int) $ordinaryRole->id,
+            'status' => 1,
+        ])
+            ->assertForbidden()
+            ->assertJsonPath('code', 40300);
+
+        // 持有目标角色全部权限子集的非超管操作者仍可指派普通角色
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::STAFF_MANAGE, AdminPermissions::TICKET_LIST], 'esc-ordinary-op'));
 
         $suffix = bin2hex(random_bytes(4));
         $this->postJson('/api/v2/admin/staff', [

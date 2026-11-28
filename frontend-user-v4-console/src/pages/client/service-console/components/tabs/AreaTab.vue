@@ -52,6 +52,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { JumpIcon, RefreshIcon } from 'tdesign-icons-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
@@ -176,14 +177,14 @@ function handleFrameLoaded() {
 }
 
 function openInNewWindow() {
-  const url = frameSrc.value;
+  const url = sanitizeHttpUrl(frameSrc.value, { allowRelative: true });
   if (url) {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 }
 
-/** 面板地址由后端从上游归一抽取，抽不到时按钮不出现 */
-const panelEntryUrl = computed(() => String(detail.value?.panel?.panel_url || '').trim());
+/** 面板地址由后端从上游归一抽取，抽不到或协议非法时按钮不出现 */
+const panelEntryUrl = computed(() => sanitizeHttpUrl(detail.value?.panel?.panel_url));
 
 function openPanelEntry() {
   if (panelEntryUrl.value) {
@@ -213,15 +214,9 @@ function handleBridgeMessage(event: MessageEvent) {
   const data = event.data as { type?: string; id?: string; url?: string } | null;
   if (!data || data.type !== POPUP_BRIDGE_EVENT || !data.url) return;
 
-  let href = '';
-  try {
-    const parsed = new URL(String(data.url));
-    // 只放行 http/https，避免上游 HTML 里的 javascript: 之类借桥接执行
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
-    href = parsed.href;
-  } catch {
-    return;
-  }
+  // 只放行 http/https，避免上游 HTML 里的 javascript: 之类借桥接执行
+  const href = sanitizeHttpUrl(data.url);
+  if (!href) return;
 
   window.open(href, '_blank', 'noopener,noreferrer');
 

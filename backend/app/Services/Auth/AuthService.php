@@ -747,8 +747,8 @@ class AuthService
             ->where('username', $username)
             ->first();
 
-        // 防止时序攻击：即使用户不存在也执行 Hash::check
-        $passwordValid = $admin !== null
+        // 防止时序攻击：即使用户不存在或非 bcrypt 哈希也执行 Hash::check
+        $passwordValid = ($admin !== null && $this->isBcryptHash((string) $admin->password))
             ? Hash::check($password, (string) $admin->password)
             : Hash::check($password, self::PASSWORD_TIMING_GUARD_HASH);
 
@@ -762,40 +762,69 @@ class AuthService
             throw new BusinessException('账号已被禁用', 40300, 403);
         }
 
+        // 与 resetPassword / updateOwnPassword 保持同一行锁序列：持锁后复验密码与启用态再签发令牌，
+        // 避免并发改密/停用吊销令牌后，登录事务仍落出旧凭据的新会话。
+        try {
+            [$lockedAdmin, $token] = DB::transaction(function () use ($admin, $password, $ip): array {
+                $lockedAdmin = AdminUser::query()
+                    ->with('role')
+                    ->lockForUpdate()
+                    ->find((int) $admin->id);
+
+                if (! $lockedAdmin instanceof AdminUser
+                    || ! $this->isBcryptHash((string) $lockedAdmin->password)
+                    || ! Hash::check($password, (string) $lockedAdmin->password)) {
+                    throw new BusinessException('用户名或密码错误', 40100, 401);
+                }
+
+                if ((int) $lockedAdmin->status !== 1) {
+                    throw new BusinessException('账号已被禁用', 40300, 403);
+                }
+
+                $lockedAdmin->update([
+                    'last_login_at' => now(),
+                    'last_login_ip' => $ip,
+                ]);
+                $this->adminRoleBridgeService->syncPrimaryRole($lockedAdmin);
+                $lockedAdmin->unsetRelation('roles');
+
+                $token = $lockedAdmin->createToken('admin-token')->plainTextToken;
+
+                return [$lockedAdmin, $token];
+            });
+        } catch (BusinessException $exception) {
+            if ($exception->getErrorCode() === 40100) {
+                $this->recordAdminLoginFailure($normalizedUsername);
+            }
+
+            throw $exception;
+        }
+
         $this->clearAdminLoginFailures($normalizedUsername);
 
-        $admin->update([
-            'last_login_at' => now(),
-            'last_login_ip' => $ip,
-        ]);
-        $this->adminRoleBridgeService->syncPrimaryRole($admin);
-        $admin->unsetRelation('roles');
-
         $this->operationLogService->write(
-            userId: (int) $admin->id,
+            userId: (int) $lockedAdmin->id,
             userType: 'admin',
             action: 'admin.login',
             module: 'auth',
-            targetId: (int) $admin->id,
+            targetId: (int) $lockedAdmin->id,
             detail: [
-                'admin_username' => (string) $admin->username,
-                'admin_nickname' => (string) ($admin->nickname ?? ''),
-                'role_name' => $admin->resolvedRoleLabel(),
+                'admin_username' => (string) $lockedAdmin->username,
+                'admin_nickname' => (string) ($lockedAdmin->nickname ?? ''),
+                'role_name' => $lockedAdmin->resolvedRoleLabel(),
             ],
             ipAddress: $ip,
         );
 
-        $token = $admin->createToken('admin-token')->plainTextToken;
-
         return [
             'token' => $token,
             'admin' => [
-                'id' => $admin->id,
-                'username' => $admin->username,
-                'nickname' => $admin->nickname,
-                'email' => (string) ($admin->email ?? ''),
-                'role' => $admin->resolvedRoleLabel(),
-                'permissions' => $admin->resolvedPermissions(),
+                'id' => $lockedAdmin->id,
+                'username' => $lockedAdmin->username,
+                'nickname' => $lockedAdmin->nickname,
+                'email' => (string) ($lockedAdmin->email ?? ''),
+                'role' => $lockedAdmin->resolvedRoleLabel(),
+                'permissions' => $lockedAdmin->resolvedPermissions(),
             ],
         ];
     }

@@ -175,12 +175,15 @@ class PaymentService
                     throw_if($currentBalance < $amount, new BusinessException('余额不足'));
 
                     $balanceAfter = $this->setUserBalance($lockedUser, $currentBalance - $amount);
+                    $sourceId = $lockedOrder->invoice instanceof Invoice
+                        ? (int) $lockedOrder->invoice->id
+                        : (int) $lockedOrder->id;
                     $this->createBalanceLog(
                         (int) $lockedUser->id,
                         FinanceLedgerEventType::INVOICE_PAYMENT,
                         -$amount,
                         $balanceAfter,
-                        (int) $lockedOrder->id,
+                        $sourceId,
                         '支付订单 '.(string) $lockedOrder->order_no,
                         [
                             'trace_id' => $traceId,
@@ -898,6 +901,10 @@ class PaymentService
      */
     private function completeRechargePayment(Payment $payment, string $tradeNo, array $raw = []): void
     {
+        if (in_array((int) $payment->status, [PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
+            return;
+        }
+
         $lockKey = "lock:recharge:payment:{$payment->id}";
 
         Cache::lock($lockKey, 30)->block(5, function () use ($payment, $tradeNo, $raw) {
@@ -905,6 +912,10 @@ class PaymentService
                 $lockedPayment = Payment::query()
                     ->lockForUpdate()
                     ->findOrFail($payment->id);
+
+                if (in_array((int) $lockedPayment->status, [PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
+                    return;
+                }
 
                 if ((int) $lockedPayment->status === PaymentStatus::SUCCESS) {
                     if (! $lockedPayment->invoice_id) {
@@ -979,7 +990,7 @@ class PaymentService
         );
 
         $traceId = $this->resolveTraceId($context, 'alipay:invoice:'.$invoice->id);
-        $lockKey = "lock:pay:alipay:invoice:{$invoice->id}";
+        $lockKey = "lock:pay:invoice:{$invoice->id}";
 
         $payload = $this->withLock($lockKey, 20, function () use ($invoice, $user, $traceId) {
             return DB::transaction(function () use ($invoice, $user, $traceId) {
@@ -1063,7 +1074,7 @@ class PaymentService
         ));
 
         $traceId = $this->resolveTraceId($context, "{$gateway}:invoice:{$invoice->id}");
-        $lockKey = "lock:pay:{$gateway}:invoice:{$invoice->id}";
+        $lockKey = "lock:pay:invoice:{$invoice->id}";
 
         $payload = $this->withLock($lockKey, 20, function () use ($invoice, $user, $traceId, $gateway) {
             return DB::transaction(function () use ($invoice, $user, $traceId, $gateway) {
@@ -1239,9 +1250,11 @@ class PaymentService
         );
 
         $traceId = $this->resolveTraceId($context, 'mix:invoice:'.$invoice->id);
-        $lockKey = "lock:pay:mix:invoice:{$invoice->id}";
+        $lockKey = "lock:pay:invoice:{$invoice->id}";
         $normalizedBalanceAmount = round(max($balanceAmount, 0), 2);
 
+        // 余额预扣与组合支付 PENDING 记录必须在同一锁与同一事务内原子落库，
+        // 外部网关预下单 HTTP 请求保留在事务外执行，避免跨事务间隙竞态或陈旧支付单复用丢账。
         $payload = $this->withLock($lockKey, 20, function () use ($invoice, $user, $traceId, $normalizedBalanceAmount) {
             return DB::transaction(function () use ($invoice, $user, $traceId, $normalizedBalanceAmount) {
                 $lockedInvoice = Invoice::query()
@@ -1257,10 +1270,10 @@ class PaymentService
                     new BusinessException('账单状态异常，无法支付')
                 );
 
-                $remainingAmount = round((float) $lockedInvoice->amount - (float) ($lockedInvoice->paid_amount ?? 0), 2);
-                throw_if($remainingAmount <= 0, new BusinessException('当前账单无需支付'));
+                $remainingBeforeReserve = round((float) $lockedInvoice->amount - (float) ($lockedInvoice->paid_amount ?? 0), 2);
+                throw_if($remainingBeforeReserve <= 0, new BusinessException('当前账单无需支付'));
                 throw_if($normalizedBalanceAmount <= 0, new BusinessException('余额支付金额必须大于 0'));
-                throw_if($normalizedBalanceAmount >= $remainingAmount, new BusinessException('余额支付金额需小于待支付金额'));
+                throw_if($normalizedBalanceAmount >= $remainingBeforeReserve, new BusinessException('余额支付金额需小于待支付金额'));
 
                 $currentBalance = $this->getUserBalance($lockedUser);
                 throw_if($currentBalance < $normalizedBalanceAmount, new BusinessException('余额不足'));
@@ -1279,14 +1292,37 @@ class PaymentService
                 );
 
                 $nextPaidAmount = round((float) ($lockedInvoice->paid_amount ?? 0) + $normalizedBalanceAmount, 2);
+                $remainingAmount = round(max((float) $lockedInvoice->amount - $nextPaidAmount, 0), 2);
+                throw_if($remainingAmount <= 0, new BusinessException('当前账单无需继续发起支付宝支付'));
+
                 $lockedInvoice->forceFill([
                     'paid_amount' => $nextPaidAmount,
                     'trace_id' => $traceId !== '' ? $traceId : $lockedInvoice->trace_id,
                 ])->save();
 
+                // 每次余额预扣创建独立组合支付单，确保 balance_amount 与本次扣款 1:1 绑定，避免陈旧支付单复用导致退回金额失真。
+                $payment = Payment::query()->create($this->paymentCreatePayload([
+                    'payment_no' => Payment::generatePaymentNo(),
+                    'user_id' => $user->id,
+                    'order_id' => (int) ($lockedInvoice->order?->id ?? 0) ?: null,
+                    'invoice_id' => $lockedInvoice->id,
+                    'gateway' => PaymentGatewayCode::ALIPAY,
+                    'amount' => $remainingAmount,
+                    'status' => PaymentStatus::PENDING,
+                    'trace_id' => $traceId,
+                    'callback_raw' => [
+                        'source' => 'alipay_precreate_mix',
+                        'trace_id' => $traceId,
+                        'mix_payment' => true,
+                        'balance_amount' => $normalizedBalanceAmount,
+                    ],
+                ]));
+                $this->syncProjection($payment);
+
                 return [
                     'invoice' => $lockedInvoice,
-                    'remaining_amount' => round(max((float) $lockedInvoice->amount - $nextPaidAmount, 0), 2),
+                    'remaining_amount' => $remainingAmount,
+                    'payment' => $payment,
                 ];
             });
         }, '支付请求处理中，请勿重复提交');
@@ -1294,44 +1330,8 @@ class PaymentService
         /** @var Invoice $lockedInvoice */
         $lockedInvoice = $payload['invoice'];
         $remainingAmount = (float) ($payload['remaining_amount'] ?? 0);
-
-        throw_if($remainingAmount <= 0, new BusinessException('当前账单无需继续发起支付宝支付'));
-
-        $alipayPayment = DB::transaction(function () use ($lockedInvoice, $user, $remainingAmount, $traceId, $normalizedBalanceAmount) {
-            $existingPayment = Payment::query()
-                ->where('invoice_id', $lockedInvoice->id)
-                ->whereGatewayKey(PaymentGatewayCode::ALIPAY)
-                ->where('status', PaymentStatus::PENDING)
-                ->where('amount', $remainingAmount)
-                ->latest('id')
-                ->first();
-
-            if ($existingPayment) {
-                $this->ensurePaymentGatewayAudit($existingPayment, PaymentGatewayCode::ALIPAY, $traceId);
-
-                return $existingPayment;
-            }
-
-            $payment = Payment::query()->create($this->paymentCreatePayload([
-                'payment_no' => Payment::generatePaymentNo(),
-                'user_id' => $user->id,
-                'order_id' => (int) ($lockedInvoice->order?->id ?? 0) ?: null,
-                'invoice_id' => $lockedInvoice->id,
-                'gateway' => PaymentGatewayCode::ALIPAY,
-                'amount' => $remainingAmount,
-                'status' => PaymentStatus::PENDING,
-                'trace_id' => $traceId,
-                'callback_raw' => [
-                    'source' => 'alipay_precreate_mix',
-                    'trace_id' => $traceId,
-                    'mix_payment' => true,
-                    'balance_amount' => $normalizedBalanceAmount,
-                ],
-            ]));
-            $this->syncProjection($payment);
-
-            return $payment;
-        });
+        /** @var Payment $alipayPayment */
+        $alipayPayment = $payload['payment'];
 
         $subject = config('app.name', 'IDC').' - 账单 '.$lockedInvoice->invoice_no;
         try {
@@ -1373,11 +1373,13 @@ class PaymentService
         ));
 
         $traceId = $this->resolveTraceId($context, "mix:invoice:{$invoice->id}");
-        $lockKey = "lock:pay:mix:invoice:{$invoice->id}";
+        $lockKey = "lock:pay:invoice:{$invoice->id}";
         $normalizedBalanceAmount = round(max($balanceAmount, 0), 2);
 
-        $payload = $this->withLock($lockKey, 20, function () use ($invoice, $user, $traceId, $normalizedBalanceAmount) {
-            return DB::transaction(function () use ($invoice, $user, $traceId, $normalizedBalanceAmount) {
+        // 余额预扣与组合支付 PENDING 记录必须在同一锁与同一事务内原子落库，
+        // 外部网关预下单 HTTP 请求保留在事务外执行，避免跨事务间隙竞态或陈旧支付单复用丢账。
+        $payload = $this->withLock($lockKey, 20, function () use ($invoice, $user, $traceId, $normalizedBalanceAmount, $gateway) {
+            return DB::transaction(function () use ($invoice, $user, $traceId, $normalizedBalanceAmount, $gateway) {
                 $lockedInvoice = Invoice::query()
                     ->lockForUpdate()
                     ->with('order')
@@ -1391,10 +1393,10 @@ class PaymentService
                     new BusinessException('账单状态异常，无法支付')
                 );
 
-                $remainingAmount = round((float) $lockedInvoice->amount - (float) ($lockedInvoice->paid_amount ?? 0), 2);
-                throw_if($remainingAmount <= 0, new BusinessException('当前账单无需支付'));
+                $remainingBeforeReserve = round((float) $lockedInvoice->amount - (float) ($lockedInvoice->paid_amount ?? 0), 2);
+                throw_if($remainingBeforeReserve <= 0, new BusinessException('当前账单无需支付'));
                 throw_if($normalizedBalanceAmount <= 0, new BusinessException('余额支付金额必须大于 0'));
-                throw_if($normalizedBalanceAmount >= $remainingAmount, new BusinessException('余额支付金额需小于待支付金额'));
+                throw_if($normalizedBalanceAmount >= $remainingBeforeReserve, new BusinessException('余额支付金额需小于待支付金额'));
 
                 $currentBalance = $this->getUserBalance($lockedUser);
                 throw_if($currentBalance < $normalizedBalanceAmount, new BusinessException('余额不足'));
@@ -1413,14 +1415,37 @@ class PaymentService
                 );
 
                 $nextPaidAmount = round((float) ($lockedInvoice->paid_amount ?? 0) + $normalizedBalanceAmount, 2);
+                $remainingAmount = round(max((float) $lockedInvoice->amount - $nextPaidAmount, 0), 2);
+                throw_if($remainingAmount <= 0, new BusinessException('当前账单无需继续发起'.PaymentGatewayCode::label($gateway).'支付'));
+
                 $lockedInvoice->forceFill([
                     'paid_amount' => $nextPaidAmount,
                     'trace_id' => $traceId !== '' ? $traceId : $lockedInvoice->trace_id,
                 ])->save();
 
+                // 每次余额预扣创建独立组合支付单，确保 balance_amount 与本次扣款 1:1 绑定，避免陈旧支付单复用导致退回金额失真。
+                $payment = Payment::query()->create($this->paymentCreatePayload([
+                    'payment_no' => Payment::generatePaymentNo(),
+                    'user_id' => $user->id,
+                    'order_id' => (int) ($lockedInvoice->order?->id ?? 0) ?: null,
+                    'invoice_id' => $lockedInvoice->id,
+                    'gateway' => $gateway,
+                    'amount' => $remainingAmount,
+                    'status' => PaymentStatus::PENDING,
+                    'trace_id' => $traceId,
+                    'callback_raw' => [
+                        'source' => "{$gateway}_precreate_mix",
+                        'trace_id' => $traceId,
+                        'mix_payment' => true,
+                        'balance_amount' => $normalizedBalanceAmount,
+                    ],
+                ]));
+                $this->syncProjection($payment);
+
                 return [
                     'invoice' => $lockedInvoice,
-                    'remaining_amount' => round(max((float) $lockedInvoice->amount - $nextPaidAmount, 0), 2),
+                    'remaining_amount' => $remainingAmount,
+                    'payment' => $payment,
                 ];
             });
         }, '支付请求处理中，请勿重复提交');
@@ -1428,44 +1453,8 @@ class PaymentService
         /** @var Invoice $lockedInvoice */
         $lockedInvoice = $payload['invoice'];
         $remainingAmount = (float) ($payload['remaining_amount'] ?? 0);
-
-        throw_if($remainingAmount <= 0, new BusinessException('当前账单无需继续发起'.PaymentGatewayCode::label($gateway).'支付'));
-
-        $gatewayPayment = DB::transaction(function () use ($lockedInvoice, $user, $remainingAmount, $traceId, $normalizedBalanceAmount, $gateway) {
-            $existingPayment = Payment::query()
-                ->where('invoice_id', $lockedInvoice->id)
-                ->whereGatewayKey($gateway)
-                ->where('status', PaymentStatus::PENDING)
-                ->where('amount', $remainingAmount)
-                ->latest('id')
-                ->first();
-
-            if ($existingPayment) {
-                $this->ensurePaymentGatewayAudit($existingPayment, $gateway, $traceId);
-
-                return $existingPayment;
-            }
-
-            $payment = Payment::query()->create($this->paymentCreatePayload([
-                'payment_no' => Payment::generatePaymentNo(),
-                'user_id' => $user->id,
-                'order_id' => (int) ($lockedInvoice->order?->id ?? 0) ?: null,
-                'invoice_id' => $lockedInvoice->id,
-                'gateway' => $gateway,
-                'amount' => $remainingAmount,
-                'status' => PaymentStatus::PENDING,
-                'trace_id' => $traceId,
-                'callback_raw' => [
-                    'source' => "{$gateway}_precreate_mix",
-                    'trace_id' => $traceId,
-                    'mix_payment' => true,
-                    'balance_amount' => $normalizedBalanceAmount,
-                ],
-            ]));
-            $this->syncProjection($payment);
-
-            return $payment;
-        });
+        /** @var Payment $gatewayPayment */
+        $gatewayPayment = $payload['payment'];
 
         $subject = config('app.name', 'IDC').' - 账单 '.$lockedInvoice->invoice_no;
         try {
@@ -1655,9 +1644,11 @@ class PaymentService
             return true;
         }
 
-        // 幂等：已处理过
-        if ((int) $payment->status === PaymentStatus::SUCCESS) {
-            $this->ensureRechargeInvoiceProjection($payment);
+        // 幂等终态守卫：已成功、已退款、已取消的支付单绝不再入账或重复转入余额
+        if (in_array((int) $payment->status, [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
+            if ((int) $payment->status === PaymentStatus::SUCCESS) {
+                $this->ensureRechargeInvoiceProjection($payment);
+            }
 
             return true;
         }
@@ -1684,7 +1675,7 @@ class PaymentService
                         return ['dispatch' => false, 'invoice' => null, 'payment_no' => ''];
                     }
 
-                    if ((int) $lockedPayment->status === PaymentStatus::SUCCESS) {
+                    if (in_array((int) $lockedPayment->status, [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
                         return [
                             'dispatch' => false,
                             'invoice' => $lockedPayment->invoice,
@@ -1698,6 +1689,16 @@ class PaymentService
 
                     if (! $invoice) {
                         return ['dispatch' => false, 'invoice' => null, 'payment_no' => (string) $lockedPayment->payment_no];
+                    }
+
+                    if (in_array((int) $invoice->status, [InvoiceStatus::REFUNDED, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
+                        Log::warning("[{$gatewayLabel}回调] 已退款/部分退款账单收到支付回调，已拒绝入账", [
+                            'payment_no' => $lockedPayment->payment_no,
+                            'invoice_id' => $invoice->id,
+                            'invoice_status' => (int) $invoice->status,
+                        ]);
+
+                        return ['dispatch' => false, 'invoice' => $invoice, 'payment_no' => (string) $lockedPayment->payment_no];
                     }
 
                     if ((int) $invoice->status === InvoiceStatus::PAID) {
@@ -1905,9 +1906,11 @@ class PaymentService
             return true;
         }
 
-        // 幂等：已处理过
-        if ((int) $payment->status === PaymentStatus::SUCCESS) {
-            $this->ensureRechargeInvoiceProjection($payment);
+        // 幂等终态守卫：已成功、已退款、已取消的支付单绝不再入账或重复转入余额
+        if (in_array((int) $payment->status, [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
+            if ((int) $payment->status === PaymentStatus::SUCCESS) {
+                $this->ensureRechargeInvoiceProjection($payment);
+            }
 
             return true;
         }
@@ -1938,7 +1941,7 @@ class PaymentService
                         ];
                     }
 
-                    if ((int) $lockedPayment->status === PaymentStatus::SUCCESS) {
+                    if (in_array((int) $lockedPayment->status, [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
                         return [
                             'dispatch' => false,
                             'invoice' => $lockedPayment->invoice,
@@ -1954,6 +1957,20 @@ class PaymentService
                         return [
                             'dispatch' => false,
                             'invoice' => null,
+                            'payment_no' => (string) $lockedPayment->payment_no,
+                        ];
+                    }
+
+                    if (in_array((int) $invoice->status, [InvoiceStatus::REFUNDED, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
+                        Log::warning('[支付宝回调] 已退款/部分退款账单收到支付回调，已拒绝入账', [
+                            'payment_no' => $lockedPayment->payment_no,
+                            'invoice_id' => $invoice->id,
+                            'invoice_status' => (int) $invoice->status,
+                        ]);
+
+                        return [
+                            'dispatch' => false,
+                            'invoice' => $invoice,
                             'payment_no' => (string) $lockedPayment->payment_no,
                         ];
                     }
@@ -2118,6 +2135,10 @@ class PaymentService
             return ['paid' => true, 'trade_no' => $payment->trade_no];
         }
 
+        if (in_array((int) $payment->status, [PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
+            return $this->callbackPaymentStatus($payment);
+        }
+
         $gateway = $payment->gatewayKey();
         if ($gateway === PaymentGatewayCode::EPAY) {
             return $this->callbackPaymentStatus($payment);
@@ -2169,6 +2190,10 @@ class PaymentService
             return ['paid' => true, 'trade_no' => $payment->trade_no];
         }
 
+        if (in_array((int) $payment->status, [PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
+            return $this->callbackPaymentStatus($payment);
+        }
+
         $result = $this->queryAlipayPayment($payment->payment_no);
 
         if (in_array($result['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED'])) {
@@ -2212,8 +2237,8 @@ class PaymentService
             return;
         }
 
-        // 幂等：已处理过
-        if ((int) $payment->status === PaymentStatus::SUCCESS) {
+        // 幂等终态守卫：已成功、已退款、已取消的支付单绝不再入账或转入余额
+        if (in_array((int) $payment->status, [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
             return;
         }
 
@@ -2247,7 +2272,7 @@ class PaymentService
                         ->with(['invoice.order'])
                         ->find($payment->id);
 
-                    if (! $lockedPayment || (int) $lockedPayment->status === PaymentStatus::SUCCESS) {
+                    if (! $lockedPayment || in_array((int) $lockedPayment->status, [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
                         return ['dispatch' => false, 'invoice' => $lockedPayment?->invoice, 'payment_no' => (string) ($lockedPayment?->payment_no ?? '')];
                     }
 
@@ -2257,6 +2282,16 @@ class PaymentService
 
                     if (! $invoice) {
                         return ['dispatch' => false, 'invoice' => null, 'payment_no' => (string) $lockedPayment->payment_no];
+                    }
+
+                    if (in_array((int) $invoice->status, [InvoiceStatus::REFUNDED, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
+                        Log::warning('[支付宝主动查询] 已退款/部分退款账单收到查询成功结果，已拒绝入账', [
+                            'payment_no' => $lockedPayment->payment_no,
+                            'invoice_id' => $invoice->id,
+                            'invoice_status' => (int) $invoice->status,
+                        ]);
+
+                        return ['dispatch' => false, 'invoice' => $invoice, 'payment_no' => (string) $lockedPayment->payment_no];
                     }
 
                     // 已支付账单 → 标记 duplicate_paid
@@ -2484,6 +2519,12 @@ class PaymentService
                 }
 
                 $payment = Payment::query()->lockForUpdate()->findOrFail($payment->id);
+                // 发起外部网关退款前，在事务内原子锁并暂冻该订单关联推广奖励，消除网关往返期间被并发提现的 TOCTOU 窗口。
+                $referralTraceId = trim((string) ($context['trace_id'] ?? '')) !== ''
+                    ? 'refund:'.trim((string) $context['trace_id'])
+                    : 'refund:order:'.$lockedOrder->id;
+                $referralHold = $this->referralService->holdRewardForPendingRefund($lockedOrder, $referralTraceId);
+
                 $snapshot = [
                     'already_refunded' => false,
                     'invoice_id' => (int) $invoice->id,
@@ -2495,6 +2536,7 @@ class PaymentService
                     'refund_amount' => $refundAmount,
                     'refund_reason' => $refundReason,
                     'out_request_no' => $this->buildAlipayRefundRequestNo($payment),
+                    'referral_hold' => $referralHold,
                 ];
                 $raw = (array) $payment->callback_raw;
                 $previous = (array) ($raw['original_refund'] ?? []);
@@ -2661,6 +2703,11 @@ class PaymentService
             $payment->forceFill(['callback_raw' => $raw])->save();
             $this->syncProjection($payment);
             if ($outcome === 'failed') {
+                $this->referralService->releaseHeldRewardAfterFailedRefund(
+                    is_array($snapshot['referral_hold'] ?? null) ? $snapshot['referral_hold'] : null,
+                    'refund:reconcile:failed:'.(int) $payment->id
+                );
+
                 return ['payment_id' => (int) $payment->id, 'order_id' => (int) $payment->order_id, 'state' => 'failed'];
             }
             $gatewayResult = (array) ($attempt['gateway_result'] ?? []);
@@ -2790,6 +2837,11 @@ class PaymentService
                 'status' => OrderStatus::REFUNDED,
             ])->save();
             $this->restoreOrderProductStockIfNeeded($lockedOrder, $wasInFlight);
+
+            $referralTraceId = trim((string) ($context['trace_id'] ?? '')) !== ''
+                ? 'refund:'.trim((string) $context['trace_id'])
+                : 'refund:order:'.$lockedOrder->id;
+            $this->referralService->reverseRewardForRefundedOrder($lockedOrder, $referralTraceId);
 
             Log::info('[支付宝退款] 订单退款成功', [
                 'order_id' => $lockedOrder->id,
@@ -2975,6 +3027,13 @@ class PaymentService
 
                     $this->restoreOrderProductStockIfNeeded($order, $wasInFlight);
                 }
+
+                // 在同一事务内原子校验并追回关联推广奖励：可提/冻结余额不足时整体回滚本次退款，
+                // 彻底消除「余额已退但奖励已被提现」的跨入口绕过与 TOCTOU 窗口。
+                $referralTraceId = trim((string) ($context['trace_id'] ?? '')) !== ''
+                    ? 'refund:'.trim((string) $context['trace_id'])
+                    : ($order instanceof Order ? 'refund:order:'.$order->id : 'refund:invoice:'.$lockedInvoice->id);
+                $this->referralService->reverseRewardForRefundedInvoice($lockedInvoice, $referralTraceId);
 
                 Log::info('[账单退款] 已退回用户余额', [
                     'invoice_id' => $lockedInvoice->id,
@@ -3335,6 +3394,11 @@ class PaymentService
                     app(ServiceTrafficPackageService::class)
                         ->processPaidTrafficPackageOrder($order);
                 }
+
+                if ((int) ($order->fresh()?->status ?? 0) !== OrderStatus::COMPLETED) {
+                    return false;
+                }
+
                 $this->notifyOrderPaid($invoice, 'upgrade');
 
                 return true;
@@ -3384,7 +3448,7 @@ class PaymentService
 
     private function shouldTrackFulfillment(Invoice $invoice, string $invoiceType): bool
     {
-        if ($invoiceType === 'renew') {
+        if (in_array($invoiceType, ['renew', 'upgrade'], true)) {
             return true;
         }
 
@@ -3638,12 +3702,34 @@ class PaymentService
         array $raw,
         string $reason,
     ): void {
-        // 幂等闸：该支付单已转入余额过则跳过，防止重复回调/并发轮询把同一笔网关款重复入账。
-        if ((bool) data_get((array) ($payment->callback_raw ?? []), 'credited_to_balance', false)) {
+        $lockedPayment = Payment::query()
+            ->lockForUpdate()
+            ->find((int) $payment->id);
+
+        if (! $lockedPayment instanceof Payment) {
             return;
         }
 
-        $payment->refresh();
+        // 终态与退款记录守卫：已退款/已取消或已存在退款记录的支付单严禁再次转入用户余额
+        if (in_array((int) $lockedPayment->status, [PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)
+            || Refund::query()->where('payment_id', (int) $lockedPayment->id)->exists()) {
+            Log::warning('[异常支付转余额] 支付单已退款或已取消，拒绝再次入账', [
+                'payment_id' => (int) $lockedPayment->id,
+                'payment_no' => (string) $lockedPayment->payment_no,
+                'status' => (int) $lockedPayment->status,
+                'invoice_id' => (int) $invoice->id,
+                'reason' => $reason,
+            ]);
+
+            return;
+        }
+
+        // 幂等闸：该支付单已转入余额过则跳过，防止重复回调/并发轮询把同一笔网关款重复入账。
+        if ((bool) data_get((array) ($lockedPayment->callback_raw ?? []), 'credited_to_balance', false)) {
+            return;
+        }
+
+        $payment = $lockedPayment;
         $amount = round((float) $payment->amount, 2);
         if ($amount <= 0) {
             return;
@@ -4114,6 +4200,15 @@ class PaymentService
                 return false;
             }
 
+            // 已支付/已退款/部分退款账单的预扣余额已被消费或已进入退款流程，绝不允许再恢复余额或扣减 paid_amount
+            if (in_array((int) $invoice->status, [
+                InvoiceStatus::PAID,
+                InvoiceStatus::REFUNDED,
+                InvoiceStatus::PARTIALLY_REFUNDED,
+            ], true)) {
+                return false;
+            }
+
             $markPaymentFailed = array_key_exists('mark_payment_failed', $context)
                 ? (bool) $context['mark_payment_failed']
                 : true;
@@ -4214,21 +4309,38 @@ class PaymentService
 
     private function invoiceHasBalancePayment(Invoice $invoice): bool
     {
+        $orderId = (int) ($invoice->order_id ?? 0);
+        $hasLegacyOrderFallback = $orderId > 0 && $orderId !== (int) $invoice->id;
+        $hasCollidingInvoice = $hasLegacyOrderFallback
+            && Invoice::query()
+                ->whereKey($orderId)
+                ->where('user_id', (int) $invoice->user_id)
+                ->exists();
+        $orderNo = $hasCollidingInvoice
+            ? trim((string) ($invoice->order?->order_no ?? $invoice->order()->value('order_no') ?? ''))
+            : '';
+
         return AccountTransaction::query()
             ->where('user_id', (int) $invoice->user_id)
             ->where('event_type', FinanceLedgerEventType::INVOICE_PAYMENT)
-            ->where(function ($query) use ($invoice): void {
+            ->where(function ($query) use ($invoice, $orderId, $hasLegacyOrderFallback, $hasCollidingInvoice, $orderNo): void {
                 $query->where(function ($sourceQuery) use ($invoice): void {
                     $sourceQuery
                         ->where('source_type', 'invoice')
                         ->where('source_id', (int) $invoice->id);
                 });
 
-                if ((int) ($invoice->order_id ?? 0) > 0) {
-                    $query->orWhere(function ($sourceQuery) use ($invoice): void {
+                // 兼容历史 payOrderByBalance 以 order_id 作为 source_id 的流水；
+                // 若同用户存在 id === order_id 的另一张账单，则只匹配备注明确指向当前订单号的流水，避免串单。
+                if ($hasLegacyOrderFallback && (! $hasCollidingInvoice || $orderNo !== '')) {
+                    $query->orWhere(function ($sourceQuery) use ($orderId, $hasCollidingInvoice, $orderNo): void {
                         $sourceQuery
                             ->where('source_type', 'invoice')
-                            ->where('source_id', (int) $invoice->order_id);
+                            ->where('source_id', $orderId);
+
+                        if ($hasCollidingInvoice) {
+                            $sourceQuery->where('remark', 'like', '%'.$orderNo.'%');
+                        }
                     });
                 }
             })

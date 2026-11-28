@@ -6,8 +6,10 @@ namespace App\Services\Auth;
 
 use App\Models\AdminUser;
 use App\Models\User;
+use DateTimeInterface;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
+use Laravel\Sanctum\PersonalAccessToken;
 use LogicException;
 use Symfony\Component\HttpFoundation\Cookie;
 use Throwable;
@@ -61,12 +63,30 @@ final class BrowserSessionService
         return hash_hmac('sha256', 'browser-session/v1|'.$role.'|'.$token, $key);
     }
 
-    public function cookie(Request $request, string $role, ?string $token): Cookie
+    public function cookie(Request $request, string $role, ?string $token, ?DateTimeInterface $expiresAt = null): Cookie
     {
+        $cookieExpiry = 1;
+        if ($token !== null) {
+            $cookieExpiry = now()->addMinutes(max(1, (int) config('sanctum.expiration', 1440)));
+
+            // 若未显式传入 PAT 过期时间，自动按当前令牌的实际 expires_at 封顶（如 2 小时代登录令牌）。
+            if ($expiresAt === null && str_contains($token, '|')) {
+                try {
+                    $expiresAt = PersonalAccessToken::findToken($token)?->expires_at;
+                } catch (Throwable) {
+                    $expiresAt = null;
+                }
+            }
+
+            if ($expiresAt !== null && $expiresAt->getTimestamp() < $cookieExpiry->getTimestamp()) {
+                $cookieExpiry = $expiresAt;
+            }
+        }
+
         return new Cookie(
             $this->cookieName($role),
             $token === null ? '' : Crypt::encryptString(json_encode(['role' => $role, 'token' => $token], JSON_THROW_ON_ERROR)),
-            $token === null ? 1 : now()->addMinutes(max(1, (int) config('sanctum.expiration', 1440))),
+            $cookieExpiry,
             $this->configuredSecure() ? '/' : '/api/v2/'.$role,
             null,
             $request->isSecure() || $this->configuredSecure(),

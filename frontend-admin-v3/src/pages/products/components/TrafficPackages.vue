@@ -197,7 +197,7 @@
 </template>
 <script setup lang="ts">
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
-import { computed, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 
 import type { ProductBindingRecord } from '@/api/admin';
 import { adminApi } from '@/api/admin';
@@ -274,6 +274,11 @@ const trafficPullTask = ref<TrafficPullTaskState | null>(null);
 const trafficPullElapsed = ref(0);
 /** 计时器句柄：组件卸载或任务结束必须清掉，否则会一直往后跳秒 */
 let trafficPullElapsedTimer: number | null = null;
+/** 轮询等待定时器与取消控制：组件卸载或发起新一轮拉取时立刻终止旧循环 */
+let trafficPullTickTimer: number | null = null;
+let trafficPullTickResolve: (() => void) | null = null;
+let isUnmounted = false;
+let activePullRunId = 0;
 /** 进度条配色：完成绿、失败红，其余按进行中 */
 const trafficPullStatusTheme = computed<'success' | 'error' | 'active'>(() => {
   const status = trafficPullTask.value?.status;
@@ -595,6 +600,11 @@ async function pullTrafficPackages() {
     return;
   }
 
+  // 捕获发起拉取时的分组 ID 与轮询代次：后续切分组或组件卸载后结果必须丢弃，避免写串分组
+  const targetGroupId = String(group.id);
+  const runId = ++activePullRunId;
+  cancelTrafficPullTick();
+
   trafficPulling.value = true;
   trafficPullTask.value = null;
   trafficPullElapsed.value = 0;
@@ -606,50 +616,77 @@ async function pullTrafficPackages() {
       source_product_id: group.product_ids[0] || undefined,
     })) as Record<string, unknown>;
 
+    if (isUnmounted || runId !== activePullRunId) {
+      return;
+    }
+
     const status = String(response.status || '');
 
     // 同步降级：没有后台 worker 时接口已经把结果算完了
     if (status !== 'pending' && status !== 'running') {
-      applyPulledTrafficPackages(response);
-      MessagePlugin.success(t('products.trafficPackages.pulledFromUpstream'));
+      if (applyPulledTrafficPackages(response, targetGroupId)) {
+        MessagePlugin.success(t('products.trafficPackages.pulledFromUpstream'));
+      }
       return;
     }
 
     const taskId = String(response.task_id || '');
     if (!taskId) {
-      applyPulledTrafficPackages(response);
-      MessagePlugin.success(t('products.trafficPackages.pulledFromUpstream'));
+      if (applyPulledTrafficPackages(response, targetGroupId)) {
+        MessagePlugin.success(t('products.trafficPackages.pulledFromUpstream'));
+      }
       return;
     }
 
-    await pollTrafficPullTask(taskId, response);
+    await pollTrafficPullTask(taskId, response, targetGroupId, runId);
   } catch (error) {
-    MessagePlugin.error(errorMessage(error, t('products.trafficPackages.pullFailed')));
+    if (!isUnmounted && runId === activePullRunId) {
+      MessagePlugin.error(errorMessage(error, t('products.trafficPackages.pullFailed')));
+    }
   } finally {
-    stopTrafficPullElapsed();
-    trafficPulling.value = false;
+    if (isUnmounted || runId === activePullRunId) {
+      stopTrafficPullElapsed();
+      trafficPulling.value = false;
+    }
   }
 }
 
 /** 轮询任务进度直到终态；超时或失败都给可读提示，管理员可以直接再点一次重试 */
-async function pollTrafficPullTask(taskId: string, initial: Record<string, unknown>) {
+async function pollTrafficPullTask(
+  taskId: string,
+  initial: Record<string, unknown>,
+  targetGroupId: string,
+  runId: number,
+) {
   applyTrafficPullSnapshot(initial);
   startTrafficPullElapsed();
 
   const startedAt = Date.now();
 
   while (Date.now() - startedAt < TRAFFIC_PULL_POLL_TIMEOUT_MS) {
+    if (isUnmounted || runId !== activePullRunId) {
+      return;
+    }
     await waitTrafficPullTick();
+
+    if (isUnmounted || runId !== activePullRunId) {
+      return;
+    }
 
     const payload = await request.get<Record<string, unknown>>({
       url: `/v2/admin/products/traffic-package-pulls/${taskId}`,
     });
 
+    if (isUnmounted || runId !== activePullRunId) {
+      return;
+    }
+
     applyTrafficPullSnapshot(payload);
 
     if (String(payload.status || '') === 'done') {
-      applyPulledTrafficPackages(payload);
-      MessagePlugin.success(t('products.trafficPackages.pulledFromUpstream'));
+      if (applyPulledTrafficPackages(payload, targetGroupId)) {
+        MessagePlugin.success(t('products.trafficPackages.pulledFromUpstream'));
+      }
       return;
     }
 
@@ -663,7 +700,9 @@ async function pollTrafficPullTask(taskId: string, initial: Record<string, unkno
     }
   }
 
-  MessagePlugin.warning(t('products.trafficPackages.pullTaskTimeout'));
+  if (!isUnmounted && runId === activePullRunId) {
+    MessagePlugin.warning(t('products.trafficPackages.pullTaskTimeout'));
+  }
 }
 
 /** 把接口返回的任务状态收敛成组件里用的形状（后端字段缺失时也不炸） */
@@ -680,9 +719,13 @@ function applyTrafficPullSnapshot(payload: Record<string, unknown>) {
 }
 
 /** 用拉取结果填充表格行：新接口把结果放在 result 里，老接口直接平铺在顶层 */
-function applyPulledTrafficPackages(payload: Record<string, unknown>) {
-  const group = selectedTrafficGroup.value;
-  if (!group) return;
+function applyPulledTrafficPackages(payload: Record<string, unknown>, targetGroupId: string): boolean {
+  // 仅当用户仍停留在发起拉取的分组时才覆盖当前编辑行，避免切组后结果串写到其他分组
+  if (String(selectedTrafficGroupId.value) !== String(targetGroupId)) {
+    return false;
+  }
+  const group = trafficGroupItems.value.find((item) => String(item.id) === String(targetGroupId)) || null;
+  if (!group) return false;
 
   const result =
     payload.result && typeof payload.result === 'object' ? (payload.result as Record<string, unknown>) : payload;
@@ -702,11 +745,30 @@ function applyPulledTrafficPackages(payload: Record<string, unknown>) {
       group,
     );
   });
+  return true;
+}
+
+function cancelTrafficPullTick() {
+  if (trafficPullTickTimer !== null) {
+    window.clearTimeout(trafficPullTickTimer);
+    trafficPullTickTimer = null;
+  }
+  if (trafficPullTickResolve) {
+    const resolve = trafficPullTickResolve;
+    trafficPullTickResolve = null;
+    resolve();
+  }
 }
 
 function waitTrafficPullTick() {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, TRAFFIC_PULL_POLL_INTERVAL_MS);
+  return new Promise<void>((resolve) => {
+    cancelTrafficPullTick();
+    trafficPullTickResolve = resolve;
+    trafficPullTickTimer = window.setTimeout(() => {
+      trafficPullTickTimer = null;
+      trafficPullTickResolve = null;
+      resolve();
+    }, TRAFFIC_PULL_POLL_INTERVAL_MS);
   });
 }
 
@@ -725,6 +787,13 @@ function stopTrafficPullElapsed() {
     trafficPullElapsedTimer = null;
   }
 }
+
+onBeforeUnmount(() => {
+  isUnmounted = true;
+  activePullRunId += 1;
+  cancelTrafficPullTick();
+  stopTrafficPullElapsed();
+});
 
 async function loadTrafficPackages() {
   trafficLoading.value = true;

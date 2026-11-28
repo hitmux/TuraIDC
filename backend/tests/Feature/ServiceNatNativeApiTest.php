@@ -167,6 +167,7 @@ class ServiceNatNativeApiTest extends TestCase
         $detailService->shouldReceive('assertSuccess')->once()->with($runtime->createResponse, '创建端口转发');
 
         $transformService = Mockery::mock(ServiceTransformService::class);
+        $transformService->shouldReceive('canExecuteConsoleActions')->once()->with($localService)->andReturnTrue();
         $transformService->shouldReceive('canManageService')->once()->with($localService)->andReturnTrue();
         $transformService
             ->shouldReceive('resolveSelectOptionLabel')
@@ -566,6 +567,7 @@ class ServiceNatNativeApiTest extends TestCase
         $transformService = Mockery::mock(ServiceTransformService::class);
         // 读取路径会两次判定可管理性（入口一次、解析上下文一次），写路径同理
         $transformService->shouldReceive('canManageService')->atLeast()->once()->with($localService)->andReturnTrue();
+        $transformService->shouldReceive('canExecuteConsoleActions')->with($localService)->andReturnTrue();
 
         return $transformService;
     }

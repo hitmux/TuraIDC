@@ -312,6 +312,10 @@ class ServiceConsoleAreaService
     public function submitAreaActionForTicket(string $ticket, int $serviceId, array $data): array
     {
         $service = $this->resolveTicketService($ticket, $serviceId);
+        throw_if(
+            ! $this->detailService->canExecuteConsoleActions($service),
+            new BusinessException('当前实例状态不支持该操作', 42200)
+        );
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
         $rootUrl = $this->detailService->resolveSupplierRootUrl($supplier);
@@ -391,7 +395,8 @@ class ServiceConsoleAreaService
     public function proxyModuleAction(Service $service, array $data): ?array
     {
         try {
-            if (! $this->detailService->canManageService($service)) {
+            if (! $this->detailService->canManageService($service)
+                || ! $this->detailService->canExecuteConsoleActions($service)) {
                 return null;
             }
 

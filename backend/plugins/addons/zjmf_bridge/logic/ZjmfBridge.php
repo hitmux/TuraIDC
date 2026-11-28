@@ -19,6 +19,15 @@ use TuraIDC\Plugins\Addons\ZjmfBridge\Services\ZjmfTokenService;
 
 class ZjmfBridge
 {
+    /** 需要显式开启 config('zjmf_bridge.write_enabled') 才允许调度的写接口路由 */
+    private const WRITE_ROUTES = [
+        'invoices.fund',
+        'funds.store',
+        'tickets.store',
+        'tickets.reply',
+        'tickets.close',
+    ];
+
     public function __construct(
         private readonly AuthService $auth,
         private readonly ZjmfTokenService $tokens,
@@ -54,6 +63,10 @@ class ZjmfBridge
         $payload = is_array($request['payload'] ?? null) ? $request['payload'] : [];
         $context = is_array($request['context'] ?? null) ? $request['context'] : [];
         $route = $this->routeKey($payload);
+
+        if (in_array($route, self::WRITE_ROUTES, true) && ! (bool) config('zjmf_bridge.write_enabled', false)) {
+            return $this->fail(403, 'ZJMF Bridge 写接口未启用', [], 403);
+        }
 
         try {
             return match ($route) {
@@ -407,17 +420,19 @@ class ZjmfBridge
      */
     private function clientScopes(): array
     {
-        return [
+        $scopes = [
             'client.read',
             'finance.read',
-            'finance.write',
             'payment.read',
-            'payment.write',
             'service.read',
-            'service.write',
             'ticket.read',
-            'ticket.write',
         ];
+
+        if ((bool) config('zjmf_bridge.write_enabled', false)) {
+            array_push($scopes, 'finance.write', 'payment.write', 'service.write', 'ticket.write');
+        }
+
+        return $scopes;
     }
 
     /**

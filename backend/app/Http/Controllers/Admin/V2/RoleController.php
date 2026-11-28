@@ -64,7 +64,7 @@ class RoleController extends Controller
 
     public function destroy(DeleteRoleRequest $request, Role $role)
     {
-        $this->roles->delete($role);
+        $this->roles->delete($role, $request->user());
 
         return $this->success(null, '角色删除成功');
     }

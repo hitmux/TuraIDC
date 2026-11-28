@@ -39,7 +39,8 @@ final class ResetServicePasswordTool extends AiTool
 
     public function risk(): string
     {
-        return self::RISK_WRITE;
+        // 重置实例密码属于高危凭据变更，任何权限档位（含自动审批）都必须人工确认。
+        return self::RISK_DANGEROUS;
     }
 
     public function scopes(): array

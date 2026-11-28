@@ -150,6 +150,14 @@ export function createSessionDriver(
         }
         touchSessionActivity();
       }
+    } else {
+      // 未登录时清理历史残留的活跃时间戳，避免后续请求或登录接口误判会话过期而被锁死。
+      memoryLastActiveAt = 0;
+      removeStorage(options.lastActiveKey);
+      deleteLegacyCookie(options.lastActiveKey);
+      if (options.cookieDomain) {
+        deleteLegacyCookie(options.lastActiveKey, options.cookieDomain);
+      }
     }
   }
 
@@ -246,7 +254,7 @@ export function createSessionDriver(
 
   async function ensureSession(force = false): Promise<boolean> {
     if (pending) return pending;
-    if (ready && !force && !activityExpired()) return authenticated;
+    if (ready && !force && !isSessionExpired()) return authenticated;
     if (options.demo) return authenticated;
     const startedGeneration = generation;
     pending = (async () => {
@@ -254,6 +262,9 @@ export function createSessionDriver(
         const state = await loadSession();
         if (generation !== startedGeneration) return authenticated;
         if (state.authenticated && activityExpired()) {
+          // 服务端确认会话仍存在但本地已闲置过期：标记为已认证但未清空时间戳，
+          // 若撤销请求因网络失败，isSessionExpired() 仍保持 true 以阻断后续写请求。
+          authenticated = true;
           await revokeSession(state);
           if (generation === startedGeneration) clearSession();
         } else if (generation === startedGeneration) acceptSession(state, true);
@@ -271,7 +282,7 @@ export function createSessionDriver(
     method = "GET",
   ): Promise<Record<string, string>> {
     await ensureSession();
-    if (activityExpired()) throw new Error("登录会话已过期");
+    if (isSessionExpired()) throw new Error("登录会话已过期");
     const headers: Record<string, string> = { "X-Browser-Session": "v1" };
     if (
       !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()) &&

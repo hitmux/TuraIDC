@@ -271,7 +271,7 @@ class RainyunRcsPluginTest extends TestCase
 
     private function supplier(): Supplier
     {
-        return (new Supplier)->forceFill(['id' => 7, 'api_url' => 'https://api.example.invalid', 'api_key' => 'fixture-key']);
+        return (new Supplier)->forceFill(['id' => 7, 'api_url' => 'https://api.example.test', 'api_key' => 'fixture-key']);
     }
 
     private function image(): array

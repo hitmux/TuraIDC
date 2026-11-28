@@ -897,9 +897,13 @@ class ServiceTrafficPackageOrderTest extends TestCase
                 new ProviderResolver(new ProviderRegistry([]))
             );
 
-            $resolved = $trafficPackageService->processPaidTrafficPackageOrder($order);
+            try {
+                $trafficPackageService->processPaidTrafficPackageOrder($order);
+                $this->fail('Expected processPaidTrafficPackageOrder to rethrow BusinessException on upstream failure.');
+            } catch (BusinessException $exception) {
+                $this->assertSame('上游余额不足', $exception->getMessage());
+            }
 
-            $this->assertInstanceOf(Service::class, $resolved);
             $this->assertSame(OrderStatus::PROCESSING, (int) $order->fresh()->status);
             $this->assertSame('上游余额不足', (string) data_get($service->fresh()->provision_data ?? [], 'upgrade_error', ''));
             $this->assertDatabaseHas('service_provision_attempts', [

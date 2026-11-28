@@ -215,6 +215,39 @@ const suggests = computed(() =>
 // html: false —— 模型输出里的原始 HTML 一律当文本，杜绝 v-html 变成注入入口
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true });
 
+const ALLOWED_MARKDOWN_PROTOCOLS = new Set([
+  "http:",
+  "https:",
+  "mailto:",
+  "tel:",
+]);
+
+// 收紧链接协议白名单：只放行 http/https/mailto/tel 与单斜杠站内路径，拒绝 // 与危险协议
+markdown.validateLink = (url) => {
+  const compact = Array.from(String(url || "").trim())
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code > 0x1f && code !== 0x7f;
+    })
+    .join("")
+    .replace(/\s+/g, "");
+  if (!compact) {
+    return false;
+  }
+  if (/^\/(?![/\\])/.test(compact)) {
+    return true;
+  }
+  if (/^[/\\]{2}/.test(compact)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(compact);
+    return ALLOWED_MARKDOWN_PROTOCOLS.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+};
+
 // 外链统一新窗口打开，并切断 opener 引用，避免把当前页带跑
 markdown.renderer.rules.link_open = (tokens, index, options, _env, self) => {
   tokens[index].attrSet("target", "_blank");

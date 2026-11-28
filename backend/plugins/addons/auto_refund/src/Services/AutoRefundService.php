@@ -16,16 +16,21 @@ use App\Models\Ticket;
 use App\Models\TicketReply;
 use App\Models\TicketUpstreamBinding;
 use App\Models\User;
+use App\Services\ClientServiceConsole\ServiceDetailService;
+use App\Services\ClientServiceConsole\ServiceTransformService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\Ticket\TicketDeliveryService;
+use App\Services\Upstream\Contracts\ProvidesHostTermination;
 use App\Services\User\UserService;
 use App\Support\DatabaseSchema;
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Throwable;
@@ -217,75 +222,86 @@ final class AutoRefundService
     {
         $this->assertOpen();
 
-        $service = Service::query()
-            ->with(['product', 'order.invoice', 'invoice', 'upstreamBinding'])
-            ->where('id', $serviceId)
-            ->where('user_id', (int) $user->id)
-            ->first();
+        // 用户级并发锁：将首次退款资格检查（hasPreviousRefund）与申请建单串行化，
+        // 避免同一用户对同商品/同分组的多台服务并发提交绕过「仅限首次退款」约束。
+        try {
+            [$application, $refundType, $hostId, $service] = Cache::lock("lock:auto_refund:user:{$user->id}", 30)
+                ->block(5, function () use ($user, $serviceId, $reason): array {
+                    $service = Service::query()
+                        ->with(['product', 'order.invoice', 'invoice', 'upstreamBinding'])
+                        ->where('id', $serviceId)
+                        ->where('user_id', (int) $user->id)
+                        ->first();
 
-        if (! $service instanceof Service) {
-            throw new BusinessException('服务不存在', 40400, 404);
+                    if (! $service instanceof Service) {
+                        throw new BusinessException('服务不存在', 40400, 404);
+                    }
+
+                    $hostId = $this->resolveUpstreamHostId($service);
+
+                    $evaluation = $this->policy->evaluate($service, [
+                        'upstream_host_id' => $hostId,
+                        'upstream_available' => true,
+                        'upstream_contains' => true,
+                    ]);
+
+                    $refundType = (string) $evaluation['refund_type'];
+                    $needsUpstream = in_array($refundType, [
+                        AutoRefundProductRule::TYPE_BRIDGE,
+                        AutoRefundProductRule::TYPE_API_TICKET,
+                    ], true);
+
+                    // 这两条通道都要带上游 hostid（bridge 提交、工单 host_id 字段）
+                    if ($needsUpstream && $hostId === '') {
+                        throw new BusinessException('该服务未绑定上游实例，无法自助退款', 42200);
+                    }
+
+                    if (! $evaluation['refundable']) {
+                        throw new BusinessException($this->blockedMessage($evaluation['blocked_reasons']), 42200);
+                    }
+
+                    // 通道就绪检查放在落库之前：配置没填齐时不该留一条注定失败的台账
+                    if ($refundType === AutoRefundProductRule::TYPE_BRIDGE) {
+                        $this->assertBridgeReady();
+                    }
+                    if ($refundType === AutoRefundProductRule::TYPE_API_TICKET) {
+                        $this->assertTicketReady($service, $hostId);
+                    }
+
+                    if ($refundType === AutoRefundProductRule::TYPE_BRIDGE && $this->settings->upstreamPrecheck()) {
+                        $precheck = $this->api->query();
+                        if ($precheck->isUnknown()) {
+                            throw new BusinessException('上游暂不可用，暂时无法提交退款申请，请稍后再试', 42200);
+                        }
+                        if (! $precheck->isOk()) {
+                            throw new BusinessException(
+                                '上游拒绝了预检请求：'.($precheck->upstreamMessage !== '' ? $precheck->upstreamMessage : 'code '.$precheck->code),
+                                42200,
+                            );
+                        }
+                        if (! in_array($hostId, $this->hostIdsOf($precheck), true)) {
+                            throw new BusinessException('上游列表中找不到这台机器，请联系客服处理', 42200);
+                        }
+                    }
+
+                    $invoice = $evaluation['invoice'] instanceof Invoice ? $evaluation['invoice'] : null;
+                    $rule = $this->policy->ruleFor($service);
+
+                    $application = $this->createApplication(
+                        $user,
+                        $service,
+                        $hostId,
+                        $reason,
+                        $evaluation,
+                        $rule,
+                        $invoice,
+                    );
+
+                    return [$application, $refundType, $hostId, $service];
+                });
+        } catch (LockTimeoutException) {
+            throw new BusinessException('退款申请处理中，请稍后重试', 42200);
         }
-
-        $hostId = $this->resolveUpstreamHostId($service);
-
-        $evaluation = $this->policy->evaluate($service, [
-            'upstream_host_id' => $hostId,
-            'upstream_available' => true,
-            'upstream_contains' => true,
-        ]);
-
-        $refundType = (string) $evaluation['refund_type'];
-        $needsUpstream = in_array($refundType, [
-            AutoRefundProductRule::TYPE_BRIDGE,
-            AutoRefundProductRule::TYPE_API_TICKET,
-        ], true);
-
-        // 这两条通道都要带上游 hostid（bridge 提交、工单 host_id 字段）
-        if ($needsUpstream && $hostId === '') {
-            throw new BusinessException('该服务未绑定上游实例，无法自助退款', 42200);
-        }
-
-        if (! $evaluation['refundable']) {
-            throw new BusinessException($this->blockedMessage($evaluation['blocked_reasons']), 42200);
-        }
-
-        // 通道就绪检查放在落库之前：配置没填齐时不该留一条注定失败的台账
-        if ($refundType === AutoRefundProductRule::TYPE_BRIDGE) {
-            $this->assertBridgeReady();
-        }
-        if ($refundType === AutoRefundProductRule::TYPE_API_TICKET) {
-            $this->assertTicketReady($service, $hostId);
-        }
-
-        if ($refundType === AutoRefundProductRule::TYPE_BRIDGE && $this->settings->upstreamPrecheck()) {
-            $precheck = $this->api->query();
-            if ($precheck->isUnknown()) {
-                throw new BusinessException('上游暂不可用，暂时无法提交退款申请，请稍后再试', 42200);
-            }
-            if (! $precheck->isOk()) {
-                throw new BusinessException(
-                    '上游拒绝了预检请求：'.($precheck->upstreamMessage !== '' ? $precheck->upstreamMessage : 'code '.$precheck->code),
-                    42200,
-                );
-            }
-            if (! in_array($hostId, $this->hostIdsOf($precheck), true)) {
-                throw new BusinessException('上游列表中找不到这台机器，请联系客服处理', 42200);
-            }
-        }
-
-        $invoice = $evaluation['invoice'] instanceof Invoice ? $evaluation['invoice'] : null;
-        $rule = $this->policy->ruleFor($service);
-
-        $application = $this->createApplication(
-            $user,
-            $service,
-            $hostId,
-            $reason,
-            $evaluation,
-            $rule,
-            $invoice,
-        );
 
         $application = match ($refundType) {
             AutoRefundProductRule::TYPE_MANUAL => $this->queueForManualReview($application),
@@ -308,72 +324,108 @@ final class AutoRefundService
      */
     public function cancel(User $user, int $applicationId): array
     {
-        $application = AutoRefundApplication::query()
-            ->where('id', $applicationId)
-            ->where('user_id', (int) $user->id)
-            ->first();
+        try {
+            return Cache::lock("lock:auto_refund:app:{$applicationId}", 30)
+                ->block(5, function () use ($user, $applicationId): array {
+                    $hostId = DB::transaction(function () use ($user, $applicationId): string {
+                        $application = AutoRefundApplication::query()
+                            ->lockForUpdate()
+                            ->where('id', $applicationId)
+                            ->where('user_id', (int) $user->id)
+                            ->first();
 
-        if (! $application instanceof AutoRefundApplication) {
-            throw new BusinessException('退款申请不存在', 40400, 404);
+                        if (! $application instanceof AutoRefundApplication) {
+                            throw new BusinessException('退款申请不存在', 40400, 404);
+                        }
+
+                        if (! $application->isCancellable()) {
+                            throw new BusinessException('当前状态不允许取消（只有待上游审核的申请可以取消）', 42200);
+                        }
+
+                        if ((string) $application->channel !== AutoRefundApplication::CHANNEL_BRIDGE) {
+                            throw new BusinessException('该申请没有可取消的上游记录，请在工单或联系客服处理', 42200);
+                        }
+
+                        $hostId = $this->applicationHostId($application);
+                        if ($hostId === '') {
+                            throw new BusinessException('该申请缺少上游产品标识，请联系客服处理', 42200);
+                        }
+
+                        return $hostId;
+                    });
+
+                    $result = $this->api->cancel($hostId);
+
+                    $presented = DB::transaction(function () use ($user, $applicationId, $result): ?array {
+                        $application = AutoRefundApplication::query()
+                            ->lockForUpdate()
+                            ->where('id', $applicationId)
+                            ->where('user_id', (int) $user->id)
+                            ->first();
+
+                        if (! $application instanceof AutoRefundApplication) {
+                            throw new BusinessException('退款申请不存在', 40400, 404);
+                        }
+
+                        // 原子状态守卫：禁止取消覆盖已结算（STATUS_SETTLED）或其他非待审核状态
+                        if ((string) $application->status === AutoRefundApplication::STATUS_SETTLED || ! $application->isCancellable()) {
+                            throw new BusinessException('当前状态不允许取消（该申请状态已变更）', 42200);
+                        }
+
+                        if ($result->isOk()) {
+                            $application->forceFill([
+                                'status' => AutoRefundApplication::STATUS_CANCELLED,
+                                'cancelled_at' => now(),
+                                'active_service_id' => null,
+                                'upstream_code' => $result->code,
+                                'upstream_msg' => $this->truncate($result->upstreamMessage),
+                                'trace_id' => $result->traceId ?? $application->trace_id,
+                                'response_meta' => $result->toMeta(),
+                            ])->save();
+
+                            $this->logger->record('cancel', 'cancelled', [
+                                'application_id' => (int) $application->id,
+                                'application_no' => (string) $application->application_no,
+                                'trace_id' => $result->traceId,
+                            ]);
+
+                            return $this->presentApplication($application->fresh() ?? $application);
+                        }
+
+                        // 上游明确拒绝或结果未知：状态不动，仍占闸门；把上游原文写回台账供人核对。
+                        // 注意必须先提交事务保留上游错误信息，再在事务外抛异常，否则回滚会抹掉错误记录。
+                        $application->forceFill([
+                            'upstream_code' => $result->code,
+                            'upstream_msg' => $this->truncate($result->upstreamMessage !== '' ? $result->upstreamMessage : $result->message),
+                            'trace_id' => $result->traceId ?? $application->trace_id,
+                            'response_meta' => $result->toMeta(),
+                        ])->save();
+
+                        $this->logger->record('cancel', $result->outcome, [
+                            'application_id' => (int) $application->id,
+                            'application_no' => (string) $application->application_no,
+                            'code' => $result->code,
+                        ]);
+
+                        return null;
+                    });
+
+                    if ($presented !== null) {
+                        return $presented;
+                    }
+
+                    if ($result->isUnknown()) {
+                        throw new BusinessException('取消结果未知，请到「退款中心」刷新查看或联系客服确认', 42200);
+                    }
+
+                    throw new BusinessException(
+                        '上游未受理该取消请求：'.($result->upstreamMessage !== '' ? $result->upstreamMessage : 'code '.$result->code),
+                        42200,
+                    );
+                });
+        } catch (LockTimeoutException) {
+            throw new BusinessException('退款申请处理中，请稍后重试', 42200);
         }
-
-        if (! $application->isCancellable()) {
-            throw new BusinessException('当前状态不允许取消（只有待上游审核的申请可以取消）', 42200);
-        }
-
-        if ((string) $application->channel !== AutoRefundApplication::CHANNEL_BRIDGE) {
-            throw new BusinessException('该申请没有可取消的上游记录，请在工单或联系客服处理', 42200);
-        }
-
-        $hostId = $this->applicationHostId($application);
-        if ($hostId === '') {
-            throw new BusinessException('该申请缺少上游产品标识，请联系客服处理', 42200);
-        }
-
-        $result = $this->api->cancel($hostId);
-
-        if ($result->isOk()) {
-            $application->forceFill([
-                'status' => AutoRefundApplication::STATUS_CANCELLED,
-                'cancelled_at' => now(),
-                'active_service_id' => null,
-                'upstream_code' => $result->code,
-                'upstream_msg' => $this->truncate($result->upstreamMessage),
-                'trace_id' => $result->traceId ?? $application->trace_id,
-                'response_meta' => $result->toMeta(),
-            ])->save();
-
-            $this->logger->record('cancel', 'cancelled', [
-                'application_id' => (int) $application->id,
-                'application_no' => (string) $application->application_no,
-                'trace_id' => $result->traceId,
-            ]);
-
-            return $this->presentApplication($application->fresh() ?? $application);
-        }
-
-        // 上游明确拒绝或结果未知：状态不动，仍占闸门；把上游原文写回台账供人核对。
-        $application->forceFill([
-            'upstream_code' => $result->code,
-            'upstream_msg' => $this->truncate($result->upstreamMessage !== '' ? $result->upstreamMessage : $result->message),
-            'trace_id' => $result->traceId ?? $application->trace_id,
-            'response_meta' => $result->toMeta(),
-        ])->save();
-
-        $this->logger->record('cancel', $result->outcome, [
-            'application_id' => (int) $application->id,
-            'application_no' => (string) $application->application_no,
-            'code' => $result->code,
-        ]);
-
-        if ($result->isUnknown()) {
-            throw new BusinessException('取消结果未知，请到「退款中心」刷新查看或联系客服确认', 42200);
-        }
-
-        throw new BusinessException(
-            '上游未受理该取消请求：'.($result->upstreamMessage !== '' ? $result->upstreamMessage : 'code '.$result->code),
-            42200,
-        );
     }
 
     /**
@@ -389,60 +441,67 @@ final class AutoRefundService
             throw new BusinessException('结算金额必须大于 0', 42200);
         }
 
-        return DB::transaction(function () use ($admin, $applicationId, $settleAmount, $remark, $context): array {
-            $application = $this->lockedApplication($applicationId);
+        try {
+            return Cache::lock("lock:auto_refund:app:{$applicationId}", 30)
+                ->block(5, function () use ($admin, $applicationId, $settleAmount, $remark, $context): array {
+                    return DB::transaction(function () use ($admin, $applicationId, $settleAmount, $remark, $context): array {
+                        $application = $this->lockedApplication($applicationId);
 
-            $this->assertSettleable($application);
+                        $this->assertSettleable($application);
 
-            $user = $application->user ?? User::query()->find((int) $application->user_id);
-            if (! $user instanceof User) {
-                throw new BusinessException('申请关联的用户不存在，无法结算', 42200);
-            }
+                        $user = $application->user ?? User::query()->find((int) $application->user_id);
+                        if (! $user instanceof User) {
+                            throw new BusinessException('申请关联的用户不存在，无法结算', 42200);
+                        }
 
-            $settleRemark = $this->buildSettleRemark($application, $remark);
+                        $settleRemark = $this->buildSettleRemark($application, $remark);
 
-            // 既有链路：UserService::refundService → PaymentService::refundOrder
-            // 它会锁账单、校验可退上限、写退款单/退款账单/余额流水与通知。
-            // 这里绝不自己加减余额，也不吞它的 BusinessException——账务失败必须原样回报。
-            $result = $this->userService->refundService($user, (int) $application->service_id, [
-                'refund_method' => 'balance',
-                'amount' => $settleAmount,
-                'remark' => $settleRemark,
-            ], $context + [
-                'operator_id' => (int) $admin->id,
-                'operator_name' => $this->adminName($admin),
-                'trace_id' => (string) $application->application_no,
-            ]);
+                        // 既有链路：UserService::refundService → PaymentService::refundOrder
+                        // 它会锁账单、校验可退上限、写退款单/退款账单/余额流水与通知。
+                        // 这里绝不自己加减余额，也不吞它的 BusinessException——账务失败必须原样回报。
+                        $result = $this->userService->refundService($user, (int) $application->service_id, [
+                            'refund_method' => 'balance',
+                            'amount' => $settleAmount,
+                            'remark' => $settleRemark,
+                        ], $context + [
+                            'operator_id' => (int) $admin->id,
+                            'operator_name' => $this->adminName($admin),
+                            'trace_id' => (string) $application->application_no,
+                        ]);
 
-            $application->forceFill([
-                'status' => AutoRefundApplication::STATUS_SETTLED,
-                'settled_amount' => number_format($settleAmount, 2, '.', ''),
-                'settled_at' => now(),
-                'active_service_id' => null,
-                'operator_id' => (int) $admin->id,
-                'settle_remark' => $this->truncate($settleRemark),
-                'response_meta' => $this->mergeMeta($application, [
-                    'settle' => [
-                        'operator_id' => (int) $admin->id,
-                        'amount' => number_format($settleAmount, 2, '.', ''),
-                        'already_refunded' => (bool) ($result['already_refunded'] ?? false),
-                        'settled_at' => now()->format('Y-m-d H:i:s'),
-                    ],
-                ]),
-            ])->save();
+                        $application->forceFill([
+                            'status' => AutoRefundApplication::STATUS_SETTLED,
+                            'settled_amount' => number_format($settleAmount, 2, '.', ''),
+                            'settled_at' => now(),
+                            'active_service_id' => null,
+                            'operator_id' => (int) $admin->id,
+                            'settle_remark' => $this->truncate($settleRemark),
+                            'response_meta' => $this->mergeMeta($application, [
+                                'settle' => [
+                                    'operator_id' => (int) $admin->id,
+                                    'amount' => number_format($settleAmount, 2, '.', ''),
+                                    'already_refunded' => (bool) ($result['already_refunded'] ?? false),
+                                    'settled_at' => now()->format('Y-m-d H:i:s'),
+                                ],
+                            ]),
+                        ])->save();
 
-            $this->logger->record('settle', 'settled', [
-                'application_id' => (int) $application->id,
-                'application_no' => (string) $application->application_no,
-                'service_id' => (int) $application->service_id,
-                'amount' => number_format($settleAmount, 2, '.', ''),
-                'operator_id' => (int) $admin->id,
-            ]);
+                        $this->logger->record('settle', 'settled', [
+                            'application_id' => (int) $application->id,
+                            'application_no' => (string) $application->application_no,
+                            'service_id' => (int) $application->service_id,
+                            'amount' => number_format($settleAmount, 2, '.', ''),
+                            'operator_id' => (int) $admin->id,
+                        ]);
 
-            return array_merge($this->presentApplication($application->fresh() ?? $application, true), [
-                'refund' => $result['refund'] ?? [],
-            ]);
-        });
+                        return array_merge($this->presentApplication($application->fresh() ?? $application, true), [
+                            'refund' => $result['refund'] ?? [],
+                        ]);
+                    });
+                });
+        } catch (LockTimeoutException) {
+            throw new BusinessException('退款申请处理中，请稍后重试', 42200);
+        }
     }
 
     /**
@@ -1106,67 +1165,173 @@ final class AutoRefundService
     }
 
     /**
-     * `auto`：落台账后立刻走既有退款链路入账，直接 `settled`。
+     * `auto`：先终止/取消本地与上游服务资源，再走既有退款链路入账并落 `settled`。
      *
-     * 账务失败不回滚台账：状态留在 `pending_review` 等人工处理，失败原因写进
-     * `response_meta.auto_settle_error`——用户至少还能在台账里看到这一笔。
+     * 上游不支持自动终止或终止失败、以及账务失败时不回滚台账：状态留在 `pending_review`
+     * 等人工处理，失败原因写进 `response_meta.auto_settle_error`，绝不出现「钱退了、机器照用」。
      */
     private function settleImmediately(AutoRefundApplication $application, string $remarkPrefix): AutoRefundApplication
     {
         $amount = round((float) $application->estimated_amount, 2);
+        $upstreamTerminated = false;
 
-        try {
-            $user = $application->user ?? User::query()->find((int) $application->user_id);
-            if (! $user instanceof User) {
-                throw new BusinessException('申请关联的用户不存在');
-            }
+        return Cache::lock("lock:auto_refund:app:{$application->id}", 30)
+            ->block(5, function () use ($application, $remarkPrefix, $amount, &$upstreamTerminated): AutoRefundApplication {
+                try {
+                    $user = $application->user ?? User::query()->find((int) $application->user_id);
+                    if (! $user instanceof User) {
+                        throw new BusinessException('申请关联的用户不存在');
+                    }
 
-            $this->userService->refundService($user, (int) $application->service_id, [
-                'refund_method' => 'balance',
-                'amount' => $amount,
-                'remark' => $this->buildSettleRemark($application, $remarkPrefix),
-            ], [
-                'operator_id' => 0,
-                'operator_name' => 'auto_refund',
-                'trace_id' => (string) $application->application_no,
-            ]);
+                    $service = Service::query()
+                        ->with(['product.supplier', 'upstreamBinding'])
+                        ->find((int) $application->service_id);
+                    if (! $service instanceof Service) {
+                        throw new BusinessException('申请关联的服务不存在');
+                    }
 
-            $application->forceFill([
-                'status' => AutoRefundApplication::STATUS_SETTLED,
-                'submitted_at' => now(),
-                'settled_amount' => number_format($amount, 2, '.', ''),
-                'settled_at' => now(),
-                'active_service_id' => null,
-                'settle_remark' => $this->truncate($remarkPrefix.' '.number_format($amount, 2, '.', '')),
-                'response_meta' => $this->mergeMeta($application, [
-                    'auto_settle' => 'settled',
-                    'settled_amount' => number_format($amount, 2, '.', ''),
-                ]),
-            ])->save();
+                    // 绑定了上游供应商的服务，必须在退款入账前完成上游实例销毁；
+                    // 若驱动不支持终止或上游销毁失败，一律转人工审核，禁止自动退余额。
+                    if ($this->isUpstreamManagedService($service)) {
+                        $this->terminateUpstreamServiceForAutoRefund($service, $application);
+                        $upstreamTerminated = true;
 
-            $this->logger->record('settle', 'auto_settled', [
-                'application_id' => (int) $application->id,
-                'application_no' => (string) $application->application_no,
-                'amount' => number_format($amount, 2, '.', ''),
-            ]);
-        } catch (Throwable $exception) {
-            $application->forceFill([
-                'status' => AutoRefundApplication::STATUS_PENDING_REVIEW,
-                'submitted_at' => now(),
-                'response_meta' => $this->mergeMeta($application, [
-                    'auto_settle' => 'failed',
-                    'auto_settle_error' => mb_substr($exception->getMessage(), 0, 255),
-                ]),
-            ])->save();
+                        // 上游已销毁后先持久化本地取消状态，避免后续账务异常时服务仍显示可用
+                        DB::transaction(function () use ($service): void {
+                            $lockedService = Service::query()->lockForUpdate()->find((int) $service->id);
+                            if ($lockedService instanceof Service && (int) $lockedService->status !== ServiceStatus::CANCELLED) {
+                                $lockedService->forceFill([
+                                    'status' => ServiceStatus::CANCELLED,
+                                    'suspended_reason' => '自助退款自动终止',
+                                ])->save();
+                            }
+                        });
+                    }
 
-            $this->logger->record('settle', 'auto_settle_failed', [
-                'application_id' => (int) $application->id,
-                'application_no' => (string) $application->application_no,
-                'error' => $exception->getMessage(),
-            ]);
+                    $application = DB::transaction(function () use ($application, $user, $amount, $remarkPrefix, $upstreamTerminated): AutoRefundApplication {
+                        $lockedApp = $this->lockedApplication((int) $application->id);
+                        if ((string) $lockedApp->status === AutoRefundApplication::STATUS_SETTLED) {
+                            return $lockedApp;
+                        }
+
+                        $lockedService = Service::query()->lockForUpdate()->findOrFail((int) $lockedApp->service_id);
+                        if ((int) $lockedService->status !== ServiceStatus::CANCELLED) {
+                            $lockedService->forceFill([
+                                'status' => ServiceStatus::CANCELLED,
+                                'suspended_reason' => '自助退款自动终止',
+                            ])->save();
+                        }
+
+                        $this->userService->refundService($user, (int) $lockedApp->service_id, [
+                            'refund_method' => 'balance',
+                            'amount' => $amount,
+                            'remark' => $this->buildSettleRemark($lockedApp, $remarkPrefix),
+                        ], [
+                            'operator_id' => 0,
+                            'operator_name' => 'auto_refund',
+                            'trace_id' => (string) $lockedApp->application_no,
+                        ]);
+
+                        $lockedApp->forceFill([
+                            'status' => AutoRefundApplication::STATUS_SETTLED,
+                            'submitted_at' => now(),
+                            'settled_amount' => number_format($amount, 2, '.', ''),
+                            'settled_at' => now(),
+                            'active_service_id' => null,
+                            'settle_remark' => $this->truncate($remarkPrefix.' '.number_format($amount, 2, '.', '')),
+                            'response_meta' => $this->mergeMeta($lockedApp, [
+                                'auto_settle' => 'settled',
+                                'settled_amount' => number_format($amount, 2, '.', ''),
+                                'service_cancelled' => true,
+                                'upstream_terminated' => $upstreamTerminated,
+                            ]),
+                        ])->save();
+
+                        return $lockedApp;
+                    });
+
+                    $this->logger->record('settle', 'auto_settled', [
+                        'application_id' => (int) $application->id,
+                        'application_no' => (string) $application->application_no,
+                        'amount' => number_format($amount, 2, '.', ''),
+                        'upstream_terminated' => $upstreamTerminated,
+                    ]);
+                } catch (Throwable $exception) {
+                    $application = DB::transaction(function () use ($application, $exception, $upstreamTerminated): AutoRefundApplication {
+                        $lockedApp = $this->lockedApplication((int) $application->id);
+                        if ((string) $lockedApp->status === AutoRefundApplication::STATUS_SETTLED) {
+                            return $lockedApp;
+                        }
+
+                        $lockedApp->forceFill([
+                            'status' => AutoRefundApplication::STATUS_PENDING_REVIEW,
+                            'submitted_at' => now(),
+                            'response_meta' => $this->mergeMeta($lockedApp, [
+                                'auto_settle' => 'failed',
+                                'auto_settle_error' => mb_substr($exception->getMessage(), 0, 255),
+                                'upstream_terminated' => $upstreamTerminated,
+                            ]),
+                        ])->save();
+
+                        return $lockedApp;
+                    });
+
+                    $this->logger->record('settle', 'auto_settle_failed', [
+                        'application_id' => (int) $application->id,
+                        'application_no' => (string) $application->application_no,
+                        'upstream_terminated' => $upstreamTerminated,
+                        'error' => $exception->getMessage(),
+                    ]);
+                }
+
+                return $application;
+            });
+    }
+
+    /**
+     * 判断服务是否绑定了上游供应商资源（需要走上游实例终止链路）。
+     */
+    private function isUpstreamManagedService(Service $service): bool
+    {
+        if ($this->bindings->supplierIdForService($service) !== null) {
+            return true;
         }
 
-        return $application;
+        if ($service->upstreamBinding instanceof ServiceUpstreamBinding) {
+            return true;
+        }
+
+        $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+        if ((int) ($provisionData['supplier_id'] ?? 0) > 0) {
+            return true;
+        }
+
+        return (int) ($service->product?->supplier_id ?? 0) > 0;
+    }
+
+    /**
+     * 自动退款前强制销毁上游实例；不支持自动终止或上游返回失败时抛异常阻断自动入账。
+     */
+    private function terminateUpstreamServiceForAutoRefund(Service $service, AutoRefundApplication $application): void
+    {
+        $transformService = app(ServiceTransformService::class);
+        $detailService = app(ServiceDetailService::class);
+
+        if (! $transformService->canManageService($service)) {
+            throw new BusinessException('该服务关联上游实例且当前无法自动终止，已转人工审核', 42200);
+        }
+
+        [$runtime, $supplier, $hostId, $jwt] = $detailService->resolveUpstreamContext($service);
+        if (! $runtime instanceof ProvidesHostTermination) {
+            throw new BusinessException('该服务上游驱动不支持自动终止，已转人工审核', 42200);
+        }
+
+        $runtime->terminateHost(
+            $supplier,
+            $hostId,
+            '自助退款自动终止 '.(string) $application->application_no,
+            $jwt,
+        );
     }
 
     /**

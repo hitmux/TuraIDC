@@ -6,6 +6,7 @@ namespace TuraIDC\Plugins\Addons\AiAssistant\Services;
 
 use App\Exceptions\BusinessException;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use TuraIDC\Plugins\Addons\AiAssistant\Models\AiUsageDaily;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\Integrations\Data\AiUsage;
 
@@ -51,6 +52,56 @@ final class AiQuotaService
         $this->assertGlobalBudget();
     }
 
+    /**
+     * 校验额度并在启用了每日次数上限时以原子条件更新预占 1 条消息额度，防止并发穿透日限额。
+     *
+     * @return string|null 预占成功时返回对应日期（YYYY-MM-DD）；未启用次数上限时返回 null
+     */
+    public function reserveWithinQuota(User $user): ?string
+    {
+        $snapshot = $this->snapshot($user);
+        $maxMessages = $snapshot['daily_messages'];
+        $maxTokens = $snapshot['daily_tokens'];
+
+        if ($maxTokens > 0 && $snapshot['used_tokens'] >= $maxTokens) {
+            throw new BusinessException('今日 AI 用量已用完，请明天再试', 42900, 429);
+        }
+
+        $this->assertGlobalBudget();
+
+        if ($maxMessages <= 0) {
+            return null;
+        }
+
+        $userId = (int) $user->id;
+        $today = now()->toDateString();
+        $this->ensureDayRow($userId, $today);
+
+        $reserved = AiUsageDaily::query()
+            ->where('day', $today)
+            ->where('user_id', $userId)
+            ->where('messages', '<', $maxMessages)
+            ->increment('messages', 1, ['updated_at' => now()]);
+
+        if ($reserved !== 1) {
+            throw new BusinessException('今日 AI 对话次数已用完，请明天再试', 42900, 429);
+        }
+
+        return $today;
+    }
+
+    /**
+     * 调用异常未完成时释放预占的消息额度。
+     */
+    public function releaseReservedMessage(User $user, string $day): void
+    {
+        AiUsageDaily::query()
+            ->where('day', $day)
+            ->where('user_id', (int) $user->id)
+            ->where('messages', '>', 0)
+            ->decrement('messages', 1, ['updated_at' => now()]);
+    }
+
     public function assertGlobalBudget(): void
     {
         $today = now()->toDateString();
@@ -73,40 +124,49 @@ final class AiQuotaService
         }
     }
 
-    public function record(User $user, AiUsage $usage): void
+    public function record(User $user, AiUsage $usage, int $messageDelta = 1, ?string $day = null): void
     {
-        $row = $this->todayRow((int) $user->id, true);
-        if (! $row instanceof AiUsageDaily) {
-            return;
-        }
+        $userId = (int) $user->id;
+        $targetDay = $day !== null && trim($day) !== '' ? trim($day) : now()->toDateString();
+        $this->ensureDayRow($userId, $targetDay);
 
-        $tokens = max($usage->total(), 0);
+        $promptTokens = max($usage->promptTokens, 0);
+        $completionTokens = max($usage->completionTokens, 0);
+        $tokens = $promptTokens + $completionTokens;
         $cost = (int) ceil($tokens / 1000 * $this->config->costPerThousandTokensCents());
+        $messagesIncrement = max($messageDelta, 0);
 
-        $row->messages = (int) $row->messages + 1;
-        $row->prompt_tokens = (int) $row->prompt_tokens + $usage->promptTokens;
-        $row->completion_tokens = (int) $row->completion_tokens + $usage->completionTokens;
-        $row->cost_cents = (int) $row->cost_cents + $cost;
-        $row->save();
+        AiUsageDaily::query()
+            ->where('day', $targetDay)
+            ->where('user_id', $userId)
+            ->incrementEach([
+                'messages' => $messagesIncrement,
+                'prompt_tokens' => $promptTokens,
+                'completion_tokens' => $completionTokens,
+                'cost_cents' => $cost,
+            ], ['updated_at' => now()]);
     }
 
-    private function todayRow(int $userId, bool $create = false): ?AiUsageDaily
+    private function ensureDayRow(int $userId, string $day): void
     {
-        $today = now()->toDateString();
-        $query = AiUsageDaily::query()->where('day', $today)->where('user_id', $userId);
-
-        $row = $query->first();
-        if ($row instanceof AiUsageDaily || ! $create) {
-            return $row;
-        }
-
-        return AiUsageDaily::query()->create([
-            'day' => $today,
+        $now = now();
+        DB::table('ai_usage_daily')->insertOrIgnore([
+            'day' => $day,
             'user_id' => $userId,
             'messages' => 0,
             'prompt_tokens' => 0,
             'completion_tokens' => 0,
             'cost_cents' => 0,
+            'created_at' => $now,
+            'updated_at' => $now,
         ]);
+    }
+
+    private function todayRow(int $userId): ?AiUsageDaily
+    {
+        return AiUsageDaily::query()
+            ->where('day', now()->toDateString())
+            ->where('user_id', $userId)
+            ->first();
     }
 }

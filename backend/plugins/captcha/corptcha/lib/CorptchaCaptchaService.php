@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Captcha\Corptcha\Lib;
 
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -78,10 +79,12 @@ class CorptchaCaptchaService
         }
 
         $endpoint = $this->verifyEndpoint($config);
-        $purpose = $this->stringFrom($payload, ['purpose']) ?: $this->purpose($config);
+        // 必须始终使用服务端配置的 purpose，不信任客户端传入的 purpose（防跨场景复用凭证）
+        $purpose = $this->purpose($config);
 
         try {
             $response = Http::asJson()
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
                 ->timeout($this->requestTimeout($config))
                 ->withToken($this->secret($config))
                 ->post($endpoint, [

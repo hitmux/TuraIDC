@@ -1506,7 +1506,10 @@
             "descriptionProcessing": "正在校驗代理登入憑證，請稍候。",
             "missingDefault": "未檢測到管理端發來的代理登入憑證，請回到管理端重新發起。",
             "missingEmpty": "管理端返回的代理登入憑證為空，請重新發起。",
-            "missingTimeout": "等待管理端返回代理登入憑證超時，請確認彈窗未被攔截後重試。"
+            "missingTimeout": "等待管理端返回代理登入憑證超時，請回到管理端使用者詳情頁重新發起。",
+            "untrustedOrigin": "代理登入來源不在可信管理端白名單中，請從正式管理端使用者詳情頁重新發起。",
+            "retriggerFromAdmin": "返回管理端重新發起",
+            "retriggerHint": "請關閉當前分頁，回到管理端使用者詳情頁重新點擊「代理登入」。"
         },
         "login": {
             "captchaRequired": "請先完成人機驗證",
@@ -2163,12 +2166,16 @@
         "created": "賬單建立成功，正在跳轉",
         "createFailed": "賬單建立失敗，請稍後重試",
         "recreate": "重新建立賬單",
+        "confirmCreate": "確認建立賬單",
+        "statusConfirm": "待確認建立",
         "statusError": "建立失敗",
         "statusEmpty": "等待建立賬單",
         "statusCreating": "建立賬單中",
+        "titleConfirm": "請確認訂單資訊",
         "titleError": "恢復購買資訊失敗",
         "titleEmpty": "沒有待恢復的購買資訊",
         "titleCreating": "正在建立賬單",
+        "descConfirm": "檢測到來自外部連結的待建立訂單資訊，請核對下方配置後手動確認提交。",
         "descError": "請稍後重試，或前往資金中心檢視賬單記錄。",
         "descEmpty": "請從商品頁重新選擇規格並建立賬單。",
         "descCreating": "正在恢復你剛才的購買資訊，請不要關閉頁面。"

@@ -1130,6 +1130,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus/es/components/message/index.mjs";
+import { sanitizeRenderedHtml } from "@turaidc/shared/content";
 import { aiContext } from "@turaidc/shared/runtime";
 import siteApi from "@/api/site";
 import { t } from "@/locales";
@@ -1421,7 +1422,7 @@ const selectedCouponId = ref(0);
 
 const productDetailRef = computed(() => product.value);
 const productDescription = computed(() =>
-  String(product.value?.description_html || ""),
+  sanitizeRenderedHtml(String(product.value?.description_html || "")),
 );
 const configurator = useWebsiteProductConfigurator(productDetailRef);
 const configForm = configurator.configForm;

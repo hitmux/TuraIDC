@@ -10,13 +10,22 @@ use App\Http\Requests\Client\V2\ApiKey\StoreApiKeyRequest;
 use App\Http\Requests\Client\V2\ApiKey\UpdateApiKeyRequest;
 use App\Models\ApiKey;
 use App\Models\ApiKeyUsageLog;
+use App\Services\OpenApi\ApiAccessService;
 use App\Services\OpenApi\ApiKeyService;
+use App\Services\OpenApi\OpenApiConfig;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class ApiKeyController extends Controller
 {
-    public function __construct(private readonly ApiKeyService $keys) {}
+    /** 管理员停用标记（复用 api_keys.status VARCHAR(16) 列，避免破坏性改表）。 */
+    private const STATUS_ADMIN_DISABLED = 'admin_disabled';
+
+    public function __construct(
+        private readonly ApiKeyService $keys,
+        private readonly ApiAccessService $apiAccess,
+        private readonly OpenApiConfig $openApiConfig,
+    ) {}
 
     public function index(Request $request): JsonResponse
     {
@@ -59,10 +68,32 @@ class ApiKeyController extends Controller
     {
         $data = $request->validate(['status' => ['required', 'in:enabled,disabled']]);
         $key = $this->findOwnedKey($request, $id);
-        $status = $data['status'] === 'enabled' ? ApiKey::STATUS_ENABLED : ApiKey::STATUS_DISABLED;
-        $key->forceFill(['status' => $status])->save();
+        $user = $request->user();
 
-        return $this->success(['key' => $this->present($key)], $status === ApiKey::STATUS_ENABLED ? '密钥已启用' : '密钥已停用');
+        if ($data['status'] === 'enabled') {
+            if ((string) $key->status === self::STATUS_ADMIN_DISABLED) {
+                throw new BusinessException('该 API 密钥已被管理员停用，无法自行重新启用', 40300, 403);
+            }
+
+            $this->apiAccess->assertApproved($user);
+            if (! $this->openApiConfig->enabled()) {
+                throw new BusinessException('系统未开放 API 密钥功能', 40300, 403);
+            }
+            if ((int) $key->api_access_version !== (int) $user->api_access_version) {
+                throw new BusinessException('API 密钥已撤销，请重新生成', 40300, 403);
+            }
+
+            $key->forceFill(['status' => ApiKey::STATUS_ENABLED])->save();
+
+            return $this->success(['key' => $this->present($key)], '密钥已启用');
+        }
+
+        // 保留管理员停用标记，避免客户端先置 disabled 再置 enabled 抹除管理员停用状态。
+        if ((string) $key->status !== self::STATUS_ADMIN_DISABLED) {
+            $key->forceFill(['status' => ApiKey::STATUS_DISABLED])->save();
+        }
+
+        return $this->success(['key' => $this->present($key)], '密钥已停用');
     }
 
     public function destroy(Request $request, int $id): JsonResponse
@@ -117,7 +148,8 @@ class ApiKeyController extends Controller
             'scopes' => is_array($key->scopes) ? $key->scopes : [],
             'expires_at' => $key->expires_at?->format('Y-m-d H:i:s'),
             'ip_allowlist' => is_array($key->ip_allowlist) ? $key->ip_allowlist : [],
-            'status' => (string) $key->status,
+            'status' => (string) $key->status === ApiKey::STATUS_ENABLED ? ApiKey::STATUS_ENABLED : ApiKey::STATUS_DISABLED,
+            'disabled_by_admin' => (string) $key->status === self::STATUS_ADMIN_DISABLED,
             'last_used_at' => $key->last_used_at?->format('Y-m-d H:i:s'),
             'created_at' => $key->created_at?->format('Y-m-d H:i:s'),
         ];

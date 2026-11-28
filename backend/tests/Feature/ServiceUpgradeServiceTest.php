@@ -670,9 +670,13 @@ class ServiceUpgradeServiceTest extends TestCase
             $operationLogService,
         );
 
-        $resolved = $serviceUpgradeService->processPaidUpgradeOrder($order);
+        try {
+            $serviceUpgradeService->processPaidUpgradeOrder($order);
+            $this->fail('Expected processPaidUpgradeOrder to rethrow BusinessException on upstream failure.');
+        } catch (BusinessException $exception) {
+            $this->assertSame('上游升降级余额不足', $exception->getMessage());
+        }
 
-        $this->assertInstanceOf(Service::class, $resolved);
         $this->assertSame(OrderStatus::PROCESSING, (int) $order->fresh()->status);
         $this->assertSame('上游升降级余额不足', (string) data_get($service->fresh()->provision_data ?? [], 'upgrade_error', ''));
         $this->assertDatabaseHas('service_provision_attempts', [

@@ -516,6 +516,12 @@ class UserService
             new BusinessException((string) ($refundActions['blocked_reason'] ?? '当前账单不支持退款'))
         );
 
+        // 账单关联订单时，与 refundOrder() 保持同一推广奖励可退性前置校验与审计留痕；
+        // 实际追回动作在 PaymentService 退款事务内原子执行，杜绝跨入口绕过与 TOCTOU。
+        if ($invoice->order instanceof \App\Models\Order) {
+            $this->referralService->assertOrderRewardRefundable($invoice->order);
+        }
+
         $result = match ($refundMethod) {
             'balance' => $this->paymentService->refundInvoiceToBalance($user, $invoice, [
                 'amount' => $data['amount'] ?? null,

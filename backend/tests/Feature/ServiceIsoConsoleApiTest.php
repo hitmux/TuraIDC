@@ -213,6 +213,7 @@ class ServiceIsoConsoleApiTest extends TestCase
     {
         $transformService = Mockery::mock(ServiceTransformService::class);
         $transformService->shouldReceive('canManageService')->andReturn($manageable);
+        $transformService->shouldReceive('canExecuteConsoleActions')->andReturn($manageable);
 
         return new ServiceIsoService(
             $logs ?? Mockery::mock(OperationLogService::class),

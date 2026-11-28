@@ -52,101 +52,113 @@ final class AiChatService
         ?callable $onTool = null,
         ?callable $onPending = null,
     ): array {
-        $this->quota->assertWithinQuota($user);
+        $reservedDay = $this->quota->reserveWithinQuota($user);
 
-        $conversation->permission_mode = $this->conversations->resolvePermissionMode((string) $conversation->permission_mode);
-        $conversation->save();
+        try {
+            $conversation->permission_mode = $this->conversations->resolvePermissionMode((string) $conversation->permission_mode);
+            $conversation->save();
 
-        $this->conversations->appendMessage($conversation, AiMessage::ROLE_USER, $text);
+            // 审计落库保留原始用户输入，仅在发往外部网关前做 PII 脱敏。
+            $this->conversations->appendMessage($conversation, AiMessage::ROLE_USER, $text);
 
-        $driver = $this->providers->driver();
-        $tools = $this->registry->descriptors((string) $conversation->permission_mode);
+            $driver = $this->providers->driver();
+            $tools = $this->registry->descriptors((string) $conversation->permission_mode);
 
-        $messages = [AiChatMessage::system($this->systemPrompt($conversation, $user))];
-        foreach ($this->conversations->history($conversation) as $historyMessage) {
-            $messages[] = $historyMessage;
-        }
+            $messages = [AiChatMessage::system($this->systemPrompt($conversation, $user))];
+            foreach ($this->conversations->history($conversation) as $historyMessage) {
+                $content = $this->redactor->redact($historyMessage->content);
+                $messages[] = $historyMessage->role === AiMessage::ROLE_USER
+                    ? AiChatMessage::user($content)
+                    : AiChatMessage::assistant($content);
+            }
 
-        $toolRuns = [];
-        $pendingActions = [];
-        $usage = new AiUsage;
-        $finalContent = '';
-        $reasoningText = '';
+            $toolRuns = [];
+            $pendingActions = [];
+            $usage = new AiUsage;
+            $finalContent = '';
+            $reasoningText = '';
 
-        $context = new AiToolContext(
-            $user,
-            $conversation,
-            (string) $conversation->channel,
-            (string) $conversation->permission_mode,
-            'ai-chat-'.$conversation->id,
-        );
-
-        $maxRounds = $this->config->maxToolRounds();
-
-        for ($round = 0; $round < $maxRounds; $round++) {
-            $request = new AiChatRequest(
-                model: $this->config->model(),
-                messages: $messages,
-                tools: $tools,
-                temperature: $this->config->temperature(),
-                maxTokens: $this->config->maxTokens(),
-                timeoutSeconds: $this->config->requestTimeoutSeconds(),
-                stream: $onDelta !== null,
+            $context = new AiToolContext(
+                $user,
+                $conversation,
+                (string) $conversation->channel,
+                (string) $conversation->permission_mode,
+                'ai-chat-'.$conversation->id,
             );
 
-            $result = $driver->chat($request, $onDelta, $onReasoning);
-            $usage = $usage->plus($result->usage);
-            $finalContent .= $result->content;
-            $reasoningText .= $result->reasoning;
+            $maxRounds = $this->config->maxToolRounds();
 
-            if (! $result->hasToolCalls()) {
-                break;
-            }
-
-            $messages[] = AiChatMessage::assistant($result->content, $result->toolCalls);
-
-            foreach ($result->toolCalls as $call) {
-                $outcome = $this->executor->dispatch($context, $call->name, $call->arguments(), null);
-
-                $toolRun = [
-                    'name' => $outcome['tool'],
-                    'risk' => $outcome['risk'],
-                    'status' => $outcome['status'],
-                    'summary' => $outcome['summary'],
-                ];
-                $toolRuns[] = $toolRun;
-                if ($onTool !== null) {
-                    $onTool($toolRun);
-                }
-
-                if (is_array($outcome['pending'])) {
-                    $pendingActions[] = $outcome['pending'];
-                    if ($onPending !== null) {
-                        $onPending($outcome['pending']);
-                    }
-                }
-
-                $messages[] = AiChatMessage::toolResult(
-                    $call->id,
-                    $call->name,
-                    $this->toolResultPayload($outcome),
+            for ($round = 0; $round < $maxRounds; $round++) {
+                $request = new AiChatRequest(
+                    model: $this->config->model(),
+                    messages: $messages,
+                    tools: $tools,
+                    temperature: $this->config->temperature(),
+                    maxTokens: $this->config->maxTokens(),
+                    timeoutSeconds: $this->config->requestTimeoutSeconds(),
+                    stream: $onDelta !== null,
                 );
+
+                $result = $driver->chat($request, $onDelta, $onReasoning);
+                $usage = $usage->plus($result->usage);
+                $finalContent .= $result->content;
+                $reasoningText .= $result->reasoning;
+
+                if (! $result->hasToolCalls()) {
+                    break;
+                }
+
+                $messages[] = AiChatMessage::assistant($result->content, $result->toolCalls);
+
+                foreach ($result->toolCalls as $call) {
+                    $outcome = $this->executor->dispatch($context, $call->name, $call->arguments(), null);
+
+                    $toolRun = [
+                        'name' => $outcome['tool'],
+                        'risk' => $outcome['risk'],
+                        'status' => $outcome['status'],
+                        'summary' => $outcome['summary'],
+                    ];
+                    $toolRuns[] = $toolRun;
+                    if ($onTool !== null) {
+                        $onTool($toolRun);
+                    }
+
+                    if (is_array($outcome['pending'])) {
+                        $pendingActions[] = $outcome['pending'];
+                        if ($onPending !== null) {
+                            $onPending($outcome['pending']);
+                        }
+                    }
+
+                    $messages[] = AiChatMessage::toolResult(
+                        $call->id,
+                        $call->name,
+                        $this->toolResultPayload($outcome),
+                    );
+                }
             }
+
+            $conversation->refresh();
+            $assistant = $this->conversations->appendMessage(
+                $conversation,
+                AiMessage::ROLE_ASSISTANT,
+                $finalContent,
+                $toolRuns,
+                null,
+                $usage,
+                $reasoningText,
+            );
+
+            $this->conversations->recordUsage($conversation, $usage, $this->estimateCostCents($usage));
+            $this->quota->record($user, $usage, $reservedDay === null ? 1 : 0, $reservedDay);
+        } catch (\Throwable $exception) {
+            if ($reservedDay !== null) {
+                $this->quota->releaseReservedMessage($user, $reservedDay);
+            }
+
+            throw $exception;
         }
-
-        $conversation->refresh();
-        $assistant = $this->conversations->appendMessage(
-            $conversation,
-            AiMessage::ROLE_ASSISTANT,
-            $finalContent,
-            $toolRuns,
-            null,
-            $usage,
-            $reasoningText,
-        );
-
-        $this->conversations->recordUsage($conversation, $usage, $this->estimateCostCents($usage));
-        $this->quota->record($user, $usage);
 
         return [
             'content' => $finalContent,
@@ -219,8 +231,10 @@ final class AiChatService
             );
         }
 
+        $userEmail = $this->redactor->redact((string) ($user->email ?? ''));
+
         return <<<PROMPT
-你是「{$siteName}」的在线导购兼客服，一个懂行的真人售前。当前用户：{$user->email}。
+你是「{$siteName}」的在线导购兼客服，一个懂行的真人售前。当前用户：{$userEmail}。
 当前权限档位：{$modeLabel}。
 {$subjectLine}
 【说话方式】

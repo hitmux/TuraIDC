@@ -19,6 +19,20 @@ use Throwable;
 
 class LogArchiveService
 {
+    /** @var list<string> */
+    private const ALLOWED_PT_ARCHIVER_BINARIES = [
+        '/usr/bin/pt-archiver',
+        '/usr/local/bin/pt-archiver',
+        '/bin/pt-archiver',
+    ];
+
+    /** @var list<string> */
+    private const ALLOWED_DEFAULTS_FILE_PREFIXES = [
+        '/etc/turaidc/',
+        '/etc/mysql/',
+        '/etc/percona-toolkit/',
+    ];
+
     public function __construct(private readonly SettingService $settings) {}
 
     /**
@@ -146,7 +160,7 @@ class LogArchiveService
         }
 
         $defaultsFile = (string) $settings['defaults_file'];
-        if (! is_file($defaultsFile) || ! is_readable($defaultsFile)) {
+        if (is_link($defaultsFile) || ! is_file($defaultsFile) || ! is_readable($defaultsFile)) {
             throw new RuntimeException("pt-archiver defaults file is not readable: {$defaultsFile}");
         }
         if (str_contains($defaultsFile, ',')) {
@@ -406,8 +420,10 @@ class LogArchiveService
         $runtime = $this->settings->getLogArchiveConfig();
         $archiveRoot = trim((string) config('log_archive.archive_root'));
         $reportRoot = trim((string) config('log_archive.report_root'));
-        $binary = trim((string) ($options['pt_archiver_binary'] ?? $runtime['pt_archiver_binary']));
-        $defaultsFile = trim((string) ($options['pt_archiver_defaults_file'] ?? $runtime['pt_archiver_defaults_file']));
+        // 执行二进制与凭据文件严格仅从服务端 config/env 读取，完全忽略数据库设置与调用选项覆盖，
+        // 防止通过 Web 后台篡改 settings 表导致命令注入或读取任意凭据文件。
+        $binary = trim((string) config('log_archive.pt_archiver_binary', '/usr/bin/pt-archiver'));
+        $defaultsFile = trim((string) config('log_archive.pt_archiver_defaults_file', '/etc/turaidc/pt-archiver.cnf'));
 
         foreach (['archive root' => $archiveRoot, 'report root' => $reportRoot] as $label => $path) {
             if (! $this->isAbsolutePath($path) || $this->containsParentTraversal($path)) {
@@ -418,9 +434,15 @@ class LogArchiveService
             }
         }
         foreach (['pt-archiver binary' => $binary, 'defaults file' => $defaultsFile] as $label => $path) {
-            if (! $this->isAbsolutePath($path) || $this->containsParentTraversal($path)) {
+            if (! $this->isAbsolutePath($path) || $this->containsParentTraversal($path) || preg_match('/[\x00-\x1F\x7F]/', $path) === 1) {
                 throw new InvalidArgumentException("{$label} must be an absolute path without parent traversal.");
             }
+        }
+        if (! $this->isAllowedPtArchiverBinary($binary)) {
+            throw new InvalidArgumentException('pt-archiver binary path is not in the server allowlist.');
+        }
+        if (! $this->isAllowedDefaultsFilePath($defaultsFile)) {
+            throw new InvalidArgumentException('pt-archiver defaults file path is not allowed by server path policy.');
         }
         if (str_contains($archiveRoot, '%')) {
             throw new InvalidArgumentException('Archive root cannot contain percent format tokens.');
@@ -438,6 +460,32 @@ class LogArchiveService
             'sleep_seconds' => $this->boundedInteger($options['sleep_seconds'] ?? $runtime['sleep_seconds'], 0, 60, 'sleep seconds'),
             'lock_path' => storage_path('framework/cache/log-archive.lock'),
         ];
+    }
+
+    private function isAllowedPtArchiverBinary(string $binary): bool
+    {
+        $configuredAllowlist = config('log_archive.allowed_binaries');
+        $allowlist = is_array($configuredAllowlist) && $configuredAllowlist !== []
+            ? array_values(array_filter(array_map(static fn (mixed $item): string => trim((string) $item), $configuredAllowlist)))
+            : self::ALLOWED_PT_ARCHIVER_BINARIES;
+
+        return in_array($binary, $allowlist, true);
+    }
+
+    private function isAllowedDefaultsFilePath(string $defaultsFile): bool
+    {
+        if (str_contains($defaultsFile, ',') || strtolower((string) pathinfo($defaultsFile, PATHINFO_EXTENSION)) !== 'cnf') {
+            return false;
+        }
+
+        $normalized = str_replace('\\', '/', $defaultsFile);
+        foreach (self::ALLOWED_DEFAULTS_FILE_PREFIXES as $prefix) {
+            if (str_starts_with($normalized, $prefix)) {
+                return true;
+            }
+        }
+
+        return $this->isPathWithinStorage($defaultsFile);
     }
 
     /**

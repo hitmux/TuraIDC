@@ -60,14 +60,6 @@ class AutoRenewService
                         : Carbon::parse($service->expires_at);
 
                     $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_renew:'.$aheadDays;
-                    if (! AutomationLog::recordOnce(
-                        'auto_renew', 'charge', 'service', (int) $service->id, $ruleKey
-                    )) {
-                        $summary['skipped']++;
-
-                        continue;
-                    }
-
                     $lock = Cache::lock("lock:auto-renew:service:{$service->id}", 30);
 
                     $processed = $lock->get(function () use ($service, &$summary, $ruleKey, $expiresAt) {
@@ -78,6 +70,15 @@ class AutoRenewService
                         }
 
                         if (! $service->product) {
+                            $summary['skipped']++;
+
+                            return true;
+                        }
+
+                        // 在锁内且前置守卫通过后再写幂等占位，避免抢锁失败或提前跳过时永久留下未执行的占位记录。
+                        if (! AutomationLog::recordOnce(
+                            'auto_renew', 'charge', 'service', (int) $service->id, $ruleKey
+                        )) {
                             $summary['skipped']++;
 
                             return true;
@@ -146,6 +147,8 @@ class AutoRenewService
 
                             if (! $order instanceof Order || ! $order->invoice) {
                                 $summary['skipped']++;
+                                // 未真正生成可支付账单时释放占位，允许后续调度重试
+                                AutomationLog::forgetRecord('auto_renew', 'charge', 'service', (int) $service->id, $ruleKey);
 
                                 return true;
                             }

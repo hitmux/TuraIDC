@@ -6,6 +6,7 @@ namespace TuraIDC\Plugins\Servers\KangHostx\Lib;
 
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Http;
 
 final class KangHostxClient
@@ -84,16 +85,14 @@ final class KangHostxClient
             'json' => 1,
         ]);
 
+        $endpoint = $this->apiEndpoint($supplier);
         $response = Http::timeout($this->timeout($supplier))
             ->connectTimeout(min($this->timeout($supplier), 10))
             ->acceptJson()
             // 不设置 verify：项目硬规则要求插件不提供 SSL 与 CA 配置，统一依赖系统 CA。
-            // 原实现读 supplier.provider_config['ssl_verify']，而该字段并未在
-            // supplierFormSchema() 里声明，属于「读了自己 schema 里不存在的键」。
-            ->withOptions([
-                'allow_redirects' => false,
-            ])
-            ->get($this->apiEndpoint($supplier), $query);
+            // 经 OutboundEndpointPolicy 校验公网地址、禁用跳转/代理并固定解析 IP，防止 SSRF。
+            ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
+            ->get($endpoint, $query);
 
         if (! $response->successful()) {
             throw new BusinessException('康乐接口请求失败，请检查面板地址和网络连通性', 42200);

@@ -27,6 +27,14 @@ const WEAK_NETWORK_TIMEOUT_BOOST = 9000;
 /** 账户策略未达标的业务码（后端 AccountPolicyService::assertSatisfied） */
 const ACCOUNT_POLICY_REQUIRED_CODE = 40301;
 
+/** 登录端点本身返回 401/40100 表示凭据错误，不能触发重定向到登录页 */
+const LOGIN_AUTH_URL_PATTERN = /\/auth\/(?:login|login-by-code)$/;
+
+function isLoginAuthRequest(url?: string): boolean {
+  const pathname = String(url || '').split('?')[0];
+  return LOGIN_AUTH_URL_PATTERN.test(pathname);
+}
+
 interface ClientConfigExtras {
   safeRetryCount?: number;
   dedupeSafeRequest?: boolean;
@@ -255,7 +263,9 @@ httpClient.interceptors.response.use(
       const captchaRequired = Boolean(res.data?.captcha_required);
 
       if (res.code === 40100) {
-        redirectLogin();
+        if (!isLoginAuthRequest(response.config?.url)) {
+          redirectLogin();
+        }
         return Promise.reject(new Error(msg));
       }
 
@@ -355,6 +365,13 @@ httpClient.interceptors.response.use(
     }
 
     if (error.response?.status === 401) {
+      if (isLoginAuthRequest(error.config?.url)) {
+        const loginMsg = toUserMessage(error.response?.data?.message, i18n.global.t('common.errors.requestFailed'));
+        const loginErr = new Error(loginMsg) as RuntimeHandledError;
+        loginErr.response = error.response;
+        loginErr.config = error.config;
+        return Promise.reject(loginErr);
+      }
       redirectLogin();
       return Promise.reject(error);
     }

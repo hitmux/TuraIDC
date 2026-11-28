@@ -43,8 +43,13 @@ class DemoPayService
     public function matchesMerchantId(?string $merchantId, array $config = []): bool
     {
         $configuredMerchantId = trim((string) ($config['merchant_id'] ?? 'demo_merchant'));
+        $providedMerchantId = trim((string) ($merchantId ?? ''));
 
-        return $merchantId === null || $configuredMerchantId === '' || hash_equals($configuredMerchantId, $merchantId);
+        if ($configuredMerchantId === '' || $providedMerchantId === '') {
+            return false;
+        }
+
+        return hash_equals($configuredMerchantId, $providedMerchantId);
     }
 
     public function precreate(PaymentPrecreateRequest $request): PaymentPrecreateResult

@@ -6,6 +6,7 @@ namespace TuraIDC\Plugins\Servers\TuraOpenApi\Lib;
 
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -53,13 +54,21 @@ final class TuraOpenApiClient
         }
 
         $baseUrl = $this->resolveBaseUrl($supplier);
+        $baseOptions = $this->outboundOptions($baseUrl);
+        $optionsByAlias = [];
+        foreach ($requests as $alias => $uri) {
+            $optionsByAlias[$alias] = $this->isAbsoluteUrl((string) $uri)
+                ? $this->outboundOptions($baseUrl, (string) $uri)
+                : $baseOptions;
+        }
 
         try {
-            $responses = Http::pool(static function ($pool) use ($baseUrl, $requests, $queryByAlias): void {
+            $responses = Http::pool(static function ($pool) use ($baseUrl, $requests, $queryByAlias, $optionsByAlias): void {
                 foreach ($requests as $alias => $uri) {
                     $pool->as((string) $alias)
                         ->baseUrl($baseUrl)
                         ->acceptJson()
+                        ->withOptions($optionsByAlias[$alias])
                         ->connectTimeout(self::DEFAULT_CONNECT_TIMEOUT_SECONDS)
                         ->timeout(self::DEFAULT_TIMEOUT_SECONDS)
                         ->get($uri, (array) ($queryByAlias[$alias] ?? []));
@@ -119,10 +128,12 @@ final class TuraOpenApiClient
     public function getPublic(Supplier $supplier, string $uri, array $query = []): array
     {
         $baseUrl = $this->resolveBaseUrl($supplier);
+        $options = $this->outboundOptions($baseUrl, $uri);
 
         try {
             $response = Http::baseUrl($baseUrl)
                 ->acceptJson()
+                ->withOptions($options)
                 ->connectTimeout(self::DEFAULT_CONNECT_TIMEOUT_SECONDS)
                 ->timeout(self::DEFAULT_TIMEOUT_SECONDS)
                 ->get($uri, $query);
@@ -168,10 +179,12 @@ final class TuraOpenApiClient
     public function postPublic(Supplier $supplier, string $uri, array $payload = []): array
     {
         $baseUrl = $this->resolveBaseUrl($supplier);
+        $options = $this->outboundOptions($baseUrl, $uri);
 
         try {
             $response = Http::baseUrl($baseUrl)
                 ->acceptJson()
+                ->withOptions($options)
                 ->connectTimeout(self::DEFAULT_CONNECT_TIMEOUT_SECONDS)
                 ->timeout(self::DEFAULT_TIMEOUT_SECONDS)
                 ->post($uri, $payload);
@@ -227,13 +240,22 @@ final class TuraOpenApiClient
             throw new BusinessException('上游开放接口 API 密钥未配置，请先补全供应商凭据', 42200);
         }
 
+        $baseOptions = $this->outboundOptions($baseUrl);
+        $optionsByAlias = [];
+        foreach ($requests as $alias => $uri) {
+            $optionsByAlias[$alias] = $this->isAbsoluteUrl((string) $uri)
+                ? $this->outboundOptions($baseUrl, (string) $uri)
+                : $baseOptions;
+        }
+
         try {
-            $responses = Http::pool(static function ($pool) use ($baseUrl, $apiKey, $requests, $queryByAlias): void {
+            $responses = Http::pool(static function ($pool) use ($baseUrl, $apiKey, $requests, $queryByAlias, $optionsByAlias): void {
                 foreach ($requests as $alias => $uri) {
                     $pool->as((string) $alias)
                         ->baseUrl($baseUrl)
                         ->acceptJson()
                         ->withToken($apiKey)
+                        ->withOptions($optionsByAlias[$alias])
                         ->connectTimeout(self::DEFAULT_CONNECT_TIMEOUT_SECONDS)
                         ->timeout(self::DEFAULT_TIMEOUT_SECONDS)
                         ->get($uri, (array) ($queryByAlias[$alias] ?? []));
@@ -292,9 +314,11 @@ final class TuraOpenApiClient
         }
 
         $method = strtoupper(trim($method));
+        $options = $this->outboundOptions($baseUrl, $uri);
         $request = Http::baseUrl($baseUrl)
             ->acceptJson()
             ->withToken($apiKey)
+            ->withOptions($options)
             ->connectTimeout(self::DEFAULT_CONNECT_TIMEOUT_SECONDS)
             ->timeout(self::DEFAULT_TIMEOUT_SECONDS);
 
@@ -336,6 +360,21 @@ final class TuraOpenApiClient
         $data = $decoded['data'] ?? [];
 
         return is_array($data) ? $data : [];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function outboundOptions(string $baseUrl, string $uri = ''): array
+    {
+        $target = $this->isAbsoluteUrl($uri) ? trim($uri) : $baseUrl;
+
+        return OutboundEndpointPolicy::httpOptions($target);
+    }
+
+    private function isAbsoluteUrl(string $uri): bool
+    {
+        return preg_match('#^https?://#i', trim($uri)) === 1;
     }
 
     private function resolveBaseUrl(Supplier $supplier): string

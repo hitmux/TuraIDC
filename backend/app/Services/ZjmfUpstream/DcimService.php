@@ -20,6 +20,8 @@ use Illuminate\Support\Facades\Log;
  */
 class DcimService
 {
+    public const MAX_BATCH_POWER_STATUS_IDS = 50;
+
     public function __construct(
         private readonly ServicePowerService $power,
         private readonly ServiceVncService $vnc,
@@ -248,6 +250,12 @@ class DcimService
      */
     public function refreshAllPowerStatus(User $user, array $serviceIds): array
     {
+        $serviceIds = array_slice(
+            array_values(array_unique(array_filter(array_map('intval', $serviceIds), static fn (int $id): bool => $id > 0))),
+            0,
+            self::MAX_BATCH_POWER_STATUS_IDS
+        );
+
         $list = [];
         foreach ($serviceIds as $serviceId) {
             $serviceId = (int) $serviceId;

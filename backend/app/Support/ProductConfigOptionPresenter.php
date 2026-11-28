@@ -251,20 +251,28 @@ final class ProductConfigOptionPresenter
                 continue;
             }
 
-            foreach (['value', 'option_name_first', 'option_name', 'version', 'label'] as $field) {
-                if (trim((string) ($sub[$field] ?? '')) !== $candidate) {
-                    continue;
-                }
+            if ((int) ($sub['hidden'] ?? 0) === 1 || (bool) ($sub['hidden'] ?? false) === true) {
+                continue;
+            }
 
-                $subId = (int) ($sub['id'] ?? 0);
-                if ($subId > 0) {
+            $subId = (int) ($sub['id'] ?? 0);
+            if ($subId <= 0) {
+                continue;
+            }
+
+            if ($candidate === (string) $subId) {
+                return $subId;
+            }
+
+            foreach (['value', 'option_name_first', 'option_name', 'version', 'label'] as $field) {
+                if (trim((string) ($sub[$field] ?? '')) === $candidate) {
                     return $subId;
                 }
             }
         }
 
-        // 提交值本身就是子项 id
-        return ctype_digit($candidate) ? (int) $candidate : 0;
+        // 不允许透传未出现在可见子项白名单中的任意数字 ID
+        return 0;
     }
 
     public static function isProcessorSpecOption(array $item, array $keywords): bool

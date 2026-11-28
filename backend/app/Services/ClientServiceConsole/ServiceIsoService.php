@@ -111,6 +111,8 @@ class ServiceIsoService
     public function mountIsoForUser(User $user, int $serviceId, array $data, array $context = []): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+
         $isoId = trim((string) ($data['iso_id'] ?? ''));
 
         throw_if($isoId === '', new BusinessException('请选择要挂载的 ISO', 42200));
@@ -140,6 +142,7 @@ class ServiceIsoService
     public function unmountIsoForUser(User $user, int $serviceId, array $context = []): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
         throw_if(! is_callable([$runtime, 'unmountIso']), new BusinessException('当前上游不提供 ISO 卸载能力', 42200));
@@ -166,6 +169,8 @@ class ServiceIsoService
     public function setBootOrderForUser(User $user, int $serviceId, array $data, array $context = []): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+
         $order = strtolower(trim((string) ($data['bootorder'] ?? '')));
 
         throw_if($order === '', new BusinessException('请选择启动项', 42200));

@@ -96,6 +96,21 @@ final class AiToolRegistry
     }
 
     /**
+     * 判断指定工具是否已注册且在当前站点启用的工具白名单内。
+     * enabled_tools 为空数组表示允许全部已注册工具。
+     */
+    public function isToolEnabled(string $name): bool
+    {
+        if ($this->get($name) === null) {
+            return false;
+        }
+
+        $enabled = $this->config->enabledTools();
+
+        return $enabled === [] || in_array($name, $enabled, true);
+    }
+
+    /**
      * 当前会话可用的工具：受站点启用的工具白名单与权限档位约束。
      *
      * @return array<string, AiTool>

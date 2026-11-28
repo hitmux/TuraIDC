@@ -1506,7 +1506,10 @@
             "descriptionProcessing": "正在校验代登录凭证，请稍候。",
             "missingDefault": "未检测到管理端发来的代登录凭证，请回到管理端重新发起。",
             "missingEmpty": "管理端返回的代登录凭证为空，请重新发起。",
-            "missingTimeout": "等待管理端返回代登录凭证超时，请确认弹窗未被拦截后重试。"
+            "missingTimeout": "等待管理端返回代登录凭证超时，请回到管理端用户详情页重新发起。",
+            "untrustedOrigin": "代登录来源不在可信管理端白名单中，请从正式管理端用户详情页重新发起。",
+            "retriggerFromAdmin": "返回管理端重新发起",
+            "retriggerHint": "请关闭当前标签页，回到管理端用户详情页重新点击“代登录”。"
         },
         "login": {
             "captchaRequired": "请先完成人机验证",
@@ -2163,12 +2166,16 @@
         "created": "账单创建成功，正在跳转",
         "createFailed": "账单创建失败，请稍后重试",
         "recreate": "重新创建账单",
+        "confirmCreate": "确认创建账单",
+        "statusConfirm": "待确认创建",
         "statusError": "创建失败",
         "statusEmpty": "等待创建账单",
         "statusCreating": "创建账单中",
+        "titleConfirm": "请确认订单信息",
         "titleError": "恢复购买信息失败",
         "titleEmpty": "没有待恢复的购买信息",
         "titleCreating": "正在创建账单",
+        "descConfirm": "检测到来自外部链接的待创建订单信息，请核对下方配置后手动确认提交。",
         "descError": "请稍后重试，或前往资金中心查看账单记录。",
         "descEmpty": "请从商品页重新选择规格并创建账单。",
         "descCreating": "正在恢复你刚才的购买信息，请不要关闭页面。"

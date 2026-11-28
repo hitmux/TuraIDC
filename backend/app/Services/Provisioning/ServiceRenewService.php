@@ -710,7 +710,7 @@ class ServiceRenewService
 
     private function processPaidRenewInvoiceLocked(Invoice $invoice): ?Service
     {
-        $invoice->loadMissing(['service.product.supplier', 'order.service.product.supplier', 'order.product.supplier']);
+        $invoice = $invoice->fresh(['service.product.supplier', 'order.service.product.supplier', 'order.product.supplier']) ?? $invoice;
 
         $serviceId = (int) ($invoice->service_id ?? 0);
         if ($serviceId <= 0 && $invoice->order?->service) {
@@ -723,9 +723,36 @@ class ServiceRenewService
             return null;
         }
 
+        try {
+            return Cache::lock("lock:renew:service:{$serviceId}", 300)
+                ->block(10, fn () => $this->processPaidRenewInvoiceWithServiceLock($invoice, $serviceId));
+        } catch (LockTimeoutException) {
+            Log::info('[服务续费·账单] 同一服务正在续费处理中，跳过本次并发履约', [
+                'invoice_id' => (int) $invoice->id,
+                'invoice_no' => (string) ($invoice->invoice_no ?? ''),
+                'service_id' => $serviceId,
+            ]);
+
+            return $invoice->fresh(['service.product.supplier'])?->service;
+        }
+    }
+
+    private function processPaidRenewInvoiceWithServiceLock(Invoice $invoice, int $serviceId): ?Service
+    {
+        $invoice = $invoice->fresh(['service.product.supplier', 'order.service.product.supplier', 'order.product.supplier']) ?? $invoice;
         $service = Service::with(['product.supplier'])->find($serviceId);
         if (! $service instanceof Service) {
             return null;
+        }
+
+        // 先判断当前账单是否已经履约完成，必须在「是否存在更新账单」检查之前拦截：
+        // 否则在用户后续再次续费后重放/重试旧账单时，会把早已履约成功的旧账单误判为 superseded 并自动退款。
+        if ($this->isRenewInvoiceFulfilled($invoice, $service)) {
+            return $service->fresh(['product.supplier']) ?? $service;
+        }
+
+        if ((int) $invoice->status !== InvoiceStatus::PAID) {
+            return $service->fresh(['product.supplier']) ?? $service;
         }
 
         $newerPaidInvoice = $this->findNewerPaidRenewInvoice($invoice, $service);
@@ -743,11 +770,6 @@ class ServiceRenewService
                 $this->autoRefundSupersededRenewInvoice($invoice);
             }
 
-            return $service->fresh(['product.supplier']) ?? $service;
-        }
-
-        $provisionData = $this->serviceProvisionData($service);
-        if ((int) ($provisionData['last_renew_invoice_id'] ?? 0) === (int) $invoice->id) {
             return $service->fresh(['product.supplier']) ?? $service;
         }
 
@@ -1133,30 +1155,38 @@ class ServiceRenewService
         );
 
         DB::transaction(function () use ($service, $invoice, $provisionData, $nextExpiresAt, $resolvedStatus, $previousStatus, $renewBaseAmount) {
-            $service->forceFill([
-                'product_id' => (int) ($invoice->product_id ?: $service->product_id),
-                'invoice_id' => (int) $invoice->id,
-                'billing_cycle' => (string) ($invoice->billing_cycle ?? $service->billing_cycle),
+            $lockedService = Service::query()->lockForUpdate()->findOrFail((int) $service->id);
+            $lockedInvoice = Invoice::query()->lockForUpdate()->with('order')->findOrFail((int) $invoice->id);
+
+            $lockedService->forceFill([
+                'product_id' => (int) ($lockedInvoice->product_id ?: $lockedService->product_id),
+                'invoice_id' => (int) $lockedInvoice->id,
+                'billing_cycle' => (string) ($lockedInvoice->billing_cycle ?? $lockedService->billing_cycle),
                 // 服务金额记录续费原价，优惠仅作用于本次账单，不能改变后续续费定价。
                 'amount' => $renewBaseAmount,
                 'expires_at' => $nextExpiresAt,
                 'status' => $resolvedStatus,
                 'provision_data' => $provisionData,
-                'suspended_reason' => in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true) ? null : $service->suspended_reason,
+                'suspended_reason' => in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true) ? null : $lockedService->suspended_reason,
             ])->save();
 
-            $this->syncInvoiceRenewFulfillmentSnapshot($invoice, self::RENEW_FULFILLMENT_SUCCEEDED, [
-                'renew_invoice_id' => (int) $invoice->id,
-                'renew_invoice_no' => (string) $invoice->invoice_no,
+            // 在同一事务内清除 fulfillment_pending，避免续费成功但待履约标记残留引发重复调度。
+            $this->syncInvoiceRenewFulfillmentSnapshot($lockedInvoice, self::RENEW_FULFILLMENT_SUCCEEDED, [
+                'renew_invoice_id' => (int) $lockedInvoice->id,
+                'renew_invoice_no' => (string) $lockedInvoice->invoice_no,
                 'renew_error' => null,
+                'fulfillment_pending' => false,
+                'fulfillment_cleared_at' => now()->toDateTimeString(),
             ]);
 
             // 续费账单的影子订单履约成功后需一并完结，否则订单列表永远停留在"已付款"。
             // 只处理已付款的订单：历史遗留的未付订单可能挂在同一张账单上，不得被连带完结。
-            $renewOrder = $invoice->order;
+            $renewOrder = $lockedInvoice->order_id
+                ? Order::query()->lockForUpdate()->find((int) $lockedInvoice->order_id)
+                : null;
             if ($renewOrder instanceof Order && (int) $renewOrder->status === OrderStatus::PAID) {
                 $renewOrder->forceFill([
-                    'service_id' => (int) $service->id,
+                    'service_id' => (int) $lockedService->id,
                     'status' => OrderStatus::COMPLETED,
                 ])->save();
             }
@@ -1443,6 +1473,18 @@ class ServiceRenewService
 
     public function isRenewInvoiceFulfilled(Invoice $invoice, ?Service $service = null): bool
     {
+        $configSnapshot = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
+        $invoiceFulfillmentStatus = (string) ($configSnapshot[self::RENEW_FULFILLMENT_STATUS_KEY] ?? '');
+
+        if ($invoiceFulfillmentStatus === self::RENEW_FULFILLMENT_SUCCEEDED) {
+            return true;
+        }
+
+        $invoice->loadMissing('order');
+        if ($invoice->order instanceof Order && (int) $invoice->order->status === OrderStatus::COMPLETED) {
+            return true;
+        }
+
         $service ??= $invoice->service instanceof Service
             ? $invoice->service
             : Service::query()->find((int) ($invoice->service_id ?? 0));
@@ -1452,10 +1494,10 @@ class ServiceRenewService
         }
 
         $provisionData = $this->serviceProvisionData($service);
-        $configSnapshot = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
-        $fulfillmentStatus = (string) ($provisionData[self::RENEW_FULFILLMENT_STATUS_KEY]
-            ?? $configSnapshot[self::RENEW_FULFILLMENT_STATUS_KEY]
-            ?? '');
+        $serviceTracksThisInvoice = (int) ($provisionData['renew_invoice_id'] ?? 0) === (int) $invoice->id;
+        $fulfillmentStatus = $serviceTracksThisInvoice
+            ? (string) ($provisionData[self::RENEW_FULFILLMENT_STATUS_KEY] ?? $invoiceFulfillmentStatus)
+            : $invoiceFulfillmentStatus;
 
         // 履约明确失败的续费不算「已完成」：用户付了钱但服务没续上，
         // 此时若按已完成拦截续费，用户就永久无法再续。
@@ -1467,7 +1509,7 @@ class ServiceRenewService
             return true;
         }
 
-        return (int) ($provisionData['renew_invoice_id'] ?? 0) === (int) $invoice->id
+        return $serviceTracksThisInvoice
             && $fulfillmentStatus === self::RENEW_FULFILLMENT_SUCCEEDED;
     }
 
@@ -1883,14 +1925,23 @@ class ServiceRenewService
             'renew_invoice_no' => (string) $invoice->invoice_no,
         ], $payload);
 
-        $provisionData = $this->serviceProvisionData($service);
-        $service->forceFill([
-            'provision_data' => array_merge($provisionData, $statusPayload),
-        ])->save();
-        $updatedService = $service->fresh(['product.supplier']) ?? $service;
-        $this->serviceBindingWriter()->syncServiceState($updatedService, $updatedService->product, array_merge($provisionData, $statusPayload));
+        $mergedProvisionData = DB::transaction(function () use ($service, $invoice, $status, $statusPayload): array {
+            $lockedService = Service::query()->lockForUpdate()->findOrFail((int) $service->id);
+            $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail((int) $invoice->id);
+            $provisionData = $this->serviceProvisionData($lockedService);
+            $merged = array_merge($provisionData, $statusPayload);
 
-        $this->syncInvoiceRenewFulfillmentSnapshot($invoice, $status, $statusPayload);
+            $lockedService->forceFill([
+                'provision_data' => $merged,
+            ])->save();
+
+            $this->syncInvoiceRenewFulfillmentSnapshot($lockedInvoice, $status, $statusPayload);
+
+            return $merged;
+        });
+
+        $updatedService = $service->fresh(['product.supplier']) ?? $service;
+        $this->serviceBindingWriter()->syncServiceState($updatedService, $updatedService->product, $mergedProvisionData);
 
         return $updatedService;
     }

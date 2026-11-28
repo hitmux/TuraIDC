@@ -152,4 +152,30 @@ const { sanitizeRenderedHtml } = await import('../htmlSanitizer.js')
   assert.ok(result.includes('#section'), '锚点应保留')
 }
 
+// 20. 危险解析切换标签（math/noscript/template/textarea/title/xmp）应整块丢弃
+{
+  const payload = [
+    '<math><mtext><img src=x onerror=alert(1)></mtext></math>',
+    '<noscript><img src=x onerror=alert(1)></noscript>',
+    '<template><script>alert(1)</script></template>',
+    '<textarea><script>alert(1)</script></textarea>',
+    '<title><img src=x onerror=alert(1)></title>',
+    '<xmp><script>alert(1)</script></xmp>',
+    '<p>Safe</p>',
+  ].join('')
+  const result = sanitizeRenderedHtml(payload)
+  for (const tag of ['<math', '<noscript', '<template', '<textarea', '<title', '<xmp', 'onerror', 'alert(1)']) {
+    assert.equal(result.includes(tag), false, `${tag} 应被丢弃`)
+  }
+  assert.ok(result.includes('<p>Safe</p>'), '正常内容应保留')
+}
+
+// 21. 协议相对链接 // 与反斜杠变体应被剥离
+{
+  const result = sanitizeRenderedHtml(
+    '<a href="//evil.example/phish">Bad</a><img src="//evil.example/track.png"><a href="/\\evil.example">Slash</a>',
+  )
+  assert.equal(result.includes('evil.example'), false, '协议相对地址应被移除')
+}
+
 console.log('sanitizer tests passed')

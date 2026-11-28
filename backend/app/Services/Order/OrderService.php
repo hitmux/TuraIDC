@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Services\Order;
 
+use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\OrderType;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Exceptions\BusinessException;
+use App\Models\AccountTransaction;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Payment;
@@ -432,6 +434,22 @@ class OrderService
             );
             $payments = $manualSuccessPayments->lockForUpdate()->get();
             throw_if($payments->isEmpty(), new BusinessException('仅支持回退后台手动设为已支付的订单'));
+
+            // 若该账单存在实际余额扣款流水，或手动支付金额小于账单已付金额（含组合支付/余额实付），
+            // 禁止直接将 paid_amount 清零，必须通过退款流程退回用户余额。
+            $netBalanceDeducted = $this->netInvoiceBalanceDeducted($invoice, $order);
+            throw_if(
+                $netBalanceDeducted > 0.0001,
+                new BusinessException('该账单包含余额支付记录，不能直接恢复为未支付，请通过退款流程处理')
+            );
+
+            $manualPaidTotal = round((float) $payments->sum('amount'), 2);
+            $invoicePaidAmount = round((float) ($invoice->paid_amount ?? 0), 2);
+            throw_if(
+                $invoicePaidAmount - $manualPaidTotal > 0.0001,
+                new BusinessException('账单存在非手动入账的实付金额，不能直接恢复为未支付，请通过退款流程处理')
+            );
+
             $manualSuccessPayments->update([
                 'status' => PaymentStatus::FAILED,
                 'paid_at' => null,
@@ -507,6 +525,47 @@ class OrderService
         }
 
         return $updatedOrder;
+    }
+
+    private function netInvoiceBalanceDeducted(Invoice $invoice, Order $order): float
+    {
+        $orderId = (int) $order->id;
+        $hasLegacyOrderFallback = $orderId > 0 && $orderId !== (int) $invoice->id;
+        $hasCollidingInvoice = $hasLegacyOrderFallback
+            && Invoice::query()
+                ->whereKey($orderId)
+                ->where('user_id', (int) $invoice->user_id)
+                ->exists();
+        $orderNo = trim((string) ($order->order_no ?? ''));
+
+        $netChange = (float) AccountTransaction::query()
+            ->where('user_id', (int) $invoice->user_id)
+            ->whereIn('event_type', [
+                FinanceLedgerEventType::INVOICE_PAYMENT,
+                FinanceLedgerEventType::INVOICE_REFUND,
+            ])
+            ->where(function ($query) use ($invoice, $orderId, $hasLegacyOrderFallback, $hasCollidingInvoice, $orderNo): void {
+                $query->where(function ($sourceQuery) use ($invoice): void {
+                    $sourceQuery
+                        ->where('source_type', 'invoice')
+                        ->where('source_id', (int) $invoice->id);
+                });
+
+                if ($hasLegacyOrderFallback && (! $hasCollidingInvoice || $orderNo !== '')) {
+                    $query->orWhere(function ($sourceQuery) use ($orderId, $hasCollidingInvoice, $orderNo): void {
+                        $sourceQuery
+                            ->where('source_type', 'invoice')
+                            ->where('source_id', $orderId);
+
+                        if ($hasCollidingInvoice) {
+                            $sourceQuery->where('remark', 'like', '%'.$orderNo.'%');
+                        }
+                    });
+                }
+            })
+            ->sum('change_amount');
+
+        return round(max(-1 * $netChange, 0.0), 2);
     }
 
     private function freshAdminOrder(Order $order): Order

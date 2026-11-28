@@ -7,6 +7,8 @@ use App\Http\Controllers\Site\V2\HomeController as V2SiteHomeController;
 use App\Http\Controllers\Site\V2\ProductController as V2SiteProductController;
 use App\Http\Controllers\Site\V2\ProductGroupController as V2SiteProductGroupController;
 use App\Http\Controllers\System\HealthController;
+use App\Http\Middleware\BrowserAwareStatefulRequests;
+use App\Http\Middleware\BrowserSessionTransport;
 use App\Http\Middleware\ThrottleReadiness;
 use Illuminate\Support\Facades\Route;
 use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
@@ -36,10 +38,18 @@ Route::get('/v2/site/notices/{article}', [V2SiteContentController::class, 'notic
 Route::get('/v2/site/help-articles', [V2SiteContentController::class, 'helpArticles']);
 Route::get('/v2/site/help-articles/{article}', [V2SiteContentController::class, 'helpDetail']);
 Route::get('/health', [HealthController::class, 'live'])
-    ->withoutMiddleware(EnsureFrontendRequestsAreStateful::class);
+    ->withoutMiddleware([
+        EnsureFrontendRequestsAreStateful::class,
+        BrowserAwareStatefulRequests::class,
+        BrowserSessionTransport::class,
+    ]);
 Route::get('/ready', [HealthController::class, 'ready'])
     ->middleware(ThrottleReadiness::class)
-    ->withoutMiddleware(EnsureFrontendRequestsAreStateful::class);
+    ->withoutMiddleware([
+        EnsureFrontendRequestsAreStateful::class,
+        BrowserAwareStatefulRequests::class,
+        BrowserSessionTransport::class,
+    ]);
 Route::post('/ticket_reply/sync', [TicketUpstreamCallbackController::class, 'reply'])
     ->middleware(['throttle:60,1,ticket-upstream-callback', 'verify.ticket.upstream.callback']);
 Route::post('/host/sync', [HostUpstreamSyncController::class, 'sync'])

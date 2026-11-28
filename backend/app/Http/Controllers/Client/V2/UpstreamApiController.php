@@ -31,11 +31,11 @@ class UpstreamApiController extends Controller
         return $this->success($this->credentials->status($request->user()));
     }
 
-    public function enable(Request $request): JsonResponse
+    public function enable(UpdateUpstreamApiPolicyRequest $request): JsonResponse
     {
         // 明文密码仅本次返回，前端需提示用户立即保存
         return $this->success(
-            $this->credentials->enable($request->user(), $request->only(['ip_allowlist', 'expires_at'])),
+            $this->credentials->enable($request->user(), $request->validated()),
             '上游 API 已开启，请立即保存密码（仅显示一次）'
         );
     }

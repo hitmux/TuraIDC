@@ -129,22 +129,39 @@ class RenewAmountAndExpiredUnsuspendTest extends TestCase
         $this->assertSame(self::EXPIRED_REASON, Service::SUSPENDED_REASON_EXPIRED);
     }
 
-    public function test_manual_suspension_can_still_be_lifted_through_the_upstream_protocol(): void
+    public function test_downstream_suspension_can_be_lifted_while_admin_suspension_is_blocked(): void
     {
-        // 正向对照：修复只针对「到期欠费」这一种停机，别的停机原因不受影响
-        [$user, $service] = $this->makeRenewableFixture('manual-unsuspend');
-        $service->forceFill([
+        // SEC-H3：管理员手动暂停不得被下游上游协议自行解除
+        [$user, $adminSuspended] = $this->makeRenewableFixture('admin-unsuspend');
+        $adminSuspended->forceFill([
             'status' => ServiceStatus::SUSPENDED,
             'suspended_reason' => '管理员手动暂停',
+            'provision_data' => ['suspended_origin' => 'admin'],
         ])->save();
 
-        $result = app(UpstreamProvisionService::class)->execute($user, [
-            'id' => (int) $service->id,
+        $blocked = app(UpstreamProvisionService::class)->execute($user, [
+            'id' => (int) $adminSuspended->id,
+            'func' => 'unsuspend',
+        ]);
+
+        $this->assertSame(400, $blocked['status']);
+        $this->assertSame(ServiceStatus::SUSPENDED, (int) $adminSuspended->fresh()->status);
+
+        // 正向对照：由下游自身发起的暂停仍可通过上游协议解除
+        [$downstreamUser, $downstreamSuspended] = $this->makeRenewableFixture('downstream-unsuspend');
+        $downstreamSuspended->forceFill([
+            'status' => ServiceStatus::SUSPENDED,
+            'suspended_reason' => '下游暂停',
+            'provision_data' => ['suspended_origin' => 'downstream'],
+        ])->save();
+
+        $result = app(UpstreamProvisionService::class)->execute($downstreamUser, [
+            'id' => (int) $downstreamSuspended->id,
             'func' => 'unsuspend',
         ]);
 
         $this->assertSame(200, $result['status']);
-        $this->assertSame(ServiceStatus::ACTIVE, (int) $service->fresh()->status);
+        $this->assertSame(ServiceStatus::ACTIVE, (int) $downstreamSuspended->fresh()->status);
     }
 
     /**

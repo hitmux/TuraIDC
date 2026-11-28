@@ -96,7 +96,10 @@ class ServiceUpgradeService
 
         $quote = $this->quoteForUser($user, $serviceId, $selection);
         $quotePayload = is_array($quote['quote'] ?? null) ? $quote['quote'] : [];
-        $rawAmount = (float) ($quotePayload['amount_total'] ?? 0);
+        if (! array_key_exists('amount_total', $quotePayload) || ! is_numeric($quotePayload['amount_total'])) {
+            throw new BusinessException('上游未返回有效的升降级报价金额，请稍后重试', 42200);
+        }
+        $rawAmount = (float) $quotePayload['amount_total'];
         // 差价是负数意味着目标配置更便宜：上游不退差价，账面上也不该出现负金额账单
         // （负金额会被支付链路算成「无需支付」并直接置为已付，等于白送一次降配）
         throw_if($rawAmount < 0, new BusinessException('目标配置低于当前配置，升级不支持退还差价；降级请联系客服处理'));
@@ -338,6 +341,11 @@ class ServiceUpgradeService
 
     private function processPaidUpgradeOrderLocked(Order $order): ?Service
     {
+        // 锁内首先刷新订单最新状态：等锁期间另一进程可能已将订单标记为 COMPLETED，
+        // 必须基于 DB 最新状态判断幂等边界，避免重复向上游提交升降级。
+        if ($order->exists && (int) $order->getKey() > 0) {
+            $order->refresh();
+        }
         $order->loadMissing(['service.product.supplier']);
         $service = $order->service;
         if (! $service instanceof Service) {
@@ -486,7 +494,10 @@ class ServiceUpgradeService
                 'exception' => $exception::class,
             ]);
 
-            return $service->fresh(['product.supplier', 'order']) ?? $service;
+            // 上游升降级失败必须上抛受控异常，避免调用方误判为履约成功并清除 fulfillment_pending。
+            throw $exception instanceof BusinessException
+                ? $exception
+                : new BusinessException((string) ($provisionData['upgrade_error'] ?? '产品升降级失败，请联系管理员处理'), 50000);
         }
     }
 

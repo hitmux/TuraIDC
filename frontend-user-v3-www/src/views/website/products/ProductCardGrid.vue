@@ -88,6 +88,7 @@
 <script setup>
 import { computed } from "vue";
 import { useRouter } from "vue-router";
+import { sanitizeRenderedHtml } from "@turaidc/shared/content";
 import { t } from "@/locales";
 import {
   resolveProductDisplayName,
@@ -181,7 +182,9 @@ const cards = computed(() =>
       typeLabel: resolveProductTypeLabel(product),
       // 卡片左上角类型标签前的图标：与左侧目录同一套解析
       typeIcon: resolveProductTypeIcon(product, props.typeIcons),
-      description: String(product?.description_html || ""),
+      description: sanitizeRenderedHtml(
+        String(product?.description_html || ""),
+      ),
       soldOut: Number(product?.stock ?? -1) === 0,
       stock: resolveStockBadge(product),
       price: resolveCardPrice(product),
