@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Models\ZjmfUpstreamBinding;
 use App\Services\Finance\CheckoutService;
 use App\Services\Site\SiteProductQuoteService;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -285,6 +286,17 @@ class CartService
     {
         $url = trim((string) ($downstream['downstream_url'] ?? ''));
         if ($url === '') {
+            return;
+        }
+
+        try {
+            OutboundEndpointPolicy::validate($url, httpsOnly: true);
+        } catch (\Throwable) {
+            Log::warning('[zjmf-upstream] 拒绝保存无效下游回推地址', [
+                'user_id' => (int) $user->id,
+                'invoice_id' => $invoiceId,
+            ]);
+
             return;
         }
 
