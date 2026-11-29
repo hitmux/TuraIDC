@@ -584,7 +584,7 @@ class AiAssistantTest extends TestCase
         $caught = false;
         try {
             app(AiChatService::class)->run($this->user, $conversation, '触发中断');
-        } catch (\\RuntimeException $exception) {
+        } catch (\RuntimeException $exception) {
             $caught = true;
             $this->assertSame('simulated provider stream interruption', $exception->getMessage());
         }
