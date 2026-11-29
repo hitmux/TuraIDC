@@ -99,21 +99,27 @@ class V2InvoiceApiTest extends TestCase
             'trace_id' => 'trace-balance-refund-'.$suffix,
         ]);
 
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_DETAIL]));
-        $url = '/api/v2/admin/users/'.$user->id.'/invoices/'.$invoice->id;
-        $response = $this->getJson($url)
-            ->assertOk()
-            ->assertJsonPath('data.invoice.id', $invoice->id)
-            ->assertJsonPath('data.invoice.payment_summary.gateway', PaymentGatewayCode::BALANCE)
-            ->assertJsonPath('data.invoice.payment_summary.amount', '30.00')
-            ->assertJsonPath('data.invoice.refund_actions.can_balance', true)
-            ->assertJsonPath('data.invoice.refund_actions.can_original', true);
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::INVOICE_MANAGE]));
+        $url = '/api/v2/admin/users/'.$user->id.'/invoices/'.$invoice->id.'/refunds';
 
-        $invoice->forceFill(['status' => InvoiceStatus::PARTIALLY_REFUNDED])->save();
-        $this->getJson($url)
+        $this->postJson($url, [
+            'refund_method' => 'balance',
+            'amount' => 10,
+            'remark' => 'partial refund',
+        ])
             ->assertOk()
-            ->assertJsonPath('data.invoice.status', InvoiceStatus::PARTIALLY_REFUNDED)
-            ->assertJsonPath('data.invoice.refund_actions.can_balance', true);
+            ->assertJsonPath('code', 0);
+        $this->assertSame(InvoiceStatus::PARTIALLY_REFUNDED, (int) $invoice->refresh()->status);
+
+        // The second refund must remain available through the partial-refund state.
+        $this->postJson($url, [
+            'refund_method' => 'balance',
+            'amount' => 20,
+            'remark' => 'remaining refund',
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+        $this->assertSame(InvoiceStatus::REFUNDED, (int) $invoice->refresh()->status);
     }
 
     public function test_admin_invoice_detail_is_modular_and_safely_projected(): void
