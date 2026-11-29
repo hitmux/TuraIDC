@@ -27,12 +27,12 @@ use Tests\Support\FakeAiProvider;
 use Tests\TestCase;
 use TuraIDC\Plugins\Addons\AiAssistant\Models\AiConversation;
 use TuraIDC\Plugins\Addons\AiAssistant\Models\AiToolInvocation;
+use TuraIDC\Plugins\Addons\AiAssistant\Models\AiUsageDaily;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\AiChatService;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\AiConfig;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\AiConversationPruner;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\AiToolExecutor;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\Integrations\AiProviderManager;
-use TuraIDC\Plugins\Addons\AiAssistant\Models\AiUsageDaily;
 
 /**
  * AI 助手端到端：权限档位、确认协议、越权、额度。
