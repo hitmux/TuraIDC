@@ -74,11 +74,19 @@ final class FakeAiProvider implements AiProviderInterface
         ));
     }
 
-    public function chat(AiChatRequest $request, ?callable $onText = null, ?callable $onReasoning = null): AiChatResult
+    public function chat(
+        AiChatRequest $request,
+        ?callable $onText = null,
+        ?callable $onReasoning = null,
+        ?callable $onUsage = null,
+    ): AiChatResult
     {
         $this->requests[] = $request;
         $result = array_shift($this->queue) ?? new AiChatResult('（测试驱动未预置回复）', [], new AiUsage, 'stop');
 
+        if ($onUsage !== null && $result->usage->total() > 0) {
+            $onUsage($result->usage);
+        }
         if ($onReasoning !== null && $result->reasoning !== '') {
             $onReasoning($result->reasoning);
         }
