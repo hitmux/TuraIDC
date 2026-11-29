@@ -5,13 +5,15 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Addons\AiAssistant\Services\Integrations\Drivers\Concerns;
 
 use App\Exceptions\BusinessException;
+use App\Support\OutboundEndpointPolicy;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Http;
 
 /**
  * AI 网关 HTTP 能力：一次性与流式两种调用。
  *
- * 为什么不用 Http facade：它会把响应整体读完再返回，拿不到 SSE 增量；
- * 为什么不用 curl：生产 PHP 只保证 openssl/mbstring/fileinfo 等基础扩展，
- * 而既有上游 transport 已用 stream_context + fopen 完成长连接调用，这里沿用同一手法。
+ * 统一经 OutboundEndpointPolicy 校验公网地址、禁用跳转与环境代理并固定连接解析 IP，
+ * 防止管理员或配置被篡改后借网关地址发起 SSRF / DNS Rebinding。
  */
 trait TalksToGateway
 {
@@ -24,29 +26,23 @@ trait TalksToGateway
      */
     protected function sendJson(string $url, array $headers, array $payload, int $connectTimeout, int $timeout): array
     {
-        $context = stream_context_create([
-            'http' => [
-                'method' => 'POST',
-                'header' => implode("\r\n", $headers),
-                'content' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                'timeout' => max(1, $timeout),
-                'ignore_errors' => true,
-                'protocol_version' => 1.1,
-                'follow_location' => 0,
-            ],
-        ]);
+        $options = OutboundEndpointPolicy::httpOptions($url);
+        $encoded = (string) json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-        $body = @file_get_contents($url, false, $context);
-        $status = 0;
-        foreach ($http_response_header ?? [] as $line) {
-            if (preg_match('#^HTTP/\S+\s+(\d{3})#', (string) $line, $matches) === 1) {
-                $status = (int) $matches[1];
-            }
-        }
-
-        if (! is_string($body)) {
+        try {
+            $response = Http::withHeaders($this->parseHeaderLines($headers))
+                ->withOptions($options)
+                ->connectTimeout(max(1, $connectTimeout))
+                ->timeout(max(1, $timeout))
+                ->withBody($encoded, 'application/json')
+                ->post($url);
+        } catch (ConnectionException) {
             throw new BusinessException('AI 网关连接失败，请检查网关地址与网络', 50000, 500);
         }
+
+        $status = $response->status();
+        $body = $response->body();
+
         if ($status >= 400 || $status === 0) {
             throw new BusinessException($this->describeHttpFailure($status, $body), 50000, 500);
         }
@@ -62,90 +58,162 @@ trait TalksToGateway
      */
     protected function streamSse(string $url, array $headers, array $payload, int $timeout, callable $onEvent): void
     {
-        $context = stream_context_create([
-            'http' => [
-                'method' => 'POST',
-                'header' => implode("\r\n", $headers),
-                'content' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                'timeout' => max(1, $timeout),
-                'ignore_errors' => true,
-                'protocol_version' => 1.1,
-                'follow_location' => 0,
-            ],
-        ]);
+        $options = OutboundEndpointPolicy::httpOptions($url);
+        $curlOptions = is_array($options['curl'] ?? null) ? $options['curl'] : [];
+        $encoded = (string) json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $effectiveTimeout = max(1, $timeout);
 
-        $handle = @fopen($url, 'rb', false, $context);
-        if ($handle === false) {
+        $ch = curl_init($url);
+        if ($ch === false) {
             throw new BusinessException('AI 网关连接失败，请检查网关地址与网络', 50000, 500);
         }
 
-        $status = 0;
-        foreach ($http_response_header ?? [] as $line) {
-            if (preg_match('#^HTTP/\S+\s+(\d{3})#', (string) $line, $matches) === 1) {
-                $status = (int) $matches[1];
+        $deadline = time() + $effectiveTimeout;
+        $eventName = 'message';
+        $dataLines = [];
+        $lineBuffer = '';
+        $errorBody = '';
+        $callbackException = null;
+
+        $processLine = static function (string $line) use (&$eventName, &$dataLines, $onEvent): void {
+            $line = rtrim($line, "\r\n");
+
+            if ($line === '') {
+                if ($dataLines !== []) {
+                    $onEvent($eventName, implode("\n", $dataLines));
+                }
+                $eventName = 'message';
+                $dataLines = [];
+
+                return;
             }
+            if (str_starts_with($line, ':')) {
+                return;
+            }
+
+            $colon = strpos($line, ':');
+            $field = $colon === false ? $line : substr($line, 0, $colon);
+            $raw = $colon === false ? '' : substr($line, $colon + 1);
+            $value = str_starts_with($raw, ' ') ? substr($raw, 1) : $raw;
+
+            if ($field === 'event') {
+                $eventName = $value;
+            } elseif ($field === 'data') {
+                $dataLines[] = $value;
+            }
+        };
+
+        $opts = [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $encoded,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROXY => (string) ($options['proxy'] ?? ''),
+            CURLOPT_NOPROXY => '*',
+            CURLOPT_CONNECTTIMEOUT => min(15, $effectiveTimeout),
+            CURLOPT_TIMEOUT => $effectiveTimeout,
+            CURLOPT_RETURNTRANSFER => false,
+            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+            CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (
+                &$lineBuffer,
+                &$errorBody,
+                &$callbackException,
+                $deadline,
+                $processLine,
+            ): int {
+                if (time() > $deadline) {
+                    $callbackException = new BusinessException('AI 网关响应超时，请稍后重试', 50000, 500);
+
+                    return 0;
+                }
+
+                $status = (int) curl_getinfo($handle, CURLINFO_HTTP_CODE);
+                if ($status >= 400) {
+                    if (strlen($errorBody) < 8192) {
+                        $errorBody .= substr($chunk, 0, 8192 - strlen($errorBody));
+                    }
+
+                    return strlen($chunk);
+                }
+
+                $lineBuffer .= $chunk;
+                while (($pos = strpos($lineBuffer, "\n")) !== false) {
+                    $line = substr($lineBuffer, 0, $pos);
+                    $lineBuffer = substr($lineBuffer, $pos + 1);
+
+                    try {
+                        $processLine($line);
+                    } catch (\Throwable $exception) {
+                        $callbackException = $exception;
+
+                        return 0;
+                    }
+                }
+
+                return strlen($chunk);
+            },
+        ];
+
+        if (isset($curlOptions[CURLOPT_RESOLVE]) && is_array($curlOptions[CURLOPT_RESOLVE]) && $curlOptions[CURLOPT_RESOLVE] !== []) {
+            $opts[CURLOPT_RESOLVE] = $curlOptions[CURLOPT_RESOLVE];
         }
+
+        curl_setopt_array($ch, $opts);
 
         try {
-            if ($status >= 400 || $status === 0) {
-                $errorBody = '';
-                while (! feof($handle)) {
-                    $chunk = fread($handle, 8192);
-                    if ($chunk === false) {
-                        break;
-                    }
-                    $errorBody .= $chunk;
-                    if (strlen($errorBody) > 8192) {
-                        break;
-                    }
-                }
-                throw new BusinessException($this->describeHttpFailure($status, $errorBody), 50000, 500);
-            }
-
-            $deadline = time() + max(1, $timeout);
-            $eventName = 'message';
-            $dataLines = [];
-
-            while (! feof($handle)) {
-                if (time() > $deadline) {
-                    throw new BusinessException('AI 网关响应超时，请稍后重试', 50000, 500);
-                }
-                $line = fgets($handle);
-                if ($line === false) {
-                    break;
-                }
-                $line = rtrim((string) $line, "\r\n");
-
-                if ($line === '') {
-                    if ($dataLines !== []) {
-                        $onEvent($eventName, implode("\n", $dataLines));
-                    }
-                    $eventName = 'message';
-                    $dataLines = [];
-
-                    continue;
-                }
-                if (str_starts_with($line, ':')) {
-                    continue;
-                }
-                $colon = strpos($line, ':');
-                $field = $colon === false ? $line : substr($line, 0, $colon);
-                $raw = $colon === false ? '' : substr($line, $colon + 1);
-                $value = str_starts_with($raw, ' ') ? substr($raw, 1) : $raw;
-
-                if ($field === 'event') {
-                    $eventName = $value;
-                } elseif ($field === 'data') {
-                    $dataLines[] = $value;
-                }
-            }
-
-            if ($dataLines !== []) {
-                $onEvent($eventName, implode("\n", $dataLines));
-            }
+            $ok = curl_exec($ch);
+            $errno = curl_errno($ch);
+            $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         } finally {
-            fclose($handle);
+            curl_close($ch);
         }
+
+        if ($callbackException !== null) {
+            throw $callbackException;
+        }
+
+        if ($ok === false) {
+            if ($errno === CURLE_OPERATION_TIMEDOUT) {
+                throw new BusinessException('AI 网关响应超时，请稍后重试', 50000, 500);
+            }
+
+            throw new BusinessException('AI 网关连接失败，请检查网关地址与网络', 50000, 500);
+        }
+
+        if ($status >= 400 || $status === 0) {
+            throw new BusinessException($this->describeHttpFailure($status, $errorBody), 50000, 500);
+        }
+
+        if ($lineBuffer !== '') {
+            $processLine($lineBuffer);
+        }
+        if ($dataLines !== []) {
+            $onEvent($eventName, implode("\n", $dataLines));
+        }
+    }
+
+    /**
+     * 将 "Header-Name: value" 列表转换为关联数组供 Http facade 使用。
+     *
+     * @param  array<int, string>  $headers
+     * @return array<string, string>
+     */
+    private function parseHeaderLines(array $headers): array
+    {
+        $parsed = [];
+        foreach ($headers as $line) {
+            $colon = strpos($line, ':');
+            if ($colon === false) {
+                continue;
+            }
+            $name = trim(substr($line, 0, $colon));
+            $value = trim(substr($line, $colon + 1));
+            if ($name !== '') {
+                $parsed[$name] = $value;
+            }
+        }
+
+        return $parsed;
     }
 
     /** 上游错误转中文，绝不把供应商原文抛给用户 */

@@ -649,13 +649,6 @@ class ReferralService
         throw_if($amount <= 0, new BusinessException('提现金额必须大于 0'));
         throw_if($amount < $minAmount, new BusinessException("奖励满 {$minAmount} 元才可提现"));
         throw_if((float) $user->referral_available_amount < $amount, new BusinessException('可提现奖励不足'));
-        throw_if(
-            ReferralWithdrawal::query()
-                ->where('user_id', $user->id)
-                ->where('status', ReferralWithdrawal::STATUS_PENDING)
-                ->exists(),
-            new BusinessException('已有待处理提现申请，请等待审核完成'),
-        );
 
         $method = trim((string) ($data['method'] ?? ReferralWithdrawal::METHOD_ALIPAY)) ?: ReferralWithdrawal::METHOD_ALIPAY;
         throw_if(
@@ -676,6 +669,15 @@ class ReferralService
         return DB::transaction(function () use ($user, $traceId, $amount, $method, $accountName, $accountNo, $data) {
             $lockedUser = User::query()->lockForUpdate()->findOrFail($user->id);
             $account = $this->lockUserAccount($lockedUser->id);
+
+            // 在用户行锁与账户行锁之后校验待处理提现唯一性，杜绝并发双提现竞态
+            throw_if(
+                ReferralWithdrawal::query()
+                    ->where('user_id', $lockedUser->id)
+                    ->where('status', ReferralWithdrawal::STATUS_PENDING)
+                    ->exists(),
+                new BusinessException('已有待处理提现申请，请等待审核完成'),
+            );
 
             throw_if((float) $account->referral_available_balance < $amount, new BusinessException('可提现奖励不足'));
 
@@ -993,128 +995,332 @@ class ReferralService
         }
     }
 
-    public function reverseRewardForRefundedOrder(Order $order, ?string $traceId = null): ?ReferralReward
+    /**
+     * 外部网关原路退款发起前，先在事务内锁并暂冻关联推广奖励，
+     * 消除 assertOrderRewardRefundable 与网关退款完成之间的提现 TOCTOU 窗口。
+     *
+     * @return array<string, mixed>|null
+     */
+    public function holdRewardForPendingRefund(Order $order, ?string $traceId = null): ?array
     {
-        $lockKey = "lock:referral:reward:reverse:order:{$order->id}";
+        $holdWork = function () use ($order, $traceId): ?array {
+            $reward = ReferralReward::query()
+                ->lockForUpdate()
+                ->where('order_id', $order->id)
+                ->first();
 
-        return Cache::lock($lockKey, 30)->block(5, function () use ($order, $traceId) {
-            return DB::transaction(function () use ($order, $traceId) {
-                $reward = ReferralReward::query()
-                    ->lockForUpdate()
-                    ->where('order_id', $order->id)
-                    ->first();
+            if (! $reward || (int) $reward->status === ReferralReward::STATUS_REVERSED) {
+                return null;
+            }
 
-                if (! $reward || (int) $reward->status === ReferralReward::STATUS_REVERSED) {
-                    return $reward;
+            if (! in_array((int) $reward->status, [ReferralReward::STATUS_FROZEN, ReferralReward::STATUS_REWARDED], true)) {
+                return null;
+            }
+
+            $referrer = User::query()
+                ->lockForUpdate()
+                ->find((int) $reward->referrer_user_id);
+
+            if (! $referrer) {
+                throw new BusinessException(
+                    '该订单已产生推广奖励，但推荐人账户不存在，无法继续退款。',
+                    self::REFUND_BLOCKED_REFERRER_MISSING_CODE
+                );
+            }
+
+            $referrerAccount = $this->lockUserAccount((int) $referrer->id);
+            $rewardAmount = round((float) $reward->reward_amount, 2);
+            $previousStatus = (int) $reward->status;
+            $rawAvailableAt = $reward->available_at;
+            $availableAt = $rawAvailableAt !== null && $rawAvailableAt !== ''
+                ? Carbon::parse($rawAvailableAt)
+                : null;
+            $previousAvailableAt = $availableAt?->toIso8601String();
+            $holdUntil = now()->addHours(24);
+
+            if ($previousStatus === ReferralReward::STATUS_FROZEN) {
+                throw_if(
+                    (float) $referrerAccount->referral_frozen_balance + 0.00001 < $rewardAmount,
+                    new BusinessException(
+                        '推广冻结奖励余额不足，无法继续退款。错误码 42212。',
+                        self::REFUND_BLOCKED_FROZEN_INSUFFICIENT_CODE
+                    ),
+                );
+
+                if ($availableAt === null || $availableAt->lt($holdUntil)) {
+                    $reward->forceFill([
+                        'available_at' => $holdUntil,
+                        'trace_id' => $traceId ?: $reward->trace_id,
+                    ])->save();
                 }
-
-                if (! in_array((int) $reward->status, [ReferralReward::STATUS_FROZEN, ReferralReward::STATUS_REWARDED], true)) {
-                    return $reward;
-                }
-
-                $referrer = User::query()
-                    ->lockForUpdate()
-                    ->find((int) $reward->referrer_user_id);
-
-                if (! $referrer) {
+            } else {
+                $availableAmount = round((float) $referrerAccount->referral_available_balance, 2);
+                if ($availableAmount + 0.00001 < $rewardAmount) {
                     throw new BusinessException(
-                        '该订单已产生推广奖励，但推荐人账户不存在，无法继续退款。',
-                        self::REFUND_BLOCKED_REFERRER_MISSING_CODE
+                        '该订单对应的推广奖励已释放且可提余额不足（可能已被提现）。需先追回推广返利资金或走人工挂账流程后再发起退款。错误码 42211。',
+                        self::REFUND_BLOCKED_REWARD_WITHDRAWN_CODE
                     );
                 }
 
-                $referrerProfile = $this->hasReferralProfilesTable()
-                    ? $this->lockReferralProfile((int) $referrer->id)
-                    : null;
-                $referrerAccount = $this->lockUserAccount((int) $referrer->id);
-                $rewardAmount = round((float) $reward->reward_amount, 2);
-                $orderAmount = round((float) $reward->order_amount, 2);
-                $accountType = 'referral_frozen';
-
-                if ((int) $reward->status === ReferralReward::STATUS_FROZEN) {
-                    throw_if(
-                        (float) $referrerAccount->referral_frozen_balance + 0.00001 < $rewardAmount,
-                        new BusinessException(
-                            '推广冻结奖励余额不足，无法继续退款。错误码 42212。',
-                            self::REFUND_BLOCKED_FROZEN_INSUFFICIENT_CODE
-                        ),
-                    );
-
-                    $referrerAccount = $this->accounts()->updateAccount($referrerAccount, [
-                        'referral_frozen_balance' => max(round((float) $referrerAccount->referral_frozen_balance - $rewardAmount, 2), 0),
-                    ]);
-                } else {
-                    throw_if(
-                        (float) $referrerAccount->referral_available_balance + 0.00001 < $rewardAmount,
-                        new BusinessException(
-                            '该订单对应的推广奖励已释放且可提余额不足（可能已被提现）。需先追回推广返利资金或走人工挂账流程后再发起退款。错误码 42211。',
-                            self::REFUND_BLOCKED_REWARD_WITHDRAWN_CODE
-                        ),
-                    );
-
-                    $referrerAccount = $this->accounts()->updateAccount($referrerAccount, [
-                        'referral_available_balance' => max(round((float) $referrerAccount->referral_available_balance - $rewardAmount, 2), 0),
-                    ]);
-
-                    $accountType = 'referral_available';
-                }
-
-                $currentSalesAmount = $referrerProfile
-                    ? (float) $referrerProfile->total_sales_amount
-                    : (float) $referrer->total_sales_amount;
-                $nextSalesAmount = max(round($currentSalesAmount - $orderAmount, 2), 0);
-                $level = $this->memberLevelService->resolveLevelBySales($nextSalesAmount);
-
-                if ($referrerProfile) {
-                    $referrerProfile->forceFill([
-                        'total_sales_amount' => $nextSalesAmount,
-                        'member_level_id' => $level?->id,
-                    ])->save();
-                    $this->syncUserFromReferralProfile($referrer, $referrerProfile);
-                } else {
-                    $referrer->forceFill([
-                        'total_sales_amount' => number_format($nextSalesAmount, 2, '.', ''),
-                        'member_level_id' => $level?->id,
-                    ])->save();
-                }
+                // 将可提余额原子转回冻结余额，阻止外部网关退款期间被并发提现
+                $this->accounts()->updateAccount($referrerAccount, [
+                    'referral_available_balance' => max(round((float) $referrerAccount->referral_available_balance - $rewardAmount, 2), 0),
+                    'referral_frozen_balance' => round((float) $referrerAccount->referral_frozen_balance + $rewardAmount, 2),
+                ]);
                 $this->resetUserAggregateRelations($referrer);
 
                 $reward->forceFill([
-                    'status' => ReferralReward::STATUS_REVERSED,
-                    'remark' => '订单退款，推广奖励已撤销',
+                    'status' => ReferralReward::STATUS_FROZEN,
+                    'available_at' => $holdUntil,
+                    'remark' => '订单原路退款处理中，推广奖励暂冻',
+                    'trace_id' => $traceId ?: $reward->trace_id,
+                ])->save();
+            }
+
+            return [
+                'reward_id' => (int) $reward->id,
+                'referrer_user_id' => (int) $referrer->id,
+                'previous_status' => $previousStatus,
+                'previous_available_at' => $previousAvailableAt,
+                'reward_amount' => number_format($rewardAmount, 2, '.', ''),
+            ];
+        };
+
+        return DB::transactionLevel() > 0 ? $holdWork() : DB::transaction($holdWork);
+    }
+
+    /**
+     * 外部网关原路退款经人工核对确认为 failed 后，释放此前暂冻的推广奖励。
+     *
+     * @param  array<string, mixed>|null  $holdSnapshot
+     */
+    public function releaseHeldRewardAfterFailedRefund(?array $holdSnapshot, ?string $traceId = null): void
+    {
+        $rewardId = (int) ($holdSnapshot['reward_id'] ?? 0);
+        if ($rewardId <= 0) {
+            return;
+        }
+
+        $releaseWork = function () use ($holdSnapshot, $rewardId, $traceId): void {
+            $reward = ReferralReward::query()->lockForUpdate()->find($rewardId);
+            if (! $reward || (int) $reward->status !== ReferralReward::STATUS_FROZEN) {
+                return;
+            }
+
+            $previousStatus = (int) ($holdSnapshot['previous_status'] ?? ReferralReward::STATUS_FROZEN);
+            $previousAvailableAt = ! empty($holdSnapshot['previous_available_at'])
+                ? Carbon::parse((string) $holdSnapshot['previous_available_at'])
+                : null;
+
+            if ($previousStatus === ReferralReward::STATUS_REWARDED) {
+                $referrer = User::query()->lockForUpdate()->find((int) $reward->referrer_user_id);
+                if (! $referrer) {
+                    return;
+                }
+
+                $referrerAccount = $this->lockUserAccount((int) $referrer->id);
+                $rewardAmount = round((float) $reward->reward_amount, 2);
+                $restoreAmount = min($rewardAmount, round((float) $referrerAccount->referral_frozen_balance, 2));
+
+                if ($restoreAmount > 0) {
+                    $this->accounts()->updateAccount($referrerAccount, [
+                        'referral_frozen_balance' => max(round((float) $referrerAccount->referral_frozen_balance - $restoreAmount, 2), 0),
+                        'referral_available_balance' => round((float) $referrerAccount->referral_available_balance + $restoreAmount, 2),
+                    ]);
+                    $this->resetUserAggregateRelations($referrer);
+                }
+
+                $reward->forceFill([
+                    'status' => ReferralReward::STATUS_REWARDED,
+                    'available_at' => $previousAvailableAt ?? $reward->available_at,
+                    'remark' => '原路退款未生效，恢复推广奖励为可提现',
                     'trace_id' => $traceId ?: $reward->trace_id,
                 ])->save();
 
-                $this->writeAccountLog(
-                    user: $referrer,
-                    type: self::ACCOUNT_LOG_TYPE_REWARD_REVERSED,
-                    amount: -$rewardAmount,
-                    remark: "订单退款，推广奖励已撤销 #{$order->order_no}",
-                    relatedId: (int) $reward->id,
-                    relatedType: 'reward',
-                    operator: 'system',
-                    traceId: $traceId ?: $reward->trace_id,
-                    balances: $this->buildReferralBalanceSnapshot($referrerAccount),
-                    accountTypeOverride: $accountType,
-                );
+                return;
+            }
 
-                $this->operationLogService->write(
-                    userId: $referrer->id,
-                    userType: 'system',
-                    action: 'referral.reward.reversed',
-                    module: 'referral',
-                    targetId: $reward->id,
-                    detail: [
-                        'order_id' => (int) $order->id,
-                        'order_no' => (string) $order->order_no,
-                        'reward_amount' => $rewardAmount,
-                        'order_amount' => $orderAmount,
-                    ],
-                );
+            if ($previousAvailableAt !== null) {
+                $reward->forceFill([
+                    'available_at' => $previousAvailableAt,
+                    'trace_id' => $traceId ?: $reward->trace_id,
+                ])->save();
+            }
+        };
 
-                return $reward->refresh();
-            });
-        });
+        if (DB::transactionLevel() > 0) {
+            $releaseWork();
+        } else {
+            DB::transaction($releaseWork);
+        }
+    }
+
+    public function reverseRewardForRefundedInvoice(Invoice $invoice, ?string $traceId = null): ?ReferralReward
+    {
+        if ($invoice->order instanceof Order) {
+            $reversed = $this->reverseRewardForRefundedOrder($invoice->order, $traceId);
+            if ($reversed instanceof ReferralReward) {
+                return $reversed;
+            }
+        }
+
+        $reverseWork = fn (): ?ReferralReward => $this->reverseRewardRecord(
+            orderId: null,
+            invoiceId: (int) $invoice->id,
+            referenceNo: (string) ($invoice->invoice_no ?? $invoice->id),
+            traceId: $traceId,
+        );
+
+        if (DB::transactionLevel() > 0) {
+            return $reverseWork();
+        }
+
+        return Cache::lock("lock:referral:reward:reverse:invoice:{$invoice->id}", 30)
+            ->block(5, fn () => DB::transaction($reverseWork));
+    }
+
+    public function reverseRewardForRefundedOrder(Order $order, ?string $traceId = null): ?ReferralReward
+    {
+        $reverseWork = fn (): ?ReferralReward => $this->reverseRewardRecord(
+            orderId: (int) $order->id,
+            invoiceId: null,
+            referenceNo: (string) ($order->order_no ?? $order->id),
+            traceId: $traceId,
+        );
+
+        // 已处于外部退款事务内时直接复用当前事务 + 行锁，保证「余额退款」与「推广奖励追回」原子提交或同时回滚
+        if (DB::transactionLevel() > 0) {
+            return $reverseWork();
+        }
+
+        $lockKey = "lock:referral:reward:reverse:order:{$order->id}";
+
+        return Cache::lock($lockKey, 30)->block(5, fn () => DB::transaction($reverseWork));
+    }
+
+    private function reverseRewardRecord(?int $orderId, ?int $invoiceId, string $referenceNo, ?string $traceId = null): ?ReferralReward
+    {
+        $query = ReferralReward::query()->lockForUpdate();
+        if ($orderId !== null && $orderId > 0) {
+            $query->where('order_id', $orderId);
+        } elseif ($invoiceId !== null && $invoiceId > 0) {
+            $query->where('invoice_id', $invoiceId);
+        } else {
+            return null;
+        }
+
+        $reward = $query->first();
+
+        if (! $reward || (int) $reward->status === ReferralReward::STATUS_REVERSED) {
+            return $reward;
+        }
+
+        if (! in_array((int) $reward->status, [ReferralReward::STATUS_FROZEN, ReferralReward::STATUS_REWARDED], true)) {
+            return $reward;
+        }
+
+        $referrer = User::query()
+            ->lockForUpdate()
+            ->find((int) $reward->referrer_user_id);
+
+        if (! $referrer) {
+            throw new BusinessException(
+                '该订单已产生推广奖励，但推荐人账户不存在，无法继续退款。',
+                self::REFUND_BLOCKED_REFERRER_MISSING_CODE
+            );
+        }
+
+        $referrerProfile = $this->hasReferralProfilesTable()
+            ? $this->lockReferralProfile((int) $referrer->id)
+            : null;
+        $referrerAccount = $this->lockUserAccount((int) $referrer->id);
+        $rewardAmount = round((float) $reward->reward_amount, 2);
+        $orderAmount = round((float) $reward->order_amount, 2);
+        $accountType = 'referral_frozen';
+
+        if ((int) $reward->status === ReferralReward::STATUS_FROZEN) {
+            throw_if(
+                (float) $referrerAccount->referral_frozen_balance + 0.00001 < $rewardAmount,
+                new BusinessException(
+                    '推广冻结奖励余额不足，无法继续退款。错误码 42212。',
+                    self::REFUND_BLOCKED_FROZEN_INSUFFICIENT_CODE
+                ),
+            );
+
+            $referrerAccount = $this->accounts()->updateAccount($referrerAccount, [
+                'referral_frozen_balance' => max(round((float) $referrerAccount->referral_frozen_balance - $rewardAmount, 2), 0),
+            ]);
+        } else {
+            throw_if(
+                (float) $referrerAccount->referral_available_balance + 0.00001 < $rewardAmount,
+                new BusinessException(
+                    '该订单对应的推广奖励已释放且可提余额不足（可能已被提现）。需先追回推广返利资金或走人工挂账流程后再发起退款。错误码 42211。',
+                    self::REFUND_BLOCKED_REWARD_WITHDRAWN_CODE
+                ),
+            );
+
+            $referrerAccount = $this->accounts()->updateAccount($referrerAccount, [
+                'referral_available_balance' => max(round((float) $referrerAccount->referral_available_balance - $rewardAmount, 2), 0),
+            ]);
+
+            $accountType = 'referral_available';
+        }
+
+        $currentSalesAmount = $referrerProfile
+            ? (float) $referrerProfile->total_sales_amount
+            : (float) $referrer->total_sales_amount;
+        $nextSalesAmount = max(round($currentSalesAmount - $orderAmount, 2), 0);
+        $level = $this->memberLevelService->resolveLevelBySales($nextSalesAmount);
+
+        if ($referrerProfile) {
+            $referrerProfile->forceFill([
+                'total_sales_amount' => $nextSalesAmount,
+                'member_level_id' => $level?->id,
+            ])->save();
+            $this->syncUserFromReferralProfile($referrer, $referrerProfile);
+        } else {
+            $referrer->forceFill([
+                'total_sales_amount' => number_format($nextSalesAmount, 2, '.', ''),
+                'member_level_id' => $level?->id,
+            ])->save();
+        }
+        $this->resetUserAggregateRelations($referrer);
+
+        $reward->forceFill([
+            'status' => ReferralReward::STATUS_REVERSED,
+            'remark' => '订单退款，推广奖励已撤销',
+            'trace_id' => $traceId ?: $reward->trace_id,
+        ])->save();
+
+        $this->writeAccountLog(
+            user: $referrer,
+            type: self::ACCOUNT_LOG_TYPE_REWARD_REVERSED,
+            amount: -$rewardAmount,
+            remark: "订单退款，推广奖励已撤销 #{$referenceNo}",
+            relatedId: (int) $reward->id,
+            relatedType: 'reward',
+            operator: 'system',
+            traceId: $traceId ?: $reward->trace_id,
+            balances: $this->buildReferralBalanceSnapshot($referrerAccount),
+            accountTypeOverride: $accountType,
+        );
+
+        $this->operationLogService->write(
+            userId: $referrer->id,
+            userType: 'system',
+            action: 'referral.reward.reversed',
+            module: 'referral',
+            targetId: $reward->id,
+            detail: [
+                'order_id' => (int) ($orderId ?? $reward->order_id ?? 0),
+                'invoice_id' => (int) ($invoiceId ?? $reward->invoice_id ?? 0),
+                'order_no' => $referenceNo,
+                'reward_amount' => $rewardAmount,
+                'order_amount' => $orderAmount,
+            ],
+        );
+
+        return $reward->refresh();
     }
 
     public function processWithdrawal(

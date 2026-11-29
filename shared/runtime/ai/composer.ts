@@ -8,8 +8,8 @@
  */
 import { computed, ref, shallowRef } from 'vue';
 
-import { AiApiError, type AiClient } from './client';
-import { aiContext } from './context';
+import { AiApiError, type AiClient } from './client.ts';
+import { aiContext } from './context.ts';
 import type {
   AiBootstrap,
   AiChannel,
@@ -124,6 +124,14 @@ export function useAiChat(client: AiClient, options: UseAiChatOptions) {
       // 历史消息已经落定，缺省值会让「正在思考」占位一直挂着
       started: true,
     };
+  };
+
+  const isClientAiError = (err: unknown): boolean => {
+    if (!(err instanceof AiApiError)) {
+      return false;
+    }
+    // 4xx HTTP 状态码或 40000-49999 客户端业务码（鉴权、限流、配额、参数错误）不应回退重试非流式端点
+    return (err.code >= 400 && err.code < 500) || (err.code >= 40000 && err.code < 50000);
   };
 
   const describeError = (err: unknown): string => {
@@ -277,7 +285,8 @@ export function useAiChat(client: AiClient, options: UseAiChatOptions) {
       subject: aiContext.subject.value,
     };
 
-    abortController = new AbortController();
+    const controller = new AbortController();
+    abortController = controller;
     streaming.value = true;
 
     // 增量先入缓冲、按帧合并写入：逐 token 直接改响应式数组会让 markdown/列表每一跳都重渲染，
@@ -349,7 +358,7 @@ export function useAiChat(client: AiClient, options: UseAiChatOptions) {
             error.value = payloadError.message;
           },
         },
-        abortController.signal,
+        controller.signal,
       );
 
       if (result) {
@@ -359,11 +368,38 @@ export function useAiChat(client: AiClient, options: UseAiChatOptions) {
         flushNow();
         patchMessage(assistant.id, { streaming: false });
       }
-    } catch {
+    } catch (streamError) {
+      // 用户主动停止或流已被中止时直接收尾，绝不回退重发消息
+      if (
+        (streamError as Error)?.name === 'AbortError' ||
+        controller.signal.aborted ||
+        abortController?.signal.aborted
+      ) {
+        flushNow();
+        patchMessage(assistant.id, { streaming: false });
+        return;
+      }
+
+      // 4xx 客户端/业务错误（鉴权、配额、限流、参数校验）直接暴露，不回退非流式端点重复提交
+      if (isClientAiError(streamError)) {
+        flushNow();
+        const message = describeError(streamError);
+        patchMessage(assistant.id, {
+          streaming: false,
+          error: true,
+          content: message,
+        });
+        error.value = message;
+        return;
+      }
+
       // 流式不可用（网关缓冲、超时、内容类型不对）时回退一次性响应，避免用户看到空白气泡
       try {
         flushNow();
-        const result = await client.sendMessage({ ...payload, conversation_id: conversation.value?.id ?? null });
+        const result = await client.sendMessage({
+          ...payload,
+          conversation_id: conversation.value?.id ?? readStoredConversationId(),
+        });
         finalizeStream(assistant.id, result);
       } catch (fallbackError) {
         patchMessage(assistant.id, {
@@ -377,7 +413,9 @@ export function useAiChat(client: AiClient, options: UseAiChatOptions) {
       flushNow();
       streaming.value = false;
       sending.value = false;
-      abortController = null;
+      if (abortController === controller) {
+        abortController = null;
+      }
     }
   };
 

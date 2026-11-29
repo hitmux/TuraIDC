@@ -111,8 +111,9 @@ class ServiceLifecycleAutomationService
         }
 
         $siteName = (string) config('idc.site_name', config('app.name', '服务商'));
+        $count = 0;
 
-        $services = Service::query()
+        Service::query()
             ->with('user:id,email,nickname')
             ->where('status', ServiceStatus::SUSPENDED)
             ->where('suspended_reason', Service::SUSPENDED_REASON_EXPIRED)

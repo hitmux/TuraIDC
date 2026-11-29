@@ -153,6 +153,11 @@ class ServiceSnapshotConsoleApiTest extends TestCase
         {
             public array $request = [];
 
+            public function getHostDetail(Supplier $supplier, int $hostId, ?string $jwt = null): array
+            {
+                return ['status' => 200, 'data' => ['disk' => [['id' => 7, 'type' => 'system']]]];
+            }
+
             public function createSnapshot(Supplier $supplier, int $hostId, array $params, ?string $jwt = null): array
             {
                 $this->request = compact('hostId', 'params', 'jwt');
@@ -164,7 +169,8 @@ class ServiceSnapshotConsoleApiTest extends TestCase
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService->shouldReceive('findUserService')->once()->andReturn($service);
         $detailService->shouldReceive('resolveUpstreamContext')->once()->andReturn([$runtime, $this->makeSupplier(), 88, 'jwt']);
-        $detailService->shouldReceive('assertSuccess')->once();
+        $detailService->shouldReceive('assertSuccess')->twice();
+        $detailService->shouldReceive('extractPayload')->once()->andReturn(['disk' => [['id' => 7, 'type' => 'system']]]);
 
         $logs = Mockery::mock(OperationLogService::class);
         $logs->shouldReceive('writeServiceConsoleLog')
@@ -190,6 +196,11 @@ class ServiceSnapshotConsoleApiTest extends TestCase
         $service = $this->makeService(916);
         $runtime = new class
         {
+            public function getSnapshots(Supplier $supplier, int $hostId, ?string $jwt = null): array
+            {
+                return ['status' => 200, 'data' => ['list' => [['id' => 5, 'name' => 'snap-5', 'type' => 'snap']]]];
+            }
+
             public function restoreSnapshot(Supplier $supplier, int $hostId, int $snapshotId, ?string $jwt = null): array
             {
                 return ['status' => 200, 'msg' => ''];
@@ -199,7 +210,8 @@ class ServiceSnapshotConsoleApiTest extends TestCase
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService->shouldReceive('findUserService')->once()->andReturn($service);
         $detailService->shouldReceive('resolveUpstreamContext')->once()->andReturn([$runtime, $this->makeSupplier(), 88, 'jwt']);
-        $detailService->shouldReceive('assertSuccess')->once();
+        $detailService->shouldReceive('assertSuccess')->twice();
+        $detailService->shouldReceive('extractPayload')->once()->andReturn(['list' => [['id' => 5, 'name' => 'snap-5', 'type' => 'snap']]]);
 
         $logs = Mockery::mock(OperationLogService::class);
         $logs->shouldReceive('writeServiceConsoleLog')->once();
@@ -239,6 +251,7 @@ class ServiceSnapshotConsoleApiTest extends TestCase
     {
         $transformService = Mockery::mock(ServiceTransformService::class);
         $transformService->shouldReceive('canManageService')->andReturn($manageable);
+        $transformService->shouldReceive('canExecuteConsoleActions')->andReturn($manageable);
 
         return new ServiceSnapshotService(
             $logs ?? Mockery::mock(OperationLogService::class),

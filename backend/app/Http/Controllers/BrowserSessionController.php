@@ -26,6 +26,14 @@ final class BrowserSessionController extends Controller
             'authenticated' => $authenticated,
             'csrf_token' => $authenticated ? $this->sessions->csrfToken($role, (string) $request->bearerToken()) : null,
         ]);
+        // 浏览器携带了该角色的失效 HttpOnly Cookie 时主动下发过期响应，避免前端无法清除坏 Cookie。
+        // 仅在请求确实携带该角色 Cookie 且未使用显式 Authorization 头时清理，避免干扰其他标签页新建的会话。
+        if (! $authenticated
+            && $role !== null
+            && ! $request->attributes->get('browser_session_explicit_authorization')
+            && $request->cookies->has($this->sessions->cookieName($role))) {
+            $response->headers->setCookie($this->sessions->cookie($request, $role, null));
+        }
         $response->headers->set('Cache-Control', 'no-store, private');
 
         return $response;
@@ -45,7 +53,7 @@ final class BrowserSessionController extends Controller
         }
         // 与改密保持 user → token 锁序。只有迁移指定的这一枚 PAT 被替换，
         // 错误来源、并发重复迁移以及等待期间被吊销的 token 都不能签发新会话。
-        $token = DB::transaction(function () use ($user, $accessToken): string {
+        [$token, $expiresAt] = DB::transaction(function () use ($user, $accessToken): array {
             $lockedUser = $user->newQuery()->lockForUpdate()->find((int) $user->id);
             $previous = $lockedUser?->tokens()->whereKey($accessToken->getKey())->lockForUpdate()->first();
             if (! $lockedUser || (int) $lockedUser->status !== 1 || ! $previous instanceof PersonalAccessToken) {
@@ -63,10 +71,10 @@ final class BrowserSessionController extends Controller
             $replacement = $lockedUser->createToken((string) $previous->name, (array) $previous->abilities, $expiresAt);
             $previous->delete();
 
-            return $replacement->plainTextToken;
+            return [$replacement->plainTextToken, $expiresAt];
         });
         $response = $this->success(['authenticated' => true, 'csrf_token' => $this->sessions->csrfToken($role, $token)]);
-        $response->headers->setCookie($this->sessions->cookie($request, $role, $token));
+        $response->headers->setCookie($this->sessions->cookie($request, $role, $token, $expiresAt));
         $response->headers->set('Cache-Control', 'no-store, private');
 
         return $response;

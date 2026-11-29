@@ -34,7 +34,6 @@ use App\Support\AccountIdentifier;
 use App\Support\OptionalFeature;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
-use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
@@ -418,8 +417,10 @@ class AuthController extends Controller
             return $this->error(42900, '登录尝试次数过多，请稍后再试');
         }
 
-        // 提现账户改绑必须登录密码二次确认，防止登录态被滥用直接改绑提现账户
-        if (! Hash::check((string) $data['password'], (string) $user->password)) {
+        // 提现账户改绑必须登录密码二次确认，防止登录态被滥用直接改绑提现账户；
+        // 非 bcrypt 历史迁移密码直接拒绝，避免 Hash::check 抛 RuntimeException 造成 500。
+        $storedPassword = (string) ($user->password ?? '');
+        if (! $this->isBcryptHash($storedPassword) || ! Hash::check((string) $data['password'], $storedPassword)) {
             $this->loginRiskControlService->recordFailedAttempt($account, $requestIp);
 
             return $this->error(42200, '登录密码错误');
@@ -530,7 +531,8 @@ class AuthController extends Controller
 
         // 旧手机验证场景：目标必须是当前账号已绑定的手机，防止向任意号码发送旧码
         if (in_array((string) ($data['purpose'] ?? ''), ['verify_bound_phone', 'verify_phone'], true)) {
-            $currentPhone = trim((string) ($request->user()->phone ?? ''));
+            $currentUser = $this->resolveAuthenticatedClient($request);
+            $currentPhone = $currentUser instanceof User ? trim((string) ($currentUser->phone ?? '')) : '';
             if ($currentPhone === '' || $currentPhone !== $phone) {
                 return $this->error(42200, '目标手机号与当前绑定不一致');
             }
@@ -611,7 +613,8 @@ class AuthController extends Controller
 
         // 旧邮箱验证场景：目标必须是当前账号已绑定的邮箱，防止向任意邮箱发送旧码
         if (in_array((string) ($data['purpose'] ?? ''), ['verify_bound_email', 'change_email'], true)) {
-            $currentEmail = trim((string) ($request->user()->email ?? ''));
+            $currentUser = $this->resolveAuthenticatedClient($request);
+            $currentEmail = $currentUser instanceof User ? trim((string) ($currentUser->email ?? '')) : '';
             if ($currentEmail === '' || $currentEmail !== $email) {
                 return $this->error(42200, '目标邮箱与当前绑定不一致');
             }
@@ -742,22 +745,39 @@ class AuthController extends Controller
         ];
     }
 
-    private function resolveCodeOwnerId(Request $request): int|string
+    private function resolveAuthenticatedClient(Request $request): ?User
     {
-        $user = $request->user();
-        if ($user) {
-            return $user->id;
+        $user = $request->user('sanctum');
+        if (! $user instanceof User) {
+            return null;
         }
 
-        $token = $request->bearerToken();
-        if ($token) {
-            $accessToken = PersonalAccessToken::findToken($token);
-            if ($accessToken?->tokenable instanceof User) {
-                return (int) $accessToken->tokenable->id;
-            }
+        if ((int) $user->status !== 1) {
+            return null;
+        }
+
+        if ($user->trashed()) {
+            return null;
+        }
+
+        return $user;
+    }
+
+    private function resolveCodeOwnerId(Request $request): int|string
+    {
+        $user = $this->resolveAuthenticatedClient($request);
+        if ($user instanceof User) {
+            return (int) $user->id;
         }
 
         return 'guest';
+    }
+
+    private function isBcryptHash(string $stored): bool
+    {
+        return str_starts_with($stored, '$2y$')
+            || str_starts_with($stored, '$2a$')
+            || str_starts_with($stored, '$2b$');
     }
 
     private function hasBoundAlipayAccount(User $user): bool

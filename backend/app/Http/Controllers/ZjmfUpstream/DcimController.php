@@ -94,7 +94,13 @@ class DcimController extends Controller
             $ids = [$ids];
         }
 
-        return response()->json($this->dcim->refreshAllPowerStatus($this->user($request), array_map('intval', $ids)), 200);
+        $normalizedIds = array_slice(
+            array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $id): bool => $id > 0))),
+            0,
+            DcimService::MAX_BATCH_POWER_STATUS_IDS
+        );
+
+        return response()->json($this->dcim->refreshAllPowerStatus($this->user($request), $normalizedIds), 200);
     }
 
     public function hideResult(Request $request): JsonResponse

@@ -74,7 +74,7 @@ class RainyunRcsPurchaseTest extends TestCase
         // id 不在 fillable 内，显式固定业务夹具标识。
         DB::table('services')->where('id', $this->service->id)->update(['id' => 5]);
         $this->service = Service::query()->findOrFail(5);
-        $this->supplier = (new Supplier)->forceFill(['id' => 7, 'api_url' => 'https://rainyun.example.invalid', 'api_key' => 'fixture-key',
+        $this->supplier = (new Supplier)->forceFill(['id' => 7, 'api_url' => 'https://rainyun.example.test', 'api_key' => 'fixture-key',
             'provider_config' => ['traffic_price' => '0.02', 'disk_ssd_price' => '0.20', 'disk_backup_price' => '0.10']]);
         app(PluginFileLoader::class)->ensureLoaded(app(PluginScanner::class)->find('upstream', 'rainyun_rcs'));
         $this->driver = new RainyunRcs;

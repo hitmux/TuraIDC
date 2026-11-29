@@ -10,6 +10,7 @@ use App\Services\Integrations\Plugins\PluginInstaller;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Process;
 
 /**
  * 上游同步（幂等）：从旧库 shd_zjmf_finance_api 同步供应商主数据，
@@ -209,31 +210,36 @@ class SyncUpstreamsCommand extends Command
             return null;
         }
 
-        $key = substr(md5('shundai'), 0, 8);
-        $hexKey = bin2hex($key);
-
-        $command = sprintf(
-            'printf %%s %s | openssl enc -d -des-cbc -provider legacy -provider default -K %s -iv %s -nopad 2>/dev/null',
-            escapeshellarg($encrypted),
-            $hexKey,
-            $hexKey,
-        );
-
-        $output = null;
-        $exitCode = 1;
-        @exec($command, $output, $exitCode);
-
-        if ($exitCode !== 0) {
+        $decoded = base64_decode($encrypted, true);
+        if (! is_string($decoded) || $decoded === '' || (strlen($decoded) % 8) !== 0) {
             return null;
         }
 
-        $decoded = base64_decode($encrypted, true);
-        $padding = ord(substr((string) $decoded, -1));
-        $plain = implode('', $output);
-        // openssl -nopad 输出原始字节；正常场景密文带 PKCS#7 填充，此处去掉尾部 0x01-0x10 填充
-        if (is_string($decoded) && $decoded !== '' && $padding >= 1 && $padding <= 16) {
-            $plain = substr($plain, 0, max(0, strlen($plain) - $padding));
+        $key = substr(md5('shundai'), 0, 8);
+        $hexKey = bin2hex($key);
+
+        // 通过 stdin 传入解码后的二进制密文，由 openssl 原生校验并去除 PKCS#7 填充，
+        // 避免 shell 拼接、exec 丢换行以及按密文末字节误裁明文的问题。
+        $result = Process::input($decoded)->run([
+            'openssl',
+            'enc',
+            '-d',
+            '-des-cbc',
+            '-provider',
+            'legacy',
+            '-provider',
+            'default',
+            '-K',
+            $hexKey,
+            '-iv',
+            $hexKey,
+        ]);
+
+        if (! $result->successful()) {
+            return null;
         }
+
+        $plain = $result->output();
 
         return trim($plain) !== '' ? $plain : null;
     }

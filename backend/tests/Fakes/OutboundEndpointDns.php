@@ -12,7 +12,14 @@ function dns_get_record(string $host, int $type): array|false
     }
 
     return match ($host) {
-        'idc.stay33.cn', 'api.freescdn.com' => [['ip' => '8.8.8.8']],
+        'idc.stay33.cn',
+        'api.freescdn.com',
+        'aip.baidubce.com',
+        'face.ly-y.cn',
+        'openapi.alipay.com',
+        'v4i.vaptcha.com',
+        'cpt-api.25y.cn',
+        'dysmsapi.aliyuncs.com' => [['ip' => '8.8.8.8']],
         'dual-stack.invalid' => [['ip' => '8.8.8.8'], ['ipv6' => '2606:4700:4700::1111'], ['ip' => '8.8.8.8']],
         '2panel.3example' => [['ip' => '8.8.8.8']],
         'shared-address.invalid' => [['ip' => '100.64.0.1'], ['ipv6' => '2606:4700:4700::1111']],

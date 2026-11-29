@@ -4,7 +4,7 @@
  * 统一响应外层仍是 `{code,message,data,timestamp}`；流式端点走 text/event-stream，
  * 事件类型见 sendMessageStream。三端共用 HttpOnly Cookie 与内存 CSRF 防护。
  */
-import { parseSseJson, readSseStream } from './sse';
+import { parseSseJson, readSseStream } from './sse.ts';
 import type {
   AiBootstrap,
   AiChannel,
@@ -184,7 +184,7 @@ export function createAiClient(options: AiClientOptions): AiClient {
           signal,
         });
       } catch (error) {
-        if ((error as Error)?.name === 'AbortError') {
+        if ((error as Error)?.name === 'AbortError' || signal?.aborted) {
           return null;
         }
         throw new AiApiError(0, '网络连接失败，请检查网络后重试');
@@ -213,59 +213,66 @@ export function createAiClient(options: AiClientOptions): AiClient {
 
       let final: AiSendResult | null = null;
 
-      await readSseStream(
-        response,
-        ({ event, data }) => {
-          if (event === 'delta') {
-            const parsed = parseSseJson<{ text?: string }>(data);
-            if (parsed?.text) {
-              handlers.onDelta?.(parsed.text);
+      try {
+        await readSseStream(
+          response,
+          ({ event, data }) => {
+            if (event === 'delta') {
+              const parsed = parseSseJson<{ text?: string }>(data);
+              if (parsed?.text) {
+                handlers.onDelta?.(parsed.text);
+              }
+              return;
             }
-            return;
-          }
-          if (event === 'reasoning') {
-            const parsed = parseSseJson<{ text?: string }>(data);
-            if (parsed?.text) {
-              handlers.onReasoning?.(parsed.text);
+            if (event === 'reasoning') {
+              const parsed = parseSseJson<{ text?: string }>(data);
+              if (parsed?.text) {
+                handlers.onReasoning?.(parsed.text);
+              }
+              return;
             }
-            return;
-          }
-          if (event === 'meta') {
-            const parsed = parseSseJson<{ conversation_id: number; message_id: number | null }>(data);
-            if (parsed) {
-              handlers.onMeta?.(parsed);
+            if (event === 'meta') {
+              const parsed = parseSseJson<{ conversation_id: number; message_id: number | null }>(data);
+              if (parsed) {
+                handlers.onMeta?.(parsed);
+              }
+              return;
             }
-            return;
-          }
-          if (event === 'tool') {
-            const parsed = parseSseJson<AiToolRun>(data);
-            if (parsed) {
-              handlers.onTool?.(parsed);
+            if (event === 'tool') {
+              const parsed = parseSseJson<AiToolRun>(data);
+              if (parsed) {
+                handlers.onTool?.(parsed);
+              }
+              return;
             }
-            return;
-          }
-          if (event === 'pending_action') {
-            const parsed = parseSseJson<AiPendingAction>(data);
-            if (parsed) {
-              handlers.onPendingAction?.(parsed);
+            if (event === 'pending_action') {
+              const parsed = parseSseJson<AiPendingAction>(data);
+              if (parsed) {
+                handlers.onPendingAction?.(parsed);
+              }
+              return;
             }
-            return;
-          }
-          if (event === 'done') {
-            const parsed = parseSseJson<AiSendResult>(data);
-            if (parsed) {
-              final = parsed;
-              handlers.onDone?.(parsed);
+            if (event === 'done') {
+              const parsed = parseSseJson<AiSendResult>(data);
+              if (parsed) {
+                final = parsed;
+                handlers.onDone?.(parsed);
+              }
+              return;
             }
-            return;
-          }
-          if (event === 'error') {
-            const parsed = parseSseJson<{ code: number; message: string }>(data);
-            handlers.onError?.(parsed ?? { code: 50000, message: 'AI 响应中断' });
-          }
-        },
-        signal,
-      );
+            if (event === 'error') {
+              const parsed = parseSseJson<{ code: number; message: string }>(data);
+              handlers.onError?.(parsed ?? { code: 50000, message: 'AI 响应中断' });
+            }
+          },
+          signal,
+        );
+      } catch (error) {
+        if ((error as Error)?.name === 'AbortError' || signal?.aborted) {
+          return null;
+        }
+        throw error;
+      }
 
       return final;
     },

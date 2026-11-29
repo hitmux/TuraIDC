@@ -226,14 +226,20 @@ class PluginInstaller
 
         $reflection = new \ReflectionClass($class);
         $classFile = $reflection->getFileName();
-        if ($classFile === false || trim($classFile) === '') {
-            return;  // 无文件（PHP 内部类等），放行
+        $baseRealPath = realpath($manifest->basePath);
+        if ($classFile === false || trim($classFile) === '' || $baseRealPath === false) {
+            throw new BusinessException("插件{$what}类必须位于插件目录内 [{$class}]", 42200);
         }
 
-        $basePath = $this->normalizePathForComparison(realpath($manifest->basePath) ?: $manifest->basePath);
-        $filePath = $this->normalizePathForComparison(realpath($classFile) ?: $classFile);
+        $fileRealPath = realpath($classFile);
+        if ($fileRealPath === false) {
+            throw new BusinessException("插件{$what}类必须位于插件目录内 [{$class}]", 42200);
+        }
 
-        if ($basePath !== '' && ! str_starts_with($filePath, $basePath.'/')) {
+        $basePath = $this->normalizePathForComparison($baseRealPath);
+        $filePath = $this->normalizePathForComparison($fileRealPath);
+
+        if ($basePath === '' || ! str_starts_with($filePath, $basePath.'/')) {
             throw new BusinessException("插件{$what}类必须位于插件目录内 [{$class}]", 42200);
         }
     }
@@ -272,11 +278,8 @@ class PluginInstaller
             foreach (ScheduleDeclarationNormalizer::list($listeners) as $definition) {
                 $class = ScheduleDeclarationNormalizer::className($definition);
                 if ($class === '') {
-                    if (is_callable($definition)) {
-                        continue;
-                    }
-
-                    throw new BusinessException('插件调度 Hook 声明缺少 class', 42200);
+                    // 拒绝裸 callable（如全局函数名、闭包或未绑定到插件目录内类的可调用对象），防止绕过目录 Containment 校验。
+                    throw new BusinessException('插件调度 Hook 声明必须指定插件目录内的 class', 42200);
                 }
 
                 $this->assertPluginClassInsideDirectory($manifest, $class, '调度 Hook 监听器');

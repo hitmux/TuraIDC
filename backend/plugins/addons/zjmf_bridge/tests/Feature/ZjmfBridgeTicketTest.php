@@ -28,6 +28,7 @@ class ZjmfBridgeTicketTest extends TestCase
         Cache::flush();
         config([
             'zjmf_bridge.enabled' => true,
+            'zjmf_bridge.write_enabled' => true,
             'zjmf_bridge.secret' => 'zjmf-test-secret',
             'zjmf_bridge.token_ttl' => 7200,
         ]);

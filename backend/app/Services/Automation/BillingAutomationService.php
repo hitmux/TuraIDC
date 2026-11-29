@@ -15,6 +15,7 @@ use App\Services\Provisioning\ServiceRenewService;
 use App\Services\System\NotificationService;
 use App\Services\System\SettingService;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class BillingAutomationService
@@ -612,13 +613,25 @@ class BillingAutomationService
         // 已付续费账单随业务单调增长，这是本类里最危险的一处。改为 JSON 路径条件下推。
         // 注意：写入侧可能是布尔 true 也可能是字符串/数字真值，因此这里用"存在且不为假值"的宽松判断，
         // 由后面的 PHP 侧 !empty($config['fulfillment_pending']) 做最终裁定，语义与原实现一致。
-        $stuckInvoices = Invoice::query()
+        $query = Invoice::query()
             ->with(['service.product.supplier'])
             ->where('status', InvoiceStatus::PAID)
             ->where('type', OrderType::RENEW)
             ->whereNotNull('config_snapshot')
-            ->whereNotNull('config_snapshot->fulfillment_pending')
-            ->whereNotIn('config_snapshot->fulfillment_pending', [false, 0, '', '0'])
+            ->whereNotNull('config_snapshot->fulfillment_pending');
+
+        if (DB::getDriverName() === 'mysql') {
+            // MySQL 5.7/8.x 下 JSON_UNQUOTE(JSON_EXTRACT(..., '$.fulfillment_pending')) 对布尔 false
+            // 返回字符串 'false'，旧 whereNotIn([false, 0, '', '0']) 无法排除历史已清账单。
+            // 统一使用 JSON_EXTRACT 与 CAST(... AS JSON) 精确匹配真值，兼容 MySQL 5.7.44 与 8.x。
+            $query->whereRaw(
+                "JSON_EXTRACT(config_snapshot, '$.fulfillment_pending') IN (CAST('true' AS JSON), CAST('1' AS JSON), CAST('\"1\"' AS JSON), CAST('\"true\"' AS JSON))"
+            );
+        } else {
+            $query->whereNotIn('config_snapshot->fulfillment_pending', [false, 0, '', '0', 'false', 'FALSE']);
+        }
+
+        $stuckInvoices = $query
             ->get()
             ->filter(function (Invoice $invoice): bool {
                 $config = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];

@@ -106,7 +106,32 @@ class UpdateAiSettingsRequest extends AdminFormRequest
         return [
             'enabled' => ['nullable', 'integer', 'in:0,1'],
             'protocol' => ['nullable', 'string', 'in:chat_completions,responses,anthropic_messages'],
-            'base_url' => ['nullable', 'string', 'max:255'],
+            'base_url' => ['nullable', 'string', 'max:255', function (string $attribute, mixed $value, \Closure $fail): void {
+                $url = trim((string) $value);
+                if ($url === '') {
+                    return;
+                }
+
+                $parts = parse_url($url);
+                $scheme = is_array($parts) ? strtolower((string) ($parts['scheme'] ?? '')) : '';
+                $host = is_array($parts) ? trim((string) ($parts['host'] ?? '')) : '';
+
+                if (! is_array($parts) || ! in_array($scheme, ['http', 'https'], true) || $host === '') {
+                    $fail('网关地址必须是有效的 http 或 https URL');
+
+                    return;
+                }
+
+                if (isset($parts['user']) || isset($parts['pass'])) {
+                    $fail('网关地址不允许携带用户凭据');
+
+                    return;
+                }
+
+                if (isset($parts['query']) || isset($parts['fragment']) || str_contains($url, '?') || str_contains($url, '#')) {
+                    $fail('网关地址不允许包含查询参数或锚点');
+                }
+            }],
             'api_key' => ['nullable', 'string', 'max:255'],
             'model' => ['nullable', 'string', 'max:120'],
             'temperature' => ['nullable', 'numeric', 'min:0', 'max:2'],

@@ -32,6 +32,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { sanitizeHttpUrl } from "@turaidc/shared/runtime";
 import { useAppStore } from "@/stores/app";
 import SkeletonBlock from "@/components/common/SkeletonBlock.vue";
 import { t } from "@/locales";
@@ -43,7 +44,7 @@ const appStore = useAppStore();
 const documentKey = computed(() => String(route.meta?.documentKey || "terms"));
 const isPrivacy = computed(() => documentKey.value === "privacy");
 const targetUrl = computed(() =>
-  isPrivacy.value ? appStore.privacyUrl : appStore.termsUrl,
+  sanitizeHttpUrl(isPrivacy.value ? appStore.privacyUrl : appStore.termsUrl),
 );
 const pageTitle = computed(() =>
   isPrivacy.value ? t("seo.privacy.title") : t("seo.terms.title"),

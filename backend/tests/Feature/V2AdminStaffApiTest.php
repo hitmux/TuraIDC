@@ -110,7 +110,14 @@ class V2AdminStaffApiTest extends TestCase
             ->assertForbidden()
             ->assertJsonPath('code', 40300);
 
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::STAFF_MANAGE], 'staff-write-allowed'));
+        // SEC-H1：非超管操作者不能指派包含自身未持有权限的角色
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::STAFF_MANAGE], 'staff-write-unowned-role'));
+
+        $this->postJson('/api/v2/admin/staff', $createPayload)
+            ->assertForbidden()
+            ->assertJsonPath('code', 40300);
+
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::STAFF_MANAGE, AdminPermissions::TICKET_LIST], 'staff-write-allowed'));
 
         $this->postJson('/api/v2/admin/staff', $createPayload + ['per_page' => 20])
             ->assertUnprocessable()

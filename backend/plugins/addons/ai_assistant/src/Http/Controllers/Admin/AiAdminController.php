@@ -8,6 +8,7 @@ use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use App\Models\User;
+use App\Support\SensitiveDataSanitizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -295,16 +296,23 @@ class AiAdminController extends Controller
                 'status' => (int) $model->status,
             ]),
             'messages' => array_map(fn (AiMessage $message): array => $this->conversations->presentMessage($message), $messages->all()),
-            'invocations' => array_map(static fn (AiToolInvocation $invocation): array => [
-                'id' => (int) $invocation->id,
-                'tool' => (string) $invocation->tool_name,
-                'risk' => (string) $invocation->risk,
-                'status' => (string) $invocation->status,
-                'arguments' => $invocation->arguments,
-                'result' => $invocation->result,
-                'duration_ms' => (int) ($invocation->duration_ms ?? 0),
-                'created_at' => $invocation->created_at?->format('Y-m-d H:i:s'),
-            ], $invocations->all()),
+            'invocations' => array_map(static function (AiToolInvocation $invocation): array {
+                $arguments = is_array($invocation->arguments) ? $invocation->arguments : $invocation->arguments;
+                if (is_array($arguments)) {
+                    unset($arguments['__encrypted_secrets']);
+                }
+
+                return [
+                    'id' => (int) $invocation->id,
+                    'tool' => (string) $invocation->tool_name,
+                    'risk' => (string) $invocation->risk,
+                    'status' => (string) $invocation->status,
+                    'arguments' => SensitiveDataSanitizer::sanitize($arguments),
+                    'result' => SensitiveDataSanitizer::sanitize($invocation->result),
+                    'duration_ms' => (int) ($invocation->duration_ms ?? 0),
+                    'created_at' => $invocation->created_at?->format('Y-m-d H:i:s'),
+                ];
+            }, $invocations->all()),
         ]);
     }
 }

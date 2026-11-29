@@ -1,3 +1,4 @@
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { ref } from 'vue';
 
@@ -22,14 +23,15 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
   const vncUrl = ref('');
 
   function decorateVncUrl(rawUrl: unknown): string {
-    const url = String(rawUrl || '').trim();
-    if (!url) return '';
+    const safeUrl = sanitizeHttpUrl(rawUrl, { allowRelative: true });
+    if (!safeUrl) return '';
     try {
-      const target = new URL(url, window.location.origin);
+      const target = new URL(safeUrl, window.location.origin);
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') return '';
       target.searchParams.set('service_id', String(serviceId.value));
       return target.toString();
     } catch {
-      return url;
+      return '';
     }
   }
 
@@ -76,9 +78,14 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
     const url = String(res.data?.url || '').trim();
     if (!url) throw new Error(t('services.console.vncUrlMissing'));
     const decoratedUrl = decorateVncUrl(url);
+    if (!decoratedUrl) throw new Error(t('services.console.vncUrlMissing'));
     const credentials = res.data?.vnc_credentials;
-    storeVncCredentialsForUrl(decoratedUrl, credentials);
-    if (targetWindow) storeVncCredentialsForUrl(decoratedUrl, credentials, targetWindow);
+    // window 模式只把凭据写入新窗口 sessionStorage，避免残留到父控制台窗口
+    if (targetWindow) {
+      storeVncCredentialsForUrl(decoratedUrl, credentials, targetWindow);
+    } else {
+      storeVncCredentialsForUrl(decoratedUrl, credentials);
+    }
     return decoratedUrl;
   }
 

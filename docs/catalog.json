@@ -514,6 +514,12 @@
       "review_by": "2026-12-17"
     },
     {
+      "path": "internal/execution-plans/active/security-audit-remediation-2026-11-28.md",
+      "status": "active",
+      "summary": "2026-11-28 全栈安全审计与缺陷整改执行计划：P0/P1/P2 分批修复、分工边界、回滚预案与验证矩阵。",
+      "review_by": "2026-12-28"
+    },
+    {
       "path": "internal/execution-plans/active/site-web-landing-2026-10-24.md",
       "status": "active",
       "summary": "项目官网首页落地：site-web 骨架、九段内容、产物自检与 EdgeOne Pages 上线。",

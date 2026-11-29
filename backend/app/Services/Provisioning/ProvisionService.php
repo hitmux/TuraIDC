@@ -3,6 +3,7 @@
 namespace App\Services\Provisioning;
 
 use App\Constants\BillingCycle;
+use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
@@ -75,6 +76,33 @@ class ProvisionService
             return null;
         }
 
+        // 防御性校验：拒绝为未支付、已取消或已退款订单触发开通，避免绕过支付校验直接建机。
+        if (! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING, OrderStatus::COMPLETED], true)) {
+            Log::warning('[自动开通] 拒绝为非已支付订单执行开通', [
+                'order_id' => (int) $order->id,
+                'order_no' => (string) ($order->order_no ?? ''),
+                'status' => (int) ($order->status ?? -1),
+            ]);
+
+            throw new BusinessException('订单未支付或状态不允许开通', 42200);
+        }
+
+        // 兼容测试中的匿名 Order 子类：不通过 loadMissing('invoice') 推导外键名，改为显式按 order_id 读取。
+        $relatedInvoice = $order->relationLoaded('invoice')
+            ? $order->invoice
+            : ((int) ($order->id ?? 0) > 0 ? Invoice::query()->where('order_id', (int) $order->id)->first() : null);
+
+        if ($relatedInvoice instanceof Invoice && (int) $relatedInvoice->status !== InvoiceStatus::PAID) {
+            Log::warning('[自动开通] 拒绝为关联账单未支付的订单执行开通', [
+                'order_id' => (int) $order->id,
+                'order_no' => (string) ($order->order_no ?? ''),
+                'invoice_id' => (int) $relatedInvoice->id,
+                'invoice_status' => (int) ($relatedInvoice->status ?? -1),
+            ]);
+
+            throw new BusinessException('关联账单未支付或状态不允许开通', 42200);
+        }
+
         $service = $this->ensureLocalService($order);
 
         // 管理员手动开通的服务在建单时就已就绪，事后付款只需完成订单，
@@ -116,6 +144,17 @@ class ProvisionService
      */
     public function processPaidInvoice(Invoice $invoice): ?Service
     {
+        // 防御性校验：仅允许已支付账单进入开通流程，拒绝 UNPAID/OVERDUE/CANCELLED/REFUNDED。
+        if ((int) $invoice->status !== InvoiceStatus::PAID) {
+            Log::warning('[自动开通] 拒绝为非已支付账单执行开通', [
+                'invoice_id' => (int) ($invoice->id ?? 0),
+                'invoice_no' => (string) ($invoice->invoice_no ?? ''),
+                'status' => (int) ($invoice->status ?? -1),
+            ]);
+
+            throw new BusinessException('账单未支付或状态不允许开通', 42200);
+        }
+
         $invoice->loadMissing(['order.product.supplier', 'order.user', 'order.service', 'product.supplier']);
 
         if ($invoice->order) {
@@ -599,64 +638,11 @@ class ProvisionService
 
         // 幂等键回查：如果 service 已有 upstream_host_id，先查上游确认 host 存在且 Active，
         // 直接返回而不重新走购物车流程，避免重复开通。
-        $existingService = $service ?? $order->service;
-        $existingHostId = $existingService instanceof Service ? $this->resolveReusableServiceUpstreamServiceId($existingService) : null;
-        if ($existingService instanceof Service && $existingHostId !== null) {
-            $existingHostValue = $this->upstreamServiceIdPayloadValue($existingHostId);
-            try {
-                $jwt = $provisioning->login($supplier);
-                $detailResponse = $provisioning->get($supplier, "/v1/hosts/{$existingHostId}", $jwt);
-                if (($detailResponse['status'] ?? 0) === 200) {
-                    $detailPayload = $this->extractPayload($detailResponse);
-                    $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
-                    Log::info('[幂等回查] 上游 host 已存在，跳过重复开通', [
-                        'order_id' => $order->id,
-                        'upstream_host_id' => $existingHostId,
-                    ]);
-
-                    $existingProvisionData = $this->serviceProvisionData($existingService);
-
-                    return [
-                        'requested_host' => (string) ($existingProvisionData['requested_host'] ?? ''),
-                        'upstream_invoice_id' => (int) ($existingProvisionData['upstream_invoice_id'] ?? 0),
-                        'upstream_host_ids' => $existingProvisionData['upstream_host_ids'] ?? [$existingHostValue],
-                        'upstream_host_id' => $existingHostValue,
-                        'host_detail' => $hostDetail,
-                    ];
-                }
-
-                // 非 200 响应同样无法确认上游实例状态，与回查异常同口径阻断，防止重复开通
-                Log::warning('[幂等回查] 上游 host 查询返回非 200，已阻断本次开通并转人工核实', [
-                    'order_id' => $order->id,
-                    'service_id' => (int) $existingService->id,
-                    'upstream_host_id' => $existingHostId,
-                    'response_status' => (int) ($detailResponse['status'] ?? 0),
-                ]);
-
-                throw new BusinessException(sprintf(
-                    '上游实例标识 %s 回查未确认（非 200 响应），已暂停自动开通，请人工核实上游实例状态后再重试',
-                    (string) $existingHostValue
-                ));
-            } catch (BusinessException $exception) {
-                throw $exception;
-            } catch (\Throwable $e) {
-                // 本地已持有上游实例标识而回查失败（404/鉴权过期/网络异常等）时，
-                // 无法确认上游是否已经开通成功；继续走清空购物车→加购→checkout 会重复开通
-                // 并二次扣供应商余额。此处阻断本次开通并转人工队列——异常由
-                // submitUpstreamProvision 落 provision_error（待处理标记），不再静默放行。
-                Log::warning('[幂等回查] 上游 host 查询失败，已阻断本次开通并转人工核实', [
-                    'order_id' => $order->id,
-                    'service_id' => (int) $existingService->id,
-                    'upstream_host_id' => $existingHostId,
-                    'exception' => $e::class,
-                    'error' => $e->getMessage(),
-                ]);
-
-                throw new BusinessException(sprintf(
-                    '上游实例标识 %s 回查失败，已暂停自动开通，请人工核实上游实例状态后再重试',
-                    (string) $existingHostValue
-                ));
-            }
+        $orderService = $order->service instanceof Service ? $order->service : null;
+        $existingService = $service ?? $orderService;
+        $reused = $this->tryReuseExistingUpstreamHost($order, $existingService, $supplier, $provisioning);
+        if ($reused !== null) {
+            return $reused;
         }
 
         $cartLockKey = $this->supplierCartLockKey($supplier);
@@ -664,6 +650,40 @@ class ProvisionService
         $startedAt = microtime(true);
 
         return Cache::lock($cartLockKey, $this->supplierCartLockTtl())->block(10, function () use ($order, $product, $supplier, $startedAt, $provisioning, $service) {
+            // 锁内重读 DB 最新状态并复查幂等边界：
+            // 并发请求在锁外均通过了初始检查时，后拿到锁的进程必须刷新 $order/$service 并重新核对
+            // 已有 hostId、未决上游账单及完成态，防止清购物车后重复向上游下单。
+            // 仅对真实落库的 Order 模型执行回查，避免测试匿名桩子类（自定义假 ID）误命中其他订单行。
+            if ($order::class === Order::class && $order->exists && (int) $order->getKey() > 0) {
+                $freshOrder = Order::query()->find((int) $order->getKey());
+                if ($freshOrder instanceof Order) {
+                    $order->setRawAttributes($freshOrder->getAttributes(), true);
+                }
+            }
+            $orderService = $order->service instanceof Service ? $order->service : null;
+            $freshService = $this->refreshProvisionServiceModel($service ?? $orderService);
+            if ($freshService instanceof Service) {
+                $this->assertNoUnresolvedUpstreamProvisionInvoice($freshService);
+                $reusedInsideLock = $this->tryReuseExistingUpstreamHost($order, $freshService, $supplier, $provisioning);
+                if ($reusedInsideLock !== null) {
+                    return $reusedInsideLock;
+                }
+
+                if ((int) $order->status === OrderStatus::COMPLETED && (int) $freshService->status === ServiceStatus::ACTIVE) {
+                    $existingProvisionData = $this->serviceProvisionData($freshService);
+
+                    return [
+                        'requested_host' => (string) ($existingProvisionData['requested_host'] ?? $freshService->domain ?? ''),
+                        'upstream_invoice_id' => (int) ($existingProvisionData['upstream_invoice_id'] ?? 0),
+                        'upstream_host_ids' => $existingProvisionData['upstream_host_ids'] ?? [],
+                        'upstream_host_id' => $existingProvisionData['upstream_host_id'] ?? null,
+                        'host_detail' => [],
+                    ];
+                }
+            }
+
+            $service = $freshService ?? $service;
+
             $latency = [
                 'cart_lock_wait_ms' => 0,
                 'login_ms' => 0,
@@ -1992,6 +2012,94 @@ class ProvisionService
      * 用基类按主键回查而不是 `$service->fresh()`：调用方可能传入 Service 的匿名子类
      * （测试夹具、驱动包装），Eloquent 会按类名推导表名，`fresh()` 会拼出一张不存在的表。
      */
+    private function refreshProvisionServiceModel(?Service $service): ?Service
+    {
+        if (! $service instanceof Service) {
+            return null;
+        }
+
+        if ($service::class !== Service::class || ! $service->exists || (int) $service->getKey() <= 0) {
+            return $service;
+        }
+
+        return Service::query()->find($service->getKey()) ?? $service;
+    }
+
+    /**
+     * 幂等回查：若本地服务已持有上游实例标识，查询上游确认并复用，避免重复下单。
+     *
+     * @return array<string, mixed>|null
+     */
+    private function tryReuseExistingUpstreamHost(
+        Order $order,
+        ?Service $existingService,
+        Supplier $supplier,
+        object $provisioning,
+    ): ?array {
+        $existingHostId = $existingService instanceof Service
+            ? $this->resolveReusableServiceUpstreamServiceId($existingService)
+            : null;
+        if (! $existingService instanceof Service || $existingHostId === null) {
+            return null;
+        }
+
+        $existingHostValue = $this->upstreamServiceIdPayloadValue($existingHostId);
+        try {
+            $jwt = $provisioning->login($supplier);
+            $detailResponse = $provisioning->get($supplier, "/v1/hosts/{$existingHostId}", $jwt);
+            if (($detailResponse['status'] ?? 0) === 200) {
+                $detailPayload = $this->extractPayload($detailResponse);
+                $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
+                Log::info('[幂等回查] 上游 host 已存在，跳过重复开通', [
+                    'order_id' => $order->id,
+                    'upstream_host_id' => $existingHostId,
+                ]);
+
+                $existingProvisionData = $this->serviceProvisionData($existingService);
+
+                return [
+                    'requested_host' => (string) ($existingProvisionData['requested_host'] ?? ''),
+                    'upstream_invoice_id' => (int) ($existingProvisionData['upstream_invoice_id'] ?? 0),
+                    'upstream_host_ids' => $existingProvisionData['upstream_host_ids'] ?? [$existingHostValue],
+                    'upstream_host_id' => $existingHostValue,
+                    'host_detail' => $hostDetail,
+                ];
+            }
+
+            // 非 200 响应同样无法确认上游实例状态，与回查异常同口径阻断，防止重复开通
+            Log::warning('[幂等回查] 上游 host 查询返回非 200，已阻断本次开通并转人工核实', [
+                'order_id' => $order->id,
+                'service_id' => (int) $existingService->id,
+                'upstream_host_id' => $existingHostId,
+                'response_status' => (int) ($detailResponse['status'] ?? 0),
+            ]);
+
+            throw new BusinessException(sprintf(
+                '上游实例标识 %s 回查未确认（非 200 响应），已暂停自动开通，请人工核实上游实例状态后再重试',
+                (string) $existingHostValue
+            ));
+        } catch (BusinessException $exception) {
+            throw $exception;
+        } catch (\Throwable $e) {
+            // 本地已持有上游实例标识而回查失败（404/鉴权过期/网络异常等）时，
+            // 无法确认上游是否已经开通成功；继续走清空购物车→加购→checkout 会重复开通
+            // 并二次扣供应商余额。此处阻断本次开通并转人工队列——异常由
+            // submitUpstreamProvision 落 provision_error（待处理标记），不再静默放行。
+            Log::warning('[幂等回查] 上游 host 查询失败，已阻断本次开通并转人工核实', [
+                'order_id' => $order->id,
+                'service_id' => (int) $existingService->id,
+                'upstream_host_id' => $existingHostId,
+                'exception' => $e::class,
+                'error' => $e->getMessage(),
+            ]);
+
+            throw new BusinessException(sprintf(
+                '上游实例标识 %s 回查失败，已暂停自动开通，请人工核实上游实例状态后再重试',
+                (string) $existingHostValue
+            ));
+        }
+    }
+
     private function latestServiceProvisionData(Service $service, bool $includeSecrets = false): array
     {
         if (! $service->exists || (int) $service->getKey() <= 0) {

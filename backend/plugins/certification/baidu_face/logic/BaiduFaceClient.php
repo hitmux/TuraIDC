@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Certification\BaiduFace\Logic;
 
 use App\Exceptions\BusinessException;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -263,7 +264,7 @@ class BaiduFaceClient
     private function postJson(string $endpoint, array $payload): ?array
     {
         try {
-            $response = $this->http()
+            $response = $this->http($endpoint)
                 ->acceptJson()
                 ->asJson()
                 ->post($this->withAccessToken($endpoint), $payload);
@@ -305,10 +306,12 @@ class BaiduFaceClient
             return $cached;
         }
 
+        $oauthEndpoint = $this->endpoint('oauth_endpoint', self::DEFAULT_OAUTH_ENDPOINT);
+
         try {
-            $response = $this->http()
+            $response = $this->http($oauthEndpoint)
                 ->acceptJson()
-                ->get($this->endpoint('oauth_endpoint', self::DEFAULT_OAUTH_ENDPOINT), [
+                ->get($oauthEndpoint, [
                     'grant_type' => 'client_credentials',
                     'client_id' => $config['api_key'],
                     'client_secret' => $config['secret_key'],
@@ -346,11 +349,11 @@ class BaiduFaceClient
         return $endpoint.$separator.'access_token='.rawurlencode($this->accessToken());
     }
 
-    private function http(): PendingRequest
+    private function http(string $endpoint): PendingRequest
     {
         $request = Http::timeout(30)
             ->connectTimeout(10)
-            ->withOptions($this->httpOptions());
+            ->withOptions(array_replace($this->httpOptions(), OutboundEndpointPolicy::httpOptions($endpoint)));
 
         return $request;
     }

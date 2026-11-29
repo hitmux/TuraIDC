@@ -55,8 +55,8 @@
             />
             <template v-else>
               <a
-                v-if="appStore.supportGroupLink"
-                :href="appStore.supportGroupLink"
+                v-if="safeSupportGroupLink"
+                :href="safeSupportGroupLink"
                 target="_blank"
                 rel="noopener noreferrer"
                 >{{
@@ -75,10 +75,15 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
+import { sanitizeHttpUrl } from "@turaidc/shared/runtime";
 import { useAppStore } from "@/stores/app";
 import SkeletonBlock from "@/components/common/SkeletonBlock.vue";
 
 const appStore = useAppStore();
+const safeSupportGroupLink = computed(() =>
+  sanitizeHttpUrl(appStore.supportGroupLink),
+);
 </script>
 
 <style scoped lang="scss">

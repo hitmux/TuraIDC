@@ -11,7 +11,9 @@ Route::match(['GET', 'POST'], '/', $zjmfAddon);
 Route::get('/health', $zjmfAddon)->name('health');
 Route::get('/ping', $zjmfAddon)->name('ping');
 
-Route::post('/zjmf_api_login', $zjmfAddon)->name('auth.api_login');
+Route::post('/zjmf_api_login', $zjmfAddon)
+    ->middleware(['throttle:30,1'])
+    ->name('auth.api_login');
 
 Route::middleware(['zjmf.signature:system.health'])->group(function (): void {
     Route::get('/system/health', [AddonController::class, 'handle'])->name('system.health');

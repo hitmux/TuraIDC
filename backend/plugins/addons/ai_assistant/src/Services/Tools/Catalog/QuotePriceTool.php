@@ -120,6 +120,7 @@ final class QuotePriceTool extends AiTool
                     'user_coupon_id' => (int) ($quote['coupon']['user_coupon_id'] ?? 0),
                     'discount_amount' => (string) ($quote['coupon']['discount_amount'] ?? '0.00'),
                 ] : null,
+                'quote_token' => (string) ($quote['quote_token'] ?? ''),
                 'quote_expires_at' => (string) ($quote['quote_expires_at'] ?? ''),
                 'note' => '下单时必须带同一份报价凭证与相同的配置，改配置需要重新报价；报金额时把 title 与 product_url 一起给用户，不要只报一个数字',
             ],

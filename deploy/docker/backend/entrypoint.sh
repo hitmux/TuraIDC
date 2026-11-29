@@ -128,6 +128,15 @@ export SESSION_DRIVER="${SESSION_DRIVER:-file}"
 export TURAIDC_BUSINESS_QUEUES="${TURAIDC_BUSINESS_QUEUES:-referral,notification,coupon,default}"
 export TURAIDC_PROVISION_QUEUES="${TURAIDC_PROVISION_QUEUES:-provision}"
 export TURAIDC_SCHEDULE_QUEUE="${TURAIDC_SCHEDULE_QUEUE:-automation}"
+# .env 双引号值转义：转义 \、"、$，避免密码或 URL 含特殊字符时截断配置或被 phpdotenv 误展开变量。
+escape_env_value() {
+  local raw="$1"
+  raw="${raw//\\/\\\\}"
+  raw="${raw//\"/\\\"}"
+  raw="${raw//\$/\\\$}"
+  printf '%s' "$raw"
+}
+
 # APP_KEY 不走引号模板：Laravel 读取 base64:... 时必须保留原值，单独写裸值。
 for var in \
   APP_NAME APP_ENV APP_DEBUG LOG_FINGERPRINT_KEY LOG_FINGERPRINT_KEY_ID \
@@ -139,7 +148,7 @@ for var in \
   TURAIDC_PROVISION_QUEUES TURAIDC_BUSINESS_QUEUES TURAIDC_SCHEDULE_QUEUE \
   SENTRY_LARAVEL_DSN MAIL_MAILER MAIL_FROM_ADDRESS; do
   val="$(printenv "$var" || true)"
-  printf '%s="%s"\n' "$var" "$val" >> "$ENV_TMP_FILE"
+  printf '%s="%s"\n' "$var" "$(escape_env_value "$val")" >> "$ENV_TMP_FILE"
 done
 
 # APP_KEY 裸值写入（不用引号）
@@ -168,10 +177,10 @@ validate_port REDIS_PORT "$REDIS_PORT"
 
 printf '%s\n' \
   'DB_CONNECTION="mysql"' \
-  "DB_HOST=\"$DB_HOST\"" \
-  "DB_PORT=\"$DB_PORT\"" \
-  "REDIS_HOST=\"$REDIS_HOST\"" \
-  "REDIS_PORT=\"$REDIS_PORT\"" \
+  "DB_HOST=\"$(escape_env_value "$DB_HOST")\"" \
+  "DB_PORT=\"$(escape_env_value "$DB_PORT")\"" \
+  "REDIS_HOST=\"$(escape_env_value "$REDIS_HOST")\"" \
+  "REDIS_PORT=\"$(escape_env_value "$REDIS_PORT")\"" \
   'DB_TIMEZONE="+08:00"' \
   >> "$ENV_TMP_FILE"
 
@@ -183,11 +192,16 @@ mv -T -- "$ENV_TMP_FILE" .env
 # 2. 等待 MySQL 就绪
 # ---------------------------------------------------------------------------
 log "等待 MySQL 就绪..."
-DB_HOST="$(grep '^DB_HOST=' .env | cut -d'"' -f2)"
-DB_PORT="$(grep '^DB_PORT=' .env | cut -d'"' -f2)"
-DB_USERNAME="$(grep '^DB_USERNAME=' .env | cut -d'"' -f2)"
-DB_PASSWORD="$(grep '^DB_PASSWORD=' .env | cut -d'"' -f2)"
-DB_DATABASE="$(grep '^DB_DATABASE=' .env | cut -d'"' -f2)"
+# 直接读取容器环境变量原文，避免对已转义的 .env 再做 cut 导致含引号/反斜杠/$ 的密码被截断。
+DB_USERNAME="$(printenv DB_USERNAME || true)"
+DB_PASSWORD="$(printenv DB_PASSWORD || true)"
+DB_DATABASE="$(printenv DB_DATABASE || true)"
+
+# 校验数据库名合法性，防止后续拼入 SQL 查询时发生注入。
+if ! [[ "$DB_DATABASE" =~ ^[a-zA-Z0-9_]+$ ]]; then
+  log "错误：DB_DATABASE 必须仅包含字母、数字和下划线（^[a-zA-Z0-9_]+$）。请检查 deploy/docker/.env。"
+  exit 1
+fi
 
 # 密码为空时不要传 -p（否则 mysql 客户端会交互式等待输入导致卡死）
 DB_AUTH=()
@@ -258,7 +272,7 @@ chown -R www-data:www-data storage bootstrap/cache public/uploads
 # ---------------------------------------------------------------------------
 if [ "${TABLE_COUNT:-0}" = "0" ]; then
   log "空库，执行 install_db.py 全量初始化（首次运行会创建默认管理员 cerbo）..."
-  INSTALL_ADMIN_PASSWORD="$(grep '^INSTALL_ADMIN_PASSWORD=' .env | cut -d'"' -f2)" \
+  INSTALL_ADMIN_PASSWORD="$(printenv INSTALL_ADMIN_PASSWORD || true)" \
     python3 scripts/install_db.py
 else
   log "检测到已有数据（${TABLE_COUNT} 张表），执行增量迁移..."

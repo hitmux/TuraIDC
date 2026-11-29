@@ -157,7 +157,7 @@ class V2ClientRenewAgentDiscountTest extends TestCase
                 'setup_fee' => '0.00',
                 'total_amount' => '99.00',
             ],
-            'status' => OrderStatus::PENDING,
+            'status' => OrderStatus::PAID,
         ]);
 
         $service = app(ProvisionService::class)->processPaidOrder($order);

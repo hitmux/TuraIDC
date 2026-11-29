@@ -32,6 +32,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 use TuraIDC\Plugins\Captcha\Geetest\GeetestPlugin;
 use TuraIDC\Plugins\Captcha\Geetest\Lib\GeetestCaptchaService;
@@ -313,8 +315,11 @@ class PluginRuntimeRegistryIntegrationTest extends TestCase
         $this->assertStringNotContainsString('CURLOPT_CAINFO', $source);
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_baidu_face_h5_flow_initializes_link_and_queries_success_status(): void
     {
+        require_once __DIR__.'/../Fakes/OutboundEndpointDns.php';
         $this->ensurePluginTables();
         $this->activatePlugin('verification', 'baidu_face', [
             'api_key' => 'baidu-api-key',
@@ -390,8 +395,11 @@ class PluginRuntimeRegistryIntegrationTest extends TestCase
             && $request['verify_token'] === 'BAIDU-VERIFY-TOKEN');
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_baidu_face_query_status_maps_not_ready_result_to_pending(): void
     {
+        require_once __DIR__.'/../Fakes/OutboundEndpointDns.php';
         $this->ensurePluginTables();
         $this->activatePlugin('verification', 'baidu_face', [
             'api_key' => 'baidu-api-key',
@@ -524,8 +532,11 @@ class PluginRuntimeRegistryIntegrationTest extends TestCase
         $this->assertSame('captcha-id', $service->getCaptchaId());
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_vaptcha_captcha_plugin_drives_auth_captcha_service(): void
     {
+        require_once __DIR__.'/../Fakes/OutboundEndpointDns.php';
         $this->ensurePluginTables();
         $this->activatePlugin('captcha', 'vaptcha', [
             'vid' => 'vaptcha-vid',

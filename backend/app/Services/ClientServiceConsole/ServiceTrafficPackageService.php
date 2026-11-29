@@ -25,7 +25,9 @@ use App\Services\System\SettingService;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\OrderInvoiceNoGenerator;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -422,11 +424,34 @@ class ServiceTrafficPackageService
 
     public function processPaidTrafficPackageOrder(Order $order): ?Service
     {
+        try {
+            return Cache::lock("lock:traffic-package:order:{$order->id}", 300)
+                ->block(3, fn () => $this->processPaidTrafficPackageOrderLocked($order));
+        } catch (LockTimeoutException) {
+            Log::warning('[流量包购买] 同一订单正被其他进程处理，交给队列重试', [
+                'order_id' => (int) $order->id,
+                'order_no' => (string) ($order->order_no ?? ''),
+            ]);
+
+            throw new BusinessException('该订单的流量包购买正在其他进程执行，稍后重试');
+        }
+    }
+
+    private function processPaidTrafficPackageOrderLocked(Order $order): ?Service
+    {
+        // 锁内刷新订单最新状态，确保并发任务在等锁后能看到已完成的幂等边界。
+        if ($order->exists && (int) $order->getKey() > 0) {
+            $order->refresh();
+        }
         $order->loadMissing(['service.product.supplier', 'product.supplier']);
         $service = $order->service;
 
         if (! $service instanceof Service) {
             return null;
+        }
+
+        if ($service->exists && (int) $service->getKey() > 0) {
+            $service->refresh();
         }
 
         if ($this->isTrafficPackageOrderAlreadyCompleted($order, $service)) {
@@ -593,7 +618,10 @@ class ServiceTrafficPackageService
                 'exception' => $exception::class,
             ]);
 
-            return $service->fresh(['product.supplier', 'order']) ?? $service;
+            // 上游流量包购买失败必须上抛受控异常，避免调用方误判为履约成功并发送已完成通知。
+            throw $exception instanceof BusinessException
+                ? $exception
+                : new BusinessException($message, 50000);
         }
     }
 

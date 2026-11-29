@@ -1,3 +1,4 @@
+import { resolveSafeInternalPath } from "@turaidc/shared/runtime";
 import { useAppStore } from "@/stores/app";
 import { applyRouteMeta } from "@/utils/pageMeta";
 import { ensureClientSession } from "@/app/runtime/session";
@@ -57,10 +58,11 @@ export function registerClientGuards(router) {
       return;
     }
 
-    const targetPath =
-      typeof to?.fullPath === "string"
-        ? to.fullPath
-        : `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    const fallbackPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    const targetPath = resolveSafeInternalPath(
+      typeof to?.fullPath === "string" ? to.fullPath : fallbackPath,
+      "/",
+    );
 
     if (
       window.sessionStorage.getItem(DYNAMIC_IMPORT_RELOAD_KEY) === targetPath

@@ -278,6 +278,10 @@ trait HandlesOrderCalculation
                 continue;
             }
 
+            if ((int) ($sub['hidden'] ?? 0) === 1 || (bool) ($sub['hidden'] ?? false) === true) {
+                continue;
+            }
+
             if ((int) ($sub['id'] ?? 0) !== (int) $candidate) {
                 continue;
             }
@@ -1023,29 +1027,23 @@ trait HandlesOrderCalculation
 
     private function findSelectedOptionPrice(array $item, string $selected, string $billingCycle): float
     {
-        foreach ((array) ($item['sub'] ?? []) as $sub) {
-            if ((int) ($sub['hidden'] ?? 0) === 1) {
-                continue;
+        $matchedSub = $this->matchVisibleSubOption($item, trim($selected));
+        if ($matchedSub === null) {
+            if ($this->hasDefinedSubOptions($item)) {
+                throw $this->invalidSelectOption($item, $this->parseField($item));
             }
 
-            $subId = (string) ($sub['id'] ?? '');
-            $subValue = (string) ($sub['option_name_first'] ?? $sub['option_name'] ?? $subId);
-
-            if ($selected !== $subId && $selected !== $subValue) {
-                continue;
-            }
-
-            $pricing = $this->normalizePricing($sub['pricing'] ?? []);
-            $amount = $this->resolvePricingAmount($pricing, $billingCycle);
-
-            if ($amount > 0) {
-                return $amount;
-            }
-
-            return round((float) ($pricing[$billingCycle.'_fee'] ?? 0), 2);
+            return 0;
         }
 
-        return 0;
+        $pricing = $this->normalizePricing($matchedSub['pricing'] ?? []);
+        $amount = $this->resolvePricingAmount($pricing, $billingCycle);
+
+        if ($amount > 0) {
+            return $amount;
+        }
+
+        return round((float) ($pricing[$billingCycle.'_fee'] ?? 0), 2);
     }
 
     private function parseField(array $item): string
@@ -1144,7 +1142,79 @@ trait HandlesOrderCalculation
             return null;
         }
 
+        if ($this->hasDefinedSubOptions($item)) {
+            $matchedSub = $this->matchVisibleSubOption($item, $text);
+            if ($matchedSub === null) {
+                throw $this->invalidSelectOption($item, $field);
+            }
+
+            $canonical = trim((string) ($matchedSub['option_name_first'] ?? $matchedSub['value'] ?? ''));
+            if ($canonical === '') {
+                $canonical = trim((string) ($matchedSub['option_name'] ?? ''));
+            }
+            if ($canonical === '') {
+                $canonical = trim((string) ($matchedSub['id'] ?? ''));
+            }
+
+            return Str::limit($canonical !== '' ? $canonical : $text, 100, '');
+        }
+
         return Str::limit($text, 100, '');
+    }
+
+    private function hasDefinedSubOptions(array $item): bool
+    {
+        foreach ((array) ($item['sub'] ?? []) as $sub) {
+            if (is_array($sub)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 在可见子项白名单中严格匹配选择值（排除 hidden 子项）。
+     *
+     * @return array<string, mixed>|null
+     */
+    private function matchVisibleSubOption(array $item, string $selected): ?array
+    {
+        $candidate = trim($selected);
+        if ($candidate === '') {
+            return null;
+        }
+
+        foreach ((array) ($item['sub'] ?? []) as $sub) {
+            if (! is_array($sub)) {
+                continue;
+            }
+
+            if ((int) ($sub['hidden'] ?? 0) === 1 || (bool) ($sub['hidden'] ?? false) === true) {
+                continue;
+            }
+
+            $subId = trim((string) ($sub['id'] ?? ''));
+            if ($subId !== '' && $candidate === $subId) {
+                return $sub;
+            }
+
+            foreach (['value', 'option_name_first', 'option_name', 'version', 'label'] as $key) {
+                $optionValue = trim((string) ($sub[$key] ?? ''));
+                if ($optionValue !== '' && $candidate === $optionValue) {
+                    return $sub;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function invalidSelectOption(array $item, string $field): BusinessException
+    {
+        $label = trim((string) ($item['name'] ?? $field));
+
+        return new BusinessException($label !== '' ? "配置项「{$label}」选项无效" : '配置项选项无效', 42200);
     }
 
     private function rangeOptionOutOfBounds(array $item, string $field): BusinessException

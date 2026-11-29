@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Certification\AlipayCertify\Logic;
 
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -308,12 +309,16 @@ class AlipayCertifyClient
         $params['biz_content'] = $this->encodeBizContent($bizContent);
         $params['sign'] = $this->sign($params);
 
+        $url = $this->gateway().'?charset='.self::CHARSET;
+        $outboundOptions = OutboundEndpointPolicy::httpOptions($url);
+
         try {
             // charset 同时放进查询串：支付宝网关否则按 GBK 解码 POST body，含中文时验签必然不一致
             $response = Http::asForm()
+                ->withOptions($outboundOptions)
                 ->timeout($this->requestTimeout())
                 ->connectTimeout(10)
-                ->post($this->gateway().'?charset='.self::CHARSET, $params);
+                ->post($url, $params);
         } catch (ConnectionException $exception) {
             Log::warning('[支付宝实名] 网关请求失败', [
                 'method' => $method,

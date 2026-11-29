@@ -45,6 +45,7 @@ class CouponService
      */
     private const COUPON_BLOCKING_INVOICE_STATUSES = [
         InvoiceStatus::UNPAID,
+        InvoiceStatus::OVERDUE,
         InvoiceStatus::PAID,
     ];
 
@@ -701,6 +702,10 @@ class CouponService
             return null;
         }
 
+        // 先锁用户行再锁持有券，串行化同一用户的 first_order_only / per_user_limit 并发校验，
+        // 锁顺序与 CheckoutService::create 保持一致（User -> UserCoupon），避免死锁。
+        User::query()->lockForUpdate()->find($userId);
+
         $userCoupon = UserCoupon::query()
             ->with('coupon')
             ->where('user_id', $userId)
@@ -726,13 +731,13 @@ class CouponService
             new BusinessException('优惠券已使用')
         );
 
-        // 防双花事前拦截：同券已有一张待支付账单（含预留已过期场景）时拒绝再占用，
+        // 防双花事前拦截：同券已有一张待支付或逾期账单（含预留已过期场景）时拒绝再占用，
         // 否则会建立并存可支付账单，两张都支付即同一张券双重抵扣
         throw_if(
             Invoice::query()
                 ->where('user_id', $userId)
                 ->where('user_coupon_id', $resolvedUserCouponId)
-                ->where('status', InvoiceStatus::UNPAID)
+                ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
                 ->exists(),
             new BusinessException('该优惠券已有待支付账单，请先完成支付或取消后再使用')
         );
@@ -1862,9 +1867,12 @@ class CouponService
         $existingUserIds = $existing->keys()->map(fn ($id) => (int) $id)->all();
         $toCreate = array_values(array_diff($userIds, $existingUserIds));
         $toDelete = $replace ? array_values(array_diff($existingUserIds, $userIds)) : [];
+        // 仅允许重新激活已作废且从未核销的发放记录；绝不把已使用的券重置回 OWNED。
         $toReactivate = $existing
             ->filter(fn (UserCoupon $userCoupon, int|string $userId) => in_array((int) $userId, $userIds, true))
-            ->filter(fn (UserCoupon $userCoupon) => (int) ($userCoupon->status ?? 0) !== UserCouponStatus::OWNED);
+            ->filter(fn (UserCoupon $userCoupon) => (int) ($userCoupon->status ?? 0) === UserCouponStatus::REVOKED
+                && $userCoupon->last_used_at === null
+                && $userCoupon->used_at === null);
 
         if ($coupon->total_usage_limit) {
             $receivedCount = UserCoupon::query()->where('coupon_id', $coupon->id)->count();

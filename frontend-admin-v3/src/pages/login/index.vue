@@ -69,6 +69,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
 import type { FormInstanceFunctions, FormRule } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onMounted, ref } from 'vue';
@@ -193,14 +194,11 @@ async function handleLogin() {
     });
     persistRememberedAccount(formData.value.account);
     MessagePlugin.success(t('login.loginSuccess'));
+    const fallbackHome = resolveAdminHomePath(userStore.userInfo?.permissions ?? []);
     const redirect = router.currentRoute.value.query.redirect;
-    if (redirect) {
-      router.push(decodeURIComponent(redirect as string));
-    } else {
-      // 无 redirect 时落当前角色可访问的首页：仅持非视图权限的角色（如只有 ticket.manage）
-      // 不应落到无权限的 /admin/dashboard，否则守卫会反复重定向导致页面卡死。
-      router.push(resolveAdminHomePath(userStore.userInfo?.permissions ?? []));
-    }
+    // 无 redirect 或非法外链时落当前角色可访问的首页：仅持非视图权限的角色（如只有 ticket.manage）
+    // 不应落到无权限的 /admin/dashboard，否则守卫会反复重定向导致页面卡死。
+    router.push(resolveSafeInternalPath(redirect, fallbackHome));
   } catch (error) {
     // verify() 的 inline 分支已通过 onPrompt 提示"请先完成人机验证"，这里不再重复弹窗
     const handled = (error as { __handled?: boolean } | null)?.__handled === true;

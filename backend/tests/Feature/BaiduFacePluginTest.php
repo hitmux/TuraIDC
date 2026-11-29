@@ -14,15 +14,20 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Tests\TestCase;
 use TuraIDC\Plugins\Certification\BaiduFace\Logic\BaiduFace;
 use TuraIDC\Plugins\Certification\BaiduFace\Logic\BaiduFaceClient;
 
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 class BaiduFacePluginTest extends TestCase
 {
     protected function setUp(): void
     {
         parent::setUp();
+        require_once __DIR__.'/../Fakes/OutboundEndpointDns.php';
         $this->cleanPluginTables();
         // 插件类走 PluginFileLoader 的 require_once 加载，不在 PSR-4 autoload 内，
         // 直接 new 之前必须先确保文件已载入。

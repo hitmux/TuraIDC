@@ -14,6 +14,7 @@ use App\Services\Integrations\Plugins\Adapters\PluginSmsDriver;
 use App\Services\Integrations\Plugins\Adapters\PluginUpstreamDriver;
 use App\Services\Integrations\Plugins\Adapters\PluginVerificationDriver;
 use App\Services\Mail\Contracts\MailDriver;
+use App\Services\Mail\MailDeliveryException;
 use App\Services\Sms\Contracts\SmsDriver;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Services\Verification\Contracts\VerificationDriver;
@@ -150,6 +151,19 @@ class PluginRuntimeRegistry
                 'domain' => $manifest->domain,
                 'slug' => $manifest->slug,
                 'action' => $resolvedAction,
+                'message' => $exception->getMessage(),
+            ]);
+
+            throw $exception;
+        } catch (MailDeliveryException $exception) {
+            // 保留邮件投递异常的永久/可重试分类，供队列任务与通知层按真实分类决定是否重试。
+            $this->recordRuntimeLog($plugin, $manifest, $resolvedAction, $payload, $context, null, 'failed', $startedAt, $traceId, $exception);
+            Log::warning('[plugins] mail delivery exception', [
+                'domain' => $manifest->domain,
+                'slug' => $manifest->slug,
+                'action' => $resolvedAction,
+                'failure_reason' => $exception->failureReason,
+                'retryable' => $exception->isRetryable(),
                 'message' => $exception->getMessage(),
             ]);
 

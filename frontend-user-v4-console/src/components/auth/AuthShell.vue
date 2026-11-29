@@ -71,6 +71,7 @@
   </main>
 </template>
 <script setup lang="ts">
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { ChevronLeftIcon } from 'tdesign-icons-vue-next';
 import { computed, onMounted, ref, watch } from 'vue';
 import type { RouteLocationRaw } from 'vue-router';
@@ -111,7 +112,9 @@ function handleLogoError() {
   logoLoadFailed.value = true;
 }
 
-const authBrandHref = computed(() => siteBranding.frontendUrl || '/client/login');
+const authBrandHref = computed(
+  () => sanitizeHttpUrl(siteBranding.frontendUrl, { allowRelative: true }) || '/client/login',
+);
 
 function handleBack() {
   if (window.history.length > 1) {

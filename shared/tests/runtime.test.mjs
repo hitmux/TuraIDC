@@ -298,6 +298,59 @@ const legacyActivity = createSessionDriver({
 assert.equal(await legacyActivity.ensureSession(), true);
 assert.equal(storage.get('legacy_active'), String(previousActivity));
 
+// BUG-H1: 未登录用户的陈旧 lastActiveKey 不得触发会话过期锁死，acceptSession(!authenticated) 应清理陈旧时间戳。
+storage.set("stale_guest_active", String(Date.now() - 60000));
+cookies.set("stale_guest_active", String(Date.now() - 60000));
+let staleGuestCalls = 0;
+const staleGuest = createSessionDriver({
+  tokenKey: "stale_guest_token",
+  lastActiveKey: "stale_guest_active",
+  apiBaseURL: "/api",
+  role: "client",
+  idleTimeoutMs: 1000,
+  fetchImpl: async () => {
+    staleGuestCalls += 1;
+    return Response.json({
+      code: 0,
+      data: { authenticated: false, csrf_token: null },
+    });
+  },
+});
+assert.equal(await staleGuest.ensureSession(), false);
+assert.equal(storage.has("stale_guest_active"), false);
+assert.equal(cookies.has("stale_guest_active"), false);
+assert.equal(staleGuest.isSessionExpired(), false);
+// 已就绪且未认证时，再次 ensureSession 不应因陈旧时间戳反复打接口
+assert.equal(await staleGuest.ensureSession(), false);
+assert.equal(staleGuestCalls, 1);
+// 未认证用户发起登录 POST 时，requestHeaders 必须放行而不能抛「登录会话已过期」
+assert.deepEqual(await staleGuest.requestHeaders("POST"), {
+  "X-Browser-Session": "v1",
+});
+
+// 直接调用 acceptSession({ authenticated: false }) 也必须清掉陈旧时间戳
+storage.set("stale_guest_active", String(Date.now() - 60000));
+staleGuest.acceptSession({ authenticated: false, csrf_token: null });
+assert.equal(storage.has("stale_guest_active"), false);
+assert.equal(staleGuest.isSessionExpired(), false);
+
+// 即使 browser-session 网络失败，未认证状态下的陈旧时间戳也不应阻断后续登录请求头构造
+storage.set("offline_guest_active", String(Date.now() - 60000));
+const offlineGuest = createSessionDriver({
+  tokenKey: "offline_guest_token",
+  lastActiveKey: "offline_guest_active",
+  apiBaseURL: "/api",
+  role: "client",
+  idleTimeoutMs: 1000,
+  fetchImpl: async () => {
+    throw new Error("network down");
+  },
+});
+assert.equal(offlineGuest.isSessionExpired(), false);
+assert.deepEqual(await offlineGuest.requestHeaders("POST"), {
+  "X-Browser-Session": "v1",
+});
+
 delete global.window;
 delete global.document;
 console.log("shared runtime tests passed");

@@ -488,8 +488,11 @@ class ServiceDetailService
             'last_synced_at' => now()->format('Y-m-d H:i:s'),
         ]);
 
-        $resolvedStatus = $host !== []
+        $upstreamStatus = $host !== []
             ? $this->transformService->resolveServiceStatusFromUpstream((string) ($host['domainstatus'] ?? ''))
+            : (int) $service->status;
+        $resolvedStatus = $host !== []
+            ? $this->resolveConsoleSyncedServiceStatus($service, $upstreamStatus)
             : (int) $service->status;
 
         $persistedProvisionData = $this->bindingResolver->sanitizeServiceProvisionData($provisionData);
@@ -504,6 +507,24 @@ class ServiceDetailService
             'provision_data' => $persistedProvisionData,
         ])->save();
         $this->serviceBindingWriter()->syncServiceState($service, null, $provisionData);
+    }
+
+    /**
+     * 与 ServiceStatusSyncService::resolveSyncedServiceStatus 保持一致：
+     * 本地带有明确暂停原因（到期/管理暂停等）的实例，远端同步返回 ACTIVE/PENDING/SUSPENDED 时
+     * 不得覆盖本地 SUSPENDED 状态，防止用户借刷新详情解除暂停。
+     */
+    private function resolveConsoleSyncedServiceStatus(Service $service, int $upstreamStatus): int
+    {
+        $localReason = trim((string) ($service->suspended_reason ?? ''));
+
+        if ((int) $service->status === ServiceStatus::SUSPENDED
+            && $localReason !== ''
+            && in_array($upstreamStatus, [ServiceStatus::ACTIVE, ServiceStatus::PENDING, ServiceStatus::SUSPENDED], true)) {
+            return ServiceStatus::SUSPENDED;
+        }
+
+        return $upstreamStatus;
     }
 
     private function resolveConsoleSyncedSuspendedReason(Service $service, int $resolvedStatus): ?string
@@ -1051,6 +1072,14 @@ class ServiceDetailService
     public function canManageService(Service $service): bool
     {
         return $this->transformService->canManageService($service);
+    }
+
+    /**
+     * 代理：当前实例状态是否允许执行控制台变更操作（暂停/到期/已取消实例一律拦截）。
+     */
+    public function canExecuteConsoleActions(Service $service): bool
+    {
+        return $this->transformService->canExecuteConsoleActions($service);
     }
 
     /**

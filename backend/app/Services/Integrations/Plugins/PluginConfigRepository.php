@@ -282,6 +282,29 @@ class PluginConfigRepository
                 return;
             }
 
+            if (! $this->isClassInsidePluginDirectory($manifest, $class)) {
+                Log::warning('[plugins] config saved cache clear hook rejected: class outside plugin directory', [
+                    'domain' => $manifest->domain,
+                    'slug' => $manifest->slug,
+                    'class' => $class,
+                    'method' => $method,
+                ]);
+
+                return;
+            }
+
+            $reflectionMethod = new \ReflectionMethod($class, $method);
+            if (! $reflectionMethod->isPublic() || ! $reflectionMethod->isStatic()) {
+                Log::warning('[plugins] config saved cache clear hook rejected: method must be public static', [
+                    'domain' => $manifest->domain,
+                    'slug' => $manifest->slug,
+                    'class' => $class,
+                    'method' => $method,
+                ]);
+
+                return;
+            }
+
             $class::$method($previousResolvedConfig);
             $class::$method($currentResolvedConfig);
         } catch (\Throwable $exception) {
@@ -293,6 +316,29 @@ class PluginConfigRepository
                 'message' => $exception->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * 校验插件回调类定义文件位于该插件目录内，防止清单指向核心类或外部类造成越界调用。
+     */
+    private function isClassInsidePluginDirectory(PluginManifest $manifest, string $class): bool
+    {
+        $reflection = new \ReflectionClass($class);
+        $classFile = $reflection->getFileName();
+        $baseRealPath = realpath($manifest->basePath);
+        if ($classFile === false || trim($classFile) === '' || $baseRealPath === false) {
+            return false;
+        }
+
+        $fileRealPath = realpath($classFile);
+        if ($fileRealPath === false) {
+            return false;
+        }
+
+        $normalizedBase = rtrim(str_replace('\\', '/', $baseRealPath), '/');
+        $normalizedFile = rtrim(str_replace('\\', '/', $fileRealPath), '/');
+
+        return $normalizedBase !== '' && str_starts_with($normalizedFile, $normalizedBase.'/');
     }
 
     /**

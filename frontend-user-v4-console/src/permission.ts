@@ -1,5 +1,6 @@
 import 'nprogress/nprogress.css';
 
+import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
 import NProgress from 'nprogress';
 import { MessagePlugin } from 'tdesign-vue-next';
 
@@ -17,17 +18,7 @@ let fetchingUser = false;
 NProgress.configure({ showSpinner: false });
 
 function resolveRedirectPath(raw: unknown, fallback = '/client/dashboard') {
-  const redirect = typeof raw === 'string' ? redirectURIComponentSafe(raw) : '';
-  // 拒绝 // 开头的协议相对形态（//evil.com 会被浏览器按外站解析）
-  return redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : fallback;
-}
-
-function redirectURIComponentSafe(value: string) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
+  return resolveSafeInternalPath(raw, fallback);
 }
 
 function resolvePageTitle(raw: unknown) {
@@ -124,10 +115,11 @@ router.onError((error, to) => {
     return;
   }
 
-  const targetPath =
-    typeof to?.fullPath === 'string'
-      ? to.fullPath
-      : `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const fallbackPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const targetPath = resolveSafeInternalPath(
+    typeof to?.fullPath === 'string' ? to.fullPath : fallbackPath,
+    '/client/dashboard',
+  );
 
   if (window.sessionStorage.getItem(DYNAMIC_IMPORT_RELOAD_KEY) === targetPath) {
     window.sessionStorage.removeItem(DYNAMIC_IMPORT_RELOAD_KEY);

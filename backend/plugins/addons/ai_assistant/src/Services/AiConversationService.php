@@ -106,12 +106,19 @@ final class AiConversationService
             'completion_tokens' => $usage->completionTokens,
         ]);
 
-        $conversation->message_count = (int) $conversation->message_count + 1;
-        $conversation->last_message_at = now();
+        $now = now();
+        $extra = [
+            'last_message_at' => $now,
+            'updated_at' => $now,
+        ];
         if (trim((string) $conversation->title) === '' && $role === AiMessage::ROLE_USER) {
-            $conversation->title = mb_substr(trim($content), 0, 60);
+            $extra['title'] = mb_substr(trim($content), 0, 60);
         }
-        $conversation->save();
+
+        AiConversation::query()
+            ->whereKey($conversation->getKey())
+            ->increment('message_count', 1, $extra);
+        $conversation->refresh();
 
         return $message;
     }
@@ -149,11 +156,22 @@ final class AiConversationService
 
     public function recordUsage(AiConversation $conversation, AiUsage $usage, int $costCents): void
     {
-        $conversation->prompt_tokens = (int) $conversation->prompt_tokens + $usage->promptTokens;
-        $conversation->completion_tokens = (int) $conversation->completion_tokens + $usage->completionTokens;
-        $conversation->cost_cents = (int) $conversation->cost_cents + $costCents;
-        $conversation->last_message_at = now();
-        $conversation->save();
+        $promptTokens = max($usage->promptTokens, 0);
+        $completionTokens = max($usage->completionTokens, 0);
+        $cost = max($costCents, 0);
+        $now = now();
+
+        AiConversation::query()
+            ->whereKey($conversation->getKey())
+            ->incrementEach([
+                'prompt_tokens' => $promptTokens,
+                'completion_tokens' => $completionTokens,
+                'cost_cents' => $cost,
+            ], [
+                'last_message_at' => $now,
+                'updated_at' => $now,
+            ]);
+        $conversation->refresh();
     }
 
     /**

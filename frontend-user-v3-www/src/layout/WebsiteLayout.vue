@@ -969,8 +969,8 @@
               <li v-for="item in supportContacts" :key="item.key">
                 <span class="footer-contact__label">{{ item.label }}</span>
                 <a
-                  v-if="item.key === 'qq-group' && appStore.supportGroupLink"
-                  :href="appStore.supportGroupLink"
+                  v-if="item.key === 'qq-group' && safeSupportGroupLink"
+                  :href="safeSupportGroupLink"
                   class="footer-contact__value footer-contact__link"
                   target="_blank"
                   rel="noopener noreferrer"
@@ -1098,6 +1098,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
+import { sanitizeHttpUrl } from "@turaidc/shared/runtime";
 import { ElIcon } from "element-plus/es/components/icon/index.mjs";
 import {
   ArrowDown,
@@ -1530,6 +1531,9 @@ const supportContacts = computed(() =>
     serviceEmail: appStore.serviceEmail,
     serviceHours: appStore.serviceHours,
   }),
+);
+const safeSupportGroupLink = computed(() =>
+  sanitizeHttpUrl(appStore.supportGroupLink),
 );
 
 function consoleUrl(path) {

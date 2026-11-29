@@ -143,6 +143,7 @@
 </template>
 <script setup lang="ts">
 import DataState from '@shared/user-v3/components/DataState.vue';
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { JumpIcon } from 'tdesign-icons-vue-next';
 import { computed, ref } from 'vue';
 
@@ -156,7 +157,7 @@ import { splitPanelSpecs } from './panelSpecs';
 const { detail, detailLoading, serviceId, copyText } = useServiceConsoleContext();
 
 const panel = computed(() => detail.value.panel || {});
-const panelUrl = computed(() => String(panel.value.panel_url || '').trim());
+const panelUrl = computed(() => sanitizeHttpUrl(panel.value.panel_url));
 const panelUsername = computed(() => String(panel.value.panel_username || '').trim());
 const panelPassword = computed(() => String(panel.value.panel_password || '').trim());
 const panelVisible = computed(() => Boolean(panelUrl.value || panelUsername.value || panelPassword.value));

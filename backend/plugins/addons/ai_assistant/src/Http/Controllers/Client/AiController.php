@@ -276,15 +276,20 @@ class AiController extends Controller
         /** @var User $user */
         $user = $request->user();
         $invocation = $this->findInvocation($user, $action);
+
+        $conversation = $invocation->conversation;
+        if (! $conversation instanceof AiConversation || (int) $conversation->status !== AiConversation::STATUS_ACTIVE) {
+            throw new BusinessException('对话不存在或已删除，无法执行该操作', 40400, 404);
+        }
+
+        $this->assertEnabled((string) ($conversation->channel ?: 'console'));
         $result = $this->executor->confirm($invocation, (string) $request->validated()['confirm_token']);
 
-        if ($invocation->conversation instanceof AiConversation) {
-            $this->conversations->appendMessage(
-                $invocation->conversation,
-                AiMessage::ROLE_SYSTEM,
-                '【操作结果】'.(string) $result['summary'],
-            );
-        }
+        $this->conversations->appendMessage(
+            $conversation,
+            AiMessage::ROLE_SYSTEM,
+            '【操作结果】'.(string) $result['summary'],
+        );
 
         return $this->success([
             'action_id' => (int) $invocation->id,

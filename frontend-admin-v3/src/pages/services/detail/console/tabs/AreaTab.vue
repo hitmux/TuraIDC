@@ -53,6 +53,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { JumpIcon, RefreshIcon } from 'tdesign-icons-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
@@ -88,7 +89,7 @@ const frameRef = ref<HTMLIFrameElement | null>(null);
  * 后端 PanelAccessExtractor 从上游自定义区域解析而来，
  * 这里的 iframe 之外再给一个父页面级入口，规避 iframe 内 window.open 被拦。
  */
-const panelEntryUrl = computed(() => String(detail.value?.panel?.panel_url || '').trim());
+const panelEntryUrl = computed(() => sanitizeHttpUrl(detail.value?.panel?.panel_url));
 
 function openPanelEntry() {
   if (panelEntryUrl.value) {
@@ -182,7 +183,7 @@ function handleFrameLoaded() {
 }
 
 function openInNewWindow() {
-  const url = frameSrc.value;
+  const url = sanitizeHttpUrl(frameSrc.value, { allowRelative: true });
   if (url) {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
@@ -214,14 +215,8 @@ function handleBridgeMessage(event: MessageEvent) {
   const data = event.data as { type?: string; id?: string; url?: string } | null;
   if (!data || data.type !== POPUP_BRIDGE_EVENT || !data.url) return;
 
-  let href = '';
-  try {
-    const parsed = new URL(String(data.url));
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
-    href = parsed.href;
-  } catch {
-    return;
-  }
+  const href = sanitizeHttpUrl(data.url);
+  if (!href) return;
 
   window.open(href, '_blank', 'noopener,noreferrer');
 
