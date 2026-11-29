@@ -569,6 +569,34 @@ class AiAssistantTest extends TestCase
             ->assertJsonPath('code', 42900);
     }
 
+    public function test_interrupted_provider_usage_is_recorded_without_releasing_message_reservation(): void
+    {
+        $conversation = AiConversation::query()->create([
+            'user_id' => $this->user->id,
+            'channel' => 'console',
+            'permission_mode' => AiConversation::MODE_CONFIRM,
+            'status' => AiConversation::STATUS_ACTIVE,
+        ]);
+        $this->fake->pushText('不会返回给客户端', 123, 45)->interruptAfterUsage();
+
+        $caught = false;
+        try {
+            app(AiChatService::class)->run($this->user, $conversation, '触发中断');
+        } catch (\\RuntimeException $exception) {
+            $caught = true;
+            $this->assertSame('simulated provider stream interruption', $exception->getMessage());
+        }
+
+        $this->assertTrue($caught);
+        $usage = AiUsageDaily::query()
+            ->where('user_id', $this->user->id)
+            ->where('day', now()->toDateString())
+            ->firstOrFail();
+        $this->assertSame(1, (int) $usage->messages);
+        $this->assertSame(123, (int) $usage->prompt_tokens);
+        $this->assertSame(45, (int) $usage->completion_tokens);
+    }
+
     /**
      * 保留期清理必须由插件清单声明，而不是被核心 `routes/console.php` schedule。
      *
