@@ -99,30 +99,21 @@ class V2InvoiceApiTest extends TestCase
             'trace_id' => 'trace-balance-refund-'.$suffix,
         ]);
 
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::INVOICE_LIST]));
-        $response = $this->getJson('/api/v2/admin/invoices?'.http_build_query([
-            'keyword' => $invoice->invoice_no,
-            'page' => 1,
-            'page_size' => 10,
-        ]));
-
-        $response
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_DETAIL]));
+        $url = '/api/v2/admin/users/'.$user->id.'/invoices/'.$invoice->id;
+        $response = $this->getJson($url)
             ->assertOk()
-            ->assertJsonPath('data.list.0.id', $invoice->id)
-            ->assertJsonPath('data.list.0.payment_summary.gateway', PaymentGatewayCode::BALANCE)
-            ->assertJsonPath('data.list.0.payment_summary.amount', '30.00')
-            ->assertJsonPath('data.list.0.refund_actions.can_balance', true)
-            ->assertJsonPath('data.list.0.refund_actions.can_original', true);
+            ->assertJsonPath('data.invoice.id', $invoice->id)
+            ->assertJsonPath('data.invoice.payment_summary.gateway', PaymentGatewayCode::BALANCE)
+            ->assertJsonPath('data.invoice.payment_summary.amount', '30.00')
+            ->assertJsonPath('data.invoice.refund_actions.can_balance', true)
+            ->assertJsonPath('data.invoice.refund_actions.can_original', true);
 
         $invoice->forceFill(['status' => InvoiceStatus::PARTIALLY_REFUNDED])->save();
-        $this->getJson('/api/v2/admin/invoices?'.http_build_query([
-            'keyword' => $invoice->invoice_no,
-            'page' => 1,
-            'page_size' => 10,
-        ]))
+        $this->getJson($url)
             ->assertOk()
-            ->assertJsonPath('data.list.0.status', InvoiceStatus::PARTIALLY_REFUNDED)
-            ->assertJsonPath('data.list.0.refund_actions.can_balance', true);
+            ->assertJsonPath('data.invoice.status', InvoiceStatus::PARTIALLY_REFUNDED)
+            ->assertJsonPath('data.invoice.refund_actions.can_balance', true);
     }
 
     public function test_admin_invoice_detail_is_modular_and_safely_projected(): void
