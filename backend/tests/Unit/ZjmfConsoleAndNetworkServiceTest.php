@@ -9,6 +9,7 @@ use App\Models\Supplier;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
+use App\Support\OutboundEndpointPolicy;
 use Mockery;
 use Tests\TestCase;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfAuthManager;
@@ -791,5 +792,31 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
         $supplier->setAttribute('provider_config', ['version_profile' => 'legacy_376']);
 
         return $supplier;
+    }
+
+    public function test_downstream_endpoint_policy_rejects_non_https_and_private_targets(): void
+    {
+        foreach (['http://198.51.100.10/callback', 'https://127.0.0.1/callback', 'https://169.254.169.254/latest/meta-data'] as $url) {
+            try {
+                OutboundEndpointPolicy::validate($url, httpsOnly: true);
+                $this->fail('Expected endpoint to be rejected: '.$url);
+            } catch (BusinessException) {
+                $this->assertTrue(true);
+            }
+        }
+    }
+
+    public function test_downstream_endpoint_policy_rejects_userinfo_and_accepts_public_ip(): void
+    {
+        try {
+            OutboundEndpointPolicy::validate('https://user:pass@8.8.8.8/callback', httpsOnly: true);
+            $this->fail('Expected userinfo endpoint to be rejected');
+        } catch (BusinessException) {
+            $this->assertTrue(true);
+        }
+
+        $target = OutboundEndpointPolicy::validate('https://8.8.8.8/callback', httpsOnly: true);
+        $this->assertSame('8.8.8.8', $target['host']);
+        $this->assertSame(['8.8.8.8'], $target['addresses']);
     }
 }

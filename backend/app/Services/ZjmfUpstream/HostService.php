@@ -19,6 +19,7 @@ use App\Models\ZjmfUpstreamBinding;
 use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServiceTransformService;
 use App\Services\Provisioning\ServiceRenewService;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 
@@ -397,9 +398,12 @@ class HostService
             return ['status' => 400, 'msg' => '下游回推地址不能为空'];
         }
 
-        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
-        if (! in_array($scheme, ['http', 'https'], true)) {
-            return ['status' => 400, 'msg' => '下游回推地址必须是 http(s) 地址'];
+        try {
+            // 下游地址随后会接收服务状态、凭据和操作回调，只允许经过统一
+            // 公网 HTTPS 校验的 endpoint，避免把管理面/云元数据地址持久化为推送目标。
+            OutboundEndpointPolicy::validate($url, httpsOnly: true);
+        } catch (\Throwable) {
+            return ['status' => 400, 'msg' => '下游回推地址必须是可访问的公网 HTTPS 地址'];
         }
 
         try {

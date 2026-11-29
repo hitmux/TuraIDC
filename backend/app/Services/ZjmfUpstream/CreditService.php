@@ -13,6 +13,7 @@ use App\Models\Service;
 use App\Models\User;
 use App\Models\ZjmfUpstreamBinding;
 use App\Services\Finance\PaymentService;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -251,6 +252,17 @@ class CreditService
     {
         $url = trim((string) ($data['downstream_url'] ?? ''));
         if ($url === '') {
+            return;
+        }
+
+        try {
+            OutboundEndpointPolicy::validate($url, httpsOnly: true);
+        } catch (\Throwable) {
+            Log::warning('[zjmf-upstream] 拒绝保存无效下游回推地址', [
+                'user_id' => (int) $invoice->user_id,
+                'invoice_id' => (int) $invoice->id,
+            ]);
+
             return;
         }
 
