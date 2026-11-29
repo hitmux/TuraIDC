@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
+use App\Models\AccountTransaction;
 use App\Models\AdminUser;
 use App\Models\Invoice;
 use App\Models\Order;
@@ -62,6 +64,55 @@ class V2InvoiceApiTest extends TestCase
         $this->assertSame($this->adminInvoiceListWhitelist(), array_keys($response->json('data.list.0')));
         $this->assertNoSensitiveKeys($response->json());
         $this->assertLessThan(100 * 1024, strlen((string) $response->getContent()));
+    }
+
+    public function test_admin_invoice_list_exposes_balance_paid_invoice_as_refundable(): void
+    {
+        $suffix = strtoupper(bin2hex(random_bytes(4)));
+        $user = User::query()->create([
+            'email' => 'balance-refund-'.$suffix.'@example.com',
+            'password' => 'Temp@123456',
+            'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+            'status' => 1,
+        ]);
+        $invoice = Invoice::query()->create([
+            'invoice_no' => 'BALREF'.$suffix,
+            'user_id' => (int) $user->id,
+            'type' => 'recharge',
+            'amount' => '30.00',
+            'paid_amount' => '30.00',
+            'status' => InvoiceStatus::PAID,
+            'paid_at' => now(),
+            'trace_id' => 'trace-balance-refund-'.$suffix,
+        ]);
+        AccountTransaction::query()->create([
+            'user_id' => (int) $user->id,
+            'account_type' => 'cash',
+            'event_type' => FinanceLedgerEventType::INVOICE_PAYMENT,
+            'change_amount' => '-30.00',
+            'balance_after' => '70.00',
+            'source_type' => 'invoice',
+            'source_id' => (int) $invoice->id,
+            'origin_type' => 'invoice',
+            'origin_id' => (int) $invoice->id,
+            'remark' => '支付账单 '.$invoice->invoice_no,
+            'trace_id' => 'trace-balance-refund-'.$suffix,
+        ]);
+
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::INVOICE_LIST]));
+        $response = $this->getJson('/api/v2/admin/invoices?'.http_build_query([
+            'keyword' => $invoice->invoice_no,
+            'page' => 1,
+            'page_size' => 10,
+        ]));
+
+        $response
+            ->assertOk()
+            ->assertJsonPath('data.list.0.id', $invoice->id)
+            ->assertJsonPath('data.list.0.payment_summary.gateway', PaymentGatewayCode::BALANCE)
+            ->assertJsonPath('data.list.0.payment_summary.amount', '30.00')
+            ->assertJsonPath('data.list.0.refund_actions.can_balance', true)
+            ->assertJsonPath('data.list.0.refund_actions.can_original', true);
     }
 
     public function test_admin_invoice_detail_is_modular_and_safely_projected(): void
