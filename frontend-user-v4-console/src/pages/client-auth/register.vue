@@ -154,6 +154,7 @@
   </auth-shell>
 </template>
 <script setup lang="ts">
+import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
 import { LockOnIcon } from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule, FormValidateMessage, SubmitContext } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
@@ -245,10 +246,7 @@ const loginLink = computed(() => ({
   query: authEntryQuery(route.query),
 }));
 
-const redirectPath = computed(() => {
-  const redirect = route.query.redirect;
-  return typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/client/dashboard';
-});
+const redirectPath = computed(() => resolveSafeInternalPath(route.query.redirect, '/client/dashboard'));
 
 /**
  * 条款链接：优先用站点配置的地址，没配就落到官网对应页面。

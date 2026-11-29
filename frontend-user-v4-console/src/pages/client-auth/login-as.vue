@@ -16,8 +16,8 @@
       <h3 class="login-as-result__title">{{ resultTitle }}</h3>
       <p class="login-as-result__desc">{{ resultSubtitle }}</p>
       <t-space>
-        <t-button v-if="status === 'error'" theme="primary" :loading="loading" @click="retryExchange">
-          {{ $t('auth.loginAsRetry') }}
+        <t-button v-if="status === 'error'" theme="primary" @click="returnToAdminDetail">
+          {{ $t('clientAuth.loginAs.retriggerFromAdmin') }}
         </t-button>
         <t-button v-if="status !== 'loading'" variant="outline" @click="router.push('/client/login')">
           {{ $t('auth.backToLogin') }}
@@ -27,6 +27,7 @@
   </auth-shell>
 </template>
 <script setup lang="ts">
+import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
 import { CheckCircleIcon, ErrorCircleIcon, LoadingIcon } from 'tdesign-icons-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
@@ -46,17 +47,15 @@ const route = useRoute();
 const router = useRouter();
 const userStore = useUserStore();
 const status = ref<'loading' | 'success' | 'error'>('loading');
-const loading = ref(false);
-const openerOrigin = resolveOpenerOrigin();
+const errorReason = ref('');
+const trustedAdminOrigins = resolveTrustedAdminOrigins();
+const openerTargetOrigins = resolveOpenerTargetOrigins(trustedAdminOrigins);
 const LOGIN_AS_READY_EVENT = 'turaidc:login-as-ready';
 const LOGIN_AS_CODE_EVENT = 'turaidc:login-as-code';
 const LOGIN_AS_MESSAGE_TIMEOUT_MS = 10000;
 let messageTimer: number | null = null;
 
-const redirectPath = computed(() => {
-  const redirect = route.query.redirect;
-  return typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/client/dashboard';
-});
+const redirectPath = computed(() => resolveSafeInternalPath(route.query.redirect, '/client/dashboard'));
 
 const resultTitle = computed(() => {
   if (status.value === 'success') return t('clientAuth.loginAs.success');
@@ -66,21 +65,59 @@ const resultTitle = computed(() => {
 
 const resultSubtitle = computed(() => {
   if (status.value === 'success') return t('clientAuth.loginAs.descriptionSuccess');
-  if (status.value === 'error') return t('clientAuth.loginAs.descriptionError');
+  if (status.value === 'error') return errorReason.value || t('clientAuth.loginAs.descriptionError');
   return t('clientAuth.loginAs.descriptionProcessing');
 });
 
-function resolveOpenerOrigin() {
-  const referrer = typeof document !== 'undefined' ? String(document.referrer || '').trim() : '';
-  if (!referrer) {
-    return '';
-  }
-
+function parseOrigin(raw: unknown): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
   try {
-    return new URL(referrer).origin;
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.origin;
   } catch {
     return '';
   }
+}
+
+/**
+ * 构建显式可信管理端来源白名单：仅允许当前同源与 VITE_ADMIN_SITE_URL 明确配置的管理端来源，
+ * 绝不盲信任意 document.referrer，防止第三方页面借 window.opener 注入代登录凭证。
+ */
+function resolveTrustedAdminOrigins(): Set<string> {
+  const origins = new Set<string>();
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    origins.add(window.location.origin);
+  }
+
+  const configured = String(import.meta.env.VITE_ADMIN_SITE_URL || '').trim();
+  if (configured) {
+    for (const entry of configured.split(',')) {
+      const origin = parseOrigin(entry);
+      if (origin) {
+        origins.add(origin);
+      }
+    }
+  }
+
+  return origins;
+}
+
+function resolveOpenerTargetOrigins(allowlist: Set<string>): string[] {
+  const referrer = typeof document !== 'undefined' ? String(document.referrer || '').trim() : '';
+  if (referrer) {
+    const referrerOrigin = parseOrigin(referrer);
+    if (!referrerOrigin || !allowlist.has(referrerOrigin)) {
+      return [];
+    }
+    return [referrerOrigin];
+  }
+
+  // 部分环境会剥离 Referer；仅向白名单内的显式来源定向派发就绪信号，绝不使用 '*'
+  return Array.from(allowlist);
 }
 
 function clearMessageTimer() {
@@ -93,12 +130,13 @@ function clearMessageTimer() {
 async function runExchange(code: string) {
   if (!code) {
     status.value = 'error';
-    MessagePlugin.error(t('clientAuth.loginAs.credentialMissing'));
+    errorReason.value = t('clientAuth.loginAs.credentialMissing');
+    MessagePlugin.error(errorReason.value);
     return;
   }
 
   status.value = 'loading';
-  loading.value = true;
+  errorReason.value = '';
   try {
     await userStore.exchangeLoginAsCode(code);
     status.value = 'success';
@@ -107,17 +145,17 @@ async function runExchange(code: string) {
   } catch (error: unknown) {
     const runtimeError = error as RuntimeHandledError;
     status.value = 'error';
+    errorReason.value = toUserMessage(runtimeError.message, t('clientAuth.loginAs.failed'));
     if (!runtimeError.__handled) {
-      MessagePlugin.error(toUserMessage(runtimeError.message, t('clientAuth.loginAs.failed')));
+      MessagePlugin.error(errorReason.value);
     }
-  } finally {
-    loading.value = false;
   }
 }
 
 function handleMissingMessage(reason = t('clientAuth.loginAs.missingDefault')) {
   clearMessageTimer();
   status.value = 'error';
+  errorReason.value = reason;
   MessagePlugin.error(reason);
 }
 
@@ -126,7 +164,7 @@ function handleLoginAsMessage(event: MessageEvent) {
     return;
   }
 
-  if (!openerOrigin || event.origin !== openerOrigin) {
+  if (!trustedAdminOrigins.has(event.origin) || !openerTargetOrigins.includes(event.origin)) {
     return;
   }
 
@@ -145,22 +183,46 @@ function handleLoginAsMessage(event: MessageEvent) {
 }
 
 function requestLoginAsCode() {
-  if (!window.opener || !openerOrigin) {
+  if (!window.opener) {
     handleMissingMessage();
     return;
   }
 
+  if (openerTargetOrigins.length === 0) {
+    handleMissingMessage(t('clientAuth.loginAs.untrustedOrigin'));
+    return;
+  }
+
   status.value = 'loading';
-  loading.value = false;
+  errorReason.value = '';
   clearMessageTimer();
   messageTimer = window.setTimeout(() => {
     handleMissingMessage(t('clientAuth.loginAs.missingTimeout'));
   }, LOGIN_AS_MESSAGE_TIMEOUT_MS);
-  window.opener.postMessage({ type: LOGIN_AS_READY_EVENT }, openerOrigin);
+
+  for (const origin of openerTargetOrigins) {
+    try {
+      window.opener.postMessage({ type: LOGIN_AS_READY_EVENT }, origin);
+    } catch {
+      // 忽略单个白名单来源的 postMessage 异常
+    }
+  }
 }
 
-function retryExchange() {
-  requestLoginAsCode();
+/**
+ * 管理端在首次握手结束后即移除监听并销毁一次性握手状态，原地重发就绪事件只会白等超时；
+ * 引导管理员关闭本页并回到管理端用户详情页重新发起代登录。
+ */
+function returnToAdminDetail() {
+  if (typeof window !== 'undefined' && window.opener && !window.opener.closed) {
+    try {
+      window.opener.focus();
+    } catch {
+      // 跨源窗口可能禁止 focus，忽略即可
+    }
+    window.close();
+  }
+  MessagePlugin.info(t('clientAuth.loginAs.retriggerHint'));
 }
 
 onMounted(() => {

@@ -139,9 +139,11 @@ function resolveAppendTarget(target: CaptchaAppendTarget): string | HTMLElement 
   return undefined;
 }
 
+const GEETEST_SCRIPT_TIMEOUT_MS = 15000;
+
 function loadGeeTestScript(src: string, cacheKey = '') {
   if (typeof window === 'undefined') {
-    throw new TypeError('浏览器环境不可用');
+    return Promise.reject(new TypeError('浏览器环境不可用'));
   }
 
   const scriptKey = cacheKey || src;
@@ -153,29 +155,72 @@ function loadGeeTestScript(src: string, cacheKey = '') {
     geetestScriptPromise = null;
   }
 
-  if (window.initGeetest4 && (!existing || existing.dataset.captchaKey === scriptKey)) {
+  if (typeof window.initGeetest4 === 'function' && (!existing || existing.dataset.captchaKey === scriptKey)) {
     return Promise.resolve(window.initGeetest4);
   }
 
   if (!geetestScriptPromise) {
-    geetestScriptPromise = new Promise((resolve, reject) => {
+    // 显式保留当前 promise 引用并在失败/超时时清缓存与移除失败节点，避免后续点击永久复用失败状态
+    const pendingPromise = new Promise<typeof window.initGeetest4>((resolve, reject) => {
       const current = document.querySelector<HTMLScriptElement>('script[data-geetest-script="gt4"]');
+      const script = current ?? document.createElement('script');
+      let settled = false;
+
+      const finish = (cb: () => void) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        cb();
+      };
+
+      const timeout = window.setTimeout(() => {
+        finish(() => {
+          script.remove();
+          reject(new Error('行为验证脚本加载超时，请重试'));
+        });
+      }, GEETEST_SCRIPT_TIMEOUT_MS);
+
+      const handleLoad = () => {
+        finish(() => {
+          if (typeof window.initGeetest4 !== 'function') {
+            reject(new Error('行为验证脚本初始化失败，请重试'));
+            return;
+          }
+          resolve(window.initGeetest4);
+        });
+      };
+
+      const handleError = () => {
+        finish(() => {
+          reject(new Error('GeeTest 脚本加载失败'));
+        });
+      };
+
       if (current) {
-        current.addEventListener('load', () => resolve(window.initGeetest4), { once: true });
-        current.addEventListener('error', () => reject(new Error('GeeTest 脚本加载失败')), { once: true });
+        current.addEventListener('load', handleLoad, { once: true });
+        current.addEventListener('error', handleError, { once: true });
         return;
       }
 
-      const script = document.createElement('script');
       script.src = appendScriptCacheKey(src, scriptKey);
       script.async = true;
       script.defer = true;
       script.dataset.geetestScript = 'gt4';
       script.dataset.captchaKey = scriptKey;
-      script.onload = () => resolve(window.initGeetest4);
-      script.onerror = () => reject(new Error('GeeTest 脚本加载失败'));
+      script.onload = handleLoad;
+      script.onerror = handleError;
       document.head.appendChild(script);
+    }).catch((error: unknown) => {
+      if (geetestScriptPromise === pendingPromise) {
+        geetestScriptPromise = null;
+      }
+      const failed = document.querySelector<HTMLScriptElement>('script[data-geetest-script="gt4"]');
+      failed?.remove();
+      window.initGeetest4 = undefined;
+      throw error;
     });
+
+    geetestScriptPromise = pendingPromise;
   }
 
   return geetestScriptPromise;

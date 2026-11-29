@@ -594,10 +594,28 @@ final class LegacyCloudOperations implements CloudOperations
             throw new CloudApiException('创建快照失败：类型只支持 snap 或 backup', null, CloudApiMode::Legacy);
         }
 
+        $detail = $this->client->request('GET', '/clouds/'.$hostId);
+        $ownedDisks = $this->disks($detail['disk'] ?? []);
+
         $diskId = (int) ($params['disk_id'] ?? 0);
-        if ($diskId <= 0) {
+        if ($diskId > 0) {
+            // 校验指定磁盘归属当前实例，防止跨实例借 /disks/{diskId}/snapshots 越权创建快照
+            $ownedDiskIds = array_values(array_filter(
+                array_map(static fn (array $disk): int => (int) ($disk['id'] ?? 0), $ownedDisks),
+                static fn (int $id): bool => $id > 0
+            ));
+
+            if (! in_array($diskId, $ownedDiskIds, true)) {
+                throw new CloudApiException('创建快照失败：指定磁盘不属于当前实例', null, CloudApiMode::Legacy);
+            }
+        } else {
             // 没指定磁盘就落到系统盘（契约 §3.8 的 `disks/{diskId}/snapshots` 是磁盘维度）
-            $diskId = $this->systemDiskId($hostId);
+            foreach ($ownedDisks as $disk) {
+                if (($disk['type'] ?? '') === 'system' && (int) ($disk['id'] ?? 0) > 0) {
+                    $diskId = (int) $disk['id'];
+                    break;
+                }
+            }
         }
 
         if ($diskId <= 0) {

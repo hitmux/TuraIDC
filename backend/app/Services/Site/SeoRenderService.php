@@ -314,7 +314,7 @@ class SeoRenderService
         );
 
         return [
-            'type' => $type === 'notice_detail' ? 'notice_detail' : 'help_detail',
+            'type' => $type === 'notices' ? 'notice_detail' : 'help_detail',
             'title' => $articleTitle,
             'description' => $excerpt,
             'keywords' => $articleTitle,
@@ -489,6 +489,8 @@ HTML;
         $siteUrl = $this->siteUrl();
         $canonical = $siteUrl.(($page['canonical'] ?? '/') === '/' ? '/' : rtrim('/'.ltrim((string) $page['canonical'], '/'), '/'));
         $logoUrl = $this->absoluteAssetUrl($siteUrl, (string) ($config['site_logo'] ?? ''));
+        $escapedCanonical = htmlspecialchars($canonical, ENT_QUOTES, 'UTF-8');
+        $escapedLogoUrl = htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8');
 
         $pageTitle = (string) ($page['title'] ?? '');
         $fullTitle = $pageTitle !== ''
@@ -504,7 +506,7 @@ HTML;
         $head .= '  <meta name="description" content="'.$description."\" />\n";
         $head .= '  <meta name="keywords" content="'.$keywords."\" />\n";
         $head .= '  <meta name="author" content="'.htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8')."\" />\n";
-        $head .= '  <link rel="canonical" href="'.$canonical."\" />\n";
+        $head .= '  <link rel="canonical" href="'.$escapedCanonical."\" />\n";
         // 文章详情给 og:type=article，其余页面保持 website
         $ogType = in_array($page['type'], ['notice_detail', 'help_detail'], true) ? 'article' : 'website';
         $head .= '  <meta property="og:type" content="'.$ogType."\" />\n";
@@ -512,15 +514,15 @@ HTML;
         $head .= '  <meta property="og:locale" content="zh_CN" />'."\n";
         $head .= '  <meta property="og:title" content="'.htmlspecialchars($fullTitle, ENT_QUOTES, 'UTF-8')."\" />\n";
         $head .= '  <meta property="og:description" content="'.$description."\" />\n";
-        $head .= '  <meta property="og:url" content="'.$canonical."\" />\n";
-        if ($logoUrl !== '') {
-            $head .= '  <meta property="og:image" content="'.$logoUrl."\" />\n";
+        $head .= '  <meta property="og:url" content="'.$escapedCanonical."\" />\n";
+        if ($escapedLogoUrl !== '') {
+            $head .= '  <meta property="og:image" content="'.$escapedLogoUrl."\" />\n";
         }
         $head .= '  <meta name="twitter:card" content="summary_large_image" />'."\n";
         $head .= '  <meta name="twitter:title" content="'.htmlspecialchars($fullTitle, ENT_QUOTES, 'UTF-8')."\" />\n";
         $head .= '  <meta name="twitter:description" content="'.$description."\" />\n";
-        if ($logoUrl !== '') {
-            $head .= '  <meta name="twitter:image" content="'.$logoUrl."\" />\n";
+        if ($escapedLogoUrl !== '') {
+            $head .= '  <meta name="twitter:image" content="'.$escapedLogoUrl."\" />\n";
         }
         $head .= $robotsTag;
 
@@ -746,8 +748,10 @@ HTML;
             '@id' => $organizationId,
             'name' => $siteName,
             'url' => $siteUrl.'/',
-            'logo' => $logoUrl !== '' ? $logoUrl : null,
         ];
+        if ($logoUrl !== '') {
+            $organization['logo'] = $logoUrl;
+        }
 
         $website = [
             '@context' => 'https://schema.org',
@@ -770,7 +774,7 @@ HTML;
             'isPartOf' => ['@id' => $websiteId],
         ];
 
-        $structured = array_filter([$organization, $website], fn (array $item) => ($item['logo'] ?? null) !== null);
+        $structured = [$organization, $website];
 
         if ($page['type'] === 'landing') {
             $landing = $page['data']['landing'] ?? [];
@@ -972,12 +976,18 @@ HTML;
 
     private function absoluteAssetUrl(string $siteUrl, string $asset): string
     {
-        if ($asset === '') {
+        $asset = trim($asset);
+        if ($asset === '' || preg_match('/[\x00-\x1F\x7F]/', $asset) === 1) {
             return '';
         }
 
-        if (preg_match('#^https?://#i', $asset)) {
+        if (preg_match('#^https?://#i', $asset) === 1) {
             return $asset;
+        }
+
+        // 拒绝 javascript:/data:/vbscript: 及协议相对地址 //，避免在 meta/head 注入非法 URL
+        if (str_starts_with($asset, '//') || preg_match('/^[a-z][a-z0-9+.-]*:/i', $asset) === 1) {
+            return '';
         }
 
         return $siteUrl.'/'.ltrim($asset, '/');

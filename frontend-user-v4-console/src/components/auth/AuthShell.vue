@@ -97,6 +97,7 @@
   </main>
 </template>
 <script setup lang="ts">
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { ChevronLeftIcon } from 'tdesign-icons-vue-next';
 import { computed, onMounted, ref, watch } from 'vue';
 import type { RouteLocationRaw } from 'vue-router';
@@ -139,7 +140,7 @@ function handleLogoError() {
 
 // 左上角 logo 点回官网首页：配了 frontend_url 就用它，没配退回站点根，
 // 不能退回 /client/login——那等于在当前登录页原地跳转，用户以为什么都没发生。
-const authBrandHref = computed(() => siteBranding.frontendUrl || '/');
+const authBrandHref = computed(() => sanitizeHttpUrl(siteBranding.frontendUrl, { allowRelative: true }) || '/');
 
 function handleBack() {
   if (window.history.length > 1) {

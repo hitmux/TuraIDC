@@ -15,6 +15,9 @@
           </div>
 
           <div class="checkout-actions">
+            <t-button v-if="status === 'confirm'" theme="primary" :loading="retrying" @click="resumeCheckout">
+              {{ $t('checkoutResume.confirmCreate') }}
+            </t-button>
             <t-button v-if="status === 'error'" theme="primary" :loading="retrying" @click="resumeCheckout">
               {{ $t('checkoutResume.recreate') }}
             </t-button>
@@ -49,7 +52,7 @@ import {
   savePendingWebsiteCheckout,
 } from '@/utils/websiteCheckout';
 
-type ResumeStatus = 'loading' | 'empty' | 'error';
+type ResumeStatus = 'loading' | 'confirm' | 'empty' | 'error';
 
 const route = useRoute();
 const router = useRouter();
@@ -66,23 +69,26 @@ const orderPayload = computed(() => {
 
 const statusTheme = computed(() => {
   if (status.value === 'error') return 'danger';
-  if (status.value === 'empty') return 'warning';
+  if (status.value === 'empty' || status.value === 'confirm') return 'warning';
   return 'primary';
 });
 
 const statusLabel = computed(() => {
+  if (status.value === 'confirm') return t('checkoutResume.statusConfirm');
   if (status.value === 'error') return t('checkoutResume.statusError');
   if (status.value === 'empty') return t('checkoutResume.statusEmpty');
   return t('checkoutResume.statusCreating');
 });
 
 const title = computed(() => {
+  if (status.value === 'confirm') return t('checkoutResume.titleConfirm');
   if (status.value === 'error') return t('checkoutResume.titleError');
   if (status.value === 'empty') return t('checkoutResume.titleEmpty');
   return t('checkoutResume.titleCreating');
 });
 
 const description = computed(() => {
+  if (status.value === 'confirm') return t('checkoutResume.descConfirm');
   if (status.value === 'error') {
     return errorMessage.value || t('checkoutResume.descError');
   }
@@ -130,21 +136,25 @@ function applyPendingCouponFromQuery(payload: PendingWebsiteCheckout | null) {
   };
 }
 
-function resolvePendingCheckout() {
+function resolvePendingCheckout(): 'query' | 'storage' | 'none' {
   const queryPayload = typeof route.query.checkout_payload === 'string' ? route.query.checkout_payload : '';
   const decodedPayload = applyPendingCouponFromQuery(decodePendingWebsiteCheckout(queryPayload));
 
   if (decodedPayload) {
-    savePendingWebsiteCheckout(decodedPayload);
+    // URL 参数带来的下单载荷不直接落盘也不自动下单，等待用户核对后手动确认
     pendingCheckout.value = decodedPayload;
-    return;
+    return 'query';
   }
 
   const storedPayload = applyPendingCouponFromQuery(getPendingWebsiteCheckout());
   if (storedPayload) {
     savePendingWebsiteCheckout(storedPayload);
+    pendingCheckout.value = storedPayload;
+    return 'storage';
   }
-  pendingCheckout.value = storedPayload;
+
+  pendingCheckout.value = null;
+  return 'none';
 }
 
 function openProducts() {
@@ -160,7 +170,15 @@ async function resumeCheckout() {
     status.value = 'empty';
     return;
   }
+  if (retrying.value) {
+    return;
+  }
 
+  if (pendingCheckout.value) {
+    savePendingWebsiteCheckout(pendingCheckout.value);
+  }
+
+  retrying.value = true;
   status.value = 'loading';
   errorMessage.value = '';
 
@@ -182,13 +200,20 @@ async function resumeCheckout() {
       : error instanceof Error
         ? error.message
         : t('checkoutResume.createFailed');
+  } finally {
+    retrying.value = false;
   }
 }
 
 onMounted(async () => {
-  resolvePendingCheckout();
+  const source = resolvePendingCheckout();
   if (!orderPayload.value) {
     status.value = 'empty';
+    return;
+  }
+
+  if (source === 'query') {
+    status.value = 'confirm';
     return;
   }
 

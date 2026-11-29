@@ -16,7 +16,7 @@ return [
 
     'market' => [
         // 插件市场索引（plugins.json）原始地址。
-        'index_url' => env('PLUGIN_MARKET_INDEX_URL', 'https://raw.githubusercontent.com/25Cloud/turaidc-plugin-index/main/plugins.json'),
+        'index_url' => env('PLUGIN_MARKET_INDEX_URL', 'https://raw.githubusercontent.com/hitmux/turaidc-plugin-index/main/plugins.json'),
 
         // 可信源主机 allowlist。自定义索引、镜像和 archive 地址均必须匹配。
         'trusted_hosts' => array_values(array_filter(array_map(
@@ -28,14 +28,14 @@ return [
         // owner/repo。显式留空会拒绝所有市场包，不能退化为任意仓库。
         'trusted_repositories' => array_values(array_filter(array_map(
             static fn (string $repo): string => strtolower(trim($repo)),
-            explode(',', (string) env('PLUGIN_MARKET_TRUSTED_REPOSITORIES', '25Cloud/TuraIDC,25Cloud/turaidc-plugin-ai-assistant'))
+            explode(',', (string) env('PLUGIN_MARKET_TRUSTED_REPOSITORIES', '25Cloud/TuraIDC,25Cloud/turaidc-plugin-ai-assistant,hitmux/turaidc-plugin-ai-assistant'))
         ))),
 
         // 索引发布者 Ed25519 公钥，格式为 key_id=base64_public_key, 多个值用逗号分隔。
         // 未配置可信根时市场索引保持 fail-closed，不能退化为仅校验 archive 摘要。
         'trusted_signing_keys' => array_values(array_filter(array_map(
             static fn (string $value): string => trim($value),
-            explode(',', (string) env('PLUGIN_MARKET_TRUSTED_SIGNING_KEYS', ''))
+            explode(',', (string) env('PLUGIN_MARKET_TRUSTED_SIGNING_KEYS', 'hitmux-2026-11=BLqUnhRuliLQVGyY5H+Dhi0HN/nq+Ajj1xE+zqNYtTM='))
         ))),
 
         // 索引下载加速镜像前缀（拼在原始地址前），留空直连。

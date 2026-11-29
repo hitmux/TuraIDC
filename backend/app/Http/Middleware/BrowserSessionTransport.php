@@ -27,15 +27,43 @@ final class BrowserSessionTransport
 
         $explicitAuthorization = $request->headers->has('Authorization');
         $request->attributes->set('browser_session_explicit_authorization', $explicitAuthorization);
-        if (! $explicitAuthorization) {
+
+        $requestPath = $request->path();
+        // 匿名凭据入口不得因为浏览器残留过期 Cookie 而被 419 拦截，也不注入 Cookie 身份。
+        $anonymousEntryPaths = $role === 'admin'
+            ? ['api/v2/admin/login']
+            : [
+                'api/v2/client/login',
+                'api/v2/client/register',
+                'api/v2/client/auth/login-by-code',
+                'api/v2/client/auth/reset-password',
+                'api/v2/client/auth/login-as/exchange',
+            ];
+        // 发码入口同时服务匿名场景（登录/注册/找回密码）与登录态场景（验证已绑定手机/邮箱）：
+        // 仅当 CSRF 令牌有效时才注入 Cookie 身份；残留坏 Cookie 且无合法 CSRF 时降级为匿名请求而非 419。
+        $optionalAuthPaths = $role === 'client'
+            ? ['api/v2/client/auth/phone-code', 'api/v2/client/auth/email-code']
+            : [];
+        $isAnonymousEntry = in_array($requestPath, $anonymousEntryPaths, true);
+        $isOptionalAuth = in_array($requestPath, $optionalAuthPaths, true);
+
+        if (! $explicitAuthorization && ! $isAnonymousEntry) {
             $token = $this->sessions->token($request, $role);
             if ($token !== null) {
-                if (! $request->isMethodSafe()
-                    && ! hash_equals($this->sessions->csrfToken($role, $token), (string) $request->header('X-CSRF-TOKEN', ''))) {
-                    return ApiResponseBuilder::error(41900, '会话校验失败，请刷新页面后重试', null, 419);
+                $csrfValid = $request->isMethodSafe()
+                    || hash_equals($this->sessions->csrfToken($role, $token), (string) $request->header('X-CSRF-TOKEN', ''));
+
+                if ($isOptionalAuth) {
+                    if ($csrfValid) {
+                        $request->headers->set('Authorization', 'Bearer '.$token);
+                    }
+                } else {
+                    if (! $csrfValid) {
+                        return ApiResponseBuilder::error(41900, '会话校验失败，请刷新页面后重试', null, 419);
+                    }
+                    // 后续仍由 auth:sanctum 校验有效期、撤销、idle 与主体；不能自设 user。
+                    $request->headers->set('Authorization', 'Bearer '.$token);
                 }
-                // 后续仍由 auth:sanctum 校验有效期、撤销、idle 与主体；不能自设 user。
-                $request->headers->set('Authorization', 'Bearer '.$token);
             }
         }
 
@@ -44,7 +72,7 @@ final class BrowserSessionTransport
             'api/v2/client/login', 'api/v2/client/register', 'api/v2/client/auth/login-by-code',
             'api/v2/client/auth/login-as/exchange',
         ];
-        if ($response instanceof JsonResponse && in_array($request->path(), $loginPaths, true)) {
+        if ($response instanceof JsonResponse && in_array($requestPath, $loginPaths, true)) {
             $payload = $response->getData(true);
             $token = $payload['data']['token'] ?? null;
             if (($payload['code'] ?? null) === 0 && is_string($token) && $token !== '') {
@@ -57,6 +85,13 @@ final class BrowserSessionTransport
         }
         if ($request->is('api/v2/'.$role.'/auth/logout') && $response instanceof JsonResponse
             && ($response->getData(true)['code'] ?? null) === 0) {
+            $response->headers->setCookie($this->sessions->cookie($request, $role, null));
+        }
+        // 非显式 Authorization 且走 Cookie 会话返回 401 时，清除失效的 HttpOnly Cookie。
+        if (! $explicitAuthorization
+            && ! $isAnonymousEntry
+            && $response->getStatusCode() === 401
+            && $request->cookies->has($this->sessions->cookieName($role))) {
             $response->headers->setCookie($this->sessions->cookie($request, $role, null));
         }
 

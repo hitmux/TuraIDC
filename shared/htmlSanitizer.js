@@ -41,11 +41,17 @@ const DROP_TAGS = new Set([
   'form',
   'iframe',
   'link',
+  'math',
   'meta',
+  'noscript',
   'object',
   'script',
   'style',
   'svg',
+  'template',
+  'textarea',
+  'title',
+  'xmp',
 ])
 
 const ALLOWED_ATTRS = new Set([
@@ -79,6 +85,8 @@ function isSafeUrl(value, tagName, attrName) {
 
   if (!url) return false
   if (/^(javascript|vbscript|file|data):/i.test(url)) return false
+  // 拒绝协议相对地址（//evil.com）以及反斜杠变体（/\evil.com、\\evil.com）
+  if (url.startsWith('//') || url.startsWith('/\\') || url.startsWith('\\\\')) return false
   if (url.startsWith('#') || url.startsWith('/') || url.startsWith('./') || url.startsWith('../')) return true
 
   try {

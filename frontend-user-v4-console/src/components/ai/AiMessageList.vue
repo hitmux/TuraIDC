@@ -86,6 +86,34 @@ const props = defineProps<{ messages: AiChatMessage[] }>();
 // html: false —— 不渲染任何原始 HTML，把模型输出当成纯 markdown 处理
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true });
 
+const ALLOWED_MARKDOWN_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+// 收紧链接协议白名单：只放行 http/https/mailto/tel 与单斜杠站内路径，拒绝 // 与危险协议
+markdown.validateLink = (url: string): boolean => {
+  const compact = Array.from(String(url || '').trim())
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code > 0x1f && code !== 0x7f;
+    })
+    .join('')
+    .replace(/\s+/g, '');
+  if (!compact) {
+    return false;
+  }
+  if (/^\/(?![/\\])/.test(compact)) {
+    return true;
+  }
+  if (/^[/\\]{2}/.test(compact)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(compact);
+    return ALLOWED_MARKDOWN_PROTOCOLS.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+};
+
 // 外链统一新窗口打开，并切断 opener 引用，避免把当前页带跑
 const linkOpenRule: RendererRule = (tokens, idx, options, _env, self) => {
   tokens[idx].attrSet('target', '_blank');

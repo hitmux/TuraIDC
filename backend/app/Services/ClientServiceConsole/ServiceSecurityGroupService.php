@@ -169,6 +169,8 @@ class ServiceSecurityGroupService
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
         ]);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+
         $name = trim((string) ($data['name'] ?? ''));
         $this->assertSecurityGroupNameAvailable($service, $name);
 
@@ -198,6 +200,7 @@ class ServiceSecurityGroupService
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
         ]);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
         $securityGroupContext = $this->assertSecurityGroupVisibleToCurrentHost($service, $groupId);
 
@@ -231,8 +234,10 @@ class ServiceSecurityGroupService
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
         ]);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
-        $securityGroupContext = $this->assertSecurityGroupVisibleToCurrentHost($service, $groupId);
+        // 仅允许操作当前主机自有绑定的安全组，禁止租户删除共享默认安全组。
+        $securityGroupContext = $this->assertSecurityGroupBoundToCurrentHost($service, $groupId);
 
         $result = $this->callSecurityGroupAction(
             $service,
@@ -263,8 +268,10 @@ class ServiceSecurityGroupService
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
         ]);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
-        $securityGroupContext = $this->assertSecurityGroupVisibleToCurrentHost($service, $groupId);
+        // 仅允许修改当前主机自有绑定的安全组，禁止租户向共享默认安全组写入规则。
+        $securityGroupContext = $this->assertSecurityGroupBoundToCurrentHost($service, $groupId);
         $direction = trim((string) ($data['direction'] ?? ''));
         $protocol = trim((string) ($data['protocol'] ?? ''));
         $port = trim((string) ($data['port'] ?? ''));
@@ -334,8 +341,10 @@ class ServiceSecurityGroupService
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
         ]);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
-        $securityGroupContext = $this->assertSecurityGroupVisibleToCurrentHost($service, $groupId);
+        // 仅允许修改当前主机自有绑定的安全组，禁止租户删除共享默认安全组规则。
+        $securityGroupContext = $this->assertSecurityGroupBoundToCurrentHost($service, $groupId);
         // 服务端断言规则归属：ruleId 必须真的属于该 groupId，
         // 防止用自有 groupId + 他人组的 ruleId 借同主机上游删除他人规则。
         if ($this->isQzmfSecurityContext($securityGroupContext)) {
@@ -845,7 +854,7 @@ class ServiceSecurityGroupService
         throw_if($exists, new BusinessException('安全组名称已存在，请换一个名称', 42200));
     }
 
-    private function assertSecurityGroupBoundToCurrentHost(Service $service, int $groupId): void
+    private function assertSecurityGroupBoundToCurrentHost(Service $service, int $groupId): array
     {
         if ($groupId <= 0) {
             throw new BusinessException('安全组不存在或未绑定到当前主机', 42200);
@@ -863,6 +872,8 @@ class ServiceSecurityGroupService
             ! $this->isSecurityGroupBoundToBindings($bindings, $groupId, (array) ($context['raw_groups'] ?? [])),
             new BusinessException('安全组不存在或未绑定到当前主机', 42200)
         );
+
+        return $context;
     }
 
     private function assertSecurityGroupVisibleToCurrentHost(Service $service, int $groupId): array

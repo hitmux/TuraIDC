@@ -1,5 +1,6 @@
 import 'nprogress/nprogress.css'; // progress bar style
 
+import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
 import NProgress from 'nprogress'; // progress bar
 import { MessagePlugin } from 'tdesign-vue-next';
 import type { RouteRecordRaw } from 'vue-router';
@@ -68,10 +69,10 @@ router.beforeEach(async (to, from, next) => {
           // 动态添加路由后，此处应当重定向到fullPath，否则会加载404页面内容
           next({ path: to.fullPath, replace: true, query: to.query });
         } else {
-          const redirect = decodeURIComponent((from.query.redirect || to.path) as string);
-          // 站内校验：redirect 必须以 / 开头且不能是 // 开头的协议相对形态（//evil.com 会被浏览器按外站解析）
-          const safeRedirect =
-            redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : resolveAdminHomePath([]);
+          const safeRedirect = resolveSafeInternalPath(
+            from.query.redirect || to.path,
+            resolveAdminHomePath(userStore.userInfo?.permissions || []),
+          );
           next(to.path === safeRedirect ? { ...to, replace: true } : { path: safeRedirect, query: to.query });
         }
         return;

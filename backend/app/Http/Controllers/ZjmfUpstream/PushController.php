@@ -22,7 +22,9 @@ class PushController extends Controller
 
     public function ticketReplySync(Request $request): JsonResponse
     {
-        return response()->json($this->push->ticketReplySync($request->all()), 200);
+        $user = $this->user($request);
+
+        return response()->json($this->push->ticketReplySync($user, $request->all()), 200);
     }
 
     public function provisionCustom(Request $request, string $id): JsonResponse

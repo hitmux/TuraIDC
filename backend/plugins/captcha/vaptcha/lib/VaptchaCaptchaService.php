@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Captcha\Vaptcha\Lib;
 
 use App\Support\CacheKey;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -101,10 +102,13 @@ class VaptchaCaptchaService
             'ip' => $ip,
         ];
 
+        $endpoint = $this->verifyEndpoint($config);
+
         try {
             $response = Http::asJson()
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
                 ->timeout($this->requestTimeout($config))
-                ->post($this->verifyEndpoint($config), $requestPayload);
+                ->post($endpoint, $requestPayload);
 
             if (! $response->successful()) {
                 Log::warning('[captcha:vaptcha] verify request failed', [

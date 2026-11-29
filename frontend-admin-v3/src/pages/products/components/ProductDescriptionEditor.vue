@@ -14,10 +14,10 @@
       :message="t('products.description.autoHint')"
     />
 
-    <div v-if="!isManual && autoHtml" class="product-description-preview">
+    <div v-if="!isManual && safeAutoHtml" class="product-description-preview">
       <strong class="product-description-preview-title">{{ t('products.description.previewTitle') }}</strong>
-      <!-- eslint-disable-next-line vue/no-v-html -- autoHtml 已由后端富文本白名单消毒，这里只做只读渲染 -->
-      <div class="product-description-preview-body" v-html="autoHtml" />
+      <!-- eslint-disable-next-line vue/no-v-html -- safeAutoHtml 已在前端经 sanitizeRenderedHtml 二次白名单消毒 -->
+      <div class="product-description-preview-body" v-html="safeAutoHtml" />
     </div>
 
     <div v-if="!isManual && autoItems.length" class="product-description-auto-items">
@@ -89,6 +89,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { sanitizeRenderedHtml } from '@turaidc/shared/content';
 import { AddIcon, ArrowDownIcon, ArrowUpIcon, DeleteIcon } from 'tdesign-icons-vue-next';
 import { computed, nextTick, ref, watch } from 'vue';
 
@@ -166,6 +167,7 @@ function toPlainRows(): { key: string; value: string }[] {
 // source 是后端按「库里有没有值」判定的，商家刚敲进去还没保存时它仍是 auto。
 // 提示要跟着实际内容走，否则会出现「已经填了描述，顶部还在说留空会自动生成」。
 const isManual = computed(() => props.source === 'manual' || String(props.modelValue || '').trim() !== '');
+const safeAutoHtml = computed(() => sanitizeRenderedHtml(props.autoHtml));
 
 // --- 双向同步 ---
 /** 最近一次由本组件抛出的 HTML，用来区分「外部回填」与「自身编辑」 */

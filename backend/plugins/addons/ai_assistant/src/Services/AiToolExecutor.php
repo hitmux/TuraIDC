@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Addons\AiAssistant\Services;
 
 use App\Exceptions\BusinessException;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 use Throwable;
 use TuraIDC\Plugins\Addons\AiAssistant\Models\AiConversation;
@@ -25,6 +26,25 @@ use TuraIDC\Plugins\Addons\AiAssistant\Services\Tools\AiToolRegistry;
  */
 final class AiToolExecutor
 {
+    private const MODE_ORDER = [
+        AiConversation::MODE_READ_ONLY => 0,
+        AiConversation::MODE_CONFIRM => 1,
+        AiConversation::MODE_AUTO_APPROVE => 2,
+    ];
+
+    /** 不得落明文到 ai_tool_invocations.arguments 的敏感参数键 */
+    private const SENSITIVE_ARGUMENT_KEYS = [
+        'password',
+        'password_confirmation',
+        'old_password',
+        'new_password',
+        'secret',
+        'api_key',
+        'token',
+    ];
+
+    private const ENCRYPTED_SECRETS_KEY = '__encrypted_secrets';
+
     public function __construct(
         private readonly AiToolRegistry $registry,
         private readonly AiSchemaValidator $validator,
@@ -39,11 +59,13 @@ final class AiToolExecutor
     public function dispatch(AiToolContext $context, string $toolName, array $arguments, ?int $messageId = null): array
     {
         $tool = $this->registry->get($toolName);
-        if (! $tool instanceof AiTool) {
+        if (! $tool instanceof AiTool || ! $this->registry->isToolEnabled($toolName)) {
             return $this->outcome($toolName, 'read', 'failed', '该能力不存在或未授权，无法执行', null, 0);
         }
 
-        if ($context->permissionMode === AiConversation::MODE_READ_ONLY && $tool->risk() !== AiTool::RISK_READ) {
+        $effectiveMode = $this->resolveEffectivePermissionMode($context->permissionMode);
+
+        if ($effectiveMode === AiConversation::MODE_READ_ONLY && $tool->risk() !== AiTool::RISK_READ) {
             return $this->outcome(
                 $toolName,
                 $tool->risk(),
@@ -61,7 +83,7 @@ final class AiToolExecutor
         }
 
         $needsConfirm = $tool->risk() === AiTool::RISK_DANGEROUS
-            || ($tool->risk() === AiTool::RISK_WRITE && $context->permissionMode !== AiConversation::MODE_AUTO_APPROVE);
+            || ($tool->risk() === AiTool::RISK_WRITE && $effectiveMode !== AiConversation::MODE_AUTO_APPROVE);
 
         if ($needsConfirm) {
             $invocation = $this->createPending($context, $tool, $clean, $messageId);
@@ -94,26 +116,25 @@ final class AiToolExecutor
     {
         $this->assertConfirmable($invocation, $token);
 
-        $this->claimPendingInvocation($invocation);
+        [$conversation, $tool, $effectiveMode] = $this->assertLiveExecutionAllowed($invocation);
 
-        $tool = $this->registry->get((string) $invocation->tool_name);
-        if (! $tool instanceof AiTool) {
-            $this->markFailed($invocation, '该能力不存在或未授权');
+        $storedArguments = is_array($invocation->arguments) ? $invocation->arguments : [];
+        $rawArguments = $this->restorePendingArguments($storedArguments);
+        $scrubbedArguments = $this->scrubArgumentsForStorage($storedArguments);
 
-            return ['tool' => (string) $invocation->tool_name, 'risk' => (string) $invocation->risk, 'status' => 'failed', 'summary' => '该能力不存在或未授权', 'data' => null];
-        }
+        $this->claimPendingInvocation($invocation, $scrubbedArguments);
 
         $context = new AiToolContext(
             $invocation->user,
-            $invocation->conversation,
-            (string) ($invocation->conversation?->channel ?? 'console'),
-            (string) ($invocation->conversation?->permission_mode ?? AiConversation::MODE_CONFIRM),
+            $conversation,
+            (string) ($conversation->channel ?: 'console'),
+            $effectiveMode,
             'ai-confirm-'.$invocation->id,
             (string) $invocation->idempotency_key,
         );
 
         try {
-            $clean = $this->validator->validate($tool->parameters(), $this->stripReserved((array) $invocation->arguments));
+            $clean = $this->validator->validate($tool->parameters(), $this->stripReserved($rawArguments));
         } catch (BusinessException $exception) {
             $this->markFailed($invocation, $exception->getMessage());
 
@@ -125,11 +146,14 @@ final class AiToolExecutor
 
     public function reject(AiToolInvocation $invocation): void
     {
+        $scrubbedArguments = $this->scrubArgumentsForStorage(is_array($invocation->arguments) ? $invocation->arguments : []);
+
         $updated = AiToolInvocation::query()
             ->whereKey($invocation->getKey())
             ->where('status', AiToolInvocation::STATUS_PENDING)
             ->update([
                 'status' => AiToolInvocation::STATUS_REJECTED,
+                'arguments' => (string) json_encode($scrubbedArguments, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 'confirmed_at' => now(),
                 'updated_at' => now(),
             ]);
@@ -168,10 +192,12 @@ final class AiToolExecutor
 
         $expiresAt = $invocation->created_at?->copy()->addMinutes($this->config->confirmTtlMinutes());
         if (! $expiresAt || $expiresAt->isPast()) {
+            $scrubbedArguments = $this->scrubArgumentsForStorage(is_array($invocation->arguments) ? $invocation->arguments : []);
             $expired = AiToolInvocation::query()->whereKey($invocation->getKey())
                 ->where('status', AiToolInvocation::STATUS_PENDING)
                 ->update([
                     'status' => AiToolInvocation::STATUS_FAILED,
+                    'arguments' => (string) json_encode($scrubbedArguments, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                     'error_code' => 'expired',
                     'updated_at' => now(),
                 ]);
@@ -196,6 +222,54 @@ final class AiToolExecutor
     }
 
     /**
+     * 确认执行前的实时策略复检：AI 总开关、入口开关、会话未删除、工具启用白名单与实时权限档位。
+     *
+     * @return array{0: AiConversation, 1: AiTool, 2: string}
+     */
+    private function assertLiveExecutionAllowed(AiToolInvocation $invocation): array
+    {
+        if (! $this->config->enabled()) {
+            throw new BusinessException('AI 助手未启用', 42200, 422);
+        }
+
+        $conversation = AiConversation::query()->find((int) $invocation->conversation_id);
+        if (! $conversation instanceof AiConversation || (int) $conversation->status !== AiConversation::STATUS_ACTIVE) {
+            throw new BusinessException('对话不存在或已删除，无法执行该操作', 40400, 404);
+        }
+
+        $channel = (string) ($conversation->channel ?: 'console');
+        if (! $this->config->channelEnabled($channel)) {
+            throw new BusinessException('当前入口未开放 AI 助手', 42200, 422);
+        }
+
+        $toolName = (string) $invocation->tool_name;
+        $tool = $this->registry->get($toolName);
+        if (! $tool instanceof AiTool || ! $this->registry->isToolEnabled($toolName)) {
+            throw new BusinessException('该能力不存在或未授权，无法执行', 40300, 403);
+        }
+
+        $effectiveMode = $this->resolveEffectivePermissionMode((string) $conversation->permission_mode);
+        if ($effectiveMode === AiConversation::MODE_READ_ONLY && $tool->risk() !== AiTool::RISK_READ) {
+            throw new BusinessException('当前处于「仅可查看」模式，不能执行该操作', 40300, 403);
+        }
+
+        return [$conversation, $tool, $effectiveMode];
+    }
+
+    private function resolveEffectivePermissionMode(?string $requested): string
+    {
+        $max = $this->config->maxPermissionMode();
+        $candidate = $requested !== null && in_array($requested, AiConversation::PERMISSION_MODES, true)
+            ? $requested
+            : $this->config->defaultPermissionMode();
+
+        $maxOrder = self::MODE_ORDER[$max] ?? 2;
+        $candidateOrder = self::MODE_ORDER[$candidate] ?? 1;
+
+        return $candidateOrder <= $maxOrder ? $candidate : $max;
+    }
+
+    /**
      * @param  array<string, mixed>  $arguments
      * @return array{tool: string, risk: string, status: string, summary: string, data: mixed, pending: array<string, mixed>|null, invocation_id: int}
      */
@@ -207,7 +281,8 @@ final class AiToolExecutor
             'user_id' => $context->userId(),
             'tool_name' => $tool->name(),
             'risk' => $tool->risk(),
-            'arguments' => $arguments,
+            // 绝不把密码等敏感参数明文落库；执行时使用内存中的 $arguments
+            'arguments' => $this->scrubArgumentsForStorage($arguments),
             'status' => AiToolInvocation::STATUS_PROCESSING,
             'processing_started_at' => now(),
             'lease_expires_at' => now()->addMinutes(5),
@@ -289,7 +364,7 @@ final class AiToolExecutor
      */
     private function createPending(AiToolContext $context, AiTool $tool, array $arguments, ?int $messageId): AiToolInvocation
     {
-        $meta = array_merge($arguments, [
+        $meta = array_merge($this->encodePendingArguments($arguments), [
             '__title' => $tool->title($arguments),
             '__description' => $tool->description(),
             '__summary' => $this->summarizeArguments($arguments),
@@ -307,6 +382,105 @@ final class AiToolExecutor
             'status' => AiToolInvocation::STATUS_PENDING,
             'idempotency_key' => 'ai-inv-'.Str::uuid()->toString(),
         ]);
+    }
+
+    /**
+     * 待确认阶段加密存放密码等敏感参数，明文绝不落库；确认/拒绝/过期时立即清除密文。
+     *
+     * @param  array<string, mixed>  $arguments
+     * @return array<string, mixed>
+     */
+    private function encodePendingArguments(array $arguments): array
+    {
+        $stored = [];
+        $secrets = [];
+
+        foreach ($arguments as $key => $value) {
+            if (is_string($key) && $this->isSensitiveArgumentKey($key)) {
+                $secrets[$key] = $value;
+                $stored[$key] = '[REDACTED]';
+
+                continue;
+            }
+
+            $stored[$key] = $value;
+        }
+
+        if ($secrets !== []) {
+            $stored[self::ENCRYPTED_SECRETS_KEY] = Crypt::encryptString(
+                (string) json_encode($secrets, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+            );
+        }
+
+        return $stored;
+    }
+
+    /**
+     * 确认执行时从加密载荷还原敏感参数（仅存于内存）。
+     *
+     * @param  array<string, mixed>  $storedArguments
+     * @return array<string, mixed>
+     */
+    private function restorePendingArguments(array $storedArguments): array
+    {
+        $encrypted = $storedArguments[self::ENCRYPTED_SECRETS_KEY] ?? null;
+        unset($storedArguments[self::ENCRYPTED_SECRETS_KEY]);
+
+        if (! is_string($encrypted) || trim($encrypted) === '') {
+            return $storedArguments;
+        }
+
+        try {
+            $decoded = json_decode(Crypt::decryptString($encrypted), true, 512, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            throw new BusinessException('待确认参数解密失败，请重新发起该操作', 42200, 422);
+        }
+
+        if (is_array($decoded)) {
+            foreach ($decoded as $key => $value) {
+                $storedArguments[$key] = $value;
+            }
+        }
+
+        return $storedArguments;
+    }
+
+    /**
+     * 清除密文载荷并掩码所有敏感参数键，用于落盘审计。
+     *
+     * @param  array<string, mixed>  $arguments
+     * @return array<string, mixed>
+     */
+    private function scrubArgumentsForStorage(array $arguments): array
+    {
+        unset($arguments[self::ENCRYPTED_SECRETS_KEY]);
+
+        $scrubbed = [];
+        foreach ($arguments as $key => $value) {
+            if (is_string($key) && $this->isSensitiveArgumentKey($key)) {
+                $scrubbed[$key] = '[REDACTED]';
+
+                continue;
+            }
+
+            $scrubbed[$key] = is_array($value) ? $this->scrubArgumentsForStorage($value) : $value;
+        }
+
+        return $scrubbed;
+    }
+
+    private function isSensitiveArgumentKey(string $key): bool
+    {
+        $normalized = strtolower(trim($key));
+        if ($normalized === '' || str_starts_with($normalized, '__')) {
+            return false;
+        }
+
+        if (in_array($normalized, self::SENSITIVE_ARGUMENT_KEYS, true)) {
+            return true;
+        }
+
+        return str_contains($normalized, 'password') || str_contains($normalized, 'secret');
     }
 
     /**
@@ -360,7 +534,7 @@ final class AiToolExecutor
     {
         $parts = [];
         foreach ($arguments as $key => $value) {
-            if (in_array($key, ['password', 'password_confirmation'], true)) {
+            if (is_string($key) && $this->isSensitiveArgumentKey($key)) {
                 $parts[] = $key.'=******';
 
                 continue;
@@ -407,7 +581,10 @@ final class AiToolExecutor
         return $changed === 1;
     }
 
-    private function claimPendingInvocation(AiToolInvocation $invocation): void
+    /**
+     * @param  array<string, mixed>  $scrubbedArguments
+     */
+    private function claimPendingInvocation(AiToolInvocation $invocation, array $scrubbedArguments): void
     {
         $now = now();
         $claimed = AiToolInvocation::query()
@@ -415,6 +592,7 @@ final class AiToolExecutor
             ->where('status', AiToolInvocation::STATUS_PENDING)
             ->update([
                 'status' => AiToolInvocation::STATUS_PROCESSING,
+                'arguments' => (string) json_encode($scrubbedArguments, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 'processing_started_at' => $now,
                 'lease_expires_at' => $now->copy()->addMinutes(5),
                 'updated_at' => $now,

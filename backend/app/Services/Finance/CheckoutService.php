@@ -109,7 +109,8 @@ class CheckoutService
                     $product = Product::query()->lockForUpdate()->findOrFail($productId);
                     throw_if($product->status !== 1, new BusinessException('产品已下架'));
                     $product->loadMissing('supplier');
-                    $user = User::query()->findOrFail($userId);
+                    // 锁用户行串行化同一用户的并发下单，确保 first_order_only / per_user_limit 校验原子生效
+                    $user = User::query()->lockForUpdate()->findOrFail($userId);
                     // 上游实时库存校验已移到事务外（见 inspectStockBeforeCheckout）。
                     // 它走 strict 模式：不读缓存、直接打上游面板，并把结果回写 products.stock。
                     // 原来在这里执行 = 持着 products 行锁做一次网络往返（最坏 60 秒），
@@ -286,63 +287,71 @@ class CheckoutService
      */
     public function cancel(Invoice $invoice, array $context = []): Invoice
     {
-        $updatedInvoice = DB::transaction(function () use ($invoice, $context) {
-            $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
+        $lockKey = "lock:pay:invoice:{$invoice->id}";
 
-            throw_if(
-                ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
-                new BusinessException('当前账单状态不支持取消')
-            );
+        try {
+            $updatedInvoice = Cache::lock($lockKey, 20)->block(5, function () use ($invoice, $context) {
+                return DB::transaction(function () use ($invoice, $context) {
+                    $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
 
-            $pendingPayments = Payment::query()
-                ->where('invoice_id', $lockedInvoice->id)
-                ->where('status', PaymentStatus::PENDING)
-                ->lockForUpdate()
-                ->get();
+                    throw_if(
+                        ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
+                        new BusinessException('当前账单状态不支持取消')
+                    );
 
-            foreach ($pendingPayments as $pending) {
-                if ($this->paymentService->restoreReservedMixBalance($pending, [
-                    'trace_id' => (string) ($context['trace_id'] ?? ''),
-                    'closed_reason' => 'invoice_cancelled',
-                ])) {
-                    continue;
-                }
+                    $pendingPayments = Payment::query()
+                        ->where('invoice_id', $lockedInvoice->id)
+                        ->where('status', PaymentStatus::PENDING)
+                        ->lockForUpdate()
+                        ->get();
 
-                $callbackRaw = (array) ($pending->callback_raw ?? []);
-                $callbackRaw['closed_reason'] = 'invoice_cancelled';
-                $callbackRaw['closed_by'] = (string) ($context['actor_type'] ?? 'system');
-                $callbackRaw['trace_id'] = (string) ($context['trace_id'] ?? '');
+                    foreach ($pendingPayments as $pending) {
+                        if ($this->paymentService->restoreReservedMixBalance($pending, [
+                            'trace_id' => (string) ($context['trace_id'] ?? ''),
+                            'closed_reason' => 'invoice_cancelled',
+                        ])) {
+                            continue;
+                        }
 
-                $pending->forceFill([
-                    'status' => PaymentStatus::FAILED,
-                    'callback_raw' => $callbackRaw,
-                ])->save();
-                $this->paymentService->syncProjection($pending);
-            }
+                        $callbackRaw = (array) ($pending->callback_raw ?? []);
+                        $callbackRaw['closed_reason'] = 'invoice_cancelled';
+                        $callbackRaw['closed_by'] = (string) ($context['actor_type'] ?? 'system');
+                        $callbackRaw['trace_id'] = (string) ($context['trace_id'] ?? '');
 
-            $lockedInvoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
+                        $pending->forceFill([
+                            'status' => PaymentStatus::FAILED,
+                            'callback_raw' => $callbackRaw,
+                        ])->save();
+                        $this->paymentService->syncProjection($pending);
+                    }
 
-            $linkedOrder = $lockedInvoice->order_id
-                ? Order::query()->lockForUpdate()->find((int) $lockedInvoice->order_id)
-                : null;
-            $wasInFlight = false;
-            if ($linkedOrder instanceof Order && (int) $linkedOrder->status === OrderStatus::PENDING) {
-                $wasInFlight = StockReservation::countsAsOpen($linkedOrder, (int) $lockedInvoice->product_id);
-                $linkedOrder->forceFill(['status' => OrderStatus::CANCELLED])->save();
-            }
+                    $lockedInvoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
 
-            $this->couponService->releaseInvoiceCoupon($lockedInvoice);
+                    $linkedOrder = $lockedInvoice->order_id
+                        ? Order::query()->lockForUpdate()->find((int) $lockedInvoice->order_id)
+                        : null;
+                    $wasInFlight = false;
+                    if ($linkedOrder instanceof Order && (int) $linkedOrder->status === OrderStatus::PENDING) {
+                        $wasInFlight = StockReservation::countsAsOpen($linkedOrder, (int) $lockedInvoice->product_id);
+                        $linkedOrder->forceFill(['status' => OrderStatus::CANCELLED])->save();
+                    }
 
-            // 新购账单取消时按快照精确回补库存（快照缺失时回退历史行为）
-            if (in_array((string) $lockedInvoice->type, [InvoiceType::NEW_PURCHASE, 'normal'], true) && $lockedInvoice->product_id) {
-                $product = Product::query()->lockForUpdate()->find($lockedInvoice->product_id);
-                if ($product instanceof Product) {
-                    StockReservation::restore($product, $lockedInvoice->config_snapshot, (int) ($lockedInvoice->quantity ?? 1), $wasInFlight);
-                }
-            }
+                    $this->couponService->releaseInvoiceCoupon($lockedInvoice);
 
-            return $lockedInvoice->fresh(['user:id,email,nickname', 'product', 'service']) ?? $lockedInvoice;
-        });
+                    // 新购账单取消时按快照精确回补库存（快照缺失时回退历史行为）
+                    if (in_array((string) $lockedInvoice->type, [InvoiceType::NEW_PURCHASE, 'normal'], true) && $lockedInvoice->product_id) {
+                        $product = Product::query()->lockForUpdate()->find($lockedInvoice->product_id);
+                        if ($product instanceof Product) {
+                            StockReservation::restore($product, $lockedInvoice->config_snapshot, (int) ($lockedInvoice->quantity ?? 1), $wasInFlight);
+                        }
+                    }
+
+                    return $lockedInvoice->fresh(['user:id,email,nickname', 'product', 'service']) ?? $lockedInvoice;
+                });
+            });
+        } catch (LockTimeoutException) {
+            throw new BusinessException('账单正在处理中，请稍后重试');
+        }
 
         $actorType = trim((string) ($context['actor_type'] ?? 'system')) ?: 'system';
         $actorUserId = isset($context['actor_user_id']) ? (int) ($context['actor_user_id'] ?? 0) : 0;

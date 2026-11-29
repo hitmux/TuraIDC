@@ -115,6 +115,7 @@ class ServiceNatService
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
         ]);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
         [$runtime, $supplier, $hostId, $jwt, $natContext] = $this->resolveNatAclContext($service, true);
         $protocol = trim((string) ($data['protocol'] ?? ''));
@@ -175,8 +176,16 @@ class ServiceNatService
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
         ]);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+        throw_if($forwardingId <= 0, new BusinessException('端口转发规则不存在', 40400, 404));
 
         [$runtime, $supplier, $hostId, $jwt, $natContext] = $this->resolveNatAclContext($service, true);
+
+        // 严格校验规则归属当前实例，防止通过任意 forwarding_id 越权删除其他主机的 NAT 转发规则。
+        $forwardingOwned = collect((array) ($natContext['list'] ?? []))->contains(
+            static fn ($item): bool => is_array($item) && (int) ($item['id'] ?? 0) === $forwardingId
+        );
+        throw_if(! $forwardingOwned, new BusinessException('端口转发规则不存在或不属于当前实例', 40400, 404));
 
         if ($this->isNativeNatContext($natContext)) {
             throw_if(

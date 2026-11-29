@@ -10,6 +10,7 @@ use App\Models\ZjmfUpstreamBinding;
 use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\ClientServiceConsole\ServiceTransformService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -111,29 +112,42 @@ class PushService
     }
 
     /**
+     * 下游工单回复推送：仅允许已认证下游账号使用其名下绑定凭据进行 v2 完整载荷 HMAC 验签，
+     * 拒绝跨租户凭据与旧版仅覆盖 id/rand_str 的弱 MD5 签名。
+     *
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
-    public function ticketReplySync(array $data): array
+    public function ticketReplySync(User $user, array $data): array
     {
         $id = (int) ($data['id'] ?? 0);
-        $randStr = (string) ($data['rand_str'] ?? '');
-        $signature = (string) ($data['signature'] ?? '');
+        $signature = trim((string) ($data['signature'] ?? ''));
 
-        if ($id <= 0 || $randStr === '' || $signature === '') {
-            return ['status' => 400, 'msg' => '参数错误：缺少 id、rand_str 或 signature'];
+        if ($id <= 0 || $signature === '') {
+            return ['status' => 400, 'msg' => '参数错误：缺少 id 或 signature'];
+        }
+
+        if (! ZjmfSyncSignature::isV2($data)) {
+            Log::warning('[zjmf-upstream] 工单回复推送拒绝非 v2 签名', [
+                'user_id' => (int) $user->id,
+                'id' => $id,
+            ]);
+
+            return ['status' => 400, 'msg' => '签名校验失败'];
         }
 
         $tokens = ZjmfUpstreamBinding::query()
+            ->where('user_id', (int) $user->id)
             ->where('downstream_token', '!=', '')
             ->distinct()
             ->pluck('downstream_token')
-            ->map(fn ($token) => (string) $token)
+            ->map(fn ($token) => trim((string) $token))
+            ->filter(fn (string $token) => $token !== '')
             ->all();
 
         $verified = false;
         foreach ($tokens as $token) {
-            if ($this->verifySignature(['id' => $id], $token, $randStr, $signature)) {
+            if (ZjmfSyncSignature::verifyV2($data, $token)) {
                 $verified = true;
                 break;
             }
@@ -141,34 +155,25 @@ class PushService
 
         if (! $verified) {
             Log::warning('[zjmf-upstream] 工单回复推送验签失败', [
+                'user_id' => (int) $user->id,
                 'id' => $id,
-                'rand_str' => $randStr,
             ]);
 
             return ['status' => 400, 'msg' => '签名校验失败'];
         }
 
+        $nonce = strtolower(trim((string) ($data['nonce'] ?? '')));
+        if ($nonce === '' || ! Cache::add('zjmf:push:ticket_reply:nonce:'.(int) $user->id.':'.$nonce, 1, ZjmfSyncSignature::TIMESTAMP_TOLERANCE * 2)) {
+            return ['status' => 400, 'msg' => '重复请求已被拒绝'];
+        }
+
         Log::info('[zjmf-upstream] 工单回复推送', [
+            'user_id' => (int) $user->id,
             'id' => $id,
             'has_attachment' => ! empty($data['attachment']),
             'content_length' => mb_strlen((string) ($data['content'] ?? '')),
         ]);
 
         return ['status' => 200, 'msg' => '操作成功'];
-    }
-
-    /**
-     * 对齐魔方财务 createSign：strtoupper(md5(json_encode(ksort(params+token+rand_str, SORT_STRING))))。
-     *
-     * @param  array<string, mixed>  $params
-     */
-    private function verifySignature(array $params, string $token, string $randStr, string $signature): bool
-    {
-        $params['token'] = $token;
-        $params['rand_str'] = $randStr;
-        ksort($params, SORT_STRING);
-        $expected = strtoupper(md5((string) json_encode($params)));
-
-        return hash_equals($expected, $signature);
     }
 }

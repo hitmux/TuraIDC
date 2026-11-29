@@ -130,7 +130,8 @@ class PluginSimulationTest extends TestCase
         $gateway = app(PaymentGatewayManager::class)->gateway('demo_pay');
 
         $this->assertTrue($gateway->isEnabled());
-        $this->assertTrue($gateway->matchesMerchantId(null));
+        $this->assertFalse($gateway->matchesMerchantId(null));
+        $this->assertFalse($gateway->matchesMerchantId(''));
         $this->assertTrue($gateway->matchesMerchantId('test_merchant'));
         $this->assertFalse($gateway->matchesMerchantId('other_merchant'));
     }

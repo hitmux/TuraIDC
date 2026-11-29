@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\ZjmfUpstream;
 
 use App\Constants\InvoiceStatus;
+use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\Invoice;
@@ -265,23 +266,24 @@ class UpstreamProvisionService
             return ['status' => 400, 'msg' => '服务状态不支持开通'];
         }
 
-        // 账单已取消/已退款时拒绝开通，防止通过该指令复活已撤销的订单。
+        // 严格白名单校验：必须存在已支付账单；若关联订单存在，订单也必须处于已支付状态，
+        // 防止未支付、逾期、已取消或已退款账单/订单借由上游 create 指令免费开通服务。
         $invoice = $service->invoice;
-        if ($invoice instanceof Invoice) {
-            $invoiceStatus = (int) $invoice->status;
-            if (in_array($invoiceStatus, [InvoiceStatus::CANCELLED, InvoiceStatus::REFUNDED, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
-                return ['status' => 400, 'msg' => '账单已取消或已退款，无法开通'];
-            }
+        if (! $invoice instanceof Invoice) {
+            return ['status' => 400, 'msg' => '服务缺少关联账单'];
+        }
+
+        if ((int) $invoice->status !== InvoiceStatus::PAID) {
+            return ['status' => 400, 'msg' => '账单未支付，无法开通'];
+        }
+
+        $order = $service->order;
+        if ($order instanceof Order && (int) $order->status !== OrderStatus::PAID) {
+            return ['status' => 400, 'msg' => '订单状态未支付，无法开通'];
         }
 
         try {
-            if ($invoice instanceof Invoice) {
-                $this->provisioning->processPaidInvoice($invoice);
-            } elseif ($service->order instanceof Order) {
-                $this->provisioning->processPaidOrder($service->order);
-            } else {
-                return ['status' => 400, 'msg' => '服务缺少关联账单'];
-            }
+            $this->provisioning->processPaidInvoice($invoice);
         } catch (\Throwable $exception) {
             Log::warning('[zjmf-upstream] 开通失败', [
                 'service_id' => (int) $service->id,
@@ -320,9 +322,13 @@ class UpstreamProvisionService
             $reason = 'downstream_expired';
         }
 
+        $provisionData = (array) $service->provision_data;
+        $provisionData['suspended_origin'] = 'downstream';
+
         $service->forceFill([
             'status' => ServiceStatus::SUSPENDED,
             'suspended_reason' => $reason !== '' ? $reason : null,
+            'provision_data' => $provisionData,
         ])->save();
 
         // 旁路通知下游（未登记回推目标时自动跳过）
@@ -351,9 +357,18 @@ class UpstreamProvisionService
             return ['status' => 400, 'msg' => '服务因到期欠费停机，请续费后由系统自动恢复'];
         }
 
+        // 仅允许下游解除由下游自身发起的暂停；管理员人工停机或未知来源停机不可通过上游协议自行解封。
+        $provisionData = (array) $service->provision_data;
+        if (($provisionData['suspended_origin'] ?? null) !== 'downstream') {
+            return ['status' => 400, 'msg' => '该服务非下游发起暂停，无法通过上游接口解除暂停'];
+        }
+
+        unset($provisionData['suspended_origin']);
+
         $service->forceFill([
             'status' => ServiceStatus::ACTIVE,
             'suspended_reason' => null,
+            'provision_data' => $provisionData,
         ])->save();
 
         PushServiceToZjmfDownstreamJob::dispatch(

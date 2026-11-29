@@ -446,10 +446,15 @@ final class AutoRefundPolicy
      */
     private function hasPreviousRefund(Service $service, string $requirement): bool
     {
+        $blockingStatuses = array_merge(
+            AutoRefundApplication::BLOCKING_STATUSES,
+            [AutoRefundApplication::STATUS_CREATED],
+        );
+
         $query = AutoRefundApplication::query()
             ->where('user_id', (int) $service->user_id)
             ->where('service_id', '<>', (int) $service->id)
-            ->whereIn('status', AutoRefundApplication::BLOCKING_STATUSES);
+            ->whereIn('status', $blockingStatuses);
 
         if ($requirement === AutoRefundProductRule::REQUIREMENT_CATEGORY_FIRST) {
             $firstGroupId = $this->firstProductGroupId((int) $service->product_id);
@@ -491,7 +496,10 @@ final class AutoRefundPolicy
 
         return AutoRefundApplication::query()
             ->where('service_id', (int) $service->id)
-            ->whereIn('status', AutoRefundApplication::BLOCKING_STATUSES)
+            ->whereIn('status', array_merge(
+                AutoRefundApplication::BLOCKING_STATUSES,
+                [AutoRefundApplication::STATUS_CREATED],
+            ))
             ->exists();
     }
 

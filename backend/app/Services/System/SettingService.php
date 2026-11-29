@@ -35,6 +35,12 @@ class SettingService
         'sleep_seconds',
     ];
 
+    /** 仅允许服务端配置文件/环境变量控制的归档执行路径，禁止经后台 Web/DB 覆盖 */
+    private const LOG_ARCHIVE_SERVER_ONLY_KEYS = [
+        'pt_archiver_binary',
+        'pt_archiver_defaults_file',
+    ];
+
     private const PLUGIN_OWNED_SETTING_GROUPS = [
         'message_limit',
     ];
@@ -394,8 +400,9 @@ class SettingService
         return [
             'retention_days' => $this->getInt('log_archive', 'retention_days', $defaults['retention_days'], 1, 3650),
             'file_retention_days' => $this->getInt('log_archive', 'file_retention_days', $defaults['file_retention_days'], 1, 3650),
-            'pt_archiver_binary' => $this->getString('log_archive', 'pt_archiver_binary', $defaults['pt_archiver_binary']),
-            'pt_archiver_defaults_file' => $this->getString('log_archive', 'pt_archiver_defaults_file', $defaults['pt_archiver_defaults_file']),
+            // 执行二进制与默认凭据文件仅读取服务端 config/env，严禁被数据库设置覆盖
+            'pt_archiver_binary' => $defaults['pt_archiver_binary'],
+            'pt_archiver_defaults_file' => $defaults['pt_archiver_defaults_file'],
             'concurrency' => $this->getInt('log_archive', 'concurrency', $defaults['concurrency'], 1, 8),
             'batch_size' => $this->getInt('log_archive', 'batch_size', $defaults['batch_size'], 100, 10000),
             'sleep_seconds' => $this->getInt('log_archive', 'sleep_seconds', $defaults['sleep_seconds'], 0, 60),
@@ -657,6 +664,10 @@ class SettingService
 
     private function resolveSettingValue(string $group, string $key, mixed $fallbackValue = ''): mixed
     {
+        if (trim($group) === 'log_archive' && in_array($key, self::LOG_ARCHIVE_SERVER_ONLY_KEYS, true)) {
+            return $fallbackValue;
+        }
+
         $value = Setting::getValue($group, $key);
 
         return ($value !== null && $value !== '') ? $value : $fallbackValue;
@@ -923,22 +934,15 @@ class SettingService
         }
 
         $keys = array_map('strval', array_keys($settings));
+        if (array_intersect($keys, self::LOG_ARCHIVE_SERVER_ONLY_KEYS) !== []) {
+            throw new BusinessException('pt-archiver 执行路径与配置文件仅允许由服务端配置指定，禁止通过后台修改', 42200);
+        }
+
         if (array_diff($keys, self::LOG_ARCHIVE_SETTING_KEYS) !== []) {
             throw new BusinessException('日志归档配置包含不受支持的字段', 42200);
         }
 
         $resolved = array_replace($this->getLogArchiveConfig(), $settings);
-        $pathLabels = [
-            'pt_archiver_binary' => 'pt-archiver 可执行文件',
-            'pt_archiver_defaults_file' => 'pt-archiver 配置文件',
-        ];
-
-        foreach ($pathLabels as $key => $label) {
-            $path = trim((string) ($resolved[$key] ?? ''));
-            if (! $this->isAbsolutePathWithoutParentTraversal($path)) {
-                throw new BusinessException("{$label}必须为不含 .. 的绝对路径", 42200);
-            }
-        }
 
         $integerRules = [
             'retention_days' => ['日志保留天数', 1, 3650],
@@ -956,13 +960,6 @@ class SettingService
                 throw new BusinessException("{$label}必须在 {$minimum} 到 {$maximum} 之间", 42200);
             }
         }
-    }
-
-    private function isAbsolutePathWithoutParentTraversal(string $path): bool
-    {
-        return $path !== ''
-            && (str_starts_with($path, '/') || preg_match('/^[A-Za-z]:[\\\\\/]/', $path) === 1)
-            && preg_match('#(^|[\\\\/])\.\.([\\\\/]|$)#', $path) !== 1;
     }
 
     private function parseProvisionHostnameCharsets(string $value): array

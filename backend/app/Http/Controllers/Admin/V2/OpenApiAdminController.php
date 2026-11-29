@@ -17,6 +17,9 @@ use Illuminate\Validation\ValidationException;
 
 class OpenApiAdminController extends Controller
 {
+    /** 管理员停用标记（复用 api_keys.status VARCHAR(16) 列，阻止客户端自行恢复）。 */
+    private const STATUS_ADMIN_DISABLED = 'admin_disabled';
+
     public function __construct(private readonly OpenApiConfig $config) {}
 
     public function config(): JsonResponse
@@ -73,8 +76,10 @@ class OpenApiAdminController extends Controller
         }
 
         $status = trim((string) $request->input('status', ''));
-        if (in_array($status, ['enabled', 'disabled'], true)) {
-            $query->where('status', $status);
+        if ($status === ApiKey::STATUS_ENABLED) {
+            $query->where('status', ApiKey::STATUS_ENABLED);
+        } elseif ($status === ApiKey::STATUS_DISABLED) {
+            $query->whereIn('status', [ApiKey::STATUS_DISABLED, self::STATUS_ADMIN_DISABLED]);
         }
 
         $paginator = $query->orderByDesc('id')->paginate($pageSize, ['*'], 'page', $page);
@@ -94,7 +99,8 @@ class OpenApiAdminController extends Controller
         $data = $this->validate($request, ['status' => ['required', 'in:enabled,disabled']]);
         $key = $this->findKey($id);
 
-        $key->forceFill(['status' => $data['status']])->save();
+        $storedStatus = $data['status'] === 'enabled' ? ApiKey::STATUS_ENABLED : self::STATUS_ADMIN_DISABLED;
+        $key->forceFill(['status' => $storedStatus])->save();
 
         return $this->success(['key' => $this->present($key)], $data['status'] === 'enabled' ? '密钥已启用' : '密钥已停用');
     }
@@ -207,7 +213,8 @@ class OpenApiAdminController extends Controller
             'scopes' => is_array($key->scopes) ? $key->scopes : [],
             'expires_at' => $key->expires_at?->format('Y-m-d H:i:s'),
             'ip_allowlist' => is_array($key->ip_allowlist) ? $key->ip_allowlist : [],
-            'status' => (string) $key->status,
+            'status' => (string) $key->status === ApiKey::STATUS_ENABLED ? ApiKey::STATUS_ENABLED : ApiKey::STATUS_DISABLED,
+            'disabled_by_admin' => (string) $key->status === self::STATUS_ADMIN_DISABLED,
             'last_used_at' => $key->last_used_at?->format('Y-m-d H:i:s'),
             'created_at' => $key->created_at?->format('Y-m-d H:i:s'),
             'user' => $user instanceof User ? [

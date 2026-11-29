@@ -88,11 +88,11 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::get('/upstream-api/usage-logs', [UpstreamApiController::class, 'usageLogs']);
 
     Route::get('/verification/fee-config', [VerificationController::class, 'feeConfig']);
-    Route::post('/verification/init', [VerificationController::class, 'init']);
+    Route::post('/verification/init', [VerificationController::class, 'init'])->middleware('throttle:5,1,client-verification-init');
     Route::post('/verification/qrcode', [VerificationController::class, 'qrcode']);
     Route::post('/verification/close', [VerificationController::class, 'close']);
     Route::get('/verification/status', [VerificationController::class, 'status']);
-    Route::post('/verification/restart', [VerificationController::class, 'restart']);
+    Route::post('/verification/restart', [VerificationController::class, 'restart'])->middleware('throttle:5,1,client-verification-restart');
 
     Route::get('/balance-logs', [FinanceController::class, 'balanceLogs']);
     Route::get('/balance-logs/summary', [FinanceController::class, 'balanceLogsSummary']);

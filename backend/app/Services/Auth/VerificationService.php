@@ -23,6 +23,7 @@ use App\Support\DatabaseSchema;
 use App\Support\PublicUrl;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\TextSanitizer;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -82,41 +83,64 @@ class VerificationService
             throw new BusinessException('实名姓名不能为空', 42200);
         }
 
-        $verification = $this->getVerificationSnapshot($user);
-        $previousCertifyId = $verification['certify_id'];
+        try {
+            return Cache::lock('verification:init:user:'.(int) $user->id, 30)->block(5, function () use ($user, $realname, $idcard, $certType): array {
+                $previousCertifyId = '';
+                $chargedAmount = 0.0;
 
-        $response = $this->getCertifyId($realname, $idcard, $certType);
-        $this->assertSourceResponseSuccess($response, '认证初始化失败');
+                // 调用付费外部实名通道前，先在用户行锁下校验认证状态、免费次数与余额并预扣费，
+                // 防止零余额或并发请求绕过收费、消耗外部实名服务配额。
+                DB::transaction(function () use ($user, &$previousCertifyId, &$chargedAmount): void {
+                    $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+                    if ((int) $lockedUser->is_verified === 1 || (int) $lockedUser->verification_status === 2) {
+                        throw new BusinessException('您已完成实名认证', 40000);
+                    }
 
-        $certifyId = $response->certifyId;
+                    $previousCertifyId = trim((string) ($lockedUser->verification_certify_id ?? ''));
+                    $chargedAmount = $this->chargeVerificationIfNeeded($lockedUser);
+                });
 
-        DB::transaction(function () use ($user, $realname, $idcard, $certifyId): void {
-            // 实名收费：免费次数内免费，超出后按插件配置扣余额（与状态持久化同事务保证原子）。
-            $this->chargeVerificationIfNeeded($user);
+                try {
+                    $response = $this->getCertifyId($realname, $idcard, $certType);
+                    $this->assertSourceResponseSuccess($response, '认证初始化失败');
 
-            $updatedUser = $this->persistVerificationState($user, [
-                'verification_status' => self::RESULT_STATUS_PENDING,
-                // 净化已在方法入口完成，此处与 getCertifyId 同用一份净化值。
-                'real_name' => $realname,
-                'id_card' => $idcard,
-                'certify_id' => $certifyId,
-                'verification_message' => '等待认证',
-                'last_submitted_at' => now(),
-                'verified_at' => null,
-            ]);
+                    $certifyId = $response->certifyId;
 
-            $this->createHistoryEntry($updatedUser, $certifyId);
-        });
+                    DB::transaction(function () use ($user, $realname, $idcard, $certifyId): void {
+                        $updatedUser = $this->persistVerificationState($user, [
+                            'verification_status' => self::RESULT_STATUS_PENDING,
+                            // 净化已在方法入口完成，此处与 getCertifyId 同用一份净化值。
+                            'real_name' => $realname,
+                            'id_card' => $idcard,
+                            'certify_id' => $certifyId,
+                            'verification_message' => '等待认证',
+                            'last_submitted_at' => now(),
+                            'verified_at' => null,
+                        ]);
 
-        if ($previousCertifyId !== '' && $previousCertifyId !== $certifyId) {
-            $this->forgetQrCodeUrlCache($previousCertifyId);
+                        $this->createHistoryEntry($updatedUser, $certifyId);
+                    });
+                } catch (\Throwable $exception) {
+                    if ($chargedAmount > 0) {
+                        $this->refundVerificationFee((int) $user->id, $chargedAmount);
+                    }
+
+                    throw $exception;
+                }
+
+                if ($previousCertifyId !== '' && $previousCertifyId !== $certifyId) {
+                    $this->forgetQrCodeUrlCache($previousCertifyId);
+                }
+
+                return [
+                    'certify_id' => $certifyId,
+                    'status' => self::RESULT_STATUS_SUCCESS,
+                    'message' => '实名认证初始化成功',
+                ];
+            });
+        } catch (LockTimeoutException) {
+            throw new BusinessException('实名认证正在处理中，请稍后再试', 42900, 429);
         }
-
-        return [
-            'certify_id' => $certifyId,
-            'status' => self::RESULT_STATUS_SUCCESS,
-            'message' => '实名认证初始化成功',
-        ];
     }
 
     public function startVerificationSession(User $user, string $realname, string $idcard, string $certType = 'IDENTITY_CARD'): array
@@ -737,24 +761,24 @@ class VerificationService
 
     /**
      * 实名收费消费点：免费次数内免费，超出后每次认证从账户余额扣取认证费用。
-     * 需在实名状态持久化同一事务内调用，余额不足抛出业务异常回滚本次认证发起。
+     * 必须在调用付费外部服务商前于用户行锁事务内调用，返回实际扣款金额以便外部失败时补偿退回。
      */
-    private function chargeVerificationIfNeeded(User $user): void
+    private function chargeVerificationIfNeeded(User $user): float
     {
         $feeConfig = $this->safeFeeConfig();
         if (! (bool) ($feeConfig['charge_enabled'] ?? false)) {
-            return;
+            return 0.0;
         }
 
         $freeAttempts = max((int) ($feeConfig['free_attempts'] ?? 0), 0);
         $feeAmount = round(max((float) ($feeConfig['retry_fee'] ?? $feeConfig['amount'] ?? 0), 0), 2);
         if ($feeAmount <= 0) {
-            return;
+            return 0.0;
         }
 
         // 已提交次数（含成功/失败/待认证）在免费次数内则免费。
         if ($this->countSubmittedVerifications($user) < $freeAttempts) {
-            return;
+            return 0.0;
         }
 
         $accounts = $this->accounts();
@@ -778,6 +802,38 @@ class VerificationService
             // 系统按配置自动扣费，标记来源便于对账；认证发起链路暂不携带业务 trace。
             'operator' => 'system',
         ]);
+
+        return $feeAmount;
+    }
+
+    /**
+     * 外部实名通道初始化或落库失败时，原额退回已预扣的实名认证费用。
+     */
+    private function refundVerificationFee(int $userId, float $feeAmount): void
+    {
+        $feeAmount = round(max($feeAmount, 0.0), 2);
+        if ($feeAmount <= 0) {
+            return;
+        }
+
+        DB::transaction(function () use ($userId, $feeAmount): void {
+            $lockedUser = User::query()->lockForUpdate()->findOrFail($userId);
+            $accounts = $this->accounts();
+            $currentBalance = $accounts->cashBalance($lockedUser, true);
+            $balanceAfter = $accounts->setCashBalance($lockedUser, $currentBalance + $feeAmount, true);
+
+            AccountTransaction::query()->create([
+                'user_id' => $userId,
+                'account_type' => 'cash',
+                'event_type' => FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
+                'change_amount' => number_format($feeAmount, 2, '.', ''),
+                'balance_after' => $balanceAfter,
+                'source_type' => 'verification',
+                'origin_type' => 'verification_refund',
+                'remark' => '实名认证初始化失败退回费用',
+                'operator' => 'system',
+            ]);
+        });
     }
 
     /**

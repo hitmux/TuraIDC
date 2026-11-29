@@ -107,6 +107,8 @@ class AdminStaffService
             throw new BusinessException('只有超级管理员可以修改员工账号和邮箱', 40300, 403);
         }
 
+        $this->ensureManageableStaff($staff, $operator, '无权修改权限高于或超出自身范围的员工');
+
         $targetRoleId = (int) $data['role_id'];
         $operatorIsSuperAdmin = in_array(AdminPermissions::ALL, $operator->resolvedPermissions(), true);
         if (
@@ -138,10 +140,15 @@ class AdminStaffService
             throw new BusinessException('不能移除最后一个超级管理员的超级权限');
         }
 
-        $updated = DB::transaction(function () use ($staff, $data, $targetStatus): AdminUser {
+        $originalRoleId = (int) ($staff->role_id ?? 0);
+        $originalStatus = (int) $staff->status;
+
+        $updated = DB::transaction(function () use ($staff, $data, $targetStatus, $targetRoleId, $originalRoleId, $originalStatus): AdminUser {
+            $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
+
             $updates = [
                 'nickname' => $this->nullableString($data['nickname'] ?? null),
-                'role_id' => (int) $data['role_id'],
+                'role_id' => $targetRoleId,
                 'status' => $targetStatus,
             ];
 
@@ -153,11 +160,16 @@ class AdminStaffService
                 $updates['email'] = $this->nullableString($data['email'] ?? null);
             }
 
-            $staff->update($updates);
+            $lockedStaff->update($updates);
 
-            $this->adminRoleBridgeService->syncPrimaryRole($staff, (int) $data['role_id']);
+            $this->adminRoleBridgeService->syncPrimaryRole($lockedStaff, $targetRoleId);
 
-            return $staff->fresh(['role']) ?? $staff;
+            // 账号停用或角色变更时立即吊销既有令牌，避免旧会话保留过时权限或停用态滞留。
+            if (($originalStatus !== 0 && $targetStatus === 0) || $targetRoleId !== $originalRoleId) {
+                $lockedStaff->tokens()->delete();
+            }
+
+            return $lockedStaff->fresh(['role']) ?? $lockedStaff;
         });
 
         $this->writeLog($operator, 'admin.staff.update', $updated, [
@@ -171,6 +183,8 @@ class AdminStaffService
 
     public function toggleStatus(AdminUser $staff, AdminUser $operator, ?string $ipAddress = null): AdminUser
     {
+        $this->ensureManageableStaff($staff, $operator, '无权变更权限高于或超出自身范围的员工状态');
+
         $targetStatus = (int) $staff->status === 1 ? 0 : 1;
 
         if ((int) $staff->id === (int) $operator->id && $targetStatus !== 1) {
@@ -181,9 +195,13 @@ class AdminStaffService
             throw new BusinessException('不能停用最后一个超级管理员');
         }
 
-        $staff->update(['status' => $targetStatus]);
-        $staff->tokens()->delete();
-        $staff = $staff->fresh(['role']) ?? $staff;
+        $staff = DB::transaction(function () use ($staff, $targetStatus): AdminUser {
+            $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
+            $lockedStaff->update(['status' => $targetStatus]);
+            $lockedStaff->tokens()->delete();
+
+            return $lockedStaff->fresh(['role']) ?? $lockedStaff;
+        });
 
         $this->writeLog($operator, 'admin.staff.status', $staff, [
             'username' => (string) $staff->username,
@@ -198,8 +216,9 @@ class AdminStaffService
         $this->ensureSuperAdmin($operator, '只有超级管理员可以重置员工密码');
 
         DB::transaction(function () use ($staff, $password): void {
-            $staff->update(['password' => $password]);
-            $staff->tokens()->delete();
+            $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
+            $lockedStaff->update(['password' => $password]);
+            $lockedStaff->tokens()->delete();
         });
 
         $this->writeLog($operator, 'admin.staff.password_reset', $staff, [
@@ -209,16 +228,19 @@ class AdminStaffService
 
     public function updateOwnPassword(AdminUser $staff, string $currentPassword, string $password, ?string $ipAddress = null): void
     {
-        if (! Hash::check($currentPassword, (string) $staff->password)) {
-            throw new BusinessException('当前密码不正确');
-        }
+        $currentTokenId = $staff->currentAccessToken()?->id;
 
-        DB::transaction(function () use ($staff, $password): void {
-            $currentTokenId = $staff->currentAccessToken()?->id;
+        DB::transaction(function () use ($staff, $currentPassword, $password, $currentTokenId): void {
+            $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
 
-            $staff->update(['password' => $password]);
+            $storedPassword = (string) ($lockedStaff->password ?? '');
+            if (! $this->isBcryptHash($storedPassword) || ! Hash::check($currentPassword, $storedPassword)) {
+                throw new BusinessException('当前密码不正确');
+            }
 
-            $staff->tokens()
+            $lockedStaff->update(['password' => $password]);
+
+            $lockedStaff->tokens()
                 ->when($currentTokenId !== null, fn ($query) => $query->where('id', '!=', $currentTokenId))
                 ->delete();
         });
@@ -294,18 +316,54 @@ class AdminStaffService
     }
 
     /**
-     * 超级管理员角色只能由超级管理员指派，否则持 staff.manage 即可一步拿到全部权限。
-     * 普通职能角色仍可由 staff.manage 指派，保持委派管理模型不变。
+     * 非超级管理员只能指派自身已全部持有的权限子集角色，堵住仅持 staff.manage
+     * 却可通过创建/指派高权限角色账号完成横向/纵向提权的路径。
      */
     private function ensureAssignableRole(int $roleId, AdminUser $operator): void
     {
-        if (in_array(AdminPermissions::ALL, $operator->resolvedPermissions(), true)) {
+        $operatorPermissions = $operator->resolvedPermissions();
+        if (in_array(AdminPermissions::ALL, $operatorPermissions, true)) {
             return;
         }
 
-        if ($this->roleHasAllPermission($roleId)) {
+        $targetRole = Role::query()->find($roleId);
+        if (! $targetRole instanceof Role) {
+            throw new BusinessException('目标角色不存在', 42200, 422);
+        }
+
+        $targetPermissions = $targetRole->resolvedPermissions();
+        if (in_array(AdminPermissions::ALL, $targetPermissions, true)) {
             throw new BusinessException('只有超级管理员可以指派超级管理员角色', 40300, 403);
         }
+
+        $excessive = array_values(array_diff($targetPermissions, $operatorPermissions));
+        if ($excessive !== []) {
+            throw new BusinessException('不能指派包含自身未持有权限的角色：'.implode(', ', $excessive), 40300, 403);
+        }
+    }
+
+    /**
+     * 非超级管理员不得修改或停用/启用权限超出自身范围的员工（尤其是超级管理员）。
+     */
+    private function ensureManageableStaff(AdminUser $staff, AdminUser $operator, string $message): void
+    {
+        $operatorPermissions = $operator->resolvedPermissions();
+        if (in_array(AdminPermissions::ALL, $operatorPermissions, true)) {
+            return;
+        }
+
+        $targetPermissions = $staff->resolvedPermissions();
+        if (in_array(AdminPermissions::ALL, $targetPermissions, true)
+            || array_diff($targetPermissions, $operatorPermissions) !== []) {
+            throw new BusinessException($message, 40300, 403);
+        }
+    }
+
+    private function isBcryptHash(string $stored): bool
+    {
+        return str_starts_with($stored, '$2y$')
+            || str_starts_with($stored, '$2a$')
+            || str_starts_with($stored, '$2b$');
     }
 
     private function ensureSuperAdmin(AdminUser $operator, string $message): void

@@ -81,6 +81,9 @@ class AdminRoleService
             throw new BusinessException('系统默认角色不可直接编辑，请复制后自定义');
         }
 
+        // 先校验操作者对目标角色「现有权限」的管辖范围，防止非超管篡改或降权高于自身权限的角色。
+        $this->assertPermissionsGrantable($role->resolvedPermissions(), $operator);
+
         $name = $this->normalizeName($data['name'] ?? '');
         if (AdminPermissions::isBuiltInRoleName($name)) {
             throw new BusinessException('系统默认角色编码不可用于自定义角色');
@@ -120,11 +123,14 @@ class AdminRoleService
         });
     }
 
-    public function delete(Role $role): void
+    public function delete(Role $role, ?AdminUser $operator = null): void
     {
         if ($role->isLocked()) {
             throw new BusinessException('系统默认角色不可删除');
         }
+
+        // 非超管不得删除包含自身未持有权限的角色。
+        $this->assertPermissionsGrantable($role->resolvedPermissions(), $operator);
 
         $adminCount = $this->assignedAdminCount($role);
         if ($adminCount > 0) {

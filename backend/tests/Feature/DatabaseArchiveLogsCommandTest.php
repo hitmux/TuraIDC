@@ -41,6 +41,8 @@ class DatabaseArchiveLogsCommandTest extends TestCase
         config()->set([
             'log_archive.archive_root' => $this->archiveRoot,
             'log_archive.report_root' => $this->reportRoot,
+            'log_archive.pt_archiver_binary' => '/usr/bin/pt-archiver',
+            'log_archive.pt_archiver_defaults_file' => $this->defaultsFile,
         ]);
 
         $this->originalLogArchiveSettings = DB::table('settings')
@@ -52,8 +54,6 @@ class DatabaseArchiveLogsCommandTest extends TestCase
         Setting::setValues('log_archive', [
             'retention_days' => 45,
             'file_retention_days' => 180,
-            'pt_archiver_binary' => $this->temporaryRoot.DIRECTORY_SEPARATOR.'pt-archiver-test',
-            'pt_archiver_defaults_file' => $this->defaultsFile,
             'concurrency' => 3,
             'batch_size' => 700,
             'sleep_seconds' => 2,
@@ -181,7 +181,7 @@ class DatabaseArchiveLogsCommandTest extends TestCase
 
     public function test_command_rejects_unsafe_runtime_setting_paths_before_starting_pt_archiver(): void
     {
-        Setting::setValue('log_archive', 'pt_archiver_binary', '../pt-archiver');
+        config()->set('log_archive.pt_archiver_binary', '../pt-archiver');
         Process::fake();
 
         $exitCode = Artisan::call('db:archive-logs', [

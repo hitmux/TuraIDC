@@ -87,7 +87,14 @@ class V2AdminRoleWriteApiTest extends TestCase
             ->assertForbidden()
             ->assertJsonPath('code', 40300);
 
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::ROLE_MANAGE], 'role-delete-allowed'));
+        // SEC-M3：仅持 role.manage 但未持有目标角色既有权限（ticket.list）时不得删除该角色
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::ROLE_MANAGE], 'role-delete-unowned'));
+
+        $this->deleteJson('/api/v2/admin/roles/'.$createdRoleId)
+            ->assertForbidden()
+            ->assertJsonPath('code', 40300);
+
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::ROLE_MANAGE, AdminPermissions::TICKET_LIST], 'role-delete-allowed'));
 
         $this->deleteJson('/api/v2/admin/roles/'.$createdRoleId, ['per_page' => 20])
             ->assertUnprocessable()

@@ -346,8 +346,22 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $runtime = $this->makeFullNativeDriver();
         $response = ['status' => 200, 'msg' => '安全组已删除'];
 
+        // 删除操作严格要求目标安全组已绑定到当前主机（防止租户删共享默认组）
+        DB::table('operation_logs')->insert([
+            'action' => 'service.console.security_group.create',
+            'module' => 'service',
+            'context' => json_encode([
+                'service_id' => 910,
+                'host_id' => 89,
+                'group_id' => 44,
+                'group_name' => '默认安全组',
+            ], JSON_UNESCAPED_UNICODE),
+            'created_at' => now(),
+        ]);
+
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService->shouldReceive('findUserService')->once()->andReturn($localService);
+        $detailService->shouldReceive('resolveManagedSupplierAndHost')->andReturn([$supplier, 89]);
         $detailService->shouldReceive('resolveRuntimeCapabilityForSupplier')->once()->with($supplier)->andReturn($runtime);
         $detailService->shouldReceive('assertSuccess')->once()->with($response, '删除安全组');
 
@@ -367,6 +381,7 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
             'host_id' => 89,
             'jwt' => 'native-jwt',
             'groups' => [['id' => 44, 'name' => '默认安全组']],
+            'raw_groups' => [['id' => 44, 'name' => '默认安全组']],
         ]);
 
         $result = $securityGroups->deleteSecurityGroupForUser(new User, 910, 44);
@@ -389,8 +404,22 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $createResponse = ['status' => 200, 'msg' => '规则创建成功'];
         $deleteResponse = ['status' => 200, 'msg' => '规则已删除'];
 
+        // 规则变更严格要求目标安全组已绑定到当前主机（防止租户修改共享默认组规则）
+        DB::table('operation_logs')->insert([
+            'action' => 'service.console.security_group.create',
+            'module' => 'service',
+            'context' => json_encode([
+                'service_id' => 911,
+                'host_id' => 89,
+                'group_id' => 44,
+                'group_name' => '默认安全组',
+            ], JSON_UNESCAPED_UNICODE),
+            'created_at' => now(),
+        ]);
+
         $detailService = Mockery::mock(ServiceDetailService::class);
         $detailService->shouldReceive('findUserService')->twice()->andReturn($localService);
+        $detailService->shouldReceive('resolveManagedSupplierAndHost')->andReturn([$supplier, 89]);
         // 创建规则一次、删除前归属断言读列表一次、删除规则一次
         $detailService->shouldReceive('resolveRuntimeCapabilityForSupplier')->times(3)->with($supplier)->andReturn($runtime);
         $detailService->shouldReceive('assertSuccess')->once()->with($createResponse, '创建安全组规则');
@@ -405,6 +434,7 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
         $operationLogs->shouldReceive('writeServiceConsoleLog')->twice();
 
         $transformService = Mockery::mock(ServiceTransformService::class);
+        $transformService->shouldReceive('canExecuteConsoleActions')->andReturnTrue();
         $transformService->shouldReceive('resolveSelectOptionLabel')
             ->once()
             ->with([['value' => 'in', 'label' => '入方向']], 'in')
@@ -594,7 +624,12 @@ class ServiceSecurityGroupNativeApiTest extends TestCase
      */
     private function makeStubbedService(object $detailService, object $operationLogs, array $context, ?object $transformService = null): ServiceSecurityGroupService
     {
-        $service = new class($operationLogs, $detailService, $transformService ?? Mockery::mock(ServiceTransformService::class), Mockery::mock(ServiceNatService::class)) extends ServiceSecurityGroupService
+        if ($transformService === null) {
+            $transformService = Mockery::mock(ServiceTransformService::class);
+            $transformService->shouldReceive('canExecuteConsoleActions')->andReturnTrue();
+        }
+
+        $service = new class($operationLogs, $detailService, $transformService, Mockery::mock(ServiceNatService::class)) extends ServiceSecurityGroupService
         {
             /** @var array<string, mixed> */
             public array $stubbedContext = [];

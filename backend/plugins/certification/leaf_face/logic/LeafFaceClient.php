@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Certification\LeafFace\Logic;
 
 use App\Exceptions\BusinessException;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -283,7 +284,7 @@ class LeafFaceClient
         $signature = hash_hmac('sha256', $signatureSource, $this->appSecret());
 
         try {
-            $request = $this->http()->withHeaders([
+            $request = $this->http($endpoint)->withHeaders([
                 'X-App-Id' => $this->appId(),
                 'X-Timestamp' => $timestamp,
                 'X-Nonce' => $nonce,
@@ -324,12 +325,12 @@ class LeafFaceClient
         return $decoded;
     }
 
-    private function http(): PendingRequest
+    private function http(string $endpoint): PendingRequest
     {
         return Http::timeout(30)
             ->connectTimeout(10)
             ->acceptJson()
-            ->withOptions($this->httpOptions());
+            ->withOptions(array_replace($this->httpOptions(), OutboundEndpointPolicy::httpOptions($endpoint)));
     }
 
     /**

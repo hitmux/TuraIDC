@@ -271,6 +271,7 @@
                   size="small"
                   :href="supportGroupLink"
                   target="_blank"
+                  rel="noopener noreferrer"
                   variant="outline"
                 >
                   {{ t('client.dashboard.joinGroup') }}
@@ -285,6 +286,7 @@
 </template>
 <script setup lang="ts">
 import LoadingState from '@shared/user-v3/components/LoadingState.vue';
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import {
   CouponIcon,
   DashboardIcon,
@@ -458,7 +460,7 @@ const agentGroupName = computed(() =>
   String(userInfo.value.agent_group?.name || userInfo.value.agent_group_name || ''),
 );
 const supportQr = computed(() => siteBranding.supportGroupQr || '');
-const supportGroupLink = computed(() => siteBranding.supportGroupLink || '');
+const supportGroupLink = computed(() => sanitizeHttpUrl(siteBranding.supportGroupLink));
 const supportPhoneText = computed(() => siteBranding.serviceQqGroup || '-');
 const supportGroupTitle = computed(() => siteBranding.supportGroupTitle || t('client.dashboard.supportGroupTitle'));
 const supportGroupText = computed(() => siteBranding.supportGroupText || t('client.dashboard.supportGroupText'));

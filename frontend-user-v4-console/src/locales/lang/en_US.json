@@ -1520,7 +1520,10 @@
       "descriptionProcessing": "Verifying the login-as credential, please wait.",
       "missingDefault": "No login-as credential was received from the admin console. Please start again there.",
       "missingEmpty": "The admin console returned an empty login-as credential. Please start again.",
-      "missingTimeout": "Timed out waiting for the login-as credential. Make sure the popup was not blocked and try again."
+      "missingTimeout": "Timed out waiting for the login-as credential. Please return to the admin user detail page and start again.",
+      "untrustedOrigin": "The login-as opener origin is not in the trusted admin allowlist. Please start again from the admin user detail page.",
+      "retriggerFromAdmin": "Return to admin console",
+      "retriggerHint": "Please close this tab and click Login As again from the admin user detail page."
     },
     "login": {
       "captchaRequired": "Complete the CAPTCHA first",
@@ -2192,7 +2195,11 @@
     "titleCreating": "Creating the invoice",
     "descError": "Please try again later, or check the invoice list in the finance center.",
     "descEmpty": "Pick a plan again from the product page to create the invoice.",
-    "descCreating": "Restoring your purchase, please keep this page open."
+    "descCreating": "Restoring your purchase, please keep this page open.",
+    "confirmCreate": "Confirm & create invoice",
+    "statusConfirm": "Confirmation required",
+    "titleConfirm": "Confirm your order",
+    "descConfirm": "An order payload was provided via link. Please review the details below and click to confirm before creating an invoice."
   },
   "content": {
     "hotSearchLabel": "Hot Searches:",

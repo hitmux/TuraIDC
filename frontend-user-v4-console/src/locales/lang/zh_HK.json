@@ -1520,7 +1520,10 @@
       "descriptionProcessing": "正在校驗代理登入憑證，請稍候。",
       "missingDefault": "未檢測到管理端發來的代理登入憑證，請回到管理端重新發起。",
       "missingEmpty": "管理端返回的代理登入憑證為空，請重新發起。",
-      "missingTimeout": "等待管理端返回代理登入憑證超時，請確認彈窗未被攔截後重試。"
+      "missingTimeout": "等待管理端返回代理登入憑證超時，請回到管理端用戶詳情頁重新發起。",
+      "untrustedOrigin": "代理登入來源不在可信管理端白名單中，請從正式管理端用戶詳情頁重新發起。",
+      "retriggerFromAdmin": "返回管理端重新發起",
+      "retriggerHint": "請關閉當前分頁，回到管理端用戶詳情頁重新點擊「代理登入」。"
     },
     "login": {
       "captchaRequired": "請先完成人機驗證",
@@ -2192,7 +2195,11 @@
     "titleCreating": "正在創建賬單",
     "descError": "請稍後重試，或前往資金中心查看賬單記錄。",
     "descEmpty": "請從商品頁重新選擇規格並創建賬單。",
-    "descCreating": "正在恢復你剛才的購買信息，請不要關閉頁面。"
+    "descCreating": "正在恢復你剛才的購買信息，請不要關閉頁面。",
+    "confirmCreate": "確認創建賬單",
+    "statusConfirm": "待確認創建",
+    "titleConfirm": "請確認訂單信息",
+    "descConfirm": "檢測到來自外部鏈接的待創建訂單信息，請核對下方配置後手動確認提交。"
   },
   "content": {
     "hotSearchLabel": "熱門搜尋:",

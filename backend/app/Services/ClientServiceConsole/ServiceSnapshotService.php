@@ -112,6 +112,8 @@ class ServiceSnapshotService
     public function createSnapshotForUser(User $user, int $serviceId, array $data, array $context = []): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+
         $name = trim((string) ($data['name'] ?? ''));
         $type = strtolower(trim((string) ($data['type'] ?? 'snap'))) ?: 'snap';
         $diskId = (int) ($data['disk_id'] ?? 0);
@@ -123,6 +125,10 @@ class ServiceSnapshotService
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
         throw_if(! is_callable([$runtime, 'createSnapshot']), new BusinessException('当前上游不提供快照创建能力', 42200));
+
+        if ($diskId > 0) {
+            $this->assertDiskOwnedByHost($runtime, $supplier, (int) $hostId, $jwt, $diskId);
+        }
 
         $response = $runtime->createSnapshot($supplier, (int) $hostId, array_filter([
             'name' => $name,
@@ -152,10 +158,14 @@ class ServiceSnapshotService
     public function deleteSnapshotForUser(User $user, int $serviceId, int $snapshotId, array $context = []): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
         throw_if($snapshotId <= 0, new BusinessException('快照不存在', 42200));
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
         throw_if(! is_callable([$runtime, 'deleteSnapshot']), new BusinessException('当前上游不提供快照删除能力', 42200));
+
+        // 严格校验快照归属：上游删除端点可能只看 snapshot_id 而不校验 host_id，防止跨租户删除他人快照。
+        $this->assertSnapshotOwnedByHost($runtime, $supplier, (int) $hostId, $jwt, $snapshotId);
 
         $response = $runtime->deleteSnapshot($supplier, (int) $hostId, $snapshotId, $jwt);
         $this->detailService->assertSuccess($response, '删除快照');
@@ -179,10 +189,14 @@ class ServiceSnapshotService
     public function restoreSnapshotForUser(User $user, int $serviceId, int $snapshotId, array $context = []): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
         throw_if($snapshotId <= 0, new BusinessException('快照不存在', 42200));
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
         throw_if(! is_callable([$runtime, 'restoreSnapshot']), new BusinessException('当前上游不提供快照回滚能力', 42200));
+
+        // 严格校验快照归属：防止指定其他实例的 snapshot_id 执行越权回滚。
+        $this->assertSnapshotOwnedByHost($runtime, $supplier, (int) $hostId, $jwt, $snapshotId);
 
         // 回滚是破坏性操作：上游只受理任务，这里在返回文案里把「数据会被覆盖」说清楚，
         // 前端不用再自己拼提示语，避免不同端说法不一致。
@@ -200,6 +214,55 @@ class ServiceSnapshotService
         ], $context);
 
         return ['message' => $message];
+    }
+
+    /**
+     * 校验快照 ID 确实属于当前实例，未命中时按 404 拒绝（fail-closed）。
+     */
+    private function assertSnapshotOwnedByHost(object $runtime, mixed $supplier, int $hostId, ?string $jwt, int $snapshotId): void
+    {
+        throw_if(
+            ! is_callable([$runtime, 'getSnapshots']),
+            new BusinessException('当前上游无法校验快照归属，已拒绝该操作', 42200)
+        );
+
+        $response = $runtime->getSnapshots($supplier, $hostId, $jwt);
+        $this->detailService->assertSuccess($response, '读取快照列表');
+        $payload = $this->detailService->extractPayload($response);
+        $rows = is_array($payload['list'] ?? null) ? $payload['list'] : [];
+
+        $owned = collect($rows)->contains(
+            static fn ($row): bool => is_array($row) && (int) ($row['id'] ?? 0) === $snapshotId
+        );
+
+        throw_if(! $owned, new BusinessException('快照不存在或不属于当前实例', 40400, 404));
+    }
+
+    /**
+     * 校验磁盘 ID 确实属于当前实例，防止通过 POST /disks/{diskId}/snapshots 越权为他人磁盘创建快照。
+     */
+    private function assertDiskOwnedByHost(object $runtime, mixed $supplier, int $hostId, ?string $jwt, int $diskId): void
+    {
+        throw_if(
+            ! is_callable([$runtime, 'getHostDetail']),
+            new BusinessException('当前上游无法校验磁盘归属，已拒绝指定磁盘创建快照', 42200)
+        );
+
+        $detailResponse = $runtime->getHostDetail($supplier, $hostId, $jwt);
+        $this->detailService->assertSuccess($detailResponse, '校验磁盘归属');
+        $payload = $this->detailService->extractPayload($detailResponse);
+        $host = is_array($payload['host'] ?? null) ? $payload['host'] : $payload;
+        $disks = is_array($host['disk'] ?? null)
+            ? $host['disk']
+            : (is_array($host['disks'] ?? null)
+                ? $host['disks']
+                : (is_array($host['raw']['disk'] ?? null) ? $host['raw']['disk'] : []));
+
+        $owned = collect($disks)->contains(
+            static fn ($disk): bool => is_array($disk) && (int) ($disk['id'] ?? $disk['disk_id'] ?? 0) === $diskId
+        );
+
+        throw_if(! $owned, new BusinessException('指定磁盘不存在或不属于当前实例', 42200));
     }
 
     /**

@@ -97,6 +97,16 @@ final class PluginLifecycleRunner
             return $this->instances[$cacheKey] = null;
         }
 
+        if (! class_exists($className)) {
+            $this->container->make(PluginFileLoader::class)->ensureLoaded($manifest);
+        }
+
+        if (! class_exists($className)) {
+            throw new BusinessException("插件生命周期类不存在 [{$className}]", 42200);
+        }
+
+        $this->assertClassInsidePluginDirectory($manifest, $className);
+
         if (! is_subclass_of($className, PluginLifecycleInterface::class)) {
             throw new BusinessException(
                 "插件生命周期类必须实现 PluginLifecycleInterface [{$className}]",
@@ -111,16 +121,52 @@ final class PluginLifecycleRunner
     }
 
     /**
-     * 只认清单文件里的 `info.lifecycle`；文件不可读或未声明时返回 null。
+     * 校验生命周期类必须定义在当前插件目录内，防止清单指向越界类或 PHP 内置类。
+     */
+    private function assertClassInsidePluginDirectory(PluginManifest $manifest, string $className): void
+    {
+        $reflection = new \ReflectionClass($className);
+        $classFile = $reflection->getFileName();
+        $baseRealPath = realpath($manifest->basePath);
+        if ($classFile === false || trim($classFile) === '' || $baseRealPath === false) {
+            throw new BusinessException("插件生命周期类必须位于插件目录内 [{$className}]", 42200);
+        }
+
+        $fileRealPath = realpath($classFile);
+        if ($fileRealPath === false) {
+            throw new BusinessException("插件生命周期类必须位于插件目录内 [{$className}]", 42200);
+        }
+
+        $normalizedBase = rtrim(str_replace('\\', '/', $baseRealPath), '/');
+        $normalizedFile = rtrim(str_replace('\\', '/', $fileRealPath), '/');
+
+        if ($normalizedBase === '' || ! str_starts_with($normalizedFile, $normalizedBase.'/')) {
+            throw new BusinessException("插件生命周期类必须位于插件目录内 [{$className}]", 42200);
+        }
+    }
+
+    /**
+     * 读取清单文件（优先 config.php，兼容 plugin.json）中的 `info.lifecycle` / `lifecycle`；
+     * 文件不可读或未声明时返回 null。
      */
     private function lifecycleClass(PluginManifest $manifest): ?string
     {
+        $payload = null;
         $configPath = $manifest->configPath();
-        if (! is_file($configPath)) {
-            return null;
+        $jsonPath = $manifest->basePath.DIRECTORY_SEPARATOR.'plugin.json';
+
+        if (is_file($configPath)) {
+            $payload = require $configPath;
+        } elseif (is_file($jsonPath)) {
+            $raw = @file_get_contents($jsonPath);
+            if (is_string($raw) && trim($raw) !== '') {
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded)) {
+                    $payload = $decoded;
+                }
+            }
         }
 
-        $payload = require $configPath;
         if (! is_array($payload)) {
             return null;
         }

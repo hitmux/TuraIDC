@@ -7,6 +7,9 @@ namespace TuraIDC\Plugins\Mail\MultiSmtpRoundRobin\Lib;
 use App\Exceptions\BusinessException;
 use App\Services\Integrations\Plugins\PluginConfigRepository;
 use App\Services\Integrations\Plugins\PluginDomain;
+use App\Services\Mail\MailDeliveryClassifier;
+use App\Services\Mail\MailDeliveryException;
+use App\Services\Mail\MailRecipient;
 use App\Services\Mail\SmtpMailTransport;
 use App\Services\System\NotificationService;
 use Illuminate\Support\Facades\Cache;
@@ -30,6 +33,15 @@ class MultiSmtpRoundRobinService
 
     public function sendHtml(string $to, string $subject, string $html, array $context = []): void
     {
+        // 先校验并规范化收件人地址：坏地址属于永久失败，直接拒绝而不触发健康 SMTP 账号冷却。
+        $recipient = MailRecipient::normalize($to);
+        if ($recipient === null) {
+            throw MailDeliveryException::permanent(
+                '收件人邮箱为空或格式非法',
+                MailDeliveryClassifier::REASON_INVALID_RECIPIENT,
+            );
+        }
+
         $config = $this->configRepository->resolvedConfigByDomainAndSlug(PluginDomain::MAIL, 'multi_smtp_round_robin');
         $accounts = array_values(array_filter(
             is_array($config['accounts'] ?? null) ? $config['accounts'] : [],
@@ -54,14 +66,26 @@ class MultiSmtpRoundRobinService
             }
 
             try {
-                $this->transport->sendHtml($accounts[$index], $to, $subject, $html);
+                $this->transport->sendHtml($accounts[$index], $recipient, $subject, $html);
                 Cache::put($this->cursorKey(), ($index + 1) % $accountCount, now()->addDay());
 
                 return;
+            } catch (MailDeliveryException $exception) {
+                // 不可重试的永久失败（如收件人非法）不代表当前 SMTP 账号异常，直接向上抛出且不置冷却。
+                if (! $exception->isRetryable()) {
+                    throw $exception;
+                }
+
+                $lastException = $exception;
+                Cache::put($cooldownKey, time() + $cooldownSeconds, now()->addSeconds($cooldownSeconds));
             } catch (\Throwable $exception) {
                 $lastException = $exception;
                 Cache::put($cooldownKey, time() + $cooldownSeconds, now()->addSeconds($cooldownSeconds));
             }
+        }
+
+        if ($lastException instanceof MailDeliveryException) {
+            throw $lastException;
         }
 
         throw new BusinessException($lastException?->getMessage() ?: '多 SMTP 轮询发送失败', 42200);

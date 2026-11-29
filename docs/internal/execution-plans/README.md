@@ -8,6 +8,8 @@
 
 ## 进行中（active/）
 
+- [2026-11-28 安全审计与缺陷修复](active/security-audit-remediation-2026-11-28.md)：P0/P1/P2 财务支付、RBAC/会话、控制台/生命周期、AI/插件 SSRF 与三端前端并行整改批次。
+
 - [Docker 前端启动配置](active/docker-frontend-runtime-config-2026-11-21.md)：共享前端镜像、启动配置及发布验收。
 
 - [PR #3 计费与 NAT 回归修复](active/pr3-checkout-nat-regressions-2026-11-21.md)
