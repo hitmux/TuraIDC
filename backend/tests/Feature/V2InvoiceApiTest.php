@@ -113,6 +113,16 @@ class V2InvoiceApiTest extends TestCase
             ->assertJsonPath('data.list.0.payment_summary.amount', '30.00')
             ->assertJsonPath('data.list.0.refund_actions.can_balance', true)
             ->assertJsonPath('data.list.0.refund_actions.can_original', true);
+
+        $invoice->forceFill(['status' => InvoiceStatus::PARTIALLY_REFUNDED])->save();
+        $this->getJson('/api/v2/admin/invoices?'.http_build_query([
+            'keyword' => $invoice->invoice_no,
+            'page' => 1,
+            'page_size' => 10,
+        ]))
+            ->assertOk()
+            ->assertJsonPath('data.list.0.status', InvoiceStatus::PARTIALLY_REFUNDED)
+            ->assertJsonPath('data.list.0.refund_actions.can_balance', true);
     }
 
     public function test_admin_invoice_detail_is_modular_and_safely_projected(): void
