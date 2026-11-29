@@ -120,12 +120,16 @@ test('易支付充值二维码等待回调，到账后停止轮询', async ({ pa
   await expect(page.locator('.qrcode-svg')).toBeVisible();
   await expect.poll(payment.pollCount).toBe(1);
   await expect(page.locator('.t-message.t-is-error')).toHaveCount(0);
-  await expect(page.locator('.qrcode-subtitle')).toHaveCount(0);
+  await expect(page.locator('.qrcode-subtitle')).toHaveText(
+    '扫码后按收银台提示完成支付，付款成功本页会自动刷新；请勿重复支付。',
+  );
 
   await page.clock.fastForward(2000);
   await expect.poll(payment.pollCount).toBe(2);
   await expect(page.locator('.t-message.t-is-error')).toHaveCount(0);
-  await expect(page.locator('.qrcode-subtitle')).toHaveCount(0);
+  await expect(page.locator('.qrcode-subtitle')).toHaveText(
+    '扫码后按收银台提示完成支付，付款成功本页会自动刷新；请勿重复支付。',
+  );
   await expect(page.locator('.qrcode-success')).toHaveCount(0);
 
   payment.completeCallback();
@@ -164,7 +168,9 @@ test('易支付充值关闭后清理旧二维码并停止轮询', async ({ page 
   const qr = page.locator('.qrcode-svg');
   await expect(qr).toBeVisible();
   await expect.poll(payment.pollCount).toBe(1);
-  await expect(page.locator('.qrcode-subtitle')).toHaveCount(0);
+  await expect(page.locator('.qrcode-subtitle')).toHaveText(
+    '扫码后按收银台提示完成支付，付款成功本页会自动刷新；请勿重复支付。',
+  );
 
   payment.setTerminalStatus('TRADE_CLOSED');
   await page.clock.fastForward(2000);

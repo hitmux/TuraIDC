@@ -37,6 +37,7 @@ for (const { title, query, replacement } of registrationCases) {
     await page.getByPlaceholder('请输入验证码').fill('123456');
     await page.getByPlaceholder('请输入至少 8 位密码').fill('example-password');
     await page.getByPlaceholder('请再次输入密码').fill('example-password');
+    await page.locator('.client-auth-agree').click();
 
     const registrationRequest = page.waitForRequest(
       (request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/v2/client/register',
