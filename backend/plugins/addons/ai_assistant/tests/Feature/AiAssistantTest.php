@@ -590,6 +590,10 @@ class AiAssistantTest extends TestCase
         }
 
         $this->assertTrue($caught);
+        $this->assertSame(1, AiUsageDaily::query()
+            ->where('user_id', $this->user->id)
+            ->where('day', now()->toDateString())
+            ->count());
         $usage = AiUsageDaily::query()
             ->where('user_id', $this->user->id)
             ->where('day', now()->toDateString())
