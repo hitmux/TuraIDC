@@ -110,7 +110,7 @@ final class StockReservation
         }
 
         $binding = self::lockUpstreamBinding($product);
-        $observation = $binding->upstream_product_snapshot_json ?? [];
+        $observation = (array) ($binding?->upstream_product_snapshot_json ?? []);
         $remote = UpstreamStockValue::finite($observation['stock'] ?? null);
         if ($binding !== null && $remote !== null && ($observation['stock_observation_version'] ?? null) === 2) {
             if (! $wasInFlight) {
