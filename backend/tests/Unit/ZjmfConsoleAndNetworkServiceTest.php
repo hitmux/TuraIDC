@@ -819,5 +819,4 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
         $this->assertSame('8.8.8.8', $target['host']);
         $this->assertSame(['8.8.8.8'], $target['addresses']);
     }
-
 }
