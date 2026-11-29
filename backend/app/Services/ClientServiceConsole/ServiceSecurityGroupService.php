@@ -865,7 +865,7 @@ class ServiceSecurityGroupService
 
         // qzmf 的组是本地哨兵，不在上游绑定关系里，按模板放行
         if ($this->isQzmfSecurityContext($context) && $groupId === self::QZMF_SECURITY_GROUP_ID) {
-            return;
+            return $context;
         }
 
         throw_if(

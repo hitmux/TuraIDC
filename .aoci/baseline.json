@@ -5350,9 +5350,9 @@
     },
     "backend/app/Services/ClientServiceConsole/ServiceSecurityGroupService.php": {
       "role": "index",
-      "sha256": "c67f8a9c68f9ceeaf766d0e9f854b3ef3120819a9f73689c15fec0cbda95ac42",
-      "size": 67501,
-      "normalized_sha256": "c67f8a9c68f9ceeaf766d0e9f854b3ef3120819a9f73689c15fec0cbda95ac42"
+      "sha256": "dcb0751d079b15764a65a78f85ebc8073c9e248b9426a8d062c8003498059bbc",
+      "size": 67510,
+      "normalized_sha256": "dcb0751d079b15764a65a78f85ebc8073c9e248b9426a8d062c8003498059bbc"
     },
     "backend/app/Services/ClientServiceConsole/ServiceSnapshotService.php": {
       "role": "index",
