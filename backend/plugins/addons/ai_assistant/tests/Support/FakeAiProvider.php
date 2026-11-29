@@ -89,8 +89,7 @@ final class FakeAiProvider implements AiProviderInterface
         ?callable $onText = null,
         ?callable $onReasoning = null,
         ?callable $onUsage = null,
-    ): AiChatResult
-    {
+    ): AiChatResult {
         $this->requests[] = $request;
         $result = array_shift($this->queue) ?? new AiChatResult('（测试驱动未预置回复）', [], new AiUsage, 'stop');
 
