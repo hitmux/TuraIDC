@@ -41,7 +41,12 @@ final class ResponsesDriver implements AiProviderInterface
         return 'OpenAI Responses（/v1/responses）';
     }
 
-    public function chat(AiChatRequest $request, ?callable $onText = null, ?callable $onReasoning = null): AiChatResult
+    public function chat(
+        AiChatRequest $request,
+        ?callable $onText = null,
+        ?callable $onReasoning = null,
+        ?callable $onUsage = null,
+    ): AiChatResult
     {
         $url = $this->endpoint($this->baseUrl, self::PATH);
         $payload = $this->buildPayload($request, $onText !== null);
@@ -70,7 +75,7 @@ final class ResponsesDriver implements AiProviderInterface
             array_merge($headers, ['Accept: text/event-stream']),
             $payload,
             $request->timeoutSeconds,
-            function (string $event, string $data) use (&$content, &$reasoning, &$usage, &$byItem, &$order, $onText, $onReasoning): void {
+            function (string $event, string $data) use (&$content, &$reasoning, &$usage, &$byItem, &$order, $onText, $onReasoning, $onUsage): void {
                 $chunk = json_decode($data, true);
                 if (! is_array($chunk)) {
                     return;
@@ -147,6 +152,9 @@ final class ResponsesDriver implements AiProviderInterface
                             (int) ($responseUsage['input_tokens'] ?? 0),
                             (int) ($responseUsage['output_tokens'] ?? 0),
                         );
+                        if ($onUsage !== null) {
+                            $onUsage($usage);
+                        }
                     }
                 }
             },
