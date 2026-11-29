@@ -32,6 +32,8 @@ final class FakeAiProvider implements AiProviderInterface
     /** @var array<int, AiChatResult> */
     private array $queue = [];
 
+    private bool $interruptAfterUsage = false;
+
     /** @var array<int, AiChatRequest> */
     public array $requests = [];
 
@@ -52,6 +54,14 @@ final class FakeAiProvider implements AiProviderInterface
     public function push(AiChatResult $result): self
     {
         $this->queue[] = $result;
+
+        return $this;
+    }
+
+    /** Make the next call fail after reporting the provider's observed usage. */
+    public function interruptAfterUsage(): self
+    {
+        $this->interruptAfterUsage = true;
 
         return $this;
     }
@@ -86,6 +96,10 @@ final class FakeAiProvider implements AiProviderInterface
 
         if ($onUsage !== null && $result->usage->total() > 0) {
             $onUsage($result->usage);
+        }
+        if ($this->interruptAfterUsage) {
+            $this->interruptAfterUsage = false;
+            throw new \RuntimeException('simulated provider stream interruption');
         }
         if ($onReasoning !== null && $result->reasoning !== '') {
             $onReasoning($result->reasoning);
