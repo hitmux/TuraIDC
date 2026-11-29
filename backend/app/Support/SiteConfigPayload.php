@@ -91,6 +91,9 @@ class SiteConfigPayload
             'terms_url' => self::read(self::SETTING_GROUP_BASIC, 'terms_url', ''),
             'privacy_url' => self::read(self::SETTING_GROUP_BASIC, 'privacy_url', ''),
             'icp_record' => self::read(self::SETTING_GROUP_BASIC, 'icp_record', ''),
+            'icp_record_url' => self::read(self::SETTING_GROUP_BASIC, 'icp_record_url', ''),
+            'public_security_record' => self::read(self::SETTING_GROUP_BASIC, 'public_security_record', ''),
+            'public_security_record_url' => self::read(self::SETTING_GROUP_BASIC, 'public_security_record_url', ''),
             'value_added_license' => self::read(self::SETTING_GROUP_BASIC, 'value_added_license', ''),
             'brand_primary_color' => self::normalizeColor(
                 self::read(self::SETTING_GROUP_BASIC, 'brand_primary_color', self::DEFAULT_BRAND_PRIMARY_COLOR)
@@ -131,6 +134,19 @@ class SiteConfigPayload
                     (string) self::DEFAULT_PRODUCT_PAGE_MAX_WIDTH
                 )
             ),
+            // 关于我们页的站点级内容：站长在后台填写，前端按空值整块隐藏。
+            // milestones 约定每行「年份|标题|说明」，用竖线分列，避免让站长手写 JSON。
+            'about_company_name' => self::read(self::SETTING_GROUP_BASIC, 'about_company_name', ''),
+            'about_founded_year' => self::read(self::SETTING_GROUP_BASIC, 'about_founded_year', ''),
+            'about_summary' => self::read(self::SETTING_GROUP_BASIC, 'about_summary', ''),
+            'about_team_size' => self::read(self::SETTING_GROUP_BASIC, 'about_team_size', ''),
+            'about_customer_count' => self::read(self::SETTING_GROUP_BASIC, 'about_customer_count', ''),
+            'about_datacenter_count' => self::read(self::SETTING_GROUP_BASIC, 'about_datacenter_count', ''),
+            'about_milestones' => self::read(self::SETTING_GROUP_BASIC, 'about_milestones', ''),
+            'about_sla' => self::read(self::SETTING_GROUP_BASIC, 'about_sla', ''),
+            // 首页区块编排：JSON 数组，元素形如 {"key":"products","enabled":true,"variant":"tabs"}。
+            // 留空则前端按内置默认顺序渲染，站长不需要为了用默认值先填一遍。
+            'home_sections' => self::read(self::SETTING_GROUP_BASIC, 'home_sections', ''),
             'frontend_url' => (string) config('app.frontend_url', ''),
             'referral_cookie_ttl_days' => (string) app(SettingService::class)->getReferralCookieTtlDays(),
         ];

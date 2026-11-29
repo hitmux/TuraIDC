@@ -631,6 +631,25 @@ import { errorMessage } from '@/utils/userMessage';
 defineOptions({ name: 'AdminSettings' });
 
 type SettingsTab = 'referral' | 'automation' | 'log_archive' | 'site_basic' | 'site_hero';
+
+/**
+ * 代码示例型占位文案不走 i18n。
+ *
+ * vue-i18n 用 { } 作插值语法，消息文本里出现裸 { } 或双层大括号（如 JSON 示例、
+ * 模板占位符）会在初始化解析阶段抛 "Message compilation error"，把整页渲染打断。
+ * 这类内容本来就是给站长看的格式样例，写在组件常量里最直接。
+ */
+const HOME_SECTIONS_PLACEHOLDER = `[
+  {"key": "hero", "enabled": true, "order": 1},
+  {"key": "products", "enabled": true, "order": 2},
+  {"key": "solutions", "enabled": true, "order": 3}
+]`;
+
+const LEGAL_CONTENT_PLACEHOLDER = `## 一、协议的接受与变更
+本段正文……
+
+## 二、账号注册与安全
+本段正文……`;
 type FieldType =
   | 'input'
   | 'password'
@@ -915,6 +934,33 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             help: t('settings.index.footerRowHint'),
           },
           {
+            key: 'icp_record_url',
+            label: t('settings.index.icpUrl'),
+            type: 'input',
+            default: '',
+            maxlength: 255,
+            placeholder: 'https://beian.miit.gov.cn/',
+            help: t('settings.index.filingUrlHint'),
+          },
+          {
+            key: 'public_security_record',
+            label: t('settings.index.publicSecurityRecord'),
+            type: 'input',
+            default: '',
+            maxlength: 60,
+            placeholder: t('settings.index.publicSecurityRecordPlaceholder'),
+            help: t('settings.index.footerRowHint'),
+          },
+          {
+            key: 'public_security_record_url',
+            label: t('settings.index.publicSecurityUrl'),
+            type: 'input',
+            default: '',
+            maxlength: 255,
+            placeholder: 'https://www.beian.gov.cn/portal/registerSystemInfo?recordcode=11010802000001',
+            help: t('settings.index.filingUrlHint'),
+          },
+          {
             key: 'value_added_license',
             label: t('settings.index.licenseNumber'),
             type: 'input',
@@ -933,6 +979,17 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             help: t('settings.index.legalUrlHint'),
           },
           {
+            key: 'terms_content',
+            label: t('settings.index.termsContent'),
+            type: 'textarea',
+            default: '',
+            maxlength: 40000,
+            rows: 14,
+            wide: true,
+            placeholder: LEGAL_CONTENT_PLACEHOLDER,
+            help: t('settings.index.legalContentHint'),
+          },
+          {
             key: 'privacy_url',
             label: t('settings.index.privacyUrl'),
             type: 'input',
@@ -940,6 +997,117 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             maxlength: 255,
             placeholder: 'https://your-domain.com/privacy',
             help: t('settings.index.legalUrlHint'),
+          },
+          {
+            key: 'privacy_content',
+            label: t('settings.index.privacyContent'),
+            type: 'textarea',
+            default: '',
+            maxlength: 40000,
+            rows: 14,
+            wide: true,
+            placeholder: LEGAL_CONTENT_PLACEHOLDER,
+            help: t('settings.index.legalContentHint'),
+          },
+        ],
+      },
+      {
+        key: 'homeLayout',
+        title: t('settings.index.sectionHomeLayout'),
+        description: t('settings.index.sectionHomeLayoutDesc'),
+        fields: [
+          {
+            key: 'home_sections',
+            label: t('settings.index.homeSections'),
+            type: 'textarea',
+            default: '',
+            maxlength: 4000,
+            rows: 12,
+            wide: true,
+            placeholder: HOME_SECTIONS_PLACEHOLDER,
+            help: t('settings.index.homeSectionsHint'),
+          },
+        ],
+      },
+      {
+        key: 'about',
+        title: t('settings.index.sectionAbout'),
+        description: t('settings.index.sectionAboutDesc'),
+        fields: [
+          {
+            key: 'about_company_name',
+            label: t('settings.index.aboutCompanyName'),
+            type: 'input',
+            default: '',
+            maxlength: 120,
+            wide: true,
+            placeholder: t('settings.index.aboutCompanyNamePlaceholder'),
+            help: t('settings.index.aboutCompanyNameHint'),
+          },
+          {
+            key: 'about_founded_year',
+            label: t('settings.index.aboutFoundedYear'),
+            type: 'input',
+            default: '',
+            maxlength: 10,
+            placeholder: '2021',
+          },
+          {
+            key: 'about_team_size',
+            label: t('settings.index.aboutTeamSize'),
+            type: 'input',
+            default: '',
+            maxlength: 20,
+            placeholder: '30+',
+          },
+          {
+            key: 'about_customer_count',
+            label: t('settings.index.aboutCustomerCount'),
+            type: 'input',
+            default: '',
+            maxlength: 20,
+            placeholder: '2000+',
+          },
+          {
+            key: 'about_datacenter_count',
+            label: t('settings.index.aboutDatacenterCount'),
+            type: 'input',
+            default: '',
+            maxlength: 20,
+            placeholder: '12',
+          },
+          {
+            key: 'about_summary',
+            label: t('settings.index.aboutSummary'),
+            type: 'textarea',
+            default: '',
+            maxlength: 2000,
+            rows: 4,
+            wide: true,
+            placeholder: t('settings.index.aboutSummaryPlaceholder'),
+            help: t('settings.index.aboutSummaryHint'),
+          },
+          {
+            key: 'about_milestones',
+            label: t('settings.index.aboutMilestones'),
+            type: 'textarea',
+            default: '',
+            maxlength: 4000,
+            rows: 5,
+            wide: true,
+            placeholder: t('settings.index.aboutMilestonesPlaceholder'),
+            help: t('settings.index.aboutMilestonesHint'),
+          },
+          {
+            key: 'about_sla',
+            label: t('settings.index.aboutSla'),
+            type: 'textarea',
+            default: '',
+            maxlength: 2000,
+            rows: 4,
+            wide: true,
+            placeholder: t('settings.index.aboutSlaPlaceholder'),
+            help: t('settings.index.aboutSlaHint'),
           },
         ],
       },

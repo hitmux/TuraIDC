@@ -304,6 +304,7 @@
       "account": "賬戶",
       "valueAddedLicense": "增值電信業務經營許可證：",
       "icpRecord": "ICP 備案號：",
+      "publicSecurityRecord": "公安備案號：",
       "productCloudServer": "雲伺服器",
       "productHongKongServer": "香港伺服器",
       "productUsServer": "美國伺服器",
@@ -344,6 +345,18 @@
       "pageTitle": "幫助中心"
     },
     "about": {
+      "companyProfileTitle": "公司簡介",
+      "milestonesTitle": "發展歷程",
+      "serviceCommitmentTitle": "服務承諾",
+      "credentialsTitle": "資質與許可",
+      "statFoundedYear": "成立於",
+      "statTeamSize": "團隊規模",
+      "statCustomerCount": "服務客戶",
+      "statDatacenterCount": "可用節點",
+      "credentialLicense": "營業執照",
+      "credentialTelecom": "增值電信業務經營許可證",
+      "credentialIcp": "ICP 備案號",
+      "milestonesEmpty": "發展歷程待補充",
       "serviceCapabilities": "服務能力",
       "contactInformation": "聯繫方式",
       "intro": "我們專注於雲伺服器、獨立伺服器與相關基礎設施服務，提供從選型、購買、開通到運維支持的一體化體驗。",
@@ -352,7 +365,14 @@
       "serviceHoursLabel": "服務時間：",
       "serviceHoursFallback": "以站內通知為準",
       "officialGroupLabel": "官方羣號：",
-      "notConfigured": "暫無配置"
+      "notConfigured": "暫無配置",
+      "platformIntro": "本平台基於 AGPL-3.0-or-later 開源的 TuraIDC 系統搭建，覆蓋商品展示、網上購買、統一帳單、自動開通、售後支援與實例控制台的完整鏈路，讓買伺服器像買水電一樣簡單透明。",
+      "openSourceTitle": "開源與透明",
+      "openSourceDesc": "整套系統的源碼公開可查，接受社群監督；品牌、許可與源碼連結在頁腳與「開源與商業授權」頁面維護，正式條款以 LICENSE 與商業授權文件為準。",
+      "opsCommitmentTitle": "營運承諾",
+      "opsCommitmentDesc": "核心服務可用性按商品頁標註的 SLA 保障，財務帳單每日自動對帳、定時任務有執行契約校驗；控制台提供重啟、重裝、VNC 與流量包等自助營運能力，減少工單等待。",
+      "supportCommitmentTitle": "售後支援",
+      "supportCommitmentDesc": "工單與站內信雙通道受理，常見問題見幫助中心；帳號、帳單與實例的異常會透過站內通知主動告知，讓每一次狀態變化都有據可查。"
     },
     "legal": {
       "openOriginal": "打開原文",
@@ -821,6 +841,19 @@
     "loading": "加載中…"
   },
   "home": {
+    "aiSkill": {
+      "title": "把你自己的 AI 助理接進來",
+      "subtitle": "不用打開面板也能管伺服器：把一條安裝連結交給你的 agent，它就能替你查價、下單、續費、開關機、提工單。",
+      "point1Title": "一條連結裝好",
+      "point1Desc": "Claude Code、Cursor、Codex 或任何支援 skill 的 harness，裝上即用，不用寫程式。",
+      "point2Title": "密鑰在你手裡",
+      "point2Desc": "用你自己的 API 密鑰授權，按作用域限權，隨時可停用，面板不碰你的模型。",
+      "point3Title": "能力全開放",
+      "point3Desc": "商品報價、下單續費、開關機、重裝、帳單餘額、工單回覆，開放介面一一對應。",
+      "commandLabel": "裝好後在終端機裡執行",
+      "cta": "取得我的接入密鑰",
+      "hint": "密鑰在控制台「API 憑證」頁建立"
+    },
     "partners": {
       "mediaAndReading": "愛奇藝、酷狗音樂、迅雷、掌閲 iReader 等合作方",
       "internetTech": "阿里巴巴、騰訊、字節跳動、美團 等合作方",
@@ -947,7 +980,12 @@
           "paymentLinkCoordination": "支付鏈路協同"
         },
         "label": "電商",
-        "features": "業務運營、數據分析、安全防護"
+        "features": "業務運營、數據分析、安全防護",
+        "scenarios": [
+          "多店鋪集中管理",
+          "大促與秒殺期彈性擴容",
+          "訂單與支付鏈路穩定"
+        ]
       },
       "game": {
         "label": "遊戲",
@@ -959,7 +997,12 @@
           "lowLatencyAccessOptimization": "低時延接入優化",
           "eventPeakCapacity": "活動峯值承載",
           "nodeDisasterRecoveryAndMonitoring": "節點容災與監控"
-        }
+        },
+        "scenarios": [
+          "開服與合服資源調度",
+          "活動期併發峰值承接",
+          "跨區玩家低延遲接入"
+        ]
       },
       "security": {
         "label": "安全",
@@ -972,7 +1015,12 @@
           "securityPolicyOrchestration": "安全策略編排",
           "anomalousAccessProtection": "異常訪問防護"
         },
-        "features": "訪問控制、日誌審計、資產防護"
+        "features": "訪問控制、日誌審計、資產防護",
+        "scenarios": [
+          "對外服務暴露面收斂",
+          "維運操作留痕審計",
+          "異常存取與攻擊防護"
+        ]
       },
       "website": {
         "label": "網站",
@@ -984,7 +1032,12 @@
           "performanceAndStabilityOptimization": "性能與穩定性優化",
           "multiSiteHostingCoordination": "多站點託管協同",
           "registrationAndOperationsSupport": "備案與運維支撐"
-        }
+        },
+        "scenarios": [
+          "多站點統一託管",
+          "存取量與頻寬彈性",
+          "備案與上線流程配合"
+        ]
       },
       "finance": {
         "label": "金融",
@@ -997,13 +1050,19 @@
           "criticalActionAuditTrail": "關鍵操作審計留痕",
           "complianceScenarioSupport": "合規場景支撐"
         },
-        "features": "快速部署、穩定託管、持續運維"
+        "features": "快速部署、穩定託管、持續運維",
+        "scenarios": [
+          "帳單與對帳資料一致",
+          "核心業務高可用部署",
+          "關鍵操作可追溯"
+        ]
       },
       "goGlobal": {
         "label": "出海",
         "title": "出海業務解決方案",
         "subtitle": "全球節點、鏈路優化、服務協同",
-        "description": "面向跨境業務提供全球節點部署、區域路由優化、多地資源調度與統一交付支持，幫助業務更快覆蓋海外用戶。"
+        "description": "面向跨境業務提供全球節點部署、區域路由優化、多地資源調度與統一交付支持，幫助業務更快覆蓋海外用戶。",
+        "scenarios": ["海外用戶就近接入", "跨境鏈路穩定性", "多區域統一維運"]
       },
       "globalNodeAccess": "全球節點接入",
       "crossRegionLinkOptimization": "跨區域鏈路優化",
@@ -1028,7 +1087,35 @@
       },
       "resource": {
         "features": "資源統籌、權限管理、長期運維"
-      }
+      },
+      "detail": {
+        "heroKicker": "行業解決方案",
+        "capabilitiesTitle": "方案能力",
+        "scenariosTitle": "適用場景",
+        "flowTitle": "接入流程",
+        "flowStep1": "需求梳理",
+        "flowStep1Desc": "明確業務規模、存取區域與峰值特徵。",
+        "flowStep2": "資源選型",
+        "flowStep2Desc": "按業務形態給出配置與頻寬建議。",
+        "flowStep3": "部署開通",
+        "flowStep3Desc": "下單後自動開通，交付控制台權限。",
+        "flowStep4": "維運保障",
+        "flowStep4Desc": "工單回應、監控告警與容量調整跟進。",
+        "recommendTitle": "推薦產品",
+        "ctaTitle": "想聊聊你的業務場景？",
+        "ctaDesc": "把業務規模、存取區域和峰值情況告訴我們，會給出對應的資源配置建議。",
+        "ctaPrimary": "查看商品目錄",
+        "ctaSecondary": "提交工單諮詢",
+        "otherTitle": "其他行業方案",
+        "backToList": "返回解決方案",
+        "notFoundTitle": "沒有這個行業方案",
+        "notFoundDesc": "位址可能已經調整，回到解決方案列表看看。"
+      },
+      "governmentScenarios": [
+        "多部門分級授權",
+        "交付過程留檔",
+        "長期維運與回應"
+      ]
     }
   },
   "help": {
@@ -1118,6 +1205,14 @@
       "note": "以上聯絡方式為工程佔位，正式渠道發布前可替換；商業授權與 CLA 條款為草案，簽署前需法務覆核。"
     },
     "notice": "本頁為工程側授權說明，不構成法律意見；正式條款以 LICENSE、LICENSE-COMMERCIAL.md 與雙方簽署的授權文件為準。"
+  },
+  "cookieConsent": {
+    "title": "Cookie 使用說明",
+    "message": "{site} 使用 Cookie 與瀏覽器本地儲存來維持登入狀態、記住介面偏好並完成安全驗證，不用於跨站追蹤。了解詳情：",
+    "termsLink": "服務條款",
+    "privacyLink": "私隱政策",
+    "accept": "知道了",
+    "reject": "僅必要"
   },
   "ai": {
     "thinking": "思考中…",

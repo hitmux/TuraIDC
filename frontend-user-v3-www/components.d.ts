@@ -16,6 +16,7 @@ declare module 'vue' {
     AiGuideMessages: typeof import('./src/components/ai/AiGuideMessages.vue')['default']
     AiGuidePanel: typeof import('./src/components/ai/AiGuidePanel.vue')['default']
     AiRobotAvatar: typeof import('./src/components/ai/AiRobotAvatar.vue')['default']
+    CookieConsentBanner: typeof import('./src/components/common/CookieConsentBanner.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElButton: typeof import('element-plus/es')['ElButton']
     ElConfigProvider: typeof import('element-plus/es')['ElConfigProvider']

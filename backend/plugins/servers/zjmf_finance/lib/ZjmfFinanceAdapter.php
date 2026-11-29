@@ -255,6 +255,53 @@ final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesBound
         return $this->consoleService->reinstall($supplier, $hostId, $osId, $jwt);
     }
 
+    /**
+     * 进入救援系统（魔方财务 func=rescue_system）。
+     *
+     * 服务层按 is_callable 探测方法名，此前驱动缺这个方法，救援按钮会回退到
+     * 我们自家的 /v1/hosts/{id}/module/rescue —— 魔方上游没有该路由，必然 404。
+     */
+    public function rescue(Supplier $supplier, int $hostId, string $system, ?string $jwt = null, ?string $tempPassword = null): array
+    {
+        return $this->consoleService->rescue($supplier, $hostId, $system, $jwt, $tempPassword);
+    }
+
+    /** 退出救援系统（魔方财务 func=exit_rescue）。 */
+    public function exitRescue(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        return $this->consoleService->exitRescue($supplier, $hostId, $jwt);
+    }
+
+    /** 重装任务进度（GET /dcim/resintall_status）。 */
+    public function getReinstallStatus(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        return $this->consoleService->getReinstallStatus($supplier, $hostId, $jwt);
+    }
+
+    /** 取消正在执行的任务（POST /dcim/cancel_task）。 */
+    public function cancelTask(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        return $this->consoleService->cancelTask($supplier, $hostId, $jwt);
+    }
+
+    /** 上游模块声明的按钮（含 custom 自定义功能，如退出救援）。 */
+    public function getModuleButtons(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        return $this->consoleService->getModuleButtons($supplier, $hostId, $jwt);
+    }
+
+    /** 按日流量用量（GET /host/trafficusage）。 */
+    public function getTrafficUsage(Supplier $supplier, int $hostId, array $query = [], ?string $jwt = null): array
+    {
+        return $this->consoleService->getTrafficUsage($supplier, $hostId, $query, $jwt);
+    }
+
+    /** 购买重装次数（POST /dcim/buy_reinstall_times）。 */
+    public function buyReinstallTimes(Supplier $supplier, int $hostId, int $quantity = 1, ?string $jwt = null): array
+    {
+        return $this->consoleService->buyReinstallTimes($supplier, $hostId, $quantity, $jwt);
+    }
+
     public function getSupportedModules(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
         return $this->consoleService->getSupportedModules($supplier, $hostId, $jwt);
@@ -469,6 +516,13 @@ final class ZjmfFinanceAdapter implements ProvidesBatchStatusSync, ProvidesBound
             'getReinstallOptions',
             'resetPassword',
             'reinstall',
+            'rescue',
+            'exitRescue',
+            'getReinstallStatus',
+            'cancelTask',
+            'getModuleButtons',
+            'getTrafficUsage',
+            'buyReinstallTimes',
             'getSupportedModules',
             'getMonitorChart',
             'getMonitorCharts',

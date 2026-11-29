@@ -494,7 +494,7 @@ final class ProductConfigOptionPresenter
      * 渲染滑块，用户拖到 41 就因「无档位覆盖」而下不了单。按包络收缩后，
      * 呈现出来的范围就是真正可买且可计价的区间。
      *
-     * @param  array<int, array<string, mixed>>  $subOptions
+     * @param  array<int, mixed>  $subOptions
      * @return array{0: int, 1: int}
      */
     private static function resolveRangeBounds(array $item, array $subOptions, bool $isRange): array
@@ -508,7 +508,7 @@ final class ProductConfigOptionPresenter
 
         $visible = array_values(array_filter(
             $subOptions,
-            fn (array $sub): bool => (int) ($sub['hidden'] ?? 0) !== 1
+            fn (mixed $sub): bool => is_array($sub) && (int) ($sub['hidden'] ?? 0) !== 1
         ));
 
         if ($visible === []) {
