@@ -1037,7 +1037,7 @@ class UserService
             'amount' => number_format((float) $invoice->paid_amount, 2, '.', ''),
             'status' => PaymentStatus::SUCCESS,
             'status_label' => $this->resolvePaymentStatusLabel(PaymentStatus::SUCCESS),
-            'paid_at' => $invoice->paid_at?->format('Y-m-d H:i:s'),
+            'paid_at' => (string) ($invoice->paid_at ?? ''),
             'refund_method' => '',
             'refund_method_label' => '',
             'refund_reason' => '',
