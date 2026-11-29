@@ -1,9 +1,9 @@
 ---
 status: current
-updated: 2026-11-28
+updated: 2026-10-16
 owner: ops
 source: guide/maintain/upgrade.md
-sourceHash: 1a24d2e5f5e02f0cbc6343360b318a761ed64561191a6e9335df94989d7b1462
+sourceHash: 910cfacfb1ff3e30cddc8d7c41acb1c964f3e47671568cec3b5446dd78c36cc6
 translatedAt: 2026-10-26
 ---
 
@@ -22,9 +22,6 @@ Complete these in order; do not start if any item fails.
 | Current version trace    | `git log --oneline -1`, `php artisan migrate:status \| tail -5`    | Record the commit hash and the last migration     |
 | Free disk space          | `df -h`                                                            | Enough space for one full build plus a backup     |
 | Production config        | `node backend/scripts/production_preflight.mjs --env=backend/.env` | All `[PASS]`, no `[FAIL]`                         |
-
-- For sites that receive ZJMF ticket and host callbacks, check which signature protocol each upstream actually uses. For ZJMF 3.7.6 upstreams that only support MD5 callbacks, first upgrade to a version that supports v2 (the protocol baseline is 3.8.0) or obtain a compatible `legacy_full` signing adapter from the vendor. In staging, use the actual upstream to send a ticket reply and a host status callback. Check the application responses, persisted records, and repeat deliveries. The retired inbound environment variables cannot restore MD5 callbacks.
-- For sites that rely on the plugin marketplace, obtain the publisher's Ed25519-signed index and public key, then configure `PLUGIN_MARKET_INDEX_URL` and `PLUGIN_MARKET_TRUSTED_SIGNING_KEYS`. The index must include the signing key ID and each package's pinned commit `sha` and archive `sha256`. Verify lookup and installation in staging before release. The marketplace fails release acceptance while the default upstream index lacks the required signing materials.
 
 ```bash
 TS=$(date +%Y%m%d-%H%M%S)

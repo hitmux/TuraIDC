@@ -31,16 +31,21 @@ class SettingsSeeder extends Seeder
             'provision_hostname_prefix' => 'srv',
             'provision_hostname_charsets' => 'number',
             'provision_hostname_length' => '12',
+            // 开通主机名的硬上限。上游（魔方财务）会把主机名当虚拟主机的 MySQL 用户名下发，
+            // 而 MySQL 5.6/5.7 的用户名上限是 16 字符，超长会让客户在 phpMyAdmin 连不上库。
+            // 改大之前先确认上游库版本：只有 MySQL 8.0+ 才放宽到 32。
             'provision_hostname_max_length' => (string) ProductProvisionHostname::DEFAULT_MAX_LENGTH,
+            // 开启后所有商品统一用上面的前缀 + 随机数生成主机名，忽略商品级与上游商品前缀。
+            // 上游商品前缀不可控（例如紫熙云的虚拟主机统一用 chengdumn），
+            // 一旦它改前缀，我们这边所有新开通实例的名字就跟着变，逐商品去改不可维护。
             'provision_hostname_unify_prefix' => '0',
             // 上游为二次对接时，面板片段里的动作地址常指向再上游域名；
             // 默认开启同源检测，置 0 可放宽（仅跳过域名同源比对，路径仍须是同系统动作路由）。
             'console_module_origin_check_enabled' => '1',
-            // 面板区域（魔方兼容 tab）首屏是否全量预热。默认开启：进入控制台就把所有
-            // 自定义区域的 iframe 拉起来，之后切换 tab 零等待。
-            // 置 0 回退到「只预热第一个自定义区域」——自定义区域多的产品可用它规避
-            // 多个 iframe 同时回源上游对首屏带宽的占用。
-            'console_area_preload_all_enabled' => '1',
+            // 面板区域（魔方兼容 tab）与数据面板是否首屏全量预热。默认**关闭**（按需加载）：
+            // 开启等于一次开页并发打十几条上游接口，上游单次 5–25 秒，首屏直接十几秒。
+            // 置 1 可换回「切换零等待」，代价是每次进控制台都要等最慢的那条上游返回。
+            'console_area_preload_all_enabled' => '0',
         ]);
 
         static::seedGroup('basic', [
@@ -58,6 +63,9 @@ class SettingsSeeder extends Seeder
             // 备案号与增值电信业务经营许可证：官网页脚与用户控制台读取，
             // 键名与前端 siteBranding store 一致。
             'icp_record' => '',
+            'icp_record_url' => '',
+            'public_security_record' => '',
+            'public_security_record_url' => '',
             'value_added_license' => '',
             'terms_url' => '',
             'privacy_url' => '',

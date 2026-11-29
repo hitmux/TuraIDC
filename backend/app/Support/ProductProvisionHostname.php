@@ -14,7 +14,15 @@ class ProductProvisionHostname
 
     private const DEFAULT_POOL = '0123456789';
 
-    /** 兼容仍将开通主机名用作数据库用户名的旧版供应商面板。 */
+    /**
+     * 开通主机名的默认硬上限。
+     *
+     * 为什么是 16：上游（魔方财务）把主机名直接当虚拟主机的 MySQL 用户名下发，
+     * 而 MySQL 5.6/5.7 的用户名上限是硬编码的 16 字符（8.0 才放宽到 32）。
+     * 上游商品一旦把前缀设长（例如紫熙云的 `chengdumn`），再叠加随机位数就会
+     * 撞穿这个上限，客户在 phpMyAdmin 里连不上库，只能拿到「用户名过长」的报错。
+     * 因此这里不是「建议值」而是护栏：所有来源算出来的长度都要被它钳住。
+     */
     public const DEFAULT_MAX_LENGTH = 16;
 
     public const MIN_LENGTH = 4;

@@ -41,7 +41,7 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
                 $supplier,
                 'POST',
                 '/provision/default',
-                ['id' => 123, 'func' => 'vnc'],
+                ['id' => 123, 'func' => 'vnc', 'is_api' => 1, 'more' => 1],
                 'jwt-token',
                 ['content-type: application/x-www-form-urlencoded', 'Authorization: Bearer jwt-token'],
                 []
@@ -69,7 +69,7 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
                     $supplier,
                     'POST',
                     '/provision/default',
-                    ['id' => 123, 'func' => $action],
+                    ['id' => 123, 'func' => $action, 'is_api' => 1],
                     'jwt-token',
                     ['content-type: application/x-www-form-urlencoded', 'Authorization: Bearer jwt-token'],
                     []
@@ -84,7 +84,7 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
                 $supplier,
                 'POST',
                 '/provision/default',
-                ['id' => 123, 'func' => 'status'],
+                ['id' => 123, 'func' => 'status', 'is_api' => 1],
                 'jwt-token',
                 ['content-type: application/x-www-form-urlencoded', 'Authorization: Bearer jwt-token'],
                 []
@@ -97,7 +97,8 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
             $this->assertSame($action, $service->powerAction($supplier, 123, $action, 'jwt-token')['data']['action']);
         }
 
-        $status = $service->getModuleStatus($supplier, 123, 'reinstall', 'jwt-token');
+        // 电源状态只应由 type=host 触发；type=reinstall 走重装进度接口（见下个用例）。
+        $status = $service->getModuleStatus($supplier, 123, 'host', 'jwt-token');
 
         $this->assertSame(['status' => 'on', 'des' => '开机'], $status['data']);
     }
@@ -113,7 +114,7 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
                 $supplier,
                 'POST',
                 '/provision/default',
-                ['id' => 123, 'func' => 'crack_pass', 'password' => 'NewPassw0rd!'],
+                ['id' => 123, 'func' => 'crack_pass', 'is_api' => 1, 'password' => 'NewPassw0rd!'],
                 'jwt-token',
                 ['content-type: application/x-www-form-urlencoded', 'Authorization: Bearer jwt-token'],
                 []
@@ -126,7 +127,7 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
                 $supplier,
                 'POST',
                 '/provision/default',
-                ['id' => 123, 'func' => 'reinstall', 'os' => '203'],
+                ['id' => 123, 'func' => 'reinstall', 'is_api' => 1, 'os' => '203'],
                 'jwt-token',
                 ['content-type: application/x-www-form-urlencoded', 'Authorization: Bearer jwt-token'],
                 []
@@ -137,6 +138,91 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
 
         $this->assertSame(200, $service->resetPassword($supplier, 123, 'NewPassw0rd!', 'jwt-token')['status']);
         $this->assertSame(200, $service->reinstall($supplier, 123, '203', 'jwt-token')['status']);
+    }
+
+    /**
+     * 重装进度与取消任务走魔方财务 DCIM 接口，不能复用电源状态。
+     * 此前 type=reinstall 一律发 func=status，用户提交重装后永远拿不到进度。
+     */
+    public function test_console_service_reads_reinstall_status_and_cancels_task(): void
+    {
+        $supplier = $this->makeSupplier();
+        $hostingTransport = Mockery::mock(HostingPanelApiTransport::class);
+        $hostingTransport
+            ->shouldReceive('request')
+            ->once()
+            ->with(
+                $supplier,
+                'GET',
+                '/dcim/resintall_status',
+                [],
+                'jwt-token',
+                ['Authorization: Bearer jwt-token'],
+                ['id' => 123, 'is_api' => 1]
+            )
+            ->andReturn(['status' => 200, 'data' => ['progress' => 60, 'step' => '正在写入系统']]);
+        $hostingTransport
+            ->shouldReceive('request')
+            ->once()
+            ->with(
+                $supplier,
+                'POST',
+                '/dcim/cancel_task',
+                ['id' => 123, 'is_api' => 1],
+                'jwt-token',
+                ['content-type: application/x-www-form-urlencoded', 'Authorization: Bearer jwt-token'],
+                []
+            )
+            ->andReturn(['status' => 200, 'msg' => '任务已取消']);
+
+        $service = new ZjmfConsoleService($this->makeTransport($hostingTransport));
+
+        $progress = $service->getModuleStatus($supplier, 123, 'reinstall', 'jwt-token');
+        $this->assertSame(60, $progress['data']['progress']);
+
+        $this->assertSame(200, $service->cancelTask($supplier, 123, 'jwt-token')['status']);
+    }
+
+    /**
+     * 救援走魔方财务同系统协议：/provision/default {func:rescue_system|exit_rescue, is_api}。
+     * 此前驱动缺这两个方法，服务层会回退到我们自家的 /v1/hosts/{id}/module/rescue，
+     * 而魔方上游没有该路由——救援按钮必然 404。
+     */
+    public function test_console_service_posts_rescue_and_exit_rescue_via_default_module_action(): void
+    {
+        $supplier = $this->makeSupplier();
+        $hostingTransport = Mockery::mock(HostingPanelApiTransport::class);
+        $hostingTransport
+            ->shouldReceive('request')
+            ->once()
+            ->with(
+                $supplier,
+                'POST',
+                '/provision/default',
+                ['id' => 123, 'func' => 'rescue_system', 'is_api' => 1, 'system' => '1'],
+                'jwt-token',
+                ['content-type: application/x-www-form-urlencoded', 'Authorization: Bearer jwt-token'],
+                []
+            )
+            ->andReturn(['status' => 200, 'msg' => '救援系统已启动']);
+        $hostingTransport
+            ->shouldReceive('request')
+            ->once()
+            ->with(
+                $supplier,
+                'POST',
+                '/provision/default',
+                ['id' => 123, 'func' => 'exit_rescue', 'is_api' => 1],
+                'jwt-token',
+                ['content-type: application/x-www-form-urlencoded', 'Authorization: Bearer jwt-token'],
+                []
+            )
+            ->andReturn(['status' => 200, 'msg' => '已退出救援']);
+
+        $service = new ZjmfConsoleService($this->makeTransport($hostingTransport));
+
+        $this->assertSame(200, $service->rescue($supplier, 123, '1', 'jwt-token')['status']);
+        $this->assertSame(200, $service->exitRescue($supplier, 123, 'jwt-token')['status']);
     }
 
     public function test_console_service_builds_reinstall_options_from_host_header(): void
@@ -493,6 +579,57 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
 
         $this->assertSame(990, $result['upstream_invoice_id']);
         $this->assertSame(88, $result['host_detail']['productid']);
+    }
+
+    public function test_network_service_falls_back_to_380_upgrade_product_routes_when_v1_is_gone(): void
+    {
+        // 魔方财务 3.8.0 删掉 /v1 整族：换套餐必须降级到
+        // /upgrade/upgrade_product_post + /upgrade/checkout_upgrade_product
+        // （参数一致 hid/pid/billingcycle），否则 3.8.0 上游的换套餐一律失败。
+        $supplier = $this->makeSupplier();
+        $hostingTransport = Mockery::mock(HostingPanelApiTransport::class);
+        $hostingTransport
+            ->shouldReceive('request')
+            ->once()
+            ->with($supplier, 'POST', '/v1/hosts/77/actions/upgrade', ['product_id' => 88, 'billingcycle' => 'monthly'], 'jwt-token', ['Authorization: Bearer jwt-token'], [])
+            ->andThrow(new \RuntimeException('上游接口返回异常页面（HTTP 404）'));
+        $hostingTransport
+            ->shouldReceive('request')
+            ->once()
+            ->with($supplier, 'POST', '/upgrade/upgrade_product_post', ['hid' => 77, 'pid' => 88, 'billingcycle' => 'monthly'], 'jwt-token', ['Authorization: Bearer jwt-token'], [])
+            ->andReturn(['status' => 200, 'data' => []]);
+        $hostingTransport
+            ->shouldReceive('request')
+            ->once()
+            ->with($supplier, 'POST', '/upgrade/checkout_upgrade_product', ['hid' => 77, 'pid' => 88, 'billingcycle' => 'monthly'], 'jwt-token', ['Authorization: Bearer jwt-token'], [])
+            ->andReturn(['status' => 200, 'data' => ['invoiceid' => 991]]);
+        $hostingTransport
+            ->shouldReceive('requestWithMeta')
+            ->once()
+            ->with($supplier, 'POST', '/apply_credit', Mockery::on(fn ($payload): bool => (int) ($payload['invoiceid'] ?? 0) === 991), 'jwt-token', Mockery::any(), [])
+            ->andReturn([
+                'response' => ['status' => 200, 'data' => []],
+                'headers' => [],
+                'http_code' => 200,
+                'content_type' => 'application/json',
+            ]);
+        $hostingTransport
+            ->shouldReceive('requestWithMeta')
+            ->once()
+            ->with($supplier, 'GET', '/host/header', [], 'jwt-token', ['Authorization: Bearer jwt-token'], ['host_id' => 77, 'source' => 'API'])
+            ->andReturn([
+                'response' => ['status' => 200, 'data' => ['host_data' => ['productid' => 88]]],
+                'headers' => [],
+                'http_code' => 200,
+                'content_type' => 'application/json',
+            ]);
+
+        $transport = $this->makeTransport($hostingTransport);
+        $networkService = new ZjmfNetworkService($transport, new ZjmfConsoleService($transport));
+
+        $result = $networkService->purchaseHostUpgrade($supplier, 77, 88, 'monthly', '', 'jwt-token');
+
+        $this->assertSame(991, $result['upstream_invoice_id']);
     }
 
     public function test_network_service_does_not_read_host_or_report_success_while_fund_is_pending(): void

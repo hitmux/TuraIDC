@@ -45,7 +45,9 @@ final class ZjmfConsoleService
 
     public function getVncUrl(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
-        return $this->postDefaultModuleAction($supplier, $hostId, 'vnc', [], $jwt);
+        // more=1 让上游返回可直接进 noVNC 的参数（vnc_url/vnc_pass），
+        // 缺省返回的是上游面板页 URL，通用层的解析器读不出可用参数。
+        return $this->postDefaultModuleAction($supplier, $hostId, 'vnc', ['more' => 1], $jwt);
     }
 
     public function powerAction(Supplier $supplier, int $hostId, string $action, ?string $jwt = null): array
@@ -71,7 +73,111 @@ final class ZjmfConsoleService
 
     public function getModuleStatus(Supplier $supplier, int $hostId, string $type = 'host', ?string $jwt = null): array
     {
+        // 重装进度与电源状态是两个上游接口：此前一律发 func=status，
+        // 导致重装提交后永远取不到 progress/step/error 等结果，用户只能盲等。
+        if (strtolower(trim($type)) === 'reinstall') {
+            return $this->getReinstallStatus($supplier, $hostId, $jwt);
+        }
+
         return $this->postDefaultModuleAction($supplier, $hostId, 'status', [], $jwt);
+    }
+
+    /**
+     * 重装任务进度（魔方财务 DCIM：GET /dcim/resintall_status）。
+     *
+     * 返回 progress / step / error_type / windows_finish 等字段；上游没有该路由时
+     * 调用方据 HTTP 404 降级为「仅显示电源状态」。
+     */
+    public function getReinstallStatus(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        return $this->transport->get($supplier, '/dcim/resintall_status', $this->resolveJwt($supplier, $jwt), [
+            'id' => $hostId,
+            'is_api' => 1,
+        ]);
+    }
+
+    /**
+     * 取消正在执行的任务（重装/救援/重置密码等）：
+     * 魔方财务 DCIM：POST /dcim/cancel_task {id, is_api}。
+     */
+    public function cancelTask(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        return $this->transport->post($supplier, '/dcim/cancel_task', [
+            'id' => $hostId,
+            'is_api' => 1,
+        ], $this->resolveJwt($supplier, $jwt), self::FORM_HEADERS);
+    }
+
+    /**
+     * 上游模块声明的按钮（含 custom 类型的自定义功能）。
+     *
+     * /host/header 的 module_button 里既有开机/关机这类 default 动作，也有
+     * custom 动作（典型如「退出救援系统」）。能力推导层此前只保留 default 动作，
+     * 自定义按钮被直接丢掉，用户看不到也点不到。
+     *
+     * @return array<int, array{func: string, type: string, name: string}>
+     */
+    public function getModuleButtons(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        $response = $this->getHostHeader($supplier, $hostId, $jwt);
+        $payload = is_array($response['data'] ?? null) ? $response['data'] : [];
+        $buttons = $payload['module_button'] ?? $payload['host_data']['module_button'] ?? [];
+
+        if (! is_array($buttons)) {
+            return [];
+        }
+
+        $normalized = [];
+
+        foreach ($buttons as $button) {
+            if (! is_array($button)) {
+                continue;
+            }
+
+            $func = trim((string) ($button['func'] ?? ''));
+            $name = trim((string) ($button['name'] ?? ''));
+
+            if ($func === '' || $name === '') {
+                continue;
+            }
+
+            $normalized[] = [
+                'func' => $func,
+                'type' => trim((string) ($button['type'] ?? 'default')),
+                'name' => $name,
+            ];
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * 按日流量用量：魔方财务 GET /host/trafficusage。
+     *
+     * 详情里的 bwusage/bwlimit 只是标量快照，账期口径由上游决定；
+     * 这个接口才能拿到按天/按方向的用量明细。
+     *
+     * @param  array<string, mixed>  $query
+     */
+    public function getTrafficUsage(Supplier $supplier, int $hostId, array $query = [], ?string $jwt = null): array
+    {
+        $params = array_merge(['id' => $hostId, 'is_api' => 1], $query);
+
+        return $this->transport->get($supplier, '/host/trafficusage', $this->resolveJwt($supplier, $jwt), $params);
+    }
+
+    /**
+     * 购买重装次数：魔方财务 POST /dcim/buy_reinstall_times {id, is_api, num}。
+     */
+    public function buyReinstallTimes(Supplier $supplier, int $hostId, int $quantity = 1, ?string $jwt = null): array
+    {
+        throw_if($quantity <= 0, new BusinessException('购买次数必须大于 0', 42200));
+
+        return $this->transport->post($supplier, '/dcim/buy_reinstall_times', [
+            'id' => $hostId,
+            'is_api' => 1,
+            'num' => $quantity,
+        ], $this->resolveJwt($supplier, $jwt), self::FORM_HEADERS);
     }
 
     public function getReinstallOptions(Supplier $supplier, int $hostId, ?string $jwt = null): array
@@ -95,6 +201,33 @@ final class ZjmfConsoleService
         return $this->postDefaultModuleAction($supplier, $hostId, 'reinstall', [
             'os' => $osId,
         ], $jwt);
+    }
+
+    /**
+     * 进入救援系统。
+     *
+     * 魔方财务同系统协议：/provision/default {id, func:rescue_system, system, temp_pass, is_api}
+     * system 取 1=Linux / 2=Windows，与上游模块的救援系统编号一致。
+     */
+    public function rescue(Supplier $supplier, int $hostId, string $system, ?string $jwt = null, ?string $tempPassword = null): array
+    {
+        $payload = ['system' => $system];
+        $tempPassword = trim((string) $tempPassword);
+
+        if ($tempPassword !== '') {
+            $payload['temp_pass'] = $tempPassword;
+        }
+
+        return $this->postDefaultModuleAction($supplier, $hostId, 'rescue_system', $payload, $jwt);
+    }
+
+    /**
+     * 退出救援系统。上游把它当作自定义功能处理（func=exit_rescue），
+     * 同样经 /provision/default 下发。
+     */
+    public function exitRescue(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        return $this->postDefaultModuleAction($supplier, $hostId, 'exit_rescue', [], $jwt);
     }
 
     public function getSupportedModules(Supplier $supplier, int $hostId, ?string $jwt = null): array
@@ -242,10 +375,13 @@ final class ZjmfConsoleService
         array $payload = [],
         ?string $jwt = null
     ): array {
+        // is_api=1 是魔方下游调用的固定契约：上游据此跳过操作二次验证、并决定
+        // VNC 是否返回可直连的 noVNC 参数（ProvisionController 对 more/is_api 双重判定）。
+        // 缺这个字段时，上游开启二次验证的账号所有指令都会被 400「请输入验证码」。
         return $this->transport->post(
             $supplier,
             '/provision/default',
-            array_merge(['id' => $hostId, 'func' => $func], $payload),
+            array_merge(['id' => $hostId, 'func' => $func, 'is_api' => 1], $payload),
             $this->resolveJwt($supplier, $jwt),
             self::FORM_HEADERS
         );
@@ -377,9 +513,11 @@ final class ZjmfConsoleService
 
     private function hasMonitorCharts(array $payload): bool
     {
+        // 魔方口径：module_chart 为空 = 上游没声明任何图表能力，客户区不渲染图表区。
+        // 此前把空数组也判成"有图表"，导致前端渲染出注定拿不到数据的假监控卡片。
         $value = $payload['module_chart'] ?? $payload['host_data']['module_chart'] ?? false;
 
-        return $value === true || $value === 1 || $value === '1' || is_array($value);
+        return $value === true || $value === 1 || $value === '1' || (is_array($value) && $value !== []);
     }
 
     /**
@@ -408,12 +546,7 @@ final class ZjmfConsoleService
             }
         }
 
-        return $options !== [] ? array_values($options) : [
-            ['value' => 'cpu', 'label' => 'CPU'],
-            ['value' => 'bw', 'label' => '带宽'],
-            ['value' => 'disk_io', 'label' => '磁盘 I/O'],
-            ['value' => 'memory', 'label' => '内存'],
-        ];
+        return $options !== [] ? array_values($options) : [];
     }
 
     private function normalizeMonitorType(string $type): string

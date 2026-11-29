@@ -178,6 +178,12 @@
       "review_by": "2026-12-13"
     },
     {
+      "path": "guide/deploy/generic-more.md",
+      "status": "current",
+      "summary": "进阶运维配置：前端站点 CSP、点击劫持防护与 Nginx add_header 继承陷阱。",
+      "review_by": "2026-12-13"
+    },
+    {
       "path": "guide/deploy/generic.md",
       "status": "current",
       "summary": "从零部署到生产环境的通用部署指南（环境要求、后端、前端、进程守护）。",
@@ -424,6 +430,12 @@
       "review_by": "2026-12-13"
     },
     {
+      "path": "internal/execution-plans/active/compliance-filing-links-2026-11-27.md",
+      "status": "active",
+      "summary": "备案号字段补全与页脚合规链接：公安备案号字段、ICP 与公安备案号官方查询链接及自定义覆盖。",
+      "review_by": "2026-12-27"
+    },
+    {
       "path": "internal/execution-plans/active/database-expert-review-remediation-2026-08-13.md",
       "status": "active",
       "summary": "数据库结构专家团审查发现的分组修复与回归计划。",
@@ -536,6 +548,12 @@
       "status": "active",
       "summary": "工单上游转发事件日志、管理端状态展示与自动转发未触发原因排查。",
       "review_by": "2026-12-13"
+    },
+    {
+      "path": "internal/execution-plans/active/translated-code-comments-and-code-group-labels-2026-11-28.md",
+      "status": "active",
+      "summary": "英文译文允许翻译代码注释与 code-group 标签，代码指令本体仍逐字保留的执行计划。",
+      "review_by": "2026-12-28"
     },
     {
       "path": "internal/execution-plans/active/upstream-fixes-2026-11-21.md",

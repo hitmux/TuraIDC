@@ -59,7 +59,10 @@ class ServiceVncService
         $this->assertVncSuccess($response);
 
         $payload = $this->detailService->extractPayload($response);
-        $upstreamVncUrl = trim((string) ($payload['url'] ?? $payload['vnc'] ?? $payload['link'] ?? ''));
+        // 上游 func=vnc&more=1 返回 vnc_url/vnc_pass（noVNC 直连参数）；
+        // 老面板形态或第三方模块可能回 url/vnc/link。两种形状都接受，缺直连参数
+        // 时按无凭据路径走（通用层自己拼 base url）。
+        $upstreamVncUrl = trim((string) ($payload['vnc_url'] ?? $payload['url'] ?? $payload['vnc'] ?? $payload['link'] ?? ''));
 
         if ($upstreamVncUrl === '') {
             throw new BusinessException('上游未返回VNC链接', 50000);
@@ -191,7 +194,7 @@ class ServiceVncService
             $this->assertVncSuccess($response);
 
             $payload = $this->detailService->extractPayload($response);
-            $upstreamVncUrl = trim((string) ($payload['url'] ?? $payload['vnc'] ?? $payload['link'] ?? ''));
+            $upstreamVncUrl = trim((string) ($payload['vnc_url'] ?? $payload['url'] ?? $payload['vnc'] ?? $payload['link'] ?? ''));
             if ($upstreamVncUrl === '') {
                 return $params;
             }
@@ -473,13 +476,23 @@ class ServiceVncService
             parse_str($queryStr, $queryParams);
         }
 
-        // 上游的 base64 参数可能直接拼入查询串，或额外进行一层 URL 编码。
+        // 情形一：含 base64 WSS（ZJMF/美得云格式）
+        // 上游存在两种写法：base64 原文，以及 base64 之后再 URL 编码一层（%2F、%3D）。
+        // parse_str 已经解掉一层编码，并可能把未转义的 + 转成空格（含末尾 +），不能先 trim。
         $encodedWssUrl = $queryParams['url'] ?? null;
         if (is_string($encodedWssUrl) && $encodedWssUrl !== '') {
-            // parse_str 把未转义的 + 当成空格，先还原再解析 base64。
-            $wssUrl = base64_decode(rawurldecode(str_replace(' ', '+', $encodedWssUrl)), true);
-            if ($wssUrl !== false && preg_match('#^wss?://#i', trim($wssUrl))) {
-                return $this->parseWssUrlToParams(trim($wssUrl), $queryParams);
+            $restored = str_replace(' ', '+', $encodedWssUrl);
+            $candidates = array_values(array_unique([
+                rawurldecode($restored),
+                urldecode($encodedWssUrl),
+                $restored,
+                $encodedWssUrl,
+            ]));
+            foreach ($candidates as $candidate) {
+                $wssUrl = base64_decode($candidate, true);
+                if ($wssUrl !== false && preg_match('#^wss?://#i', trim($wssUrl))) {
+                    return $this->parseWssUrlToParams(trim($wssUrl), $queryParams);
+                }
             }
         }
 

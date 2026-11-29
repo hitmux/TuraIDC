@@ -1267,7 +1267,9 @@ class ProvisionService
             );
         }
 
-        // 固定或沿用订单主机名时也遵守供应商兼容上限。
+        // 最后一道收口：无论上面走的是系统规则、商品固定名还是上游规则，
+        // 都不能把超过上限的主机名发给上游。上游会把它当 MySQL 用户名下发，
+        // 超长直接导致虚拟主机的数据库管理登录失败（MySQL 5.6/5.7 用户名上限 16）。
         $hostname = ProductProvisionHostname::clamp(
             $hostname,
             (int) ($hostnameConfig['max_length'] ?? ProductProvisionHostname::DEFAULT_MAX_LENGTH)
@@ -1513,7 +1515,18 @@ class ProvisionService
         return is_array($decoded) ? $decoded : [];
     }
 
-    /** 供应商的 len_num 已包含前缀长度。 */
+    /**
+     * 解析上游商品的主机名长度。
+     *
+     * 魔方财务产品设置里的 `len_num` 是「主机前缀 + 主机名长度」的**总位数**，
+     * 不是前缀之后的随机位数。历史实现按 `len_num + 前缀长度` 计算，等于把前缀
+     * 算了两遍：上游把前缀设成 `chengdumn`（8 位）再配 `len_num: 12` 时，
+     * 我们生成 20 位、实际落库 21 位主机名，直接撞穿 MySQL 用户名 16 位上限，
+     * 虚拟主机的数据库管理因此登录不了。
+     *
+     * 这里按总位数语义取值；最终上限由调用方 clamp，这里不再重复钳制，
+     * 以免「上游说要 21 位」这类信息被提前抹掉而无法在日志里看到。
+     */
     private function resolveUpstreamProvisionHostnameLength(
         array $hostRule,
         array $hostRuleRule,
