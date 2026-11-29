@@ -793,6 +793,7 @@ class ZjmfConsoleAndNetworkServiceTest extends TestCase
 
         return $supplier;
     }
+
     public function test_downstream_endpoint_policy_rejects_non_https_and_private_targets(): void
     {
         foreach (['http://198.51.100.10/callback', 'https://127.0.0.1/callback', 'https://169.254.169.254/latest/meta-data'] as $url) {
