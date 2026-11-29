@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\User;
 
+use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
 use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
@@ -12,6 +13,7 @@ use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Http\Resources\Finance\FinanceLedgerResource;
+use App\Models\AccountTransaction;
 use App\Models\AgentGroup;
 use App\Models\Invoice;
 use App\Models\MessageLog;
@@ -978,7 +980,7 @@ class UserService
         $payment = $this->resolvePrimaryInvoicePayment($invoice->payments);
 
         if (! $payment instanceof Payment) {
-            return null;
+            return $this->buildBalancePaymentSummary($invoice);
         }
 
         $refund = (array) data_get((array) ($payment->callback_raw ?? []), 'refund', []);
@@ -998,6 +1000,48 @@ class UserService
             'refund_method_label' => (string) ($refund['refund_method_label'] ?? ''),
             'refund_reason' => (string) ($refund['refund_reason'] ?? ''),
             'refunded_at' => (string) ($refund['refunded_at'] ?? ($refund['gmt_refund_pay'] ?? '')),
+        ];
+    }
+
+    /**
+     * 余额支付不创建 Payment 行，但仍然必须在管理端显示为可退款的余额支付。
+     * 仅当账单存在对应的负向 invoice_payment 流水时才生成合成摘要，
+     * 避免把未支付/零元账单误判为可退款。
+     */
+    private function buildBalancePaymentSummary(Invoice $invoice): ?array
+    {
+        if (! in_array((int) $invoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)
+            || (float) ($invoice->paid_amount ?? 0) <= 0) {
+            return null;
+        }
+
+        $hasBalancePayment = AccountTransaction::query()
+            ->where('user_id', (int) $invoice->user_id)
+            ->where('event_type', FinanceLedgerEventType::INVOICE_PAYMENT)
+            ->where('source_type', 'invoice')
+            ->where('source_id', (int) $invoice->id)
+            ->where('change_amount', '<', 0)
+            ->exists();
+
+        if (! $hasBalancePayment) {
+            return null;
+        }
+
+        return [
+            'id' => 0,
+            'payment_no' => '',
+            'gateway' => PaymentGatewayCode::BALANCE,
+            'gateway_key' => PaymentGatewayCode::BALANCE,
+            'gateway_label' => $this->resolvePaymentGatewayLabel(PaymentGatewayCode::BALANCE),
+            'trade_no' => '',
+            'amount' => number_format((float) $invoice->paid_amount, 2, '.', ''),
+            'status' => PaymentStatus::SUCCESS,
+            'status_label' => $this->resolvePaymentStatusLabel(PaymentStatus::SUCCESS),
+            'paid_at' => $invoice->paid_at?->format('Y-m-d H:i:s'),
+            'refund_method' => '',
+            'refund_method_label' => '',
+            'refund_reason' => '',
+            'refunded_at' => '',
         ];
     }
 
@@ -1042,7 +1086,7 @@ class UserService
         $canBalance = false;
         $canOriginal = false;
 
-        if ((int) $invoice->status !== InvoiceStatus::PAID) {
+        if (! in_array((int) $invoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
             $blockedReason = '仅已支付账单支持退款';
         } elseif (! is_array($paymentSummary)) {
             $blockedReason = '未找到可退款的支付记录';
