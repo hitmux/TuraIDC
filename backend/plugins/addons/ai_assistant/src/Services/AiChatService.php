@@ -75,6 +75,8 @@ final class AiChatService
             $toolRuns = [];
             $pendingActions = [];
             $usage = new AiUsage;
+            // Set before any later setup can throw so the catch path is always safe.
+            $roundObservedUsage = new AiUsage;
             $finalContent = '';
             $reasoningText = '';
 
@@ -90,8 +92,6 @@ final class AiChatService
             // Usage reported during a streaming round is kept separately so an
             // interrupted provider call can still be charged without double-counting
             // rounds that already returned a complete AiChatResult.
-            $roundObservedUsage = new AiUsage;
-
             for ($round = 0; $round < $maxRounds; $round++) {
                 $roundObservedUsage = new AiUsage;
                 $request = new AiChatRequest(
