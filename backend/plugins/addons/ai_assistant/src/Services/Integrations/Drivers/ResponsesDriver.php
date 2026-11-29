@@ -46,8 +46,7 @@ final class ResponsesDriver implements AiProviderInterface
         ?callable $onText = null,
         ?callable $onReasoning = null,
         ?callable $onUsage = null,
-    ): AiChatResult
-    {
+    ): AiChatResult {
         $url = $this->endpoint($this->baseUrl, self::PATH);
         $payload = $this->buildPayload($request, $onText !== null);
         $headers = $this->jsonHeaders($this->apiKey);
