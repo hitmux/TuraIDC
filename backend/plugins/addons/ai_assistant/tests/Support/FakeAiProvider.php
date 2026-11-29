@@ -32,6 +32,8 @@ final class FakeAiProvider implements AiProviderInterface
     /** @var array<int, AiChatResult> */
     private array $queue = [];
 
+    private bool $interruptAfterUsage = false;
+
     /** @var array<int, AiChatRequest> */
     public array $requests = [];
 
@@ -56,6 +58,14 @@ final class FakeAiProvider implements AiProviderInterface
         return $this;
     }
 
+    /** Make the next call fail after reporting the provider's observed usage. */
+    public function interruptAfterUsage(): self
+    {
+        $this->interruptAfterUsage = true;
+
+        return $this;
+    }
+
     public function pushText(string $content, int $promptTokens = 10, int $completionTokens = 20, string $reasoning = ''): self
     {
         return $this->push(new AiChatResult($content, [], new AiUsage($promptTokens, $completionTokens), 'stop', $reasoning));
@@ -74,11 +84,22 @@ final class FakeAiProvider implements AiProviderInterface
         ));
     }
 
-    public function chat(AiChatRequest $request, ?callable $onText = null, ?callable $onReasoning = null): AiChatResult
-    {
+    public function chat(
+        AiChatRequest $request,
+        ?callable $onText = null,
+        ?callable $onReasoning = null,
+        ?callable $onUsage = null,
+    ): AiChatResult {
         $this->requests[] = $request;
         $result = array_shift($this->queue) ?? new AiChatResult('（测试驱动未预置回复）', [], new AiUsage, 'stop');
 
+        if ($onUsage !== null && $result->usage->total() > 0) {
+            $onUsage($result->usage);
+        }
+        if ($this->interruptAfterUsage) {
+            $this->interruptAfterUsage = false;
+            throw new \RuntimeException('simulated provider stream interruption');
+        }
         if ($onReasoning !== null && $result->reasoning !== '') {
             $onReasoning($result->reasoning);
         }

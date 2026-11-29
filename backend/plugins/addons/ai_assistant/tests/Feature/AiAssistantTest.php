@@ -27,6 +27,8 @@ use Tests\Support\FakeAiProvider;
 use Tests\TestCase;
 use TuraIDC\Plugins\Addons\AiAssistant\Models\AiConversation;
 use TuraIDC\Plugins\Addons\AiAssistant\Models\AiToolInvocation;
+use TuraIDC\Plugins\Addons\AiAssistant\Models\AiUsageDaily;
+use TuraIDC\Plugins\Addons\AiAssistant\Services\AiChatService;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\AiConfig;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\AiConversationPruner;
 use TuraIDC\Plugins\Addons\AiAssistant\Services\AiToolExecutor;
@@ -567,6 +569,38 @@ class AiAssistantTest extends TestCase
             ->postJson('/api/v2/client/ai/messages', ['message' => '再来一次'])
             ->assertStatus(429)
             ->assertJsonPath('code', 42900);
+    }
+
+    public function test_interrupted_provider_usage_is_recorded_without_releasing_message_reservation(): void
+    {
+        $conversation = AiConversation::query()->create([
+            'user_id' => $this->user->id,
+            'channel' => 'console',
+            'permission_mode' => AiConversation::MODE_CONFIRM,
+            'status' => AiConversation::STATUS_ACTIVE,
+        ]);
+        $this->fake->pushText('不会返回给客户端', 123, 45)->interruptAfterUsage();
+
+        $caught = false;
+        try {
+            app(AiChatService::class)->run($this->user, $conversation, '触发中断');
+        } catch (\RuntimeException $exception) {
+            $caught = true;
+            $this->assertSame('simulated provider stream interruption', $exception->getMessage());
+        }
+
+        $this->assertTrue($caught);
+        $this->assertSame(1, AiUsageDaily::query()
+            ->where('user_id', $this->user->id)
+            ->where('day', now()->toDateString())
+            ->count());
+        $usage = AiUsageDaily::query()
+            ->where('user_id', $this->user->id)
+            ->where('day', now()->toDateString())
+            ->firstOrFail();
+        $this->assertSame(1, (int) $usage->messages);
+        $this->assertSame(123, (int) $usage->prompt_tokens);
+        $this->assertSame(45, (int) $usage->completion_tokens);
     }
 
     /**

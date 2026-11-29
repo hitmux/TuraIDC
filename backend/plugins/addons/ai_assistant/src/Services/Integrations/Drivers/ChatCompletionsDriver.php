@@ -40,8 +40,12 @@ final class ChatCompletionsDriver implements AiProviderInterface
         return 'OpenAI 对话补全（/v1/chat/completions）';
     }
 
-    public function chat(AiChatRequest $request, ?callable $onText = null, ?callable $onReasoning = null): AiChatResult
-    {
+    public function chat(
+        AiChatRequest $request,
+        ?callable $onText = null,
+        ?callable $onReasoning = null,
+        ?callable $onUsage = null,
+    ): AiChatResult {
         $url = $this->endpoint($this->baseUrl, self::PATH);
         $payload = $this->buildPayload($request, $onText !== null);
         $headers = $this->jsonHeaders($this->apiKey);
@@ -68,7 +72,7 @@ final class ChatCompletionsDriver implements AiProviderInterface
             array_merge($headers, ['Accept: text/event-stream']),
             $payload,
             $request->timeoutSeconds,
-            function (string $event, string $data) use (&$content, &$reasoning, &$toolCalls, &$usage, &$finishReason, $onText, $onReasoning): void {
+            function (string $event, string $data) use (&$content, &$reasoning, &$toolCalls, &$usage, &$finishReason, $onText, $onReasoning, $onUsage): void {
                 if ($data === '[DONE]') {
                     return;
                 }
@@ -81,6 +85,9 @@ final class ChatCompletionsDriver implements AiProviderInterface
                         (int) ($chunk['usage']['prompt_tokens'] ?? 0),
                         (int) ($chunk['usage']['completion_tokens'] ?? 0),
                     );
+                    if ($onUsage !== null) {
+                        $onUsage($usage);
+                    }
                 }
                 $choice = $chunk['choices'][0] ?? null;
                 if (! is_array($choice)) {

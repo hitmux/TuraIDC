@@ -26,5 +26,14 @@ interface AiProviderInterface
 
     public function label(): string;
 
-    public function chat(AiChatRequest $request, ?callable $onText = null, ?callable $onReasoning = null): AiChatResult;
+    /**
+     * `$onUsage` receives cumulative usage whenever the streaming provider reports it.
+     * It is intentionally optional so third-party test drivers remain source-compatible.
+     */
+    public function chat(
+        AiChatRequest $request,
+        ?callable $onText = null,
+        ?callable $onReasoning = null,
+        ?callable $onUsage = null,
+    ): AiChatResult;
 }

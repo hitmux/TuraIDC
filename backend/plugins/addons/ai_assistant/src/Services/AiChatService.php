@@ -52,9 +52,15 @@ final class AiChatService
         ?callable $onTool = null,
         ?callable $onPending = null,
     ): array {
-        $reservedDay = $this->quota->reserveWithinQuota($user);
+        // Initialize all catch-path accounting state before any operation can throw.
+        $reservedDay = null;
+        $usage = new AiUsage;
+        $roundObservedUsage = new AiUsage;
+        $conversationUsageRecorded = false;
+        $quotaUsageRecorded = false;
 
         try {
+            $reservedDay = $this->quota->reserveWithinQuota($user);
             $conversation->permission_mode = $this->conversations->resolvePermissionMode((string) $conversation->permission_mode);
             $conversation->save();
 
@@ -74,7 +80,6 @@ final class AiChatService
 
             $toolRuns = [];
             $pendingActions = [];
-            $usage = new AiUsage;
             $finalContent = '';
             $reasoningText = '';
 
@@ -87,8 +92,11 @@ final class AiChatService
             );
 
             $maxRounds = $this->config->maxToolRounds();
-
+            // Usage reported during a streaming round is kept separately so an
+            // interrupted provider call can still be charged without double-counting
+            // rounds that already returned a complete AiChatResult.
             for ($round = 0; $round < $maxRounds; $round++) {
+                $roundObservedUsage = new AiUsage;
                 $request = new AiChatRequest(
                     model: $this->config->model(),
                     messages: $messages,
@@ -99,8 +107,19 @@ final class AiChatService
                     stream: $onDelta !== null,
                 );
 
-                $result = $driver->chat($request, $onDelta, $onReasoning);
+                $result = $driver->chat(
+                    $request,
+                    $onDelta,
+                    $onReasoning,
+                    static function (AiUsage $partial) use (&$roundObservedUsage): void {
+                        $roundObservedUsage = $partial;
+                    },
+                );
                 $usage = $usage->plus($result->usage);
+                // The result is now complete and will be accounted for by the
+                // normal success path; do not charge this round again if a later
+                // tool step fails and enters the catch block.
+                $roundObservedUsage = new AiUsage;
                 $finalContent .= $result->content;
                 $reasoningText .= $result->reasoning;
 
@@ -151,9 +170,37 @@ final class AiChatService
             );
 
             $this->conversations->recordUsage($conversation, $usage, $this->estimateCostCents($usage));
+            $conversationUsageRecorded = true;
             $this->quota->record($user, $usage, $reservedDay === null ? 1 : 0, $reservedDay);
+            $quotaUsageRecorded = true;
         } catch (\Throwable $exception) {
-            if ($reservedDay !== null) {
+            // A stream may have reached the provider and consumed tokens before
+            // the client disconnects or the provider aborts.  The old path only
+            // released the message reservation, allowing repeated streams to
+            // bypass token/cost budgets.  Charge any usage observed so far and
+            // keep the message reservation; release it only when no provider
+            // usage was observed at all.
+            $partialUsage = $usage->plus($roundObservedUsage);
+            if ($partialUsage->total() > 0) {
+                try {
+                    $conversation->refresh();
+                    if (! $conversationUsageRecorded) {
+                        $this->conversations->recordUsage(
+                            $conversation,
+                            $partialUsage,
+                            $this->estimateCostCents($partialUsage),
+                        );
+                        $conversationUsageRecorded = true;
+                    }
+                    if (! $quotaUsageRecorded) {
+                        $this->quota->record($user, $partialUsage, 0, $reservedDay);
+                        $quotaUsageRecorded = true;
+                    }
+                } catch (\Throwable) {
+                    // Preserve the original provider/client error.  Failing closed
+                    // means the message reservation is intentionally not released.
+                }
+            } elseif ($reservedDay !== null) {
                 $this->quota->releaseReservedMessage($user, $reservedDay);
             }
 

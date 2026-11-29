@@ -43,8 +43,12 @@ final class AnthropicMessagesDriver implements AiProviderInterface
         return 'Anthropic Messages（/v1/messages）';
     }
 
-    public function chat(AiChatRequest $request, ?callable $onText = null, ?callable $onReasoning = null): AiChatResult
-    {
+    public function chat(
+        AiChatRequest $request,
+        ?callable $onText = null,
+        ?callable $onReasoning = null,
+        ?callable $onUsage = null,
+    ): AiChatResult {
         $url = $this->endpoint($this->baseUrl, self::PATH);
         $payload = $this->buildPayload($request, $onText !== null);
         $headers = $this->anthropicHeaders($onText !== null);
@@ -70,7 +74,7 @@ final class AnthropicMessagesDriver implements AiProviderInterface
             $headers,
             $payload,
             $request->timeoutSeconds,
-            function (string $event, string $data) use (&$content, &$reasoning, &$usage, &$blocks, $onText, $onReasoning): void {
+            function (string $event, string $data) use (&$content, &$reasoning, &$usage, &$blocks, $onText, $onReasoning, $onUsage): void {
                 $chunk = json_decode($data, true);
                 if (! is_array($chunk)) {
                     return;
@@ -80,6 +84,9 @@ final class AnthropicMessagesDriver implements AiProviderInterface
                     $messageUsage = $chunk['message']['usage'] ?? [];
                     if (is_array($messageUsage)) {
                         $usage = new AiUsage((int) ($messageUsage['input_tokens'] ?? 0), $usage->completionTokens);
+                        if ($onUsage !== null) {
+                            $onUsage($usage);
+                        }
                     }
 
                     return;
@@ -132,6 +139,9 @@ final class AnthropicMessagesDriver implements AiProviderInterface
                     $deltaUsage = $chunk['usage'] ?? [];
                     if (is_array($deltaUsage)) {
                         $usage = new AiUsage($usage->promptTokens, (int) ($deltaUsage['output_tokens'] ?? $usage->completionTokens));
+                        if ($onUsage !== null) {
+                            $onUsage($usage);
+                        }
                     }
                 }
             },
