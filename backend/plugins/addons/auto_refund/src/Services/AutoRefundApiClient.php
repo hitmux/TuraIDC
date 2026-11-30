@@ -124,7 +124,7 @@ final class AutoRefundApiClient
 
         try {
             $response = Http::asForm()
-                ->withOptions(OutboundEndpointPolicy::httpOptions($this->settings->apiBaseUrl()))
+                ->withOptions(OutboundEndpointPolicy::httpOptions($this->settings->apiBaseUrl(), httpsOnly: true))
                 ->timeout($timeout)
                 ->connectTimeout(min($timeout, 10))
                 ->acceptJson()
