@@ -366,6 +366,17 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
         $this->makeProvisionService($upstream, $supplier)->provisionOrder($order, $supplier, $service);
     }
 
+    public function test_host_detail_hostname_mismatch_stops_binding(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->hostDomain = 'different.example.test';
+
+        $this->expectException(ProvisionRetryNotAllowedException::class);
+        $this->makeProvisionService($upstream, $supplier)->provisionOrder($order, $supplier, $service);
+    }
+
     /**
      * 造一套「已付款订单 + 待开通服务」。
      *
@@ -514,6 +525,8 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
 
             public int $hostProductId = 11;
 
+            public string $hostDomain;
+
             /** @var array<int, int> */
             public array $settleHostIds = [601];
 
@@ -523,7 +536,10 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
             /** @var array<int, array<string, mixed>> */
             public array $hostList = [];
 
-            public function __construct(private readonly string $hostname) {}
+            public function __construct(private readonly string $hostname)
+            {
+                $this->hostDomain = $hostname;
+            }
 
             public function request(
                 Supplier $supplier,
@@ -594,7 +610,7 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                             'msg' => 'ok',
                             'data' => ['host_data' => [
                                 'id' => 601,
-                                'domain' => $this->hostname,
+                                'domain' => $this->hostDomain,
                                 'domainstatus' => 'Active',
                                 'productid' => $this->hostProductId,
                             ]],
