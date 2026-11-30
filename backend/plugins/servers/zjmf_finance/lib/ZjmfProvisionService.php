@@ -81,6 +81,7 @@ final class ZjmfProvisionService
                 $detailPayload = $this->extractPayload($detailResponse);
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
                 $this->assertHostDetailPresent($hostDetail, $existingHostId);
+                $this->assertHostMatchesProduct($hostDetail, $this->resolveProductUpstreamProductId($product));
                 $callback = ['token' => null, 'id' => null];
 
                 // 幂等回查除确认 host 存在外，还需校验其上游账单已支付：
@@ -282,6 +283,7 @@ final class ZjmfProvisionService
             $detailPayload = $this->extractPayload($detailResponse);
             $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
             $this->assertHostDetailPresent($hostDetail, $hostId);
+            $this->assertHostMatchesProduct($hostDetail, $this->resolveProductUpstreamProductId($product));
             $callback = ['token' => null, 'id' => null];
 
             $result = 'success';
@@ -1071,6 +1073,27 @@ final class ZjmfProvisionService
         ]);
 
         throw new BusinessException('上游未返回实例详情，无法确认开通结果，请稍后重试或先核实上游实例');
+    }
+
+    /**
+     * The host list is not guaranteed to carry product ownership metadata, but
+     * host detail normally includes product_id/productid/pid. If it does, a
+     * mismatch is an integrity failure and must not be accepted silently.
+     */
+    private function assertHostMatchesProduct(array $hostDetail, int $expectedProductId): void
+    {
+        if ($expectedProductId <= 0) {
+            return;
+        }
+
+        foreach (['product_id', 'productid', 'pid'] as $field) {
+            $actualProductId = (int) ($hostDetail[$field] ?? 0);
+            if ($actualProductId > 0 && $actualProductId !== $expectedProductId) {
+                throw new ProvisionRetryNotAllowedException(
+                    '上游实例与本地商品不匹配，已停止自动绑定，请人工核验'
+                );
+            }
+        }
     }
 
     private function resolveCurrencyId(Order $order, Product $product, array $upstreamProductConfig, int $upstreamProductId): int
