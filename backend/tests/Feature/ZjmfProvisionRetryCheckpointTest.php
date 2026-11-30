@@ -617,7 +617,7 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                         'content_type' => 'application/json',
                     ],
                     '/apply_credit' => [
-                        'response' => ['status' => 1001, 'msg' => '支付完成', 'data' => ['hostid' => [601]]],
+                        'response' => ['status' => 1001, 'msg' => '支付完成', 'data' => ['hostid' => $this->fundHostIds]],
                         'headers' => [],
                         'http_code' => 200,
                         'content_type' => 'application/json',
