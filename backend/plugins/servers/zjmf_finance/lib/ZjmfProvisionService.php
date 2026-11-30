@@ -82,6 +82,10 @@ final class ZjmfProvisionService
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
                 $this->assertHostDetailPresent($hostDetail, $existingHostId);
                 $this->assertHostMatchesProduct($hostDetail, $this->resolveProductUpstreamProductId($product));
+                $this->assertHostMatchesRequestedHostname(
+                    $hostDetail,
+                    (string) ($existingProvisionData['requested_host'] ?? '')
+                );
                 $callback = ['token' => null, 'id' => null];
 
                 // 幂等回查除确认 host 存在外，还需校验其上游账单已支付：
@@ -284,6 +288,7 @@ final class ZjmfProvisionService
             $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
             $this->assertHostDetailPresent($hostDetail, $hostId);
             $this->assertHostMatchesProduct($hostDetail, $this->resolveProductUpstreamProductId($product));
+            $this->assertHostMatchesRequestedHostname($hostDetail, (string) $payload['host']);
             $callback = ['token' => null, 'id' => null];
 
             $result = 'success';
@@ -1091,6 +1096,23 @@ final class ZjmfProvisionService
             if ($actualProductId > 0 && $actualProductId !== $expectedProductId) {
                 throw new ProvisionRetryNotAllowedException(
                     '上游实例与本地商品不匹配，已停止自动绑定，请人工核验'
+                );
+            }
+        }
+    }
+
+    private function assertHostMatchesRequestedHostname(array $hostDetail, string $expectedHostname): void
+    {
+        $expectedHostname = strtolower(rtrim(trim($expectedHostname), '.'));
+        if ($expectedHostname === '') {
+            return;
+        }
+
+        foreach (['domain', 'hostname', 'host'] as $field) {
+            $actualHostname = strtolower(rtrim(trim((string) ($hostDetail[$field] ?? '')), '.'));
+            if ($actualHostname !== '' && $actualHostname !== $expectedHostname) {
+                throw new ProvisionRetryNotAllowedException(
+                    '上游实例与请求主机名不匹配，已停止自动绑定，请人工核验'
                 );
             }
         }
