@@ -410,7 +410,9 @@ final class ZjmfProvisionService
         $freshService = $service->fresh() ?? $service;
         $provisionData = (array) ($freshService->provision_data ?? []);
         $hostIds = array_values(array_filter(array_map('intval', $upstreamHostIds), fn (int $hostId) => $hostId > 0));
-        $hostId = (int) ($hostIds[0] ?? $provisionData['upstream_host_id'] ?? 0);
+        $hostId = count($hostIds) === 1
+            ? (int) $hostIds[0]
+            : (int) ($provisionData['upstream_host_id'] ?? 0);
 
         $freshService->forceFill([
             'provision_data' => array_merge($provisionData, array_filter([
