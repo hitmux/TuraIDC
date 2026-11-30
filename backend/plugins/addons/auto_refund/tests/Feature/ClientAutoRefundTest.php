@@ -17,6 +17,8 @@ use Illuminate\Support\Facades\Http;
 use Tests\Support\InstallsAutoRefundAddon;
 use Tests\TestCase;
 use TuraIDC\Plugins\Addons\AutoRefund\Models\AutoRefundApplication;
+use TuraIDC\Plugins\Addons\AutoRefund\Services\AutoRefundApiClient;
+use TuraIDC\Plugins\Addons\AutoRefund\Services\ZjfmTicketApiClient;
 
 /**
  * 客户端自助退款接口。
@@ -71,6 +73,34 @@ class ClientAutoRefundTest extends TestCase
         $item = $response->json('data.items.0');
         $this->assertFalse($item['refundable']);
         $this->assertContains('upstream_unavailable', $item['blocked_reasons']);
+    }
+
+    public function test_http_bridge_url_is_rejected_before_any_request(): void
+    {
+        $this->installAutoRefundAddon([
+            'api_base_url' => 'http://upstream.example.test/plugins/addons/auto_refund/api.php',
+        ]);
+        Http::fake();
+
+        $result = app(AutoRefundApiClient::class)->query();
+
+        $this->assertSame(AutoRefundApiClient::class, get_class(app(AutoRefundApiClient::class)));
+        $this->assertSame('unknown', $result->outcome);
+        Http::assertNothingSent();
+    }
+
+    public function test_http_ticket_hostname_is_rejected_before_login_request(): void
+    {
+        $this->installAutoRefundAddon([
+            'ticket_hostname' => 'http://upstream.example.test',
+        ]);
+        Http::fake();
+
+        $result = app(ZjfmTicketApiClient::class)->submit('title', 'content', '9401');
+
+        $this->assertFalse($result['ok']);
+        $this->assertNull($result['http_status']);
+        Http::assertNothingSent();
     }
 
     public function test_candidates_only_returns_services_of_the_current_user(): void
