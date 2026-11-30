@@ -355,6 +355,17 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
         $this->assertSame(601, (int) $result['upstream_host_id']);
     }
 
+    public function test_host_detail_product_mismatch_stops_binding(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->hostProductId = 999;
+
+        $this->expectException(ProvisionRetryNotAllowedException::class);
+        $this->makeProvisionService($upstream, $supplier)->provisionOrder($order, $supplier, $service);
+    }
+
     /**
      * 造一套「已付款订单 + 待开通服务」。
      *
@@ -501,6 +512,8 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
 
             public bool $creditShortage = false;
 
+            public int $hostProductId = 11;
+
             /** @var array<int, int> */
             public array $settleHostIds = [601];
 
@@ -583,7 +596,7 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                                 'id' => 601,
                                 'domain' => $this->hostname,
                                 'domainstatus' => 'Active',
-                                'productid' => 11,
+                                'productid' => $this->hostProductId,
                             ]],
                         ],
                         'headers' => [],
