@@ -147,15 +147,33 @@ class FinanceLedgerControllerTest extends TestCase
             ]);
         }
 
+        DB::disableQueryLog();
         DB::flushQueryLog();
         DB::enableQueryLog();
 
-        $payload = app(FinanceLedgerQueryService::class)->paginateForClient($user, [], 20);
-
-        $queries = DB::getQueryLog();
-        DB::disableQueryLog();
+        try {
+            $payload = app(FinanceLedgerQueryService::class)->paginateForClient($user, [], 20);
+            $queries = DB::getQueryLog();
+        } finally {
+            DB::disableQueryLog();
+        }
 
         $this->assertCount(2, $payload['list']);
+        $rowsByInvoiceNo = collect($payload['list'])
+            ->keyBy(fn (array $row): string => (string) data_get($row, 'invoice.invoice_no'));
+
+        foreach ($invoices as $invoice) {
+            $invoiceNo = (string) $invoice->invoice_no;
+            $this->assertArrayHasKey($invoiceNo, $rowsByInvoiceNo->all());
+            $row = $rowsByInvoiceNo->get($invoiceNo);
+            $this->assertSame((int) $invoice->id, (int) data_get($row, 'invoice.id'));
+            $this->assertSame($invoiceNo, (string) data_get($row, 'invoice.invoice_no'));
+
+            $payment = $payments->firstWhere('invoice_id', (int) $invoice->id);
+            $this->assertNotNull($payment);
+            $this->assertSame((int) $payment->id, (int) data_get($row, 'payment.id'));
+        }
+
         $this->assertLessThanOrEqual(7, count($queries), 'Payment-sourced ledger context should be batch eager-loaded');
 
         $invoiceLookups = collect($queries)
