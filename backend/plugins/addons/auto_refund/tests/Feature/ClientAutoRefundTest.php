@@ -77,7 +77,7 @@ class ClientAutoRefundTest extends TestCase
 
     public function test_http_bridge_url_is_rejected_before_any_request(): void
     {
-        $this->installAutoRefundAddon([
+        $this->installAutoRefundAddon(config: [
             'api_base_url' => 'http://upstream.example.test/plugins/addons/auto_refund/api.php',
         ]);
         Http::fake();
@@ -91,7 +91,7 @@ class ClientAutoRefundTest extends TestCase
 
     public function test_http_ticket_hostname_is_rejected_before_login_request(): void
     {
-        $this->installAutoRefundAddon([
+        $this->installAutoRefundAddon(config: [
             'ticket_hostname' => 'http://upstream.example.test',
         ]);
         Http::fake();
