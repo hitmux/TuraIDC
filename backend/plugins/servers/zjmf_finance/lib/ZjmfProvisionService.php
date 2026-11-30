@@ -1108,13 +1108,20 @@ final class ZjmfProvisionService
             return;
         }
 
+        $actualHostname = '';
         foreach (['domain', 'hostname', 'host'] as $field) {
-            $actualHostname = strtolower(rtrim(trim((string) ($hostDetail[$field] ?? '')), '.'));
-            if ($actualHostname !== '' && $actualHostname !== $expectedHostname) {
-                throw new ProvisionRetryNotAllowedException(
-                    '上游实例与请求主机名不匹配，已停止自动绑定，请人工核验'
-                );
+            $candidate = strtolower(rtrim(trim((string) ($hostDetail[$field] ?? '')), '.'));
+            if ($candidate !== '') {
+                $actualHostname = $candidate;
+
+                break;
             }
+        }
+
+        if ($actualHostname !== '' && $actualHostname !== $expectedHostname) {
+            throw new ProvisionRetryNotAllowedException(
+                '上游实例与请求主机名不匹配，已停止自动绑定，请人工核验'
+            );
         }
     }
 
