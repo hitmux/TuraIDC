@@ -470,24 +470,36 @@ class FinanceLedgerQueryService
                 ->values()
                 ->all();
 
+            // Payment-sourced ledger rows reference their invoice indirectly. Include those
+            // invoice IDs in the same eager-load batch so the row loop never falls back
+            // to one Invoice query per payment row.
+            $paymentMap = Payment::query()
+                ->whereIn('id', array_unique($paymentIds))
+                ->get()
+                ->keyBy('id');
+
+            $invoiceIds = array_values(array_unique(array_merge(
+                $invoiceIds,
+                $paymentMap
+                    ->pluck('invoice_id')
+                    ->filter()
+                    ->map(fn ($id) => (int) $id)
+                    ->all()
+            )));
+
             $invoiceMap = Invoice::query()
                 ->with([
                     'payments' => fn ($relation) => $relation->orderByDesc('id'),
                     'service:id,name,domain,status,expires_at,provision_data',
                     'order:id,order_no,type,service_id,billing_cycle,quantity,remark,operator,trace_id,product_spec_snapshot',
                 ])
-                ->whereIn('id', array_unique($invoiceIds))
+                ->whereIn('id', $invoiceIds)
                 ->get()
                 ->map(function (Invoice $invoice) {
                     $invoice->type_label = InvoiceType::label((string) $invoice->type);
 
                     return $invoice;
                 })
-                ->keyBy('id');
-
-            $paymentMap = Payment::query()
-                ->whereIn('id', array_unique($paymentIds))
-                ->get()
                 ->keyBy('id');
 
             foreach ($items as $item) {
@@ -500,13 +512,6 @@ class FinanceLedgerQueryService
                 } elseif ((string) ($item->source_type ?? '') === 'payment') {
                     $payment = $paymentMap->get((int) ($item->source_id ?? 0));
                     $invoice = $payment?->invoice_id ? $invoiceMap->get((int) $payment->invoice_id) : null;
-                    if (! $invoice && $payment?->invoice_id) {
-                        $invoice = Invoice::query()->with([
-                            'payments' => fn ($relation) => $relation->orderByDesc('id'),
-                            'service:id,name,domain,status,expires_at,provision_data',
-                            'order:id,order_no,type,service_id,billing_cycle,quantity,remark,operator,trace_id,product_spec_snapshot',
-                        ])->find((int) $payment->invoice_id);
-                    }
                 }
 
                 $item->setRelation('invoice', $invoice);
