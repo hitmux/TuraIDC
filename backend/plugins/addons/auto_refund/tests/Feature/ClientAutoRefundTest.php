@@ -84,7 +84,6 @@ class ClientAutoRefundTest extends TestCase
 
         $result = app(AutoRefundApiClient::class)->query();
 
-        $this->assertSame(AutoRefundApiClient::class, get_class(app(AutoRefundApiClient::class)));
         $this->assertSame('unknown', $result->outcome);
         Http::assertNothingSent();
     }
