@@ -2993,6 +2993,12 @@ class PaymentService
                     $refundReason,
                     array_merge($context, ['operator_type' => $context['operator_type'] ?? 'admin']),
                 );
+                $refundRecord['total_refund_amount'] = number_format(
+                    $this->completedRefundAmount($lockedInvoice),
+                    2,
+                    '.',
+                    ''
+                );
                 $isFullyRefunded = abs($refundAmount - $refundableAmount) <= 0.00001;
 
                 if ($payment instanceof Payment) {
@@ -4482,8 +4488,15 @@ class PaymentService
     ): void {
         $traceId = trim((string) ($refundRecord['trace_id'] ?? $context['trace_id'] ?? ''));
         $refundedAt = trim((string) ($refundRecord['refunded_at'] ?? $refundRecord['gmt_refund_pay'] ?? ''));
+        $completedRefundAmount = $this->completedRefundAmount($invoice);
+        $previousInvoiceRefundAmount = (int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED
+            ? (float) ($invoice->refund_amount ?? 0)
+            : 0.0;
         $normalizedRefundAmount = number_format(round(max(
+            $completedRefundAmount,
+            $previousInvoiceRefundAmount + $refundAmount,
             $refundAmount,
+            (float) ($refundRecord['total_refund_amount'] ?? 0),
             (float) ($refundRecord['refund_amount'] ?? $refundRecord['refund_fee'] ?? 0)
         ), 2), 2, '.', '');
 

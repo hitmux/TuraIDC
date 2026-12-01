@@ -944,7 +944,11 @@ class InvoiceService
         }
 
         $refund = (array) data_get((array) ($payment?->callback_raw ?? []), 'refund', []);
-        $refundAmount = (float) ($refund['refund_amount'] ?? $payment?->amount ?? $invoice->amount ?? 0);
+        $refundAmount = (float) ($refund['total_refund_amount']
+            ?? $refund['refund_amount']
+            ?? $payment?->amount
+            ?? $invoice->amount
+            ?? 0);
         $originalAmount = (float) ($payment?->amount ?? $invoice->amount ?? 0);
         $refundMethodLabel = trim((string) ($refund['refund_method_label'] ?? ''));
 
