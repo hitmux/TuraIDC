@@ -326,9 +326,6 @@ class V2AdminUserFinanceActionApiTest extends TestCase
         $this->assertSame(1, \App\Models\Invoice::query()->where('user_id', $user->id)->where('idempotency_key', $key)->count());
     }
 
-
-
-
     /**
      * @return array{user: User, product: Product, order: Order, invoice: Invoice, payment: Payment}
      */
