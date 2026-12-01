@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
+use TuraIDC\Plugins\Servers\TuraOpenApi\Lib\TuraOpenApiClient;
 use TuraIDC\Plugins\Servers\TuraOpenApi\Logic\TuraOpenApi;
 
 /**
@@ -220,6 +221,35 @@ class TuraOpenApiDriverTest extends TestCase
         $this->expectExceptionMessage('API 密钥未配置');
 
         $driver->getBalance($this->withRuntimeCredentials($stack['supplier']));
+    }
+
+    public function test_http_api_url_is_rejected_before_any_request(): void
+    {
+        Http::fake();
+        $supplier = (new Supplier)->forceFill([
+            'api_url' => 'http://upstream-open.example.test',
+            'api_key' => 'fixture-key',
+        ]);
+
+        try {
+            (new TuraOpenApiClient)->get($supplier, '/api/v2/open/balance');
+            $this->fail('HTTP API 地址必须在发送请求前拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame(422, $exception->getCode());
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_uppercase_https_scheme_remains_accepted(): void
+    {
+        $supplier = (new Supplier)->forceFill([
+            'api_url' => 'HTTPS://upstream-open.example.test',
+            'api_key' => 'fixture-key',
+        ]);
+
+        Http::fake(['*' => Http::response(['code' => 0, 'data' => ['balance' => '1.00']])]);
+        $this->assertSame(['balance' => '1.00'], (new TuraOpenApiClient)->get($supplier, '/api/v2/open/balance'));
     }
 
     public function test_catalog_lists_products_and_hydrates_selected_pricing(): void
