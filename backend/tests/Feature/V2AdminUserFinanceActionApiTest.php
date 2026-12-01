@@ -178,7 +178,7 @@ class V2AdminUserFinanceActionApiTest extends TestCase
 
         $manualPayment = Payment::query()
             ->where('invoice_id', (int) $fixture['invoice']->id)
-            ->where('gateway', PaymentGatewayCode::MANUAL)
+            ->where('gateway_key', PaymentGatewayCode::MANUAL)
             ->where('status', PaymentStatus::SUCCESS)
             ->sole();
 
