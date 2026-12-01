@@ -171,10 +171,10 @@ class V2InvoiceApiTest extends TestCase
         $detail = $this->getJson('/api/v2/admin/users/'.$fixture['user']->id.'/invoices/'.$invoice->id)
             ->assertOk()
             ->assertJsonPath('code', 0);
-        $this->assertFalse((bool) $detail->json('data.invoice.actions.can_original'));
+        $this->assertFalse((bool) $detail->json('data.invoice.refund_actions.can_original'));
         $this->assertSame(
             '部分退款账单不能再次原路退款，请使用「退回余额」',
-            $detail->json('data.invoice.actions.original_blocked_reason')
+            $detail->json('data.invoice.refund_actions.original_blocked_reason')
         );
         $this->assertSame('-10.00', (string) ($detail->json('data.invoice.items.1.amount') ?? ''));
 
