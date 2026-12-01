@@ -481,5 +481,4 @@ class V2AdminUserFinanceActionApiTest extends TestCase
         }
     }
 
-
 }
