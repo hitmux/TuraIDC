@@ -1268,7 +1268,7 @@ class InvoiceService
                 'invoice_id' => (int) $lockedInvoice->id,
                 'gateway' => PaymentGatewayCode::MANUAL,
                 'trade_no' => $tradeNo !== '' ? $tradeNo : null,
-                'amount' => $lockedInvoice->amount,
+                'amount' => $requestedAmount,
                 'status' => PaymentStatus::SUCCESS,
                 'paid_at' => $paidAt,
                 'trace_id' => $traceId,
