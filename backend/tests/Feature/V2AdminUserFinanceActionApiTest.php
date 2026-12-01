@@ -323,7 +323,7 @@ class V2AdminUserFinanceActionApiTest extends TestCase
         $second = $this->postJson('/api/v2/admin/users/'.$user->id.'/recharges', $payload)->assertOk();
         $this->assertSame($first->json('data.detail.documents'), $second->json('data.detail.documents'));
         $this->assertSame($balance, number_format((float) $user->fresh()->balance, 2, '.', ''));
-        $this->assertSame(1, \App\Models\Invoice::query()->where('user_id', $user->id)->where('idempotency_key', $key)->count());
+        $this->assertSame(1, Invoice::query()->where('user_id', $user->id)->where('idempotency_key', $key)->count());
     }
 
     /**
