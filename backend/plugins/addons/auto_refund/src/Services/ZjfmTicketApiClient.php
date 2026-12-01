@@ -82,7 +82,7 @@ final class ZjfmTicketApiClient
 
         try {
             $response = Http::withToken($jwt)
-                ->withOptions(OutboundEndpointPolicy::httpOptions($url))
+                ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
                 ->timeout($timeout)
                 ->connectTimeout(min($timeout, 10))
                 ->attach('title', $title)
@@ -145,7 +145,7 @@ final class ZjfmTicketApiClient
 
         try {
             $response = Http::asForm()
-                ->withOptions(OutboundEndpointPolicy::httpOptions($host.'/v1/login_api'))
+                ->withOptions(OutboundEndpointPolicy::httpOptions($host.'/v1/login_api', httpsOnly: true))
                 ->timeout($timeout)
                 ->connectTimeout(min($timeout, 10))
                 ->acceptJson()
