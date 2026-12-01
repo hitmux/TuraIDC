@@ -150,6 +150,7 @@ class V2InvoiceApiTest extends TestCase
         $admin = $this->createAdmin([
             AdminPermissions::INVOICE_DETAIL,
             AdminPermissions::INVOICE_MANAGE,
+            AdminPermissions::USER_DETAIL,
         ]);
         Sanctum::actingAs($admin);
 
