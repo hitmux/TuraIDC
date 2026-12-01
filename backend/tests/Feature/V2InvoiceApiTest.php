@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
+use App\Constants\OrderStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Models\AccountTransaction;
@@ -120,6 +121,84 @@ class V2InvoiceApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('code', 0);
         $this->assertSame(InvoiceStatus::REFUNDED, (int) $invoice->refresh()->status);
+    }
+
+    public function test_partial_alipay_refund_disables_original_refund_gate_and_accumulates_total(): void
+    {
+        $fixture = $this->createInvoiceFixture();
+        $invoice = $fixture['invoice']->forceFill([
+            'amount' => '88.00',
+            'paid_amount' => '88.00',
+            'status' => InvoiceStatus::PAID,
+            'paid_at' => now(),
+            'refund_amount' => '0.00',
+        ]);
+        $invoice->save();
+        $fixture['order']->forceFill([
+            'amount' => '88.00',
+            'paid_amount' => '88.00',
+            'status' => OrderStatus::PAID,
+        ])->save();
+        $fixture['service']->forceFill(['status' => 0])->save();
+        $fixture['payment']->forceFill([
+            'amount' => '88.00',
+            'status' => PaymentStatus::SUCCESS,
+            'paid_at' => now(),
+            'callback_raw' => [],
+        ])->save();
+
+        $admin = $this->createAdmin([
+            AdminPermissions::INVOICE_DETAIL,
+            AdminPermissions::INVOICE_MANAGE,
+        ]);
+        Sanctum::actingAs($admin);
+
+        $url = '/api/v2/admin/users/'.$fixture['user']->id.'/invoices/'.$invoice->id.'/refunds';
+        $this->postJson($url, [
+            'refund_method' => 'balance',
+            'amount' => 10,
+            'remark' => 'partial balance refund',
+        ])->assertOk()->assertJsonPath('code', 0);
+
+        $this->assertSame(InvoiceStatus::PARTIALLY_REFUNDED, (int) $invoice->refresh()->status);
+        $this->assertSame('10.00', number_format((float) $invoice->refund_amount, 2, '.', ''));
+        $this->assertSame(
+            '10.00',
+            (string) data_get((array) ($fixture['payment']->refresh()->callback_raw ?? []), 'refund.total_refund_amount')
+        );
+
+        $detail = $this->getJson('/api/v2/admin/users/'.$fixture['user']->id.'/invoices/'.$invoice->id)
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+        $this->assertFalse((bool) $detail->json('data.invoice.actions.can_original'));
+        $this->assertSame(
+            '部分退款账单不能再次原路退款，请使用「退回余额」',
+            $detail->json('data.invoice.actions.original_blocked_reason')
+        );
+        $this->assertSame('-10.00', (string) ($detail->json('data.invoice.items.1.amount') ?? ''));
+
+        $this->postJson($url, [
+            'refund_method' => 'original',
+            'amount' => 78,
+            'remark' => 'must be blocked',
+        ])->assertUnprocessable();
+
+        $this->postJson($url, [
+            'refund_method' => 'balance',
+            'amount' => 78,
+            'remark' => 'remaining balance refund',
+        ])->assertOk()->assertJsonPath('code', 0);
+
+        $this->assertSame(InvoiceStatus::REFUNDED, (int) $invoice->refresh()->status);
+        $this->assertSame('88.00', number_format((float) $invoice->refund_amount, 2, '.', ''));
+        $this->assertSame(
+            '88.00',
+            (string) data_get((array) ($fixture['payment']->refresh()->callback_raw ?? []), 'refund.total_refund_amount')
+        );
+        $finalDetail = $this->getJson('/api/v2/admin/users/'.$fixture['user']->id.'/invoices/'.$invoice->id)
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+        $this->assertSame('-88.00', (string) ($finalDetail->json('data.invoice.items.1.amount') ?? ''));
     }
 
     public function test_admin_invoice_detail_is_modular_and_safely_projected(): void

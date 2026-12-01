@@ -1106,7 +1106,13 @@ class UserService
             $involvesBalance = $primaryPaymentAmount > 0
                 && $invoicePaidAmount - $primaryPaymentAmount > 0.0001;
 
-            if ($involvesBalance) {
+            if ((int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED
+                && $paymentGateway === PaymentGatewayCode::ALIPAY) {
+                // 支付宝当前只支持按该笔交易一次性全额原路退款；部分退款已落地后，
+                // 继续走原路会在 PaymentService 内被拒绝，因此这里提前关闭该入口。
+                $canOriginal = false;
+                $originalBlockedReason = '部分退款账单不能再次原路退款，请使用「退回余额」';
+            } elseif ($involvesBalance) {
                 $canOriginal = false;
                 $originalBlockedReason = '该账单包含余额支付，无法全额原路退款，请使用「退回余额」';
             } elseif (! $canOriginal) {
@@ -1253,7 +1259,11 @@ class UserService
         }
 
         $refund = (array) data_get((array) ($payment?->callback_raw ?? []), 'refund', []);
-        $refundAmount = (float) ($refund['refund_amount'] ?? $payment?->amount ?? $invoice->amount ?? 0);
+        $refundAmount = (float) ($refund['total_refund_amount']
+            ?? $refund['refund_amount']
+            ?? $payment?->amount
+            ?? $invoice->amount
+            ?? 0);
         $originalAmount = (float) ($payment?->amount ?? $invoice->amount ?? 0);
         $refundMethodLabel = trim((string) ($refund['refund_method_label'] ?? ''));
 
