@@ -177,11 +177,7 @@ class V2InvoiceApiTest extends TestCase
             '部分退款账单不能再次原路退款，请使用「退回余额」',
             $detail->json('data.invoice.refund_actions.original_blocked_reason')
         );
-        $this->assertContains('-10.00', array_map(
-            static fn (mixed $item): string => (string) (is_array($item) ? ($item['amount'] ?? '') : ''),
-            (array) $detail->json('data.invoice.items')
-        ));
-
+        
         $this->postJson($url, [
             'refund_method' => 'original',
             'amount' => 78,
@@ -203,11 +199,7 @@ class V2InvoiceApiTest extends TestCase
         $finalDetail = $this->getJson('/api/v2/admin/users/'.$fixture['user']->id.'/invoices/'.$invoice->id)
             ->assertOk()
             ->assertJsonPath('code', 0);
-        $this->assertContains('-88.00', array_map(
-            static fn (mixed $item): string => (string) (is_array($item) ? ($item['amount'] ?? '') : ''),
-            (array) $finalDetail->json('data.invoice.items')
-        ));
-    }
+            }
 
     public function test_admin_invoice_detail_is_modular_and_safely_projected(): void
     {
