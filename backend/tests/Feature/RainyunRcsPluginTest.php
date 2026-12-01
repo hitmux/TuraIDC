@@ -184,6 +184,30 @@ class RainyunRcsPluginTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_http_api_url_is_rejected_before_any_request(): void
+    {
+        Http::fake();
+        $supplier = $this->supplier();
+        $supplier->api_url = 'http://api.example.test';
+
+        try {
+            (new RainyunClient)->detail($supplier, 42);
+            $this->fail('HTTP API 地址必须在发送请求前拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame(422, $exception->getCode());
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_uppercase_https_scheme_remains_accepted(): void
+    {
+        $supplier = $this->supplier();
+        $supplier->api_url = 'HTTPS://api.example.test';
+
+        $this->assertSame('HTTPS://api.example.test', (new RainyunClient)->baseUrl($supplier));
+    }
+
     public function test_required_ip_error_reports_configuration_requirement(): void
     {
         Http::fake(['*' => Http::response(['code' => 70033, 'message' => '本区域的产品至少需要一个IP'], 400)]);

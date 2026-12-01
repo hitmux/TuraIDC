@@ -25,7 +25,7 @@ final class RainyunClient
         }
 
         $url = $this->baseUrl($supplier).$path;
-        $outboundOptions = OutboundEndpointPolicy::httpOptions($url);
+        $outboundOptions = OutboundEndpointPolicy::httpOptions($url, httpsOnly: true);
 
         try {
             // 写请求没有上游幂等键，禁止在网络异常后自动重发。
@@ -77,7 +77,7 @@ final class RainyunClient
     {
         $url = rtrim(trim((string) $supplier->api_url), '/');
         $parts = parse_url($url);
-        throw_if(! is_array($parts) || empty($parts['host']) || ! in_array($parts['scheme'] ?? '', ['http', 'https'], true)
+        throw_if(! is_array($parts) || empty($parts['host']) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment']), new BusinessException('API 地址格式不正确', 42200));
 
         return $url;

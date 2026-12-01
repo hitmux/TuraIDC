@@ -369,7 +369,7 @@ final class TuraOpenApiClient
     {
         $target = $this->isAbsoluteUrl($uri) ? trim($uri) : $baseUrl;
 
-        return OutboundEndpointPolicy::httpOptions($target);
+        return OutboundEndpointPolicy::httpOptions($target, httpsOnly: true);
     }
 
     private function isAbsoluteUrl(string $uri): bool
@@ -383,6 +383,12 @@ final class TuraOpenApiClient
 
         if ($baseUrl === '') {
             throw new BusinessException('上游开放接口地址未配置', 42200);
+        }
+
+        $parts = parse_url($baseUrl);
+        if (! is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https' || empty($parts['host'])
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
+            throw new BusinessException('上游开放接口地址必须使用 HTTPS 且不得携带用户凭据或查询参数', 42200);
         }
 
         return $baseUrl;
