@@ -1090,7 +1090,10 @@ class UserService
             $blockedReason = '仅已支付账单支持退款';
         } elseif (! is_array($paymentSummary)) {
             $blockedReason = '未找到可退款的支付记录';
-        } elseif (($paymentSummary['status'] ?? null) === PaymentStatus::REFUNDED) {
+        } elseif (($paymentSummary['status'] ?? null) === PaymentStatus::REFUNDED
+            && ! ((int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED
+                && PaymentGatewayCode::normalize((string) ($paymentSummary['gateway_key'] ?? $paymentSummary['gateway'] ?? ''))
+                    === PaymentGatewayCode::normalize(PaymentGatewayCode::ALIPAY))) {
             $blockedReason = '该账单已完成退款';
         } elseif ($service && (int) $service->id > 0 && (int) ($service->status ?? 0) !== 0) {
             // 已开通服务需先在服务控制台处理资源再退款
