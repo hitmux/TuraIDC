@@ -434,9 +434,18 @@ class UserService
 
     public function invoiceDetail(User $user, int $invoiceId): array
     {
-        $this->findUserInvoice($user, $invoiceId);
+        $invoice = $this->findUserInvoice($user, $invoiceId);
+        $invoice->loadMissing(['payments.callbacks', 'service', 'order']);
 
-        return $this->invoiceService->adminDetail($invoiceId);
+        $detail = $this->invoiceService->adminDetail($invoiceId);
+        $paymentSummary = $this->buildInvoicePaymentSummary($invoice);
+        $refundActions = $this->resolveInvoiceRefundActions($invoice, $paymentSummary);
+
+        return [
+            ...$detail,
+            'payment_summary' => $detail['payment_summary'] ?? $paymentSummary,
+            'refund_actions' => $refundActions,
+        ];
     }
 
     public function manualInvoiceEntry(User $user, int $invoiceId, array $data, array $context = []): array
