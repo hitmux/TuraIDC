@@ -81,6 +81,11 @@ final class ZjmfProvisionService
                 $detailPayload = $this->extractPayload($detailResponse);
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
                 $this->assertHostDetailPresent($hostDetail, $existingHostId);
+                $this->assertHostMatchesProduct($hostDetail, $this->resolveProductUpstreamProductId($product));
+                $this->assertHostMatchesRequestedHostname(
+                    $hostDetail,
+                    (string) ($existingProvisionData['requested_host'] ?? '')
+                );
                 $callback = ['token' => null, 'id' => null];
 
                 // 幂等回查除确认 host 存在外，还需校验其上游账单已支付：
@@ -271,7 +276,7 @@ final class ZjmfProvisionService
                 throw new BusinessException('上游已接受订单，但未返回已开通的产品 ID');
             }
 
-            $hostId = (int) $hostIds[0];
+            $hostId = $this->resolveUniqueHostId($hostIds);
 
             $stepStartedAt = microtime(true);
             $detailResponse = $this->responseWithHttpCode(
@@ -282,6 +287,8 @@ final class ZjmfProvisionService
             $detailPayload = $this->extractPayload($detailResponse);
             $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
             $this->assertHostDetailPresent($hostDetail, $hostId);
+            $this->assertHostMatchesProduct($hostDetail, $this->resolveProductUpstreamProductId($product));
+            $this->assertHostMatchesRequestedHostname($hostDetail, (string) $payload['host']);
             $callback = ['token' => null, 'id' => null];
 
             $result = 'success';
@@ -410,7 +417,9 @@ final class ZjmfProvisionService
         $freshService = $service->fresh() ?? $service;
         $provisionData = (array) ($freshService->provision_data ?? []);
         $hostIds = array_values(array_filter(array_map('intval', $upstreamHostIds), fn (int $hostId) => $hostId > 0));
-        $hostId = (int) ($hostIds[0] ?? $provisionData['upstream_host_id'] ?? 0);
+        $hostId = count($hostIds) === 1
+            ? (int) $hostIds[0]
+            : (int) ($provisionData['upstream_host_id'] ?? 0);
 
         $freshService->forceFill([
             'provision_data' => array_merge($provisionData, array_filter([
@@ -963,6 +972,30 @@ final class ZjmfProvisionService
         return ZjmfUpstreamResponse::status($response);
     }
 
+    /**
+     * Resolve a single upstream host without silently binding an ambiguous result.
+     *
+     * An invoice id is the strongest identity available.  When it is present,
+     * only an exact invoice match is eligible; hostname matches are merely a
+     * fallback when no exact invoice match exists.  Multiple candidates are
+     * never ordered by the provider's default (usually id DESC) and guessed.
+     */
+    private function resolveUniqueHostId(array $hostIds): int
+    {
+        $hostIds = array_values(array_unique(array_filter(
+            array_map('intval', $hostIds),
+            static fn (int $hostId): bool => $hostId > 0
+        )));
+
+        if (count($hostIds) !== 1) {
+            throw new ProvisionRetryNotAllowedException(
+                '上游返回多个或不明确的实例候选，已停止自动绑定，请人工核验后重试'
+            );
+        }
+
+        return $hostIds[0];
+    }
+
     private function findHostIdsForProvision(Supplier $supplier, string $jwt, int $invoiceId, string $hostname): array
     {
         $response = $this->responseWithHttpCode($this->transport->requestWithMeta(
@@ -982,25 +1015,48 @@ final class ZjmfProvisionService
 
         $payload = $this->extractPayload($response);
         $hosts = is_array($payload['list'] ?? null) ? $payload['list'] : [];
+        $invoiceMatches = [];
+        $hostnameMatches = [];
 
-        return array_values(array_unique(array_filter(array_map(function ($host) use ($invoiceId, $hostname) {
+        foreach ($hosts as $host) {
             if (! is_array($host)) {
-                return null;
+                continue;
+            }
+
+            $id = (int) ($host['id'] ?? 0);
+            if ($id <= 0) {
+                continue;
             }
 
             $domain = trim((string) ($host['domain'] ?? ''));
             $hostInvoiceId = (int) ($host['invoice_id'] ?? $host['invoiceid'] ?? 0);
-            $matchesInvoice = $invoiceId > 0 && $hostInvoiceId === $invoiceId;
-            $matchesHostname = $hostname !== '' && $domain === $hostname;
 
-            if (! $matchesInvoice && ! $matchesHostname) {
-                return null;
+            if ($invoiceId > 0 && $hostInvoiceId === $invoiceId) {
+                $invoiceMatches[] = $id;
+            } elseif ($hostname !== '' && $domain === $hostname) {
+                $hostnameMatches[] = $id;
+            }
+        }
+
+        $invoiceMatches = array_values(array_unique($invoiceMatches));
+        if ($invoiceMatches !== []) {
+            if (count($invoiceMatches) !== 1) {
+                throw new ProvisionRetryNotAllowedException(
+                    '同一上游账单对应多个实例候选，已停止自动绑定，请人工核验'
+                );
             }
 
-            $id = (int) ($host['id'] ?? 0);
+            return $invoiceMatches;
+        }
 
-            return $id > 0 ? $id : null;
-        }, $hosts))));
+        $hostnameMatches = array_values(array_unique($hostnameMatches));
+        if (count($hostnameMatches) > 1) {
+            throw new ProvisionRetryNotAllowedException(
+                '同一主机名对应多个上游实例候选，已停止自动绑定，请人工核验'
+            );
+        }
+
+        return $hostnameMatches;
     }
 
     /**
@@ -1022,6 +1078,51 @@ final class ZjmfProvisionService
         ]);
 
         throw new BusinessException('上游未返回实例详情，无法确认开通结果，请稍后重试或先核实上游实例');
+    }
+
+    /**
+     * The host list is not guaranteed to carry product ownership metadata, but
+     * host detail normally includes product_id/productid/pid. If it does, a
+     * mismatch is an integrity failure and must not be accepted silently.
+     */
+    private function assertHostMatchesProduct(array $hostDetail, int $expectedProductId): void
+    {
+        if ($expectedProductId <= 0) {
+            return;
+        }
+
+        foreach (['product_id', 'productid', 'pid'] as $field) {
+            $actualProductId = (int) ($hostDetail[$field] ?? 0);
+            if ($actualProductId > 0 && $actualProductId !== $expectedProductId) {
+                throw new ProvisionRetryNotAllowedException(
+                    '上游实例与本地商品不匹配，已停止自动绑定，请人工核验'
+                );
+            }
+        }
+    }
+
+    private function assertHostMatchesRequestedHostname(array $hostDetail, string $expectedHostname): void
+    {
+        $expectedHostname = strtolower(rtrim(trim($expectedHostname), '.'));
+        if ($expectedHostname === '') {
+            return;
+        }
+
+        $actualHostname = '';
+        foreach (['domain', 'hostname', 'host'] as $field) {
+            $candidate = strtolower(rtrim(trim((string) ($hostDetail[$field] ?? '')), '.'));
+            if ($candidate !== '') {
+                $actualHostname = $candidate;
+
+                break;
+            }
+        }
+
+        if ($actualHostname !== '' && $actualHostname !== $expectedHostname) {
+            throw new ProvisionRetryNotAllowedException(
+                '上游实例与请求主机名不匹配，已停止自动绑定，请人工核验'
+            );
+        }
     }
 
     private function resolveCurrencyId(Order $order, Product $product, array $upstreamProductConfig, int $upstreamProductId): int

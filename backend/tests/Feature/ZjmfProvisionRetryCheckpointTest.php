@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Exceptions\ProvisionRetryNotAllowedException;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
@@ -321,6 +322,61 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
         $this->assertSame((string) $service->order_id, (string) $result->order_id);
     }
 
+    public function test_ambiguous_hostname_matches_stop_before_binding(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->settleHostIds = [];
+        $upstream->fundHostIds = [];
+        $upstream->hostList = [
+            ['id' => 602, 'domain' => $hostname, 'invoice_id' => 0],
+            ['id' => 601, 'domain' => $hostname, 'invoice_id' => 0],
+        ];
+
+        $this->expectException(ProvisionRetryNotAllowedException::class);
+        $this->makeProvisionService($upstream, $supplier)->provisionOrder($order, $supplier, $service);
+    }
+
+    public function test_exact_invoice_match_wins_over_hostname_candidate(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->settleHostIds = [];
+        $upstream->fundHostIds = [];
+        $upstream->hostList = [
+            ['id' => 602, 'domain' => $hostname, 'invoice_id' => 0],
+            ['id' => 601, 'domain' => 'different.example.test', 'invoice_id' => 77],
+        ];
+
+        $result = $this->makeProvisionService($upstream, $supplier)->provisionOrder($order, $supplier, $service);
+
+        $this->assertSame(601, (int) $result['upstream_host_id']);
+    }
+
+    public function test_host_detail_product_mismatch_stops_binding(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->hostProductId = 999;
+
+        $this->expectException(ProvisionRetryNotAllowedException::class);
+        $this->makeProvisionService($upstream, $supplier)->provisionOrder($order, $supplier, $service);
+    }
+
+    public function test_host_detail_hostname_mismatch_stops_binding(): void
+    {
+        [$order, $supplier, $service, $hostname] = $this->makeBoundContext(withCheckpoint: false);
+
+        $upstream = $this->makeUpstreamFake($hostname);
+        $upstream->hostDomain = 'different.example.test';
+
+        $this->expectException(ProvisionRetryNotAllowedException::class);
+        $this->makeProvisionService($upstream, $supplier)->provisionOrder($order, $supplier, $service);
+    }
+
     /**
      * 造一套「已付款订单 + 待开通服务」。
      *
@@ -467,7 +523,23 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
 
             public bool $creditShortage = false;
 
-            public function __construct(private readonly string $hostname) {}
+            public int $hostProductId = 11;
+
+            public string $hostDomain;
+
+            /** @var array<int, int> */
+            public array $settleHostIds = [601];
+
+            /** @var array<int, int> */
+            public array $fundHostIds = [601];
+
+            /** @var array<int, array<string, mixed>> */
+            public array $hostList = [];
+
+            public function __construct(private readonly string $hostname)
+            {
+                $this->hostDomain = $hostname;
+            }
 
             public function request(
                 Supplier $supplier,
@@ -512,7 +584,7 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
 
                 if ($uri === '/v1/invoices/77/fund') {
                     return [
-                        'response' => ['status' => 1001, 'msg' => '支付完成', 'data' => ['hostid' => [601]]],
+                        'response' => ['status' => 1001, 'msg' => '支付完成', 'data' => ['hostid' => $this->fundHostIds]],
                         'headers' => [],
                         'http_code' => $this->fundHttpCode,
                         'content_type' => 'application/json',
@@ -538,9 +610,9 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                             'msg' => 'ok',
                             'data' => ['host_data' => [
                                 'id' => 601,
-                                'domain' => $this->hostname,
+                                'domain' => $this->hostDomain,
                                 'domainstatus' => 'Active',
-                                'productid' => 11,
+                                'productid' => $this->hostProductId,
                             ]],
                         ],
                         'headers' => [],
@@ -567,14 +639,14 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                         'response' => [
                             'status' => 200,
                             'msg' => 'ok',
-                            'data' => ['invoiceid' => 77, 'hostid' => [601]],
+                            'data' => ['invoiceid' => 77, 'hostid' => $this->settleHostIds],
                         ],
                         'headers' => [],
                         'http_code' => 200,
                         'content_type' => 'application/json',
                     ],
                     '/apply_credit' => [
-                        'response' => ['status' => 1001, 'msg' => '支付完成', 'data' => ['hostid' => [601]]],
+                        'response' => ['status' => 1001, 'msg' => '支付完成', 'data' => ['hostid' => $this->fundHostIds]],
                         'headers' => [],
                         'http_code' => 200,
                         'content_type' => 'application/json',
@@ -586,7 +658,7 @@ class ZjmfProvisionRetryCheckpointTest extends TestCase
                         'content_type' => 'application/json',
                     ],
                     '/host/list' => [
-                        'response' => ['status' => 200, 'msg' => 'ok', 'data' => ['list' => []]],
+                        'response' => ['status' => 200, 'msg' => 'ok', 'data' => ['list' => $this->hostList]],
                         'headers' => [],
                         'http_code' => 200,
                         'content_type' => 'application/json',
