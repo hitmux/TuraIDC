@@ -125,6 +125,7 @@ class V2InvoiceApiTest extends TestCase
 
     public function test_partial_alipay_refund_disables_original_refund_gate_and_accumulates_total(): void
     {
+        // Validate refund amounts by value, not incidental projection order.
         $fixture = $this->createInvoiceFixture();
         $invoice = $fixture['invoice']->forceFill([
             'amount' => '88.00',
