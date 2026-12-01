@@ -427,7 +427,7 @@ class V2AdminUserFinanceActionApiTest extends TestCase
     public function test_balance_adjustment_rejects_positive_then_negative_replay_without_mutation(): void
     {
         $user = $this->createUser();
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_MANAGE]));
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_RECHARGE]));
         $key = 'direction-positive-negative-'.bin2hex(random_bytes(4));
         $first = $this->postJson('/api/v2/admin/users/'.$user->id.'/recharges', [
             'amount' => '25.00', 'remark' => 'direction test', 'idempotency_key' => $key,
@@ -446,7 +446,7 @@ class V2AdminUserFinanceActionApiTest extends TestCase
     public function test_balance_adjustment_rejects_negative_then_positive_replay_without_mutation(): void
     {
         $user = $this->createUser();
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_MANAGE]));
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_RECHARGE]));
         $key = 'direction-negative-positive-'.bin2hex(random_bytes(4));
         $this->postJson('/api/v2/admin/users/'.$user->id.'/recharges', [
             'amount' => '50.00', 'remark' => 'seed', 'idempotency_key' => 'seed-'.bin2hex(random_bytes(3)),
@@ -470,7 +470,7 @@ class V2AdminUserFinanceActionApiTest extends TestCase
     public function test_balance_adjustment_same_direction_replay_is_idempotent(): void
     {
         $user = $this->createUser();
-        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_MANAGE]));
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_RECHARGE]));
         $key = 'direction-same-'.bin2hex(random_bytes(4));
         $payload = ['amount' => '25.00', 'remark' => 'same direction', 'idempotency_key' => $key];
         $first = $this->postJson('/api/v2/admin/users/'.$user->id.'/recharges', $payload)->assertOk();
