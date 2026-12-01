@@ -1079,7 +1079,7 @@ class UserService
 
     private function resolveInvoiceRefundActions(Invoice $invoice, ?array $paymentSummary): array
     {
-        $paymentGateway = (string) ($paymentSummary['gateway'] ?? '');
+        $paymentGateway = PaymentGatewayCode::normalize((string) ($paymentSummary['gateway_key'] ?? $paymentSummary['gateway'] ?? ''));
         $service = $invoice->service;
         $blockedReason = '';
         $originalBlockedReason = '';
@@ -1107,7 +1107,7 @@ class UserService
                 && $invoicePaidAmount - $primaryPaymentAmount > 0.0001;
 
             if ((int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED
-                && $paymentGateway === PaymentGatewayCode::ALIPAY) {
+                && $paymentGateway === PaymentGatewayCode::normalize(PaymentGatewayCode::ALIPAY)) {
                 // 支付宝当前只支持按该笔交易一次性全额原路退款；部分退款已落地后，
                 // 继续走原路会在 PaymentService 内被拒绝，因此这里提前关闭该入口。
                 $canOriginal = false;
