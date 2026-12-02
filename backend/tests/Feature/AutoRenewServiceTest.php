@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
 use App\Models\Invoice;
+use App\Models\AutomationLog;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
@@ -283,6 +284,35 @@ class AutoRenewServiceTest extends TestCase
         $this->assertSame(0, $summary['pending']);
         $this->assertSame($beforeBalance, (string) ($user->fresh()->balance ?? '0.00'));
         $this->assertSame(1, (int) $service->fresh()->auto_renew);
+
+        // A completed charge record must survive a later account disablement. Otherwise a
+        // stale service window could be charged again after the account is re-enabled.
+        $expiresAt = Carbon::parse($service->fresh()->expires_at);
+        $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_renew:3';
+        AutomationLog::markExecuted(
+            'auto_renew',
+            'charge',
+            'service',
+            (int) $service->id,
+            $ruleKey,
+            ['amount' => 49.0],
+        );
+
+        $secondSummary = (new AutoRenewService($renewService, $paymentService))->handle();
+
+        $this->assertSame(1, $secondSummary['matched']);
+        $this->assertSame(0, $secondSummary['blocked']);
+        $this->assertSame(1, $secondSummary['skipped']);
+        $this->assertTrue(
+            AutomationLog::query()
+                ->where('task_key', 'auto_renew')
+                ->where('action', 'charge')
+                ->where('object_type', 'service')
+                ->where('object_id', (int) $service->id)
+                ->where('rule_key', $ruleKey)
+                ->whereNotNull('executed_at')
+                ->exists(),
+        );
     }
 
 }
