@@ -64,24 +64,6 @@ class AutoRenewService
                     $lock = Cache::lock("lock:auto-renew:service:{$service->id}", 30);
 
                     $processed = $lock->get(function () use ($service, &$summary, $ruleKey, $expiresAt) {
-                        // Keep a completed idempotency record authoritative. A user can be
-                        // disabled after a successful charge while the service is still visible
-                        // in this window; deleting that record would permit a second charge after
-                        // re-enabling if fulfillment/state refresh lagged.
-                        $hasExecutedRecord = AutomationLog::query()
-                            ->where('task_key', 'auto_renew')
-                            ->where('action', 'charge')
-                            ->where('object_type', 'service')
-                            ->where('object_id', (int) $service->id)
-                            ->where('rule_key', $ruleKey)
-                            ->whereNotNull('executed_at')
-                            ->exists();
-                        if ($hasExecutedRecord) {
-                            $summary['skipped']++;
-
-                            return true;
-                        }
-
                         // Re-read the account while holding the per-service lock. Disabled or
                         // deleted users must never reach preview/order/payment, and must not
                         // consume the idempotency slot so re-enabling can retry this window.
