@@ -535,7 +535,7 @@ class ServiceVncService
         }
 
         $host = trim((string) ($parsed['host'] ?? ''));
-        $port = (int) ($parsed['port'] ?? ($scheme === 'wss' ? 443 : 80));
+        $port = (int) ($parsed['port'] ?? 443);
         $path = ltrim((string) ($parsed['path'] ?? ''), '/');
         $wssQuery = trim((string) ($parsed['query'] ?? ''));
 
@@ -551,8 +551,8 @@ class ServiceVncService
         $params = [
             'host' => $host,
             'port' => $port,
-            'encrypt' => $scheme === 'wss' ? '1' : '0',
-            'origin' => $this->buildWebsocketOrigin($host, $port, $scheme === 'wss'),
+            'encrypt' => '1',
+            'origin' => $this->buildWebsocketOrigin($host, $port, true),
         ];
 
         if ($novncPath !== '') {
