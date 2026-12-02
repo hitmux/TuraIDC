@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\FinanceLedgerEventType;
+use App\Exceptions\BusinessException;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
@@ -350,4 +351,31 @@ final class FakeRenewDedupBindingResolver extends PluginBindingResolver
     {
         return null;
     }
+    #[Test]
+    public function create_renew_order_rejects_a_disabled_user_before_creating_invoice_or_order(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        ['user' => $user, 'service' => $service] = $this->createRenewFixture($suffix);
+        $user->forceFill(['status' => 0])->save();
+        $beforeOrders = Order::query()->where('service_id', (int) $service->id)->count();
+        $beforeInvoices = Invoice::query()->where('service_id', (int) $service->id)->count();
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('账号已停用，无法续费');
+
+        try {
+            $this->makeRenewService()->createRenewOrderForUser(
+                $user,
+                (int) $service->id,
+                'monthly',
+                0,
+                ['auto_renew' => true, 'source' => 'auto_renew'],
+            );
+        } finally {
+            $this->assertSame($beforeOrders, Order::query()->where('service_id', (int) $service->id)->count());
+            $this->assertSame($beforeInvoices, Invoice::query()->where('service_id', (int) $service->id)->count());
+        }
+    }
+
+
 }
