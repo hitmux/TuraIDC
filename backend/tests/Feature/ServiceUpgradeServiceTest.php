@@ -142,6 +142,8 @@ class ServiceUpgradeServiceTest extends TestCase
         $this->assertSame('host_upgrade', (string) data_get($invoice->config_pricing_snapshot ?? [], 'meta.kind', ''));
         $this->assertSame(5566, (int) data_get($invoice->config_pricing_snapshot ?? [], 'meta.product_id', 0));
         $this->assertSame('PROMO88', (string) data_get($invoice->config_pricing_snapshot ?? [], 'meta.promo_code', ''));
+        $this->assertSame(778899, (int) data_get($invoice->config_pricing_snapshot ?? [], 'meta.upstream_host_id', 0));
+        $this->assertSame('升级到高配', (string) data_get($invoice->config_pricing_snapshot ?? [], 'items.0.value_label', ''));
 
         $order = Order::query()->findOrFail((int) $invoice->fresh()->order_id);
 
