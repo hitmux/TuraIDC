@@ -1499,6 +1499,21 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
             throw new BusinessException('供应商接口地址仅支持不含用户凭据的 HTTP 或 HTTPS', 42200);
         }
 
+        // Credentials and bearer tokens must never leave the process over cleartext HTTP.
+        // Keep loopback HTTP available only for local/test doubles; production/staging
+        // and non-loopback test endpoints fail closed instead of silently downgrading.
+        if ($scheme !== 'https') {
+            $isLocalEnvironment = app()->environment('local', 'testing');
+            $isLoopbackHost = in_array($host, ['localhost', '127.0.0.1', '::1'], true)
+                || filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_IPV6) !== false
+                    && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false
+                    && in_array($host, ['127.0.0.1', '::1'], true);
+
+            if (! $isLocalEnvironment || ! $isLoopbackHost) {
+                throw new BusinessException('供应商接口地址必须使用 HTTPS；HTTP 仅允许本地回环测试端点', 42200);
+            }
+        }
+
         $shouldBypassLocalTestDns = $this->shouldBypassDnsLookupForLocalTestHost($host);
         $allowedHosts = (array) ($this->serviceConfig['allowed_hosts'] ?? []);
         if ($allowedHosts !== []) {
