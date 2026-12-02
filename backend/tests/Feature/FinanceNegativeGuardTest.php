@@ -228,8 +228,17 @@ class FinanceNegativeGuardTest extends TestCase
             }
         };
 
-        $assertRejected(fn () => $service->payByBalance($invoice, $attacker, ['trace_id' => 'neg-direct-balance']));
-        $assertRejected(fn () => $service->payByGateway($invoice, $attacker, PaymentGatewayCode::ALIPAY, ['trace_id' => 'neg-direct-gateway']));
+        $assertRejected(fn () => $service->payByBalance(
+            $invoice,
+            $attacker,
+            ['trace_id' => 'neg-direct-balance'],
+        ));
+        $assertRejected(fn () => $service->payByGateway(
+            $invoice,
+            $attacker,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-direct-gateway'],
+        ));
         $assertRejected(fn () => $service->payByBalanceAndGateway(
             $invoice,
             $attacker,
@@ -240,7 +249,10 @@ class FinanceNegativeGuardTest extends TestCase
 
         $this->assertSame(0, $gateway->countCalls('isEnabled'));
         $this->assertSame(0, $gateway->countCalls('precreate'));
-        $this->assertSame($paymentCount, Payment::query()->where('invoice_id', (int) $invoice->id)->count());
+        $this->assertSame(
+            $paymentCount,
+            Payment::query()->where('invoice_id', (int) $invoice->id)->count(),
+        );
         $this->assertSame($invoiceSnapshot, $invoice->fresh()->only(['status', 'paid_amount', 'trace_id']));
         $this->assertSame($orderSnapshot, $order->fresh()->only(['status', 'paid_amount']));
         $this->assertSame($ownerBalance, (string) $owner->fresh()->balance);
@@ -273,13 +285,29 @@ class FinanceNegativeGuardTest extends TestCase
             }
         };
 
-        $assertRejected(fn () => $service->payOrderByBalance($order, $attacker, ['trace_id' => 'neg-direct-order-balance']));
-        $assertRejected(fn () => $service->payOrderByGateway($order, $attacker, PaymentGatewayCode::ALIPAY, ['trace_id' => 'neg-direct-order-gateway']));
-        $assertRejected(fn () => $service->payOrderByAlipay($order, $attacker, ['trace_id' => 'neg-direct-order-alipay']));
+        $assertRejected(fn () => $service->payOrderByBalance(
+            $order,
+            $attacker,
+            ['trace_id' => 'neg-direct-order-balance'],
+        ));
+        $assertRejected(fn () => $service->payOrderByGateway(
+            $order,
+            $attacker,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-direct-order-gateway'],
+        ));
+        $assertRejected(fn () => $service->payOrderByAlipay(
+            $order,
+            $attacker,
+            ['trace_id' => 'neg-direct-order-alipay'],
+        ));
 
         $this->assertSame(0, $gateway->countCalls('isEnabled'));
         $this->assertSame(0, $gateway->countCalls('precreate'));
-        $this->assertSame($paymentCount, Payment::query()->where('order_id', (int) $order->id)->count());
+        $this->assertSame(
+            $paymentCount,
+            Payment::query()->where('order_id', (int) $order->id)->count(),
+        );
         $this->assertSame($invoiceSnapshot, $invoice->fresh()->only(['status', 'paid_amount', 'trace_id']));
         $this->assertSame($orderSnapshot, $order->fresh()->only(['status', 'paid_amount']));
         $this->assertSame($ownerBalance, (string) $owner->fresh()->balance);
