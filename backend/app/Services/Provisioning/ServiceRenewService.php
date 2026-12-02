@@ -419,6 +419,12 @@ class ServiceRenewService
 
     public function createRenewOrderForUser(User $user, int $serviceId, string $billingCycle, int $userCouponId = 0, array $context = []): Order
     {
+        // Auto-renew must fail closed for accounts disabled since the scheduler
+        // loaded its candidate. Keep the preference intact so re-enabling can retry.
+        $currentUser = User::query()->find((int) $user->id);
+        throw_if(! $currentUser || (int) $currentUser->status !== 1, new BusinessException('账号已停用，无法续费'));
+        $user = $currentUser;
+
         $service = $this->findUserService($user, $serviceId);
         $service = $this->healServiceProductMapping($service);
 
@@ -510,6 +516,11 @@ class ServiceRenewService
             // 锁服务行串行化并发续费建单：把「复用检查」与「建单」收敛到同一事务/锁内，
             // 杜绝检查-新建窗口内的 TOCTOU 双订单（手动续费/支付回调/履约重试路径无缓存锁保护）。
             Service::query()->lockForUpdate()->findOrFail($service->id);
+
+            // Re-check under a row lock to close the disable-between-check-and-create race.
+            // This guard runs before any invoice/order/coupon mutation.
+            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+            throw_if((int) $lockedUser->status !== 1, new BusinessException('账号已停用，无法续费'));
 
             // 锁内重查可复用未付订单：并发请求在服务行锁释放后能看到前一请求已创建的订单并复用。
             $concurrentOrder = Order::query()
