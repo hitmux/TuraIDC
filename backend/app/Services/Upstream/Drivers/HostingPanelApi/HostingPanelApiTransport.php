@@ -1502,16 +1502,14 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         // Credentials and bearer tokens must never leave the process over cleartext HTTP.
         // Keep loopback HTTP available only for local/test doubles; production/staging
         // and non-loopback test endpoints fail closed instead of silently downgrading.
-        if ($scheme !== 'https') {
-            $isLocalEnvironment = app()->environment('local', 'testing');
-            $isLoopbackHost = in_array($host, ['localhost', '127.0.0.1', '::1'], true)
-                || filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_IPV6) !== false
-                    && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false
-                    && in_array($host, ['127.0.0.1', '::1'], true);
+        $isLocalEnvironment = app()->environment('local', 'testing');
+        $isLoopbackHost = in_array($host, ['localhost', '127.0.0.1', '::1'], true)
+            || filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_IPV6) !== false
+                && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false
+                && in_array($host, ['127.0.0.1', '::1'], true);
 
-            if (! $isLocalEnvironment || ! $isLoopbackHost) {
-                throw new BusinessException('供应商接口地址必须使用 HTTPS；HTTP 仅允许本地回环测试端点', 42200);
-            }
+        if ($scheme !== 'https' && (! $isLocalEnvironment || ! $isLoopbackHost)) {
+            throw new BusinessException('供应商接口地址必须使用 HTTPS；HTTP 仅允许本地回环测试端点', 42200);
         }
 
         $shouldBypassLocalTestDns = $this->shouldBypassDnsLookupForLocalTestHost($host);
@@ -1527,7 +1525,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         }
 
         // 本地开发常通过代理把上游域名映射到保留地址；生产与测试环境仍保留 SSRF 防护。
-        if ($shouldBypassLocalTestDns || app()->environment('local')) {
+        if ($shouldBypassLocalTestDns || app()->environment('local') || ($isLocalEnvironment && $isLoopbackHost)) {
             return;
         }
 
