@@ -77,7 +77,6 @@ class OpenApiWriteEndpointsTest extends TestCase
         $this->assertSame('99.00', (string) $invoice->amount);
     }
 
-
     public function test_open_api_write_is_independent_from_account_policy(): void
     {
         Setting::setValues('account', [
