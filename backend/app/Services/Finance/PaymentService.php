@@ -4709,16 +4709,26 @@ class PaymentService
 
     private function assertInvoiceOwner(Invoice $invoice, User $user): void
     {
-        if (! $invoice->exists || ! $invoice->getKey() || ! $user->exists || ! $user->getKey()
-            || (int) $invoice->user_id !== (int) $user->id) {
+        $ownerMismatch = ! $invoice->exists || ! $invoice->getKey() || ! $user->exists || ! $user->getKey()
+            || (int) $invoice->user_id !== (int) $user->id;
+        $linkedOrderMismatch = $invoice->relationLoaded('order')
+            && $invoice->order instanceof Order
+            && (int) $invoice->order->user_id !== (int) $user->id;
+
+        if ($ownerMismatch || $linkedOrderMismatch) {
             throw new ModelNotFoundException('账单不存在');
         }
     }
 
     private function assertOrderOwner(Order $order, User $user): void
     {
-        if (! $order->exists || ! $order->getKey() || ! $user->exists || ! $user->getKey()
-            || (int) $order->user_id !== (int) $user->id) {
+        $ownerMismatch = ! $order->exists || ! $order->getKey() || ! $user->exists || ! $user->getKey()
+            || (int) $order->user_id !== (int) $user->id;
+        $linkedInvoiceMismatch = $order->relationLoaded('invoice')
+            && $order->invoice instanceof Invoice
+            && (int) $order->invoice->user_id !== (int) $user->id;
+
+        if ($ownerMismatch || $linkedInvoiceMismatch) {
             throw new ModelNotFoundException('订单不存在');
         }
     }
