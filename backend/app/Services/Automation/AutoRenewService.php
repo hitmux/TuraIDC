@@ -6,6 +6,7 @@ use App\Constants\ServiceStatus;
 use App\Models\AutomationLog;
 use App\Models\Order;
 use App\Models\Service;
+use App\Models\User;
 use App\Services\Finance\PaymentService;
 use App\Services\Provisioning\ServiceRenewService;
 use Carbon\Carbon;
@@ -63,6 +64,18 @@ class AutoRenewService
                     $lock = Cache::lock("lock:auto-renew:service:{$service->id}", 30);
 
                     $processed = $lock->get(function () use ($service, &$summary, $ruleKey, $expiresAt) {
+                        // Re-read the account while holding the per-service lock. Disabled or
+                        // deleted users must never reach preview/order/payment, and must not
+                        // consume the idempotency slot so re-enabling can retry this window.
+                        $freshUser = User::query()->find((int) $service->user_id);
+                        if (! $freshUser || (int) $freshUser->status !== 1) {
+                            AutomationLog::forgetRecord('auto_renew', 'charge', 'service', (int) $service->id, $ruleKey);
+                            $summary['blocked']++;
+
+                            return true;
+                        }
+                        $service->setRelation('user', $freshUser);
+
                         if (! $service->user) {
                             $summary['skipped']++;
 
