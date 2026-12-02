@@ -309,16 +309,6 @@ class ServiceRenewService
                 ]));
             }
 
-            // Lock the account only after any existing replacement invoice/order has been
-            // cancelled. CheckoutService::cancel() locks invoice -> order, while balance
-            // payment uses invoice -> order -> user; taking user before cancel would deadlock
-            // against a concurrent payment. The status check still precedes all new
-            // coupon/order/invoice mutations, and the outer transaction rolls back a
-            // cancellation if the account is disabled.
-            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
-            throw_if((int) $lockedUser->status !== 1, new BusinessException('账号已停用，无法续费'));
-            $user = $lockedUser;
-
             $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($effectiveProduct);
             $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
             $couponPayload = $this->couponService->reserveOwnedCouponForInvoice(
@@ -556,6 +546,16 @@ class ServiceRenewService
                     ]));
                 }
             }
+
+            // Lock the account only after any existing replacement order has been
+            // cancelled. CheckoutService::cancel() locks invoice -> order, while balance
+            // payment uses invoice -> order -> user; taking user before cancel would deadlock
+            // against a concurrent payment. The status check still precedes all new
+            // coupon/order/invoice mutations, and the outer transaction rolls back a
+            // cancellation if the account is disabled.
+            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+            throw_if((int) $lockedUser->status !== 1, new BusinessException('账号已停用，无法续费'));
+            $user = $lockedUser;
 
             $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($effectiveProduct);
             $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
