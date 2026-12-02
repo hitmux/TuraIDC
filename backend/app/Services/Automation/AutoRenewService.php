@@ -87,7 +87,7 @@ class AutoRenewService
                         // consume the idempotency slot so re-enabling can retry this window.
                         $freshUser = User::query()->find((int) $service->user_id);
                         if (! $freshUser || (int) $freshUser->status !== 1) {
-                            AutomationLog::forgetRecord('auto_renew', 'charge', 'service', (int) $service->id, $ruleKey);
+                            AutomationLog::forgetUnexecutedRecord('auto_renew', 'charge', 'service', (int) $service->id, $ruleKey);
                             $summary['blocked']++;
 
                             return true;
