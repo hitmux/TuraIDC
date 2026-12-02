@@ -357,6 +357,31 @@ class PaymentCallbackGatewayBindingTest extends TestCase
         $this->assertSame(InvoiceStatus::UNPAID, (int) $invoice->refresh()->status);
     }
 
+    public function test_gateway_recharge_notify_rejects_success_without_trade_reference(): void
+    {
+        [$user, $order, $invoice] = $this->createUserOrderInvoice('missingrechargeref', '14.00');
+        $payment = $this->createPendingPayment($user, $order, $invoice, PaymentGatewayCode::EPAY, '14.00');
+        $payment->forceFill(['invoice_id' => null])->save();
+
+        $gateway = $this->makeFakePaymentGateway([
+            'key' => PaymentGatewayCode::EPAY,
+            'verify_notify' => true,
+            'matches_merchant' => true,
+        ]);
+
+        $accepted = $this->makePaymentService($gateway)->handleGatewayNotify(PaymentGatewayCode::EPAY, [
+            'out_trade_no' => (string) $payment->payment_no,
+            'trade_status' => 'TRADE_SUCCESS',
+            'trade_no' => '   ',
+            'money' => '14.00',
+            'pid' => 'mock-pid',
+        ]);
+
+        $this->assertFalse($accepted);
+        $this->assertSame(PaymentStatus::PENDING, (int) $payment->refresh()->status);
+        $this->assertSame('0.00', (string) $user->refresh()->balance);
+    }
+
     public function test_alipay_notify_rejects_success_without_trade_reference(): void
     {
         [$user, $order, $invoice] = $this->createUserOrderInvoice('missingalipaytrade', '13.00');
