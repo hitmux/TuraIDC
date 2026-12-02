@@ -114,6 +114,9 @@ IP 白名单条目支持精确 IP 与 CIDR 网段（如 `203.0.113.0/24`、`2001
 | write_rate_limit         | int  | 30    | 写接口每分钟请求上限（按 IP）    |
 | usage_log_retention_days | int  | 90    | 使用日志保留天数                 |
 
+> **策略边界（契约）**：Open API 的 API Key 凭据前置条件与账户级策略（account.require_verification、account.require_phone、account.require_email）相互独立。API Key 认证只执行本组 open_api 的 enabled、status、expiry、scope、IP 白名单及 require_phone/require_verified 约束；账户级策略不自动拦截已授权的 Open API 写端点。若未来要统一两套策略，必须作为 breaking-change 变更同步更新中间件、写端点契约和客户端。
+
+
 ## 5. 权限模型（scope）
 
 业务域枚举（一期）：
