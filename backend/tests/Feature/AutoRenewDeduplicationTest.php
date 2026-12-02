@@ -377,31 +377,6 @@ class AutoRenewDeduplicationTest extends TestCase
         $this->assertSame((int) InvoiceStatus::REFUNDED, (int) $olderInvoice->fresh()->status);
         $this->assertSame((int) OrderStatus::REFUNDED, (int) $olderOrder->fresh()->status);
     }
-}
-
-final class FakeRenewDedupBindingResolver extends PluginBindingResolver
-{
-    public function __construct(private readonly Supplier $supplier) {}
-
-    public function providerKeyForService(Service $service): ?string
-    {
-        return null;
-    }
-
-    public function upstreamServiceIdForService(Service $service): ?string
-    {
-        return null;
-    }
-
-    public function supplierForService(Service $service): ?Supplier
-    {
-        return null;
-    }
-
-    public function supplierForProduct(Product $product): ?Supplier
-    {
-        return null;
-    }
     #[Test]
     public function create_renew_order_rejects_a_disabled_user_before_creating_invoice_or_order(): void
     {
@@ -428,5 +403,29 @@ final class FakeRenewDedupBindingResolver extends PluginBindingResolver
         }
     }
 
+}
 
+final class FakeRenewDedupBindingResolver extends PluginBindingResolver
+{
+    public function __construct(private readonly Supplier $supplier) {}
+
+    public function providerKeyForService(Service $service): ?string
+    {
+        return null;
+    }
+
+    public function upstreamServiceIdForService(Service $service): ?string
+    {
+        return null;
+    }
+
+    public function supplierForService(Service $service): ?Supplier
+    {
+        return null;
+    }
+
+    public function supplierForProduct(Product $product): ?Supplier
+    {
+        return null;
+    }
 }
