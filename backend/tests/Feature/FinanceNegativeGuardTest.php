@@ -314,6 +314,48 @@ class FinanceNegativeGuardTest extends TestCase
         $this->assertSame($attackerBalance, (string) $attacker->fresh()->balance);
     }
 
+    public function test_payment_service_rejects_unsaved_models_before_gateway_calls(): void
+    {
+        [$owner, , $invoice] = $this->createUserOrderInvoice('neg-unsaved');
+        $gateway = $this->makeFakePaymentGateway([
+            'verify_notify' => true,
+            'matches_merchant' => true,
+        ]);
+        $service = $this->makePaymentService($gateway);
+        $unsavedInvoice = new Invoice([
+            'user_id' => (int) $owner->id,
+            'amount' => '50.00',
+            'paid_amount' => '0.00',
+            'status' => InvoiceStatus::UNPAID,
+        ]);
+        $unsavedUser = new User(['id' => (int) $owner->id]);
+
+        $assertRejected = function (callable $operation): void {
+            try {
+                $operation();
+                $this->fail('unsaved payment models must be rejected');
+            } catch (ModelNotFoundException) {
+                // Expected fail-closed ownership response.
+            }
+        };
+
+        $assertRejected(fn () => $service->payByGateway(
+            $unsavedInvoice,
+            $owner,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-unsaved-invoice'],
+        ));
+        $assertRejected(fn () => $service->payByGateway(
+            $invoice,
+            $unsavedUser,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-unsaved-user'],
+        ));
+
+        $this->assertSame(0, $gateway->countCalls('isEnabled'));
+        $this->assertSame(0, $gateway->countCalls('precreate'));
+    }
+
     public function test_same_user_gateway_payment_still_creates_pending_payment(): void
     {
         [$owner, $order, $invoice] = $this->createUserOrderInvoice('direct-owner');
