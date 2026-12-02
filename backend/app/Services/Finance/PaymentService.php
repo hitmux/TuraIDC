@@ -88,6 +88,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -155,6 +156,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('invoice')
                     ->findOrFail($order->id);
+                $this->assertOrderOwner($lockedOrder, $user);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -257,6 +259,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
 
                 // 幂等闸门：已收口就直接返回，不再走履约，避免重复开通/重复通知。
                 if ((int) $lockedInvoice->status === InvoiceStatus::PAID) {
@@ -1005,6 +1008,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
 
                 throw_if(
                     ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
@@ -1089,6 +1093,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
 
                 throw_if(
                     ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
@@ -1177,6 +1182,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('invoice')
                     ->findOrFail($order->id);
+                $this->assertOrderOwner($lockedOrder, $user);
 
                 throw_if(
                     (int) $lockedOrder->status !== OrderStatus::PENDING,
@@ -1268,6 +1274,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -1391,6 +1398,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -1510,6 +1518,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('invoice')
                     ->findOrFail($order->id);
+                $this->assertOrderOwner($lockedOrder, $user);
 
                 throw_if(
                     (int) $lockedOrder->status !== OrderStatus::PENDING,
@@ -2484,6 +2493,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with(['invoice.payments', 'service'])
                     ->findOrFail($order->id);
+                $this->assertOrderOwner($lockedOrder, $user);
 
                 $invoice = $lockedOrder->invoice;
                 throw_if(! $invoice instanceof Invoice, new BusinessException('订单未关联账单，无法退款'));
@@ -2899,6 +2909,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with(['order', 'payments'])
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
                 $this->assertNoUnresolvedOriginalRefund($lockedInvoice);
                 $lockedUser = User::query()
                     ->lockForUpdate()
@@ -4683,6 +4694,22 @@ class PaymentService
         }
 
         return $payment->fresh(['callbacks']) ?? $payment;
+    }
+
+    private function assertInvoiceOwner(Invoice $invoice, User $user): void
+    {
+        if (! $invoice->exists || ! $invoice->getKey() || ! $user->exists || ! $user->getKey()
+            || (int) $invoice->user_id !== (int) $user->id) {
+            throw new ModelNotFoundException('账单不存在');
+        }
+    }
+
+    private function assertOrderOwner(Order $order, User $user): void
+    {
+        if (! $order->exists || ! $order->getKey() || ! $user->exists || ! $user->getKey()
+            || (int) $order->user_id !== (int) $user->id) {
+            throw new ModelNotFoundException('订单不存在');
+        }
     }
 
     private function recordPaymentCallback(
