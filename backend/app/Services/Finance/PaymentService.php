@@ -2493,7 +2493,6 @@ class PaymentService
                     ->lockForUpdate()
                     ->with(['invoice.payments', 'service'])
                     ->findOrFail($order->id);
-                $this->assertOrderOwner($lockedOrder, $user);
 
                 $invoice = $lockedOrder->invoice;
                 throw_if(! $invoice instanceof Invoice, new BusinessException('订单未关联账单，无法退款'));
