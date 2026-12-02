@@ -12,12 +12,27 @@ use Tests\TestCase;
 
 class HostingPanelApiTransportTest extends TestCase
 {
-    public function test_public_http_supplier_is_allowed_and_url_credentials_are_rejected(): void
+    public function test_non_loopback_http_supplier_is_rejected_and_url_credentials_are_rejected(): void
     {
         $transport = new HostingPanelApiTransport;
-        $this->invokePrivateMethod($transport, 'assertTrustedBaseUrl', ['http://8.8.8.8']);
+
         $this->expectException(BusinessException::class);
-        $this->invokePrivateMethod($transport, 'assertTrustedBaseUrl', ['http://user:password@8.8.8.8']);
+        $this->invokePrivateMethod($transport, 'assertTrustedBaseUrl', ['http://8.8.8.8']);
+    }
+
+    public function test_loopback_http_supplier_is_allowed_in_testing_environment(): void
+    {
+        $transport = new HostingPanelApiTransport;
+
+        $this->invokePrivateMethod($transport, 'assertTrustedBaseUrl', ['http://127.0.0.1']);
+    }
+
+    public function test_url_credentials_are_rejected_even_with_https(): void
+    {
+        $transport = new HostingPanelApiTransport;
+
+        $this->expectException(BusinessException::class);
+        $this->invokePrivateMethod($transport, 'assertTrustedBaseUrl', ['https://user:password@8.8.8.8']);
     }
 
     public function test_nonstandard_scheme_ports_are_kept_in_host_header(): void
