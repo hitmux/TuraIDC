@@ -994,6 +994,8 @@ class PaymentService
      */
     public function payByAlipay(Invoice $invoice, User $user, array $context = []): array
     {
+        $this->assertInvoiceOwner($invoice, $user);
+
         throw_if(
             ! $this->alipayGateway()->isEnabled(),
             new BusinessException('支付宝支付未启用')
@@ -1078,6 +1080,8 @@ class PaymentService
      */
     public function payByGateway(Invoice $invoice, User $user, string $gateway, array $context = []): array
     {
+        $this->assertInvoiceOwner($invoice, $user);
+
         $resolvedGateway = $this->resolveGateway($gateway);
 
         throw_if(! $resolvedGateway->isEnabled(), new BusinessException(
@@ -1166,6 +1170,8 @@ class PaymentService
      */
     public function payOrderByGateway(Order $order, User $user, string $gateway, array $context = []): array
     {
+        $this->assertOrderOwner($order, $user);
+
         $resolvedGateway = $this->resolveGateway($gateway);
 
         throw_if(! $resolvedGateway->isEnabled(), new BusinessException(
@@ -1257,6 +1263,8 @@ class PaymentService
      */
     public function payByBalanceAndAlipay(Invoice $invoice, User $user, float $balanceAmount, array $context = []): array
     {
+        $this->assertInvoiceOwner($invoice, $user);
+
         throw_if(
             ! $this->alipayGateway()->isEnabled(),
             new BusinessException('支付宝支付未启用')
@@ -1380,6 +1388,8 @@ class PaymentService
      */
     public function payByBalanceAndGateway(Invoice $invoice, User $user, float $balanceAmount, string $gateway, array $context = []): array
     {
+        $this->assertInvoiceOwner($invoice, $user);
+
         $resolvedGateway = $this->resolveGateway($gateway);
 
         throw_if(! $resolvedGateway->isEnabled(), new BusinessException(
@@ -1503,6 +1513,8 @@ class PaymentService
 
     public function payOrderByAlipay(Order $order, User $user, array $context = []): array
     {
+        $this->assertOrderOwner($order, $user);
+
         throw_if(
             ! $this->alipayGateway()->isEnabled(),
             new BusinessException('支付宝支付未启用')
