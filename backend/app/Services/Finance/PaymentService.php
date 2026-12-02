@@ -159,6 +159,16 @@ class PaymentService
                     ->lockForUpdate()
                     ->findOrFail($user->id);
 
+                // Manual/admin balance payments keep their existing semantics. Only
+                // scheduler-originated auto-renew payments are blocked, and the check
+                // is made after locking the account to close the disable/pay race.
+                if ($this->isAutoRenewBalancePayment($lockedOrder, $context)) {
+                    throw_if(
+                        (int) $lockedUser->status !== 1,
+                        new BusinessException('账号已停用，无法自动续费')
+                    );
+                }
+
                 throw_if(
                     (int) $lockedOrder->status !== OrderStatus::PENDING,
                     new BusinessException('当前订单状态不支持支付')
