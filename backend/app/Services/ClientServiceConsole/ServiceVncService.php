@@ -490,7 +490,7 @@ class ServiceVncService
             ]));
             foreach ($candidates as $candidate) {
                 $wssUrl = base64_decode($candidate, true);
-                if ($wssUrl !== false && preg_match('#^wss?://#i', trim($wssUrl))) {
+                if ($wssUrl !== false && preg_match('#^wss://#i', trim($wssUrl))) {
                     return $this->parseWssUrlToParams(trim($wssUrl), $queryParams);
                 }
             }
@@ -498,8 +498,13 @@ class ServiceVncService
 
         // 情形二：上游 URL 本身是 WSS
         $scheme = strtolower(trim((string) ($parsedUrl['scheme'] ?? '')));
-        if (in_array($scheme, ['ws', 'wss'], true)) {
+        if ($scheme === 'wss') {
             return $this->parseWssUrlToParams($upstreamUrl, $queryParams);
+        }
+
+        // Never convert cleartext HTTP/WS URLs into relay parameters.
+        if (in_array($scheme, ['http', 'ws'], true)) {
+            return [];
         }
 
         // 情形三：query 直接含 host
@@ -525,8 +530,12 @@ class ServiceVncService
         }
 
         $scheme = strtolower((string) ($parsed['scheme'] ?? 'wss'));
+        if ($scheme !== 'wss') {
+            return [];
+        }
+
         $host = trim((string) ($parsed['host'] ?? ''));
-        $port = (int) ($parsed['port'] ?? ($scheme === 'wss' ? 443 : 80));
+        $port = (int) ($parsed['port'] ?? 443);
         $path = ltrim((string) ($parsed['path'] ?? ''), '/');
         $wssQuery = trim((string) ($parsed['query'] ?? ''));
 
@@ -542,8 +551,8 @@ class ServiceVncService
         $params = [
             'host' => $host,
             'port' => $port,
-            'encrypt' => $scheme === 'wss' ? '1' : '0',
-            'origin' => $this->buildWebsocketOrigin($host, $port, $scheme === 'wss'),
+            'encrypt' => '1',
+            'origin' => $this->buildWebsocketOrigin($host, $port, true),
         ];
 
         if ($novncPath !== '') {

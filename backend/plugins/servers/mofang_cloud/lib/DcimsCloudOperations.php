@@ -178,7 +178,7 @@ final class DcimsCloudOperations implements CloudOperations
         $data = $this->assertSuccess($body, '获取 VNC 连接信息');
 
         return [
-            'url' => $this->stringOf($this->firstValue($data, ['vnc_link_url', 'url', 'link'])),
+            'url' => $this->secureVncUrl($this->stringOf($this->firstValue($data, ['vnc_link_url', 'url', 'link']))),
             'token' => $this->stringOf($this->firstValue($data, ['token'])),
             'pass' => $this->stringOf($this->firstValue($data, ['pass', 'password'])),
             'raw' => $body,
@@ -1701,6 +1701,15 @@ final class DcimsCloudOperations implements CloudOperations
      * @param  array<string, mixed>  $data
      * @param  array<int, string>  $keys
      */
+    /** Reject VNC endpoints that would carry credentials over cleartext. */
+    private function secureVncUrl(string $url): string
+    {
+        $url = trim($url);
+        $scheme = strtolower((string) (parse_url($url, PHP_URL_SCHEME) ?: ''));
+
+        return in_array($scheme, ['https', 'wss'], true) ? $url : '';
+    }
+
     private function firstValue(array $data, array $keys, mixed $default = ''): mixed
     {
         foreach ($keys as $key) {

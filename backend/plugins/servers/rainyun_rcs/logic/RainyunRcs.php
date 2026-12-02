@@ -268,9 +268,14 @@ class RainyunRcs implements ProvidesBatchStatusSync, ProvidesBoundedCustomModule
         $data = $this->client->request($supplier, 'GET', $this->client->hostPath($id, 'vnc'), ['console_type' => $type]);
         $url = (string) ($data['VNCProxyURL'] ?? '');
         $parts = parse_url($url);
-        throw_if(! is_array($parts) || ! in_array($parts['scheme'] ?? '', ['http', 'https'], true)
-            || preg_match('/(^|\.)raincs\.cn$/i', (string) ($parts['host'] ?? '')) !== 1
-            || isset($parts['user']) || isset($parts['pass']), new BusinessException('未获取到可用的远程控制台链接', 42200));
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower(rtrim((string) ($parts['host'] ?? ''), '.'));
+        $port = isset($parts['port']) ? (int) $parts['port'] : null;
+        throw_if(! is_array($parts) || $scheme !== 'https'
+            || preg_match('/(^|\\.)raincs\\.cn$/i', $host) !== 1
+            || isset($parts['user']) || isset($parts['pass'])
+            || ($port !== null && $port !== 443)
+            || ! empty($parts['fragment']), new BusinessException('未获取到可用的远程控制台链接', 42200));
 
         return ['status' => 200, 'data' => ['url' => $url], 'msg' => '控制台链接已生成'];
     }
