@@ -45,17 +45,16 @@ class ServiceVncUpstreamUrlParsingTest extends TestCase
             'base64 原文' => [$novnc.$encoded, $expected],
             '单层 URL 编码' => [$novnc.rawurlencode($encoded), $expected],
             '双层 URL 编码' => [$novnc.rawurlencode(rawurlencode($encoded)), $expected],
-            'ws 非加密且带端口' => [
-                'https://panel.example.com/dcim/novnc?url='.urlencode(base64_encode('ws://10.1.2.3:6080/ws/vnc?token=abc')),
-                [
-                    'host' => '10.1.2.3',
-                    'port' => 6080,
-                    'encrypt' => '0',
-                    'path' => 'ws/vnc?token=abc',
-                    'origin' => 'http://10.1.2.3:6080',
-                ],
-            ],
         ];
+    }
+
+    public function test_rejects_cleartext_vnc_urls(): void
+    {
+        $ws = base64_encode('ws://10.1.2.3:6080/ws/vnc?token=abc');
+
+        $this->assertSame([], $this->extractVncParams('https://panel.example.com/dcim/novnc?url='.urlencode($ws)));
+        $this->assertSame([], $this->extractVncParams('http://10.1.2.3:6080/ws/vnc?token=abc'));
+        $this->assertSame([], $this->extractVncParams('ws://10.1.2.3:6080/ws/vnc?token=abc'));
     }
 
     public function test_returns_empty_params_for_unparsable_url(): void
