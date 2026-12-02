@@ -289,6 +289,8 @@ class AutoRenewServiceTest extends TestCase
         // stale service window could be charged again after the account is re-enabled.
         $expiresAt = Carbon::parse($service->fresh()->expires_at);
         $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_renew:3';
+        // Simulate a completed charge while the account is enabled, then disable it.
+        $user->forceFill(['status' => 1])->save();
         AutomationLog::markExecuted(
             'auto_renew',
             'charge',
@@ -298,11 +300,20 @@ class AutoRenewServiceTest extends TestCase
             ['amount' => 49.0],
         );
 
-        $secondSummary = (new AutoRenewService($renewService, $paymentService))->handle();
+        $user->forceFill(['status' => 0])->save();
+        $blockedSummary = (new AutoRenewService($renewService, $paymentService))->handle();
 
-        $this->assertSame(1, $secondSummary['matched']);
-        $this->assertSame(0, $secondSummary['blocked']);
-        $this->assertSame(1, $secondSummary['skipped']);
+        $this->assertSame(1, $blockedSummary['matched']);
+        $this->assertSame(1, $blockedSummary['blocked']);
+        $this->assertSame(0, $blockedSummary['paid']);
+
+        // Re-enabling must not reclaim the completed window or charge again.
+        $user->forceFill(['status' => 1])->save();
+        $reenabledSummary = (new AutoRenewService($renewService, $paymentService))->handle();
+
+        $this->assertSame(1, $reenabledSummary['matched']);
+        $this->assertSame(0, $reenabledSummary['blocked']);
+        $this->assertSame(1, $reenabledSummary['skipped']);
         $this->assertTrue(
             AutomationLog::query()
                 ->where('task_key', 'auto_renew')
