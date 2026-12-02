@@ -127,8 +127,12 @@ final class LegacyCloudOperations implements CloudOperations
         $http = $this->string($body['vnc_url_http'] ?? '');
         $ws = $this->string($body['vnc_url'] ?? '');
 
-        // 两个都有时优先 https，避免 https 站点里嵌 http 地址被浏览器拦
-        $url = $https !== '' ? $https : ($http !== '' ? $http : $ws);
+        // Never fall back to cleartext HTTP. Only HTTPS/WSS VNC endpoints are safe.
+        $url = $https !== '' ? $https : $ws;
+        $scheme = strtolower((string) (parse_url($url, PHP_URL_SCHEME) ?: ''));
+        if (! in_array($scheme, ['https', 'wss'], true)) {
+            $url = '';
+        }
 
         return [
             'url' => $url,
