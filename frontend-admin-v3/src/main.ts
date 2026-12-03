@@ -48,7 +48,7 @@ void siteApi
   });
 
 async function mountApp() {
-  await loadLocaleMessages(initialLocale).catch(() => undefined);
+  await loadLocaleMessages(initialLocale).catch((): void => undefined);
   app.mount('#app');
 }
 

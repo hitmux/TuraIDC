@@ -144,7 +144,7 @@ export async function setLocale(lang: string): Promise<SupportedLocale> {
 }
 
 if (initialLocale !== "zh_CN") {
-  void loadLocaleMessages(initialLocale).catch(() => undefined);
+  void loadLocaleMessages(initialLocale).catch((): void => undefined);
 }
 
 export const languageList = computed(() => langList);

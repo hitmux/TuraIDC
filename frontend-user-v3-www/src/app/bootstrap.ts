@@ -32,7 +32,7 @@ async function preloadSiteConfig(appStore: ReturnType<typeof useAppStore>) {
   });
 
   const result = await Promise.race([
-    appStore.fetchSiteConfig().catch(() => undefined),
+    appStore.fetchSiteConfig().catch((): void => undefined),
     timeoutPromise,
   ]);
 
@@ -99,7 +99,7 @@ export async function bootstrapClientApp() {
     ? (window as { __HOME_FETCH__?: Promise<any> }).__HOME_FETCH__
     : undefined;
 
-  await loadLocaleMessages(initialLocale).catch(() => undefined);
+  await loadLocaleMessages(initialLocale).catch((): void => undefined);
 
   // 性能：先挂载应用再并行预热站点配置，避免非首页入口（SEO 落地页/products/help）
   // 的首屏被 config 预热（最多 1200ms）串行阻塞，FCP/LCP 直接受影响。

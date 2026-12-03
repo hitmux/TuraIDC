@@ -66,7 +66,7 @@ export function createVisibilityAwarePoller(options: VisibilityAwarePollerOption
       const result = options.task();
       if (result && typeof (result as PromiseLike<void>).then === 'function') {
         void Promise.resolve(result)
-          .catch(() => undefined)
+          .catch((): void => undefined)
           .finally(settle);
       } else {
         settle();

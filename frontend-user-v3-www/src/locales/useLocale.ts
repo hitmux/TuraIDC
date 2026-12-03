@@ -13,7 +13,7 @@ export function useLocale() {
   const locale = computed({
     get: () => i18n.global.locale.value,
     set: (val: string) => {
-      void setLocale(val).catch(() => undefined);
+      void setLocale(val).catch((): void => undefined);
     },
   });
 
@@ -37,3 +37,4 @@ export function useLocale() {
   applyDocumentLang(locale.value as SupportedLocale);
 
   return { changeLocale, getComponentsLocale, locale };
+}

@@ -34,11 +34,11 @@ const LOCALE_LABELS: Record<SupportedLocale, string> = {
 
 // TDesign 没有独立的香港语言包（只有 zh_TW），香港版复用它。
 // 默认仅静态引入 zh_CN，其余语言包按需动态 import。
-const tdesignLocaleLoaders: Record<SupportedLocale, () => Promise<GlobalConfigProvider>> = {
-  zh_CN: async () => zh_CN,
-  zh_TW: () => import('tdesign-vue-next/es/locale/zh_TW').then((m) => m.default),
-  zh_HK: () => import('tdesign-vue-next/es/locale/zh_TW').then((m) => m.default),
-  en_US: () => import('tdesign-vue-next/es/locale/en_US').then((m) => m.default),
+const tdesignLocaleMap: Record<SupportedLocale, () => Promise<GlobalConfigProvider>> = {
+  zh_CN: async () => zh_CN as unknown as GlobalConfigProvider,
+  zh_TW: () => import('tdesign-vue-next/es/locale/zh_TW').then((m) => m.default as unknown as GlobalConfigProvider),
+  zh_HK: () => import('tdesign-vue-next/es/locale/zh_TW').then((m) => m.default as unknown as GlobalConfigProvider),
+  en_US: () => import('tdesign-vue-next/es/locale/en_US').then((m) => m.default as unknown as GlobalConfigProvider),
 };
 
 const langModules = import.meta.glob<{ default: Record<string, unknown> }>('./lang/*.json');
@@ -58,13 +58,13 @@ export { langCode };
 const loadedLocales = new Set<SupportedLocale>(['zh_CN']);
 const loadingPromises = new Map<SupportedLocale, Promise<void>>();
 const loadedComponentLocales: Partial<Record<SupportedLocale, GlobalConfigProvider>> = {
-  zh_CN,
+  zh_CN: zh_CN as unknown as GlobalConfigProvider,
 };
 
-export const componentsLocale = shallowRef<GlobalConfigProvider>(zh_CN);
+export const componentsLocale = shallowRef<GlobalConfigProvider>(zh_CN as unknown as GlobalConfigProvider);
 
 const messages: I18nOptions['messages'] = {
-  zh_CN: { ...(zhCnMessages as Record<string, unknown>), componentsLocale: zh_CN },
+  zh_CN: { ...(zhCnMessages as Record<string, unknown>), componentsLocale: zh_CN as unknown as GlobalConfigProvider },
 };
 
 // 首屏语言：显式选择 > 浏览器偏好 > 默认简体中文。
@@ -91,7 +91,7 @@ export async function loadLocaleMessages(target: SupportedLocale): Promise<void>
   if (inFlight) return inFlight;
 
   const loader = langModules[`./lang/${target}.json`];
-  const uiLoader = tdesignLocaleLoaders[target];
+  const uiLoader = tdesignLocaleMap[target];
   if (!loader || !uiLoader) return;
 
   const task = Promise.all([loader(), uiLoader()])
@@ -104,7 +104,9 @@ export async function loadLocaleMessages(target: SupportedLocale): Promise<void>
       loadedLocales.add(target);
       if (i18n.global.locale.value === target) componentsLocale.value = uiLocale;
     })
-    .finally(() => loadingPromises.delete(target));
+    .finally(() => {
+      loadingPromises.delete(target);
+    });
 
   loadingPromises.set(target, task);
   return task;
@@ -118,12 +120,12 @@ export async function setLocale(lang: string): Promise<SupportedLocale> {
   await loadLocaleMessages(validLang);
   if (seq !== localeSwitchSeq) return i18n.global.locale.value as SupportedLocale;
   i18n.global.locale.value = validLang;
-  componentsLocale.value = loadedComponentLocales[validLang] || zh_CN;
+  componentsLocale.value = loadedComponentLocales[validLang] || (zh_CN as unknown as GlobalConfigProvider);
   applyDocumentLang(validLang);
   return validLang;
 }
 
-if (initialLocale !== 'zh_CN') void loadLocaleMessages(initialLocale).catch(() => undefined);
+if (initialLocale !== 'zh_CN') void loadLocaleMessages(initialLocale).catch((): void => undefined);
 
 export const languageList = computed(() => langList);
 export const { t } = i18n.global;

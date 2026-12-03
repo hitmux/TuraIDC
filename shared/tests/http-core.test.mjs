@@ -14,7 +14,6 @@ import {
   resolveSafeRetryLimit,
   resolveSafeRetryDelay,
   attachSafeRequestDedupe,
-  retrySafeRequest,
 } from '../runtime/http/core.ts'
 
 // 1. isSafeRequest

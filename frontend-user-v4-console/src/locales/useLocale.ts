@@ -10,7 +10,7 @@ export function useLocale() {
   const locale = computed({
     get: () => i18n.global.locale.value,
     set: (val: string) => {
-      void setLocale(val).catch(() => undefined);
+      void setLocale(val).catch((): void => undefined);
     },
   });
   const changeLocale = async (lang: string) => {
