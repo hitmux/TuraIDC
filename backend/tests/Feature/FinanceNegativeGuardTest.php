@@ -202,6 +202,185 @@ class FinanceNegativeGuardTest extends TestCase
         );
     }
 
+    public function test_payment_service_rejects_cross_user_invoice_before_any_side_effect(): void
+    {
+        [$owner, $order, $invoice] = $this->createUserOrderInvoice('neg-direct-invoice');
+        $attacker = $this->createUser('neg-direct-attacker');
+        $attacker->forceFill(['balance' => '100.00'])->save();
+
+        $gateway = $this->makeFakePaymentGateway([
+            'verify_notify' => true,
+            'matches_merchant' => true,
+        ]);
+        $service = $this->makePaymentService($gateway);
+        $invoiceSnapshot = $invoice->fresh()->only(['status', 'paid_amount', 'trace_id']);
+        $orderSnapshot = $order->fresh()->only(['status', 'paid_amount']);
+        $ownerBalance = (string) $owner->fresh()->balance;
+        $attackerBalance = (string) $attacker->fresh()->balance;
+        $paymentCount = Payment::query()->where('invoice_id', (int) $invoice->id)->count();
+
+        $assertRejected = function (callable $operation): void {
+            try {
+                $operation();
+                $this->fail('cross-user payment must be rejected');
+            } catch (ModelNotFoundException) {
+                // Expected fail-closed ownership response.
+            }
+        };
+
+        $assertRejected(fn () => $service->payByBalance(
+            $invoice,
+            $attacker,
+            ['trace_id' => 'neg-direct-balance'],
+        ));
+        $assertRejected(fn () => $service->payByGateway(
+            $invoice,
+            $attacker,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-direct-gateway'],
+        ));
+        $assertRejected(fn () => $service->payByBalanceAndGateway(
+            $invoice,
+            $attacker,
+            10.00,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-direct-mix'],
+        ));
+
+        $this->assertSame(0, $gateway->countCalls('isEnabled'));
+        $this->assertSame(0, $gateway->countCalls('precreate'));
+        $this->assertSame(
+            $paymentCount,
+            Payment::query()->where('invoice_id', (int) $invoice->id)->count(),
+        );
+        $this->assertSame($invoiceSnapshot, $invoice->fresh()->only(['status', 'paid_amount', 'trace_id']));
+        $this->assertSame($orderSnapshot, $order->fresh()->only(['status', 'paid_amount']));
+        $this->assertSame($ownerBalance, (string) $owner->fresh()->balance);
+        $this->assertSame($attackerBalance, (string) $attacker->fresh()->balance);
+    }
+
+    public function test_payment_service_rejects_cross_user_order_before_any_side_effect(): void
+    {
+        [$owner, $order, $invoice] = $this->createUserOrderInvoice('neg-direct-order');
+        $attacker = $this->createUser('neg-direct-order-attacker');
+        $attacker->forceFill(['balance' => '100.00'])->save();
+
+        $gateway = $this->makeFakePaymentGateway([
+            'verify_notify' => true,
+            'matches_merchant' => true,
+        ]);
+        $service = $this->makePaymentService($gateway);
+        $invoiceSnapshot = $invoice->fresh()->only(['status', 'paid_amount', 'trace_id']);
+        $orderSnapshot = $order->fresh()->only(['status', 'paid_amount']);
+        $ownerBalance = (string) $owner->fresh()->balance;
+        $attackerBalance = (string) $attacker->fresh()->balance;
+        $paymentCount = Payment::query()->where('order_id', (int) $order->id)->count();
+
+        $assertRejected = function (callable $operation): void {
+            try {
+                $operation();
+                $this->fail('cross-user payment must be rejected');
+            } catch (ModelNotFoundException) {
+                // Expected fail-closed ownership response.
+            }
+        };
+
+        $assertRejected(fn () => $service->payOrderByBalance(
+            $order,
+            $attacker,
+            ['trace_id' => 'neg-direct-order-balance'],
+        ));
+        $assertRejected(fn () => $service->payOrderByGateway(
+            $order,
+            $attacker,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-direct-order-gateway'],
+        ));
+        $assertRejected(fn () => $service->payOrderByAlipay(
+            $order,
+            $attacker,
+            ['trace_id' => 'neg-direct-order-alipay'],
+        ));
+
+        $this->assertSame(0, $gateway->countCalls('isEnabled'));
+        $this->assertSame(0, $gateway->countCalls('precreate'));
+        $this->assertSame(
+            $paymentCount,
+            Payment::query()->where('order_id', (int) $order->id)->count(),
+        );
+        $this->assertSame($invoiceSnapshot, $invoice->fresh()->only(['status', 'paid_amount', 'trace_id']));
+        $this->assertSame($orderSnapshot, $order->fresh()->only(['status', 'paid_amount']));
+        $this->assertSame($ownerBalance, (string) $owner->fresh()->balance);
+        $this->assertSame($attackerBalance, (string) $attacker->fresh()->balance);
+    }
+
+    public function test_payment_service_rejects_unsaved_models_before_gateway_calls(): void
+    {
+        [$owner, , $invoice] = $this->createUserOrderInvoice('neg-unsaved');
+        $gateway = $this->makeFakePaymentGateway([
+            'verify_notify' => true,
+            'matches_merchant' => true,
+        ]);
+        $service = $this->makePaymentService($gateway);
+        $unsavedInvoice = new Invoice([
+            'user_id' => (int) $owner->id,
+            'amount' => '50.00',
+            'paid_amount' => '0.00',
+            'status' => InvoiceStatus::UNPAID,
+        ]);
+        $unsavedUser = new User(['id' => (int) $owner->id]);
+
+        $assertRejected = function (callable $operation): void {
+            try {
+                $operation();
+                $this->fail('unsaved payment models must be rejected');
+            } catch (ModelNotFoundException) {
+                // Expected fail-closed ownership response.
+            }
+        };
+
+        $assertRejected(fn () => $service->payByGateway(
+            $unsavedInvoice,
+            $owner,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-unsaved-invoice'],
+        ));
+        $assertRejected(fn () => $service->payByGateway(
+            $invoice,
+            $unsavedUser,
+            PaymentGatewayCode::ALIPAY,
+            ['trace_id' => 'neg-unsaved-user'],
+        ));
+
+        $this->assertSame(0, $gateway->countCalls('isEnabled'));
+        $this->assertSame(0, $gateway->countCalls('precreate'));
+    }
+
+    public function test_same_user_gateway_payment_still_creates_pending_payment(): void
+    {
+        [$owner, $order, $invoice] = $this->createUserOrderInvoice('direct-owner');
+        $gateway = $this->makeFakePaymentGateway([
+            'verify_notify' => true,
+            'matches_merchant' => true,
+        ]);
+        $service = $this->makePaymentService($gateway);
+
+        $result = $service->payByGateway($invoice, $owner, PaymentGatewayCode::ALIPAY, [
+            'trace_id' => 'direct-owner-gateway',
+        ]);
+
+        $this->assertSame('50.00', (string) ($result['amount'] ?? ''));
+        $this->assertSame(1, $gateway->countCalls('precreate'));
+        $this->assertDatabaseHas('payments', [
+            'invoice_id' => (int) $invoice->id,
+            'order_id' => (int) $order->id,
+            'user_id' => (int) $owner->id,
+            'status' => PaymentStatus::PENDING,
+        ]);
+        $this->assertSame(InvoiceStatus::UNPAID, (int) $invoice->refresh()->status);
+        $this->assertSame(OrderStatus::PENDING, (int) $order->refresh()->status);
+    }
+
     /**
      * @return array{0: User, 1: Order, 2: Invoice}
      */

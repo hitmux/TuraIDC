@@ -88,6 +88,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -155,6 +156,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('invoice')
                     ->findOrFail($order->id);
+                $this->assertOrderOwner($lockedOrder, $user);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -257,6 +259,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
 
                 // 幂等闸门：已收口就直接返回，不再走履约，避免重复开通/重复通知。
                 if ((int) $lockedInvoice->status === InvoiceStatus::PAID) {
@@ -991,6 +994,8 @@ class PaymentService
      */
     public function payByAlipay(Invoice $invoice, User $user, array $context = []): array
     {
+        $this->assertInvoiceOwner($invoice, $user);
+
         throw_if(
             ! $this->alipayGateway()->isEnabled(),
             new BusinessException('支付宝支付未启用')
@@ -1005,6 +1010,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
 
                 throw_if(
                     ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
@@ -1074,6 +1080,8 @@ class PaymentService
      */
     public function payByGateway(Invoice $invoice, User $user, string $gateway, array $context = []): array
     {
+        $this->assertInvoiceOwner($invoice, $user);
+
         $resolvedGateway = $this->resolveGateway($gateway);
 
         throw_if(! $resolvedGateway->isEnabled(), new BusinessException(
@@ -1089,6 +1097,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
 
                 throw_if(
                     ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
@@ -1161,6 +1170,8 @@ class PaymentService
      */
     public function payOrderByGateway(Order $order, User $user, string $gateway, array $context = []): array
     {
+        $this->assertOrderOwner($order, $user);
+
         $resolvedGateway = $this->resolveGateway($gateway);
 
         throw_if(! $resolvedGateway->isEnabled(), new BusinessException(
@@ -1177,6 +1188,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('invoice')
                     ->findOrFail($order->id);
+                $this->assertOrderOwner($lockedOrder, $user);
 
                 throw_if(
                     (int) $lockedOrder->status !== OrderStatus::PENDING,
@@ -1251,6 +1263,8 @@ class PaymentService
      */
     public function payByBalanceAndAlipay(Invoice $invoice, User $user, float $balanceAmount, array $context = []): array
     {
+        $this->assertInvoiceOwner($invoice, $user);
+
         throw_if(
             ! $this->alipayGateway()->isEnabled(),
             new BusinessException('支付宝支付未启用')
@@ -1268,6 +1282,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -1373,6 +1388,8 @@ class PaymentService
      */
     public function payByBalanceAndGateway(Invoice $invoice, User $user, float $balanceAmount, string $gateway, array $context = []): array
     {
+        $this->assertInvoiceOwner($invoice, $user);
+
         $resolvedGateway = $this->resolveGateway($gateway);
 
         throw_if(! $resolvedGateway->isEnabled(), new BusinessException(
@@ -1391,6 +1408,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('order')
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -1495,6 +1513,8 @@ class PaymentService
 
     public function payOrderByAlipay(Order $order, User $user, array $context = []): array
     {
+        $this->assertOrderOwner($order, $user);
+
         throw_if(
             ! $this->alipayGateway()->isEnabled(),
             new BusinessException('支付宝支付未启用')
@@ -1510,6 +1530,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with('invoice')
                     ->findOrFail($order->id);
+                $this->assertOrderOwner($lockedOrder, $user);
 
                 throw_if(
                     (int) $lockedOrder->status !== OrderStatus::PENDING,
@@ -2899,6 +2920,7 @@ class PaymentService
                     ->lockForUpdate()
                     ->with(['order', 'payments'])
                     ->findOrFail($invoice->id);
+                $this->assertInvoiceOwner($lockedInvoice, $user);
                 $this->assertNoUnresolvedOriginalRefund($lockedInvoice);
                 $lockedUser = User::query()
                     ->lockForUpdate()
@@ -4683,6 +4705,32 @@ class PaymentService
         }
 
         return $payment->fresh(['callbacks']) ?? $payment;
+    }
+
+    private function assertInvoiceOwner(Invoice $invoice, User $user): void
+    {
+        $ownerMismatch = ! $invoice->exists || ! $invoice->getKey() || ! $user->exists || ! $user->getKey()
+            || (int) $invoice->user_id !== (int) $user->id;
+        $linkedOrderMismatch = $invoice->relationLoaded('order')
+            && $invoice->order instanceof Order
+            && (int) $invoice->order->user_id !== (int) $user->id;
+
+        if ($ownerMismatch || $linkedOrderMismatch) {
+            throw new ModelNotFoundException('账单不存在');
+        }
+    }
+
+    private function assertOrderOwner(Order $order, User $user): void
+    {
+        $ownerMismatch = ! $order->exists || ! $order->getKey() || ! $user->exists || ! $user->getKey()
+            || (int) $order->user_id !== (int) $user->id;
+        $linkedInvoiceMismatch = $order->relationLoaded('invoice')
+            && $order->invoice instanceof Invoice
+            && (int) $order->invoice->user_id !== (int) $user->id;
+
+        if ($ownerMismatch || $linkedInvoiceMismatch) {
+            throw new ModelNotFoundException('订单不存在');
+        }
     }
 
     private function recordPaymentCallback(
