@@ -1054,7 +1054,8 @@
             "dist": {
                 "type": "zip",
                 "url": "https://api.github.com/repos/laravel/framework/zipball/935434e4fad6a3aede68920bcc6fdb7f3411f312",
-                "reference": "935434e4fad6a3aede68920bcc6fdb7f3411f312"
+                "reference": "935434e4fad6a3aede68920bcc6fdb7f3411f312",
+                "shasum": ""
             },
             "require": {
                 "brick/math": "^0.11|^0.12|^0.13|^0.14",
