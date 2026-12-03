@@ -414,3 +414,4 @@ docker compose pull && docker compose up -d   # 升级到新镜像
 - 本站官网提供「开源仓库」与「开源版本」入口，任何用户都能获取完整源码与部署文档。
 
 > 说明：本项目管理后台与控制台基于 [TDesign Vue Next Starter](https://github.com/Tencent/tdesign-vue-next-starter) 构建；TuraIDC 自有代码采用 AGPL-3.0-or-later，TDesign 原始代码及其许可声明继续采用 MIT，详见各子目录的 `LICENSE`。
+
