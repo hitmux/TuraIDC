@@ -150,6 +150,7 @@ class AutoRenewDeduplicationTest extends TestCase
     }
 
     #[Test]
+
     public function create_renew_order_reuses_paid_unfulfilled_order_without_creating_new_one(): void
     {
         $suffix = bin2hex(random_bytes(4));
@@ -202,6 +203,7 @@ class AutoRenewDeduplicationTest extends TestCase
     }
 
     #[Test]
+
     public function create_renew_order_reuses_unpaid_order_with_same_amount(): void
     {
         $suffix = bin2hex(random_bytes(4));
@@ -252,6 +254,7 @@ class AutoRenewDeduplicationTest extends TestCase
     }
 
     #[Test]
+
     public function create_renew_order_replaces_mismatched_unpaid_order_under_service_lock(): void
     {
         $suffix = bin2hex(random_bytes(4));
@@ -303,6 +306,7 @@ class AutoRenewDeduplicationTest extends TestCase
     }
 
     #[Test]
+
     public function process_paid_renew_invoice_auto_refunds_superseded_invoice(): void
     {
         $suffix = bin2hex(random_bytes(4));
@@ -378,6 +382,7 @@ class AutoRenewDeduplicationTest extends TestCase
         $this->assertSame((int) OrderStatus::REFUNDED, (int) $olderOrder->fresh()->status);
     }
     #[Test]
+
     public function create_renew_order_rejects_a_disabled_user_before_creating_invoice_or_order(): void
     {
         $suffix = bin2hex(random_bytes(4));
