@@ -3205,12 +3205,6 @@ parameters:
 			path: app/Services/ClientServiceConsole/ServiceUpgradeService.php
 
 		-
-			message: '#^Variable \$quote on left side of \?\? is never defined\.$#'
-			identifier: nullCoalesce.variable
-			count: 1
-			path: app/Services/ClientServiceConsole/ServiceUpgradeService.php
-
-		-
 			message: '#^PHPDoc tag @return with type array\<int, string\> is incompatible with native type Illuminate\\Database\\Eloquent\\Collection\.$#'
 			identifier: return.phpDocType
 			count: 1

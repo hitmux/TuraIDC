@@ -138,7 +138,7 @@ class ServiceUpgradeService
             ]));
         }
 
-        $invoice = DB::transaction(function () use ($service, $product, $context, $quotePayload, $productId, $billingCycle, $promoCode, $amount) {
+        $invoice = DB::transaction(function () use ($service, $product, $context, $quote, $quotePayload, $productId, $billingCycle, $promoCode, $amount) {
             $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product);
             $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
 
