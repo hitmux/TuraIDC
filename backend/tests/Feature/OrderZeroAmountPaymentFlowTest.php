@@ -24,7 +24,6 @@ use Tests\TestCase;
 
 class OrderZeroAmountPaymentFlowTest extends TestCase
 {
-
     public function test_payment_session_token_can_be_issued_for_zero_amount_order(): void
     {
         $user = $this->createPaymentSessionUser();
