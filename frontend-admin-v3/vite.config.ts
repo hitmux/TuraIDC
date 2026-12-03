@@ -5,6 +5,8 @@ import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:z
 
 import vue from '@vitejs/plugin-vue';
 import vueJsx from '@vitejs/plugin-vue-jsx';
+import { TDesignResolver } from 'unplugin-vue-components/resolvers';
+import Components from 'unplugin-vue-components/vite';
 import type { ConfigEnv, PluginOption, UserConfig } from 'vite';
 import { loadEnv } from 'vite';
 import svgLoader from 'vite-svg-loader';
@@ -237,6 +239,18 @@ export default ({ mode }: ConfigEnv): UserConfig => {
       createDockerRuntimeConfigPlugin(env.VITE_API_BASE_URL),
       vue(),
       vueJsx(),
+      // unplugin-vue-components 按需解析 TDesign 组件，替代 main.ts 全量 app.use(TDesign)。
+      // 图标仍由各页面显式 import（tdesign-icons-vue-next），故关闭 resolveIcons。
+      Components({
+        dts: false,
+        resolvers: [
+          TDesignResolver({
+            library: 'vue-next',
+            resolveIcons: false,
+            esm: true,
+          }),
+        ],
+      }) as unknown as PluginOption,
       // vite-svg-loader 未声明 vite peer，其类型 import 在 pnpm .pnpm 层级可能解析到
       // docs-web(vitepress) 引入的 vite@5，而运行时实际解析为本端 vite@6（API 兼容），
       // 仅做类型对齐，避免双 vite 版本造成的类型伪冲突。
@@ -286,6 +300,7 @@ export default ({ mode }: ConfigEnv): UserConfig => {
         'pinia',
         'axios',
         'tdesign-vue-next',
+        'tdesign-vue-next/esm',
         'tdesign-icons-vue-next',
         'echarts',
         'vue-i18n',

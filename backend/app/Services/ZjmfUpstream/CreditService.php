@@ -229,6 +229,10 @@ class CreditService
         }
 
         try {
+            // 必须保留同步履约（不可改为异步入队）：
+            // 魔方财务上游 /apply_credit 协议要求响应体同步返回 data.hostid[0]（新开通 Service ID）
+            // 供下游立即回填 dcimid。由于 PaidOrderBusinessFlowDispatcher 已改为异步入队，
+            // 此处同步补偿是保证下游拿到非空 hostid 的协议刚性依赖；内部具备订单级锁与幂等保护。
             ProcessPaidOrderFulfillmentJob::dispatchSync($orderId);
         } catch (\Throwable $exception) {
             Log::warning('[zjmf-upstream] 补偿履约失败', [

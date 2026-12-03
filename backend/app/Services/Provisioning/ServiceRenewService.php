@@ -73,6 +73,20 @@ class ServiceRenewService
         private ?ServiceSuspensionService $suspensionService = null,
     ) {}
 
+    /**
+     * 计算指定服务当前计费周期的预估续费金额（与 previewForUser 的 renew_price 同口径，
+     * 供充值页汇总等批量场景复用，避免重复查库与优惠券查询）。
+     */
+    public function estimateCurrentCycleRenewPrice(User $user, Service $service): float
+    {
+        $service = $this->healServiceProductMapping($service);
+        $renewConfig = $this->buildRenewConfig($user, $service);
+        $currentCycle = collect($renewConfig['cycles'])->firstWhere('billing_cycle', (string) $service->billing_cycle)
+            ?? collect($renewConfig['cycles'])->first();
+
+        return max(0.0, round((float) ($currentCycle['amount'] ?? 0), 2));
+    }
+
     public function previewForUser(User $user, int $serviceId, ?string $selectedBillingCycle = null, int $userCouponId = 0): array
     {
         $service = $this->findUserService($user, $serviceId);

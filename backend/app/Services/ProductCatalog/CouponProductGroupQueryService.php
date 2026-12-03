@@ -143,7 +143,8 @@ class CouponProductGroupQueryService
      */
     public function batchProducts(array $groups): array
     {
-        $result = [];
+        $requestedKeys = [];
+        $idsByLevel = [1 => [], 2 => [], 3 => []];
 
         foreach ($groups as $group) {
             $groupId = (int) ($group['id'] ?? 0);
@@ -153,32 +154,83 @@ class CouponProductGroupQueryService
                 continue;
             }
 
-            $query = Product::query()
+            $key = $level.':'.$groupId;
+            $requestedKeys[$key] = true;
+            $idsByLevel[$level][$groupId] = $groupId;
+        }
+
+        if ($requestedKeys === []) {
+            return [];
+        }
+
+        /** @var array<int, list<string>> $thirdIdToRequestKeys */
+        $thirdIdToRequestKeys = [];
+
+        if ($idsByLevel[1] !== []) {
+            $rows = ThirdProductGroup::query()
+                ->select([
+                    'third_product_groups.id as third_id',
+                    'second_product_groups.first_product_group_id as first_id',
+                ])
+                ->join('second_product_groups', 'second_product_groups.id', '=', 'third_product_groups.second_product_group_id')
+                ->whereIn('second_product_groups.first_product_group_id', array_values($idsByLevel[1]))
+                ->get();
+
+            foreach ($rows as $row) {
+                $thirdId = (int) $row->third_id;
+                $thirdIdToRequestKeys[$thirdId][] = '1:'.(int) $row->first_id;
+            }
+        }
+
+        if ($idsByLevel[2] !== []) {
+            $rows = ThirdProductGroup::query()
+                ->select(['id', 'second_product_group_id'])
+                ->whereIn('second_product_group_id', array_values($idsByLevel[2]))
+                ->get();
+
+            foreach ($rows as $row) {
+                $thirdId = (int) $row->id;
+                $thirdIdToRequestKeys[$thirdId][] = '2:'.(int) $row->second_product_group_id;
+            }
+        }
+
+        foreach ($idsByLevel[3] as $thirdId) {
+            $thirdIdToRequestKeys[$thirdId][] = '3:'.$thirdId;
+        }
+
+        /** @var array<string, list<Product>> $buckets */
+        $buckets = [];
+        foreach (array_keys($requestedKeys) as $key) {
+            $buckets[$key] = [];
+        }
+
+        // 每个三层分组单独限取 500 条，保证「一层/二层」请求在商品量很大时
+        // 仍受内存和响应体上限约束。whereIn + 全量 get() 会先把所有商品加载进内存，
+        // 之后才在 PHP 截断，无法形成有效的数据库限流。
+        foreach (array_keys($thirdIdToRequestKeys) as $thirdId) {
+            $products = Product::query()
                 ->select($this->productColumns())
                 ->with([
                     'productGroup.secondProductGroup.firstProductGroup',
-                ]);
-
-            if ($level === 1) {
-                $query->whereIn('product_group_id', ThirdProductGroup::query()
-                    ->select('third_product_groups.id')
-                    ->join('second_product_groups', 'second_product_groups.id', '=', 'third_product_groups.second_product_group_id')
-                    ->where('second_product_groups.first_product_group_id', $groupId));
-            } elseif ($level === 2) {
-                $query->whereIn('product_group_id', ThirdProductGroup::query()
-                    ->select('id')
-                    ->where('second_product_group_id', $groupId));
-            } else {
-                $query->inCurrentProductGroup($groupId);
-            }
-
-            $products = $query
+                ])
+                ->where('product_group_id', (int) $thirdId)
                 ->orderBy('sort_order')
                 ->orderBy('id')
                 ->limit(500)
                 ->get();
 
-            $result[$level.':'.$groupId] = $products;
+            foreach ($products as $product) {
+                foreach (array_unique($thirdIdToRequestKeys[$thirdId] ?? []) as $requestKey) {
+                    if (count($buckets[$requestKey]) < 500) {
+                        $buckets[$requestKey][] = $product;
+                    }
+                }
+            }
+        }
+
+        $result = [];
+        foreach ($buckets as $key => $items) {
+            $result[$key] = new Collection($items);
         }
 
         return $result;

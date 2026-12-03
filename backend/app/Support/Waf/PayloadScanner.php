@@ -41,6 +41,32 @@ class PayloadScanner
     private const DEFAULT_MAX_DEPTH = 12;
 
     /**
+     * 排除已单列（cookie/user-agent）及无注入面的常规标准浏览器请求头，
+     * 保留 host、referer、origin、x-forwarded-for、authorization、content-type 及所有自定义头。
+     *
+     * @var array<string, true>
+     */
+    private const IGNORED_HEADERS = [
+        'cookie' => true,
+        'user-agent' => true,
+        'accept' => true,
+        'accept-encoding' => true,
+        'accept-language' => true,
+        'content-length' => true,
+        'connection' => true,
+        'cache-control' => true,
+        'pragma' => true,
+        'sec-ch-ua' => true,
+        'sec-ch-ua-mobile' => true,
+        'sec-ch-ua-platform' => true,
+        'sec-fetch-dest' => true,
+        'sec-fetch-mode' => true,
+        'sec-fetch-site' => true,
+        'sec-fetch-user' => true,
+        'upgrade-insecure-requests' => true,
+    ];
+
+    /**
      * 规则库与限额由外部注入，本类不读 config()。
      *
      * 注入形态两种皆可：完整的 waf 配置数组（AppServiceProvider），或仅 rules
@@ -56,8 +82,6 @@ class PayloadScanner
             $resolved = ['rules' => $resolved];
         }
 
-        $this->rules = (array) ($resolved['rules'] ?? []);
-
         $limits = (array) ($resolved['limits'] ?? []);
         $this->scanBlockSize = max(1024, (int) ($limits['scan_block_size'] ?? self::DEFAULT_SCAN_BLOCK_SIZE));
         $this->scanBlockOverlap = max(0, min(
@@ -71,6 +95,9 @@ class PayloadScanner
             static fn (string $c): string => strtolower(trim($c)),
             explode(',', (string) ($resolved['disabled_categories'] ?? '')),
         )));
+
+        // 构造阶段一次性预过滤启用规则并预拼正则，避免每次请求/分块重复判断 enable、category 与空 pattern。
+        $this->rules = $this->compileActiveRules((array) ($resolved['rules'] ?? []));
 
         $fatal = (array) ($resolved['fatal_rules'] ?? []);
         $this->fatalRules = [
@@ -175,10 +202,7 @@ class PayloadScanner
      */
     private function headerInput(Request $request): array
     {
-        return array_diff_key($request->headers->all(), [
-            'cookie' => true,
-            'user-agent' => true,
-        ]);
+        return array_diff_key($request->headers->all(), self::IGNORED_HEADERS);
     }
 
     /**
@@ -317,26 +341,64 @@ class PayloadScanner
     }
 
     /**
+     * 构造阶段预过滤已启用且未停用类别的有效规则，并预拼接完整正则。
+     *
+     * @param  array<string, mixed>  $rawRules
+     * @return array<string, list<array{name?: string, pattern?: string, compiled_pattern: string, id?: string, category?: string, severity?: string, enable?: bool}>>
+     */
+    private function compileActiveRules(array $rawRules): array
+    {
+        $disabledLookup = array_flip($this->disabledCategories);
+        $compiled = [];
+
+        foreach ($rawRules as $group => $groupRules) {
+            if (! is_array($groupRules)) {
+                continue;
+            }
+
+            $active = [];
+            foreach ($groupRules as $rule) {
+                if (! is_array($rule)) {
+                    continue;
+                }
+
+                if (($rule['enable'] ?? true) === false) {
+                    continue;
+                }
+
+                if ($disabledLookup !== []
+                    && isset($disabledLookup[strtolower((string) ($rule['category'] ?? ''))])) {
+                    continue;
+                }
+
+                $pattern = (string) ($rule['pattern'] ?? '');
+                if ($pattern === '') {
+                    continue;
+                }
+
+                $rule['compiled_pattern'] = '#'.$pattern.'#iu';
+                $active[] = $rule;
+            }
+
+            if ($active !== []) {
+                $compiled[(string) $group] = $active;
+            }
+        }
+
+        return $compiled;
+    }
+
+    /**
      * 在一组规则内匹配，返回命中的规则条目（供命中结果携带 id/category）。
      *
-     * @param  list<array{name?: string, pattern?: string, id?: string, category?: string, enable?: bool}>  $rules
-     * @return array{name?: string, pattern?: string, id?: string, category?: string}|null
+     * @param  list<array{name?: string, pattern?: string, compiled_pattern?: string, id?: string, category?: string, severity?: string, enable?: bool}>  $rules
+     * @return array{name?: string, pattern?: string, compiled_pattern?: string, id?: string, category?: string, severity?: string, enable?: bool}|null
      */
     private function matchGroup(array $rules, string $subject): ?array
     {
         foreach ($rules as $rule) {
-            // 单条停用与类别停用在此过滤：停用规则不参与匹配。
-            if (($rule['enable'] ?? true) === false) {
-                continue;
-            }
-
-            if ($this->disabledCategories !== []
-                && in_array(strtolower((string) ($rule['category'] ?? '')), $this->disabledCategories, true)) {
-                continue;
-            }
-
-            $pattern = (string) ($rule['pattern'] ?? '');
-            if ($pattern === '') {
+            $compiledPattern = (string) ($rule['compiled_pattern'] ?? '');
+            if ($compiledPattern === '') {
                 continue;
             }
 
@@ -344,7 +406,7 @@ class PayloadScanner
             // 用 @ 抑制畸形正则的告警：一条规则写错不应让整个站点 500，
             // preg_match 返回 false 时视为未命中并继续下一条（编码合法性
             // 已在 inspect() 层校验，这里 false 只可能来自规则本身畸形）。
-            if (@preg_match('#'.$pattern.'#iu', $subject) === 1) {
+            if (@preg_match($compiledPattern, $subject) === 1) {
                 return $rule;
             }
         }

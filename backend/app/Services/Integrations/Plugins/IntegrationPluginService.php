@@ -201,6 +201,8 @@ class IntegrationPluginService
             $result['deleted'] = true;
         });
 
+        PluginProviderRegistry::forgetCache();
+
         return $result;
     }
 

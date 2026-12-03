@@ -5,16 +5,12 @@ namespace App\Services\Order;
 use App\Jobs\ProcessPaidOrderFulfillmentJob;
 use App\Jobs\ProcessPaidOrderReferralRewardJob;
 use App\Models\Invoice;
-use App\Models\Order;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Predis\Client;
 
 class PaidOrderBusinessFlowDispatcher
 {
-    /** 支付后同步履约的订单类型：立即开通，失败回退队列兜底 */
-    private const SYNCHRONOUS_FULFILLMENT_TYPES = ['new', 'renew'];
-
     private ?bool $databaseQueueReady = null;
 
     public function dispatchPaidInvoice(Invoice $invoice, ?string $traceId = null): void
@@ -27,24 +23,23 @@ class PaidOrderBusinessFlowDispatcher
 
         $shouldDispatchReferralReward = $this->shouldDispatchReferralReward($invoice);
 
-        if ($this->shouldSynchronouslyFulfill($invoice)) {
-            $this->dispatchFulfillmentSynchronously($orderId, $invoice, $traceId, $shouldDispatchReferralReward);
+        // 支付后履约（含 new / renew）统一异步入队到 provision 队列，避免上游开通/续费耗时阻塞支付回调与 HTTP 响应；
+        // afterCommit() 保证仅在当前数据库事务提交后才对外可见，防止 worker 抢跑读到未提交订单状态。
+        if ($this->shouldUseQueue()) {
+            if ($shouldDispatchReferralReward) {
+                ProcessPaidOrderReferralRewardJob::dispatch($orderId, $traceId)->afterCommit();
+            }
+
+            ProcessPaidOrderFulfillmentJob::dispatch($orderId)
+                ->onQueue($this->provisionQueue())
+                ->afterCommit();
 
             return;
         }
 
+        $this->logFallbackDispatch($orderId);
+
         if (app()->runningInConsole()) {
-            if ($this->shouldUseQueue()) {
-                if ($shouldDispatchReferralReward) {
-                    ProcessPaidOrderReferralRewardJob::dispatch($orderId, $traceId);
-                }
-
-                ProcessPaidOrderFulfillmentJob::dispatch($orderId);
-
-                return;
-            }
-
-            $this->logFallbackDispatch($orderId);
             if ($shouldDispatchReferralReward) {
                 ProcessPaidOrderReferralRewardJob::dispatchSync($orderId, $traceId);
             }
@@ -54,18 +49,6 @@ class PaidOrderBusinessFlowDispatcher
             return;
         }
 
-        if ($this->shouldUseQueue()) {
-            if ($shouldDispatchReferralReward) {
-                ProcessPaidOrderReferralRewardJob::dispatch($orderId, $traceId);
-            }
-
-            ProcessPaidOrderFulfillmentJob::dispatch($orderId);
-
-            return;
-        }
-
-        $this->logFallbackDispatch($orderId);
-
         if ($shouldDispatchReferralReward) {
             ProcessPaidOrderReferralRewardJob::dispatchAfterResponse($orderId, $traceId);
         }
@@ -73,65 +56,17 @@ class PaidOrderBusinessFlowDispatcher
         ProcessPaidOrderFulfillmentJob::dispatchAfterResponse($orderId);
     }
 
-    private function dispatchFulfillmentSynchronously(
-        int $orderId,
-        Invoice $invoice,
-        ?string $traceId,
-        bool $shouldDispatchReferralReward,
-    ): void {
-        if ($shouldDispatchReferralReward) {
-            ProcessPaidOrderReferralRewardJob::dispatch($orderId, $traceId);
-        }
-
-        try {
-            ProcessPaidOrderFulfillmentJob::dispatchSync($orderId);
-
-            return;
-        } catch (\Throwable $exception) {
-            Log::warning('[支付后业务流] 同步履约失败，回退队列等待重试', [
-                'order_id' => $orderId,
-                'invoice_id' => (int) $invoice->id,
-                'message' => $exception->getMessage(),
-                'exception' => $exception::class,
-            ]);
-        }
-
-        $this->dispatchFulfillmentViaQueueOrFallback($orderId);
-    }
-
-    private function dispatchFulfillmentViaQueueOrFallback(int $orderId): void
+    private function provisionQueue(): string
     {
-        if ($this->shouldUseQueue()) {
-            ProcessPaidOrderFulfillmentJob::dispatch($orderId);
+        $configured = (string) config('queue.turaidc_provision_queues', 'provision');
+        $queues = array_values(array_filter(array_map('trim', explode(',', $configured)), static fn (string $queue): bool => $queue !== ''));
 
-            return;
-        }
-
-        $this->logFallbackDispatch($orderId);
-
-        if (app()->runningInConsole()) {
-            ProcessPaidOrderFulfillmentJob::dispatchSync($orderId);
-
-            return;
-        }
-
-        ProcessPaidOrderFulfillmentJob::dispatchAfterResponse($orderId);
+        return $queues[0] ?? 'provision';
     }
 
     private function shouldDispatchReferralReward(Invoice $invoice): bool
     {
         return (string) ($invoice->order?->type ?? $invoice->type ?? '') === 'new';
-    }
-
-    private function shouldSynchronouslyFulfill(Invoice $invoice): bool
-    {
-        $order = $invoice->order;
-
-        $type = $order instanceof Order
-            ? (string) $order->getAttribute('type')
-            : (string) $invoice->getAttribute('type');
-
-        return in_array($type, self::SYNCHRONOUS_FULFILLMENT_TYPES, true);
     }
 
     private function shouldUseQueue(): bool

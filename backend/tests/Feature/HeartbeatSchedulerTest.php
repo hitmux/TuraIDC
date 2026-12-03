@@ -66,8 +66,13 @@ class HeartbeatSchedulerTest extends TestCase
 
     public function test_all_registered_heartbeat_tasks_use_the_automation_queue(): void
     {
+        $heavyTaskKeys = ['product-upstream-config-sync', 'log-archive'];
+
         foreach (app(HeartbeatTaskRegistry::class)->enabledTasks() as $task) {
-            $this->assertSame('automation', $task->queue(), $task->key().' must use the automation queue.');
+            $expectedQueue = in_array($task->key(), $heavyTaskKeys, true)
+                ? 'automation-heavy'
+                : 'automation-fast';
+            $this->assertSame($expectedQueue, $task->queue(), $task->key().' must use the '.$expectedQueue.' queue.');
         }
 
         $this->assertSame('automation', (new RunHeartbeatTaskJob('log-archive'))->queue);
@@ -76,9 +81,16 @@ class HeartbeatSchedulerTest extends TestCase
     public function test_all_registered_heartbeat_tasks_use_the_configured_schedule_queue(): void
     {
         config()->set('queue.turaidc_schedule_queue', 'scheduled-tasks');
+        config()->set('queue.turaidc_schedule_fast_queue', 'scheduled-fast');
+        config()->set('queue.turaidc_schedule_heavy_queue', 'scheduled-heavy');
+
+        $heavyTaskKeys = ['product-upstream-config-sync', 'log-archive'];
 
         foreach (app(HeartbeatTaskRegistry::class)->enabledTasks() as $task) {
-            $this->assertSame('scheduled-tasks', $task->queue(), $task->key().' must use the configured schedule queue.');
+            $expectedQueue = in_array($task->key(), $heavyTaskKeys, true)
+                ? 'scheduled-heavy'
+                : 'scheduled-fast';
+            $this->assertSame($expectedQueue, $task->queue(), $task->key().' must use the configured schedule queue.');
         }
 
         $this->assertSame('scheduled-tasks', (new RunHeartbeatTaskJob('log-archive'))->queue);
@@ -274,7 +286,7 @@ class HeartbeatSchedulerTest extends TestCase
     {
         Queue::fake();
         config(['queue.default' => 'database']);
-        config()->set('queue.turaidc_schedule_queue', 'scheduled-tasks');
+        config()->set('queue.turaidc_schedule_heavy_queue', 'scheduled-heavy');
         $this->ensureJobsTable();
 
         $result = app(ScheduleTaskTriggerService::class)->dispatch('product-upstream-config-sync', 123);
@@ -287,7 +299,7 @@ class HeartbeatSchedulerTest extends TestCase
                 && $job->adminUserId === 123
                 && $job->taskRunId !== null
                 && $job->timeout === 3600
-                && $job->queue === 'scheduled-tasks';
+                && $job->queue === 'scheduled-heavy';
         });
         $this->assertDatabaseHas('schedule_task_runs', [
             'task_key' => 'product-upstream-config-sync',

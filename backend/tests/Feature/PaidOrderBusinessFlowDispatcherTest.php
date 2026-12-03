@@ -43,41 +43,41 @@ class PaidOrderBusinessFlowDispatcherTest extends TestCase
         });
     }
 
-    public function test_web_payment_fulfills_new_purchase_synchronously(): void
+    public function test_web_payment_dispatches_new_purchase_fulfillment_to_provision_queue(): void
     {
+        Queue::fake();
+        config()->set('queue.default', 'database');
+
         [$invoice, $order] = $this->createPaidInvoiceWithOrder('new');
 
-        $this->mock(PaymentService::class, function ($mock) use ($order): void {
-            $mock->shouldReceive('processPaidOrderReferralRewardById')
-                ->andReturnNull();
-            $mock->shouldReceive('processPaidOrderFulfillmentById')
-                ->once()
-                ->with((int) $order->id)
-                ->andReturnNull();
+        $this->mock(PaymentService::class, function ($mock): void {
+            $mock->shouldNotReceive('processPaidOrderFulfillmentById');
         });
 
         $this->runAsWebRequest(function () use ($invoice): void {
-            app(PaidOrderBusinessFlowDispatcher::class)->dispatchPaidInvoice($invoice->fresh(['order']), 'trace-sync-new');
+            app(PaidOrderBusinessFlowDispatcher::class)->dispatchPaidInvoice($invoice->fresh(['order']), 'trace-async-new');
+        });
+
+        Queue::assertPushed(ProcessPaidOrderReferralRewardJob::class, function (ProcessPaidOrderReferralRewardJob $job) use ($order): bool {
+            return (int) $job->orderId === (int) $order->id && $job->traceId === 'trace-async-new';
+        });
+        Queue::assertPushedOn('provision', ProcessPaidOrderFulfillmentJob::class, function (ProcessPaidOrderFulfillmentJob $job) use ($order): bool {
+            return (int) $job->orderId === (int) $order->id;
         });
     }
 
-    public function test_synchronous_fulfillment_failure_falls_back_to_queue(): void
+    public function test_web_payment_enqueues_new_purchase_directly_into_provision_jobs_table(): void
     {
         config()->set('queue.default', 'database');
 
         [$invoice, $order] = $this->createPaidInvoiceWithOrder('new');
 
-        $this->mock(PaymentService::class, function ($mock) use ($order): void {
-            $mock->shouldReceive('processPaidOrderReferralRewardById')
-                ->andReturnNull();
-            $mock->shouldReceive('processPaidOrderFulfillmentById')
-                ->once()
-                ->with((int) $order->id)
-                ->andThrow(new BusinessException('上游开通暂时不可用'));
+        $this->mock(PaymentService::class, function ($mock): void {
+            $mock->shouldNotReceive('processPaidOrderFulfillmentById');
         });
 
         $this->runAsWebRequest(function () use ($invoice): void {
-            app(PaidOrderBusinessFlowDispatcher::class)->dispatchPaidInvoice($invoice->fresh(['order']), 'trace-sync-fallback');
+            app(PaidOrderBusinessFlowDispatcher::class)->dispatchPaidInvoice($invoice->fresh(['order']), 'trace-queue-new');
         });
 
         $this->assertProvisionJobQueued((int) $order->id);
@@ -94,27 +94,28 @@ class PaidOrderBusinessFlowDispatcherTest extends TestCase
         $this->assertSame('123', $referralJob->uniqueId());
     }
 
-    public function test_renew_payment_fulfills_synchronously_without_referral_reward(): void
+    public function test_renew_payment_dispatches_fulfillment_to_provision_queue_without_referral_reward(): void
     {
+        Queue::fake();
+        config()->set('queue.default', 'database');
+
         [$invoice, $order] = $this->createPaidInvoiceWithOrder('renew');
 
-        $service = new Service;
-        $service->setAttribute('id', 99901);
-        $this->mock(ServiceRenewService::class, function ($mock) use ($service): void {
-            $mock->shouldReceive('processPaidRenewOrder')
-                ->once()
-                ->andReturn($service);
-            $mock->shouldReceive('isRenewInvoiceFulfilled')
-                ->once()
-                ->andReturnTrue();
+        $this->mock(ServiceRenewService::class, function ($mock): void {
+            $mock->shouldNotReceive('processPaidRenewOrder');
         });
 
         $this->runAsWebRequest(function () use ($invoice): void {
             app(PaymentService::class)->handlePaidInvoice($invoice->fresh(['order']), 'trace-renew-payment');
         });
+
+        Queue::assertNotPushed(ProcessPaidOrderReferralRewardJob::class);
+        Queue::assertPushedOn('provision', ProcessPaidOrderFulfillmentJob::class, function (ProcessPaidOrderFulfillmentJob $job) use ($order): bool {
+            return (int) $job->orderId === (int) $order->id;
+        });
     }
 
-    public function test_balance_order_payment_keeps_fulfillment_pending_and_falls_back_to_queue(): void
+    public function test_balance_order_payment_keeps_fulfillment_pending_and_enqueues_to_provision_queue(): void
     {
         config()->set('queue.default', 'database');
 
@@ -126,12 +127,7 @@ class PaidOrderBusinessFlowDispatcherTest extends TestCase
         app(AccountService::class)->setCashBalance($user, '100.00');
 
         $this->mock(ServiceRenewService::class, function ($mock): void {
-            $mock->shouldReceive('processPaidRenewOrder')
-                ->once()
-                ->andReturnNull();
-            $mock->shouldReceive('isRenewInvoiceFulfilled')
-                ->once()
-                ->andReturnFalse();
+            $mock->shouldNotReceive('processPaidRenewOrder');
         });
 
         $this->runAsWebRequest(function () use ($order, $user): void {

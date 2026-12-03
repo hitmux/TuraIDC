@@ -11,13 +11,13 @@ use App\Models\SecondProductGroup;
 use App\Models\Service;
 use App\Models\ThirdProductGroup;
 use App\Models\User;
+use App\Support\DatabaseSchema;
 use App\Support\ProductGroupHierarchyFields;
 use App\Support\ProductGroupIcon;
 use App\Support\SqlLike;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * 服务概览/列表子服务
@@ -66,7 +66,7 @@ class ServiceOverviewService
                 'created_at', 'auto_renew',
             ])
             ->with([
-                'product:id,product_type,service_type_code,product_group_id,console_template,config_options,purchase_requires',
+                'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,config_options,purchase_requires',
                 'product.productGroup.secondProductGroup.firstProductGroup',
                 'order:id,order_no,status,paid_at',
                 'invoice:id,invoice_no',
@@ -185,7 +185,7 @@ class ServiceOverviewService
     private function hasConnectionSnapshotTable(): bool
     {
         try {
-            return Schema::hasTable('service_connection_snapshots');
+            return DatabaseSchema::hasTable('service_connection_snapshots');
         } catch (\Throwable) {
             return false;
         }
@@ -206,8 +206,19 @@ class ServiceOverviewService
     private function buildGroupedOverview(User $user): array
     {
         $services = Service::query()
+            ->select([
+                'id',
+                'user_id',
+                'product_id',
+                'name',
+                'billing_cycle',
+                'amount',
+                'status',
+                'expires_at',
+                'provision_data',
+            ])
             ->with([
-                'product:id,product_type,service_type_code,product_group_id,console_template,config_options,purchase_requires',
+                'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,config_options,purchase_requires',
                 'product.productGroup.secondProductGroup.firstProductGroup',
             ])
             ->where('user_id', $user->id)

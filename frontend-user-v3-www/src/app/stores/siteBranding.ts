@@ -322,7 +322,10 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
   );
   const brandInitials = computed(() => deriveInitials(siteName.value));
 
-  let fetchPromise = null;
+  let fetchPromise: Promise<void> | null = null;
+  // 站点配置缓存时间戳与有效期（10 分钟），0 表示尚未成功水合。
+  let hydratedAt = 0;
+  const SITE_CONFIG_TTL_MS = 10 * 60 * 1000;
 
   function toggleSidebar() {
     sidebarCollapsed.value = !sidebarCollapsed.value;
@@ -512,6 +515,7 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
     // 缓存给下一次首帧用：index.html 的注入脚本在 Vue 挂载前就渲染完了，
     // 拿不到这里的配置，只能靠上一次访问留下的站点名 / logo / favicon。
     brandingResolved.value = true;
+    hydratedAt = Date.now();
     persistSplashBranding({
       site_name: siteName.value,
       browser_title: browserTitle.value,
@@ -520,9 +524,17 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
     });
   }
 
-  async function fetchSiteConfig() {
+  async function fetchSiteConfig(options: { force?: boolean } = {}) {
     if (fetchPromise) {
       return fetchPromise;
+    }
+
+    if (
+      !options.force &&
+      hydratedAt > 0 &&
+      Date.now() - hydratedAt < SITE_CONFIG_TTL_MS
+    ) {
+      return Promise.resolve();
     }
 
     fetchPromise = siteApi

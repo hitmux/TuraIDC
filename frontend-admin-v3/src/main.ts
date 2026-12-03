@@ -1,14 +1,15 @@
 /* eslint-disable simple-import-sort/imports */
 import { createApp } from 'vue';
-import TDesign from 'tdesign-vue-next';
 
 import App from './App.vue';
 import { initAdminSessionActivityTracking } from './app/runtime/session';
 import { siteApi } from './api/site';
 import router from './router';
 import { getSettingStore, store } from './store';
-import i18n from './locales';
+import i18n, { initialLocale, loadLocaleMessages } from './locales';
 
+// TDesign 组件已由 vite.config.ts 的 unplugin-vue-components + TDesignResolver 按需解析，
+// 不再全量 app.use(TDesign)；保留全局组件样式以满足布局及函数式插件渲染需要。
 import 'tdesign-vue-next/es/style/index.css';
 import '../../theme.css';
 import '@/style/index.less';
@@ -18,7 +19,6 @@ const app = createApp(App);
 
 initAdminSessionActivityTracking();
 
-app.use(TDesign);
 app.use(store);
 app.use(router);
 app.use(i18n);
@@ -47,4 +47,9 @@ void siteApi
     // 忽略：沿用构建期默认色
   });
 
-app.mount('#app');
+async function mountApp() {
+  await loadLocaleMessages(initialLocale).catch(() => undefined);
+  app.mount('#app');
+}
+
+void mountApp();

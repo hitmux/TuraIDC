@@ -4,6 +4,9 @@ const ACTIVITY_TOUCH_INTERVAL_MS = 1000;
 export interface BrowserSessionState {
   authenticated: boolean;
   csrf_token: string | null;
+  user?: Record<string, unknown> | null;
+  admin?: Record<string, unknown> | null;
+  features?: Record<string, boolean>;
 }
 
 export interface SessionDriverOptions {
@@ -26,6 +29,7 @@ export interface SessionDriver {
   isLoggedIn: () => boolean;
   isSessionExpired: () => boolean;
   getSessionIdentity: () => string;
+  getSessionState: () => BrowserSessionState | null;
   requestHeaders: (_method?: string) => Promise<Record<string, string>>;
   touchSessionActivity: () => void;
 }
@@ -72,6 +76,7 @@ export function createSessionDriver(
     options.fetchImpl ?? ((input, init) => fetch(input, init));
   let authenticated = false;
   let csrfToken = "";
+  let sessionState: BrowserSessionState | null = null;
   let ready = Boolean(options.demo);
   let pending: Promise<boolean> | null = null;
   let generation = 0;
@@ -135,6 +140,7 @@ export function createSessionDriver(
     generation++;
     authenticated = state?.authenticated === true;
     csrfToken = authenticated ? String(state.csrf_token || "") : "";
+    sessionState = authenticated ? state : null;
     ready = true;
     if (authenticated) {
       const previousActivity = lastActiveAt();
@@ -165,6 +171,7 @@ export function createSessionDriver(
     generation++;
     authenticated = false;
     csrfToken = "";
+    sessionState = null;
     ready = true;
     clearLegacy();
     memoryLastActiveAt = 0;
@@ -301,6 +308,7 @@ export function createSessionDriver(
     isLoggedIn: () => authenticated && !activityExpired(),
     isSessionExpired,
     getSessionIdentity: () => csrfToken,
+    getSessionState: () => (authenticated ? sessionState : null),
     requestHeaders,
     touchSessionActivity,
   };

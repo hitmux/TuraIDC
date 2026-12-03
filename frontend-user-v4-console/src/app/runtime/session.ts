@@ -17,6 +17,7 @@ export const removeClientSession = driver.clearSession;
 export const isClientLoggedIn = driver.isLoggedIn;
 export const isClientSessionExpired = driver.isSessionExpired;
 export const getClientSessionIdentity = driver.getSessionIdentity;
+export const getClientSessionState = driver.getSessionState;
 export const clientSessionHeaders = driver.requestHeaders;
 export const touchClientSessionActivity = driver.touchSessionActivity;
 

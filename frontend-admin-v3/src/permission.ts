@@ -5,14 +5,18 @@ import NProgress from 'nprogress'; // progress bar
 import { MessagePlugin } from 'tdesign-vue-next';
 import type { RouteRecordRaw } from 'vue-router';
 
-import { acceptAdminSession, ensureAdminSession } from '@/app/runtime/session';
+import { acceptAdminSession, ensureAdminSession, getAdminSessionState } from '@/app/runtime/session';
 import { hasPermissionInList } from '@/constants/permissions';
 import { t } from '@/locales';
 import router from '@/router';
 import { getPermissionStore, useUserStore } from '@/store';
+import type { UserInfo } from '@/types/interface';
 import { resolveAdminHomePath } from '@/utils/route/adminHome';
 import { PAGE_NOT_FOUND_ROUTE } from '@/utils/route/constant';
 import { toUserMessage } from '@/utils/userMessage';
+
+// 共享在途 Promise：并发导航等待同一次 getUserInfo()，避免重复拉取与路由重入。
+let inFlightUserPromise: Promise<unknown> | null = null;
 
 NProgress.configure({ showSpinner: false });
 
@@ -47,7 +51,18 @@ router.beforeEach(async (to, from, next) => {
       // 仅在动态路由未构建时拉取用户信息，避免每次导航都请求接口
       // （刷新或首次登录后 routesBuilt=false；后续跳转 routesBuilt=true 直接复用缓存）
       if (!permissionStore.routesBuilt || !userStore.userInfo?.name) {
-        await userStore.getUserInfo();
+        const sessionState = getAdminSessionState();
+        const sessionAdmin = sessionState?.admin as (Partial<UserInfo> & { permissions?: string[] }) | null | undefined;
+        if (sessionAdmin && typeof sessionAdmin === 'object') {
+          userStore.hydrateUserInfo(sessionAdmin, sessionState?.features);
+        } else {
+          if (!inFlightUserPromise) {
+            inFlightUserPromise = userStore.getUserInfo().finally(() => {
+              inFlightUserPromise = null;
+            });
+          }
+          await inFlightUserPromise;
+        }
 
         const requiredFeature = to.meta?.requiresFeature as string | undefined;
         if (requiredFeature && userStore.userInfo?.features?.[requiredFeature] !== true) {
@@ -57,13 +72,15 @@ router.beforeEach(async (to, from, next) => {
           return;
         }
 
-        const routeList = await permissionStore.buildAsyncRoutes(
-          userStore.userInfo?.permissions || [],
-          userStore.userInfo?.features || {},
-        );
-        routeList.forEach((item) => {
-          router.addRoute(item as RouteRecordRaw);
-        });
+        if (!permissionStore.routesBuilt) {
+          const routeList = await permissionStore.buildAsyncRoutes(
+            userStore.userInfo?.permissions || [],
+            userStore.userInfo?.features || {},
+          );
+          routeList.forEach((item) => {
+            router.addRoute(item as RouteRecordRaw);
+          });
+        }
 
         if (to.name === PAGE_NOT_FOUND_ROUTE.name) {
           // 动态添加路由后，此处应当重定向到fullPath，否则会加载404页面内容

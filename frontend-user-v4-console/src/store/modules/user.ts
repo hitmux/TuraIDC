@@ -116,6 +116,12 @@ export const useUserStore = defineStore('user', {
       await this.getUserInfo();
       return res;
     },
+    hydrateUserInfo(raw: Record<string, unknown>) {
+      this.userInfo = normalizeUserInfo(raw || {});
+      this.syncTokenFromSession();
+      this.profileHydrated = true;
+      return this.userInfo;
+    },
     async getUserInfo() {
       const res = await clientAuthApi.info();
       this.userInfo = normalizeUserInfo(res.data || {});

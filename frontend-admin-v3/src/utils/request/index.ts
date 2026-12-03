@@ -1,11 +1,13 @@
 // axios配置  可自行根据项目进行更改，只需更改该文件即可，其他文件可以不动
 import { installDemoTransport } from '@turaidc/shared/demo';
+import { attachSafeRequestDedupe, buildSafeRequestKey, isSafeRequest } from '@turaidc/shared/runtime';
 import type { AxiosInstance } from 'axios';
 import { isString, merge } from 'lodash-es';
 
 import {
   acceptAdminSession,
   adminSessionHeaders,
+  getAdminSessionIdentity,
   observeAdminSession,
   removeAdminSession,
 } from '@/app/runtime/session';
@@ -102,7 +104,7 @@ const transform: AxiosTransform = {
 
   // 请求前处理配置
   beforeRequestHook: (config, options) => {
-    const { apiUrl, isJoinPrefix, urlPrefix, joinParamsToUrl, formatDate, joinTime = true } = options;
+    const { apiUrl, isJoinPrefix, urlPrefix, joinParamsToUrl, formatDate, joinTime = false } = options;
 
     // 添加接口前缀
     if (isJoinPrefix && urlPrefix && isString(urlPrefix)) {
@@ -211,7 +213,7 @@ const transform: AxiosTransform = {
 };
 
 function createAxios(opt?: Partial<CreateAxiosOptions>) {
-  return new VAxios(
+  const vAxios = new VAxios(
     merge(
       <CreateAxiosOptions>{
         // https://developer.mozilla.org/en-US/docs/Web/HTTP/Authentication#authentication_schemes
@@ -241,8 +243,8 @@ function createAxios(opt?: Partial<CreateAxiosOptions>) {
           joinParamsToUrl: false,
           // 格式化提交参数时间
           formatDate: true,
-          // 是否加入时间戳
-          joinTime: true,
+          // 是否加入时间戳（关闭默认 _t 避免破坏安全 GET 请求去重与浏览器缓存）
+          joinTime: false,
           // 是否忽略请求取消令牌
           // 如果启用，则重复请求时不进行处理
           // 如果禁用，则重复请求时会取消当前请求
@@ -259,6 +261,29 @@ function createAxios(opt?: Partial<CreateAxiosOptions>) {
       opt || {},
     ),
   );
+
+  const axiosInstance = vAxios.getAxios();
+  axiosInstance.interceptors.request.use((config) => {
+    const sharedConfig = config as Recordable;
+    const method = String(sharedConfig.method || 'get').toLowerCase();
+    const safeRequest = isSafeRequest(method);
+    const sessionScope = getAdminSessionIdentity();
+    if (
+      safeRequest &&
+      sharedConfig.dedupeSafeRequest !== false &&
+      !sharedConfig.signal &&
+      !sharedConfig.cancelToken &&
+      sessionScope
+    ) {
+      sharedConfig.__safeRequest = true;
+      sharedConfig.__safeRequestScope = sessionScope;
+      sharedConfig.__safeRequestKey = buildSafeRequestKey(sharedConfig);
+      attachSafeRequestDedupe(sharedConfig, axiosInstance.defaults.adapter);
+    }
+    return config;
+  });
+
+  return vAxios;
 }
 export const request = createAxios();
 

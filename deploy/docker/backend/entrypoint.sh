@@ -4,8 +4,8 @@
 #   1. 由容器环境变量生成 backend/.env（单一配置源 = deploy/docker/.env）
 #   2. 等待 MySQL 就绪；非生产空库首次安装生成的 APP_KEY 写入持久化卷
 #   3. 空库 -> install_db.py 全量初始化（含默认管理员）；有数据 -> migrate --force
-#   4. 建目录、修权限、生成生产配置缓存
-#   5. 交给非 root Supervisor 拉起 php-fpm / nginx / scheduler / vnc:relay
+#   4. 建目录、修权限、生成生产缓存（optimize，失败回退 config:cache）
+#   5. 交给非 root Supervisor 拉起 php-fpm / nginx / scheduler / vnc:relay / queue workers
 # ============================================================================
 set -euo pipefail
 umask 077
@@ -72,10 +72,9 @@ if [ ! -f "$BACKEND_DIR/artisan" ]; then
   chown -R www-data:www-data "$BACKEND_DIR"
 fi
 
-# 覆盖宝塔专用 .user.ini：原文件 open_basedir 指向 /www/wwwroot/backend/，
-# Docker 容器内代码路径是 /var/www/backend，不修正会导致 fpm 全部文件操作被拒。
-echo 'open_basedir=/var/www/backend/:/tmp/' > "$BACKEND_DIR/public/.user.ini"
-chown www-data:www-data "$BACKEND_DIR/public/.user.ini"
+# 清理宝塔残留的 public/.user.ini：容器统一使用 php.ini 中的应用路径边界，
+# 避免发布目录中的旧配置覆盖全局安全边界。
+rm -f "$BACKEND_DIR/public/.user.ini"
 
 cd "$BACKEND_DIR"
 
@@ -117,16 +116,18 @@ trap 'rm -f -- "$ENV_TMP_FILE"; if [[ -n "$KEY_TMP_FILE" ]]; then rm -f -- "$KEY
 # （REDIS_CLIENT 为空会导致 RedisManager 拿不到 phpredis connector，MAIL_MAILER 为空会破坏邮件默认驱动）
 export REDIS_CLIENT="${REDIS_CLIENT:-phpredis}"
 export MAIL_MAILER="${MAIL_MAILER:-log}"
-# QUEUE_CONNECTION 写空会让 config('queue.default') 变成 ''，QueueDrainService 判定
-# 非 database 直接跳过，而本镜像没有常驻 worker、queue:drain 是唯一消费者，
-# 结果是队列永不执行且容器仍显示 healthy（与此前调度 PATH 事故同一类"整体静默失效"）。
-export QUEUE_CONNECTION="${QUEUE_CONNECTION:-database}"
+# 默认采用 Redis 驱动队列与会话，配合 Supervisor 常驻 queue:work 消费。
+export QUEUE_CONNECTION="${QUEUE_CONNECTION:-redis}"
 export CACHE_STORE="${CACHE_STORE:-redis}"
-export SESSION_DRIVER="${SESSION_DRIVER:-file}"
-# 同理：这两个键写空会让 workerDefinitions() 拿到空队列列表，
-# queue:work --queue= 消费不到任何队列，drain 形同空转。
-export TURAIDC_BUSINESS_QUEUES="${TURAIDC_BUSINESS_QUEUES:-referral,notification,coupon,default}"
+export SESSION_DRIVER="${SESSION_DRIVER:-redis}"
+export DB_QUEUE_RETRY_AFTER="${DB_QUEUE_RETRY_AFTER:-3900}"
+export REDIS_QUEUE_RETRY_AFTER="${REDIS_QUEUE_RETRY_AFTER:-3900}"
+export TURAIDC_EXTERNAL_QUEUE_WORKER="${TURAIDC_EXTERNAL_QUEUE_WORKER:-true}"
+# 队列隔离配置：provision 独立于 business，automation 按轻重拆分为 fast/heavy。
 export TURAIDC_PROVISION_QUEUES="${TURAIDC_PROVISION_QUEUES:-provision}"
+export TURAIDC_BUSINESS_QUEUES="${TURAIDC_BUSINESS_QUEUES:-referral,notification,coupon,default}"
+export TURAIDC_SCHEDULE_FAST_QUEUE="${TURAIDC_SCHEDULE_FAST_QUEUE:-automation-fast}"
+export TURAIDC_SCHEDULE_HEAVY_QUEUE="${TURAIDC_SCHEDULE_HEAVY_QUEUE:-automation-heavy}"
 export TURAIDC_SCHEDULE_QUEUE="${TURAIDC_SCHEDULE_QUEUE:-automation}"
 # .env 双引号值转义：转义 \、"、$，避免密码或 URL 含特殊字符时截断配置或被 phpdotenv 误展开变量。
 escape_env_value() {
@@ -144,8 +145,9 @@ for var in \
   SESSION_SECURE_COOKIE INSTALL_ADMIN_PASSWORD \
   DB_DATABASE DB_USERNAME DB_PASSWORD \
   REDIS_PASSWORD \
-  CACHE_STORE QUEUE_CONNECTION SESSION_DRIVER REDIS_CLIENT \
-  TURAIDC_PROVISION_QUEUES TURAIDC_BUSINESS_QUEUES TURAIDC_SCHEDULE_QUEUE \
+  CACHE_STORE QUEUE_CONNECTION SESSION_DRIVER REDIS_CLIENT DB_QUEUE_RETRY_AFTER REDIS_QUEUE_RETRY_AFTER \
+  TURAIDC_EXTERNAL_QUEUE_WORKER TURAIDC_PROVISION_QUEUES TURAIDC_BUSINESS_QUEUES \
+  TURAIDC_SCHEDULE_FAST_QUEUE TURAIDC_SCHEDULE_HEAVY_QUEUE TURAIDC_SCHEDULE_QUEUE \
   SENTRY_LARAVEL_DSN MAIL_MAILER MAIL_FROM_ADDRESS; do
   val="$(printenv "$var" || true)"
   printf '%s="%s"\n' "$var" "$(escape_env_value "$val")" >> "$ENV_TMP_FILE"
@@ -285,18 +287,30 @@ chown -R www-data:www-data storage bootstrap/cache
 # 6. 非 root 调度
 #
 # 容器不再启动需要 root 权限的系统 cron。调度循环由 Supervisor 以
-# www-data 身份运行，和 PHP-FPM、Nginx、VNC relay 保持同一运行用户。
+# www-data 身份运行，和 PHP-FPM、Nginx、VNC relay 及队列 worker 保持同一运行用户。
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# 7. 生产配置缓存
-# 注意：routes/ 含闭包路由，route:cache 会失败，只做 config:cache
+# 7. 生产缓存（优先 optimize，失败时回退 config:cache 避免阻断启动）
 # ---------------------------------------------------------------------------
-log "生成 config 缓存"
-/usr/sbin/gosu www-data /usr/local/bin/php artisan config:cache
+log "生成生产缓存（optimize）"
+if ! /usr/sbin/gosu www-data /usr/local/bin/php artisan optimize; then
+  log "警告：artisan optimize 失败，回退为 config:cache"
+  /usr/sbin/gosu www-data /usr/local/bin/php artisan config:cache
+fi
 
 # ---------------------------------------------------------------------------
 # 8. 交给 Supervisor
 # ---------------------------------------------------------------------------
+# external_worker=false 时，queue:drain 是唯一消费者；移除常驻 queue:work
+# 程序，避免 Supervisor 与 drain 同时消费同一队列。true 时保留四组常驻 worker。
+external_worker_normalized="${TURAIDC_EXTERNAL_QUEUE_WORKER,,}"
+case "$external_worker_normalized" in
+  true|1|yes|on)
+    ;;
+  *)
+    sed -i '/^\[program:queue-provision\]/,$d' /etc/supervisor/conf.d/turaidc.conf
+    ;;
+esac
 # Docker 的匿名日志管道可能归 root 所有，Supervisor 降权后仍需要重新打开它们。
 for fd in 1 2; do
   fd_path="/proc/$$/fd/$fd"
@@ -304,5 +318,5 @@ for fd in 1 2; do
     chown --dereference www-data:www-data "$fd_path"
   fi
 done
-log "启动非 root Supervisor（php-fpm / nginx / scheduler / vnc:relay）"
+log "启动非 root Supervisor（php-fpm / nginx / scheduler / vnc:relay / queue workers）"
 exec /usr/sbin/gosu www-data /usr/bin/supervisord -n -c /etc/supervisor/supervisord-rootless.conf

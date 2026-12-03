@@ -46,6 +46,21 @@ export const useUserStore = defineStore('user', {
     syncTokenFromSession() {
       this.authenticated = isAdminLoggedIn();
     },
+    hydrateUserInfo(
+      admin: Partial<UserInfo> & { permissions?: string[] },
+      features?: Record<string, boolean>,
+    ) {
+      const role = typeof admin.role === 'string' && admin.role ? admin.role : '';
+      this.userInfo = {
+        ...admin,
+        name: admin.nickname || admin.username || admin.email || t('common.administrator'),
+        roles: role ? [role] : [],
+        permissions: admin.permissions || [],
+        features: features || admin.features || {},
+      };
+      this.syncTokenFromSession();
+      return this.userInfo;
+    },
     async getUserInfo() {
       await ensureAdminSession();
       const authenticated = isAdminLoggedIn();

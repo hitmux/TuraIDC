@@ -236,35 +236,39 @@ class ProductController extends Controller
         $taskId = (string) Str::uuid();
         $state = PullTrafficPackageCatalogJob::seedState($taskId);
 
-        if ($this->shouldRunPullInline()) {
-            try {
+        $queueConnection = trim((string) config('queue.default', 'sync'));
+
+        try {
+            if ($queueConnection === '' || $queueConnection === 'sync') {
                 PullTrafficPackageCatalogJob::dispatchSync($taskId, $payload);
-            } catch (\Throwable $exception) {
-                // 任务体会先把失败原因写进任务状态再抛；这里据此回统一的业务错误信封（带 task_id，前端可重试/查询）。
-                // 状态没落盘说明是框架级异常，原样抛出交给全局处理器，别把 500 伪装成业务错误。
-                $state = PullTrafficPackageCatalogJob::readState($taskId) ?? $state;
-
-                if (($state['status'] ?? '') !== PullTrafficPackageCatalogJob::STATUS_FAILED) {
-                    throw $exception;
-                }
+            } else {
+                PullTrafficPackageCatalogJob::dispatch($taskId, $payload);
             }
-
+        } catch (\Throwable $exception) {
+            // sync 队列驱动下任务体会先把失败原因写进任务状态再抛；这里据此回统一的业务错误信封（带 task_id，前端可重试/查询）。
+            // 状态没落盘说明是框架级异常，原样抛出交给全局处理器，别把 500 伪装成业务错误。
             $state = PullTrafficPackageCatalogJob::readState($taskId) ?? $state;
 
-            // 同步执行失败时保持改造前的契约：回 422 业务错误信封，前端照旧弹原始原因；
-            // 任务状态同时留在 Cache 里，轮询接口也能读到 failed。
-            if (($state['status'] ?? '') === PullTrafficPackageCatalogJob::STATUS_FAILED) {
-                return $this->error(
-                    42200,
-                    (string) ($state['error'] ?? '流量包配置拉取失败'),
-                    $this->trafficPackagePullPayload($state)
-                );
+            if (($state['status'] ?? '') !== PullTrafficPackageCatalogJob::STATUS_FAILED) {
+                throw $exception;
             }
-
-            return $this->success($this->trafficPackagePullPayload($state), '流量包配置拉取成功');
         }
 
-        PullTrafficPackageCatalogJob::dispatch($taskId, $payload);
+        $state = PullTrafficPackageCatalogJob::readState($taskId) ?? $state;
+
+        // 同步队列驱动失败时保持既有契约：回 422 业务错误信封，前端照旧弹原始原因；
+        // 任务状态同时留在 Cache 里，轮询接口也能读到 failed。
+        if (($state['status'] ?? '') === PullTrafficPackageCatalogJob::STATUS_FAILED) {
+            return $this->error(
+                42200,
+                (string) ($state['error'] ?? '流量包配置拉取失败'),
+                $this->trafficPackagePullPayload($state)
+            );
+        }
+
+        if (($state['status'] ?? '') === PullTrafficPackageCatalogJob::STATUS_DONE) {
+            return $this->success($this->trafficPackagePullPayload($state), '流量包配置拉取成功');
+        }
 
         return $this->success($this->trafficPackagePullPayload($state), '流量包拉取任务已提交，正在后台执行');
     }
@@ -281,16 +285,6 @@ class ProductController extends Controller
         }
 
         return $this->success($this->trafficPackagePullPayload($state));
-    }
-
-    /**
-     * 没有后台 worker 时（sync/空队列连接）同步执行，否则任务会一直停在 pending。
-     */
-    private function shouldRunPullInline(): bool
-    {
-        $connection = trim((string) config('queue.default', 'sync'));
-
-        return $connection === '' || $connection === 'sync';
     }
 
     /**

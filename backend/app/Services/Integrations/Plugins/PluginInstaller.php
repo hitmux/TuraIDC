@@ -85,7 +85,7 @@ class PluginInstaller
 
         $this->forgetDomainRuntime($manifest->domain);
         try {
-            $this->providerRegistry->activate($manifest);
+            $this->providerRegistry->activate($manifest, true);
         } catch (\Throwable $exception) {
             // 状态提交后 Provider 才激活；激活失败必须回写 disabled，避免出现“已启用但运行时不可用”的半状态。
             Log::error('[插件] Provider 激活失败，准备回滚启用状态', [
@@ -102,6 +102,7 @@ class PluginInstaller
                     ])->save();
                     $this->syncDriverBinding($plugin, $manifest, false);
                 });
+                $this->forgetDomainRuntime($manifest->domain);
             } catch (\Throwable $rollbackException) {
                 Log::critical('[插件] Provider 激活失败且状态回滚失败', [
                     'domain' => $manifest->domain,
@@ -499,6 +500,8 @@ class PluginInstaller
 
     private function forgetDomainRuntime(string $domain): void
     {
+        PluginProviderRegistry::forgetCache();
+
         match ($domain) {
             PluginDomain::PAYMENT => $this->forgetInstances(PaymentGatewayRegistry::class, PaymentGatewayManager::class),
             PluginDomain::VERIFICATION => $this->forgetInstances(VerificationDriverManager::class),
