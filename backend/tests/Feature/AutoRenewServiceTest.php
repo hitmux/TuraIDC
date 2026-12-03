@@ -21,6 +21,7 @@ use Tests\TestCase;
 class AutoRenewServiceTest extends TestCase
 {
     #[Test]
+
     public function it_creates_a_fresh_renew_order_and_pays_by_balance_when_user_balance_is_enough(): void
     {
         $suffix = bin2hex(random_bytes(4));
@@ -139,6 +140,7 @@ class AutoRenewServiceTest extends TestCase
     }
 
     #[Test]
+
     public function it_skips_auto_renew_order_creation_when_balance_is_insufficient(): void
     {
         $suffix = bin2hex(random_bytes(4));
@@ -217,6 +219,7 @@ class AutoRenewServiceTest extends TestCase
         $this->assertSame(0, $summary['recovered']);
     }
     #[Test]
+
     public function it_blocks_disabled_users_before_preview_order_or_payment(): void
     {
         $suffix = bin2hex(random_bytes(4));
