@@ -64,10 +64,6 @@ class PluginProviderRegistry
 
             try {
                 $manifest = $this->manifestFromDescriptor($descriptor);
-                if (! $manifest instanceof PluginManifest) {
-                    continue;
-                }
-
                 $this->activate($manifest);
             } catch (\Throwable $exception) {
                 Log::error('[plugins] provider boot failed', [
