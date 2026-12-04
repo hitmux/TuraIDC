@@ -135,7 +135,8 @@ class AutoRenewDeduplicationTest extends TestCase
             new ProviderResolver(new ProviderRegistry([]), $bindingResolver),
             $couponService,
             $this->createMock(OperationLogService::class),
-            new class extends SettingService {
+            new class extends SettingService
+            {
                 public function getAutomationConfig(): array
                 {
                     return array_merge(parent::defaultAutomationConfig(), [
@@ -406,7 +407,9 @@ class AutoRenewDeduplicationTest extends TestCase
 
 final class FakeRenewDedupBindingResolver extends PluginBindingResolver
 {
-    public function __construct(private readonly Supplier $supplier) {}
+    public function __construct(private readonly Supplier $supplier)
+    {
+    }
 
     public function providerKeyForService(Service $service): ?string
     {
