@@ -31,7 +31,7 @@ const LOCALE_LABELS: Record<SupportedLocale, string> = {
 };
 
 // 默认仅静态引入简体中文，其余 Element Plus 语言包按需动态 import。
-const elementLocaleLoaders: Record<SupportedLocale, () => Promise<unknown>> = {
+const elementLocaleMap: Record<SupportedLocale, () => Promise<unknown>> = {
   zh_CN: async () => elementZhCn,
   zh_TW: () => import("element-plus/es/locale/lang/zh-tw").then((m) => m.default),
   zh_HK: () => import("element-plus/es/locale/lang/zh-hk").then((m) => m.default),
@@ -104,7 +104,7 @@ export async function loadLocaleMessages(target: SupportedLocale): Promise<void>
   }
 
   const loader = langModules[`./lang/${target}.json`];
-  const uiLoader = elementLocaleLoaders[target];
+  const uiLoader = elementLocaleMap[target];
   if (!loader || !uiLoader) {
     return;
   }
