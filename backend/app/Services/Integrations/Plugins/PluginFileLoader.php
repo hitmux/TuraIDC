@@ -113,7 +113,7 @@ class PluginFileLoader
      */
     private function collectPhpFilesIn(string $path): array
     {
-        if (! is_dir($path)) {
+        if (!is_dir($path)) {
             return [];
         }
 
@@ -156,7 +156,7 @@ class PluginFileLoader
     {
         $source = file_get_contents($file);
 
-        if (! is_string($source) || $source === '') {
+        if (!is_string($source) || $source === '') {
             return false;
         }
 
@@ -188,7 +188,7 @@ class PluginFileLoader
     private function cachedFilesAreCurrent(array $files, array $mtimes): bool
     {
         foreach ($files as $index => $file) {
-            if (! is_string($file) || ! is_file($file)) {
+            if (!is_string($file) || !is_file($file)) {
                 return false;
             }
             if ((int) ($mtimes[$index] ?? -1) !== (int) (@filemtime($file) ?: 0)) {
