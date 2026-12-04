@@ -217,6 +217,7 @@ class AutoRenewServiceTest extends TestCase
         $this->assertSame(1, $summary['pending']);
         $this->assertSame(0, $summary['recovered']);
     }
+
     #[Test]
     public function it_blocks_disabled_users_before_preview_order_or_payment(): void
     {
