@@ -62,7 +62,7 @@
       "@php vendor/bin/pint"
     ],
     "format:check": [
-      "@php vendor/bin/pint"
+      "@php vendor/bin/pint --test"
     ],
     "analyse": [
       "@php vendor/bin/phpstan analyse --memory-limit=1G"
