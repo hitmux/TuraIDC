@@ -33,7 +33,6 @@ use Tests\TestCase;
 
 class AutoRenewDeduplicationTest extends TestCase
 {
-
     private function mirrorUserToIdc(User $user, string $suffix): void
     {
         $payload = [
