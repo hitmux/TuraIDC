@@ -94,7 +94,7 @@ jobs:
 
       - name: Dump Pint diff (diagnostic)
         if: always()
-        run: git diff -- backend/tests/Feature/AutoRenewDeduplicationTest.php
+        run: git diff -- tests/Feature/AutoRenewDeduplicationTest.php
 
       - name: Static analysis (PHPStan)
         run: composer analyse
