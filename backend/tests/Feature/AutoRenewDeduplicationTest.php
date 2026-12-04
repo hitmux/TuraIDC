@@ -6,9 +6,9 @@ namespace Tests\Feature;
 
 use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
-use App\Exceptions\BusinessException;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Models\AccountTransaction;
 use App\Models\Invoice;
 use App\Models\Order;
@@ -135,7 +135,8 @@ class AutoRenewDeduplicationTest extends TestCase
             new ProviderResolver(new ProviderRegistry([]), $bindingResolver),
             $couponService,
             $this->createMock(OperationLogService::class),
-            new class extends SettingService {
+            new class extends SettingService
+            {
                 public function getAutomationConfig(): array
                 {
                     return array_merge(parent::defaultAutomationConfig(), [
@@ -406,9 +407,7 @@ class AutoRenewDeduplicationTest extends TestCase
 
 final class FakeRenewDedupBindingResolver extends PluginBindingResolver
 {
-    public function __construct(private readonly Supplier $supplier)
-    {
-    }
+    public function __construct(private readonly Supplier $supplier) {}
 
     public function providerKeyForService(Service $service): ?string
     {
