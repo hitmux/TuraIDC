@@ -405,8 +405,7 @@ class AutoRenewDeduplicationTest extends TestCase
     }
 }
 
-final class FakeRenewDedupBindingResolver extends PluginBindingResolver
-{
+final class FakeRenewDedupBindingResolver extends PluginBindingResolver {
     public function __construct(private readonly Supplier $supplier)
     {
     }
