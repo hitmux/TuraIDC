@@ -57,7 +57,7 @@ class IntegrationPluginService
         $scannedManifests = $this->scanner->scan($domain);
         $manifests = array_values(array_filter(
             $scannedManifests,
-            fn (PluginManifest $manifest): bool => !$this->isDemoManifest($manifest),
+            fn (PluginManifest $manifest): bool => ! $this->isDemoManifest($manifest),
         ));
         $installedMap = $this->installedPluginMap($domain);
         $enabledPluginMap = $this->enabledPluginMap($domain);
@@ -92,7 +92,7 @@ class IntegrationPluginService
 
         // 将已安装但文件目录已丢失的插件追加到列表末尾，带 manifest_missing 标志
         foreach ($installedMap as $key => $plugin) {
-            if (!isset($scannedKeys[$key])) {
+            if (! isset($scannedKeys[$key])) {
                 $items[] = $this->missingManifestPayload(
                     $plugin,
                     $enabledPluginMap[(string) $plugin->domain] ?? null,
@@ -122,7 +122,7 @@ class IntegrationPluginService
     {
         $currentPlugin = $plugin->fresh('config') ?? $plugin;
         $manifest = $this->scanner->find((string) $currentPlugin->domain, (string) $currentPlugin->slug);
-        if (!$manifest instanceof PluginManifest) {
+        if (! $manifest instanceof PluginManifest) {
             $payload = $this->missingManifestPayload($currentPlugin);
             $displayConfig = $this->configRepository->displayConfig($currentPlugin);
             $payload['config'] = $displayConfig['config'];
@@ -179,7 +179,7 @@ class IntegrationPluginService
      */
     public function uninstall(IntegrationPlugin $plugin, bool $force = false): array
     {
-        if (!$force) {
+        if (! $force) {
             $this->assertUninstallable($plugin);
         }
 
@@ -214,7 +214,7 @@ class IntegrationPluginService
      */
     public function detectMissingManifests(): array
     {
-        if (!DatabaseSchema::hasTable('integration_plugins')) {
+        if (! DatabaseSchema::hasTable('integration_plugins')) {
             return [];
         }
 
@@ -222,7 +222,7 @@ class IntegrationPluginService
 
         IntegrationPlugin::query()->get()->each(function (IntegrationPlugin $plugin) use (&$missing): void {
             $manifest = $this->scanner->find((string) $plugin->domain, (string) $plugin->slug);
-            if (!$manifest instanceof PluginManifest) {
+            if (! $manifest instanceof PluginManifest) {
                 $missing["{$plugin->domain}/{$plugin->slug}"] = true;
             }
         });
@@ -232,7 +232,7 @@ class IntegrationPluginService
 
     public function healthCheck(IntegrationPlugin $plugin): array
     {
-        if (!DatabaseSchema::hasTable('integration_plugins')) {
+        if (! DatabaseSchema::hasTable('integration_plugins')) {
             throw new BusinessException('插件系统尚未初始化', 42200);
         }
 
@@ -440,7 +440,7 @@ class IntegrationPluginService
     {
         $this->assertTestDomain($plugin, PluginDomain::CAPTCHA, '人机验证');
 
-        if (!$this->geeTestService->isEnabled()) {
+        if (! $this->geeTestService->isEnabled()) {
             return [
                 'success' => false,
                 'action' => 'captcha.test',
@@ -451,7 +451,7 @@ class IntegrationPluginService
 
         $result = $this->geeTestService->verify($payload);
         $ok = (bool) ($result['ok'] ?? false);
-        if (!$ok) {
+        if (! $ok) {
             return [
                 'success' => false,
                 'action' => 'captcha.test',
@@ -502,7 +502,7 @@ class IntegrationPluginService
         );
 
         $resolved = $result['data']['resolved'] ?? null;
-        if (!$result['success'] || !is_object($resolved)) {
+        if (! $result['success'] || ! is_object($resolved)) {
             return [
                 'success' => false,
                 'action' => 'upstream.test',
@@ -524,7 +524,7 @@ class IntegrationPluginService
      */
     private function assertTestDomain(IntegrationPlugin $plugin, string $expectedDomain, string $label): void
     {
-        if (!DatabaseSchema::hasTable('integration_plugins')) {
+        if (! DatabaseSchema::hasTable('integration_plugins')) {
             throw new BusinessException('插件系统尚未初始化', 42200);
         }
 
@@ -532,7 +532,7 @@ class IntegrationPluginService
             throw new BusinessException("该测试类型仅适用于{$label}插件", 42200);
         }
 
-        if (!$plugin->isEnabled()) {
+        if (! $plugin->isEnabled()) {
             throw new BusinessException('插件未启用，无法执行测试', 42200);
         }
     }
@@ -547,7 +547,7 @@ class IntegrationPluginService
      */
     private function installedPluginMap(?string $domain = null): array
     {
-        if (!DatabaseSchema::hasTable('integration_plugins')) {
+        if (! DatabaseSchema::hasTable('integration_plugins')) {
             return [];
         }
 
@@ -563,7 +563,7 @@ class IntegrationPluginService
      */
     private function enabledPluginMap(?string $domain = null): array
     {
-        if (!DatabaseSchema::hasTable('integration_plugins')) {
+        if (! DatabaseSchema::hasTable('integration_plugins')) {
             return [];
         }
 
@@ -601,7 +601,7 @@ class IntegrationPluginService
             'base_path' => $manifest->basePath,
             'is_installed' => $plugin instanceof IntegrationPlugin,
             'is_enabled' => $plugin?->isEnabled() ?? false,
-            'can_enable' => $plugin instanceof IntegrationPlugin && !$plugin->isEnabled() && $enableDisabledReason === null,
+            'can_enable' => $plugin instanceof IntegrationPlugin && ! $plugin->isEnabled() && $enableDisabledReason === null,
             'enable_disabled_reason' => $enableDisabledReason,
             'status' => (int) ($plugin?->status ?? IntegrationPlugin::STATUS_DISABLED),
             'installed_at' => $plugin?->installed_at?->format('Y-m-d H:i:s'),
@@ -641,7 +641,7 @@ class IntegrationPluginService
             'base_path' => null,
             'is_installed' => true,
             'is_enabled' => $plugin->isEnabled(),
-            'can_enable' => !$plugin->isEnabled() && $enableDisabledReason === null,
+            'can_enable' => ! $plugin->isEnabled() && $enableDisabledReason === null,
             'enable_disabled_reason' => $enableDisabledReason,
             'status' => (int) ($plugin->status ?? IntegrationPlugin::STATUS_DISABLED),
             'installed_at' => $plugin->installed_at?->format('Y-m-d H:i:s'),
@@ -667,15 +667,15 @@ class IntegrationPluginService
 
     private function enableDisabledReason(string $domain, ?IntegrationPlugin $plugin, ?IntegrationPlugin $enabledPlugin): ?string
     {
-        if (!$plugin instanceof IntegrationPlugin || $plugin->isEnabled()) {
+        if (! $plugin instanceof IntegrationPlugin || $plugin->isEnabled()) {
             return null;
         }
 
-        if (!PluginDomain::requiresSingleEnabledPlugin($domain)) {
+        if (! PluginDomain::requiresSingleEnabledPlugin($domain)) {
             return null;
         }
 
-        if (!$enabledPlugin instanceof IntegrationPlugin || (int) $enabledPlugin->id === (int) $plugin->id) {
+        if (! $enabledPlugin instanceof IntegrationPlugin || (int) $enabledPlugin->id === (int) $plugin->id) {
             return null;
         }
 
@@ -780,7 +780,7 @@ class IntegrationPluginService
 
     private function deletePluginRows(string $table, int $pluginId): void
     {
-        if (!Schema::hasTable($table) || !Schema::hasColumn($table, 'plugin_id')) {
+        if (! Schema::hasTable($table) || ! Schema::hasColumn($table, 'plugin_id')) {
             return;
         }
 
@@ -799,7 +799,7 @@ class IntegrationPluginService
         }
 
         $logsByPluginId = array_fill_keys($pluginIds, null);
-        if (!Schema::hasTable('integration_plugin_runtime_logs')) {
+        if (! Schema::hasTable('integration_plugin_runtime_logs')) {
             return $logsByPluginId;
         }
 
@@ -860,7 +860,7 @@ class IntegrationPluginService
     private function latestRuntimeLog(?IntegrationPlugin $plugin): ?array
     {
         $pluginId = (int) ($plugin?->id ?? 0);
-        if ($pluginId <= 0 || !Schema::hasTable('integration_plugin_runtime_logs')) {
+        if ($pluginId <= 0 || ! Schema::hasTable('integration_plugin_runtime_logs')) {
             return null;
         }
 
