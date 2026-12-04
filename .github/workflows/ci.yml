@@ -92,6 +92,10 @@ jobs:
       - name: Check code style (Pint)
         run: composer format:check
 
+      - name: Dump Pint diff (diagnostic)
+        if: always()
+        run: git diff -- app/Services/Integrations/Plugins/IntegrationPluginService.php app/Services/Integrations/Plugins/PluginFileLoader.php app/Services/Integrations/Plugins/PluginRuntimeRegistry.php routes/console.php tests/Feature/PaidOrderBusinessFlowDispatcherTest.php
+
       - name: Static analysis (PHPStan)
         run: composer analyse
 
