@@ -114,8 +114,8 @@ class ClientFinanceQueryService
 
         return [
             'cash_balance' => number_format((float) ($user->balance ?? 0), 2, '.', ''),
-            'renew_needed_7_days' => (string) ($cached['renew_needed_7_days'] ?? '0.00'),
-            'renew_needed_count' => (int) ($cached['renew_needed_count'] ?? 0),
+            'renew_needed_7_days' => (string) ($cached['renew_needed_7_days']),
+            'renew_needed_count' => (int) ($cached['renew_needed_count']),
             'window_days' => self::RECHARGE_RENEW_WINDOW_DAYS,
             'currency' => 'CNY',
         ];
