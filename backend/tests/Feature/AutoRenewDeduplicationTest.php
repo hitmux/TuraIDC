@@ -378,6 +378,7 @@ class AutoRenewDeduplicationTest extends TestCase
         $this->assertSame((int) InvoiceStatus::REFUNDED, (int) $olderInvoice->fresh()->status);
         $this->assertSame((int) OrderStatus::REFUNDED, (int) $olderOrder->fresh()->status);
     }
+
     #[Test]
     public function create_renew_order_rejects_a_disabled_user_before_creating_invoice_or_order(): void
     {
