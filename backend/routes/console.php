@@ -36,17 +36,22 @@ $heartbeat = Schedule::command('scheduler:heartbeat')
     ->everyMinute()
     ->name('scheduler-heartbeat');
 
+if (! (bool) env('TURAIDC_EXTERNAL_LIVENESS_LOOP', false)) {
+    Schedule::command('scheduler:liveness')
+        ->everyMinute()
+        ->name('scheduler-liveness');
+}
+
 // 队列消费与心跳解耦：queue:drain 在后台子进程中运行，长任务不会阻塞
 // schedule:run 与心跳派发；drain 锁保证同一队列不并发消费。
-Schedule::command('queue:drain')
-    ->everyMinute()
-    ->name('queue-drain')
-    ->runInBackground();
-
-// 存活探针与心跳解耦：即使心跳命令抛异常，探针仍能发现并告警。
-Schedule::command('scheduler:liveness')
-    ->everyMinute()
-    ->name('scheduler-liveness');
+// 常驻队列 Worker 模式（TURAIDC_EXTERNAL_QUEUE_WORKER=true）下跳过每分钟 queue:drain，
+// 避免与常驻 worker 重复消费或空转派生子进程。
+if (! (bool) config('queue.external_worker', false)) {
+    Schedule::command('queue:drain')
+        ->everyMinute()
+        ->name('queue-drain')
+        ->runInBackground();
+}
 
 // 上游上传文件防滥用：删除超过保留期（默认 5 分钟）且未被工单回复引用的上传文件。
 // 上传即占用磁盘，需高频清理；withoutOverlapping 防止并发重复扫描。

@@ -13,6 +13,7 @@ import {
   isRetryableNetworkError,
   resolveSafeRetryLimit,
   resolveSafeRetryDelay,
+  attachSafeRequestDedupe,
 } from '../runtime/http/core.ts'
 
 // 1. isSafeRequest
@@ -58,6 +59,11 @@ assert.equal(serializeKeyPart({ a: 1, b: 2 }), '{a:1,b:2}', '对象应按键排�
   const key1 = buildSafeRequestKey({ method: 'get', baseURL: '/api', url: '/users', params: { page: 1 } })
   const key2 = buildSafeRequestKey({ method: 'get', baseURL: '/api', url: '/users', params: { page: 1 } })
   assert.equal(key1, key2, '相同请求应生成相同 key')
+}
+{
+  const key1 = buildSafeRequestKey({ method: 'get', url: '/users', __safeRequestScope: 'session-a' })
+  const key2 = buildSafeRequestKey({ method: 'get', url: '/users', __safeRequestScope: 'session-b' })
+  assert.notEqual(key1, key2, '不同会话不应共享安全请求去重结果')
 }
 {
   const key1 = buildSafeRequestKey({ method: 'get', url: '/users', params: { page: 1 } })
@@ -121,6 +127,32 @@ assert.equal(typeof resolveSafeRetryLimit(), 'number', '默认值应为数字')
 {
   const delay = resolveSafeRetryDelay({ response: { headers: { 'retry-after': '5' } } }, 1)
   assert.ok(delay > 0 && delay <= 5000, 'retry-after 头应限制延迟上限')
+}
+
+// 15. buildSafeRequestKey 忽略非请求语义字段
+{
+  const key1 = buildSafeRequestKey({ method: 'get', url: '/users', params: { page: 1 }, timeout: 5000, silentError: false })
+  const key2 = buildSafeRequestKey({ method: 'get', url: '/users', params: { page: 1 }, timeout: 30000, silentError: true })
+  assert.equal(key1, key2, '不同 timeout 与 silentError 应生成相同 key')
+}
+
+// 16. 重复 attach 去重适配器时仍调用原始 adapter
+{
+  let rawAdapterCalls = 0
+  const rawAdapter = async (cfg) => {
+    rawAdapterCalls += 1
+    return { status: 200, data: { ok: true }, headers: {}, config: cfg }
+  }
+  const config = { method: 'get', url: '/retry-dedupe-check', __safeRequestKey: 'dedupe-test', adapter: rawAdapter }
+  attachSafeRequestDedupe(config, rawAdapter)
+  const firstWrapped = config.adapter
+  attachSafeRequestDedupe(config, rawAdapter)
+  assert.equal(config.__rawAdapter, rawAdapter, '应缓存原始 adapter')
+  assert.notEqual(config.adapter, rawAdapter, 'config.adapter 应为去重包装函数')
+  assert.notEqual(config.__rawAdapter, firstWrapped, '不得把旧包装函数当成原始 adapter')
+  const response = await config.adapter(config)
+  assert.equal(response.status, 200)
+  assert.equal(rawAdapterCalls, 1)
 }
 
 console.log('http core tests passed')

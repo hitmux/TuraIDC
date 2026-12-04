@@ -26,9 +26,9 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Events\MigrationsEnded;
 use Illuminate\Http\Request;
 use Illuminate\Queue\Events\JobTimedOut;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Sanctum\PersonalAccessToken;
 use Laravel\Sanctum\Sanctum;
@@ -202,14 +202,31 @@ class AppServiceProvider extends ServiceProvider
      */
     private function loadSiteNameFromSettings(): void
     {
+        $cached = null;
         try {
-            if (! Schema::hasTable('settings')) {
+            $cached = Cache::get(Setting::SITE_NAME_CACHE_KEY);
+        } catch (Throwable) {
+            $cached = null;
+        }
+
+        if (is_string($cached)) {
+            $siteName = trim($cached);
+        } else {
+            try {
+                if (! DatabaseSchema::hasTable('settings')) {
+                    return;
+                }
+
+                $siteName = trim((string) Setting::getValue('basic', 'site_name', ''));
+            } catch (Throwable) {
                 return;
             }
 
-            $siteName = trim((string) Setting::getValue('basic', 'site_name', ''));
-        } catch (Throwable) {
-            return;
+            try {
+                Cache::put(Setting::SITE_NAME_CACHE_KEY, $siteName, now()->addSeconds(600));
+            } catch (Throwable) {
+                // Redis 暂不可用时仅跳过缓存回填，不影响已查库拿到的站点名生效。
+            }
         }
 
         if ($siteName === '') {

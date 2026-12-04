@@ -788,6 +788,14 @@ export interface RechargeGatewayOptionsPayload {
   [key: string]: unknown;
 }
 
+export interface RechargeSummaryPayload {
+  cash_balance?: number;
+  renew_needed_7_days?: number;
+  renew_needed_count?: number;
+  window_days?: number;
+  currency?: string;
+}
+
 export interface RechargeStatusPayload {
   paid?: boolean;
   trade_no?: string;

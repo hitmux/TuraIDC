@@ -50,6 +50,7 @@ class ApiOperationLogMiddlewareTest extends TestCase
         $request->server->set('REMOTE_ADDR', '127.0.0.1');
 
         $response = $middleware->handle($request, static fn () => new JsonResponse(['code' => 50000], 500));
+        $middleware->terminate($request, $response);
 
         $this->assertSame(500, $response->getStatusCode());
         $this->assertSame('trace-get-001', $response->headers->get('X-Request-Id'));
@@ -89,12 +90,19 @@ class ApiOperationLogMiddlewareTest extends TestCase
         ]);
         $request->server->set('REMOTE_ADDR', '127.0.0.1');
 
-        $this->expectException(BusinessException::class);
-        $this->expectExceptionMessage('鐧诲綍澶辫触');
+        $caught = null;
+        try {
+            $middleware->handle($request, static function () {
+                throw new BusinessException('鐧诲綍澶辫触', 42200, 422);
+            });
+        } catch (BusinessException $exception) {
+            $caught = $exception;
+        }
 
-        $middleware->handle($request, static function () {
-            throw new BusinessException('鐧诲綍澶辫触', 42200, 422);
-        });
+        $this->assertInstanceOf(BusinessException::class, $caught);
+        $this->assertSame('鐧诲綍澶辫触', $caught->getMessage());
+
+        $middleware->terminate($request, new JsonResponse(['code' => 42200], 422));
     }
 
     public function test_it_skips_successful_polling_api_requests(): void
@@ -113,6 +121,7 @@ class ApiOperationLogMiddlewareTest extends TestCase
             $request = Request::create($uri, 'GET');
 
             $response = $middleware->handle($request, static fn () => new JsonResponse(['code' => 0], 200));
+            $middleware->terminate($request, $response);
 
             $this->assertSame(200, $response->getStatusCode());
         }
@@ -142,6 +151,7 @@ class ApiOperationLogMiddlewareTest extends TestCase
         $request->server->set('REMOTE_ADDR', '127.0.0.1');
 
         $response = $middleware->handle($request, static fn () => new JsonResponse(['code' => 40300], 403));
+        $middleware->terminate($request, $response);
 
         $this->assertSame(403, $response->getStatusCode());
     }

@@ -110,6 +110,7 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::get('/ledger', [LedgerController::class, 'index']);
     Route::get('/finance/ledger', [FinanceLedgerController::class, 'index']);
     Route::get('/finance/ledger/summary', [FinanceLedgerController::class, 'summary']);
+    Route::get('/finance/recharge-summary', [FinanceController::class, 'rechargeSummary']);
     Route::get('/finance/ledger/{id}', [FinanceLedgerController::class, 'show']);
 
     Route::get('/coupons', [CouponController::class, 'index']);

@@ -9,6 +9,7 @@ use Closure;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
@@ -24,6 +25,7 @@ class QueueDrainServiceTest extends TestCase
         app('cache')->setDefaultDriver('array');
         app('cache')->forgetDriver('array');
         $this->ensureJobsTable();
+        $seededIds = $this->seedQueuedJobs(['provision', 'default', 'automation']);
 
         $automationLock = Cache::lock('scheduler:queue-drain:automation', 60);
         $this->assertTrue($automationLock->get());
@@ -58,6 +60,7 @@ class QueueDrainServiceTest extends TestCase
             $summary = $service->drainOnceIfDatabaseQueue();
         } finally {
             $automationLock->release();
+            $this->cleanupSeededJobs($seededIds);
         }
 
         $this->assertSame('partially_drained', $summary['status']);
@@ -126,6 +129,7 @@ class QueueDrainServiceTest extends TestCase
         config()->set('queue.default', 'database');
         config()->set('cache.default', 'array');
         $this->ensureJobsTable();
+        $seededIds = $this->seedQueuedJobs(['provision', 'default', 'automation']);
 
         $provisionLock = new RecordingQueueDrainLock;
         $businessLock = new RecordingQueueDrainLock;
@@ -167,7 +171,11 @@ class QueueDrainServiceTest extends TestCase
             }
         };
 
-        $summary = $service->drainOnceIfDatabaseQueue();
+        try {
+            $summary = $service->drainOnceIfDatabaseQueue();
+        } finally {
+            $this->cleanupSeededJobs($seededIds);
+        }
 
         $this->assertSame('partially_drained', $summary['status']);
         $this->assertSame(['automation'], $summary['busy_workers']);
@@ -225,6 +233,71 @@ class QueueDrainServiceTest extends TestCase
         $this->assertSame(1, $businessLock->releaseCount);
         $this->assertSame(1, $automationLock->releaseCount);
         $this->assertSame([], $locks);
+    }
+
+    public function test_empty_queues_skip_draining_without_spawning_worker_processes(): void
+    {
+        config()->set('queue.default', 'database');
+        config()->set('cache.default', 'array');
+        $this->ensureJobsTable();
+        DB::table('jobs')->delete();
+
+        $service = new class extends QueueDrainService
+        {
+            /** @var list<string> */
+            public array $spawnedQueues = [];
+
+            protected function shouldSkipQueueDrain(): bool
+            {
+                return false;
+            }
+
+            protected function buildWorkerProcess(string $queues): Process
+            {
+                $this->spawnedQueues[] = $queues;
+
+                return new Process([PHP_BINARY, '-r', 'fwrite(STDOUT, "unexpected");'], base_path());
+            }
+        };
+
+        $summary = $service->drainOnceIfDatabaseQueue();
+
+        $this->assertSame('skipped', $summary['status']);
+        $this->assertSame('queues_empty', $summary['reason']);
+        $this->assertSame([], $service->spawnedQueues);
+    }
+
+    /**
+     * @param  list<string>  $queues
+     * @return list<int>
+     */
+    private function seedQueuedJobs(array $queues): array
+    {
+        $now = time();
+        $ids = [];
+
+        foreach ($queues as $queue) {
+            $ids[] = (int) DB::table('jobs')->insertGetId([
+                'queue' => $queue,
+                'payload' => '{"displayName":"TestJob"}',
+                'attempts' => 0,
+                'reserved_at' => null,
+                'available_at' => $now,
+                'created_at' => $now,
+            ]);
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param  list<int>  $ids
+     */
+    private function cleanupSeededJobs(array $ids): void
+    {
+        if ($ids !== []) {
+            DB::table('jobs')->whereIn('id', $ids)->delete();
+        }
     }
 
     private function ensureJobsTable(): void

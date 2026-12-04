@@ -4,19 +4,14 @@ import { createApp } from 'vue';
 import App from './App.vue';
 import router from './router';
 import { getSettingStore, store } from './store';
-import i18n from './locales';
+import i18n, { initialLocale, loadLocaleMessages } from './locales';
 import { initClientRuntimeConnectionHints } from './app/runtime/network';
 import { initClientSessionActivityTracking } from './app/runtime/session';
 
 // TDesign 组件按需引入（见 vite.config.ts 的 unplugin-vue-components + TDesignResolver），
-// 不再全量 app.use(TDesign)。以下两类样式无法被模板自动引入，需显式加载：
-// 1) 函数式插件（MessagePlugin / DialogPlugin）渲染的弹层样式；
-import 'tdesign-vue-next/es/message/style/index.css';
-import 'tdesign-vue-next/es/dialog/style/index.css';
-import 'tdesign-vue-next/es/popup/style/index.css';
-import 'tdesign-vue-next/es/loading/style/index.css';
+// 不再全量 app.use(TDesign)。
 // 引入全量 TDesign 组件样式：TDesignResolver (esm) 不自动注入 CSS，
-// 布局/菜单/按钮/头像等组件需显式加载样式。
+// 布局/菜单/按钮/头像以及 MessagePlugin / DialogPlugin 等函数式弹层统一由全量样式覆盖。
 import 'tdesign-vue-next/es/style/index.css';
 import '@/style/index.less';
 import './permission';
@@ -40,4 +35,9 @@ if (settingStore.brandTheme) {
   settingStore.changeBrandTheme(settingStore.brandTheme as string);
 }
 
-app.mount('#app');
+async function mountApp() {
+  await loadLocaleMessages(initialLocale).catch((): void => undefined);
+  app.mount('#app');
+}
+
+void mountApp();

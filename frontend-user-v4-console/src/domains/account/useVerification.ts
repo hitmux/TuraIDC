@@ -1,3 +1,4 @@
+import { createVisibilityAwarePoller } from '@turaidc/shared/runtime';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -80,7 +81,12 @@ export function useVerification() {
     idCard: '',
   });
 
-  let pollingTimer: number | null = null;
+  const poller = createVisibilityAwarePoller({
+    intervalMs: 3000,
+    task: () => {
+      void checkVerificationStatus(true);
+    },
+  });
   let expiryTimer: number | null = null;
   const closingSession = ref(false);
 
@@ -228,10 +234,7 @@ export function useVerification() {
   }
 
   function stopPolling() {
-    if (pollingTimer !== null) {
-      window.clearInterval(pollingTimer);
-      pollingTimer = null;
-    }
+    poller.stop();
   }
 
   function stopExpiryCountdown() {
@@ -281,9 +284,7 @@ export function useVerification() {
     stopPolling();
     // 回跳/查询场景可能没有二维码 URL，只要会话存在且对话框打开即持续轮询结果。
     if (!showVerificationDialog.value || !certifyId.value || isVerificationQrExpired.value) return;
-    pollingTimer = window.setInterval(() => {
-      void checkVerificationStatus(true);
-    }, 3000);
+    poller.start(3000);
   }
 
   async function checkVerificationStatus(silent = false) {

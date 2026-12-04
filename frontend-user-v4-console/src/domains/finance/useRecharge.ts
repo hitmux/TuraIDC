@@ -1,3 +1,4 @@
+import { createVisibilityAwarePoller } from '@turaidc/shared/runtime';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -18,6 +19,25 @@ import { epayTerminalPaymentMessage } from './paymentStatus';
 
 const ACTIVE_SERVICE_STATUS = 1;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const RECHARGE_SUMMARY_CACHE_TTL_MS = 60 * 1000;
+
+interface RechargeSummaryCacheEntry {
+  userKey: string;
+  cashBalance: string;
+  renewNeeded7Days: string;
+  fetchedAt: number;
+}
+
+let rechargeSummaryCache: RechargeSummaryCacheEntry | null = null;
+
+export function clearRechargeSummaryCache() {
+  rechargeSummaryCache = null;
+}
+
+function isHttpNotFoundError(error: unknown): boolean {
+  const status = Number((error as { response?: { status?: unknown } } | null)?.response?.status || 0);
+  return status === 404;
+}
 
 export const RECHARGE_PRESET_AMOUNTS = [20, 50, 100, 200, 500];
 
@@ -101,7 +121,14 @@ export function useRecharge() {
     renewNeeded7Days: '0.00',
   });
 
-  let pollingTimer: number | null = null;
+  const poller = createVisibilityAwarePoller({
+    intervalMs: 2000,
+    immediate: true,
+    task: () => {
+      if (!paymentPayload.value?.payment_no || !paymentPayload.value?.poll_token || polling.value) return;
+      void pollRechargeStatus({ silentPending: true });
+    },
+  });
 
   // 并发守卫：支付单槽位会被「生成订单 / 轮询状态」重复写入，而改金额、换支付方式
   // 又会清空它。不失效在途请求的话，清空之后晚返回的「已支付」轮询会把旧支付单
@@ -178,10 +205,7 @@ export function useRecharge() {
   }
 
   function clearPollingTimer() {
-    if (pollingTimer !== null) {
-      window.clearInterval(pollingTimer);
-      pollingTimer = null;
-    }
+    poller.stop();
   }
 
   function clearPaymentPayload() {
@@ -258,6 +282,7 @@ export function useRecharge() {
           paid: true,
         };
         clearPollingTimer();
+        clearRechargeSummaryCache();
         await refreshClientInfo();
         rechargeSummary.cashBalance = formatMoney(
           payload.cash_balance ?? userStore.info?.cash_balance ?? rechargeSummary.cashBalance,
@@ -286,11 +311,7 @@ export function useRecharge() {
     clearPollingTimer();
     if (!paymentPayload.value?.payment_no || !paymentPayload.value?.poll_token) return;
 
-    void pollRechargeStatus({ silentPending: true });
-    pollingTimer = window.setInterval(() => {
-      if (!paymentPayload.value?.payment_no || polling.value) return;
-      void pollRechargeStatus({ silentPending: true });
-    }, interval);
+    poller.start(interval);
   }
 
   async function refreshClientInfo() {
@@ -326,48 +347,97 @@ export function useRecharge() {
     return totalAmount;
   }
 
-  async function loadRechargeSummary() {
+  function resolveSummaryCacheUserKey() {
+    return String(userStore.info?.id || userStore.info?.email || userStore.info?.name || '');
+  }
+
+  async function loadRechargeSummaryFallback(): Promise<{ cashBalance: string; renewNeeded7Days: string }> {
+    const collectedServices: ServiceInstance[] = [];
+    let page = 1;
+    let total = 0;
+    let pageSize = 50;
+
+    do {
+      const response = await clientApi.services({
+        page,
+        page_size: pageSize,
+        status_scope: 'active_pending',
+      });
+
+      const payload = response.data || { list: [], total: 0 };
+      const list = Array.isArray(payload.list) ? payload.list : [];
+      total = Number(payload.total || 0);
+      pageSize = Number(payload.page_size || pageSize || 50);
+      collectedServices.push(...list);
+      page += 1;
+
+      // 终止保护：本页返回空列表或已达最大页数即退出。
+      // 后端 total 与实际可返回行数不一致时（过滤、软删、权限裁剪都可能造成），
+      // 仅靠 collectedServices.length < total 会永不退出，进充值页即无限刷请求。
+      // 写法对齐 frontend-user-v3-www/src/api/site.js 的同类分页循环。
+      if (!list.length || page > 100) {
+        break;
+      }
+    } while (collectedServices.length < total);
+
+    const now = Date.now();
+    const sevenDaysLater = now + SEVEN_DAYS_MS;
+    const renewNeededServices = collectedServices.filter((service) => {
+      const expiresAt = parseDateTime(service.expires_at);
+      return isRenewableService(service) && expiresAt !== null && expiresAt >= now && expiresAt <= sevenDaysLater;
+    });
+    const renewNeeded7Days = await sumRenewAmounts(renewNeededServices);
+
+    return {
+      cashBalance: formatMoney(userStore.info?.cash_balance || 0),
+      renewNeeded7Days: formatMoney(renewNeeded7Days),
+    };
+  }
+
+  async function loadRechargeSummary(options: { force?: boolean } = {}) {
+    const userKey = resolveSummaryCacheUserKey();
+    if (
+      userKey &&
+      !options.force &&
+      rechargeSummaryCache &&
+      rechargeSummaryCache.userKey === userKey &&
+      Date.now() - rechargeSummaryCache.fetchedAt < RECHARGE_SUMMARY_CACHE_TTL_MS
+    ) {
+      rechargeSummary.cashBalance = rechargeSummaryCache.cashBalance;
+      rechargeSummary.renewNeeded7Days = rechargeSummaryCache.renewNeeded7Days;
+      return;
+    }
+
     summaryLoading.value = true;
 
     try {
-      const collectedServices: ServiceInstance[] = [];
-      let page = 1;
-      let total = 0;
-      let pageSize = 50;
+      let result: { cashBalance: string; renewNeeded7Days: string };
 
-      do {
-        const response = await clientApi.services({
-          page,
-          page_size: pageSize,
-          status_scope: 'active_pending',
-        });
-
-        const payload = response.data || { list: [], total: 0 };
-        const list = Array.isArray(payload.list) ? payload.list : [];
-        total = Number(payload.total || 0);
-        pageSize = Number(payload.page_size || pageSize || 50);
-        collectedServices.push(...list);
-        page += 1;
-
-        // 终止保护：本页返回空列表或已达最大页数即退出。
-        // 后端 total 与实际可返回行数不一致时（过滤、软删、权限裁剪都可能造成），
-        // 仅靠 collectedServices.length < total 会永不退出，进充值页即无限刷请求。
-        // 写法对齐 frontend-user-v3-www/src/api/site.js 的同类分页循环。
-        if (!list.length || page > 100) {
-          break;
+      try {
+        const response = await clientApi.rechargeSummary({ silentError: true });
+        const data = response.data || {};
+        result = {
+          cashBalance: formatMoney(data.cash_balance ?? userStore.info?.cash_balance ?? 0),
+          renewNeeded7Days: formatMoney(data.renew_needed_7_days ?? 0),
+        };
+      } catch (summaryError: unknown) {
+        if (!isHttpNotFoundError(summaryError)) {
+          throw summaryError;
         }
-      } while (collectedServices.length < total);
+        // 兼容旧版后端：聚合接口 404 时自动回退到原有分页 + 续费试算逻辑
+        result = await loadRechargeSummaryFallback();
+      }
 
-      const now = Date.now();
-      const sevenDaysLater = now + SEVEN_DAYS_MS;
-      const renewNeededServices = collectedServices.filter((service) => {
-        const expiresAt = parseDateTime(service.expires_at);
-        return isRenewableService(service) && expiresAt !== null && expiresAt >= now && expiresAt <= sevenDaysLater;
-      });
-      const renewNeeded7Days = await sumRenewAmounts(renewNeededServices);
-
-      rechargeSummary.cashBalance = formatMoney(userStore.info?.cash_balance || 0);
-      rechargeSummary.renewNeeded7Days = formatMoney(renewNeeded7Days);
+      rechargeSummary.cashBalance = result.cashBalance;
+      rechargeSummary.renewNeeded7Days = result.renewNeeded7Days;
+      if (userKey) {
+        rechargeSummaryCache = {
+          userKey,
+          cashBalance: result.cashBalance,
+          renewNeeded7Days: result.renewNeeded7Days,
+          fetchedAt: Date.now(),
+        };
+      }
     } catch (error: unknown) {
       rechargeSummary.cashBalance = formatMoney(userStore.info?.cash_balance || 0);
       MessagePlugin.error(getErrorMessage(error, t('finance.messages.loadRechargeSummaryFailed')));

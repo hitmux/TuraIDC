@@ -109,6 +109,7 @@ const dailyChartRef = ref<HTMLDivElement>();
 let resizeFrame = 0;
 let productChart: echarts.ECharts | null = null;
 let dailyChart: echarts.ECharts | null = null;
+let skipNextActivated = false;
 
 const invoiceColumns: PrimaryTableCol<TableRowData>[] = [
   { colKey: 'invoice_no', title: t('pages.dashboardBase.invoiceNo'), minWidth: 180 },
@@ -153,7 +154,10 @@ function ensureCharts() {
   }
 }
 
+let isActive = true;
+
 function renderCharts() {
+  if (!isActive) return;
   ensureCharts();
 
   productChart?.setOption({
@@ -225,8 +229,6 @@ async function loadDashboard() {
     dashboardStats.value = {};
   } finally {
     loading.value = false;
-    await nextTick();
-    renderCharts();
   }
 }
 
@@ -235,16 +237,23 @@ watch(monthlyRevenue, () => {
 });
 
 onMounted(() => {
+  skipNextActivated = true;
   loadDashboard();
   window.addEventListener('resize', scheduleResizeCharts);
 });
 
 onActivated(() => {
-  // keep-alive 命中时(若后续放开保活)重新拉取并渲染
+  isActive = true;
+  // 首次挂载时 onMounted 已触发 loadDashboard，跳过紧随其后的首次 onActivated 避免双重请求
+  if (skipNextActivated) {
+    skipNextActivated = false;
+    return;
+  }
   loadDashboard();
 });
 
 onDeactivated(() => {
+  isActive = false;
   // 切走时释放 echarts 实例，避免常驻内存
   productChart?.dispose();
   productChart = null;
@@ -253,6 +262,7 @@ onDeactivated(() => {
 });
 
 onBeforeUnmount(() => {
+  isActive = false;
   window.removeEventListener('resize', scheduleResizeCharts);
   if (resizeFrame) {
     window.cancelAnimationFrame(resizeFrame);

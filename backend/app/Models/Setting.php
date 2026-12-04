@@ -18,6 +18,8 @@ class Setting extends Model
 
     private const ENCRYPTED_PREFIX = 'enc:';
 
+    public const SITE_NAME_CACHE_KEY = 'app:site_name:v1';
+
     private const CACHE_TTL_SECONDS = 600;
 
     // 魔方财务搬迁的历史模板里残留的品牌占位（IDC Finance），
@@ -229,6 +231,10 @@ class Setting extends Model
     private static function forgetGroupCache(string $group): void
     {
         Cache::forget(static::groupCacheKey($group));
+
+        if ($group === 'basic') {
+            Cache::forget(self::SITE_NAME_CACHE_KEY);
+        }
     }
 
     private static function groupCacheKey(string $group): string

@@ -1,4 +1,5 @@
 import { getStatusLabel, INVOICE_STATUS_MAP, INVOICE_TYPE_MAP, toSelectOptions } from '@shared/statusConfig';
+import { createVisibilityAwarePoller } from '@turaidc/shared/runtime';
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -420,7 +421,14 @@ export function useInvoiceDetail() {
   const alipayGateway = ref('');
   const appliedDeductionAmount = ref('0.00');
   const alipayAmount = ref('0.00');
-  const pollTimer = ref<number | null>(null);
+  const poller = createVisibilityAwarePoller({
+    intervalMs: 5000,
+    task: () => {
+      if (!polling.value && alipayPollingReady.value) {
+        void pollAlipayStatus(true);
+      }
+    },
+  });
 
   const invoiceId = computed(() => Number(route.params.id || 0));
   const payMethods = computed<InvoicePaymentMethod[]>(() =>
@@ -475,10 +483,7 @@ export function useInvoiceDetail() {
   });
 
   function clearPollingTimer() {
-    if (pollTimer.value !== null) {
-      window.clearInterval(pollTimer.value);
-      pollTimer.value = null;
-    }
+    poller.stop();
   }
 
   function resetPaymentPayload() {
@@ -685,11 +690,7 @@ export function useInvoiceDetail() {
       if (alipayQrCode.value) {
         MessagePlugin.success(t('finance.messages.qrGenerated', { method: selectedPayMethodName.value }));
         clearPollingTimer();
-        pollTimer.value = window.setInterval(() => {
-          if (!polling.value && alipayPollingReady.value) {
-            void pollAlipayStatus(true);
-          }
-        }, 5000);
+        poller.start(5000);
       }
     } catch (error: unknown) {
       // 同上：账户策略拦截时由拦截器的对话框负责反馈

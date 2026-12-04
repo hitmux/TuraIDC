@@ -82,6 +82,8 @@ final class ScheduledTaskValidator
         foreach ([
             (string) config('queue.turaidc_business_queues', ''),
             (string) config('queue.turaidc_schedule_queue', ''),
+            (string) config('queue.turaidc_schedule_fast_queue', ''),
+            (string) config('queue.turaidc_schedule_heavy_queue', ''),
         ] as $configured) {
             foreach (explode(',', $configured) as $queue) {
                 $queue = trim($queue);

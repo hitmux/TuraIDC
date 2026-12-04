@@ -230,6 +230,7 @@ class CoreScheduledTaskProvider implements ScheduledTaskProvider
 
                     return $summary;
                 },
+                queue: (string) config('queue.turaidc_schedule_heavy_queue', 'automation-heavy'),
                 timeout: 3600,
                 lockTtlSeconds: 3660,
             ),
@@ -243,6 +244,7 @@ class CoreScheduledTaskProvider implements ScheduledTaskProvider
                     '--execute' => true,
                     '--json' => true,
                 ]),
+                queue: (string) config('queue.turaidc_schedule_heavy_queue', 'automation-heavy'),
                 timeout: 3600,
                 lockTtlSeconds: 3660,
                 manualTriggerable: false,
@@ -394,6 +396,8 @@ class CoreScheduledTaskProvider implements ScheduledTaskProvider
         int $lockTtlSeconds = 1200,
         bool $manualTriggerable = true,
     ): ScheduledTask {
+        $resolvedQueue = $queue ?? (string) config('queue.turaidc_schedule_fast_queue', 'automation-fast');
+
         return new CallbackScheduledTask(
             key: $key,
             title: $title,
@@ -401,7 +405,7 @@ class CoreScheduledTaskProvider implements ScheduledTaskProvider
             category: $category,
             triggers: $triggers,
             handler: $handler,
-            queue: $queue,
+            queue: $resolvedQueue,
             timeout: $timeout,
             lockTtlSeconds: $lockTtlSeconds,
             manualTriggerable: $manualTriggerable,

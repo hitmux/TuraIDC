@@ -25,6 +25,7 @@
   </div>
 </template>
 <script setup lang="tsx">
+import { Icon as TIcon } from 'tdesign-icons-vue-next';
 import { computed } from 'vue';
 
 import type { LocalizedTitle } from '@/locales';
@@ -54,7 +55,7 @@ const list = computed(() => {
 });
 
 const menuIcon = (item: ListItemType) => {
-  if (typeof item.icon === 'string') return <t-icon name={item.icon} />;
+  if (typeof item.icon === 'string') return <TIcon name={item.icon} />;
   const RenderIcon = item.icon;
   return RenderIcon;
 };

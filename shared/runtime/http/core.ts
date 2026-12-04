@@ -44,8 +44,8 @@ export function buildSafeRequestKey(config: AxiosRequestConfig & Record<string, 
     serializeKeyPart(config.params),
     serializeKeyPart(config.data),
     serializeKeyPart(config.responseType),
-    serializeKeyPart(config.timeout),
-    serializeKeyPart(config.silentError),
+    // 认证 GET 必须按会话隔离；调用方传入稳定的会话标识，不把认证头放进日志或 URL。
+    serializeKeyPart(config.__safeRequestScope),
   ].join('|')
 }
 
@@ -93,8 +93,26 @@ export function isRetryableNetworkError(error: any) {
   return message.includes('timeout') || message.includes('network error') || message.includes('failed to fetch')
 }
 
+function cloneErrorWithConfig(error: any, config: AxiosRequestConfig) {
+  if (!error || typeof error !== 'object') {
+    return error
+  }
+
+  const cloned = Object.create(Object.getPrototypeOf(error))
+  Object.defineProperties(cloned, Object.getOwnPropertyDescriptors(error))
+  Object.defineProperty(cloned, 'config', {
+    value: config,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+  return cloned
+}
+
 export function attachSafeRequestDedupe(config: AxiosRequestConfig & Record<string, any>, defaultsAdapter: AxiosRequestConfig['adapter']) {
-  const adapter = axios.getAdapter(config.adapter || defaultsAdapter)
+  const rawAdapter = config.__rawAdapter || config.adapter || defaultsAdapter
+  config.__rawAdapter = rawAdapter
+  const adapter = axios.getAdapter(rawAdapter)
   const requestKey = config.__safeRequestKey
 
   config.adapter = (innerConfig: InternalAxiosRequestConfig & { __skipSafeDedupe?: boolean }) => {
@@ -103,7 +121,9 @@ export function attachSafeRequestDedupe(config: AxiosRequestConfig & Record<stri
     }
 
     if (pendingSafeRequests.has(requestKey)) {
-      return pendingSafeRequests.get(requestKey) as Promise<any>
+      return (pendingSafeRequests.get(requestKey) as Promise<AxiosResponse>).catch((error) => {
+        throw cloneErrorWithConfig(error, innerConfig)
+      })
     }
 
     const responsePromise = Promise.resolve(adapter(innerConfig))

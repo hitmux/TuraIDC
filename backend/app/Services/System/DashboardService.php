@@ -81,8 +81,10 @@ class DashboardService
             ->first();
 
         $invoiceIncomeStats = $this->salesIncomeInvoices()
-            ->selectRaw('COALESCE(SUM(CASE WHEN status = ? AND paid_at >= ? THEN paid_amount ELSE 0 END), 0) as today_income', [InvoiceStatus::PAID, $today])
-            ->selectRaw('COALESCE(SUM(CASE WHEN status = ? AND paid_at >= ? THEN paid_amount ELSE 0 END), 0) as month_income', [InvoiceStatus::PAID, $month])
+            ->where('status', InvoiceStatus::PAID)
+            ->where('paid_at', '>=', $month)
+            ->selectRaw('COALESCE(SUM(CASE WHEN paid_at >= ? THEN paid_amount ELSE 0 END), 0) as today_income', [$today])
+            ->selectRaw('COALESCE(SUM(paid_amount), 0) as month_income')
             ->first();
 
         return [

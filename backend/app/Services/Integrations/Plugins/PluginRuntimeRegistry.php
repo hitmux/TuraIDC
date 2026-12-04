@@ -23,7 +23,6 @@ use App\Support\SensitiveDataSanitizer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class PluginRuntimeRegistry
@@ -199,11 +198,11 @@ class PluginRuntimeRegistry
         string $traceId,
         ?\Throwable $exception = null,
     ): void {
-        if (! Schema::hasTable('integration_plugin_runtime_logs')) {
+        if ($this->shouldSkipRuntimeLog($action, $response)) {
             return;
         }
 
-        if ($this->shouldSkipRuntimeLog($action, $response)) {
+        if (! DatabaseSchema::hasTable('integration_plugin_runtime_logs')) {
             return;
         }
 

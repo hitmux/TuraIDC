@@ -4,7 +4,7 @@ import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
 import NProgress from 'nprogress';
 import { MessagePlugin } from 'tdesign-vue-next';
 
-import { ensureClientSession, isClientLoggedIn } from '@/app/runtime/session';
+import { ensureClientSession, getClientSessionState, isClientLoggedIn } from '@/app/runtime/session';
 import { useSiteBrandingStore } from '@/app/stores/siteBranding';
 import { t } from '@/locales';
 import router from '@/router';
@@ -13,7 +13,8 @@ import { getPermissionStore, useUserStore } from '@/store';
 const DYNAMIC_IMPORT_RELOAD_KEY = 'client-router-dynamic-import-reload';
 const dynamicImportErrorPattern = /Failed to fetch dynamically imported module|Importing a module script failed/i;
 
-let fetchingUser = false;
+// 共享在途 Promise：并发导航等待同一次 getUserInfo()，避免布尔锁导致的竞态放行。
+let inFlightUserPromise: Promise<unknown> | null = null;
 
 NProgress.configure({ showSpinner: false });
 
@@ -68,20 +69,27 @@ router.beforeEach(async (to, _from, next) => {
     const userStore = useUserStore();
     userStore.syncTokenFromSession();
 
-    if ((!userStore.profileHydrated || !userStore.userInfo.name) && !fetchingUser) {
-      fetchingUser = true;
-      try {
-        await userStore.getUserInfo();
-      } catch {
-        fetchingUser = false;
-        userStore.clearLocalSession();
-        next({
-          path: '/client/login',
-          query: { redirect: to.fullPath },
-        });
-        return;
+    if (!userStore.profileHydrated || !userStore.userInfo.name) {
+      const sessionUser = getClientSessionState()?.user;
+      if (sessionUser && typeof sessionUser === 'object') {
+        userStore.hydrateUserInfo(sessionUser);
+      } else {
+        if (!inFlightUserPromise) {
+          inFlightUserPromise = userStore.getUserInfo().finally(() => {
+            inFlightUserPromise = null;
+          });
+        }
+        try {
+          await inFlightUserPromise;
+        } catch {
+          userStore.clearLocalSession();
+          next({
+            path: '/client/login',
+            query: { redirect: to.fullPath },
+          });
+          return;
+        }
       }
-      fetchingUser = false;
     }
   }
 

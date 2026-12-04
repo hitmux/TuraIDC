@@ -28,6 +28,12 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --default-time-zone=+08:00
+      - --innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-1G}
+      - --innodb-redo-log-capacity=256M
+      - --max-connections=200
+      - --slow-query-log=1
+      - --long-query-time=1
+      - --slow-query-log-file=/var/lib/mysql/slow.log
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?请在 .env 设置 DB_ROOT_PASSWORD}
       MYSQL_DATABASE: ${DB_DATABASE:?请在 .env 设置 DB_DATABASE}
@@ -54,11 +60,11 @@ services:
     restart: unless-stopped
     # 同 mysql：REDIS_HOST 填了远程地址时不拉取不启动本地 redis
     profiles: ["${REDIS_HOST:+disabled-remote-redis}"]
-    # 有密码时加 --requirepass；无密码时只开 AOF 持久化
+    # 有密码时加 --requirepass；开启 AOF 持久化并限制最大内存与淘汰策略
     command: >-
       sh -c '[ -n "$$REDIS_PASSWORD" ] &&
-        redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD" ||
-        redis-server --appendonly yes'
+        exec redis-server --appendonly yes --maxmemory "${REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "${REDIS_MAXMEMORY_POLICY:-volatile-lru}" --requirepass "$$REDIS_PASSWORD" ||
+        exec redis-server --appendonly yes --maxmemory "${REDIS_MAXMEMORY:-512mb}" --maxmemory-policy "${REDIS_MAXMEMORY_POLICY:-volatile-lru}"'
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     volumes:
@@ -74,7 +80,7 @@ services:
       timeout: 3s
       retries: 20
 
-  # 后端：PHP-FPM + Nginx + Cron(schedule:run) + VNC Relay，supervisor 统一托管
+  # 后端：PHP-FPM + Nginx + Scheduler + VNC Relay + 常驻队列 Worker，supervisor 统一托管
   app:
     # 生产按发布清单固定镜像 digest。
     image: ${REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-25cloud}/turaidc-app@${BACKEND_IMAGE_DIGEST:?请设置发布清单中的后端 sha256 摘要}

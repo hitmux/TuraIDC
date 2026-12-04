@@ -21,6 +21,8 @@ use Throwable;
 
 class AuthenticateApiKey
 {
+    private const USAGE_LOG_CONTEXT_ATTRIBUTE = '_api_key_usage_log_context';
+
     public function __construct(
         private readonly ApiKeyService $keys,
         private readonly ApiKeyUsageLogService $logs,
@@ -49,8 +51,10 @@ class AuthenticateApiKey
             }
             $this->keys->assertIpAllowed($key, $ip);
 
-            $user = User::query()->find((int) $key->user_id);
-            if (! $user || (int) $user->status !== 1) {
+            $user = $key->relationLoaded('user')
+                ? $key->getRelation('user')
+                : User::query()->find((int) $key->user_id);
+            if (! $user instanceof User || (int) $user->status !== 1) {
                 throw new BusinessException('密钥所属账号不可用', 40300, 403);
             }
 
@@ -62,22 +66,62 @@ class AuthenticateApiKey
             $this->keys->touchLastUsed($key);
 
             $response = $next($request);
-            $this->recordUsage($apiKey, $request, $response->getStatusCode(), $ip, $startedAt);
+            $this->stashUsageContext($request, $apiKey, $response->getStatusCode(), $ip, $startedAt);
 
             return $response;
         } catch (BusinessException $exception) {
             $response = $exception->render();
-            $this->recordUsage($apiKey, $request, $response->getStatusCode(), $ip, $startedAt);
+            $this->stashUsageContext($request, $apiKey, $response->getStatusCode(), $ip, $startedAt);
 
             return $response;
         } catch (Throwable $exception) {
             // ValidationException / 429 / 5xx 等非业务异常也要进审计：否则无效密钥爆破
-            // 与高频滥用只有限流计数兜底，usage 日志里完全不可见。记录后原样抛出，
-            // 由全局异常处理器统一渲染响应。
-            $this->recordUsage($apiKey, $request, $this->statusCodeForException($exception), $ip, $startedAt);
+            // 与高频滥用只有限流计数兜底，usage 日志里完全不可见。暂存上下文后原样抛出，
+            // 在 terminate() 中落库，不阻塞异常响应返回。
+            $this->stashUsageContext($request, $apiKey, $this->statusCodeForException($exception), $ip, $startedAt);
 
             throw $exception;
         }
+    }
+
+    public function terminate(Request $request, Response $response): void
+    {
+        $context = $request->attributes->get(self::USAGE_LOG_CONTEXT_ATTRIBUTE);
+        if (! is_array($context)) {
+            return;
+        }
+
+        $request->attributes->remove(self::USAGE_LOG_CONTEXT_ATTRIBUTE);
+
+        $key = $context['key'] ?? null;
+        $statusCode = isset($context['status_code'])
+            ? (int) $context['status_code']
+            : $response->getStatusCode();
+        $ip = (string) ($context['ip'] ?? $request->ip());
+        $durationMs = (int) ($context['duration_ms'] ?? 0);
+
+        $this->recordUsage(
+            $key instanceof ApiKey ? $key : null,
+            $request,
+            $statusCode,
+            $ip,
+            $durationMs,
+        );
+    }
+
+    private function stashUsageContext(
+        Request $request,
+        ?ApiKey $key,
+        int $statusCode,
+        string $ip,
+        float $startedAt,
+    ): void {
+        $request->attributes->set(self::USAGE_LOG_CONTEXT_ATTRIBUTE, [
+            'key' => $key,
+            'status_code' => $statusCode,
+            'ip' => $ip,
+            'duration_ms' => max(0, (int) round((microtime(true) - $startedAt) * 1000)),
+        ]);
     }
 
     private function extractBearerToken(Request $request): string
@@ -105,7 +149,7 @@ class AuthenticateApiKey
         return 500;
     }
 
-    private function recordUsage(?ApiKey $key, Request $request, int $statusCode, string $ip, float $startedAt): void
+    private function recordUsage(?ApiKey $key, Request $request, int $statusCode, string $ip, int $durationMs): void
     {
         try {
             // 认证失败的请求没有可用密钥，用 0 哨兵落库：审计可见「谁在哪个 IP 打了哪个路径」，
@@ -117,7 +161,7 @@ class AuthenticateApiKey
                 (string) $request->path(),
                 $statusCode,
                 $ip,
-                (int) round((microtime(true) - $startedAt) * 1000),
+                $durationMs,
             );
         } catch (Throwable $exception) {
             Log::warning('[open-api] 审计写入失败', ['error' => $exception->getMessage()]);

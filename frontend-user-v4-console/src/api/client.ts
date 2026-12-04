@@ -35,6 +35,7 @@ import type {
   RechargeGatewayOptionsPayload,
   RechargeOrderPayload,
   RechargeStatusPayload,
+  RechargeSummaryPayload,
   ReferralAccountLogRecord,
   ReferralOverviewPayload,
   ReferralRewardRecord,
@@ -416,6 +417,8 @@ const clientApi = {
     getEnvelope<CouponSummary>('/v2/client/coupons/public/summary', { params }),
   claimCoupon: (couponId: number | string) => postEnvelope<CouponRecord>(`/v2/client/coupons/${couponId}/claim`),
 
+  rechargeSummary: (config?: RequestConfig) =>
+    getEnvelope<RechargeSummaryPayload>('/v2/client/finance/recharge-summary', { silentError: true, ...config }),
   rechargeGateways: () => getEnvelope<RechargeGatewayOptionsPayload>('/v2/client/recharge/gateways'),
   recharge: (data: Record<string, unknown>) => postEnvelope<RechargeOrderPayload>('/v2/client/recharge', data),
   rechargeStatus: (paymentNo: string, params?: QueryParams) =>

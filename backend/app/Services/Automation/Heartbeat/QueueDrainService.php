@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Automation\Heartbeat;
 
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
@@ -54,10 +55,20 @@ class QueueDrainService
             ];
         }
 
+        $nonEmptyDefinitions = $this->filterNonEmptyWorkerDefinitions($this->workerDefinitions(), $connection, $table);
+        if ($nonEmptyDefinitions === []) {
+            return [
+                'status' => 'skipped',
+                'reason' => 'queues_empty',
+                'connection' => $connection,
+                'table' => $table,
+            ];
+        }
+
         $locks = [];
 
         try {
-            [$definitions, $locks, $busyWorkers] = $this->acquireAvailableWorkerLocks($this->workerDefinitions());
+            [$definitions, $locks, $busyWorkers] = $this->acquireAvailableWorkerLocks($nonEmptyDefinitions);
 
             if ($definitions === []) {
                 return [
@@ -218,7 +229,57 @@ class QueueDrainService
             $definitions['automation'] = implode(',', $automation);
         }
 
+        $automationFast = array_values(array_diff(
+            $this->normalizeQueueList((string) config('queue.turaidc_schedule_fast_queue', 'automation-fast')),
+            $automation
+        ));
+        if ($automationFast !== []) {
+            $definitions['automation_fast'] = implode(',', $automationFast);
+        }
+
+        $automationHeavy = array_values(array_diff(
+            $this->normalizeQueueList((string) config('queue.turaidc_schedule_heavy_queue', 'automation-heavy')),
+            $automation,
+            $automationFast
+        ));
+        if ($automationHeavy !== []) {
+            $definitions['automation_heavy'] = implode(',', $automationHeavy);
+        }
+
         return $definitions;
+    }
+
+    /**
+     * 派生子进程前对目标队列执行轻量 exists() 预检，空队列直接跳过，避免无任务时空启 PHP 子进程。
+     *
+     * @param  array<string, string>  $definitions
+     * @return array<string, string>
+     */
+    protected function filterNonEmptyWorkerDefinitions(array $definitions, string $connection, string $table): array
+    {
+        $nonEmpty = [];
+
+        foreach ($definitions as $name => $queueCsv) {
+            $queues = $this->normalizeQueueList($queueCsv);
+            if ($queues === []) {
+                continue;
+            }
+
+            try {
+                if (DB::connection($connection)->table($table)->whereIn('queue', $queues)->exists()) {
+                    $nonEmpty[$name] = $queueCsv;
+                }
+            } catch (\Throwable $exception) {
+                Log::warning('[调度] 队列空检失败，保守保留该 Worker 消费', [
+                    'worker' => $name,
+                    'queues' => $queues,
+                    'message' => $exception->getMessage(),
+                ]);
+                $nonEmpty[$name] = $queueCsv;
+            }
+        }
+
+        return $nonEmpty;
     }
 
     /**

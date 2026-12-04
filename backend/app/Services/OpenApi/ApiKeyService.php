@@ -121,6 +121,9 @@ class ApiKeyService
             throw new BusinessException('API 密钥已撤销，请重新生成', 40100, 401);
         }
 
+        // 挂载已查出的用户实例，避免 AuthenticateApiKey 中间件再次 User::find() 重复查库。
+        $candidate->setRelation('user', $user);
+
         return $candidate;
     }
 

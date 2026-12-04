@@ -69,7 +69,7 @@ class ServiceDetailService
     public function getServiceConfigForUser(User $user, int $serviceId): array
     {
         $service = $this->findUserService($user, $serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,purchase_requires',
+            'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,purchase_requires',
             'product.productGroup.secondProductGroup.firstProductGroup',
         ]);
 
@@ -140,7 +140,7 @@ class ServiceDetailService
         }
 
         $service = $this->findUserService($user, $serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
+            'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
             'order:id,order_no,status,paid_at,created_at',
@@ -165,7 +165,7 @@ class ServiceDetailService
                 if (! empty($remote['host']) || ! empty($remote['runtime']) || ! empty($remote['nat'])) {
                     $this->syncServiceFromRemote($service, $remote['host'] ?? [], $remote['runtime'] ?? [], $remote['nat'] ?? []);
                     $service->refresh()->loadMissing([
-                        'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
+                        'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
                         'product.productGroup.secondProductGroup.firstProductGroup',
                         'product.supplier',
                         'order:id,order_no,status,paid_at,created_at',
@@ -201,7 +201,7 @@ class ServiceDetailService
     public function getBaseDetailForUser(User $user, int $serviceId): array
     {
         $service = $this->findUserService($user, $serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
+            'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
             'order:id,order_no,status,paid_at,created_at',
@@ -225,7 +225,7 @@ class ServiceDetailService
     public function getRemoteStatusPatchForUser(User $user, int $serviceId, bool $forceRefresh = false): array
     {
         $service = $this->findUserService($user, $serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
+            'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
             'product.productGroup.secondProductGroup.firstProductGroup',
             'product.supplier',
             'order:id,order_no,status,paid_at,created_at',
@@ -252,7 +252,7 @@ class ServiceDetailService
                 if (! empty($remote['host']) || ! empty($remote['runtime']) || ! empty($remote['nat'])) {
                     $this->syncServiceFromRemote($service, $remote['host'] ?? [], $remote['runtime'] ?? [], $remote['nat'] ?? []);
                     $service->refresh()->loadMissing([
-                        'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
+                        'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,pricing,purchase_requires',
                         'product.productGroup.secondProductGroup.firstProductGroup',
                         'product.supplier',
                         'order:id,order_no,status,paid_at,created_at',
@@ -374,7 +374,7 @@ class ServiceDetailService
     public function updateRemarkForUser(User $user, int $serviceId, ?string $remark, array $context = []): array
     {
         $service = $this->findUserService($user, $serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,purchase_requires',
+            'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,purchase_requires',
             'product.productGroup.secondProductGroup.firstProductGroup',
             'order:id,order_no,status,paid_at',
             'invoice:id,invoice_no,status,paid_at',
@@ -399,7 +399,7 @@ class ServiceDetailService
     public function updateServiceNameForUser(User $user, int $serviceId, ?string $serviceName, array $context = []): array
     {
         $service = $this->findUserService($user, $serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,purchase_requires',
+            'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,purchase_requires',
             'product.productGroup.secondProductGroup.firstProductGroup',
             'order:id,order_no,status,paid_at',
             'invoice:id,invoice_no,status,paid_at',
@@ -426,7 +426,7 @@ class ServiceDetailService
         ], $context);
 
         return $this->transformService->transformListItem($service->fresh([
-            'product:id,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,purchase_requires',
+            'product:id,custom_display_name,product_type,service_type_code,product_group_id,console_template,updated_at,config_options,purchase_requires',
             'product.productGroup.secondProductGroup.firstProductGroup',
             'order:id,order_no,status,paid_at',
             'invoice:id,invoice_no,status,paid_at',

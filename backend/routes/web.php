@@ -4,16 +4,14 @@ use App\Http\Controllers\Client\V2\TicketUpstreamUploadController;
 use App\Http\Controllers\InstallController;
 use App\Http\Controllers\SecureAssetController;
 use App\Http\Controllers\Site\SeoController;
-use App\Support\PublicUrl;
+use App\Http\Controllers\WebEntryController;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 
-Route::get('/', function () {
-    return ['message' => config('app.name', 'API').' API'];
-});
+Route::get('/', [WebEntryController::class, 'index']);
 
 // ---- 安装向导（已安装后所有入口 404，见 InstallController） ----
 // 向导按设计运行在 APP_KEY 尚未生成的全新站点上，而 web 中间件组里
@@ -53,20 +51,4 @@ Route::get('/api/secure-assets/view', [SecureAssetController::class, 'show'])
 Route::post('/upload_image', [TicketUpstreamUploadController::class, 'upload'])
     ->middleware(['ticket.upstream.upload.throttle', 'verify.ticket.upstream.upload']);
 
-Route::get('/client/register', function () {
-    $frontendUrl = PublicUrl::website();
-    $currentRoot = rtrim(request()->getSchemeAndHttpHost(), '/');
-
-    if ($frontendUrl === '' || $frontendUrl === $currentRoot) {
-        abort(404);
-    }
-
-    $queryString = request()->getQueryString();
-    $target = PublicUrl::website('/client/register');
-
-    if ($queryString) {
-        $target .= '?'.$queryString;
-    }
-
-    return redirect()->away($target);
-});
+Route::get('/client/register', [WebEntryController::class, 'clientRegister']);

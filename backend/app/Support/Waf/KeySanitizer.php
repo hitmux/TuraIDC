@@ -69,6 +69,9 @@ final class KeySanitizer
             return false;
         }
 
-        return (string) preg_replace(self::FORBIDDEN, '', $key) !== $key;
+        $result = @preg_match(self::FORBIDDEN, $key);
+
+        // 无效 UTF-8 等正则错误代表输入无法证明干净，应按脏键拒绝。
+        return $result === false || $result === 1;
     }
 }

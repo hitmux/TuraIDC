@@ -14,6 +14,8 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class LogOperation
 {
+    private const LOG_CONTEXT_ATTRIBUTE = '_log_operation_context';
+
     public function __construct(
         private OperationLogService $operationLogService,
     ) {}
@@ -27,15 +29,52 @@ class LogOperation
         try {
             $response = $next($request);
         } catch (\Throwable $exception) {
-            $this->writeApiAccessLog($request, null, $exception, $startedAt, $requestTime, $requestId);
+            $request->attributes->set(self::LOG_CONTEXT_ATTRIBUTE, [
+                'started_at' => $startedAt,
+                'request_time' => $requestTime,
+                'request_id' => $requestId,
+                'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                'user' => $request->user(),
+                'exception' => $exception,
+            ]);
 
             throw $exception;
         }
 
         $response->headers->set('X-Request-Id', $requestId);
-        $this->writeApiAccessLog($request, $response, null, $startedAt, $requestTime, $requestId);
+        $request->attributes->set(self::LOG_CONTEXT_ATTRIBUTE, [
+            'started_at' => $startedAt,
+            'request_time' => $requestTime,
+            'request_id' => $requestId,
+            'duration_ms' => $this->elapsedMilliseconds($startedAt),
+            'user' => $request->user(),
+            'exception' => null,
+        ]);
 
         return $response;
+    }
+
+    public function terminate(Request $request, Response $response): void
+    {
+        $context = $request->attributes->get(self::LOG_CONTEXT_ATTRIBUTE);
+        if (! is_array($context)) {
+            return;
+        }
+
+        $request->attributes->remove(self::LOG_CONTEXT_ATTRIBUTE);
+
+        $exception = $context['exception'] ?? null;
+
+        $this->writeApiAccessLog(
+            $request,
+            $exception instanceof \Throwable ? null : $response,
+            $exception instanceof \Throwable ? $exception : null,
+            isset($context['started_at']) ? (float) $context['started_at'] : null,
+            isset($context['request_time']) ? (string) $context['request_time'] : null,
+            isset($context['request_id']) ? (string) $context['request_id'] : null,
+            isset($context['duration_ms']) ? (int) $context['duration_ms'] : null,
+            $context['user'] ?? null,
+        );
     }
 
     private function writeApiAccessLog(
@@ -45,13 +84,15 @@ class LogOperation
         ?float $startedAt = null,
         ?string $requestTime = null,
         ?string $requestId = null,
+        ?int $durationMs = null,
+        mixed $resolvedUser = null,
     ): void {
         if (! $this->shouldLog($request)) {
             return;
         }
 
         try {
-            $user = $request->user();
+            $user = $resolvedUser ?? $request->user();
             $requestId = trim((string) ($requestId ?? $request->attributes->get('request_id', $request->header('X-Request-Id', ''))));
             $userAgent = trim((string) $request->userAgent());
             $statusCode = $response?->getStatusCode();
@@ -75,7 +116,7 @@ class LogOperation
                 'params' => SensitiveDataSanitizer::sanitize($request->all()),
                 'status' => $statusCode,
                 'request_id' => $requestId,
-                'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                'duration_ms' => $durationMs ?? $this->elapsedMilliseconds($startedAt),
                 'user_agent' => $userAgent,
                 'service' => (string) config('app.name', 'turaidc-backend'),
             ];

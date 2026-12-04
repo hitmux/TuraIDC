@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # ============================================================================
 # TuraIDC 后端镜像：PHP 8.3-FPM + Nginx + Supervisor
-# Supervisor 统一托管：php-fpm、nginx、非 root 调度循环、vnc:relay
+# Supervisor 统一托管：php-fpm、nginx、非 root 调度循环、vnc:relay、常驻队列 worker
 # 构建上下文 = 仓库根目录（compose 中 context: ../..）
 # ============================================================================
 
@@ -140,6 +140,7 @@ RUN composer dump-autoload --no-dev --optimize --no-scripts
 # ---- 运行时配置 ----
 COPY deploy/docker/backend/php.ini /usr/local/etc/php/conf.d/zz-turaidc.ini
 COPY deploy/docker/backend/php-fpm-rootless.conf /usr/local/etc/php-fpm-rootless.conf
+COPY deploy/docker/backend/zz-turaidc.conf /usr/local/etc/php-fpm.d/zz-turaidc.conf
 COPY deploy/docker/backend/nginx.conf /etc/nginx/sites-available/turaidc
 RUN ln -sf /etc/nginx/sites-available/turaidc /etc/nginx/sites-enabled/turaidc \
     && rm -f /etc/nginx/sites-enabled/default \

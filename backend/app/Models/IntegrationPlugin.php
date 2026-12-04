@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Services\Integrations\Plugins\PluginProviderRegistry;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -44,6 +45,16 @@ class IntegrationPlugin extends Model
         'enabled_at' => 'datetime',
         'disabled_at' => 'datetime',
     ];
+
+    protected static function booted(): void
+    {
+        $flush = static function (): void {
+            PluginProviderRegistry::forgetCache();
+        };
+
+        static::saved($flush);
+        static::deleted($flush);
+    }
 
     public function config(): HasOne
     {

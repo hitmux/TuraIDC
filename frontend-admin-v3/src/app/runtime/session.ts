@@ -17,6 +17,7 @@ export const removeAdminSession = driver.clearSession;
 export const isAdminLoggedIn = driver.isLoggedIn;
 export const isAdminSessionExpired = driver.isSessionExpired;
 export const getAdminSessionIdentity = driver.getSessionIdentity;
+export const getAdminSessionState = driver.getSessionState;
 export const adminSessionHeaders = driver.requestHeaders;
 export const touchAdminSessionActivity = driver.touchSessionActivity;
 

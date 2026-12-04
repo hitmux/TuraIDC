@@ -236,7 +236,7 @@
             </div>
           </t-card>
 
-          <t-card :bordered="false">
+          <t-card :bordered="false" :loading="apiCatalogLoading">
             <template #title>{{ $t('notifications.apiDetail') }}</template>
             <template #subtitle>Showing {{ filteredApiItems.length }} / {{ apiItems.length }}</template>
             <div class="table-scroll">
@@ -358,12 +358,11 @@ import './index.less';
 import { SearchIcon } from 'tdesign-icons-vue-next';
 import type { PrimaryTableCol, TableRowData, TagProps } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import type { NotificationTemplateItem, NotificationTemplateTestSendResponse, SettingItem } from '@/api/admin';
 import { adminApi } from '@/api/admin';
-import apiCatalogData from '@/data/apiCatalog.generated.json';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { t } from '@/locales';
 import { errorMessage } from '@/utils/userMessage';
@@ -432,14 +431,41 @@ const apiFilters = reactive({
   source: 'all',
 });
 
-const apiCatalog = apiCatalogData as { meta?: ApiCatalogMeta; items?: ApiCatalogItem[] };
-const apiMeta = apiCatalog.meta || {};
-const apiItems = (apiCatalog.items || []).map((item) => ({
-  ...item,
-  sourceApps: item.sourceApps || [],
-  sourceAppLabels: item.sourceAppLabels || [],
-  sourceFiles: item.sourceFiles || [],
-}));
+const apiCatalogLoading = ref(false);
+const apiCatalogLoaded = ref(false);
+const apiMeta = shallowRef<ApiCatalogMeta>({});
+const apiItems = shallowRef<ApiCatalogItem[]>([]);
+const debouncedApiKeyword = ref('');
+let apiCatalogPromise: Promise<void> | null = null;
+let keywordDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function loadApiCatalog() {
+  if (apiCatalogLoaded.value) return;
+  if (apiCatalogPromise) return apiCatalogPromise;
+
+  apiCatalogLoading.value = true;
+  apiCatalogPromise = import('@/data/apiCatalog.generated.json')
+    .then((mod) => {
+      const apiCatalog = (mod.default || mod) as { meta?: ApiCatalogMeta; items?: ApiCatalogItem[] };
+      apiMeta.value = apiCatalog.meta || {};
+      apiItems.value = (apiCatalog.items || []).map((item) => ({
+        ...item,
+        sourceApps: item.sourceApps || [],
+        sourceAppLabels: item.sourceAppLabels || [],
+        sourceFiles: item.sourceFiles || [],
+      }));
+      apiCatalogLoaded.value = true;
+    })
+    .catch((error) => {
+      MessagePlugin.error(errorMessage(error, t('common.requestFailed')));
+    })
+    .finally(() => {
+      apiCatalogLoading.value = false;
+      apiCatalogPromise = null;
+    });
+
+  return apiCatalogPromise;
+}
 
 const isMobile = useMediaQuery('(max-width: 768px)');
 const isTemplateTab = computed(() => activeTab.value === 'email-templates' || activeTab.value === 'sms-templates');
@@ -506,7 +532,7 @@ const filteredTemplates = computed(() =>
 );
 const apiModules = computed(() => {
   const moduleMap = new Map<string, { key: string; label: string; count: number }>();
-  apiItems.forEach((item) => {
+  apiItems.value.forEach((item) => {
     const key = `${item.scope}:${item.module}`;
     const current = moduleMap.get(key) || { key, label: `${item.scopeLabel} / ${item.moduleLabel}`, count: 0 };
     current.count += 1;
@@ -514,10 +540,10 @@ const apiModules = computed(() => {
   });
   return Array.from(moduleMap.values()).sort((left, right) => right.count - left.count);
 });
-const methodOptions = computed(() => Array.from(new Set(apiItems.map((item) => item.method))).sort());
+const methodOptions = computed(() => Array.from(new Set(apiItems.value.map((item) => item.method))).sort());
 const filteredApiItems = computed(() => {
-  const keyword = apiFilters.keyword.trim().toLowerCase();
-  return apiItems.filter((item) => {
+  const keyword = debouncedApiKeyword.value.trim().toLowerCase();
+  return apiItems.value.filter((item) => {
     if (selectedApiModule.value !== 'all' && `${item.scope}:${item.module}` !== selectedApiModule.value) return false;
     if (apiFilters.access !== 'all' && item.access !== apiFilters.access) return false;
     if (apiFilters.method !== 'all' && item.method !== apiFilters.method) return false;
@@ -593,7 +619,7 @@ function normalizeTemplateAudience(value: unknown): TemplateAudience | null {
 
 function refreshCurrentTab() {
   if (isTemplateTab.value) return loadTemplates();
-  return undefined;
+  return loadApiCatalog();
 }
 
 async function loadTemplates() {
@@ -684,6 +710,11 @@ async function submitTestSend() {
 function resetApiFilters() {
   selectedApiModule.value = 'all';
   apiFilters.keyword = '';
+  if (keywordDebounceTimer) {
+    clearTimeout(keywordDebounceTimer);
+    keywordDebounceTimer = null;
+  }
+  debouncedApiKeyword.value = '';
   apiFilters.access = 'all';
   apiFilters.method = 'all';
   apiFilters.source = 'all';
@@ -804,16 +835,38 @@ function toRecord(value: unknown): Record<string, unknown> {
 }
 
 watch(
+  () => apiFilters.keyword,
+  (val) => {
+    if (keywordDebounceTimer) clearTimeout(keywordDebounceTimer);
+    keywordDebounceTimer = setTimeout(() => {
+      keywordDebounceTimer = null;
+      debouncedApiKeyword.value = val;
+    }, 250);
+  },
+);
+
+watch(
   () => [route.path, route.query.tab, route.meta.notificationTab],
   () => {
     const audience = normalizeTemplateAudience(route.query.tab);
     if (audience) templateAudience.value = audience;
     activeTab.value = resolveRouteTab();
-    if (isTemplateTab.value) loadTemplates();
+    if (isTemplateTab.value) {
+      void loadTemplates();
+    } else {
+      void loadApiCatalog();
+    }
   },
 );
 
 onMounted(() => {
-  refreshCurrentTab();
+  void refreshCurrentTab();
+});
+
+onBeforeUnmount(() => {
+  if (keywordDebounceTimer) {
+    clearTimeout(keywordDebounceTimer);
+    keywordDebounceTimer = null;
+  }
 });
 </script>
