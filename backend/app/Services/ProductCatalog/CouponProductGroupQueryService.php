@@ -177,8 +177,8 @@ class CouponProductGroupQueryService
                 ->get();
 
             foreach ($rows as $row) {
-                $thirdId = (int) $row->third_id;
-                $thirdIdToRequestKeys[$thirdId][] = '1:'.(int) $row->first_id;
+                $thirdId = (int) $row->getAttribute('third_id');
+                $thirdIdToRequestKeys[$thirdId][] = '1:'.(int) $row->getAttribute('first_id');
             }
         }
 
@@ -220,7 +220,7 @@ class CouponProductGroupQueryService
                 ->get();
 
             foreach ($products as $product) {
-                foreach (array_unique($thirdIdToRequestKeys[$thirdId] ?? []) as $requestKey) {
+                foreach (array_unique($thirdIdToRequestKeys[$thirdId]) as $requestKey) {
                     if (count($buckets[$requestKey]) < 500) {
                         $buckets[$requestKey][] = $product;
                     }
