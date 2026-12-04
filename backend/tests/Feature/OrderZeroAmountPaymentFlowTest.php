@@ -245,7 +245,6 @@ class OrderZeroAmountPaymentFlowTest extends TestCase
         );
     }
 
-
     public function test_pay_order_by_balance_rejects_disabled_auto_renew_before_charging(): void
     {
         $suffix = bin2hex(random_bytes(4));
