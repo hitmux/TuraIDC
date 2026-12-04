@@ -12,7 +12,6 @@ use App\Jobs\ProcessPaidOrderReferralRewardJob;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
-use App\Models\Service;
 use App\Models\User;
 use App\Services\Finance\PaymentService;
 use App\Services\Order\PaidOrderBusinessFlowDispatcher;
