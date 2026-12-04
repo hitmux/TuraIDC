@@ -48,6 +48,7 @@ class PluginFileLoader
                 && $this->cachedFilesAreCurrent($cached['files'], $cached['mtimes'])) {
                 /** @var list<string> $files */
                 $files = $cached['files'];
+
                 return $files;
             }
         } catch (\Throwable) {
