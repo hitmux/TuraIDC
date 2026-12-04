@@ -56,8 +56,8 @@ class PluginProviderRegistry
         }
 
         foreach ($descriptors as $descriptor) {
-            $domain = (string) ($descriptor['domain'] ?? '');
-            $slug = (string) ($descriptor['slug'] ?? '');
+            $domain = (string) ($descriptor['domain']);
+            $slug = (string) ($descriptor['slug']);
             if ($domain === '' || $slug === '') {
                 continue;
             }
@@ -200,7 +200,7 @@ class PluginProviderRegistry
     /**
      * @param  array<string, mixed>  $descriptor
      */
-    private function manifestFromDescriptor(array $descriptor): ?PluginManifest
+    private function manifestFromDescriptor(array $descriptor): PluginManifest
     {
         $domain = (string) ($descriptor['domain'] ?? '');
         $slug = (string) ($descriptor['slug'] ?? '');
