@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Schedule;
  * 心跳负责按 15 分钟槽位规则去重派发定时任务，不再内联消费队列；
  * 队列由独立的 queue:drain 后台消费，二者互不阻塞（对应参考系统 cron/task 分离）。
  */
-$shouldUseScheduleMutex = !(
+$shouldUseScheduleMutex = ! (
     PHP_OS_FAMILY === 'Windows'
     && (string) config('cache.default', 'file') === 'file'
 );
@@ -18,7 +18,7 @@ config([
         [
             'mutex' => [
                 'enabled' => $shouldUseScheduleMutex,
-                'degraded' => !$shouldUseScheduleMutex,
+                'degraded' => ! $shouldUseScheduleMutex,
                 'mode' => $shouldUseScheduleMutex ? 'without_overlapping' : 'degraded',
                 'reason' => $shouldUseScheduleMutex ? '' : 'windows_file_cache_lock_unreliable',
                 'cache_store' => (string) config('cache.default', 'file'),
@@ -36,7 +36,7 @@ $heartbeat = Schedule::command('scheduler:heartbeat')
     ->everyMinute()
     ->name('scheduler-heartbeat');
 
-if (!(bool) env('TURAIDC_EXTERNAL_LIVENESS_LOOP', false)) {
+if (! (bool) env('TURAIDC_EXTERNAL_LIVENESS_LOOP', false)) {
     Schedule::command('scheduler:liveness')
         ->everyMinute()
         ->name('scheduler-liveness');
@@ -46,7 +46,7 @@ if (!(bool) env('TURAIDC_EXTERNAL_LIVENESS_LOOP', false)) {
 // schedule:run 与心跳派发；drain 锁保证同一队列不并发消费。
 // 常驻队列 Worker 模式（TURAIDC_EXTERNAL_QUEUE_WORKER=true）下跳过每分钟 queue:drain，
 // 避免与常驻 worker 重复消费或空转派生子进程。
-if (!(bool) config('queue.external_worker', false)) {
+if (! (bool) config('queue.external_worker', false)) {
     Schedule::command('queue:drain')
         ->everyMinute()
         ->name('queue-drain')
