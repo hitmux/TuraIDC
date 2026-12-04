@@ -92,10 +92,6 @@ jobs:
       - name: Check code style (Pint)
         run: composer format:check
 
-      - name: Dump Pint diff (diagnostic)
-        if: always()
-        run: git diff -- tests/Feature/AutoRenewDeduplicationTest.php
-
       - name: Static analysis (PHPStan)
         run: composer analyse
 
