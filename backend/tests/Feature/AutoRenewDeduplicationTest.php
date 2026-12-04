@@ -403,7 +403,6 @@ class AutoRenewDeduplicationTest extends TestCase
             $this->assertSame($beforeInvoices, Invoice::query()->where('service_id', (int) $service->id)->count());
         }
     }
-
 }
 
 final class FakeRenewDedupBindingResolver extends PluginBindingResolver
