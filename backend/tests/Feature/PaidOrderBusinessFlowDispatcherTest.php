@@ -227,7 +227,7 @@ class PaidOrderBusinessFlowDispatcherTest extends TestCase
             ->get()
             ->first(function (object $row) use ($orderId): bool {
                 $payload = json_decode((string) $row->payload, true);
-                if (! is_array($payload) || ! isset($payload['data']['command'])) {
+                if (!is_array($payload) || !isset($payload['data']['command'])) {
                     return false;
                 }
 
