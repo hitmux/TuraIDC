@@ -46,10 +46,7 @@ export const useUserStore = defineStore('user', {
     syncTokenFromSession() {
       this.authenticated = isAdminLoggedIn();
     },
-    hydrateUserInfo(
-      admin: Partial<UserInfo> & { permissions?: string[] },
-      features?: Record<string, boolean>,
-    ) {
+    hydrateUserInfo(admin: Partial<UserInfo> & { permissions?: string[] }, features?: Record<string, boolean>) {
       const role = typeof admin.role === 'string' && admin.role ? admin.role : '';
       this.userInfo = {
         ...admin,
