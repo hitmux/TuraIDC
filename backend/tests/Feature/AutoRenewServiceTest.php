@@ -326,5 +326,4 @@ class AutoRenewServiceTest extends TestCase
                 ->exists(),
         );
     }
-
 }
