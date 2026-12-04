@@ -20,7 +20,6 @@ use Tests\TestCase;
 
 class AutoRenewServiceTest extends TestCase
 {
-
     #[Test]
     public function it_creates_a_fresh_renew_order_and_pays_by_balance_when_user_balance_is_enough(): void
     {
