@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
+use App\Models\AutomationLog;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
@@ -214,5 +215,115 @@ class AutoRenewServiceTest extends TestCase
         $this->assertSame(0, $summary['paid']);
         $this->assertSame(1, $summary['pending']);
         $this->assertSame(0, $summary['recovered']);
+    }
+
+    #[Test]
+    public function it_blocks_disabled_users_before_preview_order_or_payment(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+
+        Service::query()->update(['auto_renew' => 0]);
+
+        $user = User::query()->create([
+            'email' => 'auto-renew-disabled-'.$suffix.'@example.com',
+            'password' => 'Temp@123456',
+            'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+            'status' => 0,
+            'nickname' => 'Auto Renew Disabled',
+            'real_name' => '',
+            'id_card' => '',
+            'verification_status' => 0,
+            'verification_message' => '',
+            'verification_certify_id' => null,
+            'member_level_id' => null,
+            'total_sales_amount' => '0.00',
+            'referrer_user_id' => null,
+            'verified_at' => null,
+        ]);
+        $user->forceFill(['balance' => '99.00'])->save();
+        $user->refresh();
+
+        $product = Product::query()->create([
+            'name' => 'Auto Renew Disabled Product '.$suffix,
+            'product_type' => 'vps',
+            'pricing' => ['monthly' => '49.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+
+        $service = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'name' => 'Auto Renew Disabled Service '.$suffix,
+            'domain' => 'auto-renew-disabled-'.$suffix.'.example.com',
+            'billing_cycle' => 'monthly',
+            'amount' => '49.00',
+            'status' => ServiceStatus::ACTIVE,
+            'locked_pricing' => ['monthly' => '49.00'],
+            'provision_data' => [],
+            'expires_at' => Carbon::now()->addDays(3),
+            'auto_renew' => 1,
+        ]);
+
+        $renewService = $this->createMock(ServiceRenewService::class);
+        $renewService->expects($this->never())->method('previewForUser');
+        $renewService->expects($this->never())->method('createRenewOrderForUser');
+
+        $paymentService = $this->createMock(PaymentService::class);
+        $paymentService->expects($this->never())->method('payOrderByBalance');
+
+        $beforeBalance = (string) ($user->fresh()->balance ?? '0.00');
+        $summary = (new AutoRenewService($renewService, $paymentService))->handle();
+
+        $this->assertSame(1, $summary['matched']);
+        $this->assertSame(1, $summary['blocked']);
+        $this->assertSame(0, $summary['paid']);
+        $this->assertSame(0, $summary['pending']);
+        $this->assertSame($beforeBalance, (string) ($user->fresh()->balance ?? '0.00'));
+        $this->assertSame(1, (int) $service->fresh()->auto_renew);
+
+        // A completed charge record must survive a later account disablement. Otherwise a
+        // stale service window could be charged again after the account is re-enabled.
+        $expiresAt = Carbon::parse($service->fresh()->expires_at);
+        $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_renew:3';
+        // Simulate a completed charge while the account is enabled, then disable it.
+        $user->forceFill(['status' => 1])->save();
+        AutomationLog::markExecuted(
+            'auto_renew',
+            'charge',
+            'service',
+            (int) $service->id,
+            $ruleKey,
+            ['amount' => 49.0],
+        );
+
+        $user->forceFill(['status' => 0])->save();
+        $blockedSummary = (new AutoRenewService($renewService, $paymentService))->handle();
+
+        $this->assertSame(1, $blockedSummary['matched']);
+        $this->assertSame(1, $blockedSummary['blocked']);
+        $this->assertSame(0, $blockedSummary['paid']);
+
+        // Re-enabling must not reclaim the completed window or charge again.
+        $user->forceFill(['status' => 1])->save();
+        $reenabledSummary = (new AutoRenewService($renewService, $paymentService))->handle();
+
+        $this->assertSame(1, $reenabledSummary['matched']);
+        $this->assertSame(0, $reenabledSummary['blocked']);
+        $this->assertSame(1, $reenabledSummary['skipped']);
+        $this->assertTrue(
+            AutomationLog::query()
+                ->where('task_key', 'auto_renew')
+                ->where('action', 'charge')
+                ->where('object_type', 'service')
+                ->where('object_id', (int) $service->id)
+                ->where('rule_key', $ruleKey)
+                ->whereNotNull('executed_at')
+                ->exists(),
+        );
     }
 }

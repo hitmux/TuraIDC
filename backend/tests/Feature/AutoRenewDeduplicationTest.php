@@ -8,6 +8,7 @@ use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Models\AccountTransaction;
 use App\Models\Invoice;
 use App\Models\Order;
@@ -251,6 +252,57 @@ class AutoRenewDeduplicationTest extends TestCase
     }
 
     #[Test]
+    public function create_renew_order_replaces_mismatched_unpaid_order_under_service_lock(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        ['user' => $user, 'product' => $product, 'service' => $service] = $this->createRenewFixture($suffix);
+
+        $existingOrder = Order::query()->create([
+            'order_no' => Order::generateOrderNo(),
+            'projection_type' => Order::PROJECTION_TYPE_PROVISIONING,
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'type' => 'renew',
+            'amount' => '99.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config_snapshot' => [],
+            'status' => OrderStatus::PENDING,
+        ]);
+
+        $existingInvoice = Invoice::query()->create([
+            'invoice_no' => 'INVRENEWREPLACE'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'order_id' => (int) $existingOrder->id,
+            'type' => 'renew',
+            'amount' => '99.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'status' => InvoiceStatus::UNPAID,
+            'due_date' => now()->addDay(),
+        ]);
+
+        $order = $this->makeRenewService()->createRenewOrderForUser(
+            $user,
+            (int) $service->id,
+            'monthly',
+            0,
+            ['auto_renew' => true, 'trace_id' => 'auto_renew:replace:'.$suffix],
+        );
+
+        $this->assertNotSame((int) $existingOrder->id, (int) $order->id);
+        $this->assertSame((int) OrderStatus::CANCELLED, (int) $existingOrder->fresh()->status);
+        $this->assertSame((int) InvoiceStatus::CANCELLED, (int) $existingInvoice->fresh()->status);
+        $this->assertSame((int) OrderStatus::PENDING, (int) $order->status);
+        $this->assertNotNull($order->invoice);
+    }
+
+    #[Test]
     public function process_paid_renew_invoice_auto_refunds_superseded_invoice(): void
     {
         $suffix = bin2hex(random_bytes(4));
@@ -324,6 +376,32 @@ class AutoRenewDeduplicationTest extends TestCase
         $this->assertNotNull($result);
         $this->assertSame((int) InvoiceStatus::REFUNDED, (int) $olderInvoice->fresh()->status);
         $this->assertSame((int) OrderStatus::REFUNDED, (int) $olderOrder->fresh()->status);
+    }
+
+    #[Test]
+    public function create_renew_order_rejects_a_disabled_user_before_creating_invoice_or_order(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        ['user' => $user, 'service' => $service] = $this->createRenewFixture($suffix);
+        $user->forceFill(['status' => 0])->save();
+        $beforeOrders = Order::query()->where('service_id', (int) $service->id)->count();
+        $beforeInvoices = Invoice::query()->where('service_id', (int) $service->id)->count();
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('账号已停用，无法续费');
+
+        try {
+            $this->makeRenewService()->createRenewOrderForUser(
+                $user,
+                (int) $service->id,
+                'monthly',
+                0,
+                ['auto_renew' => true, 'source' => 'auto_renew'],
+            );
+        } finally {
+            $this->assertSame($beforeOrders, Order::query()->where('service_id', (int) $service->id)->count());
+            $this->assertSame($beforeInvoices, Invoice::query()->where('service_id', (int) $service->id)->count());
+        }
     }
 }
 

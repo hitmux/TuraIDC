@@ -143,6 +143,27 @@ class AutomationLog extends Model
         );
     }
 
+    /**
+     * Forget only an unfinished claim. Completed idempotency records must survive
+     * temporary account disablement so re-enabling cannot charge the same window twice.
+     */
+    public static function forgetUnexecutedRecord(
+        string $taskKey,
+        string $action,
+        string $objectType,
+        int $objectId,
+        string $ruleKey = '',
+    ): void {
+        static::query()
+            ->where('task_key', trim($taskKey))
+            ->where('action', trim($action))
+            ->where('object_type', trim($objectType))
+            ->where('object_id', $objectId)
+            ->where('rule_key', trim($ruleKey))
+            ->whereNull('executed_at')
+            ->delete();
+    }
+
     public static function forgetRecord(
         string $taskKey,
         string $action,

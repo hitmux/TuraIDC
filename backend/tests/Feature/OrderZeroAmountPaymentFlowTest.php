@@ -245,6 +245,94 @@ class OrderZeroAmountPaymentFlowTest extends TestCase
         );
     }
 
+    public function test_pay_order_by_balance_rejects_disabled_auto_renew_before_charging(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+
+        $user = User::query()->create([
+            'email' => 'order-disabled-auto-renew-'.$suffix.'@example.com',
+            'password' => 'Temp@123456',
+            'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+            'status' => 0,
+            'nickname' => 'Order Disabled Auto Renew',
+            'real_name' => '',
+            'id_card' => '',
+            'verification_status' => 0,
+            'verification_message' => '',
+            'verification_certify_id' => null,
+            'member_level_id' => null,
+            'total_sales_amount' => '0.00',
+            'referrer_user_id' => null,
+            'verified_at' => null,
+        ]);
+        $user->forceFill(['balance' => '100.00'])->save();
+
+        $order = Order::query()->create([
+            'order_no' => 'ORDDISABLEDAUTO'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'type' => 'renew',
+            'amount' => '10.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'config_snapshot' => ['auto_renew' => 1],
+            'status' => OrderStatus::PENDING,
+        ]);
+
+        $invoice = Invoice::query()->create([
+            'invoice_no' => 'INVDISABLEDAUTO'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'order_id' => (int) $order->id,
+            'type' => 'renew',
+            'amount' => '10.00',
+            'paid_amount' => '0.00',
+            'status' => InvoiceStatus::UNPAID,
+            'due_date' => now()->addDay(),
+        ]);
+
+        $balanceLogCountBefore = AccountTransaction::query()->where('user_id', (int) $user->id)->count();
+        $service = new PaymentService(
+            $this->createMock(ProvisionService::class),
+            $this->makePaymentGatewayManagerForTest(),
+            $this->createMock(ServiceRenewService::class),
+            $this->createMock(ReferralService::class),
+            $this->createMock(PaidOrderBusinessFlowDispatcher::class),
+            $this->createMock(AdminOrderNotificationService::class),
+            $this->createMock(CouponService::class),
+            new InvoiceService,
+        );
+
+        try {
+            $service->payOrderByBalance($order, $user, [
+                'trace_id' => 'order-disabled-auto-renew-regression',
+                'auto_renew' => true,
+            ]);
+            $this->fail('Expected disabled auto-renew payment to be blocked.');
+        } catch (BusinessException $exception) {
+            $this->assertSame('账号已停用，无法自动续费', $exception->getMessage());
+        }
+
+        $this->assertDatabaseHas('orders', [
+            'id' => (int) $order->id,
+            'status' => OrderStatus::PENDING,
+            'paid_amount' => '0.00',
+        ]);
+        $this->assertDatabaseHas('invoices', [
+            'id' => (int) $invoice->id,
+            'status' => InvoiceStatus::UNPAID,
+            'paid_amount' => '0.00',
+        ]);
+        $this->assertDatabaseMissing('payments', [
+            'order_id' => (int) $order->id,
+            'gateway_key' => 'balance',
+        ]);
+        $this->assertSame('100.00', User::query()->findOrFail((int) $user->id)->balance);
+        $this->assertSame(
+            $balanceLogCountBefore,
+            AccountTransaction::query()->where('user_id', (int) $user->id)->count(),
+        );
+    }
+
     private function createPaymentSessionUser(): User
     {
         return User::query()->create([
