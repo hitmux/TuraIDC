@@ -34,7 +34,7 @@ const LOCALE_LABELS: Record<SupportedLocale, string> = {
 
 // TDesign 没有独立的香港语言包（只有 zh_TW），香港版复用它。
 // 默认仅静态引入 zh_CN，其余语言包按需动态 import。
-const tdesignLocaleMap: Record<SupportedLocale, () => Promise<GlobalConfigProvider>> = {
+const tdesignLocaleMap = {
   zh_CN: async () => zh_CN as unknown as GlobalConfigProvider,
   zh_TW: () => import('tdesign-vue-next/es/locale/zh_TW').then((m) => m.default as unknown as GlobalConfigProvider),
   zh_HK: () => import('tdesign-vue-next/es/locale/zh_TW').then((m) => m.default as unknown as GlobalConfigProvider),
