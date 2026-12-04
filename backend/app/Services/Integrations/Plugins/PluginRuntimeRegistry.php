@@ -70,7 +70,7 @@ class PluginRuntimeRegistry
 
         $plugin = $this->resolvePluginRecord($resolvedDomain, $resolvedIdentifier);
 
-        if (! $plugin instanceof IntegrationPlugin || ! $plugin->isEnabled()) {
+        if (!$plugin instanceof IntegrationPlugin || !$plugin->isEnabled()) {
             throw new BusinessException('插件未安装或未启用', 42200);
         }
 
@@ -86,7 +86,7 @@ class PluginRuntimeRegistry
         $cacheKey = 'plugin_record_'.$domain.'_'.md5($identifier);
 
         return Cache::remember($cacheKey, 60, function () use ($domain, $identifier): ?IntegrationPlugin {
-            if (! DatabaseSchema::hasTable('integration_plugins')) {
+            if (!DatabaseSchema::hasTable('integration_plugins')) {
                 return null;
             }
 
@@ -202,7 +202,7 @@ class PluginRuntimeRegistry
             return;
         }
 
-        if (! DatabaseSchema::hasTable('integration_plugin_runtime_logs')) {
+        if (!DatabaseSchema::hasTable('integration_plugin_runtime_logs')) {
             return;
         }
 
@@ -262,7 +262,7 @@ class PluginRuntimeRegistry
 
         $data = is_array($response['data'] ?? null) ? $response['data'] : [];
 
-        return ! (bool) ($data['verified'] ?? false);
+        return !(bool) ($data['verified'] ?? false);
     }
 
     /**
@@ -278,7 +278,7 @@ class PluginRuntimeRegistry
      */
     private function normalizeSuccess(array $result): bool
     {
-        if (! array_key_exists('success', $result)) {
+        if (!array_key_exists('success', $result)) {
             return true;
         }
 
@@ -366,7 +366,7 @@ class PluginRuntimeRegistry
     {
         $resolvedDomain = PluginDomain::assertValid($domain);
 
-        if (! DatabaseSchema::hasTable('integration_plugins')) {
+        if (!DatabaseSchema::hasTable('integration_plugins')) {
             return [];
         }
 
@@ -384,12 +384,12 @@ class PluginRuntimeRegistry
         $resolvedKeys = [];
 
         foreach ($plugins as $plugin) {
-            if (! $plugin->isEnabled()) {
+            if (!$plugin->isEnabled()) {
                 continue;
             }
 
             $manifest = $this->scanner->find((string) $plugin->domain, (string) $plugin->slug);
-            if (! $manifest instanceof PluginManifest) {
+            if (!$manifest instanceof PluginManifest) {
                 Log::error('[plugins] enabled plugin manifest missing — plugin is enabled but files not found', [
                     'domain' => $plugin->domain,
                     'slug' => $plugin->slug,
@@ -459,7 +459,7 @@ class PluginRuntimeRegistry
         $this->fileLoader->ensureLoaded($manifest);
         $entry = $this->container->make($manifest->entryClass);
 
-        if (! method_exists($entry, 'execute')) {
+        if (!method_exists($entry, 'execute')) {
             throw new BusinessException('插件入口类缺少 execute 方法', 42200);
         }
 
@@ -480,7 +480,7 @@ class PluginRuntimeRegistry
 
     private function resolveEntryKey(object $entry): ?string
     {
-        if (! method_exists($entry, 'key')) {
+        if (!method_exists($entry, 'key')) {
             return null;
         }
 
