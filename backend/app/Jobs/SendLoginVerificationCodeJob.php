@@ -7,6 +7,7 @@ namespace App\Jobs;
 use App\Models\User;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\VerificationCodeService;
+use App\Services\Security\EmailPolicyService;
 use App\Services\System\NotificationService;
 use App\Services\System\SmsService;
 use App\Support\AccountIdentifier;
@@ -29,6 +30,13 @@ class SendLoginVerificationCodeJob implements ShouldQueue
         $type = AccountIdentifier::detectType($this->account);
         $user = $type === null ? null : $auth->findClientByAccount($type, $this->account);
         if (! $user || (int) $user->status !== 1) {
+            return;
+        }
+        $emailPolicy = app(EmailPolicyService::class);
+        if ($type === 'email' && $emailPolicy->isBanned($this->account)) {
+            return;
+        }
+        if (trim((string) ($user->email ?? '')) !== '' && $emailPolicy->isBanned((string) $user->email)) {
             return;
         }
         $passwordHash = (string) $user->password;

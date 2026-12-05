@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Casts\LegacyEncrypted;
 use App\Models\Concerns\ReleasesUniqueKeysOnDelete;
 use App\Services\User\AccountService;
+use App\Support\EmailCanonicalizer;
 use App\Support\SqlLike;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -24,7 +25,7 @@ class User extends Authenticatable
     use ReleasesUniqueKeysOnDelete;
 
     protected $fillable = [
-        'email', 'password', 'phone', 'status',
+        'email', 'canonical_email', 'password', 'phone', 'status',
         'nickname', 'company', 'qq', 'admin_note',
         'referral_code', 'referrer_user_id', 'referred_at', 'member_level_id', 'total_sales_amount',
         'agent_group_id',
@@ -69,6 +70,20 @@ class User extends Authenticatable
         ];
     }
 
+    protected static function booted(): void
+    {
+        static::saving(function (self $user): void {
+            if (! $user->isDirty('email') && $user->canonical_email !== null) {
+                return;
+            }
+
+            $email = trim((string) ($user->email ?? ''));
+            $user->canonical_email = $email !== ''
+                ? EmailCanonicalizer::canonical($email)
+                : null;
+        });
+    }
+
     /**
      * 软删时释放 email/phone 全局唯一键（见 ReleasesUniqueKeysOnDelete）。
      * 删除是终局性操作（UserService::deleteUser 含资产保护），原始值由操作日志留痕。
@@ -77,7 +92,7 @@ class User extends Authenticatable
      */
     public function uniqueKeysToReleaseOnDelete(): array
     {
-        return ['email', 'phone'];
+        return ['email', 'canonical_email', 'phone'];
     }
 
     public function getNicknameAttribute(mixed $value): string

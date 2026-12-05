@@ -1,0 +1,224 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Security;
+
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * 边缘 WAF（SafeLine 雷池 / Cloudflare IP Lists）异步回推服务。
+ *
+ * 严格遵循安全开发规范第 3 节「密钥空值即拒绝」：
+ * 任一必要凭据或目标 ID 缺失时直接返回未配置并拒绝发起请求，绝不携带空令牌发包。
+ */
+class EdgeWafSyncService
+{
+    /**
+     * 向已启用的边缘防护层同步封禁目标（IP 或 CIDR）。
+     *
+     * @return array{
+     *     synced: bool,
+     *     safeline: array{attempted: bool, ok: bool, message: string},
+     *     cloudflare: array{attempted: bool, ok: bool, message: string}
+     * }
+     */
+    public function pushBlockedTarget(string $target, string $reason = ''): array
+    {
+        $normalizedTarget = trim($target);
+        if ($normalizedTarget === '') {
+            return [
+                'synced' => false,
+                'safeline' => ['attempted' => false, 'ok' => false, 'message' => '封禁目标为空'],
+                'cloudflare' => ['attempted' => false, 'ok' => false, 'message' => '封禁目标为空'],
+            ];
+        }
+
+        $safeline = $this->pushToSafeLine($normalizedTarget);
+        $cloudflare = $this->pushToCloudflare($normalizedTarget, $reason);
+
+        return [
+            'synced' => $safeline['ok'] || $cloudflare['ok'],
+            'safeline' => $safeline,
+            'cloudflare' => $cloudflare,
+        ];
+    }
+
+    /**
+     * @return array{attempted: bool, ok: bool, message: string}
+     */
+    public function pushToSafeLine(string $target): array
+    {
+        $config = (array) config('security_access.edge_sync.safeline', []);
+        if (! (bool) ($config['enabled'] ?? false)) {
+            return ['attempted' => false, 'ok' => false, 'message' => 'SafeLine 同步未启用'];
+        }
+
+        $apiBase = rtrim(trim((string) ($config['api_base'] ?? '')), '/');
+        $apiToken = trim((string) ($config['api_token'] ?? ''));
+        $ipGroupId = (int) ($config['ip_group_id'] ?? 0);
+
+        // 密钥或必要参数为空直接拒绝
+        if ($apiBase === '' || $apiToken === '' || $ipGroupId <= 0) {
+            return ['attempted' => false, 'ok' => false, 'message' => 'SafeLine 同步配置或密钥不完整，拒绝同步'];
+        }
+
+        $timeout = max(2, min(15, (int) config('security_access.edge_sync.timeout_seconds', 5)));
+        $verifyTls = (bool) ($config['verify_tls'] ?? true);
+
+        try {
+            $request = Http::timeout($timeout)
+                ->acceptJson()
+                ->withHeaders([
+                    'Authorization' => 'Bearer '.$apiToken,
+                ]);
+
+            if (! $verifyTls) {
+                $request = $request->withoutVerifying();
+            }
+
+            $response = $request->post($apiBase.'/open/ipgroup/append', [
+                'ips' => [$target],
+                'ip_group_ids' => [$ipGroupId],
+            ]);
+
+            if (! $response->successful()) {
+                Log::warning('[security:edge-sync] SafeLine IP 追加失败', [
+                    'status' => $response->status(),
+                    'ip_group_id' => $ipGroupId,
+                ]);
+
+                return [
+                    'attempted' => true,
+                    'ok' => false,
+                    'message' => 'SafeLine 返回状态码 '.$response->status(),
+                ];
+            }
+
+            return [
+                'attempted' => true,
+                'ok' => true,
+                'message' => '已追加至 SafeLine IP 组',
+            ];
+        } catch (\Throwable $exception) {
+            Log::warning('[security:edge-sync] SafeLine IP 同步异常', [
+                'exception' => $exception::class,
+                'message' => $exception->getMessage(),
+            ]);
+
+            return [
+                'attempted' => true,
+                'ok' => false,
+                'message' => 'SafeLine 请求异常',
+            ];
+        }
+    }
+
+    /**
+     * @return array{attempted: bool, ok: bool, message: string}
+     */
+    public function pushToCloudflare(string $target, string $reason = ''): array
+    {
+        $config = (array) config('security_access.edge_sync.cloudflare', []);
+        if (! (bool) ($config['enabled'] ?? false)) {
+            return ['attempted' => false, 'ok' => false, 'message' => 'Cloudflare 同步未启用'];
+        }
+
+        $accountId = trim((string) ($config['account_id'] ?? ''));
+        $listId = trim((string) ($config['ip_list_id'] ?? ''));
+        $apiToken = trim((string) ($config['api_token'] ?? ''));
+
+        // 密钥或必要参数为空直接拒绝
+        if ($accountId === '' || $listId === '' || $apiToken === '') {
+            return ['attempted' => false, 'ok' => false, 'message' => 'Cloudflare 同步配置或密钥不完整，拒绝同步'];
+        }
+
+        $timeout = max(2, min(15, (int) config('security_access.edge_sync.timeout_seconds', 5)));
+        $comment = trim($reason) !== '' ? mb_substr(trim($reason), 0, 120) : 'TuraIDC auto block';
+        $endpoint = sprintf(
+            'https://api.cloudflare.com/client/v4/accounts/%s/rules/lists/%s/items',
+            rawurlencode($accountId),
+            rawurlencode($listId)
+        );
+
+        try {
+            $response = Http::timeout($timeout)
+                ->acceptJson()
+                ->withToken($apiToken)
+                ->post($endpoint, [
+                    [
+                        'ip' => $target,
+                        'comment' => $comment,
+                    ],
+                ]);
+
+            if (! $response->successful()) {
+                Log::warning('[security:edge-sync] Cloudflare IP List 追加失败', [
+                    'status' => $response->status(),
+                ]);
+
+                return [
+                    'attempted' => true,
+                    'ok' => false,
+                    'message' => 'Cloudflare 返回状态码 '.$response->status(),
+                ];
+            }
+
+            $payload = $response->json();
+            if (is_array($payload) && array_key_exists('success', $payload) && ! (bool) $payload['success']) {
+                return [
+                    'attempted' => true,
+                    'ok' => false,
+                    'message' => 'Cloudflare 接口返回 success=false',
+                ];
+            }
+
+            return [
+                'attempted' => true,
+                'ok' => true,
+                'message' => '已追加至 Cloudflare IP List',
+            ];
+        } catch (\Throwable $exception) {
+            Log::warning('[security:edge-sync] Cloudflare IP 同步异常', [
+                'exception' => $exception::class,
+                'message' => $exception->getMessage(),
+            ]);
+
+            return [
+                'attempted' => true,
+                'ok' => false,
+                'message' => 'Cloudflare 请求异常',
+            ];
+        }
+    }
+
+    /**
+     * 摘要状态（仅返回是否开启与配置完整性，绝不暴露密钥明文）。
+     *
+     * @return array{
+     *     safeline: array{enabled: bool, configured: bool},
+     *     cloudflare: array{enabled: bool, configured: bool}
+     * }
+     */
+    public function statusSummary(): array
+    {
+        $safeline = (array) config('security_access.edge_sync.safeline', []);
+        $cloudflare = (array) config('security_access.edge_sync.cloudflare', []);
+
+        return [
+            'safeline' => [
+                'enabled' => (bool) ($safeline['enabled'] ?? false),
+                'configured' => trim((string) ($safeline['api_base'] ?? '')) !== ''
+                    && trim((string) ($safeline['api_token'] ?? '')) !== ''
+                    && (int) ($safeline['ip_group_id'] ?? 0) > 0,
+            ],
+            'cloudflare' => [
+                'enabled' => (bool) ($cloudflare['enabled'] ?? false),
+                'configured' => trim((string) ($cloudflare['account_id'] ?? '')) !== ''
+                    && trim((string) ($cloudflare['ip_list_id'] ?? '')) !== ''
+                    && trim((string) ($cloudflare['api_token'] ?? '')) !== '',
+            ],
+        ];
+    }
+}

@@ -1,7 +1,7 @@
 {
     "meta": {
-        "generatedAt": "2026-12-05 19:04:25",
-        "total": 486,
+        "generatedAt": "2026-12-05 20:28:29",
+        "total": 494,
         "baseURL": "/api/v2",
         "dataSource": "Laravel route collection v2-only",
         "scopeLabels": {
@@ -21,17 +21,17 @@
             "permission": "登录 + 权限"
         },
         "scopeCounts": {
-            "admin": 303,
+            "admin": 311,
             "client": 159,
             "site": 23,
             "system": 1
         },
         "accessCounts": {
-            "permission": 296,
+            "permission": 304,
             "public": 45,
             "auth": 145
         },
-        "moduleCount": 89
+        "moduleCount": 90
     },
     "items": [
         {
@@ -4019,6 +4019,190 @@
             "throttle": "",
             "guards": [],
             "handler": "App\\Http\\Controllers\\Admin\\V2\\ScheduleTaskController@overview",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/security/email-blocks",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/security/email-blocks",
+            "backendPath": "/api/v2/admin/security/email-blocks",
+            "normalizedPath": "/admin/security/email-blocks",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@emailBlocks",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/admin/security/email-blocks",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/admin/security/email-blocks",
+            "backendPath": "/api/v2/admin/security/email-blocks",
+            "normalizedPath": "/admin/security/email-blocks",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@storeEmailBlock",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "DELETE:/api/v2/admin/security/email-blocks/{block}",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "DELETE",
+            "methods": [
+                "DELETE"
+            ],
+            "callPath": "/admin/security/email-blocks/{block}",
+            "backendPath": "/api/v2/admin/security/email-blocks/{block}",
+            "normalizedPath": "/admin/security/email-blocks/{param}",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@destroyEmailBlock",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/security/ip-blocks",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/security/ip-blocks",
+            "backendPath": "/api/v2/admin/security/ip-blocks",
+            "normalizedPath": "/admin/security/ip-blocks",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@ipBlocks",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/admin/security/ip-blocks",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/admin/security/ip-blocks",
+            "backendPath": "/api/v2/admin/security/ip-blocks",
+            "normalizedPath": "/admin/security/ip-blocks",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@storeIpBlock",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "DELETE:/api/v2/admin/security/ip-blocks/{block}",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "DELETE",
+            "methods": [
+                "DELETE"
+            ],
+            "callPath": "/admin/security/ip-blocks/{block}",
+            "backendPath": "/api/v2/admin/security/ip-blocks/{block}",
+            "normalizedPath": "/admin/security/ip-blocks/{param}",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@destroyIpBlock",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/security/policy",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/security/policy",
+            "backendPath": "/api/v2/admin/security/policy",
+            "normalizedPath": "/admin/security/policy",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@policy",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "PUT:/api/v2/admin/security/policy",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "PUT",
+            "methods": [
+                "PUT"
+            ],
+            "callPath": "/admin/security/policy",
+            "backendPath": "/api/v2/admin/security/policy",
+            "normalizedPath": "/admin/security/policy",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@updatePolicy",
             "sourceApps": [],
             "sourceAppLabels": [],
             "sourceFiles": []

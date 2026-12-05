@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Services\Security\IpBlockService;
 use App\Support\ApiResponseBuilder;
 use App\Support\Waf\KeySanitizer;
 use App\Support\Waf\PayloadScanner;
@@ -54,6 +55,7 @@ class WebApplicationFirewall
     public function __construct(
         private readonly PayloadScanner $scanner,
         private readonly KeySanitizer $keySanitizer,
+        private readonly ?IpBlockService $ipBlocks = null,
     ) {}
 
     public function handle(Request $request, Closure $next): Response
@@ -97,6 +99,13 @@ class WebApplicationFirewall
         if (config('waf.observe_only', false)) {
             return $next($request);
         }
+
+        // 高危/严重规则命中联动危险 IP 窗口计数，超阈值自动晋升临时封禁并异步回推边缘 WAF。
+        ($this->ipBlocks ?? app(IpBlockService::class))->recordWafHit(
+            (string) $request->ip(),
+            (string) ($hit['name'] ?? 'WAF'),
+            (string) ($hit['severity'] ?? 'medium')
+        );
 
         return ApiResponseBuilder::error(40009, '请求包含不安全的内容，已被拦截', null, 400);
     }

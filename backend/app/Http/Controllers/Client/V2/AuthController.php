@@ -28,6 +28,7 @@ use App\Services\Auth\GeeTestService;
 use App\Services\Auth\LoginRiskControlService;
 use App\Services\Auth\MessageRateLimitService;
 use App\Services\Auth\VerificationCodeService;
+use App\Services\Security\EmailPolicyService;
 use App\Services\System\NotificationService;
 use App\Services\System\SmsService;
 use App\Support\AccountIdentifier;
@@ -47,6 +48,7 @@ class AuthController extends Controller
         private SmsService $smsService,
         private VerificationCodeService $codeService,
         private AccountPolicyService $accountPolicy,
+        private EmailPolicyService $emailPolicyService,
     ) {}
 
     /**
@@ -58,6 +60,10 @@ class AuthController extends Controller
 
         $normalizedAccount = AccountIdentifier::normalizeAccount((string) $data['account']);
         $requestIp = (string) $request->ip();
+
+        if (AccountIdentifier::detectType($normalizedAccount) === 'email') {
+            $this->emailPolicyService->assertNotBanned($normalizedAccount, $requestIp);
+        }
 
         $captchaActive = $this->captchaPolicyService->requiresCaptcha(CaptchaPolicyService::SCENE_CLIENT_LOGIN);
 
@@ -110,6 +116,10 @@ class AuthController extends Controller
         $account = AccountIdentifier::normalizeAccount((string) $data['account']);
         $accountType = AccountIdentifier::detectType($account);
         $code = (string) $data['code'];
+
+        if ($accountType === 'email') {
+            $this->emailPolicyService->assertNotBanned($account, (string) $request->ip());
+        }
 
         // 验证码插件未启用时的兜底锁定：防止验证码登录通道被爆破。
         // 验证码本身就是第二因素，不连带密码通道的账号维度软锁定（避免第三方用密码通道失败锁定他人验证码登录）。
@@ -185,6 +195,14 @@ class AuthController extends Controller
 
         $accountType = AccountIdentifier::detectType((string) $data['account']);
         $account = AccountIdentifier::normalizeAccount((string) $data['account']);
+
+        // 在验证码核对前拦截黑名单与非白名单邮箱，防止刷号与白耗验证码配额。
+        $candidateEmail = $accountType === 'email'
+            ? $account
+            : AccountIdentifier::normalizeOptionalEmail((string) ($data['email'] ?? ''));
+        if ($candidateEmail !== null && $candidateEmail !== '') {
+            $this->emailPolicyService->assertNewEmailAllowed($candidateEmail, (string) $request->ip());
+        }
 
         // 人机验证必须早于验证码核对：核对会消耗该账号的验证码尝试次数，
         // 若放在后面，机器人用一个无效的人机验证就能把受害者的验证码次数耗光。
@@ -576,6 +594,8 @@ class AuthController extends Controller
         $email = (string) $data['email'];
         $oldEmail = trim((string) ($user->email ?? ''));
 
+        $this->emailPolicyService->assertNewEmailAllowed($email, (string) $request->ip(), (int) $user->id);
+
         // 已有绑定邮箱时，必须验证旧邮箱验证码，防止登录态被直接换绑
         if ($oldEmail !== '' && ! $this->codeService->verifyEmailCode($user->id, $oldEmail, (string) $data['old_code'])) {
             return $this->error(42200, '原邮箱验证码错误或已过期');
@@ -606,18 +626,27 @@ class AuthController extends Controller
         }
 
         $email = (string) $data['email'];
+        $purpose = (string) ($data['purpose'] ?? '');
 
-        if (($data['purpose'] ?? null) === 'login') {
+        if ($purpose === 'login') {
             return $this->sendAnonymousLoginCode($request, 'email', $email);
         }
 
-        // 旧邮箱验证场景：目标必须是当前账号已绑定的邮箱，防止向任意邮箱发送旧码
-        if (in_array((string) ($data['purpose'] ?? ''), ['verify_bound_email', 'change_email'], true)) {
+        // 旧邮箱验证场景：只校验黑名单，不以新注册白名单拦截存量老邮箱
+        if (in_array($purpose, ['verify_bound_email', 'change_email'], true)) {
+            $this->emailPolicyService->assertNotBanned($email, (string) $request->ip());
             $currentUser = $this->resolveAuthenticatedClient($request);
             $currentEmail = $currentUser instanceof User ? trim((string) ($currentUser->email ?? '')) : '';
             if ($currentEmail === '' || $currentEmail !== $email) {
                 return $this->error(42200, '目标邮箱与当前绑定不一致');
             }
+        } else {
+            $currentUser = $this->resolveAuthenticatedClient($request);
+            $this->emailPolicyService->assertNewEmailAllowed(
+                $email,
+                (string) $request->ip(),
+                $currentUser instanceof User ? (int) $currentUser->id : null
+            );
         }
 
         $userId = $this->resolveCodeOwnerId($request);
@@ -661,6 +690,10 @@ class AuthController extends Controller
 
         $accountType = AccountIdentifier::detectType((string) $data['account']);
         $account = AccountIdentifier::normalizeAccount((string) $data['account']);
+
+        if ($accountType === 'email') {
+            $this->emailPolicyService->assertNotBanned($account, (string) $request->ip());
+        }
 
         // 这里刻意不再做人机验证：重置密码必须先取得邮箱/短信验证码，而发码入口
         // （sendEmailCode / sendPhoneCode）已经过了人机验证。验证码本身即持有性证明，
@@ -709,6 +742,10 @@ class AuthController extends Controller
             );
 
             return $this->error(42200, '账号或验证码错误');
+        }
+
+        if (trim((string) ($user->email ?? '')) !== '') {
+            $this->emailPolicyService->assertNotBanned((string) $user->email, (string) $request->ip());
         }
 
         $this->loginRiskControlService->clearSuccessfulLogin(

@@ -67,6 +67,12 @@ $pruneOpenApiUsageLogs = Schedule::command('open-api:prune-usage-logs')
     ->name('open-api-prune-usage-logs')
     ->runInBackground();
 
+// 危险 IP 拦截命中计数异步落库：热路径只写 redis_volatile，每 5 分钟批量刷回 MySQL。
+$flushIpBlockHits = Schedule::command('security:ip-ban flush-hits')
+    ->everyFiveMinutes()
+    ->name('security-ip-ban-flush-hits')
+    ->runInBackground();
+
 // AI 会话保留期清理不在这里登记：它由 ai_assistant 插件清单的 extra.scheduled_tasks
 // 声明，走 PluginScheduledTaskProvider → 心跳派发（见插件规范第 7 节）。核心去 schedule
 // 插件命令会在插件停用/卸载后留下每天必然「命令不存在」的失败记录，而且核心得额外
@@ -75,6 +81,7 @@ $pruneOpenApiUsageLogs = Schedule::command('open-api:prune-usage-logs')
 if ($shouldUseScheduleMutex) {
     // 每分钟跑的秒级任务，2 分钟锁足够。
     $cleanupUpstreamUploads->withoutOverlapping(2);
+    $flushIpBlockHits->withoutOverlapping(2);
     // 批量清理可能跑几分钟：锁 TTL 短于实际耗时时，下一轮会拿到已过期锁再起一个实例，
     // 两个进程同时 DELETE 同一批数据只会叠加锁等待。按「最长容忍耗时」而不是「预期耗时」设。
     $pruneOpenApiUsageLogs->withoutOverlapping(30);

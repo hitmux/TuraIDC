@@ -496,6 +496,12 @@
       "review_by": "2026-11-21"
     },
     {
+      "path": "internal/execution-plans/active/production-migration-and-security-hardening-2026-12-05.md",
+      "status": "active",
+      "summary": "旧系统（ZJMF）迁服生产部署与安全加固执行计划：CF+SafeLine+Nginx/Coraza CRS v4 入口编排、邮箱白名单/黑名单彻底禁封与高性能危险 IP 拦截。",
+      "review_by": "2027-01-05"
+    },
+    {
       "path": "internal/execution-plans/active/rainyun-rcs-plugin-2026-10-21.md",
       "status": "active",
       "summary": "雨云 RCS 插件移植、授权联调和交付计划。",

@@ -1,0 +1,194 @@
+# ============================================================================
+# TuraIDC 生产宿主机 Nginx 边界反代模板
+# 适配链路：Cloudflare (CF) -> SafeLine (雷池) -> 本 Nginx (+ Coraza CRS v4) -> TuraIDC
+#
+# 使用前请替换：
+#   - 10.0.13.3              -> SafeLine 转发到本机的内网源 IP
+#   - example.com            -> 实际主域名（www / console / admin / api）
+#   - /etc/nginx/ssl/...     -> 源站证书（建议 Cloudflare Origin Certificate）
+# ============================================================================
+
+# 建议放入 http {} 块：
+# limit_req_zone $binary_remote_addr zone=tura_auth:10m rate=10r/m;
+# limit_req_zone $binary_remote_addr zone=tura_code:10m rate=5r/m;
+# limit_req_status 429;
+
+# ----------------------------------------------------------------------------
+# 1. API 站点（api.example.com -> 127.0.0.1:8080）
+# ----------------------------------------------------------------------------
+server {
+    listen 443 ssl http2;
+    server_name api.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/origin.pem;
+    ssl_certificate_key /etc/nginx/ssl/origin.key;
+
+    # 真实 IP 单一还原点：仅信任 SafeLine 内网源地址（SafeLine 侧从 CF-Connecting-IP 还原）
+    set_real_ip_from 10.0.13.3;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    # 如使用 Coraza Nginx 模块，引入统一规则与 TuraIDC 排除集（前 72 小时观察模式）
+    # coraza on;
+    # coraza_rules_file /etc/nginx/coraza/coraza-crs-v4-turaidc-exclusions.conf;
+
+    # 防 httpoxy 与基础安全头
+    if ($http_proxy != "") { return 400; }
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+
+    # 严禁在此处配置 error_page 404，避免吞掉 Laravel JSON 404 响应
+
+    # VNC WebSocket 中继
+    location ^~ /ws/vnc {
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    # 认证与发码入口 Nginx 层二次兜底限流（不影响正常 JSON 响应）
+    location ~ ^/api/v2/(?:client/(?:login|register|login-by-code|auth/reset-password)|admin/login)$ {
+        # limit_req zone=tura_auth burst=5 nodelay;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        # 重置为单一可信 $remote_addr，禁止拼接客户端原始 X-Forwarded-For
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location ~ ^/api/v2/client/auth/(?:email-code|phone-code)$ {
+        # limit_req zone=tura_code burst=3 nodelay;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+
+# ----------------------------------------------------------------------------
+# 2. 官网（www.example.com -> 127.0.0.1:8081）
+# ----------------------------------------------------------------------------
+server {
+    listen 443 ssl http2;
+    server_name www.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/origin.pem;
+    ssl_certificate_key /etc/nginx/ssl/origin.key;
+
+    set_real_ip_from 10.0.13.3;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:8081;
+    }
+}
+
+# ----------------------------------------------------------------------------
+# 3. 用户控制台（console.example.com -> 127.0.0.1:8082）
+# ----------------------------------------------------------------------------
+server {
+    listen 443 ssl http2;
+    server_name console.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/origin.pem;
+    ssl_certificate_key /etc/nginx/ssl/origin.key;
+
+    set_real_ip_from 10.0.13.3;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:8082;
+    }
+}
+
+# ----------------------------------------------------------------------------
+# 4. 管理端（admin.example.com -> 127.0.0.1:8083）
+# ----------------------------------------------------------------------------
+server {
+    listen 443 ssl http2;
+    server_name admin.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/origin.pem;
+    ssl_certificate_key /etc/nginx/ssl/origin.key;
+
+    set_real_ip_from 10.0.13.3;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:8083;
+    }
+}

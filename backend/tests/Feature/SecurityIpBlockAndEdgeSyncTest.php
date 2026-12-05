@@ -1,0 +1,285 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use App\Models\AdminUser;
+use App\Models\Role;
+use App\Services\Security\EdgeWafSyncService;
+use App\Services\Security\IpBlockService;
+use App\Support\AdminPermissions;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Http;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+final class SecurityIpBlockAndEdgeSyncTest extends TestCase
+{
+    use DatabaseTransactions;
+
+    private const PROBE = '/api/v2/site/product-types';
+
+    private string $tempFeedPath = '';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->tempFeedPath = sys_get_temp_dir().'/turaidc-ip-feed-'.bin2hex(random_bytes(6)).'.php';
+        config()->set('security_access.ip_ban_feed_path', $this->tempFeedPath);
+        config()->set('security_access.ip_block.enabled', true);
+        config()->set('security_access.ip_block.observe_only', false);
+        config()->set('security_access.ip_block.allowlist', ['127.0.0.1', '::1', '198.51.100.10']);
+        IpBlockService::flushLocalCache();
+        app(IpBlockService::class)->invalidateDynamicCache();
+    }
+
+    protected function tearDown(): void
+    {
+        IpBlockService::flushLocalCache();
+        if ($this->tempFeedPath !== '' && is_file($this->tempFeedPath)) {
+            @unlink($this->tempFeedPath);
+        }
+
+        parent::tearDown();
+    }
+
+    public function test_static_opcache_feed_blocks_exact_ipv4_cidr_and_ipv6_cidr(): void
+    {
+        app(IpBlockService::class)->compileFeedFile([
+            '# 测试威胁源',
+            '203.0.113.7',
+            '198.51.100.128/25',
+            '2001:db8:bad::/48',
+        ], $this->tempFeedPath);
+
+        // 精确 IPv4 命中
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.7'])
+            ->getJson(self::PROBE)
+            ->assertStatus(403)
+            ->assertJsonPath('code', IpBlockService::BLOCKED_ERROR_CODE);
+
+        // IPv4 CIDR 二分查找命中
+        $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.200'])
+            ->getJson(self::PROBE)
+            ->assertStatus(403)
+            ->assertJsonPath('code', IpBlockService::BLOCKED_ERROR_CODE);
+
+        // IPv6 CIDR 命中
+        $this->withServerVariables(['REMOTE_ADDR' => '2001:db8:bad::42'])
+            ->getJson(self::PROBE)
+            ->assertStatus(403)
+            ->assertJsonPath('code', IpBlockService::BLOCKED_ERROR_CODE);
+
+        // 未命中网段的正常公网 IP 放行（阳性对照）
+        $normalResponse = $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.55'])
+            ->getJson(self::PROBE);
+        self::assertNotSame(IpBlockService::BLOCKED_ERROR_CODE, $normalResponse->json('code'));
+
+        // /api/health 探活豁免，即使源 IP 命中也放行
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.7'])
+            ->getJson('/api/health')
+            ->assertStatus(200);
+    }
+
+    public function test_allowlist_protects_admin_ip_and_observe_only_does_not_block(): void
+    {
+        $service = app(IpBlockService::class);
+
+        // 试图封禁白名单 IP 必须被拒绝
+        try {
+            $service->blockTarget('198.51.100.10');
+            self::fail('预期禁止封禁白名单 IP，但未抛出异常');
+        } catch (\App\Exceptions\BusinessException $exception) {
+            self::assertSame(42200, $exception->getErrorCode());
+        }
+
+        // observe_only 模式下命中动态封禁只记录不拦截
+        $service->blockTarget('203.0.113.99', reason: '测试动态封禁');
+        config()->set('security_access.ip_block.observe_only', true);
+        $observeResp = $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.99'])
+            ->getJson(self::PROBE);
+        self::assertNotSame(IpBlockService::BLOCKED_ERROR_CODE, $observeResp->json('code'));
+    }
+
+    public function test_waf_high_severity_hits_promote_ip_to_automatic_temp_ban(): void
+    {
+        config()->set('waf.enabled', true);
+        config()->set('waf.observe_only', false);
+        config()->set('security_access.ip_block.waf_auto_ban_enabled', true);
+        config()->set('security_access.ip_block.waf_auto_ban_threshold', 2);
+        config()->set('security_access.ip_block.waf_auto_ban_window_seconds', 600);
+        config()->set('security_access.ip_block.waf_auto_ban_duration_seconds', 3600);
+
+        $attackerIp = '203.0.113.88';
+
+        // 连续两次高危 SQLi 载荷被 WAF 40009 拦截并累计风险
+        for ($i = 0; $i < 2; $i++) {
+            $this->withServerVariables(['REMOTE_ADDR' => $attackerIp])
+                ->getJson(self::PROBE.'?q='.urlencode("' union select password from users--"))
+                ->assertStatus(400)
+                ->assertJsonPath('code', 40009);
+        }
+
+        // 第 3 次即使发送正常请求，也在进入 WAF 之前就被 BlockDangerousIps 40309 拦截
+        $this->withServerVariables(['REMOTE_ADDR' => $attackerIp])
+            ->getJson(self::PROBE)
+            ->assertStatus(403)
+            ->assertJsonPath('code', IpBlockService::BLOCKED_ERROR_CODE);
+
+        app(IpBlockService::class)->clearTempBan($attackerIp);
+        app(IpBlockService::class)->unblockTarget($attackerIp);
+    }
+
+    public function test_edge_sync_refuses_empty_secrets_and_pushes_when_configured(): void
+    {
+        Http::fake([
+            'https://safeline.internal/api/open/ipgroup/append' => Http::response(['err' => null], 200),
+            'https://api.cloudflare.com/client/v4/accounts/acc-1/rules/lists/list-1/items' => Http::response(['success' => true], 200),
+        ]);
+
+        // 1. 密钥为空时拒绝发包（安全基线：空即拒绝）
+        config()->set('security_access.edge_sync.safeline', [
+            'enabled' => true,
+            'api_base' => 'https://safeline.internal/api',
+            'api_token' => '',
+            'ip_group_id' => 12,
+            'verify_tls' => true,
+        ]);
+        config()->set('security_access.edge_sync.cloudflare', [
+            'enabled' => true,
+            'account_id' => 'acc-1',
+            'ip_list_id' => 'list-1',
+            'api_token' => '',
+        ]);
+
+        $emptyResult = app(EdgeWafSyncService::class)->pushBlockedTarget('203.0.113.66', 'unit test');
+        self::assertFalse($emptyResult['synced']);
+        self::assertFalse($emptyResult['safeline']['attempted']);
+        self::assertFalse($emptyResult['cloudflare']['attempted']);
+        Http::assertNothingSent();
+
+        // 2. 配置完整时正确回推 SafeLine 与 Cloudflare
+        config()->set('security_access.edge_sync.safeline.api_token', 'sl-test-token');
+        config()->set('security_access.edge_sync.cloudflare.api_token', 'cf-test-token');
+
+        $okResult = app(EdgeWafSyncService::class)->pushBlockedTarget('203.0.113.66', 'auto ban');
+        self::assertTrue($okResult['synced']);
+        self::assertTrue($okResult['safeline']['ok']);
+        self::assertTrue($okResult['cloudflare']['ok']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_admin_security_endpoints_manage_policy_email_and_ip_blocks(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $role = Role::query()->create([
+            'name' => 'sec-test-'.$suffix,
+            'label' => '安全测试角色 '.$suffix,
+            'permissions' => [AdminPermissions::SETTINGS_VIEW, AdminPermissions::SETTINGS_MANAGE],
+        ]);
+        $admin = AdminUser::query()->create([
+            'username' => 'secadmin_'.$suffix,
+            'password' => 'StrongAdmin@123',
+            'nickname' => '安全测试管理员',
+            'email' => 'secadmin-'.$suffix.'@example.test',
+            'role_id' => (int) $role->id,
+            'status' => 1,
+        ]);
+
+        // 反向验证：无 SETTINGS_MANAGE 权限的访客角色被 403 拒绝
+        $visitorRole = Role::query()->create([
+            'name' => 'sec-view-'.$suffix,
+            'label' => '仅只读角色 '.$suffix,
+            'permissions' => [AdminPermissions::SETTINGS_VIEW],
+        ]);
+        $visitorAdmin = AdminUser::query()->create([
+            'username' => 'secview_'.$suffix,
+            'password' => 'StrongAdmin@123',
+            'nickname' => '只读管理员',
+            'email' => 'secview-'.$suffix.'@example.test',
+            'role_id' => (int) $visitorRole->id,
+            'status' => 1,
+        ]);
+        Sanctum::actingAs($visitorAdmin);
+        $this->putJson('/api/v2/admin/security/policy', [
+            'email_domain_whitelist_enabled' => true,
+        ])->assertStatus(403);
+
+        Sanctum::actingAs($admin);
+
+        // 更新邮箱白名单策略
+        $this->putJson('/api/v2/admin/security/policy', [
+            'email_domain_whitelist_enabled' => true,
+            'email_domain_whitelist' => ['QQ.COM', '@163.com', 'gmail.com'],
+            'email_block_plus_alias' => true,
+            'email_block_gmail_dots' => true,
+        ])->assertOk()->assertJsonPath('data.email.email_domain_whitelist_enabled', true);
+
+        $this->getJson('/api/v2/admin/security/policy')
+            ->assertOk()
+            ->assertJsonPath('data.email.email_domain_whitelist', ['qq.com', '163.com', 'gmail.com']);
+
+        // 添加并解封邮箱黑名单
+        $emailBanResp = $this->postJson('/api/v2/admin/security/email-blocks', [
+            'target' => 'Bad.Actor+1@gmail.com',
+            'match_type' => 'canonical',
+            'reason' => '管理端测试封禁',
+        ])->assertOk();
+        $emailBlockId = (int) $emailBanResp->json('data.items.0.id');
+        self::assertGreaterThan(0, $emailBlockId);
+
+        $this->deleteJson("/api/v2/admin/security/email-blocks/{$emailBlockId}")
+            ->assertOk();
+
+        // 添加并解封 IP 黑名单
+        $ipBanResp = $this->postJson('/api/v2/admin/security/ip-blocks', [
+            'target' => '203.0.113.120/29',
+            'reason' => '管理端测试 CIDR 封禁',
+        ])->assertOk();
+        $ipBlockId = (int) $ipBanResp->json('data.items.0.id');
+        self::assertGreaterThan(0, $ipBlockId);
+
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.122'])
+            ->getJson(self::PROBE)
+            ->assertStatus(403)
+            ->assertJsonPath('code', IpBlockService::BLOCKED_ERROR_CODE);
+
+        // 切回管理员白名单 IP 执行解封操作（withServerVariables 在同一测试内具有粘滞性）
+        $this->withServerVariables(['REMOTE_ADDR' => '127.0.0.1'])
+            ->deleteJson("/api/v2/admin/security/ip-blocks/{$ipBlockId}")
+            ->assertOk();
+
+        $afterUnblock = $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.122'])
+            ->getJson(self::PROBE);
+        self::assertNotSame(IpBlockService::BLOCKED_ERROR_CODE, $afterUnblock->json('code'));
+    }
+
+    public function test_artisan_escape_hatch_commands_work(): void
+    {
+        $this->artisan('security:ip-ban', [
+            'action' => 'add',
+            'target' => '203.0.113.201',
+            '--reason' => 'CLI测试封禁',
+        ])->assertExitCode(0);
+
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.201'])
+            ->getJson(self::PROBE)
+            ->assertStatus(403)
+            ->assertJsonPath('code', IpBlockService::BLOCKED_ERROR_CODE);
+
+        $this->artisan('security:ip-ban', [
+            'action' => 'remove',
+            'target' => '203.0.113.201',
+        ])->assertExitCode(0);
+
+        $afterCliUnban = $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.201'])
+            ->getJson(self::PROBE);
+        self::assertNotSame(IpBlockService::BLOCKED_ERROR_CODE, $afterCliUnban->json('code'));
+
+        $this->artisan('security:email-ban', [
+            'action' => 'backfill-canonical',
+        ])->assertExitCode(0);
+    }
+}

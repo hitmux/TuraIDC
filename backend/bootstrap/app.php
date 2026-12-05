@@ -3,6 +3,7 @@
 use App\Exceptions\BusinessException;
 use App\Http\Middleware\AppendSecurityHeaders;
 use App\Http\Middleware\AuthenticateApiKey;
+use App\Http\Middleware\BlockDangerousIps;
 use App\Http\Middleware\BrowserAwareStatefulRequests;
 use App\Http\Middleware\BrowserSessionTransport;
 use App\Http\Middleware\CheckPermission;
@@ -102,6 +103,9 @@ return Application::configure(basePath: dirname(__DIR__))
                 // WAF 放在次前：可疑请求应在触及会话、认证与业务逻辑之前就被拒绝，
                 // 既减少无谓开销，也避免攻击载荷进入更深的调用栈。
                 SetLocale::class,
+                // 危险 IP 拦截放在 WAF 之前：热路径 0 SQL（OPcache + redis_volatile），
+                // 先挡掉已确认的恶意源 IP，避免继续消耗正则扫描与业务资源。
+                BlockDangerousIps::class,
                 WebApplicationFirewall::class,
                 SetJsonEncodingOptions::class,
                 BrowserSessionTransport::class,

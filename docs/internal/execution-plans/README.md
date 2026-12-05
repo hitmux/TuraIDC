@@ -8,6 +8,8 @@
 
 ## 进行中（active/）
 
+- [生产迁移部署与安全加固执行计划（ZJMF → TuraIDC）](active/production-migration-and-security-hardening-2026-12-05.md)：旧站魔方财务迁服、CF+SafeLine+Nginx/Coraza CRS v4 入口编排、邮箱白名单/黑名单彻底禁封与高性能危险 IP 拦截。
+
 - [2026-11-28 安全审计与缺陷修复](active/security-audit-remediation-2026-11-28.md)：P0/P1/P2 财务支付、RBAC/会话、控制台/生命周期、AI/插件 SSRF 与三端前端并行整改批次。
 
 - [Docker 前端启动配置](active/docker-frontend-runtime-config-2026-11-21.md)：共享前端镜像、启动配置及发布验收。

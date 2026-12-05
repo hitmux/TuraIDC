@@ -36,6 +36,7 @@ use App\Http\Controllers\Admin\V2\ReferralController;
 use App\Http\Controllers\Admin\V2\ReferralWithdrawalController;
 use App\Http\Controllers\Admin\V2\RoleController;
 use App\Http\Controllers\Admin\V2\ScheduleTaskController;
+use App\Http\Controllers\Admin\V2\SecurityAccessController;
 use App\Http\Controllers\Admin\V2\ServiceController;
 use App\Http\Controllers\Admin\V2\SettingController;
 use App\Http\Controllers\Admin\V2\StaffController;
@@ -478,6 +479,9 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::middleware(['permission:'.AdminPermissions::SETTINGS_VIEW])->group(function (): void {
         Route::get('/notification-templates', [SettingController::class, 'notificationTemplates']);
         Route::get('/settings', [SettingController::class, 'index']);
+        Route::get('/security/policy', [SecurityAccessController::class, 'policy']);
+        Route::get('/security/email-blocks', [SecurityAccessController::class, 'emailBlocks']);
+        Route::get('/security/ip-blocks', [SecurityAccessController::class, 'ipBlocks']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::OPEN_API_VIEW])->group(function (): void {
@@ -492,6 +496,11 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::middleware(['permission:'.AdminPermissions::SETTINGS_MANAGE])->group(function (): void {
         Route::post('/notification-templates/test-send', [SettingController::class, 'testNotificationTemplate']);
         Route::post('/settings', [SettingController::class, 'update']);
+        Route::put('/security/policy', [SecurityAccessController::class, 'updatePolicy']);
+        Route::post('/security/email-blocks', [SecurityAccessController::class, 'storeEmailBlock']);
+        Route::delete('/security/email-blocks/{block}', [SecurityAccessController::class, 'destroyEmailBlock'])->whereNumber('block');
+        Route::post('/security/ip-blocks', [SecurityAccessController::class, 'storeIpBlock']);
+        Route::delete('/security/ip-blocks/{block}', [SecurityAccessController::class, 'destroyIpBlock'])->whereNumber('block');
     });
 
     Route::middleware(['permission:'.AdminPermissions::OPEN_API_MANAGE])->group(function (): void {
