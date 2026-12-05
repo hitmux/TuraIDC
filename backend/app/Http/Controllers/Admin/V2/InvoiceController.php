@@ -14,6 +14,7 @@ use App\Http\Resources\Admin\V2\AdminInvoiceSummaryResource;
 use App\Models\Invoice;
 use App\Services\Admin\V2\AdminInvoiceActionV2Service;
 use App\Services\Finance\InvoiceV2QueryService;
+use App\Services\Finance\ZpayOrderLookup;
 use Illuminate\Http\JsonResponse;
 
 class InvoiceController extends Controller
@@ -36,6 +37,11 @@ class InvoiceController extends Controller
         return $this->success([
             'invoice' => (new AdminInvoiceDetailResource($this->invoices->adminInvoiceDetail($invoice)))->resolve(),
         ]);
+    }
+
+    public function lookupZpayOrder(string $paymentNo, ZpayOrderLookup $lookup): JsonResponse
+    {
+        return $this->success($lookup->lookup($paymentNo))->header('Cache-Control', 'no-store');
     }
 
     public function cancel(CancelInvoiceActionRequest $request, Invoice $invoice): JsonResponse

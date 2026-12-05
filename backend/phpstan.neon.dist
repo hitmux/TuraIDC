@@ -8,6 +8,7 @@ parameters:
         - app
 
     scanFiles:
+        - plugins/gateways/epay/lib/EpayClient.php
         - plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php
 
     # The level 9 is the highest level

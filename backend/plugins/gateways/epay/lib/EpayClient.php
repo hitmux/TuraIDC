@@ -9,10 +9,12 @@ use App\Exceptions\BusinessException;
 use App\Services\Integrations\Payments\Data\PaymentRefundRequest;
 use App\Services\System\GatewayLogService;
 use App\Support\DatabaseSchema;
+use App\Support\Money;
 use App\Support\OutboundEndpointPolicy;
 use App\Support\SecretLogData;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -26,6 +28,8 @@ class EpayClient
     private const SIGN_TYPE_MD5 = 'MD5';
 
     private const SIGN_TYPE_RSA = 'RSA';
+
+    private const ZPAY_LOOKUP_COOLDOWN = 'finance:zpay-order-lookup';
 
     private const SUPPORTED_SIGN_TYPES = [
         self::SIGN_TYPE_MD5,
@@ -170,6 +174,79 @@ class EpayClient
     {
         // 供应商尚未提供查询响应认证协议，主动查单在发送请求之前关闭。
         throw new BusinessException('易支付查询响应认证协议尚未确认，请通过支付回调或人工核账确认');
+    }
+
+    /**
+     * @return array{status: 'paid'|'unpaid', trade_no: ?string, amount: string}
+     */
+    public function lookupZpayOrder(string $outTradeNo, string $amount, ?string $expectedTradeNo): array
+    {
+        $url = 'https://zpayz.cn/api.php';
+        if ($this->endpoint('api.php') !== $url || $this->merchantId === '' || $this->merchantKey === '') {
+            throw new BusinessException('Zpay 查单需要配置官方接口、商户号和商户密钥');
+        }
+
+        // 管理员共用冷却时间，避免多个会话同时查询同一个商户。
+        $cache = Cache::store('redis_volatile');
+        if (! $cache->add(self::ZPAY_LOOKUP_COOLDOWN, true, 10)) {
+            throw new BusinessException('Zpay 查单请求过于频繁，请稍后手动重试', 42900, 429);
+        }
+
+        try {
+            $response = Http::acceptJson()
+                ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
+                ->connectTimeout(3)
+                ->timeout(8)
+                ->get($url, [
+                    'act' => 'order',
+                    'pid' => $this->merchantId,
+                    'key' => $this->merchantKey,
+                    'out_trade_no' => $outTradeNo,
+                ]);
+        } catch (ConnectionException) {
+            throw new BusinessException('Zpay 查单连接失败，请稍后重试', 50200, 502);
+        }
+
+        if ($response->status() === 429) {
+            $retryAfter = $response->header('Retry-After');
+            $retryAt = ctype_digit($retryAfter) ? null : strtotime($retryAfter);
+            $delay = max(10, ctype_digit($retryAfter) ? (int) $retryAfter : ($retryAt ? $retryAt - time() : 60));
+            $cache->put(self::ZPAY_LOOKUP_COOLDOWN, true, $delay);
+
+            throw new BusinessException('Zpay 查单已限流，请稍后手动重试', 42900, 429, [
+                'retry_after' => $delay,
+            ]);
+        }
+
+        $order = $response->json();
+        if (! $response->successful() || ! is_array($order) || ! in_array($order['code'] ?? null, [1, '1'], true)) {
+            throw new BusinessException('Zpay 未返回可核对的订单，请到商户后台核对', 50200, 502);
+        }
+
+        $merchantId = $order['pid'] ?? null;
+        $providerAmount = $order['money'] ?? null;
+        if ((! is_string($merchantId) && ! is_int($merchantId))
+            || (string) $merchantId !== $this->merchantId
+            || ($order['out_trade_no'] ?? null) !== $outTradeNo
+            || (! is_string($providerAmount) && ! is_int($providerAmount) && ! is_float($providerAmount))
+            || ! preg_match('/\A[0-9]{1,12}(?:\.[0-9]{1,2})?\z/', (string) $providerAmount)
+            || ! Money::equals($providerAmount, $amount)) {
+            throw new BusinessException('Zpay 返回的商户号、支付单号或金额与本地记录不一致', 50200, 502);
+        }
+
+        $status = $order['status'] ?? null;
+        $tradeNo = $order['trade_no'] ?? null;
+        if (! in_array($status, [0, 1, '0', '1'], true)) {
+            throw new BusinessException('Zpay 返回了无法识别的支付状态', 50200, 502);
+        }
+
+        $paid = (string) $status === '1';
+        $hasTradeNo = is_string($tradeNo) && preg_match('/\A[a-zA-Z0-9_-]{1,128}\z/', $tradeNo);
+        if (($paid && ! $hasTradeNo) || ($expectedTradeNo !== null && $expectedTradeNo !== $tradeNo)) {
+            throw new BusinessException('Zpay 返回的交易流水号缺失或与本地记录不一致', 50200, 502);
+        }
+
+        return ['status' => $paid ? 'paid' : 'unpaid', 'trade_no' => $hasTradeNo ? $tradeNo : null, 'amount' => $amount];
     }
 
     /**

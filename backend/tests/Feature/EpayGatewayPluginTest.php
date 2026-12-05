@@ -9,9 +9,11 @@ use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Exceptions\BusinessException;
 use App\Models\AccountTransaction;
+use App\Models\AdminUser;
 use App\Models\IntegrationPlugin;
 use App\Models\Invoice;
 use App\Models\Payment;
+use App\Models\Role;
 use App\Models\User;
 use App\Services\Finance\CheckoutSecurityService;
 use App\Services\Integrations\Payments\Data\PaymentRefundRequest;
@@ -22,6 +24,7 @@ use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginInstaller;
 use App\Services\Integrations\Plugins\PluginRuntimeRegistry;
 use App\Services\Integrations\Plugins\PluginScanner;
+use App\Support\AdminPermissions;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -329,6 +332,94 @@ class EpayGatewayPluginTest extends TestCase
             $this->assertStringContainsString('响应认证协议尚未确认', $exception->getMessage());
         }
         Http::assertNothingSent();
+    }
+
+    public function test_admin_zpay_lookup_returns_gateway_status_without_changing_payment_or_balance(): void
+    {
+        [$user, $payment] = $this->createZpayLookupPayment();
+        $url = '/api/v2/admin/finance/payments/'.$payment->payment_no.'/zpay-lookup';
+        Http::preventStrayRequests();
+        Http::fake(['https://zpayz.cn/api.php?*' => Http::response($this->zpayOrder($payment))]);
+
+        $this->postJson($url)->assertUnauthorized();
+        Sanctum::actingAs($user);
+        $this->postJson($url)->assertForbidden();
+        $this->signInZpayLookupAdmin([AdminPermissions::INVOICE_LIST]);
+        $this->postJson($url)->assertForbidden();
+        Http::assertNothingSent();
+
+        $this->signInZpayLookupAdmin([AdminPermissions::INVOICE_DETAIL]);
+        $this->postJson($url)->assertOk()->assertHeaderContains('Cache-Control', 'no-store')
+            ->assertJsonPath('data', ['status' => 'paid', 'trade_no' => 'ZPAY-TEST-001', 'amount' => '12.30']);
+
+        Http::assertSent(function ($request) use ($payment): bool {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+
+            return $request->method() === 'GET' && $query === [
+                'act' => 'order',
+                'pid' => 'merchant-10001',
+                'key' => 'secret-key',
+                'out_trade_no' => $payment->payment_no,
+            ];
+        });
+        Http::assertSentCount(1);
+        $this->assertSame(PaymentStatus::PENDING, (int) $payment->refresh()->status);
+        $this->assertNull($payment->trade_no);
+        $this->assertNull($payment->paid_at);
+        $this->assertEquals(0, $user->refresh()->balance);
+        $this->assertFalse(AccountTransaction::query()->where('user_id', $user->id)->exists());
+    }
+
+    public function test_admin_zpay_lookup_rejects_mismatches_and_honors_gateway_retry_after(): void
+    {
+        [, $payment] = $this->createZpayLookupPayment();
+        $url = '/api/v2/admin/finance/payments/'.$payment->payment_no.'/zpay-lookup';
+        $this->signInZpayLookupAdmin([AdminPermissions::INVOICE_DETAIL]);
+        Http::preventStrayRequests();
+        $order = $this->zpayOrder($payment);
+        Http::fakeSequence('https://zpayz.cn/api.php?*')
+            ->push(array_replace($order, ['pid' => 'other-merchant']))
+            ->push(array_replace($order, ['out_trade_no' => 'another-order']))
+            ->push(array_replace($order, ['money' => '12.31']))
+            ->push(array_replace($order, ['status' => '1', 'trade_no' => '']))
+            ->push(array_replace($order, ['status' => '2']))
+            ->push(array_replace($order, ['status' => '0', 'trade_no' => '']))
+            ->push(['msg' => 'provider response must not be reflected'], 429, ['Retry-After' => '45'])
+            ->push($order);
+
+        $this->postJson('/api/v2/admin/finance/payments/no-such-payment/zpay-lookup')->assertNotFound();
+        foreach (range(1, 5) as $attempt) {
+            $this->postJson($url)->assertStatus(502)->assertJsonPath('data', null);
+            Http::assertSentCount($attempt);
+            $this->travel(11)->seconds();
+        }
+
+        $this->postJson($url)->assertOk()->assertJsonPath('data.status', 'unpaid');
+        $this->postJson($url)->assertTooManyRequests();
+        Http::assertSentCount(6);
+        $this->travel(11)->seconds();
+        $this->postJson($url)->assertTooManyRequests()->assertJsonPath('data.retry_after', 45);
+        $this->travel(44)->seconds();
+        $this->postJson($url)->assertTooManyRequests();
+        Http::assertSentCount(7);
+        $this->travel(2)->seconds();
+        $this->postJson($url)->assertOk()->assertJsonPath('data.status', 'paid');
+        Http::assertSentCount(8);
+        $this->travelBack();
+    }
+
+    public function test_zpay_lookup_refuses_other_epay_hosts_before_sending_credentials(): void
+    {
+        $this->loadEpayPlugin();
+        Http::fake();
+        $client = new EpayClient(array_replace($this->config(), ['api_endpoint' => 'https://example.test']));
+        $this->expectException(BusinessException::class);
+
+        try {
+            $client->lookupZpayOrder('PAY-SYNTHETIC', '12.30', null);
+        } finally {
+            Http::assertNothingSent();
+        }
     }
 
     public function test_epay_refund_maps_provider_response(): void
@@ -673,6 +764,52 @@ class EpayGatewayPluginTest extends TestCase
     /**
      * @return array<string, mixed>
      */
+    private function createZpayLookupPayment(): array
+    {
+        $plugin = $this->activateEpayPlugin();
+        $user = User::factory()->create(['balance' => '0.00']);
+        $payment = Payment::query()->create([
+            'payment_no' => Payment::generatePaymentNo(),
+            'user_id' => $user->id,
+            'plugin_id' => $plugin->id,
+            'gateway' => PaymentGatewayCode::EPAY,
+            'status' => PaymentStatus::PENDING,
+            'amount' => '12.30',
+        ]);
+
+        return [$user, $payment];
+    }
+
+    private function signInZpayLookupAdmin(array $permissions): void
+    {
+        $role = Role::query()->create([
+            'name' => 'zpay-lookup-'.bin2hex(random_bytes(4)),
+            'label' => 'Zpay Lookup',
+            'permissions' => $permissions,
+        ]);
+        Sanctum::actingAs(AdminUser::query()->create([
+            'username' => $role->name,
+            'password' => 'Temp@123456',
+            'role_id' => $role->id,
+            'nickname' => 'Zpay Lookup',
+            'email' => $role->name.'@example.test',
+            'status' => 1,
+        ]));
+    }
+
+    private function zpayOrder(Payment $payment): array
+    {
+        return [
+            'code' => 1,
+            'pid' => 'merchant-10001',
+            'out_trade_no' => $payment->payment_no,
+            'money' => '12.30',
+            'status' => 1,
+            'trade_no' => 'ZPAY-TEST-001',
+            'buyer' => 'sensitive-buyer-data',
+        ];
+    }
+
     private function config(): array
     {
         return [
