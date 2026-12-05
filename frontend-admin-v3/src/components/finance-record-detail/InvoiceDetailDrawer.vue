@@ -123,6 +123,31 @@
               <span>{{ $t('finance.invoiceDetail.traceLabel') }}{{ fieldValue(payment.trace_id) }}</span>
               <span>{{ fieldValue(payment.gateway) }} / {{ formatMoney(payment.amount) }}</span>
               <span>{{ formatDateTime(payment.paid_at || payment.created_at) }}</span>
+              <div v-if="canLookupZpay && payment.gateway === 'epay' && payment.payment_no">
+                <t-button
+                  size="small"
+                  variant="outline"
+                  :disabled="Boolean(zpayLookup?.loading)"
+                  :loading="zpayLookup?.paymentNo === payment.payment_no && zpayLookup.loading"
+                  @click="lookupZpayOrder(String(payment.payment_no))"
+                >
+                  {{ $t('finance.invoiceDetail.zpayLookup') }}
+                </t-button>
+              </div>
+              <div v-if="zpayLookup && zpayLookup.paymentNo === payment.payment_no" aria-live="polite">
+                <template v-if="zpayLookup.result">
+                  <t-tag :theme="zpayLookup.result.status === 'paid' ? 'success' : 'warning'" variant="light">
+                    {{
+                      zpayLookup.result.status === 'paid'
+                        ? $t('finance.invoiceDetail.zpayPaid')
+                        : $t('finance.invoiceDetail.zpayUnpaid')
+                    }}
+                  </t-tag>
+                  <span> {{ formatMoney(zpayLookup.result.amount) }}</span>
+                  <span v-if="zpayLookup.result.trade_no"> · {{ zpayLookup.result.trade_no }}</span>
+                </template>
+                <span v-else-if="zpayLookup.error">{{ zpayLookup.error }}</span>
+              </div>
             </div>
           </div>
         </section>
@@ -149,13 +174,18 @@
 <script setup lang="ts">
 import { getStatusLabel, getStatusTagType, INVOICE_TYPE_MAP, PAYMENT_STATUS_MAP } from '@shared/statusConfig';
 import type { TagProps } from 'tdesign-vue-next';
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 
 import type { InvoiceRecord } from '@/api/admin';
+import type { ZpayOrderStatus } from '@/api/admin/finance';
+import { invoiceApi } from '@/api/admin/finance';
 import type { RecordDetailMetric, RecordDetailTab } from '@/components/record-detail-page/index.vue';
 import RecordDetailPage from '@/components/record-detail-page/index.vue';
+import { AdminPermissions, hasPermissionInList } from '@/constants/permissions';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { t } from '@/locales';
+import { useUserStore } from '@/store';
+import { errorMessage } from '@/utils/userMessage';
 
 type ThemeType = NonNullable<TagProps['theme']>;
 
@@ -201,6 +231,26 @@ const activeTab = ref('basic');
 const invoice = computed(() => props.invoice || {});
 const payments = computed(() => props.payments || []);
 const logs = computed(() => props.logs || []);
+const userStore = useUserStore();
+const canLookupZpay = computed(() =>
+  hasPermissionInList(userStore.userInfo.permissions, AdminPermissions.INVOICE_DETAIL),
+);
+const zpayLookup = shallowRef<{ paymentNo: string; loading: boolean; result?: ZpayOrderStatus; error?: string }>();
+watch([() => props.visible, () => invoice.value.id], () => {
+  zpayLookup.value = undefined;
+});
+
+async function lookupZpayOrder(paymentNo: string) {
+  const lookup = { paymentNo, loading: true };
+  zpayLookup.value = lookup;
+  try {
+    const result = await invoiceApi.lookupZpayOrder(paymentNo);
+    if (zpayLookup.value === lookup) zpayLookup.value = { paymentNo, loading: false, result };
+  } catch (error) {
+    if (zpayLookup.value === lookup) zpayLookup.value = { paymentNo, loading: false, error: errorMessage(error) };
+  }
+}
+
 const linkedServiceId = computed(() => {
   const service = (invoice.value.service as Record<string, unknown> | undefined) || {};
   const order = (invoice.value.order as Record<string, unknown> | undefined) || {};

@@ -131,6 +131,12 @@ function toRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
+export interface ZpayOrderStatus {
+  status: 'paid' | 'unpaid';
+  trade_no: string | null;
+  amount: string;
+}
+
 export const invoiceApi = {
   list: (params: InvoiceListParams) =>
     request.get<{ list?: InvoiceRecord[]; total?: number; page?: number; page_size?: number }>({
@@ -140,6 +146,8 @@ export const invoiceApi = {
   detail: async (id: number | string) =>
     normalizeV2AdminInvoiceDetail(await request.get<V2AdminInvoiceDetailPayload>({ url: `/v2/admin/invoices/${id}` })),
   cancel: (id: number | string) => request.post({ url: `/v2/admin/invoices/${id}/cancellations` }),
+  lookupZpayOrder: (paymentNo: string) =>
+    request.post<ZpayOrderStatus>({ url: `/v2/admin/finance/payments/${encodeURIComponent(paymentNo)}/zpay-lookup` }),
 };
 
 export const orderApi = {

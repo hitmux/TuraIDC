@@ -86,6 +86,8 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::middleware(['permission:'.AdminPermissions::INVOICE_DETAIL])->group(function (): void {
         Route::get('/invoices/{invoice}', [InvoiceController::class, 'show']);
         Route::get('/finance/ledger/{id}', [FinanceLedgerController::class, 'show']);
+        Route::post('/finance/payments/{paymentNo}/zpay-lookup', [InvoiceController::class, 'lookupZpayOrder'])
+            ->where('paymentNo', '[A-Za-z0-9_-]{1,64}');
     });
 
     Route::middleware(['permission:'.AdminPermissions::INVOICE_MANAGE])->group(function (): void {
