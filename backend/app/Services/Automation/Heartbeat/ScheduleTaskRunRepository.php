@@ -123,6 +123,39 @@ class ScheduleTaskRunRepository
         return $summary;
     }
 
+    /** 调用方已持有同任务的派发锁。 */
+    public function markHalfMinuteQueued(ScheduledTask $task, CarbonInterface $slot): ?ScheduleTaskRun
+    {
+        $previous = ScheduleTaskRun::query()
+            ->where('task_key', $task->key())
+            ->where('source', 'heartbeat_fast')
+            ->whereBetween('queued_at', [$slot->copy()->subSeconds(60), $slot->copy()->subSecond()])
+            ->latest('id')
+            ->first();
+        // 最多连续两个槽补跑已知失败对象，之后重新扫描，避免长期失败实例饿死新进待开通项。
+        $retryParent = $previous?->status === ScheduleTaskRun::STATUS_FAILED
+            && in_array($previous->summary['outcome'] ?? null, ['failure', 'partial_failure'], true)
+            && $previous->parentRun?->parent_run_id === null
+            ? $previous
+            : null;
+        $run = ScheduleTaskRun::query()->firstOrCreate(
+            [
+                'task_key' => $task->key(),
+                'source' => 'heartbeat_fast',
+                'queued_at' => $slot,
+            ],
+            [
+                'parent_run_id' => $retryParent?->id,
+                'task_name' => $task->title(),
+                'rule_description' => '每 30 秒',
+                'queue' => $task->queue(),
+                'status' => ScheduleTaskRun::STATUS_QUEUED,
+            ],
+        );
+
+        return $run->wasRecentlyCreated ? $run : null;
+    }
+
     public function markManualQueued(ScheduledTask $task, ?int $adminUserId = null): ?ScheduleTaskRun
     {
         if (! $this->tableReady()) {
@@ -158,6 +191,22 @@ class ScheduleTaskRunRepository
         $run = ScheduleTaskRun::query()->find($runId);
 
         return $run instanceof ScheduleTaskRun ? $run : null;
+    }
+
+    public function retrySummary(?int $runId): ?array
+    {
+        if ($runId === null || ($run = $this->findRun($runId)) === null) {
+            return null;
+        }
+
+        $summary = $run->summary;
+        if (! isset($summary['outcome']) && $run->parent_run_id !== null) {
+            $summary = $this->findRun($run->parent_run_id)?->summary;
+        }
+
+        return in_array($summary['outcome'] ?? null, ['failure', 'partial_failure'], true)
+            ? $summary
+            : null;
     }
 
     /**
@@ -466,7 +515,7 @@ class ScheduleTaskRunRepository
             ]) === 1;
     }
 
-    public function markRetrying(?int $runId, string $message, int $durationMs): bool
+    public function markRetrying(?int $runId, string $message, int $durationMs, ?array $summary = null): bool
     {
         if ($runId === null || $runId <= 0) {
             return true;
@@ -477,6 +526,7 @@ class ScheduleTaskRunRepository
             ->where('status', ScheduleTaskRun::STATUS_RUNNING)
             ->update([
                 'status' => ScheduleTaskRun::STATUS_RETRYING,
+                ...($summary !== null ? ['summary' => $summary] : []),
                 'duration_ms' => $durationMs,
                 'error_msg' => mb_substr($message, 0, 2000),
                 'finished_at' => null,
@@ -500,7 +550,7 @@ class ScheduleTaskRunRepository
         return $this->markTerminalFailed($runId, $message, $durationMs);
     }
 
-    public function markTerminalFailed(?int $runId, string $message, ?int $durationMs): bool
+    public function markTerminalFailed(?int $runId, string $message, ?int $durationMs, ?array $summary = null): bool
     {
         if ($runId === null || $runId <= 0) {
             return true;
@@ -508,6 +558,7 @@ class ScheduleTaskRunRepository
 
         $attributes = [
             'status' => ScheduleTaskRun::STATUS_FAILED,
+            ...($summary !== null ? ['summary' => $summary] : []),
             'error_msg' => mb_substr($message, 0, 2000),
             'finished_at' => now(),
             'updated_at' => now(),
@@ -584,7 +635,7 @@ class ScheduleTaskRunRepository
      * 将明确超出安全租约的运行标记为失败，避免一条陈旧记录永久阻塞后续调度。
      * 这里不自动重跑，因为进程是否已经产生业务副作用无法仅凭数据库判断。
      */
-    public function reclaimStaleRunsForTask(string $taskKey, int $leaseSeconds): int
+    public function reclaimStaleRunsForTask(string $taskKey, int $leaseSeconds, ?string $source = null): int
     {
         if (! $this->tableReady()) {
             return 0;
@@ -601,6 +652,7 @@ class ScheduleTaskRunRepository
         // 遗留的派发失败记录超出租约即收敛为终态 failed（可人工重跑），避免台账滞留孤儿。
         return ScheduleTaskRun::query()
             ->where('task_key', $taskKey)
+            ->when($source !== null, fn (Builder $query) => $query->where('source', $source))
             ->whereIn('status', [
                 ScheduleTaskRun::STATUS_QUEUED,
                 ScheduleTaskRun::STATUS_RUNNING,

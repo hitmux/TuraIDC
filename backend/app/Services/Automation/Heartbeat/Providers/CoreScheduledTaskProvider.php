@@ -14,6 +14,8 @@ use App\Services\Automation\Heartbeat\Contracts\TriggerRule;
 use App\Services\Automation\Heartbeat\Data\TaskContext;
 use App\Services\Automation\Heartbeat\HeartbeatTaskRegistry;
 use App\Services\Automation\Heartbeat\ScheduleRule;
+use App\Services\Automation\Heartbeat\ScheduleTaskRunRepository;
+use App\Services\Automation\Heartbeat\UpstreamSyncResult;
 use App\Services\Automation\InvoiceCleanupAutomationService;
 use App\Services\Automation\ServiceLifecycleAutomationService;
 use App\Services\Automation\ServiceStatusSyncService;
@@ -139,17 +141,21 @@ class CoreScheduledTaskProvider implements ScheduledTaskProvider
                 category: '服务状态',
                 description: '定时拉取上游实例详情与运行状态，并同步回本地用户服务状态。',
                 triggers: [ScheduleRule::everyTicks(1)],
-                handler: function (): array {
-                    // 插件任务 sync-zjmf-finance-inventory-and-services 已定向同步 ZJMF 服务状态时，
-                    // 全量任务排除 ZJMF，避免同一服务每 15 分钟被上游拉取两轮；插件禁用时回退全量兜底。
-                    $excludedProviderKeys = app(HeartbeatTaskRegistry::class)
-                        ->supports('sync-zjmf-finance-inventory-and-services')
+                handler: function (TaskContext $context): array {
+                    // ZJMF 实例由插件独立轮询，避免全量任务重复拉取。
+                    $registry = app(HeartbeatTaskRegistry::class);
+                    $excludedProviderKeys = $registry->supports('sync-zjmf-finance-active-services')
+                        && $registry->supports('sync-zjmf-finance-pending-services')
                         ? [ProviderKey::ZJMF_FINANCE_API]
                         : [];
-                    $summary = app(ServiceStatusSyncService::class)->handle(100, 10, $excludedProviderKeys);
-                    Log::info('[定时任务] 用户产品状态同步执行完成', $summary);
+                    $summary = app(ServiceStatusSyncService::class)->handle(
+                        100,
+                        10,
+                        $excludedProviderKeys,
+                        UpstreamSyncResult::retryIds(app(ScheduleTaskRunRepository::class)->retrySummary($context->taskRunId)),
+                    );
 
-                    return $summary;
+                    return UpstreamSyncResult::complete($summary, (int) ($summary['synced'] ?? 0), (int) ($summary['failed'] ?? 0));
                 },
                 timeout: 1200,
                 lockTtlSeconds: 1800,
@@ -180,23 +186,18 @@ class CoreScheduledTaskProvider implements ScheduledTaskProvider
                 category: '商品同步',
                 description: '每个心跳槽（15 分钟）刷新一次已绑定上游商品的库存。批间等待 500ms，把并发打散成平缓请求，避免被上游风控拦截。',
                 triggers: [ScheduleRule::everyTicks(1)],
-                handler: function (): array {
-                    // 与 service-status-sync 同口径：插件任务 sync-zjmf-finance-inventory-and-services
-                    // 已经定向同步 ZJMF 库存时，核心任务排除 ZJMF，否则同一批商品每 15 分钟被完整
-                    // 拉两遍，对上游请求量翻倍、放大被风控拦截的概率。插件禁用时回退全量兜底。
+                handler: function (TaskContext $context): array {
                     $excludedProviderKeys = app(HeartbeatTaskRegistry::class)
                         ->supports('sync-zjmf-finance-inventory-and-services')
                         ? [ProviderKey::ZJMF_FINANCE_API]
                         : [];
                     $summary = app(ProductCatalogService::class)->syncUpstreamProductStocks(
-                        null,
-                        0,
-                        null,
-                        $excludedProviderKeys
+                        excludedProviderKeys: $excludedProviderKeys,
+                        onlyProductIds: UpstreamSyncResult::retryIds(app(ScheduleTaskRunRepository::class)->retrySummary($context->taskRunId)),
+                        requireKnownStocks: true,
                     );
-                    Log::info('[定时任务] 上游商品库存同步执行完成', $summary);
 
-                    return $summary;
+                    return UpstreamSyncResult::complete($summary, (int) ($summary['synced_products'] ?? 0), (int) ($summary['failed_products'] ?? 0));
                 },
                 // 全量刷需要 商品数/8 批 × (约 1s + 0.5s 等待)：473 个约 88 秒，
                 // 留到 900 秒可覆盖到约 4800 个商品；再多就得考虑分批轮转。

@@ -2457,13 +2457,13 @@ parameters:
 		-
 			message: '#^Parameter \#2 \$product of method App\\Services\\Automation\\ServiceStatusSyncService\:\:resolveSupplierId\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 2
+			count: 3
 			path: app/Services/Automation/ServiceStatusSyncService.php
 
 		-
 			message: '#^Parameter \#2 \$product of method App\\Services\\Integrations\\Plugins\\ServiceUpstreamBindingWriter\:\:syncServiceState\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 2
+			count: 1
 			path: app/Services/Automation/ServiceStatusSyncService.php
 
 		-
@@ -4425,7 +4425,7 @@ parameters:
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$id\.$#'
 			identifier: property.notFound
-			count: 15
+			count: 14
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -4437,13 +4437,13 @@ parameters:
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$status\.$#'
 			identifier: property.notFound
-			count: 1
+			count: 2
 			path: app/Services/Finance/PaymentService.php
 
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$type\.$#'
 			identifier: property.notFound
-			count: 2
+			count: 3
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -4509,7 +4509,7 @@ parameters:
 		-
 			message: '#^Ternary operator condition is always false\.$#'
 			identifier: ternary.alwaysFalse
-			count: 3
+			count: 2
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -4527,7 +4527,7 @@ parameters:
 		-
 			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
-			count: 12
+			count: 11
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -4551,7 +4551,7 @@ parameters:
 		-
 			message: '#^Using nullsafe property access "\?\-\>type" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
-			count: 1
+			count: 2
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -5989,27 +5989,21 @@ parameters:
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
-			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:resolveProductSupplier\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Provisioning/ProvisionService.php
-
-		-
 			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:resolveProductSupplier\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 1
+			count: 2
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
 			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:resolveProductSupplierId\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 6
+			count: 7
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
 			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:resolveProviderKeyForProduct\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 7
+			count: 9
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
@@ -6021,13 +6015,7 @@ parameters:
 		-
 			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:resolveUpstreamProductId\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 8
-			path: app/Services/Provisioning/ProvisionService.php
-
-		-
-			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:shouldAutoProvision\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model given\.$#'
-			identifier: argument.type
-			count: 2
+			count: 9
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
@@ -6189,19 +6177,13 @@ parameters:
 		-
 			message: '#^Negated boolean expression is always true\.$#'
 			identifier: booleanNot.alwaysTrue
-			count: 2
+			count: 1
 			path: app/Services/Provisioning/ServiceRenewService.php
 
 		-
 			message: '#^Offset ''product_spec_display'' on array\{product_display_name\: string, product_spec_display\: string, custom_display_name\: string, cpu_memory_display\: string, combined_display_name\: string, instance_spec_text\: string, cpu_display\: string, memory_display\: string\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 2
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
-			message: '#^Offset ''renew_completed…'' on array\{upstream_invoice_id\?\: int, host_detail\?\: array\<string, mixed\>, payment_completed\?\: bool, fund_error\?\: string, recovery_context\?\: array\<string, mixed\>\} on left side of \?\? does not exist\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
 			path: app/Services/Provisioning/ServiceRenewService.php
 
 		-
@@ -8705,3 +8687,27 @@ parameters:
 			identifier: trait.unused
 			count: 1
 			path: app/Traits/HasUuid.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$suspended_reason\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/Finance/PaymentService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>status" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/Finance/PaymentService.php
+
+		-
+			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:shouldAutoProvision\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
+			identifier: argument.type
+			count: 2
+			path: app/Services/Provisioning/ProvisionService.php
+
+		-
+			message: '#^Parameter \#1 \$service of method App\\Services\\Provisioning\\ProvisionService\:\:beginGenericUpstreamSettlement\(\) expects App\\Models\\Service\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Provisioning/ProvisionService.php

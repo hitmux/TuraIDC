@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\HasApiTokens;
 
 class User extends Authenticatable
@@ -70,9 +71,16 @@ class User extends Authenticatable
         ];
     }
 
+    /** @var array<string, bool> */
+    private static array $canonicalEmailColumnCache = [];
+
     protected static function booted(): void
     {
         static::saving(function (self $user): void {
+            if (! self::hasCanonicalEmailColumn($user)) {
+                return;
+            }
+
             if (! $user->isDirty('email') && $user->canonical_email !== null) {
                 return;
             }
@@ -82,6 +90,30 @@ class User extends Authenticatable
                 ? EmailCanonicalizer::canonical($email)
                 : null;
         });
+    }
+
+    private static function hasCanonicalEmailColumn(self $user): bool
+    {
+        $connection = $user->getConnection();
+        $driver = $connection->getDriverName();
+        $table = $user->getTable();
+
+        // 内存 SQLite 隔离测试可能手工建精简 users 表，不能跨用例缓存列存在性。
+        if ($driver === 'sqlite') {
+            return Schema::connection($user->getConnectionName())->hasColumn($table, 'canonical_email');
+        }
+
+        $cacheKey = ($user->getConnectionName() ?? 'default').':'.$table;
+        if (! array_key_exists($cacheKey, self::$canonicalEmailColumnCache)) {
+            $exists = Schema::connection($user->getConnectionName())->hasColumn($table, 'canonical_email');
+            if ($exists) {
+                self::$canonicalEmailColumnCache[$cacheKey] = true;
+            }
+
+            return $exists;
+        }
+
+        return self::$canonicalEmailColumnCache[$cacheKey];
     }
 
     /**

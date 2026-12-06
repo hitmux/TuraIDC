@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Automation\Heartbeat;
 
+use App\Services\Automation\Heartbeat\Contracts\HalfMinuteScheduledTask;
 use App\Services\Automation\Heartbeat\Contracts\ScheduledTask;
 use App\Services\Automation\Heartbeat\Contracts\TriggerRule;
 use App\Services\Automation\Heartbeat\Rules\CronRule;
@@ -36,7 +37,10 @@ final class ScheduledTaskValidator
         }
 
         $rules = $task->triggers();
-        if ($rules === []) {
+        if ($task instanceof HalfMinuteScheduledTask && $rules !== []) {
+            throw new InvalidArgumentException("{$prefix}30 秒任务不能同时声明心跳槽位规则 [{$key}]");
+        }
+        if ($rules === [] && ! $task instanceof HalfMinuteScheduledTask) {
             throw new InvalidArgumentException("{$prefix}定时任务至少需要一个触发规则 [{$key}]");
         }
 

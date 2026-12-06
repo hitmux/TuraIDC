@@ -70,7 +70,7 @@ class SiteProductSummaryResource extends JsonResource
 
         foreach ((array) ($product->pricing ?? []) as $cycle => $amount) {
             $cycle = (string) $cycle;
-            if (! in_array($cycle, ['monthly', 'quarterly', 'semiannually', 'annually'], true)) {
+            if (! in_array($cycle, ['monthly', 'quarterly', 'semiannually', 'annually'], true) || (float) $amount < 0) {
                 continue;
             }
 

@@ -49,7 +49,7 @@ class SecurityIpBanCommand extends Command
 
         $this->table(
             ['ID', '类型', '目标', '来源', '原因', '命中次数', '过期时间'],
-            $rows->map(static fn (SecurityIpBlock $row): array => [
+            $rows->toBase()->map(static fn (SecurityIpBlock $row): array => [
                 $row->id,
                 $row->match_type,
                 $row->target,

@@ -22,6 +22,7 @@ use App\Services\Provisioning\ServiceRenewService;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Services\Upstream\Contracts\ProvidesCheckpointedInvoiceRenewal;
 use App\Services\Upstream\Contracts\ProvidesContextualRenewalRecovery;
 use App\Services\Upstream\Contracts\ProvidesInvoiceRenewal;
 use App\Services\Upstream\Contracts\ProvidesRenewal;
@@ -31,6 +32,7 @@ use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
 use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
 use Carbon\Carbon;
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use PHPUnit\Framework\Attributes\Test;
@@ -147,7 +149,7 @@ class ServiceRenewInvoiceOnlyIdempotencyTest extends TestCase
         return compact('service', 'invoice');
     }
 
-    private function makeUpstreamRenewService(FakeInvoiceRenewalCapability $capability): ServiceRenewService
+    private function makeUpstreamRenewService(ProvidesInvoiceRenewal $capability): ServiceRenewService
     {
         $supplier = new Supplier(['name' => 'Fake renewal supplier']);
         $bindingResolver = new FakeInvoiceRenewalBindingResolver($supplier);
@@ -174,6 +176,63 @@ class ServiceRenewInvoiceOnlyIdempotencyTest extends TestCase
             $this->createMock(NotificationService::class),
             $bindingResolver,
         );
+    }
+
+    #[Test]
+    public function renewal_recovers_the_original_paid_invoice_and_waits_for_the_updated_expiry(): void
+    {
+        ['service' => $service, 'invoice' => $invoice] = $this->createUpstreamRenewFixture(bin2hex(random_bytes(4)));
+        $before = $service->expires_at->copy();
+        $expected = $before->copy()->addMonth();
+        $capability = new class($invoice, $before) implements ProvidesCheckpointedInvoiceRenewal, ProvidesContextualRenewalRecovery
+        {
+            public int $submissions = 0;
+
+            public function __construct(private readonly Invoice $invoice, public Carbon $visibleDueDate) {}
+
+            public function renewServiceInvoice(Supplier $supplier, int $hostId, string $billingCycle): array
+            {
+                throw new \LogicException('应使用带检查点的续费入口');
+            }
+
+            public function renewServiceInvoiceWithCheckpoint(Supplier $supplier, int $hostId, string $billingCycle, Closure $checkpoint): array
+            {
+                $this->submissions++;
+                $checkpoint(78130, ['payment' => 'credit']);
+                if (data_get($this->invoice->fresh()->config_snapshot, 'renew_inflight.upstream_invoice_id') !== 78130) {
+                    throw new \LogicException('扣款前必须已保存原上游账单');
+                }
+
+                throw new \RuntimeException('上游已扣款，但付款响应丢失');
+            }
+
+            public function recoverRenewInvoiceWithContext(Supplier $supplier, int $hostId, int $upstreamInvoiceId, array $recoveryContext = []): ?array
+            {
+                if ($upstreamInvoiceId !== 78130 || ($recoveryContext['payment'] ?? null) !== 'credit') {
+                    return null;
+                }
+
+                return ['payment_completed' => true, 'host_detail' => ['nextduedate' => $this->visibleDueDate->timestamp]];
+            }
+
+            public function recoverRenewInvoice(Supplier $supplier, int $hostId, int $upstreamInvoiceId): ?array
+            {
+                return $this->recoverRenewInvoiceWithContext($supplier, $hostId, $upstreamInvoiceId);
+            }
+        };
+        $renew = $this->makeUpstreamRenewService($capability);
+
+        $renew->processPaidRenewInvoice($invoice);
+        $this->assertFalse($renew->isRenewInvoiceFulfilled($invoice->fresh(), $service->fresh()));
+        $this->assertEquals($before, $service->fresh()->expires_at);
+        $this->assertSame(78130, data_get($invoice->fresh()->config_snapshot, 'renew_inflight.upstream_invoice_id'));
+
+        $capability->visibleDueDate = $expected;
+        $renew->processPaidRenewInvoice($invoice);
+        $renew->processPaidRenewInvoice($invoice);
+        $this->assertTrue($renew->isRenewInvoiceFulfilled($invoice->fresh(), $service->fresh()));
+        $this->assertEquals($expected, $service->fresh()->expires_at);
+        $this->assertSame(1, $capability->submissions);
     }
 
     #[Test]
@@ -504,26 +563,6 @@ class ServiceRenewInvoiceOnlyIdempotencyTest extends TestCase
             'due_date' => now()->addDay(),
             'trace_id' => 'renew-bind-'.$suffix,
         ]);
-
-        DB::connection()->table('invoices')->updateOrInsert(
-            ['id' => (int) $invoice->id],
-            [
-                'user_id' => (int) $user->id,
-                'order_id' => null,
-                'service_id' => (int) $service->id,
-                'type' => 'renew',
-                'amount' => '45.00',
-                'discount' => '0.00',
-                'paid_amount' => '45.00',
-                'status' => InvoiceStatus::PAID,
-                'billing_cycle' => 'monthly',
-                'invoice_no' => (string) $invoice->invoice_no,
-                'due_date' => now()->addDay(),
-                'paid_at' => now(),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]
-        );
 
         $renewService = new ServiceRenewService(
             new InvoiceService,
@@ -1559,7 +1598,7 @@ final class FakeInvoiceRenewalDriver implements UpstreamDriver
 {
     public const KEY = 'test_invoice_renewal';
 
-    public function __construct(private readonly FakeInvoiceRenewalCapability $capability) {}
+    public function __construct(private readonly ProvidesInvoiceRenewal $capability) {}
 
     public function key(): string
     {

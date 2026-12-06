@@ -10,6 +10,7 @@ use App\Models\SecurityIpBlock;
 use App\Support\IpAllowlistMatcher;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -330,7 +331,7 @@ class IpBlockService
             $affected = SecurityIpBlock::query()
                 ->where('id', $id)
                 ->update([
-                    'hit_count' => \Illuminate\Support\Facades\DB::raw('hit_count + '.(int) $inc),
+                    'hit_count' => DB::raw('hit_count + '.(int) $inc),
                     'last_hit_at' => $now,
                 ]);
             if ($affected > 0) {
@@ -368,6 +369,7 @@ class IpBlockService
                 if (! $this->isAllowlisted($parsed['target'])) {
                     $exact[$parsed['target']] = true;
                 }
+
                 continue;
             }
 
@@ -667,6 +669,7 @@ class IpBlockService
 
                 if ($row->match_type === SecurityIpBlock::TYPE_IP) {
                     $index['exact'][strtolower((string) $row->target)] = $meta;
+
                     continue;
                 }
 
@@ -768,7 +771,7 @@ class IpBlockService
         }
 
         $hostBits = 32 - $bits;
-        $mask = $hostBits === 32 ? 0 : ((0xFFFFFFFF << $hostBits) & 0xFFFFFFFF);
+        $mask = (0xFFFFFFFF << $hostBits) & 0xFFFFFFFF;
         $start = $ipInt & $mask;
         $end = $start | ((1 << $hostBits) - 1);
 

@@ -16,7 +16,15 @@ use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\Integrations\Plugins\PluginBindingResolver;
+use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
+use App\Services\Provisioning\ExistingUpstreamServiceImporter;
+use App\Services\System\OperationLogService;
+use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
+use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Services\Upstream\ProviderKey;
+use App\Services\Upstream\ProviderRegistry;
+use App\Services\Upstream\ProviderResolver;
 use App\Services\User\AccountService;
 use App\Services\User\UserService;
 use Illuminate\Support\Facades\DB;
@@ -308,6 +316,84 @@ class AdminUserManualServiceStockTest extends TestCase
         ]);
     }
 
+    public function test_existing_upstream_import_reuses_migrated_service_and_leaves_billing_and_stock_intact(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        [$user, $product] = $this->createUserAndProduct($suffix, 0);
+        [$otherUser] = $this->createUserAndProduct($suffix.'-other', 0);
+        $supplier = Supplier::query()->create(['name' => '已有实例测试供应商 '.$suffix, 'code' => $suffix, 'status' => 1]);
+        $this->createProductUpstreamBinding($supplier, $product, 61001);
+        $expiresAt = now()->addDays(20)->startOfSecond();
+        $migrated = Service::query()->create([
+            'user_id' => $user->id,
+            'product_id' => $product->id,
+            'name' => '已迁入原实例',
+            'billing_cycle' => 'monthly',
+            'amount' => '19.00',
+            'status' => ServiceStatus::ACTIVE,
+            'expires_at' => $expiresAt,
+            'auto_renew' => 0,
+        ]);
+        DB::table('mofang_migration_evidence')->insert([
+            'source_table' => 'shd_host',
+            'source_id' => $migrated->id,
+            'legacy_user_id' => $user->id,
+            'payload' => json_encode(['dcimid' => 76001, 'productid' => $product->id], JSON_THROW_ON_ERROR),
+        ]);
+        $bindingResolver = app(PluginBindingResolver::class);
+        $provider = new ProviderResolver(new ProviderRegistry([
+            new ExistingHostFixtureDriver($expiresAt->timestamp),
+        ]), $bindingResolver);
+        app()->instance(ExistingUpstreamServiceImporter::class, new ExistingUpstreamServiceImporter(
+            $bindingResolver, $provider, app(ServiceUpstreamBindingWriter::class), app(OperationLogService::class)
+        ));
+        app(AccountService::class)->setCashBalance($user, '20.00');
+        $request = [
+            'product_id' => $product->id,
+            'source_type' => 'upstream_import',
+            'upstream_host_id' => 76001,
+            'billing_cycle' => 'monthly',
+            'amount' => '1.00',
+            'status' => ServiceStatus::ACTIVE,
+            'auto_renew' => 1,
+            'create_order' => 1,
+            'create_invoice' => 1,
+            'deduct_balance' => 1,
+            'import_reference' => '原始服务样本',
+        ];
+        $users = app(UserService::class);
+        try {
+            $users->createManualService($otherUser, $request);
+            $this->fail('原实例归属不符应被拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame('原实例归属与所选客户或商品不符，请先核对', $exception->getMessage());
+        }
+
+        $migrated->forceFill(['expires_at' => $expiresAt->copy()->addDay()])->save();
+        try {
+            $users->createManualService($user, $request);
+            $this->fail('原服务到期日与上游不符应暂缓关联');
+        } catch (BusinessException $exception) {
+            $this->assertSame('原服务周期或到期日与上游不一致，请先核对', $exception->getMessage());
+        }
+        $migrated->forceFill(['expires_at' => $expiresAt])->save();
+
+        foreach ([1, 2] as $attempt) {
+            $result = $users->createManualService($user, $request);
+            $this->assertSame((int) $migrated->id, (int) ($result['service_id'] ?? $result['id'] ?? 0));
+        }
+        $this->assertSame(1, Service::query()->where('product_id', $product->id)->count());
+        $this->assertSame(1, DB::table('service_upstream_bindings')->where('service_id', $migrated->id)->count());
+        $this->assertSame('19.00', (string) $migrated->refresh()->amount);
+        $this->assertSame($expiresAt->timestamp, $migrated->expires_at->timestamp);
+        $this->assertSame(0, (int) $migrated->auto_renew);
+        $this->assertSame(0, (int) $product->refresh()->stock);
+        $this->assertSame('20.00', $user->refresh()->balance);
+        $this->assertSame(0, Order::query()->where('user_id', $user->id)->count());
+        $this->assertSame(0, Invoice::query()->where('user_id', $user->id)->count());
+        $this->assertSame(0, AccountTransaction::query()->where('user_id', $user->id)->count());
+    }
+
     /**
      * @return array{0: User, 1: Product}
      */
@@ -386,5 +472,46 @@ class AdminUserManualServiceStockTest extends TestCase
             'created_at' => $now,
             'updated_at' => $now,
         ]);
+    }
+}
+
+final class ExistingHostFixtureDriver implements ProvidesConsoleRuntime, UpstreamDriver
+{
+    public function __construct(private readonly int $dueAt) {}
+
+    public function key(): string
+    {
+        return ProviderKey::ZJMF_FINANCE_API;
+    }
+
+    public function label(): string
+    {
+        return '已有实例测试驱动';
+    }
+
+    public function capabilities(): array
+    {
+        return [ProvidesConsoleRuntime::class];
+    }
+
+    public function supports(string $capability): bool
+    {
+        return in_array($capability, $this->capabilities(), true);
+    }
+
+    public function resolve(string $capability): ?object
+    {
+        return $this->supports($capability) ? $this : null;
+    }
+
+    public function getHostDetail(Supplier $supplier, int $hostId): array
+    {
+        return ['status' => 200, 'data' => ['host' => [
+            'id' => 76001,
+            'product_id' => 61001,
+            'domainstatus' => 'Active',
+            'billingcycle' => 'monthly',
+            'nextduedate' => $this->dueAt,
+        ]]];
     }
 }

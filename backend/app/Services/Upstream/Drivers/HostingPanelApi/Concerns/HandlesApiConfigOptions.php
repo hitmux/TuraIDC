@@ -217,6 +217,7 @@ trait HandlesApiConfigOptions
         }
 
         return [
+            ...array_intersect_key($product, ['hidden' => true]),
             'stock_control' => UpstreamStockValue::finite($product['stock_control'] ?? null),
             'qty' => UpstreamStockValue::finite($product['qty'] ?? null),
             'stock' => UpstreamStockValue::fromControlledProduct($product),

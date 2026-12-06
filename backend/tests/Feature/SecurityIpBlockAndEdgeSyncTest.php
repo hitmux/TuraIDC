@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
 use App\Services\Security\EdgeWafSyncService;
@@ -91,7 +92,7 @@ final class SecurityIpBlockAndEdgeSyncTest extends TestCase
         try {
             $service->blockTarget('198.51.100.10');
             self::fail('预期禁止封禁白名单 IP，但未抛出异常');
-        } catch (\App\Exceptions\BusinessException $exception) {
+        } catch (BusinessException $exception) {
             self::assertSame(42200, $exception->getErrorCode());
         }
 

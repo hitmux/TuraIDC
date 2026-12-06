@@ -48,7 +48,7 @@ class SecurityEmailBanCommand extends Command
 
         $this->table(
             ['ID', '类型', '规则', '来源', '原因', '过期时间'],
-            $rows->map(static fn (SecurityEmailBlock $row): array => [
+            $rows->toBase()->map(static fn (SecurityEmailBlock $row): array => [
                 $row->id,
                 $row->match_type,
                 $row->pattern,

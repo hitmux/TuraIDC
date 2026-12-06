@@ -139,8 +139,14 @@ final class ZjmfRenewAndStatusServiceTest extends TestCase
         };
 
         $service = new ZjmfRenewService($this->makeZjmfTransport($fakeTransport));
-        $result = $service->renewServiceInvoice($this->makeSupplier(), 7788, 'monthly');
+        $checkpoint = [];
+        $result = $service->renewServiceInvoice($this->makeSupplier(), 7788, 'monthly',
+            function (int $invoiceId, array $context) use ($fakeTransport, &$checkpoint): void {
+                $this->assertSame([], $fakeTransport->textRequests, '原账单和付款方式必须在供应商余额付款前持久化');
+                $checkpoint = [$invoiceId, $context['payment'] ?? null];
+            });
 
+        $this->assertSame([8899, 'credit'], $checkpoint);
         $this->assertSame(8899, $result['upstream_invoice_id']);
         $this->assertSame(1000, $result['fund_status']);
         $this->assertTrue($result['payment_completed']);

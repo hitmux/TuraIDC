@@ -6,6 +6,15 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
+/**
+ * @property int $id
+ * @property int|null $schedule_tick_id
+ * @property int|null $parent_run_id
+ * @property string $task_key
+ * @property string $status
+ * @property array<string, mixed>|null $summary
+ * @property-read ScheduleTaskRun|null $parentRun
+ */
 class ScheduleTaskRun extends Model
 {
     public const STATUS_QUEUED = 'queued';

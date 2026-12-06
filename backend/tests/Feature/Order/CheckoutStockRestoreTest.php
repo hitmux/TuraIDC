@@ -24,7 +24,6 @@ use App\Services\ProductCatalog\ProductSyncService;
 use App\Services\System\OperationLogService;
 use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
-use App\Support\UpstreamStockCache;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 use TuraIDC\Plugins\Servers\DemoServers\Logic\DemoServers;
@@ -246,9 +245,16 @@ class CheckoutStockRestoreTest extends TestCase
         $this->assertNotNull($writer->syncSupplierBinding($supplier, ['provider_key' => 'demo_servers']));
         $this->assertNotNull($writer->syncProductBinding($product, $supplier, '1001'));
 
-        $cache = app(UpstreamStockCache::class);
-        $cache->remember((int) $supplier->id, [1001], fn (): array => [1001 => $stock]);
-        $sync = new ProductSyncService(new ProviderResolver(new ProviderRegistry([new DemoServers])));
+        $driver = new class($stock) extends DemoServers
+        {
+            public function __construct(private readonly int $stock) {}
+
+            public function fetchBatchProductStocks(Supplier $supplier, array $productIds, int $chunkSize = 8): array
+            {
+                return array_fill_keys($productIds, ['stock' => $this->stock, 'stock_control' => 1]);
+            }
+        };
+        $sync = new ProductSyncService(new ProviderResolver(new ProviderRegistry([$driver])));
         $sync->applyLiveStockToProduct($product, true);
 
         return $sync;

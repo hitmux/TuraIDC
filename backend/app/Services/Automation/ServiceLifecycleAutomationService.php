@@ -53,6 +53,7 @@ class ServiceLifecycleAutomationService
         $threshold = $handledAt->copy()->subDays($config['expire_suspend_after_days']);
 
         $services = Service::query()
+            ->withoutPendingLifecycleReview()
             ->where('status', ServiceStatus::ACTIVE)
             ->whereNotNull('expires_at')
             ->where('expires_at', '<', $threshold)   // 严格小于，避免误杀刚好今天到期的
@@ -64,7 +65,7 @@ class ServiceLifecycleAutomationService
             $suspended = DB::transaction(function () use ($service, $handledAt, $threshold) {
                 $locked = Service::query()->lockForUpdate()->find((int) $service->id);
 
-                if (! $locked instanceof Service) {
+                if (! $locked instanceof Service || $locked->hasPendingLifecycleReview()) {
                     return false;
                 }
 
@@ -114,6 +115,7 @@ class ServiceLifecycleAutomationService
         $count = 0;
 
         Service::query()
+            ->withoutPendingLifecycleReview()
             ->with('user:id,email,nickname')
             ->where('status', ServiceStatus::SUSPENDED)
             ->where('suspended_reason', Service::SUSPENDED_REASON_EXPIRED)
@@ -197,6 +199,7 @@ class ServiceLifecycleAutomationService
         $resolvedNow = now();
 
         $services = Service::query()
+            ->withoutPendingLifecycleReview()
             ->with('user:id,email,nickname')
             ->where('status', ServiceStatus::SUSPENDED)
             ->where('suspended_reason', Service::SUSPENDED_REASON_EXPIRED)
@@ -217,7 +220,7 @@ class ServiceLifecycleAutomationService
             $dueService = DB::transaction(function () use ($service, $graceDays, $config) {
                 $locked = Service::query()->lockForUpdate()->find((int) $service->id);
 
-                if (! $locked instanceof Service) {
+                if (! $locked instanceof Service || $locked->hasPendingLifecycleReview()) {
                     return null;
                 }
 
@@ -262,7 +265,7 @@ class ServiceLifecycleAutomationService
             $suspendedAt = DB::transaction(function () use ($dueService, $config) {
                 $locked = Service::query()->lockForUpdate()->find((int) $dueService->id);
 
-                if (! $locked instanceof Service) {
+                if (! $locked instanceof Service || $locked->hasPendingLifecycleReview()) {
                     return null;
                 }
 

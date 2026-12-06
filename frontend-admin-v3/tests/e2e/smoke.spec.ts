@@ -6047,6 +6047,74 @@ test.describe('frontend-admin-v3 shell smoke', () => {
     expect(loginAsRequestCount).toBe(0);
   });
 
+  test('补录已有上游实例时提交原服务信息，不发送账务开关', async ({ page }) => {
+    await page.route('**/*', (route) => {
+      const host = new URL(route.request().url()).hostname;
+      return host === '127.0.0.1' || host === 'localhost' ? route.fallback() : route.abort();
+    });
+    await mockAdminInfo(page);
+    await mockUserDetail(page);
+    await mockAdminBrowserSession(page);
+    const submits: Record<string, unknown>[] = [];
+    await page.route('**/api/v2/admin/users/1/services', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      submits.push(route.request().postDataJSON());
+      return route.fulfill({ json: { code: 0, data: { service: { id: 9021 } } } });
+    });
+
+    await page.goto('/admin/users/1?tab=services', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: '添加实例' }).click();
+    const dialog = page.locator('.t-dialog:visible');
+    await expect(dialog.getByText('自动创建订单', { exact: true })).toBeVisible();
+    await dialog.getByText('补录已有上游实例', { exact: true }).click();
+    await expect(dialog.getByText('从余额扣款', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByText('自动创建账单', { exact: true })).toHaveCount(0);
+    await dialog.getByText('创建本地实例', { exact: true }).click();
+    await expect(dialog.getByText('从余额扣款', { exact: true })).toBeVisible();
+    await dialog.getByText('补录已有上游实例', { exact: true }).click();
+
+    await dialog.locator('.binding-tree-select input').click();
+    const popup = page.locator('.binding-tree-select-popup:visible');
+    await expect(popup).toBeVisible();
+    for (const label of ['云服务器', '特价云服务器', '高宽']) {
+      await popup
+        .locator('.t-tree__item')
+        .filter({ has: page.getByText(label, { exact: true }) })
+        .last()
+        .locator('.t-tree__icon')
+        .first()
+        .click();
+    }
+    const productDetail = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith('/products/101'),
+    );
+    await popup.getByText('高宽云服务器 2C4G', { exact: true }).click();
+    await productDetail;
+    await dialog.getByPlaceholder('monthly').fill('quarterly');
+    await dialog.locator('.t-form__item', { hasText: '上游实例 ID' }).locator('input').fill('76001');
+    await dialog.locator('.t-form__item', { hasText: '原客户价格' }).locator('input').fill('29.75');
+    await dialog.locator('.t-form__item', { hasText: '归属凭证' }).locator('input').fill('旧站工单 3025');
+    await dialog.getByRole('button', { name: '确认创建' }).click();
+
+    await expect
+      .poll(() => submits)
+      .toEqual([
+        expect.objectContaining({
+          source_type: 'upstream_import',
+          product_id: 101,
+          upstream_host_id: 76001,
+          billing_cycle: 'quarterly',
+          amount: 29.75,
+          auto_renew: 0,
+          import_reference: '旧站工单 3025',
+        }),
+      ]);
+    for (const field of ['create_order', 'create_invoice', 'deduct_balance']) {
+      expect(submits[0]).not.toHaveProperty(field);
+    }
+    await expect(dialog).toHaveCount(0);
+  });
+
   // 原来这里是「详情 → 添加实例 → 实例控制台 → 账单抽屉」四段串在一条用例里，
   // CI 上（4 核 + 4 worker）任何一段抢跑都会让整条红，而且失败点每次都不一样。
   // 拆成三条独立用例：各自 open 自己的页面，互不牵连，也能并行跑。

@@ -92,6 +92,12 @@ class Order extends Model
         return $decoded ?? [];
     }
 
+    public function requiresPaymentReconciliation(): bool
+    {
+        return data_get($this->config_snapshot, 'legacy.source_status') !== null
+            && data_get($this->config_snapshot, 'legacy.payment_review_pending') === true;
+    }
+
     public function getConfigPricingSnapshotAttribute(mixed $value): ?array
     {
         return VersionedJson::tradeSnapshot($value, 'order.config_pricing_snapshot');

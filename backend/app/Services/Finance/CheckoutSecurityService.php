@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace App\Services\Finance;
 
 use App\Constants\InvoiceStatus;
+use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Exceptions\BusinessException;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Services\System\SettingService;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
@@ -215,6 +217,23 @@ class CheckoutSecurityService
         return $base->addSeconds(self::PAYMENT_SESSION_TTL_SECONDS);
     }
 
+    // 续费、人工挂账与已对账的迁移应收不随一次支付会话到期。
+    public function usesRenewableInvoicePaymentSession(Invoice $invoice): bool
+    {
+        return $invoice->isVerifiedLegacyReceivable()
+            || ((float) $invoice->amount <= 0 && (float) $invoice->paid_amount <= 0)
+            || (string) $invoice->type === InvoiceType::RENEW
+            || filter_var(data_get($invoice->config_snapshot, 'admin_manual', false), FILTER_VALIDATE_BOOL)
+            || ! app(SettingService::class)->pendingOrderCleanupEnabled();
+    }
+
+    public function invoiceAutoCancellationExpired(Invoice $invoice): bool
+    {
+        return $this->isPaymentSessionExpired($invoice)
+            && ! $invoice->requiresPaymentReconciliation()
+            && ! $this->usesRenewableInvoicePaymentSession($invoice);
+    }
+
     public function paymentRecordExpiresAt(Payment $payment): CarbonImmutable
     {
         $createdAt = $payment->created_at;
@@ -297,7 +316,9 @@ class CheckoutSecurityService
     public function issueInvoicePaymentSession(Invoice $invoice, int $userId): array
     {
         $payableAmount = $this->resolveInvoicePayableAmount($invoice);
-        if (! in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true)) {
+        if ((int) $invoice->user_id !== $userId
+            || $invoice->requiresPaymentReconciliation()
+            || ! in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true)) {
             return [
                 'session_token' => '',
                 'expires_at' => null,
@@ -305,7 +326,9 @@ class CheckoutSecurityService
         }
 
         $now = CarbonImmutable::now();
-        $expiresAt = $this->paymentSessionExpiresAt($invoice);
+        $expiresAt = $this->usesRenewableInvoicePaymentSession($invoice)
+            ? $now->addSeconds(self::PAYMENT_SESSION_TTL_SECONDS)
+            : $this->paymentSessionExpiresAt($invoice);
         if ($expiresAt->lessThanOrEqualTo($now)) {
             return [
                 'session_token' => '',
@@ -331,7 +354,14 @@ class CheckoutSecurityService
 
     public function assertInvoicePaymentSessionToken(string $token, Invoice $invoice, int $userId): array
     {
-        $this->assertPaymentSessionWindowOpen($invoice);
+        throw_if(
+            (int) $invoice->user_id !== $userId || $invoice->requiresPaymentReconciliation(),
+            new BusinessException('账单状态异常，无法支付')
+        );
+
+        if (! $this->usesRenewableInvoicePaymentSession($invoice)) {
+            $this->assertPaymentSessionWindowOpen($invoice);
+        }
 
         $payload = $this->volatileStore()->get($this->invoicePaymentSessionCacheKey($token));
 
@@ -352,7 +382,13 @@ class CheckoutSecurityService
     public function issueInvoicePaymentPollToken(Payment $payment, Invoice $invoice, int $userId, string $clientIp = ''): array
     {
         $now = CarbonImmutable::now();
-        $expiresAt = $this->paymentSessionExpiresAt($invoice);
+        $expiresAt = $this->paymentRecordExpiresAt($payment);
+        if (! $this->usesRenewableInvoicePaymentSession($invoice)) {
+            $invoiceDeadline = $this->paymentSessionExpiresAt($invoice);
+            if ($invoiceDeadline->lessThan($expiresAt)) {
+                $expiresAt = $invoiceDeadline;
+            }
+        }
         $token = $this->generateToken('inv_poll');
 
         $this->volatileStore()->put($this->invoicePaymentPollCacheKey($token), [

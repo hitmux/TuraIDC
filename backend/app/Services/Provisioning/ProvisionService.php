@@ -26,6 +26,7 @@ use App\Services\Supplier\SupplierBalanceService;
 use App\Services\System\SettingService;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
+use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
 use App\Support\ProductConfigOptionPresenter;
@@ -35,7 +36,9 @@ use App\Support\ServiceHostname;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class ProvisionService
 {
@@ -75,6 +78,7 @@ class ProvisionService
         if (! $order->exists || $order->type !== 'new' || ! $order->product) {
             return null;
         }
+        $this->assertHistoricalInvoiceIsReconciled($order);
 
         // 防御性校验：拒绝为未支付、已取消或已退款订单触发开通，避免绕过支付校验直接建机。
         if (! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING, OrderStatus::COMPLETED], true)) {
@@ -123,12 +127,9 @@ class ProvisionService
             return $service;
         }
 
-        if ($service->status === ServiceStatus::ACTIVE && $this->resolveServiceUpstreamServiceId($service) !== null) {
-            $order->forceFill([
-                'service_id' => $service->id,
-                'status' => OrderStatus::COMPLETED,
-                'service_snapshot' => $this->buildServiceSnapshot($service),
-            ])->save();
+        if ($service->status === ServiceStatus::ACTIVE && $this->resolveServiceUpstreamServiceId($service) !== null
+            && empty($this->serviceProvisionData($service)['upstream_provision_uncertain_at'])) {
+            $this->reconcileActiveOrder($service);
 
             return $service;
         }
@@ -155,6 +156,9 @@ class ProvisionService
             throw new BusinessException('账单未支付或状态不允许开通', 42200);
         }
 
+        if ($invoice->requiresPaymentReconciliation()) {
+            return null;
+        }
         $invoice->loadMissing(['order.product.supplier', 'order.user', 'order.service', 'product.supplier']);
 
         if ($invoice->order) {
@@ -215,6 +219,7 @@ class ProvisionService
         if (! $order->exists || $order->type !== 'new' || ! $order->product) {
             throw new BusinessException('订单未关联可自动开通商品，无法重新提交上游购买');
         }
+        $this->assertHistoricalInvoiceIsReconciled($order);
 
         $service = $this->ensureLocalService($order);
 
@@ -222,7 +227,8 @@ class ProvisionService
             throw new BusinessException('当前商品未接入自动开通上游，无法重新提交上游购买');
         }
 
-        if ($service->status === ServiceStatus::ACTIVE && $this->resolveServiceUpstreamServiceId($service) !== null) {
+        if ($service->status === ServiceStatus::ACTIVE && $this->resolveServiceUpstreamServiceId($service) !== null
+            && empty($this->serviceProvisionData($service)['upstream_provision_uncertain_at'])) {
             return $service;
         }
 
@@ -254,6 +260,7 @@ class ProvisionService
         if (! $order->exists || ! $order->product) {
             throw new BusinessException('订单未关联商品，无法发起上游开通');
         }
+        $this->assertHistoricalInvoiceIsReconciled($order);
 
         if (! $this->resolveProductSupplier($order->product) instanceof Supplier) {
             throw new BusinessException('当前商品未配置供应商，无法发起上游开通');
@@ -263,7 +270,7 @@ class ProvisionService
 
         // 已经有上游实例标识（绑定或上次回填）就绝不再下一单：管理员手滑点两下也不该多买一台。
         throw_if(
-            $this->resolveServiceUpstreamServiceId($service) !== null,
+            $this->resolveServiceUpstreamServiceId($service) !== null && ! $this->canReconcileUpstreamProvision($service),
             new BusinessException('该服务已有上游实例，无需重复开通；如需同步状态请使用「刷新状态」')
         );
 
@@ -349,8 +356,9 @@ class ProvisionService
                 'service_snapshot' => $this->buildServiceSnapshot($service),
             ])->save();
 
-            // 开通成功：清掉账单上的「已付未履约」标记，否则财务会把它当成待退款单。
-            $this->clearInvoiceRequiresRefundFlag($order);
+            if ($serviceStatus === ServiceStatus::ACTIVE) {
+                $this->reconcileActiveOrder($service);
+            }
 
             // 开通成功后刷新该上游余额：开通才是真正扣减上游余额的动作，此刻拉取
             // 才能拿到消耗后的真实值。异步进行，不拖慢开通链路，失败也不影响开通结果。
@@ -431,42 +439,64 @@ class ProvisionService
         }
     }
 
-    /**
-     * 开通成功后清掉账单上的 requires_refund 标记。
-     *
-     * 履约失败时会给已付账单打这个标记供人工核实退款；但如果管理员随后手动开通成功，
-     * 标记还留着，财务就会把一台正常在跑的机器当成「已付未开通」去退款。
-     */
-    private function clearInvoiceRequiresRefundFlag(Order $order): void
+    private function assertHistoricalInvoiceIsReconciled(Order $order): void
     {
-        try {
-            $invoice = $order->invoice()->first();
-
-            if (! $invoice instanceof Invoice) {
-                return;
-            }
-
-            $snapshot = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
-            if (empty($snapshot['requires_refund'])) {
-                return;
-            }
-
-            unset($snapshot['requires_refund']);
-            $snapshot['requires_refund_cleared_at'] = now()->toDateTimeString();
-
-            $invoice->forceFill(['config_snapshot' => $snapshot])->saveQuietly();
-
-            Log::info('[自动开通] 服务已开通成功，清除账单的待退款标记', [
-                'order_id' => (int) $order->id,
-                'invoice_id' => (int) $invoice->id,
-            ]);
-        } catch (\Throwable $exception) {
-            Log::warning('[自动开通] 清除待退款标记失败', [
-                'order_id' => (int) $order->id,
-                'message' => $exception->getMessage(),
-                'exception' => $exception::class,
-            ]);
+        $invoice = Invoice::query()->where('order_id', $order->id)->first();
+        if ($order->requiresPaymentReconciliation() || $invoice?->requiresPaymentReconciliation()) {
+            throw new ProvisionRetryNotAllowedException('历史账单仍待对账，暂不能向上游采购');
         }
+    }
+
+    /** 将已付首购订单和账单履约状态与实际交付的实例收敛到同一事务。 */
+    public function reconcileActiveOrder(Service $service): void
+    {
+        $orderId = (int) $service->order_id;
+        if ($orderId <= 0 || (int) $service->status !== ServiceStatus::ACTIVE) {
+            return;
+        }
+
+        DB::transaction(function () use ($orderId, $service): void {
+            $current = Service::query()->find($service->id);
+            if (! $current instanceof Service || (int) $current->status !== ServiceStatus::ACTIVE
+                || ! empty($current->provision_data['upstream_provision_uncertain_at'])) {
+                return;
+            }
+            $invoice = Invoice::query()->where('order_id', $orderId)->lockForUpdate()->first();
+            if (! $invoice instanceof Invoice || (int) $invoice->status !== InvoiceStatus::PAID
+                || $invoice->requiresPaymentReconciliation()
+                || (int) $invoice->user_id !== (int) $service->user_id
+                || ((int) $invoice->service_id > 0 && (int) $invoice->service_id !== (int) $service->id)) {
+                return;
+            }
+
+            $order = Order::query()->lockForUpdate()->find($orderId);
+            if (! $order instanceof Order || $order->type !== 'new'
+                || (int) $order->user_id !== (int) $service->user_id
+                || (int) $order->service_id !== (int) $service->id
+                || ! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING, OrderStatus::COMPLETED], true)) {
+                return;
+            }
+
+            $snapshot = (array) $invoice->config_snapshot;
+            if ((! empty($snapshot['fulfillment_pending']) || (int) $order->status !== OrderStatus::COMPLETED)
+                && data_get($snapshot, 'legacy.source_status') === null) {
+                $snapshot = app(ServiceDeliveryNotification::class)->stage($invoice, $current, 'activation', $snapshot);
+            }
+            $order->forceFill([
+                'status' => OrderStatus::COMPLETED,
+                'service_snapshot' => $this->buildServiceSnapshot($service),
+            ])->save();
+
+            if (! empty($snapshot['requires_refund'])) {
+                unset($snapshot['requires_refund']);
+                $snapshot['requires_refund_cleared_at'] = now()->toDateTimeString();
+            }
+            if (! empty($snapshot['fulfillment_pending'])) {
+                $snapshot['fulfillment_pending'] = false;
+                $snapshot['fulfillment_cleared_at'] = now()->toDateTimeString();
+            }
+            $invoice->forceFill(['service_id' => $service->id, 'config_snapshot' => $snapshot])->saveQuietly();
+        });
     }
 
     private function ensureLocalService(Order $order): Service
@@ -606,6 +636,18 @@ class ProvisionService
             throw new BusinessException('供应商信息不存在，无法自动开通');
         }
 
+        if ($service instanceof Service) {
+            $data = $this->latestServiceProvisionData($service);
+            $attempt = $data['upstream_provision_submit'] ?? [];
+            throw_if(
+                $attempt !== [] && (
+                    (int) $attempt['supplier_id'] !== (int) $supplier->id
+                    || ($data['provider_key'] ?? '') !== $this->resolveProviderKeyForProduct($product)
+                ),
+                new ProvisionRetryNotAllowedException('开通供应商已经变更，需先核实原供应商的尝试')
+            );
+        }
+
         $provisioning = $this->resolveProvisioningCapability($product);
         // 契约分层：实现 ProvidesOrderProvisioning 的驱动（如 ZJMF 财务适配器）内部
         // 完成整个开通会话；通用主机面板 transport 只会讲 REST 协议，走下方购物车流程。
@@ -732,6 +774,7 @@ class ProvisionService
                 $gateway = $this->resolveGateway($cartPayload);
 
                 $stepStartedAt = microtime(true);
+                $this->beginGenericUpstreamSettlement($service ?? $order->service, $order, $requestedHost);
                 $checkoutResponse = $provisioning->post($supplier, '/v1/cart/checkout', [
                     'payment' => $gateway,
                     'position' => [0],
@@ -783,6 +826,11 @@ class ProvisionService
                 $detailPayload = $this->extractPayload($detailResponse);
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
 
+                if ($service instanceof Service) {
+                    $data = $this->latestServiceProvisionData($service, includeSecrets: true);
+                    unset($data['upstream_provision_uncertain_at'], $data['upstream_provision_uncertain_reason']);
+                    $service->forceFill(['provision_data' => $data])->save();
+                }
                 $result = 'success';
 
                 return [
@@ -1149,51 +1197,12 @@ class ProvisionService
 
     private function prepareServiceForProvisionRetry(Order $order, Service $service): void
     {
-        $hostname = $this->resolveProvisionHostname($order);
-        $provisionData = $this->serviceProvisionData($service, includeSecrets: true);
-
-        foreach ([
-            'upstream_status',
-            'upstream_product_name',
-            'dedicated_ip',
-            'assigned_ips',
-            'host_config_option',
-            'os',
-            'connection_secret',
-            'connection_cached_at',
-            'last_provisioned_at',
-            'last_provision_attempt_at',
-            'last_synced_at',
-            'provision_error',
-            'runtime_status',
-            'runtime_description',
-            'nat_remote_address',
-            'nat_remote_host',
-            'nat_remote_port',
-            'nat_remote_checked_at',
-            'manual_remark',
-            'manually_provisioned',
-            'manual_provisioned_at',
-            'manual_provisioned_by_admin_id',
-            'manual_provisioned_by_admin_name',
-        ] as $key) {
-            unset($provisionData[$key]);
+        if (! empty($this->latestServiceProvisionData($service)['upstream_provision_submit'])) {
+            return;
         }
 
-        $provisionData['requested_config'] = $this->sanitizeRequestedConfig(
-            array_merge((array) ($order->config_snapshot ?? []), [
-                'hostname' => $hostname,
-            ])
-        );
-
-        $provisionData = $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
-
-        $service->forceFill([
-            'status' => ServiceStatus::PENDING,
-            'domain' => $hostname !== '' ? $hostname : $service->domain,
-            'suspended_reason' => null,
-            'provision_data' => $provisionData,
-        ])->save();
+        $hostname = $this->resolveProvisionHostname($order);
+        $service->forceFill(['domain' => $hostname !== '' ? $hostname : $service->domain])->save();
     }
 
     private function generateProvisionPassword(): string
@@ -1779,6 +1788,34 @@ class ProvisionService
      * 内置的主机面板接口驱动没有 provisionOrder()，走的是无 checkpoint 的内联分支，
      * 因此这里必须补齐，否则 $tries=3 的队列重试会在上游产生 3 笔已付款订单。
      */
+    private function beginGenericUpstreamSettlement(?Service $service, Order $order, string $hostname): void
+    {
+        if (! $service instanceof Service || ! $service->exists) {
+            return;
+        }
+
+        DB::transaction(function () use ($service, $order, $hostname): void {
+            $locked = Service::query()->lockForUpdate()->findOrFail($service->id);
+            $this->assertNoUnresolvedUpstreamProvisionInvoice($locked);
+            $data = $this->serviceProvisionData($locked, includeSecrets: true);
+            throw_if(
+                ! empty($data['upstream_provision_submit']) || $this->resolveReusableServiceUpstreamServiceId($locked) !== null,
+                new ProvisionRetryNotAllowedException('已有上游开通尝试，请先核实原订单')
+            );
+            $data['provider_key'] = $this->resolveProviderKeyForProduct($order->product);
+            $data['upstream_provision_submit'] = [
+                'id' => (string) Str::uuid(),
+                'supplier_id' => $this->resolveProductSupplierId($order->product),
+                'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
+                'order_id' => (int) $order->id,
+                'hostname' => $hostname,
+            ];
+            $data['upstream_provision_uncertain_at'] = now()->toDateTimeString();
+            $data['upstream_provision_uncertain_reason'] = '等待确认购物车结算及付款结果';
+            $locked->forceFill(['provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData($data)])->save();
+        });
+    }
+
     private function checkpointUpstreamInvoice(?Service $service, Order $order, int $upstreamInvoiceId): void
     {
         if ($upstreamInvoiceId <= 0 || ! $service instanceof Service || ! $service->exists) {
@@ -1817,6 +1854,11 @@ class ProvisionService
             ?? $this->nonBlank($provisionData['upstream_host_id'] ?? null);
         $uncertainAt = trim((string) ($provisionData['upstream_provision_uncertain_at'] ?? ''));
 
+        // 魔方财务驱动在供应商购物车锁内核查原账单和实例，自行阻止重复结算。
+        if ($this->canReconcileUpstreamProvision($service)) {
+            return;
+        }
+
         throw_if(
             $uncertainAt !== '',
             new ProvisionRetryNotAllowedException(sprintf(
@@ -1831,13 +1873,28 @@ class ProvisionService
         );
     }
 
+    public function canReconcileUpstreamProvision(Service $service): bool
+    {
+        $data = $this->serviceProvisionData($service);
+
+        return ($data['provider_key'] ?? '') === ProviderKey::ZJMF_FINANCE_API
+            && (! empty($data['upstream_provision_uncertain_at'])
+                || $this->resolveReusableServiceUpstreamServiceId($service) === null)
+            && ((int) ($data['upstream_invoice_id'] ?? 0) > 0 || ! empty($data['upstream_provision_submit']));
+    }
+
     /**
      * 管理员已核实「上一轮上游开通没有在上游生成任何订单」后，清除不确定标记与残留账单号，
      * 允许重新发起一次上游采购。这是唯一的清除入口，不做任何自动清理。
      */
     public function clearUpstreamProvisionUncertainty(Service $service, string $reason = ''): Service
     {
+        $service = $service->fresh() ?? $service;
         $provisionData = $this->serviceProvisionData($service, includeSecrets: true);
+        throw_if(
+            ! empty($provisionData['upstream_provision_submit']),
+            new ProvisionRetryNotAllowedException('已有待对账的开通尝试，请先核对原上游账单或绑定原实例')
+        );
         $previousUncertainAt = trim((string) ($provisionData['upstream_provision_uncertain_at'] ?? ''));
         $previousInvoiceId = (int) ($provisionData['upstream_invoice_id'] ?? 0);
 

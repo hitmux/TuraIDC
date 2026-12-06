@@ -101,10 +101,13 @@ class WebApplicationFirewall
         }
 
         // 高危/严重规则命中联动危险 IP 窗口计数，超阈值自动晋升临时封禁并异步回推边缘 WAF。
+        $severity = in_array($hit['group'], ['query', 'path', 'body', 'cookie', 'header', 'limit'], true)
+            ? 'high'
+            : 'medium';
         ($this->ipBlocks ?? app(IpBlockService::class))->recordWafHit(
             (string) $request->ip(),
-            (string) ($hit['name'] ?? 'WAF'),
-            (string) ($hit['severity'] ?? 'medium')
+            $hit['name'],
+            $severity
         );
 
         return ApiResponseBuilder::error(40009, '请求包含不安全的内容，已被拦截', null, 400);

@@ -602,6 +602,7 @@
   const clipboardText  = document.getElementById('clipboard_text')
 
   let rfb = null
+  let disconnectRequestedByUser = null
   let statusTimer = null
 
   // ---- 移动端键盘支持 ----
@@ -722,7 +723,10 @@
   btnCad.addEventListener('click', () => rfb?.sendCtrlAltDel())
 
   // ---- 断开 ----
-  btnDisconnect.addEventListener('click', () => rfb?.disconnect())
+  btnDisconnect.addEventListener('click', () => {
+    disconnectRequestedByUser = rfb
+    rfb?.disconnect()
+  })
 
   // ---- 重试 ----
   btnRetry.addEventListener('click', connectVnc)
@@ -1063,7 +1067,10 @@
   }
 
   async function connectVnc() {
-    if (rfb) { try { rfb.disconnect() } catch (_) {} rfb = null }
+    const previous = rfb
+    rfb = null
+    disconnectRequestedByUser = null
+    if (previous) { try { previous.disconnect() } catch (_) {} }
     hideError()
     setConnected(false)
     transText.textContent = '正在连接远程桌面...'
@@ -1073,10 +1080,11 @@
       const apiBase = await trustedApiBase
       const { url, credentials: creds } = await resolveConnectionForViewer(apiBase)
       let disconnectMessage = ''
-      rfb = new RFB(container, url, { credentials: creds })
+      const connection = new RFB(container, url, { credentials: creds })
+      rfb = connection
       // Relay 在上游长时间无数据时会带着原因关闭（1011）。noVNC 自身的 disconnect
       // 事件里拿不到 reason，这里在底层 WebSocket 上旁听一次，把原因透给错误层。
-      watchRelayCloseReason(rfb, (message) => { disconnectMessage = message })
+      watchRelayCloseReason(connection, (message) => { disconnectMessage = message })
       rfb.scaleViewport = true
       // 部分上游 VNC 服务不支持 noVNC 的远程分辨率协商，开启后会持续警告 Invalid screen layout。
       // 保留本地缩放即可，避免向服务端发送 resize 请求。
@@ -1091,9 +1099,12 @@
         window.dispatchEvent(new Event('resize'))
       })
 
-      rfb.addEventListener('disconnect', (e) => {
+      connection.addEventListener('disconnect', () => {
+        if (rfb !== connection) return
         setConnected(false)
-        if (e.detail?.clean) {
+        // noVNC 可能把已连接后的上游断开标记为 clean，重连提示以用户动作判断。
+        if (disconnectRequestedByUser === connection) {
+          disconnectRequestedByUser = null
           showStatus('已断开连接', 'normal', 4000)
         } else {
           // 上游网关有并发槽位限制，链接失效由 relay 侧自动重取（见 VncRelayCommand）。

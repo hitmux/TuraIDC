@@ -15,6 +15,7 @@ use App\Models\Supplier;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\ProductCatalog\ProductCatalogService;
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
+use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
 use App\Services\Upstream\Contracts\ProvidesInvoiceRenewal;
@@ -42,7 +43,7 @@ use TuraIDC\Plugins\Servers\TuraOpenApi\Lib\TuraOpenApiClient;
  * 复用同一键命中上游幂等兜底，不重复扣上游余额）并余额支付，然后轮询上游账单/
  * 服务状态直到 Active。轮询超时直接抛出，由开通队列按 tries 重试继续轮询。
  */
-class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, ProvidesConsoleRuntime, ProvidesInvoiceRenewal, ProvidesOrderProvisioning, ProvidesProvisioning, ProvidesRenewableCycleFiltering, ProvidesRenewal, ProvidesRenewalRecovery, ProvidesStatusSync, ProvidesSupplierBalance, ProvidesSupplierFormSchema, ProvidesUpstreamQuoting, UpstreamDriver
+class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, ProvidesConsoleCatalog, ProvidesConsoleRuntime, ProvidesInvoiceRenewal, ProvidesOrderProvisioning, ProvidesProvisioning, ProvidesRenewableCycleFiltering, ProvidesRenewal, ProvidesRenewalRecovery, ProvidesStatusSync, ProvidesSupplierBalance, ProvidesSupplierFormSchema, ProvidesUpstreamQuoting, UpstreamDriver
 {
     public const KEY = 'tura_open_api';
 
@@ -92,6 +93,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
 
     private const CAPABILITIES = [
         ProvidesBatchStatusSync::class,
+        ProvidesCheckoutStock::class,
         ProvidesConsoleCatalog::class,
         ProvidesConsoleRuntime::class,
         ProvidesInvoiceRenewal::class,
@@ -375,8 +377,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
     }
 
     /**
-     * 上游可续周期：直接取续费预览返回的周期集合，上游不可达时返回 null，
-     * 由调用方回退本地周期（约定见 ProvidesRenewableCycleFiltering）。
+     * 上游可续周期：直接取续费预览返回的周期集合，查询失败返回 null。
      *
      * @return list<string>|null
      */
@@ -385,7 +386,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
         try {
             $preview = $this->client()->get($supplier, "/api/v2/open/services/{$hostId}/renewals");
         } catch (BusinessException $exception) {
-            Log::warning('[TuraIDC 开放接口] 续费周期探测失败，回退本地周期集合', [
+            Log::warning('[TuraIDC 开放接口] 续费周期探测失败', [
                 'supplier_id' => (int) $supplier->id,
                 'host_id' => $hostId,
                 'message' => $exception->getMessage(),
@@ -394,8 +395,13 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
             return null;
         }
 
+        $upstreamCycles = $preview['cycles'] ?? null;
+        if (! is_array($upstreamCycles) || ! empty($preview['upstream_cycles_unavailable'])) {
+            return null;
+        }
+
         $cycles = [];
-        foreach ((array) ($preview['cycles'] ?? []) as $item) {
+        foreach ($upstreamCycles as $item) {
             if (! is_array($item)) {
                 continue;
             }
@@ -408,7 +414,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
 
         $cycles = array_values(array_unique($cycles));
 
-        return $cycles !== [] ? $cycles : null;
+        return $cycles === [] && $upstreamCycles !== [] ? null : $cycles;
     }
 
     /* ---------------------------------- 目录 ---------------------------------- */
@@ -894,6 +900,20 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
         }
 
         return $items;
+    }
+
+    public function fetchCheckoutStocks(Supplier $supplier, array $productIds): array
+    {
+        $stocks = [];
+        foreach ($productIds as $productId) {
+            // 商品详情只返回当前在售的指定商品，无须读取整份分页目录。
+            $product = $this->client()->get($supplier, "/api/v2/open/products/{$productId}");
+            $stocks[$productId] = (string) ($product['id'] ?? '') === (string) $productId
+                ? UpstreamStockValue::parse($product['stock'] ?? null)
+                : null;
+        }
+
+        return $stocks;
     }
 
     /**
@@ -2376,6 +2396,8 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Pr
                 $detail['name'] ?? null,
             ]),
             'domainstatus' => $this->domainStatusFromServiceStatus((int) ($detail['status'] ?? 0)),
+            'product_id' => (int) ($detail['product_id'] ?? $product['id'] ?? 0),
+            'billingcycle' => trim((string) ($detail['billing_cycle'] ?? '')),
             'product_name' => $this->firstFilled([
                 $product['name'] ?? null,
                 $detail['product_display_name'] ?? null,

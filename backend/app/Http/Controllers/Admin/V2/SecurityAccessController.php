@@ -14,6 +14,7 @@ use App\Services\Security\EdgeWafSyncService;
 use App\Services\Security\EmailPolicyService;
 use App\Services\Security\IpBlockService;
 use App\Services\System\SettingService;
+use App\Support\ApiResponseBuilder;
 use App\Support\SqlLike;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -109,7 +110,8 @@ class SecurityAccessController extends Controller
         $reason = $request->cleanReason();
         $expiresAt = $request->filled('expires_at') ? Carbon::parse((string) $request->validated('expires_at')) : null;
         $enforce = $request->boolean('enforce_existing_users', true);
-        $adminId = (int) ($request->user()?->id ?? 0) ?: null;
+        $admin = $request->user();
+        $adminId = $admin !== null ? ((int) $admin->id ?: null) : null;
 
         $blocks = [];
         $disabledUsers = 0;
@@ -146,7 +148,7 @@ class SecurityAccessController extends Controller
     public function destroyEmailBlock(int $block): JsonResponse
     {
         if (! $this->emailPolicy->unbanById($block)) {
-            return $this->error(40400, '黑名单记录不存在', null, 404);
+            return ApiResponseBuilder::error(40400, '黑名单记录不存在', null, 404);
         }
 
         return $this->success(null, '邮箱黑名单条目已停用');
@@ -184,7 +186,8 @@ class SecurityAccessController extends Controller
         $reason = $request->cleanReason();
         $expiresAt = $request->filled('expires_at') ? Carbon::parse((string) $request->validated('expires_at')) : null;
         $syncToEdge = $request->boolean('sync_to_edge', false);
-        $adminId = (int) ($request->user()?->id ?? 0) ?: null;
+        $admin = $request->user();
+        $adminId = $admin !== null ? ((int) $admin->id ?: null) : null;
 
         $items = [];
         foreach ($request->resolvedTargets() as $target) {
@@ -207,7 +210,7 @@ class SecurityAccessController extends Controller
     public function destroyIpBlock(int $block): JsonResponse
     {
         if (! $this->ipBlocks->unblockById($block)) {
-            return $this->error(40400, 'IP 黑名单记录不存在', null, 404);
+            return ApiResponseBuilder::error(40400, 'IP 黑名单记录不存在', null, 404);
         }
 
         return $this->success(null, 'IP 黑名单条目已解封');

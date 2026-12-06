@@ -112,7 +112,7 @@ final class UpstreamStockCache
     }
 
     /**
-     * 可发起上游请求。下单严格校验与后台定时同步走这里。
+     * 可发起上游请求。结算跳过新鲜值，失败退避期间由调用方拒绝下单。
      *
      * 失败不抛出：把原始异常放进 `error` 交回调用方决定（严格校验要转成业务异常，
      * 定时同步要记账并跳过），这样同一份节流/退避逻辑不用写两遍。
@@ -121,7 +121,7 @@ final class UpstreamStockCache
      * @param  callable(array<int, int>): array<int, int|null>  $fetch
      * @return array{stocks: array<int, int|null>, source: string, error: Throwable|null}
      */
-    public function remember(int $supplierId, array $supplierProductIds, callable $fetch): array
+    public function remember(int $supplierId, array $supplierProductIds, callable $fetch, bool $requireFreshFetch = false): array
     {
         $ids = $this->normalizeIds($supplierProductIds);
 
@@ -130,7 +130,7 @@ final class UpstreamStockCache
         }
 
         $fresh = $this->store()->get($this->key($supplierId, $ids, 'fresh'));
-        if (is_array($fresh)) {
+        if (! $requireFreshFetch && is_array($fresh)) {
             return ['stocks' => $fresh, 'source' => self::SOURCE_FRESH, 'error' => null];
         }
 

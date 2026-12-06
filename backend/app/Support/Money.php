@@ -72,6 +72,12 @@ final class Money
         return abs(self::round($a) - self::round($b)) <= self::EPSILON;
     }
 
+    public static function paysAtLeastHalf(float $baseAmount, float $payableAmount): bool
+    {
+        // 金额已经定为分，直接比较两倍实付的分值，避免把半分下限舍入后放行。
+        return (int) round($payableAmount * 100) * 2 >= (int) round($baseAmount * 100);
+    }
+
     public static function format(mixed $value): string
     {
         return number_format(self::round($value), 2, '.', '');

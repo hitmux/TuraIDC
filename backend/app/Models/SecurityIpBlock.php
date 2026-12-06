@@ -6,7 +6,22 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property int $id
+ * @property string $match_type
+ * @property string $target
+ * @property string $target_hash
+ * @property string $source
+ * @property string|null $reason
+ * @property int $status
+ * @property Carbon|null $expires_at
+ * @property int $hit_count
+ * @property Carbon|null $last_hit_at
+ * @property Carbon|null $edge_synced_at
+ * @property int|null $created_by
+ */
 class SecurityIpBlock extends Model
 {
     public const TYPE_IP = 'ip';

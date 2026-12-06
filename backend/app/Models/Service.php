@@ -6,6 +6,7 @@ use App\Constants\BillingCycle;
 use App\Models\Concerns\EnsuresTraceId;
 use App\Models\Concerns\NormalizesTraceId;
 use App\Support\DatabaseSchema;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -448,6 +449,23 @@ class Service extends Model
     public function provisionAttempts(): HasMany
     {
         return $this->hasMany(ServiceProvisionAttempt::class, 'service_id');
+    }
+
+    public function hasPendingLifecycleReview(): bool
+    {
+        return ($this->provision_data['legacy']['lifecycle_review_pending'] ?? false) === true;
+    }
+
+    public function scopeWithPendingLifecycleReview(Builder $query): Builder
+    {
+        return $query->where('provision_data->legacy->lifecycle_review_pending', true);
+    }
+
+    public function scopeWithoutPendingLifecycleReview(Builder $query): Builder
+    {
+        return $query->where(fn (Builder $builder) => $builder
+            ->whereNull('provision_data->legacy->lifecycle_review_pending')
+            ->orWhere('provision_data->legacy->lifecycle_review_pending', false));
     }
 
     public function scopeActive($query)
