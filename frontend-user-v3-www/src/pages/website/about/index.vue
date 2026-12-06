@@ -143,7 +143,7 @@
 
     <section v-reveal class="about-section about-section--alt">
       <div class="container">
-        <div class="about-grid">
+        <div class="about-grid about-grid--single">
           <article class="about-card">
             <h2>{{ $t("content.about.contactInformation") }}</h2>
             <p>
@@ -396,6 +396,11 @@ h1 {
   & + .about-grid {
     margin-top: 20px;
   }
+}
+
+/* 只有一张卡的分组（联系方式）通栏展示，右侧不留半屏空白 */
+.about-grid--single {
+  grid-template-columns: 1fr;
 }
 
 @media (max-width: 768px) {

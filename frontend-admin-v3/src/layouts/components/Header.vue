@@ -13,13 +13,19 @@
             :aria-label="$t('layout.header.collapseSidebar')"
             @click="changeCollapsed"
           >
-            <t-icon class="collapsed-icon" name="view-list" />
+            <view-list-icon class="collapsed-icon" />
           </t-button>
         </div>
         <!-- 手机端 side 布局：顶栏 logo + 菜单按钮 -->
         <div v-if="isMobileSideHeader" class="header-mobile-logo-bar">
-          <t-button theme="default" shape="square" variant="text" @click="toggleMobileSidebar">
-            <t-icon name="view-list" />
+          <t-button
+            theme="default"
+            shape="square"
+            variant="text"
+            :aria-label="t('layout.header.openNavigationMenu')"
+            @click="toggleMobileSidebar"
+          >
+            <view-list-icon />
           </t-button>
           <span class="header-mobile-logo" @click="handleNav(ADMIN_HOME_PATH)">
             <img class="t-logo" :src="logoPng" :alt="$t('layout.header.adminConsole')" />
@@ -46,10 +52,26 @@
             </template>
             <t-button class="header-user-btn" theme="default" variant="text">
               <template #icon>
-                <t-icon class="header-user-avatar" name="user-circle" />
+                <user-circle-icon class="header-user-avatar" />
               </template>
               <div class="header-user-account">{{ user.userInfo.name }}</div>
               <template #suffix><chevron-down-icon /></template>
+            </t-button>
+          </t-dropdown>
+          <t-dropdown :min-column-width="140" trigger="click" @click="handleLanguageCommand">
+            <template #dropdown>
+              <t-dropdown-item
+                v-for="item in languageList"
+                :key="`lang-${item.value}`"
+                :value="String(item.value)"
+                class="operations-dropdown-container-item"
+              >
+                <check-icon v-if="locale === item.value" />
+                {{ item.content }}
+              </t-dropdown-item>
+            </template>
+            <t-button theme="default" shape="square" variant="text" :aria-label="t('layout.header.language')">
+              <template #icon><translate-icon /></template>
             </t-button>
           </t-dropdown>
           <t-tooltip placement="bottom" :content="t('layout.header.setting')">
@@ -58,6 +80,7 @@
               shape="square"
               variant="text"
               :aria-label="$t('layout.header.setting')"
+              data-setting-trigger
               @click="toggleSettingPanel"
             >
               <setting-icon />
@@ -101,7 +124,16 @@
   </div>
 </template>
 <script setup lang="ts">
-import { ChevronDownIcon, HomeIcon, PoweroffIcon, SettingIcon, UserCircleIcon } from 'tdesign-icons-vue-next';
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  HomeIcon,
+  PoweroffIcon,
+  SettingIcon,
+  TranslateIcon,
+  UserCircleIcon,
+  ViewListIcon,
+} from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
 import type { PropType } from 'vue';
@@ -111,7 +143,8 @@ import { useRouter } from 'vue-router';
 import { adminAuthApi } from '@/api/auth';
 import logoPng from '@/assets/logo.png';
 import { prefix } from '@/config/global';
-import { t } from '@/locales';
+import { languageList, t } from '@/locales';
+import { useLocale } from '@/locales/useLocale';
 import { getActive } from '@/router';
 import { getPermissionStore, getTabsRouterStore, useSettingStore, useUserStore } from '@/store';
 import type { MenuRoute, ModeType } from '@/types/interface';
@@ -153,6 +186,19 @@ const { theme, layout, showLogo, menu, isFixed, isCompact } = defineProps({
 
 const router = useRouter();
 const settingStore = useSettingStore();
+
+// 语言切换入口从设置抽屉提到头部：切语言是高频操作，不该藏在二级抽屉里
+const { changeLocale, localeSwitching, locale } = useLocale();
+
+// 语言包按需加载：加载失败保持当前语言并提示，切换期间忽略其它切换请求。
+async function handleLanguageCommand(dropdownItem: string | number | { [key: string]: unknown }) {
+  const next = String(dropdownItem ?? '');
+  if (!next || next === locale.value) return;
+  const applied = await changeLocale(next);
+  if (!applied && !localeSwitching.value) {
+    MessagePlugin.warning(t('common.localeLoadFailed'));
+  }
+}
 const user = useUserStore();
 const passwordVisible = ref(false);
 const passwordSaving = ref(false);

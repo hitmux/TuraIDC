@@ -167,12 +167,12 @@ if (preg_match_all('/>([^<>{}]*中文[^<>{}]*)</u', $tpl, $m) === 1) {
 
 把上述两处修好之后，同一道守卫又暴露三个新问题，命中数一路从 `0 → 171 → 12 → 1005 → 482`：
 
-| 做法 | 结果 | 问题 |
-| --- | --- | --- |
-| 每份 `.vue` 只取**第一个** `<template>` 段 | 171 | 3000+ 行的 SFC 从第二段起全在盲区 |
-| **逐段收集但只返回标签之间的内容** | 12 | 错得最隐蔽：纯文本判据是 `>文本<`，去掉外层标签后 `<template #title>等级列表</template>` 只剩「等级列表」，前后没有 `>` `<`，永远匹配不上 |
-| 「每遇到一个闭标签就记一段」 | 1005（虚高） | 嵌套时内外层重复计数 |
-| **栈式取根 `<template>` 块（含标签）** | 482 | 正确口径 |
+| 做法                                       | 结果         | 问题                                                                                                                                      |
+| ------------------------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 每份 `.vue` 只取**第一个** `<template>` 段 | 171          | 3000+ 行的 SFC 从第二段起全在盲区                                                                                                         |
+| **逐段收集但只返回标签之间的内容**         | 12           | 错得最隐蔽：纯文本判据是 `>文本<`，去掉外层标签后 `<template #title>等级列表</template>` 只剩「等级列表」，前后没有 `>` `<`，永远匹配不上 |
+| 「每遇到一个闭标签就记一段」               | 1005（虚高） | 嵌套时内外层重复计数                                                                                                                      |
+| **栈式取根 `<template>` 块（含标签）**     | 482          | 正确口径                                                                                                                                  |
 
 要点：
 
@@ -263,8 +263,8 @@ SyntaxError: Message compilation error: Invalid linked format
 
 ```js
 // 扫所有语言 JSON，找出仍然裸用 @ 的值
-for (const [k, v] of flatten(JSON.parse(readFileSync(file, 'utf8')))) {
-  if (/@(?![.:])/.test(v.replace(/\{'@'\}/g, ''))) console.log(k, v);
+for (const [k, v] of flatten(JSON.parse(readFileSync(file, "utf8")))) {
+  if (/@(?![.:])/.test(v.replace(/\{'@'\}/g, ""))) console.log(k, v);
 }
 ```
 
@@ -367,6 +367,7 @@ error TS2307: Cannot find module '@demo-fixtures/admin.json' or its correspondin
 以后新增任何跨目录别名（`@xxx` 指向 `../xxx`），先把该目录补进 frontends Dockerfile 的 COPY。
 
 ## 四、提交
+
 ### 4.1 必须 `--no-verify`
 
 根 `package.json` 的 lint-staged 有 `*.{css,scss,json,md}` → `prettier --write`，
@@ -388,3 +389,77 @@ git commit --no-verify -F $p
 远程可能已有他人提交，直接 push 会被拒。先 `git pull --rebase origin main`，
 冲突时手工处理——**不要**用 `git checkout origin/main -- <file>` 去「取单个文件」，
 那会让本地 HEAD 长期落后于远程，见部署文档里的说明。
+
+### 4.4 commitlint 的 type 白名单里没有 Test
+
+`Test:` 会被 `type-enum` 直接拒绝，允许的类型是
+Feat / Fix / Refactor / Chore / Docs / Build / Ci / Style / Perf / Revert。
+测试相关的提交用 `Chore:` 或 `Ci:`。主题（冒号后）必须以中文起头，
+`Chore: CI …` 这种英文缩写在句首也会被 subject 规则拦下。
+
+### 4.5 lint-staged 失败会 revert 整个暂存区
+
+pre-commit 里任一任务失败时，lint-staged 会把工作区恢复到「暂存之前」的状态
+（日志里有 `Backing up original state… / Reverting to original state`）。
+失败那次 `git add` 的内容会丢——尤其是 `node backend/scripts/i18n/docs-i18n.mjs trad …`
+这类生成物，得重跑生成脚本才能找回。看到 revert 日志先修 lint 再重新 add，
+不要以为「改好的文件还在」。
+
+### 4.6 攒批提交再 push，别让 CI 重复跑
+
+`concurrency: cancel-in-progress` 只对同一分支的「新 push」生效：逐笔 push 每笔都触发
+一轮 CI（前面的被取消，但 runner 时长照扣、日志也乱）。把同一批改动攒成一次 push，
+CI 只跑最后一个提交；提交粒度也别太碎，一个主题一笔（一次走查修复、一次基础设施调整）。
+
+### 4.7 CI 假红的三种典型形态
+
+这三类在本仓库都实际踩过，看到红先对照，别急着改业务代码：
+
+1. **本地 1 秒过、CI 连续 3 次重试全红**：4 核 runner 上多 worker 并行时，
+   preview 冷启动与组件动画抢时序（典型：抽屉「元素 15s 不出现」）。
+   处置：该端 workers 降到 1（墙钟多 1~2 分钟换稳定），个别断言等待放宽到 30s。
+2. **Node 版本特性差异**：`navigator.language` 在较新 Node 才内置，
+   单测里「以初始语言作基线」会在本地与 CI 得出不同基线（`'首页' !== 'Home'`）。
+   处置：断言前显式把语言切到固定值，不要依赖运行时初始态。
+3. **锁文件与 package.json 不同步**：新增依赖只提交了 `package.json`，
+   CI 的 `pnpm install --frozen-lockfile` 直接红。处置：加依赖必须同时提交
+   `pnpm-lock.yaml`（`pnpm install --lockfile-only` 生成）。
+
+### 4.8 组件库按需引入的回归面，比体积收益更贵
+
+admin 的 TDesign 从 `app.use(TDesign)` 全量改为 unplugin 按需（首屏 -220KB），
+e2e 在「优惠券活动」用例暴露布局错版：顶部 `.operations-container` 盖住页面按钮，
+点击被 header 拦截（`subtree intercepts pointer events`）。按需引入后某个组件样式缺失，
+header 高度塌陷——这类错版不是 e2e 能全部兜住的（只在这一页暴露）。
+
+结论：**按需引入适合「组件面小、样式覆盖少」的应用**（console 已稳定）；
+组件面大的（admin 的表格/表单/树/上传）要么逐页截图对比做视觉回归，要么接受全量。
+P0 的两项（语言包按需、图标本地化）没有这个问题——它们不动组件注册与样式，
+收益 -472KB 已落地。
+
+### 4.9 供应商整站重上架后，本地绑定会静默失效
+
+MW（`cnmrnmb.online`）把所有商品删了重上，上游商品 ID 全变。本地 `product_upstream_bindings`
+的 99 条绑定里 86 条指向的旧 ID 在上游已不存在，但**没有任何告警**——商品还在架上、
+用户还能下单，直到开通时才失败。
+
+处置经验（这次的做法，可复用）：
+
+1. **先只读取证**：拉上游全量目录，与本地绑定按 ID 比对，算出「仍有效 / 已失效」；
+2. **不要按组名硬对**：本地分组是人工建的（`镇江铂金BGP`），上游按新结构重排（`MW|镇江铂金 ①区` / `②区`），
+   两边不是一一对应，必须先人工建立「本地组 → 上游组」映射表；
+3. **规格也要对**：从名称里抽 CPU/内存/带宽做 1:1 匹配，对不上的分两类——
+   「上游停售该系列」（→ 下架）和「上游改了商品粒度」（如 10 个单规格商品 ↔ 1 个多规格商品，
+   要重做商品结构，改 ID 解决不了）；
+4. **先备份再改**：绑定行 + 商品行的 JSON 快照 + 两张 `CREATE TABLE AS SELECT` 快照表，
+   一条 SQL 就能回滚；
+5. **改完必须验**：抽查「商品 → 新上游 ID → 状态」，再逐条确认上游能查到该 ID。
+
+**价格不能想当然地「照上游同步」**：先做一次价差对比——这次 34 条里有 16 条本地价
+低于上游标价（最多每单亏 91 元）。同步前必须让业务方确认口径（同价 / 加价率 / 下架）。
+
+**顺带发现的产品缺陷**：管理端「批量同步价格」对 ZJMF 类上游从来没能成功——商品列表接口
+不返回价格，`batchSyncProducts()` 少了 `bulkConnectSupplierProducts()` 里那步
+`hydrateSelectedPricing()`，于是每条都报「上游商品缺少可导入价格」并整批跳过。
+已修（见 `ProductSyncService::batchSyncProducts()`）。这类「只在对接新供应商时才暴露」的
+路径，平时没有测试覆盖，改完要拿真实上游跑一遍再宣称可用。

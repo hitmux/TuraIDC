@@ -1,10 +1,12 @@
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
 import { defineConfig, loadEnv } from 'vite'
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs'
+import {
+  createPrecompressedAssetsPlugin,
+  resolveAssetFileName,
+} from '../shared/vite/buildAssets.mjs'
 import { createDockerRuntimeConfigPlugin } from '../shared/vite/dockerRuntimeConfigPlugin.mjs'
 import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
@@ -12,18 +14,6 @@ import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const compressionExtensions = new Set([
-  '.css',
-  '.html',
-  '.js',
-  '.json',
-  '.map',
-  '.mjs',
-  '.svg',
-  '.txt',
-  '.xml',
-])
-const compressionThreshold = 1024
 
 // 静态资源与站点同源，不再使用外部 CDN，统一以根路径发布。
 // 如未来需要部署到子路径，可在 .env 中设置 VITE_WWW_ASSET_BASE_URL=/子路径/。
@@ -70,86 +60,6 @@ function resolveManualChunk(id) {
   }
 
   return undefined
-}
-
-async function collectOutputFiles(rootDirectory) {
-  const entries = await readdir(rootDirectory, { withFileTypes: true })
-  const files = await Promise.all(entries.map(async (entry) => {
-    const nextPath = path.join(rootDirectory, entry.name)
-
-    if (entry.isDirectory()) {
-      return collectOutputFiles(nextPath)
-    }
-
-    return [nextPath]
-  }))
-
-  return files.flat()
-}
-
-function createPrecompressedAssetsPlugin() {
-  return {
-    name: 'client-precompressed-assets',
-    apply: 'build',
-    async closeBundle() {
-      const distDirectory = path.resolve(__dirname, 'dist')
-      const distStats = await stat(distDirectory).catch(() => null)
-
-      if (!distStats?.isDirectory()) {
-        return
-      }
-
-      const files = await collectOutputFiles(distDirectory)
-
-      await Promise.all(files.map(async (filePath) => {
-        const extension = path.extname(filePath).toLowerCase()
-
-        if (!compressionExtensions.has(extension)) {
-          return
-        }
-
-        const buffer = await readFile(filePath)
-
-        if (buffer.byteLength < compressionThreshold) {
-          return
-        }
-
-        const gzipBuffer = gzipSync(buffer, { level: 9 })
-        const brotliBuffer = brotliCompressSync(buffer, {
-          params: {
-            [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
-          },
-        })
-
-        if (gzipBuffer.byteLength < buffer.byteLength) {
-          await writeFile(`${filePath}.gz`, gzipBuffer)
-        }
-
-        if (brotliBuffer.byteLength < buffer.byteLength) {
-          await writeFile(`${filePath}.br`, brotliBuffer)
-        }
-      }))
-    },
-  }
-}
-
-function resolveAssetFileName(assetInfo) {
-  const name = String(assetInfo.name || '')
-  const extension = path.extname(name).toLowerCase()
-
-  if (extension === '.css') {
-    return 'assets/css/[name]-[hash][extname]'
-  }
-
-  if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif'].includes(extension)) {
-    return 'assets/img/[name]-[hash][extname]'
-  }
-
-  if (['.woff', '.woff2', '.ttf', '.otf', '.eot'].includes(extension)) {
-    return 'assets/fonts/[name]-[hash][extname]'
-  }
-
-  return 'assets/misc/[name]-[hash][extname]'
 }
 
 // 构建期校验控制台地址。多域名部署（console.example.com 与 www.example.com 不同源）
@@ -249,6 +159,14 @@ export default defineConfig(({ mode, command }) => {
         // 指向本包自己的 node_modules（pnpm 严格隔离下仓库根无 hoist）
         'element-plus': path.resolve(__dirname, 'node_modules/element-plus'),
       },
+    },
+    // Vue 编译期特性开关：全站 SFC 均为 <script setup> 组合式写法，shared/ 无
+    // data()/methods 等 Options API 用法（Element Plus 组件内部走 setup + props，
+    // 不依赖运行时 applyOptions），关掉后 vendor-vue 里整段 Options API 支持代码被摇除。
+    // __VUE_PROD_DEVTOOLS__ 生产默认 false，显式声明防止依赖兜底。
+    define: {
+      __VUE_OPTIONS_API__: 'false',
+      __VUE_PROD_DEVTOOLS__: 'false',
     },
     server: {
       headers: {

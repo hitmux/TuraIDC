@@ -4,81 +4,136 @@ import { t } from "@/locales";
 // 全量正文文案（hero/features/scenarios 等）保留在 seoLandingPages.js，
 // 由懒加载的落地页组件引入，避免约 8.9KB 全量数据进入每页首屏 entry chunk。
 
+// 文案字段全部用 getter：读取时才按当前语言求值。模块顶层 t() 会把文案
+// 钉死在首屏语言上，切换语言后路由 meta 与结构化数据不再跟随（第 9 批审计缺陷）。
+// 注意：这里的 getter 不会被 vue-router 的 meta 合并破坏（page 对象被直接
+// 引用，不走 record.meta 的 Object.assign 浅合并）；route.meta 上的
+// title/description/keywords 必须用函数字段（见 buildSeoLandingRouteMeta）。
 export const seoLandingMetaPages = [
   {
     slug: "cloud-server",
     path: "/cloud-server",
     routeName: "WwwSeoCloudServer",
-    keyword: "云服务器",
-    title: t("seoLanding.cloudServer.title"),
-    description:
-      "云服务器面向企业网站、业务系统和开发测试场景，提供稳定弹性计算、灵活配置和 IDC 运维支持。",
-    keywords: "云服务器,云主机,弹性云服务器,IDC 云服务器",
+    get keyword() {
+      return t("seoLanding.cloudServer.keyword");
+    },
+    get title() {
+      return t("seoLanding.cloudServer.title");
+    },
+    get description() {
+      return t("seoLanding.cloudServer.description");
+    },
+    get keywords() {
+      return t("seoLanding.cloudServer.keywords");
+    },
     changefreq: "weekly",
     priority: "0.9",
-    heroTitle: "稳定易用的云服务器",
-    heroSummary:
-      "面向网站托管、业务系统、接口服务和开发测试，按实际业务规模选择 CPU、内存、带宽和系统镜像，减少前期硬件投入。",
+    get heroTitle() {
+      return t("seoLanding.cloudServer.heroTitle");
+    },
+    get heroSummary() {
+      return t("seoLanding.cloudServer.heroSummary");
+    },
   },
   {
     slug: "hong-kong-server",
     path: "/hong-kong-server",
     routeName: "WwwSeoHongKongServer",
-    keyword: "香港服务器",
-    title: t("seoLanding.hongKongServer.title"),
-    description:
-      "香港服务器适合跨境网站、外贸业务和亚太访问场景，提供云服务器配置选择与工单支持。",
-    keywords: "香港服务器,香港云服务器,香港云主机,跨境服务器",
+    get keyword() {
+      return t("seoLanding.hongKongServer.keyword");
+    },
+    get title() {
+      return t("seoLanding.hongKongServer.title");
+    },
+    get description() {
+      return t("seoLanding.hongKongServer.description");
+    },
+    get keywords() {
+      return t("seoLanding.hongKongServer.keywords");
+    },
     changefreq: "weekly",
     priority: "0.8",
-    heroTitle: "面向亚太业务的香港服务器",
-    heroSummary:
-      "适用于外贸站点、跨境业务、亚太用户访问和业务中转场景，兼顾部署效率、访问体验和日常运维支持。",
+    get heroTitle() {
+      return t("seoLanding.hongKongServer.heroTitle");
+    },
+    get heroSummary() {
+      return t("seoLanding.hongKongServer.heroSummary");
+    },
   },
   {
     slug: "us-server",
     path: "/us-server",
     routeName: "WwwSeoUsServer",
-    keyword: "美国服务器",
-    title: t("seoLanding.meta.usServer.title"),
-    description:
-      "美国服务器面向海外网站、跨境业务和开发测试场景，提供云服务器配置选择、系统部署和售后支持。",
-    keywords: "美国服务器,美国云服务器,海外服务器,海外云主机",
+    get keyword() {
+      return t("seoLanding.meta.usServer.keyword");
+    },
+    get title() {
+      return t("seoLanding.meta.usServer.title");
+    },
+    get description() {
+      return t("seoLanding.meta.usServer.description");
+    },
+    get keywords() {
+      return t("seoLanding.meta.usServer.keywords");
+    },
     changefreq: "weekly",
     priority: "0.8",
-    heroTitle: "适合海外部署的美国服务器",
-    heroSummary:
-      "面向海外展示站、应用服务、跨境业务和测试环境，帮助团队用较低门槛部署海外访问入口。",
+    get heroTitle() {
+      return t("seoLanding.meta.usServer.heroTitle");
+    },
+    get heroSummary() {
+      return t("seoLanding.meta.usServer.heroSummary");
+    },
   },
   {
     slug: "high-defense-server",
     path: "/high-defense-server",
     routeName: "WwwSeoHighDefenseServer",
-    keyword: "高防服务器",
-    title: t("seoLanding.meta.highDefenseServer.title"),
-    description:
-      "高防服务器适合游戏、业务接口和高风险网站等防护需求场景，提供配置选择与运维支持。",
-    keywords: "高防服务器,高防云服务器,防护服务器,游戏服务器防护",
+    get keyword() {
+      return t("seoLanding.meta.highDefenseServer.keyword");
+    },
+    get title() {
+      return t("seoLanding.meta.highDefenseServer.title");
+    },
+    get description() {
+      return t("seoLanding.meta.highDefenseServer.description");
+    },
+    get keywords() {
+      return t("seoLanding.meta.highDefenseServer.keywords");
+    },
     changefreq: "weekly",
     priority: "0.8",
-    heroTitle: "面向防护需求的高防服务器",
-    heroSummary:
-      "适用于容易受到异常流量影响的网站、游戏和接口服务，帮助业务在风险场景下保持更清晰的资源与工单管理路径。",
+    get heroTitle() {
+      return t("seoLanding.meta.highDefenseServer.heroTitle");
+    },
+    get heroSummary() {
+      return t("seoLanding.meta.highDefenseServer.heroSummary");
+    },
   },
   {
     slug: "cloud-pc",
     path: "/cloud-pc",
     routeName: "WwwSeoCloudPc",
-    keyword: "云电脑",
-    title: t("seoLanding.meta.cloudPc.title"),
-    description:
-      "云电脑适合远程办公、轻量桌面、软件测试和临时工作环境，提供云端资源选择与账号管理能力。",
-    keywords: "云电脑,云桌面,远程办公云电脑,桌面云",
+    get keyword() {
+      return t("seoLanding.meta.cloudPc.keyword");
+    },
+    get title() {
+      return t("seoLanding.meta.cloudPc.title");
+    },
+    get description() {
+      return t("seoLanding.meta.cloudPc.description");
+    },
+    get keywords() {
+      return t("seoLanding.meta.cloudPc.keywords");
+    },
     changefreq: "weekly",
     priority: "0.7",
-    heroTitle: "灵活可用的云电脑",
-    heroSummary:
-      "为远程办公、软件测试、临时桌面和轻量操作环境提供云端资源，减少本地设备差异带来的维护成本。",
+    get heroTitle() {
+      return t("seoLanding.meta.cloudPc.heroTitle");
+    },
+    get heroSummary() {
+      return t("seoLanding.meta.cloudPc.heroSummary");
+    },
   },
 ];
 
@@ -239,9 +294,13 @@ export function buildSeoLandingStructuredData(
 
 export function buildSeoLandingRouteMeta(page) {
   return {
-    title: page.title,
-    description: page.description,
-    keywords: page.keywords,
+    // title/description/keywords 必须是函数字段而非 getter：vue-router 每次
+    // 导航解析用 Object.assign 浅合并 record.meta（mergeMetaFields），getter
+    // 会在合并瞬间被求值钉死成静态值，函数引用则原样保留到 route.meta，
+    // 语言切换后重新读取（applyRouteMeta → 函数调用）才能取到当前语言文案。
+    title: () => page.title,
+    description: () => page.description,
+    keywords: () => page.keywords,
     canonical: page.path,
     seoLandingPath: page.path,
     seoLanding: true,

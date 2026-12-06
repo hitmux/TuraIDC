@@ -6,6 +6,7 @@ import {
   DashboardIcon,
   FileIcon,
   GiftIcon,
+  HistoryIcon,
   RobotIcon,
   ServerIcon,
   ShopIcon,
@@ -55,6 +56,12 @@ const ADMIN_MENU_GROUPS: MenuGroupConfig[] = [
         path: '/admin/menu/data-dashboard/business-overview',
         title: { zh_CN: '经营概览', en_US: 'Overview' },
         children: [
+          // 登录落地页就是仪表盘，但侧栏此前没有入口：没有 finance.report 权限的管理员
+          // 整组被权限过滤掉、只能靠顶栏小房子回首页。放第一位，权限由 dashboard.view 把关。
+          {
+            path: '/admin/dashboard',
+            title: { zh_CN: '仪表盘', en_US: 'Dashboard' },
+          },
           {
             path: '/admin/finance/new-customers',
             title: { zh_CN: '新客户日报', en_US: 'New Customers' },
@@ -91,7 +98,7 @@ const ADMIN_MENU_GROUPS: MenuGroupConfig[] = [
       {
         path: '/admin/menu/user-management/customer-management',
         title: { zh_CN: '客户管理', en_US: 'Customers' },
-        children: ['/admin/users', '/admin/users/verification', '/admin/users/verification/manage'],
+        children: ['/admin/users', '/admin/users/verification'],
       },
       {
         path: '/admin/menu/user-management/member-benefits',
@@ -277,7 +284,7 @@ const ADMIN_MENU_GROUPS: MenuGroupConfig[] = [
   {
     path: '/admin/menu/log-center',
     title: { zh_CN: '日志中心', en_US: 'Logs' },
-    icon: shallowRef(FileIcon),
+    icon: shallowRef(HistoryIcon),
     orderNo: 80,
     children: [
       {

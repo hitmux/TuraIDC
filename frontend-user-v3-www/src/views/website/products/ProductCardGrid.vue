@@ -26,7 +26,8 @@
             >{{ card.stock.text }}</span
           >
         </div>
-        <h3 class="product-card-name" :title="card.name">{{ card.name }}</h3>
+        <!-- 商品卡名不是文档大纲成员：保持 p 语义，避免 sr-only h1 之后跳级到 h3（axe heading-order） -->
+        <p class="product-card-name" :title="card.name">{{ card.name }}</p>
       </header>
 
       <div class="product-card-body">
@@ -66,10 +67,15 @@
           </template>
           <template v-else>{{ $t("product.card.priceOnRequest") }}</template>
         </div>
+        <!-- 走查 #12：售罄卡不放灰禁用的「立即选购」假按钮（灰色主按钮在整排
+             蓝色按钮里语义不清），改为与顶部库存徽标同色的「已售罄」标签。 -->
+        <span v-if="card.soldOut" class="product-card-soldout">{{
+          $t("product.card.soldOut")
+        }}</span>
         <el-button
+          v-else
           type="primary"
           class="product-card-buy"
-          :disabled="card.soldOut"
           @click="openConfigure(card.configurePath)"
         >
           {{ $t("product.card.buyNow") }}

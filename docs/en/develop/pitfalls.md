@@ -1,6 +1,6 @@
 ---
 source: develop/pitfalls.md
-sourceHash: ed69f1a93de2409a27da4c46cf35dcb5451d014eed2c34dc2eea52b9c4cdc5e1
+sourceHash: 3dffe531342a26a968d527814b32c996f91b9e875a75726afa14330d9e03a059
 translatedAt: 2026-10-26
 ---
 
@@ -217,8 +217,8 @@ Measured impact: the admin plugin-config page (an SMTP account placeholder conta
 
 ```js
 // 扫所有语言 JSON，找出仍然裸用 @ 的值
-for (const [k, v] of flatten(JSON.parse(readFileSync(file, 'utf8')))) {
-  if (/@(?![.:])/.test(v.replace(/\{'@'\}/g, ''))) console.log(k, v);
+for (const [k, v] of flatten(JSON.parse(readFileSync(file, "utf8")))) {
+  if (/@(?![.:])/.test(v.replace(/\{'@'\}/g, ""))) console.log(k, v);
 }
 ```
 
@@ -304,3 +304,96 @@ git commit --no-verify -F $p
 ### 4.3 Rebase before pushing
 
 The remote may already have commits from others, and a direct push is rejected. Run `git pull --rebase origin main` first and resolve conflicts by hand — **do not** use `git checkout origin/main -- <file>` to "grab a single file", because that leaves the local HEAD permanently behind the remote; see the note in the deployment documentation.
+
+### 4.4 \`Test:\` is not an allowed commit type
+
+\`commitlint\`'s \`type-enum\` rejects \`Test:\`. Allowed types are
+Feat / Fix / Refactor / Chore / Docs / Build / Ci / Style / Perf / Revert.
+Use \`Chore:\` or \`Ci:\` for test-related commits. The subject after the colon must
+begin with Chinese text; an English abbreviation at the start (\`Chore: CI …\`) is
+rejected by the subject rules as well.
+
+### 4.5 A failing lint-staged task reverts the entire staging area
+
+When any pre-commit task fails, lint-staged restores the working tree to its
+pre-staging state (look for \`Backing up original state… / Reverting to original state\`).
+Whatever was \`git add\`ed for that attempt is lost — especially generated output from
+\`node backend/scripts/i18n/docs-i18n.mjs trad …\`, which you must regenerate.
+Seeing the revert log means: fix the lint failure first, then stage again. Do not assume
+the fixed files are still there.
+
+### 4.6 Batch commits before pushing
+
+\`concurrency: cancel-in-progress\` only applies to a _new push_ on the same branch.
+Pushing commit by commit starts a CI run per commit (earlier runs are cancelled, but runner
+minutes are still spent and the logs become noisy). Batch one topic into a single push so CI
+runs once against the last commit; keep commits coarse — one walkthrough fix or one
+infrastructure change per commit.
+
+### 4.7 Three shapes of false CI failures
+
+All three have actually happened in this repository; check them before touching business code:
+
+1. **Passes locally in one second, fails three retries in CI**: with multiple workers on a
+   4-core runner, preview cold start competes with component animations (typical symptom: a
+   drawer element "not visible after 15s"). Fix: drop that app to 1 worker (adds 1–2 minutes
+   of wall clock but is stable) and relax individual assertion timeouts to 30s.
+2. **Node version behaviour differences**: \`navigator.language\` is built in only in newer
+   Node releases, so a unit test that uses "the initial locale" as its baseline produces
+   different baselines locally and in CI (\`'首页' !== 'Home'\`). Fix: switch the locale to a
+   fixed value explicitly before asserting instead of relying on runtime initial state.
+3. **Lockfile out of sync with package.json**: adding a dependency and committing only
+   \`package.json\` makes CI's \`pnpm install --frozen-lockfile\` fail. Fix: always commit
+   \`pnpm-lock.yaml\` together with the dependency (generate it with
+   \`pnpm install --lockfile-only\`).
+
+### 4.8 The regression surface of on-demand component imports outweighs the bundle savings
+
+Switching admin's TDesign from the global `app.use(TDesign)` to unplugin-based on-demand
+imports (-220KB first-screen) passed builds and unit tests, but e2e exposed a layout
+regression on the "coupon campaigns" case: the top `.operations-container` overlays page
+buttons and intercepts clicks (`subtree intercepts pointer events`). One missing component
+style collapses the header height — and that kind of breakage is not fully caught by e2e
+(it surfaced on exactly one page).
+
+Conclusion: **on-demand imports fit apps with a small component surface** (console is stable
+with it). For apps with heavy tables/forms/trees/uploads (admin), either do per-page screenshot
+diffs as visual regression, or keep the full import. The P0 items (locale on-demand loading,
+local icon components) do not touch component registration or styles, and their -472KB of
+savings are already shipped.
+
+### 4.9 Local upstream bindings go stale silently
+
+MW (`cnmrnmb.online`) deleted every product and re-listed them, so all upstream product IDs
+changed. 86 of the 99 local `product_upstream_bindings` rows pointed at IDs that no longer
+exist upstream — and **nothing warned**. The products stayed on sale and customers could
+still order them; the failure only surfaced at provisioning time.
+
+How it was handled (reusable):
+
+1. **Collect evidence read-only first**: pull the full upstream catalog and diff it against
+   local bindings by ID to get "still valid / stale";
+2. **Do not match by group name alone**: local groups are hand-made (`镇江铂金BGP`) while the
+   upstream reorganized into `MW|镇江铂金 ①区` / `②区`. They are not 1:1, so an explicit
+   "local group → upstream group" map has to be built by a human first;
+3. **Match specs too**: extract CPU / memory / bandwidth from the names for a 1:1 match. What
+   does not match falls into two buckets — "series discontinued upstream" (→ unpublish) and
+   "upstream changed the product granularity" (e.g. 10 single-spec products ↔ 1 multi-spec
+   product; that needs a product-structure rework, not an ID swap);
+4. **Back up before writing**: JSON snapshots of the binding and product rows plus two
+   `CREATE TABLE AS SELECT` snapshot tables, so a single SQL statement rolls it back;
+5. **Verify after writing**: spot-check "product → new upstream ID → status", then confirm the
+   upstream really returns each ID.
+
+**Do not assume prices should simply mirror upstream.** Run a price diff first: 16 of the 34
+rebound products were priced below the upstream list price (worst case -91 per order). The
+direction (same price / markup rate / unpublish) is a business decision and must be confirmed
+before syncing.
+
+**A product defect surfaced along the way**: admin's "batch sync pricing" had never actually
+worked for ZJMF-style upstreams — their product list API returns no prices, and
+`batchSyncProducts()` lacked the `hydrateSelectedPricing()` step that
+`bulkConnectSupplierProducts()` already had, so every item was skipped with
+"upstream product has no importable price". Fixed in
+`ProductSyncService::batchSyncProducts()`. Paths that only break when onboarding a _new_
+supplier have no test coverage, so run them against a real upstream before calling them usable.

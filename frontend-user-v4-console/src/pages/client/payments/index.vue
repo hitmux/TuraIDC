@@ -50,6 +50,11 @@
         :loading="loading"
         :empty="!hasRows"
         :description="$t('client.payments.empty')"
+        :error="!!listError"
+        :error-text="$t('common.loadFailed')"
+        :error-detail="listError"
+        :retry-text="$t('common.retry')"
+        @retry="loadList"
       >
         <t-table class="record-table" row-key="id" :data="list" :columns="columns" :pagination="null" hover>
           <template #payment="{ row }">
@@ -126,8 +131,18 @@ import type { PaymentRecord } from '@/types/client';
 
 const router = useRouter();
 
-const { loading, list, total, filters, hasRows, loadList, handleSearch, handlePageSizeChange, applyQuickFilter } =
-  useRecordList(recordApi.payments, t('finance.messages.paymentRecordsLoadFailed'));
+const {
+  loading,
+  list,
+  total,
+  listError,
+  filters,
+  hasRows,
+  loadList,
+  handleSearch,
+  handlePageSizeChange,
+  applyQuickFilter,
+} = useRecordList(recordApi.payments, t('finance.messages.paymentRecordsLoadFailed'));
 
 const quickFilters = [
   { key: '', label: t('client.payments.all') },
@@ -166,5 +181,11 @@ const columns: PrimaryTableCol[] = [
 .quick-filter-tag {
   cursor: pointer;
   user-select: none;
+}
+
+/* 选中态是「品牌色描边 + 品牌色文字」，直接压在页面底色（#ebeef2）上只有 4.46:1，
+   给选中项一个容器色胶囊底，品牌色文字回到 5.19:1（axe color-contrast）。 */
+.quick-filter-tag.t-tag--primary {
+  background: var(--td-bg-color-container);
 }
 </style>

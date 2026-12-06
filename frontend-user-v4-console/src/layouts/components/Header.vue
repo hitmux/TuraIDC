@@ -10,7 +10,7 @@
         </span>
         <div v-else class="header-operate-left">
           <t-button theme="default" shape="square" variant="text" :title="sidebarButtonTitle" @click="changeCollapsed">
-            <t-icon class="collapsed-icon" name="view-list" />
+            <view-list-icon class="collapsed-icon" />
           </t-button>
           <t-breadcrumb class="header-breadcrumb">
             <t-breadcrumbItem v-for="item in breadcrumbs" :key="item.key" :to="item.to">
@@ -78,12 +78,29 @@
               </t-button>
             </t-badge>
           </t-popup>
+          <t-dropdown :min-column-width="140" trigger="click" @click="handleLanguageCommand">
+            <template #dropdown>
+              <t-dropdown-item
+                v-for="item in languageList"
+                :key="`lang-${item.value}`"
+                :value="String(item.value)"
+                class="operations-dropdown-container-item"
+              >
+                <check-icon v-if="locale === item.value" />
+                {{ item.content }}
+              </t-dropdown-item>
+            </template>
+            <t-button theme="default" shape="square" variant="text" :aria-label="t('layout.header.language')">
+              <template #icon><translate-icon /></template>
+            </t-button>
+          </t-dropdown>
           <t-tooltip placement="bottom" :content="t('layout.header.setting')">
             <t-button
               theme="default"
               shape="square"
               variant="text"
               :aria-label="t('layout.header.setting')"
+              data-setting-trigger
               @click="toggleSettingPanel"
             >
               <setting-icon />
@@ -149,11 +166,14 @@
 </template>
 <script setup lang="ts">
 import {
+  CheckIcon,
   ChevronDownIcon,
   NotificationIcon,
   PoweroffIcon,
   SettingIcon,
+  TranslateIcon,
   UserCircleIcon,
+  ViewListIcon,
   WalletIcon,
 } from 'tdesign-icons-vue-next';
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
@@ -168,12 +188,11 @@ import { prefix } from '@/config/global';
 import type { InboxItem } from '@/domains/content/useInbox';
 import { useInbox } from '@/domains/content/useInbox';
 import type { LocalizedTitle } from '@/locales';
-import { t } from '@/locales';
+import { languageList, t } from '@/locales';
 import { useLocale } from '@/locales/useLocale';
 import { getActive } from '@/router';
 import { useSettingStore, useUserStore } from '@/store';
 import type { MenuRoute, ModeType } from '@/types/interface';
-import { renderMarkdown } from '@/utils/markdown';
 
 import MenuContent from './MenuContent.vue';
 
@@ -212,6 +231,19 @@ const router = useRouter();
 const route = useRoute();
 const { locale } = useLocale();
 const settingStore = useSettingStore();
+
+// 语言切换入口从设置抽屉提到头部：与管理端同款交互
+const { changeLocale, localeSwitching } = useLocale();
+
+// 语言包按需加载：加载失败保持当前语言并提示，切换期间忽略其它切换请求。
+async function handleLanguageCommand(dropdownItem: string | number | { [key: string]: unknown }) {
+  const next = String(dropdownItem ?? '');
+  if (!next || next === locale.value) return;
+  const applied = await changeLocale(next);
+  if (!applied && !localeSwitching.value) {
+    MessagePlugin.warning(t('common.localeLoadFailed'));
+  }
+}
 const user = useUserStore();
 const siteBranding = useSiteBrandingStore();
 const {
@@ -333,13 +365,18 @@ const openInboxDetail = async (item: InboxItem) => {
   inboxDetailLoading.value = true;
   try {
     const noticeId = item.id.replace('notice-', '');
-    const response = await clientApi.noticeDetail(noticeId);
+    // markdown-it 体积较大且只有公告全文渲染在用：与详情接口并行异步加载，
+    // 模块就绪前弹窗保持 loading（v-else 有摘要文本占位），不会闪空。
+    const [response, { renderMarkdown }] = await Promise.all([
+      clientApi.noticeDetail(noticeId),
+      import('@/utils/markdown'),
+    ]);
     const content = (response.data as { content?: string } | undefined)?.content || '';
     inboxDetailHtml.value = renderMarkdown(content, {
       imageAltFallback: item.title || t('layout.header.inboxImageAlt'),
     });
   } catch {
-    // 加载失败时退回列表摘要展示，并给出提示
+    // 加载失败（详情接口或 markdown 模块）时退回列表摘要展示，并给出提示
     MessagePlugin.error(t('layout.notice.detailLoadFailed'));
   } finally {
     inboxDetailLoading.value = false;

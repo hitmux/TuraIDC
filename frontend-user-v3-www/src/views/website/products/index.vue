@@ -40,7 +40,7 @@
             type="button"
             class="shop-view-bar__catalog"
             :class="{ 'is-open': mobileCatalogDrawer }"
-            :aria-label="$t('product.list.catalogTitle')"
+            :aria-label="`${$t('product.list.catalogTitle')}：${mobileCatalogPathText || activeTypeLabel}`"
             :aria-expanded="mobileCatalogDrawer"
             @click="mobileCatalogDrawer = true"
           >
@@ -145,6 +145,8 @@
         />
 
         <!-- 卡片式：商品卡片网格。卡片只做辨认与比价，点击进入独立的 /products/:id 配置页 -->
+        <!-- 目录态页面无可见标题，用 sr-only h1 补页面主标题层级（axe page-has-heading-one） -->
+        <h1 class="sr-only">{{ $t("product.list.catalogTitle") }}</h1>
         <ProductCardGrid
           v-if="showCardGrid && !catalogLoading"
           class="product-card-grid-wrap"
@@ -1303,6 +1305,16 @@
               >
             </div>
           </div>
+          <div class="quote-error" v-if="quoteError" role="alert">
+            <span class="quote-error__text">{{ quoteError }}</span>
+            <button
+              type="button"
+              class="quote-error__retry"
+              @click="retryQuote"
+            >
+              {{ $t("product.checkout.quoteRetry") }}
+            </button>
+          </div>
         </div>
         <!-- 结算栏：按钮常驻面板底部，不会盖住上方明细 -->
         <div class="cost-footer">
@@ -1854,6 +1866,8 @@ const {
   configForm,
   selectedCycle,
   quoteLoading,
+  quoteError,
+  retryQuote,
   productStockLoading,
   productStockError,
   selectedProductDisplayName,

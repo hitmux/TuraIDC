@@ -129,10 +129,10 @@
               :aria-label="$t('product.detail.skuCompare')"
             >
               <div class="sku-row sku-row--head" role="row">
-                <span class="sku-cell sku-cell--name">{{
+                <span role="columnheader" class="sku-cell sku-cell--name">{{
                   $t("product.list.instanceSpecs")
                 }}</span>
-                <span class="sku-cell sku-cell--sortable">
+                <span role="columnheader" class="sku-cell sku-cell--sortable">
                   <span>vCPU</span>
                   <span class="sku-sort">
                     <button
@@ -161,7 +161,7 @@
                     </button>
                   </span>
                 </span>
-                <span class="sku-cell sku-cell--sortable">
+                <span role="columnheader" class="sku-cell sku-cell--sortable">
                   <span>{{ $t("product.list.memory") }}</span>
                   <span class="sku-sort">
                     <button
@@ -192,11 +192,13 @@
                     </button>
                   </span>
                 </span>
-                <span class="sku-cell">{{ $t("product.list.processor") }}</span>
-                <span class="sku-cell">{{
+                <span role="columnheader" class="sku-cell">{{
+                  $t("product.list.processor")
+                }}</span>
+                <span role="columnheader" class="sku-cell">{{
                   $t("product.list.clockSpeed")
                 }}</span>
-                <span class="sku-cell sku-cell--sortable">
+                <span role="columnheader" class="sku-cell sku-cell--sortable">
                   <span>{{ $t("product.detail.skuPrice") }}</span>
                   <span class="sku-sort">
                     <button
@@ -237,13 +239,13 @@
                 role="row"
                 @click="switchProduct(row.id)"
               >
-                <span class="sku-cell sku-cell--name">
+                <span role="cell" class="sku-cell sku-cell--name">
                   <span class="sku-radio" aria-hidden="true"></span>
                   <span class="sku-name">{{ row.name }}</span>
                 </span>
-                <span class="sku-cell">{{ row.cpuText }}</span>
-                <span class="sku-cell">{{ row.memoryText }}</span>
-                <span class="sku-cell sku-cell--processor">
+                <span role="cell" class="sku-cell">{{ row.cpuText }}</span>
+                <span role="cell" class="sku-cell">{{ row.memoryText }}</span>
+                <span role="cell" class="sku-cell sku-cell--processor">
                   <span
                     v-if="row.brandBadge"
                     class="cpu-brand-badge"
@@ -260,8 +262,10 @@
                     row.processorLabel || "-"
                   }}</span>
                 </span>
-                <span class="sku-cell">{{ row.frequency || "-" }}</span>
-                <span class="sku-cell sku-cell--price">
+                <span role="cell" class="sku-cell">{{
+                  row.frequency || "-"
+                }}</span>
+                <span role="cell" class="sku-cell sku-cell--price">
                   <template v-if="row.agentDiscount">
                     <span class="agent-price-original"
                       >¥{{ row.agentOriginalPrice }}</span
@@ -559,6 +563,7 @@
                             :min="cfg.min ?? 1"
                             :max="cfg.max ?? undefined"
                             controls-position="right"
+                            :aria-label="cfg.label"
                             @change="fetchQuote"
                           />
                         </template>
@@ -826,6 +831,7 @@
                       :model-value="selectedCouponId || undefined"
                       clearable
                       :placeholder="$t('product.detail.selectCoupon')"
+                      :aria-label="$t('product.detail.selectCoupon')"
                       @change="handleCouponChange"
                     >
                       <el-option
@@ -858,6 +864,17 @@
                 </div>
 
                 <div class="aside-divider"></div>
+
+                <div class="quote-error" v-if="quoteError" role="alert">
+                  <span class="quote-error__text">{{ quoteError }}</span>
+                  <button
+                    type="button"
+                    class="quote-error__retry"
+                    @click="retryQuote"
+                  >
+                    {{ $t("product.checkout.quoteRetry") }}
+                  </button>
+                </div>
 
                 <div
                   class="cost-total"
@@ -1170,6 +1187,10 @@ import {
   resolveWebsiteProductRoutePayloadByDetail,
 } from "@/utils/productRoute";
 import { useWebsiteProductConfigurator } from "@/domains/products/useWebsiteProductConfigurator";
+import {
+  stashLegacyProductHandoff,
+  takeLegacyProductHandoff,
+} from "./legacyProductHandoff";
 import MobileOptionPicker from "@/components/MobileOptionPicker.vue";
 import MobileOsPicker from "@/components/MobileOsPicker.vue";
 import MobileRangePicker from "@/components/MobileRangePicker.vue";
@@ -1428,6 +1449,8 @@ const configurator = useWebsiteProductConfigurator(productDetailRef);
 const configForm = configurator.configForm;
 const quoteResult = ref(null);
 const quoteLoading = ref(false);
+// 报价失败必须可见：仅清空报价会让费用面板退回基础价、结算按钮无解释地置灰
+const quoteError = ref("");
 const quoteToken = ref("");
 const productStock = ref(null);
 const productStockLoading = ref(false);
@@ -1755,17 +1778,20 @@ async function executeQuote(
     : null;
 
   quoteLoading.value = true;
+  quoteError.value = "";
 
   try {
     const res = await requestQuote(nextCouponId);
     // 已被更新的报价请求取代：不写状态，新请求会接管
     if (token !== quoteExecuteToken) return true;
     applyQuoteResult(res.data || null, nextCouponId);
+    quoteError.value = "";
     return true;
   } catch (error) {
     if (token !== quoteExecuteToken) return false;
 
     if (snapshot) {
+      // 回滚到上一份有效报价：此时仍有可用凭证，不算失败态
       quoteResult.value = snapshot.quoteResult;
       quoteToken.value = snapshot.quoteToken;
       selectedCouponId.value = snapshot.selectedCouponId;
@@ -1783,22 +1809,31 @@ async function executeQuote(
         const fallbackRes = await requestQuote(0);
         if (token !== quoteExecuteToken) return false;
         applyQuoteResult(fallbackRes.data || null, 0);
+        quoteError.value = "";
         return false;
       } catch {
         quoteResult.value = null;
         quoteToken.value = "";
+        quoteError.value = t("product.checkout.quoteFailed");
         return false;
       }
     }
 
     quoteResult.value = null;
     quoteToken.value = "";
+    quoteError.value = t("product.checkout.quoteFailed");
     return false;
   } finally {
     if (token === quoteExecuteToken) {
       quoteLoading.value = false;
     }
   }
+}
+
+// 错误态的「重试」入口：跳过 250ms 防抖，直接重发报价
+function retryQuote() {
+  clearTimeout(quoteTimer);
+  void executeQuote(selectedCouponId.value, { fallbackInvalidCoupon: true });
 }
 
 function handleCouponChange(value) {
@@ -2248,24 +2283,45 @@ async function loadProduct() {
     router.push("/products");
     return;
   }
+
+  // 旧版单段地址规范化跳转的交接分支：跳转切换了路由记录，本组件会整体重挂载，
+  // 重挂载后的实例直接续用跳转前拉到的商品，详情/库存/同组机型不再打第二遍。
+  if (route.params?.productId) {
+    const handedProduct = takeLegacyProductHandoff(pid);
+    if (handedProduct) {
+      product.value = handedProduct;
+      syncProductMeta(product.value);
+      initDefaults();
+      void loadGroupProducts(product.value);
+      void refreshProductStock(pid);
+      return;
+    }
+  }
+
   const token = ++productLoadToken;
   productStock.value = null;
   productStockError.value = "";
-  refreshProductStock(pid);
   loading.value = true;
   try {
     const res = await siteApi.product(pid);
     if (token !== productLoadToken) return;
-    product.value = res.data.product || null;
+    const nextProduct = res.data.product || null;
 
     // 旧版单段地址（/products/{id}）加载到商品后规范成四段商品地址：
     // 地址统一后，列表式与卡片式用户分享的链接完全一致。
-    const canonicalPath = resolveCanonicalProductPath(product.value);
+    // 跳转前商品先放进交接缓存、本组件保持骨架（不把需要数据的完整页面
+    // 渲染出来再跳），replace 完成后由重挂载的实例从缓存续用。
+    const canonicalPath = resolveCanonicalProductPath(nextProduct);
     if (canonicalPath && !router.currentRoute.value.params?.productId) {
+      stashLegacyProductHandoff(pid, nextProduct);
       await router.replace(canonicalPath);
       return;
     }
 
+    product.value = nextProduct;
+    // 库存同步放在「确认不跳转」之后：跳转路径上旧实例不发库存请求，
+    // 由重挂载实例（交接分支或本次拉取）发出，库存接口全程只打一次。
+    refreshProductStock(pid);
     syncProductMeta(product.value);
     initDefaults();
     void loadGroupProducts(product.value);
@@ -2719,15 +2775,20 @@ onBeforeUnmount(() => {
 .opt-btn {
   display: inline-flex;
   align-items: center;
-  height: 34px;
+  /* 长机型标签（如 AMD EPYC 9754 全称、Windows Server 2022 数据中心版（含桌面体验））
+     在 900-1100px 窄内容区会超过卡片宽度：改为可换行 + min-height，
+     单行按钮仍是 34px，多行自动长高，不再戳出卡片右边界。 */
+  min-height: 34px;
   padding: 0 14px;
   border: 1px solid #d0d3d9;
   border-radius: 4px;
   background: #fafafa;
   color: #1d2129;
   font-size: 13px;
+  line-height: 1.4;
+  word-break: break-word;
   cursor: pointer;
-  white-space: nowrap;
+  white-space: normal;
   transition: all 0.15s;
 
   &:not(:disabled):hover {
@@ -2886,15 +2947,18 @@ onBeforeUnmount(() => {
 }
 
 .ver-btn {
-  height: 30px;
+  /* 与 .opt-btn 同口径：长版本名（Windows Server 2022 数据中心版（含桌面体验））可换行 */
+  min-height: 30px;
   padding: 0 12px;
   border: 1px solid $border-color;
   border-radius: 4px;
   background: #fff;
   color: $text-color-primary;
   font-size: 12px;
-  white-space: nowrap;
+  line-height: 1.4;
+  word-break: break-word;
   cursor: pointer;
+  white-space: normal;
   transition: all $motion-fast ease;
 
   &:hover {
@@ -2994,7 +3058,8 @@ onBeforeUnmount(() => {
 
 .cycle-price {
   font-size: 12px;
-  color: #86909c;
+  /* 周期价格文字：#86909c 在浅蓝选中底上 3.1:1 不过 WCAG，加深到 secondary 档 */
+  color: #5b6b82;
   line-height: 1.4;
 }
 
@@ -3101,6 +3166,34 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: $text-color-placeholder;
   margin-top: 4px;
+}
+
+/* 报价失败：与库存失败同一层级呈现，避免用户把「算不出来」误读成「价格就是这个」 */
+.quote-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background: $color-danger-soft;
+  border-radius: 2px;
+}
+
+.quote-error__text {
+  font-size: 12px;
+  color: $color-danger;
+}
+
+.quote-error__retry {
+  flex: none;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: $color-danger;
+  background: transparent;
+  border: 1px solid currentcolor;
+  border-radius: 2px;
+  cursor: pointer;
 }
 
 .aside-divider {
@@ -3391,6 +3484,7 @@ onBeforeUnmount(() => {
     padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
     background: rgba(247, 248, 250, 0.94);
     backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     border-top: 1px solid rgba(208, 211, 217, 0.78);
   }
 }
@@ -3645,9 +3739,14 @@ button.sku-row {
 }
 
 .sku-sort-btn {
+  /* 8px 箭头视觉不变，热区扩到 24×24（Lighthouse target-size）：
+     负 margin 把两枚按钮的扩大盒相互抵消，列头行高基本不变 */
+  min-width: 24px;
+  min-height: 12px;
+  margin: -6px 0;
+  padding: 6px 0;
   border: none;
   background: none;
-  padding: 0;
   font-size: 8px;
   line-height: 1;
   color: $text-color-placeholder;

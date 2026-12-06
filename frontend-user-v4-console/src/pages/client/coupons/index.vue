@@ -31,12 +31,22 @@
     </t-card>
 
     <div class="coupon-tabs" role="tablist" :aria-label="$t('client.coupons.categoryAriaLabel')">
-      <t-button :theme="activeTab === 'owned' ? 'primary' : 'default'" @click="switchTab('owned')">{{
-        $t('client.coupons.ownedTab')
-      }}</t-button>
-      <t-button :theme="activeTab === 'plaza' ? 'primary' : 'default'" @click="switchTab('plaza')">{{
-        $t('client.coupons.plazaTab')
-      }}</t-button>
+      <!-- tablist 的子元素必须是 role="tab"：按钮默认语义是 button，
+           axe aria-required-children 会因此判整组标签不可用。 -->
+      <t-button
+        role="tab"
+        :aria-selected="activeTab === 'owned'"
+        :theme="activeTab === 'owned' ? 'primary' : 'default'"
+        @click="switchTab('owned')"
+        >{{ $t('client.coupons.ownedTab') }}</t-button
+      >
+      <t-button
+        role="tab"
+        :aria-selected="activeTab === 'plaza'"
+        :theme="activeTab === 'plaza' ? 'primary' : 'default'"
+        @click="switchTab('plaza')"
+        >{{ $t('client.coupons.plazaTab') }}</t-button
+      >
     </div>
 
     <template v-if="activeTab === 'owned'">
@@ -47,6 +57,11 @@
           :loading="ownedState.loading"
           :empty="!ownedState.list.length"
           :description="$t('client.coupons.emptyOwned')"
+          :error="!!ownedState.error"
+          :error-text="$t('common.loadFailed')"
+          :error-detail="ownedState.error"
+          :retry-text="$t('common.retry')"
+          @retry="loadList('owned')"
         >
           <div class="coupon-grid">
             <article v-for="item in ownedState.list" :key="item.id" class="coupon-item">
@@ -103,6 +118,11 @@
           :loading="plazaState.loading"
           :empty="!plazaState.list.length"
           :description="$t('client.coupons.emptyPlaza')"
+          :error="!!plazaState.error"
+          :error-text="$t('common.loadFailed')"
+          :error-detail="plazaState.error"
+          :retry-text="$t('common.retry')"
+          @retry="loadList('plaza')"
         >
           <div class="coupon-grid">
             <article v-for="item in plazaState.list" :key="item.id" class="coupon-item">
@@ -234,6 +254,7 @@ const {
   plazaState,
   currentState,
   currentStatusOptions,
+  loadList,
   handleSearch,
   handlePageChange,
   handlePageSizeChange,
@@ -589,7 +610,7 @@ function mergeCouponProductHierarchy(data: CouponHierarchyItem[]): MergedCouponH
   }
 }
 
-@media (max-width: @screen-sm-rem) {
+@media (width < @screen-sm-rem) {
   .coupon-page {
     padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
   }

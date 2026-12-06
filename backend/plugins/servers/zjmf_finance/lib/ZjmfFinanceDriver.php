@@ -64,7 +64,7 @@ final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, UpstreamDri
 
     public function label(): string
     {
-        return 'ZJMF 财务接口';
+        return '智简魔方财务接口';
     }
 
     public function capabilities(): array
@@ -86,13 +86,13 @@ final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, UpstreamDri
     public function supplierFormSchema(): array
     {
         return [
-            'help' => 'ZJMF 财务插件使用供应商后台地址、账号和密码/API 密钥登录并刷新 JWT。'
-                .'魔方财务 3.8.0 删除了整套 /v1 接口并把商品配置换了新路由，'
+            'help' => '智简魔方财务插件使用供应商后台地址、账号和密码/API 密钥登录并刷新 JWT。'
+                .'智简魔方财务 3.8.0 删除了整套 /v1 接口并把商品配置换了新路由，'
                 .'如果供应商升级过，请把「接口版本」选成 3.8.0 及以后；不确定就留「自动探测」。',
             'fields' => [
                 [
                     'key' => 'api_url',
-                    'label' => 'ZJMF 财务地址',
+                    'label' => '智简魔方财务地址',
                     'type' => 'url',
                     'required' => true,
                     'placeholder' => 'https://finance.example.com',
@@ -134,7 +134,7 @@ final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, UpstreamDri
                         ['label' => '强制开启', 'value' => 'always'],
                         ['label' => '关闭（3.8.0 及以上建议）', 'value' => 'never'],
                     ],
-                    'description' => '3.8.0 起魔方财务删除了 /v1/invoices、/v1/hosts 等接口。'
+                    'description' => '3.8.0 起智简魔方财务删除了 /v1/invoices、/v1/hosts 等接口。'
                         .'关闭后升级配置/升级套餐会在本地直接提示，不再打出必然 404 的请求。',
                 ],
             ],

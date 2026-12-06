@@ -1,6 +1,14 @@
 <template>
   <section class="client-dashboard">
-    <loading-state :loading="loading" :text="t('client.dashboard.loading')">
+    <data-state
+      :loading="loading"
+      :loading-text="t('client.dashboard.loading')"
+      :error="!!loadError"
+      :error-text="t('common.loadFailed')"
+      :error-detail="loadError"
+      :retry-text="t('common.retry')"
+      @retry="loadDashboard"
+    >
       <div class="summary-grid">
         <t-card class="account-card dashboard-card" :bordered="false">
           <div class="account-card__user">
@@ -255,13 +263,17 @@
           <t-card class="dashboard-card" :bordered="false">
             <template #title>{{ supportGroupTitle }}</template>
             <div class="support-box">
+              <!-- 站点配置未下发二维码或图片加载失败时，都不渲染 <img>，用「二维码待更新」占位，避免裂图 -->
               <img
-                v-if="supportQr"
+                v-if="supportQr && !supportQrBroken"
                 :src="supportQr"
                 :alt="t('client.dashboard.supportQrAlt')"
                 class="support-box__qr"
+                @error="supportQrBroken = true"
               />
-              <div v-else class="support-box__qr support-box__qr--empty">{{ siteBranding.brandInitials }}</div>
+              <div v-else class="support-box__qr support-box__qr--empty">
+                <span>{{ t('client.dashboard.supportQrPending') }}</span>
+              </div>
               <div class="support-box__content">
                 <strong>{{ supportGroupText }}</strong>
                 <span>{{ t('client.dashboard.supportGroupNo', { no: supportPhoneText }) }}</span>
@@ -281,11 +293,11 @@
           </t-card>
         </aside>
       </div>
-    </loading-state>
+    </data-state>
   </section>
 </template>
 <script setup lang="ts">
-import LoadingState from '@shared/user-v3/components/LoadingState.vue';
+import DataState from '@shared/user-v3/components/DataState.vue';
 import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import {
   CouponIcon,
@@ -303,7 +315,7 @@ import {
 } from 'tdesign-icons-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
 import type { Component } from 'vue';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import clientApi from '@/api/client';
@@ -344,6 +356,9 @@ const siteBranding = useSiteBrandingStore();
 const { unreadCount, fetchUnreadCount } = useNoticeReadStatus();
 
 const loading = ref(false);
+// 首屏核心请求全部失败时的失败态：之前只弹一条 toast，页面照常渲染一堆 0，
+// 用户会以为「这个月真的没消费 / 真的没有实例」。部分失败仍展示可用内容。
+const loadError = ref('');
 const activeNoticeTab = ref<'notice' | 'help'>('notice');
 const balanceLogsDaily = ref<BalanceLog[]>([]);
 const paidInvoices = ref<InvoiceRecord[]>([]);
@@ -460,6 +475,11 @@ const agentGroupName = computed(() =>
   String(userInfo.value.agent_group?.name || userInfo.value.agent_group_name || ''),
 );
 const supportQr = computed(() => siteBranding.supportGroupQr || '');
+// 二维码图片加载失败（如配置里的 URL 已 404）：切换占位「二维码待更新」，不再渲染裂图。
+const supportQrBroken = ref(false);
+watch(supportQr, () => {
+  supportQrBroken.value = false;
+});
 const supportGroupLink = computed(() => sanitizeHttpUrl(siteBranding.supportGroupLink));
 const supportPhoneText = computed(() => siteBranding.serviceQqGroup || '-');
 const supportGroupTitle = computed(() => siteBranding.supportGroupTitle || t('client.dashboard.supportGroupTitle'));
@@ -755,11 +775,10 @@ const quickLinks = [
 
 async function loadDashboard() {
   loading.value = true;
+  loadError.value = '';
   const currentYear = new Date().getFullYear();
 
   try {
-    await userStore.getUserInfo().catch(() => {});
-
     if (!siteBranding.siteName) {
       void siteBranding.fetchSiteConfig().catch(() => {});
     } else {
@@ -768,14 +787,17 @@ async function loadDashboard() {
 
     const monthRange = currentMonthRange();
     // 首屏核心数据：余额、服务概览、待办项、公告（优先加载）
-    const [noticesRes, ticketsRes, financeRes, couponsRes, serviceOverviewRes, referralRes] = await Promise.allSettled([
-      clientApi.notices({ page: 1, page_size: 5 }),
-      clientApi.tickets({ page: 1, page_size: 5 }),
-      clientApi.financeLedgerSummary(monthRange),
-      clientApi.couponsSummary(),
-      clientApi.groupedOverview(),
-      clientApi.referralOverview(),
-    ]);
+    // 身份信息原先串行前置 await，白白多花一个来回；它与其他请求互不依赖，一起发出去。
+    const [, noticesRes, ticketsRes, financeRes, couponsRes, serviceOverviewRes, referralRes] =
+      await Promise.allSettled([
+        userStore.getUserInfo(),
+        clientApi.notices({ page: 1, page_size: 5 }),
+        clientApi.tickets({ page: 1, page_size: 5 }),
+        clientApi.financeLedgerSummary(monthRange),
+        clientApi.couponsSummary(),
+        clientApi.groupedOverview(),
+        clientApi.referralOverview(),
+      ]);
 
     // 处理首屏数据
     if (noticesRes.status === 'fulfilled') {
@@ -812,6 +834,18 @@ async function loadDashboard() {
       }
     }
 
+    // 六个核心请求全部失败 = 这不是「没数据」而是接口挂了，必须给失败态和重试入口。
+    // 只有部分失败时保留已拿到的内容（例如公告加载失败不该挡住余额与实例）。
+    const coreResults = [noticesRes, ticketsRes, financeRes, couponsRes, serviceOverviewRes, referralRes];
+    if (coreResults.every((item) => item.status === 'rejected')) {
+      loadError.value = getErrorMessage(
+        (coreResults[0] as PromiseRejectedResult).reason,
+        t('client.dashboard.loadFailed'),
+      );
+      loading.value = false;
+      return;
+    }
+
     // 首屏核心数据加载完成（总览卡片 + 产品概览 + 待办项）
     loading.value = false;
 
@@ -837,13 +871,15 @@ async function loadDashboard() {
         }
         if (balanceLogsRes.status === 'fulfilled') {
           balanceLogsDaily.value = resolvePagedList(balanceLogsRes.value.data);
-          balanceLogsLoaded.value = true;
         }
 
         if (paidInvoicesRes.status === 'fulfilled') {
           paidInvoices.value = resolvePagedList(paidInvoicesRes.value.data);
-          invoicesLoaded.value = true;
         }
+        // 次屏两张图表无论成功失败都要结束 loading：之前只在成功时置 true，
+        // 失败时 t-loading 会一直转圈，看起来像页面卡死。
+        balanceLogsLoaded.value = true;
+        invoicesLoaded.value = true;
       } catch (error) {
         // 静默失败，不影响首屏显示
         console.error('Failed to load secondary data:', error);
@@ -1149,7 +1185,7 @@ onMounted(() => {
 .bar-chart__label {
   position: absolute;
   bottom: calc(var(--td-comp-margin-l) * -1);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font: var(--td-font-body-small);
 }
 
@@ -1327,8 +1363,15 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0.5rem;
   color: var(--td-text-color-secondary);
   background: var(--td-bg-color-component);
+  text-align: center;
+
+  span {
+    font: var(--td-font-body-small);
+    line-height: 1.5;
+  }
 }
 
 .support-box__content {

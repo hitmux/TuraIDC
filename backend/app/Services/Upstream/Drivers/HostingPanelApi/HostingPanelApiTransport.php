@@ -163,6 +163,16 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         'one_time' => 'one_time',
     ];
 
+    /**
+     * api/product/proinfo 批量库存查询的单批 id 数。
+     *
+     * 实测上游对 pids 在 10/50/100/200 个时都精确返回全量。200 个 id 的查询串约 2.4KB，
+     * 距 Nginx 默认 8KB 请求行上限仍有三倍余量；放大到 500 个会逼近 6KB，商品最多的上游
+     * 600+ 个一次传完则接近或超出上限，有被网关截断的风险。也不能沿用 /v1 路径的
+     * chunkSize=8：那会把批量查询的请求量放大 25 倍。
+     */
+    private const PROINFO_STOCK_QUERY_CHUNK_SIZE = 200;
+
     private array $serviceConfig;
 
     public function __construct(
@@ -758,6 +768,13 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         array $headers = [],
         array $query = []
     ): array {
+        // 写请求使 host/header 短缓存版本号失效（读实时性由 30 秒 TTL 兜底）；
+        // 面板 HTML 拉取（/provision/custom/content）虽是 POST 但只读，不触发失效。
+        if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true)
+            && ! str_contains($uri, '/provision/custom/content')) {
+            $this->bumpHostHeaderGeneration($supplier);
+        }
+
         return $this->requestWithMeta($supplier, $method, $uri, $payload, $jwt, $headers, $query)['response'];
     }
 
@@ -1292,9 +1309,15 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
      */
     public function getHostHeaderPayload(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
-        $response = $this->get($supplier, $this->resolveSupplierRootUrl($supplier).'/host/header', $jwt, ['host_id' => $hostId]);
+        // 面板详情页（含下游魔方财务的 host/header 透传）每次打开都实时拉上游，
+        // 是对接链路最大的流量热点；缓存 30 秒，任何写请求（post/put/delete）触发版本号失效。
+        $key = $this->hostHeaderCacheKey($supplier, $hostId);
 
-        return is_array($response['data'] ?? null) ? $response['data'] : [];
+        return $this->jwtCache()->remember($key, 30, function () use ($supplier, $hostId, $jwt) {
+            $response = $this->get($supplier, $this->resolveSupplierRootUrl($supplier).'/host/header', $jwt, ['host_id' => $hostId]);
+
+            return is_array($response['data'] ?? null) ? $response['data'] : [];
+        });
     }
 
     /**
@@ -1306,23 +1329,29 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
      */
     public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, ?string $jwt = null, string $apiUrl = ''): string
     {
-        $response = $this->post(
-            $supplier,
-            $this->resolveSupplierRootUrl($supplier).'/zjmf_api/provision/custom/content',
-            [
-                'id' => $hostId,
-                'key' => $moduleKey,
-                'api_url' => $apiUrl,
-                'now_jwt' => (string) $jwt,
-            ],
-            $jwt,
-        );
+        // 控制台面板轮询热点（审计 ×80）：内容只在管理员编辑自定义 tab 时变化，
+        // 缓存 15 秒并沿用写请求版本号失效（post 内部 bump 会同时清掉本缓存）。
+        $key = $this->customPageCacheKey($supplier, $hostId, $moduleKey);
 
-        if ((int) ($response['status'] ?? 0) !== 200) {
-            return '';
-        }
+        return $this->jwtCache()->remember($key, 15, function () use ($supplier, $hostId, $moduleKey, $jwt, $apiUrl) {
+            $response = $this->request(
+                $supplier,
+                'POST',
+                $this->resolveSupplierRootUrl($supplier).'/zjmf_api/provision/custom/content',
+                [
+                    'id' => $hostId,
+                    'key' => $moduleKey,
+                    'api_url' => $apiUrl,
+                    'now_jwt' => (string) $jwt,
+                ],
+            );
 
-        return trim((string) ($response['data']['html'] ?? ''));
+            if ((int) ($response['status'] ?? 0) !== 200) {
+                return '';
+            }
+
+            return trim((string) ($response['data']['html'] ?? ''));
+        });
     }
 
     public function fetchCustomModulePageWithin(
@@ -1943,6 +1972,46 @@ PHP;
         $seconds = $stats['total_time'] ?? null;
 
         return is_numeric($seconds) ? (int) round(((float) $seconds) * 1000) : null;
+    }
+
+    /**
+     * host/header 短缓存的版本号键（supplier 级）：写请求自增即让该供应商全部
+     * host/header 缓存键失配，不需要逐 host 清理，等 TTL 到期自然消失。
+     */
+    private function hostHeaderGenerationKey(Supplier $supplier): string
+    {
+        $providerKey = trim((string) ($supplier->provider_key ?? '')) ?: ProviderKey::HOSTING_PANEL_API;
+
+        return "upstream:{$providerKey}:host_header_gen:".$supplier->id;
+    }
+
+    private function hostHeaderCacheKey(Supplier $supplier, int $hostId): string
+    {
+        $providerKey = trim((string) ($supplier->provider_key ?? '')) ?: ProviderKey::HOSTING_PANEL_API;
+        $generation = (int) $this->jwtCache()->get($this->hostHeaderGenerationKey($supplier), 0);
+
+        return "upstream:{$providerKey}:host_header:{$supplier->id}:gen{$generation}:{$hostId}";
+    }
+
+    private function bumpHostHeaderGeneration(Supplier $supplier): void
+    {
+        try {
+            $generationKey = $this->hostHeaderGenerationKey($supplier);
+            $this->jwtCache()->add($generationKey, 0, 86400);
+            $this->jwtCache()->increment($generationKey);
+        } catch (\Throwable $exception) {
+            $this->safeLog('warning', '[主机面板接口] host/header 缓存版本号自增失败，缓存按 TTL 兜底', [
+                'message' => $exception->getMessage(),
+            ]);
+        }
+    }
+
+    private function customPageCacheKey(Supplier $supplier, int $hostId, string $moduleKey): string
+    {
+        $providerKey = trim((string) ($supplier->provider_key ?? '')) ?: ProviderKey::HOSTING_PANEL_API;
+        $generation = (int) $this->jwtCache()->get($this->hostHeaderGenerationKey($supplier), 0);
+
+        return "upstream:{$providerKey}:custom_page:{$supplier->id}:gen{$generation}:{$hostId}:{$moduleKey}";
     }
 
     private function jwtCacheKey(Supplier $supplier): string

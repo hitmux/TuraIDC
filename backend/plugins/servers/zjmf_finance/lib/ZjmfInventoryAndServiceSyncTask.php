@@ -31,12 +31,12 @@ final class ZjmfInventoryAndServiceSyncTask implements ScheduledTask
 
     public function title(): string
     {
-        return 'ZJMF 财务库存与服务同步';
+        return '智简魔方财务库存与服务同步';
     }
 
     public function description(): string
     {
-        return '由 ZJMF 财务插件每 15 分钟刷新并发布商品库存；手动触发时同时复核已购买服务。';
+        return '由智简魔方财务插件每 15 分钟刷新并发布商品库存；手动触发时同时复核已购买服务。';
     }
 
     public function category(): string

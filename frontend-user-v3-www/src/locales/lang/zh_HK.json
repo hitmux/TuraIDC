@@ -57,6 +57,8 @@
     },
     "checkout": {
       "quoteExpired": "報價憑證已失效，請稍後重試",
+      "quoteFailed": "費用計算失敗，請稍後重試",
+      "quoteRetry": "重試",
       "selectBillingCycle": "請選擇計費週期",
       "pricingInProgress": "價格計算中，請稍候",
       "consoleRedirectFailed": "跳轉控制台失敗，請重試",
@@ -218,6 +220,15 @@
       "appliedTip": "{name}，{discount}，本次已減免 ¥{amount}",
       "use": "使用優惠券",
       "usedAmount": "使用優惠券 -¥{amount}"
+    },
+    "price": {
+      "cycleMonthly": "月",
+      "cycleFrom": "起"
+    },
+    "unnamedSpec": "未配置規格 #{id}",
+    "machineSpec": {
+      "defaultCpu": "1 核",
+      "defaultMemory": "1 GiB"
     }
   },
   "layout": {
@@ -269,7 +280,10 @@
     },
     "a11y": {
       "skipToMainContent": "跳到主內容",
-      "mainNavigation": "主導航"
+      "mainNavigation": "主導航",
+      "languageSwitch": "切換語言",
+      "stepperDecrease": "減少",
+      "stepperIncrease": "增加"
     },
     "doc": {
       "categoryTitle": "文檔分類",
@@ -337,7 +351,6 @@
         "console": "實例控制台"
       },
       "subtitle": "快速查找購買、支付、續費、實例管理等常見操作指引。",
-      "searchPlaceholder": "搜尋幫助文檔、賬單説明、續費規則",
       "empty": "暫無幫助內容",
       "hotDocuments": "熱門文檔",
       "recentlyUpdated": "最近更新",
@@ -378,7 +391,8 @@
       "openOriginal": "打開原文",
       "documentUrlMissing": "站點暫未配置該文檔地址",
       "termsDescription": "查看平台的服務條款、使用約定與相關説明。",
-      "privacyDescription": "查看平台的隱私政策與個人信息處理説明。"
+      "privacyDescription": "查看平台的隱私政策與個人信息處理説明。",
+      "builtinZhOnlyNotice": "本頁內置條款文本僅提供簡體中文版本。"
     },
     "detail": {
       "tableOfContents": "目錄結構",
@@ -419,6 +433,22 @@
       "search": "搜尋",
       "pinned": "置頂",
       "views": "瀏覽量: "
+    },
+    "suggestions": {
+      "notice": {
+        "serviceTerms": "服務條款",
+        "announcements": "公告通知",
+        "cloudServers": "雲伺服器",
+        "containerSystems": "容器系統",
+        "acs": "安全公告"
+      },
+      "help": {
+        "basics": "新手入門",
+        "billing": "支付賬單",
+        "instances": "實例管理",
+        "renewals": "續費說明",
+        "console": "實例控制台"
+      }
     }
   },
   "seo": {
@@ -428,6 +458,10 @@
     "products": {
       "description": "瀏覽雲伺服器、獨立伺服器、雲電腦與 IDC 商品方案。",
       "title": "商品與服務"
+    },
+    "solutions": {
+      "description": "為千行百業提供全面的解決方案。",
+      "title": "解決方案"
     },
     "about": {
       "description": "瞭解 IDC 服務能力、節點覆蓋和平台優勢。",
@@ -598,6 +632,31 @@
         "processIntro": "把官網內容、商品列表、註冊入口和工單諮詢連起來，減少用戶在多個頁面之間反覆尋找。",
         "faqBadge": "FAQ",
         "faqTitle": "選擇{keyword}前的常見問題",
+        "badge": {
+          "recommended": "推薦",
+          "capability": "能力"
+        },
+        "registerLine": "{keyword}諮詢與開通",
+        "stableService": "穩定服務",
+        "productTabs": {
+          "recommended": "推薦",
+          "compute": "計算",
+          "security": "安全",
+          "network": "網絡",
+          "ops": "運維"
+        },
+        "productTags": {
+          "flexibleConfig": "彈性配置",
+          "stableReliable": "穩定可靠",
+          "fastDelivery": "快速交付",
+          "standardDeploy": "標準部署",
+          "scalable": "可擴展",
+          "ticketSupport": "工單支持",
+          "centralizedManagement": "集中管理",
+          "continuousMaintenance": "持續維護",
+          "onDemandSelection": "按需選擇"
+        },
+        "securityProtection": "安全防護",
         "faqIntro": "使用真實搜尋問題組織，避免堆砌關鍵詞，讓頁面正文更容易被理解和收錄。"
       },
       "cloudServer": {
@@ -787,7 +846,7 @@
     "productCategories": "商品分類",
     "coreSellingPoints": "核心賣點",
     "serviceCapabilitySummary": "服務能力摘要",
-    "viewAllProducts": "查看全部商品 &gt;",
+    "viewAllProducts": "查看全部商品 →",
     "buyNow": "立即選購",
     "productDetails": "商品詳情",
     "scenarioList": "場景列表",
@@ -804,6 +863,8 @@
     }
   },
   "common": {
+    "print": "列印",
+    "localeLoadFailed": "語言包載入失敗，請稍後再試",
     "request": {
       "apiBaseUrlRequired": "VITE_API_BASE_URL 必須配置",
       "failed": "請求失敗",
@@ -830,7 +891,7 @@
       "backHome": "返回首頁",
       "title": "頁面不存在",
       "description": "你訪問的頁面可能已遷移，或者鏈接地址有誤。",
-      "goBack": "返回上一頁"
+      "browseProducts": "瀏覽商品"
     },
     "product": {
       "specNotConfigured": "未配置規格 #{productId}"
@@ -841,6 +902,8 @@
     "loading": "加載中…"
   },
   "home": {
+    "loadFailed": "首頁內容載入失敗，請稍後重試",
+    "reload": "重新載入",
     "aiSkill": {
       "title": "把你自己的 AI 助理接進來",
       "subtitle": "不用打開面板也能管伺服器：把一條安裝連結交給你的 agent，它就能替你查價、下單、續費、開關機、提工單。",
@@ -960,7 +1023,8 @@
       "currentCategory": "當前分類",
       "categoryCatalog": "{name}目錄",
       "recommendedIntro": "主推 {name}，可在線查看配置並快速完成選型。",
-      "groupIntro": "{category} 下已上架 {count} 款在售商品，可按業務需求快速選型。"
+      "groupIntro": "{category} 下已上架 {count} 款在售商品，可按業務需求快速選型。",
+      "soloGroupIntro": "已彙集全部{category}商品，點擊進入查看完整配置與報價。"
     },
     "solutions": {
       "title": "為千行百業提供全面的解決方案",
@@ -1043,7 +1107,7 @@
         "label": "金融",
         "title": "金融業務解決方案",
         "subtitle": "穩定交付、審計留痕、合規支撐",
-        "description": "圍繞資金處理、敏感操作留痕、故障兜底 and 高可用資源編排，幫助金融場景建立更穩妥的基礎設施與運維體系。",
+        "description": "圍繞資金處理、敏感操作留痕、故障兜底與高可用資源編排，幫助金融場景建立更穩妥的基礎設施與運維體系。",
         "points": {
           "clearBillingAndInvoicing": "賬單與計費鏈路清晰",
           "coreResourceHighAvailabilityDeployment": "核心資源高可用部署",
@@ -1062,7 +1126,11 @@
         "title": "出海業務解決方案",
         "subtitle": "全球節點、鏈路優化、服務協同",
         "description": "面向跨境業務提供全球節點部署、區域路由優化、多地資源調度與統一交付支持，幫助業務更快覆蓋海外用戶。",
-        "scenarios": ["海外用戶就近接入", "跨境鏈路穩定性", "多區域統一維運"]
+        "scenarios": [
+          "海外用戶就近接入",
+          "跨境鏈路穩定性",
+          "多區域統一維運"
+        ]
       },
       "globalNodeAccess": "全球節點接入",
       "crossRegionLinkOptimization": "跨區域鏈路優化",
@@ -1125,7 +1193,9 @@
       "officialChatDescription": "官方羣聊用於發佈維護通知、活動消息和常見問題答疑，歡迎掃碼加入。",
       "officialQqGroup": "官方QQ羣",
       "partnershipEmail": "合作電郵",
-      "serviceHours": "服務時間"
+      "serviceHours": "服務時間",
+      "groupTitle": "加入官方群聊",
+      "groupText": "官方群聊用於發布維護通知、活動消息和常見問題答疑，歡迎掃碼加入。"
     }
   },
   "websiteProduct": {

@@ -1221,7 +1221,7 @@ class ProvisionServiceHostnameTest extends TestCase
 
                 public function label(): string
                 {
-                    return 'ZJMF 财务接口';
+                    return '智简魔方财务接口';
                 }
 
                 public function capabilities(): array

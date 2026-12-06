@@ -17,6 +17,7 @@ use App\Services\Finance\CheckoutService;
 use App\Services\Finance\PaymentService;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
+use App\Services\Upstream\Contracts\ProvidesLocalProductStock;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\UpstreamDriver;
@@ -71,7 +72,7 @@ class ZjmfPurchaseProvisionFlowTest extends TestCase
 
         $upstreamProductId = random_int(10000, 99999);
         $product = Product::query()->create([
-            'name' => 'ZJMF 财务购买开通测试商�?'.$suffix,
+            'name' => '智简魔方财务购买开通测试商�?'.$suffix,
             'product_type' => 'server',
             'pricing' => ['monthly' => '50.00'],
             'setup_fee' => '0.00',
@@ -248,21 +249,21 @@ final class FakeZjmfProvisioningDriver implements UpstreamDriver
 
     public function label(): string
     {
-        return 'ZJMF 财务接口';
+        return '智简魔方财务接口';
     }
 
     public function capabilities(): array
     {
-        return [ProvidesProvisioning::class];
+        return [ProvidesProvisioning::class, ProvidesLocalProductStock::class];
     }
 
     public function supports(string $capability): bool
     {
-        return $capability === ProvidesProvisioning::class;
+        return in_array($capability, [ProvidesProvisioning::class, ProvidesLocalProductStock::class], true);
     }
 
     public function resolve(string $capability): ?object
     {
-        return $this->supports($capability) ? $this->provisioning : null;
+        return $capability === ProvidesProvisioning::class ? $this->provisioning : null;
     }
 }

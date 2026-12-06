@@ -359,6 +359,8 @@ class HostService
                 'msg' => '续费账单已创建',
                 'data' => [
                     'invoiceid' => (int) $invoice->id,
+                    // 魔方 3.7.6 协议要求返回付款方式，下游插件据此发起 /pay 余额支付主通道
+                    'payment' => 'credit',
                 ],
             ];
         } catch (\Throwable $exception) {
@@ -542,7 +544,9 @@ class HostService
 
         $payment = Payment::query()
             ->where('invoice_id', $invoiceId)
-            ->where('status', PaymentStatus::PAID)
+            // 本地部署修复：PaymentStatus 没有 PAID 常量（实际为 SUCCESS=1），
+            // 原写法在 header 接口直接 Error: Undefined constant，整个面板不可用。
+            ->where('status', PaymentStatus::SUCCESS)
             ->orderByDesc('id')
             ->first();
 

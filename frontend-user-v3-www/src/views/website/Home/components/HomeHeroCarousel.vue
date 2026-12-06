@@ -69,8 +69,10 @@
       @mouseleave="resumeRotation"
       @touchstart="handleTouchStart"
       @touchend="handleTouchEnd"
+      @touchcancel="handleTouchCancel"
     >
-      <aside
+      <!-- aside 不允许覆盖为 tablist（axe aria-allowed-role）：换 div 保留 role -->
+      <div
         class="hero-rail"
         role="tablist"
         :aria-label="$t('home.hero.productEntries')"
@@ -95,7 +97,7 @@
           <span class="hero-rail__label">{{ slide.railTitle }}</span>
           <el-icon class="hero-rail__arrow"><ArrowRight /></el-icon>
         </button>
-      </aside>
+      </div>
 
       <div ref="bodyRef" class="hero-body">
         <Transition :name="bodySlideName">
@@ -833,13 +835,20 @@ function resumeRotation() {
 function handleTouchStart(event) {
   if (!event.touches || event.touches.length !== 1) return;
   touchStartX = event.touches[0].clientX;
+  // 手势期间暂停自动轮播：6s 起步的轮转定时器若恰好落在手势窗口里，
+  // 会先自动切一张，touchend 的位移判定再切一张，用户看到连跳两张。
+  // touchend/touchcancel 恢复计时，桌面 hover 暂停（isHovering）不受影响。
+  stopRotation();
 }
 
 function handleTouchEnd(event) {
   if (!event.changedTouches || event.changedTouches.length !== 1) return;
   const deltaX = event.changedTouches[0].clientX - touchStartX;
-  if (Math.abs(deltaX) < SWIPE_THRESHOLD) return;
-  stopRotation();
+  touchStartX = 0;
+  if (Math.abs(deltaX) < SWIPE_THRESHOLD) {
+    startRotation();
+    return;
+  }
   const count = heroSlides.value.length || 1;
   if (deltaX < 0) {
     activeIndex.value = (activeIndex.value + 1) % count;
@@ -847,6 +856,13 @@ function handleTouchEnd(event) {
     activeIndex.value = (activeIndex.value - 1 + count) % count;
   }
   switchToSlide(activeIndex.value);
+  startRotation();
+}
+
+function handleTouchCancel() {
+  touchStartX = 0;
+  // 手势被系统打断（边缘滑动/来电等）不会派发 touchend：恢复轮播，
+  // 避免从这一次起自动轮播永远停摆。
   startRotation();
 }
 
@@ -1263,8 +1279,10 @@ $site-header-height: 64px;
   padding: 14px 20px;
   border: none;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.36);
-  color: #2c3654;
+  // 非激活项底衬与文字都要足够深：导轨垫在磨砂视频/图片上，
+  // 0.36 白底 + 浅字在深色背景帧里几乎不可读（走查 #8），提底衬、加深文字。
+  background: rgba(255, 255, 255, 0.55);
+  color: #111a34;
   font-size: 16px;
   font-weight: 500;
   text-align: left;
@@ -1276,8 +1294,8 @@ $site-header-height: 64px;
 }
 
 .hero-rail__item:hover {
-  background: rgba(255, 255, 255, 0.7);
-  color: #111a34;
+  background: rgba(255, 255, 255, 0.72);
+  color: #050b1e;
 }
 
 .hero-rail__item:focus-visible {
@@ -1292,7 +1310,7 @@ $site-header-height: 64px;
 }
 
 .hero-rail__item.is-active .hero-rail__label {
-  color: #ffffff;
+  color: inherit;
 }
 
 .hero-rail__ribbon {
@@ -1508,11 +1526,14 @@ $site-header-height: 64px;
   align-items: center;
   justify-content: center;
   min-width: 152px;
-  height: 48px;
-  padding: 0 28px;
+  /* 尺寸语言与全站按钮对齐：高度 40px（el-button large / .os-btn 同档），
+     圆角跟随 el-button 基线，padding 对齐 .os-btn（0 20px）；
+     主 CTA 的强视觉只保留在配色与阴影上，轮廓不再脱节。 */
+  height: 40px;
+  padding: 0 20px;
   border: none;
-  border-radius: 3px;
-  font-size: 15px;
+  border-radius: var(--el-border-radius-base, 4px);
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
   transition:
@@ -1535,6 +1556,13 @@ $site-header-height: 64px;
 .hero-cta--primary:hover {
   background: $color-primary-hover;
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+}
+
+/* 按压态：hover 同色时按下无反馈增量，用 1px 下沉补足「按下去」的手感 */
+.hero-cta--primary:active {
+  background: $color-primary-hover;
+  box-shadow: 0 1px 6px rgba(15, 23, 42, 0.1);
+  transform: translateY(1px);
 }
 
 .hero-cta--secondary {
@@ -1744,7 +1772,7 @@ $site-header-height: 64px;
     padding: 8px 16px;
     border-radius: 999px;
     font-size: 14px;
-    background: rgba(255, 255, 255, 0.58);
+    background: rgba(255, 255, 255, 0.7);
   }
 
   .hero-rail__item.is-active {
@@ -1827,10 +1855,10 @@ $site-header-height: 64px;
   .hero-cta {
     flex: 1 1 0;
     min-width: 0;
-    height: 42px;
+    height: 40px;
     padding: 0 14px;
     font-size: 14px;
-    border-radius: 3px;
+    border-radius: var(--el-border-radius-base, 4px);
   }
 
   .hero-cta--primary,
@@ -1852,21 +1880,43 @@ $site-header-height: 64px;
     gap: 6px;
   }
 
+  /* 圆点视觉保持 6px/20px 不变，热区扩到 ≥24px（Lighthouse target-size）：
+     按钮盒 24px，圆点用 ::before 画在中心 */
   .hero-mobile-nav__dot {
-    width: 6px;
-    height: 6px;
+    position: relative;
+    width: 24px;
+    height: 24px;
     padding: 0;
     border: none;
     border-radius: 50%;
-    background: rgba(44, 54, 84, 0.22);
+    background: transparent;
     cursor: pointer;
     transition: background 0.2s ease;
   }
 
+  .hero-mobile-nav__dot::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: rgba(44, 54, 84, 0.22);
+    transform: translate(-50%, -50%);
+    transition:
+      background 0.2s ease,
+      width 0.2s ease;
+  }
+
   .hero-mobile-nav__dot.is-active {
-    width: 20px;
-    border-radius: 999px;
-    background: $color-primary;
+    width: 36px;
+
+    &::before {
+      width: 20px;
+      height: 6px;
+      background: $color-primary;
+    }
   }
 
   .hero-feature-strip {

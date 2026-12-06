@@ -172,14 +172,22 @@
               <strong class="slide-card-head__name">{{
                 slide.rail_title || $t('settings.index.untitledSlide')
               }}</strong>
+              <!-- 图标按钮必须带可访问名：纯图标按钮 axe button-name 判 critical，读屏与语音控制都点不动 -->
               <div class="slide-card-head__actions">
-                <t-button variant="text" size="small" :disabled="index === 0" @click="moveSlide(index, -1)">
+                <t-button
+                  variant="text"
+                  size="small"
+                  :disabled="index === 0"
+                  :aria-label="$t('settings.index.moveUp')"
+                  @click="moveSlide(index, -1)"
+                >
                   <template #icon><arrow-up-icon /></template>
                 </t-button>
                 <t-button
                   variant="text"
                   size="small"
                   :disabled="index === heroForm.slides.length - 1"
+                  :aria-label="$t('settings.index.moveDown')"
                   @click="moveSlide(index, 1)"
                 >
                   <template #icon><arrow-down-icon /></template>
@@ -189,6 +197,7 @@
                   variant="text"
                   size="small"
                   :disabled="heroForm.slides.length <= 1"
+                  :aria-label="$t('settings.index.removeSlide')"
                   @click="removeSlide(index)"
                 >
                   <template #icon><delete-icon /></template>
@@ -317,7 +326,7 @@
                 <div class="admin-field__control">
                   <div class="slide-image-field">
                     <div class="slide-image-preview">
-                      <img
+                      <media-thumb
                         v-if="slide.image"
                         :src="resolveAssetUrl(slide.image)"
                         :alt="slide.rail_title || $t('settings.index.slideBackgroundImage')"
@@ -393,13 +402,20 @@
               <div class="feature-card-head">
                 <span class="slide-card-head__index">{{ index + 1 }}</span>
                 <div class="slide-card-head__actions">
-                  <t-button variant="text" size="small" :disabled="index === 0" @click="moveFeature(index, -1)">
+                  <t-button
+                    variant="text"
+                    size="small"
+                    :disabled="index === 0"
+                    :aria-label="$t('settings.index.moveUp')"
+                    @click="moveFeature(index, -1)"
+                  >
                     <template #icon><arrow-up-icon /></template>
                   </t-button>
                   <t-button
                     variant="text"
                     size="small"
                     :disabled="index === heroForm.features.length - 1"
+                    :aria-label="$t('settings.index.moveDown')"
                     @click="moveFeature(index, 1)"
                   >
                     <template #icon><arrow-down-icon /></template>
@@ -409,6 +425,7 @@
                     variant="text"
                     size="small"
                     :disabled="heroForm.features.length <= 1"
+                    :aria-label="$t('settings.index.removeFeature')"
                     @click="removeFeature(index)"
                   >
                     <template #icon><delete-icon /></template>
@@ -527,15 +544,7 @@
           :class="{ 'is-selected': currentMediaValue() === item.url }"
           @click="selectMediaFromDrawer(item)"
         >
-          <video
-            v-if="item.isVideo"
-            class="cover-drawer-card__img"
-            :src="item.url"
-            muted
-            preload="metadata"
-            playsinline
-          ></video>
-          <img v-else class="cover-drawer-card__img" :src="item.url" :alt="item.filename" loading="lazy" />
+          <media-thumb class="cover-drawer-card__img" :src="item.url" :alt="item.filename" :is-video="item.isVideo" />
           <div class="cover-drawer-card__label">
             <check-circle-filled-icon v-if="currentMediaValue() === item.url" class="cover-drawer-card__check" />
             <span>{{ item.filename }}</span>
@@ -622,6 +631,7 @@ import { useRoute } from 'vue-router';
 
 import type { HomeHeroFeature, HomeHeroPayload, HomeHeroSlide, MediaFileRecord, SettingItem } from '@/api/admin';
 import { adminApi } from '@/api/admin';
+import MediaThumb from '@/components/media-thumb/index.vue';
 import SecretInput from '@/components/secret-input/index.vue';
 import { AdminPermissions } from '@/constants/permissions';
 import { t } from '@/locales';
@@ -1893,14 +1903,21 @@ function isFieldRequired(field: SettingField) {
 }
 
 /**
- * 控件宽度：数字、下拉、时点、取色这类短控件收窄，文本与图片选择器铺满所在栅格。
+ /**
+ * 控件宽度。
+ *
  * 宽度只在这里给类名，间距与栅格由全局 admin-field 样式统一定义。
+ *
+ * 只有纯数字输入保持中等宽度——一个「30」占满整列会显得空；下拉、时点、取色
+ * 一律撑满所在格子，保证同一 section 内的控件左右边界对齐。
+ *
+ * 这里曾经把 select / color / radius / time 也一并收窄，结果同一列里上面是整列宽的
+ * 文本框、下面是巴掌宽的下拉，视觉参差不齐（用户反馈「边距忽多忽少」）。不要再退回去。
  */
 function controlWidthClass(field: SettingField) {
   if (field.wide) return '';
-  return ['number', 'select', 'time', 'color', 'radius'].includes(field.type || 'input')
-    ? 'admin-field__control--medium'
-    : '';
+
+  return field.type === 'number' ? 'admin-field__control--medium' : '';
 }
 
 function selectImage(field: SettingField) {

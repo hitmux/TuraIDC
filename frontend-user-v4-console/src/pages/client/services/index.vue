@@ -22,7 +22,10 @@
           :class="tab.icon.mode === 'icon' ? 'service-group-tab__icon--tdesign' : 'service-group-tab__icon--text'"
           aria-hidden="true"
         >
-          <t-icon v-if="tab.icon.mode === 'icon' && tab.icon.icon_name" :name="tab.icon.icon_name" />
+          <component
+            :is="resolveProductGroupIcon(tab.icon.icon_name)"
+            v-if="resolveProductGroupIcon(tab.icon.icon_name)"
+          />
           <template v-else>{{ tab.fallbackText }}</template>
         </span>
         <span class="service-group-tab__label">{{ tab.label }}</span>
@@ -104,6 +107,11 @@
         :loading="loading"
         :empty="!list.length"
         :description="$t('client.services.empty')"
+        :error="!!listError"
+        :error-text="$t('common.loadFailed')"
+        :error-detail="listError"
+        :retry-text="$t('common.retry')"
+        @retry="loadList"
       >
         <template #default>
           <div v-if="viewMode === 'grid'" class="service-card-grid">
@@ -534,6 +542,7 @@ import { CatalogIcon, CloudIcon, DashboardIcon, EditIcon, SearchIcon } from 'tde
 import type { PrimaryTableCol } from 'tdesign-vue-next';
 import { shallowRef, triggerRef } from 'vue';
 
+import { resolveProductGroupIcon } from '@/components/localIcons';
 import {
   findListSpecValue,
   formatMoney,
@@ -563,6 +572,7 @@ const {
   loading,
   list,
   total,
+  listError,
   filters,
   viewMode,
   renewVisible,
@@ -813,7 +823,7 @@ function resolveBillingCycleValue(item: Record<string, any>) {
   padding: 0 0.3125rem;
   border-radius: 62.4375rem;
   background: var(--td-bg-color-component);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: var(--td-font-size-body-small);
   font-weight: 600;
   line-height: 1;
@@ -1079,7 +1089,7 @@ function resolveBillingCycleValue(item: Record<string, any>) {
   padding: 0 0.4375rem;
   border-radius: 62.4375rem;
   background: var(--td-bg-color-component);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: 0.6875rem;
   font-weight: 600;
 }
@@ -1114,7 +1124,7 @@ function resolveBillingCycleValue(item: Record<string, any>) {
   white-space: nowrap;
 
   &.empty {
-    color: var(--td-text-color-placeholder);
+    color: var(--td-text-color-secondary);
   }
 }
 
@@ -1230,7 +1240,7 @@ function resolveBillingCycleValue(item: Record<string, any>) {
 
 /* 暂停原因：跟在状态标签后面，让客户一眼看到实例为什么被挂 */
 .service-suspend-reason {
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: 0.6875rem;
   line-height: 1.4;
   word-break: break-all;
@@ -1244,7 +1254,7 @@ function resolveBillingCycleValue(item: Record<string, any>) {
 }
 
 .service-ip-label {
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: 0.6875rem;
 }
 
@@ -1261,7 +1271,7 @@ function resolveBillingCycleValue(item: Record<string, any>) {
   cursor: pointer;
 
   &.disabled {
-    color: var(--td-text-color-placeholder);
+    color: var(--td-text-color-secondary);
     cursor: default;
   }
 
@@ -1274,7 +1284,7 @@ function resolveBillingCycleValue(item: Record<string, any>) {
 
 /* CDN 摘要行：规格取不到时的兜底文案 */
 .service-spec-empty {
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
 }
 
 .service-table-traffic {
@@ -1412,7 +1422,7 @@ function resolveBillingCycleValue(item: Record<string, any>) {
   }
 }
 
-@media (max-width: @screen-sm-rem) {
+@media (width < @screen-sm-rem) {
   .client-services {
     padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
   }

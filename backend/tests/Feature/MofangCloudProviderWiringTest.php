@@ -36,7 +36,7 @@ class MofangCloudProviderWiringTest extends TestCase
         $manifest = app(PluginScanner::class)->requireManifest('upstream', 'mofang_cloud');
 
         $this->assertSame('mofang_cloud_api', $manifest->key);
-        $this->assertSame('魔方云接口', $manifest->name);
+        $this->assertSame('智简魔方云接口', $manifest->name);
         $this->assertContains(ProvidesConsoleRuntime::class, $manifest->capabilities);
 
         $plugin = app(PluginInstaller::class)->install('upstream', 'mofang_cloud');
@@ -121,7 +121,7 @@ class MofangCloudProviderWiringTest extends TestCase
         }
 
         $supplier = Supplier::query()->create([
-            'name' => '魔方云测试供应商',
+            'name' => '智简魔方云测试供应商',
             'code' => 'mofang_cloud_wiring_test',
             'status' => 1,
             'sort_order' => 0,

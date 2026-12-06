@@ -57,6 +57,8 @@
     },
     "checkout": {
       "quoteExpired": "报价凭证已失效，请稍后重试",
+      "quoteFailed": "费用计算失败，请稍后重试",
+      "quoteRetry": "重试",
       "selectBillingCycle": "请选择计费周期",
       "pricingInProgress": "价格计算中，请稍候",
       "consoleRedirectFailed": "跳转控制台失败，请重试",
@@ -218,6 +220,15 @@
       "appliedTip": "{name}，{discount}，本次已减免 ¥{amount}",
       "use": "使用优惠券",
       "usedAmount": "使用优惠券 -¥{amount}"
+    },
+    "price": {
+      "cycleMonthly": "月",
+      "cycleFrom": "起"
+    },
+    "unnamedSpec": "未配置规格 #{id}",
+    "machineSpec": {
+      "defaultCpu": "1 核",
+      "defaultMemory": "1 GiB"
     }
   },
   "layout": {
@@ -269,7 +280,10 @@
     },
     "a11y": {
       "skipToMainContent": "跳到主内容",
-      "mainNavigation": "主导航"
+      "mainNavigation": "主导航",
+      "languageSwitch": "切换语言",
+      "stepperDecrease": "减少",
+      "stepperIncrease": "增加"
     },
     "doc": {
       "categoryTitle": "文档分类",
@@ -337,7 +351,6 @@
         "console": "实例控制台"
       },
       "subtitle": "快速查找购买、支付、续费、实例管理等常见操作指引。",
-      "searchPlaceholder": "搜索帮助文档、账单说明、续费规则",
       "empty": "暂无帮助内容",
       "hotDocuments": "热门文档",
       "recentlyUpdated": "最近更新",
@@ -378,7 +391,8 @@
       "openOriginal": "打开原文",
       "documentUrlMissing": "站点暂未配置该文档地址",
       "termsDescription": "查看平台的服务条款、使用约定与相关说明。",
-      "privacyDescription": "查看平台的隐私政策与个人信息处理说明。"
+      "privacyDescription": "查看平台的隐私政策与个人信息处理说明。",
+      "builtinZhOnlyNotice": "本页内置条款文本仅提供简体中文版本。"
     },
     "detail": {
       "tableOfContents": "目录结构",
@@ -419,6 +433,22 @@
       "search": "搜索",
       "pinned": "置顶",
       "views": "浏览量: "
+    },
+    "suggestions": {
+      "notice": {
+        "serviceTerms": "服务条款",
+        "announcements": "公告通知",
+        "cloudServers": "云服务器",
+        "containerSystems": "容器系统",
+        "acs": "安全公告"
+      },
+      "help": {
+        "basics": "新手入门",
+        "billing": "支付账单",
+        "instances": "实例管理",
+        "renewals": "续费说明",
+        "console": "实例控制台"
+      }
     }
   },
   "seo": {
@@ -428,6 +458,10 @@
     "products": {
       "description": "浏览云服务器、独立服务器、云电脑与 IDC 商品方案。",
       "title": "商品与服务"
+    },
+    "solutions": {
+      "description": "为千行百业提供全面的解决方案。",
+      "title": "解决方案"
     },
     "about": {
       "description": "了解 IDC 服务能力、节点覆盖和平台优势。",
@@ -598,6 +632,31 @@
         "processIntro": "把官网内容、商品列表、注册入口和工单咨询连起来，减少用户在多个页面之间反复寻找。",
         "faqBadge": "FAQ",
         "faqTitle": "选择{keyword}前的常见问题",
+        "badge": {
+          "recommended": "推荐",
+          "capability": "能力"
+        },
+        "registerLine": "{keyword}咨询与开通",
+        "stableService": "稳定服务",
+        "productTabs": {
+          "recommended": "推荐",
+          "compute": "计算",
+          "security": "安全",
+          "network": "网络",
+          "ops": "运维"
+        },
+        "productTags": {
+          "flexibleConfig": "弹性配置",
+          "stableReliable": "稳定可靠",
+          "fastDelivery": "快速交付",
+          "standardDeploy": "标准部署",
+          "scalable": "可扩展",
+          "ticketSupport": "工单支持",
+          "centralizedManagement": "集中管理",
+          "continuousMaintenance": "持续维护",
+          "onDemandSelection": "按需选择"
+        },
+        "securityProtection": "安全防护",
         "faqIntro": "使用真实搜索问题组织，避免堆砌关键词，让页面正文更容易被理解和收录。"
       },
       "cloudServer": {
@@ -787,7 +846,7 @@
     "productCategories": "商品分类",
     "coreSellingPoints": "核心卖点",
     "serviceCapabilitySummary": "服务能力摘要",
-    "viewAllProducts": "查看全部商品 &gt;",
+    "viewAllProducts": "查看全部商品 →",
     "buyNow": "立即选购",
     "productDetails": "商品详情",
     "scenarioList": "场景列表",
@@ -804,6 +863,8 @@
     }
   },
   "common": {
+    "print": "打印",
+    "localeLoadFailed": "语言包加载失败，请稍后重试",
     "request": {
       "apiBaseUrlRequired": "VITE_API_BASE_URL 必须配置",
       "failed": "请求失败",
@@ -830,7 +891,7 @@
       "backHome": "返回首页",
       "title": "页面不存在",
       "description": "你访问的页面可能已迁移，或者链接地址有误。",
-      "goBack": "返回上一页"
+      "browseProducts": "浏览商品"
     },
     "product": {
       "specNotConfigured": "未配置规格 #{productId}"
@@ -841,6 +902,8 @@
     "loading": "加载中…"
   },
   "home": {
+    "loadFailed": "首页内容加载失败，请稍后重试",
+    "reload": "重新加载",
     "aiSkill": {
       "title": "把你自己的 AI 助手接进来",
       "subtitle": "不用打开面板也能管服务器：把一条安装链接交给你的 agent，它就能替你查价、下单、续费、开关机、提工单。",
@@ -960,7 +1023,8 @@
       "currentCategory": "当前分类",
       "categoryCatalog": "{name}目录",
       "recommendedIntro": "主推 {name}，可在线查看配置并快速完成选型。",
-      "groupIntro": "{category} 下已上架 {count} 款在售商品，可按业务需求快速选型。"
+      "groupIntro": "{category} 下已上架 {count} 款在售商品，可按业务需求快速选型。",
+      "soloGroupIntro": "已汇集全部{category}商品，点击进入查看完整配置与报价。"
     },
     "solutions": {
       "title": "为千行百业提供全面的解决方案",
@@ -1043,7 +1107,7 @@
         "label": "金融",
         "title": "金融业务解决方案",
         "subtitle": "稳定交付、审计留痕、合规支撑",
-        "description": "围绕资金处理、敏感操作留痕、故障兜底 and 高可用资源编排，帮助金融场景建立更稳妥的基础设施与运维体系。",
+        "description": "围绕资金处理、敏感操作留痕、故障兜底与高可用资源编排，帮助金融场景建立更稳妥的基础设施与运维体系。",
         "points": {
           "clearBillingAndInvoicing": "账单与计费链路清晰",
           "coreResourceHighAvailabilityDeployment": "核心资源高可用部署",
@@ -1062,7 +1126,11 @@
         "title": "出海业务解决方案",
         "subtitle": "全球节点、链路优化、服务协同",
         "description": "面向跨境业务提供全球节点部署、区域路由优化、多地资源调度与统一交付支持，帮助业务更快覆盖海外用户。",
-        "scenarios": ["海外用户就近接入", "跨境链路稳定性", "多区域统一运维"]
+        "scenarios": [
+          "海外用户就近接入",
+          "跨境链路稳定性",
+          "多区域统一运维"
+        ]
       },
       "globalNodeAccess": "全球节点接入",
       "crossRegionLinkOptimization": "跨区域链路优化",
@@ -1125,7 +1193,9 @@
       "officialChatDescription": "官方群聊用于发布维护通知、活动消息和常见问题答疑，欢迎扫码加入。",
       "officialQqGroup": "官方QQ群",
       "partnershipEmail": "合作邮箱",
-      "serviceHours": "服务时间"
+      "serviceHours": "服务时间",
+      "groupTitle": "加入官方群聊",
+      "groupText": "官方群聊用于发布维护通知、活动消息和常见问题答疑，欢迎扫码加入。"
     }
   },
   "websiteProduct": {

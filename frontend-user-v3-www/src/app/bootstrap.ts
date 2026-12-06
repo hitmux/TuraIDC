@@ -12,9 +12,11 @@ import {
   initClientRuntimeConnectionHints,
   primeClientConnectionHints,
 } from "@/app/runtime/network";
-import { i18n, initialLocale, loadLocaleMessages } from "@/locales";
+import { i18n, initialLocaleReady } from "@/locales";
 import { useAppStore } from "@/stores/app";
 import "@/assets/styles/global.scss";
+// 打印 / 导出 PDF 的跨端共用样式（三端同一份，见文件头注释）
+import "@shared/style/print.css";
 
 const SITE_CONFIG_PREFETCH_TIMEOUT = 1200;
 
@@ -32,14 +34,22 @@ async function preloadSiteConfig(appStore: ReturnType<typeof useAppStore>) {
   });
 
   const result = await Promise.race([
-    appStore.fetchSiteConfig().catch((): void => undefined),
+    appStore.fetchSiteConfig().catch(() => undefined),
     timeoutPromise,
   ]);
 
   return Boolean(result);
 }
 
+// 语言包按需加载：首屏只加载初始语言，非 zh_CN 访客在这里等一次动态 chunk 注入，
+// 期间 #app-splash 骨架照常显示（本来就在等 JS 下载执行），挂载即可见正确语言。
+// 注入失败则回退 zh_CN，保证 <html lang> 与首屏文案一致。
 export async function bootstrapClientApp() {
+  const localeReady = await initialLocaleReady;
+  if (!localeReady) {
+    i18n.global.locale.value = "zh_CN";
+  }
+
   const app = createApp(App);
   const pinia = createPinia();
   const router = createClientRouter();
@@ -93,14 +103,6 @@ export async function bootstrapClientApp() {
   };
   setTimeout(hideSplash, 8000);
 
-  // 提前读取 index.html 预热期挂载的 __HOME_FETCH__，避免 app.mount("#app") 触发首页组件消费/清空后再读不到。
-  const isHomeEntry = typeof window !== "undefined" && isHomeRoute(window.location.pathname);
-  const homePrefetch = isHomeEntry
-    ? (window as { __HOME_FETCH__?: Promise<any> }).__HOME_FETCH__
-    : undefined;
-
-  await loadLocaleMessages(initialLocale).catch((): void => undefined);
-
   // 性能：先挂载应用再并行预热站点配置，避免非首页入口（SEO 落地页/products/help）
   // 的首屏被 config 预热（最多 1200ms）串行阻塞，FCP/LCP 直接受影响。
   app.mount("#app");
@@ -112,34 +114,13 @@ export async function bootstrapClientApp() {
     });
   };
 
-  // 首页优先复用 index.html 预热期发起的 /v2/site/home 内嵌站点配置，避免重复请求 /v2/site/config；
-  // 仅预热失败或响应未包含 site_config 时回退到 /v2/site/config。
-  if (isHomeEntry) {
-    if (homePrefetch) {
-      void Promise.resolve(homePrefetch)
-        .then((raw) => {
-          const siteConfig =
-            raw && raw.code === 0 && raw.data && typeof raw.data === "object"
-              ? raw.data.site_config
-              : null;
-          if (siteConfig && typeof siteConfig === "object") {
-            appStore.hydrateSiteConfig(siteConfig);
-            primeHints();
-            return;
-          }
-          return appStore.fetchSiteConfig().finally(primeHints);
-        })
-        .catch(() => appStore.fetchSiteConfig().finally(primeHints));
-    } else {
-      void appStore.fetchSiteConfig().finally(primeHints);
+  // 首页 config 虽内嵌在 /v2/site/home 响应中，但仍需提前并行拉取，
+  // 使首屏标题/图标尽快替换硬编码的默认品牌（preloadSiteConfig 对首页立即返回，不阻塞首屏）。
+  void preloadSiteConfig(appStore).then((preloaded) => {
+    if (preloaded) {
+      primeHints();
+      return;
     }
-  } else {
-    void preloadSiteConfig(appStore).then((preloaded) => {
-      if (preloaded) {
-        primeHints();
-        return;
-      }
-      void appStore.fetchSiteConfig().finally(primeHints);
-    });
-  }
+    void appStore.fetchSiteConfig().finally(primeHints);
+  });
 }

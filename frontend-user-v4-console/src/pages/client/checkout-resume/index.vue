@@ -58,9 +58,9 @@ const route = useRoute();
 const router = useRouter();
 
 const status = ref<ResumeStatus>('loading');
-const retrying = ref(false);
 const errorMessage = ref('');
 const pendingCheckout = ref<PendingWebsiteCheckout | null>(null);
+const retrying = ref(false);
 
 const orderPayload = computed(() => {
   const payload = pendingCheckout.value?.orderPayload;
@@ -302,7 +302,7 @@ onMounted(async () => {
   justify-content: center;
 }
 
-@media (max-width: @screen-sm-rem) {
+@media (width < @screen-sm-rem) {
   .checkout-resume-page {
     align-items: stretch;
     min-height: auto;
