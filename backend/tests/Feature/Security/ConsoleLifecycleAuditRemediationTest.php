@@ -20,7 +20,6 @@ use App\Models\Setting;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\Automation\AutoRenewService;
-use App\Services\Automation\BillingAutomationService;
 use App\Services\Automation\ServiceLifecycleAutomationService;
 use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServiceConsoleAssetService;
@@ -1189,7 +1188,7 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
                 'amount' => '10.00',
                 'paid_amount' => '10.00',
                 'status' => InvoiceStatus::PAID,
-                'paid_at' => now(),
+                'paid_at' => now()->subMinutes(2),
                 'config_snapshot' => ['fulfillment_pending' => false],
             ]);
             $trueInvoice = Invoice::query()->create([
@@ -1199,7 +1198,7 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
                 'amount' => '10.00',
                 'paid_amount' => '10.00',
                 'status' => InvoiceStatus::PAID,
-                'paid_at' => now(),
+                'paid_at' => now()->subMinutes(2),
                 'config_snapshot' => ['fulfillment_pending' => true],
             ]);
 
@@ -1213,16 +1212,10 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
                 });
             $renewService->shouldReceive('isRenewInvoiceFulfilled')->andReturn(false);
 
-            $billingService = new BillingAutomationService(
-                app(SettingService::class),
-                Mockery::mock(NotificationService::class),
-                $renewService,
-                Mockery::mock(UserNotificationService::class),
-            );
+            $this->app->instance(ServiceRenewService::class, $renewService);
+            $this->app->forgetInstance(PaymentService::class);
 
-            $method = new ReflectionMethod($billingService, 'recoverStuckFulfillments');
-            $method->setAccessible(true);
-            $method->invoke($billingService);
+            app(PaymentService::class)->recoverPaidInvoiceFulfillments();
 
             $this->assertContains((int) $trueInvoice->id, $processedIds);
             $this->assertNotContains((int) $falseInvoice->id, $processedIds);
