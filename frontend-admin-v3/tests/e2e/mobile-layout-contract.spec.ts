@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端窄屏布局契约：mobile（390）与 tablet（768）项目专属。
  *
@@ -90,6 +92,7 @@ test.describe('管理端窄屏布局契约', () => {
   test('登录页窄屏渲染完成且无横向滚动（本地 preview 390 下 #app 渲染为空、生产实测正常——疑本地构建/环境问题，待查）', async ({
     page,
   }) => {
+    await mockAdminBrowserSession(page, false);
     await mockAdminInfo(page);
     await page.goto('/admin/login', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('input').first()).toBeVisible();
@@ -102,12 +105,9 @@ test.describe('管理端窄屏布局契约', () => {
   });
 
   test('仪表盘窄屏渲染完成且无横向滚动（同上）', async ({ page }) => {
+    await mockAdminBrowserSession(page, true);
     await mockAdminInfo(page);
     await mockDashboard(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'mobile-contract-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
     await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2500);
     // 渲染完成断言：仪表盘在窄视口必须有可读文本。

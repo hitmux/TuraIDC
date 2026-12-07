@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 控制台「接口失败态」回归。
  *
@@ -13,7 +15,7 @@ import { expect, test } from '@playwright/test';
  * 点重试（接口恢复）后必须重新发请求并渲染出内容。
  */
 
-const SHOT_DIR = 'C:\\Users\\Public\\error-state-fix';
+const SHOT_DIR = process.env.ERROR_STATE_SHOT_DIR || '';
 
 const USER_INFO = {
   id: 1,
@@ -141,20 +143,18 @@ async function mockConsoleApi(page: Page): Promise<MockHandle> {
   const state = { failing: true };
   const counts = new Map<string, number>();
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'error-state-e2e-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname;
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 
-    // 认证请求永远放行：否则连控制台外壳都进不去，测的就不是数据失败态了
+    // 认证与 API 准入请求放行：否则进不去控制台外壳或 API 密钥卡片，测的就不是数据失败态了
     if (pathname.endsWith('/auth/info')) return ok(USER_INFO);
     if (pathname.endsWith('/auth/notification-preferences')) return ok({});
+    if (pathname.endsWith('/api-access')) return ok({ status: 'approved', reason: '测试批准' });
 
     for (const suffix of Object.keys(RECOVERED)) {
       if (pathname.endsWith(suffix)) {
@@ -190,6 +190,7 @@ async function mockConsoleApi(page: Page): Promise<MockHandle> {
 }
 
 async function shot(page: Page, name: string) {
+  if (!SHOT_DIR) return;
   fs.mkdirSync(SHOT_DIR, { recursive: true });
   await page.screenshot({ path: path.join(SHOT_DIR, `${name}.png`), fullPage: false });
 }

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 详情页打印（账单 / 发票 / 订单）。
  *
@@ -83,12 +85,9 @@ const INVOICE_DETAIL = {
 };
 
 async function mockClientApi(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'print-audit-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

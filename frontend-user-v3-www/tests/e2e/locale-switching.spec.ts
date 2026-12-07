@@ -13,6 +13,17 @@ import { expect, test } from "@playwright/test";
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff]/;
 
 async function mockSiteApi(page: Page) {
+  await page.route("**/api/v2/client/auth/browser-session", (route) =>
+    route.fulfill({
+      contentType: "application/json; charset=utf-8",
+      body: JSON.stringify({
+        code: 0,
+        message: "ok",
+        data: { authenticated: false, csrf_token: null },
+      }),
+    }),
+  );
+
   await page.route("**/api/v2/site/**", async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname.replace(/^\/api/, "");

@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端「接口失败态」回归。
  *
@@ -15,7 +17,7 @@ import { expect, test } from '@playwright/test';
  * 断言错误块消失且真的渲染出内容。
  */
 
-const SHOT_DIR = 'C:\\Users\\Public\\error-state-fix';
+const SHOT_DIR = process.env.ERROR_STATE_SHOT_DIR || '';
 
 const ADMIN_INFO = {
   admin: { id: 1, username: 'e2e-admin', nickname: '失败态管理员', permissions: ['*'] },
@@ -87,12 +89,9 @@ async function mockAdminApi(page: Page): Promise<MockHandle> {
   const state = { failing: true };
   const counts = new Map<string, number>();
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'error-state-e2e-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const pathname = new URL(route.request().url()).pathname;
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
@@ -133,6 +132,7 @@ async function mockAdminApi(page: Page): Promise<MockHandle> {
 }
 
 async function shot(page: Page, name: string) {
+  if (!SHOT_DIR) return;
   fs.mkdirSync(SHOT_DIR, { recursive: true });
   await page.screenshot({ path: path.join(SHOT_DIR, `${name}.png`), fullPage: false });
 }

@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession } from './browser-session';
+
 /**
  * 跨标签页登录态守卫的回归测试。
  *
@@ -26,17 +28,42 @@ declare global {
   }
 }
 
-/** 预置令牌：session 驱动会在读取时把 localStorage 的旧值迁移成 Cookie */
-async function seedToken(page: Page, token: string) {
-  await page.addInitScript((value: string) => {
-    window.localStorage.setItem('admin_token', value);
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  }, token);
+/** 接管 HttpOnly 浏览器会话接口：支持模拟另一标签页退出登录导致服务端会话失效 */
+async function mockBrowserSession(page: Page, authenticated = true) {
+  const state = {
+    authenticated,
+    csrf_token: authenticated ? 'cross-tab-csrf' : null,
+  };
+
+  await page.route(
+    (url) => url.pathname === '/api/v2/admin/auth/browser-session',
+    (route) => {
+      expect(route.request().method()).toBe('GET');
+      expect(route.request().headers()['x-browser-session']).toBe('v1');
+      expect(route.request().headers().authorization).toBeUndefined();
+      return route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            authenticated: state.authenticated,
+            csrf_token: state.csrf_token,
+          },
+        },
+      });
+    },
+  );
+
+  return {
+    revoke() {
+      state.authenticated = false;
+      state.csrf_token = null;
+    },
+  };
 }
 
 /** 接管接口，避免真实请求导致页面骨架或报错 */
 async function mockAdminApi(page: Page) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
@@ -97,14 +124,14 @@ async function isContextAlive(page: Page): Promise<boolean> {
 }
 
 test('无令牌时切回标签会重新加载', async ({ page }) => {
-  await seedToken(page, 'cross-tab-token');
+  const session = await mockBrowserSession(page, true);
   await mockAdminApi(page);
 
   await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1200);
 
-  // 模拟另一个标签登出：Cookie 与 localStorage 都要清，
-  // 否则 session 驱动会把 localStorage 里的旧值迁移回 Cookie。
+  // 模拟另一个标签登出：服务端 HttpOnly 会话失效，同时清空浏览器态。
+  session.revoke();
   await page.context().clearCookies();
   await page.evaluate(() => window.localStorage.clear());
 
@@ -116,7 +143,7 @@ test('无令牌时切回标签会重新加载', async ({ page }) => {
 });
 
 test('有令牌时切回标签不得重新加载', async ({ page }) => {
-  await seedToken(page, 'cross-tab-token');
+  await mockBrowserSession(page, true);
   await mockAdminApi(page);
 
   await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
@@ -130,6 +157,7 @@ test('有令牌时切回标签不得重新加载', async ({ page }) => {
 });
 
 test('登录页切回标签不得重新加载（防刷新死循环）', async ({ page }) => {
+  await mockBrowserSession(page, false);
   await mockAdminApi(page);
 
   await page.goto(ADMIN_LOGIN_PATH, { waitUntil: 'domcontentloaded' });

@@ -232,7 +232,7 @@ test.describe("AI 浮窗", () => {
     await expect(page.locator(".ai-reason__head")).toHaveAttribute("aria-expanded", "true");
   });
 
-  test("工具调用是一行小胶囊，桌面面板 400px", async ({ page }) => {
+  test("工具调用是一行小胶囊，桌面面板 400px", async ({ page }, testInfo) => {
     await openPanel(page);
 
     await page.fill(".ai-panel textarea", "帮我看看套餐");
@@ -243,10 +243,14 @@ test.describe("AI 浮窗", () => {
     await expect(pill).toContainText("product.search");
     await expect(pill).toContainText("完成");
 
-    // 面板带 0.16s 入场缩放，轮询到动画落定再比宽度
+    // 面板带 0.16s 入场缩放，轮询到动画落定再比宽度；窄视口下按视口宽度贴边铺满
+    const expectedWidth =
+      testInfo.project.name === "mobile"
+        ? Math.min(400, page.viewportSize()?.width ?? 390)
+        : 400;
     await expect
       .poll(async () => Math.round((await panel(page).boundingBox())?.width ?? 0))
-      .toBe(400);
+      .toBe(expectedWidth);
   });
 });
 

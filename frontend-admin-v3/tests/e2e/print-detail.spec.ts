@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端详情页打印（订单 / 用户）。
  *
@@ -72,10 +74,7 @@ const ADMIN_USER = {
 };
 
 async function mockAdminApi(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'print-audit-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
   await page.route(/\/api\/v2\/admin\/site(?:\?.*)?$/, async (route: Route) => {
     await route.fulfill({
@@ -91,7 +90,7 @@ async function mockAdminApi(page: Page) {
     });
   });
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

@@ -3,6 +3,8 @@ import { Buffer } from 'node:buffer';
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 走查缺陷修复回归（管理端 + 展示层兜底）。
  *
@@ -155,7 +157,8 @@ const PRODUCT_ROWS = [
 ];
 
 async function mockAdminApi(page: Page) {
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await mockAdminBrowserSession(page);
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     const reply = (data: unknown) =>
@@ -269,13 +272,10 @@ async function mockAdminApi(page: Page) {
 }
 
 async function seedSession(page: Page, { showBreadcrumb = false } = {}) {
-  await page.addInitScript((breadcrumb) => {
-    window.localStorage.setItem('admin_token', 'audit-fixes-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    if (breadcrumb) {
-      window.localStorage.setItem('setting', JSON.stringify({ showBreadcrumb: true }));
-    }
-  }, showBreadcrumb);
+  if (!showBreadcrumb) return;
+  await page.addInitScript(() => {
+    window.localStorage.setItem('setting', JSON.stringify({ showBreadcrumb: true }));
+  });
 }
 
 test.describe('走查缺陷修复回归', () => {

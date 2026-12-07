@@ -143,7 +143,11 @@ test("匿名访问清理参数后仍以匿名身份加载页面", async ({ page,
 test("退出请求失败保留登录，成功退出后刷新不会恢复", async ({
   page,
   context,
-}) => {
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name === "mobile",
+    "顶栏用户下拉菜单为桌面断点交互，窄屏走汉堡菜单",
+  );
   let authenticated = true;
   let failLogout = true;
   let logoutAttempts = 0;
