@@ -8,6 +8,7 @@ use App\Models\SystemSetting;
 use App\Models\ThirdProductGroup;
 use App\Support\AutomationScheduleExpression;
 use App\Support\ContentPublishedCacheVersion;
+use App\Support\EmailCanonicalizer;
 use App\Support\ProductProvisionHostname;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
@@ -16,6 +17,9 @@ class SettingService
 {
     /** 账户策略（实名 / 手机号 / 邮箱是否强制）所用设置分组 */
     public const ACCOUNT_POLICY_GROUP = 'account';
+
+    /** 安全准入策略（邮箱后缀白名单 / 别名拦截等）所用设置分组 */
+    public const SECURITY_ACCESS_GROUP = 'security';
 
     public const REFERRAL_COOKIE_TTL_KEY = 'cookie_ttl_days';
 
@@ -127,6 +131,96 @@ class SettingService
             'require_phone' => $this->getBool(self::ACCOUNT_POLICY_GROUP, 'require_phone', $defaults['require_phone']),
             'require_email' => $this->getBool(self::ACCOUNT_POLICY_GROUP, 'require_email', $defaults['require_email']),
         ];
+    }
+
+    /**
+     * 邮箱准入策略默认值（默认关闭白名单，避免存量站点升级后意外拦截）。
+     *
+     * @return array{
+     *     email_domain_whitelist_enabled: bool,
+     *     email_domain_whitelist: list<string>,
+     *     email_block_plus_alias: bool,
+     *     email_block_gmail_dots: bool
+     * }
+     */
+    public static function defaultEmailAccessPolicyConfig(): array
+    {
+        return [
+            'email_domain_whitelist_enabled' => false,
+            'email_domain_whitelist' => ['qq.com', '163.com', 'gmail.com', '126.com', 'yeah.net', 'sina.com', '139.com'],
+            'email_block_plus_alias' => true,
+            'email_block_gmail_dots' => true,
+        ];
+    }
+
+    /**
+     * @return array{
+     *     email_domain_whitelist_enabled: bool,
+     *     email_domain_whitelist: list<string>,
+     *     email_block_plus_alias: bool,
+     *     email_block_gmail_dots: bool
+     * }
+     */
+    public function getEmailAccessPolicyConfig(): array
+    {
+        $defaults = self::defaultEmailAccessPolicyConfig();
+        $rawDomains = Setting::getValue(
+            self::SECURITY_ACCESS_GROUP,
+            'email_domain_whitelist',
+            implode(',', $defaults['email_domain_whitelist'])
+        );
+
+        $domains = $this->parseDomainList($rawDomains);
+
+        return [
+            'email_domain_whitelist_enabled' => $this->getBool(
+                self::SECURITY_ACCESS_GROUP,
+                'email_domain_whitelist_enabled',
+                $defaults['email_domain_whitelist_enabled']
+            ),
+            'email_domain_whitelist' => $domains,
+            'email_block_plus_alias' => $this->getBool(
+                self::SECURITY_ACCESS_GROUP,
+                'email_block_plus_alias',
+                $defaults['email_block_plus_alias']
+            ),
+            'email_block_gmail_dots' => $this->getBool(
+                self::SECURITY_ACCESS_GROUP,
+                'email_block_gmail_dots',
+                $defaults['email_block_gmail_dots']
+            ),
+        ];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function parseDomainList(mixed $raw): array
+    {
+        $items = [];
+        if (is_array($raw)) {
+            $items = $raw;
+        } elseif (is_string($raw)) {
+            $trimmed = trim($raw);
+            if ($trimmed !== '' && str_starts_with($trimmed, '[')) {
+                $decoded = json_decode($trimmed, true);
+                if (is_array($decoded)) {
+                    $items = $decoded;
+                }
+            } else {
+                $items = preg_split('/[\s,;\n\r、]+/u', $trimmed) ?: [];
+            }
+        }
+
+        $normalized = [];
+        foreach ($items as $item) {
+            $domain = EmailCanonicalizer::normalizeDomain(is_scalar($item) ? (string) $item : null);
+            if ($domain !== null) {
+                $normalized[$domain] = true;
+            }
+        }
+
+        return array_keys($normalized);
     }
 
     public function getReferralCookieTtlDays(): int
@@ -375,7 +469,7 @@ class SettingService
             'ticket_auto_close_after_hours' => $this->getInt('automation', 'ticket_auto_close_after_hours', $defaults['ticket_auto_close_after_hours'], 1, 720),
             'ticket_auto_close_schedule_mode' => $this->getScheduleMode('automation', 'ticket_auto_close_schedule_mode', $defaults['ticket_auto_close_schedule_mode']),
             'ticket_auto_close_schedule_time' => $this->getScheduleTime('automation', 'ticket_auto_close_schedule_time', $defaults['ticket_auto_close_schedule_time']),
-            'pending_order_cleanup_enabled' => $this->getBool('automation', 'pending_order_cleanup_enabled', $defaults['pending_order_cleanup_enabled']),
+            'pending_order_cleanup_enabled' => $this->pendingOrderCleanupEnabled(),
             'pending_order_cleanup_after_hours' => $this->getInt('automation', 'pending_order_cleanup_after_hours', $defaults['pending_order_cleanup_after_hours'], 1, 720),
             'pending_recharge_cleanup_enabled' => $this->getBool('automation', 'pending_recharge_cleanup_enabled', $defaults['pending_recharge_cleanup_enabled']),
             'pending_recharge_cleanup_after_days' => $this->getInt('automation', 'pending_recharge_cleanup_after_days', $defaults['pending_recharge_cleanup_after_days'], 0, 365),
@@ -864,6 +958,11 @@ class SettingService
         $value = is_numeric($value) ? (int) $value : $default;
 
         return max($min, min($max, $value));
+    }
+
+    public function pendingOrderCleanupEnabled(): bool
+    {
+        return $this->getBool('automation', 'pending_order_cleanup_enabled', self::defaultAutomationConfig()['pending_order_cleanup_enabled']);
     }
 
     private function getBool(string $group, string $key, bool $default): bool

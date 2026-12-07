@@ -2,12 +2,15 @@
 
 namespace App\Models;
 
+use App\Constants\InvoiceType;
 use App\Models\Concerns\EnsuresTraceId;
 use App\Models\Concerns\HandlesProductSnapshot;
 use App\Models\Concerns\NormalizesTraceId;
+use App\Support\Money;
 use App\Support\OrderInvoiceNoGenerator;
 use App\Support\VersionedJson;
 use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -58,6 +61,45 @@ class Invoice extends Model
             DB::transaction(function () use ($invoice): void {
                 $invoice->items()->each(fn ($item) => $item->delete());
             });
+        });
+    }
+
+    public function requiresPaymentReconciliation(): bool
+    {
+        if ($this->violatesLegacyRenewalFloor()) {
+            return true;
+        }
+
+        if (data_get($this->config_snapshot, 'legacy.source_status') === null) {
+            return false;
+        }
+
+        // 原充值单需要原充值业务入账，不能经普通账单支付流程结清。
+        return (string) $this->type === InvoiceType::RECHARGE || ! $this->isVerifiedLegacyReceivable();
+    }
+
+    public function violatesLegacyRenewalFloor(): bool
+    {
+        $base = data_get($this->config_snapshot, 'legacy_renew_promo_base');
+
+        return $base !== null && (! is_numeric($base) || ! is_finite((float) $base) || (float) $base <= 0
+            || ! Money::paysAtLeastHalf((float) $base, (float) $this->amount));
+    }
+
+    public function isVerifiedLegacyReceivable(): bool
+    {
+        return data_get($this->config_snapshot, 'legacy.source_status') !== null
+            && data_get($this->config_snapshot, 'migration_payment_state') === 'verified';
+    }
+
+    public function scopeWithReconciledPaymentState(Builder $query): Builder
+    {
+        return $query->where(function (Builder $eligible): void {
+            $eligible->whereNull('config_snapshot->legacy->source_status')
+                ->orWhere(function (Builder $verified): void {
+                    $verified->where('config_snapshot->migration_payment_state', 'verified')
+                        ->where('type', '<>', InvoiceType::RECHARGE);
+                });
         });
     }
 
@@ -236,7 +278,9 @@ class Invoice extends Model
 
     public function syncInvoiceItemProjection(): void
     {
-        if (! $this->exists || ! Schema::hasTable('invoice_items')) {
+        // 历史明细保留原来源及金额，普通付款、关单或状态更新不重建它们。
+        if (! $this->exists || data_get($this->config_snapshot, 'legacy.source_status') !== null
+            || ! Schema::hasTable('invoice_items')) {
             return;
         }
 

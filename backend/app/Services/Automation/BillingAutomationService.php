@@ -4,18 +4,19 @@ namespace App\Services\Automation;
 
 use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
-use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Constants\UserNotificationType;
 use App\Models\AutomationLog;
 use App\Models\Invoice;
 use App\Models\Service;
+use App\Services\Finance\PaymentService;
 use App\Services\Notification\UserNotificationService;
+use App\Services\Provisioning\ServiceDeliveryNotification;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\System\NotificationService;
 use App\Services\System\SettingService;
 use Carbon\Carbon;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Log;
 
 class BillingAutomationService
@@ -40,8 +41,8 @@ class BillingAutomationService
             'invoices_marked_overdue' => $this->markInvoicesOverdue($config),
         ];
 
-        // 续费履约补偿：检查已支付但 fulfillment_pending 未清除的账单
-        $results['fulfillment_recovered'] = $this->recoverStuckFulfillments();
+        $results += app(PaymentService::class)->recoverPaidInvoiceFulfillments();
+        $results['delivery_email_requeued'] = app(ServiceDeliveryNotification::class)->recoverPending();
 
         return $results;
     }
@@ -68,6 +69,7 @@ class BillingAutomationService
 
         // 仅通知正常与已暂停的服务（已取消、已终止不再提醒）
         $services = Service::query()
+            ->withoutPendingLifecycleReview()
             ->with('user:id,email,nickname')
             ->whereIn('status', [ServiceStatus::ACTIVE, ServiceStatus::SUSPENDED])
             ->whereNotNull('expires_at')
@@ -176,6 +178,7 @@ class BillingAutomationService
         $targetDate = $resolvedNow->copy()->addDays($noticeDay)->toDateString();
 
         $services = Service::query()
+            ->withoutPendingLifecycleReview()
             ->with('user:id,email,nickname')
             ->where('auto_renew', 1)
             ->where('status', ServiceStatus::ACTIVE)
@@ -281,6 +284,7 @@ class BillingAutomationService
         $triggerDays = max($renewNoticeDays);
 
         $services = Service::query()
+            ->withoutPendingLifecycleReview()
             ->with('user:id,email,nickname')
             ->where('status', ServiceStatus::ACTIVE)
             ->where('auto_renew', 1)
@@ -365,6 +369,11 @@ class BillingAutomationService
         $invoices = Invoice::query()
             ->with(['user:id,email,nickname', 'order.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires'])
             ->where('status', InvoiceStatus::UNPAID)
+            ->withReconciledPaymentState()
+            ->whereDoesntHave('service', function (Builder $service): void {
+                /** @var Builder<Service> $service */
+                $service->withPendingLifecycleReview();
+            })
             ->whereNotNull('due_date')
             ->whereBetween('due_date', [$targetDate->copy()->startOfDay(), $targetDate->copy()->endOfDay()])
             ->get();
@@ -452,6 +461,11 @@ class BillingAutomationService
         $invoices = Invoice::query()
             ->with(['user:id,email,nickname', 'order.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires'])
             ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
+            ->withReconciledPaymentState()
+            ->whereDoesntHave('service', function (Builder $service): void {
+                /** @var Builder<Service> $service */
+                $service->withPendingLifecycleReview();
+            })
             ->whereNotNull('due_date')
             ->where(function ($builder) use ($dueDateRanges): void {
                 foreach ($dueDateRanges as $range) {
@@ -519,6 +533,7 @@ class BillingAutomationService
 
         return Invoice::query()
             ->where('status', InvoiceStatus::UNPAID)
+            ->withReconciledPaymentState()
             ->whereNotNull('due_date')
             ->where('due_date', '<', $threshold)   // 严格小于，避免到期当天被误标
             ->update(['status' => InvoiceStatus::OVERDUE]);
@@ -598,101 +613,5 @@ class BillingAutomationService
         }
 
         return null;
-    }
-
-    /**
-     * 续费履约补偿恢复
-     *
-     * 扫描已支付但 fulfillment_pending 未清除的续费账单，
-     * 重新触发续费履约流程以修复支付事务提交后 handlePaidInvoice 未完成导致的缺口。
-     */
-    private function recoverStuckFulfillments(): int
-    {
-        // 原实现把"全部已支付续费账单"取出（含 service.product.supplier 三级预载），
-        // 再在 PHP 里解 config_snapshot 筛出 fulfillment_pending 的极少数。
-        // 已付续费账单随业务单调增长，这是本类里最危险的一处。改为 JSON 路径条件下推。
-        // 注意：写入侧可能是布尔 true 也可能是字符串/数字真值，因此这里用"存在且不为假值"的宽松判断，
-        // 由后面的 PHP 侧 !empty($config['fulfillment_pending']) 做最终裁定，语义与原实现一致。
-        $query = Invoice::query()
-            ->with(['service.product.supplier'])
-            ->where('status', InvoiceStatus::PAID)
-            ->where('type', OrderType::RENEW)
-            ->whereNotNull('config_snapshot')
-            ->whereNotNull('config_snapshot->fulfillment_pending');
-
-        if (DB::getDriverName() === 'mysql') {
-            // MySQL 5.7/8.x 下 JSON_UNQUOTE(JSON_EXTRACT(..., '$.fulfillment_pending')) 对布尔 false
-            // 返回字符串 'false'，旧 whereNotIn([false, 0, '', '0']) 无法排除历史已清账单。
-            // 统一使用 JSON_EXTRACT 与 CAST(... AS JSON) 精确匹配真值，兼容 MySQL 5.7.44 与 8.x。
-            $query->whereRaw(
-                "JSON_EXTRACT(config_snapshot, '$.fulfillment_pending') IN (CAST('true' AS JSON), CAST('1' AS JSON), CAST('\"1\"' AS JSON), CAST('\"true\"' AS JSON))"
-            );
-        } else {
-            $query->whereNotIn('config_snapshot->fulfillment_pending', [false, 0, '', '0', 'false', 'FALSE']);
-        }
-
-        $stuckInvoices = $query
-            ->get()
-            ->filter(function (Invoice $invoice): bool {
-                $config = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
-
-                return ! empty($config['fulfillment_pending']);
-            });
-
-        $count = 0;
-
-        foreach ($stuckInvoices as $invoice) {
-            try {
-                // 检查是否已被其他进程处理
-                $config = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
-                if (empty($config['fulfillment_pending'])) {
-                    continue;
-                }
-
-                // 检查服务是否已续费
-                $service = $invoice->service;
-                if ($service) {
-                    $renewProvisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
-                    if ((int) ($renewProvisionData['last_renew_invoice_id'] ?? 0) === (int) $invoice->id) {
-                        // 实际已履约完成，仅需清除标记
-                        $config['fulfillment_pending'] = false;
-                        $config['fulfillment_cleared_at'] = now()->toDateTimeString();
-                        $invoice->forceFill(['config_snapshot' => $config])->saveQuietly();
-                        $count++;
-
-                        continue;
-                    }
-                }
-
-                // 重新触发续费履约；只有已实际完成时才能清除 pending。
-                $service = $this->serviceRenewService->processPaidRenewInvoice($invoice);
-                if (! $this->serviceRenewService->isRenewInvoiceFulfilled($invoice, $service)) {
-                    Log::warning('[定时任务] 续费履约补偿尚未完成，保留 pending 等待后续重试', [
-                        'invoice_id' => $invoice->id,
-                        'invoice_no' => $invoice->invoice_no ?? '',
-                    ]);
-
-                    continue;
-                }
-
-                $config['fulfillment_pending'] = false;
-                $config['fulfillment_cleared_at'] = now()->toDateTimeString();
-                $invoice->forceFill(['config_snapshot' => $config])->saveQuietly();
-
-                Log::info('[定时任务] 续费履约补偿恢复成功', [
-                    'invoice_id' => $invoice->id,
-                    'invoice_no' => $invoice->invoice_no ?? '',
-                ]);
-                $count++;
-            } catch (\Throwable $exception) {
-                Log::warning('[定时任务] 续费履约补偿恢复失败', [
-                    'invoice_id' => $invoice->id,
-                    'invoice_no' => $invoice->invoice_no ?? '',
-                    'message' => $exception->getMessage(),
-                ]);
-            }
-        }
-
-        return $count;
     }
 }

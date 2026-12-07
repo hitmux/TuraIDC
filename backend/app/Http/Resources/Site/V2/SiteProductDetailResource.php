@@ -110,7 +110,7 @@ class SiteProductDetailResource extends JsonResource
 
         foreach ((array) ($product->pricing ?? []) as $cycle => $amount) {
             $cycle = (string) $cycle;
-            if (! array_key_exists($cycle, self::BILLING_CYCLES)) {
+            if (! array_key_exists($cycle, self::BILLING_CYCLES) || (float) $amount < 0) {
                 continue;
             }
 

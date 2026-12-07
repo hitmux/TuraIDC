@@ -17,7 +17,9 @@ use App\Services\Integrations\Support\ProviderErrorMapper;
 use App\Services\Upstream\ProviderKey;
 use App\Support\ProductConfigOptionPresenter;
 use App\Support\SensitiveDataSanitizer;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 final class ZjmfProvisionService
 {
@@ -63,10 +65,8 @@ final class ZjmfProvisionService
             throw new BusinessException('商品信息不存在，无法自动开通');
         }
 
-        // 上一轮开通失败时上游可能已经建出实例（结算成功但账单号解析不出来，或请求在返回途中断掉）。
-        // 先按主机名把上游实例找回来复用，绝不重新下一单。
-        if ($existingService && $this->resolveExistingHostId($existingService) <= 0) {
-            $this->adoptExistingUpstreamHost($existingService, $supplier, $order, $product);
+        if ($existingService instanceof Service) {
+            $this->reconcileExistingAttempt($existingService, $supplier, $order, $product);
         }
 
         if ($existingService && $this->resolveExistingHostId($existingService) > 0) {
@@ -88,21 +88,24 @@ final class ZjmfProvisionService
                 );
                 $callback = ['token' => null, 'id' => null];
 
-                // 幂等回查除确认 host 存在外，还需校验其上游账单已支付：
-                // 若 host 在欠费/待支付模式下仍返回详情，本地会把服务确认成 ACTIVE、订单 COMPLETED，
-                // 而上游账单实际未扣款，造成收入缺口；账单未付时重试供应商余额支付。
-                $existingInvoiceId = (int) ($existingProvisionData['upstream_invoice_id'] ?? 0);
+                $existingInvoiceId = (int) ($existingProvisionData['upstream_provision_submit']['invoice_id'] ?? $existingProvisionData['upstream_invoice_id'] ?? 0);
                 if ($existingInvoiceId > 0) {
-                    // 老版本能直接读 /v1/invoices/{id} 判断支付状态；3.8.0 起没有 /v1，
-                    // fetchInvoice 返回 null，这时直接补一次余额支付：上游对已付账单回
-                    // 「账单已处理」，payInvoiceWithCredit 会归一成 already_paid 成功。
-                    $invoiceResponse = $this->transport->fetchInvoice($supplier, $existingInvoiceId, $jwt);
-                    $invoicePaid = $invoiceResponse !== null && ZjmfUpstreamResponse::isInvoicePaid($invoiceResponse);
-
-                    if (! $invoicePaid) {
+                    $reportedInvoiceId = (int) ($hostDetail['invoice_id'] ?? $hostDetail['invoiceid'] ?? 0);
+                    throw_if($reportedInvoiceId > 0 && $reportedInvoiceId !== $existingInvoiceId, new BusinessException('上游实例与原账单不匹配'));
+                    $paymentState = $this->transport->readInvoicePaymentStatus($supplier, $existingInvoiceId, $jwt);
+                    if ($paymentState === 'unpaid') {
                         $this->transport->payInvoiceWithCredit($supplier, $existingInvoiceId, $jwt);
+                        $paymentState = $this->transport->readInvoicePaymentStatus($supplier, $existingInvoiceId, $jwt);
+                        $detailResponse = $this->responseWithHttpCode(
+                            $this->transport->getHostDetailWithMeta($supplier, $existingHostId, $jwt)
+                        );
+                        $this->assertUpstreamSuccess($detailResponse, [200], '确认已创建的上游实例状态');
+                        $hostDetail = $this->extractPayload($detailResponse)['host'] ?? [];
+                        $this->assertHostDetailPresent(is_array($hostDetail) ? $hostDetail : [], $existingHostId);
                     }
+                    throw_unless($paymentState === 'paid', new BusinessException('无法确认原上游账单已付款'));
                 }
+                $this->clearUncertainMarker($existingService);
 
                 Log::info('[ZJMF 财务开通] 上游 host 已存在，跳过重复开通', [
                     'order_id' => $order->id,
@@ -111,7 +114,7 @@ final class ZjmfProvisionService
 
                 return [
                     'requested_host' => (string) ($existingProvisionData['requested_host'] ?? ''),
-                    'upstream_invoice_id' => (int) ($existingProvisionData['upstream_invoice_id'] ?? 0),
+                    'upstream_invoice_id' => $existingInvoiceId,
                     'upstream_host_ids' => $existingProvisionData['upstream_host_ids'] ?? [$existingHostId],
                     'upstream_host_id' => $existingHostId,
                     'host_detail' => $hostDetail,
@@ -151,6 +154,7 @@ final class ZjmfProvisionService
         $cartCookieJar = [];
 
         try {
+            $this->markPreparing($existingService);
             $stepStartedAt = microtime(true);
             $jwt = $this->transport->login($supplier);
             $latency['login_ms'] = $this->elapsedMilliseconds($stepStartedAt);
@@ -184,6 +188,19 @@ final class ZjmfProvisionService
             $this->assertUpstreamSuccess($addCartResponse, [200], '加入上游购物车');
             $cartPosition = $this->extractCartPosition($addCartResponse, $this->extractPayload($addCartResponse));
 
+            if ($existingService?->exists) {
+                $priorHostIds = null;
+                try {
+                    $priorHostIds = array_keys($this->findHostsForProvision($supplier, $jwt, 0, $requestedHost));
+                } catch (\Throwable $lookupException) {
+                    Log::warning('[ZJMF 财务开通] 无法固定结算前的实例清单，结果未知时需要原账单凭证', [
+                        'order_id' => (int) $order->id,
+                        'exception' => $lookupException::class,
+                    ]);
+                }
+                $this->beginSettlement($existingService, $supplier, $order, $product, $requestedHost, $priorHostIds);
+            }
+
             $stepStartedAt = microtime(true);
             $checkoutResponse = $this->requestCartWithSession(
                 $supplier,
@@ -207,33 +224,10 @@ final class ZjmfProvisionService
             $invoiceId = $this->extractInvoiceId($checkoutResponse, $checkoutPayload);
             $hostIds = $this->extractHostIds($checkoutResponse, $checkoutPayload);
             $this->checkpointUpstreamProvision($existingService, $supplier, $product, $invoiceId, $hostIds, $requestedHost);
+            throw_if(count($hostIds) > 1, new ProvisionRetryNotAllowedException('原上游账单返回了多个实例，等待人工核实'));
 
             if ($invoiceId <= 0) {
-                // 结算返回成功却没有账单号：上游已经记下一笔订单，本地无法确认支付状态。
-                // 先按主机名把它找回来写进 checkpoint，再落 uncertain 标记拦住所有自动重试。
-                $recoveredHostIds = [];
-                if ($requestedHost !== '') {
-                    try {
-                        $recoveredHostIds = $this->findHostIdsForProvision($supplier, $jwt, 0, $requestedHost);
-                    } catch (\Throwable $lookupException) {
-                        Log::warning('[ZJMF 财务开通] 结算后按主机名回查上游实例失败', [
-                            'order_id' => (int) $order->id,
-                            'requested_host' => $requestedHost,
-                            'message' => $lookupException->getMessage(),
-                        ]);
-                    }
-                }
-
-                $this->markProvisionUncertain(
-                    $existingService,
-                    $supplier,
-                    $product,
-                    $requestedHost,
-                    $recoveredHostIds,
-                    '结算成功但未返回账单号'
-                );
-
-                throw new ProvisionRetryNotAllowedException('上游已接受结算但未返回账单号，已停止自动重试：请在上游核实这笔订单后处理');
+                throw new ProvisionRetryNotAllowedException('上游已接受结算但未返回账单号，等待对账后恢复原订单');
             }
 
             if ($this->extractResponseStatus($checkoutResponse) !== 1001) {
@@ -257,6 +251,12 @@ final class ZjmfProvisionService
                 $latency['apply_credit_ms'] = $this->elapsedMilliseconds($stepStartedAt);
                 $this->assertUpstreamSuccess($creditResponse, [200, 1001], '使用供应商余额支付上游账单');
 
+                throw_if(
+                    ! ZjmfUpstreamResponse::isInvoicePaid($creditResponse)
+                        && $this->transport->readInvoicePaymentStatus($supplier, $invoiceId, $jwt) !== 'paid',
+                    new ProvisionRetryNotAllowedException('供应商尚未确认原账单已付款')
+                );
+
                 $creditPayload = $this->extractPayload($creditResponse);
                 $hostIds = array_values(array_unique([
                     ...$hostIds,
@@ -267,14 +267,12 @@ final class ZjmfProvisionService
 
             if ($hostIds === []) {
                 $stepStartedAt = microtime(true);
-                $hostIds = $this->findHostIdsForProvision($supplier, $jwt, $invoiceId, (string) $payload['host']);
+                $hostIds = array_keys($this->findHostsForProvision($supplier, $jwt, $invoiceId, ''));
                 $latency['find_host_ids_ms'] = $this->elapsedMilliseconds($stepStartedAt);
                 $this->checkpointUpstreamProvision($existingService, $supplier, $product, $invoiceId, $hostIds, $requestedHost);
             }
 
-            if ($hostIds === []) {
-                throw new BusinessException('上游已接受订单，但未返回已开通的产品 ID');
-            }
+            throw_unless(count($hostIds) === 1, new ProvisionRetryNotAllowedException('原上游账单尚未确认唯一实例，等待对账'));
 
             $hostId = $this->resolveUniqueHostId($hostIds);
 
@@ -289,7 +287,12 @@ final class ZjmfProvisionService
             $this->assertHostDetailPresent($hostDetail, $hostId);
             $this->assertHostMatchesProduct($hostDetail, $this->resolveProductUpstreamProductId($product));
             $this->assertHostMatchesRequestedHostname($hostDetail, (string) $payload['host']);
+            $reportedInvoiceId = (int) ($hostDetail['invoice_id'] ?? $hostDetail['invoiceid'] ?? 0);
+            throw_if($reportedInvoiceId > 0 && $reportedInvoiceId !== $invoiceId, new BusinessException('上游实例与原账单不匹配'));
             $callback = ['token' => null, 'id' => null];
+            if ($existingService instanceof Service) {
+                $this->clearUncertainMarker($existingService);
+            }
 
             $result = 'success';
 
@@ -414,154 +417,180 @@ final class ZjmfProvisionService
             return;
         }
 
-        $freshService = $service->fresh() ?? $service;
-        $provisionData = (array) ($freshService->provision_data ?? []);
-        $hostIds = array_values(array_filter(array_map('intval', $upstreamHostIds), fn (int $hostId) => $hostId > 0));
-        $hostId = count($hostIds) === 1
-            ? (int) $hostIds[0]
-            : (int) ($provisionData['upstream_host_id'] ?? 0);
-
-        $freshService->forceFill([
-            'provision_data' => array_merge($provisionData, array_filter([
-                'provider_key' => ProviderKey::ZJMF_FINANCE_API,
-                'supplier_id' => (int) $supplier->id,
-                'requested_host' => trim($requestedHost) !== '' ? trim($requestedHost) : null,
-                'upstream_invoice_id' => $upstreamInvoiceId > 0 ? $upstreamInvoiceId : null,
-                'upstream_host_id' => $hostId > 0 ? $hostId : null,
-                'upstream_host_ids' => $hostIds !== [] ? $hostIds : null,
-                'upstream_product_id' => $this->resolveProductUpstreamProductId($product),
-                'last_provision_attempt_at' => now()->format('Y-m-d H:i:s'),
-            ], static fn (mixed $value): bool => $value !== null)),
-        ])->save();
-
-        $service->setAttribute('provision_data', $freshService->provision_data);
-    }
-
-    /**
-     * 上一轮开通失败、本地又没有实例标识时，按主机名把上游可能已建好的实例找回来复用。
-     *
-     * 为什么必须这一步：`/cart/settle` 一旦成功，上游就已经有一笔订单了；只要本地解析不出
-     * 账单号、或请求在返回途中断掉，本地就落不到任何 checkpoint，队列重试会重新走
-     * 「加购 → 结算」，上游于是多出一笔一模一样的订单。主机名是本地生成、同一服务恒定的
-     * 幂等锚点，用它回查最可靠。
-     */
-    private function adoptExistingUpstreamHost(Service $service, Supplier $supplier, Order $order, Product $product): void
-    {
-        $provisionData = (array) ($service->provision_data ?? []);
-        $hasPriorAttempt = (int) ($provisionData['upstream_invoice_id'] ?? 0) > 0
-            || trim((string) ($provisionData['last_provision_attempt_at'] ?? '')) !== ''
-            || trim((string) ($provisionData['provision_error'] ?? '')) !== ''
-            || trim((string) ($provisionData['upstream_provision_uncertain_at'] ?? '')) !== '';
-
-        // 首次开通没有「上一轮」可查，直接走正常购买流程。
-        if (! $hasPriorAttempt) {
-            return;
-        }
-
-        $hostname = $this->resolveRequestedHostname($order, $product);
-        if ($hostname === '') {
-            return;
-        }
-
-        try {
-            $jwt = $this->transport->login($supplier);
-            $hostIds = array_values(array_filter(
-                $this->findHostIdsForProvision($supplier, $jwt, (int) ($provisionData['upstream_invoice_id'] ?? 0), $hostname),
-                fn (int $hostId): bool => ! $this->upstreamHostBoundToOtherService($hostId, (int) $service->id)
-            ));
-
-            if ($hostIds === []) {
-                return;
+        DB::transaction(function () use ($service, $supplier, $product, $upstreamInvoiceId, $upstreamHostIds, $requestedHost): void {
+            $locked = Service::query()->lockForUpdate()->findOrFail($service->id);
+            $data = (array) ($locked->provision_data ?? []);
+            $hostIds = array_values(array_filter(array_map('intval', $upstreamHostIds), fn (int $id) => $id > 0));
+            $hostId = count($hostIds) === 1 ? $hostIds[0] : (int) ($data['upstream_host_id'] ?? 0);
+            if ($upstreamInvoiceId > 0 && ! empty($data['upstream_provision_submit'])) {
+                $knownInvoiceId = (int) ($data['upstream_provision_submit']['invoice_id'] ?? 0);
+                throw_if($knownInvoiceId > 0 && $knownInvoiceId !== $upstreamInvoiceId, new BusinessException('原上游账单标识发生冲突'));
+                $data['upstream_provision_submit']['invoice_id'] = $upstreamInvoiceId;
             }
 
-            $hostId = (int) $hostIds[0];
-            $this->checkpointUpstreamProvision(
-                $service,
-                $supplier,
-                $product,
-                (int) ($provisionData['upstream_invoice_id'] ?? 0),
-                [$hostId],
-                $hostname
+            $locked->forceFill([
+                'provision_data' => array_replace($data, array_filter([
+                    'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+                    'supplier_id' => (int) $supplier->id,
+                    'requested_host' => trim($requestedHost) !== '' ? trim($requestedHost) : null,
+                    'upstream_invoice_id' => $upstreamInvoiceId > 0 ? $upstreamInvoiceId : null,
+                    'upstream_host_id' => $hostId > 0 ? $hostId : null,
+                    'upstream_host_ids' => $hostIds !== [] ? $hostIds : null,
+                    'upstream_product_id' => $this->resolveProductUpstreamProductId($product),
+                    'last_provision_attempt_at' => now()->toDateTimeString(),
+                ], static fn (mixed $value): bool => $value !== null)),
+            ])->save();
+            $service->setAttribute('provision_data', $locked->provision_data);
+        });
+    }
+
+    private function reconcileExistingAttempt(Service $service, Supplier $supplier, Order $order, Product $product): void
+    {
+        $provisionData = (array) ($service->provision_data ?? []);
+        $attempt = $provisionData['upstream_provision_submit'] ?? [];
+        $invoiceId = (int) ($attempt['invoice_id'] ?? $provisionData['upstream_invoice_id'] ?? 0);
+        $knownSupplierId = (int) ($attempt['supplier_id'] ?? $provisionData['supplier_id'] ?? 0);
+        $knownProductId = (int) ($attempt['upstream_product_id'] ?? $provisionData['upstream_product_id'] ?? 0);
+        $productId = $this->resolveProductUpstreamProductId($product);
+        $hasUnresolvedAttempt = $attempt !== []
+            || $invoiceId > 0
+            || ! empty($provisionData['upstream_provision_uncertain_at'])
+            || (! empty($provisionData['last_provision_attempt_at']) && empty($provisionData['upstream_provision_preparing']));
+        $hostId = $this->resolveExistingHostId($service);
+
+        if (! $hasUnresolvedAttempt && $hostId <= 0) {
+            return;
+        }
+
+        throw_if(
+            ($knownSupplierId > 0 && $knownSupplierId !== (int) $supplier->id)
+                || ($knownProductId > 0 && $knownProductId !== $productId)
+                || (isset($attempt['supplier_account_hash']) && $attempt['supplier_account_hash'] !== $this->supplierAccountHash($supplier))
+                || (isset($attempt['order_id']) && (int) $attempt['order_id'] !== (int) $order->id),
+            new ProvisionRetryNotAllowedException('上游绑定与上次开通尝试不一致，请核实原供应商和商品')
+        );
+
+        if ($hostId > 0) {
+            throw_if(
+                ($invoiceId <= 0 && ! empty($provisionData['upstream_provision_uncertain_at']))
+                    || $this->upstreamHostBoundToOtherService($supplier, $hostId, (int) $service->id),
+                new ProvisionRetryNotAllowedException('原上游实例归属或付款尚未确认，请核实后再处理')
             );
 
-            Log::warning('[ZJMF 财务开通] 上一轮已在上游建出实例，改为复用而不是重新下单', [
-                'order_id' => (int) $order->id,
-                'service_id' => (int) $service->id,
-                'requested_host' => $hostname,
-                'upstream_host_id' => $hostId,
-            ]);
-        } catch (\Throwable $exception) {
-            // 有上一轮痕迹却查不动上游：无法确认是否已经建过单，继续结算就是赌博。
-            // 与「已绑定实例但回查失败」同一口径——阻断并转人工。
-            Log::warning('[ZJMF 财务开通] 回查上一轮上游实例失败，已停止本次开通', [
-                'order_id' => (int) $order->id,
-                'service_id' => (int) $service->id,
-                'requested_host' => $hostname,
-                'message' => $exception->getMessage(),
-            ]);
+            return;
+        }
 
-            throw new ProvisionRetryNotAllowedException('无法确认上一轮是否已在上游生成实例，已停止自动开通，请先在上游核实');
+        $hostname = (string) ($attempt['hostname'] ?? $provisionData['requested_host'] ?? '');
+        throw_if(
+            $invoiceId <= 0 && ($hostname === '' || ! is_array($attempt['prior_host_ids'] ?? null)),
+            new ProvisionRetryNotAllowedException('缺少原上游账单或结算前实例清单，请核实原尝试')
+        );
+
+        $jwt = $this->transport->login($supplier);
+        $hosts = $this->findHostsForProvision($supplier, $jwt, $invoiceId, $hostname);
+        if ($invoiceId <= 0) {
+            // 只准采用结算前未出现、商品一致且明确关联上游账单的唯一候选。
+            $hosts = array_diff_key($hosts, array_fill_keys($attempt['prior_host_ids'], true));
+        }
+
+        $hostId = (int) array_key_first($hosts);
+        $hostInvoiceId = (int) ($hosts[$hostId]['invoice_id'] ?? $hosts[$hostId]['invoiceid'] ?? 0);
+        $hostProductId = (int) ($hosts[$hostId]['product_id'] ?? $hosts[$hostId]['productid'] ?? 0);
+        throw_if(
+            count($hosts) !== 1
+                || $hostInvoiceId <= 0
+                || ($invoiceId <= 0 && $hostProductId !== $productId)
+                || ($hostProductId > 0 && $hostProductId !== $productId)
+                || $this->upstreamHostBoundToOtherService($supplier, $hostId, (int) $service->id),
+            new ProvisionRetryNotAllowedException('供应商尚未返回与原尝试一致的唯一实例，保留原尝试等待核实')
+        );
+
+        $this->checkpointUpstreamProvision($service, $supplier, $product, $hostInvoiceId, [$hostId], $hostname);
+    }
+
+    private function beginSettlement(
+        Service $service,
+        Supplier $supplier,
+        Order $order,
+        Product $product,
+        string $requestedHost,
+        ?array $priorHostIds,
+    ): void {
+        DB::transaction(function () use ($service, $supplier, $order, $product, $requestedHost, $priorHostIds): void {
+            $locked = Service::query()->lockForUpdate()->findOrFail($service->id);
+            $data = (array) ($locked->provision_data ?? []);
+            throw_if(
+                ! empty($data['upstream_provision_submit'])
+                    || ! empty($data['upstream_provision_uncertain_at'])
+                    || ! empty($data['upstream_invoice_id'])
+                    || $this->resolveExistingHostId($locked) > 0,
+                new ProvisionRetryNotAllowedException('已有上游开通尝试，请先核实原订单')
+            );
+
+            unset($data['upstream_provision_preparing']);
+            $data['provider_key'] = ProviderKey::ZJMF_FINANCE_API;
+            $data['supplier_id'] = (int) $supplier->id;
+            $data['upstream_product_id'] = $this->resolveProductUpstreamProductId($product);
+            $data['requested_host'] = $requestedHost;
+            $data['upstream_provision_submit'] = [
+                'id' => (string) Str::uuid(),
+                'supplier_id' => (int) $supplier->id,
+                'supplier_account_hash' => $this->supplierAccountHash($supplier),
+                'upstream_product_id' => $this->resolveProductUpstreamProductId($product),
+                'order_id' => (int) $order->id,
+                'hostname' => $requestedHost,
+                'prior_host_ids' => $priorHostIds,
+            ];
+            $data['upstream_provision_uncertain_at'] = now()->toDateTimeString();
+            $data['upstream_provision_uncertain_reason'] = '等待确认购物车结算及付款结果';
+            $locked->forceFill(['provision_data' => $data])->save();
+            $service->setAttribute('provision_data', $data);
+        });
+    }
+
+    private function markPreparing(?Service $service): void
+    {
+        if ($service?->exists) {
+            DB::transaction(function () use ($service): void {
+                $locked = Service::query()->lockForUpdate()->findOrFail($service->id);
+                $data = (array) ($locked->provision_data ?? []);
+                throw_if(
+                    ! empty($data['upstream_provision_submit']) || ! empty($data['upstream_provision_uncertain_at']),
+                    new ProvisionRetryNotAllowedException('已有上游开通尝试，请先核实原订单')
+                );
+                $data['upstream_provision_preparing'] = true;
+                $locked->forceFill(['provision_data' => $data])->save();
+                $service->setAttribute('provision_data', $data);
+            });
         }
     }
 
-    /**
-     * 该上游实例是否已被别的本地服务占用：占用就不复用，避免把别人的机器绑过来。
-     */
-    private function upstreamHostBoundToOtherService(int $upstreamHostId, int $serviceId): bool
+    private function clearUncertainMarker(Service $service): void
     {
-        if ($upstreamHostId <= 0) {
-            return false;
-        }
+        DB::transaction(function () use ($service): void {
+            $locked = Service::query()->lockForUpdate()->findOrFail($service->id);
+            $data = (array) ($locked->provision_data ?? []);
+            unset($data['upstream_provision_uncertain_at'], $data['upstream_provision_uncertain_reason']);
+            $locked->forceFill(['provision_data' => $data])->save();
+            $service->setAttribute('provision_data', $data);
+        });
+    }
 
+    private function upstreamHostBoundToOtherService(Supplier $supplier, int $upstreamHostId, int $serviceId): bool
+    {
         return ServiceUpstreamBinding::query()
+            ->whereHas('supplierPluginBinding', fn ($query) => $query->where('supplier_id', $supplier->id))
             ->where('upstream_service_id', (string) $upstreamHostId)
             ->where('service_id', '!=', $serviceId)
             ->exists();
     }
 
-    /**
-     * 结算已成功但账单号拿不到：上游必然存在一笔订单，本地却无法确认支付状态。
-     * 落 uncertain 标记，让编排层的闸门拦住所有自动重试，交管理员核实。
-     */
-    private function markProvisionUncertain(
-        ?Service $service,
-        Supplier $supplier,
-        Product $product,
-        string $requestedHost,
-        array $recoveredHostIds,
-        string $reason,
-    ): void {
-        if (! $service instanceof Service || ! $service->exists) {
-            return;
-        }
-
-        $freshService = $service->fresh() ?? $service;
-        $provisionData = (array) ($freshService->provision_data ?? []);
-        $recoveredHostId = (int) ($recoveredHostIds[0] ?? 0);
-
-        $freshService->forceFill([
-            'provision_data' => array_merge($provisionData, array_filter([
-                'provider_key' => ProviderKey::ZJMF_FINANCE_API,
-                'supplier_id' => (int) $supplier->id,
-                'requested_host' => trim($requestedHost) !== '' ? trim($requestedHost) : null,
-                'upstream_host_ids' => $recoveredHostIds !== [] ? array_values($recoveredHostIds) : null,
-                'upstream_host_id' => $recoveredHostId > 0 ? $recoveredHostId : null,
-                'upstream_product_id' => $this->resolveProductUpstreamProductId($product),
-                'upstream_provision_uncertain_at' => now()->format('Y-m-d H:i:s'),
-                'upstream_provision_uncertain_reason' => $reason,
-                'last_provision_attempt_at' => now()->format('Y-m-d H:i:s'),
-            ], static fn (mixed $value): bool => $value !== null)),
-        ])->save();
-
-        $service->setAttribute('provision_data', $freshService->provision_data);
-
-        Log::error('[ZJMF 财务开通] 开通结果未确认，已落 uncertain 标记并停止自动重试', [
-            'service_id' => (int) $freshService->id,
-            'supplier_id' => (int) $supplier->id,
-            'requested_host' => $requestedHost,
-            'recovered_host_ids' => $recoveredHostIds,
-            'reason' => $reason,
-        ]);
+    private function supplierAccountHash(Supplier $supplier): string
+    {
+        return hash('sha256', json_encode([
+            rtrim(trim((string) $supplier->api_url), '/'),
+            trim((string) $supplier->api_username),
+        ], JSON_THROW_ON_ERROR));
     }
 
     private function resolveRequestedHostname(Order $order, Product $product): string
@@ -974,11 +1003,6 @@ final class ZjmfProvisionService
 
     /**
      * Resolve a single upstream host without silently binding an ambiguous result.
-     *
-     * An invoice id is the strongest identity available.  When it is present,
-     * only an exact invoice match is eligible; hostname matches are merely a
-     * fallback when no exact invoice match exists.  Multiple candidates are
-     * never ordered by the provider's default (usually id DESC) and guessed.
      */
     private function resolveUniqueHostId(array $hostIds): int
     {
@@ -996,67 +1020,50 @@ final class ZjmfProvisionService
         return $hostIds[0];
     }
 
-    private function findHostIdsForProvision(Supplier $supplier, string $jwt, int $invoiceId, string $hostname): array
+    private function findHostsForProvision(Supplier $supplier, string $jwt, int $invoiceId, string $hostname): array
     {
-        $response = $this->responseWithHttpCode($this->transport->requestWithMeta(
-            $supplier,
-            'GET',
-            '/host/list',
-            [],
-            $jwt,
-            [],
-            [
-                'show_type' => 'list',
-                'orderby' => 'id',
-                'sort' => 'DESC',
-            ]
-        ));
-        $this->assertUpstreamSuccess($response, [200], '查询上游已开通产品');
+        throw_if($invoiceId <= 0 && $hostname === '', new BusinessException('缺少原账单或主机名，无法核查上游实例'));
 
-        $payload = $this->extractPayload($response);
-        $hosts = is_array($payload['list'] ?? null) ? $payload['list'] : [];
-        $invoiceMatches = [];
-        $hostnameMatches = [];
+        $matches = [];
+        $seen = [];
+        $limit = 100;
 
-        foreach ($hosts as $host) {
-            if (! is_array($host)) {
-                continue;
+        for ($page = 1; $page <= 100; $page++) {
+            $response = $this->responseWithHttpCode($this->transport->requestWithMeta(
+                $supplier,
+                'GET',
+                '/host/list',
+                [],
+                $jwt,
+                [],
+                ['show_type' => 'list', 'orderby' => 'id', 'sort' => 'DESC', 'page' => $page, 'limit' => $limit],
+            ));
+            $this->assertUpstreamSuccess($response, [200], '查询上游实例');
+
+            $payload = $this->extractPayload($response);
+            $hosts = $payload['list'] ?? null;
+            throw_unless(is_array($hosts), new BusinessException('供应商实例清单响应不完整'));
+            $total = $payload['total'] ?? $payload['count'] ?? null;
+
+            foreach ($hosts as $host) {
+                $hostId = (int) ($host['id'] ?? 0);
+                throw_if($hostId <= 0 || isset($seen[$hostId]), new BusinessException('供应商实例清单分页不完整'));
+                $seen[$hostId] = true;
+
+                $isMatch = $invoiceId > 0
+                    ? (int) ($host['invoice_id'] ?? $host['invoiceid'] ?? 0) === $invoiceId
+                    : strcasecmp(trim((string) ($host['domain'] ?? '')), $hostname) === 0;
+                if ($isMatch) {
+                    $matches[$hostId] = $host;
+                }
             }
-
-            $id = (int) ($host['id'] ?? 0);
-            if ($id <= 0) {
-                continue;
+            if (is_numeric($total) ? count($seen) >= (int) $total : $hosts === []) {
+                return $matches;
             }
-
-            $domain = trim((string) ($host['domain'] ?? ''));
-            $hostInvoiceId = (int) ($host['invoice_id'] ?? $host['invoiceid'] ?? 0);
-
-            if ($invoiceId > 0 && $hostInvoiceId === $invoiceId) {
-                $invoiceMatches[] = $id;
-            } elseif ($hostname !== '' && $domain === $hostname) {
-                $hostnameMatches[] = $id;
-            }
+            throw_if($hosts === [], new BusinessException('供应商实例清单与记录总数不符'));
         }
 
-        $invoiceMatches = array_values(array_unique($invoiceMatches));
-        if ($invoiceMatches !== []) {
-            if (count($invoiceMatches) !== 1) {
-                throw new ProvisionRetryNotAllowedException(
-                    '同一上游账单对应多个实例候选，已停止自动绑定，请人工核验'
-                );
-            }
-
-            return $invoiceMatches;
-        }
-
-        $hostnameMatches = array_values(array_unique($hostnameMatches));
-        if (count($hostnameMatches) > 1) {
-            throw new ProvisionRetryNotAllowedException(
-                '同一主机名对应多个上游实例候选，已停止自动绑定，请人工核验'
-            );
-        }
-
-        return $hostnameMatches;
+        throw new BusinessException('供应商实例清单超出可核对范围');
     }
 
     /**
@@ -1069,11 +1076,11 @@ final class ZjmfProvisionService
 
     private function assertHostDetailPresent(array $hostDetail, int $hostId): void
     {
-        if ($hostDetail !== []) {
+        if ((int) ($hostDetail['id'] ?? $hostDetail['host_id'] ?? $hostDetail['hostid'] ?? 0) === $hostId) {
             return;
         }
 
-        Log::warning('[ZJMF 财务开通] 上游实例详情为空，已停止标记开通成功', [
+        Log::warning('[ZJMF 财务开通] 上游实例详情缺失或标识不符，已停止标记开通成功', [
             'upstream_host_id' => $hostId,
         ]);
 

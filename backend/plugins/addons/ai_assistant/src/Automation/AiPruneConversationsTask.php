@@ -71,7 +71,7 @@ final class AiPruneConversationsTask implements ScheduledTask
 
     public function queue(): string
     {
-        return (string) config('queue.TURAIDC_SCHEDULE_QUEUE', 'automation');
+        return (string) config('queue.turaidc_schedule_fast_queue', 'automation-fast');
     }
 
     public function timeout(): int

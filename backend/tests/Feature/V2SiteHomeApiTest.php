@@ -57,6 +57,7 @@ class V2SiteHomeApiTest extends TestCase
             'public_security_record',
             'public_security_record_url',
             'value_added_license',
+            // 关于我们页的站点级内容与首页区块编排（后台可填，空值前端整块隐藏）
             'about_company_name',
             'about_founded_year',
             'about_summary',

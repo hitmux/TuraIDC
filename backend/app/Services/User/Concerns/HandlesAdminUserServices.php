@@ -22,6 +22,7 @@ use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
+use App\Services\Provisioning\ExistingUpstreamServiceImporter;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
 use App\Services\Upstream\ProviderResolver;
@@ -866,6 +867,12 @@ trait HandlesAdminUserServices
             ->findOrFail((int) $data['product_id']);
         $sourceType = trim((string) ($data['source_type'] ?? 'manual'));
 
+        if ($sourceType === 'upstream_import') {
+            $service = app(ExistingUpstreamServiceImporter::class)->import($user, $product, $data, $context);
+
+            return $this->clientServiceConsoleService->getDetailForUser($user, (int) $service->id, false);
+        }
+
         throw_if((int) $product->status !== 1, new BusinessException('商品已下架，无法开通'));
         throw_if($sourceType === 'upstream' && (int) $product->stock === 0, new BusinessException('该商品库存不足，无法继续开通'));
 
@@ -1249,9 +1256,10 @@ trait HandlesAdminUserServices
         }
 
         $currentProvisionData = $this->serviceProvisionData($service);
+        $canReconcile = $this->provisionService->canReconcileUpstreamProvision($service);
         $boundHostId = $this->resolveServiceUpstreamHostId($service, $currentProvisionData);
         throw_if(
-            $boundHostId > 0,
+            $boundHostId > 0 && ! $canReconcile,
             new BusinessException(sprintf('该服务已绑定上游实例 #%d，无需重复开通；如需同步状态请刷新实例状态', $boundHostId))
         );
 
@@ -1261,14 +1269,14 @@ trait HandlesAdminUserServices
 
         // 上一轮结果未确认时，默认拦住；force=1 表示管理员已去上游核实过「没有生成订单」。
         throw_if(
-            $uncertainAt !== '' && ! $force,
+            $uncertainAt !== '' && ! $force && ! $canReconcile,
             new BusinessException(sprintf(
                 '上次开通（%s）结果未确认，请先到上游核实是否已生成订单；确认没有后再勾选「已确认上游无此订单」重新发起',
                 $uncertainAt
             ))
         );
 
-        if ($uncertainAt !== '') {
+        if ($uncertainAt !== '' && ! $canReconcile) {
             $service = $this->provisionService->clearUpstreamProvisionUncertainty(
                 $service,
                 $remark !== '' ? $remark : '管理员确认上游无对应订单'

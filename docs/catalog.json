@@ -466,6 +466,12 @@
       "review_by": "2026-12-13"
     },
     {
+      "path": "internal/execution-plans/active/mofang-migration-remediation.md",
+      "status": "active",
+      "summary": "魔方旧站迁移修复、逐笔对账、支付履约和切换恢复门槛。",
+      "review_by": "2026-12-21"
+    },
+    {
       "path": "internal/execution-plans/active/open-api-2026-08-24.md",
       "status": "active",
       "summary": "开放 API v2 实施计划：api_keys 表、open 网关中间件、Open 控制器与三端配置管理界面。",
@@ -494,6 +500,12 @@
       "status": "active",
       "summary": "商品描述同步上游：单商品同步、二级/三级分组批量同步与定时自动同步，含同步设置弹窗。",
       "review_by": "2026-11-21"
+    },
+    {
+      "path": "internal/execution-plans/active/production-migration-and-security-hardening-2026-12-05.md",
+      "status": "active",
+      "summary": "旧系统（ZJMF）迁服生产部署与安全加固执行计划：CF+SafeLine+Nginx/Coraza CRS v4 入口编排、邮箱白名单/黑名单彻底禁封与高性能危险 IP 拦截。",
+      "review_by": "2027-01-05"
     },
     {
       "path": "internal/execution-plans/active/rainyun-rcs-plugin-2026-10-21.md",
@@ -593,6 +605,12 @@
       "status": "completed",
       "summary": "账务金额、销售收入统计、单据明细投影与管理端财务回归修复。",
       "review_by": "2026-12-13"
+    },
+    {
+      "path": "internal/execution-plans/completed/frontend-quality-round2-2026-12-04.md",
+      "status": "completed",
+      "summary": "admin/console 走查修复、无障碍两轮审计归零、字包按需与静态缓存优化、构建模块统一、备份可恢复演练与保留策略。",
+      "review_by": "2027-06-04"
     },
     {
       "path": "internal/execution-plans/completed/local-idc-heterogeneous-data-migration-20260722.md",

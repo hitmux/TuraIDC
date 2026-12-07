@@ -3,6 +3,7 @@
 namespace App\Services\System;
 
 use App\Models\ScheduleRunLog;
+use App\Services\Automation\Heartbeat\ScheduleTaskIncomplete;
 use App\Services\Automation\ScheduleHookService;
 use App\Support\CacheKey;
 use App\Support\SqlLike;
@@ -131,6 +132,7 @@ class ScheduleRunLogService
 
             $this->finalize($claim, self::STATUS_FAILED, $normalizedContext, [
                 'duration_ms' => $durationMs,
+                'summary' => $e instanceof ScheduleTaskIncomplete ? $e->summary : null,
                 'error_msg' => $this->diagnosticMessage($e, $normalizedContext),
                 'failure' => [
                     'exception' => $e::class,

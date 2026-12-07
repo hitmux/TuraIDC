@@ -22,6 +22,7 @@ use App\Services\Finance\PaymentService;
 use App\Services\Order\Concerns\HandlesOrderCalculation;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
+use App\Services\System\SettingService;
 use App\Support\PaymentChannelProjection;
 use App\Support\StockReservation;
 use Carbon\Carbon;
@@ -63,9 +64,14 @@ class OrderService
                 (int) $lockedOrder->status !== OrderStatus::PENDING,
                 new BusinessException('仅待付款订单可取消')
             );
+            throw_if($lockedOrder->requiresPaymentReconciliation(), new BusinessException('历史订单仍在对账，暂不能取消'));
 
             $lockedOrder->setRelation('invoice', $invoice);
             if ($invoice instanceof Invoice) {
+                throw_if(
+                    $invoice->requiresPaymentReconciliation(),
+                    new BusinessException('历史交易仍在对账，暂不能取消订单')
+                );
                 throw_if(
                     ! in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE, InvoiceStatus::CANCELLED], true),
                     new BusinessException('当前账单状态不支持取消订单')
@@ -162,11 +168,16 @@ class OrderService
     {
         $freshOrder = $order->fresh(['invoice']) ?? $order;
 
-        if ((int) $freshOrder->status !== OrderStatus::PENDING) {
+        if ((int) $freshOrder->status !== OrderStatus::PENDING || $freshOrder->requiresPaymentReconciliation()) {
             return $freshOrder;
         }
 
-        if (! $this->checkoutSecurityService->isPaymentSessionExpired($freshOrder)) {
+        $invoice = $freshOrder->invoice;
+        $expired = $invoice instanceof Invoice
+            ? $this->checkoutSecurityService->invoiceAutoCancellationExpired($invoice)
+            : app(SettingService::class)->pendingOrderCleanupEnabled()
+                && $this->checkoutSecurityService->isPaymentSessionExpired($freshOrder);
+        if (! $expired || $this->isAdminManualOrder($freshOrder) || (string) $freshOrder->type === OrderType::RENEW) {
             return $freshOrder;
         }
 
@@ -186,6 +197,10 @@ class OrderService
 
     public function cancelExpiredPendingOrdersForUser(?int $userId = null, array $context = []): int
     {
+        if (! app(SettingService::class)->pendingOrderCleanupEnabled()) {
+            return 0;
+        }
+
         $threshold = now()->subSeconds(CheckoutSecurityService::paymentSessionTtlSeconds());
         $query = Order::query()
             ->where('status', OrderStatus::PENDING)
@@ -253,6 +268,7 @@ class OrderService
 
     public function updateManualPaymentStatus(Order $order, array $payload, array $context = []): Order
     {
+        throw_if($order->requiresPaymentReconciliation(), new BusinessException('历史订单仍在对账，暂不能修改支付状态'));
         $order->loadMissing(['invoice', 'product.supplier', 'service', 'user.referrer']);
 
         return match ((string) ($payload['action'] ?? '')) {
@@ -290,9 +306,16 @@ class OrderService
         throw_if($payableAmount <= 0, new BusinessException('当前账单无需再入账'));
         throw_if(abs($requestedAmount - $payableAmount) > 0.00001, new BusinessException('当前仅支持按账单应付金额全额入账'));
 
-        DB::transaction(function () use ($order, $invoice, $paidAt, $paidAmount, $payableAmount, $paymentGateway, $tradeNo, $remark, $context) {
+        DB::transaction(function () use ($order, $invoice, $paidAt, &$paidAmount, $payableAmount, $paymentGateway, $tradeNo, $remark, $context, $syncBusinessFlow) {
             $invoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
             $order = Order::query()->lockForUpdate()->findOrFail($order->id);
+            $invoice->setRelation('order', $order);
+
+            throw_if(
+                $invoice->requiresPaymentReconciliation()
+                    || (int) $invoice->order_id !== (int) $order->id,
+                new BusinessException('当前订单或账单状态不支持手动入账')
+            );
             throw_if((int) $order->status !== OrderStatus::PENDING, new BusinessException('仅待付款订单支持手动设为已支付'));
             throw_if(
                 ! in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
@@ -347,6 +370,10 @@ class OrderService
                 'paid_amount' => $paidAmount,
                 'paid_at' => $paidAt,
             ])->save();
+
+            if ($syncBusinessFlow) {
+                $this->paymentService->recordInvoiceFulfillment($invoice);
+            }
         });
 
         if ($syncBusinessFlow) {

@@ -66,7 +66,8 @@ class InvoiceController extends Controller
         $payableAmount = (float) ($payload['payable_amount'] ?? max((float) $invoice->amount - (float) ($invoice->paid_amount ?? 0), 0));
         $security = $this->checkoutSecurityService->issueInvoicePaymentSession($invoice, (int) $invoice->user_id);
         // 未付与逾期都仍可取消：逾期账单用户侧需要自助放弃，否则只能等客服处理
-        $canCancel = in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true);
+        $canCancel = ! $invoice->requiresPaymentReconciliation()
+            && in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true);
 
         return array_merge($payload, [
             // 与支付流同源：支付方式只有一个组装点，新增/下架网关自动跟随，

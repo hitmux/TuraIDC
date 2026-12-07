@@ -18,11 +18,13 @@ use App\Services\Automation\Heartbeat\HeartbeatTaskRegistry;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
 use App\Services\ProductCatalog\Concerns\HandlesProductCatalogHelpers;
+use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesLocalProductStock;
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\ProductGroupHierarchyFields;
+use App\Support\SensitiveDataSanitizer;
 use App\Support\StockReservation;
 use App\Support\TextSanitizer;
 use App\Support\UpstreamStockCache;
@@ -44,7 +46,7 @@ class ProductSyncService
     /** 上游商品库存同步（核心心跳任务，见 CoreScheduledTaskProvider） */
     private const STOCK_SYNC_TASK_KEY = 'supplier-product-stock-sync';
 
-    /** ZJMF 插件的库存 + 服务同步任务：核心任务在它存在时会排除 ZJMF 供应商，得改推它 */
+    /** ZJMF 插件库存任务：核心库存任务排除 ZJMF 供应商时，浏览兜底改推插件任务 */
     private const ZJMF_STOCK_SYNC_TASK_KEY = 'sync-zjmf-finance-inventory-and-services';
 
     /** 派发来源标记：只进运行日志，用来区分「心跳触发」与「浏览路径兜底触发」 */
@@ -162,7 +164,28 @@ class ProductSyncService
 
                 if ($syncPricing) {
                     $catalog = $catalogCapability->getProductCatalog($supplier);
-                    $catalogProducts = collect($catalog['products'] ?? [])
+                    $catalogProducts = $catalog['products'] ?? [];
+
+                    // ZJMF 等上游的列表接口不返回价格，价格要按选中的商品单独补充；
+                    // 少了这一步，buildImportedPricing() 会因「上游商品缺少可导入价格」
+                    // 把整批同步全部跳过（对接重上架后的供应商时实测）。
+                    if (method_exists($catalogCapability, 'hydrateSelectedPricing')) {
+                        $selectedIds = collect($supplierProducts)
+                            ->map(fn (Product $product) => $this->resolveProductUpstreamProductId($product))
+                            ->filter(fn (int $supplierProductId) => $supplierProductId > 0)
+                            ->values()
+                            ->all();
+
+                        if ($selectedIds !== []) {
+                            $catalogProducts = $catalogCapability->hydrateSelectedPricing(
+                                $supplier,
+                                $catalogProducts,
+                                $selectedIds,
+                            );
+                        }
+                    }
+
+                    $catalogProducts = collect($catalogProducts)
                         ->filter(fn ($item) => is_array($item) && (int) ($item['id'] ?? 0) > 0)
                         ->keyBy(fn (array $item) => (int) ($item['id'] ?? 0))
                         ->all();
@@ -927,7 +950,9 @@ class ProductSyncService
         ?string $providerKey = null,
         int $batchSize = 0,
         ?int $pacingMs = null,
-        array $excludedProviderKeys = []
+        array $excludedProviderKeys = [],
+        ?array $onlyProductIds = null,
+        bool $requireKnownStocks = false,
     ): array {
         $pacingMs = max(0, $pacingMs ?? self::STOCK_SYNC_PACING_MS);
         $normalizedProviderKey = trim((string) $providerKey);
@@ -937,6 +962,7 @@ class ProductSyncService
             'synced_products' => 0,
             'skipped_products' => 0,
             'failed_products' => 0,
+            'failures' => [],
             'batch_size' => $batchSize,
         ];
 
@@ -946,6 +972,7 @@ class ProductSyncService
                 $normalizedProviderKey !== '' ? $normalizedProviderKey : null,
                 $excludedProviderKeys,
             ))
+            ->when($onlyProductIds !== null, fn (Builder $query) => $query->whereKey($onlyProductIds))
             ->tap(fn (Builder $query) => $this->applyStockSyncPriority($query, $batchSize))
             ->get();
 
@@ -1000,30 +1027,24 @@ class ProductSyncService
 
             $summary['matched_suppliers']++;
 
-            try {
-                $remoteStocks = $this->fetchStocksWithPacing($supplier, $supplierProductIds, $pacingMs);
-            } catch (\Throwable $exception) {
-                $summary['failed_products'] += $supplierProducts->count();
-
-                Log::error('[定时任务] 上游商品库存同步失败：供应商拉取异常', [
-                    'supplier_id' => $supplier->id,
-                    'supplier_name' => $supplier->name,
-                    'product_ids' => $supplierProducts->pluck('id')->values()->all(),
-                    'message' => $exception->getMessage(),
-                    'exception' => $exception::class,
-                ]);
-
-                continue;
-            }
+            [$remoteStocks, $fetchFailures] = $this->fetchStocksWithPacing($supplier, $supplierProductIds, $pacingMs);
 
             foreach ($supplierProducts as $product) {
                 $supplierProductId = $this->resolveProductUpstreamProductId($product);
-                $remoteStock = array_key_exists($supplierProductId, $remoteStocks)
-                    ? $remoteStocks[$supplierProductId]
-                    : null;
+                $remoteStock = $remoteStocks[$supplierProductId] ?? null;
 
                 if ($remoteStock === null) {
-                    $summary['skipped_products']++;
+                    $failure = $fetchFailures[$supplierProductId] ?? null;
+                    if ($failure !== null || ($requireKnownStocks && $supplierProductId > 0)) {
+                        $summary['failed_products']++;
+                        $summary['failures'][(int) $product->id] = [
+                            'supplier_id' => (int) $supplier->id,
+                            'upstream_product_id' => $supplierProductId,
+                            'reason' => $failure ?? '上游未返回可确认的库存',
+                        ];
+                    } else {
+                        $summary['skipped_products']++;
+                    }
 
                     continue;
                 }
@@ -1198,7 +1219,7 @@ class ProductSyncService
      * $strict=false（浏览路径 `/stock`）：只读新鲜/陈旧缓存，未命中回退本地快照，
      * 请求内绝不同步打上游——上游库存缓存最短 15 秒，过期后每个请求等 1.5~3 秒，
      * 商品详情页的库存区就会长时间停在「加载中」。
-     * $strict=true（下单单据校验、后台刷新）：允许打上游，且上游不可用时必须失败，
+     * $strict=true（下单校验）：跳过已缓存的库存，上游不可用时须拒绝下单，
      * 放行会让用户付完款才发现开不出来。
      *
      * @param  array<int, string>|null  $sources  出参：供应商 id → 本次库存值来源（见 UpstreamStockCache::SOURCE_*）
@@ -1239,14 +1260,26 @@ class ProductSyncService
             $supplier = $this->resolveProductSupplierCached($product, $supplierByProduct);
 
             if (! $supplier instanceof Supplier) {
+                if ($strict && ((int) $product->auto_setup === 1 || $this->bindingResolver()->providerKeyForProduct($product) !== null)) {
+                    throw new BusinessException('商品缺少可用的上游绑定，请联系管理员', 50301, 503);
+                }
+
                 continue;
             }
 
             if ($this->resolveProductUpstreamProductId($product) <= 0) {
+                if ($strict) {
+                    throw new BusinessException('商品缺少上游商品编号，请联系管理员', 50301, 503);
+                }
+
                 continue;
             }
 
             if (! $this->supplierTracksRemoteStock($supplier, $catalogSupportBySupplier)) {
+                if ($strict && ! $this->providerResolver->resolveForSupplier($supplier)->supports(ProvidesLocalProductStock::class)) {
+                    throw new BusinessException('商品的上游可售状态无法确认，请联系管理员', 50301, 503);
+                }
+
                 continue;
             }
 
@@ -1271,7 +1304,7 @@ class ProductSyncService
                 }
             }
 
-            $batch = $this->loadSupplierRemoteStocks($supplier, array_values($supplierProductIds), $strict);
+            $batch = $this->loadSupplierRemoteStocks($supplier, array_values($supplierProductIds), $strict, checkout: $strict);
 
             if ($sources !== null) {
                 $sources[(int) $supplier->id] = $batch['source'];
@@ -1334,6 +1367,7 @@ class ProductSyncService
                     if ($liveStockMap[$productId] === null) {
                         throw new BusinessException('商品的上游绑定已变更，请稍后重试', 50301, 503);
                     }
+                    $product->setAttribute('checked_remote_stock', $remoteStock);
                 } else {
                     // 浏览只用库存观测和在途量回答，持久化由后台刷新和严格路径负责。
                     $liveStockMap[$productId] = StockReservation::available($remoteStock, $reservedCounts[$productId] ?? 0);
@@ -1359,22 +1393,36 @@ class ProductSyncService
      * 实时校验，在那里加等待会让用户下单直接卡住数秒。这里只影响定时同步。
      *
      * @param  int[]  $supplierProductIds
-     * @return array<int, int|null>
+     * @return array{array<int, int|null>, array<int, string>}
      */
     private function fetchStocksWithPacing(Supplier $supplier, array $supplierProductIds, int $pacingMs): array
     {
         $chunks = array_chunk($supplierProductIds, self::STOCK_SYNC_CHUNK_SIZE);
         $remoteStocks = [];
+        $failures = [];
 
         foreach ($chunks as $index => $chunk) {
             if ($index > 0 && $pacingMs > 0) {
                 usleep($pacingMs * 1000);
             }
 
-            $remoteStocks += $this->resolveSupplierRemoteStocks($supplier, $chunk);
+            try {
+                $remoteStocks += $this->resolveSupplierRemoteStocks($supplier, $chunk);
+            } catch (\Throwable $exception) {
+                $message = mb_substr(SensitiveDataSanitizer::sanitizeText($exception->getMessage()), 0, 500);
+                foreach ($chunk as $id) {
+                    $failures[$id] = $message;
+                }
+
+                Log::error('[定时任务] 上游商品库存同步失败：供应商拉取异常', [
+                    'supplier_id' => (int) $supplier->id,
+                    'upstream_product_ids' => $chunk,
+                    'message' => $message,
+                ]);
+            }
         }
 
-        return $remoteStocks;
+        return [$remoteStocks, $failures];
     }
 
     /**
@@ -1448,7 +1496,7 @@ class ProductSyncService
             }
 
             $binding = StockReservation::lockUpstreamBinding($locked);
-            if ($binding === null || ! $this->bindingMatches($binding, (int) $supplier->id, $supplierProductId)) {
+            if ($binding === null || (int) $binding->status !== 1 || ! $this->bindingMatches($binding, (int) $supplier->id, $supplierProductId)) {
                 return null;
             }
 
@@ -1536,7 +1584,7 @@ class ProductSyncService
      * 打上游取库存（定时同步专用，失败向上抛）。
      *
      * 与 loadSupplierRemoteStocks() 的区别只有一个：这里把「取不到」也当成异常，
-     * 让定时任务按供应商整体记失败；实时路径需要区分「失败」与「这台上游没给值」，
+     * 让定时任务按失败批次和对象记账；实时路径需要区分「失败」与「这台上游没给值」，
      * 所以走下面的非抛出版本。
      *
      * @param  int[]  $supplierProductIds
@@ -1561,20 +1609,25 @@ class ProductSyncService
      * 库存读取的唯一入口：是否允许打上游由调用方决定。
      *
      * $allowUpstreamFetch=false → 只读新鲜/陈旧缓存（浏览路径）；
-     * $allowUpstreamFetch=true  → 缓存未命中才打上游，失败写入 60 秒退避窗口并把异常交回调用方。
+     * $allowUpstreamFetch=true → 后台补刷可复用新鲜值，结算校验必须发起上游读取。
      *
      * @param  int[]  $supplierProductIds
      * @return array{stocks: array<int, int|null>, source: string, error: \Throwable|null}
      */
-    private function loadSupplierRemoteStocks(Supplier $supplier, array $supplierProductIds, bool $allowUpstreamFetch): array
-    {
+    private function loadSupplierRemoteStocks(
+        Supplier $supplier,
+        array $supplierProductIds,
+        bool $allowUpstreamFetch,
+        bool $checkout = false,
+    ): array {
         $supplierId = (int) $supplier->id;
 
         $result = $allowUpstreamFetch
             ? $this->upstreamStockCache()->remember(
                 $supplierId,
                 $supplierProductIds,
-                fn (array $ids): array => $this->fetchSupplierRemoteStocks($supplier, $ids)
+                fn (array $ids): array => $this->fetchSupplierRemoteStocks($supplier, $ids, $checkout),
+                requireFreshFetch: $checkout,
             )
             : $this->upstreamStockCache()->read($supplierId, $supplierProductIds);
 
@@ -1586,16 +1639,25 @@ class ProductSyncService
         return $result;
     }
 
-    private function fetchSupplierRemoteStocks(Supplier $supplier, array $supplierProductIds): array
+    private function fetchSupplierRemoteStocks(Supplier $supplier, array $supplierProductIds, bool $checkout = false): array
     {
         $catalogCapability = $this->resolveCatalogCapability($supplier);
+        if ($checkout && $catalogCapability instanceof ProvidesCheckoutStock) {
+            return $catalogCapability->fetchCheckoutStocks($supplier, $supplierProductIds);
+        }
+
         $configStocks = $catalogCapability->fetchBatchProductStocks($supplier, $supplierProductIds);
         $remoteStocks = [];
 
         foreach ($supplierProductIds as $supplierProductId) {
             // 商品目录可能将未知值展示为不限量，库存查询只接受驱动的专用结果。
             $details = $configStocks[$supplierProductId] ?? null;
-            $remoteStocks[$supplierProductId] = is_array($details) ? UpstreamStockValue::fromProduct($details) : null;
+            $hidden = $checkout && is_array($details) && array_key_exists('hidden', $details) ? $details['hidden'] : false;
+            $remoteStocks[$supplierProductId] = match ($hidden) {
+                true, 1, '1' => 0,
+                false, 0, '0' => is_array($details) ? UpstreamStockValue::fromProduct($details) : null,
+                default => null,
+            };
         }
 
         return $remoteStocks;
@@ -2232,9 +2294,18 @@ class ProductSyncService
                 : $pricing;
         }
 
-        $directPricing = $this->normalizePricing($this->normalizeImportedPricingKeys($pricingData));
+        $cyclePrices = $this->normalizeImportedPricingKeys($pricingData);
+        $explicitZeroPrices = [];
+        foreach ($cyclePrices as $cycle => $amount) {
+            if (is_numeric($amount) && (float) $amount === 0.0) {
+                $explicitZeroPrices[$cycle] = '0.00';
+            }
+        }
+
+        // 选配可在某个周期明确免费，其余周期仍沿用已有回填规则。
+        $directPricing = $this->normalizePricing($cyclePrices);
         if ($directPricing !== []) {
-            return $directPricing;
+            return array_replace($directPricing, $explicitZeroPrices);
         }
 
         $monthlyBasePrice = $this->resolveMonthlyBaseAmount(
@@ -2244,7 +2315,7 @@ class ProductSyncService
         );
 
         if ($monthlyBasePrice === null) {
-            return [];
+            return $explicitZeroPrices;
         }
 
         $normalized = [];
@@ -2252,7 +2323,7 @@ class ProductSyncService
             $normalized[$cycle] = number_format($monthlyBasePrice * $months, 2, '.', '');
         }
 
-        return $normalized;
+        return array_replace($normalized, $explicitZeroPrices);
     }
 
     private function normalizeImportedPricingKeys(array $pricingData): array

@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\InvoiceStatus;
+use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
+use App\Models\Invoice;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
@@ -85,6 +89,33 @@ class ServiceStatusSyncBindingTest extends TestCase
                 'source_type' => 'upstream',
             ],
         )['service'];
+        $order = Order::query()->create([
+            'order_no' => 'sync-'.bin2hex(random_bytes(5)),
+            'user_id' => $boundService->user_id,
+            'product_id' => $boundService->product_id,
+            'service_id' => $boundService->id,
+            'type' => 'new',
+            'status' => OrderStatus::PROCESSING,
+            'amount' => '20.00',
+            'paid_amount' => '20.00',
+            'billing_cycle' => 'monthly',
+            'paid_at' => now(),
+        ]);
+        $invoice = Invoice::query()->create([
+            'invoice_no' => 'sync-'.bin2hex(random_bytes(5)),
+            'order_id' => $order->id,
+            'user_id' => $boundService->user_id,
+            'product_id' => $boundService->product_id,
+            'type' => 'normal',
+            'status' => InvoiceStatus::PAID,
+            'amount' => '20.00',
+            'paid_amount' => '20.00',
+            'billing_cycle' => 'monthly',
+            'due_date' => now()->addDay(),
+            'paid_at' => now(),
+            'config_snapshot' => ['fulfillment_pending' => true, 'requires_refund' => true],
+        ]);
+        $boundService->forceFill(['order_id' => $order->id, 'status' => ServiceStatus::PENDING])->save();
 
         $summary = $this->makeStatusSyncService($statusSync)->syncServices(new EloquentCollection([
             $legacyOnlyService->fresh(),
@@ -102,6 +133,11 @@ class ServiceStatusSyncBindingTest extends TestCase
         ], $statusSync->items);
 
         $this->assertSame('synced-22222.example.test', (string) $boundService->refresh()->domain);
+        $this->assertSame(ServiceStatus::ACTIVE, $boundService->status);
+        $this->assertSame(OrderStatus::COMPLETED, (int) $order->fresh()->status);
+        $this->assertSame((int) $boundService->id, (int) $invoice->fresh()->service_id);
+        $this->assertFalse($invoice->fresh()->config_snapshot['fulfillment_pending']);
+        $this->assertArrayNotHasKey('requires_refund', $invoice->fresh()->config_snapshot);
         $this->assertSame('legacy-only.example.test', (string) $legacyOnlyService->refresh()->domain);
         $this->assertDatabaseHas('service_runtime_snapshots', [
             'service_id' => (int) $boundService->id,
@@ -143,6 +179,70 @@ class ServiceStatusSyncBindingTest extends TestCase
             ->where('service_id', (int) $boundService->id)
             ->value('last_sync_error'));
         $this->assertSame('sync exploded', (string) (($boundService->refresh()->provision_data)['status_sync_error'] ?? ''));
+    }
+
+    #[Test]
+    public function it_polls_pending_desktops_and_active_servers_without_ip_in_fast_lane(): void
+    {
+        $statusSync = new class implements ProvidesBatchStatusSync
+        {
+            public array $requested = [];
+
+            public function syncServiceStatuses(Supplier $supplier, array $items, int $chunkSize = 10): array
+            {
+                $responses = [];
+                foreach ($items as $item) {
+                    $this->requested[] = $item['host_id'];
+                    $responses[$item['service_id']] = ['host' => ['domainstatus' => 'Active']];
+                }
+
+                return ['services' => $responses];
+            }
+        };
+
+        $group = 'desktop-scan-'.bin2hex(random_bytes(4));
+        $rootId = DB::table('first_product_groups')->insertGetId([
+            'code' => $group, 'name' => $group, 'slug' => $group, 'product_type' => 'cloud_desktop',
+        ]);
+        $parentId = DB::table('second_product_groups')->insertGetId([
+            'first_product_group_id' => $rootId, 'name' => $group, 'slug' => $group,
+        ]);
+        $groupId = DB::table('third_product_groups')->insertGetId([
+            'second_product_group_id' => $parentId, 'name' => $group, 'slug' => $group,
+        ]);
+        $pendingDesktop = $this->makeServiceStack('pending-desktop', 7601, 26701, true);
+        $activeDesktop = $this->makeServiceStack('active-desktop', 7602, 26702, true);
+        $activeWithIp = $this->makeServiceStack('with-ip', 7603, 26703, true);
+        $activeWithoutIp = $this->makeServiceStack('without-ip', 7604, 26704, true);
+
+        foreach ([$pendingDesktop, $activeDesktop] as $desktop) {
+            $desktop['product']->forceFill(['product_group_id' => $groupId])->save();
+        }
+        $pendingDesktop['service']->forceFill(['status' => ServiceStatus::PENDING])->save();
+        DB::table('service_connection_snapshots')->insert([
+            'service_id' => (int) $activeWithIp['service']->id,
+            'connection_type' => 'default',
+            'ip_address' => '192.0.2.110',
+        ]);
+
+        $service = $this->makeStatusSyncService($statusSync);
+        $ids = array_map(fn (array $stack) => (int) $stack['service']->id, [$pendingDesktop, $activeDesktop, $activeWithIp, $activeWithoutIp]);
+        $summary = $service->handleProvider(
+            ProviderKey::ZJMF_FINANCE_API,
+            onlyServiceIds: $ids,
+            scope: ServiceStatusSyncService::SYNC_FAST_PROVISIONING,
+        );
+        $this->assertSame(2, $summary['synced']);
+        $this->assertSame([26701, 26704], $statusSync->requested);
+
+        $statusSync->requested = [];
+        $summary = $service->handleProvider(
+            ProviderKey::ZJMF_FINANCE_API,
+            onlyServiceIds: $ids,
+            scope: ServiceStatusSyncService::SYNC_ACTIVE_INVENTORY,
+        );
+        $this->assertSame(1, $summary['synced']);
+        $this->assertSame([26703], $statusSync->requested);
     }
 
     private function makeStatusSyncService(object $statusSync): ServiceStatusSyncService

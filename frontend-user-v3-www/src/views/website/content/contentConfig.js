@@ -38,11 +38,11 @@ export function getContentConfig(contentType, scope = CONTENT_SCOPE_CLIENT) {
       overviewCategoryKey: "notice_categories",
       overviewArticleKey: "notices",
       keywordSuggestions: [
-        "服务条款",
-        "公告通知",
-        "云服务器",
-        "容器系统",
-        "007ACS",
+        t("content.suggestions.notice.serviceTerms"),
+        t("content.suggestions.notice.announcements"),
+        t("content.suggestions.notice.cloudServers"),
+        t("content.suggestions.notice.containerSystems"),
+        t("content.suggestions.notice.acs"),
       ],
       shortcuts: isSiteScope
         ? [
@@ -92,7 +92,7 @@ export function getContentConfig(contentType, scope = CONTENT_SCOPE_CLIENT) {
       detailTitle: t("content.help.detailTitle"),
       heroTitle: t("content.help.pageTitle"),
       heroDescription: t("content.help.subtitle"),
-      searchPlaceholder: t("content.help.searchPlaceholder"),
+      searchPlaceholder: t("content.search.placeholder"),
       emptyText: t("content.help.empty"),
       allCategoryLabel: t("content.nav.allCategories"),
       hotTitle: t("content.help.hotDocuments"),
@@ -106,25 +106,27 @@ export function getContentConfig(contentType, scope = CONTENT_SCOPE_CLIENT) {
       overviewCategoryKey: "help_categories",
       overviewArticleKey: "help_articles",
       keywordSuggestions: [
-        "新手入门",
-        "支付账单",
-        "实例管理",
-        "续费说明",
-        "实例控制台",
+        t("content.suggestions.help.basics"),
+        t("content.suggestions.help.billing"),
+        t("content.suggestions.help.instances"),
+        t("content.suggestions.help.renewals"),
+        t("content.suggestions.help.console"),
       ],
       shortcuts: isSiteScope
         ? [
-            {
-              key: "help",
-              label: t("content.nav.docs"),
-              icon: Reading,
-              route: "/help",
-            },
+            // 与公告页（notices）保持同一栏目序：新闻动态 → 文档中心 → 商品目录。
+            // 两页「更多栏目」此前互相镜像，顺序不一致（走查 #11）。
             {
               key: "notices",
               label: t("content.nav.news"),
-              icon: Bell,
+              icon: Notification,
               route: "/notices",
+            },
+            {
+              key: "help",
+              label: t("content.nav.docs"),
+              icon: Files,
+              route: "/help",
             },
             {
               key: "products",

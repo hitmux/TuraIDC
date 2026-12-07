@@ -238,7 +238,13 @@ class UserService
      */
     public function toggleStatus(User $user): User
     {
-        $user->update(['status' => $user->status === 1 ? 0 : 1]);
+        $nextStatus = $user->status === 1 ? 0 : 1;
+        $user->update(['status' => $nextStatus]);
+
+        // 禁用账号时同步吊销全部已签发会话令牌，防止已登录态继续操作。
+        if ($nextStatus === 0) {
+            $user->tokens()->delete();
+        }
 
         return $this->reloadUserReadRelations($user);
     }

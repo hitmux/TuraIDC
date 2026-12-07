@@ -46,6 +46,7 @@ class AutoRenewService
         ];
 
         Service::query()
+            ->withoutPendingLifecycleReview()
             ->with(['user', 'product.supplier', 'order'])
             ->where('auto_renew', 1)
             ->whereIn('status', [ServiceStatus::ACTIVE, ServiceStatus::EXPIRED])

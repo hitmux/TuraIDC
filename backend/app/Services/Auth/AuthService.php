@@ -11,6 +11,7 @@ use App\Models\AdminUser;
 use App\Models\User;
 use App\Services\OpenApi\ApiAccessService;
 use App\Services\Referral\ReferralService;
+use App\Services\Security\EmailPolicyService;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\User\AdminRoleBridgeService;
@@ -58,6 +59,7 @@ class AuthService
         private AdminRoleBridgeService $adminRoleBridgeService,
         private LoginRiskControlService $loginRiskControlService,
         private LegacyPasswordVerifier $legacyPasswordVerifier,
+        private ?EmailPolicyService $emailPolicyService = null,
     ) {}
 
     /**
@@ -134,7 +136,16 @@ class AuthService
         }
 
         $normalizedAccount = AccountIdentifier::normalizeAccount($account);
+        if ($accountType === 'email') {
+            $this->emailPolicy()->assertNotBanned($normalizedAccount, $ip);
+        }
+
         $user = $this->findClientByAccount($accountType, $normalizedAccount);
+
+        // 防手机号登录绕过：即使以绑定手机号登录，关联邮箱在黑名单中同样彻底封禁。
+        if ($user instanceof User && trim((string) ($user->email ?? '')) !== '') {
+            $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
+        }
 
         // 旧站迁移账号（密码为 ###+MD5 等非 bcrypt 格式）不再支持直接登录，
         // 强制用户走“忘记密码”流程重置密码，避免 Hash::check 对非 bcrypt 抛 RuntimeException。
@@ -212,7 +223,15 @@ class AuthService
         }
 
         $normalizedAccount = AccountIdentifier::normalizeAccount($account);
+        if ($accountType === 'email') {
+            $this->emailPolicy()->assertNotBanned($normalizedAccount, $ip);
+        }
+
         $user = $this->findClientByAccount($accountType, $normalizedAccount);
+
+        if ($user instanceof User && trim((string) ($user->email ?? '')) !== '') {
+            $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
+        }
 
         if (! $user) {
             throw new BusinessException('账号或验证码错误', 40100, 422);
@@ -301,32 +320,41 @@ class AuthService
             $phone = $account;
         }
 
-        $this->ensureUniqueClientEmail($email);
-        $this->ensureUniqueClientPhone($phone);
+        $gmailLock = null;
+        if ($email !== null && $email !== '') {
+            $gmailLock = $this->emailPolicy()->assertNewEmailAllowed($email, $ip, null, acquireLock: true);
+        }
 
-        $storablePhone = $phone !== null && $phone !== '' ? $phone : null;
+        try {
+            $this->ensureUniqueClientEmail($email);
+            $this->ensureUniqueClientPhone($phone);
 
-        $user = DB::transaction(function () use ($data, $ip, $email, $storablePhone) {
-            $nickname = TextSanitizer::clean((string) ($data['nickname'] ?? ''));
-            $normalizedNickname = $nickname !== '' ? $nickname : '';
+            $storablePhone = $phone !== null && $phone !== '' ? $phone : null;
 
-            $user = User::create([
-                'email' => $email,
-                'password' => $data['password'],
-                'phone' => $storablePhone,
-                'nickname' => $normalizedNickname,
-                'login_email_alert' => $email !== null ? 1 : 0,
-                'last_login_at' => now(),
-                'last_login_ip' => $ip,
-            ]);
+            $user = DB::transaction(function () use ($data, $ip, $email, $storablePhone) {
+                $nickname = TextSanitizer::clean((string) ($data['nickname'] ?? ''));
+                $normalizedNickname = $nickname !== '' ? $nickname : '';
 
-            $this->referralService->ensureReferralCode($user);
-            $this->referralService->bindReferrer($user, $data['referral_code'] ?? null, [
-                'ip' => $ip,
-            ]);
+                $user = User::create([
+                    'email' => $email,
+                    'password' => $data['password'],
+                    'phone' => $storablePhone,
+                    'nickname' => $normalizedNickname,
+                    'login_email_alert' => $email !== null ? 1 : 0,
+                    'last_login_at' => now(),
+                    'last_login_ip' => $ip,
+                ]);
 
-            return $user->fresh() ?? $user;
-        });
+                $this->referralService->ensureReferralCode($user);
+                $this->referralService->bindReferrer($user, $data['referral_code'] ?? null, [
+                    'ip' => $ip,
+                ]);
+
+                return $user->fresh() ?? $user;
+            });
+        } finally {
+            $gmailLock?->release();
+        }
 
         if ($user->referrer_user_id) {
             $this->operationLogService->write(
@@ -464,6 +492,10 @@ class AuthService
      */
     public function resetClientPassword(User $user, string $password): void
     {
+        if (trim((string) ($user->email ?? '')) !== '') {
+            $this->emailPolicy()->assertNotBanned((string) $user->email);
+        }
+
         DB::transaction(function () use ($user, $password): void {
             $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
 
@@ -634,47 +666,57 @@ class AuthService
     public function updateClientEmail(User $user, string $email, array $context = []): User
     {
         $normalizedEmail = AccountIdentifier::normalizeEmail($email);
+        $gmailLock = $this->emailPolicy()->assertNewEmailAllowed(
+            $normalizedEmail,
+            $this->resolveContextIpAddress($context),
+            (int) $user->id,
+            acquireLock: true
+        );
 
-        return DB::transaction(function () use ($user, $normalizedEmail, $context) {
-            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
-            $this->ensureUniqueClientEmail($normalizedEmail, (int) $lockedUser->id);
-            $oldEmail = trim((string) ($lockedUser->email ?? ''));
-            $displayName = (string) $lockedUser->display_name;
-            $emailChangeAlertEnabled = (bool) ($lockedUser->email_change_alert ?? true);
-            $loginNotifyEnabled = (bool) (($lockedUser->login_notify ?? null) ?? $lockedUser->login_email_alert);
+        try {
+            return DB::transaction(function () use ($user, $normalizedEmail, $context) {
+                $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+                $this->ensureUniqueClientEmail($normalizedEmail, (int) $lockedUser->id);
+                $oldEmail = trim((string) ($lockedUser->email ?? ''));
+                $displayName = (string) $lockedUser->display_name;
+                $emailChangeAlertEnabled = (bool) ($lockedUser->email_change_alert ?? true);
+                $loginNotifyEnabled = (bool) (($lockedUser->login_notify ?? null) ?? $lockedUser->login_email_alert);
 
-            $lockedUser->update([
-                'email' => $normalizedEmail,
-                'login_email_alert' => $loginNotifyEnabled && $normalizedEmail !== '' ? 1 : 0,
-            ]);
-
-            $this->operationLogService->write(
-                userId: (int) $lockedUser->id,
-                userType: 'client',
-                action: 'security.email.update',
-                module: 'auth',
-                targetId: (int) $lockedUser->id,
-                detail: $this->buildClientAuthLogDetail([
+                $lockedUser->update([
                     'email' => $normalizedEmail,
-                ], $context),
-                ipAddress: $this->resolveContextIpAddress($context),
-            );
+                    'login_email_alert' => $loginNotifyEnabled && $normalizedEmail !== '' ? 1 : 0,
+                ]);
 
-            $freshUser = $this->refreshClientUser($lockedUser);
-
-            if ($emailChangeAlertEnabled) {
-                $this->dispatchEmailChangedAlert(
-                    oldEmail: $oldEmail,
-                    newEmail: $normalizedEmail,
-                    displayName: $displayName,
-                    changedAt: now()->format('Y-m-d H:i:s'),
-                    ip: (string) ($context['ip_address'] ?? ''),
-                    userAgent: $context['user_agent'] ?? null,
+                $this->operationLogService->write(
+                    userId: (int) $lockedUser->id,
+                    userType: 'client',
+                    action: 'security.email.update',
+                    module: 'auth',
+                    targetId: (int) $lockedUser->id,
+                    detail: $this->buildClientAuthLogDetail([
+                        'email' => $normalizedEmail,
+                    ], $context),
+                    ipAddress: $this->resolveContextIpAddress($context),
                 );
-            }
 
-            return $freshUser;
-        });
+                $freshUser = $this->refreshClientUser($lockedUser);
+
+                if ($emailChangeAlertEnabled) {
+                    $this->dispatchEmailChangedAlert(
+                        oldEmail: $oldEmail,
+                        newEmail: $normalizedEmail,
+                        displayName: $displayName,
+                        changedAt: now()->format('Y-m-d H:i:s'),
+                        ip: (string) ($context['ip_address'] ?? ''),
+                        userAgent: $context['user_agent'] ?? null,
+                    );
+                }
+
+                return $freshUser;
+            });
+        } finally {
+            $gmailLock?->release();
+        }
     }
 
     public function updateClientPassword(User $user, string $oldPassword, string $newPassword, array $context = []): void
@@ -1392,9 +1434,18 @@ class AuthService
             throw new BusinessException('该客户账号已被禁用，无法代登录', 40300, 403);
         }
 
+        if (trim((string) ($user->email ?? '')) !== '' && $this->emailPolicy()->isBanned((string) $user->email)) {
+            throw new BusinessException('该客户邮箱已被永久封禁，无法代登录', EmailPolicyService::BANNED_ERROR_CODE, 403);
+        }
+
         if (method_exists($user, 'trashed') && $user->trashed()) {
             throw new BusinessException('该客户账号不可用，无法代登录', 40300, 403);
         }
+    }
+
+    private function emailPolicy(): EmailPolicyService
+    {
+        return $this->emailPolicyService ?? app(EmailPolicyService::class);
     }
 
     private function refreshClientUser(User $user): User

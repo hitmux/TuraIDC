@@ -63,9 +63,24 @@
   --td-font-gray-3: rgba(0, 0, 0, 0.4);
   --td-font-gray-4: rgba(0, 0, 0, 0.25);
   --td-brand-color: var(--td-brand-color-6);
-  --td-warning-color: var(--td-warning-color-6);
-  --td-error-color: var(--td-error-color-6);
-  --td-success-color: var(--td-success-color-6);
+  /* 状态色不再取色阶第 6 档（#0abf5b / #ff7200 / #e54545）：它们在浅色标签底和白底上
+     对比度只有 2.1~4.0，「已支付/正常/已开通/待支付」等关键状态文字不可读（axe color-contrast）。
+     改用审计复核过的达标色：success #1f7a4d（浅底 4.54 / 白底 5.32）、
+     warning #a94f00（浅底 4.67 / 白底 5.52）、error #c62828（浅底 4.51 / 白底 5.62）。 */
+  --td-warning-color: #a94f00;
+  --td-error-color: #c62828;
+  --td-success-color: #1f7a4d;
+  /* 实底配色（按钮/选中菜单项等「白字压主色底」的位置）与文字配色分离：
+     浅色模式两者同值，深色模式下文字色偏亮、实底色偏深（见 dark 段注释）。
+     深色模式的实底品牌色由 utils/color.ts 生成 colorMap 时按白字 ≥4.5 挑档并覆盖。 */
+  --td-brand-color-surface: var(--td-brand-color);
+  --td-warning-color-surface: var(--td-warning-color);
+  --td-error-color-surface: var(--td-error-color);
+  --td-success-color-surface: var(--td-success-color);
+  /* 品牌文字/链接色跟随 --td-brand-color：原先固定取 -6 档 #006eff（白底 4.49，差 0.01 不达标），
+     且运行时品牌色阶由 generateColorMap 动态生成，固定档位会与实际品牌色脱节。 */
+  --td-text-color-brand: var(--td-brand-color);
+  --td-text-color-link: var(--td-brand-color);
   --td-brand-color-hover: var(--td-brand-color-5);
   --td-brand-color-focus: var(--td-brand-color-2);
   --td-brand-color-active: var(--td-brand-color-7);
@@ -189,9 +204,18 @@
   --td-font-white-3: rgba(255, 255, 255, 0.35);
   --td-font-white-4: rgba(255, 255, 255, 0.22);
   --td-brand-color: var(--td-brand-color-5);
+  /* 深色模式同样要把「文字色」和「实底填充色」拆开，否则二者互相拖累：
+     - 文字色要够亮才能在深底和「半透明状态色浅底」上读得清；
+     - 实底填充色要够深才能承载白字。
+     实测（白字对比度 / 标签文字叠 24% 同色底）：success -6 #34ad6c 2.86/4.21 ✗、
+     error -6 #c65c5d 4.13/3.27 ✗。故文字色取 -7 / -8 档，实底取 -3 / -4 档。 */
   --td-warning-color: var(--td-warning-color-5);
-  --td-error-color: var(--td-error-color-6);
-  --td-success-color: var(--td-success-color-6);
+  --td-error-color: var(--td-error-color-8);
+  --td-success-color: var(--td-success-color-7);
+  --td-brand-color-surface: var(--td-brand-color-4);
+  --td-warning-color-surface: var(--td-warning-color-2);
+  --td-error-color-surface: var(--td-error-color-4);
+  --td-success-color-surface: var(--td-success-color-3);
   --td-bg-color-page: var(--td-gray-color-14);
   --td-bg-color-container: var(--td-gray-color-13);
   --td-bg-color-container-hover: var(--td-gray-color-12);
@@ -329,6 +353,25 @@
   padding: var(--td-comp-paddingTB-m) var(--td-comp-paddingLR-m);
 }
 
+/* TDesign 把一批「可读的次要信息」也画成 placeholder 色（rgba(0,0,0,.4)，白底 2.85:1），
+   这些位置承载的是正文而不是占位符，按 axe color-contrast 改用 secondary 色（白底 5.74:1、
+   浅灰底 4.76~5.22:1 仍达标）。--td-text-color-placeholder 本身保持不动，placeholder 语义不变。 */
+#app .t-descriptions__body .t-descriptions__label,
+#app .t-empty__description,
+#app .t-table__empty,
+#app .t-textarea__limit,
+#app .t-upload__add-text,
+#app .t-breadcrumb__item:not(.t-is-current, :last-child) {
+  color: var(--td-text-color-secondary);
+}
+
+/* 未选中的 switch 轨道是浅灰（#cfd5de），TDesign 固定用白字画轨内标签，
+   实测 1.47:1 完全读不出「普通 / 不推荐」这类状态词。选中态是品牌底白字（5.19:1）不动，
+   只把未选中态的标签改成正文色（黑 90% 叠浅灰底 11.6:1）。 */
+#app .t-switch:not(.t-is-checked) .t-switch__content {
+  color: var(--td-text-color-primary);
+}
+
 #app .t-button {
   min-width: 72px;
   font-weight: 500;
@@ -389,8 +432,54 @@
 }
 
 #app .t-button--theme-primary.t-button--variant-base {
-  background: var(--td-brand-color);
-  border-color: var(--td-brand-color);
+  background: var(--td-brand-color-surface);
+  border-color: var(--td-brand-color-surface);
+}
+
+/* 深色模式实底状态按钮：文字色被提亮后不再适合当底，这里统一改用实底档 */
+#app .t-button--theme-danger.t-button--variant-base {
+  background: var(--td-error-color-surface);
+  border-color: var(--td-error-color-surface);
+}
+
+#app .t-button--theme-warning.t-button--variant-base {
+  background: var(--td-warning-color-surface);
+  border-color: var(--td-warning-color-surface);
+}
+
+#app .t-button--theme-success.t-button--variant-base {
+  background: var(--td-success-color-surface);
+  border-color: var(--td-success-color-surface);
+}
+
+/* TDesign 把表格滚动容器做成 tabindex="0" 的可聚焦 div，但没有任何焦点指示（:focus-visible 命中、
+   outline 仍为 none），键盘用户移进去看不出焦点在哪。给可滚动容器补外环。 */
+#app .t-table:focus-visible,
+#app .t-menu--scroll:focus-visible,
+#app .t-table__content:focus-visible {
+  outline: 2px solid var(--td-brand-color);
+  outline-offset: -2px;
+}
+
+/* 关闭状态的抽屉/抽屉容器仍是 tabindex="0" 且 display 可见（只是被 transform 移出屏外），
+   结果是：① 页面加载后焦点被「看不见的抽屉」抢走，首屏第一次 Tab 落回 body 白按一次；
+   ② Esc 关闭抽屉后焦点停在已关闭抽屉里，下一次 Tab 从页头重开。
+   关闭态置 visibility:hidden 让浏览器把它移出焦点顺序；延迟 240ms 与 TDesign 关闭动画对齐。 */
+#app .t-drawer:not(.t-drawer--open) {
+  visibility: hidden;
+  transition: visibility 0s linear 0.24s;
+}
+
+#app .t-drawer.t-drawer--open {
+  visibility: visible;
+  transition: visibility 0s;
+}
+
+/* 深色模式告警条：底色是饱和状态色（-2 档，如 warning #8c581e），描述文字却是 55% 白，
+   实测只有 2.98:1（「此工单已关闭，不能继续回复。」读不清）。统一提到 90% 白（6.1:1）。
+   浅色模式是浅底深字，不受此规则影响。 */
+:root[theme-mode="dark"] #app .t-alert .t-alert__description {
+  color: rgba(255, 255, 255, 0.9);
 }
 
 #app .t-button--variant-text {
@@ -533,7 +622,7 @@
 
 #app .t-default-menu .t-menu__item.t-is-active:not(.t-is-opened) {
   position: relative;
-  background: var(--td-brand-color);
+  background: var(--td-brand-color-surface);
   color: var(--td-text-color-anti);
 }
 

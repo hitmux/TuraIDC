@@ -17,6 +17,11 @@
             :loading="loading"
             :empty="!currentArticle"
             :description="config.emptyText"
+            :error="!!listError"
+            :error-text="$t('common.loadFailed')"
+            :error-detail="listError"
+            :retry-text="$t('common.retry')"
+            @retry="reload"
           >
             <article id="article-top" class="reader-article">
               <header class="reader-header">
@@ -85,6 +90,8 @@ const props = defineProps<{
 const {
   config,
   loading,
+  listError,
+  reload,
   categories,
   currentArticle,
   currentCategoryId,
@@ -274,7 +281,7 @@ const {
   }
 }
 
-@media (width <= 48rem) {
+@media (width < 48rem) {
   .content-detail-page {
     padding: var(--td-comp-paddingTB-m) var(--td-comp-paddingLR-s);
   }

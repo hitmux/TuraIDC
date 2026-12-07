@@ -284,7 +284,8 @@ class ClientInvoicePaymentWorkflowService
         $payableAmount = (string) ($detail['payable_amount'] ?? number_format($this->payableAmount($invoice), 2, '.', ''));
         $paymentSecurity = $this->checkoutSecurity->issueInvoicePaymentSession($invoice, (int) $invoice->user_id);
         $sessionToken = (string) ($paymentSecurity['session_token'] ?? '');
-        $canCancel = in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true);
+        $canCancel = ! $invoice->requiresPaymentReconciliation()
+            && in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true);
 
         $configSnapshot = VersionedJson::withoutMeta(is_array($invoice->config_snapshot) ? $invoice->config_snapshot : []) ?? [];
         $configPricingSnapshot = is_array($invoice->config_pricing_snapshot) && $invoice->config_pricing_snapshot !== []

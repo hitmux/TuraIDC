@@ -213,6 +213,46 @@ class ServiceLifecycleAutomationServiceTest extends TestCase
         $this->assertSame(ServiceStatus::ACTIVE, (int) $service->status);
     }
 
+    public function test_migrated_services_pending_review_do_not_suspend_notify_or_terminate(): void
+    {
+        $held = ['legacy' => ['lifecycle_review_pending' => true]];
+        $active = Service::query()->create([
+            'name' => '待核实已开通服务',
+            'status' => ServiceStatus::ACTIVE,
+            'expires_at' => now()->subDays(4),
+            'provision_data' => $held,
+        ]);
+        $suspended = Service::query()->create([
+            'name' => '待核实已暂停服务',
+            'status' => ServiceStatus::SUSPENDED,
+            'expires_at' => now()->subDays(4),
+            'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
+            'provision_data' => $held,
+        ]);
+        $notification = $this->createMock(NotificationService::class);
+        $notification->expects($this->never())->method('sendTemplateEmail');
+
+        $automationService = new ServiceLifecycleAutomationService(
+            $this->fakeSettingService([
+                'expire_suspend_enabled' => true,
+                'expire_suspend_after_days' => 0,
+                'expire_suspend_notify_enabled' => true,
+                'expire_terminate_enabled' => true,
+                'expire_terminate_after_days' => 1,
+            ]),
+            $notification,
+            $this->createMock(UserNotificationService::class),
+        );
+
+        $this->assertSame(['suspended' => 0, 'suspend_notified' => 0, 'cancelled' => 0], $automationService->handle());
+        $this->assertSame(ServiceStatus::ACTIVE, (int) $active->fresh()->status);
+        $this->assertSame(ServiceStatus::SUSPENDED, (int) $suspended->fresh()->status);
+
+        $active->forceFill(['provision_data' => ['legacy' => ['lifecycle_review_pending' => false]]])->save();
+        $this->assertSame(['suspended' => 1, 'suspend_notified' => 0, 'cancelled' => 0], $automationService->handle());
+        $this->assertSame(ServiceStatus::SUSPENDED, (int) $active->fresh()->status);
+    }
+
     private function fakeSettingService(array $config): SettingService
     {
         return new class($config) extends SettingService

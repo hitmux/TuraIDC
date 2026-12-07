@@ -21,7 +21,8 @@
   padding: 22px 20px 32px;
 
   @media (max-width: 900px) {
-    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    /* 768 平板下 auto-fill 会塞进 3 列、每列 ~230px，字段行挤到贴边；固定两列 */
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 14px;
     padding: 18px 14px 24px;
   }
@@ -40,28 +41,21 @@
   max-width: 380px;
   background: $bg-color-card;
   border: 1px solid $divider-color;
-  border-radius: 10px;
+  /* 卡片圆角只允许 $base-border-radius 一档（design.md：禁止同一页面混用多套圆角） */
+  border-radius: $base-border-radius;
   overflow: hidden;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-  /* 轻微上浮 + 描边加深：和站内卡片的轻量观感一致，不做大幅位移 */
-  transition:
-    transform 0.18s ease,
-    box-shadow 0.18s ease,
-    border-color 0.18s ease;
 
+  /*
+   * hover 位移与阴影由 global.scss 的官网卡片 hover 白名单统一供给
+   * （.home-page / .shop-wrap 两处同值 -4px + 重阴影）。
+   * 本文件此前自带的 -3px 上浮与 scoped 属性选择器同权重且后加载，
+   * 会压过白名单导致两页两种手感——因此这里只保留描边变色，不再自设
+   * transform / box-shadow / transition，避免双属主漂移。
+   */
   @media (hover: hover) {
     &:hover {
-      transform: translateY(-3px);
       border-color: rgba($color-primary, 0.3);
-      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    transition: none;
-
-    &:hover {
-      transform: none;
     }
   }
 }
@@ -69,7 +63,7 @@
 .product-card--sold-out {
   background: #fcfdff;
 
-  // 售罄卡片保持静态，避免误以为可点
+  // 售罄卡片保持静态，避免误以为可点：同时压制白名单的 hover 位移与阴影
   &:hover {
     transform: none;
     border-color: $divider-color;
@@ -81,7 +75,9 @@
   }
 
   .product-card-desc {
-    opacity: 0.62;
+    /* 原 opacity 0.62 会把 secondary 文字压到 #98a2b2 级（2.48 不达标）；
+       售罄弱化靠卡片边框与灰化名称表达，文字保持全不透明（axe serious） */
+    opacity: 1;
   }
 
   .product-card-price {
@@ -148,17 +144,21 @@
   white-space: nowrap;
 
   &--danger {
-    color: $color-danger;
+    /* $color-danger #f04438 在 danger-soft 底上 3.41（axe serious），
+       徽标文字改用深一档的 #c2342a（5.0），danger 语义色本身不动 */
+    color: #c2342a;
     background: $color-danger-soft;
   }
 
   &--warn {
-    color: #b45309;
+    /* #b45309 在 warn-soft 混合底上 4.39 不足，加深达标 */
+    color: #92400e;
     background: rgba(245, 158, 11, 0.14);
   }
 
   &--ok {
-    color: #15803d;
+    /* #15803d 在 ok-soft 混合底上 4.50 踩线，加深留余量 */
+    color: #166534;
     background: rgba(34, 197, 94, 0.12);
   }
 }
@@ -330,29 +330,29 @@
     box-shadow $motion-fast ease,
     transform $motion-fast ease;
 
-  &:hover:not(.is-disabled) {
+  &:hover {
     box-shadow: 0 4px 12px rgba($color-primary, 0.28);
     transform: translateY(-1px);
   }
 }
 
 /*
- * 售罄卡片的「立即选购」必须明确不可点：Element Plus 的 primary 禁用态只是浅蓝
- * （#a0cfff 一类），在一排蓝色主按钮里看着仍像能点。这里压成中性灰、去掉主按钮的
- * 阴影与位移，并把指针改成 not-allowed。
+ * 走查 #12：售罄卡底部不再是灰禁用的「立即选购」按钮，而是明确的「已售罄」标签。
+ * 色彩与顶部库存徽标 --danger 同源（$color-danger-soft 底 + $color-danger 字），
+ * 尺寸与 32px 主按钮等高，footer 右侧不留空。
  */
-// Element Plus 的 .el-button--primary 用了 background-color: ... !important，
-// 普通特异度盖不过它（实测禁用态仍是主色蓝），这里必须同样 !important。
-.product-card--sold-out .product-card-buy.is-disabled,
-.product-card--sold-out .product-card-buy.is-disabled:hover,
-.product-card-buy:disabled,
-.product-card-buy:disabled:hover {
-  background: $divider-color !important;
-  border-color: $divider-color !important;
-  color: $text-color-placeholder !important;
-  box-shadow: none !important;
-  cursor: not-allowed;
-  transform: none;
+.product-card-soldout {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 6px;
+  /* 与 --danger 徽标同口径：#f04438 在 danger-soft 上 3.41 不达标，改 #c2342a */
+  color: #c2342a;
+  background: $color-danger-soft;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 32px;
+  white-space: nowrap;
 }
 
 .product-card-empty {

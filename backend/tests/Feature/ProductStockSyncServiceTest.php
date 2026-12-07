@@ -116,6 +116,42 @@ class ProductStockSyncServiceTest extends TestCase
         $this->assertSame(0, $snapshot['stock_reservation_deficit']);
     }
 
+    public function test_scheduled_stock_retry_requests_and_publishes_only_failed_product(): void
+    {
+        $catalog = new RecordingStockCatalog([1001 => 9, 1002 => null]);
+        $registry = new ProviderRegistry([new FakeStockCatalogDriver($catalog)]);
+        app()->instance(ProviderRegistry::class, $registry);
+        $service = new ProductSyncService(new ProviderResolver($registry));
+        $known = $this->bindZjmfProduct(1001, 1);
+        $failed = $this->bindZjmfProduct(1002, 3);
+
+        $first = $service->syncUpstreamProductStocks(ProviderKey::ZJMF_FINANCE_API, pacingMs: 0, requireKnownStocks: true);
+        $this->assertSame(1, $first['synced_products']);
+        $this->assertSame(1, $first['failed_products']);
+        $this->assertSame([$failed], array_keys($first['failures']));
+        $this->assertSame(1002, $first['failures'][$failed]['upstream_product_id']);
+        $this->assertSame(9, Product::query()->findOrFail($known)->stock);
+        $this->assertSame(3, Product::query()->findOrFail($failed)->stock);
+
+        $retry = new RecordingStockCatalog([1001 => 99, 1002 => 0]);
+        $registry = new ProviderRegistry([new FakeStockCatalogDriver($retry)]);
+        app()->instance(ProviderRegistry::class, $registry);
+        $service = new ProductSyncService(new ProviderResolver($registry));
+
+        $result = $service->syncUpstreamProductStocks(
+            ProviderKey::ZJMF_FINANCE_API,
+            pacingMs: 0,
+            onlyProductIds: array_keys($first['failures']),
+            requireKnownStocks: true,
+        );
+
+        $this->assertSame(1, $result['synced_products']);
+        $this->assertSame(0, $result['failed_products']);
+        $this->assertSame([[1002]], $retry->requestedProductIds);
+        $this->assertSame(9, Product::query()->findOrFail($known)->stock);
+        $this->assertSame(0, Product::query()->findOrFail($failed)->stock);
+    }
+
     public function test_kanghostx_template_keeps_locally_managed_stock(): void
     {
         app(PluginFileLoader::class)->ensureLoaded(app(PluginScanner::class)->requireManifest('upstream', 'kanghostx'));
@@ -247,6 +283,7 @@ class ProductStockSyncServiceTest extends TestCase
     private function createTables(): void
     {
         Schema::connection('sqlite')->create('orders', function (Blueprint $table): void {
+            $table->json('config_snapshot')->nullable();
             $table->id();
             $table->unsignedBigInteger('product_id');
             $table->unsignedBigInteger('service_id')->nullable();

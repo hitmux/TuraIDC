@@ -500,7 +500,7 @@ class ProductSiteService
     {
         $hierarchyFields = ProductGroupHierarchyFields::fromProduct($product);
         $productType = (string) ($hierarchyFields['service_type_code'] ?? $product->product_type);
-        $pricing = (array) ($product->pricing ?? []);
+        $pricing = $this->formatPricingMap((array) ($product->pricing ?? []));
         $primaryCycle = '';
         $primaryPrice = '0.00';
         $displayNamePayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product, [
@@ -836,6 +836,8 @@ class ProductSiteService
     private function formatPricingMap(array $pricing): array
     {
         return collect($pricing)
+            // 历史目录的负价格表示源站未开放此周期，不能呈现为可购买选项。
+            ->filter(fn ($amount) => (float) $amount >= 0)
             ->mapWithKeys(fn ($amount, $cycle) => [(string) $cycle => $this->formatAmount((float) $amount)])
             ->all();
     }

@@ -233,7 +233,7 @@ class ScheduleTaskExecutionCoverageTest extends TestCase
             'domain' => 'upstream',
             'slug' => 'zjmf_finance',
             'plugin_key' => ProviderKey::ZJMF_FINANCE_API,
-            'name' => 'ZJMF 财务接口',
+            'name' => '智简魔方财务接口',
             'version' => '1.0.0',
             'entry_class' => ZjmfFinancePlugin::class,
             'status' => 1,
@@ -255,7 +255,7 @@ class ScheduleTaskExecutionCoverageTest extends TestCase
         $task = $tasks->firstWhere('key', ZjmfScheduledAuthRefreshTask::KEY);
 
         $this->assertIsArray($task);
-        $this->assertSame('ZJMF 财务认证刷新', $task['title'] ?? null);
+        $this->assertSame('智简魔方财务认证刷新', $task['title'] ?? null);
         $this->assertSame('third_party', $task['source_type'] ?? null);
         $this->assertSame('第三方任务', $task['source_label'] ?? null);
 
@@ -278,7 +278,7 @@ class ScheduleTaskExecutionCoverageTest extends TestCase
             'domain' => 'upstream',
             'slug' => 'zjmf_finance',
             'plugin_key' => ProviderKey::ZJMF_FINANCE_API,
-            'name' => 'ZJMF 财务接口',
+            'name' => '智简魔方财务接口',
             'version' => '1.0.0',
             'entry_class' => ZjmfFinancePlugin::class,
             'status' => 1,
@@ -297,7 +297,7 @@ class ScheduleTaskExecutionCoverageTest extends TestCase
         ]);
 
         $productCatalogService = $this->createMock(ProductCatalogService::class);
-        $productCatalogService->expects($this->once())
+        $productCatalogService->expects($this->exactly(2))
             ->method('syncUpstreamProductStocks')
             ->with(ProviderKey::ZJMF_FINANCE_API)
             ->willReturn([
@@ -325,11 +325,12 @@ class ScheduleTaskExecutionCoverageTest extends TestCase
         $task = $tasks->firstWhere('key', ZjmfInventoryAndServiceSyncTask::KEY);
 
         $this->assertIsArray($task);
-        $this->assertSame('ZJMF 财务库存与服务同步', $task['title'] ?? null);
+        $this->assertSame('智简魔方财务库存与服务同步', $task['title'] ?? null);
         $this->assertSame('third_party', $task['source_type'] ?? null);
         $this->assertSame('第三方任务', $task['source_label'] ?? null);
 
         RunHeartbeatTaskJob::dispatchSync(ZjmfInventoryAndServiceSyncTask::KEY, null, null, 1, 'manual_trigger');
+        RunHeartbeatTaskJob::dispatchSync(ZjmfInventoryAndServiceSyncTask::KEY, null, null, null, 'stock_cache_stale');
     }
 
     public function test_sync_processing_order_status_command_is_a_compatibility_no_op(): void

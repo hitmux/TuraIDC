@@ -36,7 +36,7 @@
 }
 
 .card-headline small {
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: var(--td-font-size-size-1, 12px);
 }
 
@@ -72,7 +72,7 @@
   display: flex;
   gap: var(--td-comp-margin-s);
   margin-bottom: var(--td-comp-margin-xs);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: var(--td-font-size-size-1, 12px);
 }
 
@@ -101,8 +101,74 @@
   border-top-left-radius: var(--td-radius-small);
 }
 
+/*
+ * 富文本正文：历史消息里被整段 HTML 转义过的回调内容，解码净化后在这里渲染。
+ * 气泡本身是 pre-wrap（给纯文本换行用），富文本必须回到 normal，
+ * 否则标签之间的源码换行与缩进会直接显示成排版。
+ */
+.message-content--rich {
+  white-space: normal;
+
+  p,
+  div,
+  ul,
+  ol,
+  table,
+  pre,
+  blockquote {
+    margin: 0 0 var(--td-comp-margin-s);
+  }
+
+  > :last-child {
+    margin-bottom: 0;
+  }
+
+  ul,
+  ol {
+    padding-left: var(--td-comp-paddingLR-l);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    margin: 0 0 var(--td-comp-margin-s);
+    font-size: var(--td-font-size-body-large);
+    font-weight: 600;
+  }
+
+  img {
+    max-width: 100%;
+    height: auto;
+  }
+
+  table {
+    max-width: 100%;
+    border-collapse: collapse;
+  }
+
+  th,
+  td {
+    padding: var(--td-comp-paddingTB-xs) var(--td-comp-paddingLR-s);
+    border: 1px solid var(--td-component-border);
+  }
+
+  a {
+    color: var(--td-brand-color);
+  }
+
+  pre {
+    overflow-x: auto;
+    padding: var(--td-comp-paddingTB-s) var(--td-comp-paddingLR-s);
+    border-radius: var(--td-radius-default);
+    background: rgb(0 0 0 / 4%);
+  }
+}
+
 .recalled-text {
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-style: italic;
 }
 
@@ -160,7 +226,7 @@
   border-radius: var(--td-radius-medium);
   padding: 0;
   background: var(--td-bg-color-secondarycontainer);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   cursor: pointer;
 }
 
@@ -278,7 +344,7 @@
 
 .delivery-log-meta time {
   margin-left: auto;
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
 }
 
 .delivery-log-item strong {
@@ -288,7 +354,7 @@
 }
 
 .delivery-log-item small {
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
 }
 
 .assign-box {
@@ -326,7 +392,7 @@
 }
 
 .service-grid span {
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: var(--td-font-size-size-1, 12px);
 }
 
@@ -370,7 +436,7 @@
 
 .service-spec span {
   flex: 0 0 auto;
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: var(--td-font-size-size-1, 12px);
 }
 

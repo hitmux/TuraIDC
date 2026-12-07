@@ -1,6 +1,6 @@
 ---
 source: develop/pitfalls.md
-sourceHash: ed69f1a93de2409a27da4c46cf35dcb5451d014eed2c34dc2eea52b9c4cdc5e1
+sourceHash: 3dffe531342a26a968d527814b32c996f91b9e875a75726afa14330d9e03a059
 generated: zh-tw
 ---
 
@@ -174,12 +174,12 @@ if (preg_match_all('/>([^<>{}]*中文[^<>{}]*)</u', $tpl, $m) === 1) {
 
 把上述兩處修好之後，同一道守衛又暴露三個新問題，命中數一路從 `0 → 171 → 12 → 1005 → 482`：
 
-| 做法 | 結果 | 問題 |
-| --- | --- | --- |
-| 每份 `.vue` 只取**第一個** `<template>` 段 | 171 | 3000+ 行的 SFC 從第二段起全在盲區 |
-| **逐段收集但只返回標籤之間的內容** | 12 | 錯得最隱蔽：純文本判據是 `>文本<`，去掉外層標籤後 `<template #title>等级列表</template>` 只剩「等級列表」，前後沒有 `>` `<`，永遠匹配不上 |
-| 「每遇到一個閉標籤就記一段」 | 1005（虛高） | 巢狀時內外層重複計數 |
-| **棧式取根 `<template>` 塊（含標籤）** | 482 | 正確口徑 |
+| 做法                                       | 結果         | 問題                                                                                                                                      |
+| ------------------------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 每份 `.vue` 只取**第一個** `<template>` 段 | 171          | 3000+ 行的 SFC 從第二段起全在盲區                                                                                                         |
+| **逐段收集但只返回標籤之間的內容**         | 12           | 錯得最隱蔽：純文本判據是 `>文本<`，去掉外層標籤後 `<template #title>等级列表</template>` 只剩「等級列表」，前後沒有 `>` `<`，永遠匹配不上 |
+| 「每遇到一個閉標籤就記一段」               | 1005（虛高） | 巢狀時內外層重複計數                                                                                                                      |
+| **棧式取根 `<template>` 塊（含標籤）**     | 482          | 正確口徑                                                                                                                                  |
 
 要點：
 
@@ -270,8 +270,8 @@ SyntaxError: Message compilation error: Invalid linked format
 
 ```js
 // 扫所有语言 JSON，找出仍然裸用 @ 的值
-for (const [k, v] of flatten(JSON.parse(readFileSync(file, 'utf8')))) {
-  if (/@(?![.:])/.test(v.replace(/\{'@'\}/g, ''))) console.log(k, v);
+for (const [k, v] of flatten(JSON.parse(readFileSync(file, "utf8")))) {
+  if (/@(?![.:])/.test(v.replace(/\{'@'\}/g, ""))) console.log(k, v);
 }
 ```
 
@@ -374,6 +374,7 @@ error TS2307: Cannot find module '@demo-fixtures/admin.json' or its correspondin
 以後新增任何跨目錄別名（`@xxx` 指向 `../xxx`），先把該目錄補進 frontends Dockerfile 的 COPY。
 
 ## 四、提交
+
 ### 4.1 必須 `--no-verify`
 
 根 `package.json` 的 lint-staged 有 `*.{css,scss,json,md}` → `prettier --write`，
@@ -395,3 +396,77 @@ git commit --no-verify -F $p
 遠端可能已有他人提交，直接 push 會被拒。先 `git pull --rebase origin main`，
 衝突時手工處理——**不要**用 `git checkout origin/main -- <file>` 去「取單個檔案」，
 那會讓本地 HEAD 長期落後於遠端，見部署文件裡的說明。
+
+### 4.4 commitlint 的 type 白名單裡沒有 Test
+
+`Test:` 會被 `type-enum` 直接拒絕，允許的型別是
+Feat / Fix / Refactor / Chore / Docs / Build / Ci / Style / Perf / Revert。
+測試相關的提交用 `Chore:` 或 `Ci:`。主題（冒號後）必須以中文起頭，
+`Chore: CI …` 這種英文縮寫在句首也會被 subject 規則攔下。
+
+### 4.5 lint-staged 失敗會 revert 整個暫存區
+
+pre-commit 裡任一任務失敗時，lint-staged 會把工作區恢復到「暫存之前」的狀態
+（日誌裡有 `Backing up original state… / Reverting to original state`）。
+失敗那次 `git add` 的內容會丟——尤其是 `node backend/scripts/i18n/docs-i18n.mjs trad …`
+這類生成物，得重跑生成指令碼才能找回。看到 revert 日誌先修 lint 再重新 add，
+不要以為「改好的檔案還在」。
+
+### 4.6 攢批提交再 push，別讓 CI 重複跑
+
+`concurrency: cancel-in-progress` 只對同一分支的「新 push」生效：逐筆 push 每筆都觸發
+一輪 CI（前面的被取消，但 runner 時長照扣、日誌也亂）。把同一批改動攢成一次 push，
+CI 只跑最後一個提交；提交粒度也別太碎，一個主題一筆（一次走查修復、一次基礎設施調整）。
+
+### 4.7 CI 假紅的三種典型形態
+
+這三類在本倉庫都實際踩過，看到紅先對照，別急著改業務程式碼：
+
+1. **本地 1 秒過、CI 連續 3 次重試全紅**：4 核 runner 上多 worker 並行時，
+   preview 冷啟動與元件動畫搶時序（典型：抽屜「元素 15s 不出現」）。
+   處置：該端 workers 降到 1（牆鍾多 1~2 分鐘換穩定），個別斷言等待放寬到 30s。
+2. **Node 版本特性差異**：`navigator.language` 在較新 Node 才內建，
+   單測裡「以初始語言作基線」會在本地與 CI 得出不同基線（`'首页' !== 'Home'`）。
+   處置：斷言前顯式把語言切到固定值，不要依賴執行時初始態。
+3. **鎖檔案與 package.json 不同步**：新增依賴只提交了 `package.json`，
+   CI 的 `pnpm install --frozen-lockfile` 直接紅。處置：加依賴必須同時提交
+   `pnpm-lock.yaml`（`pnpm install --lockfile-only` 生成）。
+
+### 4.8 元件庫按需引入的迴歸面，比體積收益更貴
+
+admin 的 TDesign 從 `app.use(TDesign)` 全量改為 unplugin 按需（首屏 -220KB），
+e2e 在「優惠券活動」用例暴露布局錯版：頂部 `.operations-container` 蓋住頁面按鈕，
+點選被 header 攔截（`subtree intercepts pointer events`）。按需引入後某個元件樣式缺失，
+header 高度塌陷——這類錯版不是 e2e 能全部兜住的（只在這一頁暴露）。
+
+結論：**按需引入適合「元件面小、樣式覆蓋少」的應用**（console 已穩定）；
+元件面大的（admin 的表格/表單/樹/上傳）要麼逐頁截圖對比做視覺迴歸，要麼接受全量。
+P0 的兩項（語言包按需、圖示本地化）沒有這個問題——它們不動元件註冊與樣式，
+收益 -472KB 已落地。
+
+### 4.9 供應商整站重上架後，本地繫結會靜默失效
+
+MW（`cnmrnmb.online`）把所有商品刪了重上，上游商品 ID 全變。本地 `product_upstream_bindings`
+的 99 條繫結裡 86 條指向的舊 ID 在上游已不存在，但**沒有任何告警**——商品還在架上、
+使用者還能下單，直到開通時才失敗。
+
+處置經驗（這次的做法，可複用）：
+
+1. **先只讀取證**：拉上游全量目錄，與本地繫結按 ID 比對，算出「仍有效 / 已失效」；
+2. **不要按組名硬對**：本地分組是人工建的（`镇江铂金BGP`），上游按新結構重排（`MW|镇江铂金 ①区` / `②区`），
+   兩邊不是一一對應，必須先人工建立「本地組 → 上游組」對映表；
+3. **規格也要對**：從名稱裡抽 CPU/記憶體/頻寬做 1:1 匹配，對不上的分兩類——
+   「上游停售該系列」（→ 下架）和「上游改了商品粒度」（如 10 個單規格商品 ↔ 1 個多規格商品，
+   要重做商品結構，改 ID 解決不了）；
+4. **先備份再改**：繫結行 + 商品行的 JSON 快照 + 兩張 `CREATE TABLE AS SELECT` 快照表，
+   一條 SQL 就能回滾；
+5. **改完必須驗**：抽查「商品 → 新上游 ID → 狀態」，再逐條確認上游能查到該 ID。
+
+**價格不能想當然地「照上游同步」**：先做一次價差對比——這次 34 條裡有 16 條本地價
+低於上游標價（最多每單虧 91 元）。同步前必須讓業務方確認口徑（同價 / 加價率 / 下架）。
+
+**順帶發現的產品缺陷**：管理端「批次同步價格」對 ZJMF 類上游從來沒能成功——商品列表介面
+不返回價格，`batchSyncProducts()` 少了 `bulkConnectSupplierProducts()` 裡那步
+`hydrateSelectedPricing()`，於是每條都報「上游商品缺少可匯入價格」並整批跳過。
+已修（見 `ProductSyncService::batchSyncProducts()`）。這類「只在對接新供應商時才暴露」的
+路徑，平時沒有測試覆蓋，改完要拿真實上游跑一遍再宣稱可用。

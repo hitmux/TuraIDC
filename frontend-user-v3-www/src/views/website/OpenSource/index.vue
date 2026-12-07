@@ -33,9 +33,10 @@
         <article class="os-card os-path os-path--free">
           <span class="os-badge">{{ $t("openSource.agpl.title") }}</span>
           <p class="os-path__desc">{{ $t("openSource.agpl.desc") }}</p>
-          <h3 class="os-path__title">
+          <!-- h2：页面大纲里 h1 之后直接是本标题，h3 会跳级（axe heading-order） -->
+          <h2 class="os-path__title">
             {{ $t("openSource.agpl.rightsTitle") }}
-          </h3>
+          </h2>
           <ul class="os-list">
             <li>{{ $t("openSource.agpl.right1") }}</li>
             <li>{{ $t("openSource.agpl.right2") }}</li>
@@ -48,13 +49,13 @@
             $t("openSource.commercial.title")
           }}</span>
           <p class="os-path__desc">{{ $t("openSource.commercial.desc") }}</p>
-          <h3 class="os-path__title">
+          <h2 class="os-path__title">
             {{ $t("openSource.commercial.grantTitle") }}
-          </h3>
+          </h2>
           <ul class="os-list">
-            <li>{{ $t("openSource.commercial.priceDesc") }}</li>
-            <li>{{ $t("openSource.commercial.grantDesc") }}</li>
-            <li>{{ $t("openSource.commercial.excludeDesc") }}</li>
+            <li>{{ $t("openSource.commercial.priceTitle") }}</li>
+            <li>{{ $t("openSource.commercial.grantTitle") }}</li>
+            <li>{{ $t("openSource.commercial.excludeTitle") }}</li>
           </ul>
         </article>
       </div>
@@ -134,7 +135,8 @@
           <article class="os-card os-source-card">
             <h3>{{ $t("openSource.source.cloneTitle") }}</h3>
             <p>{{ $t("openSource.source.cloneDesc") }}</p>
-            <code class="os-code"
+            <!-- 可横向滚动区域必须可键盘聚焦（axe scrollable-region-focusable serious） -->
+            <code class="os-code" tabindex="0"
               >git clone https://github.com/25Cloud/TuraIDC.git</code
             >
           </article>
@@ -350,7 +352,8 @@ h1 {
 .os-heading__desc {
   max-width: 780px;
   margin: 12px 0 0;
-  color: #64748b;
+  /* #64748b 在 muted 段浅蓝底（#f4f7fc/#f5f7fb）上只有 4.43，加深达标 */
+  color: #52627a;
   line-height: 1.8;
 }
 
@@ -563,7 +566,8 @@ h1 {
   h2 {
     margin: 0;
     color: #0f172a;
-    font-size: 24px;
+    /* 与 .os-heading h2 同档：同页面同级标题只允许一种尺度（design.md） */
+    font-size: 28px;
   }
 }
 
@@ -587,7 +591,8 @@ h1 {
   align-items: center;
 
   dt {
-    color: #94a3b8;
+    /* #94a3b8 对比度 2.56（axe serious），加深到 #5f6f86 后白底 5.12 */
+    color: #5f6f86;
     font-size: 13px;
   }
 
@@ -601,13 +606,14 @@ h1 {
 }
 
 .os-muted {
-  color: #94a3b8;
+  color: #5f6f86;
   font-weight: 400;
 }
 
 .os-note {
   margin: 16px 0 0;
-  color: #94a3b8;
+  /* #94a3b8 对比度 2.38（axe serious），加深到 #5f6f86 后浅蓝底 4.77 */
+  color: #5f6f86;
   font-size: 12px;
   line-height: 1.8;
 }
@@ -653,7 +659,9 @@ h1 {
   .os-obligations,
   .os-source-grid,
   .os-commercial {
-    grid-template-columns: 1fr;
+    /* 不能写裸 1fr：它的最小尺寸是 min-content，卡片里一个不可断行长串
+       （如仓库/克隆地址）会把整个栅格撑出容器，390px 下造成页面横向滚动 5px。 */
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .os-contact {
@@ -678,8 +686,10 @@ h1 {
     font-size: 30px;
   }
 
-  .os-heading h2 {
-    font-size: 22px;
+  /* 同级标题（各区块 h2）移动端统一 24px：桌面 28 / 移动 24 只此一档 */
+  .os-heading h2,
+  .os-contact h2 {
+    font-size: 24px;
   }
 
   .os-card,

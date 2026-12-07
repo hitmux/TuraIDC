@@ -26,7 +26,7 @@
           :value="locale"
           class="setting-language-radio"
           variant="default-filled"
-          @change="(val: unknown) => changeLocale(String(val))"
+          @change="handleLanguageChange"
         >
           <t-radio-button v-for="item in languageList" :key="String(item.value)" :value="String(item.value)">
             {{ item.content }}
@@ -138,7 +138,15 @@ import { useLocale } from '@/locales/useLocale';
 import { useSettingStore } from '@/store';
 
 const settingStore = useSettingStore();
-const { changeLocale, locale } = useLocale();
+const { changeLocale, localeSwitching, locale } = useLocale();
+
+// 语言包按需加载：加载失败保持当前语言并提示，切换期间忽略其它切换请求。
+async function handleLanguageChange(value: unknown) {
+  const applied = await changeLocale(String(value));
+  if (!applied && !localeSwitching.value) {
+    MessagePlugin.warning(t('common.localeLoadFailed'));
+  }
+}
 
 const LAYOUT_OPTION = ['side', 'top'];
 const LAYOUT_THUMBNAILS = Object.fromEntries(LAYOUT_OPTION.map((item) => [item, createLayoutThumbnail(item)]));
@@ -208,6 +216,27 @@ const showSettingPanel = computed({
 const changeColor = (hex: string) => {
   formData.value.brandTheme = hex;
 };
+
+/**
+ * 抽屉关闭后把焦点还给页头的齿轮按钮。
+ *
+ * TDesign 抽屉关闭时焦点会落在抽屉容器上（已关闭、被移出屏外），下一次 Tab 只能从页头重来，
+ * 等于丢了位置。必须等关闭动画走完再还焦点，否则 TDesign 的 focus-lock 会把焦点拉回抽屉。
+ */
+watch(showSettingPanel, (visible) => {
+  if (visible) {
+    return;
+  }
+
+  window.setTimeout(() => {
+    const active = document.activeElement as HTMLElement | null;
+    const focusLeftBehind = !active || active === document.body || !!active.closest('.setting-drawer-container');
+
+    if (focusLeftBehind) {
+      document.querySelector<HTMLElement>('[data-setting-trigger]')?.focus();
+    }
+  }, 320);
+});
 
 const handleDynamicColorClick = () => {
   isColoPickerDisplay.value = true;

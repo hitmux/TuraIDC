@@ -10,8 +10,9 @@ const layout = readFileSync(
   "utf8",
 );
 
-assert.match(guards, /import \{ removeToken \} from "@\/utils\/auth"/);
-assert.match(guards, /removeToken\(\);/);
+assert.match(guards, /import \{ ensureClientSession \} from "@\/app\/runtime\/session"/);
+assert.match(guards, /delete query\._token;/);
+assert.match(guards, /replace:\s*true/);
 assert.doesNotMatch(guards, /setToken\(/);
 assert.doesNotMatch(guards, /setClientToken\(/);
 assert.match(layout, /不再从 query _token 接收或持久化 Bearer/);

@@ -301,6 +301,60 @@ class ProductSyncServiceProvisionTest extends TestCase
         $service->assertProductCanBeProvisioned($product, 2);
     }
 
+    public function test_synced_config_preserves_an_explicit_zero_price_for_a_cycle(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $supplier = Supplier::query()->create([
+            'name' => 'Rehearsal Pricing '.$suffix,
+            'code' => 'config-price-'.$suffix,
+            'status' => 1,
+        ]);
+        $product = Product::query()->create([
+            'custom_display_name' => 'Rehearsal Config Pricing '.$suffix,
+            'product_type' => 'cloud_server',
+            'pricing' => ['monthly' => '10.00', 'quarterly' => '25.00'],
+            'status' => 1,
+        ]);
+        $upstreamId = 9431;
+        $this->bindProductToZjmf($supplier, $product, $upstreamId);
+
+        $transport = $this->createMock(HostingPanelApiTransport::class);
+        $transport->method('fetchBatchProductConfigOptions')->willReturnCallback(
+            fn (Supplier $candidate): array => $candidate->id === $supplier->id
+                ? [$upstreamId => [[
+                    'id' => 12,
+                    'field' => 'data_disk_size',
+                    'option_type' => 14,
+                    'sub' => [
+                        [
+                            'id' => 13,
+                            'pricing' => ['monthly' => '2.00', 'quarterly' => '0.00', 'annually' => '-1.00'],
+                        ],
+                        [
+                            'id' => 14,
+                            'pricing' => ['one_time' => '0.00', 'yearly' => '12.00'],
+                        ],
+                    ],
+                ]]]
+                : []
+        );
+
+        $service = new ProductSyncService($this->makeProviderResolver($transport));
+        $service->syncUpstreamProductConfigOptions();
+
+        $choices = $product->fresh()->config_options[0]['sub'];
+        $prices = $choices[0]['pricing'];
+        ksort($prices);
+        $this->assertSame([
+            'annually' => '24.00',
+            'monthly' => '2.00',
+            'quarterly' => '0.00',
+            'semiannually' => '12.00',
+        ], $prices);
+        $this->assertSame('1.00', $choices[1]['pricing']['monthly']);
+        $this->assertSame('0.00', $choices[1]['pricing']['one_time']);
+    }
+
     private function makeProviderResolver(HostingPanelApiTransport $transport): ProviderResolver
     {
         return new ProviderResolver(new ProviderRegistry([
@@ -315,7 +369,7 @@ class ProductSyncServiceProvisionTest extends TestCase
 
                 public function label(): string
                 {
-                    return 'ZJMF 财务接口';
+                    return '智简魔方财务接口';
                 }
 
                 public function capabilities(): array

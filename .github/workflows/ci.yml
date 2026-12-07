@@ -270,8 +270,11 @@ jobs:
             package: turaidc-admin-v3
             # admin 这套用例里有几张重表格（用户详情/订单/日志），4 worker 在 4 核
             # runner 上会互相抢渲染，出现「元素还没挂上就断言」的偶发；降到 2 后
-            # 墙钟只多一分钟，稳定性明显好于 4。
-            workers: 2
+            # 墙钟只多一分钟，稳定性明显好于 4。2026-12-03 又出现连续 3 次重试全红
+            # 的「用户详情账单抽屉」用例（本地 1 秒过，CI 上抽屉 15s 不出现）——
+            # 进一步降到 1 worker：单进程串行时 preview 冷启与 TDesign 抽屉动画不再
+            # 和别的用例抢时序，代价约 +1~2 分钟，换稳定全绿。
+            workers: 1
             # 重试 2 次：这套里还有几条「点开抽屉/弹窗后等详情」的用例，偶发率约 1%，
             # 每次重试只重跑失败的，代价远小于整轮红掉重来。
             retries: 2
@@ -305,6 +308,10 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          # lock 一变（加/升级依赖）key 就换新，若没有前缀回退就要重下整套浏览器，
+          # 每次多花 1-2 分钟；带上前缀至少能命中旧缓存里的同版本 chromium。
+          restore-keys: |
+            playwright-${{ runner.os }}-
 
       - name: Install Playwright browsers
         run: pnpm --filter turaidc-admin-v3 exec playwright install --with-deps chromium
@@ -335,6 +342,12 @@ jobs:
             echo "构建失败，可能为 less worker 瞬时故障，重试一次"
           done
 
+      - name: Check bundle budget
+        # 体积预算守卫：官网战役把 locales 从 260KB 压到 114KB（-52KB gzip），
+        # 这类收益极易被后续随手 import 的大依赖吃掉——构建完成后立刻校验，
+        # 超阈值直接红，避免等 Lighthouse 掉分才发现。
+        run: node shared/scripts/check-bundle-budget.mjs
+
       - name: Run ${{ matrix.app }} E2E
         env:
           PW_E2E_PREVIEW: '1'
@@ -344,6 +357,22 @@ jobs:
             --project=desktop \
             --retries=${{ matrix.retries }} \
             --reporter=github
+
+      # 窄视口口径：官网/控制台整套用例在 390×844 下重跑（桌面口径红不代表窄屏形态对）。
+      # 管理端窄屏由 mobile/tablet 项目与本地窄屏契约覆盖，且 webkit 不在 CI 浏览器矩阵内，跳过。
+      - name: Run narrow E2E
+        if: matrix.app != 'admin'
+        env:
+          PW_E2E_PREVIEW: '1'
+          PLAYWRIGHT_WORKERS: 4
+        run: |
+          pnpm --filter ${{ matrix.package }} test:e2e:narrow
+
+      # 官网 node 单测（8 条，含 i18n 契约）：无需浏览器，秒级完成。
+      - name: Run www unit tests
+        if: matrix.app == 'www'
+        run: |
+          pnpm --filter turaidc-user-v3-www test:unit
 
       - name: Upload Playwright artifacts
         if: failure()

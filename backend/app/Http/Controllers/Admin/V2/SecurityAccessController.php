@@ -1,0 +1,218 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers\Admin\V2;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Admin\V2\Security\StoreEmailBlockRequest;
+use App\Http\Requests\Admin\V2\Security\StoreIpBlockRequest;
+use App\Http\Requests\Admin\V2\Security\UpdateSecurityPolicyRequest;
+use App\Models\SecurityEmailBlock;
+use App\Models\SecurityIpBlock;
+use App\Services\Security\EdgeWafSyncService;
+use App\Services\Security\EmailPolicyService;
+use App\Services\Security\IpBlockService;
+use App\Services\System\SettingService;
+use App\Support\ApiResponseBuilder;
+use App\Support\SqlLike;
+use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+
+class SecurityAccessController extends Controller
+{
+    public function __construct(
+        private readonly SettingService $settings,
+        private readonly EmailPolicyService $emailPolicy,
+        private readonly IpBlockService $ipBlocks,
+        private readonly EdgeWafSyncService $edgeSync,
+    ) {}
+
+    public function policy(): JsonResponse
+    {
+        return $this->success([
+            'email' => $this->emailPolicy->whitelistConfig(),
+            'ip_block' => [
+                'enabled' => (bool) config('security_access.ip_block.enabled', true),
+                'observe_only' => (bool) config('security_access.ip_block.observe_only', false),
+                'waf_auto_ban_enabled' => (bool) config('security_access.ip_block.waf_auto_ban_enabled', true),
+                'email_ban_auto_ban_enabled' => (bool) config('security_access.email_ban.auto_ban_ip_enabled', true),
+            ],
+            'edge_sync' => $this->edgeSync->statusSummary(),
+        ]);
+    }
+
+    public function updatePolicy(UpdateSecurityPolicyRequest $request): JsonResponse
+    {
+        $payload = [];
+
+        if ($request->exists('email_domain_whitelist_enabled')) {
+            $payload['email_domain_whitelist_enabled'] = $request->boolean('email_domain_whitelist_enabled') ? '1' : '0';
+        }
+
+        $domains = $request->normalizedWhitelistDomains();
+        if ($domains !== null) {
+            $payload['email_domain_whitelist'] = implode(',', $domains);
+        }
+
+        if ($request->exists('email_block_plus_alias')) {
+            $payload['email_block_plus_alias'] = $request->boolean('email_block_plus_alias') ? '1' : '0';
+        }
+
+        if ($request->exists('email_block_gmail_dots')) {
+            $payload['email_block_gmail_dots'] = $request->boolean('email_block_gmail_dots') ? '1' : '0';
+        }
+
+        if ($payload !== []) {
+            $this->settings->saveGroupSettings(SettingService::SECURITY_ACCESS_GROUP, $payload);
+        }
+
+        return $this->success([
+            'email' => $this->emailPolicy->whitelistConfig(),
+        ], '安全准入策略已更新');
+    }
+
+    public function emailBlocks(Request $request): JsonResponse
+    {
+        $page = max(1, (int) $request->query('page', 1));
+        $pageSize = max(1, min(100, (int) $request->query('page_size', 20)));
+        $keyword = trim((string) $request->query('keyword', ''));
+        $matchType = trim((string) $request->query('match_type', ''));
+
+        $query = SecurityEmailBlock::query()->orderByDesc('id');
+
+        if ($keyword !== '') {
+            $query->where('pattern', 'like', SqlLike::contains($keyword));
+        }
+
+        if (in_array($matchType, [
+            SecurityEmailBlock::TYPE_EXACT,
+            SecurityEmailBlock::TYPE_CANONICAL,
+            SecurityEmailBlock::TYPE_DOMAIN,
+        ], true)) {
+            $query->where('match_type', $matchType);
+        }
+
+        $paginator = $query->paginate($pageSize, ['*'], 'page', $page);
+
+        return $this->success([
+            'list' => $paginator->items(),
+            'total' => $paginator->total(),
+            'page' => $paginator->currentPage(),
+            'page_size' => $paginator->perPage(),
+        ]);
+    }
+
+    public function storeEmailBlock(StoreEmailBlockRequest $request): JsonResponse
+    {
+        $matchType = (string) $request->validated('match_type', SecurityEmailBlock::TYPE_CANONICAL);
+        $reason = $request->cleanReason();
+        $expiresAt = $request->filled('expires_at') ? Carbon::parse((string) $request->validated('expires_at')) : null;
+        $enforce = $request->boolean('enforce_existing_users', true);
+        $admin = $request->user();
+        $adminId = $admin !== null ? ((int) $admin->id ?: null) : null;
+
+        $blocks = [];
+        $disabledUsers = 0;
+        $revokedTokens = 0;
+        $disabledApiKeys = 0;
+
+        foreach ($request->resolvedTargets() as $target) {
+            $result = $this->emailPolicy->ban(
+                rawTarget: $target,
+                matchType: $matchType,
+                source: SecurityEmailBlock::SOURCE_MANUAL,
+                reason: $reason,
+                expiresAt: $expiresAt,
+                createdBy: $adminId,
+                enforceExistingUsers: $enforce,
+            );
+            $blocks[] = $result['block'];
+            $disabledUsers += $result['disabled_users'];
+            $revokedTokens += $result['revoked_tokens'];
+            $disabledApiKeys += $result['disabled_api_keys'];
+        }
+
+        return $this->success([
+            'count' => count($blocks),
+            'items' => $blocks,
+            'enforcement' => [
+                'disabled_users' => $disabledUsers,
+                'revoked_tokens' => $revokedTokens,
+                'disabled_api_keys' => $disabledApiKeys,
+            ],
+        ], '邮箱黑名单已添加并生效');
+    }
+
+    public function destroyEmailBlock(int $block): JsonResponse
+    {
+        if (! $this->emailPolicy->unbanById($block)) {
+            return ApiResponseBuilder::error(40400, '黑名单记录不存在', null, 404);
+        }
+
+        return $this->success(null, '邮箱黑名单条目已停用');
+    }
+
+    public function ipBlocks(Request $request): JsonResponse
+    {
+        $page = max(1, (int) $request->query('page', 1));
+        $pageSize = max(1, min(100, (int) $request->query('page_size', 20)));
+        $keyword = trim((string) $request->query('keyword', ''));
+        $matchType = trim((string) $request->query('match_type', ''));
+
+        $query = SecurityIpBlock::query()->orderByDesc('id');
+
+        if ($keyword !== '') {
+            $query->where('target', 'like', SqlLike::contains($keyword));
+        }
+
+        if (in_array($matchType, [SecurityIpBlock::TYPE_IP, SecurityIpBlock::TYPE_CIDR], true)) {
+            $query->where('match_type', $matchType);
+        }
+
+        $paginator = $query->paginate($pageSize, ['*'], 'page', $page);
+
+        return $this->success([
+            'list' => $paginator->items(),
+            'total' => $paginator->total(),
+            'page' => $paginator->currentPage(),
+            'page_size' => $paginator->perPage(),
+        ]);
+    }
+
+    public function storeIpBlock(StoreIpBlockRequest $request): JsonResponse
+    {
+        $reason = $request->cleanReason();
+        $expiresAt = $request->filled('expires_at') ? Carbon::parse((string) $request->validated('expires_at')) : null;
+        $syncToEdge = $request->boolean('sync_to_edge', false);
+        $admin = $request->user();
+        $adminId = $admin !== null ? ((int) $admin->id ?: null) : null;
+
+        $items = [];
+        foreach ($request->resolvedTargets() as $target) {
+            $items[] = $this->ipBlocks->blockTarget(
+                rawTarget: $target,
+                source: SecurityIpBlock::SOURCE_MANUAL,
+                reason: $reason,
+                expiresAt: $expiresAt,
+                createdBy: $adminId,
+                syncToEdge: $syncToEdge,
+            );
+        }
+
+        return $this->success([
+            'count' => count($items),
+            'items' => $items,
+        ], 'IP 黑名单已添加并生效');
+    }
+
+    public function destroyIpBlock(int $block): JsonResponse
+    {
+        if (! $this->ipBlocks->unblockById($block)) {
+            return ApiResponseBuilder::error(40400, 'IP 黑名单记录不存在', null, 404);
+        }
+
+        return $this->success(null, 'IP 黑名单条目已解封');
+    }
+}

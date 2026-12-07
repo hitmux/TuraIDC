@@ -1,7 +1,5 @@
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 
 import vue from '@vitejs/plugin-vue';
 import vueJsx from '@vitejs/plugin-vue-jsx';
@@ -12,12 +10,31 @@ import { loadEnv } from 'vite';
 import svgLoader from 'vite-svg-loader';
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs';
+import { createPrecompressedAssetsPlugin, resolveAssetFileName } from '../shared/vite/buildAssets.mjs';
 import { createDockerRuntimeConfigPlugin } from '../shared/vite/dockerRuntimeConfigPlugin.mjs';
+
+function createIndexNetworkHintsPlugin(assetBase: string) {
+  return {
+    name: 'admin-index-network-hints',
+    apply: 'build' as const,
+    transformIndexHtml(html: string) {
+      const hintOrigin = resolveHintOrigin(assetBase);
+
+      if (!hintOrigin) {
+        return html;
+      }
+
+      const hintHost = new URL(hintOrigin).host;
+      const dnsPrefetchTag = `    <link rel="dns-prefetch" href="//${hintHost}" />`;
+      const preconnectTag = `    <link rel="preconnect" href="${hintOrigin}" crossorigin="anonymous" />`;
+
+      return html.replace('</head>', `${dnsPrefetchTag}\n${preconnectTag}\n  </head>`);
+    },
+  };
+}
 
 const CWD = process.cwd();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const compressionExtensions = new Set(['.css', '.html', '.js', '.json', '.map', '.mjs', '.svg', '.txt', '.xml']);
-const compressionThreshold = 1024;
 
 function resolveAssetBase(rawValue = '') {
   const normalized = String(rawValue || '').trim();
@@ -100,111 +117,6 @@ function resolveManualChunk(id: string) {
   return undefined;
 }
 
-async function collectOutputFiles(rootDirectory: string): Promise<string[]> {
-  const entries = await readdir(rootDirectory, { withFileTypes: true });
-  const files = await Promise.all(
-    entries.map(async (entry) => {
-      const nextPath = path.join(rootDirectory, entry.name);
-
-      if (entry.isDirectory()) {
-        return collectOutputFiles(nextPath);
-      }
-
-      return [nextPath];
-    }),
-  );
-
-  return files.flat();
-}
-
-function createPrecompressedAssetsPlugin() {
-  return {
-    name: 'admin-precompressed-assets',
-    apply: 'build' as const,
-    async closeBundle() {
-      const distDirectory = path.resolve(__dirname, 'dist');
-      const distStats = await stat(distDirectory).catch((): null => null);
-
-      if (!distStats?.isDirectory()) {
-        return;
-      }
-
-      const files = await collectOutputFiles(distDirectory);
-
-      await Promise.all(
-        files.map(async (filePath) => {
-          const extension = path.extname(filePath).toLowerCase();
-
-          if (!compressionExtensions.has(extension)) {
-            return;
-          }
-
-          const buffer = await readFile(filePath);
-
-          if (buffer.byteLength < compressionThreshold) {
-            return;
-          }
-
-          const gzipBuffer = gzipSync(buffer, { level: 9 });
-          const brotliBuffer = brotliCompressSync(buffer, {
-            params: {
-              [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
-            },
-          });
-
-          if (gzipBuffer.byteLength < buffer.byteLength) {
-            await writeFile(`${filePath}.gz`, gzipBuffer);
-          }
-
-          if (brotliBuffer.byteLength < buffer.byteLength) {
-            await writeFile(`${filePath}.br`, brotliBuffer);
-          }
-        }),
-      );
-    },
-  };
-}
-
-function createIndexNetworkHintsPlugin(assetBase: string) {
-  return {
-    name: 'admin-index-network-hints',
-    apply: 'build' as const,
-    transformIndexHtml(html: string) {
-      const hintOrigin = resolveHintOrigin(assetBase);
-
-      if (!hintOrigin) {
-        return html;
-      }
-
-      const hintHost = new URL(hintOrigin).host;
-      const dnsPrefetchTag = `    <link rel="dns-prefetch" href="//${hintHost}" />`;
-      const preconnectTag = `    <link rel="preconnect" href="${hintOrigin}" crossorigin="anonymous" />`;
-
-      return html.replace('</head>', `${dnsPrefetchTag}\n${preconnectTag}\n  </head>`);
-    },
-  };
-}
-
-function resolveAssetFileName(assetInfo: { name?: string }) {
-  const name = String(assetInfo.name || '');
-  const extension = path.extname(name).toLowerCase();
-
-  if (extension === '.css') {
-    return 'assets/css/[name]-[hash][extname]';
-  }
-
-  if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif'].includes(extension)) {
-    return 'assets/img/[name]-[hash][extname]';
-  }
-
-  if (['.woff', '.woff2', '.ttf', '.otf', '.eot'].includes(extension)) {
-    return 'assets/fonts/[name]-[hash][extname]';
-  }
-
-  return 'assets/misc/[name]-[hash][extname]';
-}
-
-// https://vitejs.dev/config/
 export default ({ mode }: ConfigEnv): UserConfig => {
   const env = loadEnv(mode, CWD, '');
   const assetBase = resolveAssetBase(
@@ -239,15 +151,23 @@ export default ({ mode }: ConfigEnv): UserConfig => {
       createDockerRuntimeConfigPlugin(env.VITE_API_BASE_URL),
       vue(),
       vueJsx(),
-      // unplugin-vue-components 按需解析 TDesign 组件，替代 main.ts 全量 app.use(TDesign)。
+      // TDesign 组件按需引入（与 frontend-user-v4-console 同一范式）：模板里的
+      // t-xxx 组件从 esm 主入口按名导入（支持 tree-shaking），替代 main.ts 的全量
+      // app.use(TDesign)。注意：TDesignResolver（unplugin-vue-components 32.x）只返回
+      // from、不注入样式；组件样式实际由 esm 组件 JS 自行 import less 携带，全局
+      // token/reset 基座见 main.ts 的 es/style/index.css（不可删）。
       // 图标仍由各页面显式 import（tdesign-icons-vue-next），故关闭 resolveIcons。
+      // unplugin-vue-components 未声明 vite peer，类型解析可能命中 vite@5，
+      // 运行时实际解析为本端 vite@6（API 兼容），仅做类型对齐。
       Components({
         dts: false,
         resolvers: [
           TDesignResolver({
             library: 'vue-next',
             resolveIcons: false,
-            esm: true,
+            // esm: false → from 用 es 主入口（tdesign-vue-next），与各文件
+            // MessagePlugin/DialogPlugin 的主入口 import 同一模块图，避免 es/esm
+            // 两套公共 chunk 重复进包（esm: true 实测 index chunk 反增 200KB raw）。
           }),
         ],
       }) as unknown as PluginOption,

@@ -29,6 +29,11 @@
         :loading="loading"
         :empty="!list.length"
         :description="$t('tickets.empty')"
+        :error="!!listError"
+        :error-text="$t('common.loadFailed')"
+        :error-detail="listError"
+        :retry-text="$t('common.retry')"
+        @retry="loadTickets"
       >
         <div class="ticket-table-shell">
           <t-table row-key="id" :data="list" :columns="columns" :pagination="null" hover>
@@ -88,6 +93,7 @@
 
     <t-dialog
       v-model:visible="createVisible"
+      dialog-class-name="ticket-create-dialog"
       :header="$t('tickets.createTitle')"
       width="min(44rem, calc(100vw - var(--td-comp-margin-xl)))"
       destroy-on-close
@@ -203,6 +209,7 @@ const {
   uploading,
   list,
   total,
+  listError,
   filters,
   createForm,
   serviceSelectOptions,
@@ -222,7 +229,8 @@ const {
 } = useTicketList();
 
 const columns: PrimaryTableCol[] = [
-  { colKey: 'subject', title: t('tickets.columnSubject'), minWidth: '18rem' },
+  // 主题可能是不含空格的超长串：加 ellipsis 让单元格单行省略，不撑行高
+  { colKey: 'subject', title: t('tickets.columnSubject'), minWidth: '18rem', ellipsis: true },
   { colKey: 'status', title: t('common.status'), width: '8rem' },
   { colKey: 'priority', title: t('tickets.columnPriority'), width: '8rem' },
   { colKey: 'updated_at', title: t('tickets.columnUpdatedAt'), minWidth: '12rem' },
@@ -332,6 +340,12 @@ onMounted(() => {
   justify-content: flex-end;
 }
 
+/* 提交工单弹窗内容高：整窗不超出视口，表单在内部滚动，确认按钮常驻可见 */
+:global(.ticket-create-dialog .t-dialog__body) {
+  max-height: calc(90vh - 140px);
+  overflow-y: auto;
+}
+
 .ticket-create-form {
   display: grid;
   gap: var(--td-comp-margin-s);
@@ -408,7 +422,7 @@ onMounted(() => {
   width: 100%;
 }
 
-@media (max-width: @screen-sm-rem) {
+@media (width < @screen-sm-rem) {
   .client-tickets {
     padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
   }

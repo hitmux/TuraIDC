@@ -71,7 +71,7 @@ class SiteProductReadServiceTest extends TestCase
             ...$this->productGroupFields($childGroup),
             'name' => '香港轻量云 2H2G '.$suffix,
             'product_type' => 'vps',
-            'pricing' => ['monthly' => '20.00', 'quarterly' => '60.00'],
+            'pricing' => ['monthly' => '20.00', 'quarterly' => '60.00', 'semiannually' => '-1.00'],
             'setup_fee' => '0.00',
             'config_options' => [],
             'purchase_requires' => [],
@@ -85,7 +85,18 @@ class SiteProductReadServiceTest extends TestCase
         $this->getJson('/api/v2/site/products/'.$product->id)
             ->assertOk()
             ->assertJsonPath('data.product.pricing_entries.0.cycle', 'monthly')
-            ->assertJsonPath('data.product.pricing_entries.0.amount', '20.00');
+            ->assertJsonPath('data.product.pricing_entries.0.amount', '20.00')
+            ->assertJsonCount(2, 'data.product.pricing_entries')
+            ->assertJsonMissingPath('data.product.pricing.semiannually');
+
+        $this->getJson('/api/v2/site/products?effective_product_group_id='.$childGroup->id)
+            ->assertOk()
+            ->assertJsonPath('data.list.0.id', $product->id)
+            ->assertJsonMissingPath('data.list.0.pricing.semiannually');
+
+        // 显式停售周期不会因月付价格存在而被重新计算。
+        $this->postJson('/api/v2/site/products/'.$product->id.'/quote', ['billing_cycle' => 'semiannually'])
+            ->assertJsonPath('message', '无效的计费周期');
     }
 
     public function test_site_group_catalog_checks_product_columns_once_per_request(): void

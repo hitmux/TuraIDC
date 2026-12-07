@@ -27,7 +27,7 @@
           :value="locale"
           class="setting-language-radio"
           variant="default-filled"
-          @change="(val: unknown) => changeLocale(String(val))"
+          @change="handleLanguageChange"
         >
           <t-radio-button v-for="item in languageList" :key="String(item.value)" :value="String(item.value)">
             {{ item.content }}
@@ -89,7 +89,8 @@
   </t-drawer>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue';
+import { MessagePlugin } from 'tdesign-vue-next';
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue';
 
 import Thumbnail from '@/components/thumbnail/index.vue';
 import type { AdminViewMode } from '@/composables/useAdminViewMode';
@@ -115,7 +116,15 @@ function changeDefaultViewMode(value: string): void {
 }
 
 const settingStore = useSettingStore();
-const { changeLocale, locale } = useLocale();
+const { changeLocale, localeSwitching, locale } = useLocale();
+
+// 语言包按需加载：加载失败保持当前语言并提示，切换期间忽略其它切换请求。
+async function handleLanguageChange(value: unknown) {
+  const applied = await changeLocale(String(value));
+  if (!applied && !localeSwitching.value) {
+    MessagePlugin.warning(t('common.localeLoadFailed'));
+  }
+}
 
 const LAYOUT_OPTION = ['side', 'top'];
 const LAYOUT_THUMBNAILS = Object.fromEntries(LAYOUT_OPTION.map((item) => [item, createLayoutThumbnail(item)]));
@@ -174,6 +183,28 @@ const handleCloseDrawer = () => {
   });
 };
 
+/**
+ * 抽屉关闭后把焦点还给页头的齿轮按钮。
+ *
+ * TDesign 抽屉关闭时焦点会留在抽屉容器上（已关闭、被移出屏外），键盘用户下一次 Tab
+ * 只能从页头重新开始，等于丢了位置。Esc 和关闭按钮两条路径都走这里。
+ * 必须等关闭动画走完再还焦点，否则 TDesign 的 focus-lock 会把焦点重新拉回抽屉。
+ */
+watch(showSettingPanel, (visible) => {
+  if (visible) {
+    return;
+  }
+
+  window.setTimeout(() => {
+    const active = document.activeElement as HTMLElement | null;
+    const focusLeftBehind = !active || active === document.body || !!active.closest('.setting-drawer-container');
+
+    if (focusLeftBehind) {
+      document.querySelector<HTMLElement>('[data-setting-trigger]')?.focus();
+    }
+  }, 320);
+});
+
 const handleModeChange = (mode: unknown) => {
   settingStore.updateConfig({
     mode: (mode as ModeType | 'auto') || 'light',
@@ -222,34 +253,6 @@ watchEffect(() => {
   color: var(--td-text-color-secondary);
 }
 
-.tdesign-setting {
-  z-index: 100;
-  position: fixed;
-  bottom: 200px;
-  right: 0;
-  height: 40px;
-  width: 40px;
-  border-radius: 20px 0 0 20px;
-  transition: all 0.3s;
-
-  .t-icon {
-    margin-left: 8px;
-  }
-
-  .tdesign-setting-text {
-    font-size: var(--td-font-size-size-1, 12px);
-    display: none;
-  }
-
-  &:hover {
-    width: 96px;
-
-    .tdesign-setting-text {
-      display: inline-block;
-    }
-  }
-}
-
 .setting-layout-color-group {
   display: inline-flex;
   justify-content: center;
@@ -272,7 +275,11 @@ watchEffect(() => {
 .setting-group-title {
   font-size: var(--td-font-size-size-3, 14px);
   line-height: 22px;
-  margin: 32px 0 24px;
+  margin: 24px 0 12px;
+
+  &:first-child {
+    margin-top: 0;
+  }
   text-align: left;
   font-family: 'PingFang SC', var(--td-font-family);
   font-style: normal;
@@ -339,6 +346,26 @@ watchEffect(() => {
       align-items: center;
       justify-content: center;
       width: 100%;
+    }
+  }
+
+  /* 语言切换：四个选项 2×2 等宽网格。此前 inline-flex 自动排布，
+     「繁體中文（台灣）」被挤到第二行还靠左错位，视觉上像坏了。 */
+  .setting-language-radio {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    .t-radio-button {
+      width: 100%;
+      justify-content: center;
+    }
+
+    .t-radio-button__label {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      white-space: nowrap;
     }
   }
 

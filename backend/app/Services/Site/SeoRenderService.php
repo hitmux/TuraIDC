@@ -7,6 +7,7 @@ namespace App\Services\Site;
 use App\Models\ContentArticle;
 use App\Models\Product;
 use App\Services\Content\ContentArticleService;
+use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 use App\Support\BrandThemeTokens;
 use App\Support\ContentPublishedCacheVersion;
 use App\Support\RichHtmlSanitizer;
@@ -51,12 +52,16 @@ class SeoRenderService
             return ['html' => $this->renderNotFoundShell(), 'status' => 404];
         }
 
-        // 缓存键除内容版本外还要并入 shell 指纹：页面 HTML 里内联了前端构建产物的
-        // 资源引用，文件名带内容哈希。前端一旦重新构建，旧缓存就会继续返回引用
-        // 已删除文件的 HTML，而静态资源缺失时 nginx 会回退成 index.html（200 + text/html），
-        // 浏览器把 HTML 当 JS 执行，页面只剩服务端预渲染的老结构、交互全部失效。
+        // 缓存键除内容版本外还要并入 shell 指纹与商品目录版本：
+        // - shell 指纹：页面 HTML 里内联了前端构建产物的资源引用（文件名带内容哈希），
+        //   前端一旦重新构建，旧缓存会继续返回引用已删除文件的 HTML，而静态资源缺失时
+        //   nginx 会回退成 index.html（200 + text/html），浏览器把 HTML 当 JS 执行，
+        //   页面只剩服务端预渲染的老结构、交互全部失效。
+        // - 目录版本：商品上架/下架/改价只 bump siteCatalogSplitVersion、不 bump
+        //   ContentPublishedCacheVersion，此前官网 SEO 商品页要等 300s TTL 才更新。
         $cacheKey = self::PAGE_CACHE_PREFIX.$path
             .':v'.ContentPublishedCacheVersion::current()
+            .':c'.app(SiteCatalogCacheInvalidator::class)->currentVersion()
             .':s'.substr(sha1($this->fetchShellTemplate()), 0, 12);
 
         return [
@@ -138,6 +143,8 @@ class SeoRenderService
         return match ($first) {
             '' => $this->homePage(),
             'products' => count($segments) > 2 ? null : $this->productsPage($segments),
+            // 解决方案与 products/about 同级：前端导航一级项，列表页需可被索引
+            'solutions' => $this->staticPage('solutions', '解决方案', '为千行百业提供全面的解决方案。'),
             'about' => $this->staticPage('about', '关于我们', '了解 IDC 服务能力、节点覆盖和平台优势。'),
             // 开源与商业许可：AGPL 强制源码提供入口，页脚有链接，必须可被渲染与索引
             'open-source' => $this->staticPage('open-source', '开源版本与商业许可', '查看 AGPL-3.0-or-later 开源义务、源码获取方式与商业授权说明。'),
@@ -274,7 +281,7 @@ class SeoRenderService
         ];
     }
 
-    private function articleListPage(string $type, string $title, string $description, string $articleType, array $segments): array
+    private function articleListPage(string $type, string $title, string $description, string $articleType, array $segments): ?array
     {
         $articleId = isset($segments[1]) && ctype_digit($segments[1]) ? (int) $segments[1] : 0;
 
@@ -297,12 +304,15 @@ class SeoRenderService
         ];
     }
 
-    private function articleDetailPage(string $type, string $articleType, int $articleId): array
+    private function articleDetailPage(string $type, string $articleType, int $articleId): ?array
     {
         try {
             $article = $this->contentArticleService->publishedDetail($articleType, $articleId);
         } catch (\Throwable) {
-            abort(404);
+            // 文章不存在/未发布：返回 null 让 render() 统一走品牌 404 壳。
+            // 原先 abort(404) 会落到 Laravel 默认错误页（裸「Not Found」），
+            // 与未知路径的品牌 noindex 404 壳不一致。
+            return null;
         }
 
         $articleTitle = (string) $article->title;
@@ -861,6 +871,7 @@ HTML;
 
         $urls[] = ['loc' => $siteUrl.'/', 'lastmod' => $now, 'changefreq' => 'daily', 'priority' => '1.0'];
         $urls[] = ['loc' => $siteUrl.'/products', 'lastmod' => $now, 'changefreq' => 'weekly', 'priority' => '0.9'];
+        $urls[] = ['loc' => $siteUrl.'/solutions', 'changefreq' => 'monthly', 'priority' => '0.7'];
         $urls[] = ['loc' => $siteUrl.'/about', 'changefreq' => 'monthly', 'priority' => '0.6'];
         $urls[] = ['loc' => $siteUrl.'/terms', 'changefreq' => 'yearly', 'priority' => '0.3'];
         $urls[] = ['loc' => $siteUrl.'/privacy', 'changefreq' => 'yearly', 'priority' => '0.3'];

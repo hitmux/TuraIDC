@@ -1,0 +1,83 @@
+# ============================================================================
+# SafeLine（雷池 WAF）面向 TuraIDC 的策略模板（借鉴 /opt/idc 生产经验）
+#
+# 核心原则：
+#   1. 客户端真实 IP 从 Cloudflare 的 CF-Connecting-IP 还原（仅信任 CF 回源段）；
+#   2. 仅对高频/高置信攻击实施 IP 组永久/长时封禁，不把账号/邮箱原文放进网关键；
+#   3. JSON API 不做无差别 HTML 质询，正常人机验证交给 TuraIDC 内置 Turnstile。
+# ============================================================================
+
+schema: safeline-ce-9.4
+target: api.example.com
+
+real_ip:
+  source: header
+  header_name: CF-Connecting-IP
+  trusted_proxies: cloudflare_ip_ranges
+
+persistent_block:
+  ip_group_name: turaidc-persistent-block
+  policy_name: turaidc-persistent-block-policy
+  # TuraIDC 后端可通过 SAFELINE_API_BASE / SAFELINE_API_TOKEN / SAFELINE_IP_GROUP_ID
+  # 自动将应用层识别的危险 IP 异步追加到该 IP 组
+
+auto_ban:
+  window_seconds: 600
+  thresholds:
+    sql_injection: 2
+    path_traversal: 1
+    code_execution: 1
+    malicious_upload: 1
+  ban_minutes: 1440
+
+# 仅针对认证与发码 JSON API 做 IP 维度的硬限流（超限直接阻断返回 429/403，不返回 HTML 质询页）
+site_rate_limits:
+  - name: turaidc-client-login-ip
+    path: /api/v2/client/login
+    period_seconds: 60
+    count: 15
+    action: deny
+    block_minutes: 10
+  - name: turaidc-client-register-ip
+    path: /api/v2/client/register
+    period_seconds: 60
+    count: 8
+    action: deny
+    block_minutes: 15
+  - name: turaidc-client-email-code-ip
+    path: /api/v2/client/auth/email-code
+    period_seconds: 60
+    count: 6
+    action: deny
+    block_minutes: 15
+  - name: turaidc-client-phone-code-ip
+    path: /api/v2/client/auth/phone-code
+    period_seconds: 60
+    count: 6
+    action: deny
+    block_minutes: 15
+  - name: turaidc-client-reset-password-ip
+    path: /api/v2/client/auth/reset-password
+    period_seconds: 60
+    count: 6
+    action: deny
+    block_minutes: 15
+  - name: turaidc-admin-login-ip
+    path: /api/v2/admin/login
+    period_seconds: 60
+    count: 8
+    action: deny
+    block_minutes: 15
+
+# 以下路径承担外部网关验签回调，不对其做常规高频拦截与语义篡改
+exempt_paths:
+  - /api/v2/client/payment/alipay/notify
+  - /api/v2/client/payment/notify/
+  - /api/v2/client/verification/callback
+  - /api/v2/zjmf/
+  - /api/ticket_reply/sync
+
+# 账号与邮箱维度（后缀白名单、Canonical 邮箱黑名单、全渠道封禁）由 TuraIDC 应用层负责
+deferred_dimensions:
+  account: application-layer-required
+  email: application-layer-required

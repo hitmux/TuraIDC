@@ -383,6 +383,57 @@
           class="header-actions"
           :aria-busy="userInfoPending ? 'true' : undefined"
         >
+          <el-dropdown
+            class="header-lang"
+            trigger="click"
+            popper-class="header-lang__popper"
+            @command="handleLocaleCommand"
+          >
+            <button
+              type="button"
+              class="header-lang__trigger"
+              :aria-busy="localeSwitching ? 'true' : undefined"
+              :aria-label="`${$t('layout.a11y.languageSwitch')}：${activeLanguageLabel}`"
+            >
+              <svg
+                class="header-lang__globe"
+                :class="{ 'header-lang__globe--switching': localeSwitching }"
+                viewBox="0 0 16 16"
+                width="15"
+                height="15"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="8"
+                  cy="8"
+                  r="6.4"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                />
+                <path
+                  d="M1.6 8h12.8M8 1.6c-4.8 4-4.8 8.8 0 12.8M8 1.6c4.8 4 4.8 8.8 0 12.8"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                />
+              </svg>
+              <span class="header-lang__current">{{
+                activeLanguageLabel
+              }}</span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item
+                  v-for="item in languageList"
+                  :key="item.value"
+                  :command="item.value"
+                  :class="{ 'is-active': locale === item.value }"
+                >
+                  {{ item.content }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <!-- 登录态恢复（有 token，/user/info 还在飞）时先用等尺寸骨架占位，
                避免先闪出「登录 / 免费注册」再跳成用户名 -->
           <div
@@ -555,7 +606,12 @@
             </div>
           </transition>
         </div>
-        <a v-else :href="consoleUrl('/client/login')" class="mobile-user-icon">
+        <a
+          v-else
+          :href="consoleUrl('/client/login')"
+          class="mobile-user-icon"
+          :aria-label="$t('layout.user.accountLogin')"
+        >
           <el-icon :size="20"><User /></el-icon>
         </a>
         <button
@@ -594,14 +650,15 @@
               v-for="item in navigationItems"
               :key="`mobile-${item.to}`"
             >
-              <a
+              <button
                 v-if="item.menuId"
+                type="button"
                 class="mobile-first-level-item"
                 :class="{ active: mobileActiveFirstLevel === item.menuId }"
                 @click="mobileActiveFirstLevel = item.menuId"
               >
                 <span class="mobile-first-level-label">{{ item.label }}</span>
-              </a>
+              </button>
             </template>
             <div class="mobile-left-bottom">
               <template v-if="userStore.isLoggedIn">
@@ -611,6 +668,7 @@
                   >{{ $t("layout.user.console") }}</a
                 >
               </template>
+
               <template v-else>
                 <a
                   :href="consoleUrl('/client/login')"
@@ -618,6 +676,23 @@
                   >{{ $t("layout.user.signInOrRegister") }}</a
                 >
               </template>
+              <div class="mobile-lang-row">
+                <select
+                  class="mobile-lang-select"
+                  :value="locale"
+                  :disabled="localeSwitching"
+                  aria-label="Language"
+                  @change="handleLocaleCommand(String($event.target.value))"
+                >
+                  <option
+                    v-for="item in languageList"
+                    :key="'m-lang-' + item.value"
+                    :value="item.value"
+                  >
+                    {{ item.content }}
+                  </option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -728,6 +803,28 @@
               </div>
               <div v-else class="mobile-menu-empty">
                 {{ $t("layout.product.emptyCategories") }}
+              </div>
+            </template>
+
+            <template v-else-if="mobileActiveFirstLevel === 'solutions'">
+              <div class="mobile-second-group">
+                <div class="mobile-solutions-head">
+                  <span class="mobile-second-level-label">{{
+                    $t("layout.nav.solutions")
+                  }}</span>
+                  <span class="mobile-solutions-desc">{{
+                    $t("home.solutions.subtitle")
+                  }}</span>
+                </div>
+                <router-link
+                  v-for="item in navSolutionItems"
+                  :key="`m-sol-${item.key}`"
+                  :to="`/solutions/${item.key}`"
+                  class="mobile-third-level-item"
+                  @click="closeMobileMenu()"
+                >
+                  {{ item.title }}
+                </router-link>
               </div>
             </template>
 
@@ -1007,7 +1104,8 @@
 
           <div class="footer-columns">
             <div class="footer-col">
-              <h4>{{ $t("layout.nav.products") }}</h4>
+              <!-- footer 标题用 h2：页面大纲 h1 之后直接是 footer，h4 跳级（axe heading-order） -->
+              <h2>{{ $t("layout.nav.products") }}</h2>
               <router-link
                 v-for="item in seoLandingFooterLinks"
                 :key="item.to"
@@ -1018,7 +1116,7 @@
             </div>
 
             <div class="footer-col">
-              <h4>{{ $t("layout.nav.solutions") }}</h4>
+              <h2>{{ $t("layout.nav.solutions") }}</h2>
               <router-link to="/products">{{
                 $t("layout.solutions.ecommerce")
               }}</router-link>
@@ -1034,7 +1132,7 @@
             </div>
 
             <div class="footer-col">
-              <h4>{{ $t("layout.footer.support") }}</h4>
+              <h2>{{ $t("layout.footer.support") }}</h2>
               <router-link to="/notices">{{
                 $t("layout.footer.siteAnnouncements")
               }}</router-link>
@@ -1050,7 +1148,7 @@
             </div>
 
             <div class="footer-col">
-              <h4>{{ $t("layout.footer.account") }}</h4>
+              <h2>{{ $t("layout.footer.account") }}</h2>
               <a :href="consoleUrl('/client/register')">{{
                 $t("layout.user.registerFree")
               }}</a>
@@ -1068,7 +1166,7 @@
             <!-- 开源入口：AGPL 第 13 条要求向网络用户提供源码获取途径，
                  未修改部署指回官方仓库即可，修改版须在本站提供对应源码。 -->
             <div class="footer-col">
-              <h4>{{ $t("openSource.kicker") }}</h4>
+              <h2>{{ $t("openSource.kicker") }}</h2>
               <router-link to="/open-source">{{
                 $t("openSource.footer.version")
               }}</router-link>
@@ -1090,7 +1188,8 @@
               type="button"
               class="footer-lang__item"
               :class="{ 'is-active': locale === item.value }"
-              @click="changeLocale(String(item.value))"
+              :aria-busy="localeSwitching ? 'true' : undefined"
+              @click="handleLocaleCommand(String(item.value))"
             >
               {{ item.content }}
             </button>
@@ -1168,6 +1267,9 @@ import { seoLandingFooterLinks } from "@/data/seoLandingMeta";
 // 于是 setup 阶段抛 ReferenceError: t is not defined，整个布局挂掉、官网整页白屏。
 import { languageList, t } from "@/locales";
 import { useLocale } from "@/locales/useLocale";
+// 函数式 API 不走 unplugin 组件解析，必须显式 import（样式由 bootstrap 全局引入）
+import { ElMessage } from "element-plus/es/components/message/index.mjs";
+import { applyRouteMetaFor } from "@/app/router/guards";
 import { buildConsoleUrl, isConsolePath } from "@/utils/consoleUrl";
 import { useNavProductMenu } from "./useNavProductMenu";
 import { useNavContentMenu } from "./useNavContentMenu";
@@ -1323,6 +1425,12 @@ function handleUserMenuCommand(command) {
 const userMenuOpen = ref(false);
 const mobileUserMenuOpen = ref(false);
 const userMenuTriggerRef = ref(null);
+
+const activeLanguageLabel = computed(
+  () =>
+    languageList.value.find((item) => item.value === locale.value)?.content ||
+    locale.value,
+);
 const mobileUserMenuTriggerRef = ref(null);
 
 function toggleUserMenu() {
@@ -1504,7 +1612,18 @@ function formatDate(value) {
 }
 
 // 产品选购页隐藏页脚，避免干扰购买流程
-const { changeLocale, locale } = useLocale();
+const { changeLocale, localeSwitching, locale } = useLocale();
+// 语言切换：目标语言包按需加载，加载失败回退当前语言并提示（成功时调用方无需感知）
+async function handleLocaleCommand(value) {
+  const applied = await changeLocale(String(value ?? ""));
+  if (!applied && !localeSwitching.value) {
+    ElMessage.warning(t("common.localeLoadFailed"));
+  }
+}
+// 语言切换不产生路由跳转（afterEach 只在路由切换时同步 meta），这里补一次
+// 重写：路由 meta 的 title/description 是读取时调用的函数字段，重写时取到
+// 当前语言文案；切回原语言自然还原。
+watch(locale, () => applyRouteMetaFor(route));
 const hideFooter = computed(() => {
   const path = route.path;
   return path === "/products" || path.startsWith("/products/");
@@ -1518,9 +1637,13 @@ const navigationItems = computed(() => [
     to: "/products",
     label: t("layout.nav.products"),
     match: [
+      // 仅保留 routes.ts 实际存在的路由名。WwwProductsPurchaseWithChild 在
+      // routes.ts 中不存在（四段购买地址已合并为 WwwProductsPurchase），
+      // 属于指向不存在路由名的死键，已清理；且 isNavActive 对「商品」项
+      // 按路径前缀判定（route.meta.seoLanding 一并计入），本名单对该项
+      // 实际不参与判定。
       "WwwProducts",
       "WwwProductsPurchase",
-      "WwwProductsPurchaseWithChild",
       "WwwProductDetail",
     ],
     menuId: "products",
@@ -2536,16 +2659,24 @@ onBeforeUnmount(() => {
   flex-direction: column;
 }
 
+// 走查 #14：一级项由无 href 的 <a> 改为 <button type="button">（键盘可达），
+// 需要覆盖 button 的浏览器默认样式，视觉与原 <a> 完全一致。
 .mobile-first-level-item {
   position: relative;
   display: flex;
   align-items: center;
+  width: 100%;
   min-height: 48px;
   padding: 0 16px;
+  border: none;
+  background: transparent;
   color: $text-color-secondary;
+  font-family: inherit;
   font-size: 14px;
   font-weight: 500;
+  text-align: left;
   text-decoration: none;
+  cursor: pointer;
   transition:
     color 0.15s ease,
     background 0.15s ease;
@@ -2577,6 +2708,21 @@ onBeforeUnmount(() => {
 
 .mobile-second-group {
   margin-bottom: 4px;
+}
+
+// 手机端「解决方案」二级面板头部：标题 + 描述（对齐桌面 mega-menu 的结构）
+.mobile-solutions-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 4px 8px;
+  border-bottom: 1px solid $divider-color;
+}
+
+.mobile-solutions-desc {
+  color: $text-color-placeholder;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .mobile-second-level-item {
@@ -2735,6 +2881,36 @@ onBeforeUnmount(() => {
   opacity: 0.85;
 }
 
+.mobile-lang-row {
+  margin-top: 10px;
+}
+
+// 语言切换改为单个下拉：原先四个按钮占地过大（用户反馈）。
+// 面板是浅色主题（#f5f7fa 左栏），原按钮组的白字样式在浅底上本就看不清——一并修正为浅色适配。
+.mobile-lang-select {
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid $divider-color;
+  border-radius: 4px;
+  background: #ffffff;
+  color: $text-color-primary;
+  font-size: 12px;
+  line-height: 34px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1l4 4 4-4' stroke='rgba(70,83,107,0.55)' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 10px 6px;
+}
+
+.mobile-lang-select option {
+  background: #ffffff;
+  color: $text-color-primary;
+}
+
 .mobile-action-btn {
   width: 100%;
   height: 40px;
@@ -2851,9 +3027,10 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.footer-col h4 {
+.footer-col h2 {
   margin: 0 0 4px;
   color: $text-color-primary;
+  /* 视觉保持原 h4 尺寸：footer 标题只是列头，不按 h2 默认样式放大 */
   font-size: 14px;
   font-weight: 600;
 }
@@ -2884,18 +3061,24 @@ onBeforeUnmount(() => {
 
 .footer-lang {
   display: flex;
-  gap: 4px;
+  /* 390px 下四枚按钮总宽贴近容器上限：间距压缩到 3px，并允许换行兜底，
+     保证任何语言组合下按钮文字自身不再折行（配合子项 nowrap）。 */
+  flex-wrap: wrap;
+  gap: 3px;
   margin-bottom: 10px;
 }
 
 .footer-lang__item {
-  padding: 4px 10px;
+  /* 规格与顶栏触发器/手机 select 统一：字号 12px、圆角 4px，
+     纵向 6px 对齐顶栏触发器、横向 8px 对齐手机 select，成钮高度同为 32px。 */
+  padding: 6px 8px;
   border: 1px solid var(--td-border-color, rgba(255, 255, 255, 0.28));
   border-radius: 4px;
   background: transparent;
   color: inherit;
   font-size: 12px;
   line-height: 1.5;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -2946,10 +3129,51 @@ onBeforeUnmount(() => {
   transform: translateY(-4px);
 }
 
+// 顶栏语言切换按钮：全局样式（此前被锁进 1180px media 块，宽屏下裸按钮无样式）
+.header-lang__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #46536b;
+  /* 字号与手机 select / 页脚语言按钮统一为 12px（此前 13px 是三处中唯一的离群值） */
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.header-lang__trigger:hover {
+  background: rgba(22, 93, 255, 0.06);
+}
+
+.header-lang__globe {
+  opacity: 0.75;
+}
+
+// 语言包按需加载期间地球图标微转一圈：加载通常 <100ms，动画作为可感知的等待提示，
+// 不改变按钮本身的外观与尺寸（避免切换前视觉跳动）。
+.header-lang__globe--switching {
+  animation: header-lang-globe-spin 0.8s linear infinite;
+}
+
+@keyframes header-lang-globe-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (max-width: 1180px) {
   // 之前这里直接把登录隐藏了，笔记本窄视口下头部只剩「免费注册」，
   // 用户根本找不到登录入口；改成保留按钮、只压缩内边距。
-  .header-link,
+  .header-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 10px;
+  }
+
   .header-register {
     padding: 0 14px;
   }
@@ -3077,7 +3301,7 @@ onBeforeUnmount(() => {
     gap: 18px 12px;
   }
 
-  .footer-col h4 {
+  .footer-col h2 {
     font-size: 13px;
   }
 
@@ -3092,5 +3316,12 @@ onBeforeUnmount(() => {
   display: none;
   width: 0;
   height: 0;
+}
+
+/* 语言下拉的 popper teleport 到 body，scoped 样式够不着：当前语言项沿用
+   全站选中态（主题色 + 加粗），与导航 / 页脚语言按钮的 is-active 一致。 */
+.header-lang__popper .el-dropdown-menu__item.is-active {
+  color: $color-primary;
+  font-weight: 600;
 }
 </style>

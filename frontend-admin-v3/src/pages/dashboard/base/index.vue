@@ -1,72 +1,83 @@
 <template>
   <t-loading :loading="loading" show-overlay>
-    <div class="dashboard-page">
-      <top-panel :stats="dashboardStats" />
+    <data-state
+      :error="!!loadError"
+      :error-text="$t('common.listPage.loadFailed')"
+      :error-detail="loadError"
+      :retry-text="$t('common.retry')"
+      @retry="loadDashboard"
+    >
+      <div class="dashboard-page">
+        <top-panel :stats="dashboardStats" />
 
-      <section class="chart-grid">
+        <section class="chart-grid">
+          <t-card
+            :bordered="false"
+            :title="$t('dashboard.base.productRevenueShare')"
+            :subtitle="monthLabel || $t('dashboard.base.thisMonth')"
+          >
+            <div ref="productChartRef" class="chart-box" />
+          </t-card>
+          <t-card
+            :bordered="false"
+            :title="$t('dashboard.base.dailyRevenueTrend')"
+            :subtitle="monthLabel || $t('dashboard.base.thisMonth')"
+          >
+            <div ref="dailyChartRef" class="chart-box" />
+          </t-card>
+        </section>
+
         <t-card
           :bordered="false"
-          :title="$t('dashboard.base.productRevenueShare')"
-          :subtitle="monthLabel || $t('dashboard.base.thisMonth')"
+          :title="$t('dashboard.base.recentInvoices')"
+          :subtitle="$t('dashboard.base.recentInvoicesSubtitle')"
+          class="recent-invoices-card"
         >
-          <div ref="productChartRef" class="chart-box" />
+          <template #actions>
+            <t-button theme="primary" variant="text" @click="goInvoiceList">{{
+              $t('dashboard.base.viewAll')
+            }}</t-button>
+          </template>
+          <t-table
+            v-if="recentInvoices.length"
+            row-key="id"
+            :data="recentInvoices"
+            :columns="invoiceColumns"
+            :pagination="null"
+            table-layout="fixed"
+          >
+            <template #invoice_no="{ row }">
+              <button type="button" class="user-link invoice-no" @click="goInvoiceList">
+                <strong>{{ row.invoice_no || `#${row.id}` }}</strong>
+              </button>
+            </template>
+            <template #amount="{ row }">
+              <strong>{{ formatCurrency(row.amount) }}</strong>
+            </template>
+            <template #status="{ row }">
+              <status-tag :status-map="INVOICE_STATUS_MAP" :status="row.status" />
+            </template>
+            <template #created_at="{ row }">
+              <span class="muted">{{ formatDateTime(row.created_at) }}</span>
+            </template>
+          </t-table>
+          <t-empty
+            v-else
+            :title="$t('dashboard.base.emptyRecentInvoices')"
+            :description="$t('dashboard.base.emptyRecentInvoicesDesc')"
+          >
+            <t-button theme="primary" variant="outline" @click="goInvoiceList">{{
+              $t('dashboard.base.goToInvoiceList')
+            }}</t-button>
+          </t-empty>
         </t-card>
-        <t-card
-          :bordered="false"
-          :title="$t('dashboard.base.dailyRevenueTrend')"
-          :subtitle="monthLabel || $t('dashboard.base.thisMonth')"
-        >
-          <div ref="dailyChartRef" class="chart-box" />
-        </t-card>
-      </section>
-
-      <t-card
-        :bordered="false"
-        :title="$t('dashboard.base.recentInvoices')"
-        :subtitle="$t('dashboard.base.recentInvoicesSubtitle')"
-        class="recent-invoices-card"
-      >
-        <template #actions>
-          <t-button theme="primary" variant="text" @click="goInvoiceList">{{ $t('dashboard.base.viewAll') }}</t-button>
-        </template>
-        <t-table
-          v-if="recentInvoices.length"
-          row-key="id"
-          :data="recentInvoices"
-          :columns="invoiceColumns"
-          :pagination="null"
-          table-layout="fixed"
-        >
-          <template #invoice_no="{ row }">
-            <button type="button" class="user-link invoice-no" @click="goInvoiceList">
-              <strong>{{ row.invoice_no || `#${row.id}` }}</strong>
-            </button>
-          </template>
-          <template #amount="{ row }">
-            <strong>{{ formatCurrency(row.amount) }}</strong>
-          </template>
-          <template #status="{ row }">
-            <status-tag :status-map="INVOICE_STATUS_MAP" :status="row.status" />
-          </template>
-          <template #created_at="{ row }">
-            <span class="muted">{{ formatDateTime(row.created_at) }}</span>
-          </template>
-        </t-table>
-        <t-empty
-          v-else
-          :title="$t('dashboard.base.emptyRecentInvoices')"
-          :description="$t('dashboard.base.emptyRecentInvoicesDesc')"
-        >
-          <t-button theme="primary" variant="outline" @click="goInvoiceList">{{
-            $t('dashboard.base.goToInvoiceList')
-          }}</t-button>
-        </t-empty>
-      </t-card>
-    </div>
+      </div>
+    </data-state>
   </t-loading>
 </template>
 <script setup lang="ts">
 import { INVOICE_STATUS_MAP } from '@shared/statusConfig';
+import DataState from '@shared/user-v3/components/DataState.vue';
 import { LineChart, PieChart } from 'echarts/charts';
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
 import * as echarts from 'echarts/core';
@@ -90,6 +101,7 @@ import { adminApi } from '@/api/admin';
 import StatusTag from '@/components/status-tag/index.vue';
 import { t } from '@/locales';
 import { formatDateTime } from '@/utils/format';
+import { errorMessage } from '@/utils/userMessage';
 
 import TopPanel from './components/TopPanel.vue';
 
@@ -101,6 +113,8 @@ echarts.use([TooltipComponent, LegendComponent, GridComponent, LineChart, PieCha
 
 const router = useRouter();
 const loading = ref(false);
+/** 首页三个请求任一失败都算加载失败：失败时整页只剩空图空表，必须给重试入口 */
+const loadError = ref('');
 const recentInvoices = ref<RecentInvoice[]>([]);
 const monthlyRevenue = shallowRef<MonthlyRevenue>({});
 const dashboardStats = shallowRef<DashboardStats>({});
@@ -109,7 +123,6 @@ const dailyChartRef = ref<HTMLDivElement>();
 let resizeFrame = 0;
 let productChart: echarts.ECharts | null = null;
 let dailyChart: echarts.ECharts | null = null;
-let skipNextActivated = false;
 
 const invoiceColumns: PrimaryTableCol<TableRowData>[] = [
   { colKey: 'invoice_no', title: t('pages.dashboardBase.invoiceNo'), minWidth: 180 },
@@ -154,10 +167,7 @@ function ensureCharts() {
   }
 }
 
-let isActive = true;
-
 function renderCharts() {
-  if (!isActive) return;
   ensureCharts();
 
   productChart?.setOption({
@@ -204,6 +214,59 @@ function resizeCharts() {
   dailyChart?.resize();
 }
 
+/**
+ * 首屏 TBT 的大头是 echarts 初始化（zrender 树构建）的同步执行。
+ * 这里把「实例创建 + 首次 setOption」推迟到图表容器可见、且浏览器空闲时再做，
+ * 首屏关键渲染与可交互不被它抢占主线程。数据与组件仍是静态引入，只延后绘制时机。
+ */
+let chartScheduleToken = 0;
+
+/** 等容器进入视口；始终不可见时超时放行，保证图表一定会画出来 */
+function waitForChartsVisible(elements: Element[]) {
+  if (typeof IntersectionObserver === 'undefined') return Promise.resolve();
+
+  return new Promise<void>((resolve) => {
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      resolve();
+    });
+    elements.forEach((element) => observer.observe(element));
+    window.setTimeout(() => {
+      observer.disconnect();
+      resolve();
+    }, 500);
+  });
+}
+
+/** 等浏览器空闲；空闲回调被长期挤占时由 timeout 兜底 */
+function waitForChartsIdle() {
+  if (typeof window.requestIdleCallback !== 'function') return Promise.resolve();
+
+  return new Promise<void>((resolve) => {
+    window.requestIdleCallback(() => resolve(), { timeout: 1200 });
+  });
+}
+
+/** 取消上一次尚未执行的调度，避免重复渲染与过期渲染 */
+function cancelScheduledCharts() {
+  chartScheduleToken += 1;
+}
+
+async function scheduleCharts() {
+  const token = (chartScheduleToken += 1);
+  const containers = [productChartRef.value, dailyChartRef.value].filter(Boolean) as HTMLDivElement[];
+  if (!containers.length) return;
+
+  await waitForChartsVisible(containers);
+  if (token !== chartScheduleToken) return;
+
+  await waitForChartsIdle();
+  if (token !== chartScheduleToken) return;
+
+  renderCharts();
+}
+
 function scheduleResizeCharts() {
   if (resizeFrame) return;
   resizeFrame = window.requestAnimationFrame(() => {
@@ -214,6 +277,7 @@ function scheduleResizeCharts() {
 
 async function loadDashboard() {
   loading.value = true;
+  loadError.value = '';
   try {
     const [recentInvoicesRes, monthlyRevenueRes, statsRes] = await Promise.all([
       adminApi.dashboardRecentInvoices(),
@@ -223,38 +287,39 @@ async function loadDashboard() {
     recentInvoices.value = recentInvoicesRes?.recent_invoices || [];
     monthlyRevenue.value = monthlyRevenueRes || {};
     dashboardStats.value = statsRes || {};
-  } catch {
+  } catch (error) {
+    console.error('[dashboard/base] 首页数据加载失败:', error);
+    // 失败时清空数据，避免旧数据配着错误块让人误以为是最新的
     recentInvoices.value = [];
     monthlyRevenue.value = {};
     dashboardStats.value = {};
+    loadError.value = errorMessage(error, t('common.listPage.loadFailed'));
   } finally {
     loading.value = false;
+    await nextTick();
+    void scheduleCharts();
   }
 }
 
 watch(monthlyRevenue, () => {
-  nextTick(renderCharts);
+  nextTick(() => {
+    void scheduleCharts();
+  });
 });
 
 onMounted(() => {
-  skipNextActivated = true;
   loadDashboard();
   window.addEventListener('resize', scheduleResizeCharts);
 });
 
 onActivated(() => {
-  isActive = true;
-  // 首次挂载时 onMounted 已触发 loadDashboard，跳过紧随其后的首次 onActivated 避免双重请求
-  if (skipNextActivated) {
-    skipNextActivated = false;
-    return;
-  }
+  // keep-alive 命中时(若后续放开保活)重新拉取并渲染
   loadDashboard();
 });
 
 onDeactivated(() => {
-  isActive = false;
-  // 切走时释放 echarts 实例，避免常驻内存
+  // 切走时释放 echarts 实例，避免常驻内存；同时作废尚未执行的延迟渲染
+  cancelScheduledCharts();
   productChart?.dispose();
   productChart = null;
   dailyChart?.dispose();
@@ -262,7 +327,7 @@ onDeactivated(() => {
 });
 
 onBeforeUnmount(() => {
-  isActive = false;
+  cancelScheduledCharts();
   window.removeEventListener('resize', scheduleResizeCharts);
   if (resizeFrame) {
     window.cancelAnimationFrame(resizeFrame);

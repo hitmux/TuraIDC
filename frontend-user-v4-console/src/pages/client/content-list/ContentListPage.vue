@@ -8,11 +8,14 @@
             <p>{{ config.heroDescription }}</p>
             <div class="hero-keywords">
               <span>{{ $t('content.hotSearchLabel') }}</span>
+              <!-- 关键词用 outline 而不是 text：文字按钮的品牌色直接压在页面底色 #ebeef2 上
+                   只有 4.46:1（白底 5.19），白底描边按钮既达标又与下方分类按钮视觉统一。 -->
               <t-button
                 v-for="item in heroKeywords"
                 :key="item"
                 theme="primary"
-                variant="text"
+                variant="outline"
+                size="small"
                 @click="applyKeyword(item)"
               >
                 {{ item }}
@@ -63,6 +66,11 @@
             :loading="loading"
             :empty="!articleList.length"
             :description="config.emptyText"
+            :error="!!listError"
+            :error-text="$t('common.loadFailed')"
+            :error-detail="listError"
+            :retry-text="$t('common.retry')"
+            @retry="reload"
           >
             <article v-for="item in articleList" :key="item.id" class="article-row">
               <div class="article-row__head">
@@ -131,6 +139,8 @@ const props = defineProps<{
 const {
   config,
   loading,
+  listError,
+  reload,
   categories,
   articleList,
   hotArticles,
@@ -266,7 +276,7 @@ async function handleMarkAllRead() {
   flex-wrap: wrap;
   gap: var(--td-comp-margin-m);
   margin-top: var(--td-comp-margin-s);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font: var(--td-font-body-small);
 }
 
@@ -348,7 +358,7 @@ async function handleMarkAllRead() {
   }
 }
 
-@media (width <= 48rem) {
+@media (width < 48rem) {
   .content-sidebar {
     grid-template-columns: 1fr;
   }

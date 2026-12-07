@@ -1,6 +1,6 @@
+import { buildColorGradation } from '@turaidc/shared/color/gradation';
 import { keys } from 'lodash-es';
 import { defineStore } from 'pinia';
-import { Color } from 'tvision-color';
 
 import type { TColorSeries } from '@/config/color';
 import { DARK_CHART_COLORS, LIGHT_CHART_COLORS } from '@/config/color';
@@ -89,13 +89,11 @@ export const useSettingStore = defineStore('setting', {
       // 以主题色加显示模式作为键
       const colorKey = `${brandTheme}[${mode}]`;
       let colorMap = this.colorList[colorKey];
-      // 如果不存在色阶，就需要计算
-      if (colorMap === undefined) {
-        const [{ colors: newPalette, primary: brandColorIndex }] = Color.getColorGradations({
-          colors: [brandTheme],
-          step: 10,
-          remainInput: false, // 是否保留输入 不保留会矫正不合适的主题色
-        });
+      // 持久化的色阶可能来自新增 surface 令牌之前，缺字段就重算
+      if (!colorMap?.['--td-brand-color-surface']) {
+        // 色阶由 shared/color/gradation 计算：与 tvision-color 的 getColorGradations 输出逐档一致，
+        // 但不再把 @babel/runtime-corejs3 → core-js-pure（约 358 个模块）拖进首屏。
+        const { colors: newPalette, primary: brandColorIndex } = buildColorGradation(brandTheme, 10);
         colorMap = generateColorMap(brandTheme, newPalette, mode, brandColorIndex);
         this.colorList[colorKey] = colorMap;
       }

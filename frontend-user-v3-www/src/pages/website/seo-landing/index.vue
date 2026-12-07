@@ -13,7 +13,10 @@
       </div>
 
       <div class="seo-container seo-hero__inner">
-        <nav class="seo-hero__nav" :aria-label="$t('seoLanding.coreSellingPoints')">
+        <nav
+          class="seo-hero__nav"
+          :aria-label="$t('seoLanding.coreSellingPoints')"
+        >
           <a
             v-for="(item, index) in heroNavItems"
             :key="item"
@@ -26,7 +29,6 @@
 
         <div class="seo-hero__content">
           <p class="seo-hero__kicker">
-            {{ page.hero.summary }}
             <span>{{ page.hero.eyebrow }}</span>
           </p>
           <h1>{{ page.hero.title }}</h1>
@@ -48,7 +50,10 @@
       </div>
     </section>
 
-    <section class="seo-feature-strip" :aria-label="$t('seoLanding.serviceCapabilitySummary')">
+    <section
+      class="seo-feature-strip"
+      :aria-label="$t('seoLanding.serviceCapabilitySummary')"
+    >
       <div class="seo-container seo-feature-strip__inner">
         <article
           v-for="(item, index) in featureStripItems"
@@ -77,18 +82,30 @@
     <section id="seo-products" class="seo-section seo-section--products">
       <div class="seo-container">
         <div class="seo-section__heading seo-section__heading--center">
-          <h2>{{ $t('seoLanding.pages.common.productsTitle', { keyword: page.keyword }) }}</h2>
+          <h2>
+            {{
+              $t("seoLanding.pages.common.productsTitle", {
+                keyword: page.keyword,
+              })
+            }}
+          </h2>
           <p>
-            {{ $t('seoLanding.pages.common.productsIntro') }}
+            {{ $t("seoLanding.pages.common.productsIntro") }}
           </p>
-          <router-link to="/products">{{ $t('seoLanding.viewAllProducts') }}</router-link>
+          <router-link to="/products">{{
+            $t("seoLanding.viewAllProducts")
+          }}</router-link>
         </div>
 
-        <div class="seo-category-tabs" :aria-label="$t('seoLanding.productCategories')">
+        <div
+          class="seo-category-tabs"
+          role="group"
+          :aria-label="$t('seoLanding.productCategories')"
+        >
           <button
-            v-for="tab in productTabs"
+            v-for="(tab, tabIndex) in productTabs"
             :key="tab"
-            :class="{ 'is-active': tab === '推荐' }"
+            :class="{ 'is-active': tabIndex === 0 }"
             type="button"
           >
             <span class="seo-category-tabs__icon" aria-hidden="true"></span>
@@ -105,7 +122,11 @@
           >
             <div class="seo-product-card__head">
               <h3>{{ index === 0 ? page.keyword : feature.title }}</h3>
-              <span>{{ index === 0 ? "推荐" : "能力" }}</span>
+              <span>{{
+                index === 0
+                  ? $t("seoLanding.pages.common.badge.recommended")
+                  : $t("seoLanding.pages.common.badge.capability")
+              }}</span>
             </div>
             <p>{{ feature.description }}</p>
             <div class="seo-product-card__tags">
@@ -117,10 +138,12 @@
               </span>
             </div>
             <div class="seo-product-card__actions">
-              <router-link class="is-primary" :to="page.cta.primaryTo"
-                >{{ $t('seoLanding.buyNow') }}</router-link
-              >
-              <router-link to="/help">{{ $t('seoLanding.productDetails') }}</router-link>
+              <router-link class="is-primary" :to="page.cta.primaryTo">{{
+                $t("seoLanding.buyNow")
+              }}</router-link>
+              <router-link to="/help">{{
+                $t("seoLanding.productDetails")
+              }}</router-link>
             </div>
           </article>
         </div>
@@ -130,14 +153,23 @@
     <section id="seo-solutions" class="seo-section seo-section--solutions">
       <div class="seo-container">
         <div class="seo-section__heading seo-section__heading--center">
-          <h2>{{ $t('seoLanding.pages.common.solutionTitle', { keyword: page.keyword }) }}</h2>
+          <h2>
+            {{
+              $t("seoLanding.pages.common.solutionTitle", {
+                keyword: page.keyword,
+              })
+            }}
+          </h2>
           <p>
-            {{ $t('seoLanding.pages.common.solutionIntro') }}
+            {{ $t("seoLanding.pages.common.solutionIntro") }}
           </p>
         </div>
 
         <div class="seo-solution-panel">
-          <nav class="seo-solution-tabs" :aria-label="$t('seoLanding.scenarioList')">
+          <nav
+            class="seo-solution-tabs"
+            :aria-label="$t('seoLanding.scenarioList')"
+          >
             <button
               v-for="(scenario, index) in page.scenarios"
               :key="scenario.title"
@@ -150,7 +182,7 @@
           </nav>
 
           <div class="seo-solution-content">
-            <p class="seo-eyebrow">{{ $t('layout.nav.solutions') }}</p>
+            <p class="seo-eyebrow">{{ $t("layout.nav.solutions") }}</p>
             <h3>{{ activeScenario.title }}</h3>
             <p>{{ activeScenario.description }}</p>
             <ul>
@@ -160,7 +192,7 @@
               </li>
             </ul>
             <div class="seo-solution-content__related">
-              <strong>{{ $t('seoLanding.relatedProducts') }}</strong>
+              <strong>{{ $t("seoLanding.relatedProducts") }}</strong>
               <router-link
                 v-for="link in page.relatedLinks"
                 :key="link.to"
@@ -177,9 +209,15 @@
     <section id="seo-process" class="seo-section seo-section--process">
       <div class="seo-container">
         <div class="seo-section__heading seo-section__heading--center">
-          <h2>{{ $t('seoLanding.pages.common.processTitle', { keyword: page.keyword }) }}</h2>
+          <h2>
+            {{
+              $t("seoLanding.pages.common.processTitle", {
+                keyword: page.keyword,
+              })
+            }}
+          </h2>
           <p>
-            {{ $t('seoLanding.pages.common.processIntro') }}
+            {{ $t("seoLanding.pages.common.processIntro") }}
           </p>
         </div>
 
@@ -200,10 +238,14 @@
     <section id="seo-faq" class="seo-section seo-section--faq">
       <div class="seo-container">
         <div class="seo-section__heading seo-section__heading--center">
-          <h2>{{ $t('seoLanding.pages.common.faqTitle', { keyword: page.keyword }) }}</h2>
+          <h2>
+            {{
+              $t("seoLanding.pages.common.faqTitle", { keyword: page.keyword })
+            }}
+          </h2>
           <p>
-            {{ $t('seoLanding.pages.common.faqBadge') }}
-            {{ $t('seoLanding.pages.common.faqIntro') }}
+            {{ $t("seoLanding.pages.common.faqBadge") }}
+            {{ $t("seoLanding.pages.common.faqIntro") }}
           </p>
         </div>
 
@@ -222,7 +264,13 @@
     <section class="seo-register">
       <div class="seo-container seo-register__inner">
         <div>
-          <p>{{ page.keyword }}咨询与开通</p>
+          <p>
+            {{
+              $t("seoLanding.pages.common.registerLine", {
+                keyword: page.keyword,
+              })
+            }}
+          </p>
           <h2>{{ page.cta.title }}</h2>
           <span class="seo-register__description">{{
             page.cta.description
@@ -250,20 +298,26 @@ import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ArrowRight, Check, QuestionFilled } from "@element-plus/icons-vue";
 import { t } from "@/locales";
+import { useLocale } from "@/locales/useLocale";
 import { buildConsoleUrl } from "@/utils/consoleUrl";
 import {
+  buildSeoLandingPages,
   getSeoLandingPageByPath,
-  seoLandingPages,
 } from "@/data/seoLandingPages";
 
 const route = useRoute();
 const activeScenarioIndex = ref(0);
+// 正文文案在 buildSeoLandingPages() 里按当前语言实时构建；把 locale 声明为
+// 依赖后，切换语言立即重算 page，无需刷新页面。
+const { locale } = useLocale();
 
-const page = computed(
-  () =>
+const page = computed(() => {
+  void locale.value;
+  return (
     getSeoLandingPageByPath(route.meta?.seoLandingPath || route.path) ||
-    seoLandingPages[0],
-);
+    buildSeoLandingPages()[0]
+  );
+});
 
 const heroNavItems = computed(() =>
   [
@@ -271,7 +325,8 @@ const heroNavItems = computed(() =>
     ...page.value.hero.points
       .slice(1)
       .map((point) => `${point} · ${page.value.keyword}`),
-    page.value.hero.stats[0]?.label || "稳定服务",
+    page.value.hero.stats[0]?.label ||
+      t("seoLanding.pages.common.stableService"),
   ].slice(0, 4),
 );
 
@@ -297,37 +352,51 @@ const secondaryCtaHref = computed(() =>
   buildConsoleUrl(page.value.cta.secondaryConsolePath),
 );
 
-const productTabs = ["推荐", "计算", "安全", "网络", "运维"];
-const defaultTags = [
-  ["弹性配置", "稳定可靠", "快速交付"],
-  ["标准部署", "可扩展", "工单支持"],
-  ["集中管理", "持续维护", "按需选择"],
-];
-const processSteps = [
-  {
-    index: "01",
-    title: t('seoLanding.process.step1Title'),
-    description: t('seoLanding.process.step1Description'),
-  },
-  {
-    index: "02",
-    title: t('seoLanding.process.step2Title'),
-    description: t('seoLanding.process.step2Description'),
-  },
-  {
-    index: "03",
-    title: t('seoLanding.process.step3Title'),
-    description: t('seoLanding.process.step3Description'),
-  },
-  {
-    index: "04",
-    title: t('seoLanding.process.step4Title'),
-    description: t('seoLanding.process.step4Description'),
-  },
-];
+const productTabs = computed(() =>
+  [
+    "seoLanding.pages.common.productTabs.recommended",
+    "seoLanding.pages.common.productTabs.compute",
+    "seoLanding.pages.common.productTabs.security",
+    "seoLanding.pages.common.productTabs.network",
+    "seoLanding.pages.common.productTabs.ops",
+  ].map((key) => t(key)),
+);
+// 商品卡片角标标签：与 tab 一致走语言包，四语言下不再露出写死中文
+const defaultTags = computed(() =>
+  [
+    [
+      "seoLanding.pages.common.productTags.flexibleConfig",
+      "seoLanding.pages.common.productTags.stableReliable",
+      "seoLanding.pages.common.productTags.fastDelivery",
+    ],
+    [
+      "seoLanding.pages.common.productTags.standardDeploy",
+      "seoLanding.pages.common.productTags.scalable",
+      "seoLanding.pages.common.productTags.ticketSupport",
+    ],
+    [
+      "seoLanding.pages.common.productTags.centralizedManagement",
+      "seoLanding.pages.common.productTags.continuousMaintenance",
+      "seoLanding.pages.common.productTags.onDemandSelection",
+    ],
+  ].map((group) => group.map((key) => t(key))),
+);
+// 开通流程步骤文案同样收敛到语言包：放在 computed 里跟随语言切换即时更新
+const processSteps = computed(() =>
+  [
+    { index: "01", key: 1 },
+    { index: "02", key: 2 },
+    { index: "03", key: 3 },
+    { index: "04", key: 4 },
+  ].map(({ index, key }) => ({
+    index,
+    title: t(`seoLanding.process.step${key}Title`),
+    description: t(`seoLanding.process.step${key}Description`),
+  })),
+);
 
 function productTags(index) {
-  return defaultTags[index] || defaultTags[0];
+  return defaultTags.value[index] || defaultTags.value[0];
 }
 
 watch(
@@ -668,20 +737,28 @@ watch(
   display: -webkit-box;
   margin: 10px 0 0;
   overflow: hidden;
-  color: #66758a;
+  color: #5b6b82;
   font-size: 13px;
   line-height: 1.75;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
 
+/* CTA 卡片在四列网格里只有约 300px 宽：横排会把标题挤成 79px 的窄柱
+ * （英文标题被折成 209px 高，整行高度被这一张卡撑到 332px），
+ * 链接还会顶到卡片右边缘。改为纵向堆叠，标题吃满卡片内容宽度，链接落到下一行。 */
 .seo-strip-card--cta {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 12px;
   background: linear-gradient(135deg, #3477ff 0%, #165dff 100%);
   color: #fff;
+}
+
+.seo-strip-card--cta > div {
+  min-width: 0;
 }
 
 .seo-strip-card--cta .seo-strip-card__icon {
@@ -703,7 +780,8 @@ watch(
   font-size: 13px;
   font-weight: 700;
   text-decoration: none;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .seo-section {
@@ -736,7 +814,7 @@ watch(
 
 .seo-section__heading p {
   margin: 14px 0 0;
-  color: #66758a;
+  color: #5b6b82;
   font-size: 14px;
   line-height: 1.8;
 }
@@ -841,7 +919,7 @@ watch(
 .seo-product-card p {
   min-height: 58px;
   margin: 14px 0 0;
-  color: #66758a;
+  color: #5b6b82;
   font-size: 14px;
   line-height: 1.75;
 }
@@ -1040,7 +1118,7 @@ watch(
 
 .seo-process__item p {
   margin: 10px 0 0;
-  color: #66758a;
+  color: #5b6b82;
   font-size: 13px;
   line-height: 1.78;
 }
@@ -1081,7 +1159,9 @@ watch(
 
 .seo-register {
   padding: 44px 0;
-  background: #165dff;
+  /* #165dff 上白字仅 3.99（axe serious）：整块加深到 #0f4bdb，
+     白/浅蓝文字均 ≥5.1，品牌蓝观感基本不变 */
+  background: #0f4bdb;
   color: #fff;
 }
 
@@ -1122,7 +1202,8 @@ watch(
 .seo-action--white {
   border: 1px solid #fff;
   background: #fff;
-  color: #165dff;
+  /* 白底按钮文字随底色一并加深（#165dff 白底上 3.99 不达标） */
+  color: #0f4bdb;
 }
 
 .seo-action--outline {

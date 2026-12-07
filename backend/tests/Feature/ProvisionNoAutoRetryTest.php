@@ -38,6 +38,7 @@ class ProvisionNoAutoRetryTest extends TestCase
         ]);
 
         $this->mock(ProvisionService::class, function ($mock) use ($service): void {
+            $mock->shouldReceive('canReconcileUpstreamProvision')->andReturn(false);
             // 只允许这一次开通尝试：后面的重试都会因为异常被拦下来
             $mock->shouldReceive('processPaidOrder')->once()->andReturn($service);
         });
@@ -61,6 +62,7 @@ class ProvisionNoAutoRetryTest extends TestCase
         ]);
 
         $this->mock(ProvisionService::class, function ($mock): void {
+            $mock->shouldReceive('canReconcileUpstreamProvision')->andReturn(false);
             $mock->shouldReceive('processPaidOrder')->andReturnUsing(function (Order $order): Service {
                 return $order->service;
             });

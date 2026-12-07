@@ -1,5 +1,9 @@
 <template>
-  <section class="product-tabs-section" v-reveal :aria-busy="loading ? 'true' : 'false'">
+  <section
+    class="product-tabs-section"
+    v-reveal
+    :aria-busy="loading ? 'true' : 'false'"
+  >
     <div class="container">
       <header class="product-tabs__head">
         <h2 class="product-tabs__title">{{ $t("home.products.title") }}</h2>
@@ -51,7 +55,9 @@
             <el-icon v-if="card.icon.kind === 'icon'">
               <component :is="card.icon.component" />
             </el-icon>
-            <span v-else class="product-card__icon-text">{{ card.icon.text }}</span>
+            <span v-else class="product-card__icon-text">{{
+              card.icon.text
+            }}</span>
           </span>
           <strong class="product-card__title">{{ card.title }}</strong>
           <p class="product-card__desc">{{ card.desc }}</p>
@@ -140,7 +146,12 @@ const activeEnterpriseCards = computed(() =>
       icon: resolveGroupIcon(group?.icon_resolved, group?.name || ""),
       title:
         group?.name || t("home.products.groupFallback", { index: index + 1 }),
-      desc: resolveEnterpriseCategoryDesc(group, summary, primaryProduct),
+      desc: resolveEnterpriseCategoryDesc(
+        group,
+        summary,
+        primaryProduct,
+        activeEnterpriseGroups.value.length === 1,
+      ),
       path: resolveEnterpriseCategoryPath(group, primaryProduct),
     };
   }),
@@ -213,7 +224,12 @@ function activateEnterpriseService(key) {
   activeEnterpriseServiceKey.value = String(key);
 }
 
-function resolveEnterpriseCategoryDesc(group, summary, primaryProduct) {
+function resolveEnterpriseCategoryDesc(
+  group,
+  summary,
+  primaryProduct,
+  soloGroup = false,
+) {
   const featuredName = resolveProductDisplayName(summary?.featured_product);
   if (featuredName) {
     return t("home.products.recommendedIntro", { name: featuredName });
@@ -229,6 +245,14 @@ function resolveEnterpriseCategoryDesc(group, summary, primaryProduct) {
   }
 
   const totalProducts = Number(group?.product_count || 0);
+  // 走查 #9：分类下只有 1 张分组卡时，「已上架 N 款在售商品」的分组级统计
+  // 与看到的卡片数（1 张）对不上，观感像统计错位；改用不带数字的引导文案。
+  if (soloGroup) {
+    return t("home.products.soloGroupIntro", {
+      category: group?.product_type_label || t("home.products.currentCategory"),
+    });
+  }
+
   return t("home.products.groupIntro", {
     category: group?.product_type_label || t("home.products.currentCategory"),
     count: totalProducts,
@@ -376,6 +400,27 @@ watch(
   border-bottom: 1px solid rgba(15, 23, 42, 0.08);
 }
 
+/* ≤768：分类多、横向挤不下，改为单行滚动轨（与落地页方案 tab 同型），
+   避免居中折行产生的孤字尾行与贴边挤压 */
+@media (max-width: 768px) {
+  .product-tabs__list {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 0 22px;
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .product-tabs__tab {
+    flex: 0 0 auto;
+    padding: 8px 6px 16px;
+  }
+}
+
 .product-tabs__tab {
   position: relative;
   padding: 8px 2px 16px;
@@ -452,7 +497,7 @@ watch(
   width: 36px;
   height: 36px;
   margin-bottom: 4px;
-  border-radius: 8px;
+  border-radius: $sm-border-radius;
   background: rgba($color-primary, 0.1);
   color: $color-primary;
   font-size: 18px;

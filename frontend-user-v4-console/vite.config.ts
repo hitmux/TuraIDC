@@ -1,7 +1,5 @@
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 
 import vue from '@vitejs/plugin-vue';
 import vueJsx from '@vitejs/plugin-vue-jsx';
@@ -12,12 +10,56 @@ import { loadEnv } from 'vite';
 import svgLoader from 'vite-svg-loader';
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs';
+import { createPrecompressedAssetsPlugin, resolveAssetFileName } from '../shared/vite/buildAssets.mjs';
 import { createDockerRuntimeConfigPlugin } from '../shared/vite/dockerRuntimeConfigPlugin.mjs';
+
+function createIndexNetworkHintsPlugin(assetBase: string) {
+  return {
+    name: 'client-index-network-hints',
+    apply: 'build' as const,
+    transformIndexHtml(html: string) {
+      const hintOrigin = resolveHintOrigin(assetBase);
+
+      if (!hintOrigin) {
+        return html;
+      }
+
+      const hintHost = new URL(hintOrigin).host;
+      const dnsPrefetchTag = `    <link rel="dns-prefetch" href="//${hintHost}" />`;
+      const preconnectTag = `    <link rel="preconnect" href="${hintOrigin}" crossorigin="anonymous" />`;
+
+      return html.replace('</head>', `${dnsPrefetchTag}\n${preconnectTag}\n  </head>`);
+    },
+  };
+}
+
+function createVncDeploymentConfigPlugin(apiBase = ''): Plugin {
+  const fileName = 'vnc/deployment-config.json';
+  const source = JSON.stringify({ apiBase });
+
+  return {
+    name: 'client-vnc-deployment-config',
+    configureServer(server) {
+      const url = `${server.config.base}${fileName}`;
+      server.middlewares.use((request, response, next) => {
+        if (request.method !== 'GET' || request.url?.split('?')[0] !== url) {
+          next();
+          return;
+        }
+
+        response.setHeader('Content-Type', 'application/json; charset=utf-8');
+        response.setHeader('Cache-Control', 'no-store');
+        response.end(source);
+      });
+    },
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName, source });
+    },
+  };
+}
 
 const CWD = process.cwd();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const compressionExtensions = new Set(['.css', '.html', '.js', '.json', '.map', '.mjs', '.svg', '.txt', '.xml']);
-const compressionThreshold = 1024;
 
 function resolveAssetBase(rawValue = '') {
   const normalized = String(rawValue || '').trim();
@@ -73,10 +115,10 @@ function resolveManualChunk(id: string) {
     return 'vendor-tdesign';
   }
 
-  if (normalized.includes('/qrcode.vue/')) {
-    return 'vendor-qrcode';
-  }
-
+  // 注意：不要给 qrcode.vue 单独命名 manualChunks 分组——它只被充值/账单/实名
+  // 页面 defineAsyncComponent 异步引用，强行分组会让打包器把它与 vue 运行时
+  // 实现捆绑成一个首屏 chunk（vue 实现被 entry/vendor-vue/vendor-tdesign 静态
+  // 反向依赖，实测 -50KB 首屏）。保持无分组，由打包器自然归入异步 chunk。
   if (
     normalized.includes('/markdown-it/') ||
     normalized.includes('/entities/') ||
@@ -90,136 +132,6 @@ function resolveManualChunk(id: string) {
   return undefined;
 }
 
-async function collectOutputFiles(rootDirectory: string): Promise<string[]> {
-  const entries = await readdir(rootDirectory, { withFileTypes: true });
-  const files = await Promise.all(
-    entries.map(async (entry) => {
-      const nextPath = path.join(rootDirectory, entry.name);
-
-      if (entry.isDirectory()) {
-        return collectOutputFiles(nextPath);
-      }
-
-      return [nextPath];
-    }),
-  );
-
-  return files.flat();
-}
-
-function createPrecompressedAssetsPlugin() {
-  return {
-    name: 'client-precompressed-assets',
-    apply: 'build' as const,
-    async closeBundle() {
-      const distDirectory = path.resolve(__dirname, 'dist');
-      const distStats = await stat(distDirectory).catch((): null => null);
-
-      if (!distStats?.isDirectory()) {
-        return;
-      }
-
-      const files = await collectOutputFiles(distDirectory);
-
-      await Promise.all(
-        files.map(async (filePath) => {
-          const extension = path.extname(filePath).toLowerCase();
-
-          if (!compressionExtensions.has(extension)) {
-            return;
-          }
-
-          const buffer = await readFile(filePath);
-
-          if (buffer.byteLength < compressionThreshold) {
-            return;
-          }
-
-          const gzipBuffer = gzipSync(buffer, { level: 9 });
-          const brotliBuffer = brotliCompressSync(buffer, {
-            params: {
-              [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
-            },
-          });
-
-          if (gzipBuffer.byteLength < buffer.byteLength) {
-            await writeFile(`${filePath}.gz`, gzipBuffer);
-          }
-
-          if (brotliBuffer.byteLength < buffer.byteLength) {
-            await writeFile(`${filePath}.br`, brotliBuffer);
-          }
-        }),
-      );
-    },
-  };
-}
-
-function createIndexNetworkHintsPlugin(assetBase: string) {
-  return {
-    name: 'client-index-network-hints',
-    apply: 'build' as const,
-    transformIndexHtml(html: string) {
-      const hintOrigin = resolveHintOrigin(assetBase);
-
-      if (!hintOrigin) {
-        return html;
-      }
-
-      const hintHost = new URL(hintOrigin).host;
-      const dnsPrefetchTag = `    <link rel="dns-prefetch" href="//${hintHost}" />`;
-      const preconnectTag = `    <link rel="preconnect" href="${hintOrigin}" crossorigin="anonymous" />`;
-
-      return html.replace('</head>', `${dnsPrefetchTag}\n${preconnectTag}\n  </head>`);
-    },
-  };
-}
-
-function createVncDeploymentConfigPlugin(apiBase = ''): Plugin {
-  const fileName = 'vnc/deployment-config.json';
-  const source = JSON.stringify({ apiBase });
-
-  return {
-    name: 'client-vnc-deployment-config',
-    configureServer(server) {
-      const url = `${server.config.base}${fileName}`;
-      server.middlewares.use((request, response, next) => {
-        if (request.method !== 'GET' || request.url?.split('?')[0] !== url) {
-          next();
-          return;
-        }
-
-        response.setHeader('Content-Type', 'application/json; charset=utf-8');
-        response.setHeader('Cache-Control', 'no-store');
-        response.end(source);
-      });
-    },
-    generateBundle() {
-      this.emitFile({ type: 'asset', fileName, source });
-    },
-  };
-}
-
-function resolveAssetFileName(assetInfo: { name?: string }) {
-  const name = String(assetInfo.name || '');
-  const extension = path.extname(name).toLowerCase();
-
-  if (extension === '.css') {
-    return 'assets/css/[name]-[hash][extname]';
-  }
-
-  if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif'].includes(extension)) {
-    return 'assets/img/[name]-[hash][extname]';
-  }
-
-  if (['.woff', '.woff2', '.ttf', '.otf', '.eot'].includes(extension)) {
-    return 'assets/fonts/[name]-[hash][extname]';
-  }
-
-  return 'assets/misc/[name]-[hash][extname]';
-}
-
-// https://vitejs.dev/config/
 export default ({ mode }: ConfigEnv): UserConfig => {
   const env = loadEnv(mode, CWD, '');
   const assetBase = resolveAssetBase(
@@ -257,9 +169,13 @@ export default ({ mode }: ConfigEnv): UserConfig => {
       // unplugin-vue-components 未声明 vite peer，类型解析可能命中 vite@5，
       // 运行时实际解析为本端 vite@6（API 兼容），仅做类型对齐。
       Components({
-        // 仅按需解析 TDesign 组件（含其样式），替代 main.ts 的全量 app.use(TDesign)。
+        // 仅按需解析 TDesign 组件（JS 从 esm 主入口按名导入，支持 tree-shaking），
+        // 替代 main.ts 的全量 app.use(TDesign)。
+        // 注意：TDesignResolver（unplugin-vue-components 32.x）只返回 from、不注入
+        // 样式；组件样式实际由 esm 组件 JS 自行 import less 携带，全局 token/reset
+        // 基座见 main.ts 的 es/style/index.css（不可删）。
         // 图标仍由各页面显式 import（tdesign-icons-vue-next），故关闭 resolveIcons。
-        // esm: true → 从 tdesign-vue-next/esm 引入，支持 rollup 静态 tree-shaking 且自动注入样式。
+        // esm: true → 从 tdesign-vue-next/esm 引入，支持 rollup 静态 tree-shaking。
         dts: false,
         resolvers: [
           TDesignResolver({
@@ -321,11 +237,6 @@ export default ({ mode }: ConfigEnv): UserConfig => {
         'dayjs',
         'nprogress',
         'qs',
-        // tvision-color 依赖旧版 @babel/runtime-corejs3@7.18.9，其内部混用 ESM/CJS
-        // （arrayWithoutHoles.js 以 default 方式 import 仅有 CommonJS 导出的 is-array.js），
-        // 浏览器原生 ESM 加载会报 "does not provide an export named 'default'"。
-        // 显式纳入预构建，交由 esbuild 处理 CJS→ESM 互操作。
-        'tvision-color',
       ],
     },
   };

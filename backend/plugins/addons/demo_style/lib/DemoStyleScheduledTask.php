@@ -66,7 +66,7 @@ final class DemoStyleScheduledTask implements ScheduledTask
 
     public function queue(): string
     {
-        return (string) config('queue.turaidc_schedule_queue', 'automation');
+        return (string) config('queue.turaidc_schedule_fast_queue', 'automation-fast');
     }
 
     public function timeout(): int

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Models\User;
+use App\Services\Security\EmailPolicyService;
 use App\Support\ApiResponseBuilder;
 use Closure;
 use Illuminate\Http\Request;
@@ -26,6 +27,11 @@ class EnsureClientAuthenticated
 
         if ((int) $user->status !== 1) {
             return ApiResponseBuilder::error(40300, '当前账号已被禁用');
+        }
+
+        if (trim((string) ($user->email ?? '')) !== ''
+            && app(EmailPolicyService::class)->isBanned((string) $user->email)) {
+            return ApiResponseBuilder::error(EmailPolicyService::BANNED_ERROR_CODE, '该邮箱已被永久封禁，无法访问', null, 403);
         }
 
         if (method_exists($user, 'trashed') && $user->trashed()) {

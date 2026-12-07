@@ -7,8 +7,11 @@ namespace TuraIDC\Plugins\Servers\ZjmfFinance\Lib;
 use App\Services\Automation\Heartbeat\Contracts\ScheduledTask;
 use App\Services\Automation\Heartbeat\Data\TaskContext;
 use App\Services\Automation\Heartbeat\ScheduleRule;
+use App\Services\Automation\Heartbeat\ScheduleTaskRunRepository;
+use App\Services\Automation\Heartbeat\UpstreamSyncResult;
 use App\Services\Automation\ScheduleHookService;
 use App\Services\Upstream\ProviderKey;
+use App\Support\SensitiveDataSanitizer;
 
 final class ZjmfInventoryAndServiceSyncTask implements ScheduledTask
 {
@@ -18,6 +21,7 @@ final class ZjmfInventoryAndServiceSyncTask implements ScheduledTask
 
     public function __construct(
         private readonly ScheduleHookService $hookService,
+        private readonly ScheduleTaskRunRepository $taskRuns,
     ) {}
 
     public function key(): string
@@ -27,12 +31,12 @@ final class ZjmfInventoryAndServiceSyncTask implements ScheduledTask
 
     public function title(): string
     {
-        return 'ZJMF 财务库存与服务同步';
+        return '智简魔方财务库存与服务同步';
     }
 
     public function description(): string
     {
-        return '由 ZJMF 财务插件每 15 分钟拉取一次商品库存，并同步已购买服务的状态、连接和运行快照。';
+        return '由智简魔方财务插件每 15 分钟刷新并发布商品库存；手动触发时同时复核已购买服务。';
     }
 
     public function category(): string
@@ -50,17 +54,27 @@ final class ZjmfInventoryAndServiceSyncTask implements ScheduledTask
         $results = $this->hookService->run(self::HOOK, array_replace($context->toLogContext(), [
             'hook' => self::HOOK,
             'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+            'retry_summary' => $this->taskRuns->retrySummary($context->taskRunId),
         ]));
 
-        return array_replace($this->summarizeResults($results), [
+        $summary = array_replace($this->summarizeResults($results), [
             'hook' => self::HOOK,
-            'results' => $results,
         ]);
+        if ($results === []) {
+            $summary['failed_listeners'] = 1;
+            $summary['listener_errors'] = ['库存同步 Hook 未注册'];
+        }
+
+        return UpstreamSyncResult::complete(
+            $summary,
+            (int) ($summary['products']['synced_products'] ?? 0) + (int) ($summary['services']['synced'] ?? 0),
+            $summary['failed_listeners'] + (int) ($summary['products']['failed_products'] ?? 0) + (int) ($summary['services']['failed'] ?? 0),
+        );
     }
 
     public function queue(): string
     {
-        return (string) config('queue.turaidc_schedule_queue', 'automation');
+        return (string) config('queue.turaidc_schedule_fast_queue', 'automation-fast');
     }
 
     public function timeout(): int
@@ -83,6 +97,7 @@ final class ZjmfInventoryAndServiceSyncTask implements ScheduledTask
         $summary = [
             'listeners' => count($results),
             'failed_listeners' => 0,
+            'listener_errors' => [],
             'products' => [],
             'services' => [],
         ];
@@ -90,6 +105,7 @@ final class ZjmfInventoryAndServiceSyncTask implements ScheduledTask
         foreach ($results as $result) {
             if (($result['status'] ?? null) === 'failed') {
                 $summary['failed_listeners']++;
+                $summary['listener_errors'][] = mb_substr(SensitiveDataSanitizer::sanitizeText((string) ($result['message'] ?? '')), 0, 500);
 
                 continue;
             }
@@ -109,6 +125,12 @@ final class ZjmfInventoryAndServiceSyncTask implements ScheduledTask
     private function mergeNumericSummary(array $left, array $right): array
     {
         foreach ($right as $key => $value) {
+            if ($key === 'failures' && is_array($value)) {
+                $left[$key] = array_replace($left[$key] ?? [], $value);
+
+                continue;
+            }
+
             if (is_numeric($value)) {
                 $left[$key] = (int) ($left[$key] ?? 0) + (int) $value;
 

@@ -1,7 +1,7 @@
 {
     "meta": {
-        "generatedAt": "2026-12-05 19:04:25",
-        "total": 486,
+        "generatedAt": "2026-12-06 19:06:52",
+        "total": 510,
         "baseURL": "/api/v2",
         "dataSource": "Laravel route collection v2-only",
         "scopeLabels": {
@@ -21,17 +21,17 @@
             "permission": "登录 + 权限"
         },
         "scopeCounts": {
-            "admin": 303,
-            "client": 159,
+            "admin": 317,
+            "client": 169,
             "site": 23,
             "system": 1
         },
         "accessCounts": {
-            "permission": 296,
+            "permission": 310,
             "public": 45,
-            "auth": 145
+            "auth": 155
         },
-        "moduleCount": 89
+        "moduleCount": 92
     },
     "items": [
         {
@@ -168,6 +168,144 @@
             "throttle": "",
             "guards": [],
             "handler": "App\\Http\\Controllers\\Admin\\V2\\AgentGroupController@update",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/ai/conversations",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/ai/conversations",
+            "backendPath": "/api/v2/admin/ai/conversations",
+            "normalizedPath": "/admin/ai/conversations",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "ai.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Admin\\AiAdminController@conversations",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/ai/conversations/{conversation}",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/ai/conversations/{conversation}",
+            "backendPath": "/api/v2/admin/ai/conversations/{conversation}",
+            "normalizedPath": "/admin/ai/conversations/{param}",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "ai.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Admin\\AiAdminController@showConversation",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/ai/settings",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/ai/settings",
+            "backendPath": "/api/v2/admin/ai/settings",
+            "normalizedPath": "/admin/ai/settings",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "ai.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Admin\\AiAdminController@settings",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "PUT:/api/v2/admin/ai/settings",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "PUT",
+            "methods": [
+                "PUT"
+            ],
+            "callPath": "/admin/ai/settings",
+            "backendPath": "/api/v2/admin/ai/settings",
+            "normalizedPath": "/admin/ai/settings",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "ai.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Admin\\AiAdminController@updateSettings",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/admin/ai/settings/test",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/admin/ai/settings/test",
+            "backendPath": "/api/v2/admin/ai/settings/test",
+            "normalizedPath": "/admin/ai/settings/test",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "ai.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Admin\\AiAdminController@test",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/ai/usage",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/ai/usage",
+            "backendPath": "/api/v2/admin/ai/usage",
+            "normalizedPath": "/admin/ai/usage",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "ai.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Admin\\AiAdminController@usage",
             "sourceApps": [],
             "sourceAppLabels": [],
             "sourceFiles": []
@@ -4024,6 +4162,190 @@
             "sourceFiles": []
         },
         {
+            "id": "GET:/api/v2/admin/security/email-blocks",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/security/email-blocks",
+            "backendPath": "/api/v2/admin/security/email-blocks",
+            "normalizedPath": "/admin/security/email-blocks",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@emailBlocks",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/admin/security/email-blocks",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/admin/security/email-blocks",
+            "backendPath": "/api/v2/admin/security/email-blocks",
+            "normalizedPath": "/admin/security/email-blocks",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@storeEmailBlock",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "DELETE:/api/v2/admin/security/email-blocks/{block}",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "DELETE",
+            "methods": [
+                "DELETE"
+            ],
+            "callPath": "/admin/security/email-blocks/{block}",
+            "backendPath": "/api/v2/admin/security/email-blocks/{block}",
+            "normalizedPath": "/admin/security/email-blocks/{param}",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@destroyEmailBlock",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/security/ip-blocks",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/security/ip-blocks",
+            "backendPath": "/api/v2/admin/security/ip-blocks",
+            "normalizedPath": "/admin/security/ip-blocks",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@ipBlocks",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/admin/security/ip-blocks",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/admin/security/ip-blocks",
+            "backendPath": "/api/v2/admin/security/ip-blocks",
+            "normalizedPath": "/admin/security/ip-blocks",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@storeIpBlock",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "DELETE:/api/v2/admin/security/ip-blocks/{block}",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "DELETE",
+            "methods": [
+                "DELETE"
+            ],
+            "callPath": "/admin/security/ip-blocks/{block}",
+            "backendPath": "/api/v2/admin/security/ip-blocks/{block}",
+            "normalizedPath": "/admin/security/ip-blocks/{param}",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@destroyIpBlock",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/admin/security/policy",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/admin/security/policy",
+            "backendPath": "/api/v2/admin/security/policy",
+            "normalizedPath": "/admin/security/policy",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.view",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@policy",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "PUT:/api/v2/admin/security/policy",
+            "scope": "admin",
+            "scopeLabel": "管理端",
+            "module": "security",
+            "moduleLabel": "Security",
+            "method": "PUT",
+            "methods": [
+                "PUT"
+            ],
+            "callPath": "/admin/security/policy",
+            "backendPath": "/api/v2/admin/security/policy",
+            "normalizedPath": "/admin/security/policy",
+            "access": "permission",
+            "accessLabel": "登录 + 权限",
+            "permission": "settings.manage",
+            "throttle": "",
+            "guards": [],
+            "handler": "App\\Http\\Controllers\\Admin\\V2\\SecurityAccessController@updatePolicy",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
             "id": "GET:/api/v2/admin/services",
             "scope": "admin",
             "scopeLabel": "管理端",
@@ -7063,6 +7385,246 @@
             "throttle": "",
             "guards": [],
             "handler": "App\\Http\\Controllers\\Admin\\V2\\VerificationController@unbind",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/client/ai/actions/{action}/confirm",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/client/ai/actions/{action}/confirm",
+            "backendPath": "/api/v2/client/ai/actions/{action}/confirm",
+            "normalizedPath": "/client/ai/actions/{param}/confirm",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "30,1,client-ai-confirm",
+            "guards": [
+                "限流 30,1,client-ai-confirm"
+            ],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@confirmAction",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/client/ai/actions/{action}/reject",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/client/ai/actions/{action}/reject",
+            "backendPath": "/api/v2/client/ai/actions/{action}/reject",
+            "normalizedPath": "/client/ai/actions/{param}/reject",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "30,1,client-ai-reject",
+            "guards": [
+                "限流 30,1,client-ai-reject"
+            ],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@rejectAction",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/client/ai/bootstrap",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/client/ai/bootstrap",
+            "backendPath": "/api/v2/client/ai/bootstrap",
+            "normalizedPath": "/client/ai/bootstrap",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@bootstrap",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/client/ai/conversations",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/client/ai/conversations",
+            "backendPath": "/api/v2/client/ai/conversations",
+            "normalizedPath": "/client/ai/conversations",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@conversations",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/client/ai/conversations",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/client/ai/conversations",
+            "backendPath": "/api/v2/client/ai/conversations",
+            "normalizedPath": "/client/ai/conversations",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "20,1,client-ai-conversation-store",
+            "guards": [
+                "限流 20,1,client-ai-conversation-store"
+            ],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@storeConversation",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "DELETE:/api/v2/client/ai/conversations/{conversation}",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "DELETE",
+            "methods": [
+                "DELETE"
+            ],
+            "callPath": "/client/ai/conversations/{conversation}",
+            "backendPath": "/api/v2/client/ai/conversations/{conversation}",
+            "normalizedPath": "/client/ai/conversations/{param}",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@destroyConversation",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "GET:/api/v2/client/ai/conversations/{conversation}",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "GET",
+            "methods": [
+                "GET"
+            ],
+            "callPath": "/client/ai/conversations/{conversation}",
+            "backendPath": "/api/v2/client/ai/conversations/{conversation}",
+            "normalizedPath": "/client/ai/conversations/{param}",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@showConversation",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "PATCH:/api/v2/client/ai/conversations/{conversation}",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "PATCH",
+            "methods": [
+                "PATCH"
+            ],
+            "callPath": "/client/ai/conversations/{conversation}",
+            "backendPath": "/api/v2/client/ai/conversations/{conversation}",
+            "normalizedPath": "/client/ai/conversations/{param}",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "",
+            "guards": [],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@updateConversation",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/client/ai/messages",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/client/ai/messages",
+            "backendPath": "/api/v2/client/ai/messages",
+            "normalizedPath": "/client/ai/messages",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "20,1,client-ai-message",
+            "guards": [
+                "限流 20,1,client-ai-message"
+            ],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@messages",
+            "sourceApps": [],
+            "sourceAppLabels": [],
+            "sourceFiles": []
+        },
+        {
+            "id": "POST:/api/v2/client/ai/messages/stream",
+            "scope": "client",
+            "scopeLabel": "客户端",
+            "module": "ai",
+            "moduleLabel": "Ai",
+            "method": "POST",
+            "methods": [
+                "POST"
+            ],
+            "callPath": "/client/ai/messages/stream",
+            "backendPath": "/api/v2/client/ai/messages/stream",
+            "normalizedPath": "/client/ai/messages/stream",
+            "access": "auth",
+            "accessLabel": "仅登录",
+            "permission": "",
+            "throttle": "10,1,client-ai-stream",
+            "guards": [
+                "限流 10,1,client-ai-stream"
+            ],
+            "handler": "TuraIDC\\Plugins\\Addons\\AiAssistant\\Http\\Controllers\\Client\\AiController@stream",
             "sourceApps": [],
             "sourceAppLabels": [],
             "sourceFiles": []

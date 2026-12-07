@@ -42,6 +42,12 @@ if (! (bool) env('TURAIDC_EXTERNAL_LIVENESS_LOOP', false)) {
         ->name('scheduler-liveness');
 }
 
+// 30 秒只读上游轮询在独立进程运行，避免等待每分钟队列消费；任务仍由插件清单注册。
+Schedule::command('scheduler:half-minute')
+    ->everyThirtySeconds()
+    ->name('scheduler-half-minute')
+    ->runInBackground();
+
 // 队列消费与心跳解耦：queue:drain 在后台子进程中运行，长任务不会阻塞
 // schedule:run 与心跳派发；drain 锁保证同一队列不并发消费。
 // 常驻队列 Worker 模式（TURAIDC_EXTERNAL_QUEUE_WORKER=true）下跳过每分钟 queue:drain，
@@ -67,17 +73,34 @@ $pruneOpenApiUsageLogs = Schedule::command('open-api:prune-usage-logs')
     ->name('open-api-prune-usage-logs')
     ->runInBackground();
 
-// AI 会话保留期清理不在这里登记：它由 ai_assistant 插件清单的 extra.scheduled_tasks
-// 声明，走 PluginScheduledTaskProvider → 心跳派发（见插件规范第 7 节）。核心去 schedule
+// 危险 IP 拦截命中计数异步落库：热路径只写 redis_volatile，每 5 分钟批量刷回 MySQL。
+$flushIpBlockHits = Schedule::command('security:ip-ban flush-hits')
+    ->everyFiveMinutes()
+    ->name('security-ip-ban-flush-hits')
+    ->runInBackground();
+
+// PENDING 服务周期对账：收敛「订单已取消但服务仍 PENDING」的孤儿实例，并把带上游绑定的
+// 付费/开通中服务交给状态同步回查上游。孤儿清理无风险、回查走既有同步能力，所以按日
+// 自动 --execute；缺省 dry-run 仍保留给人工排查。
+$reconcilePendingServices = Schedule::command('services:reconcile-pending --execute')
+    ->daily()
+    ->name('services-reconcile-pending')
+    ->runInBackground();
+
+// 插件自带命令（如 ai_assistant 保留期清理）的调度不在这里登记：由插件清单的 extra.scheduled_tasks 声明，
+// 走 PluginScheduledTaskProvider → 心跳派发（见插件规范第 7 节）。核心去 schedule
 // 插件命令会在插件停用/卸载后留下每天必然「命令不存在」的失败记录，而且核心得额外
 // 知道这个功能装没装。清单声明的话，插件不在，任务就没了，这里一行都不用改。
 
 if ($shouldUseScheduleMutex) {
     // 每分钟跑的秒级任务，2 分钟锁足够。
     $cleanupUpstreamUploads->withoutOverlapping(2);
+    $flushIpBlockHits->withoutOverlapping(2);
     // 批量清理可能跑几分钟：锁 TTL 短于实际耗时时，下一轮会拿到已过期锁再起一个实例，
     // 两个进程同时 DELETE 同一批数据只会叠加锁等待。按「最长容忍耗时」而不是「预期耗时」设。
     $pruneOpenApiUsageLogs->withoutOverlapping(30);
+    // 对账要跑上游回查，锁按最长耗时给 60 分钟。
+    $reconcilePendingServices->withoutOverlapping(60);
 }
 
 if ($shouldUseScheduleMutex) {

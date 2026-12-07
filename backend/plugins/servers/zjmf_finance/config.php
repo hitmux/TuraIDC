@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleNetwork;
@@ -11,8 +12,10 @@ use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\ProvidesRenewal;
 use App\Services\Upstream\Contracts\ProvidesScheduledAuthRefresh;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
+use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfActiveServiceSyncTask;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfInventoryAndServiceSyncHook;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfInventoryAndServiceSyncTask;
+use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfPendingServiceSyncTask;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfScheduledAuthRefreshHook;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfScheduledAuthRefreshTask;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Providers\ZjmfFinanceServiceProvider;
@@ -23,11 +26,12 @@ return [
         'domain' => 'upstream',
         'slug' => 'zjmf_finance',
         'key' => 'zjmf_finance_api',
-        'name' => 'ZJMF 财务接口',
+        'name' => '智简魔方财务接口',
         'version' => '1.0.0',
         'entry' => ZjmfFinancePlugin::class,
         'provider' => ZjmfFinanceServiceProvider::class,
         'capabilities' => [
+            ProvidesCheckoutStock::class,
             ProvidesConsoleAccess::class,
             ProvidesConsoleCatalog::class,
             ProvidesConsoleNetwork::class,
@@ -42,6 +46,8 @@ return [
             'scheduled_tasks' => [
                 ZjmfScheduledAuthRefreshTask::class,
                 ZjmfInventoryAndServiceSyncTask::class,
+                ZjmfActiveServiceSyncTask::class,
+                ZjmfPendingServiceSyncTask::class,
             ],
             'schedule_hooks' => [
                 'plugins.zjmf_finance.auth_refresh' => [
@@ -58,7 +64,7 @@ return [
             'title' => '配置说明',
             'type' => 'notice',
             'theme' => 'info',
-            'content' => '该插件承载ZJMF 财务上游差异适配，接口地址、账号和密钥由供应商配置维护。',
+            'content' => '该插件承载智简魔方财务上游差异适配，接口地址、账号和密钥由供应商配置维护。',
         ],
         'provider_key' => [
             'title' => '上游标识',

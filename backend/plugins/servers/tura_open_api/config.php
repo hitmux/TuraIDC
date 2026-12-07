@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
+use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
 use App\Services\Upstream\Contracts\ProvidesInvoiceRenewal;
@@ -28,6 +29,7 @@ return [
         // 编排层以 ProvidesProvisioning/ProvidesRenewal/ProvidesStatusSync 作为能力门槛
         'capabilities' => [
             ProvidesBatchStatusSync::class,
+            ProvidesCheckoutStock::class,
             ProvidesConsoleCatalog::class,
             ProvidesConsoleRuntime::class,
             ProvidesInvoiceRenewal::class,
@@ -56,7 +58,7 @@ return [
             'title' => '上游标识',
             'type' => 'readonly',
             'value' => 'tura_open_api',
-            'description' => '供应商绑定 provider_key 为 tura_open_api 时使用本插件，纯自有协议对接，不走 ZJMF 财务兼容链路。',
+            'description' => '供应商绑定 provider_key 为 tura_open_api 时使用本插件，纯自有协议对接，不走智简魔方财务兼容链路。',
         ],
     ],
 ];

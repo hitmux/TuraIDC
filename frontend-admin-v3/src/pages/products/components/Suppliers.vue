@@ -67,7 +67,7 @@
             :disabled="supplierCardActionDisabled(action)"
             @click="handleSupplierCardAction(row, action)"
           >
-            {{ action.label }}
+            {{ supplierCardActionLabel(action) }}
           </t-button>
           <t-button
             v-if="canManageSuppliers"
@@ -313,6 +313,7 @@
           <div class="supplier-batch-panel__title">
             <strong>{{ $t('products.suppliers.connected') }}</strong>
             <span>{{ $t('products.suppliers.localProductStructure') }}</span>
+            <p class="supplier-batch-target-hint">{{ $t('products.suppliers.batchTargetHint') }}</p>
           </div>
           <div class="supplier-batch-panel__actions">
             <t-tag variant="light" theme="success">{{ supplierBatchLocalProducts.length }}</t-tag>
@@ -908,6 +909,9 @@ async function loadProviderTypes() {
   try {
     const response = await supplierApi.providerTypes();
     providerTypes.value = normalizeProviderTypeOptions(response);
+    if (!providerTypes.value.length) {
+      MessagePlugin.warning(t('products.suppliers.providerTypesEmptyHint'));
+    }
   } catch {
     providerTypes.value = [];
   }
@@ -934,6 +938,13 @@ async function loadSuppliers() {
   } finally {
     supplierLoading.value = false;
   }
+}
+
+// 插件下发的动作文案按 i18n 键渲染（键形如 products.suppliers.xxx）；
+// 非键形式的 label（老插件或纯文案）原样展示，向后兼容。
+function supplierCardActionLabel(action: SupplierCardAction) {
+  const raw = String(action.label || '');
+  return /^products\.suppliers\.\w+$/.test(raw) ? t(raw) : raw;
 }
 
 async function executeSupplierCardAction(row: SupplierRecord, action: SupplierCardAction) {
@@ -1018,6 +1029,11 @@ async function loadSupplierBatchCategories() {
   supplierBatchCategories.value = flattenCategories(response.tree || response.list || []).filter((item) =>
     isSelectableProductGroup(item),
   );
+  // 「导入位置 = 一个三级分类」对新手完全不透明：默认选中第一个可选分类，
+  // 主按钮立即可用；管理员仍可换选，误选成本远低于「不知道要选」。
+  if (!supplierBatchTargetGroupKey.value && supplierBatchCategories.value.length) {
+    supplierBatchTargetGroupKey.value = String(supplierBatchCategories.value[0].key ?? '');
+  }
   syncSupplierBatchLocalExpandedKeys();
 }
 

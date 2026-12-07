@@ -670,7 +670,12 @@ class ReferralService
             $lockedUser = User::query()->lockForUpdate()->findOrFail($user->id);
             $account = $this->lockUserAccount($lockedUser->id);
 
-            // 在用户行锁与账户行锁之后校验待处理提现唯一性，杜绝并发双提现竞态
+            // 锁内再查一次「是否有待处理提现」。
+            //
+            // 上面（事务外）那次预检挡不住并发：两笔请求可能同时通过预检，
+            // 随后在 users 行锁上串行——先到者建出 PENDING 提现并扣款，
+            // 后到者拿到锁时若不再查一次，就会再建一笔，破坏「同一用户只允许
+            // 一笔在途提现」的规则（钱不会多付，但平台要对两笔各自打款、对账变复杂）。
             throw_if(
                 ReferralWithdrawal::query()
                     ->where('user_id', $lockedUser->id)
