@@ -227,7 +227,6 @@ bash backend/scripts/backup_mysql.sh
 ## 关联文档
 
 - [宝塔部署](bt-panel.md)：面板化部署流程。
-- [Docker / 1Panel 部署指南](docker-1panel.md)：容器化部署。
-- [裸机源码](bare-metal.md)：无面板、无容器部署。
+- [裸机源码](bare-metal.md)：无面板、纯原生服务部署。
 - [部署与调度指南](scheduling.md)：调度、队列与运维规则。
 - [进阶操作](generic-more.md)：SEO、防串站等内容。

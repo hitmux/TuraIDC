@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/scheduling.md
-sourceHash: 5d1d858353114fd24bbf68e01c7fb2e64cfd80f8c0ac711d70cb251f57968e11
+sourceHash: 697fb85214533439fc95573bc0da9d0cdab1879434b441f51fb72622c6e07d79
 translatedAt: 2026-10-26
 ---
 
@@ -10,8 +10,7 @@ translatedAt: 2026-10-26
 
 - Describe the real deployment topology and scheduling model of the current production environment
 - Aligned as of: `2026-09-13`
-- For a **brand-new server deployment**, read `docs/guide/deploy/bt-panel.md` (BaoTa Panel) or `docs/guide/deploy/bare-metal.md` (native service deployment without a panel or containers) first
-- For **containerized deployment (Docker Compose / 1Panel / CI automatic packaging)**, read `docs/guide/deploy/docker-1panel.md` first
+- For a **brand-new server deployment**, read `docs/guide/deploy/bare-metal.md` (native service deployment without a panel) or `docs/guide/deploy/bt-panel.md` (BaoTa Panel) first
 - Companion documents:
   - `docs/README.md` (documentation entry point)
   - `docs/develop/local-development.md` (local startup)
@@ -246,7 +245,7 @@ The deployment must satisfy the following contract, otherwise the IP allowlist a
 3. **Never add public proxy addresses to `trustProxies`**: the current configuration trusts only loopback and private ranges; if the actual entry proxy is not inside those ranges (for example an LB hosted on a public cloud), evaluate the exposure surface and narrow it to explicit entry IPs/CIDRs before changing the configuration.
 4. The BaoTa PHP-FPM direct form (frontend Nginx does not reverse-proxy the API) produces no XFF by itself; the backend uses the `REMOTE_ADDR` received by PHP-FPM and is unaffected by the contract above, but it likewise cannot rely on XFF to obtain the client IP.
 
-> Container deployment note: `deploy/docker/.env.example` exposes `API_PORT=8080` on all interfaces by default. Before going live, change it to bind only on the local host (`127.0.0.1:8080`) and let the host Nginx/1Panel reverse-proxy into it; otherwise private network sources can reach the API directly and forge XFF.
+> Reverse-proxy note: bind internal backend listeners (such as PHP-FPM or local upstream ports) to loopback (`127.0.0.1` or a Unix socket) and expose them only through the edge Nginx reverse proxy; otherwise private network sources can reach the API directly and forge XFF.
 
 ### 3.5 Measured Pitfalls of Incremental Updates
 

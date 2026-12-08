@@ -24,9 +24,7 @@ owner: ops
 
 ## 2. 数据库备份脚本
 
-仓库提供两个现成脚本，按部署方式二选一。
-
-### 2.1 源码 / 宝塔部署
+仓库提供现成的原生 MySQL 备份脚本：
 
 ```bash
 cd /www/wwwroot/你的项目/backend
@@ -40,23 +38,7 @@ bash scripts/backup_mysql.sh
 | `BACKUP_DIR`            | `backend/storage/backups/mysql` | 备份目录                               |
 | `BACKUP_RETENTION_DAYS` | 14                              | 保留天数，按文件 mtime 清理 `*.sql.gz` |
 
-文件名形如 `<库名>_20261016_030000.sql.gz`。两个变量在调用前用环境变量覆盖，不必改脚本。定时执行：宝塔计划任务 → Shell 脚本，每天凌晨 3:00，脚本内容同上。
-
-### 2.2 Docker / 1Panel 部署
-
-```bash
-cd /opt/turaidc/deploy/docker
-./backup.sh            # 默认保留 14 天
-./backup.sh 30         # 保留 30 天
-```
-
-该脚本在 mysql 容器内执行 `mysqldump`（复用容器环境的 root 口令，宿主机不存口令），用 `pipefail` 保证 dump 失败不会产生截断文件，并用 `gzip -t` 校验完整性：**校验失败会保留文件并退出**，且不清理旧备份。文件落在 `deploy/docker/backups/turaidc-<时间戳>.sql.gz`。宿主机 crontab：
-
-```txt
-0 3 * * * cd /opt/turaidc/deploy/docker && ./backup.sh >> /var/log/turaidc-backup.log 2>&1
-```
-
-Docker 命名卷里的上传与媒体数据不在脚本范围内，需要单独备份（见第 3 节）。
+文件名形如 `<库名>_20261016_030000.sql.gz`。两个变量在调用前用环境变量覆盖，不必改脚本。定时执行：通过宿主机 crontab 或宝塔计划任务每天凌晨 3:00 运行上述命令。
 
 ## 3. 文件类备份
 
@@ -81,12 +63,7 @@ tar -czf /backup/turaidc/dist-$TS.tar.gz \
   frontend-user-v3-www/dist frontend-user-v4-console/dist frontend-admin-v3/dist
 ```
 
-`backend/storage/logs/` 与应用日志不需要长期备份；日志归档数据在 `backend/storage/app/private/log-archives/`，随 `storage/app` 一起打包，归档策略见[日志归档与 MySQL 日志维护](log-archive.md)。Docker 部署对应三个命名卷（`app-storage`、`app-uploads`、`app-media`），可用容器导出，卷名以 `docker volume ls` 实际输出为准（compose 项目名会作为前缀）：
-
-```bash
-docker run --rm -v turaidc_app-storage:/data -v /backup/turaidc:/out alpine \
-  tar -czf /out/app-storage-$TS.tar.gz -C /data .
-```
+`backend/storage/logs/` 与应用日志不需要长期备份；日志归档数据在 `backend/storage/app/private/log-archives/`，随 `storage/app` 一起打包，归档策略见[日志归档与 MySQL 日志维护](log-archive.md)。
 
 ## 4. 保留策略
 
@@ -148,7 +125,7 @@ tar -xzf /backup/turaidc/public-files-$TS.tar.gz -C backend/public
 
 ## 6. 备份有效性如何自证
 
-按四层递进判断，越往后越可信：**文件非空**（脚本已自动做，空文件会被删除并非零退出）；**压缩包完整**（源码部署可自行补 `gzip -t`，Docker 脚本已内置；能发现截断，发现不了内容缺失）；**内容可比对**；**能真还原**（第 5 节的隔离库导入加行数比对，这是唯一算数的证据）。
+按四层递进判断，越往后越可信：**文件非空**（脚本已自动做，空文件会被删除并非零退出）；**压缩包完整**（备份后可补跑 `gzip -t` 校验，能发现截断，发现不了内容缺失）；**内容可比对**；**能真还原**（第 5 节的隔离库导入加行数比对，这是唯一算数的证据）。
 
 ```bash
 gunzip -c idc_20261016_030000.sql.gz | grep -cE '^CREATE TABLE'

@@ -492,10 +492,7 @@ class InstallService
             'REDIS_PASSWORD' => (string) $payload['redis_password'],
             // 随机生成回调签名密钥，避免空密钥下上游回调验签失效。
             'TICKET_UPSTREAM_CALLBACK_SECRET' => Str::random(48),
-            // 官网 SEO 渲染：config/idc.php 的默认值是 Docker 编排里的服务名
-            // http://frontends:8081/index.html，源码/宝塔部署下这个主机名无法解析，
-            // 官网首页会直接 500（cURL error 6: Could not resolve host: frontends）。
-            // 向导既然知道部署路径与官网地址，这里一并写死为本机前端产物，零网络依赖。
+            // 官网 SEO 渲染：向导已知部署路径与官网地址，显式写入本机前端产物路径，零网络依赖。
             'SEO_SITE_URL' => (string) $payload['frontend_url'],
             'SEO_FRONTEND_SHELL_URL' => $this->defaultSeoShellUrl(),
         ];

@@ -36,7 +36,7 @@ const options = computed(() => siteChromeFor(lang.value).deploySelector);
   --selector-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
 
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   margin: 28px 0 36px;
 }

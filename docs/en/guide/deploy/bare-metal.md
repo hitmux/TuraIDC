@@ -1,12 +1,12 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 002e20bf49038127a818daa876667a35b1ecfc1e37e04df13181bf11a25572d0
+sourceHash: fabb952b94209d639347d015c8fd204855459f52e7f3315c49c6096324b65128
 translatedAt: 2026-11-28
 ---
 
 # Bare-Metal Source Deployment
 
-For servers that use neither BaoTa Panel nor Docker: a complete walkthrough of deploying TuraIDC from source with native system services.
+For servers that do not use a control panel: a complete walkthrough of deploying TuraIDC from source with native system services.
 
 ## 1. Prerequisites
 

@@ -20,7 +20,7 @@ owner: platform-security
 关联文档：
 
 - [从智简魔方财务系统迁移](../../../guide/migrate/zjmf-finance.md)
-- [Docker / 1Panel 部署指南](../../../guide/deploy/docker-1panel.md)
+- [裸机源码部署](../../../guide/deploy/bare-metal.md)
 - [四端 Nginx 伪静态配置](../../../guide/maintain/nginx-rules.md)
 - [安全开发规范](../../../develop/security.md)
 - [MySQL 版本兼容基线](../../../develop/mysql-compatibility.md)

@@ -1,6 +1,6 @@
 ---
 source: develop/pitfalls.md
-sourceHash: 3dffe531342a26a968d527814b32c996f91b9e875a75726afa14330d9e03a059
+sourceHash: 86f5701e97e39242fd479bd24ccd77fd48db882c87d9df7d0b2f77356730a13f
 generated: zh-hk
 ---
 
@@ -352,26 +352,6 @@ Laravel 的 `mimetypes` 規則本身走 Symfony 的 MimeTypeGuesser，fileinfo �
 
 **對策**：任何「會產生上游訂單」的失敗路徑都必須落一個可冪等的檢查點（賬單號、實例號或
 主機名），並用不可重試的異常類型終止自動重試。切不要把這類失敗混進通用異常讓隊列重試。
-
-### 3.15 前端鏡像構建漏拷倉庫根目錄，只在 Docker 裡才炸
-
-三端的 `request` 模塊用 tsconfig paths 與 vite alias 的 `@demo-fixtures` 指向**倉庫根**的
-`demo/fixtures/*.json`（演示數據，只有 `VITE_DEMO_MODE=true` 時才會被動態 import 真正加載）。
-本地和 CI 都是完整倉庫，文件在場，`pnpm run build:frontends` 一路綠燈；但鏡像構建只按
-`deploy/docker/frontends/Dockerfile` 裡的 COPY 清單裝配上下文，沒拷 `demo/fixtures` 時
-`vue-tsc` 直接報：
-
-```
-error TS2307: Cannot find module '@demo-fixtures/admin.json' or its corresponding type declarations.
-```
-
-坑在兩點：一是它出現在 `pnpm install` 之後，一次要燒幾分鐘才看得到，不可能靠本地構建提前發現；
-二是 CI 的 `Frontend (Vue 3)` 永遠是綠的——兩套構建所處的文件環境根本不是同一個。
-
-**對策**：`backend/scripts/check_frontend_build_context.mjs` 把三端 tsconfig paths / vite alias
-裡解析到自身目錄之外的路徑，與實際 COPY 清單做交叉比對，並驗證每條 COPY 源真實存在。
-`ci.yml`（裝依賴前）與 `docker-image.yml`（進 Buildx 前）各跑一次，秒級失敗並直接點名缺哪個目錄。
-以後新增任何跨目錄別名（`@xxx` 指向 `../xxx`），先把該目錄補進 frontends Dockerfile 的 COPY。
 
 ## 四、提交
 

@@ -80,7 +80,7 @@ location / {
 }
 ```
 
-> 内部转发走 `127.0.0.1:80`（HTTP）。若 API 站点开启强制 HTTPS 跳转会拦截该转发，需对 `127.0.0.1` 来源放行或改用 `https://api.example.com` 形式；后端已信任回环/私有网段代理（`bootstrap/app.php`），`X-Forwarded-Proto` 可正确传递 https。容器部署（Docker/1Panel 编排）时上述转发已内置在 `deploy/docker/frontends/nginx-default.conf`，无需重复配置。
+> 内部转发走 `127.0.0.1:80`（HTTP）。若 API 站点开启强制 HTTPS 跳转会拦截该转发，需对 `127.0.0.1` 来源放行或改用 `https://api.example.com` 形式；后端已信任回环/私有网段代理（`bootstrap/app.php`），`X-Forwarded-Proto` 可正确传递 https。
 
 ## 3. 用户控制台：console
 
@@ -144,12 +144,12 @@ location / {
 
 官网是 SPA，裸壳 `index.html` 带 `noindex, nofollow`，正文由 API 站点动态渲染后注入。因此下面几种情况会让搜索引擎「完全抓不到」：
 
-| 现象                                  | 原因                                                                                                                                        | 处理                                                                                                 |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 爬虫抓到空壳 HTML，源码里有 `noindex` | 官网伪静态没按第 2 节配置，全部请求落进 `try_files ... /index.html`                                                                         | 按第 2 节补齐转发，`/robots.txt`、`/sitemap.xml` 与公开路径转到 API 站点                             |
-| 访问 `/robots.txt` 返回 HTML 而非文本 | 同上，静态回退把该路径也吞了                                                                                                                | 同上                                                                                                 |
-| `robots.txt` 正常但页面 500           | 后端取前端壳失败：源码部署未设 `SEO_FRONTEND_SHELL_URL`，默认值 `http://frontends:8081/index.html` 是 Docker 服务名，源码部署解析不了该主机 | 在 API 站点 `.env` 设 `SEO_FRONTEND_SHELL_URL=file:///绝对路径/frontend-user-v3-www/dist/index.html` |
-| 页面能打开但没有 canonical / JSON-LD  | 路径未登记在 `SeoRenderService::resolvePage`，后端返回 404 壳                                                                               | 确认路径属于公开路径；购买等长路径本就不渲染                                                         |
+| 现象                                  | 原因                                                                                                    | 处理                                                                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| 爬虫抓到空壳 HTML，源码里有 `noindex` | 官网伪静态没按第 2 节配置，全部请求落进 `try_files ... /index.html`                                     | 按第 2 节补齐转发，`/robots.txt`、`/sitemap.xml` 与公开路径转到 API 站点                                           |
+| 访问 `/robots.txt` 返回 HTML 而非文本 | 同上，静态回退把该路径也吞了                                                                            | 同上                                                                                                               |
+| `robots.txt` 正常但页面 500           | 后端取前端壳失败：`frontend-user-v3-www/dist/index.html` 尚未构建，或 `SEO_FRONTEND_SHELL_URL` 路径无效 | 先构建前端，或在 API 站点 `.env` 设 `SEO_FRONTEND_SHELL_URL=file:///绝对路径/frontend-user-v3-www/dist/index.html` |
+| 页面能打开但没有 canonical / JSON-LD  | 路径未登记在 `SeoRenderService::resolvePage`，后端返回 404 壳                                           | 确认路径属于公开路径；购买等长路径本就不渲染                                                                       |
 
 自查命令：
 

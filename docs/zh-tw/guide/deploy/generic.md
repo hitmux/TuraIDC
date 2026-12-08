@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic.md
-sourceHash: 04c407ffa2ac66b863497e43d39958206620c21a50be853138d8f0b30d381465
+sourceHash: 40f42e85ab52262b1550b7e57fa93717a88217b5d5972bc69516e5b0812a6938
 generated: zh-tw
 ---
 
@@ -234,7 +234,6 @@ bash backend/scripts/backup_mysql.sh
 ## 關聯文件
 
 - [寶塔部署](bt-panel.md)：面板化部署流程。
-- [Docker / 1Panel 部署指南](docker-1panel.md)：容器化部署。
-- [裸機原始碼](bare-metal.md)：無面板、無容器部署。
+- [裸機原始碼](bare-metal.md)：無面板、純原生服務部署。
 - [部署與排程指南](scheduling.md)：排程、佇列與運維規則。
 - [進階操作](generic-more.md)：SEO、防串站等內容。

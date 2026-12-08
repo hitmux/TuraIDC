@@ -298,13 +298,17 @@ php artisan queue:work --queue=provision,referral,notification,coupon,default --
 php artisan schedule:work
 ```
 
-## 🐳 快速开始（Docker 部署）
+## 🚀 快速开始（原生部署）
 
-`docker compose` 一键拉起 MySQL 8 + Redis 7 + 后端（PHP-FPM / Nginx / Cron / VNC Relay）+ 前端三端合一，共 4 个容器。详细说明见 [Docker 与 1Panel 部署指南](docs/guide/deploy/docker-1panel.md)。
+本项目统一采用**原生部署**路线，直接运行系统原生的 Nginx + PHP-FPM + MySQL + Redis，提供三种文档化方式：
 
-### 1. 配置站点地址
+- **裸机源码部署（推荐）**：[docs/guide/deploy/bare-metal.md](docs/guide/deploy/bare-metal.md)（Debian / Ubuntu 原生服务 + systemd + cron）
+- **宝塔面板部署**：[docs/guide/deploy/bt-panel.md](docs/guide/deploy/bt-panel.md)（面板建站、SSL 与计划任务托管）
+- **通用手动部署**：[docs/guide/deploy/generic.md](docs/guide/deploy/generic.md)（任意 Linux / Windows 环境）
 
-CI 在推送到 `main`、打标签或手动触发时构建通用镜像。部署时在 `deploy/docker/.env` 填写公开地址，由前后端容器启动时读取。
+### 1. 配置公开地址
+
+在 `backend/.env` 中配置四个公开地址（需使用相同的 HTTP/HTTPS 协议，三个前端地址互不相同）：
 
 | 变量                           | 必填 | 说明                                     | 示例                          |
 | ------------------------------ | ---- | ---------------------------------------- | ----------------------------- |
@@ -314,58 +318,28 @@ CI 在推送到 `main`、打标签或手动触发时构建通用镜像。部署�
 | `ADMIN_URL`                    | 是   | 管理端地址                               | `https://admin.example.com`   |
 | `CLIENT_SESSION_COOKIE_DOMAIN` | 否   | 跨子域共享登录态时填父域，单域部署可不配 | `.example.com`                |
 
-四个地址使用相同的 HTTP(S) 协议，三个前端地址互不相同。修改地址后执行 `docker compose up -d app frontends` 以应用新配置。
-
-### 2. 服务器上启动
+### 2. 初始化后端与构建前端
 
 ```bash
-cd deploy/docker
+# 1) 后端依赖与初始化
+cd backend
+composer install --no-dev --optimize-autoloader
 cp .env.example .env
-# 编辑 .env：数据库密码、INSTALL_ADMIN_PASSWORD、对外端口等
+php artisan app:doctor
+python3 scripts/install_db.py
+php artisan config:cache && php artisan route:cache
 
-docker compose pull && docker compose up -d   # 拉取 CI 镜像（推荐）
-# 或 docker compose up -d --build             # 本地构建（全部）
+# 2) 构建三个前端静态产物（输出到各端 dist/，可在构建机执行后上传）
+cd ..
+pnpm install --frozen-lockfile
+pnpm run build:frontends
 ```
 
-### 2b. 混合模式（后端拉镜像 + 前端本地构建）
+### 3. 配置 Web 服务与常驻进程
 
-不想在 CI 配域名 Variables、但也不想本地 build 后端？可以只 build 前端，后端照常 pull：
-
-```bash
-git clone https://github.com/<owner>/TuraIDC.git   # 服务器上拉源码（前端构建需要）
-cd TuraIDC/deploy/docker
-cp .env.example .env
-# 编辑 .env：域名、数据库密码、INSTALL_ADMIN_PASSWORD 等
-
-docker compose pull app              # 只拉后端镜像（CI 构建，不含域名）
-docker compose build frontends       # 只构建前端（域名从 .env 读，CI 零配置）
-docker compose up -d                 # 启动全部
-```
-
-前端地址直接读 `deploy/docker/.env`，改域名后重新 `build frontends && up -d` 即可，不用碰 GitHub。
-
-升级同理：
-
-```bash
-git pull                            # 拉最新源码（前端要这个）
-docker compose pull app             # 拉最新后端镜像
-docker compose build frontends      # 重新构建前端
-docker compose up -d
-```
-
-> 后端不受前端域名影响——`APP_URL` 等通过 `env_file: .env` 在容器启动时注入，是运行时配置，改 `.env` 重启就生效，不需要重新构建镜像。
-
-首次启动（空库）自动初始化数据库并创建管理员 `cerbo`（密码为 `.env` 中 `INSTALL_ADMIN_PASSWORD`，仅首次生效）。默认端口：API `8080` / 官网 `8081` / 控制台 `8082` / 管理端 `8083`。
-
-### 3. 常用命令
-
-```bash
-docker compose ps                          # 容器状态（应全部 healthy）
-docker compose logs -f app                 # 跟踪后端日志
-curl http://127.0.0.1:8080/api/ready       # 就绪检查（DB/Cache/Storage/Scheduler）
-docker compose pull && docker compose up -d   # 升级到新镜像
-./backup.sh                                # 备份数据库
-```
+- 按 [裸机源码部署](docs/guide/deploy/bare-metal.md) 或 [Nginx 伪静态规则](docs/guide/maintain/nginx-rules.md) 配置四端站点与 `/ws/vnc` 转发；
+- 按 [部署与调度指南](docs/guide/deploy/scheduling.md) 配置每分钟 `cron`（`php artisan schedule:run`）、队列 worker 与 `php artisan vnc:relay` 常驻进程；
+- 部署完成后使用 `curl http://127.0.0.1/api/ready` 验证数据库、缓存、存储与调度状态。
 
 ## 🏗️ 构建前端产物
 
@@ -414,4 +388,3 @@ docker compose pull && docker compose up -d   # 升级到新镜像
 - 本站官网提供「开源仓库」与「开源版本」入口，任何用户都能获取完整源码与部署文档。
 
 > 说明：本项目管理后台与控制台基于 [TDesign Vue Next Starter](https://github.com/Tencent/tdesign-vue-next-starter) 构建；TuraIDC 自有代码采用 AGPL-3.0-or-later，TDesign 原始代码及其许可声明继续采用 MIT，详见各子目录的 `LICENSE`。
-

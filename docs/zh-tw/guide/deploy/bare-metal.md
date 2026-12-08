@@ -1,13 +1,13 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 002e20bf49038127a818daa876667a35b1ecfc1e37e04df13181bf11a25572d0
+sourceHash: fabb952b94209d639347d015c8fd204855459f52e7f3315c49c6096324b65128
 generated: zh-tw
 ---
 
 <!-- 本檔案由 docs-i18n.mjs trad zh-tw 從 docs/guide/deploy/bare-metal.md 產生，請勿手動編輯。 -->
 # 裸機原始碼部署
 
-面向不使用寶塔面板、不使用 Docker 的伺服器：以系統原生服務從原始碼部署 TuraIDC 的完整流程。
+面向不使用面板的伺服器：以系統原生服務從原始碼部署 TuraIDC 的完整流程。
 
 ## 1. 前置環境
 

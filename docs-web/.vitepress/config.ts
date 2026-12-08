@@ -327,7 +327,6 @@ const guideBlueprint: SidebarBlueprint = {
         "guide/deploy/generic.md",
         "guide/deploy/bare-metal.md",
         "guide/deploy/bt-panel.md",
-        "guide/deploy/docker-1panel.md",
         "guide/deploy/scheduling.md",
         "guide/deploy/generic-more.md",
       ],

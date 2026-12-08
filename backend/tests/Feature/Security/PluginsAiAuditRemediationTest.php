@@ -73,7 +73,7 @@ use TuraIDC\Plugins\Servers\TuraOpenApi\Lib\TuraOpenApiClient;
 use TuraIDC\Plugins\Sms\AliyunSms\Lib\AliyunSmsApiClient;
 
 /**
- * 插件安全与 AI 助手审计修复回归测试（SEC-H9/H10/H11, SEC-M11/M12/M13/M16, BUG-H7/H8, BUG-M4 及 Docker/Nginx 加固）。
+ * 插件安全与 AI 助手审计修复回归测试（SEC-H9/H10/H11, SEC-M11/M12/M13/M16, BUG-H7/H8, BUG-M4）。
  */
 class PluginsAiAuditRemediationTest extends TestCase
 {
@@ -801,7 +801,7 @@ class PluginsAiAuditRemediationTest extends TestCase
         }
     }
 
-    // ------------------------------------------------------------------ SEC-M16 & Docker/Deploy
+    // ------------------------------------------------------------------ SEC-M16
 
     public function test_sec_m16_corptcha_ignores_client_supplied_purpose(): void
     {
@@ -828,23 +828,6 @@ class PluginsAiAuditRemediationTest extends TestCase
 
         $this->assertTrue($result['success']);
         Http::assertSent(static fn ($request): bool => $request['purpose'] === 'register');
-    }
-
-    public function test_deploy_docker_configs_enforce_security_headers_and_env_escaping(): void
-    {
-        $frontendNginx = (string) file_get_contents(base_path('../deploy/docker/frontends/nginx-default.conf'));
-        $this->assertGreaterThanOrEqual(9, substr_count($frontendNginx, 'add_header Content-Security-Policy'));
-        $this->assertGreaterThanOrEqual(9, substr_count($frontendNginx, 'add_header X-Frame-Options "SAMEORIGIN" always;'));
-        $this->assertGreaterThanOrEqual(9, substr_count($frontendNginx, 'add_header X-Content-Type-Options "nosniff" always;'));
-
-        $backendNginx = (string) file_get_contents(base_path('../deploy/docker/backend/nginx.conf'));
-        $this->assertStringContainsString('location ^~ /media/', $backendNginx);
-        $this->assertStringContainsString('location ^~ /uploads/', $backendNginx);
-        $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'add_header X-Content-Type-Options "nosniff" always;'));
-
-        $entrypoint = (string) file_get_contents(base_path('../deploy/docker/backend/entrypoint.sh'));
-        $this->assertStringContainsString('escape_env_value()', $entrypoint);
-        $this->assertStringContainsString('^[a-zA-Z0-9_]+$', $entrypoint);
     }
 
     private function ensureAiAssistantPluginActive(): void

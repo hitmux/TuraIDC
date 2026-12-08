@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/scheduling.md
-sourceHash: 5d1d858353114fd24bbf68e01c7fb2e64cfd80f8c0ac711d70cb251f57968e11
+sourceHash: 697fb85214533439fc95573bc0da9d0cdab1879434b441f51fb72622c6e07d79
 generated: zh-hk
 ---
 
@@ -11,8 +11,7 @@ generated: zh-hk
 
 - 描述當前生產環境真實的部署拓撲與調度模型
 - 對齊時間：`2026-09-13`
-- **全新伺服器部署**先看 `docs/guide/deploy/bt-panel.md`（寶塔面板）或 `docs/guide/deploy/bare-metal.md`（無面板、無容器的原生服務部署）
-- **容器化部署（Docker Compose / 1Panel / CI 自動打包）**先看 `docs/guide/deploy/docker-1panel.md`
+- **全新伺服器部署**先看 `docs/guide/deploy/bare-metal.md`（無面板原生服務部署）或 `docs/guide/deploy/bt-panel.md`（寶塔面板）
 - 配套文檔：
   - `docs/README.md`（文檔入口）
   - `docs/develop/local-development.md`（本地啟動）
@@ -187,12 +186,12 @@ node backend/scripts/build_frontends.mjs --print-env
 
 現網把官網、控制台、管理端、API 合併到同一個域名，用子路徑區分：
 
-| 端      | 訪問路徑                | 對應 `backend/.env`               |
-| ------- | ----------------------- | -------------------------------- |
-| 官網    | `/`                     | `FRONTEND_URL=https://你的域名`   |
-| 控制台  | `/console/`             | `CLIENT_CONSOLE_URL=https://你的域名/console` |
-| 管理端  | `/admin/`               | `ADMIN_URL=https://你的域名/admin` |
-| API     | `/api`                  | `APP_URL=https://你的域名`        |
+| 端     | 訪問路徑    | 對應 `backend/.env`                           |
+| ------ | ----------- | --------------------------------------------- |
+| 官網   | `/`         | `FRONTEND_URL=https://你的域名`               |
+| 控制台 | `/console/` | `CLIENT_CONSOLE_URL=https://你的域名/console` |
+| 管理端 | `/admin/`   | `ADMIN_URL=https://你的域名/admin`            |
+| API    | `/api`      | `APP_URL=https://你的域名`                    |
 
 單域名部署時 `VITE_CONSOLE_SITE_URL` **必須帶 `/console` 子路徑**。控制台的 router base 就是 `/console/`，寫成不帶子路徑的裸域名會讓官網的「登錄 / 免費註冊」跳到 `https://你的域名/client/login`——那條路徑落在官網 SPA 上，永遠到不了控制台登錄頁。
 
@@ -245,7 +244,7 @@ Redis 當前用於快取；不要在沒有專項方案和驗證的情況下把�
 3. **不得把公網代理地址加入 `trustProxies`**：當前配置只信任迴環與私網段；若實際入口代理不在這些網段（例如託管在公有云的 LB），必須先評估暴露面並收窄為明確的入口 IP/CIDR，再修改配置。
 4. 寶塔 PHP-FPM 直連形態（前端 Nginx 不反代 API）本身不產生 XFF；後端以 PHP-FPM 接收到的 `REMOTE_ADDR` 為準，不受上述契約影響，但也不能依賴 XFF 取客戶端 IP。
 
-> 容器部署注意：`deploy/docker/.env.example` 默認把 `API_PORT=8080` 暴露到所有網卡。上線前應改為僅本機綁定（`127.0.0.1:8080`），由宿主機 Nginx/1Panel 反代進入；否則私網來源可直接訪問 API 並偽造 XFF。
+> 邊界代理注意：宿主機上所有後端監聽端口（如 PHP-FPM / 內部反代端口）應僅綁定本機迴環（`127.0.0.1` 或 Unix socket），統一由邊界 Nginx 接入；否則私網來源可直接訪問 API 並偽造 XFF。
 
 ### 3.5 增量更新的實測坑
 

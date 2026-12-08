@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic.md
-sourceHash: 04c407ffa2ac66b863497e43d39958206620c21a50be853138d8f0b30d381465
+sourceHash: 40f42e85ab52262b1550b7e57fa93717a88217b5d5972bc69516e5b0812a6938
 translatedAt: 2026-11-28
 ---
 
@@ -234,7 +234,6 @@ Also back up:
 ## Related Documentation
 
 - [BaoTa Panel Deployment Guide](bt-panel.md): panel-based deployment workflow.
-- [Docker / 1Panel Deployment Guide](docker-1panel.md): containerized deployment.
-- [Bare-metal Source Deployment Guide](bare-metal.md): deployment without a panel or containers.
+- [Bare-metal Source Deployment Guide](bare-metal.md): native service deployment without a panel.
 - [Deployment and Scheduling Guide](scheduling.md): scheduling, queues and operations rules.
 - [Advanced Operations](generic-more.md): SEO, anti-site-hijacking and more.

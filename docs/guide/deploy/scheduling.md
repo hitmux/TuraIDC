@@ -4,8 +4,7 @@
 
 - 描述当前生产环境真实的部署拓扑与调度模型
 - 对齐时间：`2026-09-13`
-- **全新服务器部署**先看 `docs/guide/deploy/bt-panel.md`（宝塔面板）或 `docs/guide/deploy/bare-metal.md`（无面板、无容器的原生服务部署）
-- **容器化部署（Docker Compose / 1Panel / CI 自动打包）**先看 `docs/guide/deploy/docker-1panel.md`
+- **全新服务器部署**先看 `docs/guide/deploy/bare-metal.md`（无面板原生服务部署）或 `docs/guide/deploy/bt-panel.md`（宝塔面板）
 - 配套文档：
   - `docs/README.md`（文档入口）
   - `docs/develop/local-development.md`（本地启动）
@@ -180,12 +179,12 @@ node backend/scripts/build_frontends.mjs --print-env
 
 现网把官网、控制台、管理端、API 合并到同一个域名，用子路径区分：
 
-| 端      | 访问路径                | 对应 `backend/.env`               |
-| ------- | ----------------------- | -------------------------------- |
-| 官网    | `/`                     | `FRONTEND_URL=https://你的域名`   |
-| 控制台  | `/console/`             | `CLIENT_CONSOLE_URL=https://你的域名/console` |
-| 管理端  | `/admin/`               | `ADMIN_URL=https://你的域名/admin` |
-| API     | `/api`                  | `APP_URL=https://你的域名`        |
+| 端     | 访问路径    | 对应 `backend/.env`                           |
+| ------ | ----------- | --------------------------------------------- |
+| 官网   | `/`         | `FRONTEND_URL=https://你的域名`               |
+| 控制台 | `/console/` | `CLIENT_CONSOLE_URL=https://你的域名/console` |
+| 管理端 | `/admin/`   | `ADMIN_URL=https://你的域名/admin`            |
+| API    | `/api`      | `APP_URL=https://你的域名`                    |
 
 单域名部署时 `VITE_CONSOLE_SITE_URL` **必须带 `/console` 子路径**。控制台的 router base 就是 `/console/`，写成不带子路径的裸域名会让官网的「登录 / 免费注册」跳到 `https://你的域名/client/login`——那条路径落在官网 SPA 上，永远到不了控制台登录页。
 
@@ -238,7 +237,7 @@ Redis 当前用于缓存；不要在没有专项方案和验证的情况下把�
 3. **不得把公网代理地址加入 `trustProxies`**：当前配置只信任回环与私网段；若实际入口代理不在这些网段（例如托管在公有云的 LB），必须先评估暴露面并收窄为明确的入口 IP/CIDR，再修改配置。
 4. 宝塔 PHP-FPM 直连形态（前端 Nginx 不反代 API）本身不产生 XFF；后端以 PHP-FPM 接收到的 `REMOTE_ADDR` 为准，不受上述契约影响，但也不能依赖 XFF 取客户端 IP。
 
-> 容器部署注意：`deploy/docker/.env.example` 默认把 `API_PORT=8080` 暴露到所有网卡。上线前应改为仅本机绑定（`127.0.0.1:8080`），由宿主机 Nginx/1Panel 反代进入；否则私网来源可直接访问 API 并伪造 XFF。
+> 边界代理注意：宿主机上所有后端监听端口（如 PHP-FPM / 内部反代端口）应仅绑定本机回环（`127.0.0.1` 或 Unix socket），统一由边界 Nginx 接入；否则私网来源可直接访问 API 并伪造 XFF。
 
 ### 3.5 增量更新的实测坑
 

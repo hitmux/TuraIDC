@@ -3,7 +3,7 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/troubleshooting.md
-sourceHash: 1dea43e089ef8b3e57db9f5ab2483d77b3f948ca1b393e78b6b8a61f2c2cca7d
+sourceHash: a0354203be7195394379f576a8653fa69497f1f2ad98486d2a50b2a6e0f02288
 translatedAt: 2026-10-26
 ---
 
@@ -45,7 +45,7 @@ php -v && php -m | grep -iE 'pdo_mysql|redis|openssl|mbstring|fileinfo|json'
 - **The PHP version is below the minimum requirement**: the source of truth for the minimum version is `backend/app/Support/EnvironmentRequirements.php` (PHP 8.3.0). Installing 8.2 is rejected outright at the environment check stage.
 - **`putenv`, `proc_open`, `symlink` are disabled by `disable_functions`**: this is the most frequent deployment failure, and BaoTa disables all three by default. It shows up as Composer reporting `Call to undefined function putenv()`, or the application failing when reading `.env` or calling an external process. Handling: BaoTa → App Store → PHP → Disabled functions, remove these three, then restart PHP.
 - **The PHP-FPM process pool is exhausted or timing out**: `Request Timeout` / `upstream timed out` means slow requests rather than a dead process; look for the specific request in `laravel.log` and the slow query log.
-- **`open_basedir` restricts the site directory**: under containerized deployment, changed code paths cause every file operation to be rejected (`deploy/docker/backend/entrypoint.sh` rewrites `public/.user.ini` when the container starts).
+- **`open_basedir` restricts the site directory**: if BaoTa's cross-site attack protection or a custom `public/.user.ini` does not include the full project root, file operations are rejected; update `public/.user.ini` to match the real project path.
 
 **How to confirm recovery**: `curl -I` returns 200 or a business status code (no longer 502/504); `php artisan app:doctor` passes; the site error log no longer shows `connect() to unix:/... failed`.
 
@@ -162,7 +162,7 @@ ls -l /www/wwwroot/你的项目/backend/.env
 - **`.env` permissions are inappropriate**: it must be strictly restricted (`chmod 600 .env`) and owned by the site's runtime user; too broad is a security problem, too narrow keeps the application from reading its configuration.
 - **`storage/`, `bootstrap/cache`, or the upload directories (`public/uploads`, `public/media`) are not writable**: write failures surface as 403/500 in some scenarios.
 - **`disable_functions` contains `symlink`**: symbolic link operations such as `php artisan storage:link` fail, and static asset paths cannot be resolved.
-- **`open_basedir` does not include the site directory**: BaoTa's "cross-site attack protection" writes `.user.ini` in the site root (`chattr +i`); containerized deployment must rewrite that file to point at the real code path.
+- **`open_basedir` does not include the site directory**: BaoTa's "cross-site attack protection" writes `.user.ini` in the site root (`chattr +i`); update that file whenever the project path changes.
 - **An Nginx `deny all` rule matches**: the common `location ~ /\.(?!well-known)` in configurations rejects access to dot directories; this is expected behavior, so do not loosen hidden-file access to work around it.
 
 ```bash
@@ -205,43 +205,11 @@ Child pnpm processes spawned indirectly do not inherit this argument, so a PATH 
 
 **How to confirm recovery**: the build completes and each of the three frontend directories produces its own `dist/` without `ERR_SQLITE_ERROR`.
 
-## 12. Cannot log in to the admin panel after the container's first startup
+## 12. VNC Console Cannot Connect
 
-Confirm that `install_db.py` completed on the first startup with an empty database (`docker compose logs app` shows the install step and no errors); the administrator is `cerbo` + the `INSTALL_ADMIN_PASSWORD` from `.env` (takes effect only once; change the password in the admin panel immediately afterwards).
-
-## 13. Container image pull returns 401 / cannot pull
-
-- After the first CI push, GHCR packages are private by default: go to the Packages page and set the 2 `turaidc-*` packages to public
-- Or run `docker login ghcr.io` on the server with a PAT
-- If pulling is slow in mainland China, switch to a Tencent Cloud/Alibaba Cloud registry (see [CI Automatic Build and Push](deploy/generic-more.md#ci-automatic-build-and-push))
-
-## 14. CI build fails
-
-- Check whether the repository Actions secrets have all four public addresses configured (the failure message mentions "must be an HTTP(S) root address" or reports them as missing)
-- Check the `ghcr.io` login: the first build requires GITHUB_TOKEN to have `packages: write` (the workflow already declares permissions)
-
-## 15. Wrong time zone / time in containers
-
-The app container's `TZ=Asia/Shanghai` is already set in the orchestration; MySQL sets it via `--default-time-zone=+08:00`; `DB_TIMEZONE=+08:00` in `.env`.
-
-## 16. Container VNC console cannot connect
-
-- Check whether the reverse proxy drops the Upgrade header for `/ws/vnc` (see [Advanced Operations - VNC Relay](deploy/generic-more.md#vnc-relay-process-console-remote-desktop))
-- Run `docker compose exec app supervisorctl status` inside the container to confirm `vnc-relay` is RUNNING
-- Direct test: `docker compose exec app sh -c 'curl -s http://127.0.0.1:8100 || true'` (the Relay returning 400 for non-WebSocket requests is normal)
-
-## 17. fpm reports "Operation not permitted" under Docker Desktop Windows
-
-The overlayfs of the Docker Desktop WSL2 backend has a known bug: when a forked php-fpm worker reads files in the image layer, `open()` returns EPERM. The compose file works around it with `tmpfs: /var/www/backend` — at startup the entrypoint copies the code from the image layer `/opt/backend-src` to the tmpfs (a memory filesystem), and fpm only reads tmpfs files. Linux production environments do not have this bug, and the tmpfs copy takes <2s, which is negligible.
-
-## 18. Retry after a failed container migration/initialization
-
-When no data has been written yet (still an empty database), you can recreate the database volume and start over:
-
-```bash
-docker compose down -v   # Note: -v deletes all named volumes (including database data); only for a fresh environment
-docker compose up -d
-```
+- Check whether the reverse proxy drops the `Upgrade` / `Connection` headers for `/ws/vnc` (see [Advanced Operations - VNC Relay](deploy/generic-more.md#vnc-relay-process-console-remote-desktop))
+- Check the local daemon: run `systemctl status turaidc-vnc-relay` (or check Supervisor) to confirm `php artisan vnc:relay` is running
+- Direct test: `curl -s http://127.0.0.1:8100 || true` (the Relay returning 400 for non-WebSocket requests is normal)
 
 ## Related Documents
 
