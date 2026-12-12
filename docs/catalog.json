@@ -226,6 +226,12 @@
       "review_by": "2026-12-13"
     },
     {
+      "path": "guide/migrate/docker-to-native.md",
+      "status": "current",
+      "summary": "从旧版 Docker 容器部署迁移到原生部署的停写导出、切流验收与回滚指南。",
+      "review_by": "2027-06-12"
+    },
+    {
       "path": "guide/migrate/local-idc.md",
       "status": "current",
       "summary": "本地 IDC 数据迁移操作。",

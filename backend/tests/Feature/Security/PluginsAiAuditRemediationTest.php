@@ -73,7 +73,7 @@ use TuraIDC\Plugins\Servers\TuraOpenApi\Lib\TuraOpenApiClient;
 use TuraIDC\Plugins\Sms\AliyunSms\Lib\AliyunSmsApiClient;
 
 /**
- * 插件安全与 AI 助手审计修复回归测试（SEC-H9/H10/H11, SEC-M11/M12/M13/M16, BUG-H7/H8, BUG-M4）。
+ * 插件安全与 AI 助手审计修复回归测试（SEC-H9/H10/H11, SEC-M11/M12/M13/M16, BUG-H7/H8, BUG-M4 及原生 Nginx/部署加固）。
  */
 class PluginsAiAuditRemediationTest extends TestCase
 {
@@ -828,6 +828,42 @@ class PluginsAiAuditRemediationTest extends TestCase
 
         $this->assertTrue($result['success']);
         Http::assertSent(static fn ($request): bool => $request['purpose'] === 'register');
+    }
+
+    public function test_native_deploy_configs_enforce_security_headers_upload_isolation_and_env_escaping(): void
+    {
+        $frontendCsp = (string) file_get_contents(base_path('../deploy/nginx/frontend-csp.conf'));
+        $this->assertSame(3, substr_count($frontendCsp, 'add_header Content-Security-Policy'));
+        $this->assertSame(3, substr_count($frontendCsp, 'add_header X-Frame-Options "SAMEORIGIN" always;'));
+        $this->assertSame(3, substr_count($frontendCsp, 'add_header X-Content-Type-Options "nosniff" always;'));
+
+        $backendNginx = (string) file_get_contents(base_path('../deploy/nginx/backend-api.conf.example'));
+        $this->assertStringContainsString('location ^~ /media/', $backendNginx);
+        $this->assertStringContainsString('location ^~ /uploads/', $backendNginx);
+        $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'location ~ /\. { deny all; }'));
+        $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }'));
+        $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'try_files $uri =404;'));
+        $this->assertGreaterThanOrEqual(3, substr_count($backendNginx, 'add_header X-Content-Type-Options "nosniff" always;'));
+        $this->assertGreaterThanOrEqual(3, substr_count($backendNginx, 'add_header X-Frame-Options "SAMEORIGIN" always;'));
+        $this->assertGreaterThanOrEqual(3, substr_count($backendNginx, 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;'));
+        $this->assertStringContainsString('fastcgi_param HTTP_PROXY       "";', $backendNginx);
+        $this->assertStringContainsString('location ~ /\.(?!well-known).* {', $backendNginx);
+
+        $edgeNginx = (string) file_get_contents(base_path('../deploy/security/nginx-turaidc-edge.conf.example'));
+        $this->assertStringContainsString('set_real_ip_from', $edgeNginx);
+        $this->assertStringContainsString('proxy_set_header X-Forwarded-For   $remote_addr;', $edgeNginx);
+        $this->assertStringNotContainsString('$proxy_add_x_forwarded_for', $edgeNginx);
+        $this->assertStringContainsString('proxy_set_header CF-Connecting-IP  "";', $edgeNginx);
+        $this->assertStringContainsString('if ($http_proxy != "") { return 400; }', $edgeNginx);
+
+        $installService = (string) file_get_contents(app_path('Services/Install/InstallService.php'));
+        $this->assertStringContainsString('formatEnvValue(', $installService);
+        $this->assertStringContainsString('/\A[a-zA-Z0-9_]+\z/', $installService);
+
+        $backupScript = (string) file_get_contents(base_path('scripts/backup_mysql.sh'));
+        $this->assertStringContainsString('--defaults-extra-file="$DEFAULTS_FILE"', $backupScript);
+        $this->assertStringContainsString('chmod 600 "$DEFAULTS_FILE"', $backupScript);
+        $this->assertStringContainsString("trap 'rm -f \"\$DEFAULTS_FILE\"' EXIT", $backupScript);
     }
 
     private function ensureAiAssistantPluginActive(): void

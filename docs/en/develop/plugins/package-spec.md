@@ -1,6 +1,6 @@
 ---
 source: develop/plugins/package-spec.md
-sourceHash: 691813f10c0203f32fdf93c74354a21997f1ad453309dd90d9c952ec32c07ed3
+sourceHash: f6ffab3bc78c8b5b4c5efa9eacca73ef1aeaedd98db34ddf41e81db0ad785da8
 translatedAt: 2026-10-26
 ---
 
@@ -206,7 +206,7 @@ Regression: `tests/Feature/PluginMarketMonorepoEntryTest.php` locks down "path/r
 - The template and `plugin:make` are interchangeable, and the resulting contract is identical: the template uses addons/my_plugin as a placeholder, while the command generates directly from the actual domain/slug.
 - **The template itself has regression coverage**: `backend/stubs/plugin/*.stub` is the main repository's side of the template, and
   `tests/Feature/PluginMakeCommandTest.php` generates a skeleton and asserts "all files present / the manifest can be required /
-  `--task` really lands in `extra.scheduled_tasks` / the README has no `{{...}}` placeholders left". Any template change must keep
+  `--task` really lands in `extra.scheduled_tasks` / the README has no <code v-pre>{{...}}</code> placeholders left". Any template change must keep
   that test green, and a standalone template repository syncs against its output.
 - The `README.md` the template generates carries three standing conventions: configuration belongs in the manifest (the admin
   renders a form from the schema, so you do not write a page yourself), periodic tasks go through `extra.scheduled_tasks`, and

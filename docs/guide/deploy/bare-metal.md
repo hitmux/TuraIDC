@@ -216,7 +216,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Upgrade           $http_upgrade;
         proxy_set_header Connection        "upgrade";
@@ -291,15 +291,15 @@ server {
     # 其余单段路径转发后端渲染：已登记路径返回可索引的完整 HTML，
     # 未登记路径返回品牌 404 壳 + HTTP 404，避免爬虫把 SPA 裸壳 200 当可索引页面。
     # 前提：官网自己的单段路由须先在后端 SeoRenderService::resolvePage() 登记。
-location ~ ^/[^./]+/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
-    proxy_set_header Host              api.你的域名.com;
-    proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
+    location ~ ^/[^./]+/?$ {
+        proxy_pass http://127.0.0.1/seo/www$request_uri;
+        proxy_set_header Host              api.example.com;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
 
-location / {
+    location / {
         try_files $uri $uri/ /index.html;
     }
 }
@@ -322,6 +322,7 @@ server {
 
 > [!WARNING] 注意
 > 纯 HTTP 内部转发不存在强制 HTTPS 301 拦截问题；若日后启用 HTTPS，需遵守宝塔指南 3.1 节的说明。
+> 生产站点请按仓库模板 `deploy/nginx/backend-api.conf.example`（为 `/media/`、`/uploads/` 启用 `X-Content-Type-Options: nosniff` 并禁止上传目录执行 PHP）与 `deploy/nginx/frontend-csp.conf` 补齐安全响应头。
 
 ## 7. 调度与守护进程
 
@@ -333,7 +334,52 @@ server {
 * * * * * www-data cd /opt/turaidc/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
 ```
 
-### 7.2 VNC Relay 常驻
+### 7.2 独立调度存活探针（检测 cron / schedule:run 整体停跑）
+
+`scheduler:liveness` 默认挂在 `schedule:run` 内部；一旦 cron 配置损坏、PATH 缺失或调度主进程整体停跑，内置探针也会一并失效。生产环境必须通过**独立于 `schedule:run` 的触发路径**运行存活探针（推荐 systemd timer，避免与 cron 同源单点故障），并在 `backend/.env` 设置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳过内置重复执行：
+
+`/etc/systemd/system/turaidc-scheduler-liveness.service`：
+
+```ini
+[Unit]
+Description=TuraIDC Scheduler Liveness Probe
+After=network.target
+
+[Service]
+Type=oneshot
+User=www-data
+WorkingDirectory=/opt/turaidc/backend
+ExecStart=/usr/bin/php artisan scheduler:liveness --max-age=180
+```
+
+`/etc/systemd/system/turaidc-scheduler-liveness.timer`：
+
+```ini
+[Unit]
+Description=Run TuraIDC Scheduler Liveness Probe every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl daemon-reload
+systemctl enable --now turaidc-scheduler-liveness.timer
+systemctl status turaidc-scheduler-liveness.timer
+```
+
+告警判定标准：
+
+- 命令返回非零退出码（`1`）即判定心跳停滞，systemd 单元进入 failed 状态（可接 `OnFailure=` 告警单元或监控采集）；
+- 同时向日志目录写入结构化错误日志 `[调度] 心跳停滞告警`（默认按日轮转位于 `backend/storage/logs/laravel-YYYY-MM-DD.log`，单文件通道为 `laravel.log`，含 `source: scheduler:liveness`、`latest_heartbeat`、`max_age_seconds`）；
+- 建议叠加外部 HTTP 监控轮询 `/api/ready`，确认 HTTP 返回 `200`、`data.status === "ready"` 且 `data.checks.scheduler === true`（及 `data.checks.scheduler_liveness === true`）。
+
+### 7.3 VNC Relay 常驻
 
 转到 [进阶操作 - systemd 常驻](generic-more.md#_2-systemd-常驻-裸机)
 

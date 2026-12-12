@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/scheduling.md
-sourceHash: 697fb85214533439fc95573bc0da9d0cdab1879434b441f51fb72622c6e07d79
+sourceHash: 5b174738c482a9b99c292c3f18d0f454e597f6a4fcb3c0eb1587f4247c19aff4
 generated: zh-tw
 ---
 
@@ -60,6 +60,7 @@ php artisan schedule:run >> /dev/null 2>&1
 說明：
 
 - 這條計劃每分鐘同時觸發：心跳派發（15 分鐘槽位去重）、佇列消費（`queue:drain` 後臺按佇列組建 Worker）與存活探針；任一佇列仍在消費時，drain 鎖只跳過該佇列的重複 Worker，其餘佇列組繼續按分鐘消費
+- **獨立存活探針**：`scheduler:liveness` 雖然預設也掛在 `schedule:run` 中，但如果 cron 服務異常或 PATH 缺失導致 `schedule:run` 整體停跑，內建探針會一併失效。生產環境建議按 [裸機原始碼部署 - 獨立排程存活探針](bare-metal.md) 在獨立 cron 任務或 systemd timer 中每 2 分鐘執行一次 `php artisan scheduler:liveness --max-age=180`（並在 `backend/.env` 中配置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 避免重複執行），或由外部監控輪詢 `/api/ready`
 - 不要再配置覆蓋同一佇列的常駐 `queue:work`，避免重複消費；需要低延遲時應按佇列邊界單獨評估
 - 任務執行超時強殺（`--timeout` 與 `JobTimedOut` 收斂）依賴 Linux `pcntl`/`SIGALRM`，Windows 開發環境不生效；超時類問題必須在 Linux 環境驗證，Windows 上長任務不會被自動終止
 - 錯過的 15 分鐘心跳槽位預設不自動回放，需依賴任務自身冪等補償或管理端手動觸發
@@ -145,7 +146,7 @@ php artisan route:cache
 pnpm install --frozen-lockfile --shamefully-hoist
 pnpm config set verify-deps-before-run false
 
-# 每个前端构建时读取各自目录下的 .env 获取后端/前端地址，
+# 统一从 backend/.env（或同名环境变量）读取四个公开地址并注入 VITE_*，
 # 构建三个完全独立的 dist，不复制任何文件到 backend/public。
 pnpm run build:frontends
 # 若在无 TTY 的 CI/脚本环境跑 build，需 CI=true（跳过 pnpm 的模块目录移除交互确认）。
@@ -156,27 +157,21 @@ CI=true pnpm run build:frontends
 
 VitePress 文件官網不屬於上述三端，必須通過 `pnpm run build:docs` 獨立構建和釋出。內容維護、產物目錄與釋出檢查見[文件官網維護指南](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/docs-web-maintenance.md)。
 
-> **dev 與 build 的 env 分開**：本地開發（`pnpm run dev`）讀取各前端目錄下的 `.env.dev`（dev 指令碼用 `--mode dev`）；構建（`pnpm run build:frontends`）讀取各前端目錄下的 `.env`。前端構建不依賴 backend 環境檔案。
+> **唯一生產配置真源：`backend/.env`**
 >
-> 每個前端目錄（`frontend-admin-v3`、`frontend-user-v3-www`、`frontend-user-v4-console`）需要兩份 env（均 gitignore，不入庫）：
+> 生產前端構建**只通過 `pnpm run build:frontends`** 入口執行：`backend/scripts/build_frontends.mjs` 會讀取 `backend/.env`（或呼叫方顯式傳入的環境變數）中的 `APP_URL`、`FRONTEND_URL`、`CLIENT_CONSOLE_URL`、`ADMIN_URL` 與 `CLIENT_SESSION_COOKIE_DOMAIN`，解析為 `VITE_*` 環境變數後注入三端構建，確保生產配置只有一份真源、不會與後端漂移。
 >
-> - `.env.dev`：本地開發地址（`127.0.0.1` 各端埠、本地 API）
-> - `.env`：構建地址（生產域名），部署打包前填寫真實域名
->
-> 部署前確認 `.env` 中 `VITE_API_BASE_URL`、`VITE_PUBLIC_SITE_URL`、`VITE_CONSOLE_SITE_URL`、`VITE_SESSION_COOKIE_DOMAIN` 與生產一致；缺項或填錯會讓產物指向錯誤地址。
->
-> 站點地址的真源是 `backend/.env` 的四個公開地址：`backend/scripts/build_frontends.mjs` 會把它們解析成 `VITE_*` 注入構建，`--print-env` 可單獨列印這套變數供其他構建入口複用。這樣各前端目錄下的 `.env` 只是本地便利，不會與線上配置漂移。
+> 各前端目錄下的 `.env.dev` 僅用於本地開發（`pnpm run dev` 的 `--mode dev`）；不建議在生產環境單獨進入子目錄跑 `pnpm run build`（詳見 3.5.1）。
 
-**構建配置來源的區別：**
+**構建入口與配置來源說明：**
 
-- **直接執行前端構建**（`pnpm run build`）：各前端目錄讀取自身目錄下的 `.env`（或 `.env.production`），僅用該目錄內的配置。
-- **通過 `pnpm run build:frontends` 統一構建**：由 `backend/scripts/build_frontends.mjs` 讀取 `backend/.env` 中的四個公開地址，解析後作為 `VITE_*` 環境變數注入到各前端構建中。這樣各前端目錄下的 `.env` 只是本地便利，不會與線上配置漂移。
-
-`backend/scripts/build_frontends.mjs --print-env` 可單獨列印這套變數，供其他構建入口（如 `deploy/deploy-www.sh` 的 `inject_backend_site_env`）複用，保證所有構建入口讀到同一份站點地址真源，避免與實際入口行為矛盾。
+- **生產統一構建（推薦，唯一標準入口）**：在倉庫根執行 `pnpm run build:frontends`，由 `backend/scripts/build_frontends.mjs` 從 `backend/.env`（或覆蓋環境變數）解析四個公開地址並注入 `VITE_*`。
+- **本地開發（`pnpm run dev`）**：讀取各前端目錄下的 `.env.dev`（`127.0.0.1` 本地埠），不影響生產構建。
+- **其他構建指令碼複用真源**：使用 `node backend/scripts/build_frontends.mjs --print-env` 可輸出同一套 `VITE_*` 變數，供自定義釋出指令碼複用。
 
 ```bash
 # 只预览构建目标，不实际构建
-pnpm run build:frontends:dry
+pnpm run build:frontends -- --dry-run
 
 # 只打印从 backend/.env 解析出的 VITE_* 站点地址（供部署脚本复用）
 node backend/scripts/build_frontends.mjs --print-env
@@ -239,7 +234,7 @@ Redis 當前用於快取；不要在沒有專項方案和驗證的情況下把�
 
 部署必須滿足以下契約，否則 IP 白名單與限流會被繞過或誤判：
 
-1. **邊緣反向代理是唯一公網入口**：後端 API 埠（寶塔 PHP-FPM 站點 / 容器 `8080`）只能被受信反代訪問，不能直接暴露給公網或不可信私網來源。
+1. **邊緣反向代理是唯一公網入口**：後端 API 入口（寶塔 PHP-FPM 站點 / 本機內部反代埠）只能被受信反代訪問，不能直接暴露給公網或不可信私網來源。
 2. **代理必須真實生成來源頭**：外部反代需攜帶 `X-Forwarded-For`、`X-Forwarded-Proto`。單層受信代理應把 `X-Forwarded-For` **重置為 `$remote_addr`**，不要用 `$proxy_add_x_forwarded_for` 原樣追加——否則客戶端可自帶偽造 XFF 直接汙染 `request()->ip()`。只有明確存在多層受信代理且每層都清洗時才允許追加。
 3. **不得把公網代理地址加入 `trustProxies`**：當前配置只信任迴環與私網段；若實際入口代理不在這些網段（例如託管在公有云的 LB），必須先評估暴露面並收窄為明確的入口 IP/CIDR，再修改配置。
 4. 寶塔 PHP-FPM 直連形態（前端 Nginx 不反代 API）本身不產生 XFF；後端以 PHP-FPM 接收到的 `REMOTE_ADDR` 為準，不受上述契約影響，但也不能依賴 XFF 取客戶端 IP。

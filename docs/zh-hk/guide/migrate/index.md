@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/index.md
-sourceHash: d4a94c48ab7662af3375ca8d025f6819e92bdee8820ef5e0734c5c93dd4d00f1
+sourceHash: bc3616e9427eabf156b5c29cda46a447774b4a0bf1ea0116b1e017e29a5250e3
 generated: zh-hk
 ---
 
@@ -14,6 +14,7 @@ generated: zh-hk
 | 來源                                                     | 適用場景                                                                   |
 | -------------------------------------------------------- | -------------------------------------------------------------------------- |
 | [從智簡魔方財務系統遷移](zjmf-finance.md)                | 老站跑的是智簡魔方財務（ZJMF），要把用戶、產品、訂單、上游與實名整體搬過來 |
+| [從舊版 Docker 部署遷移到原生部署](docker-to-native.md)  | 存量 TuraIDC 使用舊版 `deploy/docker/` 運行，需要導出數據卷切換到原生部署  |
 | [魔方財務遷移（實驗工具）](zjmf-finance-experimental.md) | `shd_` 前綴數據的實驗性遷移工具，已被正式指南取代，僅供追溯                |
 | [本地 IDC 數據遷移](local-idc.md)                        | 舊 IDC 系統的表結構與 TuraIDC 不同，需要做異構字段映射與受控導入           |
 

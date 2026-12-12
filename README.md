@@ -305,45 +305,71 @@ php artisan schedule:work
 - **裸机源码部署（推荐）**：[docs/guide/deploy/bare-metal.md](docs/guide/deploy/bare-metal.md)（Debian / Ubuntu 原生服务 + systemd + cron）
 - **宝塔面板部署**：[docs/guide/deploy/bt-panel.md](docs/guide/deploy/bt-panel.md)（面板建站、SSL 与计划任务托管）
 - **通用手动部署**：[docs/guide/deploy/generic.md](docs/guide/deploy/generic.md)（任意 Linux / Windows 环境）
+- **从旧版 Docker 部署迁移**：[docs/guide/migrate/docker-to-native.md](docs/guide/migrate/docker-to-native.md)（数据卷导出、原生切流与回滚步骤）
 
-### 1. 配置公开地址
+### 1. 创建并配置 `backend/.env`
 
-在 `backend/.env` 中配置四个公开地址（需使用相同的 HTTP/HTTPS 协议，三个前端地址互不相同）：
+先复制环境变量模板、准备运行目录并生成 `APP_KEY`，再编辑 `backend/.env` 填写必填项：
 
-| 变量                           | 必填 | 说明                                     | 示例                          |
-| ------------------------------ | ---- | ---------------------------------------- | ----------------------------- |
-| `APP_URL`                      | 是   | API 公开地址                             | `https://api.example.com`     |
-| `FRONTEND_URL`                 | 是   | 官网地址                                 | `https://www.example.com`     |
-| `CLIENT_CONSOLE_URL`           | 是   | 用户控制台地址                           | `https://console.example.com` |
-| `ADMIN_URL`                    | 是   | 管理端地址                               | `https://admin.example.com`   |
-| `CLIENT_SESSION_COOKIE_DOMAIN` | 否   | 跨子域共享登录态时填父域，单域部署可不配 | `.example.com`                |
+```bash
+cd backend
+cp .env.example .env
+mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views \
+  storage/logs storage/app/public bootstrap/cache public/uploads public/media
+composer install --no-dev --optimize-autoloader
+php artisan key:generate
+```
+
+在 `backend/.env` 中必须填写以下配置：
+
+- **运行模式**：`APP_ENV=production`、`APP_DEBUG=false`
+- **数据库与缓存**：`DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`、`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`
+- **初始管理员口令**：`INSTALL_ADMIN_PASSWORD`（至少 12 位强口令；留空或弱口令会被 `install_db.py` 拒绝，初始化完成后可删除该行）
+- **四个公开地址**（需统一 HTTP 或 HTTPS 协议；`APP_URL` 必须为无路径根地址，三端前端支持四独立域名或单域名子路径如 `/console`、`/admin` 且互不相同；若官网与控制台同源，控制台必须带子路径）：
+
+| 变量                           | 必填 | 说明                                       | 示例                          |
+| ------------------------------ | ---- | ------------------------------------------ | ----------------------------- |
+| `APP_URL`                      | 是   | API 公开根地址（无路径；单域可与官网同源） | `https://api.example.com`     |
+| `FRONTEND_URL`                 | 是   | 官网地址                                   | `https://www.example.com`     |
+| `CLIENT_CONSOLE_URL`           | 是   | 用户控制台地址                             | `https://console.example.com` |
+| `ADMIN_URL`                    | 是   | 管理端地址                                 | `https://admin.example.com`   |
+| `CLIENT_SESSION_COOKIE_DOMAIN` | 否   | 跨子域共享登录态时填父域，单域部署可不配   | `.example.com`                |
 
 ### 2. 初始化后端与构建前端
 
+完成 `backend/.env` 配置后，执行环境自检、数据库初始化与前端构建：
+
 ```bash
-# 1) 后端依赖与初始化
-cd backend
-composer install --no-dev --optimize-autoloader
-cp .env.example .env
+# 1) 后端自检、数据库初始化与缓存（仍在 backend/ 目录执行）
 php artisan app:doctor
 python3 scripts/install_db.py
 php artisan config:cache && php artisan route:cache
 
-# 2) 构建三个前端静态产物（输出到各端 dist/，可在构建机执行后上传）
+# 2) 回到仓库根目录，构建三个前端静态产物（从 backend/.env 统一读取四个公开地址并输出到各端 dist/）
 cd ..
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --shamefully-hoist
+pnpm config set verify-deps-before-run false
 pnpm run build:frontends
 ```
 
-### 3. 配置 Web 服务与常驻进程
+### 3. 配置 Web 服务、常驻进程与存活探针
 
-- 按 [裸机源码部署](docs/guide/deploy/bare-metal.md) 或 [Nginx 伪静态规则](docs/guide/maintain/nginx-rules.md) 配置四端站点与 `/ws/vnc` 转发；
-- 按 [部署与调度指南](docs/guide/deploy/scheduling.md) 配置每分钟 `cron`（`php artisan schedule:run`）、队列 worker 与 `php artisan vnc:relay` 常驻进程；
-- 部署完成后使用 `curl http://127.0.0.1/api/ready` 验证数据库、缓存、存储与调度状态。
+- 按 [裸机源码部署](docs/guide/deploy/bare-metal.md)、[Nginx 伪静态规则](docs/guide/maintain/nginx-rules.md) 与 `deploy/nginx/` 模板配置四端站点、安全响应头与 `/ws/vnc` 转发；
+- 按 [部署与调度指南](docs/guide/deploy/scheduling.md) 配置每分钟 `cron`（`php artisan schedule:run`）、独立存活探针（`php artisan scheduler:liveness`）与 `php artisan vnc:relay` 常驻进程；
+- 部署完成后先执行一次 `php artisan schedule:run`（或等待 cron 首次触发写入心跳），再显式携带 API 域名 `Host` 头验证健康检查与就绪状态：
+
+```bash
+# HTTP 站点（如裸机 80 端口配置）
+curl -s -H "Host: api.example.com" http://127.0.0.1/api/health
+curl -s -H "Host: api.example.com" http://127.0.0.1/api/ready
+
+# 仅监听 443 HTTPS 站点（如使用 deploy/nginx/backend-api.conf.example）
+curl -sk --resolve api.example.com:443:127.0.0.1 https://api.example.com/api/ready
+```
 
 ## 🏗️ 构建前端产物
 
-`npm run build:frontends` 会读取 `backend/.env` 中的 `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`（四个地址必须互不相同且协议一致），依次构建三端并输出到各自 `dist/`。
+`pnpm run build:frontends` 会统一读取 `backend/.env`（或同名环境变量）中的 `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`（四个地址协议一致、`APP_URL` 无路径、三个前端地址互不相同，支持多域名及单域名子路径），依次构建三端并输出到各自 `dist/`。
 
 ## 📚 文档
 

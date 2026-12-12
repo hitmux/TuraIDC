@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: fabb952b94209d639347d015c8fd204855459f52e7f3315c49c6096324b65128
+sourceHash: dbe4a486dbd8917622c2c4e9565882a7a832b3cb473d42d5df85eed077a7fec0
 translatedAt: 2026-11-28
 ---
 
@@ -222,7 +222,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Upgrade           $http_upgrade;
         proxy_set_header Connection        "upgrade";
@@ -297,15 +297,15 @@ server {
     # Forward remaining single-segment paths to the backend: registered paths return full
     # indexable HTML, unregistered paths return a branded 404 shell with HTTP 404 (not a 200 SPA shell).
     # Prerequisite: register the official site's own single-segment routes in SeoRenderService::resolvePage().
-location ~ ^/[^./]+/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
-    proxy_set_header Host              api.你的域名.com;
-    proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
+    location ~ ^/[^./]+/?$ {
+        proxy_pass http://127.0.0.1/seo/www$request_uri;
+        proxy_set_header Host              api.example.com;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
 
-location / {
+    location / {
         try_files $uri $uri/ /index.html;
     }
 }
@@ -328,6 +328,7 @@ server {
 
 > [!WARNING] Note
 > Plain HTTP internal forwarding has no forced-HTTPS 301 interception; if HTTPS is enabled later, follow section 3.1 of the BaoTa guide.
+> In production, apply the repository security templates `deploy/nginx/backend-api.conf.example` (`X-Content-Type-Options: nosniff` and blocking PHP execution under `/media/` and `/uploads/`) and `deploy/nginx/frontend-csp.conf`.
 
 ## 7. Scheduling and Daemons
 
@@ -339,7 +340,52 @@ server {
 * * * * * www-data cd /opt/turaidc/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
 ```
 
-### 7.2 Resident VNC Relay
+### 7.2 Independent Scheduler Liveness Probe (Detecting Whole-Cron / schedule:run Outages)
+
+`scheduler:liveness` runs inside `schedule:run` by default; if cron stops or a broken `PATH` prevents `schedule:run` from executing, the in-schedule probe stops with it. In production, trigger the probe from a **separate path independent of `schedule:run`** (a systemd timer is recommended so it does not share a single point of failure with cron) and set `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` in `backend/.env` to disable the duplicate in-schedule run:
+
+`/etc/systemd/system/turaidc-scheduler-liveness.service`:
+
+```ini
+[Unit]
+Description=TuraIDC Scheduler Liveness Probe
+After=network.target
+
+[Service]
+Type=oneshot
+User=www-data
+WorkingDirectory=/opt/turaidc/backend
+ExecStart=/usr/bin/php artisan scheduler:liveness --max-age=180
+```
+
+`/etc/systemd/system/turaidc-scheduler-liveness.timer`:
+
+```ini
+[Unit]
+Description=Run TuraIDC Scheduler Liveness Probe every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl daemon-reload
+systemctl enable --now turaidc-scheduler-liveness.timer
+systemctl status turaidc-scheduler-liveness.timer
+```
+
+Alerting criteria:
+
+- A non-zero exit code (`1`) indicates a stale heartbeat and marks the systemd unit as failed (hook into `OnFailure=` or your monitoring agent);
+- A structured error log `[调度] 心跳停滞告警` (with `source: scheduler:liveness`, `latest_heartbeat`, `max_age_seconds`) is written to `backend/storage/logs/laravel-YYYY-MM-DD.log` (or `laravel.log` under the `single` channel);
+- Pair this with external HTTP monitoring against `/api/ready` to verify HTTP `200`, `data.status === "ready"`, and `data.checks.scheduler === true` (plus `data.checks.scheduler_liveness === true`).
+
+### 7.3 Resident VNC Relay
 
 See [Advanced Operations - systemd](generic-more.md#_2-systemd-常驻-裸机).
 

@@ -390,6 +390,7 @@ const guideBlueprint: SidebarBlueprint = {
       pages: [
         "guide/migrate/index.md",
         "guide/migrate/zjmf-finance.md",
+        "guide/migrate/docker-to-native.md",
         "guide/migrate/zjmf-finance-experimental.md",
         "guide/migrate/local-idc.md",
       ],

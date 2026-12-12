@@ -178,9 +178,28 @@ server {
         try_files $uri $uri/ /index.php?$query_string;
     }
 
+    location ^~ /media/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
+    location ^~ /uploads/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
     location ~ \.php$ {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTP_PROXY "";
         fastcgi_pass unix:/run/php/php8.3-fpm.sock;
         fastcgi_read_timeout 120s;
     }
@@ -190,7 +209,7 @@ server {
 ```
 
 ```nginx [前端配置]
-<!-- 三个前端使用同一套配置模板，替换 `server_name` 与 `root` 即可 -->
+<!-- 三个前端使用同一套配置模板，替换 `server_name` 与 `root` 即可；生产环境请同时引入 `deploy/nginx/frontend-csp.conf` -->
 server {
     listen 443 ssl http2;
     server_name www.example.com;
@@ -206,9 +225,24 @@ server {
 
 :::
 
-## 6. 进程守护（supervisor）
+完整后端安全 Nginx 模板见 `deploy/nginx/backend-api.conf.example`，三端 CSP 响应头片段见 `deploy/nginx/frontend-csp.conf`。
 
-队列由调度器驱动，**无需**常驻；需要进程守护的是 [VNC Relay](generic-more.md#vnc-relay进程驻守-控制台远程桌面)（可选）。
+## 6. 计划任务、存活探针与进程守护
+
+1. **每分钟调度（必填）**：在系统 cron 配置 `php artisan schedule:run` 驱动心跳、队列消费（`queue:drain`）与定时任务，**无需**常驻 `queue:work`：
+
+```txt
+* * * * * www-data cd /path/to/TuraIDC/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
+```
+
+2. **独立存活探针（推荐）**：为避免 `schedule:run` 整体停跑时漏报，使用独立 systemd timer（完整单元见 [裸机源码部署 - 独立调度存活探针](bare-metal.md)）或外部监控轮询 `/api/ready`，并在 `backend/.env` 中开启 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true`：
+
+```bash
+# 独立执行探针：心跳超过 180 秒未更新时返回退出码 1 并记录 [调度] 心跳停滞告警
+/usr/bin/php /path/to/TuraIDC/backend/artisan scheduler:liveness --max-age=180
+```
+
+3. **VNC Relay 守护（可选）**：启用控制台远程桌面时配置 [VNC Relay](generic-more.md#vnc-relay进程驻守-控制台远程桌面) 常驻进程。
 
 ## 7. 备份
 

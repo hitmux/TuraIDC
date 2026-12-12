@@ -86,6 +86,9 @@ jobs:
       - name: Generate APP key
         run: echo "APP_KEY=base64:$(openssl rand -base64 32)" >> $GITHUB_ENV
 
+      - name: Check native backup script syntax
+        run: bash -n scripts/backup_mysql.sh
+
       - name: Check code style (Pint)
         run: composer format:check
 
@@ -234,6 +237,9 @@ jobs:
 
       - name: Typecheck
         run: pnpm run typecheck:frontends
+
+      - name: Verify native frontend build config
+        run: node backend/scripts/build_frontends.test.mjs
 
       - name: Build
         run: pnpm run build:frontends

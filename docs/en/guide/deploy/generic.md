@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic.md
-sourceHash: 40f42e85ab52262b1550b7e57fa93717a88217b5d5972bc69516e5b0812a6938
+sourceHash: accf1e9712968a393ff245234dc90171a7c3c5be91f759ebc433a83d3df60bcb
 translatedAt: 2026-11-28
 ---
 
@@ -185,9 +185,28 @@ server {
         try_files $uri $uri/ /index.php?$query_string;
     }
 
+    location ^~ /media/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
+    location ^~ /uploads/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
     location ~ \.php$ {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTP_PROXY "";
         fastcgi_pass unix:/run/php/php8.3-fpm.sock;
         fastcgi_read_timeout 120s;
     }
@@ -197,7 +216,7 @@ server {
 ```
 
 ```nginx [Frontend settings]
-<!-- All three frontends share this template; just replace `server_name` and `root` -->
+<!-- All three frontends share this template; replace `server_name` and `root`, and include `deploy/nginx/frontend-csp.conf` in production -->
 server {
     listen 443 ssl http2;
     server_name www.example.com;
@@ -213,9 +232,24 @@ server {
 
 :::
 
-## 6. Process Supervision (supervisor)
+See `deploy/nginx/backend-api.conf.example` for the complete hardened backend Nginx template and `deploy/nginx/frontend-csp.conf` for the three frontend CSP header snippets.
 
-Queues are driven by the scheduler and need **no** resident worker; the only process needing supervision is [VNC Relay](generic-more.md#vnc-relay-process-console-remote-desktop) (optional).
+## 6. Cron Scheduling, Liveness Probe, and Process Supervision
+
+1. **Per-minute schedule (required)**: configure system cron to run `php artisan schedule:run` to drive heartbeats, queue draining (`queue:drain`), and scheduled tasks; **no** resident `queue:work` is needed:
+
+```txt
+* * * * * www-data cd /path/to/TuraIDC/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
+```
+
+2. **Independent liveness probe (recommended)**: to detect whole-cron or `schedule:run` outages, configure an independent systemd timer (see [Bare-metal Source Deployment](bare-metal.md)) or poll `/api/ready` from external monitoring, and set `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` in `backend/.env`:
+
+```bash
+# Run standalone probe: exits with code 1 and logs [调度] 心跳停滞告警 if heartbeat is older than 180s
+/usr/bin/php /path/to/TuraIDC/backend/artisan scheduler:liveness --max-age=180
+```
+
+3. **VNC Relay supervision (optional)**: when remote console access is enabled, supervise [VNC Relay](generic-more.md#vnc-relay-process-console-remote-desktop) as a resident process.
 
 ## 7. Backup
 

@@ -53,6 +53,7 @@ php artisan schedule:run >> /dev/null 2>&1
 说明：
 
 - 这条计划每分钟同时触发：心跳派发（15 分钟槽位去重）、队列消费（`queue:drain` 后台按队列组建 Worker）与存活探针；任一队列仍在消费时，drain 锁只跳过该队列的重复 Worker，其余队列组继续按分钟消费
+- **独立存活探针**：`scheduler:liveness` 虽然默认也挂在 `schedule:run` 中，但如果 cron 服务异常或 PATH 缺失导致 `schedule:run` 整体停跑，内置探针会一并失效。生产环境建议按 [裸机源码部署 - 独立调度存活探针](bare-metal.md) 在独立 cron 任务或 systemd timer 中每 2 分钟执行一次 `php artisan scheduler:liveness --max-age=180`（并在 `backend/.env` 中配置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 避免重复执行），或由外部监控轮询 `/api/ready`
 - 不要再配置覆盖同一队列的常驻 `queue:work`，避免重复消费；需要低延迟时应按队列边界单独评估
 - 任务执行超时强杀（`--timeout` 与 `JobTimedOut` 收敛）依赖 Linux `pcntl`/`SIGALRM`，Windows 开发环境不生效；超时类问题必须在 Linux 环境验证，Windows 上长任务不会被自动终止
 - 错过的 15 分钟心跳槽位默认不自动回放，需依赖任务自身幂等补偿或管理端手动触发
@@ -138,7 +139,7 @@ php artisan route:cache
 pnpm install --frozen-lockfile --shamefully-hoist
 pnpm config set verify-deps-before-run false
 
-# 每个前端构建时读取各自目录下的 .env 获取后端/前端地址，
+# 统一从 backend/.env（或同名环境变量）读取四个公开地址并注入 VITE_*，
 # 构建三个完全独立的 dist，不复制任何文件到 backend/public。
 pnpm run build:frontends
 # 若在无 TTY 的 CI/脚本环境跑 build，需 CI=true（跳过 pnpm 的模块目录移除交互确认）。
@@ -149,27 +150,21 @@ CI=true pnpm run build:frontends
 
 VitePress 文档官网不属于上述三端，必须通过 `pnpm run build:docs` 独立构建和发布。内容维护、产物目录与发布检查见[文档官网维护指南](../../internal/governance/docs-web-maintenance.md)。
 
-> **dev 与 build 的 env 分开**：本地开发（`pnpm run dev`）读取各前端目录下的 `.env.dev`（dev 脚本用 `--mode dev`）；构建（`pnpm run build:frontends`）读取各前端目录下的 `.env`。前端构建不依赖 backend 环境文件。
+> **唯一生产配置真源：`backend/.env`**
 >
-> 每个前端目录（`frontend-admin-v3`、`frontend-user-v3-www`、`frontend-user-v4-console`）需要两份 env（均 gitignore，不入库）：
+> 生产前端构建**只通过 `pnpm run build:frontends`** 入口执行：`backend/scripts/build_frontends.mjs` 会读取 `backend/.env`（或调用方显式传入的环境变量）中的 `APP_URL`、`FRONTEND_URL`、`CLIENT_CONSOLE_URL`、`ADMIN_URL` 与 `CLIENT_SESSION_COOKIE_DOMAIN`，解析为 `VITE_*` 环境变量后注入三端构建，确保生产配置只有一份真源、不会与后端漂移。
 >
-> - `.env.dev`：本地开发地址（`127.0.0.1` 各端端口、本地 API）
-> - `.env`：构建地址（生产域名），部署打包前填写真实域名
->
-> 部署前确认 `.env` 中 `VITE_API_BASE_URL`、`VITE_PUBLIC_SITE_URL`、`VITE_CONSOLE_SITE_URL`、`VITE_SESSION_COOKIE_DOMAIN` 与生产一致；缺项或填错会让产物指向错误地址。
->
-> 站点地址的真源是 `backend/.env` 的四个公开地址：`backend/scripts/build_frontends.mjs` 会把它们解析成 `VITE_*` 注入构建，`--print-env` 可单独打印这套变量供其他构建入口复用。这样各前端目录下的 `.env` 只是本地便利，不会与线上配置漂移。
+> 各前端目录下的 `.env.dev` 仅用于本地开发（`pnpm run dev` 的 `--mode dev`）；不建议在生产环境单独进入子目录跑 `pnpm run build`（详见 3.5.1）。
 
-**构建配置来源的区别：**
+**构建入口与配置来源说明：**
 
-- **直接执行前端构建**（`pnpm run build`）：各前端目录读取自身目录下的 `.env`（或 `.env.production`），仅用该目录内的配置。
-- **通过 `pnpm run build:frontends` 统一构建**：由 `backend/scripts/build_frontends.mjs` 读取 `backend/.env` 中的四个公开地址，解析后作为 `VITE_*` 环境变量注入到各前端构建中。这样各前端目录下的 `.env` 只是本地便利，不会与线上配置漂移。
-
-`backend/scripts/build_frontends.mjs --print-env` 可单独打印这套变量，供其他构建入口（如 `deploy/deploy-www.sh` 的 `inject_backend_site_env`）复用，保证所有构建入口读到同一份站点地址真源，避免与实际入口行为矛盾。
+- **生产统一构建（推荐，唯一标准入口）**：在仓库根执行 `pnpm run build:frontends`，由 `backend/scripts/build_frontends.mjs` 从 `backend/.env`（或覆盖环境变量）解析四个公开地址并注入 `VITE_*`。
+- **本地开发（`pnpm run dev`）**：读取各前端目录下的 `.env.dev`（`127.0.0.1` 本地端口），不影响生产构建。
+- **其他构建脚本复用真源**：使用 `node backend/scripts/build_frontends.mjs --print-env` 可输出同一套 `VITE_*` 变量，供自定义发布脚本复用。
 
 ```bash
 # 只预览构建目标，不实际构建
-pnpm run build:frontends:dry
+pnpm run build:frontends -- --dry-run
 
 # 只打印从 backend/.env 解析出的 VITE_* 站点地址（供部署脚本复用）
 node backend/scripts/build_frontends.mjs --print-env
@@ -232,7 +227,7 @@ Redis 当前用于缓存；不要在没有专项方案和验证的情况下把�
 
 部署必须满足以下契约，否则 IP 白名单与限流会被绕过或误判：
 
-1. **边缘反向代理是唯一公网入口**：后端 API 端口（宝塔 PHP-FPM 站点 / 容器 `8080`）只能被受信反代访问，不能直接暴露给公网或不可信私网来源。
+1. **边缘反向代理是唯一公网入口**：后端 API 入口（宝塔 PHP-FPM 站点 / 本机内部反代端口）只能被受信反代访问，不能直接暴露给公网或不可信私网来源。
 2. **代理必须真实生成来源头**：外部反代需携带 `X-Forwarded-For`、`X-Forwarded-Proto`。单层受信代理应把 `X-Forwarded-For` **重置为 `$remote_addr`**，不要用 `$proxy_add_x_forwarded_for` 原样追加——否则客户端可自带伪造 XFF 直接污染 `request()->ip()`。只有明确存在多层受信代理且每层都清洗时才允许追加。
 3. **不得把公网代理地址加入 `trustProxies`**：当前配置只信任回环与私网段；若实际入口代理不在这些网段（例如托管在公有云的 LB），必须先评估暴露面并收窄为明确的入口 IP/CIDR，再修改配置。
 4. 宝塔 PHP-FPM 直连形态（前端 Nginx 不反代 API）本身不产生 XFF；后端以 PHP-FPM 接收到的 `REMOTE_ADDR` 为准，不受上述契约影响，但也不能依赖 XFF 取客户端 IP。

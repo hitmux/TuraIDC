@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic.md
-sourceHash: 40f42e85ab52262b1550b7e57fa93717a88217b5d5972bc69516e5b0812a6938
+sourceHash: accf1e9712968a393ff245234dc90171a7c3c5be91f759ebc433a83d3df60bcb
 generated: zh-tw
 ---
 
@@ -185,9 +185,28 @@ server {
         try_files $uri $uri/ /index.php?$query_string;
     }
 
+    location ^~ /media/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
+    location ^~ /uploads/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
     location ~ \.php$ {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTP_PROXY "";
         fastcgi_pass unix:/run/php/php8.3-fpm.sock;
         fastcgi_read_timeout 120s;
     }
@@ -197,7 +216,7 @@ server {
 ```
 
 ```nginx [前端配置]
-<!-- 三个前端使用同一套配置模板，替换 `server_name` 与 `root` 即可 -->
+<!-- 三个前端使用同一套配置模板，替换 `server_name` 与 `root` 即可；生产环境请同时引入 `deploy/nginx/frontend-csp.conf` -->
 server {
     listen 443 ssl http2;
     server_name www.example.com;
@@ -213,9 +232,24 @@ server {
 
 :::
 
-## 6. 程序守護（supervisor）
+完整後端安全 Nginx 模板見 `deploy/nginx/backend-api.conf.example`，三端 CSP 響應頭片段見 `deploy/nginx/frontend-csp.conf`。
 
-佇列由排程器驅動，**無需**常駐；需要程序守護的是 [VNC Relay](generic-more.md#vnc-relay程序駐守-控制台遠端桌面)（可選）。
+## 6. 計劃任務、存活探針與程序守護
+
+1. **每分鐘排程（必填）**：在系統 cron 配置 `php artisan schedule:run` 驅動心跳、佇列消費（`queue:drain`）與定時任務，**無需**常駐 `queue:work`：
+
+```txt
+* * * * * www-data cd /path/to/TuraIDC/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
+```
+
+2. **獨立存活探針（推薦）**：為避免 `schedule:run` 整體停跑時漏報，使用獨立 systemd timer（完整單元見 [裸機原始碼部署 - 獨立排程存活探針](bare-metal.md)）或外部監控輪詢 `/api/ready`，並在 `backend/.env` 中開啟 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true`：
+
+```bash
+# 独立执行探针：心跳超过 180 秒未更新时返回退出码 1 并记录 [调度] 心跳停滞告警
+/usr/bin/php /path/to/TuraIDC/backend/artisan scheduler:liveness --max-age=180
+```
+
+3. **VNC Relay 守護（可選）**：啟用控制台遠端桌面時配置 [VNC Relay](generic-more.md#vnc-relay程序駐守-控制台遠端桌面) 常駐程序。
 
 ## 7. 備份
 

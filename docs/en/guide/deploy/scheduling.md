@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/scheduling.md
-sourceHash: 697fb85214533439fc95573bc0da9d0cdab1879434b441f51fb72622c6e07d79
+sourceHash: 5b174738c482a9b99c292c3f18d0f454e597f6a4fcb3c0eb1587f4247c19aff4
 translatedAt: 2026-10-26
 ---
 
@@ -59,6 +59,7 @@ php artisan schedule:run >> /dev/null 2>&1
 Notes:
 
 - This schedule fires three things every minute at the same time: heartbeat dispatch (deduplicated by 15-minute slot), queue consumption (`queue:drain` spawning Workers by queue group in the background), and the liveness probe; while any queue is still being consumed, the drain lock only skips the duplicate Worker for that queue, and the remaining queue groups keep consuming every minute
+- **Independent liveness probe**: although `scheduler:liveness` is also registered inside `schedule:run` by default, if cron stops or a broken `PATH` prevents `schedule:run` from running at all, the in-schedule probe stops with it. In production, configure an independent cron entry or systemd timer per [Bare-Metal Source Deployment](bare-metal.md) to run `php artisan scheduler:liveness --max-age=180` every 2 minutes (with `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` in `backend/.env` to avoid duplicate runs), or poll `/api/ready` from external monitoring
 - Do not configure another resident `queue:work` that covers the same queue, to avoid duplicate consumption; when low latency is required, evaluate it separately along queue boundaries
 - Hard-killing timed-out task executions (converged through `--timeout` and `JobTimedOut`) depends on Linux `pcntl`/`SIGALRM` and has no effect in Windows development environments; timeout issues must be verified in a Linux environment, and on Windows long-running tasks are never terminated automatically
 - Missed 15-minute heartbeat slots are not replayed automatically by default; recovery depends on the task's own idempotent compensation or a manual trigger from the admin console
@@ -144,7 +145,7 @@ php artisan route:cache
 pnpm install --frozen-lockfile --shamefully-hoist
 pnpm config set verify-deps-before-run false
 
-# 每个前端构建时读取各自目录下的 .env 获取后端/前端地址，
+# 统一从 backend/.env（或同名环境变量）读取四个公开地址并注入 VITE_*，
 # 构建三个完全独立的 dist，不复制任何文件到 backend/public。
 pnpm run build:frontends
 # 若在无 TTY 的 CI/脚本环境跑 build，需 CI=true（跳过 pnpm 的模块目录移除交互确认）。
@@ -155,27 +156,21 @@ The output directories are `frontend-user-v3-www/dist`, `frontend-user-v4-consol
 
 The VitePress documentation site is not one of the three frontends above; it must be built and published separately via `pnpm run build:docs`. For content maintenance, output directories, and release checks, see the [docs site maintenance guide](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/docs-web-maintenance.md).
 
-> **Separate env files for dev and build**: local development (`pnpm run dev`) reads `.env.dev` in each frontend directory (the dev script uses `--mode dev`); a build (`pnpm run build:frontends`) reads `.env` in each frontend directory. Frontend builds do not depend on the backend environment file.
+> **Single source of truth for production builds: `backend/.env`**
 >
-> Each frontend directory (`frontend-admin-v3`, `frontend-user-v3-www`, `frontend-user-v4-console`) needs two env files (both gitignored and never committed):
+> Production frontend builds **must run through `pnpm run build:frontends`**: `backend/scripts/build_frontends.mjs` reads `APP_URL`, `FRONTEND_URL`, `CLIENT_CONSOLE_URL`, `ADMIN_URL`, and `CLIENT_SESSION_COOKIE_DOMAIN` from `backend/.env` (or overriding process environment variables) and injects the resolved `VITE_*` variables into all three frontend builds so that frontend and backend URLs never drift.
 >
-> - `.env.dev`: local development addresses (`127.0.0.1` ports for each frontend, local API)
-> - `.env`: build addresses (production domain); fill in the real domain before packaging for deployment
->
-> Before deployment, confirm that `VITE_API_BASE_URL`, `VITE_PUBLIC_SITE_URL`, `VITE_CONSOLE_SITE_URL`, and `VITE_SESSION_COOKIE_DOMAIN` in `.env` match production; a missing or wrong value makes the build point at the wrong addresses.
->
-> The single source of truth for site addresses is the four public addresses in `backend/.env`: `backend/scripts/build_frontends.mjs` resolves them into `VITE_*` values injected into the build, and `--print-env` prints this set of variables on its own for reuse by other build entry points. That way the `.env` in each frontend directory is only a local convenience and will not drift from the online configuration.
+> `.env.dev` inside each frontend directory is only for local development (`pnpm run dev` with `--mode dev`); running standalone per-app `pnpm run build` in production is discouraged (see Section 3.5.1).
 
-**Difference in build configuration sources:**
+**Build entry points and configuration sources:**
 
-- **Running a frontend build directly** (`pnpm run build`): each frontend directory reads its own `.env` (or `.env.production`) and uses only the configuration inside that directory.
-- **Building uniformly through `pnpm run build:frontends`**: `backend/scripts/build_frontends.mjs` reads the four public addresses from `backend/.env`, resolves them, and injects them into each frontend build as `VITE_*` environment variables. That way the `.env` in each frontend directory is only a local convenience and will not drift from the online configuration.
-
-`backend/scripts/build_frontends.mjs --print-env` can print this set of variables on its own for reuse by other build entry points (such as `inject_backend_site_env` in `deploy/deploy-www.sh`), ensuring every build entry point reads the same single source of truth for site addresses and does not contradict the actual entry point behavior.
+- **Unified production build (recommended, single standard entry point)**: run `pnpm run build:frontends` at the repository root so `backend/scripts/build_frontends.mjs` resolves the four public URLs from `backend/.env` (or overriding env vars) and injects `VITE_*`.
+- **Local development (`pnpm run dev`)**: reads `.env.dev` in each frontend directory (`127.0.0.1` dev ports) and does not affect production builds.
+- **Reusing the single source of truth from custom scripts**: run `node backend/scripts/build_frontends.mjs --print-env` to print the exact same `VITE_*` variable set for reuse by external release scripts.
 
 ```bash
 # 只预览构建目标，不实际构建
-pnpm run build:frontends:dry
+pnpm run build:frontends -- --dry-run
 
 # 只打印从 backend/.env 解析出的 VITE_* 站点地址（供部署脚本复用）
 node backend/scripts/build_frontends.mjs --print-env
@@ -240,7 +235,7 @@ The backend configures `trustProxies` in `backend/bootstrap/app.php`: it trusts 
 
 The deployment must satisfy the following contract, otherwise the IP allowlist and rate limiting are bypassed or misjudged:
 
-1. **The edge reverse proxy is the only public entry**: the backend API port (the BaoTa PHP-FPM site / container `8080`) may only be reached by the trusted reverse proxy and must not be exposed directly to the public internet or to untrusted private sources.
+1. **The edge reverse proxy is the only public entry**: the backend API entry point (the BaoTa PHP-FPM site / local internal reverse-proxy port) may only be reached by the trusted reverse proxy and must not be exposed directly to the public internet or to untrusted private sources.
 2. **The proxy must genuinely produce the source headers**: the external reverse proxy must carry `X-Forwarded-For` and `X-Forwarded-Proto`. A single trusted proxy should **reset `X-Forwarded-For` to `$remote_addr`** instead of appending with `$proxy_add_x_forwarded_for` as-is — otherwise clients can bring a forged XFF themselves and pollute `request()->ip()` directly. Appending is allowed only when multiple trusted proxy layers definitely exist and every layer sanitizes.
 3. **Never add public proxy addresses to `trustProxies`**: the current configuration trusts only loopback and private ranges; if the actual entry proxy is not inside those ranges (for example an LB hosted on a public cloud), evaluate the exposure surface and narrow it to explicit entry IPs/CIDRs before changing the configuration.
 4. The BaoTa PHP-FPM direct form (frontend Nginx does not reverse-proxy the API) produces no XFF by itself; the backend uses the `REMOTE_ADDR` received by PHP-FPM and is unaffected by the contract above, but it likewise cannot rely on XFF to obtain the client IP.
