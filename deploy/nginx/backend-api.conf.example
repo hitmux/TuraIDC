@@ -1,0 +1,104 @@
+# ============================================================================
+# TuraIDC 后端 API 站点原生 Nginx 安全配置模板（PHP-FPM）
+#
+# 适用场景：裸机 / 非面板原生部署（Debian / Ubuntu + Nginx + PHP 8.3/8.4-FPM）。
+# 如在前端部署了边缘反代（Cloudflare / SafeLine / 宿主机反代），请参阅
+# deploy/security/nginx-turaidc-edge.conf.example 并确保应用端口仅监听本机回环。
+# ============================================================================
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name api.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/api.example.com.pem;
+    ssl_certificate_key /etc/nginx/ssl/api.example.com.key;
+
+    root /opt/turaidc/backend/public;
+    index index.php;
+    charset utf-8;
+
+    # 上传大小上限（与 php.ini 的 upload_max_filesize / post_max_size 对齐）
+    client_max_body_size 100m;
+
+    # 基础安全头（不在后端站点覆盖 JSON 404 的 error_page）
+    if ($http_proxy != "") { return 400; }
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # 压缩：API JSON 列表响应体积较大，避免依赖上游反代默认压缩
+    gzip              on;
+    gzip_proxied      any;
+    gzip_vary         on;
+    gzip_min_length   1024;
+    gzip_comp_level   5;
+    gzip_types        text/plain text/css application/javascript application/json
+                      application/xml image/svg+xml;
+
+    # ---- VNC WebSocket 中继：仅转发到本机回环 vnc:relay ----
+    location ^~ /ws/vnc {
+        proxy_pass http://127.0.0.1:8100;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # ---- 静态媒体与上传目录：禁止隐藏文件、禁止脚本执行、保留完整安全头且不回退 PHP-FPM ----
+    location ^~ /media/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
+    location ^~ /uploads/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
+    # ---- Laravel 单入口 PHP-FPM ----
+    location ~ ^/index\.php(/|$) {
+        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_split_path_info ^(.+\.php)(/.*)$;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME  $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO        $fastcgi_path_info;
+        fastcgi_param HTTP_PROXY       "";
+        fastcgi_buffer_size 32k;
+        fastcgi_buffers 16 16k;
+        fastcgi_busy_buffers_size 64k;
+        fastcgi_read_timeout 300s;
+        fastcgi_index index.php;
+    }
+
+    # 拒绝直接执行入口之外的任意 .php 文件
+    location ~ \.php$ {
+        return 404;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; try_files $uri /index.php?$query_string; }
+
+    # 禁止访问隐藏文件（.env / .git 等），保留 ACME 校验目录
+    location ~ /\.(?!well-known).* {
+        deny all;
+    }
+}

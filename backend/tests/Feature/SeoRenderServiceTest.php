@@ -106,7 +106,7 @@ HTML);
 
     public function test_remote_shell_cache_is_refreshed_when_the_deployment_address_changes(): void
     {
-        $url = 'http://frontends:8081/index.html';
+        $url = 'https://www.first.example/index.html';
         config(['idc.seo.frontend_shell_url' => $url, 'app.url' => 'https://api.first.example']);
         Http::fake([
             $url => Http::sequence()

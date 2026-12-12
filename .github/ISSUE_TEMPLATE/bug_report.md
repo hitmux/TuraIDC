@@ -1,9 +1,9 @@
 ---
 name: 报告 Bug
 about: 提交一个问题报告以帮助我们改进
-title: '[Bug] '
+title: "[Bug] "
 labels: bug
-assignees: ''
+assignees: ""
 ---
 
 ## 问题描述
@@ -27,7 +27,7 @@ assignees: ''
 
 ## 环境信息
 
-- 部署方式：本地开发 / Docker / 生产
+- 部署方式：本地开发 / 裸机源码 / 宝塔面板 / 通用原生部署
 - 后端 PHP 版本：
 - 前端 Node 版本：
 - 数据库/Redis 版本：

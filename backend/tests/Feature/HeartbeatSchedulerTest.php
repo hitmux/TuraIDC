@@ -23,6 +23,7 @@ use App\Services\Automation\Heartbeat\UpstreamSyncResult;
 use App\Services\Automation\ScheduleTaskTriggerService;
 use App\Services\System\ProductionReadinessService;
 use Carbon\CarbonImmutable;
+use Illuminate\Console\Scheduling\Schedule as ConsoleSchedule;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
@@ -30,6 +31,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schedule;
 use Illuminate\Support\Facades\Schema;
 use Mockery;
 use Tests\TestCase;
@@ -867,6 +869,57 @@ class HeartbeatSchedulerTest extends TestCase
             $this->assertSame(0, $exit);
         } finally {
             CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_liveness_command_fails_when_no_heartbeat_record_exists(): void
+    {
+        Log::shouldReceive('error')
+            ->once()
+            ->with('[调度] 心跳停滞告警', Mockery::on(
+                fn (array $context): bool => array_key_exists('latest_heartbeat', $context)
+                    && $context['latest_heartbeat'] === null
+                    && ($context['source'] ?? '') === 'scheduler:liveness'
+                    && ($context['reason'] ?? '') === '尚无任何心跳记录'
+            ));
+
+        ScheduleTick::query()->delete();
+
+        $exit = Artisan::call('scheduler:liveness', ['--max-age' => '60']);
+        $this->assertSame(1, $exit);
+    }
+
+    public function test_external_liveness_loop_flag_decouples_probe_from_schedule_run(): void
+    {
+        $originalFlag = config('health.external_liveness_loop');
+        $originalSchedule = $this->app->make(ConsoleSchedule::class);
+
+        $loadScheduleEventDescriptions = function (bool $externalLoop): array {
+            config(['health.external_liveness_loop' => $externalLoop]);
+            $freshSchedule = new ConsoleSchedule;
+            $this->app->instance(ConsoleSchedule::class, $freshSchedule);
+            Schedule::clearResolvedInstance(ConsoleSchedule::class);
+
+            require base_path('routes/console.php');
+
+            return array_map(
+                static fn ($event): string => (string) ($event->description ?: $event->command),
+                $freshSchedule->events()
+            );
+        };
+
+        try {
+            $withInternalProbe = $loadScheduleEventDescriptions(false);
+            $this->assertContains('scheduler-heartbeat', $withInternalProbe);
+            $this->assertContains('scheduler-liveness', $withInternalProbe);
+
+            $withExternalProbe = $loadScheduleEventDescriptions(true);
+            $this->assertContains('scheduler-heartbeat', $withExternalProbe);
+            $this->assertNotContains('scheduler-liveness', $withExternalProbe);
+        } finally {
+            config(['health.external_liveness_loop' => $originalFlag]);
+            $this->app->instance(ConsoleSchedule::class, $originalSchedule);
+            Schedule::clearResolvedInstance(ConsoleSchedule::class);
         }
     }
 

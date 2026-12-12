@@ -11,7 +11,6 @@ import svgLoader from 'vite-svg-loader';
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs';
 import { createPrecompressedAssetsPlugin, resolveAssetFileName } from '../shared/vite/buildAssets.mjs';
-import { createDockerRuntimeConfigPlugin } from '../shared/vite/dockerRuntimeConfigPlugin.mjs';
 
 function createIndexNetworkHintsPlugin(assetBase: string) {
   return {
@@ -163,7 +162,6 @@ export default ({ mode }: ConfigEnv): UserConfig => {
     },
 
     plugins: [
-      createDockerRuntimeConfigPlugin(env.VITE_API_BASE_URL),
       vue(),
       vueJsx(),
       // unplugin-vue-components 未声明 vite peer，类型解析可能命中 vite@5，

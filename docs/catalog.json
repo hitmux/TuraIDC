@@ -172,12 +172,6 @@
       "review_by": "2026-12-13"
     },
     {
-      "path": "guide/deploy/docker-1panel.md",
-      "status": "current",
-      "summary": "Docker Compose 一键部署与 1Panel 托管指南。",
-      "review_by": "2026-12-13"
-    },
-    {
       "path": "guide/deploy/generic-more.md",
       "status": "current",
       "summary": "进阶运维配置：前端站点 CSP、点击劫持防护与 Nginx add_header 继承陷阱。",
@@ -230,6 +224,12 @@
       "status": "current",
       "summary": "版本升级流程：升级前检查、迁移执行与失败回退。",
       "review_by": "2026-12-13"
+    },
+    {
+      "path": "guide/migrate/docker-to-native.md",
+      "status": "current",
+      "summary": "从旧版 Docker 容器部署迁移到原生部署的停写导出、切流验收与回滚指南。",
+      "review_by": "2027-06-12"
     },
     {
       "path": "guide/migrate/local-idc.md",
@@ -446,12 +446,6 @@
       "status": "active",
       "summary": "纯静态演示站落地：shared/demo 传输层、三端 demo 挂载、fixtures 生成器、build_demo 组装与 EdgeOne 首次部署。",
       "review_by": "2026-12-09"
-    },
-    {
-      "path": "internal/execution-plans/active/docker-frontend-runtime-config-2026-11-21.md",
-      "status": "active",
-      "summary": "Docker 前端地址启动配置、共享镜像与发布验收。",
-      "reviewAfter": "2027-02-21"
     },
     {
       "path": "internal/execution-plans/active/expert-review-remediation-2026-08-12.md",

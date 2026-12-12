@@ -346,17 +346,19 @@ class SeoRenderService
      */
     private function fetchShellTemplate(): string
     {
-        $url = (string) config('idc.seo.frontend_shell_url', 'http://frontends:8081/index.html');
-        // 源码部署时 shell 就是同机文件，把 mtime 并入缓存键：前端重新构建后立刻生效，
+        $url = (string) config(
+            'idc.seo.frontend_shell_url',
+            'file://'.base_path('../frontend-user-v3-www/dist/index.html')
+        );
+        // 原生部署时 shell 就是同机文件，把 mtime 并入缓存键：前端重新构建后立刻生效，
         // 不必再等 shell_cache_ttl（默认 600 秒）自然过期——否则新构建的资源名最长要
         // 延迟 10 分钟才对外可见，期间页面会引用到已被删除的旧 chunk。
         $localPath = str_starts_with($url, 'file://') ? substr($url, 7) : null;
-        // 容器重建后，挂有旧缓存的后端仍需要读取新的入口页及运行配置。
+        // 分机或自定义远程 URL 获取 shell 时，将公开地址纳入缓存键，地址变更后立即刷新。
         $shellVersion = $localPath !== null && is_file($localPath)
             ? (string) filemtime($localPath)
             : hash('sha256', serialize([
                 $url,
-                config('idc.seo.frontend_image_digest'),
                 config('app.url'),
                 config('app.frontend_url'),
                 config('app.client_console_url'),

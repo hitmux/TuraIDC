@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/nginx-rules.md
-sourceHash: 77945cd6d06fe5a78b41d7aa8cb1b8047b19ca17240f0490b215d0fef2366839
+sourceHash: f31b2207537ca090e93bc67dfd962c1c390d04df7a63a25512391dcbdf88f585
 translatedAt: 2026-10-26
 ---
 
@@ -86,7 +86,7 @@ location / {
 }
 ```
 
-> Internal forwarding goes to `127.0.0.1:80` (HTTP). If forced HTTPS redirect is enabled on the API site, it intercepts this forwarding; allow requests originating from `127.0.0.1` or switch to the `https://api.example.com` form instead. The backend already trusts loopback/private network proxies (`bootstrap/app.php`), so `X-Forwarded-Proto` passes https through correctly. For container deployments (Docker/1Panel orchestration), the forwarding above is already built into `deploy/docker/frontends/nginx-default.conf`; no need to configure it again.
+> Internal forwarding goes to `127.0.0.1:80` (HTTP). If forced HTTPS redirect is enabled on the API site, it intercepts this forwarding; allow requests originating from `127.0.0.1` or switch to the `https://api.example.com` form instead. The backend already trusts loopback/private network proxies (`bootstrap/app.php`), so `X-Forwarded-Proto` passes https through correctly.
 
 ## 3. User Console: console
 
@@ -150,12 +150,12 @@ When VNC remote control is not enabled in the project, you can delete the entire
 
 The official website is a SPA: the bare shell `index.html` carries `noindex, nofollow`, and the body is injected after dynamic rendering by the API site. The following situations therefore leave search engines completely unable to crawl the content:
 
-| Symptom                                                                 | Cause                                                                                                                                                                                                                              | Action                                                                                                              |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| The crawler gets the empty shell HTML and the source contains `noindex` | The official website rewrite rules were not configured per section 2, so every request falls into `try_files ... /index.html`                                                                                                      | Complete the forwarding per section 2 and route `/robots.txt`, `/sitemap.xml`, and the public paths to the API site |
-| Requesting `/robots.txt` returns HTML instead of text                   | Same as above: the static fallback swallows that path as well                                                                                                                                                                      | Same as above                                                                                                       |
-| `robots.txt` is fine but the page returns 500                           | The backend fails to fetch the frontend shell: a source deployment did not set `SEO_FRONTEND_SHELL_URL`, and the default value `http://frontends:8081/index.html` is a Docker service name that a source deployment cannot resolve | Set `SEO_FRONTEND_SHELL_URL=file:///绝对路径/frontend-user-v3-www/dist/index.html` in the `.env` of the API site    |
-| The page opens but has no canonical / JSON-LD                           | The path is not registered in `SeoRenderService::resolvePage`, so the backend returns the 404 shell                                                                                                                                | Confirm that the path is a public path; long paths such as purchase pages are not rendered by design                |
+| Symptom                                                                 | Cause                                                                                                                                                               | Action                                                                                                                                         |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| The crawler gets the empty shell HTML and the source contains `noindex` | The official website rewrite rules were not configured per section 2, so every request falls into `try_files ... /index.html`                                       | Complete the forwarding per section 2 and route `/robots.txt`, `/sitemap.xml`, and the public paths to the API site                            |
+| Requesting `/robots.txt` returns HTML instead of text                   | Same as above: the static fallback swallows that path as well                                                                                                       | Same as above                                                                                                                                  |
+| `robots.txt` is fine but the page returns 500                           | The backend fails to fetch the frontend shell: `frontend-user-v3-www/dist/index.html` has not been built yet, or `SEO_FRONTEND_SHELL_URL` points to an invalid path | Build the frontends first, or set `SEO_FRONTEND_SHELL_URL=file:///绝对路径/frontend-user-v3-www/dist/index.html` in the `.env` of the API site |
+| The page opens but has no canonical / JSON-LD                           | The path is not registered in `SeoRenderService::resolvePage`, so the backend returns the 404 shell                                                                 | Confirm that the path is a public path; long paths such as purchase pages are not rendered by design                                           |
 
 Self-check commands:
 

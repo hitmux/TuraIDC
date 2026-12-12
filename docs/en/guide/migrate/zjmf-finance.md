@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/zjmf-finance.md
-sourceHash: 18c0998187a3d660430507b125cdcce2e4ca36b558c4a692fcd615607e964ce3
+sourceHash: 068ac16f3a268b2a02874891b0743be6b6a89df1ba64e3f32fa9ec61feaedac3
 translatedAt: 2026-10-26
 ---
 
@@ -353,7 +353,7 @@ for t, exp in expected.items():
 ## Related Documents
 
 - [Local IDC Data Migration Workflow](local-idc.md)
+- [Bare-Metal Source Deployment Guide](../deploy/bare-metal.md)
 - [BaoTa Panel Project Deployment Guide](../deploy/bt-panel.md)
-- [Docker and 1Panel Deployment Guide](../deploy/docker-1panel.md)
 - [Deployment and Scheduling Guide](../deploy/scheduling.md)
 - [ZJMF Unified Migration Plan](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/execution-plans/completed/zjmf-unified-migration.md)

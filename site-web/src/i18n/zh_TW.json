@@ -208,14 +208,14 @@
   },
   "deploy": {
     "kicker": "部署",
-    "title": "三種部署形態",
-    "lead": "同一份代碼：Docker、寶塔面板、裸機源碼。偽靜態與定時任務在文檔中給出。",
+    "title": "三種原生部署形態",
+    "lead": "同一份代碼：裸機源碼、寶塔面板、通用手動部署。偽靜態與定時任務在文檔中給出。",
     "items": [
       {
-        "title": "Docker Compose",
-        "tag": "最快",
-        "desc": "一條 compose 拉起前後端、MySQL 與 Redis，服務器只負責運行。",
-        "link": "Docker 部署文檔"
+        "title": "裸機源碼",
+        "tag": "推薦",
+        "desc": "自管 PHP-FPM、MySQL、Redis 與 Nginx，逐條掌握請求路徑與安全基線。",
+        "link": "裸機部署文檔"
       },
       {
         "title": "寶塔面板",
@@ -224,10 +224,10 @@
         "link": "寶塔部署文檔"
       },
       {
-        "title": "裸機源碼",
-        "tag": "可控",
-        "desc": "自管 PHP-FPM、MySQL、Redis 與 Nginx，逐條掌握請求路徑。",
-        "link": "裸機部署文檔"
+        "title": "通用部署",
+        "tag": "靈活",
+        "desc": "適用於自定義 Linux 或 Windows 服務器環境，按步驟手工部署與運維。",
+        "link": "通用部署文檔"
       }
     ]
   },

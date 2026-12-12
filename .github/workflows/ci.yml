@@ -48,9 +48,6 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: 运行容器调度回归测试
-        run: python3 ../deploy/docker/scheduler_test.py
-
       # UpstreamJwt intentionally rejects the all-zero placeholder key; use a fresh test key.
       - name: Generate APP key for feature tests
         run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\\n')" >> "$GITHUB_ENV"
@@ -88,6 +85,9 @@ jobs:
 
       - name: Generate APP key
         run: echo "APP_KEY=base64:$(openssl rand -base64 32)" >> $GITHUB_ENV
+
+      - name: Check native backup script syntax
+        run: bash -n scripts/backup_mysql.sh
 
       - name: Check code style (Pint)
         run: composer format:check
@@ -215,9 +215,6 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: 校验前端镜像构建上下文
-        run: node backend/scripts/check_frontend_build_context.mjs
-
       - name: Setup pnpm
         uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
         with:
@@ -241,6 +238,9 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck:frontends
 
+      - name: Verify native frontend build config
+        run: node backend/scripts/build_frontends.test.mjs
+
       - name: Build
         run: pnpm run build:frontends
         env:
@@ -259,7 +259,7 @@ jobs:
     # 为什么跑构建产物而不是 dev server：dev server 按需编译，多个 worker 同时首屏会互相
     # 抢编译，5 秒断言随机超时——同一套 admin 用例实测 dev 12.5 分钟且大面积假红，
     # 换成 vite preview 后 81 秒全绿。这里构建时不注入公开地址（保持相对资源路径），
-    # 与发布镜像用的 build:frontends 是两条独立链路。
+    # 与生产发布用的 build:frontends 是两条独立链路。
     #
     # 只跑 desktop：tablet/mobile 两个 project 是同一批用例的响应式复跑，留给夜间全量。
     strategy:

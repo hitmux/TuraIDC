@@ -3,7 +3,7 @@ status: current
 updated: 2026-11-28
 owner: ops
 source: guide/troubleshooting.md
-sourceHash: 1dea43e089ef8b3e57db9f5ab2483d77b3f948ca1b393e78b6b8a61f2c2cca7d
+sourceHash: a0354203be7195394379f576a8653fa69497f1f2ad98486d2a50b2a6e0f02288
 generated: zh-tw
 ---
 
@@ -46,7 +46,7 @@ php -v && php -m | grep -iE 'pdo_mysql|redis|openssl|mbstring|fileinfo|json'
 - **PHP 版本低於最低要求**：最低版本的真源是 `backend/app/Support/EnvironmentRequirements.php`（PHP 8.3.0）。裝 8.2 會在環境檢測環節被直接攔下。
 - **`putenv`、`proc_open`、`symlink` 被 `disable_functions` 停用**：這是最高頻的部署故障，寶塔預設停用這三個。表現為 Composer 報 `Call to undefined function putenv()`，或應用讀取 `.env`、呼叫外部程序時失敗。處理：寶塔 → 軟體商店 → PHP → 停用函式，刪掉這三個後重啟 PHP。
 - **PHP-FPM 程序池被打滿或超時**：`Request Timeout` / `upstream timed out` 說明是慢請求而不是程序掛掉，去 `laravel.log` 與慢查詢日誌找具體請求。
-- **`open_basedir` 限制了站點目錄**：容器化部署下程式碼路徑變化會讓全部檔案操作被拒（`deploy/docker/backend/entrypoint.sh` 會在容器啟動時重寫 `public/.user.ini`）。
+- **`open_basedir` 限制了站點目錄**：寶塔「防跨站攻擊」或自定義 `.user.ini` 若路徑未涵蓋專案根目錄，會讓檔案讀寫被拒；請確認 `public/.user.ini` 中的路徑包含完整專案目錄。
 
 **如何確認恢復**：`curl -I` 返回 200 或業務狀態碼（不再是 502/504）；`php artisan app:doctor` 通過；站點錯誤日誌不再出現 `connect() to unix:/... failed`。
 
@@ -163,7 +163,7 @@ ls -l /www/wwwroot/你的项目/backend/.env
 - **`.env` 許可權不當**：必須嚴格限制（`chmod 600 .env`），屬主要為站點執行使用者；過寬是安全問題，過窄會讓應用讀不到配置。
 - **`storage/`、`bootstrap/cache` 或上傳目錄（`public/uploads`、`public/media`）不可寫**：寫入失敗在部分場景表現為 403/500。
 - **`disable_functions` 裡含 `symlink`**：`php artisan storage:link` 之類的符號連結操作失敗，靜態資源路徑取不到。
-- **`open_basedir` 不包含站點目錄**：寶塔的「防跨站攻擊」會在站點根目錄寫 `.user.ini`（`chattr +i`）；容器化部署需重寫該檔案指向真實程式碼路徑。
+- **`open_basedir` 不包含站點目錄**：寶塔的「防跨站攻擊」會在站點根目錄寫 `.user.ini`（`chattr +i`），調整站點路徑後需同步更新該檔案指向真實程式碼路徑。
 - **Nginx `deny all` 規則命中**：配置裡常見的 `location ~ /\.(?!well-known)` 會拒掉點目錄訪問，這是預期行為，不要為繞過它放開隱藏檔案。
 
 ```bash
@@ -206,43 +206,11 @@ pnpm --config.verify_deps_before_run=false run build:frontends
 
 **如何確認恢復**：構建命令完成且三個前端目錄各自產出 `dist/`，不再出現 `ERR_SQLITE_ERROR`。
 
-## 12. 容器首次啟動後管理端登入不上
+## 12. VNC 控制台連不上
 
-確認空庫首次啟動完成了 `install_db.py`（`docker compose logs app` 中有 "執行 install_db.py" 且無報錯）；管理員為 `cerbo` + `.env` 的 `INSTALL_ADMIN_PASSWORD`（僅首次生效，之後請立即在管理端改密）。
-
-## 13. 容器拉取映象 401 / 拉不下來
-
-- CI 首次推送後 GHCR 包預設 private：去 Packages 頁把 2 個 `turaidc-*` 包設為 public
-- 或伺服器執行 `docker login ghcr.io` 用 PAT 登入
-- 國內拉取慢可切騰訊雲/阿里雲映象倉庫（見 [CI 自動打包推送](deploy/generic-more.md#ci-自動打包推送)）
-
-## 14. CI 構建失敗
-
-- 檢查倉庫 Actions secrets 是否配齊四個公開地址（失敗資訊裡會提示"必須是 HTTP(S) 根地址"或缺失）
-- 檢查 `ghcr.io` 登入：首次構建需 GITHUB_TOKEN 具備 `packages: write`（workflow 已宣告 permissions）
-
-## 15. 容器時區 / 時間不對
-
-app 容器 `TZ=Asia/Shanghai` 已在編排中設定；MySQL 通過 `--default-time-zone=+08:00` 設定；`.env` 中 `DB_TIMEZONE=+08:00`。
-
-## 16. 容器 VNC 控制台連不上
-
-- 檢查 `/ws/vnc` 是否被反代丟棄了 Upgrade 頭（見 [進階操作 VNC Relay](deploy/generic-more.md#vnc-relay-程序駐守控制台遠端桌面)）
-- 容器內 `docker compose exec app supervisorctl status` 確認 `vnc-relay` 為 RUNNING
-- 直連測試：`docker compose exec app sh -c 'curl -s http://127.0.0.1:8100 || true'`（Relay 對非 WebSocket 請求返回 400 屬正常）
-
-## 17. Docker Desktop Windows 下 fpm 報 "Operation not permitted"
-
-Docker Desktop WSL2 後端的 overlayfs 存在已知 bug：php-fpm fork 的 worker 讀映象層檔案時 `open()` 返回 EPERM。compose 已通過 `tmpfs: /var/www/backend` 規避——entrypoint 啟動時把程式碼從映象層 `/opt/backend-src` 複製到 tmpfs（記憶體檔案系統），fpm 只讀 tmpfs 檔案。Linux 生產環境無此 bug，tmpfs 複製 <2s 可忽略。
-
-## 18. 容器遷移/初始化失敗後重試
-
-資料未寫入時（仍為空庫）可重建資料庫卷後重來：
-
-```bash
-docker compose down -v   # 注意：-v 会删除全部命名卷（含数据库数据），仅限全新环境
-docker compose up -d
-```
+- 檢查 `/ws/vnc` 是否被反代丟棄了 `Upgrade` / `Connection` 頭（見 [進階操作 VNC Relay](deploy/generic-more.md#vnc-relay-程序駐守控制台遠端桌面)）
+- 檢查本機常駐程序：`systemctl status turaidc-vnc-relay`（或 Supervisor 狀態），確認 `php artisan vnc:relay` 正常執行
+- 直連測試：`curl -s http://127.0.0.1:8100 || true`（Relay 對非 WebSocket 請求返回 400 屬正常）
 
 ## 關聯文件
 
