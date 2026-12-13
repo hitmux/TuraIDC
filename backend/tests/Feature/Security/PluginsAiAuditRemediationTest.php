@@ -861,9 +861,15 @@ class PluginsAiAuditRemediationTest extends TestCase
         $this->assertStringContainsString('/\A[a-zA-Z0-9_]+\z/', $installService);
 
         $backupScript = (string) file_get_contents(base_path('scripts/backup_mysql.sh'));
-        $this->assertStringContainsString('--defaults-extra-file="$DEFAULTS_FILE"', $backupScript);
+        $this->assertStringContainsString('umask 077', $backupScript);
+        $this->assertStringContainsString('--defaults-extra-file=$DEFAULTS_FILE', $backupScript);
         $this->assertStringContainsString('chmod 600 "$DEFAULTS_FILE"', $backupScript);
-        $this->assertStringContainsString("trap 'rm -f \"\$DEFAULTS_FILE\"' EXIT", $backupScript);
+        $this->assertStringContainsString('chmod 600 "$TMP_BACKUP_FILE"', $backupScript);
+        $this->assertStringContainsString('trap cleanup EXIT INT TERM', $backupScript);
+        $this->assertStringContainsString('rm -f "$DEFAULTS_FILE"', $backupScript);
+        $this->assertStringContainsString('rm -f "$TMP_BACKUP_FILE"', $backupScript);
+        $this->assertStringContainsString('gzip -t "$TMP_BACKUP_FILE"', $backupScript);
+        $this->assertStringContainsString('Dotenv\\Dotenv::parse', $backupScript);
     }
 
     private function ensureAiAssistantPluginActive(): void
