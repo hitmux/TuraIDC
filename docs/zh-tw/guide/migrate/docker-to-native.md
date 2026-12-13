@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/docker-to-native.md
-sourceHash: a9808134195d41d4c0c4cb6c4fb5fc17906d082c886b0eaa3669ac923da041ef
+sourceHash: 9fbaa8b11f94e6e40c1ab74a4f94af60d90b392b237777a8d13e83764d94032e
 generated: zh-tw
 ---
 
@@ -108,17 +108,17 @@ chown -R www-data:www-data /opt/turaidc/backend/storage /opt/turaidc/backend/boo
 
 將 `$MIGRATE_DIR/backend.env` 複製為 `/opt/turaidc/backend/.env`（許可權 `600`），並核對以下必須從容器內部地址調整為原生地址的項：
 
-| 配置項                           | 舊 Docker 值示例                     | 原生部署應調整為                                                                |
-| -------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------- |
-| `DB_HOST`                        | `mysql`（容器服務名）                | `127.0.0.1` 或本機/獨立 MySQL 地址                                              |
-| `REDIS_HOST`                     | `redis`（容器服務名）                | `127.0.0.1` 或本機/獨立 Redis 地址                                              |
+| 配置項                           | 舊 Docker 值示例                     | 原生部署應調整為                                                                                               |
+| -------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `DB_HOST`                        | `mysql`（容器服務名）                | `127.0.0.1` 或本機/獨立 MySQL 地址                                                                             |
+| `REDIS_HOST`                     | `redis`（容器服務名）                | `127.0.0.1` 或本機/獨立 Redis 地址                                                                             |
 | `SEO_FRONTEND_SHELL_URL`         | `http://frontends:8081/index.html`   | **刪除該變數**（預設讀取同機 `file://.../frontend-user-v3-www/dist/index.html`；顯式留空也會自動回退本地模板） |
-| `TURAIDC_EXTERNAL_QUEUE_WORKER`  | `true`（容器內 Supervisor 常駐佇列） | **`false` 或刪除**（否則原生 `schedule:run` 會跳過 `queue:drain` 導致佇列停擺） |
-| `QUEUE_CONNECTION`               | `redis`                              | **`database`**（原生預設生產口徑；停寫前確認舊 Redis 佇列已消費完畢）           |
-| `SESSION_DRIVER`                 | `redis`                              | **`file`**（原生預設生產口徑）                                                  |
-| `TURAIDC_EXTERNAL_LIVENESS_LOOP` | `true` / 未配置                      | 使用獨立 systemd timer 執行 `scheduler:liveness` 時設為 `true`                  |
-| `APP_KEY`                        | 原值（或 `storage/app/app.key`）     | **保持原值不變**                                                                |
-| `APP_URL` 等四個公開地址         | 原值                                 | 保持原值不變（協議統一、`APP_URL` 無路徑、三前端互不相同）                      |
+| `TURAIDC_EXTERNAL_QUEUE_WORKER`  | `true`（容器內 Supervisor 常駐佇列） | **`false` 或刪除**（否則原生 `schedule:run` 會跳過 `queue:drain` 導致佇列停擺）                                |
+| `QUEUE_CONNECTION`               | `redis`                              | **`database`**（原生預設生產口徑；停寫前確認舊 Redis 佇列已消費完畢）                                          |
+| `SESSION_DRIVER`                 | `redis`                              | **`file`**（原生預設生產口徑）                                                                                 |
+| `TURAIDC_EXTERNAL_LIVENESS_LOOP` | `true` / 未配置                      | 使用獨立 systemd timer 執行 `scheduler:liveness` 時設為 `true`                                                 |
+| `APP_KEY`                        | 原值（或 `storage/app/app.key`）     | **保持原值不變**                                                                                               |
+| `APP_URL` 等四個公開地址         | 原值                                 | 保持原值不變（協議統一、`APP_URL` 無路徑、三前端互不相同）                                                     |
 
 ### 3.3 增量遷移、快取重建與前端構建
 

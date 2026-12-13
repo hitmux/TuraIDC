@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/docker-to-native.md
-sourceHash: a9808134195d41d4c0c4cb6c4fb5fc17906d082c886b0eaa3669ac923da041ef
+sourceHash: 9fbaa8b11f94e6e40c1ab74a4f94af60d90b392b237777a8d13e83764d94032e
 translatedAt: 2026-12-12
 ---
 
