@@ -31,7 +31,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-`backend/scripts/backup_mysql.sh` 的行为（以源码为准）：从 `backend/.env` 读取 `DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`；用临时 `defaults-extra-file` 传递凭据（密码不出现在进程列表），执行完立即删除；调用 `mysqldump --single-transaction --routines --triggers --set-gtid-purged=OFF` 并 `gzip` 落盘；校验文件非空，空文件会被删掉并以非零码退出；最后清理过期文件并打印路径。
+`backend/scripts/backup_mysql.sh` 的行为（以源码为准）：执行全程启用 `umask 077`（备份目录 `700`、备份文件 `600`）；通过标准 dotenv 解析（优先复用 Laravel 已安装的 `vlucas/phpdotenv`）从 `backend/.env` 读取 `DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`，完整保留密码中的单双引号与特殊字符；用权限 `600` 的临时 `defaults-extra-file` 传递凭据（密码不出现在进程列表），执行完立即删除；先将 `mysqldump --single-transaction --routines --triggers`（客户端支持时附加 `--set-gtid-purged=OFF`）经 `gzip` 写入同目录临时文件，校验文件非空且 `gzip -t` 通过后再原子重命名为最终 `.sql.gz`（导出失败时由 `trap` 自动清理临时文件，不残留半成品）；最后清理过期文件并打印路径。
 
 | 环境变量                | 默认值                          | 说明                                   |
 | ----------------------- | ------------------------------- | -------------------------------------- |

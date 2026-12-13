@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: dbe4a486dbd8917622c2c4e9565882a7a832b3cb473d42d5df85eed077a7fec0
+sourceHash: 3eca75741b9ab358b580aa87dc45bd79cf81886405d53f93a519bc76e8287103
 generated: zh-tw
 ---
 
@@ -329,7 +329,7 @@ server {
 
 > [!WARNING] 注意
 > 純 HTTP 內部轉發不存在強制 HTTPS 301 攔截問題；若日後啟用 HTTPS，需遵守寶塔指南 3.1 節的說明。
-> 生產站點請按倉庫模板 `deploy/nginx/backend-api.conf.example`（為 `/media/`、`/uploads/` 啟用 `X-Content-Type-Options: nosniff` 並禁止上傳目錄執行 PHP）與 `deploy/nginx/frontend-csp.conf` 補齊安全響應頭。
+> 生產站點請按倉庫模板 `deploy/nginx/backend-api.conf.example`（預設使用 `/run/php/php8.4-fpm.sock`，為 `/media/`、`/uploads/` 啟用 `X-Content-Type-Options: nosniff` 並禁止上傳目錄執行 PHP）與 `deploy/nginx/frontend-csp.conf` 補齊安全響應頭，並使用 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <API站点配置>` 校驗生產配置與實際 PHP-FPM socket。
 
 ## 7. 排程與守護程序
 
@@ -343,7 +343,7 @@ server {
 
 ### 7.2 獨立排程存活探針（檢測 cron / schedule:run 整體停跑）
 
-`scheduler:liveness` 預設掛在 `schedule:run` 內部；一旦 cron 配置損壞、PATH 缺失或排程主程序整體停跑，內建探針也會一併失效。生產環境必須通過**獨立於 `schedule:run` 的觸發路徑**執行存活探針（推薦 systemd timer，避免與 cron 同源單點故障），並在 `backend/.env` 設定 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳過內建重複執行：
+`scheduler:liveness` 預設掛在 `schedule:run` 內部；一旦 cron 配置損壞、PATH 缺失或排程主程序整體停跑，內建探針也會一併失效。生產環境必須通過**獨立於 `schedule:run` 的觸發路徑**執行存活探針（推薦直接複製倉庫 `deploy/systemd/turaidc-scheduler-liveness.service` 與 `deploy/systemd/turaidc-scheduler-liveness.timer`，避免與 cron 同源單點故障），並在 `backend/.env` 設定 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳過內建重複執行：
 
 `/etc/systemd/system/turaidc-scheduler-liveness.service`：
 

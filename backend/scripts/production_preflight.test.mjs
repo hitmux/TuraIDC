@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  extractFastcgiSockets,
   isReadyPayload,
   loadNetworkOrigins,
   normalizePublicOrigin,
+  normalizePublicUrl,
   parseEnv,
   validateCorsResponse,
+  validateNginxPhpFpmSockets,
   validateProductionEnv,
 } from "./production_preflight.mjs";
 
@@ -37,6 +40,18 @@ function validProductionEnv() {
   };
 }
 
+function validSameOriginSubpathEnv() {
+  return {
+    ...validProductionEnv(),
+    APP_URL: "https://idc.release-domain.com",
+    FRONTEND_URL: "https://idc.release-domain.com",
+    CLIENT_CONSOLE_URL: "https://idc.release-domain.com/console",
+    ADMIN_URL: "https://idc.release-domain.com/admin",
+    CLIENT_SESSION_COOKIE_DOMAIN: "",
+    SESSION_DOMAIN: "",
+  };
+}
+
 test("parses quoted dotenv values without logging or expanding them", () => {
   assert.deepEqual(
     parseEnv(
@@ -55,8 +70,84 @@ test("parses quoted dotenv values without logging or expanding them", () => {
   );
 });
 
-test("accepts a complete production configuration", () => {
+test("accepts a complete multi-origin production configuration", () => {
   assert.deepEqual(validateProductionEnv(validProductionEnv()), []);
+});
+
+test("accepts a complete same-origin subpath production configuration", () => {
+  assert.deepEqual(validateProductionEnv(validSameOriginSubpathEnv()), []);
+
+  // 同源子路径显式配置主域 Cookie 时仍走完整合法性校验
+  const withExplicitCookieDomain = {
+    ...validSameOriginSubpathEnv(),
+    CLIENT_SESSION_COOKIE_DOMAIN: ".release-domain.com",
+    SESSION_DOMAIN: ".release-domain.com",
+  };
+  assert.deepEqual(validateProductionEnv(withExplicitCookieDomain), []);
+});
+
+test("rejects invalid same-origin subpath collisions and mismatched cookie domains", () => {
+  // 官网与控制台同源但控制台无子路径
+  const missingConsoleSubpath = {
+    ...validSameOriginSubpathEnv(),
+    FRONTEND_URL: "https://idc.release-domain.com/www",
+    CLIENT_CONSOLE_URL: "https://idc.release-domain.com",
+  };
+  assert.equal(
+    validateProductionEnv(missingConsoleSubpath).some(
+      (failure) => failure.check === "CLIENT_CONSOLE_URL",
+    ),
+    true,
+  );
+
+  // 同源下前端占用保留后端路径 /api 或 /ws
+  const collidingAdminPath = {
+    ...validSameOriginSubpathEnv(),
+    ADMIN_URL: "https://idc.release-domain.com/api/admin",
+  };
+  assert.equal(
+    validateProductionEnv(collidingAdminPath).some(
+      (failure) => failure.check === "ADMIN_URL",
+    ),
+    true,
+  );
+
+  // 三个前端地址重复
+  const duplicateFrontends = {
+    ...validSameOriginSubpathEnv(),
+    ADMIN_URL: "https://idc.release-domain.com/console",
+  };
+  assert.equal(
+    validateProductionEnv(duplicateFrontends).some(
+      (failure) => failure.check === "PUBLIC_URLS",
+    ),
+    true,
+  );
+
+  // 跨子域部署禁止留空 CLIENT_SESSION_COOKIE_DOMAIN
+  const multiOriginEmptyCookie = {
+    ...validProductionEnv(),
+    CLIENT_SESSION_COOKIE_DOMAIN: "",
+    SESSION_DOMAIN: "",
+  };
+  assert.equal(
+    validateProductionEnv(multiOriginEmptyCookie).some(
+      (failure) => failure.check === "CLIENT_SESSION_COOKIE_DOMAIN",
+    ),
+    true,
+  );
+
+  // 同源子路径下 SESSION_DOMAIN 与 CLIENT_SESSION_COOKIE_DOMAIN 不一致
+  const mismatchedSessionDomain = {
+    ...validSameOriginSubpathEnv(),
+    SESSION_DOMAIN: ".release-domain.com",
+  };
+  assert.equal(
+    validateProductionEnv(mismatchedSessionDomain).some(
+      (failure) => failure.check === "SESSION_DOMAIN",
+    ),
+    true,
+  );
 });
 
 test("rejects unsafe production values without returning credential contents", () => {
@@ -114,7 +205,7 @@ test("rejects public-suffix cookie domains and malformed Laravel keys", () => {
   );
 });
 
-test("normalizes HTTPS roots and rejects paths or placeholders", () => {
+test("normalizes HTTPS roots and clean subpaths while rejecting invalid paths or placeholders", () => {
   assert.equal(
     normalizePublicOrigin("https://api.release-domain.com", "APP_URL"),
     "https://api.release-domain.com",
@@ -125,21 +216,84 @@ test("normalizes HTTPS roots and rejects paths or placeholders", () => {
   assert.throws(() =>
     normalizePublicOrigin("https://api.example.test", "APP_URL"),
   );
+
+  assert.deepEqual(
+    normalizePublicUrl("https://idc.release-domain.com/console/", "CLIENT_CONSOLE_URL", {
+      allowPath: true,
+    }),
+    {
+      origin: "https://idc.release-domain.com",
+      hostname: "idc.release-domain.com",
+      path: "/console",
+      public: "https://idc.release-domain.com/console",
+    },
+  );
+  assert.throws(() =>
+    normalizePublicUrl("https://idc.release-domain.com/bad path", "CLIENT_CONSOLE_URL", {
+      allowPath: true,
+    }),
+  );
 });
 
-test("collects every invalid public network URL", () => {
-  const resolved = loadNetworkOrigins(
+test("collects valid same-origin network URLs and every invalid public network URL", () => {
+  const sameOriginResolved = loadNetworkOrigins(
+    {},
+    {
+      PREFLIGHT_API_URL: "https://idc.release-domain.com",
+      PREFLIGHT_WWW_URL: "https://idc.release-domain.com/",
+      PREFLIGHT_CONSOLE_URL: "https://idc.release-domain.com/console/",
+      PREFLIGHT_ADMIN_URL: "https://idc.release-domain.com/admin",
+    },
+  );
+  assert.equal(sameOriginResolved.failures.length, 0);
+  assert.deepEqual(sameOriginResolved.origins, {
+    APP_URL: "https://idc.release-domain.com",
+    FRONTEND_URL: "https://idc.release-domain.com",
+    CLIENT_CONSOLE_URL: "https://idc.release-domain.com/console",
+    ADMIN_URL: "https://idc.release-domain.com/admin",
+  });
+
+  const invalidResolved = loadNetworkOrigins(
     {},
     {
       PREFLIGHT_API_URL: "http://127.0.0.1:8000",
       PREFLIGHT_WWW_URL: "",
       PREFLIGHT_CONSOLE_URL: "https://console.example.test",
-      PREFLIGHT_ADMIN_URL: "https://admin.release-domain.com/path",
+      PREFLIGHT_ADMIN_URL: "https://admin.release-domain.com/admin?x=1",
     },
   );
 
-  assert.equal(resolved.failures.length, 4);
-  assert.deepEqual(resolved.origins, {});
+  assert.equal(invalidResolved.failures.length, 4);
+  assert.deepEqual(invalidResolved.origins, {});
+});
+
+test("extracts and validates Nginx PHP-FPM unix sockets", () => {
+  const confText = [
+    "# fastcgi_pass unix:/run/php/php8.2-fpm.sock;",
+    "location ~ ^/index\\.php(/|$) {",
+    "    fastcgi_pass unix:/run/php/php8.4-fpm.sock;",
+    "}",
+  ].join("\n");
+
+  assert.deepEqual(extractFastcgiSockets(confText), [
+    "/run/php/php8.4-fpm.sock",
+  ]);
+
+  const okResult = validateNginxPhpFpmSockets("/etc/nginx/sites-enabled/api.conf", {
+    readText: () => confText,
+    isSocket: (p) => p === "/run/php/php8.4-fpm.sock",
+    discoverSockets: () => ["/run/php/php8.4-fpm.sock"],
+  });
+  assert.deepEqual(okResult.failures, []);
+
+  const missingResult = validateNginxPhpFpmSockets("/etc/nginx/sites-enabled/api.conf", {
+    readText: () => "fastcgi_pass unix:/run/php/php8.3-fpm.sock;",
+    isSocket: () => false,
+    discoverSockets: () => ["/run/php/php8.4-fpm.sock"],
+  });
+  assert.equal(missingResult.failures.length, 1);
+  assert.match(missingResult.failures[0].message, /php8\.3-fpm\.sock/);
+  assert.match(missingResult.failures[0].message, /php8\.4-fpm\.sock/);
 });
 
 test("validates exact credentialed CORS preflight headers", () => {
@@ -147,7 +301,8 @@ test("validates exact credentialed CORS preflight headers", () => {
   const goodHeaders = {
     "access-control-allow-origin": origin,
     "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "Authorization, Content-Type",
+    "access-control-allow-headers":
+      "Authorization, Content-Type, X-Locale, X-Request-Id, X-Idempotency-Key",
     "access-control-allow-credentials": "true",
   };
   assert.deepEqual(validateCorsResponse(origin, 204, goodHeaders), []);

@@ -3,7 +3,7 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/backup.md
-sourceHash: 9082e3f8f9affea93645bdaa81e77c266b765519a8506d8b5dae0209348a6938
+sourceHash: 886beec7ca200c2b2f0d9816d79c9c9e6942c1a222e9f9e071ad8b276173df79
 translatedAt: 2026-10-26
 ---
 
@@ -34,7 +34,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-Behavior of `backend/scripts/backup_mysql.sh` (the source is authoritative): it reads `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` from `backend/.env`; it passes the credentials through a temporary `defaults-extra-file` (so the password does not appear in the process list) and deletes it immediately after execution; it calls `mysqldump --single-transaction --routines --triggers --set-gtid-purged=OFF` and writes the output to disk with `gzip`; it verifies that the file is not empty, and an empty file is deleted with a non-zero exit code; finally it cleans up expired files and prints the path.
+Behavior of `backend/scripts/backup_mysql.sh` (the source is authoritative): it enables `umask 077` throughout execution (`700` for the backup directory, `600` for backup files); it reads `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` from `backend/.env` using standard dotenv parsing (preferring Laravel's installed `vlucas/phpdotenv`), preserving single/double quotes and special characters in passwords; it passes credentials through a `600`-permission temporary `defaults-extra-file` (so the password never appears in the process list) and deletes it immediately after execution; it streams `mysqldump --single-transaction --routines --triggers` (adding `--set-gtid-purged=OFF` when supported by the client) through `gzip` into a same-directory temporary file, verifies that the file is non-empty and passes `gzip -t`, and atomically renames it to the final `.sql.gz` (on failure, `trap` deletes the temporary file so no partial archive is left behind); finally it cleans up expired files and prints the path.
 
 | Environment variable    | Default value                   | Description                                     |
 | ----------------------- | ------------------------------- | ----------------------------------------------- |

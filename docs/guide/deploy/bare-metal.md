@@ -322,7 +322,7 @@ server {
 
 > [!WARNING] 注意
 > 纯 HTTP 内部转发不存在强制 HTTPS 301 拦截问题；若日后启用 HTTPS，需遵守宝塔指南 3.1 节的说明。
-> 生产站点请按仓库模板 `deploy/nginx/backend-api.conf.example`（为 `/media/`、`/uploads/` 启用 `X-Content-Type-Options: nosniff` 并禁止上传目录执行 PHP）与 `deploy/nginx/frontend-csp.conf` 补齐安全响应头。
+> 生产站点请按仓库模板 `deploy/nginx/backend-api.conf.example`（默认使用 `/run/php/php8.4-fpm.sock`，为 `/media/`、`/uploads/` 启用 `X-Content-Type-Options: nosniff` 并禁止上传目录执行 PHP）与 `deploy/nginx/frontend-csp.conf` 补齐安全响应头，并使用 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <API站点配置>` 校验生产配置与实际 PHP-FPM socket。
 
 ## 7. 调度与守护进程
 
@@ -336,7 +336,7 @@ server {
 
 ### 7.2 独立调度存活探针（检测 cron / schedule:run 整体停跑）
 
-`scheduler:liveness` 默认挂在 `schedule:run` 内部；一旦 cron 配置损坏、PATH 缺失或调度主进程整体停跑，内置探针也会一并失效。生产环境必须通过**独立于 `schedule:run` 的触发路径**运行存活探针（推荐 systemd timer，避免与 cron 同源单点故障），并在 `backend/.env` 设置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳过内置重复执行：
+`scheduler:liveness` 默认挂在 `schedule:run` 内部；一旦 cron 配置损坏、PATH 缺失或调度主进程整体停跑，内置探针也会一并失效。生产环境必须通过**独立于 `schedule:run` 的触发路径**运行存活探针（推荐直接复制仓库 `deploy/systemd/turaidc-scheduler-liveness.service` 与 `deploy/systemd/turaidc-scheduler-liveness.timer`，避免与 cron 同源单点故障），并在 `backend/.env` 设置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳过内置重复执行：
 
 `/etc/systemd/system/turaidc-scheduler-liveness.service`：
 

@@ -1,6 +1,6 @@
 # 从旧版 Docker 部署迁移到原生部署
 
-本文面向曾使用旧版 `deploy/docker/`（Docker Compose / 1Panel 容器栈）运行 TuraIDC 的存量站点，提供不停机演练、停写切流与秒级回滚的完整迁移方案。
+本文面向曾使用旧版 `deploy/docker/`（Docker Compose / 1Panel 容器栈）运行 TuraIDC 的存量站点，提供不停机演练、停写切流与受控回滚的完整迁移方案。
 
 > [!WARNING] 先备份，再拉代码
 > **切勿在原 Docker 工作目录直接执行 `git pull`** 后立即重启容器。新版代码已移除 `deploy/docker/`，迁移前请先记录当前旧提交号（如 `git rev-parse HEAD`）并在独立新目录（例如 `/opt/turaidc`）完成原生环境搭建与预检，旧容器与数据卷保持冷备至少 7–14 天。
@@ -101,17 +101,17 @@ chown -R www-data:www-data /opt/turaidc/backend/storage /opt/turaidc/backend/boo
 
 将 `$MIGRATE_DIR/backend.env` 复制为 `/opt/turaidc/backend/.env`（权限 `600`），并核对以下必须从容器内部地址调整为原生地址的项：
 
-| 配置项                           | 旧 Docker 值示例                     | 原生部署应调整为                                                                |
-| -------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------- |
-| `DB_HOST`                        | `mysql`（容器服务名）                | `127.0.0.1` 或本机/独立 MySQL 地址                                              |
-| `REDIS_HOST`                     | `redis`（容器服务名）                | `127.0.0.1` 或本机/独立 Redis 地址                                              |
-| `SEO_FRONTEND_SHELL_URL`         | `http://frontends:8081/index.html`   | 留空（默认读取同机 `file://.../frontend-user-v3-www/dist/index.html`）          |
-| `TURAIDC_EXTERNAL_QUEUE_WORKER`  | `true`（容器内 Supervisor 常驻队列） | **`false` 或删除**（否则原生 `schedule:run` 会跳过 `queue:drain` 导致队列停摆） |
-| `QUEUE_CONNECTION`               | `redis`                              | **`database`**（原生默认生产口径；停写前确认旧 Redis 队列已消费完毕）           |
-| `SESSION_DRIVER`                 | `redis`                              | **`file`**（原生默认生产口径）                                                  |
-| `TURAIDC_EXTERNAL_LIVENESS_LOOP` | `true` / 未配置                      | 使用独立 systemd timer 运行 `scheduler:liveness` 时设为 `true`                  |
-| `APP_KEY`                        | 原值（或 `storage/app/app.key`）     | **保持原值不变**                                                                |
-| `APP_URL` 等四个公开地址         | 原值                                 | 保持原值不变（协议统一、`APP_URL` 无路径、三前端互不相同）                      |
+| 配置项                           | 旧 Docker 值示例                     | 原生部署应调整为                                                                                               |
+| -------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `DB_HOST`                        | `mysql`（容器服务名）                | `127.0.0.1` 或本机/独立 MySQL 地址                                                                             |
+| `REDIS_HOST`                     | `redis`（容器服务名）                | `127.0.0.1` 或本机/独立 Redis 地址                                                                             |
+| `SEO_FRONTEND_SHELL_URL`         | `http://frontends:8081/index.html`   | **删除该变量**（默认读取同机 `file://.../frontend-user-v3-www/dist/index.html`；显式留空也会自动回退本地模板） |
+| `TURAIDC_EXTERNAL_QUEUE_WORKER`  | `true`（容器内 Supervisor 常驻队列） | **`false` 或删除**（否则原生 `schedule:run` 会跳过 `queue:drain` 导致队列停摆）                                |
+| `QUEUE_CONNECTION`               | `redis`                              | **`database`**（原生默认生产口径；停写前确认旧 Redis 队列已消费完毕）                                          |
+| `SESSION_DRIVER`                 | `redis`                              | **`file`**（原生默认生产口径）                                                                                 |
+| `TURAIDC_EXTERNAL_LIVENESS_LOOP` | `true` / 未配置                      | 使用独立 systemd timer 运行 `scheduler:liveness` 时设为 `true`                                                 |
+| `APP_KEY`                        | 原值（或 `storage/app/app.key`）     | **保持原值不变**                                                                                               |
+| `APP_URL` 等四个公开地址         | 原值                                 | 保持原值不变（协议统一、`APP_URL` 无路径、三前端互不相同）                                                     |
 
 ### 3.3 增量迁移、缓存重建与前端构建
 
@@ -146,20 +146,25 @@ curl -sk --resolve api.example.com:443:127.0.0.1 https://api.example.com/api/rea
 ```
 
 4. **运行配置预检与线上冒烟**：
-   - 四独立域名 HTTPS 部署执行 `node backend/scripts/production_preflight.mjs --env backend/.env` 核对生产环境变量与安全约束（单域名子路径部署可用 `pnpm run build:frontends -- --dry-run` 与 `php artisan app:doctor` 核对）；
-   - 切换边缘反代（Nginx / SafeLine / Cloudflare）指向原生站点并解除维护页；
+   - 无论四独立域名还是单域名子路径 HTTPS 部署，均执行 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf /etc/nginx/sites-enabled/<api站点配置>` 统一核对生产环境变量、Cookie/CORS 策略及实际 PHP-FPM socket；
+   - 解除维护页前记录切流锚点时间（`date '+%Y-%m-%d %H:%M:%S' > /root/turaidc-cutover-at.txt`），再切换边缘反代（Nginx / SafeLine / Cloudflare）指向原生站点并解除维护页；
    - 验证官网 SEO、登录注册、既有订单/账单查询、附件下载、支付回调与 VNC 控制台；
    - 接入 `backend/scripts/backup_mysql.sh` 定时备份数据库，并定期同步 `backend/.env`、`storage/app/private/`、`public/uploads/`、`public/media/` 到异地。
 
-## 5. 可执行回滚路径（< 3 分钟）
+## 5. 受控回滚方案（禁止丢弃已入账交易）
 
-若切流后发现严重阻塞（支付入账异常、核心登录/开通过障、加密字段解密失败等）且短时间无法定位修复，按以下顺序立刻回滚至旧 Docker 栈：
+> [!CAUTION] 严禁在已产生新交易后直接拉起旧库恢复业务
+> 新旧环境使用独立数据库。一旦解除维护页并产生支付、充值、退款、订单或上游开通写入，**绝对禁止**直接启动旧 Docker 容器恢复流量再事后人工补单——否则会导致新入账资金与订单从线上库消失、新旧库自增 ID 冲突，并触发旧调度对已处理账单或上游服务重复扣款、重复开通。
 
-1. **开启维护页并停止原生调度**：
-   - 在边缘反代切回维护页；
-   - 暂停原生 cron（注释 `/etc/cron.d/turaidc`）与 `systemctl stop turaidc-scheduler-liveness.timer turaidc-vnc-relay`。
-2. **拉起未改动的旧 Docker 容器**：
-   - 因为步骤 2 仅停止了旧容器且未删除其数据卷，直接执行：
+回滚前必须按是否已产生外部写入区分两条路径：
+
+### 5.1 场景 A：尚未解除维护页（确认零新增业务写入）
+
+若仅在本机或内网验证阶段发现阻塞，边缘维护页尚未解除且原生库无任何新增业务写入：
+
+1. **停止原生写入入口**：注释 `/etc/cron.d/turaidc`，停止 `turaidc-scheduler-liveness.timer`、`turaidc-vnc-relay` 与 `php8.4-fpm`。
+2. **确认零业务增量**：对照切流前备份确认 `orders`、`invoices`、`payments`、`payment_callbacks`、`recharge_records`、`refunds`、`account_transactions`、`services`、`service_provision_attempts`、`tickets` 无新增或变更记录。
+3. **恢复旧 Docker 容器与上游**：
 
 ```bash
 # 如旧栈同时容器化运行了 Redis，一并包含 turaidc-redis
@@ -167,12 +172,30 @@ docker start turaidc-mysql turaidc-redis turaidc-app turaidc-frontends
 ```
 
 - 若曾清理容器但保留了数据卷，从步骤 1.1 保存的 `/tmp/turaidc-legacy-docker/deploy/docker`（或 `git checkout "$OLD_COMMIT"`）重新执行 `docker compose up -d`。
+- 将边缘反代指回旧容器端口，确认 `/api/health` 与 `/api/ready` 通过后解除维护页。
 
-3. **切回边缘上游并解除维护页**：
-   - 将边缘 Nginx / SafeLine 上游重新指向旧容器监听端口；
-   - 验证旧容器 `/api/health` 与 `/api/ready` 正常后解除维护页。
-4. **保留原生现场用于事后对账**：
-   - 完整保留原生 MySQL 库与日志，对切流窗口内产生的新订单/支付流水人工核对补偿后再安排二次迁移。
+### 5.2 场景 B：已解除维护页并产生线上流量/交易（一致性回滚门禁）
+
+一旦切流后对外放开过流量，**必须完成以下全部五步门禁后才允许恢复业务**：
+
+1. **立即冻结双端写入（保持维护页开启）**：
+   - 边缘 Nginx / SafeLine / Cloudflare 立即切回维护页，阻断新的下单、充值与用户写入；
+   - 停止原生端全部写进程：注释 `/etc/cron.d/turaidc`，执行 `systemctl stop turaidc-scheduler-liveness.timer turaidc-vnc-relay php8.4-fpm`（PHP 8.3 环境为 `php8.3-fpm`），并确认原生 MySQL 无活跃写事务（`SHOW PROCESSLIST`）；
+   - 确保旧 Docker 的 `turaidc-app`、`turaidc-frontends` 与旧调度保持**停止状态**，禁止双活写入。
+2. **双端全量取证备份与结构兼容性评估**：
+   - 对冻结后的原生 MySQL 与旧 Docker MySQL 各自导出完整快照留证（含 `sha256sum`）；
+   - 比对双端 `migrations` 表：若原生环境已执行了旧版容器代码无法兼容的表结构/数据迁移，**禁止直接将新库覆盖回旧代码**，应在维护页下优先向前修复（roll-forward），或在隔离库验证降级脚本无损后再继续。
+3. **增量数据同步与持久化文件回灌**：
+   - 在确认旧代码与当前表结构兼容的前提下，以**冻结后的原生库为最新真源**（而非丢弃原生数据），将原生全量一致性快照导入旧 Docker MySQL（先在隔离库导入校验表数与关键资金行数一致后再覆盖旧库）；
+   - 将切流窗口内新增或变更的 `/opt/turaidc/backend/storage/app/`、`public/uploads/`、`public/media/` 同步回旧容器数据卷；
+   - 清理旧容器 Redis 中的过期缓存与历史队列键（`FLUSHDB`），避免回切后读到陈旧缓存或重放迁移前队列。
+4. **支付对账与任务幂等性检查（放行前必检）**：
+   - **支付与资金对账**：以 `/root/turaidc-cutover-at.txt` 为起点，逐笔核对 `payments`、`payment_callbacks`、`recharge_records`、`refunds`、`invoices`、`orders`、`account_transactions` 与 `user_accounts` 余额变更，并与支付宝/微信等支付渠道后台流水双向比对，确认每一笔已扣款交易均已闭环且无重复入账；
+   - **上游任务幂等性检查**：检查 `jobs`、`failed_jobs`、`service_provision_attempts`、`service_upstream_bindings`、`services` 与 `schedule_task_runs`，确认切流期间已向外部供应商发起的开通、续费、暂停或终止任务已标记终态或去重，不会在旧容器启动后被旧调度重复执行。
+5. **受控恢复旧栈流量**：
+   - 仅当双端数据一致、支付对账全部闭环且任务幂等性核验通过后，再启动旧 Docker 容器；
+   - 验证旧栈 `/api/health` 与 `/api/ready`，在维护页内抽检切流窗口期间的新订单、账单与用户余额完全存在且数值准确；
+   - 将边缘反代指回旧容器并解除维护页，同时保留原生库冻结快照与完整对账记录。
 
 ## 关联文档
 

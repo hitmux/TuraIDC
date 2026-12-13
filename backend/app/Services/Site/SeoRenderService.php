@@ -346,10 +346,9 @@ class SeoRenderService
      */
     private function fetchShellTemplate(): string
     {
-        $url = (string) config(
-            'idc.seo.frontend_shell_url',
-            'file://'.base_path('../frontend-user-v3-www/dist/index.html')
-        );
+        $defaultShellUrl = 'file://'.base_path('../frontend-user-v3-www/dist/index.html');
+        $configuredUrl = trim((string) config('idc.seo.frontend_shell_url', ''));
+        $url = $configuredUrl !== '' ? $configuredUrl : $defaultShellUrl;
         // 原生部署时 shell 就是同机文件，把 mtime 并入缓存键：前端重新构建后立刻生效，
         // 不必再等 shell_cache_ttl（默认 600 秒）自然过期——否则新构建的资源名最长要
         // 延迟 10 分钟才对外可见，期间页面会引用到已被删除的旧 chunk。

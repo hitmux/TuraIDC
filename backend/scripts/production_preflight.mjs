@@ -1,16 +1,81 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import tls from "node:tls";
-import { pathToFileURL } from "node:url";
-import { getDomain, getPublicSuffix } from "tldts";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const require = createRequire(import.meta.url);
+const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
+const repositoryRoot = path.resolve(scriptDirectory, "..", "..");
+
+function loadTldts() {
+  const candidates = [
+    "tldts",
+    path.join(repositoryRoot, "node_modules", ".pnpm", "node_modules", "tldts"),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const mod = require(candidate);
+      if (typeof mod?.getDomain === "function" && typeof mod?.getPublicSuffix === "function") {
+        return mod;
+      }
+    } catch {
+      // 未安装或未提升依赖时继续尝试兜底实现
+    }
+  }
+  return null;
+}
+
+const tldtsModule = loadTldts();
+
+const COMMON_MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
+  "ac.cn",
+  "ac.jp",
+  "ac.uk",
+  "co.id",
+  "co.il",
+  "co.in",
+  "co.jp",
+  "co.kr",
+  "co.nz",
+  "co.th",
+  "co.uk",
+  "co.za",
+  "com.au",
+  "com.br",
+  "com.cn",
+  "com.hk",
+  "com.my",
+  "com.sg",
+  "com.tw",
+  "edu.au",
+  "edu.cn",
+  "edu.hk",
+  "edu.tw",
+  "gov.cn",
+  "gov.hk",
+  "gov.tw",
+  "gov.uk",
+  "ne.jp",
+  "net.au",
+  "net.cn",
+  "net.hk",
+  "net.tw",
+  "or.jp",
+  "org.au",
+  "org.cn",
+  "org.hk",
+  "org.tw",
+  "org.uk",
+]);
 
 const PUBLIC_URL_KEYS = [
-  ["APP_URL", "API"],
-  ["FRONTEND_URL", "WWW"],
-  ["CLIENT_CONSOLE_URL", "Console"],
-  ["ADMIN_URL", "Admin"],
+  ["APP_URL", "API", false],
+  ["FRONTEND_URL", "WWW", true],
+  ["CLIENT_CONSOLE_URL", "Console", true],
+  ["ADMIN_URL", "Admin", true],
 ];
 
 const NETWORK_ENV_KEYS = {
@@ -92,10 +157,28 @@ function belongsToDomain(hostname, domain) {
 }
 
 function isRegistrableCookieDomain(domain) {
-  return (
-    getDomain(domain, { allowPrivateDomains: false }) === domain &&
-    getPublicSuffix(domain, { allowPrivateDomains: false }) !== domain
-  );
+  if (tldtsModule) {
+    return (
+      tldtsModule.getDomain(domain, { allowPrivateDomains: false }) === domain &&
+      tldtsModule.getPublicSuffix(domain, { allowPrivateDomains: false }) !== domain
+    );
+  }
+
+  const labels = String(domain ?? "").toLowerCase().split(".").filter(Boolean);
+  if (labels.length < 2) {
+    return false;
+  }
+  if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    return false;
+  }
+  if (COMMON_MULTI_LABEL_PUBLIC_SUFFIXES.has(domain)) {
+    return false;
+  }
+  const lastTwo = labels.slice(-2).join(".");
+  if (COMMON_MULTI_LABEL_PUBLIC_SUFFIXES.has(lastTwo)) {
+    return labels.length === 3;
+  }
+  return labels.length === 2;
 }
 
 function isLaravelAppKey(rawValue) {
@@ -110,12 +193,21 @@ function isLaravelAppKey(rawValue) {
   return decoded.length === 32 && decoded.toString("base64") === match[1];
 }
 
-export function normalizePublicOrigin(rawValue, label) {
+/**
+ * 规范化生产公开地址：
+ * - allowPath=false（用于 APP_URL）：必须是无路径 HTTPS 根地址；
+ * - allowPath=true（用于三端前端）：允许无路径根地址或干净的子路径（如 https://domain.com/console）。
+ */
+export function normalizePublicUrl(rawValue, label, { allowPath = false } = {}) {
   let url;
   try {
     url = new URL(String(rawValue ?? "").trim());
   } catch {
-    throw new Error(`${label} 必须是有效的 HTTPS 根地址。`);
+    throw new Error(
+      allowPath
+        ? `${label} 必须是有效的 HTTPS 地址。`
+        : `${label} 必须是有效的 HTTPS 根地址。`,
+    );
   }
 
   const hostname = url.hostname.toLowerCase();
@@ -124,18 +216,51 @@ export function normalizePublicOrigin(rawValue, label) {
     !hostname ||
     url.username ||
     url.password ||
-    url.pathname !== "/" ||
     url.search ||
     url.hash
   ) {
+    throw new Error(
+      allowPath
+        ? `${label} 必须是无凭据、无查询串的 HTTPS 地址。`
+        : `${label} 必须是无路径、无凭据的 HTTPS 根地址。`,
+    );
+  }
+
+  const trimmedPath = url.pathname.replace(/\/+$/, "");
+  if (!allowPath && trimmedPath !== "") {
     throw new Error(`${label} 必须是无路径、无凭据的 HTTPS 根地址。`);
+  }
+  if (
+    allowPath &&
+    trimmedPath !== "" &&
+    !/^\/[A-Za-z0-9\-_]+(\/[A-Za-z0-9\-_]+)*$/.test(trimmedPath)
+  ) {
+    throw new Error(`${label} 子路径只允许字母、数字、中划线和下划线。`);
   }
 
   if (isPlaceholderHostname(hostname)) {
     throw new Error(`${label} 仍是本地或占位地址。`);
   }
 
-  return url.origin;
+  return {
+    origin: url.origin,
+    hostname,
+    path: trimmedPath,
+    public: `${url.origin}${trimmedPath}`,
+  };
+}
+
+export function normalizePublicOrigin(rawValue, label) {
+  return normalizePublicUrl(rawValue, label, { allowPath: false }).origin;
+}
+
+function isReservedBackendPrefix(pathname) {
+  return (
+    pathname === "/api" ||
+    pathname.startsWith("/api/") ||
+    pathname === "/ws" ||
+    pathname.startsWith("/ws/")
+  );
 }
 
 function validateExactValue(values, failures, key, expected) {
@@ -189,10 +314,10 @@ export function validateProductionEnv(values) {
     );
   }
 
-  const origins = {};
-  for (const [key, label] of PUBLIC_URL_KEYS) {
+  const urls = {};
+  for (const [key, , allowPath] of PUBLIC_URL_KEYS) {
     try {
-      origins[key] = normalizePublicOrigin(values[key], key);
+      urls[key] = normalizePublicUrl(values[key], key, { allowPath });
     } catch (error) {
       addFailure(
         failures,
@@ -202,18 +327,70 @@ export function validateProductionEnv(values) {
     }
   }
 
-  const originValues = Object.values(origins);
-  if (
-    originValues.length === PUBLIC_URL_KEYS.length &&
-    new Set(originValues).size !== originValues.length
-  ) {
-    addFailure(failures, "PUBLIC_URLS", "四个公开地址必须使用不同的 origin。");
+  const frontendKeys = ["FRONTEND_URL", "CLIENT_CONSOLE_URL", "ADMIN_URL"];
+  if (frontendKeys.every((key) => Boolean(urls[key]))) {
+    const frontendPublicUrls = frontendKeys.map((key) => urls[key].public);
+    if (new Set(frontendPublicUrls).size !== frontendPublicUrls.length) {
+      addFailure(
+        failures,
+        "PUBLIC_URLS",
+        "FRONTEND_URL、CLIENT_CONSOLE_URL、ADMIN_URL 必须为互不相同的地址。",
+      );
+    }
   }
+
+  if (
+    urls.FRONTEND_URL &&
+    urls.CLIENT_CONSOLE_URL &&
+    urls.FRONTEND_URL.origin === urls.CLIENT_CONSOLE_URL.origin &&
+    urls.CLIENT_CONSOLE_URL.path === ""
+  ) {
+    addFailure(
+      failures,
+      "CLIENT_CONSOLE_URL",
+      `CLIENT_CONSOLE_URL 与 FRONTEND_URL 同源时必须携带非空子路径（如 ${urls.CLIENT_CONSOLE_URL.origin}/console）。`,
+    );
+  }
+
+  if (urls.APP_URL) {
+    for (const key of frontendKeys) {
+      if (
+        urls[key] &&
+        urls[key].origin === urls.APP_URL.origin &&
+        isReservedBackendPrefix(urls[key].path)
+      ) {
+        addFailure(
+          failures,
+          key,
+          `${key} 与 APP_URL 同源时不能使用保留后端路径 /api 或 /ws。`,
+        );
+      }
+    }
+  }
+
+  const isSingleOriginClientTopology =
+    Boolean(urls.APP_URL) &&
+    Boolean(urls.FRONTEND_URL) &&
+    Boolean(urls.CLIENT_CONSOLE_URL) &&
+    urls.APP_URL.origin === urls.FRONTEND_URL.origin &&
+    urls.FRONTEND_URL.origin === urls.CLIENT_CONSOLE_URL.origin;
 
   const cookieDomain = String(values.CLIENT_SESSION_COOKIE_DOMAIN ?? "")
     .trim()
     .toLowerCase();
-  if (
+  const sessionDomain = String(values.SESSION_DOMAIN ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (cookieDomain === "") {
+    if (!isSingleOriginClientTopology) {
+      addFailure(
+        failures,
+        "CLIENT_SESSION_COOKIE_DOMAIN",
+        "跨子域部署下 CLIENT_SESSION_COOKIE_DOMAIN 必须是正式主域名，格式如 .domain.com。",
+      );
+    }
+  } else if (
     !/^\.[a-z0-9.-]+$/.test(cookieDomain) ||
     isPlaceholderHostname(cookieDomain.slice(1)) ||
     !isRegistrableCookieDomain(cookieDomain.slice(1))
@@ -226,8 +403,8 @@ export function validateProductionEnv(values) {
   } else {
     for (const key of ["FRONTEND_URL", "CLIENT_CONSOLE_URL"]) {
       if (
-        origins[key] &&
-        !belongsToDomain(new URL(origins[key]).hostname, cookieDomain.slice(1))
+        urls[key] &&
+        !belongsToDomain(urls[key].hostname, cookieDomain.slice(1))
       ) {
         addFailure(
           failures,
@@ -239,9 +416,6 @@ export function validateProductionEnv(values) {
     }
   }
 
-  const sessionDomain = String(values.SESSION_DOMAIN ?? "")
-    .trim()
-    .toLowerCase();
   if (sessionDomain !== cookieDomain) {
     addFailure(
       failures,
@@ -251,6 +425,102 @@ export function validateProductionEnv(values) {
   }
 
   return failures;
+}
+
+/**
+ * 从 Nginx 配置文件提取生效的 fastcgi_pass unix:<socket> 路径（忽略注释行）。
+ */
+export function extractFastcgiSockets(nginxConfText) {
+  const sockets = new Set();
+  for (const rawLine of String(nginxConfText ?? "").split(/\r?\n/)) {
+    const uncommented = rawLine.replace(/#.*$/, "");
+    const match = /\bfastcgi_pass\s+unix:([^\s;]+)\s*;/i.exec(uncommented);
+    if (match?.[1]) {
+      sockets.add(match[1].trim());
+    }
+  }
+  return [...sockets];
+}
+
+function defaultIsUnixSocket(socketPath) {
+  try {
+    return statSync(socketPath).isSocket();
+  } catch {
+    return false;
+  }
+}
+
+function defaultDiscoverPhpFpmSockets() {
+  const dirs = ["/run/php", "/var/run/php"];
+  const found = new Set();
+  for (const dir of dirs) {
+    if (!existsSync(dir)) {
+      continue;
+    }
+    try {
+      for (const entry of readdirSync(dir)) {
+        if (/^php.*-fpm.*\.sock$/i.test(entry)) {
+          const full = path.join(dir, entry);
+          if (defaultIsUnixSocket(full)) {
+            found.add(full);
+          }
+        }
+      }
+    } catch {
+      // 无权限读取目录时跳过提示发现
+    }
+  }
+  return [...found].sort();
+}
+
+export function validateNginxPhpFpmSockets(
+  nginxConfPath,
+  {
+    readText = (filePath) => readFileSync(filePath, "utf8"),
+    isSocket = defaultIsUnixSocket,
+    discoverSockets = defaultDiscoverPhpFpmSockets,
+  } = {},
+) {
+  const resolvedPath = path.resolve(nginxConfPath);
+  const failures = [];
+  let content;
+  try {
+    content = readText(resolvedPath);
+  } catch (error) {
+    addFailure(
+      failures,
+      `NGINX_PHP_FPM:${nginxConfPath}`,
+      `无法读取 Nginx 配置文件 ${resolvedPath}：${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { sockets: [], failures };
+  }
+
+  const sockets = extractFastcgiSockets(content);
+  if (sockets.length === 0) {
+    addFailure(
+      failures,
+      `NGINX_PHP_FPM:${nginxConfPath}`,
+      `未在 ${resolvedPath} 中找到 fastcgi_pass unix:... 配置。`,
+    );
+    return { sockets, failures };
+  }
+
+  for (const socketPath of sockets) {
+    if (!isSocket(socketPath)) {
+      const detected = discoverSockets();
+      const hint =
+        detected.length > 0
+          ? `（当前系统检测到：${detected.join("、")}）`
+          : "（当前未在 /run/php 检测到运行中的 PHP-FPM socket）";
+      addFailure(
+        failures,
+        `NGINX_PHP_FPM:${socketPath}`,
+        `Nginx 配置指向的 PHP-FPM socket 不存在或不可用：${socketPath}${hint}。`,
+      );
+    }
+  }
+
+  return { sockets, failures };
 }
 
 function readHeader(headers, name) {
@@ -368,8 +638,9 @@ function checkTls(origin, minimumCertificateDays) {
   });
 }
 
-async function checkFrontend(origin) {
-  const response = await fetch(origin, {
+async function checkFrontend(frontendPublicUrl) {
+  const expected = new URL(frontendPublicUrl);
+  const response = await fetch(frontendPublicUrl, {
     headers: { "user-agent": "turaidc-production-preflight/1.0" },
     redirect: "follow",
     signal: AbortSignal.timeout(10_000),
@@ -386,7 +657,7 @@ async function checkFrontend(origin) {
   if (finalUrl.protocol !== "https:") {
     throw new Error("站点重定向到了非 HTTPS 地址。");
   }
-  if (finalUrl.origin !== origin) {
+  if (finalUrl.origin !== expected.origin) {
     throw new Error("站点重定向到了未声明的 origin。");
   }
   if (!contentType.includes("text/html")) {
@@ -451,35 +722,48 @@ async function checkCors(apiOrigin, frontendOrigin) {
   }
 }
 
-export async function runNetworkChecks(origins, minimumCertificateDays = 14) {
+export async function runNetworkChecks(publicUrls, minimumCertificateDays = 14) {
   const checks = [];
+  const checkedTlsOrigins = new Set();
   for (const [key, label] of PUBLIC_URL_KEYS) {
-    if (origins[key]) {
+    if (!publicUrls[key]) {
+      continue;
+    }
+    const origin = new URL(publicUrls[key]).origin;
+    if (!checkedTlsOrigins.has(origin)) {
+      checkedTlsOrigins.add(origin);
       checks.push({
         name: `TLS:${label}`,
-        run: () => checkTls(origins[key], minimumCertificateDays),
+        run: () => checkTls(origin, minimumCertificateDays),
       });
     }
   }
 
-  if (origins.APP_URL) {
+  const apiOrigin = publicUrls.APP_URL ? new URL(publicUrls.APP_URL).origin : "";
+  if (apiOrigin) {
     checks.push({
       name: "HTTP:API ready",
-      run: () => checkApiHealth(origins.APP_URL),
+      run: () => checkApiHealth(apiOrigin),
     });
   }
+
+  const checkedCorsOrigins = new Set();
   for (const [key, label] of PUBLIC_URL_KEYS.slice(1)) {
-    if (origins[key]) {
+    if (!publicUrls[key]) {
+      continue;
+    }
+    checks.push({
+      name: `HTTP:${label}`,
+      run: () => checkFrontend(publicUrls[key]),
+    });
+
+    const frontendOrigin = new URL(publicUrls[key]).origin;
+    if (apiOrigin && !checkedCorsOrigins.has(frontendOrigin)) {
+      checkedCorsOrigins.add(frontendOrigin);
       checks.push({
-        name: `HTTP:${label}`,
-        run: () => checkFrontend(origins[key]),
+        name: `CORS:${label}`,
+        run: () => checkCors(apiOrigin, frontendOrigin),
       });
-      if (origins.APP_URL) {
-        checks.push({
-          name: `CORS:${label}`,
-          run: () => checkCors(origins.APP_URL, origins[key]),
-        });
-      }
     }
   }
 
@@ -502,6 +786,7 @@ export async function runNetworkChecks(origins, minimumCertificateDays = 14) {
 function parseArguments(argv) {
   const options = {
     envPath: "",
+    nginxConfPaths: [],
     json: false,
     minimumCertificateDays: 14,
     network: false,
@@ -518,6 +803,11 @@ function parseArguments(argv) {
       index += 1;
     } else if (argument.startsWith("--env=")) {
       options.envPath = argument.slice("--env=".length);
+    } else if (argument === "--nginx-conf") {
+      options.nginxConfPaths.push(argv[index + 1] ?? "");
+      index += 1;
+    } else if (argument.startsWith("--nginx-conf=")) {
+      options.nginxConfPaths.push(argument.slice("--nginx-conf=".length));
     } else if (argument.startsWith("--min-cert-days=")) {
       options.minimumCertificateDays = Number(
         argument.slice("--min-cert-days=".length),
@@ -534,8 +824,12 @@ function parseArguments(argv) {
   ) {
     throw new Error("--min-cert-days 必须是 1 到 365 的整数。");
   }
-  if (!options.envPath && !options.network) {
-    throw new Error("至少指定 --env=<path> 或 --network。");
+  if (
+    !options.envPath &&
+    !options.network &&
+    options.nginxConfPaths.length === 0
+  ) {
+    throw new Error("至少指定 --env=<path>、--nginx-conf=<path> 或 --network。");
   }
 
   return options;
@@ -577,10 +871,12 @@ function loadEnvValues(envPath) {
 export function loadNetworkOrigins(values, runtimeEnvironment = process.env) {
   const origins = {};
   const failures = [];
-  for (const [key, label] of PUBLIC_URL_KEYS) {
+  for (const [key, label, allowPath] of PUBLIC_URL_KEYS) {
     const rawValue = values[key] || runtimeEnvironment[NETWORK_ENV_KEYS[key]];
     try {
-      origins[key] = normalizePublicOrigin(rawValue, NETWORK_ENV_KEYS[key]);
+      origins[key] = normalizePublicUrl(rawValue, NETWORK_ENV_KEYS[key], {
+        allowPath,
+      }).public;
     } catch (error) {
       failures.push({
         check: `NETWORK_URL:${label}`,
@@ -606,6 +902,17 @@ async function main() {
       results.push({ check: "production-env", ok: true });
     } else {
       results.push(...failures.map((failure) => ({ ...failure, ok: false })));
+    }
+  }
+
+  for (const nginxConfPath of options.nginxConfPaths) {
+    const socketCheck = validateNginxPhpFpmSockets(nginxConfPath);
+    if (socketCheck.failures.length === 0) {
+      results.push({ check: `nginx-php-fpm:${nginxConfPath}`, ok: true });
+    } else {
+      results.push(
+        ...socketCheck.failures.map((failure) => ({ ...failure, ok: false })),
+      );
     }
   }
 

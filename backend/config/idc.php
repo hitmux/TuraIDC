@@ -92,11 +92,11 @@ return [
         // 前端构建产物 shell（index.html）地址。
         // 默认直接读同机构建产物，零网络依赖，也不依赖官网站点自身在线
         // （file:// 方式，前端重建后按 mtime 立即生效）。
-        // 显式配置 SEO_FRONTEND_SHELL_URL 始终优先；本地联调或分机部署可指向 http(s) 地址。
-        'frontend_shell_url' => env(
-            'SEO_FRONTEND_SHELL_URL',
-            'file://'.base_path('../frontend-user-v3-www/dist/index.html')
-        ),
+        // 显式配置非空 SEO_FRONTEND_SHELL_URL 始终优先；缺失或留空时均回退本地同机构建产物。
+        // 本地联调或分机部署可指向 http(s) 地址。
+        'frontend_shell_url' => trim((string) env('SEO_FRONTEND_SHELL_URL', '')) !== ''
+            ? trim((string) env('SEO_FRONTEND_SHELL_URL', ''))
+            : 'file://'.base_path('../frontend-user-v3-www/dist/index.html'),
         // shell 模板缓存秒数（构建产物 hash 变化后最长延迟该时长生效）
         'shell_cache_ttl' => (int) env('SEO_SHELL_CACHE_TTL', 600),
         'frontend_cookie_domain' => (string) env('CLIENT_SESSION_COOKIE_DOMAIN', ''),

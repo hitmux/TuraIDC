@@ -1,13 +1,13 @@
 ---
 source: guide/migrate/docker-to-native.md
-sourceHash: dffa191b922a47c38dcfdb729a1f2a416a7de67ab4b34218dabadc2fff3dadb5
+sourceHash: a9808134195d41d4c0c4cb6c4fb5fc17906d082c886b0eaa3669ac923da041ef
 generated: zh-tw
 ---
 
 <!-- 本檔案由 docs-i18n.mjs trad zh-tw 從 docs/guide/migrate/docker-to-native.md 產生，請勿手動編輯。 -->
 # 從舊版 Docker 部署遷移到原生部署
 
-本文面向曾使用舊版 `deploy/docker/`（Docker Compose / 1Panel 容器棧）執行 TuraIDC 的存量站點，提供不停機演練、停寫切流與秒級回滾的完整遷移方案。
+本文面向曾使用舊版 `deploy/docker/`（Docker Compose / 1Panel 容器棧）執行 TuraIDC 的存量站點，提供不停機演練、停寫切流與受控回滾的完整遷移方案。
 
 > [!WARNING] 先備份，再拉程式碼
 > **切勿在原 Docker 工作目錄直接執行 `git pull`** 後立即重啟容器。新版程式碼已移除 `deploy/docker/`，遷移前請先記錄當前舊提交號（如 `git rev-parse HEAD`）並在獨立新目錄（例如 `/opt/turaidc`）完成原生環境搭建與預檢，舊容器與資料卷保持冷備至少 7–14 天。
@@ -112,7 +112,7 @@ chown -R www-data:www-data /opt/turaidc/backend/storage /opt/turaidc/backend/boo
 | -------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------- |
 | `DB_HOST`                        | `mysql`（容器服務名）                | `127.0.0.1` 或本機/獨立 MySQL 地址                                              |
 | `REDIS_HOST`                     | `redis`（容器服務名）                | `127.0.0.1` 或本機/獨立 Redis 地址                                              |
-| `SEO_FRONTEND_SHELL_URL`         | `http://frontends:8081/index.html`   | 留空（預設讀取同機 `file://.../frontend-user-v3-www/dist/index.html`）          |
+| `SEO_FRONTEND_SHELL_URL`         | `http://frontends:8081/index.html`   | **刪除該變數**（預設讀取同機 `file://.../frontend-user-v3-www/dist/index.html`；顯式留空也會自動回退本地模板） |
 | `TURAIDC_EXTERNAL_QUEUE_WORKER`  | `true`（容器內 Supervisor 常駐佇列） | **`false` 或刪除**（否則原生 `schedule:run` 會跳過 `queue:drain` 導致佇列停擺） |
 | `QUEUE_CONNECTION`               | `redis`                              | **`database`**（原生預設生產口徑；停寫前確認舊 Redis 佇列已消費完畢）           |
 | `SESSION_DRIVER`                 | `redis`                              | **`file`**（原生預設生產口徑）                                                  |
@@ -153,20 +153,25 @@ curl -sk --resolve api.example.com:443:127.0.0.1 https://api.example.com/api/rea
 ```
 
 4. **執行配置預檢與線上冒煙**：
-   - 四獨立域名 HTTPS 部署執行 `node backend/scripts/production_preflight.mjs --env backend/.env` 核對生產環境變數與安全約束（單域名子路徑部署可用 `pnpm run build:frontends -- --dry-run` 與 `php artisan app:doctor` 核對）；
-   - 切換邊緣反代（Nginx / SafeLine / Cloudflare）指向原生站點並解除維護頁；
+   - 無論四獨立域名還是單域名子路徑 HTTPS 部署，均執行 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf /etc/nginx/sites-enabled/<api站点配置>` 統一核對生產環境變數、Cookie/CORS 策略及實際 PHP-FPM socket；
+   - 解除維護頁前記錄切流錨點時間（`date '+%Y-%m-%d %H:%M:%S' > /root/turaidc-cutover-at.txt`），再切換邊緣反代（Nginx / SafeLine / Cloudflare）指向原生站點並解除維護頁；
    - 驗證官網 SEO、登入註冊、既有訂單/賬單查詢、附件下載、支付回撥與 VNC 控制台；
    - 接入 `backend/scripts/backup_mysql.sh` 定時備份資料庫，並定期同步 `backend/.env`、`storage/app/private/`、`public/uploads/`、`public/media/` 到異地。
 
-## 5. 可執行回滾路徑（< 3 分鐘）
+## 5. 受控回滾方案（禁止丟棄已入賬交易）
 
-若切流後發現嚴重阻塞（支付入賬異常、核心登入/開通過障、加密欄位解密失敗等）且短時間無法定位修復，按以下順序立刻回滾至舊 Docker 棧：
+> [!CAUTION] 嚴禁在已產生新交易後直接拉起舊庫恢復業務
+> 新舊環境使用獨立資料庫。一旦解除維護頁併產生支付、充值、退款、訂單或上游開通寫入，**絕對禁止**直接啟動舊 Docker 容器恢復流量再事後人工補單——否則會導致新入賬資金與訂單從線上庫消失、新舊庫自增 ID 衝突，並觸發舊排程對已處理賬單或上游服務重複扣款、重複開通。
 
-1. **開啟維護頁並停止原生排程**：
-   - 在邊緣反代切回維護頁；
-   - 暫停原生 cron（註釋 `/etc/cron.d/turaidc`）與 `systemctl stop turaidc-scheduler-liveness.timer turaidc-vnc-relay`。
-2. **拉起未改動的舊 Docker 容器**：
-   - 因為步驟 2 僅停止了舊容器且未刪除其資料卷，直接執行：
+回滾前必須按是否已產生外部寫入區分兩條路徑：
+
+### 5.1 場景 A：尚未解除維護頁（確認零新增業務寫入）
+
+若僅在本機或內網驗證階段發現阻塞，邊緣維護頁尚未解除且原生庫無任何新增業務寫入：
+
+1. **停止原生寫入入口**：註釋 `/etc/cron.d/turaidc`，停止 `turaidc-scheduler-liveness.timer`、`turaidc-vnc-relay` 與 `php8.4-fpm`。
+2. **確認零業務增量**：對照切流前備份確認 `orders`、`invoices`、`payments`、`payment_callbacks`、`recharge_records`、`refunds`、`account_transactions`、`services`、`service_provision_attempts`、`tickets` 無新增或變更記錄。
+3. **恢復舊 Docker 容器與上游**：
 
 ```bash
 # 如旧栈同时容器化运行了 Redis，一并包含 turaidc-redis
@@ -174,12 +179,30 @@ docker start turaidc-mysql turaidc-redis turaidc-app turaidc-frontends
 ```
 
 - 若曾清理容器但保留了資料卷，從步驟 1.1 儲存的 `/tmp/turaidc-legacy-docker/deploy/docker`（或 `git checkout "$OLD_COMMIT"`）重新執行 `docker compose up -d`。
+- 將邊緣反代指回舊容器埠，確認 `/api/health` 與 `/api/ready` 通過後解除維護頁。
 
-3. **切回邊緣上游並解除維護頁**：
-   - 將邊緣 Nginx / SafeLine 上游重新指向舊容器監聽埠；
-   - 驗證舊容器 `/api/health` 與 `/api/ready` 正常後解除維護頁。
-4. **保留原生現場用於事後對賬**：
-   - 完整保留原生 MySQL 庫與日誌，對切流視窗內產生的新訂單/支付流水人工核對補償後再安排二次遷移。
+### 5.2 場景 B：已解除維護頁併產生線上流量/交易（一致性回滾門禁）
+
+一旦切流後對外放開過流量，**必須完成以下全部五步門禁後才允許恢復業務**：
+
+1. **立即凍結雙端寫入（保持維護頁開啟）**：
+   - 邊緣 Nginx / SafeLine / Cloudflare 立即切回維護頁，阻斷新的下單、充值與使用者寫入；
+   - 停止原生端全部寫程序：註釋 `/etc/cron.d/turaidc`，執行 `systemctl stop turaidc-scheduler-liveness.timer turaidc-vnc-relay php8.4-fpm`（PHP 8.3 環境為 `php8.3-fpm`），並確認原生 MySQL 無活躍寫事務（`SHOW PROCESSLIST`）；
+   - 確保舊 Docker 的 `turaidc-app`、`turaidc-frontends` 與舊排程保持**停止狀態**，禁止雙活寫入。
+2. **雙端全量取證備份與結構相容性評估**：
+   - 對凍結後的原生 MySQL 與舊 Docker MySQL 各自匯出完整快照留證（含 `sha256sum`）；
+   - 比對雙端 `migrations` 表：若原生環境已執行了舊版容器程式碼無法相容的表結構/資料遷移，**禁止直接將新庫覆蓋回舊程式碼**，應在維護頁下優先向前修復（roll-forward），或在隔離庫驗證降級指令碼無損後再繼續。
+3. **增量資料同步與持久化檔案回灌**：
+   - 在確認舊程式碼與當前表結構相容的前提下，以**凍結後的原生庫為最新真源**（而非丟棄原生資料），將原生全量一致性快照匯入舊 Docker MySQL（先在隔離庫匯入校驗表數與關鍵資金行數一致後再覆蓋舊庫）；
+   - 將切流視窗內新增或變更的 `/opt/turaidc/backend/storage/app/`、`public/uploads/`、`public/media/` 同步回舊容器資料卷；
+   - 清理舊容器 Redis 中的過期快取與歷史佇列鍵（`FLUSHDB`），避免回切後讀到陳舊快取或重放遷移前佇列。
+4. **支付對賬與任務冪等性檢查（放行前必檢）**：
+   - **支付與資金對賬**：以 `/root/turaidc-cutover-at.txt` 為起點，逐筆核對 `payments`、`payment_callbacks`、`recharge_records`、`refunds`、`invoices`、`orders`、`account_transactions` 與 `user_accounts` 餘額變更，並與支付寶/微信等支付渠道後臺流水雙向比對，確認每一筆已扣款交易均已閉環且無重複入賬；
+   - **上游任務冪等性檢查**：檢查 `jobs`、`failed_jobs`、`service_provision_attempts`、`service_upstream_bindings`、`services` 與 `schedule_task_runs`，確認切流期間已向外部供應商發起的開通、續費、暫停或終止任務已標記終態或去重，不會在舊容器啟動後被舊排程重複執行。
+5. **受控恢復舊棧流量**：
+   - 僅當雙端資料一致、支付對賬全部閉環且任務冪等性核驗通過後，再啟動舊 Docker 容器；
+   - 驗證舊棧 `/api/health` 與 `/api/ready`，在維護頁內抽檢切流視窗期間的新訂單、賬單與使用者餘額完全存在且數值準確；
+   - 將邊緣反代指回舊容器並解除維護頁，同時保留原生庫凍結快照與完整對賬記錄。
 
 ## 關聯文件
 

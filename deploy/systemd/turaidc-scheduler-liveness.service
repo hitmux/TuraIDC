@@ -1,0 +1,12 @@
+[Unit]
+Description=TuraIDC Scheduler Liveness Probe
+After=network.target
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/turaidc/backend
+ExecStart=/usr/bin/php artisan scheduler:liveness --max-age=180
+NoNewPrivileges=yes
+PrivateTmp=yes

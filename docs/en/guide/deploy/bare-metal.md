@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: dbe4a486dbd8917622c2c4e9565882a7a832b3cb473d42d5df85eed077a7fec0
+sourceHash: 3eca75741b9ab358b580aa87dc45bd79cf81886405d53f93a519bc76e8287103
 translatedAt: 2026-11-28
 ---
 
@@ -328,7 +328,7 @@ server {
 
 > [!WARNING] Note
 > Plain HTTP internal forwarding has no forced-HTTPS 301 interception; if HTTPS is enabled later, follow section 3.1 of the BaoTa guide.
-> In production, apply the repository security templates `deploy/nginx/backend-api.conf.example` (`X-Content-Type-Options: nosniff` and blocking PHP execution under `/media/` and `/uploads/`) and `deploy/nginx/frontend-csp.conf`.
+> In production, apply the repository security templates `deploy/nginx/backend-api.conf.example` (defaulting to `/run/php/php8.4-fpm.sock`, setting `X-Content-Type-Options: nosniff`, and blocking PHP execution under `/media/` and `/uploads/`) and `deploy/nginx/frontend-csp.conf`, then run `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <api-site.conf>` to verify production settings and the active PHP-FPM socket.
 
 ## 7. Scheduling and Daemons
 
@@ -342,7 +342,7 @@ server {
 
 ### 7.2 Independent Scheduler Liveness Probe (Detecting Whole-Cron / schedule:run Outages)
 
-`scheduler:liveness` runs inside `schedule:run` by default; if cron stops or a broken `PATH` prevents `schedule:run` from executing, the in-schedule probe stops with it. In production, trigger the probe from a **separate path independent of `schedule:run`** (a systemd timer is recommended so it does not share a single point of failure with cron) and set `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` in `backend/.env` to disable the duplicate in-schedule run:
+`scheduler:liveness` runs inside `schedule:run` by default; if cron stops or a broken `PATH` prevents `schedule:run` from executing, the in-schedule probe stops with it. In production, trigger the probe from a **separate path independent of `schedule:run`** (copying `deploy/systemd/turaidc-scheduler-liveness.service` and `deploy/systemd/turaidc-scheduler-liveness.timer` from the repository is recommended so it does not share a single point of failure with cron) and set `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` in `backend/.env` to disable the duplicate in-schedule run:
 
 `/etc/systemd/system/turaidc-scheduler-liveness.service`:
 

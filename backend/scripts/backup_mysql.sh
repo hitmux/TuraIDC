@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # ============================================================
 # MySQL 数据库定时备份脚本
-# 建议配合宝塔计划任务每日凌晨执行
+# 建议配合宝塔计划任务或宿主机 cron 每日凌晨执行
 # 用法：bash backup_mysql.sh
 # ============================================================
 
 set -euo pipefail
+umask 077
 
 # ---------- 配置区 ----------
 # 从 .env 读取数据库配置
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-ENV_FILE="$PROJECT_ROOT/.env"
+ENV_FILE="${ENV_FILE:-$PROJECT_ROOT/.env}"
+MYSQLDUMP_BIN="${MYSQLDUMP_BIN:-mysqldump}"
 
 # 备份保留天数
 RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-14}
@@ -23,17 +25,128 @@ BACKUP_DIR="${BACKUP_DIR:-$PROJECT_ROOT/storage/backups/mysql}"
 DATE_TAG=$(date +%Y%m%d_%H%M%S)
 # ---------- 配置区结束 ----------
 
-# 从 .env 读取配置
-if [ -f "$ENV_FILE" ]; then
-    DB_HOST=$(grep -E '^DB_HOST=' "$ENV_FILE" | cut -d'=' -f2- | tr -d '"' | tr -d "'")
-    DB_PORT=$(grep -E '^DB_PORT=' "$ENV_FILE" | cut -d'=' -f2- | tr -d '"' | tr -d "'")
-    DB_DATABASE=$(grep -E '^DB_DATABASE=' "$ENV_FILE" | cut -d'=' -f2- | tr -d '"' | tr -d "'")
-    DB_USERNAME=$(grep -E '^DB_USERNAME=' "$ENV_FILE" | cut -d'=' -f2- | tr -d '"' | tr -d "'")
-    DB_PASSWORD=$(grep -E '^DB_PASSWORD=' "$ENV_FILE" | cut -d'=' -f2- | tr -d '"' | tr -d "'")
-else
+DEFAULTS_FILE=""
+TMP_BACKUP_FILE=""
+
+cleanup() {
+    if [ -n "$DEFAULTS_FILE" ] && [ -e "$DEFAULTS_FILE" ]; then
+        rm -f "$DEFAULTS_FILE"
+    fi
+    if [ -n "$TMP_BACKUP_FILE" ] && [ -e "$TMP_BACKUP_FILE" ]; then
+        rm -f "$TMP_BACKUP_FILE"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+resolve_php_bin() {
+    local candidate
+    for candidate in "${PHP_BIN:-}" "$(command -v php 2>/dev/null || true)" /usr/bin/php /usr/local/bin/php; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ] && "$candidate" -r 'exit(0);' >/dev/null 2>&1; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+escape_cnf_value() {
+    local val="$1"
+    val="${val//\\/\\\\}"
+    val="${val//\"/\\\"}"
+    printf '%s' "$val"
+}
+
+if [ ! -f "$ENV_FILE" ]; then
     echo "[ERROR] .env 文件不存在: $ENV_FILE" >&2
     exit 1
 fi
+
+PHP_CLI="$(resolve_php_bin || true)"
+if [ -z "$PHP_CLI" ]; then
+    echo "[ERROR] 未找到可用的 PHP CLI，无法按标准 dotenv 规则解析 $ENV_FILE" >&2
+    exit 1
+fi
+
+# 使用标准 dotenv 解析（优先复用 Laravel 已安装的 vlucas/phpdotenv），
+# 按 NUL 分隔传回 Bash，完整保留密码中的单引号、双引号、反斜杠、$、# 和空格。
+ENV_FIELDS=()
+while IFS= read -r -d '' field; do
+    ENV_FIELDS+=("$field")
+done < <(
+    "$PHP_CLI" -r '
+        $envFile = $argv[1];
+        $autoload = $argv[2];
+        $raw = @file_get_contents($envFile);
+        if ($raw === false) {
+            fwrite(STDERR, "[ERROR] 无法读取 .env 文件: {$envFile}\n");
+            exit(1);
+        }
+        if (is_file($autoload)) {
+            require_once $autoload;
+            $values = Dotenv\Dotenv::parse($raw);
+        } else {
+            $values = [];
+            foreach (preg_split("/\r\n|\n|\r/", $raw) ?: [] as $line) {
+                $trimmed = trim($line);
+                if ($trimmed === "" || str_starts_with($trimmed, "#")) {
+                    continue;
+                }
+                if (str_starts_with($trimmed, "export ")) {
+                    $trimmed = ltrim(substr($trimmed, 7));
+                }
+                $pos = strpos($trimmed, "=");
+                if ($pos === false || $pos === 0) {
+                    continue;
+                }
+                $key = trim(substr($trimmed, 0, $pos));
+                if (! preg_match("/^[A-Za-z_][A-Za-z0-9_]*$/", $key)) {
+                    continue;
+                }
+                $val = ltrim(substr($trimmed, $pos + 1));
+                if ($val !== "" && $val[0] === "\"") {
+                    $out = "";
+                    $len = strlen($val);
+                    for ($i = 1; $i < $len; $i++) {
+                        if ($val[$i] === "\\" && $i + 1 < $len) {
+                            $next = $val[++$i];
+                            $out .= match ($next) {
+                                "n" => "\n",
+                                "r" => "\r",
+                                "t" => "\t",
+                                default => $next,
+                            };
+                        } elseif ($val[$i] === "\"") {
+                            break;
+                        } else {
+                            $out .= $val[$i];
+                        }
+                    }
+                    $values[$key] = $out;
+                } elseif ($val !== "" && $val[0] === "\x27") {
+                    $end = strpos($val, "\x27", 1);
+                    $values[$key] = $end === false ? substr($val, 1) : substr($val, 1, $end - 1);
+                } else {
+                    $val = preg_replace("/\s+#.*$/", "", $val) ?? $val;
+                    $values[$key] = rtrim($val);
+                }
+            }
+        }
+        foreach (["DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"] as $key) {
+            echo (string) ($values[$key] ?? ""), "\0";
+        }
+    ' -- "$ENV_FILE" "$PROJECT_ROOT/vendor/autoload.php"
+)
+
+if [ "${#ENV_FIELDS[@]}" -ne 5 ]; then
+    echo "[ERROR] 解析 .env 失败: $ENV_FILE" >&2
+    exit 1
+fi
+
+DB_HOST="${ENV_FIELDS[0]}"
+DB_PORT="${ENV_FIELDS[1]}"
+DB_DATABASE="${ENV_FIELDS[2]}"
+DB_USERNAME="${ENV_FIELDS[3]}"
+DB_PASSWORD="${ENV_FIELDS[4]}"
 
 # 校验必要参数
 if [ -z "$DB_DATABASE" ] || [ -z "$DB_USERNAME" ]; then
@@ -41,57 +154,73 @@ if [ -z "$DB_DATABASE" ] || [ -z "$DB_USERNAME" ]; then
     exit 1
 fi
 
-# 创建备份目录
+# 创建备份目录并收紧权限（仅属主可访问）
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
 
-# 备份文件名
+# 目标备份文件与同目录临时文件（确保 mv 原子提交）
 BACKUP_FILE="$BACKUP_DIR/${DB_DATABASE}_${DATE_TAG}.sql.gz"
+TMP_BACKUP_FILE="$(mktemp "$BACKUP_DIR/.${DB_DATABASE}_${DATE_TAG}.XXXXXX.sql.gz.tmp")"
+chmod 600 "$TMP_BACKUP_FILE"
 
 echo "[INFO] 开始备份数据库: $DB_DATABASE"
 echo "[INFO] 备份文件: $BACKUP_FILE"
 
 # 使用临时 defaults 文件传递凭据，避免密码出现在进程列表中
-DEFAULTS_FILE=$(mktemp)
-trap 'rm -f "$DEFAULTS_FILE"' EXIT
+DEFAULTS_FILE="$(mktemp)"
+chmod 600 "$DEFAULTS_FILE"
 
-# 转义密码中的双引号和反斜杠
-ESCAPED_PASSWORD=$(printf '%s' "$DB_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+ESCAPED_HOST="$(escape_cnf_value "${DB_HOST:-127.0.0.1}")"
+ESCAPED_USER="$(escape_cnf_value "$DB_USERNAME")"
+ESCAPED_PASSWORD="$(escape_cnf_value "$DB_PASSWORD")"
 
 cat > "$DEFAULTS_FILE" <<EOF
 [client]
-host=${DB_HOST:-127.0.0.1}
+host="${ESCAPED_HOST}"
 port=${DB_PORT:-3306}
-user=${DB_USERNAME}
+user="${ESCAPED_USER}"
 password="${ESCAPED_PASSWORD}"
 EOF
 
-chmod 600 "$DEFAULTS_FILE"
+# 兼容 MySQL 官方客户端与 Debian 默认 MariaDB 客户端
+DUMP_ARGS=(
+    "--defaults-extra-file=$DEFAULTS_FILE"
+    "--single-transaction"
+    "--routines"
+    "--triggers"
+)
+if "$MYSQLDUMP_BIN" --help 2>&1 | grep -q -- '--set-gtid-purged'; then
+    DUMP_ARGS+=("--set-gtid-purged=OFF")
+fi
 
-# 执行备份
-mysqldump \
-    --defaults-extra-file="$DEFAULTS_FILE" \
-    --single-transaction \
-    --routines \
-    --triggers \
-    --set-gtid-purged=OFF \
-    "$DB_DATABASE" | gzip > "$BACKUP_FILE"
+# 执行备份到临时文件；任一阶段失败由 pipefail + trap 自动清理，不留下半成品
+"$MYSQLDUMP_BIN" "${DUMP_ARGS[@]}" "$DB_DATABASE" | gzip > "$TMP_BACKUP_FILE"
 
 # 立即删除凭据文件
 rm -f "$DEFAULTS_FILE"
-trap - EXIT
+DEFAULTS_FILE=""
 
-# 校验备份文件
-if [ -f "$BACKUP_FILE" ] && [ "$(stat -c%s "$BACKUP_FILE" 2>/dev/null || stat -f%z "$BACKUP_FILE" 2>/dev/null)" -gt 0 ]; then
-    BACKUP_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
-    echo "[OK] 备份成功: $BACKUP_FILE ($BACKUP_SIZE)"
-else
-    echo "[ERROR] 备份文件为空或不存在" >&2
-    rm -f "$BACKUP_FILE"
+# 校验临时备份文件非空且 gzip 完整，再原子提交为最终文件
+FILE_SIZE="$(stat -c%s "$TMP_BACKUP_FILE" 2>/dev/null || stat -f%z "$TMP_BACKUP_FILE" 2>/dev/null || echo 0)"
+if [ "$FILE_SIZE" -le 0 ]; then
+    echo "[ERROR] 备份文件为空" >&2
     exit 1
 fi
 
+if ! gzip -t "$TMP_BACKUP_FILE" 2>/dev/null; then
+    echo "[ERROR] 备份压缩包校验失败（gzip -t）" >&2
+    exit 1
+fi
+
+chmod 600 "$TMP_BACKUP_FILE"
+mv -f "$TMP_BACKUP_FILE" "$BACKUP_FILE"
+TMP_BACKUP_FILE=""
+
+BACKUP_SIZE="$(du -h "$BACKUP_FILE" | cut -f1)"
+echo "[OK] 备份成功: $BACKUP_FILE ($BACKUP_SIZE)"
+
 # 清理过期备份
 echo "[INFO] 清理 ${RETENTION_DAYS} 天前的旧备份..."
-find "$BACKUP_DIR" -name "*.sql.gz" -type f -mtime +"$RETENTION_DAYS" -delete -print 2>/dev/null || true
+find "$BACKUP_DIR" -maxdepth 1 -name "*.sql.gz" -type f -mtime +"$RETENTION_DAYS" -delete -print 2>/dev/null || true
 
 echo "[INFO] 备份完成"

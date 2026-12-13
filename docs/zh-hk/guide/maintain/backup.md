@@ -3,7 +3,7 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/backup.md
-sourceHash: 9082e3f8f9affea93645bdaa81e77c266b765519a8506d8b5dae0209348a6938
+sourceHash: 886beec7ca200c2b2f0d9816d79c9c9e6942c1a222e9f9e071ad8b276173df79
 generated: zh-hk
 ---
 
@@ -35,7 +35,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-`backend/scripts/backup_mysql.sh` 的行為（以源碼為準）：從 `backend/.env` 讀取 `DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`；用臨時 `defaults-extra-file` 傳遞憑據（密碼不出現在進程列表），執行完立即刪除；調用 `mysqldump --single-transaction --routines --triggers --set-gtid-purged=OFF` 並 `gzip` 落盤；校驗文件非空，空文件會被刪掉並以非零碼退出；最後清理過期文件並打印路徑。
+`backend/scripts/backup_mysql.sh` 的行為（以源碼為準）：執行全程啟用 `umask 077`（備份目錄 `700`、備份文件 `600`）；通過標準 dotenv 解析（優先複用 Laravel 已安裝的 `vlucas/phpdotenv`）從 `backend/.env` 讀取 `DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`，完整保留密碼中的單雙引號與特殊字符；用權限 `600` 的臨時 `defaults-extra-file` 傳遞憑據（密碼不出現在進程列表），執行完立即刪除；先將 `mysqldump --single-transaction --routines --triggers`（客戶端支持時附加 `--set-gtid-purged=OFF`）經 `gzip` 寫入同目錄臨時文件，校驗文件非空且 `gzip -t` 通過後再原子重命名為最終 `.sql.gz`（導出失敗時由 `trap` 自動清理臨時文件，不殘留半成品）；最後清理過期文件並打印路徑。
 
 | 環境變量                | 默認值                          | 説明                                   |
 | ----------------------- | ------------------------------- | -------------------------------------- |

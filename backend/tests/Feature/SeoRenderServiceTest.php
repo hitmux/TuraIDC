@@ -131,4 +131,20 @@ HTML);
         $this->assertStringContainsString('noindex', $rendered['html']);
         $this->assertStringContainsString('页面不存在', $rendered['html']);
     }
+
+    public function test_empty_frontend_shell_url_falls_back_to_local_file_without_http_request(): void
+    {
+        Http::fake();
+
+        foreach (['', '   ', null] as $emptyValue) {
+            config(['idc.seo.frontend_shell_url' => $emptyValue]);
+            $rendered = $this->app->make(SeoRenderService::class)->render('about');
+
+            $this->assertSame(200, $rendered['status']);
+            $this->assertStringContainsString('rel="canonical" href=', $rendered['html']);
+        }
+
+        // 显式留空或空白字符串绝不能进入 HTTP 请求分支
+        Http::assertNothingSent();
+    }
 }

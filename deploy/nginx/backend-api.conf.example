@@ -71,8 +71,10 @@ server {
     }
 
     # ---- Laravel 单入口 PHP-FPM ----
+    # 默认对齐裸机部署指南（Debian 13 / PHP 8.4）；如使用 PHP 8.3 请改为 php8.3-fpm.sock，
+    # 上线前可执行 `node backend/scripts/production_preflight.mjs --nginx-conf <本文件路径>` 校验实际 socket。
     location ~ ^/index\.php(/|$) {
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:/run/php/php8.4-fpm.sock;
         fastcgi_split_path_info ^(.+\.php)(/.*)$;
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME  $document_root$fastcgi_script_name;

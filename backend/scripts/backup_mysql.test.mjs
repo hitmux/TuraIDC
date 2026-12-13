@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
+
+const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
+const backupScript = path.join(scriptDirectory, "backup_mysql.sh");
+
+function createFakeMysqldump(binDir, { shouldFail = false, capturedDefaultsPath }) {
+  const dumpPath = path.join(binDir, "mysqldump");
+  const script = `#!/usr/bin/env bash
+set -euo pipefail
+if [ "\${1:-}" = "--help" ]; then
+  echo "  --set-gtid-purged[=name]"
+  exit 0
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --defaults-extra-file=*)
+      cp "\${arg#--defaults-extra-file=}" "${capturedDefaultsPath}"
+      ;;
+  esac
+done
+${
+  shouldFail
+    ? 'echo "-- partial dump" ; echo "mysqldump: simulated error" >&2 ; exit 2'
+    : 'echo "-- MySQL dump 10.13"; echo "CREATE TABLE t (id INT);"; echo "INSERT INTO t VALUES (1);"'
+}
+`;
+  writeFileSync(dumpPath, script, { mode: 0o755 });
+  chmodSync(dumpPath, 0o755);
+  return dumpPath;
+}
+
+test("backup_mysql.sh preserves quotes/special chars in password and enforces 0600/0700 permissions", () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-test-"));
+  try {
+    const backupDir = path.join(workDir, "backups");
+    const envPath = path.join(workDir, ".env");
+    const capturedDefaults = path.join(workDir, "captured-defaults.cnf");
+    const fakeDump = createFakeMysqldump(workDir, {
+      capturedDefaultsPath: capturedDefaults,
+    });
+
+    // 模拟 InstallService::formatEnvValue 生成的双引号转义密码：含单引号、双引号、反斜杠、$、#
+    writeFileSync(
+      envPath,
+      [
+        "DB_HOST=127.0.0.1",
+        "DB_PORT=3306",
+        "DB_DATABASE=turaidc_test",
+        'DB_USERNAME="idc_user"',
+        'DB_PASSWORD="p\'a\\"s\\\\w\\$#123"',
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    const result = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: fakeDump,
+      },
+    });
+
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+
+    // 校验备份目录与文件权限
+    const dirMode = statSync(backupDir).mode & 0o777;
+    assert.equal(dirMode, 0o700, `期望目录权限 0700，实际 ${dirMode.toString(8)}`);
+
+    const files = readdirSync(backupDir);
+    assert.equal(files.length, 1, `期望仅 1 个最终备份文件，实际：${files.join(", ")}`);
+    assert.match(files[0], /^turaidc_test_\d{8}_\d{6}\.sql\.gz$/);
+
+    const backupFile = path.join(backupDir, files[0]);
+    const fileMode = statSync(backupFile).mode & 0o777;
+    assert.equal(fileMode, 0o600, `期望备份文件权限 0600，实际 ${fileMode.toString(8)}`);
+
+    // 校验解压内容完整
+    const sqlText = gunzipSync(readFileSync(backupFile)).toString("utf8");
+    assert.match(sqlText, /CREATE TABLE t/);
+
+    // 校验 defaults-extra-file 中密码未被 tr -d 破坏，且双引号/反斜杠正确转义
+    const defaultsText = readFileSync(capturedDefaults, "utf8");
+    assert.match(defaultsText, /password="p'a\\"s\\\\w\$#123"/);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("backup_mysql.sh leaves no partial .sql.gz or .tmp files when mysqldump fails", () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-fail-"));
+  try {
+    const backupDir = path.join(workDir, "backups");
+    const envPath = path.join(workDir, ".env");
+    const capturedDefaults = path.join(workDir, "captured-defaults.cnf");
+    const fakeDump = createFakeMysqldump(workDir, {
+      shouldFail: true,
+      capturedDefaultsPath: capturedDefaults,
+    });
+
+    writeFileSync(
+      envPath,
+      [
+        "DB_HOST=127.0.0.1",
+        "DB_PORT=3306",
+        "DB_DATABASE=turaidc_fail",
+        "DB_USERNAME=idc_user",
+        "DB_PASSWORD='single\"quoted$pass'",
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    const result = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: fakeDump,
+      },
+    });
+
+    assert.notEqual(result.status, 0, "mysqldump 失败时脚本必须返回非零退出码");
+
+    const remaining = readdirSync(backupDir);
+    assert.deepEqual(
+      remaining,
+      [],
+      `导出失败后不应残留任何半成品文件，实际残留：${remaining.join(", ")}`,
+    );
+
+    // 同时确认单引号内含双引号与 $ 的密码也完整保留
+    const defaultsText = readFileSync(capturedDefaults, "utf8");
+    assert.match(defaultsText, /password="single\\"quoted\$pass"/);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

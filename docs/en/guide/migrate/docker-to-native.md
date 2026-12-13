@@ -1,12 +1,12 @@
 ---
 source: guide/migrate/docker-to-native.md
-sourceHash: dffa191b922a47c38dcfdb729a1f2a416a7de67ab4b34218dabadc2fff3dadb5
+sourceHash: a9808134195d41d4c0c4cb6c4fb5fc17906d082c886b0eaa3669ac923da041ef
 translatedAt: 2026-12-12
 ---
 
 # Migrating from Legacy Docker to Native Deployment
 
-This guide covers migrating existing TuraIDC deployments that previously ran on the legacy `deploy/docker/` stack (Docker Compose / 1Panel) to native deployment with a safe maintenance window and a fast rollback path.
+This guide covers migrating existing TuraIDC deployments that previously ran on the legacy `deploy/docker/` stack (Docker Compose / 1Panel) to native deployment with a controlled maintenance window and data-consistent rollback procedure.
 
 > [!WARNING] Back up before pulling new commits
 > **Do not run `git pull` directly inside an active Docker deployment directory** and restart containers immediately. Newer commits remove `deploy/docker/`. Record the pre-migration commit SHA first (`git rev-parse HEAD`), prepare the native environment in a separate directory (such as `/opt/turaidc`), and keep the old containers and volumes untouched as cold backup for at least 7–14 days.
@@ -107,17 +107,17 @@ chown -R www-data:www-data /opt/turaidc/backend/storage /opt/turaidc/backend/boo
 
 Copy `$MIGRATE_DIR/backend.env` to `/opt/turaidc/backend/.env` (mode `600`) and adjust the container-specific keys below for native services:
 
-| Key                              | Legacy Docker example                   | Native deployment value                                                                     |
-| -------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `DB_HOST`                        | `mysql` (container service name)        | `127.0.0.1` or local/remote MySQL host                                                      |
-| `REDIS_HOST`                     | `redis` (container service name)        | `127.0.0.1` or local/remote Redis host                                                      |
-| `SEO_FRONTEND_SHELL_URL`         | `http://frontends:8081/index.html`      | Leave empty (defaults to local `file://.../frontend-user-v3-www/dist/index.html`)           |
-| `TURAIDC_EXTERNAL_QUEUE_WORKER`  | `true` (in-container Supervisor worker) | **`false` or remove** (otherwise native `schedule:run` skips `queue:drain` and queues stop) |
-| `QUEUE_CONNECTION`               | `redis`                                 | **`database`** (native production default; drain legacy Redis queues before cutover)        |
-| `SESSION_DRIVER`                 | `redis`                                 | **`file`** (native production default)                                                      |
-| `TURAIDC_EXTERNAL_LIVENESS_LOOP` | `true` / unset                          | Set to `true` when running `scheduler:liveness` via an independent systemd timer            |
-| `APP_KEY`                        | Existing key (or `storage/app/app.key`) | **Keep unchanged**                                                                          |
-| `APP_URL` and public URLs        | Existing URLs                           | Keep unchanged (consistent scheme, root-only `APP_URL`, distinct frontend URLs)             |
+| Key                              | Legacy Docker example                   | Native deployment value                                                                                                            |
+| -------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `DB_HOST`                        | `mysql` (container service name)        | `127.0.0.1` or local/remote MySQL host                                                                                             |
+| `REDIS_HOST`                     | `redis` (container service name)        | `127.0.0.1` or local/remote Redis host                                                                                             |
+| `SEO_FRONTEND_SHELL_URL`         | `http://frontends:8081/index.html`      | **Remove this variable** (defaults to local `file://.../frontend-user-v3-www/dist/index.html`; empty values also fall back safely) |
+| `TURAIDC_EXTERNAL_QUEUE_WORKER`  | `true` (in-container Supervisor worker) | **`false` or remove** (otherwise native `schedule:run` skips `queue:drain` and queues stop)                                        |
+| `QUEUE_CONNECTION`               | `redis`                                 | **`database`** (native production default; drain legacy Redis queues before cutover)                                               |
+| `SESSION_DRIVER`                 | `redis`                                 | **`file`** (native production default)                                                                                             |
+| `TURAIDC_EXTERNAL_LIVENESS_LOOP` | `true` / unset                          | Set to `true` when running `scheduler:liveness` via an independent systemd timer                                                   |
+| `APP_KEY`                        | Existing key (or `storage/app/app.key`) | **Keep unchanged**                                                                                                                 |
+| `APP_URL` and public URLs        | Existing URLs                           | Keep unchanged (consistent scheme, root-only `APP_URL`, distinct frontend URLs)                                                    |
 
 ### 3.3 Run Migrations, Rebuild Caches, and Build Frontends
 
@@ -152,20 +152,25 @@ curl -sk --resolve api.example.com:443:127.0.0.1 https://api.example.com/api/rea
 ```
 
 4. **Run preflight validation and live smoke checks**:
-   - For 4-domain HTTPS deployments, run `node backend/scripts/production_preflight.mjs --env backend/.env` to validate production environment and security invariants (for single-domain subpath deployments, verify with `pnpm run build:frontends -- --dry-run` and `php artisan app:doctor`);
-   - Switch edge reverse proxies (Nginx / SafeLine / Cloudflare) to the native sites and lift the maintenance page;
+   - For both 4-domain and single-domain subpath HTTPS deployments, run `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf /etc/nginx/sites-enabled/<api-site.conf>` to validate production environment variables, Cookie/CORS policies, and the actual PHP-FPM socket;
+   - Record the cutover timestamp before opening traffic (`date '+%Y-%m-%d %H:%M:%S' > /root/turaidc-cutover-at.txt`), then switch edge reverse proxies (Nginx / SafeLine / Cloudflare) to the native sites and lift the maintenance page;
    - Verify marketing site SEO, login/registration, existing orders and invoices, attachment downloads, payment callbacks, and the VNC console;
    - Schedule `backend/scripts/backup_mysql.sh` for daily MySQL backups and replicate `backend/.env`, `storage/app/private/`, `public/uploads/`, and `public/media/` off-host.
 
-## 5. Executable Rollback Path (< 3 Minutes)
+## 5. Controlled Rollback Procedure (Zero Lost Transactions)
 
-If a blocking issue appears after cutover (payment callback failure, broken login/provisioning, decryption errors) and cannot be resolved immediately, roll back to the legacy Docker stack in order:
+> [!CAUTION] Never restart the legacy database directly once live writes have occurred
+> The legacy and native stacks use separate databases. Once the maintenance page has been lifted and any payment, recharge, refund, order, or upstream provisioning write has occurred, **never** start the old Docker containers and reopen traffic while planning to reconcile later. Doing so drops new payments and orders from the live database, causes auto-increment ID collisions, and lets legacy schedulers double-charge or double-provision already processed invoices and services.
 
-1. **Re-enable the maintenance page and halt native schedulers**:
-   - Turn the edge maintenance page back on;
-   - Disable native cron (comment out `/etc/cron.d/turaidc`) and run `systemctl stop turaidc-scheduler-liveness.timer turaidc-vnc-relay`.
-2. **Restart the untouched legacy Docker containers**:
-   - Because Step 2 only stopped the containers and left their volumes intact, start them directly:
+Choose the rollback branch strictly based on whether external writes occurred:
+
+### 5.1 Branch A: Maintenance Page Never Lifted (Verified Zero New Writes)
+
+If a blocker is found during internal checks while the maintenance page remained active and no business writes occurred on the native database:
+
+1. **Stop all native writers**: comment out `/etc/cron.d/turaidc` and stop `turaidc-scheduler-liveness.timer`, `turaidc-vnc-relay`, and `php8.4-fpm`.
+2. **Verify zero business delta**: confirm no rows were inserted or modified since the pre-cutover snapshot in `orders`, `invoices`, `payments`, `payment_callbacks`, `recharge_records`, `refunds`, `account_transactions`, `services`, `service_provision_attempts`, and `tickets`.
+3. **Restart the legacy Docker containers and switch upstream back**:
 
 ```bash
 # Include turaidc-redis as well if Redis ran in Docker
@@ -173,12 +178,30 @@ docker start turaidc-mysql turaidc-redis turaidc-app turaidc-frontends
 ```
 
 - If containers were removed while volumes remain, run `docker compose up -d` from `/tmp/turaidc-legacy-docker/deploy/docker` (or `git checkout "$OLD_COMMIT"`).
+- Point edge Nginx / SafeLine back to the legacy container ports, confirm `/api/health` and `/api/ready` pass, and lift the maintenance page.
 
-3. **Point edge upstreams back and lift the maintenance page**:
-   - Point edge Nginx / SafeLine back to the legacy container ports;
-   - Confirm `/api/health` and `/api/ready` pass on the legacy stack, then lift the maintenance page.
-4. **Preserve the native state for reconciliation**:
-   - Keep the native database and logs intact so any orders or payments processed during the cutover window can be reconciled before scheduling a second cutover.
+### 5.2 Branch B: Live Traffic or Transactions Already Occurred (Consistency Gate)
+
+If traffic was served on the native stack, **every step below is mandatory before reopening traffic**:
+
+1. **Freeze writes on both stacks (keep maintenance mode enabled)**:
+   - Immediately restore the maintenance page on edge Nginx / SafeLine / Cloudflare to halt new orders, payments, and user writes;
+   - Stop all native write processes: comment out `/etc/cron.d/turaidc`, run `systemctl stop turaidc-scheduler-liveness.timer turaidc-vnc-relay php8.4-fpm` (or `php8.3-fpm`), and confirm no active write transactions remain in native MySQL (`SHOW PROCESSLIST`);
+   - Keep legacy Docker `turaidc-app`, `turaidc-frontends`, and legacy schedulers **stopped** to prevent split-brain writes.
+2. **Capture forensic snapshots of both databases and verify schema compatibility**:
+   - Export full snapshots (with `sha256sum`) from both the frozen native MySQL and the legacy Docker MySQL for audit evidence;
+   - Compare `migrations` across both databases: if the native upgrade applied schema or data migrations incompatible with the legacy container code, **do not overwrite the legacy database directly**—prefer rolling forward under maintenance mode, or validate a lossless downgrade in an isolated restore database first.
+3. **Synchronize incremental data and persistent files back to the legacy stack**:
+   - Once schema compatibility is confirmed, treat the **frozen native database as the authoritative source of truth** (never discard post-cutover rows): import a consistent dump of the frozen native database into the legacy Docker MySQL after first verifying table and financial row counts in an isolated staging database;
+   - Sync any files created or updated during the cutover window under `/opt/turaidc/backend/storage/app/`, `public/uploads/`, and `public/media/` back into the legacy container volumes;
+   - Flush stale cache and legacy queue keys in the legacy Redis instance (`FLUSHDB`) so legacy workers cannot serve stale data or replay pre-cutover jobs.
+4. **Complete payment reconciliation and job idempotency verification (hard gate)**:
+   - **Payment and balance reconciliation**: starting from `/root/turaidc-cutover-at.txt`, cross-check every record in `payments`, `payment_callbacks`, `recharge_records`, `refunds`, `invoices`, `orders`, `account_transactions`, and `user_accounts` against external payment gateway statements (Alipay/WeChat/etc.), confirming every settled payment matches invoice/order/balance state with zero duplicates or gaps;
+   - **Upstream job idempotency check**: inspect `jobs`, `failed_jobs`, `service_provision_attempts`, `service_upstream_bindings`, `services`, and `schedule_task_runs` to confirm every upstream provision, renewal, suspend, or terminate action already dispatched during the window is finalized or deduplicated so legacy schedulers will not re-execute it.
+5. **Reopen traffic under verification**:
+   - Only after data consistency, payment reconciliation, and idempotency checks all pass, start the legacy Docker containers;
+   - Verify `/api/health` and `/api/ready`, spot-check post-cutover orders, invoices, and user balances while still behind the maintenance page;
+   - Switch edge upstreams back to the legacy containers, lift the maintenance page, and preserve the frozen native snapshot and reconciliation audit trail.
 
 ## Related Documentation
 
