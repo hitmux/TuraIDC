@@ -35,11 +35,11 @@ RESTORE_DB_NAME="turaidc_restore_verify"
 DB_USER="turaidc_app"
 # 故意包含单引号、双引号、反斜杠、$、# 与感叹号，验证标准 dotenv 解析与 mysqldump 凭据传递
 DB_PASS_RAW=$'Tura\'Acc"2026\\$#987!'
-DB_PASS_ENV_ESCAPED="$(python3 -c 'import sys; s=sys.argv[1]; print(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$"))' "$DB_PASS_RAW")"
 REDIS_PASS="RedisNativeVerify2026!#987"
 
 VNC_PID=""
 TMP_ROOT="$(mktemp -d)"
+BACKUP_VERIFY_DIR=""
 
 cleanup() {
     local status=$?
@@ -53,6 +53,9 @@ cleanup() {
         kill "$VNC_PID" 2>/dev/null || true
     fi
     rm -rf "$TMP_ROOT"
+    if [ -n "$BACKUP_VERIFY_DIR" ] && [ -d "$BACKUP_VERIFY_DIR" ]; then
+        rm -rf "$BACKUP_VERIFY_DIR"
+    fi
 }
 trap cleanup EXIT
 
@@ -113,13 +116,21 @@ cat > "$DEPLOY_DIR/frontend-user-v3-www/dist/index.html" <<'HTML'
 </html>
 HTML
 
-log "3. 安装后端生产依赖并执行 app:doctor 环境自检"
+log "3. 安装后端生产依赖并准备客户端 TLS 兼容配置"
 cd "$DEPLOY_DIR/backend"
 COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist --no-progress --no-scripts
-/usr/bin/php artisan package:discover --ansi
-/usr/bin/php artisan app:doctor
 
-log "4. 启动本机 Redis（带强密码）并初始化 MySQL 账号与基线库"
+# Debian 13 的 default-mysql-client 为 MariaDB 客户端（默认严格校验证书链），
+# 面对 CI MySQL 8.0 自动签发的自签 TLS 证书需关闭服务端证书链校验但保留 TLS 通道。
+if mysql --help 2>&1 | grep -q -- '--skip-ssl-verify-server-cert'; then
+    mkdir -p /etc/mysql/conf.d
+    cat > /etc/mysql/conf.d/99-ci-local.cnf <<'CNF'
+[client]
+skip-ssl-verify-server-cert
+CNF
+fi
+
+log "4. 启动本机 Redis（带强密码）、初始化 MySQL 账号与 .env 并执行 app:doctor"
 redis-server --daemonize yes --bind 127.0.0.1 --port 6379 --requirepass "$REDIS_PASS" --save ""
 for _ in $(seq 1 20); do
     if REDISCLI_AUTH="$REDIS_PASS" redis-cli -h 127.0.0.1 -p 6379 ping | grep -q PONG; then
@@ -129,8 +140,9 @@ for _ in $(seq 1 20); do
 done
 REDISCLI_AUTH="$REDIS_PASS" redis-cli -h 127.0.0.1 -p 6379 ping | grep -q PONG || fail "Redis 启动失败"
 
-# 用 SQL 字符串单引号转义写入带特殊字符的数据库密码
+# 用 SQL 字符串与 dotenv 规则分别转义含特殊字符的数据库密码
 DB_PASS_SQL="$(python3 -c 'import sys; s=sys.argv[1]; print(s.replace("\\", "\\\\").replace("\x27", "\\\x27"))' "$DB_PASS_RAW")"
+DB_PASS_ENV_ESCAPED="$(python3 -c 'import sys; s=sys.argv[1]; print(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$"))' "$DB_PASS_RAW")"
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h"$MYSQL_HOST" -P"$MYSQL_PORT" -uroot <<SQL
 DROP DATABASE IF EXISTS \`${DB_NAME}\`;
 DROP DATABASE IF EXISTS \`${RESTORE_DB_NAME}\`;
@@ -189,6 +201,7 @@ chmod -R 775 \
     "$DEPLOY_DIR/backend/public/media"
 
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h"$MYSQL_HOST" -P"$MYSQL_PORT" -uroot "$DB_NAME" < "$DEPLOY_DIR/backend/database/schema/mysql-schema.sql"
+su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan package:discover --ansi && /usr/bin/php artisan app:doctor"
 su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan migrate --force"
 su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
 
@@ -423,8 +436,7 @@ WS_BAD_ORIGIN_CODE="$(api_curl --http1.1 \
 grep -q "VNC 请求来源未获授权" "$WS_BAD_ORIGIN_BODY" || fail "/ws/vnc 非法 Origin 响应体不匹配"
 
 log "11. 验收真实 MySQL 备份（含引号与特殊字符密码 + 0700/0600 权限）及隔离库恢复一致性"
-BACKUP_VERIFY_DIR="$TMP_ROOT/mysql-backups"
-mkdir -p "$BACKUP_VERIFY_DIR"
+BACKUP_VERIFY_DIR="$(mktemp -d /tmp/turaidc-backup-verify.XXXXXX)"
 chown www-data:www-data "$BACKUP_VERIFY_DIR"
 
 su -s /bin/bash www-data -c "BACKUP_DIR='$BACKUP_VERIFY_DIR' bash '$DEPLOY_DIR/backend/scripts/backup_mysql.sh'"
