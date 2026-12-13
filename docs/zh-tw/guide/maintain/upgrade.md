@@ -3,7 +3,7 @@ status: current
 updated: 2026-11-28
 owner: ops
 source: guide/maintain/upgrade.md
-sourceHash: b96bb38def8d580c20fedbad63b4e059bbcaee22d2c4922caca588c77de2d4b0
+sourceHash: 02e74897bb7a29b512be18506484ab0ba69e2ab92c77e1415b3667f5fa34200a
 generated: zh-tw
 ---
 
@@ -25,7 +25,7 @@ generated: zh-tw
 | 生產配置     | `node backend/scripts/production_preflight.mjs --env=backend/.env` | 全部 `[PASS]`，無 `[FAIL]`        |
 
 - 使用魔方財務工單與主機回撥的站點，先盤點每個上游的實際簽名協議。僅支援 MD5 回撥的 3.7.6 上游需先升級到支援 v2 的版本（協議基線為 3.8.0），或由供應商提供相容的 `legacy_full` 簽名適配。預發必須用真實上游分別傳送一次工單回覆和主機狀態回撥，檢查業務響應、落庫和重複投遞。舊入站環境變數無法恢復 MD5 回撥。
-- 依賴外掛市場的站點，先取得釋出者的 Ed25519 簽名索引與公鑰，並配置 `PLUGIN_MARKET_INDEX_URL` 和 `PLUGIN_MARKET_TRUSTED_SIGNING_KEYS`。索引須包含簽名金鑰 ID，以及每個包的固定提交 `sha` 和歸檔 `sha256`。釋出前在預發驗證查詢和安裝。預設上游索引缺少這些簽名材料時，市場功能不能作為釋出驗收通過。
+- 依賴外掛市場的站點，先取得釋出者的 SLH-DSA-SHA2-128f（NIST FIPS 205 純雜湊後量子）簽名索引與公鑰，並配置 `PLUGIN_MARKET_INDEX_URL` 和 `PLUGIN_MARKET_TRUSTED_SIGNING_KEYS`。索引須包含 `signature_algorithm: "SLH-DSA-SHA2-128f"`、簽名金鑰 ID，以及每個包的固定提交 `sha` 和歸檔 `sha256`。釋出前在預發驗證查詢和安裝。預設上游索引缺少這些簽名材料時，市場功能不能作為釋出驗收通過。
 
 ```bash
 TS=$(date +%Y%m%d-%H%M%S)
