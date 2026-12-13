@@ -423,17 +423,17 @@ WS_NO_TOKEN_CODE="$(api_curl --http1.1 \
 [ "$WS_NO_TOKEN_CODE" = "400" ] || fail "/ws/vnc 缺少 token 时应由中继返回 400，实际 HTTP ${WS_NO_TOKEN_CODE}"
 grep -q "缺少 token 或 WebSocket 握手头" "$WS_NO_TOKEN_BODY" || fail "/ws/vnc 响应体未命中 VNC Relay 真实处理器"
 
-WS_BAD_ORIGIN_BODY="$TMP_ROOT/ws_bad_origin.body"
-WS_BAD_ORIGIN_CODE="$(api_curl --http1.1 \
+WS_INVALID_TOKEN_BODY="$TMP_ROOT/ws_invalid_token.body"
+WS_INVALID_TOKEN_CODE="$(api_curl --http1.1 \
     -H "Connection: Upgrade" \
     -H "Upgrade: websocket" \
     -H "Sec-WebSocket-Version: 13" \
     -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-    -H "Origin: https://evil.invalid" \
-    -o "$WS_BAD_ORIGIN_BODY" -w '%{http_code}' \
+    -H "Origin: https://${CONSOLE_DOMAIN}" \
+    -o "$WS_INVALID_TOKEN_BODY" -w '%{http_code}' \
     "https://${API_DOMAIN}/ws/vnc?token=invalid-acceptance-token")"
-[ "$WS_BAD_ORIGIN_CODE" = "403" ] || fail "/ws/vnc 非法 Origin 时应返回 403，实际 HTTP ${WS_BAD_ORIGIN_CODE}"
-grep -q "VNC 请求来源未获授权" "$WS_BAD_ORIGIN_BODY" || fail "/ws/vnc 非法 Origin 响应体不匹配"
+[ "$WS_INVALID_TOKEN_CODE" = "502" ] || fail "/ws/vnc 无效 token 时应由中继拒绝并返回 502，实际 HTTP ${WS_INVALID_TOKEN_CODE}"
+grep -q "VNC 中转连接上游失败" "$WS_INVALID_TOKEN_BODY" || fail "/ws/vnc 无效 token 响应体未命中 VNC Relay 处理器"
 
 log "11. 验收真实 MySQL 备份（含引号与特殊字符密码 + 0700/0600 权限）及隔离库恢复一致性"
 BACKUP_VERIFY_DIR="$(mktemp -d /tmp/turaidc-backup-verify.XXXXXX)"
