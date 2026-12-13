@@ -80,11 +80,57 @@ class SlhDsaSha2128fTest extends TestCase
     {
         $this->assertFalse(SlhDsaSha2128f::verify('msg', str_repeat("\x00", 64), str_repeat("\x00", 32)));
         $this->assertFalse(SlhDsaSha2128f::verify('msg', str_repeat("\x00", SlhDsaSha2128f::SIGNATURE_BYTES), str_repeat("\x00", 31)));
+        $this->assertFalse(SlhDsaSha2128f::verify('msg', str_repeat("\x00", SlhDsaSha2128f::SIGNATURE_BYTES), str_repeat("\x00", 32), str_repeat('a', 256)));
+    }
+
+    public function test_empty_message_and_max_context_roundtrip(): void
+    {
+        $kp = SlhDsaSha2128f::generateKeyPair(str_repeat("\x22", 48));
+        $maxContext = str_repeat('c', 255);
+        $optRand = substr($kp['public_key'], 0, SlhDsaSha2128f::N);
+
+        $sig = SlhDsaSha2128f::sign('', $kp['secret_key'], $maxContext, $optRand);
+
+        $this->assertTrue(SlhDsaSha2128f::verify('', $sig, $kp['public_key'], $maxContext));
+        $this->assertFalse(SlhDsaSha2128f::verify('', $sig, $kp['public_key'], str_repeat('c', 254)));
     }
 
     public function test_sign_rejects_invalid_secret_key_length(): void
     {
         $this->expectException(InvalidArgumentException::class);
         SlhDsaSha2128f::sign('msg', str_repeat("\x00", 32));
+    }
+
+    public function test_invalid_seed_context_and_opt_rand_throw(): void
+    {
+        $kp = SlhDsaSha2128f::generateKeyPair(str_repeat("\x33", 48));
+
+        try {
+            SlhDsaSha2128f::generateKeyPair(str_repeat("\x00", 47));
+            $this->fail('47 字节种子应抛出异常');
+        } catch (InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        try {
+            SlhDsaSha2128f::publicKeyFromSecretKey(str_repeat("\x00", 63));
+            $this->fail('63 字节私钥应抛出异常');
+        } catch (InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        try {
+            SlhDsaSha2128f::sign('msg', $kp['secret_key'], str_repeat('x', 256));
+            $this->fail('超长上下文应抛出异常');
+        } catch (InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        try {
+            SlhDsaSha2128f::sign('msg', $kp['secret_key'], '', str_repeat("\x00", 15));
+            $this->fail('15 字节随机化因子应抛出异常');
+        } catch (InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
     }
 }

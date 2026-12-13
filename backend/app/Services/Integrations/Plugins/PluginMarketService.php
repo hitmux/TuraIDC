@@ -11,6 +11,7 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
+use JsonException;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -28,6 +29,9 @@ class PluginMarketService
     private const INDEX_CACHE_KEY = 'plugin_market_signed_index_v3';
 
     private const INDEX_CACHE_TTL = 300;
+
+    /** Base64 编码的 17088 字节签名长度上限（标准为 22784 字符，留少量换行余量防止超大内存解码）。 */
+    private const MAX_ENCODED_SIGNATURE_LENGTH = 32768;
 
     /** 插件包解压后总大小上限（zip 炸弹防护）。 */
     private const MAX_EXTRACTED_BYTES = 100 * 1024 * 1024;
@@ -84,13 +88,20 @@ class PluginMarketService
      */
     private function assertIndexSignature(array $payload): void
     {
-        $algorithm = trim((string) ($payload['signature_algorithm'] ?? ''));
-        $signature = trim((string) ($payload['signature'] ?? ''));
-        $keyId = trim((string) ($payload['signature_key_id'] ?? $payload['key_id'] ?? ''));
-        $configured = (array) config('plugins.market.trusted_signing_keys', []);
+        $rawAlgorithm = $payload['signature_algorithm'] ?? null;
+        $rawSignature = $payload['signature'] ?? null;
+        $rawKeyId = $payload['signature_key_id'] ?? $payload['key_id'] ?? null;
+
+        $configured = config('plugins.market.trusted_signing_keys', []);
+        if (is_string($configured)) {
+            $configured = explode(',', $configured);
+        }
         $keys = [];
-        foreach ($configured as $item) {
-            [$configuredId, $publicKey] = array_pad(explode('=', (string) $item, 2), 2, '');
+        foreach (is_array($configured) ? $configured : [] as $item) {
+            if (! is_string($item)) {
+                continue;
+            }
+            [$configuredId, $publicKey] = array_pad(explode('=', $item, 2), 2, '');
             $configuredId = trim($configuredId);
             $publicKey = trim($publicKey);
             if ($configuredId !== '' && $publicKey !== '') {
@@ -98,12 +109,23 @@ class PluginMarketService
             }
         }
 
-        if ($signature === '' || $keyId === '' || $keys === [] || ! isset($keys[$keyId])) {
+        $keyId = is_string($rawKeyId) ? trim($rawKeyId) : '';
+        $signature = is_string($rawSignature) ? trim($rawSignature) : '';
+
+        if ($rawSignature === null || (is_string($rawSignature) && $signature === '') || $keyId === '' || $keys === [] || ! isset($keys[$keyId])) {
             throw new BusinessException('插件市场索引缺少受信发布者签名，已拒绝使用', 42200);
         }
 
-        if ($algorithm !== SlhDsaSha2128f::ALGORITHM) {
+        if (! is_string($rawSignature)) {
+            throw new BusinessException('插件市场索引签名格式非法，已拒绝使用', 42200);
+        }
+
+        if (! is_string($rawAlgorithm) || $rawAlgorithm !== SlhDsaSha2128f::ALGORITHM) {
             throw new BusinessException('插件市场索引签名算法不受支持（仅允许 SLH-DSA-SHA2-128f），已拒绝使用', 42200);
+        }
+
+        if (strlen($signature) > self::MAX_ENCODED_SIGNATURE_LENGTH) {
+            throw new BusinessException('插件市场索引签名格式非法，已拒绝使用', 42200);
         }
 
         $decodedSignature = base64_decode($signature, true);
@@ -119,7 +141,11 @@ class PluginMarketService
 
         // signature_algorithm 保留在被签名载荷中，防止算法降级或跨算法替换。
         unset($payload['signature'], $payload['signature_key_id'], $payload['key_id']);
-        $message = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        try {
+            $message = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw new BusinessException('插件市场索引格式非法，请检查索引仓库', 42200);
+        }
         if (! SlhDsaSha2128f::verify($message, $decodedSignature, $decodedKey)) {
             throw new BusinessException('插件市场索引签名校验失败，已拒绝使用', 42200);
         }

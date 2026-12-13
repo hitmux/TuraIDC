@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Integrations\Plugins;
 
 use InvalidArgumentException;
+use RuntimeException;
 
 /**
  * NIST FIPS 205 SLH-DSA-SHA2-128f 纯哈希后量子数字签名实现。
@@ -79,6 +80,8 @@ final class SlhDsaSha2128f
      */
     public static function generateKeyPair(?string $seed = null): array
     {
+        self::assert64BitRuntime();
+
         if ($seed === null) {
             $seed = random_bytes(self::N * 3);
         } elseif (strlen($seed) !== self::N * 3) {
@@ -120,6 +123,8 @@ final class SlhDsaSha2128f
      */
     public static function sign(string $message, string $secretKey, string $context = '', ?string $optRand = null): string
     {
+        self::assert64BitRuntime();
+
         if (strlen($secretKey) !== self::SECRET_KEY_BYTES) {
             throw new InvalidArgumentException('SLH-DSA-SHA2-128f 私钥长度必须为 64 字节');
         }
@@ -163,6 +168,8 @@ final class SlhDsaSha2128f
      */
     public static function verify(string $message, string $signature, string $publicKey, string $context = ''): bool
     {
+        self::assert64BitRuntime();
+
         if (
             strlen($publicKey) !== self::PUBLIC_KEY_BYTES
             || strlen($signature) !== self::SIGNATURE_BYTES
@@ -190,6 +197,16 @@ final class SlhDsaSha2128f
         $pkFors = self::forsPkFromSig($sigFors, $md, $pkSeedPadded, $idxTree, $idxLeaf);
 
         return self::htVerify($pkFors, $sigHt, $pkSeedPadded, $idxTree, $idxLeaf, $pkRoot);
+    }
+
+    /**
+     * 校验 64 位整型运行环境：63 位树索引位移与 pack('J') 依赖 64 位 PHP。
+     */
+    private static function assert64BitRuntime(): void
+    {
+        if (PHP_INT_SIZE < 8) {
+            throw new RuntimeException('SLH-DSA-SHA2-128f 需要 64 位 PHP 运行环境');
+        }
     }
 
     /**

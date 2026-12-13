@@ -213,23 +213,101 @@ class PluginMarketSupplyChainTest extends TestCase
 
     public function test_legacy_ed25519_and_lattice_algorithms_are_rejected(): void
     {
-        foreach (['', 'Ed25519', 'ML-DSA-65', 'Falcon-512'] as $unsupported) {
-            Cache::flush();
-            $payload = $this->signedIndex();
-            if ($unsupported === '') {
+        $basePayload = $this->signedIndex();
+        $unsupportedAlgorithms = [null, '', 'Ed25519', 'ML-DSA-65', 'Falcon-512', ' SLH-DSA-SHA2-128f '];
+        $sequence = Http::fakeSequence();
+        foreach ($unsupportedAlgorithms as $unsupported) {
+            $payload = $basePayload;
+            if ($unsupported === null) {
                 unset($payload['signature_algorithm']);
             } else {
                 $payload['signature_algorithm'] = $unsupported;
             }
-            Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+            $sequence->push($payload);
+        }
+
+        foreach ($unsupportedAlgorithms as $unsupported) {
+            Cache::flush();
 
             try {
                 app(PluginMarketService::class)->fetchIndex(true);
-                $this->fail("不受支持的签名算法应当被拒绝：{$unsupported}");
+                $this->fail('不受支持的签名算法应当被拒绝：'.var_export($unsupported, true));
             } catch (BusinessException $exception) {
                 $this->assertStringContainsString('仅允许 SLH-DSA-SHA2-128f', $exception->getMessage());
             }
         }
+
+        Http::assertSentCount(count($unsupportedAlgorithms));
+    }
+
+    public function test_signature_algorithm_must_be_cryptographically_bound_by_signature(): void
+    {
+        self::$fixtureKeyPair ??= SlhDsaSha2128f::generateKeyPair(str_repeat("\x42", 48));
+        config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(self::$fixtureKeyPair['public_key'])]]);
+
+        // 对不含 signature_algorithm 的载荷签名后再补填算法名，必须验签失败（防止跨算法重放）。
+        $unsignedMetaPayload = [
+            'schema' => 1,
+            'updated_at' => '2026-11-24T00:00:00Z',
+            'plugins' => [[
+                'slug' => 'safe_plugin', 'domain' => 'addons',
+                'repo' => '25Cloud/example-plugin', 'sha' => str_repeat('a', 40),
+                'sha256' => str_repeat('a', 64),
+            ]],
+        ];
+        $message = json_encode($unsignedMetaPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $unsignedMetaPayload['signature_algorithm'] = SlhDsaSha2128f::ALGORITHM;
+        $unsignedMetaPayload['signature_key_id'] = 'fixture';
+        $unsignedMetaPayload['signature'] = base64_encode(SlhDsaSha2128f::sign($message, self::$fixtureKeyPair['secret_key']));
+
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($unsignedMetaPayload)]);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('签名校验失败');
+        app(PluginMarketService::class)->fetchIndex(true);
+    }
+
+    public function test_non_string_signature_metadata_fails_closed_without_type_error(): void
+    {
+        $basePayload = $this->signedIndex();
+        $cases = [
+            ['field' => 'signature', 'value' => ['array-not-allowed'], 'expected' => '签名格式非法'],
+            ['field' => 'signature_algorithm', 'value' => ['SLH-DSA-SHA2-128f'], 'expected' => '仅允许 SLH-DSA-SHA2-128f'],
+            ['field' => 'signature_key_id', 'value' => ['fixture'], 'expected' => '缺少受信发布者签名'],
+            ['field' => 'signature', 'value' => str_repeat('A', 40000), 'expected' => '签名格式非法'],
+        ];
+
+        $sequence = Http::fakeSequence();
+        foreach ($cases as $case) {
+            $payload = $basePayload;
+            $payload[$case['field']] = $case['value'];
+            $sequence->push($payload);
+        }
+
+        foreach ($cases as $case) {
+            Cache::flush();
+
+            try {
+                app(PluginMarketService::class)->fetchIndex(true);
+                $this->fail('非法的签名元数据应抛出 BusinessException：'.$case['field']);
+            } catch (BusinessException $exception) {
+                $this->assertStringContainsString($case['expected'], $exception->getMessage());
+            }
+        }
+
+        Http::assertSentCount(count($cases));
+    }
+
+    public function test_comma_separated_string_trusted_signing_keys_config_is_supported(): void
+    {
+        $payload = $this->signedIndex();
+        $secondKey = base64_encode(str_repeat("\x99", SlhDsaSha2128f::PUBLIC_KEY_BYTES));
+        config([
+            'plugins.market.trusted_signing_keys' => 'other='.$secondKey.',fixture='.base64_encode(self::$fixtureKeyPair['public_key']),
+        ]);
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+
+        $this->assertSame('safe_plugin', app(PluginMarketService::class)->fetchIndex(true)['plugins'][0]['slug']);
     }
 
     public function test_short_64_byte_signature_is_rejected_as_malformed(): void
