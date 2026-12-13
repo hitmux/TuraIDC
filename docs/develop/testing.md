@@ -192,12 +192,7 @@ APP_ENV=testing DB_HOST=127.0.0.1 DB_PORT=3306 DB_DATABASE=idc_test \
   php scripts/test_db_preflight.php
 ```
 
-自检只接受本机地址和名称中含 `test` 的数据库，不会创建库，也不会输出密码。没有可用的本机 MySQL 凭据时，使用仓库内对齐 CI 的隔离编排（它会启动临时 MySQL、导入 schema、执行迁移和 Feature 测试）：
-
-```bash
-cd ..
-bash deploy/docker/ci/run-ci-local.sh backend
-```
+自检只接受本机地址和名称中含 `test` 的数据库，不会创建库，也不会输出密码。
 
 不要把测试密码写入仓库；在本机 shell、密码管理器或 CI secret 中提供 `DB_USERNAME`/`DB_PASSWORD`。如果自检报 `1045`，先修复测试用户对 `idc_test` 的授权，再运行 PHPUnit。
 

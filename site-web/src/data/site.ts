@@ -48,9 +48,9 @@ export const LINKS = {
 
 /** deploy 区块三张卡片各自对应的文档地址，顺序与 i18n 的 deploy.items 一致 */
 export const DEPLOY_HREFS = [
-  `${DOCS_URL}/guide/deploy/docker-1panel`,
-  `${DOCS_URL}/guide/deploy/bt-panel`,
   `${DOCS_URL}/guide/deploy/bare-metal`,
+  `${DOCS_URL}/guide/deploy/bt-panel`,
+  `${DOCS_URL}/guide/deploy/generic`,
 ];
 
 /** 与 i18n 的 features.items 顺序一致 */

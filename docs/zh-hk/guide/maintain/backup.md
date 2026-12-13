@@ -3,7 +3,7 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/backup.md
-sourceHash: b0380ce535f937fdbf7b59aa0a2d1c8cda4912a83ee1ce4fb3a8ee26c12b87b4
+sourceHash: 886beec7ca200c2b2f0d9816d79c9c9e6942c1a222e9f9e071ad8b276173df79
 generated: zh-hk
 ---
 
@@ -28,39 +28,21 @@ generated: zh-hk
 
 ## 2. 數據庫備份腳本
 
-倉庫提供兩個現成腳本，按部署方式二選一。
-
-### 2.1 源碼 / 寶塔部署
+倉庫提供現成的原生 MySQL 備份腳本：
 
 ```bash
 cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-`backend/scripts/backup_mysql.sh` 的行為（以源碼為準）：從 `backend/.env` 讀取 `DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`；用臨時 `defaults-extra-file` 傳遞憑據（密碼不出現在進程列表），執行完立即刪除；調用 `mysqldump --single-transaction --routines --triggers --set-gtid-purged=OFF` 並 `gzip` 落盤；校驗文件非空，空文件會被刪掉並以非零碼退出；最後清理過期文件並打印路徑。
+`backend/scripts/backup_mysql.sh` 的行為（以源碼為準）：執行全程啟用 `umask 077`（備份目錄 `700`、備份文件 `600`）；通過標準 dotenv 解析（優先複用 Laravel 已安裝的 `vlucas/phpdotenv`）從 `backend/.env` 讀取 `DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`，完整保留密碼中的單雙引號與特殊字符；用權限 `600` 的臨時 `defaults-extra-file` 傳遞憑據（密碼不出現在進程列表），執行完立即刪除；先將 `mysqldump --single-transaction --routines --triggers`（客戶端支持時附加 `--set-gtid-purged=OFF`）經 `gzip` 寫入同目錄臨時文件，校驗文件非空且 `gzip -t` 通過後再原子重命名為最終 `.sql.gz`（導出失敗時由 `trap` 自動清理臨時文件，不殘留半成品）；最後清理過期文件並打印路徑。
 
 | 環境變量                | 默認值                          | 説明                                   |
 | ----------------------- | ------------------------------- | -------------------------------------- |
 | `BACKUP_DIR`            | `backend/storage/backups/mysql` | 備份目錄                               |
 | `BACKUP_RETENTION_DAYS` | 14                              | 保留天數，按文件 mtime 清理 `*.sql.gz` |
 
-文件名形如 `<库名>_20261016_030000.sql.gz`。兩個變量在調用前用環境變量覆蓋，不必改腳本。定時執行：寶塔計劃任務 → Shell 腳本，每天凌晨 3:00，腳本內容同上。
-
-### 2.2 Docker / 1Panel 部署
-
-```bash
-cd /opt/turaidc/deploy/docker
-./backup.sh            # 默认保留 14 天
-./backup.sh 30         # 保留 30 天
-```
-
-該腳本在 mysql 容器內執行 `mysqldump`（複用容器環境的 root 口令，宿主機不存口令），用 `pipefail` 保證 dump 失敗不會產生截斷文件，並用 `gzip -t` 校驗完整性：**校驗失敗會保留文件並退出**，且不清理舊備份。文件落在 `deploy/docker/backups/turaidc-<时间戳>.sql.gz`。宿主機 crontab：
-
-```txt
-0 3 * * * cd /opt/turaidc/deploy/docker && ./backup.sh >> /var/log/turaidc-backup.log 2>&1
-```
-
-Docker 命名卷裡的上傳與媒體數據不在腳本範圍內，需要單獨備份（見第 3 節）。
+文件名形如 `<库名>_20261016_030000.sql.gz`。兩個變量在調用前用環境變量覆蓋，不必改腳本。定時執行：通過宿主機 crontab 或寶塔計劃任務每天凌晨 3:00 運行上述命令。
 
 ## 3. 文件類備份
 
@@ -85,12 +67,7 @@ tar -czf /backup/turaidc/dist-$TS.tar.gz \
   frontend-user-v3-www/dist frontend-user-v4-console/dist frontend-admin-v3/dist
 ```
 
-`backend/storage/logs/` 與應用日誌不需要長期備份；日誌歸檔數據在 `backend/storage/app/private/log-archives/`，隨 `storage/app` 一起打包，歸檔策略見[日誌歸檔與 MySQL 日誌維護](log-archive.md)。Docker 部署對應三個命名卷（`app-storage`、`app-uploads`、`app-media`），可用容器導出，卷名以 `docker volume ls` 實際輸出為準（compose 項目名會作為前綴）：
-
-```bash
-docker run --rm -v turaidc_app-storage:/data -v /backup/turaidc:/out alpine \
-  tar -czf /out/app-storage-$TS.tar.gz -C /data .
-```
+`backend/storage/logs/` 與應用日誌不需要長期備份；日誌歸檔數據在 `backend/storage/app/private/log-archives/`，隨 `storage/app` 一起打包，歸檔策略見[日誌歸檔與 MySQL 日誌維護](log-archive.md)。
 
 ## 4. 保留策略
 
@@ -152,7 +129,7 @@ tar -xzf /backup/turaidc/public-files-$TS.tar.gz -C backend/public
 
 ## 6. 備份有效性如何自證
 
-按四層遞進判斷，越往後越可信：**文件非空**（腳本已自動做，空文件會被刪除並非零退出）；**壓縮包完整**（源碼部署可自行補 `gzip -t`，Docker 腳本已內置；能發現截斷，發現不了內容缺失）；**內容可比對**；**能真還原**（第 5 節的隔離庫導入加行數比對，這是唯一算數的證據）。
+按四層遞進判斷，越往後越可信：**文件非空**（腳本已自動做，空文件會被刪除並非零退出）；**壓縮包完整**（備份後可補跑 `gzip -t` 校驗，能發現截斷，發現不了內容缺失）；**內容可比對**；**能真還原**（第 5 節的隔離庫導入加行數比對，這是唯一算數的證據）。
 
 ```bash
 gunzip -c idc_20261016_030000.sql.gz | grep -cE '^CREATE TABLE'

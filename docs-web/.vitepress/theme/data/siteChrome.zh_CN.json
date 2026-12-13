@@ -29,9 +29,9 @@
           "description": "选择与服务器和运维流程匹配的方式完成上线。",
           "links": [
             ["部署方式选择", "/guide/deploy/"],
+            ["裸机源码部署", "/guide/deploy/bare-metal"],
             ["宝塔面板部署", "/guide/deploy/bt-panel"],
-            ["Docker / 1Panel", "/guide/deploy/docker-1panel"],
-            ["裸机源码部署", "/guide/deploy/bare-metal"]
+            ["通用部署指南", "/guide/deploy/generic"]
           ]
         },
         {
@@ -137,16 +137,9 @@
     {
       "kicker": "裸机部署",
       "title": "裸机源码部署",
-      "description": "适用于不使用面板与容器，原生服务运行的服务器。",
+      "description": "适用于不使用面板，原生服务运行的服务器。",
       "link": "/guide/deploy/bare-metal",
       "action": "查看裸机源码部署指南"
-    },
-    {
-      "kicker": "容器部署",
-      "title": "Docker / 1Panel",
-      "description": "适用于 Docker Compose 部署，或使用 1Panel 统一管理容器的环境。",
-      "link": "/guide/deploy/docker-1panel",
-      "action": "查看 Docker 与 1Panel 指南"
     }
   ]
 }

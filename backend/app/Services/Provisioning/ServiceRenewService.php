@@ -261,7 +261,7 @@ class ServiceRenewService
             ->where('service_id', $service->id)
             ->where('type', OrderType::RENEW)
             ->where('billing_cycle', $cycle)
-            ->where('status', InvoiceStatus::UNPAID)
+            ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
             ->latest('id')
             ->first();
 
@@ -314,7 +314,7 @@ class ServiceRenewService
                 ->where('service_id', $service->id)
                 ->where('type', OrderType::RENEW)
                 ->where('billing_cycle', $cycle)
-                ->where('status', InvoiceStatus::UNPAID)
+                ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
                 ->latest('id')
                 ->first();
 
@@ -516,7 +516,7 @@ class ServiceRenewService
             ->where('service_id', $service->id)
             ->where('type', OrderType::RENEW)
             ->where('billing_cycle', $cycle)
-            ->whereHas('invoice', fn ($query) => $query->where('status', InvoiceStatus::UNPAID))
+            ->whereHas('invoice', fn ($query) => $query->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE]))
             ->latest('id')
             ->first();
 
@@ -565,7 +565,7 @@ class ServiceRenewService
                 ->where('service_id', $service->id)
                 ->where('type', OrderType::RENEW)
                 ->where('billing_cycle', $cycle)
-                ->whereHas('invoice', fn ($query) => $query->where('status', InvoiceStatus::UNPAID))
+                ->whereHas('invoice', fn ($query) => $query->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE]))
                 ->latest('id')
                 ->first();
 

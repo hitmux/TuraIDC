@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/testing.md
-sourceHash: 4aaa73e4f930d2e7bf90be26f32713317e80989e9bef5b6ea3a048d449c01e3d
+sourceHash: 2c683452bc5079089c44a382e9eaebcbeeaf87b09dd756125eed554bed0d69f3
 translatedAt: 2026-10-26
 ---
 
@@ -195,12 +195,7 @@ APP_ENV=testing DB_HOST=127.0.0.1 DB_PORT=3306 DB_DATABASE=idc_test \
   php scripts/test_db_preflight.php
 ```
 
-The preflight accepts only a local host and a database name containing `test`; it does not create databases or print passwords. If local MySQL credentials are unavailable, use the repository's CI-aligned isolated orchestration (it starts temporary MySQL, imports the schema, runs migrations, and executes Feature tests):
-
-```bash
-cd ..
-bash deploy/docker/ci/run-ci-local.sh backend
-```
+The preflight accepts only a local host and a database name containing `test`; it does not create databases or print passwords.
 
 Do not write test passwords into the repository. Provide `DB_USERNAME` and `DB_PASSWORD` through the local shell, a password manager, or CI secrets. If the preflight reports `1045`, grant the test user access to `idc_test` before running PHPUnit.
 

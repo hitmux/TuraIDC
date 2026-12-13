@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/zjmf-finance.md
-sourceHash: 18c0998187a3d660430507b125cdcce2e4ca36b558c4a692fcd615607e964ce3
+sourceHash: 068ac16f3a268b2a02874891b0743be6b6a89df1ba64e3f32fa9ec61feaedac3
 generated: zh-tw
 ---
 
@@ -354,7 +354,7 @@ for t, exp in expected.items():
 ## 關聯文件
 
 - [本地 IDC 資料遷移流程](local-idc.md)
+- [裸機原始碼部署](../deploy/bare-metal.md)
 - [寶塔部署](../deploy/bt-panel.md)
-- [Docker 與 1Panel 部署指南](../deploy/docker-1panel.md)
 - [部署與排程指南](../deploy/scheduling.md)
 - [ZJMF 統一遷移方案](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/execution-plans/completed/zjmf-unified-migration.md)

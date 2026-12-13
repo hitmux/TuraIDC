@@ -7,7 +7,6 @@ import {
   createPrecompressedAssetsPlugin,
   resolveAssetFileName,
 } from '../shared/vite/buildAssets.mjs'
-import { createDockerRuntimeConfigPlugin } from '../shared/vite/dockerRuntimeConfigPlugin.mjs'
 import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
@@ -125,7 +124,6 @@ export default defineConfig(({ mode, command }) => {
   return {
     base: assetBase,
     plugins: [
-      createDockerRuntimeConfigPlugin(env.VITE_API_BASE_URL),
       vue(),
       AutoImport({
         imports: ['vue', 'vue-router', 'pinia'],

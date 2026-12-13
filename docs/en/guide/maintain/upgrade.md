@@ -3,13 +3,13 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/upgrade.md
-sourceHash: 910cfacfb1ff3e30cddc8d7c41acb1c964f3e47671568cec3b5446dd78c36cc6
+sourceHash: b96bb38def8d580c20fedbad63b4e059bbcaee22d2c4922caca588c77de2d4b0
 translatedAt: 2026-10-26
 ---
 
 # Version Upgrade
 
-This article is for site operators and operations staff responsible for production servers. It describes the complete procedure for upgrading a running TuraIDC to a new version: pre-upgrade checks, code and dependency updates, migrations, frontend rebuild, cache and queue reload, verification, and rollback on failure. For differences between deployment methods, see the [Deployment and Scheduling Guide](../deploy/scheduling.md), the [Bare-Metal Source Deployment Guide](../deploy/bare-metal.md), and the [Docker / 1Panel Deployment Guide](../deploy/docker-1panel.md).
+This article is for site operators and operations staff responsible for production servers. It describes the complete procedure for upgrading a running TuraIDC to a new version: pre-upgrade checks, code and dependency updates, migrations, frontend rebuild, cache and queue reload, verification, and rollback on failure. For differences between deployment methods, see the [Deployment and Scheduling Guide](../deploy/scheduling.md), the [Bare-Metal Source Deployment Guide](../deploy/bare-metal.md), and the [BaoTa Panel Deployment Guide](../deploy/bt-panel.md).
 
 ## 1. Pre-Upgrade Checks
 

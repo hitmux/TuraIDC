@@ -413,22 +413,39 @@ class InstallService
             'admin_password' => (string) ($payload['admin_password'] ?? ''),
         ];
 
+        $normalizedUrls = [];
         foreach (['app_url', 'frontend_url', 'client_console_url', 'admin_url'] as $urlKey) {
-            $value = (string) $normalized[$urlKey];
-            if ($value === '' || ! filter_var($value, FILTER_VALIDATE_URL)) {
-                throw new InstallException('地址配置无效：'.$urlKey.' 需为完整 URL（如 https://api.example.com）');
-            }
+            $parsed = $this->normalizePublicUrl($urlKey, (string) $normalized[$urlKey]);
+            $normalized[$urlKey] = $parsed['public'];
+            $normalizedUrls[$urlKey] = $parsed;
         }
 
-        // 四个站点 origin（scheme://host[:port]）必须互不相同，否则 CORS 与跳转行为异常。
-        $originByKey = [];
-        foreach (['app_url', 'frontend_url', 'client_console_url', 'admin_url'] as $urlKey) {
-            $parts = parse_url((string) $normalized[$urlKey]);
-            $originByKey[$urlKey] = ($parts['scheme'] ?? '').'://'.($parts['host'] ?? '').(isset($parts['port']) ? ':'.$parts['port'] : '');
+        if ($normalizedUrls['app_url']['path'] !== '') {
+            throw new InstallException('地址配置无效：app_url 必须是无路径根地址（如 https://api.example.com），不要附带 /api 等子路径');
         }
-        $duplicates = array_keys(array_diff_assoc($originByKey, array_unique($originByKey)));
+
+        // 唯一性约束对齐 backend/scripts/build_frontends.mjs 与 frontend-user-v3-www/vite.config.js：
+        // 允许单域名子路径部署（如 https://example.com、/console、/admin），
+        // 三个前端完整地址必须互不相同，且官网与控制台同源时控制台必须带非空子路径；
+        // APP_URL 允许与官网同源（API 以 /api 路径区分）。
+        $frontendPublicUrls = [
+            'frontend_url' => $normalizedUrls['frontend_url']['public'],
+            'client_console_url' => $normalizedUrls['client_console_url']['public'],
+            'admin_url' => $normalizedUrls['admin_url']['public'],
+        ];
+        $duplicates = array_keys(array_diff_assoc($frontendPublicUrls, array_unique($frontendPublicUrls)));
         if ($duplicates !== []) {
-            throw new InstallException('站点地址不能重复：'.$duplicates[0].' 与另一地址使用了相同 origin（scheme://host:port）');
+            throw new InstallException('站点地址不能重复：'.$duplicates[0].' 与另一前端地址完全相同（同源部署请使用不同子路径，如 /console、/admin）');
+        }
+
+        if ($normalizedUrls['frontend_url']['origin'] === $normalizedUrls['client_console_url']['origin']
+            && $normalizedUrls['client_console_url']['path'] === '') {
+            throw new InstallException('地址配置无效：client_console_url 与官网同源时必须带子路径（如 '.$normalizedUrls['client_console_url']['origin'].'/console）');
+        }
+
+        $schemes = array_unique(array_map(static fn (array $item): string => $item['scheme'], $normalizedUrls));
+        if (count($schemes) !== 1) {
+            throw new InstallException('四个公开地址必须使用同一协议（统一 HTTP 或 HTTPS），避免浏览器混合内容');
         }
 
         foreach (['db_database' => '数据库名', 'db_username' => '数据库用户名'] as $key => $label) {
@@ -492,10 +509,7 @@ class InstallService
             'REDIS_PASSWORD' => (string) $payload['redis_password'],
             // 随机生成回调签名密钥，避免空密钥下上游回调验签失效。
             'TICKET_UPSTREAM_CALLBACK_SECRET' => Str::random(48),
-            // 官网 SEO 渲染：config/idc.php 的默认值是 Docker 编排里的服务名
-            // http://frontends:8081/index.html，源码/宝塔部署下这个主机名无法解析，
-            // 官网首页会直接 500（cURL error 6: Could not resolve host: frontends）。
-            // 向导既然知道部署路径与官网地址，这里一并写死为本机前端产物，零网络依赖。
+            // 官网 SEO 渲染：向导已知部署路径与官网地址，显式写入本机前端产物路径，零网络依赖。
             'SEO_SITE_URL' => (string) $payload['frontend_url'],
             'SEO_FRONTEND_SHELL_URL' => $this->defaultSeoShellUrl(),
         ];
@@ -549,14 +563,65 @@ class InstallService
         return 'file://'.str_replace('\\', '/', $dist);
     }
 
+    /**
+     * 规范化公开 URL，口径对齐 backend/scripts/build_frontends.mjs：
+     * 允许无路径根地址或干净的子路径地址（如 https://example.com/console），
+     * 拒绝非 HTTP(S)、账号信息、查询串、锚点及非法路径段。
+     *
+     * @return array{scheme: string, origin: string, path: string, public: string}
+     */
+    private function normalizePublicUrl(string $urlKey, string $rawValue): array
+    {
+        $value = trim($rawValue);
+        if ($value === '' || ! filter_var($value, FILTER_VALIDATE_URL)) {
+            throw new InstallException('地址配置无效：'.$urlKey.' 需为完整 HTTP(S) URL（如 https://api.example.com）');
+        }
+
+        $parts = parse_url($value);
+        if (! is_array($parts)) {
+            throw new InstallException('地址配置无效：'.$urlKey.' 无法解析');
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        if (! in_array($scheme, ['http', 'https'], true)
+            || $host === ''
+            || isset($parts['user'])
+            || isset($parts['pass'])
+            || isset($parts['query'])
+            || isset($parts['fragment'])) {
+            throw new InstallException('地址配置无效：'.$urlKey.' 必须是无账号信息、无查询串的 HTTP(S) 地址');
+        }
+
+        $trimmedPath = rtrim((string) ($parts['path'] ?? ''), '/');
+        if ($trimmedPath !== '' && preg_match('/\A\/[A-Za-z0-9\-_]+(\/[A-Za-z0-9\-_]+)*\z/', $trimmedPath) !== 1) {
+            throw new InstallException('地址配置无效：'.$urlKey.' 路径只允许字母、数字、中划线和下划线');
+        }
+
+        $port = isset($parts['port']) ? (int) $parts['port'] : null;
+        $isDefaultPort = ($scheme === 'http' && $port === 80) || ($scheme === 'https' && $port === 443);
+        $origin = $scheme.'://'.$host.($port !== null && ! $isDefaultPort ? ':'.$port : '');
+
+        return [
+            'scheme' => $scheme,
+            'origin' => $origin,
+            'path' => $trimmedPath,
+            'public' => $origin.$trimmedPath,
+        ];
+    }
+
     private function formatEnvValue(string $value): string
     {
+        if (str_contains($value, "\n") || str_contains($value, "\r") || str_contains($value, "\0")) {
+            throw new InstallException('环境变量值不能包含换行符或空字符');
+        }
+
         if ($value === '') {
             return '';
         }
-        // 含空格、#、引号或 $ 的值必须加双引号并转义，与 dotenv 解析规则一致。
-        if (preg_match('/[\s#"\'$]/', $value) === 1) {
-            return '"'.str_replace(['\\', '"'], ['\\\\', '\\"'], $value).'"';
+        // 含空格、#、引号、反斜杠或 $ 的值必须加双引号并转义，防止 dotenv 截断或变量展开。
+        if (preg_match('/[\s#"\'$\\\\]/', $value) === 1) {
+            return '"'.str_replace(['\\', '"', '$'], ['\\\\', '\\"', '\\$'], $value).'"';
         }
 
         return $value;

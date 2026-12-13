@@ -38,9 +38,9 @@
           "description": "Choose the installation route that matches your server and operations workflow.",
           "links": [
             ["Choose a deployment method", "/en/guide/deploy/"],
+            ["Bare-metal from source", "/en/guide/deploy/bare-metal"],
             ["BaoTa Panel deployment", "/en/guide/deploy/bt-panel"],
-            ["Docker / 1Panel", "/en/guide/deploy/docker-1panel"],
-            ["Bare-metal from source", "/en/guide/deploy/bare-metal"]
+            ["Generic deployment guide", "/en/guide/deploy/generic"]
           ]
         },
         {
@@ -152,16 +152,9 @@
     {
       "kicker": "Bare metal",
       "title": "Bare metal from source",
-      "description": "For servers without a panel or containers, running native services.",
+      "description": "For servers without a panel, running native services.",
       "link": "/en/guide/deploy/bare-metal",
       "action": "Read the bare metal guide"
-    },
-    {
-      "kicker": "Container",
-      "title": "Docker / 1Panel",
-      "description": "For Docker Compose deployments or environments that manage containers through 1Panel.",
-      "link": "/en/guide/deploy/docker-1panel",
-      "action": "Read the Docker / 1Panel guide"
     }
   ]
 }

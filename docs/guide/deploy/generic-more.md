@@ -33,13 +33,12 @@
 
 完整伪静态规则见 [四端 Nginx 伪静态配置](../maintain/nginx-rules.md)，本节只列出各部署方式的部分与自检方法。
 
-### 1 三种部署形态
+### 1 两种原生部署形态
 
-| 部署形态        | 转发规则                                                                     | 前端 shell 地址                                               |
-| --------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| 宝塔            | [宝塔部署](bt-panel.md#_3-1-站点伪静态)                                      | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` |
-| Docker / 1Panel | 内置                                                                         | 默认 `http://frontends:8081/index.html`                       |
-| 裸机部署        | [裸机部署](bare-metal.md#_7-2-www-tura-cloud-官网-静态回退-seo-动态渲染转发) | 同宝塔                                                        | 注意 API 站点强制 HTTPS 的跳转 |
+| 部署形态 | 转发规则                                                                     | 前端 shell 地址                                               | 备注                           |
+| -------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------ |
+| 宝塔     | [宝塔部署](bt-panel.md#_3-1-站点伪静态)                                      | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` | 面板托管站点                   |
+| 裸机部署 | [裸机部署](bare-metal.md#_7-2-www-tura-cloud-官网-静态回退-seo-动态渲染转发) | 同宝塔                                                        | 注意 API 站点强制 HTTPS 的跳转 |
 
 ### 2 环境变量
 
@@ -47,8 +46,8 @@
 # 不填会退回为 API 域名，全站被规范化为非 HTML 端点。
 SEO_SITE_URL=https://www.你的域名.com
 
-# 前端 shell 模板地址。源码部署留空即自动判定为 file:// 直读同机构建产物；
-# 容器部署留空即用 compose 内部网络地址。只有自定义路径时才需要显式填写。
+# 前端 shell 模板地址。默认直接读取同机 frontend-user-v3-www/dist/index.html
+# （file:// 方式，零网络依赖）。只有自定义路径或分机部署时才需要显式填写。
 # SEO_FRONTEND_SHELL_URL=file:///www/wwwroot/你的项目/frontend-user-v3-www/dist/index.html
 
 # shell 模板 / 渲染结果缓存秒数。站点内容发布后靠内容版本号自动失效，
@@ -119,45 +118,3 @@ systemctl daemon-reload
 systemctl enable --now turaidc-vnc-relay
 ss -tlnp | grep 8100   # 确认 127.0.0.1:8100 已监听
 ```
-
-## CI 自动打包推送
-
-`.github/workflows/docker-image.yml` 在以下时机触发构建：
-
-| 触发                                | 说明                                            |
-| ----------------------------------- | ----------------------------------------------- |
-| push 到 `main` / `master`           | 常规发版，推 `latest` + `main` + `sha-<短哈希>` |
-| push 任意 tag（如 `v1.2.0`）        | 推 `1.2.0`、`1.2`、`latest` + `sha-<短哈希>`    |
-| 手动触发（Actions 页 Run workflow） | 需要时手动出一版                                |
-
-构建产物（GHCR，包名全小写）：
-
-```
-ghcr.io/<owner>/turaidc-app
-ghcr.io/<owner>/turaidc-frontends
-```
-
-### 1. 首次使用需要配置
-
-1. 仓库 **Settings → Secrets and variables → Actions → New repository secret**，新增：
-
-   | Secret                         | 示例                          | 说明                                           |
-   | ------------------------------ | ----------------------------- | ---------------------------------------------- |
-   | `APP_URL`                      | `https://api.example.com`     | 必填，前端构建注入 API 地址                    |
-   | `FRONTEND_URL`                 | `https://www.example.com`     | 必填                                           |
-   | `CLIENT_CONSOLE_URL`           | `https://console.example.com` | 必填                                           |
-   | `ADMIN_URL`                    | `https://admin.example.com`   | 必填                                           |
-   | `CLIENT_SESSION_COOKIE_DOMAIN` | `.example.com`                | 选填，跨子域共享登录态时配置；不配置则构建传空 |
-
-   四个公开地址未配置时前端构建会直接失败（`build_frontends.mjs` 校验），这是有意的，提醒你补全。
-
-2. 首次推送后，打开 GitHub → 头像 → Your packages（或仓库右侧 Packages），把 2 个 `turaidc-*` 包设为 **public**，服务器才能匿名拉取；私有包需要在服务器 `docker login ghcr.io`。
-
-### 2. 切换镜像仓库（如腾讯云 TCR / 阿里云 ACR）
-
-国内服务器拉 GHCR 较慢时可切到国内镜像仓库：
-
-1. 在对应云厂商开通个人版容器镜像服务，创建 `turaidc-app` / `turaidc-frontends` 两个仓库。
-2. 在仓库增加 `REGISTRY` 与 `IMAGE_NAMESPACE` 的 Secrets/变量（如 `REGISTRY=ccr.ccs.tencentyun.com`），并在 workflow 的 `env.REGISTRY` 处改用对应值。
-3. 在 workflow 中把 GHCR 登录步骤换成目标仓库的用户名/密码（或云厂商的长期凭证 Secret），并给对应 `login-action` 配置。
-4. 服务器 `.env` 中同步修改 `REGISTRY` / `IMAGE_NAMESPACE`。

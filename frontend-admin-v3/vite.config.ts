@@ -11,7 +11,6 @@ import svgLoader from 'vite-svg-loader';
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs';
 import { createPrecompressedAssetsPlugin, resolveAssetFileName } from '../shared/vite/buildAssets.mjs';
-import { createDockerRuntimeConfigPlugin } from '../shared/vite/dockerRuntimeConfigPlugin.mjs';
 
 function createIndexNetworkHintsPlugin(assetBase: string) {
   return {
@@ -148,7 +147,6 @@ export default ({ mode }: ConfigEnv): UserConfig => {
     },
 
     plugins: [
-      createDockerRuntimeConfigPlugin(env.VITE_API_BASE_URL),
       vue(),
       vueJsx(),
       // TDesign 组件按需引入（与 frontend-user-v4-console 同一范式）：模板里的

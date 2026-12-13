@@ -3,7 +3,7 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/backup.md
-sourceHash: b0380ce535f937fdbf7b59aa0a2d1c8cda4912a83ee1ce4fb3a8ee26c12b87b4
+sourceHash: 886beec7ca200c2b2f0d9816d79c9c9e6942c1a222e9f9e071ad8b276173df79
 translatedAt: 2026-10-26
 ---
 
@@ -27,39 +27,21 @@ Losing any single one of the four object categories makes it impossible to fully
 
 ## 2. Database Backup Script
 
-The repository provides two ready-made scripts; pick one according to the deployment method.
-
-### 2.1 Source / BaoTa Panel Deployment
+The repository provides a ready-made native MySQL backup script:
 
 ```bash
 cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-Behavior of `backend/scripts/backup_mysql.sh` (the source is authoritative): it reads `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` from `backend/.env`; it passes the credentials through a temporary `defaults-extra-file` (so the password does not appear in the process list) and deletes it immediately after execution; it calls `mysqldump --single-transaction --routines --triggers --set-gtid-purged=OFF` and writes the output to disk with `gzip`; it verifies that the file is not empty, and an empty file is deleted with a non-zero exit code; finally it cleans up expired files and prints the path.
+Behavior of `backend/scripts/backup_mysql.sh` (the source is authoritative): it enables `umask 077` throughout execution (`700` for the backup directory, `600` for backup files); it reads `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` from `backend/.env` using standard dotenv parsing (preferring Laravel's installed `vlucas/phpdotenv`), preserving single/double quotes and special characters in passwords; it passes credentials through a `600`-permission temporary `defaults-extra-file` (so the password never appears in the process list) and deletes it immediately after execution; it streams `mysqldump --single-transaction --routines --triggers` (adding `--set-gtid-purged=OFF` when supported by the client) through `gzip` into a same-directory temporary file, verifies that the file is non-empty and passes `gzip -t`, and atomically renames it to the final `.sql.gz` (on failure, `trap` deletes the temporary file so no partial archive is left behind); finally it cleans up expired files and prints the path.
 
 | Environment variable    | Default value                   | Description                                     |
 | ----------------------- | ------------------------------- | ----------------------------------------------- |
 | `BACKUP_DIR`            | `backend/storage/backups/mysql` | Backup directory                                |
 | `BACKUP_RETENTION_DAYS` | 14                              | Retention days; cleans `*.sql.gz` by file mtime |
 
-File names look like `<库名>_20261016_030000.sql.gz`. Override the two variables with environment variables before invoking the script; there is no need to edit it. Scheduled execution: BaoTa scheduled task → Shell script, every day at 3:00 AM, with the same script content as above.
-
-### 2.2 Docker / 1Panel Deployment
-
-```bash
-cd /opt/turaidc/deploy/docker
-./backup.sh            # 默认保留 14 天
-./backup.sh 30         # 保留 30 天
-```
-
-The script runs `mysqldump` inside the mysql container (reusing the root password of the container environment, so the host machine stores no password), uses `pipefail` to guarantee that a failed dump does not produce a truncated file, and verifies integrity with `gzip -t`: **a failed check keeps the file and exits**, and old backups are not cleaned up. Files land in `deploy/docker/backups/turaidc-<时间戳>.sql.gz`. Host crontab:
-
-```txt
-0 3 * * * cd /opt/turaidc/deploy/docker && ./backup.sh >> /var/log/turaidc-backup.log 2>&1
-```
-
-Uploads and media data in Docker named volumes are outside the scope of the script and must be backed up separately (see section 3).
+File names look like `<库名>_20261016_030000.sql.gz`. Override the two variables with environment variables before invoking the script; there is no need to edit it. Scheduled execution: host crontab or BaoTa scheduled task every day at 3:00 AM, with the same script content as above.
 
 ## 3. File-Type Backup
 
@@ -84,12 +66,7 @@ tar -czf /backup/turaidc/dist-$TS.tar.gz \
   frontend-user-v3-www/dist frontend-user-v4-console/dist frontend-admin-v3/dist
 ```
 
-`backend/storage/logs/` and the application logs do not need long-term backup; the log archive data lives in `backend/storage/app/private/log-archives/` and is packed together with `storage/app`, and the archiving policy is in [Log Archiving and MySQL Log Maintenance](log-archive.md). A Docker deployment corresponds to three named volumes (`app-storage`, `app-uploads`, `app-media`), which can be exported with a container; the volume names follow the actual `docker volume ls` output (the compose project name is used as a prefix):
-
-```bash
-docker run --rm -v turaidc_app-storage:/data -v /backup/turaidc:/out alpine \
-  tar -czf /out/app-storage-$TS.tar.gz -C /data .
-```
+`backend/storage/logs/` and the application logs do not need long-term backup; the log archive data lives in `backend/storage/app/private/log-archives/` and is packed together with `storage/app`, and the archiving policy is in [Log Archiving and MySQL Log Maintenance](log-archive.md).
 
 ## 4. Retention Policy
 
@@ -151,7 +128,7 @@ Restoring `.env` may change `APP_KEY`. If it differs from the value before the f
 
 ## 6. How to Prove Backup Validity
 
-Judge in four progressive layers; the further you go, the more credible the evidence: **the file is not empty** (the script does this automatically, and an empty file is deleted with a non-zero exit); **the archive is intact** (source deployments can add `gzip -t` themselves, and the Docker script has it built in; this catches truncation but not missing content); **the content can be compared**; **a real restore works** (the isolated database import plus row-count comparison in section 5, the only evidence that counts).
+Judge in four progressive layers; the further you go, the more credible the evidence: **the file is not empty** (the script does this automatically, and an empty file is deleted with a non-zero exit); **the archive is intact** (run `gzip -t` after backup to verify; this catches truncation but not missing content); **the content can be compared**; **a real restore works** (the isolated database import plus row-count comparison in section 5, the only evidence that counts).
 
 ```bash
 gunzip -c idc_20261016_030000.sql.gz | grep -cE '^CREATE TABLE'

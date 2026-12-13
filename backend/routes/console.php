@@ -36,7 +36,7 @@ $heartbeat = Schedule::command('scheduler:heartbeat')
     ->everyMinute()
     ->name('scheduler-heartbeat');
 
-if (! (bool) env('TURAIDC_EXTERNAL_LIVENESS_LOOP', false)) {
+if (! (bool) config('health.external_liveness_loop', false)) {
     Schedule::command('scheduler:liveness')
         ->everyMinute()
         ->name('scheduler-liveness');

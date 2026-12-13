@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: 326187a08db981076a53e7f68579549b0fa6e8b179aa0ebd1dfbcb7b2b8edf77
+sourceHash: eadf0697d35b8a7c2da644418b4d31b6212507588cbbe27f8c18e86bec8dd130
 translatedAt: 2026-11-28
 ---
 
@@ -39,12 +39,11 @@ The default file is `deploy/nginx/frontend-csp.conf`; copy it into the matching 
 
 For the complete rewrite rules see [Nginx rewrite rules for the four sites](../maintain/nginx-rules.md); this section only lists the pieces needed for each deployment form and how to verify them.
 
-### 1 Three Deployment Forms
+### 1 Two Native Deployment Forms
 
 | Deployment form | Forwarding rules                                                                                                     | Frontend shell address                                        |
 | --------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | BaoTa           | [BaoTa deployment](bt-panel.md#_3-1-site-rewrite-rules)                                                              | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` |
-| Docker / 1Panel | Built in                                                                                                             | Defaults to `http://frontends:8081/index.html`                |
 | Bare metal      | [Bare-metal deployment](bare-metal.md#_7-2-www-tura-cloud-official-site-static-fallback-seo-dynamic-rendering-proxy) | Same as BaoTa; note the forced HTTPS redirect on the API site |
 
 ### 2 Environment Variables
@@ -53,8 +52,8 @@ For the complete rewrite rules see [Nginx rewrite rules for the four sites](../m
 # Leaving it empty falls back to the API domain, canonicalizing the whole site to a non-HTML endpoint.
 SEO_SITE_URL=https://www.你的域名.com
 
-# Frontend shell template address. Empty auto-detects local files via file:// (source) or the
-# compose internal network (containers); set it explicitly only for a custom path.
+# Frontend shell template address. Empty defaults to the local file:// build artifact
+# (frontend-user-v3-www/dist/index.html); set it explicitly only for a custom path or remote host.
 # SEO_FRONTEND_SHELL_URL=file:///www/wwwroot/你的项目/frontend-user-v3-www/dist/index.html
 
 # Shell template / rendered result cache TTL in seconds. Published content invalidates
@@ -125,45 +124,3 @@ systemctl daemon-reload
 systemctl enable --now turaidc-vnc-relay
 ss -tlnp | grep 8100   # Confirm 127.0.0.1:8100 is listening
 ```
-
-## CI Automatic Build and Push
-
-`.github/workflows/docker-image.yml` triggers a build on:
-
-| Trigger                                  | Description                                                   |
-| ---------------------------------------- | ------------------------------------------------------------- |
-| push to `main` / `master`                | Normal release, pushes `latest` + `main` + `sha-<short hash>` |
-| push any tag (e.g. `v1.2.0`)             | Pushes `1.2.0`, `1.2`, `latest` + `sha-<short hash>`          |
-| Manual trigger (Run workflow in Actions) | Build a version on demand                                     |
-
-Build artifacts (GHCR, package names are all lowercase):
-
-```
-ghcr.io/<owner>/turaidc-app
-ghcr.io/<owner>/turaidc-frontends
-```
-
-### 1. First-Time Setup
-
-1. In the repository, go to **Settings → Secrets and variables → Actions → New repository secret** and add:
-
-   | Secret                         | Example                       | Description                                                           |
-   | ------------------------------ | ----------------------------- | --------------------------------------------------------------------- |
-   | `APP_URL`                      | `https://api.example.com`     | Required; injected into the frontend build as the API address         |
-   | `FRONTEND_URL`                 | `https://www.example.com`     | Required                                                              |
-   | `CLIENT_CONSOLE_URL`           | `https://console.example.com` | Required                                                              |
-   | `ADMIN_URL`                    | `https://admin.example.com`   | Required                                                              |
-   | `CLIENT_SESSION_COOKIE_DOMAIN` | `.example.com`                | Optional; for cross-subdomain login sharing; passed as empty if unset |
-
-   The frontend build fails outright if the four public addresses are unset (`build_frontends.mjs` checks them). This is intentional, to remind you to fill them in.
-
-2. After the first push, open GitHub → avatar → Your packages (or Packages in the repository sidebar) and set both `turaidc-*` packages to **public** so the server can pull them anonymously; for private packages, run `docker login ghcr.io` on the server.
-
-### 2. Switching the Image Registry (e.g. Tencent Cloud TCR / Alibaba Cloud ACR)
-
-If pulling from GHCR is slow on servers in China, switch to a domestic registry:
-
-1. Open a personal container registry service with your cloud provider and create two repositories, `turaidc-app` and `turaidc-frontends`.
-2. Add `REGISTRY` and `IMAGE_NAMESPACE` secrets/variables to the repository (for example `REGISTRY=ccr.ccs.tencentyun.com`) and use the corresponding value in the workflow's `env.REGISTRY`.
-3. Replace the GHCR login step in the workflow with the target registry's username/password (or a long-lived credential secret from the provider) and configure the matching `login-action`.
-4. Update `REGISTRY` / `IMAGE_NAMESPACE` in the server's `.env` accordingly.

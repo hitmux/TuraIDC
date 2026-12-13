@@ -42,7 +42,7 @@ php -v && php -m | grep -iE 'pdo_mysql|redis|openssl|mbstring|fileinfo|json'
 - **PHP 版本低于最低要求**：最低版本的真源是 `backend/app/Support/EnvironmentRequirements.php`（PHP 8.3.0）。装 8.2 会在环境检测环节被直接拦下。
 - **`putenv`、`proc_open`、`symlink` 被 `disable_functions` 禁用**：这是最高频的部署故障，宝塔默认禁用这三个。表现为 Composer 报 `Call to undefined function putenv()`，或应用读取 `.env`、调用外部进程时失败。处理：宝塔 → 软件商店 → PHP → 禁用函数，删掉这三个后重启 PHP。
 - **PHP-FPM 进程池被打满或超时**：`Request Timeout` / `upstream timed out` 说明是慢请求而不是进程挂掉，去 `laravel.log` 与慢查询日志找具体请求。
-- **`open_basedir` 限制了站点目录**：容器化部署下代码路径变化会让全部文件操作被拒（`deploy/docker/backend/entrypoint.sh` 会在容器启动时重写 `public/.user.ini`）。
+- **`open_basedir` 限制了站点目录**：宝塔「防跨站攻击」或自定义 `.user.ini` 若路径未涵盖项目根目录，会让文件读写被拒；请确认 `public/.user.ini` 中的路径包含完整项目目录。
 
 **如何确认恢复**：`curl -I` 返回 200 或业务状态码（不再是 502/504）；`php artisan app:doctor` 通过；站点错误日志不再出现 `connect() to unix:/... failed`。
 
@@ -159,7 +159,7 @@ ls -l /www/wwwroot/你的项目/backend/.env
 - **`.env` 权限不当**：必须严格限制（`chmod 600 .env`），属主要为站点运行用户；过宽是安全问题，过窄会让应用读不到配置。
 - **`storage/`、`bootstrap/cache` 或上传目录（`public/uploads`、`public/media`）不可写**：写入失败在部分场景表现为 403/500。
 - **`disable_functions` 里含 `symlink`**：`php artisan storage:link` 之类的符号链接操作失败，静态资源路径取不到。
-- **`open_basedir` 不包含站点目录**：宝塔的「防跨站攻击」会在站点根目录写 `.user.ini`（`chattr +i`）；容器化部署需重写该文件指向真实代码路径。
+- **`open_basedir` 不包含站点目录**：宝塔的「防跨站攻击」会在站点根目录写 `.user.ini`（`chattr +i`），调整站点路径后需同步更新该文件指向真实代码路径。
 - **Nginx `deny all` 规则命中**：配置里常见的 `location ~ /\.(?!well-known)` 会拒掉点目录访问，这是预期行为，不要为绕过它放开隐藏文件。
 
 ```bash
@@ -202,43 +202,11 @@ pnpm --config.verify_deps_before_run=false run build:frontends
 
 **如何确认恢复**：构建命令完成且三个前端目录各自产出 `dist/`，不再出现 `ERR_SQLITE_ERROR`。
 
-## 12. 容器首次启动后管理端登录不上
+## 12. VNC 控制台连不上
 
-确认空库首次启动完成了 `install_db.py`（`docker compose logs app` 中有 "执行 install_db.py" 且无报错）；管理员为 `cerbo` + `.env` 的 `INSTALL_ADMIN_PASSWORD`（仅首次生效，之后请立即在管理端改密）。
-
-## 13. 容器拉取镜像 401 / 拉不下来
-
-- CI 首次推送后 GHCR 包默认 private：去 Packages 页把 2 个 `turaidc-*` 包设为 public
-- 或服务器执行 `docker login ghcr.io` 用 PAT 登录
-- 国内拉取慢可切腾讯云/阿里云镜像仓库（见 [CI 自动打包推送](deploy/generic-more.md#ci-自动打包推送)）
-
-## 14. CI 构建失败
-
-- 检查仓库 Actions secrets 是否配齐四个公开地址（失败信息里会提示"必须是 HTTP(S) 根地址"或缺失）
-- 检查 `ghcr.io` 登录：首次构建需 GITHUB_TOKEN 具备 `packages: write`（workflow 已声明 permissions）
-
-## 15. 容器时区 / 时间不对
-
-app 容器 `TZ=Asia/Shanghai` 已在编排中设置；MySQL 通过 `--default-time-zone=+08:00` 设置；`.env` 中 `DB_TIMEZONE=+08:00`。
-
-## 16. 容器 VNC 控制台连不上
-
-- 检查 `/ws/vnc` 是否被反代丢弃了 Upgrade 头（见 [进阶操作 VNC Relay](deploy/generic-more.md#vnc-relay-进程驻守控制台远程桌面)）
-- 容器内 `docker compose exec app supervisorctl status` 确认 `vnc-relay` 为 RUNNING
-- 直连测试：`docker compose exec app sh -c 'curl -s http://127.0.0.1:8100 || true'`（Relay 对非 WebSocket 请求返回 400 属正常）
-
-## 17. Docker Desktop Windows 下 fpm 报 "Operation not permitted"
-
-Docker Desktop WSL2 后端的 overlayfs 存在已知 bug：php-fpm fork 的 worker 读镜像层文件时 `open()` 返回 EPERM。compose 已通过 `tmpfs: /var/www/backend` 规避——entrypoint 启动时把代码从镜像层 `/opt/backend-src` 拷贝到 tmpfs（内存文件系统），fpm 只读 tmpfs 文件。Linux 生产环境无此 bug，tmpfs 拷贝 <2s 可忽略。
-
-## 18. 容器迁移/初始化失败后重试
-
-数据未写入时（仍为空库）可重建数据库卷后重来：
-
-```bash
-docker compose down -v   # 注意：-v 会删除全部命名卷（含数据库数据），仅限全新环境
-docker compose up -d
-```
+- 检查 `/ws/vnc` 是否被反代丢弃了 `Upgrade` / `Connection` 头（见 [进阶操作 VNC Relay](deploy/generic-more.md#vnc-relay-进程驻守控制台远程桌面)）
+- 检查本机常驻进程：`systemctl status turaidc-vnc-relay`（或 Supervisor 状态），确认 `php artisan vnc:relay` 正常运行
+- 直连测试：`curl -s http://127.0.0.1:8100 || true`（Relay 对非 WebSocket 请求返回 400 属正常）
 
 ## 关联文档
 

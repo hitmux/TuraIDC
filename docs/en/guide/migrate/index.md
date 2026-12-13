@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/index.md
-sourceHash: d4a94c48ab7662af3375ca8d025f6819e92bdee8820ef5e0734c5c93dd4d00f1
+sourceHash: bc3616e9427eabf156b5c29cda46a447774b4a0bf1ea0116b1e017e29a5250e3
 translatedAt: 2026-10-26
 ---
 
@@ -10,11 +10,12 @@ Move existing business data into TuraIDC: migrate the existing customers, produc
 
 ## 1. Migration Paths
 
-| Source                                                             | When it applies                                                                                                                   |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| [Migrating from ZJMF](zjmf-finance.md)                             | The old site runs ZJMF, and users, products, orders, upstream bindings, and real-name verification must all move over as a whole  |
-| [ZJMF migration (experimental tool)](zjmf-finance-experimental.md) | Experimental migration tool for `shd_`-prefixed data; the official guide has superseded it and it is kept for traceability only   |
-| [Local IDC data migration](local-idc.md)                           | The legacy IDC system's table structure differs from TuraIDC, so heterogeneous field mapping and a controlled import are required |
+| Source                                                                   | When it applies                                                                                                                   |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| [Migrating from ZJMF](zjmf-finance.md)                                   | The old site runs ZJMF, and users, products, orders, upstream bindings, and real-name verification must all move over as a whole  |
+| [Migrating from Legacy Docker to Native Deployment](docker-to-native.md) | An existing TuraIDC site runs on legacy `deploy/docker/` and needs volume export, native cutover, and rollback steps              |
+| [ZJMF migration (experimental tool)](zjmf-finance-experimental.md)       | Experimental migration tool for `shd_`-prefixed data; the official guide has superseded it and it is kept for traceability only   |
+| [Local IDC data migration](local-idc.md)                                 | The legacy IDC system's table structure differs from TuraIDC, so heterogeneous field mapping and a controlled import are required |
 
 ## 2. Mandatory Steps Before Migration
 

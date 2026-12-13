@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/testing.md
-sourceHash: 4aaa73e4f930d2e7bf90be26f32713317e80989e9bef5b6ea3a048d449c01e3d
+sourceHash: 2c683452bc5079089c44a382e9eaebcbeeaf87b09dd756125eed554bed0d69f3
 generated: zh-tw
 ---
 
@@ -196,12 +196,7 @@ APP_ENV=testing DB_HOST=127.0.0.1 DB_PORT=3306 DB_DATABASE=idc_test \
   php scripts/test_db_preflight.php
 ```
 
-自檢只接受本機地址和名稱中含 `test` 的資料庫，不會建立庫，也不會輸出密碼。沒有可用的本機 MySQL 憑據時，使用倉庫內對齊 CI 的隔離編排（它會啟動臨時 MySQL、匯入 schema、執行遷移和 Feature 測試）：
-
-```bash
-cd ..
-bash deploy/docker/ci/run-ci-local.sh backend
-```
+自檢只接受本機地址和名稱中含 `test` 的資料庫，不會建立庫，也不會輸出密碼。
 
 不要把測試密碼寫入倉庫；在本機 shell、密碼管理器或 CI secret 中提供 `DB_USERNAME`/`DB_PASSWORD`。如果自檢報 `1045`，先修復測試使用者對 `idc_test` 的授權，再執行 PHPUnit。
 

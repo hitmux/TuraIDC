@@ -18,10 +18,10 @@ use Throwable;
  * 1. routes/console.php 里注册的 Schedule 条目——与心跳是各自独立的条目，
  *    因此心跳命令抛异常时本探针仍会执行；但它同样由 schedule:run 驱动，
  *    一旦 schedule:run 整体不执行（如 cron PATH 缺失），本探针会一起失效。
- * 2. Docker 镜像的 entrypoint 额外给本命令排了一行独立 crontab，
+ * 2. 在宿主机 crontab / systemd timer 中额外为本命令排一行独立计划任务，
  *    不经 schedule:run，因此能发现"schedule:run 整体不执行"这类故障。
  *
- * 只配了一行 schedule:run 的部署（如宝塔）只有第 1 条，建议按第 2 条补一行 crontab，
+ * 只配了一行 schedule:run 的部署只有第 1 条，建议按第 2 条补一行独立计划任务，
  * 或改由外部监控轮询 /api/ready。
  */
 class SchedulerLivenessCommand extends Command

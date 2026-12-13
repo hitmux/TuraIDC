@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/architecture.md
-sourceHash: 965039831acfd7259096942bba5e8222dbec842228c65395a536ef6b89f2d703
+sourceHash: 5d8e2a3e787b569c273366bf153685ef49c73c0b23fb8e41cc6c476a8af6d289
 translatedAt: 2026-10-26
 ---
 
@@ -171,7 +171,7 @@ Do not use `php artisan serve` in place of `app:serve`.
   - `frontend-admin-v3/dist`
   - `frontend-user-v3-www/dist`
   - `frontend-user-v4-console/dist`
-- Official website SEO rendering (under container deployment): Nginx inside the `frontends` container forwards the official website's public paths (`/`, `/products`, landing pages, `/notices`, `/help` and their details, `/products/{id}`) to `/seo/www/{path}` on the `app` container; Laravel assembles the complete HTML using `http://frontends:8081/index.html` (or a local `file://` path under source deployment) as the template. Related configuration is in `config/idc.php → idc.seo` and `deploy/docker/frontends/nginx-default.conf`.
+- Official website SEO rendering: the official website Nginx forwards public paths (`/`, `/products`, landing pages, `/notices`, `/help` and their details, `/products/{id}`) to `/seo/www/{path}` on the backend; Laravel defaults to the local `file://` path (`frontend-user-v3-www/dist/index.html`) as the template to assemble the complete HTML. Related configuration is in `config/idc.php → idc.seo` and [Four-Frontend Nginx Rewrite Configuration](../guide/maintain/nginx-rules.md).
 
 ## 6. Database Conventions
 

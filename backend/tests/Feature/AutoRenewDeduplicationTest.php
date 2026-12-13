@@ -123,12 +123,15 @@ class AutoRenewDeduplicationTest extends TestCase
         $supplier = new Supplier(['name' => 'Fake renew dedup supplier']);
         $bindingResolver = new FakeRenewDedupBindingResolver($supplier);
         $couponService = $this->createMock(CouponService::class);
-        $couponService->method('reserveOwnedCouponForOrder')->willReturn([
+        $emptyCoupon = [
             'coupon_id' => null,
             'user_coupon_id' => null,
             'code' => null,
             'discount_amount' => 0,
-        ]);
+        ];
+        $couponService->method('reserveOwnedCouponForOrder')->willReturn($emptyCoupon);
+        $couponService->method('reserveOwnedCouponForInvoice')->willReturn($emptyCoupon);
+        $couponService->method('previewOwnedCoupon')->willReturn($emptyCoupon);
 
         return new ServiceRenewService(
             new InvoiceService,
@@ -300,6 +303,155 @@ class AutoRenewDeduplicationTest extends TestCase
         $this->assertSame((int) InvoiceStatus::CANCELLED, (int) $existingInvoice->fresh()->status);
         $this->assertSame((int) OrderStatus::PENDING, (int) $order->status);
         $this->assertNotNull($order->invoice);
+    }
+
+    #[Test]
+    public function create_renew_order_reuses_overdue_order_with_same_amount(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        ['user' => $user, 'product' => $product, 'service' => $service] = $this->createRenewFixture($suffix);
+
+        $existingOrder = Order::query()->create([
+            'order_no' => Order::generateOrderNo(),
+            'projection_type' => Order::PROJECTION_TYPE_PROVISIONING,
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'type' => 'renew',
+            'amount' => '48.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config_snapshot' => [],
+            'status' => OrderStatus::PENDING,
+        ]);
+
+        Invoice::query()->create([
+            'invoice_no' => 'INVRENEWOVERDUE'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'order_id' => (int) $existingOrder->id,
+            'type' => 'renew',
+            'amount' => '48.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'status' => InvoiceStatus::OVERDUE,
+            'due_date' => now()->subDay(),
+        ]);
+
+        $beforeCount = Order::query()->where('service_id', $service->id)->count();
+
+        $order = $this->makeRenewService()->createRenewOrderForUser(
+            $user,
+            (int) $service->id,
+            'monthly',
+            0,
+            ['auto_renew' => true, 'trace_id' => 'auto_renew:overdue_dedup:'.$suffix]
+        );
+
+        $this->assertSame((int) $existingOrder->id, (int) $order->id);
+        $this->assertSame((int) $beforeCount, Order::query()->where('service_id', $service->id)->count());
+    }
+
+    #[Test]
+    public function create_renew_order_replaces_mismatched_overdue_order_under_service_lock(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        ['user' => $user, 'product' => $product, 'service' => $service] = $this->createRenewFixture($suffix);
+
+        $existingOrder = Order::query()->create([
+            'order_no' => Order::generateOrderNo(),
+            'projection_type' => Order::PROJECTION_TYPE_PROVISIONING,
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'type' => 'renew',
+            'amount' => '99.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config_snapshot' => [],
+            'status' => OrderStatus::PENDING,
+        ]);
+
+        $existingInvoice = Invoice::query()->create([
+            'invoice_no' => 'INVRENEWOVERDUEREPLACE'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'order_id' => (int) $existingOrder->id,
+            'type' => 'renew',
+            'amount' => '99.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'status' => InvoiceStatus::OVERDUE,
+            'due_date' => now()->subDay(),
+        ]);
+
+        $order = $this->makeRenewService()->createRenewOrderForUser(
+            $user,
+            (int) $service->id,
+            'monthly',
+            0,
+            ['auto_renew' => true, 'trace_id' => 'auto_renew:overdue_replace:'.$suffix],
+        );
+
+        $this->assertNotSame((int) $existingOrder->id, (int) $order->id);
+        $this->assertSame((int) OrderStatus::CANCELLED, (int) $existingOrder->fresh()->status);
+        $this->assertSame((int) InvoiceStatus::CANCELLED, (int) $existingInvoice->fresh()->status);
+        $this->assertSame((int) OrderStatus::PENDING, (int) $order->status);
+        $this->assertNotNull($order->invoice);
+    }
+
+    #[Test]
+    public function create_renew_invoice_reuses_and_replaces_overdue_invoice(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        ['user' => $user, 'product' => $product, 'service' => $service] = $this->createRenewFixture($suffix);
+
+        $matchingOrder = Order::query()->create([
+            'order_no' => Order::generateOrderNo(),
+            'projection_type' => Order::PROJECTION_TYPE_PROVISIONING,
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'type' => 'renew',
+            'amount' => '48.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config_snapshot' => [],
+            'status' => OrderStatus::PENDING,
+        ]);
+
+        $matchingInvoice = Invoice::query()->create([
+            'invoice_no' => 'INVOVERDUEREUSE'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'order_id' => (int) $matchingOrder->id,
+            'type' => 'renew',
+            'amount' => '48.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'status' => InvoiceStatus::OVERDUE,
+            'due_date' => now()->subDay(),
+        ]);
+
+        $reused = $this->makeRenewService()->createRenewInvoiceForUser($user, (int) $service->id, 'monthly');
+        $this->assertSame((int) $matchingInvoice->id, (int) $reused->id);
+
+        // 金额变化后应取消旧 OVERDUE 续费账单并重建，不残留旧账单
+        $matchingInvoice->forceFill(['amount' => '99.00'])->save();
+        $replaced = $this->makeRenewService()->createRenewInvoiceForUser($user, (int) $service->id, 'monthly');
+        $this->assertNotSame((int) $matchingInvoice->id, (int) $replaced->id);
+        $this->assertSame((int) InvoiceStatus::CANCELLED, (int) $matchingInvoice->fresh()->status);
+        $this->assertSame((int) OrderStatus::CANCELLED, (int) $matchingOrder->fresh()->status);
+        $this->assertSame((int) InvoiceStatus::UNPAID, (int) $replaced->status);
     }
 
     #[Test]

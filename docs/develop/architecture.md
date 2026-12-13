@@ -168,7 +168,7 @@ pnpm run dev:user-v4-console
   - `frontend-admin-v3/dist`
   - `frontend-user-v3-www/dist`
   - `frontend-user-v4-console/dist`
-- 官网 SEO 渲染（容器部署下）：`frontends` 容器内 Nginx 将官网公开路径（`/`、`/products`、落地页、`/notices`、`/help` 及其详情、`/products/{id}`）转发到 `app` 容器的 `/seo/www/{path}`；Laravel 以 `http://frontends:8081/index.html`（或源码部署下 `file://` 本地路径）为模板组装完整 HTML。相关配置见 `config/idc.php → idc.seo` 与 `deploy/docker/frontends/nginx-default.conf`。
+- 官网 SEO 渲染：官网 Nginx 将公开路径（`/`、`/products`、落地页、`/notices`、`/help` 及其详情、`/products/{id}`）转发到后端的 `/seo/www/{path}`；Laravel 默认以同机 `file://` 路径（`frontend-user-v3-www/dist/index.html`）为模板组装完整 HTML。相关配置见 `config/idc.php → idc.seo` 与 [四端 Nginx 伪静态配置](../guide/maintain/nginx-rules.md)。
 
 ## 6. 数据库口径
 

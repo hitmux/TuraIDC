@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/architecture.md
-sourceHash: 965039831acfd7259096942bba5e8222dbec842228c65395a536ef6b89f2d703
+sourceHash: 5d8e2a3e787b569c273366bf153685ef49c73c0b23fb8e41cc6c476a8af6d289
 generated: zh-hk
 ---
 
@@ -172,7 +172,7 @@ pnpm run dev:user-v4-console
   - `frontend-admin-v3/dist`
   - `frontend-user-v3-www/dist`
   - `frontend-user-v4-console/dist`
-- 官網 SEO 渲染（容器部署下）：`frontends` 容器內 Nginx 將官網公開路徑（`/`、`/products`、落地頁、`/notices`、`/help` 及其詳情、`/products/{id}`）轉發到 `app` 容器的 `/seo/www/{path}`；Laravel 以 `http://frontends:8081/index.html`（或源碼部署下 `file://` 本地路徑）為模板組裝完整 HTML。相關配置見 `config/idc.php → idc.seo` 與 `deploy/docker/frontends/nginx-default.conf`。
+- 官網 SEO 渲染：官網 Nginx 將公開路徑（`/`、`/products`、落地頁、`/notices`、`/help` 及其詳情、`/products/{id}`）轉發到後端的 `/seo/www/{path}`；Laravel 默認以同機 `file://` 路徑（`frontend-user-v3-www/dist/index.html`）為模板組裝完整 HTML。相關配置見 `config/idc.php → idc.seo` 與 [四端 Nginx 偽靜態配置](../guide/maintain/nginx-rules.md)。
 
 ## 6. 數據庫口徑
 

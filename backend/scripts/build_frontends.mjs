@@ -3,8 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// 【本地补丁】支持单域名子路径部署（/console、/admin），原版的"四个无路径不同 origin"限制已放宽为"四个地址互不相同"。
-// 上游 git pull 前注意此文件有本地修改。
+// 支持多域名与单域名子路径部署（/console、/admin）：APP_URL 为无路径根地址，三个前端完整地址互不相同。
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..', '..');
@@ -34,7 +33,18 @@ function readEnvFile(filePath) {
     return {};
   }
 
-  return readFileSync(filePath, 'utf8')
+  let content = '';
+  try {
+    content = readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (error && (error.code === 'EACCES' || error.code === 'EPERM')) {
+      return {};
+    }
+
+    throw error;
+  }
+
+  return content
     .split(/\r?\n/)
     .reduce((env, line) => {
       const trimmed = line.trim();
@@ -60,16 +70,11 @@ function readEnvFile(filePath) {
 }
 
 function parseArguments(argv) {
-  const options = { dryRun: false, target: 'all', printEnv: false, docker: false };
+  const options = { dryRun: false, target: 'all', printEnv: false };
   const rest = [];
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
-    if (argument === '--docker') {
-      options.docker = true;
-      continue;
-    }
-
     if (argument === '--dry-run') {
       options.dryRun = true;
       continue;
@@ -162,21 +167,17 @@ function runNpm(args, env) {
 
 const options = parseArguments(process.argv.slice(2));
 const backendEnv = readEnvFile(backendEnvPath);
-// 地址占位符仅用于生成 Docker 入口页模板，站点地址由容器启动时传入。
-const dockerTemplateUrls = {
-  APP_URL: 'http://turaidc-api.invalid',
-  FRONTEND_URL: 'http://turaidc-www.invalid',
-  CLIENT_CONSOLE_URL: 'http://turaidc-console.invalid',
-  ADMIN_URL: 'http://turaidc-admin.invalid',
-};
-const value = (key) => options.docker
-  ? dockerTemplateUrls[key] ?? ''
-  : String(process.env[key] || backendEnv[key] || '').trim();
+const value = (key) => String(process.env[key] ?? backendEnv[key] ?? '').trim();
 
 const apiUrl = normalizePublicUrl('APP_URL', value('APP_URL'));
 const websiteUrl = normalizePublicUrl('FRONTEND_URL', value('FRONTEND_URL'));
 const consoleUrl = normalizePublicUrl('CLIENT_CONSOLE_URL', value('CLIENT_CONSOLE_URL'));
 const adminUrl = normalizePublicUrl('ADMIN_URL', value('ADMIN_URL'));
+
+if (apiUrl.base !== '/') {
+  throw new Error('APP_URL 必须是无路径根地址（如 https://api.example.com），不要附带 /api 等子路径。');
+}
+
 // 唯一性只约束三个前端地址；APP_URL 允许与官网同源（API 以 /api 路径区分）
 const publicUrls = [websiteUrl.public, consoleUrl.public, adminUrl.public];
 
@@ -184,7 +185,14 @@ if (new Set(publicUrls).size !== publicUrls.length) {
   throw new Error('FRONTEND_URL、CLIENT_CONSOLE_URL、ADMIN_URL 必须为互不相同的地址。');
 }
 
-if (new Set(publicUrls.map((item) => new URL(item).protocol)).size !== 1) {
+// 对齐 frontend-user-v3-www/vite.config.js：官网与控制台同源时，控制台必须带非空子路径
+if (websiteUrl.origin === consoleUrl.origin && consoleUrl.base === '/') {
+  throw new Error(
+    `CLIENT_CONSOLE_URL 与 FRONTEND_URL 同源（${consoleUrl.origin}）但没有子路径；请写成 ${consoleUrl.origin}/console。`,
+  );
+}
+
+if (new Set([apiUrl.public, ...publicUrls].map((item) => new URL(item).protocol)).size !== 1) {
   throw new Error('四个公开地址必须使用同一协议；请统一使用 HTTP 或 HTTPS，避免浏览器混合内容。');
 }
 
@@ -250,13 +258,9 @@ for (const [name, application] of selectedApplications) {
     ...baseBuildEnvironment,
     VITE_BASE_URL: appBase,
     [application.assetVariable]: appBase,
-    TURAIDC_DOCKER_FRONTENDS: options.docker ? '1' : '',
   };
 
   const buildArguments = ['--filter', application.workspace, 'run', 'build'];
-  if (options.docker) {
-    buildArguments.unshift('--config.verify-deps-before-run=false');
-  }
 
   console.log(`构建 ${name} (${application.workspace})，base=${appBase} ...`);
   try {

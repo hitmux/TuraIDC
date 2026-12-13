@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/nginx-rules.md
-sourceHash: 77945cd6d06fe5a78b41d7aa8cb1b8047b19ca17240f0490b215d0fef2366839
+sourceHash: f31b2207537ca090e93bc67dfd962c1c390d04df7a63a25512391dcbdf88f585
 generated: zh-tw
 ---
 
@@ -87,7 +87,7 @@ location / {
 }
 ```
 
-> 內部轉發走 `127.0.0.1:80`（HTTP）。若 API 站點開啟強制 HTTPS 跳轉會攔截該轉發，需對 `127.0.0.1` 來源放行或改用 `https://api.example.com` 形式；後端已信任迴環/私有網段代理（`bootstrap/app.php`），`X-Forwarded-Proto` 可正確傳遞 https。容器部署（Docker/1Panel 編排）時上述轉發已內建在 `deploy/docker/frontends/nginx-default.conf`，無需重複配置。
+> 內部轉發走 `127.0.0.1:80`（HTTP）。若 API 站點開啟強制 HTTPS 跳轉會攔截該轉發，需對 `127.0.0.1` 來源放行或改用 `https://api.example.com` 形式；後端已信任迴環/私有網段代理（`bootstrap/app.php`），`X-Forwarded-Proto` 可正確傳遞 https。
 
 ## 3. 使用者控制台：console
 
@@ -151,12 +151,12 @@ location / {
 
 官網是 SPA，裸殼 `index.html` 帶 `noindex, nofollow`，正文由 API 站點動態渲染後注入。因此下面幾種情況會讓搜尋引擎「完全抓不到」：
 
-| 現象                                  | 原因                                                                                                                                        | 處理                                                                                                 |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 爬蟲抓到空殼 HTML，原始碼裡有 `noindex` | 官網偽靜態沒按第 2 節配置，全部請求落進 `try_files ... /index.html`                                                                         | 按第 2 節補齊轉發，`/robots.txt`、`/sitemap.xml` 與公開路徑轉到 API 站點                             |
-| 訪問 `/robots.txt` 返回 HTML 而非文本 | 同上，靜態回退把該路徑也吞了                                                                                                                | 同上                                                                                                 |
-| `robots.txt` 正常但頁面 500           | 後端取前端殼失敗：原始碼部署未設 `SEO_FRONTEND_SHELL_URL`，預設值 `http://frontends:8081/index.html` 是 Docker 服務名，原始碼部署解析不了該主機 | 在 API 站點 `.env` 設 `SEO_FRONTEND_SHELL_URL=file:///绝对路径/frontend-user-v3-www/dist/index.html` |
-| 頁面能開啟但沒有 canonical / JSON-LD  | 路徑未登記在 `SeoRenderService::resolvePage`，後端返回 404 殼                                                                               | 確認路徑屬於公開路徑；購買等長路徑本就不渲染                                                         |
+| 現象                                  | 原因                                                                                                    | 處理                                                                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| 爬蟲抓到空殼 HTML，原始碼裡有 `noindex` | 官網偽靜態沒按第 2 節配置，全部請求落進 `try_files ... /index.html`                                     | 按第 2 節補齊轉發，`/robots.txt`、`/sitemap.xml` 與公開路徑轉到 API 站點                                           |
+| 訪問 `/robots.txt` 返回 HTML 而非文本 | 同上，靜態回退把該路徑也吞了                                                                            | 同上                                                                                                               |
+| `robots.txt` 正常但頁面 500           | 後端取前端殼失敗：`frontend-user-v3-www/dist/index.html` 尚未構建，或 `SEO_FRONTEND_SHELL_URL` 路徑無效 | 先構建前端，或在 API 站點 `.env` 設 `SEO_FRONTEND_SHELL_URL=file:///绝对路径/frontend-user-v3-www/dist/index.html` |
+| 頁面能開啟但沒有 canonical / JSON-LD  | 路徑未登記在 `SeoRenderService::resolvePage`，後端返回 404 殼                                           | 確認路徑屬於公開路徑；購買等長路徑本就不渲染                                                                       |
 
 自查命令：
 

@@ -208,14 +208,14 @@
   },
   "deploy": {
     "kicker": "Deploy",
-    "title": "Three deployment shapes",
-    "lead": "One codebase: Docker Compose, BaoTa panel or bare metal. Rewrite rules and cron setup ship in the docs.",
+    "title": "Three native deployment shapes",
+    "lead": "One codebase: bare metal, BaoTa panel or generic manual setup. Rewrite rules and cron setup ship in the docs.",
     "items": [
       {
-        "title": "Docker Compose",
-        "tag": "Fastest",
-        "desc": "One compose file brings up the apps, MySQL and Redis; the host only runs containers.",
-        "link": "Docker guide"
+        "title": "Bare metal",
+        "tag": "Recommended",
+        "desc": "Bring your own PHP-FPM, MySQL, Redis and Nginx; every request path stays visible.",
+        "link": "Bare-metal guide"
       },
       {
         "title": "BaoTa panel",
@@ -224,10 +224,10 @@
         "link": "BaoTa guide"
       },
       {
-        "title": "Bare metal",
-        "tag": "Explicit",
-        "desc": "Bring your own PHP-FPM, MySQL, Redis and Nginx; every request path stays visible.",
-        "link": "Bare-metal guide"
+        "title": "Generic manual",
+        "tag": "Flexible",
+        "desc": "Step-by-step native deployment for custom Linux or Windows Server environments.",
+        "link": "Generic guide"
       }
     ]
   },

@@ -6,7 +6,7 @@ declare(strict_types=1);
  * 在运行 Laravel Feature 测试前检查测试库连接。
  *
  * 这个脚本只允许连接明确命名的测试库和本机地址，避免测试命令误连开发库或生产库。
- * 它不创建数据库、不输出密码；创建基线库请使用 deploy/docker/ci/run-ci-local.sh。
+ * 它不创建数据库、不输出密码；创建测试库请按 docs/develop/testing.md 初始化本机 idc_test。
  */
 $env = static function (string $name, string $default = ''): string {
     $value = getenv($name);
@@ -38,7 +38,7 @@ if ($database === '' || ! preg_match('/(?:^|[_-])test(?:$|[_-])/i', $database)) 
 }
 
 if ($username === '') {
-    fwrite(STDERR, "测试库凭据未配置：请设置 DB_USERNAME 和 DB_PASSWORD，或使用本地 Docker CI。\n");
+    fwrite(STDERR, "测试库凭据未配置：请设置 DB_USERNAME 和 DB_PASSWORD（见 docs/develop/testing.md）。\n");
     exit(2);
 }
 
@@ -58,7 +58,7 @@ try {
 } catch (Throwable $exception) {
     $message = preg_replace('/(?:password|using password):?\s*[^\s)]*/i', '[REDACTED]', $exception->getMessage()) ?: '连接失败';
     fwrite(STDERR, "测试库连接失败：{$message}\n");
-    fwrite(STDERR, "建议：回到仓库根目录运行 bash deploy/docker/ci/run-ci-local.sh backend（需要 Docker），或按 docs/develop/testing.md 配置本机 idc_test。\n");
+    fwrite(STDERR, "建议：按 docs/develop/testing.md 配置本机 MySQL 测试库 idc_test。\n");
     exit(1);
 }
 

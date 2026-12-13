@@ -347,7 +347,7 @@ for t, exp in expected.items():
 ## 关联文档
 
 - [本地 IDC 数据迁移流程](local-idc.md)
+- [裸机源码部署](../deploy/bare-metal.md)
 - [宝塔部署](../deploy/bt-panel.md)
-- [Docker 与 1Panel 部署指南](../deploy/docker-1panel.md)
 - [部署与调度指南](../deploy/scheduling.md)
 - [ZJMF 统一迁移方案](../../internal/execution-plans/completed/zjmf-unified-migration.md)

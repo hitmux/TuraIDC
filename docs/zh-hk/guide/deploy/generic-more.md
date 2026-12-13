@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: 326187a08db981076a53e7f68579549b0fa6e8b179aa0ebd1dfbcb7b2b8edf77
+sourceHash: eadf0697d35b8a7c2da644418b4d31b6212507588cbbe27f8c18e86bec8dd130
 generated: zh-hk
 ---
 
@@ -40,13 +40,12 @@ generated: zh-hk
 
 完整偽靜態規則見 [四端 Nginx 偽靜態配置](../maintain/nginx-rules.md)，本節只列出各部署方式的部分與自檢方法。
 
-### 1 三種部署形態
+### 1 兩種原生部署形態
 
-| 部署形態        | 轉發規則                                                                     | 前端 shell 地址                                               |
-| --------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| 寶塔            | [寶塔部署](bt-panel.md#_3-1-站點偽靜態)                                      | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` |
-| Docker / 1Panel | 內置                                                                         | 默認 `http://frontends:8081/index.html`                       |
-| 裸機部署        | [裸機部署](bare-metal.md#_7-2-www-tura-cloud-官網-靜態回退-seo-動態渲染轉發) | 同寶塔                                                        | 注意 API 站點強制 HTTPS 的跳轉 |
+| 部署形態 | 轉發規則                                                                     | 前端 shell 地址                                               | 備註                           |
+| -------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------ |
+| 寶塔     | [寶塔部署](bt-panel.md#_3-1-站點偽靜態)                                      | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` | 面板託管站點                   |
+| 裸機部署 | [裸機部署](bare-metal.md#_7-2-www-tura-cloud-官網-靜態回退-seo-動態渲染轉發) | 同寶塔                                                        | 注意 API 站點強制 HTTPS 的跳轉 |
 
 ### 2 環境變量
 
@@ -54,8 +53,8 @@ generated: zh-hk
 # 不填会退回为 API 域名，全站被规范化为非 HTML 端点。
 SEO_SITE_URL=https://www.你的域名.com
 
-# 前端 shell 模板地址。源码部署留空即自动判定为 file:// 直读同机构建产物；
-# 容器部署留空即用 compose 内部网络地址。只有自定义路径时才需要显式填写。
+# 前端 shell 模板地址。默认直接读取同机 frontend-user-v3-www/dist/index.html
+# （file:// 方式，零网络依赖）。只有自定义路径或分机部署时才需要显式填写。
 # SEO_FRONTEND_SHELL_URL=file:///www/wwwroot/你的项目/frontend-user-v3-www/dist/index.html
 
 # shell 模板 / 渲染结果缓存秒数。站点内容发布后靠内容版本号自动失效，
@@ -126,45 +125,3 @@ systemctl daemon-reload
 systemctl enable --now turaidc-vnc-relay
 ss -tlnp | grep 8100   # 确认 127.0.0.1:8100 已监听
 ```
-
-## CI 自動打包推送
-
-`.github/workflows/docker-image.yml` 在以下時機觸發構建：
-
-| 觸發                                | 説明                                            |
-| ----------------------------------- | ----------------------------------------------- |
-| push 到 `main` / `master`           | 常規發版，推 `latest` + `main` + `sha-<短哈希>` |
-| push 任意 tag（如 `v1.2.0`）        | 推 `1.2.0`、`1.2`、`latest` + `sha-<短哈希>`    |
-| 手動觸發（Actions 頁 Run workflow） | 需要時手動出一版                                |
-
-構建產物（GHCR，包名全小寫）：
-
-```
-ghcr.io/<owner>/turaidc-app
-ghcr.io/<owner>/turaidc-frontends
-```
-
-### 1. 首次使用需要配置
-
-1. 倉庫 **Settings → Secrets and variables → Actions → New repository secret**，新增：
-
-   | Secret                         | 示例                          | 説明                                           |
-   | ------------------------------ | ----------------------------- | ---------------------------------------------- |
-   | `APP_URL`                      | `https://api.example.com`     | 必填，前端構建注入 API 地址                    |
-   | `FRONTEND_URL`                 | `https://www.example.com`     | 必填                                           |
-   | `CLIENT_CONSOLE_URL`           | `https://console.example.com` | 必填                                           |
-   | `ADMIN_URL`                    | `https://admin.example.com`   | 必填                                           |
-   | `CLIENT_SESSION_COOKIE_DOMAIN` | `.example.com`                | 選填，跨子域共享登錄態時配置；不配置則構建傳空 |
-
-   四個公開地址未配置時前端構建會直接失敗（`build_frontends.mjs` 校驗），這是有意的，提醒你補全。
-
-2. 首次推送後，打開 GitHub → 頭像 → Your packages（或倉庫右側 Packages），把 2 個 `turaidc-*` 包設為 **public**，伺服器才能匿名拉取；私有包需要在伺服器 `docker login ghcr.io`。
-
-### 2. 切換鏡像倉庫（如騰訊雲 TCR / 阿里雲 ACR）
-
-國內伺服器拉 GHCR 較慢時可切到國內鏡像倉庫：
-
-1. 在對應雲廠商開通個人版容器鏡像服務，創建 `turaidc-app` / `turaidc-frontends` 兩個倉庫。
-2. 在倉庫增加 `REGISTRY` 與 `IMAGE_NAMESPACE` 的 Secrets/變量（如 `REGISTRY=ccr.ccs.tencentyun.com`），並在 workflow 的 `env.REGISTRY` 處改用對應值。
-3. 在 workflow 中把 GHCR 登錄步驟換成目標倉庫的用戶名/密碼（或雲廠商的長期憑證 Secret），並給對應 `login-action` 配置。
-4. 伺服器 `.env` 中同步修改 `REGISTRY` / `IMAGE_NAMESPACE`。
