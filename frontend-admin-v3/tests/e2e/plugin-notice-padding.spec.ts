@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 插件配置抽屉里的提示条（t-alert）上下留白必须对称。
  *
@@ -11,10 +13,7 @@ import { expect, test } from '@playwright/test';
  */
 test.describe('插件配置提示条留白', () => {
   async function openPluginConfig(page: Page) {
-    await page.addInitScript(() => {
-      window.localStorage.setItem('admin_token', 'notice-pad-e2e-token');
-      window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-    });
+    await mockAdminBrowserSession(page);
 
     const adminInfo = {
       admin: { id: 1, username: 'e2e-notice-pad', nickname: '留白回归', permissions: ['*'] },
@@ -51,7 +50,7 @@ test.describe('插件配置提示条留白', () => {
       installed_at: '2026-09-13 22:23:10',
     };
 
-    await page.route('**/api/v2/admin/**', async (route) => {
+    await page.route(adminApiExceptBrowserSession, async (route) => {
       const pathname = new URL(route.request().url()).pathname;
       const ok = (data: unknown) =>
         route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

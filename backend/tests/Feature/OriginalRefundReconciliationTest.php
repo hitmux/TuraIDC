@@ -33,9 +33,9 @@ class OriginalRefundReconciliationTest extends TestCase
         [$user, $order, $invoice, $payment] = $this->paidFixture();
         $gateway = $this->makeFakePaymentGateway(['refund' => new \RuntimeException('uncertain transport')]);
         $service = $this->payments($gateway);
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '待核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '待核对');
         $this->assertSame('unknown', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '未核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '未核对');
         $this->assertBusinessFailure(fn () => $service->refundInvoiceToBalance($user, $invoice), '未核对');
         $this->assertSame(1, $gateway->countCalls('refund'));
         $this->assertSame('retained', data_get($payment->fresh()->callback_raw, 'ordinary_callback'));
@@ -56,7 +56,7 @@ class OriginalRefundReconciliationTest extends TestCase
                 throw new \RuntimeException('synthetic landing failure');
             }
         });
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '待核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '待核对');
         $this->assertSame('unknown', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
         $this->assertSame('landing_exception', data_get($payment->fresh()->callback_raw, 'original_refund.unknown_reason'));
         $this->assertSame('25.00', data_get($payment->fresh()->callback_raw, 'original_refund.gateway_result.refund_fee'));
@@ -80,12 +80,12 @@ class OriginalRefundReconciliationTest extends TestCase
         [, $order, , $payment] = $this->paidFixture();
         $gateway = $this->makeFakePaymentGateway(['refund' => new \RuntimeException('uncertain transport')]);
         $service = $this->payments($gateway);
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '待核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '待核对');
         $claim = data_get($payment->fresh()->callback_raw, 'original_refund.claim_id');
         $this->assertBusinessFailure(fn () => $service->reconcileOriginalRefund($payment->id, 'failed', "\n\0"), '证据');
         $service->reconcileOriginalRefund($payment->id, 'failed', "<b>checked no refund</b>\nprovider ledger");
         $successGateway = $this->makeFakePaymentGateway();
-        $this->payments($successGateway)->refundOrderByAlipay($order);
+        $this->payments($successGateway)->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order);
         $raw = $payment->fresh()->callback_raw;
         $this->assertSame('completed', data_get($raw, 'original_refund.state'));
         $this->assertNotSame($claim, data_get($raw, 'original_refund.claim_id'));
@@ -111,17 +111,17 @@ class OriginalRefundReconciliationTest extends TestCase
                 DB::purge('refund_claim_probe');
             }
             Cache::lock('lock:refund:invoice:'.$invoice->id)->forceRelease();
-            $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '未核对');
+            $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '未核对');
             $this->assertBusinessFailure(fn () => $service->refundInvoiceToBalance($user, $invoice), '未核对');
             $this->assertBusinessFailure(fn () => $service->reconcileOriginalRefund($payment->id, 'failed', 'still in flight'), '租约');
 
             return ['refund_fee' => '25.00'];
         }]);
         $service = $this->payments($gateway);
-        $service->refundOrderByAlipay($order);
+        $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order);
         $this->assertSame(1, $gateway->countCalls('refund'));
         $this->assertSame('completed', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
-        $this->assertTrue($service->refundOrderByAlipay($order)['already_refunded']);
+        $this->assertTrue($service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order)['already_refunded']);
         $this->assertSame(1, $gateway->countCalls('refund'));
     }
 
@@ -141,13 +141,13 @@ class OriginalRefundReconciliationTest extends TestCase
                 throw new \RuntimeException('synthetic database outage');
             }
         });
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '待核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '待核对');
         $this->assertSame('processing', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '未核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '未核对');
         $this->expireLease($payment);
         $rows = $service->inspectOriginalRefunds($payment->id);
         $this->assertSame('unknown', $rows[0]['state']);
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '未核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '未核对');
         $this->assertSame(1, $gateway->countCalls('refund'));
         $service->reconcileOriginalRefund($payment->id, 'failed', 'verified original request made no refund');
         $this->assertSame('failed', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
@@ -164,7 +164,7 @@ class OriginalRefundReconciliationTest extends TestCase
             return ['refund_fee' => '25.00'];
         }]);
         $service = $this->payments($gateway);
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '待核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '待核对');
         $this->assertSame('failed', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
         $this->assertSame(PaymentStatus::SUCCESS, (int) $payment->fresh()->status);
         $this->assertSame(1, $gateway->countCalls('refund'));
@@ -181,12 +181,12 @@ class OriginalRefundReconciliationTest extends TestCase
             $this->expireLease($payment);
             $service->reconcileOriginalRefund($payment->id, 'failed', 'operator verified original attempt has no refund');
             Cache::lock('lock:refund:invoice:'.$invoice->id)->forceRelease();
-            $this->payments($newGateway)->refundOrderByAlipay($order);
+            $this->payments($newGateway)->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order);
 
             return ['refund_fee' => '25.00'];
         }]);
         $service = $this->payments($gateway);
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '待核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '待核对');
         $raw = $payment->fresh()->callback_raw;
         $this->assertSame('completed', data_get($raw, 'original_refund.state'));
         $this->assertNotSame($oldClaim, data_get($raw, 'original_refund.claim_id'));
@@ -205,7 +205,7 @@ class OriginalRefundReconciliationTest extends TestCase
             return ['refund_fee' => '25.00'];
         }]);
         $service = $this->payments($gateway);
-        $this->assertBusinessFailure(fn () => $service->refundOrderByAlipay($order), '待核对');
+        $this->assertBusinessFailure(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order), '待核对');
         $this->assertSame('unknown', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
         $this->assertSame(OrderStatus::PAID, (int) $order->fresh()->status);
         $this->assertSame(InvoiceStatus::PAID, (int) $invoice->fresh()->status);
@@ -244,7 +244,7 @@ class OriginalRefundReconciliationTest extends TestCase
         $gateway = $this->makeFakePaymentGateway();
         $service = $this->payments($gateway);
         $service->syncProjection($payment);
-        $this->assertTrue($service->refundOrderByAlipay($order)['already_refunded']);
+        $this->assertTrue($service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order)['already_refunded']);
         $this->assertSame(0, $gateway->countCalls('refund'));
     }
 
@@ -253,7 +253,7 @@ class OriginalRefundReconciliationTest extends TestCase
         [, $order] = $this->paidFixture();
         $gateway = $this->makeFakePaymentGateway();
         $service = $this->payments($gateway);
-        $this->assertBusinessFailure(fn () => DB::transaction(fn () => $service->refundOrderByAlipay($order)), '独立事务');
+        $this->assertBusinessFailure(fn () => DB::transaction(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order)), '独立事务');
         $this->assertSame(0, $gateway->countCalls('refund'));
     }
 

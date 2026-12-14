@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 interface MockChild {
   id: number;
   name: string;
@@ -57,11 +59,8 @@ function buildCategoryTree() {
 
 async function seedCategoryPage(page: Page, width: number, height: number) {
   await page.setViewportSize({ width, height });
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'categorypanel-e2e-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await mockAdminBrowserSession(page);
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

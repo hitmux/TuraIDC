@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 财务台账与产品收入报表的入口回归。
  *
@@ -130,14 +132,11 @@ const PRODUCT_INCOME = {
 };
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'finance-ledger-e2e-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 async function mockAdminApi(page: Page) {
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname;
     const ok = (data: unknown) =>

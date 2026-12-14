@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 // 上游商品：同一 L1「云服务器」下 2 个未对接 + 1 个已对接，另有一个 L2「美国」下的未对接商品，
 // 用来验证「L1 全选」会把嵌套 L2 的商品一起选上、并跳过已对接的。
 const REMOTE_PRODUCTS = [
@@ -76,12 +78,9 @@ interface MockOptions {
 async function mockAdminApi(page: Page, options: MockOptions = {}) {
   const { onSubmit, taskResult } = options;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'suppliers-batch-test-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown) =>

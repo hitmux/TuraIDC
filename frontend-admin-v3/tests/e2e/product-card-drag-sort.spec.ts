@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 // 卡片视图下的商品拖拽排序：表格视图早就有手柄，卡片视图此前完全缺失排序入口
 const PRODUCTS = [
   { id: 11, name: '香港轻量', status: 1, lifecycle_status: 'active', monthly_price: '9.90', stock: 10 },
@@ -29,12 +31,9 @@ interface MockOptions {
 async function mockAdminApi(page: Page, options: MockOptions = {}) {
   const { onSort } = options;
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'product-card-drag-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown) =>
@@ -76,12 +75,12 @@ test('卡片视图有拖拽手柄，拖动后按新顺序提交排序', async ({
   await expect(handles).toHaveCount(3);
 
   // 把第一张卡片拖到最后一张上；排序请求是拖完后再发的，必须等请求而不是立即断言
-  const sortRequest = page.waitForRequest(
-    (request) => request.url().endsWith('/products/sort-order') && request.method() === 'POST',
+  const sortResponse = page.waitForResponse(
+    (response) => response.url().endsWith('/products/sort-order') && response.request().method() === 'POST',
   );
   await handles.first().dragTo(cards.nth(2));
 
-  const body = (await sortRequest).postDataJSON() as { product_ids?: number[] };
+  const body = (await sortResponse).request().postDataJSON() as { product_ids?: number[] };
   expect(body.product_ids).toEqual([12, 13, 11]);
   expect(payloads).toHaveLength(1);
 });

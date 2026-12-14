@@ -135,10 +135,6 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      # UpstreamJwt intentionally rejects the all-zero placeholder key; use a fresh test key.
-      - name: Generate APP key for feature tests
-        run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\\n')" >> "$GITHUB_ENV"
-
       - name: Setup PHP
         uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
         with:
@@ -171,7 +167,7 @@ jobs:
         run: composer audit --locked --no-dev --format=table
 
       - name: Generate APP key
-        run: echo "APP_KEY=base64:$(openssl rand -base64 32)" >> $GITHUB_ENV
+        run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\n')" >> "$GITHUB_ENV"
 
       - name: Check native backup script syntax and unit tests
         run: |
@@ -338,7 +334,7 @@ jobs:
         total: [3]
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.0@sha256:62fb722c78b24245ddff1796a0fcee4a49cc5b87e0aaaf20c92d1da9e0a2497b
         env:
           MYSQL_DATABASE: finance
           MYSQL_ROOT_PASSWORD: root
@@ -350,7 +346,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b
         ports:
           - 6379:6379
         options: >-
@@ -379,20 +375,24 @@ jobs:
         uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
         with:
           php-version: '8.3'
-          extensions: pdo_mysql, mbstring, openssl, redis
+          extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
           coverage: none
           tools: composer:v2
 
       - name: Cache Composer dependencies
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: backend/vendor
-          key: composer-${{ runner.os }}-${{ hashFiles('backend/composer.lock') }}
+          path: ~/.cache/composer/files
+          key: composer-archives-${{ runner.os }}-${{ hashFiles('backend/composer.lock') }}
           restore-keys: |
-            composer-${{ runner.os }}-
+            composer-archives-${{ runner.os }}-
 
       - name: Install dependencies
-        run: composer install --no-interaction --prefer-dist --no-progress
+        run: composer install --no-interaction --prefer-dist --no-progress --no-scripts
+
+      # 真实随机密钥，覆盖 job env 中的全零占位值；否则 UpstreamJwt / 工单回调签名会按设计拒绝。
+      - name: Generate APP key for feature tests
+        run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\n')" >> "$GITHUB_ENV"
 
       - name: Prepare runtime directories and test database
         working-directory: .
@@ -400,13 +400,19 @@ jobs:
           mkdir -p backend/storage/app/public backend/storage/framework/cache/data \
                    backend/storage/framework/sessions backend/storage/framework/views \
                    backend/storage/logs backend/bootstrap/cache
-          chmod -R 777 backend/storage backend/bootstrap/cache
+          chmod -R u+rwX,g+rX,o-rwx backend/storage backend/bootstrap/cache
           mysql -h127.0.0.1 -P3306 -uroot -proot \
             -e "CREATE DATABASE IF NOT EXISTS idc_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
           mysql -h127.0.0.1 -P3306 -uroot -proot idc_test < backend/database/schema/mysql-schema.sql
 
       - name: Migrate test database
         run: php artisan migrate --force
+
+      - name: Migrate Bridge credential storage
+        run: php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php
+
+      - name: Discover Laravel packages
+        run: php artisan package:discover --ansi
 
       - name: Run feature tests (shard)
         env:

@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 本轮补齐「列表 / 卡片」切换的页面回归。
  *
@@ -18,14 +20,11 @@ import { expect, test } from '@playwright/test';
  */
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'view-mode-extra-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 async function mockAdminApi(page: Page) {
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const pathname = new URL(route.request().url()).pathname;
     const reply = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

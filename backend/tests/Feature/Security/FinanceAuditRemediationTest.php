@@ -888,6 +888,11 @@ class FinanceAuditRemediationTest extends TestCase
                 );
             }
 
+            public function supportsRefund(): bool
+            {
+                return true;
+            }
+
             public function verifyNotify(array $payload): bool
             {
                 return true;

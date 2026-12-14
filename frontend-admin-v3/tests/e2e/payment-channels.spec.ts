@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 支付渠道多实例界面回归。
  *
@@ -69,10 +71,7 @@ const CHANNELS = {
 };
 
 async function seedAdminSession(page: Page) {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'channel-e2e-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 }
 
 interface MockHandle {
@@ -82,7 +81,7 @@ interface MockHandle {
 async function mockAdminApi(page: Page): Promise<MockHandle> {
   let saved: Record<string, unknown> | null = null;
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const pathname = new URL(route.request().url()).pathname;
     const method = route.request().method();
     const ok = (data: unknown) =>
