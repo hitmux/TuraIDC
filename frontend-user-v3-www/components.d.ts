@@ -11,11 +11,6 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
-    AiGuideConfirmCard: typeof import('./src/components/ai/AiGuideConfirmCard.vue')['default']
-    AiGuideLauncher: typeof import('./src/components/ai/AiGuideLauncher.vue')['default']
-    AiGuideMessages: typeof import('./src/components/ai/AiGuideMessages.vue')['default']
-    AiGuidePanel: typeof import('./src/components/ai/AiGuidePanel.vue')['default']
-    AiRobotAvatar: typeof import('./src/components/ai/AiRobotAvatar.vue')['default']
     CookieConsentBanner: typeof import('./src/components/common/CookieConsentBanner.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElButton: typeof import('element-plus/es')['ElButton']
