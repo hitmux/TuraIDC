@@ -678,7 +678,6 @@ The following plugins are placed directly under `backend/plugins/{能力域}/` a
 | Upstream provisioning/control | `backend/plugins/servers/kanghostx`               | KangLe virtual host plugin                                                                                 |
 | Upstream provisioning/control | `backend/plugins/servers/rainyun_rcs`             | Rainyun RCS and add-on resource billing                                                                    |
 | Upstream provisioning/control | `backend/plugins/servers/demo_servers`            | Simulated upstream plugin                                                                                  |
-| Feature extension             | `backend/plugins/addons/ai_assistant`             | In-site AI assistant: chat, tool calls, shopping guide and admin governance                                |
 | Feature extension             | `backend/plugins/addons/auto_refund`              | Self-service refunds: console applications, upstream AutoRefund integration, ledger settlement and voiding |
 | Feature extension             | `backend/plugins/addons/demo_style`               | Addon, scheduled task, and hook example plugin                                                             |
 | Feature extension             | `backend/plugins/addons/zjmf_bridge`              | ZJMF Bridge compatibility interface plugin                                                                 |
@@ -696,8 +695,6 @@ Every demo package contains:
 - [Plugin package specification (standalone repository distribution and plugin marketplace)](package-spec.md)
 - [Self-service refund plugin (console applications and upstream AutoRefund integration)](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/addons/auto_refund/README.md)
 - [Alipay face-to-face payment plugin demo](demo-ali-pay.md)
-- [AI assistant plugin (chat, tool calls, shopping guide and governance)](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/addons/ai_assistant/README.md)
-- [AI assistant plugin release mirror](https://github.com/25Cloud/turaidc-plugin-ai-assistant): a read-only mirror of the built-in plugin (tags align with the manifest `info.version`) so other sites can install it via `plugin:market:install` or a local zip. **The main repository is still the single source of truth** — do not open PRs against the mirror; see its `MIRROR.md` for the sync procedure.
 - [KangLe virtual host plugin](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/servers/kanghostx/README.md)
 - [TuraIDC open API upstream driver plugin](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/servers/tura_open_api/README.md)
 
@@ -738,7 +735,7 @@ scans every `*Test.php` under `plugins`:
 
 ```bash
 cd backend
-php vendor/bin/phpunit plugins/addons/ai_assistant/tests
+php vendor/bin/phpunit plugins/addons/auto_refund/tests
 ```
 
 Admin-side pages involved:
