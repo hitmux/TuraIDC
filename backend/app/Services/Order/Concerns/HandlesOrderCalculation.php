@@ -976,7 +976,7 @@ trait HandlesOrderCalculation
      * 找不到时退回起点最低的档位（按阶梯价继续往上算）。
      *
      * 例：系统盘 120G 免费、131~1024 每 G 0.8 元时，121~130 取 131 那一档，
-     * 计 1 个台阶（0.8 元），与 131 的价格连续且单调。
+     * 按下一档起售量 131 计价（104.8 元），与 131 的价格连续且单调。
      *
      * @param  array<int, array{min:int, price:float}>  $pricedTiers
      * @return array{min:int, price:float}|null

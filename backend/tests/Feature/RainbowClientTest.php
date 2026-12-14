@@ -13,6 +13,7 @@ use App\Services\Integrations\Plugins\PluginDomain;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginInstaller;
 use App\Services\Integrations\Plugins\PluginScanner;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -27,6 +28,8 @@ use Tests\TestCase;
  */
 class RainbowClientTest extends TestCase
 {
+    use DatabaseTransactions;
+
     /**
      * 走的接口而不是插件类：插件命名空间不在 composer autoload 里，
      * 静态分析期不可见，写具体类会被判为 unloadable type。
@@ -54,10 +57,6 @@ class RainbowClientTest extends TestCase
 
     protected function tearDown(): void
     {
-        IntegrationPluginConfig::query()
-            ->whereHas('plugin', fn ($q) => $q->where('slug', 'rainbow'))
-            ->delete();
-        IntegrationPlugin::query()->where('slug', 'rainbow')->delete();
         Cache::flush();
 
         parent::tearDown();
@@ -219,29 +218,26 @@ class RainbowClientTest extends TestCase
      */
     private function seedPluginConfig(): void
     {
-        IntegrationPluginConfig::query()
-            ->whereHas('plugin', fn ($q) => $q->where('slug', 'rainbow'))
-            ->delete();
-        IntegrationPlugin::query()->where('slug', 'rainbow')->delete();
-
         $plugin = app(PluginInstaller::class)
             ->install(PluginDomain::SOCIAL, 'rainbow');
 
         // install() 默认是未启用，这里直接置为启用，省掉一次额外事务。
         $plugin->forceFill(['status' => IntegrationPlugin::STATUS_ENABLED])->save();
 
-        IntegrationPluginConfig::query()->create([
-            'plugin_id' => (int) $plugin->id,
-            'config_json' => [
-                'enabled' => true,
-                'api_base' => 'https://ju.zixiyun.cn',
-                'appid' => 'test-appid',
-                'appkey' => 'test-appkey',
-                'channels' => ['qq', 'wx'],
-                'auto_register' => false,
-            ],
-            'secret_json' => '',
-        ]);
+        IntegrationPluginConfig::query()->updateOrCreate(
+            ['plugin_id' => (int) $plugin->id],
+            [
+                'config_json' => [
+                    'enabled' => true,
+                    'api_base' => 'https://ju.zixiyun.cn',
+                    'appid' => 'test-appid',
+                    'appkey' => 'test-appkey',
+                    'channels' => ['qq', 'wx'],
+                    'auto_register' => false,
+                ],
+                'secret_json' => '',
+            ]
+        );
 
         Cache::flush();
     }
