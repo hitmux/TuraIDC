@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Exceptions\BusinessException;
 use App\Services\Integrations\Plugins\IntegrationPluginService;
 use App\Services\Integrations\Plugins\PluginMarketService;
+use App\Services\Integrations\Plugins\SlhDsaSha2128f;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -18,6 +19,9 @@ use Tests\TestCase;
  */
 class PluginMarketSupplyChainTest extends TestCase
 {
+    /** @var array{public_key: string, secret_key: string}|null */
+    private static ?array $fixtureKeyPair = null;
+
     private string $tmp = '';
 
     protected function setUp(): void
@@ -58,7 +62,7 @@ class PluginMarketSupplyChainTest extends TestCase
         $this->assertContains('25cloud/turaidc-plugin-ai-assistant', $config['market']['trusted_repositories']);
         $this->assertContains('hitmux/turaidc-plugin-ai-assistant', $config['market']['trusted_repositories']);
         $this->assertNotEmpty($config['market']['trusted_signing_keys']);
-        $this->assertStringStartsWith('hitmux-2026-11=', (string) $config['market']['trusted_signing_keys'][0]);
+        $this->assertStringStartsWith('hitmux-2026-12-slhdsa=', (string) $config['market']['trusted_signing_keys'][0]);
     }
 
     public function test_default_index_contract_verifies_published_signature_and_entry_metadata(): void
@@ -66,39 +70,13 @@ class PluginMarketSupplyChainTest extends TestCase
         $defaultConfig = require base_path('config/plugins.php');
         config(['plugins' => $defaultConfig]);
 
-        $publishedIndex = [
-            'schema' => 1,
-            'schema_version' => 2,
-            'updated_at' => '2026-11-28T19:45:00+08:00',
-            'plugins' => [
-                [
-                    'key' => 'ai_assistant',
-                    'name' => 'AI 助手',
-                    'domain' => 'addons',
-                    'slug' => 'ai_assistant',
-                    'repo' => 'hitmux/turaidc-plugin-ai-assistant',
-                    'tag' => 'v1.1.0',
-                    'sha' => '9708b296bb47c3e701132011f50b7439b9b9204e',
-                    'version' => '1.1.0',
-                    'min_platform_version' => '1.0.0',
-                    'manifest_version' => 2,
-                    'summary' => '站内 AI 助手：导购、对话、工具调用与权限分级',
-                    'description' => '站内 AI 助手：导购、对话、工具调用与权限分级',
-                    'developer' => '25Cloud',
-                    'released_at' => '2026-10-29T00:00:00+08:00',
-                    'homepage' => 'https://github.com/hitmux/turaidc-plugin-ai-assistant',
-                    'license' => 'AGPL-3.0-or-later',
-                    'capabilities' => [
-                        'ai.chat',
-                        'ai.tools',
-                    ],
-                    'official' => true,
-                    'sha256' => '55db8890666f2ad8bf3a20b95dbd9d160a051ca001790c052394d8e3bb5b3973',
-                ],
-            ],
-            'signature_key_id' => 'hitmux-2026-11',
-            'signature' => '5MzvGjj/wvc/d3O6nP4lInrZ+8hCNP/xmaXZIYz4x01KcI4b8aBIbNZ83QToHoZ1PaqBtFvVdIB32ytnUJ7uAg==',
-        ];
+        $fixturePath = base_path('tests/Fixtures/plugin-market-published-index.json');
+        $this->assertFileExists($fixturePath);
+
+        /** @var array<string, mixed> $publishedIndex */
+        $publishedIndex = json_decode((string) file_get_contents($fixturePath), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(SlhDsaSha2128f::ALGORITHM, $publishedIndex['signature_algorithm'] ?? null);
+        $this->assertSame('hitmux-2026-12-slhdsa', $publishedIndex['signature_key_id'] ?? null);
 
         Http::preventStrayRequests();
         Http::fake([
@@ -233,6 +211,116 @@ class PluginMarketSupplyChainTest extends TestCase
         app(PluginMarketService::class)->fetchIndex();
     }
 
+    public function test_legacy_ed25519_and_lattice_algorithms_are_rejected(): void
+    {
+        $basePayload = $this->signedIndex();
+        $unsupportedAlgorithms = [null, '', 'Ed25519', 'ML-DSA-65', 'Falcon-512', ' SLH-DSA-SHA2-128f '];
+        $sequence = Http::fakeSequence();
+        foreach ($unsupportedAlgorithms as $unsupported) {
+            $payload = $basePayload;
+            if ($unsupported === null) {
+                unset($payload['signature_algorithm']);
+            } else {
+                $payload['signature_algorithm'] = $unsupported;
+            }
+            $sequence->push($payload);
+        }
+
+        foreach ($unsupportedAlgorithms as $unsupported) {
+            Cache::flush();
+
+            try {
+                app(PluginMarketService::class)->fetchIndex(true);
+                $this->fail('不受支持的签名算法应当被拒绝：'.var_export($unsupported, true));
+            } catch (BusinessException $exception) {
+                $this->assertStringContainsString('仅允许 SLH-DSA-SHA2-128f', $exception->getMessage());
+            }
+        }
+
+        Http::assertSentCount(count($unsupportedAlgorithms));
+    }
+
+    public function test_signature_algorithm_must_be_cryptographically_bound_by_signature(): void
+    {
+        self::$fixtureKeyPair ??= SlhDsaSha2128f::generateKeyPair(str_repeat("\x42", 48));
+        config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(self::$fixtureKeyPair['public_key'])]]);
+
+        // 对不含 signature_algorithm 的载荷签名后再补填算法名，必须验签失败（防止跨算法重放）。
+        $unsignedMetaPayload = [
+            'schema' => 1,
+            'updated_at' => '2026-11-24T00:00:00Z',
+            'plugins' => [[
+                'slug' => 'safe_plugin', 'domain' => 'addons',
+                'repo' => '25Cloud/example-plugin', 'sha' => str_repeat('a', 40),
+                'sha256' => str_repeat('a', 64),
+            ]],
+        ];
+        $message = json_encode($unsignedMetaPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $unsignedMetaPayload['signature_algorithm'] = SlhDsaSha2128f::ALGORITHM;
+        $unsignedMetaPayload['signature_key_id'] = 'fixture';
+        $unsignedMetaPayload['signature'] = base64_encode(SlhDsaSha2128f::sign($message, self::$fixtureKeyPair['secret_key']));
+
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($unsignedMetaPayload)]);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('签名校验失败');
+        app(PluginMarketService::class)->fetchIndex(true);
+    }
+
+    public function test_non_string_signature_metadata_fails_closed_without_type_error(): void
+    {
+        $basePayload = $this->signedIndex();
+        $cases = [
+            ['field' => 'signature', 'value' => ['array-not-allowed'], 'expected' => '签名格式非法'],
+            ['field' => 'signature_algorithm', 'value' => ['SLH-DSA-SHA2-128f'], 'expected' => '仅允许 SLH-DSA-SHA2-128f'],
+            ['field' => 'signature_key_id', 'value' => ['fixture'], 'expected' => '缺少受信发布者签名'],
+            ['field' => 'signature', 'value' => str_repeat('A', 40000), 'expected' => '签名格式非法'],
+        ];
+
+        $sequence = Http::fakeSequence();
+        foreach ($cases as $case) {
+            $payload = $basePayload;
+            $payload[$case['field']] = $case['value'];
+            $sequence->push($payload);
+        }
+
+        foreach ($cases as $case) {
+            Cache::flush();
+
+            try {
+                app(PluginMarketService::class)->fetchIndex(true);
+                $this->fail('非法的签名元数据应抛出 BusinessException：'.$case['field']);
+            } catch (BusinessException $exception) {
+                $this->assertStringContainsString($case['expected'], $exception->getMessage());
+            }
+        }
+
+        Http::assertSentCount(count($cases));
+    }
+
+    public function test_comma_separated_string_trusted_signing_keys_config_is_supported(): void
+    {
+        $payload = $this->signedIndex();
+        $secondKey = base64_encode(str_repeat("\x99", SlhDsaSha2128f::PUBLIC_KEY_BYTES));
+        config([
+            'plugins.market.trusted_signing_keys' => 'other='.$secondKey.',fixture='.base64_encode(self::$fixtureKeyPair['public_key']),
+        ]);
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+
+        $this->assertSame('safe_plugin', app(PluginMarketService::class)->fetchIndex(true)['plugins'][0]['slug']);
+    }
+
+    public function test_short_64_byte_signature_is_rejected_as_malformed(): void
+    {
+        $payload = $this->signedIndex();
+        $payload['signature'] = base64_encode(str_repeat("\x01", 64));
+        Http::fake(['https://raw.githubusercontent.com/*' => Http::response($payload)]);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('签名格式非法');
+        app(PluginMarketService::class)->fetchIndex();
+    }
+
     public function test_cached_index_is_rejected_immediately_after_trust_root_revocation(): void
     {
         $payload = $this->signedIndex();
@@ -250,11 +338,15 @@ class PluginMarketSupplyChainTest extends TestCase
         }
     }
 
-    public function test_old_unsigned_cache_is_not_used_after_upgrade(): void
+    public function test_old_unsigned_and_ed25519_caches_are_not_used_after_upgrade(): void
     {
         Cache::put('plugin_market_index_v1', [
             'schema' => 1, 'updated_at' => '',
             'plugins' => [['slug' => 'unsigned_fixture', 'domain' => 'addons']],
+        ], 300);
+        Cache::put('plugin_market_signed_index_v2', [
+            'schema' => 1, 'updated_at' => '',
+            'plugins' => [['slug' => 'legacy_ed25519_fixture', 'domain' => 'addons']],
         ], 300);
         Http::fake(['https://raw.githubusercontent.com/*' => Http::response($this->signedIndex())]);
 
@@ -339,8 +431,8 @@ class PluginMarketSupplyChainTest extends TestCase
     /** @return array<string, mixed> */
     private function signedIndex(?string $digest = null): array
     {
-        $keyPair = sodium_crypto_sign_keypair();
-        config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(sodium_crypto_sign_publickey($keyPair))]]);
+        self::$fixtureKeyPair ??= SlhDsaSha2128f::generateKeyPair(str_repeat("\x42", 48));
+        config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(self::$fixtureKeyPair['public_key'])]]);
         $payload = [
             'schema' => 1,
             'updated_at' => '2026-11-24T00:00:00Z',
@@ -349,10 +441,11 @@ class PluginMarketSupplyChainTest extends TestCase
                 'repo' => '25Cloud/example-plugin', 'sha' => str_repeat('a', 40),
                 'sha256' => $digest ?? str_repeat('a', 64),
             ]],
+            'signature_algorithm' => SlhDsaSha2128f::ALGORITHM,
         ];
         $message = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $payload['signature_key_id'] = 'fixture';
-        $payload['signature'] = base64_encode(sodium_crypto_sign_detached($message, sodium_crypto_sign_secretkey($keyPair)));
+        $payload['signature'] = base64_encode(SlhDsaSha2128f::sign($message, self::$fixtureKeyPair['secret_key']));
 
         return $payload;
     }

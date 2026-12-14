@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Exceptions\BusinessException;
 use App\Services\Integrations\Plugins\PluginMarketService;
+use App\Services\Integrations\Plugins\SlhDsaSha2128f;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -26,6 +27,9 @@ use Tests\TestCase;
  */
 class PluginMarketMonorepoEntryTest extends TestCase
 {
+    /** @var array{public_key: string, secret_key: string}|null */
+    private static ?array $fixtureKeyPair = null;
+
     private string $tmp = '';
 
     protected function setUp(): void
@@ -189,17 +193,18 @@ class PluginMarketMonorepoEntryTest extends TestCase
      */
     private function fakeIndex(array $plugins): void
     {
-        $keys = sodium_crypto_sign_keypair();
+        self::$fixtureKeyPair ??= SlhDsaSha2128f::generateKeyPair(str_repeat("\x53", 48));
         $payload = [
             'schema' => 1,
             'schema_version' => 2,
             'updated_at' => '2026-10-29T00:00:00+08:00',
             'plugins' => $plugins,
+            'signature_algorithm' => SlhDsaSha2128f::ALGORITHM,
         ];
         $message = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        $payload['signature'] = base64_encode(sodium_crypto_sign_detached($message, sodium_crypto_sign_secretkey($keys)));
+        $payload['signature'] = base64_encode(SlhDsaSha2128f::sign($message, self::$fixtureKeyPair['secret_key']));
         $payload['signature_key_id'] = 'fixture';
-        config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(sodium_crypto_sign_publickey($keys))]]);
+        config(['plugins.market.trusted_signing_keys' => ['fixture='.base64_encode(self::$fixtureKeyPair['public_key'])]]);
         Http::fake(['*' => Http::response($payload)]);
     }
 
