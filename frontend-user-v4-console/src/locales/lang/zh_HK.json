@@ -1321,7 +1321,10 @@
       "metricExpiring": "即將到期",
       "renewNow": "立即續費",
       "invoiceDetail": "賬單詳情",
-      "suspendReasonExpired": "服務已到期"
+      "suspendReasonExpired": "服務已到期",
+      "moreIpsHint": "查看全部 {count} 個 IP",
+      "ipPrimaryTag": "主 IP",
+      "close": "關閉"
     },
     "ticketDetail": {
       "adminRole": "管理員",
@@ -1457,6 +1460,14 @@
     }
   },
   "clientAuth": {
+    "social": {
+      "title": "第三方帳號登入",
+      "divider": "或使用第三方帳號登入",
+      "loginWith": "使用 {provider} 登入",
+      "startFailed": "無法發起第三方登入，請稍後重試",
+      "callbackFailed": "第三方登入失敗，請重試",
+      "notBound": "該第三方帳號尚未綁定本站帳號，請先用密碼登入後在個人中心綁定"
+    },
     "register": {
       "agreePrefix": "我已閱讀並同意",
       "termsName": "《服務條款》",
@@ -1624,7 +1635,8 @@
       "noRenewCycle": "未獲取到可續費週期",
       "originalPrice": "原價",
       "title": "實例續費",
-      "totalDue": "本次應付"
+      "totalDue": "本次應付",
+      "customerDiscount": "客戶折扣"
     },
     "security": {
       "addRule": "新增規則",

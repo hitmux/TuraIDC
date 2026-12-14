@@ -28,7 +28,6 @@ declare module 'vue' {
     ElPagination: typeof import('element-plus/es')['ElPagination']
     ElPopover: typeof import('element-plus/es')['ElPopover']
     ElSelect: typeof import('element-plus/es')['ElSelect']
-    ElSkeleton: typeof import('element-plus/es')['ElSkeleton']
     ElTooltip: typeof import('element-plus/es')['ElTooltip']
     MobileOptionPicker: typeof import('./src/components/MobileOptionPicker.vue')['default']
     MobileOsPicker: typeof import('./src/components/MobileOsPicker.vue')['default']

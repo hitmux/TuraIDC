@@ -1,5 +1,10 @@
 <template>
   <div class="notifications-page">
+    <!-- 页内 tab 条：侧栏「站点 → 通知与接口」只留一个入口（邮件模板），3 个面板在页内切换。 -->
+    <t-tabs :value="activeTab" class="notifications-tabs" @change="handleTabChange">
+      <t-tab-panel v-for="tab in NOTIFICATION_TABS" :key="tab" :value="tab" :label="tabLabel(tab)" />
+    </t-tabs>
+
     <template v-if="isTemplateTab">
       <t-card :bordered="false" :loading="templatesLoading">
         <div class="template-toolbar">
@@ -14,7 +19,11 @@
           </t-radio-group>
         </div>
 
-        <div v-if="!isMobile" class="table-scroll">
+        <div v-if="!isMobile" class="admin-list-toolbar">
+          <admin-view-mode-switch inline :mode="viewMode" @change="setViewMode" />
+        </div>
+
+        <div v-if="!isMobile && !isCardView" class="table-scroll">
           <t-table
             row-key="code"
             :data="filteredTemplates"
@@ -78,25 +87,30 @@
           </t-table>
         </div>
 
-        <div v-else class="mobile-list">
+        <div
+          v-if="isMobile || isCardView"
+          class="mobile-list"
+          :style="isCardView && !isMobile ? ADMIN_CARD_GRID_STYLE : undefined"
+        >
           <!-- 手机端默认折叠为紧凑行：只有标题、启用状态与展开按钮，
-               避免 24 张卡片竖排出近 8000px 无法翻找；展开后才渲染明细与操作。 -->
+               避免 24 张卡片竖排出近 8000px 无法翻找；展开后才渲染明细与操作。
+               桌面卡片视图没有折叠这回事：卡片必须一眼信息完整，直接按展开态渲染。 -->
           <article
             v-for="row in filteredTemplates"
             :key="row.code"
             class="template-mobile-card"
-            :class="{ 'is-expanded': isMobileCardExpanded(row) }"
+            :class="{ 'is-expanded': desktopCardView || isMobileCardExpanded(row) }"
           >
             <div class="template-mobile-card__head">
               <strong>{{ row.name }}</strong>
               <t-tag :theme="row.is_enabled ? 'success' : 'default'" variant="light" size="small">
                 {{ row.is_enabled ? $t('notifications.enabled') : $t('notifications.disabled') }}
               </t-tag>
-              <t-button size="small" variant="text" @click="toggleMobileCard(row)">
+              <t-button v-if="!desktopCardView" size="small" variant="text" @click="toggleMobileCard(row)">
                 {{ isMobileCardExpanded(row) ? $t('notifications.collapseDetails') : $t('notifications.viewDetails') }}
               </t-button>
             </div>
-            <template v-if="isMobileCardExpanded(row)">
+            <template v-if="desktopCardView || isMobileCardExpanded(row)">
               <div class="template-mobile-card__meta">
                 <t-tag variant="light" size="small">{{ row.code }}</t-tag>
               </div>
@@ -239,7 +253,12 @@
           <t-card :bordered="false" :loading="apiCatalogLoading">
             <template #title>{{ $t('notifications.apiDetail') }}</template>
             <template #subtitle>Showing {{ filteredApiItems.length }} / {{ apiItems.length }}</template>
-            <div class="table-scroll">
+
+            <div v-if="!isMobile" class="admin-list-toolbar">
+              <admin-view-mode-switch inline :mode="viewMode" @change="setViewMode" />
+            </div>
+
+            <div v-if="!isMobile && !isCardView" class="table-scroll">
               <t-table row-key="id" :data="filteredApiItems" :columns="apiColumns" hover table-layout="fixed">
                 <template #category="{ row }">
                   <div class="stack-cell">
@@ -281,6 +300,53 @@
                   }}</t-button>
                 </template>
               </t-table>
+            </div>
+
+            <!-- 桌面卡片视图 / 移动端：本 tab 原本没有移动端卡片，按表格的关键列新建 -->
+            <div v-if="isMobile || isCardView" class="api-card-list">
+              <t-empty v-if="!filteredApiItems.length" :description="$t('shared.state.empty')" />
+              <div v-else class="api-card-grid" :style="isCardView && !isMobile ? ADMIN_CARD_GRID_STYLE : undefined">
+                <article v-for="row in filteredApiItems" :key="row.id" class="api-card">
+                  <div class="api-card__head">
+                    <div class="api-card__title">
+                      <strong>{{ row.callPath }}</strong>
+                      <span>{{ row.backendPath }}</span>
+                    </div>
+                    <t-tag :theme="methodTheme(row.method)" variant="light">{{ row.method }}</t-tag>
+                  </div>
+
+                  <dl class="api-card__meta">
+                    <div>
+                      <dt>{{ $t('pages.notification.apiCategory') }}</dt>
+                      <dd>{{ row.scopeLabel }} / {{ row.moduleLabel }}</dd>
+                    </div>
+                    <div>
+                      <dt>{{ $t('pages.notification.apiAccess') }}</dt>
+                      <dd>{{ row.accessLabel }}{{ row.permission ? ` · ${row.permission}` : '' }}</dd>
+                    </div>
+                    <div>
+                      <dt>{{ $t('pages.notification.apiSource') }}</dt>
+                      <dd>
+                        {{
+                          row.sourceAppLabels.length
+                            ? row.sourceAppLabels.join(' / ')
+                            : $t('notifications.api.noFrontendCall')
+                        }}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{{ $t('pages.notification.apiHandler') }}</dt>
+                      <dd>{{ row.handler }}</dd>
+                    </div>
+                  </dl>
+
+                  <div class="api-card__actions">
+                    <t-button size="small" variant="outline" @click="copyApiPath(row.backendPath)">
+                      {{ $t('notifications.api.actionCopy') }}
+                    </t-button>
+                  </div>
+                </article>
+              </div>
             </div>
           </t-card>
         </div>
@@ -363,6 +429,8 @@ import { useRoute, useRouter } from 'vue-router';
 
 import type { NotificationTemplateItem, NotificationTemplateTestSendResponse, SettingItem } from '@/api/admin';
 import { adminApi } from '@/api/admin';
+import AdminViewModeSwitch from '@/components/admin-view-mode-switch/index.vue';
+import { ADMIN_CARD_GRID_STYLE, useAdminViewMode } from '@/composables/useAdminViewMode';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { t } from '@/locales';
 import { errorMessage } from '@/utils/userMessage';
@@ -411,6 +479,14 @@ interface ApiCatalogMeta {
 
 const route = useRoute();
 const router = useRouter();
+/** tab 条顺序 = 侧栏「通知与接口」原有的 3 个入口。 */
+const NOTIFICATION_TABS: NotificationTab[] = ['email-templates', 'sms-templates', 'api-directory'];
+/** tab 标签文案进语言包：邮件 / 短信模板复用既有标题键，API 目录新加一个。 */
+const TAB_LABEL_KEY: Record<NotificationTab, string> = {
+  'email-templates': 'notifications.templateEmail',
+  'sms-templates': 'notifications.templateSms',
+  'api-directory': 'notifications.tabApiDirectory',
+};
 const templateAudience = ref<TemplateAudience>(normalizeTemplateAudience(route.query.tab) || 'user');
 const activeTab = ref<NotificationTab>(resolveRouteTab());
 const templatesLoading = ref(false);
@@ -468,6 +544,10 @@ async function loadApiCatalog() {
 }
 
 const isMobile = useMediaQuery('(max-width: 768px)');
+// 两个带表格的 tab（模板、API 目录）各放一处开关，共享同一个页面 key 的状态
+const { mode: viewMode, isCard: isCardView, setMode: setViewMode } = useAdminViewMode('admin-notifications', 'list');
+/** 桌面卡片视图：模板卡片不折叠，直接按展开态渲染，避免桌面网格里只剩一行标题 */
+const desktopCardView = computed(() => isCardView.value && !isMobile.value);
 const isTemplateTab = computed(() => activeTab.value === 'email-templates' || activeTab.value === 'sms-templates');
 const templateChannel = computed<TemplateChannel>(() => (activeTab.value === 'sms-templates' ? 'sms' : 'email'));
 const templateTitle = computed(() =>
@@ -601,14 +681,43 @@ const apiColumns: PrimaryTableCol<TableRowData>[] = [
 function normalizeTab(value: unknown): NotificationTab {
   const tab = Array.isArray(value) ? value[0] : value;
   if (tab === 'admin' || tab === 'user') return 'email-templates';
-  if (tab === 'api-directory' || tab === 'sms-templates') return tab;
+  if (tab === 'api-directory' || tab === 'sms-templates' || tab === 'email-templates') return tab;
   return 'email-templates';
 }
 
+/** 严格解析面板值：不是已知面板就返回 null，交给下一级回落。 */
+function parsePanel(value: unknown): NotificationTab | null {
+  const panel = Array.isArray(value) ? value[0] : value;
+  return NOTIFICATION_TABS.includes(panel as NotificationTab) ? (panel as NotificationTab) : null;
+}
+
+/**
+ * 当前面板：`?panel=` 优先。
+ *
+ * 本页的 `?tab=` 早已被模板受众占用（user / admin，模板详情页返回列表时会带上），
+ * 所以面板另用一个 query 键，两者互不覆盖；`?tab=api-directory` 这类老链接仍然认
+ * （老版本用 tab 切面板），只是不再由它写新值。
+ */
 function resolveRouteTab(): NotificationTab {
-  const tab = Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab;
-  if (tab === 'api-directory' || tab === 'sms-templates' || tab === 'admin' || tab === 'user') return normalizeTab(tab);
-  return normalizeTab(route.meta.notificationTab);
+  return parsePanel(route.query.panel) || parsePanel(route.query.tab) || normalizeTab(route.meta.notificationTab);
+}
+
+function tabLabel(tab: NotificationTab) {
+  return t(TAB_LABEL_KEY[tab]);
+}
+
+/**
+ * 切面板：只写 `?panel=`，path 不动。
+ *
+ * 侧栏「通知与接口」只指向 /admin/notifications，保持 path 不变这一项才一直是高亮态；
+ * 受众（?tab=user/admin）与其它 query 一并保留，分享与回退行为不变。
+ * 数据重载交给下面的 route watcher。
+ */
+function handleTabChange(value: unknown) {
+  const next = parsePanel(value);
+  if (!next || next === activeTab.value) return;
+
+  void router.replace({ query: { ...route.query, panel: next } });
 }
 
 function normalizeTemplateAudience(value: unknown): TemplateAudience | null {
@@ -846,7 +955,7 @@ watch(
 );
 
 watch(
-  () => [route.path, route.query.tab, route.meta.notificationTab],
+  () => [route.path, route.query.tab, route.query.panel, route.meta.notificationTab],
   () => {
     const audience = normalizeTemplateAudience(route.query.tab);
     if (audience) templateAudience.value = audience;

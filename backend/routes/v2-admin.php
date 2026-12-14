@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Admin\V2\AdminOrderController;
 use App\Http\Controllers\Admin\V2\AgentGroupController;
 use App\Http\Controllers\Admin\V2\AgentGroupDiscountController;
 use App\Http\Controllers\Admin\V2\ApiAccessController;
@@ -10,6 +11,8 @@ use App\Http\Controllers\Admin\V2\CouponCampaignController;
 use App\Http\Controllers\Admin\V2\CouponController;
 use App\Http\Controllers\Admin\V2\CouponProductGroupController;
 use App\Http\Controllers\Admin\V2\CpuModelCatalogController;
+use App\Http\Controllers\Admin\V2\CustomerGroupController;
+use App\Http\Controllers\Admin\V2\CustomerGroupDiscountController;
 use App\Http\Controllers\Admin\V2\DashboardController;
 use App\Http\Controllers\Admin\V2\DatabaseStatusController;
 use App\Http\Controllers\Admin\V2\FinanceLedgerController;
@@ -23,6 +26,8 @@ use App\Http\Controllers\Admin\V2\MediaFileController;
 use App\Http\Controllers\Admin\V2\MemberLevelController;
 use App\Http\Controllers\Admin\V2\OpenApiAdminController;
 use App\Http\Controllers\Admin\V2\OrderController;
+use App\Http\Controllers\Admin\V2\PaymentChannelController;
+use App\Http\Controllers\Admin\V2\PaymentReconciliationController;
 use App\Http\Controllers\Admin\V2\ProductController;
 use App\Http\Controllers\Admin\V2\ProductDescriptionController;
 use App\Http\Controllers\Admin\V2\ProductDescriptionSyncController;
@@ -75,6 +80,12 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::get('/orders/{order}', [OrderController::class, 'show']);
     });
 
+    // 代客下单：报价与建单都要 order.manage，且带独立节流（报价会打上游库存接口）
+    Route::middleware(['permission:'.AdminPermissions::ORDER_MANAGE])->group(function (): void {
+        Route::post('/orders/quote', [AdminOrderController::class, 'quote'])->middleware('throttle:30,1,admin-order-quote');
+        Route::post('/orders', [AdminOrderController::class, 'store'])->middleware('throttle:10,1,admin-order-store');
+    });
+
     Route::middleware(['permission:'.AdminPermissions::INVOICE_LIST])->group(function (): void {
         Route::get('/invoices', [InvoiceController::class, 'index']);
         Route::get('/finance/ledger', [FinanceLedgerController::class, 'index']);
@@ -82,6 +93,11 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::get('/finance/recharges', [FinanceMenuController::class, 'recharges']);
         Route::get('/finance/renewal-orders', [FinanceMenuController::class, 'renewalOrders']);
         Route::get('/finance/upgrade-orders', [FinanceMenuController::class, 'upgradeOrders']);
+
+        // 渠道对账：读权限挂 invoice.list，导入与标记已处理挂 invoice.manage
+        Route::get('/finance/reconciliation-options', [PaymentReconciliationController::class, 'options']);
+        Route::get('/finance/reconciliations', [PaymentReconciliationController::class, 'index']);
+        Route::get('/finance/reconciliations/{id}', [PaymentReconciliationController::class, 'show'])->whereNumber('id');
     });
 
     Route::middleware(['permission:'.AdminPermissions::INVOICE_DETAIL])->group(function (): void {
@@ -94,11 +110,22 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::middleware(['permission:'.AdminPermissions::INVOICE_MANAGE])->group(function (): void {
         Route::post('/invoices/{invoice}/cancellations', [InvoiceController::class, 'cancel']);
         Route::post('/users/{user}/invoices/{invoice}/refunds', [UserController::class, 'refundInvoice']);
+
+        // 导入结算单会写对账批次；标记已处理等于确认差异结论，都要 manage
+        Route::post('/finance/reconciliations', [PaymentReconciliationController::class, 'import'])
+            ->middleware('throttle:10,1,admin-payment-reconcile-import');
+        Route::post('/finance/reconciliation-items/{id}/resolve', [PaymentReconciliationController::class, 'resolve'])
+            ->whereNumber('id');
     });
 
     Route::middleware(['permission:'.AdminPermissions::FINANCE_REPORT])->group(function (): void {
         Route::get('/finance/new-customer-daily-summary', [FinanceMenuController::class, 'newCustomerDailySummary']);
         Route::get('/finance/product-income-summary', [FinanceMenuController::class, 'productIncomeSummary']);
+        Route::get('/finance/annual-revenue-summary', [FinanceMenuController::class, 'annualRevenueSummary']);
+        Route::get('/finance/revenue-ranking', [FinanceMenuController::class, 'revenueRanking']);
+
+        // 手续费与净收入：属财务分析口径，与收入报表同级
+        Route::get('/finance/payment-fee-summary', [PaymentReconciliationController::class, 'feeSummary']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::USER_LIST])->group(function (): void {
@@ -411,24 +438,32 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
 
     Route::middleware(['permission:'.AdminPermissions::AGENT_DISCOUNT_LIST])->group(function (): void {
         Route::get('/agent-groups', [AgentGroupController::class, 'index']);
+        Route::get('/customer-groups', [CustomerGroupController::class, 'index']);
         Route::get('/product-discount-groups', [ProductDiscountGroupController::class, 'index']);
         Route::get('/agent-group-discounts', [AgentGroupDiscountController::class, 'index']);
+        Route::get('/customer-group-discounts', [CustomerGroupDiscountController::class, 'index']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::AGENT_DISCOUNT_MANAGE])->group(function (): void {
         Route::post('/agent-groups', [AgentGroupController::class, 'store']);
         Route::put('/agent-groups/{agentGroup}', [AgentGroupController::class, 'update']);
         Route::delete('/agent-groups/{agentGroup}', [AgentGroupController::class, 'destroy']);
+        Route::post('/customer-groups', [CustomerGroupController::class, 'store']);
+        Route::put('/customer-groups/{customerGroup}', [CustomerGroupController::class, 'update']);
+        Route::delete('/customer-groups/{customerGroup}', [CustomerGroupController::class, 'destroy']);
         Route::post('/product-discount-groups', [ProductDiscountGroupController::class, 'store']);
         Route::put('/product-discount-groups/{productDiscountGroup}', [ProductDiscountGroupController::class, 'update']);
         Route::delete('/product-discount-groups/{productDiscountGroup}', [ProductDiscountGroupController::class, 'destroy']);
         Route::put('/agent-group-discounts', [AgentGroupDiscountController::class, 'update']);
+        Route::put('/customer-group-discounts', [CustomerGroupDiscountController::class, 'update']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::INTEGRATION_PLUGIN_VIEW])->group(function (): void {
         Route::get('/integration-plugins', [IntegrationPluginController::class, 'index']);
         Route::get('/integration-plugins/{plugin}', [IntegrationPluginController::class, 'show']);
         Route::get('/integration-plugins/{plugin}/schema', [IntegrationPluginController::class, 'schema']);
+        // 渠道列表只读时不含密钥明文，与插件详情同权限即可
+        Route::get('/integration-plugins/{plugin}/channels', [PaymentChannelController::class, 'index']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::INTEGRATION_PLUGIN_MANAGE])->group(function (): void {
@@ -437,6 +472,11 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::put('/integration-plugins/{plugin}/config', [IntegrationPluginController::class, 'updateConfig']);
         Route::patch('/integration-plugins/{plugin}/status', [IntegrationPluginController::class, 'updateStatus']);
         Route::delete('/integration-plugins/{plugin}', [IntegrationPluginController::class, 'destroy']);
+
+        // 支付渠道实例（同一插件多套上游配置）。写操作能改收款账户，必须 manage。
+        Route::post('/integration-plugins/{plugin}/channels', [PaymentChannelController::class, 'store']);
+        Route::post('/integration-plugins/{plugin}/channels/backfills', [PaymentChannelController::class, 'backfill']);
+        Route::delete('/integration-plugins/{plugin}/channels/{channel}', [PaymentChannelController::class, 'destroy']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::INTEGRATION_PLUGIN_TEST])->group(function (): void {

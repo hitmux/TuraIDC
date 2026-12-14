@@ -1,6 +1,6 @@
 ---
 source: develop/plugins/index.md
-sourceHash: 220f52fc5be7f5de54b86c4f34e7234ccbf47b8fa0e175cc320787446a7ac339
+sourceHash: c7a80207311f3fd49ce154cc7b8a21b9ff65ff2d138f5ccce16acfa1586be9eb
 generated: zh-hk
 ---
 
@@ -22,8 +22,9 @@ generated: zh-hk
 | 短信發送      | `sms`          | `backend/plugins/sms`           | `PluginSmsDriver` → `SmsDriver`                    |
 | 上游開通/控制 | `upstream`     | `backend/plugins/servers`       | `PluginUpstreamDriver` → `UpstreamDriver`          |
 | 功能擴展      | `addons`       | `backend/plugins/addons`        | 受控 addon action、調度任務和 hook                 |
+| 第三方登錄    | `social`       | `backend/plugins/social`        | `RainbowClient` → `SocialAuthController` 調用鏈    |
 
-`domain` 是後台 API 和數據庫裡使用的領域名；物理目錄沿用ZJMF 財務的 `gateways/certification/mail/sms/servers` 風格，並按當前插件體系擴展了 `captcha/addons`。插件入口類不直接實現平台契約，入口類提供 `execute(array $request): array`，平台通過 `PluginRuntimeRegistry` 和領域 adapter 轉換為內部契約。
+`domain` 是後台 API 和數據庫裡使用的領域名；物理目錄沿用ZJMF 財務的 `gateways/certification/mail/sms/servers` 風格，並按當前插件體系擴展了 `captcha/addons/social`。插件入口類不直接實現平台契約，入口類提供 `execute(array $request): array`，平台通過 `PluginRuntimeRegistry` 和領域 adapter 轉換為內部契約。
 
 ## 2. 單插件結構
 
@@ -115,7 +116,7 @@ return [
 
 必填字段：
 
-- `info.domain`：必須是 `payment`、`verification`、`captcha`、`mail`、`sms`、`upstream`、`addons` 之一。
+- `info.domain`：必須是 `payment`、`verification`、`captcha`、`mail`、`sms`、`upstream`、`addons`、`social` 之一。
 - `info.slug`：必須和插件目錄名一致。
 - `info.key`：業務註冊 key，同領域內唯一。
 - `info.name`：後台展示名。
@@ -563,6 +564,7 @@ final class ExampleScheduledTask implements ScheduledTask
 運行規則：
 
 - 只有“已啟用”的插件會被 `PluginScheduledTaskProvider` 掃描。
+- 上游插件只有在同一任務同時同步商品庫存和服務狀態時，才可實現 `App\Services\Automation\Heartbeat\Contracts\UpstreamInventoryAndServiceSyncTask`。任務類常量 `public const string SYNC_PROVIDER_KEY` 必須設為本插件的 `info.key`，每個上游只註冊一個聯合任務。註冊成功後，兩項核心同步跳過該上游，庫存過期補刷也派給該任務。未啟用或註冊失敗時由核心任務兜底。部署或啟停後重啟常駐 Worker，使其他進程重新加載任務列表。
 - 任務 `key()` 在全局調度註冊表中必須唯一，啟用後不要改名；如需改名必須提供受控歷史數據遷移。
 - `key()` 和 `queue()` 必須返回無首尾空格的規範值；`queue()` 必須是已配置且由 Worker 消費的業務隊列或 `TURAIDC_SCHEDULE_QUEUE`（默認 `automation`），不能使用未消費的任意隊列。
 - 任務通過 `RunHeartbeatTaskJob` 執行，帶隊列、重試和 `WithoutOverlapping` 互斥；`lockTtlSeconds()` 必須至少比 `timeout()` 多 60 秒，隊列 `retry_after` 也必須留出安全餘量。
@@ -668,7 +670,8 @@ php artisan schedule:list
 | ------------- | ------------------------------------------------- | ---------------------------------------------------------- |
 | 支付渠道      | `backend/plugins/gateways/ali_pay`                | 支付寶當面付真實支付插件                                   |
 | 支付渠道      | `backend/plugins/gateways/demo_pay`               | 模擬支付網關                                               |
-| 支付渠道      | `backend/plugins/gateways/epay`                   | 易支付插件                                                 |
+| 支付渠道      | `backend/plugins/gateways/epay`                   | 易支付插件（通用 Epay 協議，V1/V2 簽名可選）               |
+| 支付渠道      | `backend/plugins/gateways/gorixpay`               | GorixPay 專用插件（V1/V2 可選，默認 V2）                   |
 | 實名認證      | `backend/plugins/certification/stay33`            | Stay33 實名認證插件                                        |
 | 實名認證      | `backend/plugins/certification/baidu_face`        | 百度人臉實名認證插件                                       |
 | 實名認證      | `backend/plugins/certification/smapi`             | 聚合實名認證插件（小沐實名 API）                           |
@@ -692,7 +695,6 @@ php artisan schedule:list
 | 上游開通/控制 | `backend/plugins/servers/kanghostx`               | 康樂虛擬主機插件                                           |
 | 上游開通/控制 | `backend/plugins/servers/rainyun_rcs`             | 雨雲 RCS 與附加資源賬單                                    |
 | 上游開通/控制 | `backend/plugins/servers/demo_servers`            | 模擬上游插件                                               |
-| 功能擴展      | `backend/plugins/addons/ai_assistant`             | 站內 AI 助手：對話、工具調用、導購與管理端治理             |
 | 功能擴展      | `backend/plugins/addons/auto_refund`              | 自助退款：控制台申請、上游 AutoRefund 串聯、台賬結算與作廢 |
 | 功能擴展      | `backend/plugins/addons/demo_style`               | Addon、調度任務和 hook 示例插件                            |
 | 功能擴展      | `backend/plugins/addons/zjmf_bridge`              | ZJMF Bridge 兼容接口插件                                   |
@@ -710,8 +712,6 @@ php artisan schedule:list
 - [插件包規範（獨立倉庫分發與插件市場）](package-spec.md)
 - [自助退款插件（控制台自助申請與上游 AutoRefund 對接）](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/addons/auto_refund/README.md)
 - [支付寶當面付插件 demo](demo-ali-pay.md)
-- [AI 助手插件（對話、工具調用、導購與治理）](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/addons/ai_assistant/README.md)
-- [AI 助手插件發行鏡像](https://github.com/25Cloud/turaidc-plugin-ai-assistant)：內置插件的只讀鏡像（tag 與 manifest `info.version` 對齊），供其它站點用 `plugin:market:install` 或本地 zip 安裝。**唯一真源仍在主倉**，不要在鏡像倉提 PR；同步方式見該倉 `MIRROR.md`
 - [康樂虛擬主機插件](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/servers/kanghostx/README.md)
 - [TuraIDC 開放接口上游驅動插件](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/servers/tura_open_api/README.md)
 
@@ -752,7 +752,7 @@ php vendor/bin/phpunit tests/Feature/PluginMakeCommandTest.php
 
 ```bash
 cd backend
-php vendor/bin/phpunit plugins/addons/ai_assistant/tests
+php vendor/bin/phpunit plugins/addons/auto_refund/tests
 ```
 
 涉及管理端頁面：

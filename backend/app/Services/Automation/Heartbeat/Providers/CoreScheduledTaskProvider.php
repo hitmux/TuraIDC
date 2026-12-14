@@ -142,18 +142,14 @@ class CoreScheduledTaskProvider implements ScheduledTaskProvider
                 description: '定时拉取上游实例详情与运行状态，并同步回本地用户服务状态。',
                 triggers: [ScheduleRule::everyTicks(1)],
                 handler: function (TaskContext $context): array {
-                    // ZJMF 实例由插件独立轮询，避免全量任务重复拉取。
-                    $registry = app(HeartbeatTaskRegistry::class);
-                    $excludedProviderKeys = $registry->supports('sync-zjmf-finance-active-services')
-                        && $registry->supports('sync-zjmf-finance-pending-services')
-                        ? [ProviderKey::ZJMF_FINANCE_API]
-                        : [];
+                    $excludedProviderKeys = array_keys(app(HeartbeatTaskRegistry::class)->upstreamSyncTasks());
                     $summary = app(ServiceStatusSyncService::class)->handle(
                         100,
                         10,
                         $excludedProviderKeys,
                         UpstreamSyncResult::retryIds(app(ScheduleTaskRunRepository::class)->retrySummary($context->taskRunId)),
                     );
+                    Log::info('[定时任务] 用户产品状态同步执行完成', $summary);
 
                     return UpstreamSyncResult::complete($summary, (int) ($summary['synced'] ?? 0), (int) ($summary['failed'] ?? 0));
                 },
@@ -187,10 +183,7 @@ class CoreScheduledTaskProvider implements ScheduledTaskProvider
                 description: '每个心跳槽（15 分钟）刷新一次已绑定上游商品的库存。批间等待 500ms，把并发打散成平缓请求，避免被上游风控拦截。',
                 triggers: [ScheduleRule::everyTicks(1)],
                 handler: function (TaskContext $context): array {
-                    $excludedProviderKeys = app(HeartbeatTaskRegistry::class)
-                        ->supports('sync-zjmf-finance-inventory-and-services')
-                        ? [ProviderKey::ZJMF_FINANCE_API]
-                        : [];
+                    $excludedProviderKeys = array_keys(app(HeartbeatTaskRegistry::class)->upstreamSyncTasks());
                     $summary = app(ProductCatalogService::class)->syncUpstreamProductStocks(
                         excludedProviderKeys: $excludedProviderKeys,
                         onlyProductIds: UpstreamSyncResult::retryIds(app(ScheduleTaskRunRepository::class)->retrySummary($context->taskRunId)),

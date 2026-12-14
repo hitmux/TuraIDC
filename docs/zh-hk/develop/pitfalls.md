@@ -1,6 +1,6 @@
 ---
 source: develop/pitfalls.md
-sourceHash: 86f5701e97e39242fd479bd24ccd77fd48db882c87d9df7d0b2f77356730a13f
+sourceHash: 79dc1fe9cf5e1f0d078e7c72600fa41560966b0fac6975768ae2e593843f8276
 generated: zh-hk
 ---
 
@@ -355,11 +355,15 @@ Laravel 的 `mimetypes` 規則本身走 Symfony 的 MimeTypeGuesser，fileinfo �
 
 ## 四、提交
 
-### 4.1 必須 `--no-verify`
+### 4.1 不要用 `--no-verify`
 
-根 `package.json` 的 lint-staged 有 `*.{css,scss,json,md}` → `prettier --write`，
-會把 `backend/public/media/console-panel/bootstrap.min.css` 這類 minified 單行資產拆成上萬行，
-產生幾萬行無意義 diff。用 `git commit --no-verify` 提交。
+曾有一條「提交必須加 `--no-verify`」的舊規則，起因是 lint-staged 的
+`*.{css,scss,json,md}` → `prettier --write` 會把 `backend/public/media/` 下的 minified
+壓縮資產拆成上萬行，產生幾萬行無意義 diff。根因已修：該目錄現在列在 `.prettierignore` 裡，
+prettier 不再碰它，正常提交即可。
+
+**不要用 `git commit --no-verify`**：它跳過的不只是 prettier，還有 commitlint 與
+`check:architecture --changed`，等於把本該攔下的問題直接寫進歷史。
 
 ### 4.2 提交信息別帶 BOM
 
@@ -368,7 +372,7 @@ Laravel 的 `mimetypes` 規則本身走 Symfony 的 MimeTypeGuesser，fileinfo �
 
 ```powershell
 [System.IO.File]::WriteAllText($p, $msg, (New-Object System.Text.UTF8Encoding($false)))
-git commit --no-verify -F $p
+git commit -F $p
 ```
 
 ### 4.3 先 rebase 再 push

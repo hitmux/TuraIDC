@@ -2034,7 +2034,7 @@ class ProvisionService
      */
     private function supplierCartLockKey(Supplier $supplier): string
     {
-        $baseUrl = $this->normalizeUpstreamCartLockBaseUrl((string) ($supplier->api_url ?? ''));
+        $baseUrl = $this->normalizeUpstreamCartLockBaseUrl($supplier->upstreamBaseUrl());
         $accountName = strtolower(trim((string) ($supplier->api_username ?? '')));
 
         if ($baseUrl === '' || $accountName === '') {

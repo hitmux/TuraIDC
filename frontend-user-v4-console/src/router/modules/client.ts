@@ -93,8 +93,8 @@ export default [
         ],
       },
       {
+        // 父级只做菜单归类，不重定向。子路由与官网、仪表盘链接一致，别名保留已发布的菜单地址。
         path: '/client/products',
-        redirect: '/client/services',
         meta: {
           title: title('商品与服务', 'Products', '商品與服務'),
           icon: icon(ServerIcon),
@@ -104,6 +104,7 @@ export default [
         children: [
           {
             path: '/client/services',
+            alias: '/client/products/services',
             name: 'ClientServices',
             component: () => import('@/pages/client/services/index.vue'),
             meta: {
@@ -115,6 +116,7 @@ export default [
           },
           {
             path: '/client/catalog',
+            alias: '/client/products/catalog',
             name: 'ClientCatalog',
             component: () => import('@/pages/client/catalog/index.vue'),
             meta: {

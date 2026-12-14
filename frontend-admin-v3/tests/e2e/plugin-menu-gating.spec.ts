@@ -53,9 +53,8 @@ test('插件未启用时侧栏不出现自助退款分组', async ({ page }, tes
 
   await expect(sidebar.locator(REFUND_GROUP)).toHaveCount(0);
   await expect(sidebar.getByText('退款申请', { exact: true })).toHaveCount(0);
-
   // 其它核心分组不受影响：功能开关不是「把侧栏清空」
-  await expect(sidebar.getByText('实例管理', { exact: true })).toBeVisible();
+  await expect(sidebar.getByText('实例', { exact: true })).toBeVisible();
 });
 
 test('插件启用时侧栏照常出现自助退款分组', async ({ page }, testInfo) => {

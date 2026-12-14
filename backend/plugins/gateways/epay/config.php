@@ -10,16 +10,22 @@ return [
         'slug' => 'epay',
         'key' => 'epay',
         'name' => '易支付',
-        'version' => '1.0.0',
+        'version' => '1.3.0',
         'entry' => EpayPlugin::class,
         'capabilities' => ['precreate', 'refund', 'notify_verify'],
     ],
     'config' => [
+        'epay_security' => [
+            'title' => 'Epay 安全提醒',
+            'type' => 'notice',
+            'theme' => 'danger',
+            'content' => 'Epay 是一种支付协议，不是某个固定官网。请自行核验服务提供方，不要轻信他人搭建的第三方 Epay 站点。',
+        ],
         'epay_notice' => [
             'title' => '配置说明',
             'type' => 'notice',
             'theme' => 'warning',
-            'content' => '请填写易支付接口地址、商户 ID，并选择签名方式。MD5 签名需填写商户密钥；RSA 签名需填写商户私钥和平台公钥，密钥保存后不会明文回显。',
+            'content' => '填写服务商的接口地址与商户 ID 后选择签名方式：MD5 走 V1 接口（含退款），RSA 走 V2 接口（RSA-SHA256 双向签名 + 时间戳，退款带幂等键）。密钥保存后不会明文回显。要接入 GorixPay 请改用独立的「GorixPay」插件。',
         ],
         'enabled' => [
             'title' => '启用',
@@ -33,15 +39,15 @@ return [
             'type' => 'text',
             'value' => '',
             'required' => true,
-            'placeholder' => '请输入易支付商户 ID',
+            'placeholder' => '请输入商户 ID（易支付 pid）',
         ],
         'api_endpoint' => [
             'title' => '接口地址',
             'type' => 'url',
             'value' => '',
             'required' => true,
-            'placeholder' => '请输入易支付接口地址',
-            'description' => '可填写平台根地址；若填写 mapi.php 等具体接口地址，系统会按同目录解析其他接口。',
+            'placeholder' => '例如 https://zpayz.cn',
+            'description' => '填服务商平台根地址。也可填 mapi.php 等具体接口地址，系统会按同目录解析；填了 api.php 时 V2 接口自动降级为 api.php?s=pay/refund 形式。',
         ],
         'sign_type' => [
             'title' => '签名方式',
@@ -60,7 +66,7 @@ return [
             'required' => false,
             'secret' => true,
             'placeholder' => 'MD5 签名时请输入商户密钥 KEY',
-            'description' => '签名方式为 MD5 时必填；退款接口如果服务商仍要求 KEY，也需要填写。',
+            'description' => '签名方式为 MD5 时必填；V1 的退款接口如果服务商仍要求 KEY，也需要填写。',
             'visible_when' => [
                 'field' => 'sign_type',
                 'operator' => 'eq',
@@ -73,7 +79,7 @@ return [
             'value' => '',
             'required' => false,
             'secret' => true,
-            'placeholder' => 'RSA 签名时请输入商户私钥',
+            'placeholder' => 'RSA 签名时请输入商户私钥（服务商商户中心可下载）',
             'visible_when' => [
                 'field' => 'sign_type',
                 'operator' => 'eq',
@@ -86,7 +92,7 @@ return [
             'value' => '',
             'required' => false,
             'secret' => true,
-            'placeholder' => 'RSA 签名时请输入平台公钥，用于验签回调',
+            'placeholder' => 'RSA 签名时请输入平台公钥，用于验签回调与 V2 响应验签',
             'visible_when' => [
                 'field' => 'sign_type',
                 'operator' => 'eq',

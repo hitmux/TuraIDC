@@ -384,25 +384,25 @@ curl -sk --resolve api.example.com:443:127.0.0.1 https://api.example.com/api/rea
 
 本项目采用 **AGPL-3.0-or-later + 商业许可** 的双许可模式，仓库地址：<https://github.com/25Cloud/TuraIDC>。
 
-### 免费路径：AGPL-3.0-or-later
+### 免费使用：AGPL-3.0-or-later
 
-任何个人、组织、小企业都可以按 [GNU Affero General Public License v3.0 或更高版本（AGPL-3.0-or-later）](LICENSE) **免费使用**本项目（含商业经营），代价是承担 AGPL 的强制开源义务：
+任何个人、组织、小企业可根据 [GNU Affero General Public License v3.0 或更高版本（AGPL-3.0-or-later）](LICENSE) **免费使用**本项目（含商业经营），但需承担 AGPL 强制开源义务：
 
-- **改了就得上线开源**：修改版通过网络向用户提供服务时，必须向这些用户提供完整的对应源码（AGPL 第 13 条，含自己的改动）；不能「只部署不开源」，也不能用「内部使用」「私有化交付」绕过。
-- **不得闭源再分发**：二次开发后的对外服务同样受 AGPL 约束；需要闭源商用只能另行取得[商业授权](LICENSE-COMMERCIAL.md)，不能自行去掉许可证与版权声明。
-- **保留署名与许可文件**：不得删除 `LICENSE`、文件头版权声明、前端页脚/侧栏的版权与仓库链接，也不得把 TuraIDC 品牌包装成自研产品对外宣传。
-- **依赖也要合规**：引入新依赖前确认其许可证与 AGPL 兼容，并在改动说明里注明。
-- **通用改进优先回流上游**：修 bug、做兼容、补文档请提 Pull Request 到本仓库，而不是长期维护私有分叉。
-- 获取源码：直接 `git clone https://github.com/25Cloud/TuraIDC.git`、下载 [Release 源码包](https://github.com/25Cloud/TuraIDC/releases)，或见[开源与商业许可](docs/guide/licensing.md)。未修改的部署只需在站点保留到官方仓库的入口（官网页脚「开源仓库」与 `/open-source` 页面即为此提供）。
+- **修改需上线开源**：修改版通过网络向用户提供服务时，必须向这些用户提供完整源码（AGPL 第 13 条，包含自己的改动）；禁止「只部署不开源」、「内部使用」、「私有化交付」等行为。
+- **不得闭源再分发**：二开后的对外服务同样受 AGPL 约束；需要闭源商用需取得[商业授权](LICENSE-COMMERCIAL.md)，您不得自行删除许可证与版权声明。
+- **保留署名与许可**：不得删除 `LICENSE`、文件头版权声明、前端页脚/侧栏的版权与仓库链接，也不得把 TuraIDC 品牌包装成自研产品对外宣传。
+- **依赖文件需合规**：引入新依赖前确认其许可证与 AGPL 兼容，并在改动说明里注明引入的依赖文件。
+- **通用改进优先回流上游**：修 bug、做兼容、补文档请 Pull Request 到本仓库，而非长期维护私有分支。
+- 获取源码：使用 `git clone https://github.com/25Cloud/TuraIDC.git`、下载 [Release 源码包](https://github.com/25Cloud/TuraIDC/releases)，或见[开源与商业许可](https://docs.turaidc.com/guide/licensing)。未修改的部署只需在站点保留官方仓库的入口（官网页脚「开源仓库」与 `/open-source` 页面即为此提供）。
 
-### 商业路径：闭源使用的可选授权
+### 商业使用：闭源使用的可选授权
 
 面向不能公开源码的**敏感企业**（政企、金融、医疗等）、私有化交付与闭源二次开发场景，可购买[商业许可证（草案）](LICENSE-COMMERCIAL.md)：
 
 - **200 元/年**，按「每个组织每个生产部署」计（多部署、OEM、白牌等可协商，具体以订单为准）；
 - 授权范围内**可闭源使用、修改后不公开**，**免除 AGPL 第 13 条**网络源码提供义务；
 - **不含商标授权**，不得转售、白牌或再分发源码；
-- **不提供额外功能**：商业版与开源版源码相同，付费只解决闭源使用的许可问题；
+- **不提供额外功能**：商业版与开源版源码相同，付费只会解决闭源使用的许可问题；
 - 取得方式：在 [Issues](https://github.com/25Cloud/TuraIDC/issues) 提交「商业授权申请」，或邮件 `contact@turaidc.com`。
 
 > ⚠️ 商业许可与 CLA 均为工程侧草案，正式对外签署前需经法务或专业律师复核。

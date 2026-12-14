@@ -177,11 +177,15 @@ class CheckoutService
                     $amount = (float) $agentPricing['discounted_amount'];
                     $agentPricing['agent_amount'] = $amount;
                     $quote['original_total_amount'] = $this->formatAmount($originalAmount);
+                    $quote['discount_kind'] = (string) ($agentPricing['discount_kind'] ?? '');
                     $quote['agent_discount_rate'] = $this->formatAmount($agentPricing['discount_rate']);
                     $quote['agent_discount_amount'] = $this->formatAmount($agentPricing['discount_amount']);
                     $quote['agent_amount'] = $this->formatAmount($amount);
                     $quote['cost_amount'] = $this->formatAmount($agentPricing['cost_amount']);
                     $quote['agent_group_id'] = $agentPricing['agent_group_id'];
+                    $quote['agent_group_name'] = $agentPricing['agent_group_name'];
+                    $quote['customer_group_id'] = $agentPricing['customer_group_id'] ?? null;
+                    $quote['customer_group_name'] = $agentPricing['customer_group_name'] ?? null;
                     $quote['product_discount_group_id'] = $agentPricing['product_discount_group_id'];
                     $quote['cost_rate'] = $this->formatAmount($agentPricing['cost_rate']);
                     $configPricingSnapshot = $preflight['pricing_snapshot'];
@@ -563,7 +567,7 @@ class CheckoutService
         // 同一次上游选配报价用于应收计算与账单明细。
         $pricing = $this->checkoutPricingIdentity($product);
         $config = $this->normalizeConfig($product, $rawConfig);
-        $baseAmount = $this->requireQuoteBaseAmount($product, $billingCycle);
+        $baseAmount = (float) $product->getPriceByBillingCycle($billingCycle);
         $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle);
         $quote = $this->composeQuote($product, $billingCycle, $config, $quantity, $baseAmount, $upstreamQuote);
         $pricingSnapshot = $this->composeConfigPricingSnapshot($product, $billingCycle, $config, $quantity, $upstreamQuote);

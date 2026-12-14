@@ -11,7 +11,15 @@
 - 不把密钥、密码、Token、私钥、生产数据或测试凭据写入仓库、提交或日志。
 - 代码改动完成后运行受影响的回归测试。前端改动按应用规范补充 e2e 或重构校验。
 
-## 项目地图
+## 硬规则（程序强制校验）
+
+以下规则由程序强制校验（自带变异自测 `pnpm run test:architecture`）：
+
+- `pnpm run check:architecture`：控制器薄层、迁移只新增、MySQL 5.7 兼容（禁窗口函数与 CTE）、Payment 不物理删除、插件边界、UI 框架一致、生成物标记、大文档「不要通读」提示、AGENTS 文档引用有效、前端改动带 e2e。
+- `pnpm run docs:check`：文档分区、目录登记、多语言同步、链接有效性。
+- `commitlint`：提交信息格式（全小写 conventional type，见 `.commitlintrc.json`）。
+
+## 目录结构
 
 | 目录                        | 职责                                          |
 | --------------------------- | --------------------------------------------- |
@@ -45,23 +53,26 @@
 - 后端控制器保持薄层，第三方调用进入 Service、Driver 或插件。支付记录只改状态，迁移只新增。
 - 数据库不删表、列或索引，SQL 同时兼容 MySQL 5.7.44 和 8.x。细则见[兼容基线](docs/develop/mysql-compatibility.md)。
 - 插件特有逻辑收敛在 `backend/plugins/{domain}/{slug}/`，不得注册系统级路由、调度、全局中间件或绕过统一鉴权。安全边界见[安全开发规范](docs/develop/security.md)。
+- 出站请求遵守 `OutboundEndpointPolicy`（HTTPS 与 SSRF 边界），日志与异常必须通过 `SecretLogData` 脱敏，禁止将凭据、私钥或明文令牌写入日志或返回前端。
 - WAF 不能代替鉴权、授权、输入校验和输出净化。签名、HMAC 或令牌密钥为空时必须拒绝签发和校验。
 - 管理端与控制台不混用 UI 框架。管理端不加头部说明卡片，v4-console 财务页面不加指标卡片。
-- 数据库快照和后端 API 清单是生成物，修改路由或结构后运行对应生成脚本，不手工编辑。
+- 数据库快照（`docs/develop/database.md`）和后端 API 清单（`docs/develop/api/backend-api-catalog.md`）是生成物，不要通读大文档，修改路由或结构后运行对应生成脚本，不手工编辑。
 
 ## 验证矩阵
 
-| 影响范围                    | 最小验证                                                                             |
-| --------------------------- | ------------------------------------------------------------------------------------ |
-| 文档或 `AGENTS.md`          | `pnpm run docs:check`，必要时 `pnpm run docs:freshness`                              |
-| `backend/`                  | `cd backend && php artisan test`                                                     |
-| `frontend-admin-v3/`        | `cd frontend-admin-v3 && pnpm run build`                                             |
-| `frontend-user-v3-www/`     | `cd frontend-user-v3-www && pnpm run build`，重构追加 `pnpm run verify:refactor`     |
-| `frontend-user-v4-console/` | `cd frontend-user-v4-console && pnpm run build`，重构追加 `pnpm run verify:refactor` |
-| `shared/`                   | `pnpm run typecheck:shared && pnpm run test:shared`，再构建受影响应用                |
-| `site-web/`                 | `cd site-web && npm ci && npm run build && npm run verify`                           |
+`pnpm run verify:changed` 会按改动自动挑选检查项；按影响范围的最小验证如下：
 
-不能运行必要验证时，说明原因和未覆盖风险。提交信息使用 `Fix:中文描述`、`Feat:中文描述` 或 `Refactor:中文描述`。
+| 影响范围                    | 最小验证                                                                               |
+| --------------------------- | -------------------------------------------------------------------------------------- |
+| 文档或 `AGENTS.md`          | `pnpm run docs:check`、`pnpm run check:architecture`，必要时 `pnpm run docs:freshness` |
+| `backend/`                  | `cd backend && php artisan test`                                                       |
+| `frontend-admin-v3/`        | `cd frontend-admin-v3 && pnpm run build`                                               |
+| `frontend-user-v3-www/`     | `cd frontend-user-v3-www && pnpm run build`，重构追加 `pnpm run verify:refactor`       |
+| `frontend-user-v4-console/` | `cd frontend-user-v4-console && pnpm run build`，重构追加 `pnpm run verify:refactor`   |
+| `shared/`                   | `pnpm run typecheck:shared && pnpm run test:shared`，再构建受影响应用                  |
+| `site-web/`                 | `cd site-web && npm ci && npm run build && npm run verify`                             |
+
+不能运行必要验证时，说明原因和未覆盖风险。提交信息使用全小写 conventional type（如 `fix: 中文描述`、`feat: 中文描述`、`refactor: 中文描述`）。
 
 ## 文档、许可与安全交付
 

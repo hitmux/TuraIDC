@@ -18,8 +18,95 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: 判断 CI 范围
+    runs-on: ubuntu-latest
+    outputs:
+      docs: ${{ steps.decide.outputs.docs }}
+      code: ${{ steps.decide.outputs.code }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: 判断变更范围
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          AFTER: ${{ github.sha }}
+        run: |
+          # 手动触发要跑全套：用于验证 CI 自身改动或主动回归
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # PR 事件没有 before，用 PR 基线提交
+          BASE="${BEFORE:-$PR_BASE}"
+
+          # 拿不到基线提交（新分支、异常事件）时保守全跑，
+          # 宁可多跑一轮，也不能让真实代码改动被漏检
+          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 强推会覆盖 before 指向的提交，checkout 里未必还有这个对象；
+          # 取不到基线时退回看当前提交自身的改动，避免误判为「无法判断」而全跑。
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --name-only "$BASE" "$AFTER" 2>/dev/null)"
+            DIFF_STATUS=$?
+          else
+            CHANGED="$(git show --pretty=format: --name-only "$AFTER" 2>/dev/null | sed '/^$/d')"
+            DIFF_STATUS=$?
+          fi
+          if [[ $DIFF_STATUS -ne 0 ]]; then
+            echo "取不到变更清单，保守执行完整 CI"
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$CHANGED" ]]; then
+            echo "本次无文件变更，跳过所有检查"
+            echo "docs=false" >> "$GITHUB_OUTPUT"
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "本次变更文件："
+          echo "$CHANGED"
+
+          # 文档校验范围：只有文档本身改动才跑 docs job
+          DOC_PATTERN='^(docs/|docs-web/|site-web/|.*\.md$)'
+          if echo "$CHANGED" | grep -Eq "$DOC_PATTERN"; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # 只有全部文件都落在「无需 CI 校验」范围内才跳过重型 job；
+          # 只要混进一个代码/构建配置文件就执行完整 CI。
+          # 覆盖范围：文档目录、Markdown，以及不改变构建产物的根目录元数据
+          # （.gitignore / .gitattributes / .editorconfig /
+          #  .coderabbit.yaml / .commitlintrc.json / edgeone.json / install.sh /
+          #  .husky/ / .github/ 下的非 workflow 文件）。
+          # workflow 自身的语法由 GitHub 解析时校验，改 CI 配置不需要跑业务测试。
+          NO_CI_PATTERN='^(docs/|docs-web/|site-web/|\.github/ISSUE_TEMPLATE/|\.husky/|.*\.md$|\.gitattributes$|\.gitignore$|\.editorconfig$|\.coderabbit\.yaml$|\.commitlintrc\.json$|edgeone\.json$|install\.sh$|\.github/workflows/)'
+          if echo "$CHANGED" | grep -Evq "$NO_CI_PATTERN"; then
+            echo "检测到代码/构建配置变更，执行完整 CI"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "无需 CI 校验的变更，跳过后端/前端/E2E"
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   backend:
     name: Backend (Laravel)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     services:
       mysql:
@@ -98,8 +185,36 @@ jobs:
       - name: Static analysis (PHPStan)
         run: composer analyse
 
+  # 架构约束：把「写在 AGENTS.md 里靠人记」的硬规则变成程序判定。
+  # 静态扫描，不连数据库、不启动框架，秒级完成；配套自测证明每条规则真的会抓违规
+  # （见 check_architecture.test.mjs，故意造违规样本后断言必须报错）。
+  architecture:
+    name: Architecture rules
+    needs: changes
+    # 文档改动也要跑：本 job 含「大文档必须有不要通读提示」与
+    # 「AGENTS.md 引用必须真实存在」两条文档规则，纯 md 改动同样要校验。
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Run architecture rule self-test
+        run: node backend/scripts/check_architecture.test.mjs
+
+      - name: Check architecture rules
+        run: node backend/scripts/check_architecture.mjs
+
   backend-tests:
     name: Backend tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     services:
       mysql:
@@ -194,13 +309,13 @@ jobs:
       # 路由权限审计：api/v2/admin 每条路由都必须挂 CheckPermission（白名单只放登录与
       # 「管理员本人」自服务端点）。缺权限或未知权限码时命令退出码为 1。
       # 关于插件：命令只审「已注册」路由，CI 干净库里安装的插件与本地不同，注册出来的路由
-      # 会变；但插件自带的 admin 路由同样挂在 permission: 分组里（ai_assistant / auto_refund
+      # 会变；但插件自带的 admin 路由同样挂在 permission: 分组里（如 auto_refund
       # 的 routes/admin.php 都是整段分组），所以安装状态只改变路由条数，不会造成误报。
       # 因此这里不加 `|| true`：一旦红了就是真的有人新加了没挂权限的 admin 路由，必须挡合并。
       - name: Audit admin route permissions
         run: php artisan audit:admin-routes
 
-      # 插件用例（含自助退款、bridge、AI 助手）与单元用例：快、确定、不依赖外网。
+      # 插件用例（含自助退款、bridge、支付/登录插件）与单元用例：快、确定、不依赖外网。
       # 注意 PHPUnit 的 --testsuite 只接受一个值（重复传会互相覆盖），所以拆成两步。
       - name: Run plugin tests
         run: php artisan test --testsuite=Plugins
@@ -208,12 +323,104 @@ jobs:
       - name: Run unit tests
         run: php artisan test --testsuite=Unit
 
-      # 全量功能用例：1600+ 条，本地约 8 分钟。跑在同一个测试库上，失败即挡合并。
-      - name: Run feature tests
-        run: php artisan test --testsuite=Feature
+  # 功能用例 330+ 个文件、单进程跑约 8 分钟，是全流水线最长的一段。
+  # 按文件名哈希余数分片到多个 job：每个 job 自带独立 MySQL/Redis 服务容器，
+  # 天然不共享测试库，分片之间不存在串扰；总墙钟时间降到约 1/N。
+  backend-feature-tests:
+    name: Backend feature tests (${{ matrix.shard }}/${{ matrix.total }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+        total: [3]
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: finance
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      APP_ENV: testing
+      APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: idc_test
+      DB_USERNAME: root
+      DB_PASSWORD: root
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, mbstring, openssl, redis
+          coverage: none
+          tools: composer:v2
+
+      - name: Cache Composer dependencies
+        uses: actions/cache@v4
+        with:
+          path: backend/vendor
+          key: composer-${{ runner.os }}-${{ hashFiles('backend/composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Prepare runtime directories and test database
+        working-directory: .
+        run: |
+          mkdir -p backend/storage/app/public backend/storage/framework/cache/data \
+                   backend/storage/framework/sessions backend/storage/framework/views \
+                   backend/storage/logs backend/bootstrap/cache
+          chmod -R 777 backend/storage backend/bootstrap/cache
+          mysql -h127.0.0.1 -P3306 -uroot -proot \
+            -e "CREATE DATABASE IF NOT EXISTS idc_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          mysql -h127.0.0.1 -P3306 -uroot -proot idc_test < backend/database/schema/mysql-schema.sql
+
+      - name: Migrate test database
+        run: php artisan migrate --force
+
+      - name: Run feature tests (shard)
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.total }}
+        run: |
+          mapfile -t files < <(find tests/Feature -name '*Test.php' | sort | awk -v s="$SHARD" -v n="$SHARDS" 'NR % n == s - 1')
+          echo "分片 $SHARD/$SHARDS：${#files[@]} 个用例文件"
+          php artisan test "${files[@]}"
 
   frontend:
     name: Frontend (Vue 3)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -257,6 +464,8 @@ jobs:
 
   frontend-e2e:
     name: Frontend E2E (${{ matrix.app }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # 三端各自一个 job，互不排队：admin 是最大的一套（138 个用例），单独跑约 1.5 分钟。
@@ -389,6 +598,8 @@ jobs:
 
   site-web:
     name: Site web (Astro)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -417,6 +628,8 @@ jobs:
 
   native-deploy-acceptance:
     name: Native deploy acceptance (Debian 13)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -444,3 +657,21 @@ jobs:
             -e MYSQL_ROOT_PASSWORD=root \
             debian:trixie \
             bash /src/deploy/ci/verify-native-deploy.sh
+
+  docs:
+    name: Docs
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      # 校验脚本只依赖 node 内置模块与仓库内脚本，不需要装依赖；
+      # 纯文档改动因此几秒出结果，不占 runner 时长。
+      - name: Check docs
+        run: node backend/scripts/check_docs.mjs

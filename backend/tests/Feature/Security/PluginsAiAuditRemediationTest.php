@@ -34,11 +34,13 @@ use TuraIDC\Plugins\Captcha\Vaptcha\Lib\VaptchaCaptchaService;
 use TuraIDC\Plugins\Certification\AlipayCertify\Logic\AlipayCertifyClient;
 use TuraIDC\Plugins\Certification\BaiduFace\Logic\BaiduFaceClient;
 use TuraIDC\Plugins\Certification\LeafFace\Logic\LeafFaceClient;
+use TuraIDC\Plugins\Gateways\Gorixpay\Lib\GorixPayClient;
 use TuraIDC\Plugins\Mail\MultiSmtpRoundRobin\Lib\MultiSmtpRoundRobinService;
 use TuraIDC\Plugins\Servers\KangHostx\Lib\KangHostxClient;
 use TuraIDC\Plugins\Servers\RainyunRcs\Lib\RainyunClient;
 use TuraIDC\Plugins\Servers\TuraOpenApi\Lib\TuraOpenApiClient;
 use TuraIDC\Plugins\Sms\AliyunSms\Lib\AliyunSmsApiClient;
+use TuraIDC\Plugins\Social\Rainbow\Lib\RainbowClient;
 
 /**
  * 插件安全与原生部署审计修复回归测试（SEC-H9, SEC-M12/M13/M16, BUG-H8 及原生 Nginx/部署加固）。
@@ -184,6 +186,79 @@ class PluginsAiAuditRemediationTest extends TestCase
             'endpoint' => '127.0.0.1',
         ]))->sendVerifyCode('13800138000', '123456');
         $this->assertFalse($smsResult['success']);
+
+        // 10. GorixPayClient：拒绝明文 HTTP、内网 SSRF 与回调算法降级
+        $this->loadPlugins([
+            ['payment', 'gorixpay'],
+            ['social', 'rainbow'],
+        ]);
+        $gorixHttp = new GorixPayClient([
+            'enabled' => true,
+            'version' => 'V1',
+            'merchant_id' => '10001',
+            'merchant_key' => 'secret-key',
+            'api_endpoint' => 'http://pay.example.test',
+        ]);
+        $this->assertFalse($gorixHttp->isEnabled(), 'GorixPayClient 必须拒绝明文 HTTP 接口地址');
+
+        $gorixSsrf = new GorixPayClient([
+            'enabled' => true,
+            'version' => 'V1',
+            'merchant_id' => '10001',
+            'merchant_key' => 'secret-key',
+            'api_endpoint' => 'https://127.0.0.1:8443',
+        ]);
+        try {
+            $gorixSsrf->precreate('PAY-SSRF-1', 10.0, 'test', 'alipay');
+            $this->fail('GorixPayClient 必须拒绝内网地址');
+        } catch (BusinessException $e) {
+            $this->assertSame(42200, $e->getErrorCode());
+        }
+
+        $gorixV2 = new GorixPayClient([
+            'enabled' => true,
+            'version' => 'V2',
+            'merchant_id' => '10001',
+            'merchant_key' => 'legacy-md5-key',
+            'merchant_private_key' => (string) $privatePem,
+            'platform_public_key' => $publicPem,
+            'api_endpoint' => 'https://pay.example.test',
+        ]);
+        $md5Notify = ['pid' => '10001', 'out_trade_no' => 'ORD-1', 'money' => '10.00', 'trade_status' => 'TRADE_SUCCESS', 'sign_type' => 'MD5'];
+        $md5Notify['sign'] = md5('money=10.00&out_trade_no=ORD-1&pid=10001&trade_status=TRADE_SUCCESSlegacy-md5-key');
+        $this->assertFalse($gorixV2->verifyNotify($md5Notify), 'GorixPay V2 模式必须拒绝 MD5 降级回调');
+
+        // 11. RainbowClient：拒绝明文 HTTP 与内网 SSRF
+        $rainbow = new class extends RainbowClient
+        {
+            public array $overrideConfig = [];
+
+            public function config(): array
+            {
+                return $this->overrideConfig;
+            }
+        };
+        $rainbow->overrideConfig = [
+            'enabled' => true,
+            'appid' => '1001',
+            'appkey' => 'secret-appkey',
+            'api_base' => 'http://social.example.test',
+            'channels' => ['qq'],
+        ];
+        try {
+            $rainbow->credentials();
+            $this->fail('RainbowClient 必须拒绝明文 HTTP 接口地址');
+        } catch (BusinessException $e) {
+            $this->assertSame(42200, $e->getErrorCode());
+        }
+
+        $rainbow->overrideConfig['api_base'] = 'https://127.0.0.1';
+        try {
+            $rainbow->authorizeUrl('qq', 'https://console.example.test/client/login', 'state-1');
+            $this->fail('RainbowClient 必须拒绝内网地址');
+        } catch (BusinessException $e) {
+            $this->assertSame(42200, $e->getErrorCode());
+        }
 
         Http::assertNothingSent();
     }

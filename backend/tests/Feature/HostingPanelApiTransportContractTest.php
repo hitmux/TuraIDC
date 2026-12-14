@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Models\Supplier;
+use App\Models\SupplierPluginBinding;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
 use App\Services\Upstream\Support\UpstreamRequestDeadline;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
@@ -116,5 +118,20 @@ class HostingPanelApiTransportContractTest extends TestCase
         Http::assertSent(fn (Request $request) => $request->url() === 'https://nat.example.test/zjmf_api/provision/custom/content'
             && $request->method() === 'POST'
             && $request->toPsrRequest()->getHeaderLine('Authorization') === 'JWT fixture-token');
+    }
+
+    #[Test]
+    public function it_prefers_plugin_binding_base_url_over_legacy_api_url(): void
+    {
+        $transport = new HostingPanelApiTransport;
+
+        // 新版 suppliers 表已没有 api_url 列：真实数据只有绑定里的 base_url。
+        // 这里刻意不设 api_url，模拟线上一模一样的记录。
+        $supplier = new Supplier;
+        $binding = new SupplierPluginBinding;
+        $binding->setAttribute('base_url', 'https://upstream.example.test/');
+        $supplier->setRelation('pluginBindings', new Collection([$binding]));
+
+        $this->assertSame('https://upstream.example.test', $transport->resolveSupplierRootUrl($supplier));
     }
 }

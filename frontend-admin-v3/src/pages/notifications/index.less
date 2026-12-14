@@ -4,6 +4,15 @@
   gap: 16px;
 }
 
+/* 页内 tab 条：贴住页面顶部，与下方面板留一点距离 */
+.notifications-tabs {
+  margin-bottom: 4px;
+}
+
+.notifications-tabs .t-tabs__header {
+  margin-bottom: 0;
+}
+
 .notifications-head,
 .template-toolbar,
 .api-directory-head {
@@ -355,7 +364,12 @@
 
 .api-category-list {
   display: flex;
-  max-height: calc(100vh - 360px);
+
+  /* 扣减的 360px 是头部 + 指标卡 + 筛选区的经验值，视口一矮就会算出负值
+     （max-height 按 0 处理），实测 1440x400 下只剩 40px、恰好一行都放不下。
+     用 max() 保底 200px，保证任何视口下分类按钮至少能露出几行。 */
+  max-height: max(200px, calc(100vh - 360px));
+  max-height: max(200px, calc(100dvh - 360px));
   flex-direction: column;
   gap: 8px;
   margin-top: 14px;
@@ -407,6 +421,93 @@
   grid-template-columns: minmax(260px, 1.8fr) repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-top: 16px;
+}
+
+/* API 目录的卡片视图：本 tab 原无移动端卡片，按表格关键列新建 */
+.api-card-list {
+  min-height: 120px;
+}
+
+.api-card-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.api-card {
+  overflow: hidden;
+  border: 1px solid var(--td-component-border);
+  border-radius: var(--td-radius-large, 8px);
+  background: var(--td-bg-color-container);
+}
+
+.api-card__head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  border-bottom: 1px solid var(--td-component-border);
+  padding: 10px 12px;
+}
+
+.api-card__title {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.api-card__title strong {
+  overflow-wrap: anywhere;
+  color: var(--td-text-color-primary);
+  font-size: var(--td-font-size-size-3, 14px);
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.api-card__title span {
+  overflow-wrap: anywhere;
+  color: var(--td-text-color-secondary);
+  font-size: var(--td-font-size-size-1, 12px);
+  line-height: 18px;
+}
+
+.api-card__meta {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0;
+  margin: 0;
+  padding: 8px 12px 9px;
+}
+
+.api-card__meta div {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+  padding: 3px 0;
+}
+
+.api-card__meta dt {
+  color: var(--td-text-color-secondary);
+  font-size: var(--td-font-size-size-1, 12px);
+  line-height: 20px;
+}
+
+.api-card__meta dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--td-text-color-primary);
+  font-size: var(--td-font-size-size-2, 13px);
+  line-height: 20px;
+}
+
+.api-card__actions {
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--td-component-border);
+  padding: 8px 12px 10px;
 }
 
 @media (width <= 1024px) {
