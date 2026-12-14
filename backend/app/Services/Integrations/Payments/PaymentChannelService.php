@@ -137,13 +137,13 @@ class PaymentChannelService
         throw_if(mb_strlen($channelKey) > 120, new BusinessException('渠道标识过长', 42200));
 
         $manifest = $this->manifestFor($plugin);
-        $this->assertChannelConfigValid($manifest, $channelKey, $config, $secrets);
-
         $existing = $this->findBinding($plugin, $channelKey);
         $existingSecrets = $existing instanceof IntegrationPluginBinding
             ? $this->decodeSecrets((string) ($existing->secret_json ?? ''))
             : [];
         $mergedSecrets = $this->mergeSecrets($existingSecrets, $secrets);
+        $sanitizedConfig = $this->stripSecrets($config, $manifest);
+        $this->assertChannelConfigValid($manifest, $channelKey, $sanitizedConfig, $mergedSecrets);
 
         $payload = [
             'domain' => PluginDomain::PAYMENT,
@@ -155,7 +155,7 @@ class PaymentChannelService
             'provider_key' => (string) $plugin->plugin_key,
             'priority' => $priority,
             'status' => $status,
-            'config_json' => array_merge($config, ['name' => trim($name) !== '' ? trim($name) : $channelKey]),
+            'config_json' => array_merge($sanitizedConfig, ['name' => trim($name) !== '' ? trim($name) : $channelKey]),
             'secret_json' => $mergedSecrets === [] ? null : Crypt::encryptString((string) json_encode($mergedSecrets, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)),
             'has_secret_json' => array_map(static fn (mixed $v): bool => $v !== null && $v !== '', $mergedSecrets),
             'updated_by' => $admin?->id,
@@ -194,13 +194,14 @@ class PaymentChannelService
         throw_if($existing > 0, new BusinessException('已有渠道实例，无需回填', 42200));
 
         $config = $this->configRepository->resolvedConfig($plugin);
+        $manifest = $this->manifestFor($plugin);
         $channelKey = (string) $plugin->plugin_key;
 
         return $this->save(
             $plugin,
             $channelKey,
             (string) ($plugin->name ?? $channelKey),
-            $this->stripSecrets($config),
+            $this->stripSecrets($config, $manifest),
             $this->extractSecrets($plugin, $config),
             1,
             0,

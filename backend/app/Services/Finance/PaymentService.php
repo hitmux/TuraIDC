@@ -4371,9 +4371,36 @@ class PaymentService
      * 「纯余额支付」「已结清后重复支付被转入余额」等边界，复制出去必然走偏，
      * 所以只暴露结论、不暴露实现。
      */
-    public function supportsOriginalRefundForOrder(Order $order): bool
+    public function supportsOriginalRefundForOrder(Order $order, ?float $refundAmount = null): bool
     {
-        return $this->gatewaySupportsRefund($this->detectPrimaryPaymentGateway($order));
+        $gateway = $this->detectPrimaryPaymentGateway($order);
+        if (! $this->gatewaySupportsRefund($gateway)) {
+            return false;
+        }
+
+        $order->loadMissing(['invoice.payments']);
+        $invoice = $order->invoice;
+        if (! $invoice instanceof Invoice || (int) $invoice->status !== InvoiceStatus::PAID) {
+            return false;
+        }
+
+        $payment = $this->resolvePrimaryRefundablePayment($invoice, [$gateway]);
+        if (! $payment instanceof Payment || (int) $payment->status === PaymentStatus::REFUNDED) {
+            return false;
+        }
+
+        $refundableAmount = $this->remainingRefundableAmount($invoice, $payment);
+        $gatewayReceived = round((float) ($payment->amount ?? 0), 2);
+        // 与 refundOrderByGateway 保持一致：混付含余额或部分金额退款当前不支持原路退款。
+        if ($refundableAmount <= 0 || $refundableAmount > $gatewayReceived + 0.00001) {
+            return false;
+        }
+
+        if ($refundAmount !== null && abs(round($refundAmount, 2) - $refundableAmount) > 0.00001) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

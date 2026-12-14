@@ -142,8 +142,8 @@ class GorixPayClient
         }
 
         $qrCode = $this->firstString($result, ['qrcode', 'img', 'payurl', 'urlscheme']);
-        if ($qrCode === '') {
-            $this->recordFailure('precreate', '预下单响应缺少支付链接', $outTradeNo, $payload, $result);
+        if ($qrCode === '' || ! $this->isSafePaymentTarget($qrCode)) {
+            $this->recordFailure('precreate', '预下单响应缺少合法的支付链接', $outTradeNo, $payload, $result);
             throw new BusinessException('GorixPay 预下单响应异常，请联系管理员处理');
         }
 
@@ -202,8 +202,8 @@ class GorixPayClient
             $qrCode = $this->firstString((array) $result['pay_info'], ['url', 'pay_url', 'jump_url', 'qrcode']);
         }
 
-        if ($qrCode === '') {
-            $this->recordFailure('precreate', '预下单响应缺少支付链接', $outTradeNo, $payload, $result);
+        if ($qrCode === '' || ! $this->isSafePaymentTarget($qrCode)) {
+            $this->recordFailure('precreate', '预下单响应缺少合法的支付链接', $outTradeNo, $payload, $result);
             throw new BusinessException('GorixPay 预下单响应异常，请联系管理员处理');
         }
 
@@ -331,8 +331,9 @@ class GorixPayClient
         $result = $this->request('post', $this->endpoint('api.php'), $payload);
 
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
-            $this->recordFailure('refund', (string) ($result['msg'] ?? '退款失败'), $request->outTradeNo, $payload, $result);
-            throw new BusinessException('GorixPay 退款失败：'.((string) ($result['msg'] ?? '') ?: '请稍后重试'));
+            $errorMsg = SecretLogData::text(trim((string) ($result['msg'] ?? '')));
+            $this->recordFailure('refund', $errorMsg !== '' ? $errorMsg : '退款失败', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款失败：'.($errorMsg !== '' ? $errorMsg : '请稍后重试'));
         }
 
         $this->recordSuccess('refund', $request->outTradeNo, $payload, $result);
@@ -384,8 +385,9 @@ class GorixPayClient
         $result = $this->request('post', $this->endpoint('api/pay/refund'), $payload);
 
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
-            $this->recordFailure('refund', (string) ($result['msg'] ?? '退款失败'), $request->outTradeNo, $payload, $result);
-            throw new BusinessException('GorixPay 退款失败：'.((string) ($result['msg'] ?? '') ?: '请稍后重试'));
+            $errorMsg = SecretLogData::text(trim((string) ($result['msg'] ?? '')));
+            $this->recordFailure('refund', $errorMsg !== '' ? $errorMsg : '退款失败', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款失败：'.($errorMsg !== '' ? $errorMsg : '请稍后重试'));
         }
 
         $verified = $this->verifyV2Response($result);
@@ -678,8 +680,8 @@ class GorixPayClient
         $parts = parse_url($apiEndpoint);
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
         $host = trim((string) ($parts['host'] ?? ''));
-        // 生产链路必须强制 HTTPS，拒绝明文 HTTP。
-        if ($scheme !== 'https' || $host === '') {
+        // 生产链路必须强制 HTTPS，拒绝明文 HTTP 及内嵌凭据/片段。
+        if ($scheme !== 'https' || $host === '' || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
             return '';
         }
 
@@ -785,6 +787,9 @@ class GorixPayClient
      */
     private function withApiCredentials(array $payload): array
     {
+        if ($this->signType === self::SIGN_TYPE_MD5 && $this->merchantKey === '') {
+            throw new BusinessException('GorixPay 商户密钥未配置');
+        }
         if ($this->merchantKey !== '') {
             $payload['key'] = $this->merchantKey;
         }
@@ -888,6 +893,30 @@ class GorixPayClient
         }
 
         return implode('&', $pairs);
+    }
+
+    private function isSafePaymentTarget(string $target): bool
+    {
+        $trimmed = trim($target);
+        if ($trimmed === '' || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
+            return false;
+        }
+
+        $parts = parse_url($trimmed);
+        if (! is_array($parts)) {
+            return false;
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        if (! in_array($scheme, ['https', 'http', 'weixin', 'alipays', 'alipay'], true)) {
+            return false;
+        }
+
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            return false;
+        }
+
+        return in_array($scheme, ['weixin', 'alipays', 'alipay'], true) || trim((string) ($parts['host'] ?? '')) !== '';
     }
 
     /**

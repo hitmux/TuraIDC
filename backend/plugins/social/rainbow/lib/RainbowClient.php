@@ -198,7 +198,7 @@ class RainbowClient implements SocialLoginProvider
         $parts = parse_url($url);
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
         $host = trim((string) ($parts['host'] ?? ''));
-        if (! in_array($scheme, ['https', 'http'], true) || $host === '' || isset($parts['user']) || isset($parts['pass'])) {
+        if ($scheme !== 'https' || $host === '' || isset($parts['user']) || isset($parts['pass'])) {
             throw new BusinessException('第三方登录返回的跳转地址不安全，已拦截', 42200, 422);
         }
 
@@ -396,6 +396,15 @@ class RainbowClient implements SocialLoginProvider
             ];
         }
 
+        if (! is_array($response->json())) {
+            return [
+                'success' => false,
+                'action' => 'social.health',
+                'message' => '聚合登录服务返回格式异常，请检查接口地址是否正确',
+                'data' => [],
+            ];
+        }
+
         return [
             'success' => true,
             'action' => 'social.health',
@@ -469,7 +478,7 @@ class RainbowClient implements SocialLoginProvider
             throw new BusinessException('你还没有完成第三方授权，请重试', 42200, 422);
         }
 
-        $message = trim((string) ($payload['msg'] ?? ''));
+        $message = SecretLogData::text(trim((string) ($payload['msg'] ?? '')));
 
         Log::warning('[social.rainbow] 聚合登录业务失败', [
             'act' => $params['act'] ?? '',

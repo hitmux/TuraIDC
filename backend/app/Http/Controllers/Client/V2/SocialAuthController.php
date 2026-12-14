@@ -80,7 +80,7 @@ class SocialAuthController extends Controller
             'redirect_uri' => ['required', 'string', 'max:512'],
         ]);
 
-        $redirectUri = $this->assertTrustedRedirectUri((string) $data['redirect_uri'], $request);
+        $redirectUri = $this->assertTrustedRedirectUri((string) $data['redirect_uri']);
         $channel = strtolower(trim($channel));
         $state = $this->socialLoginService->issueState(
             $provider->key(),
@@ -115,8 +115,8 @@ class SocialAuthController extends Controller
 
         $context = $this->socialLoginService->consumeState((string) $data['state']);
 
-        if ($context['provider'] !== $provider->key()) {
-            throw new BusinessException('第三方登录请求与当前插件不匹配', 42200, 422);
+        if ($context['provider'] !== $provider->key() || $context['intent'] !== 'login') {
+            throw new BusinessException('第三方登录请求校验失败，请重新发起', 42200, 422);
         }
 
         $requestedChannel = strtolower(trim($channel));
@@ -185,7 +185,8 @@ class SocialAuthController extends Controller
 
         $requestedChannel = strtolower(trim($channel));
         if (
-            $context['intent'] !== 'bind'
+            $context['provider'] !== $provider->key()
+            || $context['intent'] !== 'bind'
             || (int) ($context['user_id'] ?? 0) !== (int) $user->id
             || ($requestedChannel !== '' && $context['channel'] !== $requestedChannel)
         ) {
@@ -264,7 +265,7 @@ class SocialAuthController extends Controller
      *
      * @throws BusinessException
      */
-    private function assertTrustedRedirectUri(string $redirectUri, Request $request): string
+    private function assertTrustedRedirectUri(string $redirectUri): string
     {
         $redirectUri = trim($redirectUri);
         $parts = parse_url($redirectUri);
@@ -282,11 +283,11 @@ class SocialAuthController extends Controller
         }
 
         $targetOrigin = $this->normalizeOrigin($redirectUri);
+        // 仅信任配置中的站内来源，不信任请求 Host 头，防止 Host 头投毒绕过白名单劫持授权码。
         $allowedOrigins = array_values(array_filter(array_unique([
             $this->normalizeOrigin((string) config('app.client_console_url', '')),
             $this->normalizeOrigin((string) config('app.frontend_url', '')),
             $this->normalizeOrigin((string) config('app.url', '')),
-            $this->normalizeOrigin($request->getSchemeAndHttpHost()),
         ])));
 
         if ($targetOrigin === '' || ! in_array($targetOrigin, $allowedOrigins, true)) {
@@ -305,13 +306,13 @@ class SocialAuthController extends Controller
 
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
         $host = strtolower(trim((string) ($parts['host'] ?? '')));
-        if (! in_array($scheme, ['http', 'https'], true) || $host === '') {
+        if (! in_array($scheme, ['http', 'https'], true) || $host === '' || isset($parts['user']) || isset($parts['pass'])) {
             return '';
         }
 
-        $port = isset($parts['port']) ? ':'.(int) $parts['port'] : '';
+        $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
 
-        return $scheme.'://'.$host.$port;
+        return $scheme.'://'.$host.':'.$port;
     }
 
     /**
