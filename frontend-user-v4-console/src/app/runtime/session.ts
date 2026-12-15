@@ -26,7 +26,7 @@ export function observeClientSession(payload: { browser_session?: BrowserSession
     driver.acceptSession(payload.browser_session);
   } else if (
     import.meta.env.VITE_DEMO_MODE === 'true' &&
-    /\/(?:login|login-by-code|register|login-as\/exchange)$/.test(url)
+    /\/(?:login|login-by-code|register|login-as\/exchange|auth\/social\/[^/]+\/callback)$/.test(url)
   ) {
     driver.acceptSession({ authenticated: true, csrf_token: 'demo-session' });
   }

@@ -284,8 +284,10 @@ class OrderQuantityCheckoutFlowTest extends TestCase
         }
 
         $quote = $quoteService->quoteForUser($product, ['billing_cycle' => 'monthly', 'config' => ['bw' => 50]], $user);
-        $this->assertSame('1.50', $quote['config_amount']);
-        $this->assertSame('9.00', $checkout->quote($product, 'monthly', ['bw' => 100])['config_amount']);
+        // 数量型配置项按「ceil(数量 / 步长) × 单价」计费（qty_minimum 仅作起售量）：
+        // bw=50, qty_stage=10 -> 5 × 1.50 = 7.50；bw=100 -> 10 × 1.50 = 15.00
+        $this->assertSame('7.50', $quote['config_amount']);
+        $this->assertSame('15.00', $checkout->quote($product, 'monthly', ['bw' => 100])['config_amount']);
 
         $orderData = [
             'product_id' => (int) $product->id,
@@ -305,9 +307,9 @@ class OrderQuantityCheckoutFlowTest extends TestCase
         $invoice = $checkout->create($user->id, $orderData + ['config' => ['bw' => 50]], ['idempotency_key' => "range-valid-{$suffix}"]);
         $invoice->refresh()->load('order');
 
-        $this->assertSame('6.50', (string) $invoice->amount);
+        $this->assertSame('12.50', (string) $invoice->amount);
         $this->assertSame(50, $invoice->config_snapshot['bw']);
-        $this->assertSame('1.50', $invoice->config_pricing_snapshot['config_amount']);
+        $this->assertSame('7.50', $invoice->config_pricing_snapshot['config_amount']);
         $this->assertSame('50', $invoice->config_pricing_snapshot['items'][0]['value']);
         $this->assertSame(50, $invoice->order?->config_snapshot['bw']);
 

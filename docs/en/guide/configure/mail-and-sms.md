@@ -1,6 +1,6 @@
 ---
 source: guide/configure/mail-and-sms.md
-sourceHash: 3a7289514f46861374b343f0735a36fa09fa1d00204dca244e2ec19998548fad
+sourceHash: 96c0c8cc988ad47cd8c04d5c53f37f5c0af956d4998ad231c843a1823e89a22a
 translatedAt: 2026-10-26
 ---
 
@@ -10,14 +10,14 @@ Email and SMS both go through "integration plugins": first install and enable a 
 
 ## 1. Admin Entry Points
 
-| Page                        | Path                                                                           | Permissions                                                                                                                               |
-| --------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Email sending (plugin list) | System Settings → Integration Plugins → Email Sending                          | List `integration_plugin.view`; install / change config / enable-disable `integration_plugin.manage`; test send `integration_plugin.test` |
-| SMS sending (plugin list)   | System Settings → Integration Plugins → SMS Sending                            | Same as above                                                                                                                             |
-| Notification master switch  | Site Content → Site Configuration → Site Settings → Notification Master Switch | Page `site.view`, write `settings.manage`                                                                                                 |
-| Email templates             | Site Content → Notifications and APIs → Email Templates                        | `settings.view` / `settings.manage`                                                                                                       |
-| SMS templates               | Site Content → Notifications and APIs → SMS Templates                          | Same as above                                                                                                                             |
-| Email logs / SMS logs       | Log Center → Log Management → Email Logs / SMS Logs                            | `log.list`                                                                                                                                |
+| Page                        | Path                                                     | Permissions                                                                                                                               |
+| --------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Email sending (plugin list) | System Settings → Integration Plugins → Email Sending    | List `integration_plugin.view`; install / change config / enable-disable `integration_plugin.manage`; test send `integration_plugin.test` |
+| SMS sending (plugin list)   | System Settings → Integration Plugins → SMS Sending      | Same as above                                                                                                                             |
+| Notification master switch  | Siteuration → Site Settings → Notification Master Switch | Page `site.view`, write `settings.manage`                                                                                                 |
+| Email templates             | Site → Notifications and APIs (tab: Email Templates)     | `settings.view` / `settings.manage`                                                                                                       |
+| SMS templates               | Site → Notifications and APIs (tab: SMS Templates)       | Same as above                                                                                                                             |
+| Email logs / SMS logs       | Log Center → Log Management → Email Logs / SMS Logs      | `log.list`                                                                                                                                |
 
 The plugin list page scans the directories under `backend/plugins/{domain}/`; plugin files added locally appear only after you click "Scan Plugins". Installation and enabling are two steps: click "Install" to write the record, then click "Enable" to activate the runtime.
 

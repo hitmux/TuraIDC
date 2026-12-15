@@ -43,22 +43,71 @@ function readStorageItem(key: string) {
   }
 }
 
-/** 仅首次迁移读取历史 bearer，不为普通 API 请求提供凭据。 */
-function readLegacyToken(key: string) {
-  if (typeof document !== "undefined") {
-    const prefix = `${encodeURIComponent(key)}=`;
-    const cookie = document.cookie
-      .split("; ")
-      .find((part) => part.startsWith(prefix));
-    if (cookie) {
-      try {
-        return decodeURIComponent(cookie.slice(prefix.length));
-      } catch {
-        return "";
+/**
+ * 读取同名 Cookie 的全部候选值。
+ * `document.cookie` 不暴露 domain，历史构建可能同时残留 host-only 与 `.主域` 多条同名 Cookie。
+ */
+function readCookieValues(name: string): string[] {
+  if (typeof document === "undefined") {
+    return [];
+  }
+
+  const prefix = `${encodeURIComponent(name)}=`;
+  const segments = document.cookie ? document.cookie.split("; ") : [];
+  const values: string[] = [];
+
+  for (const segment of segments) {
+    if (!segment.startsWith(prefix)) {
+      continue;
+    }
+
+    try {
+      const value = decodeURIComponent(segment.slice(prefix.length));
+      if (value) {
+        values.push(value);
       }
+    } catch {
+      /* Ignore malformed legacy cookie encodings. */
     }
   }
+
+  return values;
+}
+
+/** 仅首次迁移读取历史 bearer，不为普通 API 请求提供凭据。 */
+function readLegacyToken(key: string) {
+  const fromCookie = readCookieValues(key)[0];
+  if (fromCookie) {
+    return fromCookie;
+  }
   return readStorageItem(key);
+}
+
+/**
+ * 列出同一站点所有可能残留过历史会话 Cookie 的域变体（host-only、配置域及父域后缀）。
+ * 清理时覆盖全部候选域，防止旧 host-only Cookie 残留造成反复超时或迁移失败。
+ */
+function cookieDomainCandidates(primary?: string): (string | undefined)[] {
+  const domains: (string | undefined)[] = [undefined];
+
+  if (primary) {
+    domains.push(primary);
+  }
+
+  const host =
+    typeof window !== "undefined" && window.location
+      ? String(window.location.hostname || "")
+      : "";
+
+  if (host && !/^\d+(\.\d+)*$/.test(host) && host !== "localhost") {
+    const labels = host.split(".");
+    for (let index = 1; index <= labels.length - 2; index += 1) {
+      const suffix = labels.slice(index).join(".");
+      domains.push(suffix, `.${suffix}`);
+    }
+  }
+
+  return Array.from(new Set(domains));
 }
 
 function deleteLegacyCookie(name: string, cookieDomain?: string) {
@@ -83,12 +132,20 @@ export function createSessionDriver(
   let memoryLastActiveAt = 0;
 
   function lastActiveAt() {
-    return (
-      Number(
-        readStorageItem(options.lastActiveKey) ||
-          readLegacyToken(options.lastActiveKey),
-      ) || memoryLastActiveAt
-    );
+    // 兼顾 localStorage、内存与所有历史同名 Cookie 候选值，取最新时间戳，
+    // 避免 host-only 旧时间戳遮蔽较新时间戳导致误判空闲超时。
+    let latest = memoryLastActiveAt;
+    const candidates = [
+      readStorageItem(options.lastActiveKey),
+      ...readCookieValues(options.lastActiveKey),
+    ];
+    for (const raw of candidates) {
+      const timestamp = Number(raw);
+      if (Number.isFinite(timestamp) && timestamp > latest) {
+        latest = timestamp;
+      }
+    }
+    return latest;
   }
 
   function activityExpired() {
@@ -104,13 +161,15 @@ export function createSessionDriver(
     }
   }
 
-  function clearLegacy() {
-    deleteLegacyCookie(options.tokenKey);
-    deleteLegacyCookie(options.lastActiveKey);
-    if (options.cookieDomain) {
-      deleteLegacyCookie(options.tokenKey, options.cookieDomain);
-      deleteLegacyCookie(options.lastActiveKey, options.cookieDomain);
+  function clearLegacyCookies(key: string) {
+    for (const domain of cookieDomainCandidates(options.cookieDomain)) {
+      deleteLegacyCookie(key, domain);
     }
+  }
+
+  function clearLegacy() {
+    clearLegacyCookies(options.tokenKey);
+    clearLegacyCookies(options.lastActiveKey);
     removeStorage(options.tokenKey);
   }
 
@@ -147,7 +206,15 @@ export function createSessionDriver(
       clearLegacy();
       if (restored && previousActivity) {
         memoryLastActiveAt = previousActivity;
-        try { if (typeof window !== "undefined") window.localStorage.setItem(options.lastActiveKey, String(previousActivity)); } catch { /* Keep activity in memory. */ }
+        try {
+          if (typeof window !== "undefined")
+            window.localStorage.setItem(
+              options.lastActiveKey,
+              String(previousActivity),
+            );
+        } catch {
+          /* Keep activity in memory. */
+        }
       }
       if (!restored || !lastActiveAt()) {
         if (!restored) {
@@ -160,10 +227,7 @@ export function createSessionDriver(
       // 未登录时清理历史残留的活跃时间戳，避免后续请求或登录接口误判会话过期而被锁死。
       memoryLastActiveAt = 0;
       removeStorage(options.lastActiveKey);
-      deleteLegacyCookie(options.lastActiveKey);
-      if (options.cookieDomain) {
-        deleteLegacyCookie(options.lastActiveKey, options.cookieDomain);
-      }
+      clearLegacyCookies(options.lastActiveKey);
     }
   }
 

@@ -44,7 +44,9 @@ final class BrowserSessionTransport
         $optionalAuthPaths = $role === 'client'
             ? ['api/v2/client/auth/phone-code', 'api/v2/client/auth/email-code']
             : [];
-        $isAnonymousEntry = in_array($requestPath, $anonymousEntryPaths, true);
+        $isSocialAnonymousEntry = $role === 'client'
+            && preg_match('#^api/v2/client/auth/social/[^/]+/(?:redirect|callback)$#', $requestPath) === 1;
+        $isAnonymousEntry = in_array($requestPath, $anonymousEntryPaths, true) || $isSocialAnonymousEntry;
         $isOptionalAuth = in_array($requestPath, $optionalAuthPaths, true);
 
         if (! $explicitAuthorization && ! $isAnonymousEntry) {
@@ -72,11 +74,18 @@ final class BrowserSessionTransport
             'api/v2/client/login', 'api/v2/client/register', 'api/v2/client/auth/login-by-code',
             'api/v2/client/auth/login-as/exchange',
         ];
-        if ($response instanceof JsonResponse && in_array($requestPath, $loginPaths, true)) {
+        $isSocialCallbackLogin = $role === 'client'
+            && preg_match('#^api/v2/client/auth/social/[^/]+/callback$#', $requestPath) === 1;
+        if ($response instanceof JsonResponse && (in_array($requestPath, $loginPaths, true) || $isSocialCallbackLogin)) {
             $payload = $response->getData(true);
-            $token = $payload['data']['token'] ?? null;
+            $tokenField = $isSocialCallbackLogin ? 'login_token' : 'token';
+            $token = $payload['data'][$tokenField] ?? null;
             if (($payload['code'] ?? null) === 0 && is_string($token) && $token !== '') {
-                unset($payload['data']['token']);
+                if ($isSocialCallbackLogin) {
+                    $payload['data']['login_token'] = null;
+                } else {
+                    unset($payload['data']['token']);
+                }
                 $payload['data']['browser_session'] = ['authenticated' => true, 'csrf_token' => $this->sessions->csrfToken($role, $token)];
                 $response->setData($payload);
                 $response->headers->setCookie($this->sessions->cookie($request, $role, $token));

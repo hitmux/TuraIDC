@@ -5,9 +5,11 @@ import { couponCampaignsApi, couponsApi } from './coupon';
 import { dashboardApi } from './dashboard';
 import { databaseApi } from './database';
 import { financeMenuApi, invoiceApi, orderApi } from './finance';
+import { annualRevenueApi, ledgerApi, productIncomeApi, revenueRankingApi } from './ledger';
 import { logsApi } from './logs';
 import { memberLevelsApi } from './memberLevel';
 import { openApiApi } from './openApi';
+import { adminOrderApi } from './order';
 import { pluginsApi } from './plugins';
 import { referralApi } from './referral';
 import { schedulesApi, settingsApi } from './settings';
@@ -31,8 +33,23 @@ export const adminApi = {
   // Orders
   orders: orderApi,
 
+  // 代客下单（报价 + 建单）
+  adminOrders: adminOrderApi,
+
   // Finance Menu
   financeMenu: financeMenuApi,
+
+  // Finance Ledger（资金流水台账，管理端此前无入口）
+  ledger: ledgerApi,
+
+  // Product Income（产品收入报表）
+  productIncome: productIncomeApi,
+
+  // Annual Revenue（年度收入统计）
+  annualRevenue: annualRevenueApi,
+
+  // Revenue Ranking（收入排名）
+  revenueRanking: revenueRankingApi,
 
   // Auto Refund（插件 addons/auto_refund，插件未启用时接口整体 404）
   autoRefund: autoRefundApi,

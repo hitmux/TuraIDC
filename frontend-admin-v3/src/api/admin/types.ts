@@ -1087,3 +1087,203 @@ export interface AgentGroupDiscountMatrixSavePayload {
     discount_rate: number | null;
   }>;
 }
+
+/** 客户组：面向无代理组用户与未登录访客的普惠折扣层 */
+export interface CustomerGroupRecord {
+  id: number | string;
+  name?: string;
+  code?: string;
+  status?: number | string;
+  is_default?: boolean;
+  default_discount_rate?: number | string | null;
+  sort_order?: number | string;
+  remark?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  [key: string]: unknown;
+}
+
+export interface CustomerGroupPayload {
+  name: string;
+  code: string;
+  status?: number;
+  is_default?: boolean;
+  default_discount_rate?: number | null;
+  sort_order?: number;
+  remark?: string | null;
+}
+
+export interface CustomerGroupDiscountMatrixRow {
+  id: number | string;
+  name?: string;
+  code?: string;
+  min_discount_rate?: number | string;
+  discounts?: Array<{
+    customer_group_id: number | string;
+    discount_rate: number | string | null;
+  }>;
+  [key: string]: unknown;
+}
+
+export interface CustomerGroupDiscountMatrixSavePayload {
+  items: Array<{
+    customer_group_id: number | string;
+    product_discount_group_id: number | string;
+    discount_rate: number | null;
+  }>;
+}
+
+// ─── Finance Ledger ────────────────────────────────────────────────────────
+/** 资金流水列表筛选参数。`tab` 是页内页签口径，与后端 ListFinanceLedgerRequest 的枚举一致。 */
+export interface FinanceLedgerListParams extends PagedListParams {
+  tab?: 'all' | 'invoices' | 'balance' | 'recharge' | 'adjustment';
+  event_type?: string;
+  direction?: 'in' | 'out';
+  status?: string | number;
+  user_id?: number;
+  invoice_no?: string;
+  payment_no?: string;
+  start_date?: string;
+  end_date?: string;
+}
+
+export interface FinanceLedgerDisplayMeta {
+  title?: string;
+  subtitle?: string;
+  badge?: string;
+  badge_type?: string;
+  status?: number | null;
+  status_label?: string;
+  channel_label?: string;
+  scene_label?: string;
+  business_scene_label?: string;
+  [key: string]: unknown;
+}
+
+export interface FinanceLedgerRecord {
+  id: number;
+  ledger_id?: number;
+  account_type?: string;
+  event_type?: string;
+  event_type_label?: string;
+  event_category?: string;
+  direction?: 'in' | 'out' | string;
+  amount?: number | string;
+  change_amount?: number | string;
+  balance_after?: number | string;
+  occurred_at?: string;
+  created_at?: string;
+  remark?: string;
+  source_type?: string;
+  source_id?: number | null;
+  origin_type?: string;
+  origin_id?: number | null;
+  operator?: string;
+  trace_id?: string;
+  business_scene?: string;
+  business_scene_label?: string;
+  invoice?: Record<string, unknown> | null;
+  payment?: Record<string, unknown> | null;
+  user?: Record<string, unknown> | null;
+  display?: FinanceLedgerDisplayMeta | null;
+  related_service?: Record<string, unknown> | null;
+  audit?: {
+    source_chain?: Array<Record<string, unknown>>;
+    status_timeline?: Array<Record<string, unknown>>;
+    audit_logs?: Array<Record<string, unknown>>;
+    payment_callbacks?: Array<Record<string, unknown>>;
+    trace_links?: Array<Record<string, unknown>>;
+  };
+  [key: string]: unknown;
+}
+
+export interface FinanceLedgerSummary {
+  cash_balance?: number | string;
+  total_in?: number | string;
+  total_out?: number | string;
+  total_count?: number;
+  recharge_in?: number | string;
+  invoice_payment_out?: number | string;
+  refund_in?: number | string;
+  manual_adjust_out?: number | string;
+  unpaid_amount?: number | string;
+  unpaid_count?: number;
+  total_invoices?: number;
+  recent_30d_recharge?: number | string;
+  recent_30d_refund?: number | string;
+  [key: string]: unknown;
+}
+
+// ─── Product Income ────────────────────────────────────────────────────────
+export interface ProductIncomeSummaryRow {
+  product_id: number;
+  product_name?: string;
+  product_type?: string;
+  new_income?: number | string;
+  new_quantity?: number;
+  renew_income?: number | string;
+  renew_quantity?: number;
+  total_amount?: number | string;
+  total_quantity?: number;
+  [key: string]: unknown;
+}
+
+export interface ProductIncomeSummary {
+  month?: string | null;
+  start_date?: string;
+  end_date?: string;
+  summary?: {
+    new_income?: number | string;
+    new_quantity?: number;
+    renew_income?: number | string;
+    renew_quantity?: number;
+    total_amount?: number | string;
+    total_quantity?: number;
+  };
+  list?: ProductIncomeSummaryRow[];
+  [key: string]: unknown;
+}
+
+// ─── Annual Revenue ────────────────────────────────────────────────────────
+export interface AnnualRevenueMonthRow {
+  month: string;
+  amount?: number | string;
+  quantity?: number;
+  invoice_count?: number;
+  [key: string]: unknown;
+}
+
+export interface AnnualRevenueSummary {
+  start_date?: string;
+  end_date?: string;
+  summary?: {
+    total_amount?: number | string;
+    total_quantity?: number;
+    total_invoices?: number;
+  };
+  list?: AnnualRevenueMonthRow[];
+  [key: string]: unknown;
+}
+
+// ─── Revenue Ranking ───────────────────────────────────────────────────────
+export interface RevenueRankingRow {
+  user_id: number;
+  display_name?: string;
+  email?: string;
+  total_amount?: number | string;
+  invoice_count?: number;
+  last_paid_at?: string | null;
+  [key: string]: unknown;
+}
+
+export interface RevenueRanking {
+  start_date?: string;
+  end_date?: string;
+  summary?: {
+    total_amount?: number | string;
+    total_invoices?: number;
+    customer_count?: number;
+  };
+  list?: RevenueRankingRow[];
+  [key: string]: unknown;
+}

@@ -1,6 +1,6 @@
 ---
 source: develop/plugins/index.md
-sourceHash: 220f52fc5be7f5de54b86c4f34e7234ccbf47b8fa0e175cc320787446a7ac339
+sourceHash: b6edabb38f273ad9f2362a91cce99ff9a5f301c8853b3e676c7aaac30e167bf9
 translatedAt: 2026-10-26
 ---
 
@@ -550,6 +550,7 @@ Trigger rules:
 Runtime rules:
 
 - Only "enabled" plugins are scanned by `PluginScheduledTaskProvider`.
+- An upstream plugin may implement `App\Services\Automation\Heartbeat\Contracts\UpstreamInventoryAndServiceSyncTask` only if a single task synchronizes both inventory and service status. Set the task's `public const string SYNC_PROVIDER_KEY` to the plugin's own `info.key`. Register one such task per provider. Once registered, both core sync jobs skip that provider and stale inventory refreshes go to the plugin task. If the plugin is disabled or registration fails, the core jobs cover the provider. Restart long-running workers after deployment or a change in plugin status so other processes reload their task lists.
 - Task `key()` must be unique in the global scheduling registry and must not be renamed after being enabled; if a rename is required, a controlled historical data migration must be provided.
 - `key()` and `queue()` must return canonical values without leading or trailing spaces; `queue()` must be a configured business queue consumed by a Worker or `TURAIDC_SCHEDULE_QUEUE` (default `automation`), and must not be an arbitrary unconsumed queue.
 - Tasks run through `RunHeartbeatTaskJob`, with queue, retry, and `WithoutOverlapping` mutual exclusion; `lockTtlSeconds()` must be at least 60 seconds longer than `timeout()`, and the queue `retry_after` must also leave a safe margin.
@@ -652,7 +653,8 @@ The following plugins are placed directly under `backend/plugins/{能力域}/` a
 | ----------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Payment channel               | `backend/plugins/gateways/ali_pay`                | Real Alipay face-to-face payment plugin                                                                    |
 | Payment channel               | `backend/plugins/gateways/demo_pay`               | Simulated payment gateway                                                                                  |
-| Payment channel               | `backend/plugins/gateways/epay`                   | EPay plugin                                                                                                |
+| Payment channel               | `backend/plugins/gateways/epay`                   | EPay plugin (generic Epay protocol, V1/V2 signing selectable)                                              |
+| Payment channel               | `backend/plugins/gateways/gorixpay`               | GorixPay plugin (V1/V2 selectable, V2 by default)                                                          |
 | Real-name verification        | `backend/plugins/certification/stay33`            | Stay33 real-name verification plugin                                                                       |
 | Real-name verification        | `backend/plugins/certification/baidu_face`        | Baidu face real-name verification plugin                                                                   |
 | Real-name verification        | `backend/plugins/certification/smapi`             | Aggregated real-name verification plugin (Xiaomu Real-name API)                                            |
@@ -676,7 +678,6 @@ The following plugins are placed directly under `backend/plugins/{能力域}/` a
 | Upstream provisioning/control | `backend/plugins/servers/kanghostx`               | KangLe virtual host plugin                                                                                 |
 | Upstream provisioning/control | `backend/plugins/servers/rainyun_rcs`             | Rainyun RCS and add-on resource billing                                                                    |
 | Upstream provisioning/control | `backend/plugins/servers/demo_servers`            | Simulated upstream plugin                                                                                  |
-| Feature extension             | `backend/plugins/addons/ai_assistant`             | In-site AI assistant: chat, tool calls, shopping guide and admin governance                                |
 | Feature extension             | `backend/plugins/addons/auto_refund`              | Self-service refunds: console applications, upstream AutoRefund integration, ledger settlement and voiding |
 | Feature extension             | `backend/plugins/addons/demo_style`               | Addon, scheduled task, and hook example plugin                                                             |
 | Feature extension             | `backend/plugins/addons/zjmf_bridge`              | ZJMF Bridge compatibility interface plugin                                                                 |
@@ -694,8 +695,6 @@ Every demo package contains:
 - [Plugin package specification (standalone repository distribution and plugin marketplace)](package-spec.md)
 - [Self-service refund plugin (console applications and upstream AutoRefund integration)](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/addons/auto_refund/README.md)
 - [Alipay face-to-face payment plugin demo](demo-ali-pay.md)
-- [AI assistant plugin (chat, tool calls, shopping guide and governance)](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/addons/ai_assistant/README.md)
-- [AI assistant plugin release mirror](https://github.com/25Cloud/turaidc-plugin-ai-assistant): a read-only mirror of the built-in plugin (tags align with the manifest `info.version`) so other sites can install it via `plugin:market:install` or a local zip. **The main repository is still the single source of truth** — do not open PRs against the mirror; see its `MIRROR.md` for the sync procedure.
 - [KangLe virtual host plugin](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/servers/kanghostx/README.md)
 - [TuraIDC open API upstream driver plugin](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/servers/tura_open_api/README.md)
 
@@ -736,7 +735,7 @@ scans every `*Test.php` under `plugins`:
 
 ```bash
 cd backend
-php vendor/bin/phpunit plugins/addons/ai_assistant/tests
+php vendor/bin/phpunit plugins/addons/auto_refund/tests
 ```
 
 Admin-side pages involved:

@@ -11,11 +11,6 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
-    AiGuideConfirmCard: typeof import('./src/components/ai/AiGuideConfirmCard.vue')['default']
-    AiGuideLauncher: typeof import('./src/components/ai/AiGuideLauncher.vue')['default']
-    AiGuideMessages: typeof import('./src/components/ai/AiGuideMessages.vue')['default']
-    AiGuidePanel: typeof import('./src/components/ai/AiGuidePanel.vue')['default']
-    AiRobotAvatar: typeof import('./src/components/ai/AiRobotAvatar.vue')['default']
     CookieConsentBanner: typeof import('./src/components/common/CookieConsentBanner.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElButton: typeof import('element-plus/es')['ElButton']
@@ -33,7 +28,6 @@ declare module 'vue' {
     ElPagination: typeof import('element-plus/es')['ElPagination']
     ElPopover: typeof import('element-plus/es')['ElPopover']
     ElSelect: typeof import('element-plus/es')['ElSelect']
-    ElSkeleton: typeof import('element-plus/es')['ElSkeleton']
     ElTooltip: typeof import('element-plus/es')['ElTooltip']
     MobileOptionPicker: typeof import('./src/components/MobileOptionPicker.vue')['default']
     MobileOsPicker: typeof import('./src/components/MobileOsPicker.vue')['default']

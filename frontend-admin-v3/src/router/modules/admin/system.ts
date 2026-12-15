@@ -1,6 +1,15 @@
 import type { RouteRecordRaw } from 'vue-router';
 
-const integrationPluginDomains = ['captcha', 'verification', 'payment', 'mail', 'sms', 'upstream', 'addons'] as const;
+const integrationPluginDomains = [
+  'captcha',
+  'verification',
+  'payment',
+  'mail',
+  'sms',
+  'upstream',
+  'addons',
+  'social',
+] as const;
 
 function resolveIntegrationPluginDomain(value: unknown): (typeof integrationPluginDomains)[number] {
   const domain = Array.isArray(value) ? value[0] : value;
@@ -11,6 +20,9 @@ function resolveIntegrationPluginDomain(value: unknown): (typeof integrationPlug
 
 export const systemRoutes: RouteRecordRaw[] = [
   {
+    // 与 /admin/logs/system 同组件、同 logTab、同权限的等价别名，没有独立内容：
+    // 不设菜单入口（设了就是两个一模一样的菜单项），并标 hidden 让
+    // resolveAdminHomePath 不把它当成「无 dashboard.view 角色的落地页」。
     path: 'logs',
     name: 'AdminLogs',
     component: () => import('@/pages/logs/index.vue'),
@@ -23,6 +35,7 @@ export const systemRoutes: RouteRecordRaw[] = [
       permission: 'log.list',
       keepAlive: false,
       logTab: 'system',
+      hidden: true,
     },
   },
   {
@@ -290,9 +303,20 @@ export const systemRoutes: RouteRecordRaw[] = [
     },
   },
   {
+    // 纯重定向别名（-> /admin/integration-plugins/payment），为了历史链接不 404 而保留。
+    // 菜单入口是「集成与自动化 → 插件 → 支付渠道」，这里不该再出现第二个同名项。
     path: 'payment',
     name: 'AdminPayment',
     redirect: '/admin/integration-plugins/payment',
+    meta: {
+      title: {
+        zh_CN: '支付渠道',
+        zh_TW: '支付渠道',
+        en_US: 'Payment',
+      },
+      permission: 'integration_plugin.view',
+      hidden: true,
+    },
   },
   {
     path: 'integration-plugins',
@@ -416,6 +440,24 @@ export const systemRoutes: RouteRecordRaw[] = [
       },
       permission: 'integration_plugin.view',
       pluginDomain: 'addons',
+      keepAliveName: 'AdminIntegrationPlugins',
+    },
+  },
+  {
+    // 第三方登录：与其它域同一个页面组件，靠 pluginDomain 决定初始 tab。
+    // 没有菜单入口（第三方登录属于站点级开关，不像支付/短信那样天天配），
+    // 但必须存在这条路由，否则 /admin/integration-plugins/social 会 404。
+    path: 'integration-plugins/social',
+    name: 'AdminSocialPlugins',
+    component: () => import('@/pages/integration-plugins/index.vue'),
+    meta: {
+      title: {
+        zh_CN: '第三方登录',
+        zh_TW: '第三方登入',
+        en_US: 'Social Login',
+      },
+      permission: 'integration_plugin.view',
+      pluginDomain: 'social',
       keepAliveName: 'AdminIntegrationPlugins',
     },
   },

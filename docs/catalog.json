@@ -388,6 +388,12 @@
       "review_by": "2026-09-20"
     },
     {
+      "path": "internal/execution-plans/active/admin-capability-gap-2026-12-09.md",
+      "status": "active",
+      "summary": "管理端对照魔方财务的能力补齐计划：先做后端已就绪、前端缺入口的财务台账与产品收入报表。",
+      "review_by": "2027-03-09"
+    },
+    {
       "path": "internal/execution-plans/active/admin-console-and-user-experience-batch-2026-10-15.md",
       "status": "active",
       "summary": "管理端与用户端体验整改：补齐可点击链接、登录验证码首屏、实例台预加载与遮罩、实例详情信息架构、上游跳转、语言自适应。",
@@ -404,6 +410,11 @@
       "status": "active",
       "summary": "AI 助手与 AI 导购实施计划：P0 网关骨架、P1 只读对话、P2 确认协议与控制台独立页、P3 流式与官网浮窗、P4 管理端治理。",
       "review_by": "2026-11-25"
+    },
+    {
+      "path": "internal/execution-plans/active/auto-refund-original-and-upstream-sync-2026-12-11.md",
+      "status": "completed",
+      "summary": "自助退款插件补齐原路退款（默认原路优先、网关不支持回退余额）与上游可见性复查（hostid 消失推断，只标记不动钱）；含「上游无状态接口」的硬约束说明。"
     },
     {
       "path": "internal/execution-plans/active/auto-refund-plugin-2026-11-01.md",
@@ -436,6 +447,11 @@
       "review_by": "2026-12-27"
     },
     {
+      "path": "internal/execution-plans/active/customer-group-discount-2026-12-12.md",
+      "status": "completed",
+      "summary": "客户组折扣：让无代理组用户与未登录访客享受并看到折扣。默认客户组兜底访客，代理优先不叠加；解析回退收进 AgentDiscountService 唯一入口，四处动钱调用点零改动。"
+    },
+    {
       "path": "internal/execution-plans/active/database-expert-review-remediation-2026-08-13.md",
       "status": "active",
       "summary": "数据库结构专家团审查发现的分组修复与回归计划。",
@@ -448,10 +464,21 @@
       "review_by": "2026-12-09"
     },
     {
+      "path": "internal/execution-plans/active/epay-refund-and-multi-instance-2026-12-09.md",
+      "status": "active",
+      "summary": "易支付/GorixPay 原路退款 V1+V2 与支付渠道多实例改造：修 V1 成功码、补 V2 pay/refund、泛化网关分发、按 binding 支持多套上游配置。",
+      "review_by": "2027-03-09"
+    },
+    {
       "path": "internal/execution-plans/active/expert-review-remediation-2026-08-12.md",
       "status": "active",
       "summary": "专家团审查结论中的换绑安全、密码策略、履约锁、升级锁、共享状态常量、回调 URL 与文档索引修复。",
       "review_by": "2026-12-13"
+    },
+    {
+      "path": "internal/execution-plans/active/finance-channel-reconciliation-2026-12-11.md",
+      "status": "completed",
+      "summary": "支付渠道对账（导入渠道结算单与 payments 三向比对）、手续费与净收入、资金流水防篡改；含「不做复式记账/发票/多币种」的取舍依据。"
     },
     {
       "path": "internal/execution-plans/active/log-archive-reliability-refactor-2026-08-01.md",
@@ -538,10 +565,32 @@
       "review_by": "2026-12-28"
     },
     {
+      "path": "internal/execution-plans/active/seo-content-snapshot-2026-12-11.md",
+      "status": "completed",
+      "summary": "官网 SEO 正文快照加厚与结构精简：商品页正文 112→1631 字节，剥离首屏骨架；含生产实测与不做 SSR 迁移的决策依据。"
+    },
+    {
+      "path": "internal/execution-plans/active/service-list-multi-ip-2026-12-12.md",
+      "status": "completed",
+      "summary": "控制台「我的服务」列表补齐多 IP 下发与展示（+N 入口 + 完整地址弹层）；含上游 assignedips 脏数据收敛口径与「为何只改列表层」的取舍。"
+    },
+    {
       "path": "internal/execution-plans/active/site-web-landing-2026-10-24.md",
       "status": "active",
       "summary": "项目官网首页落地：site-web 骨架、九段内容、产物自检与 EdgeOne Pages 上线。",
       "review_by": "2026-12-24"
+    },
+    {
+      "path": "internal/execution-plans/active/social-login-and-gorixpay-notice-2026-12-10.md",
+      "status": "active",
+      "summary": "GorixPay 说明提示与彩虹聚合登录第三方登录插件：新增 social 插件域、绑定表与登录/绑定流程。",
+      "review_by": "2026-12-25"
+    },
+    {
+      "path": "internal/execution-plans/active/system-performance-and-reuse-2026-12-13.md",
+      "status": "active",
+      "summary": "多端与后端性能基线、重复实现调用链审计、按行为契约分批优化与复测。",
+      "review_by": "2027-03-13"
     },
     {
       "path": "internal/execution-plans/active/ticket-pre-reply-2026-08-23.md",
@@ -610,6 +659,11 @@
       "path": "internal/execution-plans/completed/local-idc-heterogeneous-data-migration-20260722.md",
       "status": "completed",
       "summary": "本地 IDC 异构表数据映射迁移的审计、执行与验收记录。"
+    },
+    {
+      "path": "internal/execution-plans/completed/product-catalog-pricing-and-batch-connect-2026-12-12.md",
+      "status": "completed",
+      "summary": "商品目录价格口径统一（弹性商品最低配置价）、上游地址修复、按上游分组自动建分类、对接交互修复、CI 分片。"
     },
     {
       "path": "internal/execution-plans/completed/product-category-structure-fix-2026-08-01.md",
@@ -737,10 +791,21 @@
       "review_by": "2026-10-20"
     },
     {
+      "path": "internal/governance/ai-doc-slimming-2026-12-13.md",
+      "status": "completed",
+      "summary": "AI 文档瘦身审计：规则到程序检查的映射、对照实验结果与保留/删除决策。"
+    },
+    {
       "path": "internal/governance/docs-web-maintenance.md",
       "status": "current",
       "summary": "VitePress 官方文档站的内容、导航、构建和独立发布维护流程。",
       "review_by": "2026-11-20"
+    },
+    {
+      "path": "internal/governance/edgeone-deploy-budget.md",
+      "status": "current",
+      "summary": "EdgeOne 三站点的构建成本、部署时长配额耗尽原因与降本手段。",
+      "review_by": "2027-06-13"
     },
     {
       "path": "internal/governance/site-web-maintenance.md",

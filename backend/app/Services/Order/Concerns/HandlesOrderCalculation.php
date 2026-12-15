@@ -50,27 +50,31 @@ trait HandlesOrderCalculation
     public function quote(Product $product, string $billingCycle, array $config = [], int $quantity = 1): array
     {
         $config = $this->normalizeConfig($product, $config);
-
-        return $this->composeQuote($product, $billingCycle, $config, $quantity, $this->requireQuoteBaseAmount($product, $billingCycle),
-            $this->resolveUpstreamConfigQuote($product, $config, $billingCycle));
-    }
-
-    private function requireQuoteBaseAmount(Product $product, string $billingCycle): float
-    {
         $baseAmount = (float) $product->getPriceByBillingCycle($billingCycle);
-        throw_if($baseAmount <= 0, new BusinessException('无效的计费周期'));
+        $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle);
 
-        return $baseAmount;
+        return $this->composeQuote($product, $billingCycle, $config, $quantity, $baseAmount, $upstreamQuote);
     }
 
     private function composeQuote(Product $product, string $billingCycle, array $config, int $quantity, float $baseAmount, ?array $upstreamQuote): array
     {
         $quantity = max($quantity, 1);
+
         $quote = $this->buildQuoteBreakdown($product, $billingCycle, $config);
         if ($upstreamQuote !== null) {
             $quote['config_amount'] = (float) ($upstreamQuote['config_amount'] ?? 0);
             $quote['items'] = $this->mapUpstreamQuoteItems((array) ($upstreamQuote['items'] ?? []));
         }
+
+        // 弹性商品（虚拟主机这类）上游没有基础月价，价格全在配置项里：
+        // 此时 baseAmount 为 0 是正常状态，不能当成「无效的计费周期」拒掉，
+        // 否则这类商品在站点上根本下不了单。真正无效的只有
+        // 「基础价与配置项都没有价格」这一种。
+        throw_if(
+            $baseAmount <= 0 && (float) ($quote['config_amount'] ?? 0) <= 0,
+            new BusinessException('无效的计费周期')
+        );
+
         $setupFee = (float) $product->setup_fee;
         $unitTotalAmount = Money::add($baseAmount, $quote['config_amount'] ?? 0, $setupFee);
         $scaledBaseAmount = Money::multiply($baseAmount, $quantity);
@@ -692,18 +696,16 @@ trait HandlesOrderCalculation
      */
     private function resolveRangeStepsForPricing(int $value, array $option): int
     {
-        $rangeMin = (int) ($option['qty_minimum'] ?? 0);
         $rangeStep = max((int) ($option['qty_stage'] ?? 1), 1);
 
         if ($value <= 0) {
             return 0;
         }
 
-        if ($rangeMin <= 0) {
-            return (int) ceil($value / $rangeStep);
-        }
-
-        return (int) floor(max($value - $rangeMin, 0) / $rangeStep) + 1;
+        // qty_minimum 是「起售量」（最少买多少），不是「基础价已包含的量」：
+        // 选 10G 就按 10 × 单价收费。以前把它当基准量、只对超出部分计费，
+        // 10G 只收 1 个步长（0.10），比上游魔方少收 0.90。
+        return (int) ceil($value / $rangeStep);
     }
 
     /**
@@ -974,7 +976,7 @@ trait HandlesOrderCalculation
      * 找不到时退回起点最低的档位（按阶梯价继续往上算）。
      *
      * 例：系统盘 120G 免费、131~1024 每 G 0.8 元时，121~130 取 131 那一档，
-     * 计 1 个台阶（0.8 元），与 131 的价格连续且单调。
+     * 按下一档起售量 131 计价（104.8 元），与 131 的价格连续且单调。
      *
      * @param  array<int, array{min:int, price:float}>  $pricedTiers
      * @return array{min:int, price:float}|null
@@ -1249,11 +1251,11 @@ trait HandlesOrderCalculation
             return 0;
         }
 
-        if ($subMin <= 0) {
-            return (int) ceil($value / $rangeStep);
-        }
-
-        return (int) floor(max($value - $subMin, 0) / $rangeStep) + 1;
+        // 与 resolveRangeStepsForPricing 同口径，也对齐上游魔方 Cart.php：
+        // 数量型配置项一律「数量 × 单价」，qty_minimum 只表示起售量。
+        // 区间覆盖（哪些值落在哪个档位）由调用方的 $covered 判断负责，
+        // 不在这里用 $subMin 做减法，否则 10G 选 10G 会被算成 1 个步长。
+        return (int) ceil($value / $rangeStep);
     }
 
     private function resolveConfigLabel(array $item, string $field): string

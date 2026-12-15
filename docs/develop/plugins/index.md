@@ -15,8 +15,9 @@
 | 短信发送      | `sms`          | `backend/plugins/sms`           | `PluginSmsDriver` → `SmsDriver`                    |
 | 上游开通/控制 | `upstream`     | `backend/plugins/servers`       | `PluginUpstreamDriver` → `UpstreamDriver`          |
 | 功能扩展      | `addons`       | `backend/plugins/addons`        | 受控 addon action、调度任务和 hook                 |
+| 第三方登录    | `social`       | `backend/plugins/social`        | `RainbowClient` → `SocialAuthController` 调用链    |
 
-`domain` 是后台 API 和数据库里使用的领域名；物理目录沿用ZJMF 财务的 `gateways/certification/mail/sms/servers` 风格，并按当前插件体系扩展了 `captcha/addons`。插件入口类不直接实现平台契约，入口类提供 `execute(array $request): array`，平台通过 `PluginRuntimeRegistry` 和领域 adapter 转换为内部契约。
+`domain` 是后台 API 和数据库里使用的领域名；物理目录沿用ZJMF 财务的 `gateways/certification/mail/sms/servers` 风格，并按当前插件体系扩展了 `captcha/addons/social`。插件入口类不直接实现平台契约，入口类提供 `execute(array $request): array`，平台通过 `PluginRuntimeRegistry` 和领域 adapter 转换为内部契约。
 
 ## 2. 单插件结构
 
@@ -108,7 +109,7 @@ return [
 
 必填字段：
 
-- `info.domain`：必须是 `payment`、`verification`、`captcha`、`mail`、`sms`、`upstream`、`addons` 之一。
+- `info.domain`：必须是 `payment`、`verification`、`captcha`、`mail`、`sms`、`upstream`、`addons`、`social` 之一。
 - `info.slug`：必须和插件目录名一致。
 - `info.key`：业务注册 key，同领域内唯一。
 - `info.name`：后台展示名。
@@ -556,6 +557,7 @@ final class ExampleScheduledTask implements ScheduledTask
 运行规则：
 
 - 只有“已启用”的插件会被 `PluginScheduledTaskProvider` 扫描。
+- 上游插件只有在同一任务同时同步商品库存和服务状态时，才可实现 `App\Services\Automation\Heartbeat\Contracts\UpstreamInventoryAndServiceSyncTask`。任务类常量 `public const string SYNC_PROVIDER_KEY` 必须设为本插件的 `info.key`，每个上游只注册一个联合任务。注册成功后，两项核心同步跳过该上游，库存过期补刷也派给该任务。未启用或注册失败时由核心任务兜底。部署或启停后重启常驻 Worker，使其他进程重新加载任务列表。
 - 任务 `key()` 在全局调度注册表中必须唯一，启用后不要改名；如需改名必须提供受控历史数据迁移。
 - `key()` 和 `queue()` 必须返回无首尾空格的规范值；`queue()` 必须是已配置且由 Worker 消费的业务队列或 `TURAIDC_SCHEDULE_QUEUE`（默认 `automation`），不能使用未消费的任意队列。
 - 任务通过 `RunHeartbeatTaskJob` 执行，带队列、重试和 `WithoutOverlapping` 互斥；`lockTtlSeconds()` 必须至少比 `timeout()` 多 60 秒，队列 `retry_after` 也必须留出安全余量。
@@ -661,7 +663,8 @@ php artisan schedule:list
 | ------------- | ------------------------------------------------- | ---------------------------------------------------------- |
 | 支付渠道      | `backend/plugins/gateways/ali_pay`                | 支付宝当面付真实支付插件                                   |
 | 支付渠道      | `backend/plugins/gateways/demo_pay`               | 模拟支付网关                                               |
-| 支付渠道      | `backend/plugins/gateways/epay`                   | 易支付插件                                                 |
+| 支付渠道      | `backend/plugins/gateways/epay`                   | 易支付插件（通用 Epay 协议，V1/V2 签名可选）               |
+| 支付渠道      | `backend/plugins/gateways/gorixpay`               | GorixPay 专用插件（V1/V2 可选，默认 V2）                   |
 | 实名认证      | `backend/plugins/certification/stay33`            | Stay33 实名认证插件                                        |
 | 实名认证      | `backend/plugins/certification/baidu_face`        | 百度人脸实名认证插件                                       |
 | 实名认证      | `backend/plugins/certification/smapi`             | 聚合实名认证插件（小沐实名 API）                           |
@@ -685,7 +688,6 @@ php artisan schedule:list
 | 上游开通/控制 | `backend/plugins/servers/kanghostx`               | 康乐虚拟主机插件                                           |
 | 上游开通/控制 | `backend/plugins/servers/rainyun_rcs`             | 雨云 RCS 与附加资源账单                                    |
 | 上游开通/控制 | `backend/plugins/servers/demo_servers`            | 模拟上游插件                                               |
-| 功能扩展      | `backend/plugins/addons/ai_assistant`             | 站内 AI 助手：对话、工具调用、导购与管理端治理             |
 | 功能扩展      | `backend/plugins/addons/auto_refund`              | 自助退款：控制台申请、上游 AutoRefund 串联、台账结算与作废 |
 | 功能扩展      | `backend/plugins/addons/demo_style`               | Addon、调度任务和 hook 示例插件                            |
 | 功能扩展      | `backend/plugins/addons/zjmf_bridge`              | ZJMF Bridge 兼容接口插件                                   |
@@ -703,8 +705,6 @@ php artisan schedule:list
 - [插件包规范（独立仓库分发与插件市场）](package-spec.md)
 - [自助退款插件（控制台自助申请与上游 AutoRefund 对接）](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/addons/auto_refund/README.md)
 - [支付宝当面付插件 demo](demo-ali-pay.md)
-- [AI 助手插件（对话、工具调用、导购与治理）](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/addons/ai_assistant/README.md)
-- [AI 助手插件发行镜像](https://github.com/25Cloud/turaidc-plugin-ai-assistant)：内置插件的只读镜像（tag 与 manifest `info.version` 对齐），供其它站点用 `plugin:market:install` 或本地 zip 安装。**唯一真源仍在主仓**，不要在镜像仓提 PR；同步方式见该仓 `MIRROR.md`
 - [康乐虚拟主机插件](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/servers/kanghostx/README.md)
 - [TuraIDC 开放接口上游驱动插件](https://github.com/25Cloud/TuraIDC/blob/main/backend/plugins/servers/tura_open_api/README.md)
 
@@ -745,7 +745,7 @@ php vendor/bin/phpunit tests/Feature/PluginMakeCommandTest.php
 
 ```bash
 cd backend
-php vendor/bin/phpunit plugins/addons/ai_assistant/tests
+php vendor/bin/phpunit plugins/addons/auto_refund/tests
 ```
 
 涉及管理端页面：

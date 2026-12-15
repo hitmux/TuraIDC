@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Contracts\Integrations\Social\SocialLoginProvider;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\BrowserSessionController;
 use App\Models\AdminUser;
@@ -12,6 +13,8 @@ use App\Models\User;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\GeeTestService;
+use App\Services\Auth\SocialLoginPluginResolver;
+use App\Services\Auth\SocialLoginService;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Request;
@@ -209,6 +212,101 @@ class BrowserSessionTransportTest extends TestCase
             $this->send('POST', $role, '/login', [], ['HTTP_X_BROWSER_SESSION' => ''], $data)
                 ->assertOk()->assertJsonPath('code', 0)->assertJsonStructure(['data' => ['token']]);
         }
+    }
+
+    public function test_social_callback_issues_browser_session_and_strips_login_token_while_stale_cookie_is_allowed(): void
+    {
+        $user = $this->user('client');
+        $provider = new class implements SocialLoginProvider
+        {
+            public function key(): string
+            {
+                return 'rainbow';
+            }
+
+            public function label(): string
+            {
+                return '彩虹聚合登录';
+            }
+
+            public function isEnabled(): bool
+            {
+                return true;
+            }
+
+            public function enabledChannels(): array
+            {
+                return ['qq'];
+            }
+
+            public function channelLabels(): array
+            {
+                return ['qq' => 'QQ'];
+            }
+
+            public function autoRegisterEnabled(): bool
+            {
+                return false;
+            }
+
+            public function authorizeUrl(string $channel, string $redirectUri, string $state): string
+            {
+                return 'https://social.example.test/authorize?state='.$state;
+            }
+
+            public function fetchUser(string $channel, string $code): array
+            {
+                return [
+                    'social_uid' => 'social-uid-browser-1',
+                    'nickname' => 'SocialUser',
+                    'avatar' => '',
+                    'gender' => '',
+                    'location' => '',
+                    'ip' => '127.0.0.1',
+                    'raw' => [],
+                ];
+            }
+        };
+
+        $resolver = $this->mock(SocialLoginPluginResolver::class);
+        $resolver->shouldReceive('resolve')->andReturn($provider);
+
+        $socialService = app(SocialLoginService::class);
+        $socialService->bind($user, 'rainbow', 'qq', [
+            'social_uid' => 'social-uid-browser-1',
+            'nickname' => 'SocialUser',
+            'avatar' => '',
+        ]);
+
+        // 残留坏 Cookie 访问 social redirect / callback 不得触发 419
+        $staleCookies = [app(BrowserSessionService::class)->cookieName('client') => 'stale-corrupted-cookie'];
+        $redirectResp = $this->send('POST', 'client', '/auth/social/qq/redirect', $staleCookies, [], [
+            'redirect_uri' => 'https://console.example.test/client/login',
+        ])->assertOk()->assertJsonPath('code', 0);
+
+        $state = (string) $redirectResp->json('data.state');
+        $callbackResp = $this->send('POST', 'client', '/auth/social/qq/callback', $staleCookies, [], [
+            'code' => 'auth-code-1',
+            'state' => $state,
+        ])->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.bound', true)
+            ->assertJsonPath('data.login_token', null)
+            ->assertJsonPath('data.browser_session.authenticated', true);
+
+        $cookie = $this->sessionCookie($callbackResp, 'client');
+        $this->send('GET', 'client', '/auth/browser-session', [$cookie->getName() => $cookie->getValue()])
+            ->assertOk()
+            ->assertJsonPath('data.authenticated', true)
+            ->assertJsonPath('data.csrf_token', $callbackResp->json('data.browser_session.csrf_token'));
+
+        // 非浏览器 API 客户端仍正常收到明文 login_token
+        $apiState = $socialService->issueState('rainbow', 'qq', ['intent' => 'login']);
+        $apiResp = $this->send('POST', 'client', '/auth/social/qq/callback', [], ['HTTP_X_BROWSER_SESSION' => ''], [
+            'code' => 'auth-code-2',
+            'state' => $apiState,
+        ])->assertOk()->assertJsonPath('code', 0);
+        $this->assertNotEmpty($apiResp->json('data.login_token'));
     }
 
     public function test_empty_key_cannot_issue_csrf_tokens(): void

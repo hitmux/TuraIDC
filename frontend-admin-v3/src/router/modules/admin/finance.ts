@@ -76,6 +76,19 @@ export const financeRoutes: RouteRecordRaw[] = [
     },
   },
   {
+    path: 'orders/create',
+    name: 'AdminOrderCreate',
+    component: () => import('@/pages/orders/create/index.vue'),
+    meta: {
+      title: {
+        zh_CN: '代客下单',
+        zh_TW: '代客下單',
+        en_US: 'Place Order',
+      },
+      permission: 'order.manage',
+    },
+  },
+  {
     path: 'finance/orders/:id',
     name: 'AdminFinanceOrderDetail',
     component: () => import('@/pages/finance/orders/detail/index.vue'),
@@ -131,17 +144,75 @@ export const financeRoutes: RouteRecordRaw[] = [
     },
   },
   {
-    path: 'finance/product-income',
-    name: 'AdminFinanceProductIncomeRedirect',
-    redirect: '/admin/services',
+    path: 'finance/ledger',
+    name: 'AdminFinanceLedger',
+    component: () => import('@/pages/finance/ledger/index.vue'),
     meta: {
       title: {
-        zh_CN: '商品收入',
-        zh_TW: '商品收入',
-        en_US: 'Income',
+        zh_CN: '资金流水',
+        zh_TW: '資金流水',
+        en_US: 'Ledger',
+      },
+      permission: 'invoice.list',
+      keepAlive: false,
+    },
+  },
+  {
+    path: 'finance/payment-reconciliation',
+    name: 'AdminFinancePaymentReconciliation',
+    component: () => import('@/pages/finance/payment-reconciliation/index.vue'),
+    meta: {
+      title: {
+        zh_CN: '渠道对账',
+        zh_TW: '渠道對帳',
+        en_US: 'Payment Reconciliation',
+      },
+      permission: 'invoice.list',
+      keepAlive: false,
+    },
+  },
+  {
+    path: 'finance/annual-revenue',
+    name: 'AdminFinanceAnnualRevenue',
+    component: () => import('@/pages/finance/reports/index.vue'),
+    meta: {
+      reportTab: 'annual-revenue',
+      title: {
+        zh_CN: '年度收入',
+        zh_TW: '年度收入',
+        en_US: 'Annual Revenue',
       },
       permission: 'finance.report',
-      hidden: true,
+      keepAlive: false,
+    },
+  },
+  {
+    path: 'finance/revenue-ranking',
+    name: 'AdminFinanceRevenueRanking',
+    component: () => import('@/pages/finance/reports/index.vue'),
+    meta: {
+      reportTab: 'revenue-ranking',
+      title: {
+        zh_CN: '收入排名',
+        zh_TW: '收入排名',
+        en_US: 'Revenue Ranking',
+      },
+      permission: 'finance.report',
+      keepAlive: false,
+    },
+  },
+  {
+    path: 'finance/product-income',
+    name: 'AdminFinanceProductIncome',
+    component: () => import('@/pages/finance/reports/index.vue'),
+    meta: {
+      reportTab: 'product-income',
+      title: {
+        zh_CN: '产品收入',
+        zh_TW: '產品收入',
+        en_US: 'Product Income',
+      },
+      permission: 'finance.report',
     },
   },
   {

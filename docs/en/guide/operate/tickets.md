@@ -1,6 +1,6 @@
 ---
 source: guide/operate/tickets.md
-sourceHash: b51d986c084417cf4b3ec7a62ab546c3878159eaad9e352856120a4136c97927
+sourceHash: a127374a995f10dec35a9c1ae7786b43ea1cae21824186827bddce561862c6b5
 translatedAt: 2026-10-26
 ---
 
@@ -104,7 +104,7 @@ The behavioral boundaries must be agreed with the team up front:
 
 ## 6. Timeout Auto-Close and Reminders
 
-Auto-close is controlled by the "Automation Policy" page, reached through "System Settings → Automation Policy" (direct route `/admin/automation`), with the permission `schedule.view`; the parameters live in the `automation` config group.
+Auto-close is controlled by the "Automation Policy" page, reached through "System Integrations → Automation Policy" (direct route `/admin/automation`), with the permission `schedule.view`; the parameters live in the `automation` config group.
 
 | Field                             | Meaning                            | Default    | Range/notes                                           |
 | --------------------------------- | ---------------------------------- | ---------- | ----------------------------------------------------- |

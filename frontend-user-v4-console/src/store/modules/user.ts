@@ -102,6 +102,15 @@ export const useUserStore = defineStore('user', {
     async login(loginData: Record<string, unknown>) {
       return this.clientLogin(loginData);
     },
+    /**
+     * 第三方登录已绑定账号时，服务端通过 BrowserSession 下发 HttpOnly Cookie，
+     * 响应拦截器已自动调用 observeClientSession 落地会话，这里同步本地用户信息与状态。
+     */
+    applySocialSession(user: unknown) {
+      this.authenticated = isClientLoggedIn();
+      this.userInfo = normalizeUserInfo((user || {}) as Record<string, unknown>);
+      this.profileHydrated = true;
+    },
     async clientRegister(data: Record<string, unknown>) {
       const res = await clientAuthApi.register(data);
       const payload = res.data as ClientAuthSessionPayload | undefined;

@@ -7,14 +7,33 @@ assert.equal(deriveInitials("图拉云"), "图拉");
 assert.equal(deriveInitials("Cloud Union"), "CU");
 
 const storage = new Map();
-const cookies = new Map();
+// 每条 Cookie 记成 { key, value, domain }，domain 为空串表示 host-only。
+// 真实浏览器允许同名 Cookie 按不同 domain 并存，document.cookie 会把它们
+// 按顺序全部列出、且不暴露 domain。
+const jar = [];
 const cookieWrites = [];
+
+function setJarCookie(key, value, domain = "") {
+  for (let index = jar.length - 1; index >= 0; index -= 1) {
+    if (jar[index].key === key && jar[index].domain === domain) {
+      jar.splice(index, 1);
+    }
+  }
+  jar.push({ key, value, domain });
+}
+
+function hasJarCookie(key) {
+  return jar.some((item) => item.key === key);
+}
 
 const documentMock = {};
 Object.defineProperty(documentMock, "cookie", {
   get() {
-    return Array.from(cookies.entries())
-      .map(([key, value]) => `${key}=${value}`)
+    return jar
+      .map(
+        (item) =>
+          `${encodeURIComponent(item.key)}=${encodeURIComponent(item.value)}`,
+      )
       .join("; ");
   },
   set(value) {
@@ -22,17 +41,27 @@ Object.defineProperty(documentMock, "cookie", {
     const [pair, ...parts] = String(value).split("; ");
     const [rawKey, rawValue = ""] = pair.split("=");
     const key = decodeURIComponent(rawKey);
+    const domainPart = parts.find((part) => part.startsWith("domain="));
+    const domain = domainPart ? domainPart.slice("domain=".length) : "";
     const maxAgePart = parts.find((part) => part.startsWith("max-age="));
+    const dropSameSlot = () => {
+      for (let index = jar.length - 1; index >= 0; index -= 1) {
+        if (jar[index].key === key && jar[index].domain === domain) {
+          jar.splice(index, 1);
+        }
+      }
+    };
     if (maxAgePart === "max-age=0") {
-      cookies.delete(key);
+      dropSameSlot();
       return;
     }
-    cookies.set(key, decodeURIComponent(rawValue));
+    dropSameSlot();
+    jar.push({ key, value: decodeURIComponent(rawValue), domain });
   },
 });
 
 global.window = {
-  location: { protocol: "http:" },
+  location: { protocol: "http:", hostname: "" },
   localStorage: {
     getItem(key) {
       return storage.get(key) || null;
@@ -65,7 +94,7 @@ const driver = createSessionDriver({
   },
 });
 
-cookies.set("token", "old-bearer");
+setJarCookie("token", "old-bearer");
 const restored = await Promise.all([
   driver.ensureSession(),
   driver.ensureSession(),
@@ -75,7 +104,7 @@ assert.equal(calls.length, 2);
 assert.equal(calls[0].headers.Authorization, undefined);
 assert.equal(calls[1].headers.Authorization, "Bearer old-bearer");
 assert.equal(calls[1].credentials, "include");
-assert.equal(cookies.has("token"), false);
+assert.equal(hasJarCookie("token"), false);
 assert.equal(
   cookieWrites.every((value) => value.includes("max-age=0")),
   true,
@@ -137,8 +166,47 @@ assert.equal(storage.get("retry_token"), "legacy-local");
 assert.equal(await retry.ensureSession(), true);
 assert.equal(storage.has("retry_token"), false);
 
+// 同名历史 Cookie 跨域并存（host-only 旧值 + .主域 新值）：
+// 1) 空闲判定必须取全部候选值中的最新时间戳，避免旧 host-only 误判超时；
+// 2) acceptSession / clearSession 必须清理所有域变体的残留 Cookie。
+global.window.location.hostname = "idc.25y.cn";
+jar.length = 0;
+const freshActivity = Date.now();
+setJarCookie("cross_token", "stale-host-token", "");
+setJarCookie("cross_active", "1", "");
+setJarCookie("cross_token", "fresh-parent-token", ".25y.cn");
+setJarCookie("cross_active", String(freshActivity), ".25y.cn");
+
+const crossDomainDriver = createSessionDriver({
+  tokenKey: "cross_token",
+  lastActiveKey: "cross_active",
+  apiBaseURL: "/api",
+  role: "client",
+  idleTimeoutMs: 60_000,
+  cookieDomain: ".25y.cn",
+  fetchImpl: async () =>
+    Response.json({
+      code: 0,
+      data: { authenticated: true, csrf_token: "cross-csrf" },
+    }),
+});
+assert.equal(await crossDomainDriver.ensureSession(), true);
+assert.equal(crossDomainDriver.isSessionExpired(), false);
+assert.equal(storage.get("cross_active"), String(freshActivity));
+assert.equal(jar.filter((item) => item.key === "cross_token").length, 0);
+assert.equal(jar.filter((item) => item.key === "cross_active").length, 0);
+
+setJarCookie("cross_token", "leftover-host", "");
+setJarCookie("cross_token", "leftover-parent", ".25y.cn");
+setJarCookie("cross_active", "1", "");
+setJarCookie("cross_active", "2", "25y.cn");
+crossDomainDriver.clearSession();
+assert.equal(jar.filter((item) => item.key === "cross_token").length, 0);
+assert.equal(jar.filter((item) => item.key === "cross_active").length, 0);
+global.window.location.hostname = "";
+
 // 并发标签页先完成旋转时，仅重读 Cookie 状态，不重复交换。
-cookies.set("rotated_token", "already-rotated");
+setJarCookie("rotated_token", "already-rotated");
 let rotationCount = 0;
 const rotated = createSessionDriver({
   tokenKey: "rotated_token",
@@ -157,7 +225,7 @@ const rotated = createSessionDriver({
 });
 assert.equal(await rotated.ensureSession(), true);
 assert.equal(rotationCount, 3);
-assert.equal(cookies.has("rotated_token"), false);
+assert.equal(hasJarCookie("rotated_token"), false);
 
 // 登出后迟到的恢复响应不得把客户端登录态复活。
 let complete;
@@ -290,17 +358,24 @@ assert.ok(Number(storage.get("failed_idle_active")) < Date.now() - 1000);
 
 // Legacy activity cookies retain their timestamp when credentials migrate to HttpOnly.
 const previousActivity = Date.now() - 500;
-cookies.set('legacy_active', String(previousActivity));
+setJarCookie("legacy_active", String(previousActivity));
 const legacyActivity = createSessionDriver({
-  tokenKey: 'legacy_activity_token', lastActiveKey: 'legacy_active', apiBaseURL: '/api', role: 'client',
-  fetchImpl: async () => Response.json({ code: 0, data: { authenticated: true, csrf_token: 'legacy-activity-csrf' } }),
+  tokenKey: "legacy_activity_token",
+  lastActiveKey: "legacy_active",
+  apiBaseURL: "/api",
+  role: "client",
+  fetchImpl: async () =>
+    Response.json({
+      code: 0,
+      data: { authenticated: true, csrf_token: "legacy-activity-csrf" },
+    }),
 });
 assert.equal(await legacyActivity.ensureSession(), true);
-assert.equal(storage.get('legacy_active'), String(previousActivity));
+assert.equal(storage.get("legacy_active"), String(previousActivity));
 
 // BUG-H1: 未登录用户的陈旧 lastActiveKey 不得触发会话过期锁死，acceptSession(!authenticated) 应清理陈旧时间戳。
 storage.set("stale_guest_active", String(Date.now() - 60000));
-cookies.set("stale_guest_active", String(Date.now() - 60000));
+setJarCookie("stale_guest_active", String(Date.now() - 60000));
 let staleGuestCalls = 0;
 const staleGuest = createSessionDriver({
   tokenKey: "stale_guest_token",
@@ -318,7 +393,7 @@ const staleGuest = createSessionDriver({
 });
 assert.equal(await staleGuest.ensureSession(), false);
 assert.equal(storage.has("stale_guest_active"), false);
-assert.equal(cookies.has("stale_guest_active"), false);
+assert.equal(hasJarCookie("stale_guest_active"), false);
 assert.equal(staleGuest.isSessionExpired(), false);
 // 已就绪且未认证时，再次 ensureSession 不应因陈旧时间戳反复打接口
 assert.equal(await staleGuest.ensureSession(), false);

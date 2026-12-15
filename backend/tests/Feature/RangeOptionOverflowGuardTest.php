@@ -153,7 +153,8 @@ class RangeOptionOverflowGuardTest extends TestCase
         foreach ([121, 125, 130, 131] as $value) {
             $result = $probe->probeRangeOption($item, 'monthly', ['system_disk_size' => $value], 'system_disk_size');
 
-            $this->assertSame(0.8, $result['amount'], "取值 {$value} 应按下一档计 1 个台阶");
+            // 数量型配置项按「数量 × 单价」计费：空隙值按下一档起售量 131 计价（131 × 0.80 = 104.8），与 131 连续单调
+            $this->assertSame(104.8, $result['amount'], "取值 {$value} 应按下一档起售量 131 计价");
             $this->assertSame($value, $result['selected_value']);
         }
 

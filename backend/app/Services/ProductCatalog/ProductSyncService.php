@@ -21,7 +21,6 @@ use App\Services\ProductCatalog\Concerns\HandlesProductCatalogHelpers;
 use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesLocalProductStock;
-use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\ProductGroupHierarchyFields;
 use App\Support\SensitiveDataSanitizer;
@@ -45,9 +44,6 @@ class ProductSyncService
 
     /** 上游商品库存同步（核心心跳任务，见 CoreScheduledTaskProvider） */
     private const STOCK_SYNC_TASK_KEY = 'supplier-product-stock-sync';
-
-    /** ZJMF 插件库存任务：核心库存任务排除 ZJMF 供应商时，浏览兜底改推插件任务 */
-    private const ZJMF_STOCK_SYNC_TASK_KEY = 'sync-zjmf-finance-inventory-and-services';
 
     /** 派发来源标记：只进运行日志，用来区分「心跳触发」与「浏览路径兜底触发」 */
     private const STOCK_REFRESH_JOB_SOURCE = 'stock_cache_stale';
@@ -79,6 +75,7 @@ class ProductSyncService
         private readonly ?ProductDisplayNameResolver $productDisplayNameResolver = null,
         private ?UpstreamBindingWriter $upstreamBindingWriter = null,
         private ?PluginBindingResolver $bindingResolver = null,
+        private ?ProductStartingPriceResolver $startingPriceResolver = null,
     ) {
         $this->hierarchyService = $hierarchyService ?? app(ProductGroupHierarchyService::class);
     }
@@ -260,10 +257,155 @@ class ProductSyncService
         ];
     }
 
+    /**
+     * 归一前端传来的分组载荷。
+     *
+     * 载荷来自 HTTP，字段可能缺失或类型不保证，这里只保留「有名字且至少一个有效商品」的分组。
+     *
+     * @return list<array{group_name:string, product_ids:list<int>}>
+     */
+    private function normalizeBulkConnectGroups(mixed $groups): array
+    {
+        if (! is_array($groups)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($groups as $group) {
+            if (! is_array($group)) {
+                continue;
+            }
+
+            $name = trim((string) ($group['group_name'] ?? ''));
+            $ids = [];
+            foreach ((array) ($group['product_ids'] ?? []) as $rawId) {
+                $id = (int) $rawId;
+                if ($id > 0) {
+                    $ids[$id] = $id;
+                }
+            }
+
+            $productIds = array_values($ids);
+            if ($name === '' || $productIds === []) {
+                continue;
+            }
+
+            $normalized[] = ['group_name' => $name, 'product_ids' => $productIds];
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * 按上游分组批量对接：每个分组各自建/找一个同名二级分类，组内商品进该分类下的默认三级。
+     *
+     * 复用单组导入的全部逻辑（定价、配置项、上游绑定、跳过原因），只是把「导入位置」
+     * 从「用户手选的一个分类」换成「按分组名逐个解析」，因此对接前不必先在后台建分类。
+     *
+     * @param  list<array{group_name:string, product_ids:list<int>}>  $groups
+     */
+    private function bulkConnectByGroups(Supplier $supplier, array $data, string $firstGroupCode, array $groups): array
+    {
+        $importedProducts = [];
+        $skippedItems = [];
+        $createdCount = 0;
+        $updatedCount = 0;
+        $selectedCount = 0;
+
+        // 同一个商品可能被勾在多个分组下（上游数据不保证互斥），只导入第一次出现的分组
+        $handledProductIds = [];
+
+        foreach ($groups as $group) {
+            $productIds = array_values(array_filter(
+                $group['product_ids'],
+                static function (int $id) use (&$handledProductIds): bool {
+                    if (isset($handledProductIds[$id])) {
+                        return false;
+                    }
+                    $handledProductIds[$id] = true;
+
+                    return true;
+                }
+            ));
+
+            if ($productIds === []) {
+                continue;
+            }
+
+            $selectedCount += count($productIds);
+
+            try {
+                $result = $this->bulkConnectSupplierProducts($supplier, array_merge($data, [
+                    'groups' => null,
+                    'product_ids' => $productIds,
+                    // 分组名即目标二级分类名；三级先留空，由内部走「默认分类」
+                    'second_product_group_id' => 0,
+                    'second_product_group_name' => $group['group_name'],
+                    'third_product_group_id' => 0,
+                    'third_product_group_name' => null,
+                ]));
+            } catch (\Throwable $exception) {
+                // 单个分组失败不该让整批停下：把该组商品记为跳过并写明原因
+                Log::warning('[商品批量对接] 分组导入失败', [
+                    'supplier_id' => (int) $supplier->id,
+                    'group_name' => $group['group_name'],
+                    'product_ids' => $productIds,
+                    'message' => $exception->getMessage(),
+                ]);
+
+                foreach ($productIds as $productId) {
+                    $skippedItems[] = $this->buildBulkConnectSkippedItem(
+                        $productId,
+                        null,
+                        '分组「'.$group['group_name'].'」导入失败：'.$exception->getMessage()
+                    );
+                }
+
+                continue;
+            }
+
+            $createdCount += (int) ($result['created_count'] ?? 0);
+            $updatedCount += (int) ($result['updated_count'] ?? 0);
+
+            foreach ((array) ($result['imported_products'] ?? []) as $item) {
+                if (is_array($item)) {
+                    $importedProducts[] = $item;
+                }
+            }
+
+            foreach ((array) ($result['skipped_items'] ?? []) as $item) {
+                if (is_array($item)) {
+                    $skippedItems[] = $item;
+                }
+            }
+        }
+
+        if (($createdCount + $updatedCount) > 0) {
+            $this->forgetSiteCatalogCache();
+        }
+
+        return [
+            'selected_count' => $selectedCount,
+            'created_count' => $createdCount,
+            'updated_count' => $updatedCount,
+            'skipped_count' => count($skippedItems),
+            'imported_products' => $importedProducts,
+            'skipped_items' => $skippedItems,
+            'mode' => 'by_upstream_group',
+        ];
+    }
+
     public function bulkConnectSupplierProducts(Supplier $supplier, array $data): array
     {
         $firstGroupCode = trim((string) ($data['first_product_group_code'] ?? ''));
         throw_if($firstGroupCode === '', new BusinessException('请选择所属一级分组'));
+
+        // 分组模式：groups 非空时，每个上游分组各自建/找同名二级分类后再导入。
+        // 走同一个入口而不是另加公开方法，插件侧只认 request_action 一个动作。
+        $groups = $this->normalizeBulkConnectGroups($data['groups'] ?? null);
+        if ($groups !== []) {
+            return $this->bulkConnectByGroups($supplier, $data, $firstGroupCode, $groups);
+        }
 
         $supplierProductIds = collect($data['product_ids'] ?? [])
             ->map(fn ($id) => (int) $id)
@@ -333,10 +475,32 @@ class ProductSyncService
 
             $pricing = $this->buildImportedPricing($supplierProduct);
             if ($pricing === []) {
+                // 弹性商品（虚拟主机这类）在上游没有基础月价，价格全在配置项里。
+                // 这里只确认「配置项确实有价」以决定是否导入，pricing 一律写零价：
+                // 写成配置合计会变成商品基础价，与明细里的配置项重复相加
+                // （上游 2.00 的配置成本会被报成 1.10 + 2.00 = 3.10）。
+                // 起始价由 ProductStartingPriceResolver 按配置项推导（它跳过 0 值）。
+                $minimumConfig = $this->resolveImportedMinConfigMonthly($supplier, $supplierProductId, $supplierProduct);
+                if ($minimumConfig > 0) {
+                    $pricing = $this->buildZeroPricing();
+                }
+            }
+
+            if ($pricing === []) {
+                // 既没有基础价、也拿不到配置项价格，只能跳过；原因写清楚，前端会原样展示。
+                Log::warning('[商品批量对接] 跳过：上游未返回可导入售价', [
+                    'supplier_id' => (int) $supplier->id,
+                    'upstream_product_id' => $supplierProductId,
+                    'product_name' => (string) ($supplierProduct['name'] ?? ''),
+                    'product_price' => $supplierProduct['product_price'] ?? null,
+                    'monthly_price' => $supplierProduct['monthly_price'] ?? null,
+                    'billingcycle' => $supplierProduct['billingcycle'] ?? '',
+                ]);
+
                 $skippedItems[] = $this->buildBulkConnectSkippedItem(
                     $supplierProductId,
                     $supplierProduct,
-                    '上游商品缺少可导入价格'
+                    '上游未返回可导入售价，且配置项也没有价格（请在上游设置基础价或配置项价格后重试）'
                 );
 
                 continue;
@@ -940,11 +1104,7 @@ class ProductSyncService
      * @param  int  $batchSize  单轮最多同步多少个商品，<=0 表示全量
      * @param  int|null  $pacingMs  批间等待毫秒，null 取默认值；实时查询路径不走本方法，不受影响
      * @param  array<int, string>  $excludedProviderKeys  这些上游 provider 的商品不在本任务范围内。
-     *                                                    插件自己注册了定时任务同步同一批商品时（如 zjmf_finance 的
-     *                                                    sync-zjmf-finance-inventory-and-services），核心任务必须排除它，
-     *                                                    否则同一批 ZJMF 商品每 15 分钟被完整拉两遍，对上游请求量翻倍、
-     *                                                    放大被风控拦截的概率。语义与 ServiceStatusSyncService 的
-     *                                                    excludedProviderKeys 一致。
+     *                                                    插件接管联合同步后，与服务状态同步使用同一份排除名单，避免重复请求上游。
      */
     public function syncUpstreamProductStocks(
         ?string $providerKey = null,
@@ -1782,23 +1942,14 @@ class ProductSyncService
         }
     }
 
-    /**
-     * 该推哪个后台任务。
-     *
-     * 核心任务 `supplier-product-stock-sync` 在 ZJMF 插件任务存在时会排除 ZJMF 供应商
-     * （见 CoreScheduledTaskProvider），对 ZJMF 绑定的商品推核心任务等于空转，
-     * 所以沿用同一判定改推插件任务；两者都没注册时返回 null，由调用方静默跳过。
-     */
+    /** 补刷与两个核心定时任务共用归属，插件未接管时走核心任务。 */
     private function resolveStockRefreshTaskKey(Supplier $supplier): ?string
     {
         $registry = app(HeartbeatTaskRegistry::class);
         $providerKey = trim((string) ($supplier->provider_key ?? ''));
 
-        if ($providerKey === ProviderKey::ZJMF_FINANCE_API && $registry->supports(self::ZJMF_STOCK_SYNC_TASK_KEY)) {
-            return self::ZJMF_STOCK_SYNC_TASK_KEY;
-        }
-
-        return $registry->supports(self::STOCK_SYNC_TASK_KEY) ? self::STOCK_SYNC_TASK_KEY : null;
+        return $registry->upstreamSyncTasks()[$providerKey]
+            ?? ($registry->supports(self::STOCK_SYNC_TASK_KEY) ? self::STOCK_SYNC_TASK_KEY : null);
     }
 
     private function findSaleProductForStock(int $productId): ?Product
@@ -1885,7 +2036,10 @@ class ProductSyncService
 
             $pricing = $this->buildImportedPricing($remoteProduct);
             if ($pricing === []) {
-                return $this->buildBatchSyncSkippedItem((int) $product->id, $product, '上游商品缺少可导入价格');
+                // 弹性商品上游没有基础月价（价格全在配置项里）：写零价，让起始价回落
+                // 到配置项推导。以前这里直接跳过「上游商品缺少可导入价格」，等于上游
+                // 调价后本地永远不更新这条商品的价格。
+                $pricing = $this->buildZeroPricing();
             }
 
             if ($pricing !== $this->normalizePricing($product->pricing)) {
@@ -2074,6 +2228,59 @@ class ProductSyncService
             })
             ->values()
             ->all();
+    }
+
+    /**
+     * 弹性商品的「最低配置月价」：拉一次上游配置项，按每个可见分组的最低月价求和。
+     *
+     * 拉取失败或无配置项时返回 0.0——调用方据此决定是否跳过，不在这里抛异常，
+     * 否则一个商品的配置项接口抖动会打断整批对接。
+     */
+    private function resolveImportedMinConfigMonthly(
+        Supplier $supplier,
+        int $supplierProductId,
+        array $supplierProduct
+    ): float {
+        try {
+            $options = $this->resolveImportedConfigOptions($supplier, $supplierProduct, []);
+        } catch (\Throwable $exception) {
+            Log::warning('[商品批量对接] 拉取配置项失败，无法按最低配置定价', [
+                'supplier_id' => (int) $supplier->id,
+                'upstream_product_id' => $supplierProductId,
+                'product_name' => (string) ($supplierProduct['name'] ?? ''),
+                'message' => $exception->getMessage(),
+            ]);
+
+            return 0.0;
+        }
+
+        return $this->startingPriceResolver()->resolveMinConfigMonthly($options);
+    }
+
+    /**
+     * 全周期零价矩阵：上游把价格全放在配置项里（弹性商品）时用。
+     *
+     * 返回零价而不是空数组，是为了让商品仍能导入与同步；起始价由
+     * ProductStartingPriceResolver 回落到配置项推导（它会跳过 0 值）。
+     * 不要在这里写「配置合计」——那个数字会被当成商品基础价，
+     * 与明细里的配置项重复相加（上游 2.00 的成本会被报成 3.10）。
+     *
+     * @return array<string, string>
+     */
+    private function buildZeroPricing(): array
+    {
+        $pricing = [];
+
+        foreach (array_keys(self::IMPORT_PRICING_MONTHS) as $cycle) {
+            $pricing[$cycle] = '0.00';
+        }
+
+        return $pricing;
+    }
+
+    private function startingPriceResolver(): ProductStartingPriceResolver
+    {
+        return $this->startingPriceResolver ??= app(ProductStartingPriceResolver::class);
     }
 
     private function buildImportedPricing(array $supplierProduct): array
