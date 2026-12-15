@@ -16,9 +16,13 @@ class IpAllowlistMatcherTest extends TestCase
     {
         $this->assertTrue(IpAllowlistMatcher::matches('203.0.113.10', '203.0.113.10'));
         $this->assertFalse(IpAllowlistMatcher::matches('203.0.113.10', '203.0.113.11'));
-        // IPv6 十六进制大小写不敏感
+        // IPv6 十六进制大小写与零压缩写法均按二进制等价匹配
         $this->assertTrue(IpAllowlistMatcher::matches('2001:DB8::1', '2001:db8::1'));
+        $this->assertTrue(IpAllowlistMatcher::matches('2001:db8::1', '2001:0db8:0000:0000:0000:0000:0000:0001'));
+        $this->assertTrue(IpAllowlistMatcher::matches('::1', '0:0:0:0:0:0:0:1'));
         $this->assertFalse(IpAllowlistMatcher::matches('2001:db8::1', '2001:db8::2'));
+        // 非法精确字符串即便完全相同也不应放行
+        $this->assertFalse(IpAllowlistMatcher::matches('not-an-ip', 'not-an-ip'));
     }
 
     #[Test]

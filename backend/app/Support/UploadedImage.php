@@ -33,11 +33,33 @@ class UploadedImage
 
     public static function originalName(UploadedFile $file, string $fallback): string
     {
-        $name = trim(str_replace('\\', '/', $file->getClientOriginalName()));
-        $name = basename($name);
-        $name = preg_replace('/[^\P{C}\t]+/u', '', $name) ?? '';
+        return self::sanitizeDisplayName($file->getClientOriginalName(), $fallback);
+    }
 
-        return trim($name) !== '' ? trim($name) : $fallback;
+    /**
+     * 清洗上传文件的展示名称，防止原始文件名携带 HTML 标签、引号或路径穿越序列。
+     */
+    public static function sanitizeDisplayName(?string $raw, string $fallback): string
+    {
+        // 先清理 HTML 标签与脚本块，避免 `</script>` 中的斜杠被路径截断成残留文本
+        $name = TextSanitizer::cleanHtml((string) $raw);
+        $name = trim(str_replace('\\', '/', $name));
+        // 使用 locale 无关的截断方式替代 basename()，避免 C locale 下多字节 UTF-8 文件名被误截
+        $name = rtrim($name, '/');
+        $lastSlash = strrpos($name, '/');
+        if ($lastSlash !== false) {
+            $name = substr($name, $lastSlash + 1);
+        }
+        // 先剥离危险字符再将连续点号折叠为单个点号，避免 `a.".".b` 剥掉引号后重组出 `..`
+        $name = str_replace(['/', '\\', '<', '>', '"', "'", '`', ';'], '', $name);
+        $name = preg_replace('/\.{2,}/', '.', $name) ?? '';
+        $name = trim(preg_replace('/\s+/u', ' ', $name) ?? '');
+
+        if ($name === '' || $name === '.' || str_starts_with($name, '.')) {
+            return $fallback;
+        }
+
+        return mb_substr($name, 0, 180, 'UTF-8');
     }
 
     public static function group(string $group): string

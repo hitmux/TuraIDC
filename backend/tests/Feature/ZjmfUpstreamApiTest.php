@@ -12,6 +12,7 @@ use App\Models\Product;
 use App\Models\Service;
 use App\Models\Setting;
 use App\Models\Ticket;
+use App\Models\TicketReply;
 use App\Models\User;
 use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServicePowerService;
@@ -1071,6 +1072,49 @@ class ZjmfUpstreamApiTest extends TestCase
             'tid' => $tid,
             'content' => '越权回复',
         ], ['Authorization' => 'Bearer '.$otherJwt])
+            ->assertOk()
+            ->assertJsonPath('status', 400);
+    }
+
+    #[Test]
+    public function ticket_create_and_reply_strip_html_and_script_payloads(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = $this->createApiUser($suffix, ['status' => 1, 'api_open' => 1]);
+        $service = $this->createCdnService($user, $suffix);
+        $jwt = $this->apiJwt($suffix);
+
+        $created = $this->postJson('/api/v2/zjmf/ticket/create', [
+            'hostid' => (int) $service->id,
+            'title' => '工单标题<b>'.$suffix.'</b>',
+            'content' => '<p>第一行</p><script>alert(1)</script><img src=x onerror=alert(2)>第二行',
+            'priority' => 2,
+        ], ['Authorization' => 'Bearer '.$jwt])
+            ->assertOk()
+            ->assertJsonPath('status', 200);
+
+        $tid = (int) $created->json('data.tid');
+        $initialReply = TicketReply::query()->where('ticket_id', $tid)->orderBy('id')->firstOrFail();
+        $this->assertStringContainsString('第一行', (string) $initialReply->content);
+        $this->assertStringContainsString('第二行', (string) $initialReply->content);
+        $this->assertStringNotContainsString('<script', strtolower((string) $initialReply->content));
+        $this->assertStringNotContainsString('onerror', strtolower((string) $initialReply->content));
+
+        $this->postJson('/api/v2/zjmf/ticket/reply', [
+            'tid' => $tid,
+            'content' => '<svg onload=alert(3)>补充说明<script>evil()</script>',
+        ], ['Authorization' => 'Bearer '.$jwt])
+            ->assertOk()
+            ->assertJsonPath('status', 200);
+
+        $latestReply = TicketReply::query()->where('ticket_id', $tid)->orderByDesc('id')->firstOrFail();
+        $this->assertSame('补充说明', (string) $latestReply->content);
+
+        // 仅含危险脚本剥离后为空正文时，必须拒绝落库
+        $this->postJson('/api/v2/zjmf/ticket/reply', [
+            'tid' => $tid,
+            'content' => '<script>alert(4)</script>',
+        ], ['Authorization' => 'Bearer '.$jwt])
             ->assertOk()
             ->assertJsonPath('status', 400);
     }

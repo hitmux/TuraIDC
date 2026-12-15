@@ -7,6 +7,7 @@ use App\Http\Middleware\BlockDangerousIps;
 use App\Http\Middleware\BrowserAwareStatefulRequests;
 use App\Http\Middleware\BrowserSessionTransport;
 use App\Http\Middleware\CheckPermission;
+use App\Http\Middleware\EnforceAdminIpAllowlist;
 use App\Http\Middleware\EnsureAdminAuthenticated;
 use App\Http\Middleware\EnsureClientAuthenticated;
 use App\Http\Middleware\EnsureZjmfUpstreamAuthenticated;
@@ -44,7 +45,7 @@ return Application::configure(basePath: dirname(__DIR__))
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
         then: function () {
-            Route::middleware('api')
+            Route::middleware(['api', 'admin.ip.allowlist'])
                 ->prefix('api/v2/admin')
                 ->group(base_path('routes/v2-admin.php'));
 
@@ -133,6 +134,7 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->alias([
             'permission' => CheckPermission::class,
+            'admin.ip.allowlist' => EnforceAdminIpAllowlist::class,
             'ensure.admin' => EnsureAdminAuthenticated::class,
             'ensure.client' => EnsureClientAuthenticated::class,
             'api.key' => AuthenticateApiKey::class,

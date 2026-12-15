@@ -14,6 +14,12 @@ class EnsureAdminAuthenticated
 {
     public function handle(Request $request, Closure $next): Response
     {
+        // 插件路由通过 ensure.admin 挂载时可能不经过 v2-admin.php 组中间件，在此兜底同一白名单。
+        $denied = EnforceAdminIpAllowlist::denyIfDisallowed($request);
+        if ($denied !== null) {
+            return $denied;
+        }
+
         $user = $request->user();
 
         if (! $user) {
