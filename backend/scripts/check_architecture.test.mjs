@@ -284,6 +284,132 @@ class ZjmfFinance {}
   const linkHits = r7.violations?.filter((v) => v.rule === 'agents-doc-link-valid') ?? [];
   assert(linkHits.some((v) => v.message.includes('does-not-exist')), '指向不存在文档的引用被判定为违规');
   assert(!linkHits.some((v) => v.message.includes('backend.md')), '指向真实存在文档的引用被放过');
+
+  // -------------------------------------------------------------------------
+  console.log('[9b] 静态安全门禁：危险函数 / 插件原始 SQL / 非恒定时间验签 / 空 HMAC 密钥 / 高置信度密钥泄露');
+
+  writeFixture(
+    'app/Services/BadSecurityService.php',
+    `<?php
+class BadSecurityService
+{
+    public function badEval(string $code): void { eval($code); }
+    public function badUnserialize(string $raw): mixed { return unserialize($raw); }
+    public function badSignCompare(string $signature, string $expected): bool { return $signature === $expected; }
+    public function badEmptyHmac(string $data): string { return hash_hmac('sha256', $data, ''); }
+    public function badConfigHmac(string $data): string { return hash_hmac('sha256', $data, (string) config('x.secret', '')); }
+}
+`,
+  );
+  writeFixture(
+    'app/Services/OkSecurityService.php',
+    `<?php
+class OkSecurityService
+{
+    public function okUnserialize(string $raw): mixed { return unserialize($raw, ['allowed_classes' => []]); }
+    public function okSignCompare(string $signature, string $expected, string $signType): bool
+    {
+        if ($signType !== 'HMAC') {
+            return false;
+        }
+        return hash_equals($expected, $signature);
+    }
+    public function okHmac(string $data, string $secret): string
+    {
+        if ($secret === '') {
+            throw new RuntimeException('empty secret');
+        }
+        return hash_hmac('sha256', $data, $secret);
+    }
+}
+`,
+  );
+  writeFixture(
+    'plugins/gateways/bad_pay/BadPayQuery.php',
+    `<?php
+class BadPayQuery
+{
+    public function find(string $id): void { DB::table('orders')->whereRaw('id = ' . $id)->get(); }
+}
+`,
+  );
+  writeFixture(
+    'plugins/gateways/ok_pay/OkPayQuery.php',
+    `<?php
+class OkPayQuery
+{
+    public function find(string $id): void { DB::table('orders')->where('id', $id)->get(); }
+}
+`,
+  );
+  const syntheticToken = ['ghp', '_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+  const syntheticPem = [
+    ['-----BEGIN ', 'PRIVATE KEY-----'].join(''),
+    'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC',
+    ['-----END ', 'PRIVATE KEY-----'].join(''),
+  ].join('\n');
+  writeFixture('config/leaked_secret.env', `GITHUB_TOKEN=${syntheticToken}\n`);
+  writeFixture('config/leaked_key.pem', `${syntheticPem}\n`);
+  writeFixture('config/safe.env', 'GITHUB_TOKEN=\nAPP_SECRET=your_secret_here\n');
+
+  const rSec = runCheck(sandbox);
+  const dangerHits = rSec.violations?.filter((v) => v.rule === 'security-no-dangerous-functions') ?? [];
+  assert(
+    dangerHits.some((v) => v.file.includes('BadSecurityService') && v.message.includes('eval')),
+    'eval() 被判定为违规',
+  );
+  assert(
+    dangerHits.some((v) => v.file.includes('BadSecurityService') && v.message.includes('unserialize')),
+    '无 allowed_classes 的 unserialize() 被判定为违规',
+  );
+  assert(
+    !dangerHits.some((v) => v.file.includes('OkSecurityService')),
+    '带 allowed_classes 白名单的 unserialize() 被放过',
+  );
+
+  const cmpHits = rSec.violations?.filter((v) => v.rule === 'security-no-non-constant-time-signature-compare') ?? [];
+  assert(
+    cmpHits.some((v) => v.file.includes('BadSecurityService')),
+    '签名使用 === 裸比对被判定为违规',
+  );
+  assert(
+    !cmpHits.some((v) => v.file.includes('OkSecurityService')),
+    'hash_equals() 与 signType 枚举比对被放过',
+  );
+
+  const hmacHits = rSec.violations?.filter((v) => v.rule === 'security-no-empty-hmac-secret') ?? [];
+  assert(
+    hmacHits.filter((v) => v.file.includes('BadSecurityService')).length === 2,
+    'hash_hmac 空密钥与未守卫 config() 直传均被判定为违规',
+  );
+  assert(
+    !hmacHits.some((v) => v.file.includes('OkSecurityService')),
+    '先守卫再传入的 hash_hmac 被放过',
+  );
+
+  const rawSqlHits = rSec.violations?.filter((v) => v.rule === 'security-no-plugin-raw-sql') ?? [];
+  assert(
+    rawSqlHits.some((v) => v.file.includes('BadPayQuery')),
+    '插件目录原始 SQL 被判定为违规',
+  );
+  assert(
+    !rawSqlHits.some((v) => v.file.includes('OkPayQuery')),
+    '插件目录参数化查询被放过',
+  );
+
+  const secretHits = rSec.violations?.filter((v) => v.rule === 'security-no-high-confidence-secrets') ?? [];
+  assert(
+    secretHits.some((v) => v.file.includes('leaked_secret.env')),
+    '高置信度平台 Token 字面量被判定为违规',
+  );
+  assert(
+    secretHits.some((v) => v.file.includes('leaked_key.pem')),
+    '多行 PEM 私钥块被判定为违规',
+  );
+  assert(
+    !secretHits.some((v) => v.file.includes('safe.env')),
+    '空值与占位符配置被放过',
+  );
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
