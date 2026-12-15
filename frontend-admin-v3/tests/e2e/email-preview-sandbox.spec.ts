@@ -8,15 +8,19 @@ const MALICIOUS_EMAIL_HTML = [
   '<html>',
   '<head>',
   '<meta http-equiv="refresh" content="0;url=https://evil.example/phish">',
-  '<style>body { color: #1f2329; background: url("https://evil.example/track.png"); } @import url("https://evil.example/a.css");</style>',
+  '<style>body { color: #1f2329; background: url( "https://evil.example/track.png" ); background-image: image-set("https://evil.example/set.png" 1x); behavior: url(x.htc) } .keep { font-weight: 700; } @import"https://evil.example/a.css"; @import/*c*/url("https://evil.example/b.css");</style>',
+  '<style>.esc { background: \\75rl("https://evil.example/esc.png"); }</style>',
   '</head>',
   '<body onload="window.parent.__emailPreviewXss = true">',
   '<h2>正常邮件正文</h2>',
-  '<p>工单通知内容</p>',
+  '<p style="background: url( \'https://evil.example/inline.png\' )">工单通知内容</p>',
   '<script>window.parent.__emailPreviewXss = true;</script>',
+  '<noembed><img src="x" onerror="window.parent.__emailPreviewXss = true"></noembed>',
   '<img src="https://evil.example/pixel.png" onerror="window.parent.__emailPreviewXss = true" alt="remote">',
+  '<img src="\\/evil.example/backslash.png" alt="backslash">',
   '<iframe src="https://evil.example/frame"></iframe>',
-  '<a href="javascript:alert(1)">危险链接</a>',
+  '<a href="javascript:alert(1)" ping="https://evil.example/ping">危险链接</a>',
+  '<a href="\\/evil.example/redirect">反斜杠外链</a>',
   '</body>',
   '</html>',
 ].join('');
@@ -124,12 +128,17 @@ test.describe('管理端邮件预览沙箱与 DOM 净化', () => {
     expect(srcdoc).toContain('Content-Security-Policy');
     expect(srcdoc).toContain("script-src 'none'");
     expect(srcdoc).toContain('正常邮件正文');
+    expect(srcdoc).toContain('.keep { font-weight: 700; }');
     expect(srcdoc.toLowerCase()).not.toContain('<script');
+    expect(srcdoc.toLowerCase()).not.toContain('<noembed');
     expect(srcdoc.toLowerCase()).not.toContain('onerror');
     expect(srcdoc.toLowerCase()).not.toContain('onload');
     expect(srcdoc.toLowerCase()).not.toContain('<iframe');
     expect(srcdoc.toLowerCase()).not.toContain('http-equiv="refresh"');
     expect(srcdoc.toLowerCase()).not.toContain('javascript:');
+    expect(srcdoc.toLowerCase()).not.toContain('ping=');
+    expect(srcdoc.toLowerCase()).not.toContain('@import');
+    expect(srcdoc.toLowerCase()).not.toContain('image-set');
     expect(srcdoc.toLowerCase()).not.toContain('evil.example');
     expect(srcdoc).not.toContain('<!-- <head> -->');
 

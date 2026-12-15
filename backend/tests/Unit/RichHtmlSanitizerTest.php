@@ -247,17 +247,20 @@ class RichHtmlSanitizerTest extends TestCase
     public function test_parser_differential_tags_are_dropped_with_content(): void
     {
         $input = '<p>正文</p>'
+            .'<noembed><img src="x" onerror="alert(0)"></noembed>'
+            .'<noframes><img src="x" onerror="alert(0)"></noframes>'
             .'<noscript><img src="x" onerror="alert(1)"></noscript>'
             .'<template><script>alert(2)</script></template>'
             .'<textarea><img src="x" onerror="alert(3)"></textarea>'
             .'<title><img src="x" onerror="alert(4)"></title>'
             .'<xmp><img src="x" onerror="alert(5)"></xmp>'
-            .'<math><mtext>mathpayload</mtext></math>';
+            .'<math><mtext>mathpayload</mtext></math>'
+            .'<plaintext><img src="x" onerror="alert(6)">';
 
         $output = RichHtmlSanitizer::sanitize($input);
 
         $this->assertStringContainsString('正文', $output);
-        foreach (['noscript', 'template', 'textarea', 'title', 'xmp', 'math', 'onerror', 'alert(', 'mathpayload'] as $forbidden) {
+        foreach (['noembed', 'noframes', 'noscript', 'plaintext', 'template', 'textarea', 'title', 'xmp', 'math', 'onerror', 'alert(', 'mathpayload'] as $forbidden) {
             $this->assertStringNotContainsStringIgnoringCase($forbidden, $output, "危险标签及内容 {$forbidden} 必须整段删除");
         }
     }
@@ -266,8 +269,10 @@ class RichHtmlSanitizerTest extends TestCase
     {
         $input = '<a href="//evil.test/a">a</a>'
             .'<a href="/\\evil.test/b">b</a>'
+            .'<a href="\\/evil.test/d">d</a>'
             .'<a href="\\\\evil.test/c">c</a>'
-            .'<img src="//evil.test/x.png" alt="x">';
+            .'<img src="//evil.test/x.png" alt="x">'
+            .'<img src="\\/evil.test/y.png" alt="y">';
 
         $output = RichHtmlSanitizer::sanitize($input);
 

@@ -22,17 +22,27 @@ final class EnforceAdminIpAllowlist
 {
     public function handle(Request $request, Closure $next): Response
     {
-        if (! self::isAllowed($request)) {
-            Log::warning('[admin-access] 管理端请求来源 IP 不在白名单内，已拦截', [
-                'ip' => trim((string) $request->ip()),
-                'method' => $request->method(),
-                'path' => $request->path(),
-            ]);
-
-            return ApiResponseBuilder::error(40300, '当前来源 IP 无权访问管理后台', null, 403);
+        $denied = self::denyIfDisallowed($request);
+        if ($denied !== null) {
+            return $denied;
         }
 
         return $next($request);
+    }
+
+    public static function denyIfDisallowed(Request $request): ?Response
+    {
+        if (self::isAllowed($request)) {
+            return null;
+        }
+
+        Log::warning('[admin-access] 管理端请求来源 IP 不在白名单内，已拦截', [
+            'ip' => trim((string) $request->ip()),
+            'method' => $request->method(),
+            'path' => $request->path(),
+        ]);
+
+        return ApiResponseBuilder::error(40300, '当前来源 IP 无权访问管理后台', null, 403);
     }
 
     public static function isAllowed(Request $request): bool

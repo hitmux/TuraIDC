@@ -15,6 +15,7 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 
 class AdminStaffService
 {
@@ -68,6 +69,12 @@ class AdminStaffService
     public function create(array $data, AdminUser $operator, ?string $ipAddress = null): AdminUser
     {
         if ((bool) config('security_access.admin_access.lock_staff_creation', false)) {
+            Log::warning('[admin-access] 管理员创建锁定已启用，已拦截新建管理员请求', [
+                'operator_id' => (int) $operator->id,
+                'operator_username' => (string) $operator->username,
+                'ip' => trim((string) ($ipAddress ?? '')),
+            ]);
+
             throw new BusinessException('系统已启用管理员创建锁定，禁止新建管理员账号', 40300, 403);
         }
 

@@ -36,8 +36,8 @@ class RichHtmlSanitizer
     /** 连内容一并删除的标签（留字反而危险、产生噪音或存在 HTML4/HTML5 解析差异）。 */
     private const DROP_TAGS = [
         'base', 'embed', 'form', 'iframe', 'link', 'math', 'meta',
-        'noscript', 'object', 'script', 'style', 'svg', 'template',
-        'textarea', 'title', 'xmp',
+        'noembed', 'noframes', 'noscript', 'object', 'plaintext',
+        'script', 'style', 'svg', 'template', 'textarea', 'title', 'xmp',
     ];
 
     private const ALLOWED_ATTRS = [
@@ -310,8 +310,8 @@ class RichHtmlSanitizer
             return false;
         }
 
-        // 拒绝协议相对地址（//evil.com）及反斜杠变体（/\evil.com、\\evil.com），口径与前端 htmlSanitizer.js 一致。
-        if (str_starts_with($url, '//') || str_starts_with($url, '/\\') || str_starts_with($url, '\\\\')) {
+        // 拒绝协议相对地址（//evil.com）及反斜杠变体（/\、\/、\\），口径与前端 htmlSanitizer.js 一致。
+        if (preg_match('/^[\/\\\\]{2}/', $url) === 1) {
             return false;
         }
 

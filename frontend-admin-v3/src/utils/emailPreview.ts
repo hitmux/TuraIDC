@@ -9,27 +9,57 @@
  */
 
 const DROP_TAGS = new Set([
+  'applet',
+  'audio',
   'base',
+  'canvas',
   'embed',
   'form',
+  'frame',
+  'frameset',
   'iframe',
   'link',
   'math',
   'meta',
+  'noembed',
+  'noframes',
   'noscript',
   'object',
+  'plaintext',
+  'portal',
   'script',
+  'source',
   'svg',
   'template',
   'textarea',
   'title',
+  'track',
+  'video',
   'xmp',
 ]);
 
-const DROP_ATTRS = new Set(['formaction', 'http-equiv', 'srcdoc', 'srcset', 'xlink:href']);
+const DROP_ATTRS = new Set([
+  'archive',
+  'cite',
+  'codebase',
+  'data',
+  'dynsrc',
+  'formaction',
+  'http-equiv',
+  'imagesrcset',
+  'longdesc',
+  'lowsrc',
+  'manifest',
+  'ping',
+  'profile',
+  'srcdoc',
+  'srcset',
+  'xlink:href',
+]);
 const LINK_URI_ATTRS = new Set(['action', 'href']);
 const IMAGE_URI_ATTRS = new Set(['background', 'poster', 'src']);
 const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=]+$/i;
+const PROTOCOL_RELATIVE_PREFIX = /^[/\\]{2}/;
 
 export interface EmailPreviewOptions {
   emptyText?: string;
@@ -60,7 +90,7 @@ function isSafeLinkUrl(value: string): boolean {
   const url = normalizeUrl(value);
   if (!url) return false;
   if (/^(?:javascript|vbscript|file|data):/i.test(url)) return false;
-  if (url.startsWith('//') || url.startsWith('/\\') || url.startsWith('\\\\')) return false;
+  if (PROTOCOL_RELATIVE_PREFIX.test(url)) return false;
   if (url.startsWith('#') || url.startsWith('/') || url.startsWith('./') || url.startsWith('../')) return true;
 
   try {
@@ -77,7 +107,7 @@ function isSafeImageUrl(value: string, allowRemoteImages: boolean): boolean {
   if (SAFE_DATA_IMAGE_PATTERN.test(url)) return true;
   if (!allowRemoteImages) return false;
   if (/^(?:javascript|vbscript|file|data):/i.test(url)) return false;
-  if (url.startsWith('//') || url.startsWith('/\\') || url.startsWith('\\\\')) return false;
+  if (PROTOCOL_RELATIVE_PREFIX.test(url)) return false;
 
   try {
     const parsed = new URL(url, 'https://example.invalid');
@@ -87,15 +117,51 @@ function isSafeImageUrl(value: string, allowRemoteImages: boolean): boolean {
   }
 }
 
-function sanitizeStyleText(rawCss: string): string {
-  const css = String(rawCss || '')
-    .replace(/@import\s[^;]+;?/gi, '')
-    .replace(/url\(([^)]*)\)/gi, (match, inner: string) => {
-      const candidate = normalizeUrl(String(inner || '').replace(/^["']|["']$/g, ''));
-      return /^(?:https?:|\/\/|data:|file:|javascript:|vbscript:)/i.test(candidate) ? 'none' : match;
+function decodeCssEscapes(css: string): string {
+  return css
+    .replace(/\\([0-9a-f]{1,6})[\t\n\f\r ]?/gi, (_match, hex: string) => {
+      const codePoint = Number.parseInt(hex, 16);
+      if (!Number.isFinite(codePoint) || codePoint <= 0 || codePoint > 0x10ffff) {
+        return '\uFFFD';
+      }
+      return String.fromCodePoint(codePoint);
     })
-    .replace(/expression\s*\([^)]*\)|-moz-binding\s*:[^;}]*/gi, '')
-    .replace(/\bbehavior\s*:[^;}]*(?:;|\})/gi, '');
+    .replace(/\\([^\n\r\f0-9a-f])/gi, '$1');
+}
+
+function stripDangerousCssRules(rawCss: string): string {
+  return rawCss
+    .replace(/@import\b[^;{}]*;?/gi, '')
+    .replace(/url\s*\(([^)]*)(?:\)|$)/gi, (match, inner: string) => {
+      if (!match.endsWith(')')) {
+        return 'none';
+      }
+      const unquoted = String(inner || '')
+        .trim()
+        .replace(/^["']+|["']+$/g, '');
+      const candidate = normalizeUrl(unquoted);
+      return SAFE_DATA_IMAGE_PATTERN.test(candidate) ? match : 'none';
+    })
+    .replace(/(?:-webkit-)?image-set\s*\([^)]*(?:\)|$)/gi, 'none')
+    .replace(/\bexpression\s*\([^)]*(?:\)|$)|-moz-binding\s*:[^;}]*;?/gi, '')
+    .replace(/\bbehavior\s*:[^;}]*;?/gi, '');
+}
+
+function sanitizeStyleText(rawCss: string): string {
+  // 先将注释替换为空格（含未闭合注释），保持 CSS 词法边界并消除 /*comment*/ 拆分关键字与协议的绕过
+  let css = String(rawCss || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\*[\s\S]*$/g, '');
+
+  css = stripDangerousCssRules(css);
+
+  // 若残留 CSS 反斜杠转义且解码后暴露危险规则或 `<`，直接丢弃整段样式
+  if (css.includes('\\')) {
+    const decoded = decodeCssEscapes(css);
+    if (decoded.includes('<') || stripDangerousCssRules(decoded) !== decoded) {
+      return '';
+    }
+  }
 
   // 防止样式文本包含 '<' 触发 `</style>` 逃逸
   if (!css.trim() || css.includes('<')) {
@@ -145,8 +211,12 @@ function cleanElementAttributes(element: Element, allowRemoteImages: boolean): v
       continue;
     }
 
-    if (tagName === 'a' && attrName === 'target') {
-      element.setAttribute('target', '_blank');
+    if (attrName === 'target') {
+      if (tagName === 'a') {
+        element.setAttribute('target', '_blank');
+      } else {
+        element.removeAttribute(attr.name);
+      }
     }
   }
 
@@ -194,7 +264,7 @@ function buildCspContent(allowRemoteImages: boolean): string {
 }
 
 function looksLikeHtmlContent(value: string): boolean {
-  return /<!doctype\s+html|<html\b|<body\b|<[a-z][a-z0-9]*(?:\s|>)/i.test(value);
+  return /<!doctype\s+html|<html\b|<body\b|<[a-z][a-z0-9]*(?:\s|\/?>)/i.test(value);
 }
 
 function looksLikeFullHtmlDocument(value: string): boolean {
@@ -222,8 +292,8 @@ export function buildEmailPreviewDoc(value: unknown, options: EmailPreviewOption
   if (parsed.head) {
     walkAndSanitize(parsed.head, allowRemoteImages);
     for (const styleEl of Array.from(parsed.head.querySelectorAll('style'))) {
-      const safeCss = sanitizeStyleText(styleEl.textContent || '');
-      if (safeCss) {
+      const safeCss = styleEl.textContent || '';
+      if (safeCss.trim()) {
         headStyles.push(`<style>${safeCss}</style>`);
       }
     }

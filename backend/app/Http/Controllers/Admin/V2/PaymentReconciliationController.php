@@ -13,6 +13,7 @@ use App\Http\Requests\Admin\V2\Finance\SummarizePaymentFeeRequest;
 use App\Models\PaymentReconciliation;
 use App\Services\Finance\ChannelReconciliationService;
 use App\Services\Finance\Support\PaymentStatementParser;
+use App\Support\UploadedImage;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
 
@@ -88,7 +89,9 @@ class PaymentReconciliationController extends Controller
             periodEnd: Carbon::parse((string) $request->input('period_end'))->endOfDay(),
             statementRows: $parsed['rows'],
             source: 'file',
-            fileName: $request->hasFile('file') ? $request->file('file')->getClientOriginalName() : null,
+            fileName: $request->hasFile('file')
+                ? UploadedImage::sanitizeDisplayName($request->file('file')->getClientOriginalName(), 'statement.csv')
+                : null,
             fileSha256: $dryRun ? null : $sha256,
             format: (string) $request->input('format', 'generic'),
             operator: (string) ($request->user()->username ?? 'admin'),

@@ -8,7 +8,6 @@ use App\Models\AdminUser;
 use App\Support\ApiResponseBuilder;
 use Closure;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
 
 class EnsureAdminAuthenticated
@@ -16,14 +15,9 @@ class EnsureAdminAuthenticated
     public function handle(Request $request, Closure $next): Response
     {
         // 插件路由通过 ensure.admin 挂载时可能不经过 v2-admin.php 组中间件，在此兜底同一白名单。
-        if (! EnforceAdminIpAllowlist::isAllowed($request)) {
-            Log::warning('[admin-access] 管理端请求来源 IP 不在白名单内，已拦截', [
-                'ip' => trim((string) $request->ip()),
-                'method' => $request->method(),
-                'path' => $request->path(),
-            ]);
-
-            return ApiResponseBuilder::error(40300, '当前来源 IP 无权访问管理后台', null, 403);
+        $denied = EnforceAdminIpAllowlist::denyIfDisallowed($request);
+        if ($denied !== null) {
+            return $denied;
         }
 
         $user = $request->user();

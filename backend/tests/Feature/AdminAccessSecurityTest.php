@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Http\Middleware\EnsureAdminAuthenticated;
 use App\Models\AdminUser;
 use App\Models\Role;
 use App\Support\AdminPermissions;
 use App\Support\UploadedImage;
+use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
+use Symfony\Component\HttpFoundation\Response;
 use Tests\TestCase;
 
 class AdminAccessSecurityTest extends TestCase
@@ -53,6 +56,39 @@ class AdminAccessSecurityTest extends TestCase
             ->getJson('/api/v2/admin/auth/info')
             ->assertOk()
             ->assertJsonPath('code', 0);
+
+        // 非规范 IPv6 写法按二进制等价放行，非法配置条目失败关闭
+        config()->set('security_access.admin_access.allowed_ips', '2001:0db8:0000::1, not-an-ip');
+        $this->withServerVariables(['REMOTE_ADDR' => '2001:db8::1'])
+            ->getJson('/api/v2/admin/auth/info')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        config()->set('security_access.admin_access.allowed_ips', ['not-an-ip']);
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.10'])
+            ->getJson('/api/v2/admin/auth/info')
+            ->assertForbidden()
+            ->assertJsonPath('code', 40300);
+    }
+
+    public function test_ensure_admin_authenticated_enforces_ip_allowlist_fallback_for_plugin_routes(): void
+    {
+        $admin = $this->createSuperAdmin('plugin-ip');
+        $middleware = new EnsureAdminAuthenticated;
+
+        config()->set('security_access.admin_access.allowed_ips', ['203.0.113.10']);
+
+        $blockedRequest = Request::create('/api/v2/admin/plugins/demo', 'GET', [], [], [], ['REMOTE_ADDR' => '192.0.2.88']);
+        $blockedRequest->setUserResolver(static fn () => $admin);
+
+        $blockedResponse = $middleware->handle($blockedRequest, static fn (): Response => response()->json(['code' => 0]));
+        $this->assertSame(403, $blockedResponse->getStatusCode());
+
+        $allowedRequest = Request::create('/api/v2/admin/plugins/demo', 'GET', [], [], [], ['REMOTE_ADDR' => '203.0.113.10']);
+        $allowedRequest->setUserResolver(static fn () => $admin);
+
+        $allowedResponse = $middleware->handle($allowedRequest, static fn (): Response => response()->json(['code' => 0]));
+        $this->assertSame(200, $allowedResponse->getStatusCode());
     }
 
     public function test_admin_staff_creation_lock_blocks_creating_new_admin_when_enabled(): void
@@ -107,8 +143,10 @@ class AdminAccessSecurityTest extends TestCase
         $onlyTag = UploadedImage::sanitizeDisplayName('<script>alert(1)</script>', 'safe-random.png');
         $this->assertSame('safe-random.png', $onlyTag);
 
-        // 路径穿越与正常中文/括号文件名
+        // 路径穿越、引号拆分重组 `..` 与正常中文/括号文件名
         $this->assertSame('截图 (1).png', UploadedImage::sanitizeDisplayName('../../截图 (1).png', 'fallback.png'));
+        $this->assertSame('a.b.png', UploadedImage::sanitizeDisplayName('a.".".b.png', 'fallback.png'));
+        $this->assertStringNotContainsString('..', UploadedImage::sanitizeDisplayName('a.".".b.png', 'fallback.png'));
     }
 
     private function createSuperAdmin(string $prefix): AdminUser

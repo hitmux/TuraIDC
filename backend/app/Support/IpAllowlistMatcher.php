@@ -36,7 +36,10 @@ final class IpAllowlistMatcher
         }
 
         if (! str_contains($entry, '/')) {
-            return strcasecmp($ip, $entry) === 0;
+            $ipBin = @inet_pton($ip);
+            $entryBin = @inet_pton($entry);
+
+            return $ipBin !== false && $entryBin !== false && $ipBin === $entryBin;
         }
 
         [$subnet, $bitsRaw] = explode('/', $entry, 2);
