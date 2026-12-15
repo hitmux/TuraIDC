@@ -35,17 +35,16 @@ namespace App\Support;
  * 根因是两类内容不同：RichHtmlSanitizer 是**文章正文**净化器，而邮件模板是**带 CSS 的
  * 完整文档**，不是白名单开小了。
  *
- * 而这个字段也确实不需要 HTML 净化，可达性逐条核过：写入侧是管理员路由；读出后
- * NotificationService::renderTemplateContent() 全仓只有一个调用点，通向
- * buildTemplateEmailHtml() → sendEmail()，即**只进邮件客户端**；模板表只有 email/sms
- * 两个渠道，没有站内信；管理端前端 v-html 命中数为 0，也没有返回 HTML 的预览端点。
- * 不存在浏览器同源渲染面，邮件客户端又不执行脚本。
+ * 而这个字段在存储层保持原样，渲染侧隔离由各消费端负责：写入侧是管理员路由；
+ * 读出后在服务端经 NotificationService::renderTemplateContent() → buildTemplateEmailHtml() →
+ * sendEmail() 发往邮件客户端；管理端日志抽屉与模板实时预览均渲染在 `sandbox=""` 不透明源
+ * iframe 内并叠加前端 DOM 净化与严格 CSP，不向浏览器暴露同源脚本执行面。
  *
- * 于是结论是「不动」——注意这不等于退回原状：对这个字段而言，不动比原来那样动
- * 严格更安全，因为原实现会凭空造出可执行标签。
+ * 于是存储层结论仍是「正文原样入库」——注意这不等于放松隔离：相比原实现会凭空重组出
+ * 可执行标签，原样存储 + 预览端不透明沙箱 + 邮件客户端隔离更安全且不破坏邮件排版。
  *
- * 若将来正文出现浏览器渲染面（站内信、后台预览），需要的是一个**邮件专用**净化器：
- * 保留文档结构与 table 排版属性、并额外净化 CSS，而不是把这里改成调用 RichHtmlSanitizer。
+ * 若将来正文出现脱离 `sandbox=""` iframe 的同源浏览器渲染面（如站内信直接嵌入页面 DOM），
+ * 需要引入专门的邮件 HTML/CSS 白名单净化器，而不是把这里改成调用 RichHtmlSanitizer。
  */
 final class NotificationTemplateContent
 {

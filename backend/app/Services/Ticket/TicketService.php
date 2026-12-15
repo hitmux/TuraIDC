@@ -1181,7 +1181,7 @@ class TicketService
         throw_if(! str_starts_with($resolvedMimeType, 'image/'), new BusinessException('仅支持图片附件'));
 
         return [
-            'name' => TextSanitizer::clean($name) !== '' ? TextSanitizer::clean($name) : basename($path),
+            'name' => UploadedImage::sanitizeDisplayName($name, basename($path)),
             'path' => $path,
             'size' => (int) File::size($absolutePath),
             'mime_type' => $resolvedMimeType,

@@ -13,6 +13,7 @@ use App\Services\Notification\UserNotificationService;
 use App\Services\Upstream\ProviderKey;
 use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use App\Support\TextSanitizer;
+use App\Support\UploadedImage;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
@@ -219,7 +220,7 @@ final class TicketUpstreamCallbackService
         $incoming = array_map(
             static fn (array $attachment): array => [
                 'path' => TicketUpstreamAttachmentService::DIRECTORY.'/'.$attachment['filename'],
-                'name' => basename($attachment['name']),
+                'name' => UploadedImage::sanitizeDisplayName($attachment['name'], $attachment['filename']),
             ],
             $this->inboundAttachmentReferences($rawAttachments),
         );

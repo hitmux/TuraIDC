@@ -123,7 +123,7 @@ final class TicketUpstreamAttachmentService
         throw_unless(in_array($mimeType, ['image/jpeg', 'image/png', 'image/webp'], true), new BusinessException('上游附件类型无效', 42200));
 
         return [
-            'name' => $name !== null && $name !== '' ? basename($name) : $filename,
+            'name' => UploadedImage::sanitizeDisplayName($name, $filename),
             'path' => $path,
             'size' => $size,
             'mime_type' => $mimeType,

@@ -79,4 +79,27 @@ return [
             'api_token' => trim((string) env('CLOUDFLARE_API_TOKEN', '')),
         ],
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | 管理后台访问与账号创建加固（可选，默认保持通用兼容）
+    |--------------------------------------------------------------------------
+    |
+    | - allowed_ips：逗号或空白分隔的 IP/CIDR 白名单；留空表示不限制。配置后，
+    |   整个 api/v2/admin 路由组（含登录、会话探测与全部管理端 API）在 PHP 层强制校验。
+    | - lock_staff_creation：设为 true 时禁止通过管理端 API 创建新管理员账号，
+    |   适用于单管理员或冻结后台账号变更的高安全场景。
+    |
+    */
+    'admin_access' => [
+        'allowed_ips' => array_values(array_filter(array_map(
+            static fn (string $item): string => trim($item),
+            preg_split('/[\s,]+/', (string) env('SECURITY_ADMIN_ALLOWED_IPS', '')) ?: []
+        ), static fn (string $item): bool => $item !== '')),
+        'lock_staff_creation' => filter_var(
+            env('SECURITY_ADMIN_LOCK_STAFF_CREATION', false),
+            FILTER_VALIDATE_BOOLEAN,
+            FILTER_NULL_ON_FAILURE
+        ) ?? false,
+    ],
 ];

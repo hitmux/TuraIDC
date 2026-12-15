@@ -33,11 +33,26 @@ class UploadedImage
 
     public static function originalName(UploadedFile $file, string $fallback): string
     {
-        $name = trim(str_replace('\\', '/', $file->getClientOriginalName()));
-        $name = basename($name);
-        $name = preg_replace('/[^\P{C}\t]+/u', '', $name) ?? '';
+        return self::sanitizeDisplayName($file->getClientOriginalName(), $fallback);
+    }
 
-        return trim($name) !== '' ? trim($name) : $fallback;
+    /**
+     * 清洗上传文件的展示名称，防止原始文件名携带 HTML 标签、引号或路径穿越序列。
+     */
+    public static function sanitizeDisplayName(?string $raw, string $fallback): string
+    {
+        // 先清理 HTML 标签与脚本块，避免 `</script>` 中的斜杠被 basename() 截断成残留文本
+        $name = TextSanitizer::cleanHtml((string) $raw);
+        $name = trim(str_replace('\\', '/', $name));
+        $name = basename($name);
+        $name = str_replace(['..', '/', '\\', '<', '>', '"', "'", '`', ';'], '', $name);
+        $name = trim(preg_replace('/\s+/u', ' ', $name) ?? '');
+
+        if ($name === '' || $name === '.' || str_starts_with($name, '.')) {
+            return $fallback;
+        }
+
+        return mb_substr($name, 0, 180, 'UTF-8');
     }
 
     public static function group(string $group): string

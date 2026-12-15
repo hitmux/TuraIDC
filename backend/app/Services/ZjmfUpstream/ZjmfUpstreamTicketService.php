@@ -48,7 +48,7 @@ class ZjmfUpstreamTicketService
     public function create(User $user, array $data): array
     {
         $title = TextSanitizer::clean((string) ($data['title'] ?? ''));
-        $content = trim((string) ($data['content'] ?? ''));
+        $content = TextSanitizer::cleanHtml((string) ($data['content'] ?? ''), true);
         if ($title === '' || $content === '') {
             return ['status' => 400, 'msg' => '标题与内容不能为空'];
         }
@@ -112,7 +112,7 @@ class ZjmfUpstreamTicketService
      */
     public function reply(User $user, array $data): array
     {
-        $content = trim((string) ($data['content'] ?? ''));
+        $content = TextSanitizer::cleanHtml((string) ($data['content'] ?? ''), true);
         $ticket = Ticket::query()->where('user_id', (int) $user->id)->find((int) ($data['tid'] ?? 0));
         if (! $ticket instanceof Ticket) {
             return ['status' => 400, 'msg' => '工单不存在'];

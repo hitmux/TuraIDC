@@ -33,10 +33,11 @@ class RichHtmlSanitizer
         'table', 'tbody', 'td', 'th', 'thead', 'tr', 'u', 'ul',
     ];
 
-    /** 连内容一并删除的标签（留字反而危险或产生噪音）。 */
+    /** 连内容一并删除的标签（留字反而危险、产生噪音或存在 HTML4/HTML5 解析差异）。 */
     private const DROP_TAGS = [
-        'base', 'embed', 'form', 'iframe', 'link', 'meta',
-        'object', 'script', 'style', 'svg',
+        'base', 'embed', 'form', 'iframe', 'link', 'math', 'meta',
+        'noscript', 'object', 'script', 'style', 'svg', 'template',
+        'textarea', 'title', 'xmp',
     ];
 
     private const ALLOWED_ATTRS = [
@@ -306,6 +307,11 @@ class RichHtmlSanitizer
         }
 
         if (preg_match('/^(javascript|vbscript|file|data):/i', $url) === 1) {
+            return false;
+        }
+
+        // 拒绝协议相对地址（//evil.com）及反斜杠变体（/\evil.com、\\evil.com），口径与前端 htmlSanitizer.js 一致。
+        if (str_starts_with($url, '//') || str_starts_with($url, '/\\') || str_starts_with($url, '\\\\')) {
             return false;
         }
 

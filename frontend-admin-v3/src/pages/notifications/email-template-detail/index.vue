@@ -124,7 +124,7 @@
                 v-if="templateDefinition.channel === 'email'"
                 class="preview-frame"
                 :srcdoc="buildPreviewDocument(templateDefinition)"
-                sandbox="allow-same-origin"
+                sandbox=""
                 :title="$t('notifications.emailTemplate.emailPreviewTitle')"
               />
               <div v-else class="sms-preview">
@@ -218,6 +218,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { adminApi } from '@/api/admin';
 import { t } from '@/locales';
 import { resolveApiAssetUrl } from '@/utils/apiAssetUrl';
+import { buildEmailPreviewDoc, escapePreviewHtml } from '@/utils/emailPreview';
 
 interface NotificationTemplateSource {
   code: string;
@@ -536,16 +537,19 @@ function buildPreviewDocument(template: NotificationTemplate) {
   const params = getPreviewParams(template);
   const subject = renderPreviewSubject(template);
   const content = renderTemplateContent(template.content, params);
-  if (looksLikeFullHtmlDocument(content)) return content;
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${escapeHtml(subject)}</title></head><body>${content}</body></html>`;
+  return buildEmailPreviewDoc(content, {
+    title: subject,
+    allowRemoteImages: true,
+    wrapFragment: false,
+  });
 }
 
 function renderTemplateContent(template: string, params: PreviewParams) {
   if (looksLikeHtml(template))
-    return renderTemplateWithResolver(template, params, (key) => escapeHtml(params[key] ?? ''), true);
+    return renderTemplateWithResolver(template, params, (key) => escapePreviewHtml(params[key] ?? ''), true);
   return String(renderTemplateText(template, params) || '')
     .split(/\n{2,}/)
-    .map((block) => `<p>${escapeHtml(block).replace(/\n/g, '<br>')}</p>`)
+    .map((block) => `<p>${escapePreviewHtml(block).replace(/\n/g, '<br>')}</p>`)
     .join('');
 }
 
@@ -575,10 +579,6 @@ function looksLikeHtml(template: string) {
   return /<[a-z][a-z0-9]*(?:\s|>)/i.test(String(template || '').trim());
 }
 
-function looksLikeFullHtmlDocument(template: string) {
-  return /^(?:<!doctype\s+html|<html\b)/i.test(String(template || '').trim());
-}
-
 function hasValue(value: unknown) {
   return ![null, undefined, '', false].includes(value as null | undefined | string | boolean);
 }
@@ -601,17 +601,12 @@ function toBooleanValue(value: unknown) {
 function resolvePreviewLogo(value: unknown) {
   const logo = String(value || '').trim() || DEFAULT_SITE_LOGO;
   const resolved = resolveApiAssetUrl(logo, import.meta.env.VITE_API_BASE_URL);
-  if (/^(?:https?:)?\/\//i.test(resolved) || resolved.startsWith('data:') || resolved.startsWith('/')) return resolved;
-  return `/${resolved}`;
-}
-
-function escapeHtml(value: unknown) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  if (/^https?:\/\//i.test(resolved) || resolved.startsWith('data:')) return resolved;
+  const path = resolved.startsWith('/') ? resolved : `/${resolved}`;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}${path}`;
+  }
+  return path;
 }
 
 function errorMessage(error: unknown, fallback: string) {
