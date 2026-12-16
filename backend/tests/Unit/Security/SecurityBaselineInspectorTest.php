@@ -88,6 +88,33 @@ final class SecurityBaselineInspectorTest extends TestCase
         $this->assertSame([], $blockingFailures);
     }
 
+    public function test_production_rejects_short_key_for_aes256_empty_https_host_and_wildcard_origin_pattern(): void
+    {
+        $items = SecurityBaselineInspector::inspect([
+            'app_env' => 'production',
+            'app_key' => 'base64:'.base64_encode(str_repeat('k', 16)),
+            'app_cipher' => 'AES-256-CBC',
+            'app_debug' => false,
+            'app_url' => 'https://',
+            'session_http_only' => true,
+            'session_secure' => true,
+            'waf_enabled' => true,
+            'waf_observe_only' => false,
+            'cors_supports_credentials' => true,
+            'cors_allowed_origins' => ['https://console.example.test'],
+            'cors_allowed_origins_patterns' => ['#^.*$#'],
+        ]);
+
+        $byName = [];
+        foreach ($items as $item) {
+            $byName[$item['name']] = $item;
+        }
+
+        $this->assertFalse($byName['应用密钥 APP_KEY']['passed'], 'AES-256-CBC 下 16 字节密钥应判定长度不足');
+        $this->assertFalse($byName['站点入口 APP_URL 使用 HTTPS']['passed'], '缺少主机名的 https:// 不得判定通过');
+        $this->assertFalse($byName['CORS 凭据来源隔离']['passed'], 'allowed_origins_patterns 全通配正则必须判定未通过');
+    }
+
     public function test_app_doctor_security_option_fails_when_cors_wildcard_with_credentials_is_configured(): void
     {
         config()->set('cors.supports_credentials', true);

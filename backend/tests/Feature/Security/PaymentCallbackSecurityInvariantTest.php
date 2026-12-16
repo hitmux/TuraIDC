@@ -48,7 +48,7 @@ class PaymentCallbackSecurityInvariantTest extends TestCase
 {
     use DatabaseTransactions;
 
-    public function test_empty_gateway_secret_rejects_even_empty_key_hmac_signature(): void
+    public function test_empty_gateway_secret_rejects_both_signing_and_empty_key_hmac_verification(): void
     {
         $demoPay = new DemoPayService;
         $payload = [
@@ -57,7 +57,16 @@ class PaymentCallbackSecurityInvariantTest extends TestCase
             'trade_status' => 'TRADE_SUCCESS',
             'total_amount' => '88.00',
         ];
-        // 攻击者尝试用空串作为 HMAC 密钥手工拼装签名（不经由业务签发逻辑）
+
+        // 1. 签发侧：空密钥/纯空白密钥必须直接拒绝签发
+        try {
+            DemoPayService::signPayload($payload, '   ');
+            $this->fail('空密钥时 DemoPayService::signPayload() 必须拒绝签发');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertStringContainsString('secret_key', $exception->getMessage());
+        }
+
+        // 2. 验签侧：攻击者尝试用空串作为 HMAC 密钥手工拼装签名（不经由业务签发逻辑）
         $forged = $payload;
         ksort($forged);
         $payload['demo_sign'] = hash_hmac('sha256', http_build_query($forged), '');
@@ -108,6 +117,7 @@ class PaymentCallbackSecurityInvariantTest extends TestCase
         $this->assertSame('fail', $missingResp->getContent());
 
         // 2. 伪造签名
+        $called = false;
         $forgedPayload = $basePayload + ['demo_sign' => str_repeat('a', 64)];
         $forgedResp = $middleware->handle($this->makeNotifyRequest($forgedPayload), function () use (&$called) {
             $called = true;
@@ -118,6 +128,7 @@ class PaymentCallbackSecurityInvariantTest extends TestCase
         $this->assertSame('fail', $forgedResp->getContent());
 
         // 3. 阳性对照：按协议手工拼装 HMAC-SHA256 签名
+        $called = false;
         $signed = $basePayload;
         ksort($signed);
         $validPayload = $basePayload + [
@@ -153,18 +164,25 @@ class PaymentCallbackSecurityInvariantTest extends TestCase
         ], PaymentGatewayCode::EPAY);
         $paymentService = $this->makePaymentService($gateway);
 
-        // 1. 金额篡改（用 1.00 试图核销 50.00 的充值单），即使携带合法签名也必须拒绝
-        $tamperedParams = [
-            'out_trade_no' => (string) $payment->payment_no,
-            'trade_no' => 'DEMO-TAMPER-001',
-            'trade_status' => 'TRADE_SUCCESS',
-            'money' => '1.00',
-            'pid' => 'demo_merchant',
-        ];
-        $tamperedParams['demo_sign'] = $this->manualSign($tamperedParams, $secret);
+        // 1. 金额篡改（少付 1.00 与多付 99.00）及商户号不匹配，即使携带合法签名也必须拒绝
+        foreach ([
+            ['money' => '1.00', 'pid' => 'demo_merchant', 'trade_no' => 'DEMO-UNDERPAY-001', 'label' => '少付篡改'],
+            ['money' => '99.00', 'pid' => 'demo_merchant', 'trade_no' => 'DEMO-OVERPAY-001', 'label' => '多付篡改'],
+            ['money' => '50.00', 'pid' => 'wrong_merchant', 'trade_no' => 'DEMO-WRONGPID-001', 'label' => '商户号不匹配'],
+        ] as $badCase) {
+            $tamperedParams = [
+                'out_trade_no' => (string) $payment->payment_no,
+                'trade_no' => $badCase['trade_no'],
+                'trade_status' => 'TRADE_SUCCESS',
+                'money' => $badCase['money'],
+                'pid' => $badCase['pid'],
+            ];
+            $tamperedParams['demo_sign'] = $this->manualSign($tamperedParams, $secret);
 
-        $tamperedAccepted = $paymentService->handleGatewayNotify(PaymentGatewayCode::EPAY, $tamperedParams);
-        $this->assertFalse($tamperedAccepted, '金额与原支付单不一致的回调必须拒绝入账');
+            $tamperedAccepted = $paymentService->handleGatewayNotify(PaymentGatewayCode::EPAY, $tamperedParams);
+            $this->assertFalse($tamperedAccepted, "{$badCase['label']}回调必须拒绝入账");
+        }
+
         $this->assertSame(PaymentStatus::PENDING, (int) $payment->refresh()->status);
         $this->assertSame('10.00', (string) $user->refresh()->balance);
         $this->assertSame(
@@ -191,14 +209,14 @@ class PaymentCallbackSecurityInvariantTest extends TestCase
             AccountTransaction::query()->where('user_id', (int) $user->id)->count()
         );
 
-        // 3. 重复重放同一回调（含换 trade_no 重放）：余额必须保持 60.00，流水仍为 1 条
-        $paymentService->handleGatewayNotify(PaymentGatewayCode::EPAY, $validParams);
+        // 3. 重复重放同一回调（含换 trade_no 重放）：应幂等确认且余额保持 60.00、流水仍为 1 条
+        $this->assertTrue($paymentService->handleGatewayNotify(PaymentGatewayCode::EPAY, $validParams));
 
         $replayWithNewTradeNo = $validParams;
         $replayWithNewTradeNo['trade_no'] = 'DEMO-REPLAY-002';
         unset($replayWithNewTradeNo['demo_sign']);
         $replayWithNewTradeNo['demo_sign'] = $this->manualSign($replayWithNewTradeNo, $secret);
-        $paymentService->handleGatewayNotify(PaymentGatewayCode::EPAY, $replayWithNewTradeNo);
+        $this->assertTrue($paymentService->handleGatewayNotify(PaymentGatewayCode::EPAY, $replayWithNewTradeNo));
 
         $this->assertSame(PaymentStatus::SUCCESS, (int) $payment->refresh()->status);
         $this->assertSame('60.00', (string) $user->refresh()->balance, '重复回调绝不得造成余额双倍入账');

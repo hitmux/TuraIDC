@@ -21,9 +21,10 @@ final class SecurityBaselineInspector
         $cfg = $snapshot ?? self::runtimeSnapshot();
 
         $env = strtolower(trim((string) ($cfg['app_env'] ?? 'production')));
-        $isProduction = $env === 'production';
+        $isProduction = in_array($env, ['production', 'prod'], true);
 
         $appKey = trim((string) ($cfg['app_key'] ?? ''));
+        $appCipher = strtoupper(trim((string) ($cfg['app_cipher'] ?? 'AES-256-CBC')));
         $appDebug = (bool) ($cfg['app_debug'] ?? false);
         $appUrl = trim((string) ($cfg['app_url'] ?? ''));
         $sessionHttpOnly = (bool) ($cfg['session_http_only'] ?? true);
@@ -34,10 +35,14 @@ final class SecurityBaselineInspector
         $corsAllowedOrigins = is_array($cfg['cors_allowed_origins'] ?? null)
             ? array_values(array_map(static fn (mixed $origin): string => trim((string) $origin), $cfg['cors_allowed_origins']))
             : [];
+        $corsAllowedOriginPatterns = is_array($cfg['cors_allowed_origins_patterns'] ?? null)
+            ? array_values(array_map(static fn (mixed $pattern): string => trim((string) $pattern), $cfg['cors_allowed_origins_patterns']))
+            : [];
 
-        $hasValidAppKey = self::hasValidAppKey($appKey);
-        $usesHttpsAppUrl = str_starts_with(strtolower($appUrl), 'https://');
-        $hasWildcardCorsWithCredentials = $corsSupportsCredentials && in_array('*', $corsAllowedOrigins, true);
+        $hasValidAppKey = self::hasValidAppKey($appKey, $appCipher);
+        $usesHttpsAppUrl = self::isValidHttpsUrl($appUrl);
+        $hasWildcardCorsWithCredentials = $corsSupportsCredentials
+            && (in_array('*', $corsAllowedOrigins, true) || self::hasWildcardOriginPattern($corsAllowedOriginPatterns));
 
         return [
             [
@@ -81,8 +86,8 @@ final class SecurityBaselineInspector
                 'required' => true,
                 'passed' => ! $hasWildcardCorsWithCredentials,
                 'message' => $hasWildcardCorsWithCredentials
-                    ? 'supports_credentials=true 时禁止在 allowed_origins 使用通配符 *'
-                    : '已配置显式来源白名单',
+                    ? 'supports_credentials=true 时禁止在 allowed_origins 或 allowed_origins_patterns 使用全通配'
+                    : ($corsSupportsCredentials ? '未发现凭据模式下的通配符来源' : '未开启跨源凭据携带'),
             ],
             [
                 'name' => '入站 WAF 防护状态（建议）',
@@ -103,6 +108,7 @@ final class SecurityBaselineInspector
         return [
             'app_env' => config('app.env', 'production'),
             'app_key' => config('app.key', ''),
+            'app_cipher' => config('app.cipher', 'AES-256-CBC'),
             'app_debug' => (bool) config('app.debug', false),
             'app_url' => (string) config('app.url', ''),
             'session_http_only' => (bool) config('session.http_only', true),
@@ -111,21 +117,50 @@ final class SecurityBaselineInspector
             'waf_observe_only' => (bool) config('waf.observe_only', false),
             'cors_supports_credentials' => (bool) config('cors.supports_credentials', false),
             'cors_allowed_origins' => config('cors.allowed_origins', []),
+            'cors_allowed_origins_patterns' => config('cors.allowed_origins_patterns', []),
         ];
     }
 
-    private static function hasValidAppKey(string $appKey): bool
+    private static function hasValidAppKey(string $appKey, string $cipher): bool
     {
         if ($appKey === '') {
             return false;
         }
 
+        $minBytes = str_contains($cipher, '128') ? 16 : 32;
+
         if (str_starts_with($appKey, 'base64:')) {
             $decoded = base64_decode(substr($appKey, 7), true);
 
-            return is_string($decoded) && strlen($decoded) >= 16;
+            return is_string($decoded) && strlen($decoded) >= $minBytes;
         }
 
-        return strlen($appKey) >= 16;
+        return strlen($appKey) >= $minBytes;
+    }
+
+    private static function isValidHttpsUrl(string $url): bool
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts)) {
+            return false;
+        }
+
+        return strtolower((string) ($parts['scheme'] ?? '')) === 'https'
+            && trim((string) ($parts['host'] ?? '')) !== '';
+    }
+
+    /**
+     * @param  list<string>  $patterns
+     */
+    private static function hasWildcardOriginPattern(array $patterns): bool
+    {
+        foreach ($patterns as $pattern) {
+            $normalized = trim($pattern, " \t\n\r\0\x0B/#~");
+            if (in_array($normalized, ['*', '.*', '^.*$', '.+', '^.+$'], true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

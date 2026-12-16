@@ -10,6 +10,7 @@ use App\Constants\OrderStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
+use App\Http\Middleware\VerifyPaymentCallbackSignature;
 use App\Models\AccountTransaction;
 use App\Models\ApiKey;
 use App\Models\Invoice;
@@ -41,20 +42,26 @@ class ClientTenantIdorMatrixTest extends TestCase
     use DatabaseTransactions;
 
     /**
-     * 明确审计过的短时效票据/一次性令牌公开入口（不走 Sanctum，但有独立签名/票据校验）。
+     * 明确审计过的非 Sanctum 参数化客户端入口（公开 OAuth、回调验签或短时效票据路由）。
+     * 任何新增的 api/v2/client/* 参数化路由默认必须绑定 auth:sanctum + ensure.client，
+     * 确属公开/票据入口的必须在此显式登记并经安全审计。
      *
      * @var list<string>
      */
-    private const AUDITED_TICKET_SCOPED_CLIENT_URIS = [
+    private const AUDITED_PUBLIC_OR_TICKET_CLIENT_URIS = [
+        'api/v2/client/auth/social/{channel}/redirect',
+        'api/v2/client/auth/social/{channel}/callback',
+        'api/v2/client/payment/notify/{gateway}',
         'api/v2/client/services/{service}/console-area/content',
         'api/v2/client/services/{service}/console-area/asset',
         'api/v2/client/services/{service}/console-area/actions',
+        'api/v2/client/vnc-tokens/{token}',
     ];
 
     public function test_client_private_resource_routes_require_sanctum_and_client_middleware(): void
     {
-        $privateParamPattern = '/\{(id|order|invoice|service|ticket|reply|notification|paymentNo)\}/';
         $unprotected = [];
+        $paymentNotifyVerified = false;
 
         /** @var LaravelRoute $route */
         foreach (Route::getRoutes() as $route) {
@@ -62,23 +69,33 @@ class ClientTenantIdorMatrixTest extends TestCase
             if (! str_starts_with($uri, 'api/v2/client/')) {
                 continue;
             }
-            if (in_array($uri, self::AUDITED_TICKET_SCOPED_CLIENT_URIS, true)) {
-                continue;
-            }
-            if (! preg_match($privateParamPattern, $uri)) {
+            if (! preg_match('/\{[^}]+\}/', $uri)) {
                 continue;
             }
 
             $middlewares = $route->gatherMiddleware();
+
+            if ($uri === 'api/v2/client/payment/notify/{gateway}') {
+                $paymentNotifyVerified = in_array(VerifyPaymentCallbackSignature::class, $middlewares, true)
+                    || in_array('verify.payment.callback', $middlewares, true);
+
+                continue;
+            }
+
+            if (in_array($uri, self::AUDITED_PUBLIC_OR_TICKET_CLIENT_URIS, true)) {
+                continue;
+            }
+
             if (! in_array('auth:sanctum', $middlewares, true) || ! in_array('ensure.client', $middlewares, true)) {
                 $unprotected[] = implode('|', $route->methods()).' /'.$uri;
             }
         }
 
+        $this->assertTrue($paymentNotifyVerified, '支付回调路由必须绑定 VerifyPaymentCallbackSignature 中间件');
         $this->assertSame(
             [],
             $unprotected,
-            '发现未受 auth:sanctum + ensure.client 保护的客户端私有资源路由：'.implode(', ', $unprotected)
+            '发现未受 auth:sanctum + ensure.client 保护的客户端参数化路由：'.implode(', ', $unprotected)
         );
     }
 
@@ -197,9 +214,15 @@ class ClientTenantIdorMatrixTest extends TestCase
             'read_at' => null,
         ]);
 
-        $victimPaySession = app(CheckoutSecurityService::class)
-            ->issueInvoicePaymentSession($invoice->refresh(), (int) $victim->id);
+        $checkoutSecurity = app(CheckoutSecurityService::class);
+        $victimPaySession = $checkoutSecurity->issueInvoicePaymentSession($invoice->refresh(), (int) $victim->id);
         $victimSessionToken = (string) ($victimPaySession['session_token'] ?? '');
+        $victimInvoicePollToken = (string) ($checkoutSecurity->issueInvoicePaymentPollToken($payment, $invoice, (int) $victim->id)['poll_token'] ?? '');
+        $victimRechargePollToken = (string) ($checkoutSecurity->issueRechargePollToken($payment, (int) $victim->id)['poll_token'] ?? '');
+
+        $this->assertNotSame('', $victimSessionToken, '租户 A 支付会话令牌不应为空');
+        $this->assertNotSame('', $victimInvoicePollToken, '租户 A 账单轮询令牌不应为空');
+        $this->assertNotSame('', $victimRechargePollToken, '租户 A 充值轮询令牌不应为空');
 
         // 阳性对照：租户 A 自己能正常读取核心资源详情
         Sanctum::actingAs($victim);
@@ -217,16 +240,16 @@ class ClientTenantIdorMatrixTest extends TestCase
             // 订单
             ['GET', "/api/v2/client/orders/{$order->id}"],
             ['POST', "/api/v2/client/orders/{$order->id}/cancellations"],
-            // 账单 / 发票（含携带租户 A 真实支付会话令牌尝试跨租户支付）
+            // 账单 / 发票（含携带租户 A 真实支付会话与轮询令牌尝试跨租户支付/查询）
             ['GET', "/api/v2/client/invoices/{$invoice->id}"],
             ['POST', "/api/v2/client/invoices/{$invoice->id}/cancellations"],
             ['POST', "/api/v2/client/invoices/{$invoice->id}/pay/balance", ['payment_session_token' => $victimSessionToken]],
             ['POST', "/api/v2/client/invoices/{$invoice->id}/pay/alipay", ['payment_session_token' => $victimSessionToken]],
-            ['GET', "/api/v2/client/invoices/{$invoice->id}/pay/alipay/status?payment_no={$payment->payment_no}&poll_token=dummy-poll-token-0123456789"],
-            // 支付 / 财务流水 / 充值状态
+            ['GET', "/api/v2/client/invoices/{$invoice->id}/pay/alipay/status?payment_no={$payment->payment_no}&poll_token={$victimInvoicePollToken}"],
+            // 支付 / 财务流水 / 充值状态（携带租户 A 真实轮询令牌）
             ['GET', "/api/v2/client/payments/{$payment->id}"],
             ['GET', "/api/v2/client/finance/ledger/{$ledger->id}"],
-            ['GET', "/api/v2/client/recharge/{$payment->payment_no}/status?poll_token=dummy-poll-token-0123456789"],
+            ['GET', "/api/v2/client/recharge/{$payment->payment_no}/status?poll_token={$victimRechargePollToken}"],
             // 服务主机读与写
             ['GET', "/api/v2/client/services/{$service->id}"],
             ['GET', "/api/v2/client/services/{$service->id}/connection"],

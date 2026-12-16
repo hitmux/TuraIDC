@@ -491,6 +491,18 @@ class FinanceAuditRemediationTest extends TestCase
     public function test_bug_h4_pay_order_by_balance_uses_invoice_id_and_no_order_id_collision(): void
     {
         [$user, $order1, $invoice1] = $this->makeUserOrderInvoice('bugh4_1', '50.00', InvoiceStatus::UNPAID, OrderStatus::PENDING);
+
+        // 确保 invoice1.id 不与已有订单（含 order1）主键冲突，避免不同测试分片下
+        // orders/invoices 自增序列对齐导致下方构造碰撞订单时被跳过。
+        $safeInvoiceId = max(
+            (int) DB::table('orders')->max('id'),
+            (int) DB::table('invoices')->max('id'),
+        ) + 1;
+        if (DB::table('orders')->where('id', (int) $invoice1->id)->exists()) {
+            DB::table('invoices')->where('id', (int) $invoice1->id)->update(['id' => $safeInvoiceId]);
+            $invoice1 = Invoice::query()->findOrFail($safeInvoiceId);
+        }
+
         $this->setUserCashBalance($user, 200.00);
 
         app(PaymentService::class)->payOrderByBalance($order1, $user);
@@ -505,7 +517,7 @@ class FinanceAuditRemediationTest extends TestCase
 
         // 构造碰撞场景：invoice2 的 order_id === invoice1.id（两张账单属于同一用户，invoice1 有余额流水，invoice2 为第三方支付）
         $collidingOrderId = (int) $invoice1->id;
-        DB::table('orders')->insertOrIgnore([
+        DB::table('orders')->insert([
             'id' => $collidingOrderId,
             'order_no' => 'ORD-COLLIDE-'.$collidingOrderId,
             'user_id' => (int) $user->id,

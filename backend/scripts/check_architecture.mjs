@@ -330,14 +330,111 @@ if (existsSync(path.join(root, 'AGENTS.md'))) {
 //   - security-no-empty-hmac-secret：禁止向 hash_hmac 传入空字面量或未经空值守卫的 config()/env()
 //   - security-no-high-confidence-secrets：禁止提交高置信度云/平台 Token 或多行 PEM 私钥
 // ---------------------------------------------------------------------------
-function isPhpCommentLine(trimmed) {
-  return (
+function stripPhpInlineComments(line) {
+  const trimmed = line.trim();
+  if (
     trimmed === '' ||
     trimmed.startsWith('//') ||
     trimmed.startsWith('*') ||
-    trimmed.startsWith('/*') ||
-    trimmed.startsWith('#')
-  );
+    (trimmed.startsWith('#') && !trimmed.startsWith('#['))
+  ) {
+    return '';
+  }
+
+  // 剥离同行块注释（避免 `/* note */ eval($x);` 跳过扫描），再判断是否为空或仅余注释
+  const withoutInlineBlock = trimmed.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  if (withoutInlineBlock === '' || withoutInlineBlock.startsWith('/*')) {
+    return '';
+  }
+
+  return withoutInlineBlock;
+}
+
+/**
+ * 从给定位置（指向左括号 `(`）提取逗号分隔的顶层调用参数列表。
+ * 支持嵌套括号与单双引号字符串，避免 `[^,]+` 在参数含逗号时误判。
+ */
+function extractCallArgs(source, openParenIndex) {
+  const args = [];
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  let current = '';
+
+  for (let i = openParenIndex; i < source.length; i += 1) {
+    const ch = source[i];
+
+    if (quote !== null) {
+      current += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      if (depth > 0) current += ch;
+      continue;
+    }
+
+    if (ch === '(' || ch === '[' || ch === '{') {
+      if (depth > 0) current += ch;
+      depth += 1;
+      continue;
+    }
+
+    if (ch === ')' || ch === ']' || ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        args.push(current.trim());
+        return args;
+      }
+      current += ch;
+      continue;
+    }
+
+    if (ch === ',' && depth === 1) {
+      args.push(current.trim());
+      current = '';
+      continue;
+    }
+
+    if (depth > 0) {
+      current += ch;
+    }
+  }
+
+  return null;
+}
+
+function isUnsafeHmacKeyExpr(keyArg) {
+  if (!keyArg) return true;
+  // 去掉最外层成对括号，兼容 `(config('x.secret'))` / `(string) (config('x.secret') ?? '')`
+  let expr = keyArg.trim();
+  while (expr.startsWith('(') && expr.endsWith(')')) {
+    const inner = expr.slice(1, -1).trim();
+    if (inner === '') break;
+    expr = inner;
+  }
+
+  // 空串或纯空白字面量
+  if (/^['"]\s*['"]$/.test(expr)) {
+    return true;
+  }
+
+  // 直接传入 config()/env()（含强制转 string、trim()、?? 默认值等无空值拒绝守卫的写法）
+  if (
+    /^(?:\(\s*string\s*\)\s*)?(?:trim\s*\(\s*)?(?:\(\s*string\s*\)\s*)?\(?\s*(?:config|env)\s*\(/i.test(expr)
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 function isTestOrFixtureFile(file) {
@@ -370,13 +467,13 @@ for (const file of trackedFiles(['backend/app', 'backend/plugins'])) {
 
   const all = lines(file);
   all.forEach((text, index) => {
-    const trimmed = text.trim();
-    if (isPhpCommentLine(trimmed)) return;
+    const trimmed = stripPhpInlineComments(text);
+    if (trimmed === '') return;
 
-    // 仅排除函数名本身是方法声明（如 `function system(`）或对象/静态方法调用（`->system(`、`::system(`），
-    // 不跳过整行，避免单行方法体 `{ eval($code); }` 绕过扫描。
+    // 仅排除函数名本身是方法声明（如 `function system(`）、类实例化（`new System(`）
+    // 或对象/静态方法调用（`->system(`、`::system(`），且 PHP 函数名大小写不敏感。
     const dangerousMatch = trimmed.match(
-      /(?<!->)(?<!::)(?<!function\s)\b(eval|assert|create_function|system|passthru|shell_exec|proc_open)\s*\(/,
+      /(?<!->)(?<!::)(?<!function\s)(?<!new\s)\b(eval|assert|create_function|system|passthru|shell_exec|proc_open)\s*\(/i,
     );
     if (dangerousMatch) {
       report(
@@ -387,7 +484,7 @@ for (const file of trackedFiles(['backend/app', 'backend/plugins'])) {
       );
     }
 
-    if (/(?<!->)(?<!::)(?<!function\s)\bunserialize\s*\(/.test(trimmed)) {
+    if (/(?<!->)(?<!::)(?<!function\s)(?<!new\s)\bunserialize\s*\(/i.test(trimmed)) {
       const windowText = all.slice(index, index + 4).join(' ');
       if (!windowText.includes('allowed_classes')) {
         report(
@@ -400,31 +497,29 @@ for (const file of trackedFiles(['backend/app', 'backend/plugins'])) {
     }
 
     // 签名/HMAC 常量时间比对检查：两侧变量至少一侧为明确签名变量且另一侧为比对目标变量时禁止 == / ===
-    if (!trimmed.includes('hash_equals')) {
-      for (const cmpMatch of trimmed.matchAll(/(\$[A-Za-z_][A-Za-z0-9_]*)\s*(?:===?|!==?)\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
-        const left = cmpMatch[1];
-        const right = cmpMatch[2];
-        const hit =
-          (isStrictSignatureVar(left) && isCompareCounterpartVar(right)) ||
-          (isStrictSignatureVar(right) && isCompareCounterpartVar(left));
-        if (hit) {
-          report(
-            'security-no-non-constant-time-signature-compare',
-            file,
-            index + 1,
-            `签名/HMAC 比对（${left} vs ${right}）必须使用 hash_equals()，禁止 == / ===`,
-          );
-        }
+    for (const cmpMatch of trimmed.matchAll(/(\$[A-Za-z_][A-Za-z0-9_]*)\s*(?:===?|!==?)\s*(\$[A-Za-z_][A-Za-z0-9_]*)/g)) {
+      const left = cmpMatch[1];
+      const right = cmpMatch[2];
+      const hit =
+        (isStrictSignatureVar(left) && isCompareCounterpartVar(right)) ||
+        (isStrictSignatureVar(right) && isCompareCounterpartVar(left));
+      if (hit) {
+        report(
+          'security-no-non-constant-time-signature-compare',
+          file,
+          index + 1,
+          `签名/HMAC 比对（${left} vs ${right}）必须使用 hash_equals()，禁止 == / ===`,
+        );
       }
     }
 
-    // hash_hmac 密钥空值 / 未守卫直传检查
-    if (/\bhash_hmac\s*\(/.test(trimmed)) {
-      const hmacWindow = all.slice(index, index + 4).join(' ');
-      if (
-        /\bhash_hmac\s*\([^,]+,[^,]+,\s*(?:''|"")\s*(?:,|\))/.test(hmacWindow) ||
-        /\bhash_hmac\s*\([^,]+,[^,]+,\s*(?:\(\s*string\s*\)\s*)?(?:config|env)\s*\(/.test(hmacWindow)
-      ) {
+    // hash_hmac 密钥空值 / 未守卫直传检查（使用括号平衡解析第 3 参数，避免第 2 参数含逗号漏检）
+    const hmacMatch = /\bhash_hmac\s*\(/i.exec(trimmed);
+    if (hmacMatch) {
+      const hmacWindow = [trimmed, ...all.slice(index + 1, index + 8).map((l) => stripPhpInlineComments(l))].join(' ');
+      const openIdx = hmacWindow.indexOf('(', hmacMatch.index);
+      const args = openIdx >= 0 ? extractCallArgs(hmacWindow, openIdx) : null;
+      if (args && args.length >= 3 && isUnsafeHmacKeyExpr(args[2])) {
         report(
           'security-no-empty-hmac-secret',
           file,
@@ -440,9 +535,9 @@ for (const file of trackedFiles(['backend/app', 'backend/plugins'])) {
 for (const file of trackedFiles(['backend/plugins'])) {
   if (!file.endsWith('.php') || isTestOrFixtureFile(file)) continue;
   lines(file).forEach((text, index) => {
-    const trimmed = text.trim();
-    if (isPhpCommentLine(trimmed)) return;
-    if (/\bDB::(raw|statement|unprepared)\s*\(|->(whereRaw|orWhereRaw|selectRaw|havingRaw|orHavingRaw|orderByRaw)\s*\(/.test(trimmed)) {
+    const trimmed = stripPhpInlineComments(text);
+    if (trimmed === '') return;
+    if (/\bDB::(raw|statement|unprepared)\s*\(|->(whereRaw|orWhereRaw|selectRaw|havingRaw|orHavingRaw|orderByRaw|groupByRaw|fromRaw)\s*\(/i.test(trimmed)) {
       report(
         'security-no-plugin-raw-sql',
         file,

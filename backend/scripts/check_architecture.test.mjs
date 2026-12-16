@@ -294,10 +294,13 @@ class ZjmfFinance {}
 class BadSecurityService
 {
     public function badEval(string $code): void { eval($code); }
+    public function badInlineCommentEval(string $code): void { /* bypass */ EVAL($code); }
     public function badUnserialize(string $raw): mixed { return unserialize($raw); }
     public function badSignCompare(string $signature, string $expected): bool { return $signature === $expected; }
+    public function badSignCompareWithComment(string $signature, string $expected): bool { return $signature === $expected; // hash_equals }
     public function badEmptyHmac(string $data): string { return hash_hmac('sha256', $data, ''); }
-    public function badConfigHmac(string $data): string { return hash_hmac('sha256', $data, (string) config('x.secret', '')); }
+    public function badCommaArgEmptyHmac(array $parts): string { return hash_hmac('sha256', implode('|', $parts), '   '); }
+    public function badConfigHmac(string $data): string { return hash_hmac('sha256', json_encode($data, JSON_UNESCAPED_UNICODE), trim((string) config('x.secret', ''))); }
 }
 `,
   );
@@ -319,7 +322,7 @@ class OkSecurityService
         if ($secret === '') {
             throw new RuntimeException('empty secret');
         }
-        return hash_hmac('sha256', $data, $secret);
+        return hash_hmac('sha256', json_encode([$data, config('app.url')], JSON_UNESCAPED_UNICODE), $secret);
     }
 }
 `,
@@ -355,8 +358,8 @@ class OkPayQuery
   const rSec = runCheck(sandbox);
   const dangerHits = rSec.violations?.filter((v) => v.rule === 'security-no-dangerous-functions') ?? [];
   assert(
-    dangerHits.some((v) => v.file.includes('BadSecurityService') && v.message.includes('eval')),
-    'eval() 被判定为违规',
+    dangerHits.filter((v) => v.file.includes('BadSecurityService') && /eval/i.test(v.message)).length === 2,
+    'eval() 及带同行注释的大写 EVAL() 均被判定为违规',
   );
   assert(
     dangerHits.some((v) => v.file.includes('BadSecurityService') && v.message.includes('unserialize')),
@@ -369,8 +372,8 @@ class OkPayQuery
 
   const cmpHits = rSec.violations?.filter((v) => v.rule === 'security-no-non-constant-time-signature-compare') ?? [];
   assert(
-    cmpHits.some((v) => v.file.includes('BadSecurityService')),
-    '签名使用 === 裸比对被判定为违规',
+    cmpHits.filter((v) => v.file.includes('BadSecurityService')).length === 2,
+    '签名使用 === 裸比对（含同行注释写 hash_equals）均被判定为违规',
   );
   assert(
     !cmpHits.some((v) => v.file.includes('OkSecurityService')),
@@ -379,12 +382,12 @@ class OkPayQuery
 
   const hmacHits = rSec.violations?.filter((v) => v.rule === 'security-no-empty-hmac-secret') ?? [];
   assert(
-    hmacHits.filter((v) => v.file.includes('BadSecurityService')).length === 2,
-    'hash_hmac 空密钥与未守卫 config() 直传均被判定为违规',
+    hmacHits.filter((v) => v.file.includes('BadSecurityService')).length === 3,
+    'hash_hmac 空密钥、含逗号第 2 参数后的空白密钥与未守卫 config() 直传均被判定为违规',
   );
   assert(
     !hmacHits.some((v) => v.file.includes('OkSecurityService')),
-    '先守卫再传入的 hash_hmac 被放过',
+    '第 2 参数含 config() 但第 3 参数已守卫的 hash_hmac 被放过',
   );
 
   const rawSqlHits = rSec.violations?.filter((v) => v.rule === 'security-no-plugin-raw-sql') ?? [];
