@@ -434,10 +434,12 @@ class TicketService
         }
 
         if (! empty($filters['keyword'])) {
-            $kw = $filters['keyword'];
+            $kw = (string) $filters['keyword'];
             $query->where(function ($q) use ($kw) {
-                $q->where('subject', 'like', SqlLike::contains($kw))
-                    ->orWhere('id', $kw);
+                $q->where('subject', 'like', SqlLike::contains($kw));
+                if (ctype_digit($kw)) {
+                    $q->orWhere('id', $kw);
+                }
             });
         }
 

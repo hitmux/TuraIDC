@@ -338,24 +338,26 @@ class TicketServiceRegressionTest extends TestCase
      */
     public function test_admin_list_buckets_split_by_who_waits_for_whom(): void
     {
-        $suffix = bin2hex(random_bytes(4));
         $service = $this->makeTicketService();
         $user = $this->createClientUser('ticket-buckets');
 
-        $makeTicket = function (int $status, string $label) use ($user, $suffix): Ticket {
+        $makeTicket = function (int $status, string $subject) use ($user): Ticket {
             return Ticket::query()->create([
                 'user_id' => (int) $user->id,
                 'department' => 'support',
-                'subject' => $label.' '.$suffix,
+                'subject' => $subject,
                 'priority' => 2,
                 'status' => $status,
             ]);
         };
 
-        $openTicket = $makeTicket(TicketService::STATUS_OPEN, 'Open');
-        $clientReplyTicket = $makeTicket(TicketService::STATUS_CLIENT_REPLY, 'ClientReply');
-        $staffReplyTicket = $makeTicket(TicketService::STATUS_STAFF_REPLY, 'StaffReply');
-        $closedTicket = $makeTicket(TicketService::STATUS_CLOSED, 'Closed');
+        // 带数字前缀的文本关键字不能匹配同编号的无关工单。
+        $unrelatedTicket = $makeTicket(TicketService::STATUS_OPEN, 'Unrelated');
+        $suffix = $unrelatedTicket->id.'-'.bin2hex(random_bytes(4));
+        $openTicket = $makeTicket(TicketService::STATUS_OPEN, 'Open '.$suffix);
+        $clientReplyTicket = $makeTicket(TicketService::STATUS_CLIENT_REPLY, 'ClientReply '.$suffix);
+        $staffReplyTicket = $makeTicket(TicketService::STATUS_STAFF_REPLY, 'StaffReply '.$suffix);
+        $closedTicket = $makeTicket(TicketService::STATUS_CLOSED, 'Closed '.$suffix);
 
         $idsFor = function (string $bucket) use ($service, $suffix): array {
             $result = $service->adminList(['status' => $bucket, 'keyword' => $suffix], 50);
@@ -375,6 +377,9 @@ class TicketServiceRegressionTest extends TestCase
         // 三桶不重叠，且合计等于全部工单数（当前筛选范围内共 4 张）
         $this->assertCount(0, array_intersect($pending, $handled, $closed));
         $this->assertCount(4, array_merge($pending, $handled, $closed));
+
+        $byId = $service->adminList(['keyword' => (string) $unrelatedTicket->id], 50);
+        $this->assertContains($unrelatedTicket->id, $byId->getCollection()->pluck('id')->all());
     }
 
     public function test_ticket_detail_only_depends_on_service_id_when_product_name_column_is_missing(): void
