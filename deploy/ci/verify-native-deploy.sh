@@ -177,6 +177,9 @@ DB_PORT=${MYSQL_PORT}
 DB_DATABASE=${DB_NAME}
 DB_USERNAME=${DB_USER}
 DB_PASSWORD="${DB_PASS_ENV_ESCAPED}"
+# CI service MySQL uses an ephemeral self-signed certificate, so the backup
+# acceptance fixture does not request certificate verification.
+MYSQL_ATTR_SSL_CA=
 CACHE_STORE=redis
 QUEUE_CONNECTION=database
 REDIS_CLIENT=phpredis

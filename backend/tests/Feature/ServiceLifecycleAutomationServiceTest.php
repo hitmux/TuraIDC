@@ -5,16 +5,16 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
+use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\Service;
 use App\Services\Automation\ServiceLifecycleAutomationService;
 use App\Services\ClientServiceConsole\ServiceSuspensionService;
-use App\Jobs\PushServiceToZjmfDownstreamJob;
-use Illuminate\Support\Facades\Queue;
 use App\Services\Notification\UserNotificationService;
 use App\Services\System\NotificationService;
 use App\Services\System\SettingService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 

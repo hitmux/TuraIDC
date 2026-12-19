@@ -25,6 +25,7 @@ use App\Services\Order\PaidOrderBusinessFlowDispatcher;
 use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Referral\ReferralService;
+use App\Services\User\UserService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Tests\Fakes\TestPaymentGateway;
@@ -297,7 +298,7 @@ class OriginalRefundReconciliationTest extends TestCase
         [$user, $invoice, $payment] = $this->rechargeFixture();
         $gateway = $this->makeFakePaymentGateway(['refund' => ['refund_fee' => '25.00']]);
         app()->instance(PaymentService::class, $this->payments($gateway));
-        $result = app(\App\Services\User\UserService::class)->refundInvoice($user, $invoice->id, ['refund_method' => 'original']);
+        $result = app(UserService::class)->refundInvoice($user, $invoice->id, ['refund_method' => 'original']);
         $this->assertSame(1, $gateway->countCalls('refund'));
         $this->assertSame(PaymentStatus::REFUNDED, (int) $payment->fresh()->status);
         foreach (['refund_id', 'refund_invoice_id', 'recharge_record_id'] as $document) {

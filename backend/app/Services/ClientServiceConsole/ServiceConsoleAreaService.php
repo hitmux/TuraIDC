@@ -53,7 +53,6 @@ class ServiceConsoleAreaService
      */
     private const CAPABILITIES_CACHE_TTL_SECONDS_WITHOUT_NAT = 20;
 
-
     private const NAT_CAPABILITY_MEMORY_TTL_SECONDS = 21600;
 
     private const NAT_PROBE_MISS_TTL_SECONDS = 60;
@@ -1431,5 +1430,4 @@ class ServiceConsoleAreaService
     {
         return 'service_console:capabilities:'.$service->id.':'.$service->user_id;
     }
-
 }
