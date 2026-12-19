@@ -238,6 +238,9 @@ if [ -z "$DB_SOCKET" ] && [ -n "$MYSQL_SSL_CA" ] && [[ "${MYSQL_SSL_VERIFY_SERVE
     else
         DUMP_ARGS+=("--ssl-verify-server-cert")
     fi
+elif [ -z "$DB_SOCKET" ] && [[ "${MYSQL_SSL_VERIFY_SERVER_CERT,,}" == "false" ]] && [[ "$MYSQLDUMP_HELP" == *"--skip-ssl-verify-server-cert"* ]]; then
+    # Keep TLS enabled while allowing ephemeral self-signed certificates in isolated test environments.
+    DUMP_ARGS+=("--skip-ssl-verify-server-cert")
 fi
 
 # 执行备份到临时文件；任一阶段失败由 pipefail + trap 自动清理，不留下半成品
