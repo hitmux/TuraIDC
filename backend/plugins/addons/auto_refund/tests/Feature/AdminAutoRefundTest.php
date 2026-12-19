@@ -361,11 +361,10 @@ class AdminAutoRefundTest extends TestCase
         });
 
         try {
-            $service = app(AutoRefundService::class);
-            $this->expectException(\RuntimeException::class);
-            $this->expectExceptionMessage('模拟二阶段持久化失败');
-
-            $service->settle($admin, (int) $application->id, '50.00', '二阶段异常测试');
+            app(AutoRefundService::class)->settle($admin, (int) $application->id, '50.00', '二阶段异常测试');
+            $this->fail('应当捕获模拟的二阶段持久化失败');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('模拟二阶段持久化失败', $exception->getMessage());
         } finally {
             AutoRefundApplication::flushEventListeners();
         }
@@ -374,6 +373,12 @@ class AdminAutoRefundTest extends TestCase
         $this->assertSame(AutoRefundApplication::STATUS_SETTLING, (string) $application->fresh()->status);
         $this->assertSame(1, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
         Log::shouldHaveReceived('critical')->atLeast()->once();
+        $this->artisan('auto-refund:recover-settlements', ['application_id' => $application->id])->assertSuccessful();
+        $this->assertSame(AutoRefundApplication::STATUS_SETTLING, (string) $application->fresh()->status);
+        $this->artisan('auto-refund:recover-settlements', ['application_id' => $application->id, '--apply' => true])->assertSuccessful();
+        $this->assertSame(AutoRefundApplication::STATUS_SETTLED, (string) $application->fresh()->status);
+        $this->assertSame('50.00', (string) $application->fresh()->settled_amount);
+        $this->assertSame(1, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
     }
 
     public function test_settle_rolls_back_to_pending_review_when_invoice_already_has_unresolved_original_refund(): void

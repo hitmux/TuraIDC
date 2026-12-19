@@ -5,6 +5,11 @@ declare(strict_types=1);
 return [
     'callback_secret' => env('TICKET_UPSTREAM_CALLBACK_SECRET', ''),
 
+    'callback_require_freshness' => filter_var(
+        env('TICKET_UPSTREAM_CALLBACK_REQUIRE_FRESHNESS', false),
+        FILTER_VALIDATE_BOOLEAN,
+    ),
+
     // 上游 /upload_image 是否启用。默认关闭，必须在管理端开启后才能配置工单传递规则。
     'upload_image_enabled' => filter_var(
         env('TICKET_UPSTREAM_UPLOAD_IMAGE_ENABLED', false),

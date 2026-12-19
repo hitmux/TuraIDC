@@ -36,6 +36,7 @@ test("finds environment, XML and PowerShell credentials without returning values
   const cases = [
     ["backend/.env", `DB_PASSWORD=${secret}`],
     ["backend/phpunit.xml", `<env name="DB_PASSWORD" value="${secret}"/>`],
+    ["backend/scripts/check.py", `database_password = "${secret}"  # local fixture`],
     ["backend/scripts/check.ps1", `$databasePassword = "${secret}"`],
   ];
 
@@ -44,6 +45,13 @@ test("finds environment, XML and PowerShell credentials without returning values
     assert.equal(findings.length, 1, file);
     assert.equal(JSON.stringify(findings).includes(secret), false);
   }
+});
+
+test("does not treat Python environment lookups and variables as literals", () => {
+  assert.deepEqual(scanText(
+    'database_password = os.getenv("DB_PASSWORD")\npassword = config.password,',
+    "backend/scripts/check.py",
+  ), []);
 });
 
 test("finds credential pairs in operational documentation", () => {

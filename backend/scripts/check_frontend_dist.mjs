@@ -54,7 +54,7 @@ function isDisallowedBuildDomain(urlString, expectedHost) {
     return true;
   }
 
-  if (expectedHost && (hostname === expectedHost || urlString.toLowerCase().includes(expectedHost))) {
+  if (expectedHost && hostname === expectedHost) {
     return false;
   }
 
@@ -94,6 +94,13 @@ for (const app of APPS) {
     continue;
   }
 
+  const files = readdirSync(distDir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name));
+  for (const file of files.filter((file) => file.endsWith('.map'))) {
+    problems.push(`${app.dir}: 发布产物包含 source map ${path.relative(distDir, file)}`);
+  }
+
   const apiHosts = new Set();
   let cookieDomain = '';
   let localhostLeak = false;
@@ -113,8 +120,8 @@ for (const app of APPS) {
     }
   }
 
-  for (const name of readdirSync(jsDir).filter((f) => f.endsWith('.js'))) {
-    const code = readFileSync(path.join(jsDir, name), 'utf8');
+  for (const file of files.filter((file) => file.endsWith('.js'))) {
+    const code = readFileSync(file, 'utf8');
 
     // 1. 优先提取显式编译进运行时的 apiBaseURL / apiBaseUrl 配置
     for (const m of code.matchAll(/apiBaseURL?\s*:\s*["'](https?:\/\/[^"']+)["']/gi)) {
@@ -163,8 +170,8 @@ for (const app of APPS) {
     }
   }
 
-  if (expectedHost && apiHostList.length > 0 && !apiHostList.some((origin) => origin.toLowerCase().includes(expectedHost))) {
-    problems.push(`${app.dir}: API 域名是 ${apiHost}，期望包含 ${expectedHost}`);
+  if (expectedHost && apiHostList.length > 0 && apiHostList.some((origin) => new URL(origin).hostname !== expectedHost)) {
+    problems.push(`${app.dir}: API 域名为 ${apiHostList.join(', ')}，期望 ${expectedHost}`);
   }
 
   if (app.needsCookieDomain && !cookieDomain) {

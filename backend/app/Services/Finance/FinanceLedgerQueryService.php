@@ -112,9 +112,8 @@ class FinanceLedgerQueryService
 
         $this->applyFilters($baseQuery, $filters);
 
-        [$rechargeInSql, $rechargeInBindings] = $this->eventTypeInSql('account_transactions.event_type', [
-            FinanceLedgerEventType::RECHARGE,
-        ]);
+        $rechargeTypes = [FinanceLedgerEventType::RECHARGE, FinanceLedgerEventType::MANUAL_RECHARGE];
+        [$rechargeInSql, $rechargeInBindings] = $this->eventTypeInSql('account_transactions.event_type', $rechargeTypes);
         [$invoicePaymentSql, $invoicePaymentBindings] = $this->eventTypeInSql('account_transactions.event_type', [
             FinanceLedgerEventType::INVOICE_PAYMENT,
         ]);
@@ -143,7 +142,7 @@ class FinanceLedgerQueryService
                 $invoiceRefundBindings
             )
             ->selectRaw(
-                "COALESCE(SUM(CASE WHEN {$manualAdjustSql} THEN ABS(change_amount) ELSE 0 END), 0) as manual_adjust_out",
+                "COALESCE(SUM(CASE WHEN {$manualAdjustSql} AND change_amount < 0 THEN ABS(change_amount) ELSE 0 END), 0) as manual_adjust_out",
                 $manualAdjustBindings
             )
             ->first();
@@ -161,7 +160,7 @@ class FinanceLedgerQueryService
 
         $recharge30Days = (clone $baseQuery)
             ->where('created_at', '>=', now()->subDays(30))
-            ->whereIn('event_type', $this->expandEventTypes([FinanceLedgerEventType::RECHARGE]))
+            ->whereIn('event_type', $this->expandEventTypes($rechargeTypes))
             ->sum('change_amount');
 
         $refund30Days = (clone $baseQuery)
@@ -209,7 +208,7 @@ class FinanceLedgerQueryService
     {
         ksort($filters);
 
-        return 'finance:ledger:summary:'.md5((string) json_encode(
+        return 'finance:ledger:summary:v2:'.md5((string) json_encode(
             $filters,
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         ));
@@ -268,13 +267,16 @@ class FinanceLedgerQueryService
                 ])),
                 'balance' => $query->whereIn('event_type', $this->expandEventTypes([
                     FinanceLedgerEventType::RECHARGE,
+                    FinanceLedgerEventType::RECHARGE_REFUND,
                     FinanceLedgerEventType::MANUAL_RECHARGE,
                     FinanceLedgerEventType::MANUAL_DEDUCTION,
                     FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
                     FinanceLedgerEventType::REFERRAL_CREDIT_CASH,
+                    FinanceLedgerEventType::VERIFICATION_FEE,
                 ])),
                 'recharge' => $query->whereIn('event_type', $this->expandEventTypes([
                     FinanceLedgerEventType::RECHARGE,
+                    FinanceLedgerEventType::RECHARGE_REFUND,
                     FinanceLedgerEventType::MANUAL_RECHARGE,
                 ])),
                 'adjustment' => $query->whereIn('event_type', $this->expandEventTypes([

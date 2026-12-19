@@ -15,6 +15,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class SendLoginVerificationCodeJob implements ShouldQueue
@@ -77,7 +78,11 @@ class SendLoginVerificationCodeJob implements ShouldQueue
                 }
             });
         } catch (Throwable $exception) {
-            report($exception);
+            Log::warning('登录验证码发送或保存失败', [
+                'channel' => $this->channel,
+                'purpose' => $purpose,
+                'exception' => $exception::class,
+            ]);
         }
     }
 }

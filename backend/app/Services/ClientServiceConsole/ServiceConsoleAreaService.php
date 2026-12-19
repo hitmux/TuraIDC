@@ -53,7 +53,6 @@ class ServiceConsoleAreaService
      */
     private const CAPABILITIES_CACHE_TTL_SECONDS_WITHOUT_NAT = 20;
 
-    private const RAW_CONTENT_CACHE_TTL_SECONDS = 30;
 
     private const NAT_CAPABILITY_MEMORY_TTL_SECONDS = 21600;
 
@@ -321,16 +320,8 @@ class ServiceConsoleAreaService
             new BusinessException('当前上游不支持自定义功能页面', 42200)
         );
 
-        $rawCacheKey = $this->buildRawContentCacheKey($service, $moduleKey);
-        // 单飞：缓存过期瞬间会有 N 个并发请求同时 miss，不加锁就是 N 次同步上游调用，
-        // 上游单次动辄 5–25 秒，页面就卡成「刷新等二十秒」。
-        $rawHtml = (string) UpstreamReadCache::remember(
-            $rawCacheKey,
-            self::RAW_CONTENT_CACHE_TTL_SECONDS,
-            function () use ($runtime, $supplier, $hostId, $jwt, $moduleKey): string {
-                return (string) $runtime->fetchCustomModulePage($supplier, $hostId, $moduleKey, $jwt);
-            }
-        );
+        // 页面可能包含按调用方 JWT 与 API 地址生成的个性化内容，不跨请求缓存。
+        $rawHtml = (string) $runtime->fetchCustomModulePage($supplier, $hostId, $moduleKey, $jwt);
 
         $html = $this->rewriteModulePage($rawHtml, $hostId, $supplier, $ticket);
 
@@ -1168,7 +1159,7 @@ class ServiceConsoleAreaService
         for ($round = 0; $round < 3; $round++) {
             $previous = $css;
             $css = (string) preg_replace('~/\*[\s\S]*?(?:\*/|\z)~', '', $css);
-            $css = (string) preg_replace('~@import\s+[^;{}]+;?~i', '', $css);
+            $css = (string) preg_replace('~@import(?:\s+|(?=["\'/]))[^;{}]+;?~i', '', $css);
             $css = (string) preg_replace('~url\(\s*["\']?\s*(?:https?:|//|data:|file:|javascript:|vbscript:)[^)]*\)~i', 'none', $css);
             $css = (string) preg_replace('~(?:expression\s*\([^)]*\)|-moz-binding\s*:[^;}]*)~i', '', $css);
             $css = (string) preg_replace('~\bbehavior\s*:[^;}]*(?:;|})~i', '', $css);
@@ -1441,8 +1432,4 @@ class ServiceConsoleAreaService
         return 'service_console:capabilities:'.$service->id.':'.$service->user_id;
     }
 
-    private function buildRawContentCacheKey(Service $service, string $moduleKey): string
-    {
-        return 'service_console:area_content:'.$service->id.':'.$moduleKey;
-    }
 }

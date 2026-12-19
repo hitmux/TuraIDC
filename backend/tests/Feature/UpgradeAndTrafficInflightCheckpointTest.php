@@ -10,6 +10,7 @@ use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Exceptions\ProvisionRetryNotAllowedException;
+use App\Models\AccountTransaction;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
@@ -20,6 +21,7 @@ use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\ClientServiceConsole\ServiceTrafficPackageService;
 use App\Services\ClientServiceConsole\ServiceUpgradeService;
 use App\Services\Finance\InvoiceService;
+use App\Services\Finance\PaymentService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
 use App\Services\Upstream\ProviderRegistry;
@@ -191,6 +193,27 @@ class UpgradeAndTrafficInflightCheckpointTest extends TestCase
             'paid_at' => now(),
         ]);
 
+        $invoice = Invoice::query()->create([
+            'invoice_no' => 'UPI'.strtoupper($suffix),
+            'user_id' => $user->id,
+            'order_id' => $order->id,
+            'service_id' => $service->id,
+            'type' => 'upgrade',
+            'amount' => '50.00',
+            'paid_amount' => '50.00',
+            'status' => InvoiceStatus::PAID,
+        ]);
+
+        AccountTransaction::query()->create([
+            'user_id' => $user->id,
+            'account_type' => 'cash',
+            'event_type' => 'invoice_payment',
+            'source_type' => 'invoice',
+            'source_id' => $invoice->id,
+            'change_amount' => '-50.00',
+            'balance_after' => '0.00',
+        ]);
+
         $catalog = new class
         {
             public int $checkoutCalls = 0;
@@ -246,9 +269,25 @@ class UpgradeAndTrafficInflightCheckpointTest extends TestCase
             $this->assertStringContainsString('456789', $exception->getMessage());
         }
         $this->assertSame(1, $catalog->checkoutCalls);
+
+        try {
+            app(PaymentService::class)->refundInvoiceToBalance($user, $invoice);
+            $this->fail('上游结果待核对时必须禁止退款');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('尚未经核对', $exception->getMessage());
+        }
+        $this->artisan('services:reconcile-changes', ['order_id' => $order->id])->assertSuccessful();
+        $this->assertIsArray(data_get($service->fresh()->provision_data, 'upgrade_inflight'));
+        $this->artisan('services:reconcile-changes', [
+            'order_id' => $order->id, '--outcome' => 'not_applied', '--evidence' => 'fixture confirms no fulfillment',
+        ])->assertSuccessful();
+        $this->assertNull(data_get($service->fresh()->provision_data, 'upgrade_inflight'));
+        app(PaymentService::class)->refundInvoiceToBalance($user, $invoice);
+        $this->assertSame(InvoiceStatus::REFUNDED, (int) $invoice->fresh()->status);
+        $this->assertSame(ServiceStatus::ACTIVE, (int) $service->fresh()->status);
     }
 
-    public function test_traffic_package_persists_checkpoint_blocks_retry_and_clears_on_completion(): void
+    public function test_traffic_package_persists_checkpoint_and_can_reconcile_without_submitting_again(): void
     {
         $suffix = bin2hex(random_bytes(4));
         $user = User::query()->create([
@@ -300,11 +339,22 @@ class UpgradeAndTrafficInflightCheckpointTest extends TestCase
             'paid_at' => now(),
         ]);
 
+        $invoice = Invoice::query()->create([
+            'invoice_no' => 'TRI'.strtoupper($suffix),
+            'user_id' => $user->id,
+            'order_id' => $order->id,
+            'service_id' => $service->id,
+            'type' => 'upgrade',
+            'amount' => '30.00',
+            'paid_amount' => '30.00',
+            'status' => InvoiceStatus::PAID,
+        ]);
+
         $catalog = new class
         {
-            public bool $failFund = true;
-
             public int $checkoutCalls = 0;
+
+            public int $detailCalls = 0;
 
             public function previewHostConfigUpgrade($supplier, int $hostId, array $option, ?string $jwt = null): array
             {
@@ -320,15 +370,13 @@ class UpgradeAndTrafficInflightCheckpointTest extends TestCase
 
             public function post($supplier, string $uri, array $payload = [], ?string $jwt = null): array
             {
-                if ($this->failFund) {
-                    throw new BusinessException('流量包扣款中断');
-                }
-
-                return ['status' => 200, 'data' => []];
+                throw new BusinessException('流量包扣款中断');
             }
 
-            public function getHostDetail($supplier, int $hostId, ?string $jwt = null): array
+            public function get($supplier, string $uri, ?string $jwt = null): array
             {
+                $this->detailCalls++;
+
                 return ['status' => 200, 'data' => ['host' => ['domainstatus' => 'Active']]];
             }
         };
@@ -337,6 +385,7 @@ class UpgradeAndTrafficInflightCheckpointTest extends TestCase
         $detailService->method('resolveUpstreamContext')->willReturn([$catalog, $supplier, 7766, 'jwt']);
         $detailService->method('assertSuccess');
         $detailService->method('extractPayload')->willReturnCallback(static fn (array $resp): array => $resp['data'] ?? $resp);
+        $this->app->instance(ServiceDetailService::class, $detailService);
 
         $trafficService = new ServiceTrafficPackageService(
             $detailService,
@@ -365,15 +414,14 @@ class UpgradeAndTrafficInflightCheckpointTest extends TestCase
             $this->assertSame(1, $catalog->checkoutCalls);
         }
 
-        // 人工核实清除 inflight 后重新执行成功：inflight 与 upgrade_error 必须被清除
-        $provisionData = (array) $service->fresh()->provision_data;
-        unset($provisionData['traffic_inflight']);
-        $service->forceFill(['provision_data' => $provisionData])->save();
-        $catalog->failFund = false;
-
-        $completedService = $trafficService->processPaidTrafficPackageOrder($order->fresh());
+        $this->artisan('services:reconcile-changes', [
+            'order_id' => $order->id, '--outcome' => 'applied', '--evidence' => 'fixture confirms delivery',
+        ])->assertSuccessful();
+        $this->assertSame(1, $catalog->checkoutCalls);
+        $this->assertSame(1, $catalog->detailCalls);
         $this->assertSame(OrderStatus::COMPLETED, (int) $order->fresh()->status);
-        $this->assertArrayNotHasKey('traffic_inflight', (array) $completedService->provision_data);
-        $this->assertArrayNotHasKey('upgrade_error', (array) $completedService->provision_data);
+        $this->assertSame('applied', data_get($invoice->fresh()->config_snapshot, 'service_change_recovery.outcome'));
+        $this->assertArrayNotHasKey('traffic_inflight', (array) $service->fresh()->provision_data);
+        $this->assertArrayNotHasKey('upgrade_error', (array) $service->fresh()->provision_data);
     }
 }

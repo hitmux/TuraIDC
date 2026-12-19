@@ -459,6 +459,9 @@ class ServiceTrafficPackageService
             return $service->fresh(['product.supplier', 'order']) ?? $service;
         }
 
+        throw_if(! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true),
+            new BusinessException('订单状态已变化，暂不能履约'));
+
         $meta = (array) data_get($order->config_pricing_snapshot ?? [], 'meta', []);
         $mode = (string) ($meta['mode'] ?? 'upgradeconfig');
         $configOption = (array) ($meta['configoption'] ?? []);
@@ -539,14 +542,15 @@ class ServiceTrafficPackageService
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
             }
 
-            if ($hostDetail !== []) {
-                $this->detailService->syncServiceFromRemote($service, $hostDetail);
-                $service->refresh();
-            }
-
-            $provisionData = DB::transaction(function () use ($service, $order, $invoiceId): array {
+            $provisionData = DB::transaction(function () use ($service, $order, $hostDetail, $invoiceId): array {
                 $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
                 $provisionData = $this->serviceProvisionData($locked);
+                ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'traffic_inflight', $order);
+                if ($hostDetail !== []) {
+                    $this->detailService->syncServiceFromRemote($locked, $hostDetail);
+                    $locked->refresh();
+                    $provisionData = $this->serviceProvisionData($locked);
+                }
                 unset($provisionData['traffic_inflight'], $provisionData['upgrade_error']);
                 $provisionData['last_upgrade_kind'] = self::TRAFFIC_ORDER_KIND;
                 $provisionData['last_upgrade_order_id'] = (int) $order->id;
@@ -601,7 +605,11 @@ class ServiceTrafficPackageService
                 ? $exception->getMessage()
                 : '流量包购买失败，请联系管理员处理';
 
-            $provisionData = DB::transaction(function () use ($service, $order, $message): array {
+            $provisionData = DB::transaction(function () use ($service, $order, $message, $exception): array {
+                $currentOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
+                if (! in_array((int) $currentOrder->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true)) {
+                    throw $exception;
+                }
                 $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
                 $provisionData = $this->serviceProvisionData($locked);
                 $provisionData['upgrade_error'] = $message;
@@ -1558,8 +1566,12 @@ class ServiceTrafficPackageService
     private function persistTrafficInflight(Service $service, Order $order, string $mode): void
     {
         DB::transaction(function () use ($service, $order, $mode): void {
+            ServiceChangeRecovery::lockPaidOrderForSubmission($order);
             $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
             $provisionData = $this->serviceProvisionData($locked);
+            throw_if(! empty($provisionData['upgrade_inflight']) || ! empty($provisionData['traffic_inflight']),
+                new ProvisionRetryNotAllowedException('当前实例已有服务变更待核对'));
+
             $provisionData['traffic_inflight'] = [
                 'order_id' => (int) $order->id,
                 'mode' => $mode,
@@ -1576,6 +1588,7 @@ class ServiceTrafficPackageService
         DB::transaction(function () use ($service, $order, $invoiceId, $mode): void {
             $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
             $provisionData = $this->serviceProvisionData($locked);
+            ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'traffic_inflight', $order);
             $existing = is_array($provisionData['traffic_inflight'] ?? null) ? $provisionData['traffic_inflight'] : [];
             $provisionData['traffic_inflight'] = array_merge($existing, [
                 'order_id' => (int) $order->id,

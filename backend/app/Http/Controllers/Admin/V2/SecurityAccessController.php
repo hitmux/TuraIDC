@@ -193,6 +193,7 @@ class SecurityAccessController extends Controller
                 expiresAt: $expiresAt,
                 createdBy: $adminId,
                 syncToEdge: $syncToEdge,
+                operatorIp: $request->ip(),
             );
         }
 

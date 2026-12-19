@@ -189,6 +189,10 @@ class PluginInstaller
                             'updated_at' => now(),
                         ]);
                 }
+                if (Schema::hasTable('supplier_plugin_bindings')) {
+                    DB::table('supplier_plugin_bindings')->where('plugin_id', (int) $plugin->id)
+                        ->update(['status' => 0, 'updated_at' => now()]);
+                }
             });
 
             $this->forgetDomainRuntime((string) $plugin->domain);
@@ -202,6 +206,10 @@ class PluginInstaller
             ])->save();
 
             $this->syncDriverBinding($plugin, $manifest, false);
+            if (Schema::hasTable('supplier_plugin_bindings')) {
+                DB::table('supplier_plugin_bindings')->where('plugin_id', (int) $plugin->id)
+                    ->update(['status' => 0, 'updated_at' => now()]);
+            }
         });
 
         $this->forgetDomainRuntime($manifest->domain);

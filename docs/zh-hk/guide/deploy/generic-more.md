@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: 76e816b7d8e68c5a6402f4761940251d6c898ed9db73a2645138343822bc641f
+sourceHash: adee8ee3b427cbc020ee41ef428828f85c308e3fc2595f267532133eeddf53ad
 generated: zh-hk
 ---
 
@@ -11,19 +11,19 @@ generated: zh-hk
 
 由於前端為靜態 HTML，CSP應由 Nginx 執行中間操作。
 
-默認文件位於 `deploy/nginx/frontend-csp.conf`，複製進對應 `server {}` 即可，策略含義是：
+在站點的 `server {}` 中引入對應片段。官網使用 `deploy/nginx/frontend-csp-www.conf`，用戶控制台使用 `frontend-csp-console.conf`，管理端使用 `frontend-csp-admin.conf`。
 
-| 策略                             | 説明                                                                                                                                                                    |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `script-src 'unsafe-inline'`     | 官網、控制台和管理端內聯；靜態託管無 nonce 可用。腳本外移至 `/assets` 後可去掉。                                                                                        |
-| `script-src 'unsafe-eval'`       | 三端使用 vue-i18n 編譯語言包。若接入預編譯可去掉。                                                                                                                      |
-| 極驗域名                         | 登錄驗證碼；`gt4.js` 使用標籤加載驗證庫，僅放行 `static` 會在初始化階段被攔截。                                                                                         |
-| 跨源 API 源站佔位符              | `deploy/nginx/frontend-csp.conf` 使用 `https://api.example.com` 佔位，部署時替換為實際 `APP_URL` 源站；如啟用 Cloudflare Turnstile 等外部驗證腳本需按註釋追加對應域名。 |
-| `connect-src 'self' https: wss:` | 對接 API 源站及控制台 VNC `/ws/vnc` WebSocket 連接（官網僅保留 `https:`）。                                                                                             |
-| 本地打包圖標與字體               | TDesign `t-icon` 與字體已隨 `/assets` 本地打包，無需放行 `tdesign.gtimg.com`。                                                                                          |
-| `style-src 'unsafe-inline'`      | TDesign / Element Plus 運行時注入樣式，首屏 splash 與驗證碼樣式也是內聯。                                                                                               |
-| `frame-src ... alipays:`         | 控制台充值頁用隱藏 iframe 拉起支付寶 App。                                                                                                                              |
-| `frame-ancestors 'self'`         | 只允許同源頁面嵌入（`dash.example.com` 等同域面板）。                                                                                                                   |
+| 策略                             | 説明                                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `script-src 'unsafe-inline'`     | 官網、控制台和管理端內聯；靜態託管無 nonce 可用。腳本外移至 `/assets` 後可去掉。                         |
+| `script-src 'unsafe-eval'`       | 三端使用 vue-i18n 編譯語言包。若接入預編譯可去掉。                                                       |
+| 極驗域名                         | 登錄驗證碼；`gt4.js` 使用標籤加載驗證庫，僅放行 `static` 會在初始化階段被攔截。                          |
+| 跨源驗證碼腳本                   | 如驗證碼插件從跨源 API、Cloudflare Turnstile 等來源加載腳本，將實際腳本源站加入對應站點的 `script-src`。 |
+| `connect-src 'self' https: wss:` | 對接 API 源站及控制台 VNC `/ws/vnc` WebSocket 連接（官網僅保留 `https:`）。                              |
+| 本地打包圖標與字體               | TDesign `t-icon` 與字體已隨 `/assets` 本地打包，無需放行 `tdesign.gtimg.com`。                           |
+| `style-src 'unsafe-inline'`      | TDesign / Element Plus 運行時注入樣式，首屏 splash 與驗證碼樣式也是內聯。                                |
+| `frame-src ... alipays:`         | 控制台充值頁用隱藏 iframe 拉起支付寶 App。                                                               |
+| `frame-ancestors 'self'`         | 只允許同源頁面嵌入（`dash.example.com` 等同域面板）。                                                    |
 
 > [!WARNING] 警告：有關Nginx
 > 在Nginx下，`add_header` 不會繼承。

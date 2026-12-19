@@ -478,6 +478,12 @@ class EpayClient
      */
     public function verifyNotify(array $payload): bool
     {
+        foreach ($payload as $value) {
+            if ($value !== null && ! is_scalar($value)) {
+                return false;
+            }
+        }
+
         $sign = trim((string) ($payload['sign'] ?? ''));
         $signType = strtoupper(trim((string) ($payload['sign_type'] ?? '')));
 

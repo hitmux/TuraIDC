@@ -35,7 +35,7 @@ return [
             'driver' => env('CACHE_VOLATILE_DRIVER', 'redis'),
             'connection' => 'volatile',
             'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'default'),
-            'path' => storage_path('framework/cache/data'),
+            'path' => storage_path('framework/cache/volatile'),
         ],
     ],
 

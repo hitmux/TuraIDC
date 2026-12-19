@@ -164,31 +164,13 @@ class SettingService
     public function getEmailAccessPolicyConfig(): array
     {
         $defaults = self::defaultEmailAccessPolicyConfig();
-        $rawDomains = Setting::getValue(
-            self::SECURITY_ACCESS_GROUP,
-            'email_domain_whitelist',
-            implode(',', $defaults['email_domain_whitelist'])
-        );
-
-        $domains = $this->parseDomainList($rawDomains);
+        $values = Setting::getRequiredGroupValues(self::SECURITY_ACCESS_GROUP, $defaults);
 
         return [
-            'email_domain_whitelist_enabled' => $this->getBool(
-                self::SECURITY_ACCESS_GROUP,
-                'email_domain_whitelist_enabled',
-                $defaults['email_domain_whitelist_enabled']
-            ),
-            'email_domain_whitelist' => $domains,
-            'email_block_plus_alias' => $this->getBool(
-                self::SECURITY_ACCESS_GROUP,
-                'email_block_plus_alias',
-                $defaults['email_block_plus_alias']
-            ),
-            'email_block_gmail_dots' => $this->getBool(
-                self::SECURITY_ACCESS_GROUP,
-                'email_block_gmail_dots',
-                $defaults['email_block_gmail_dots']
-            ),
+            'email_domain_whitelist_enabled' => in_array($values['email_domain_whitelist_enabled'], [true, 1, '1', 'true', 'on'], true),
+            'email_domain_whitelist' => $this->parseDomainList($values['email_domain_whitelist']),
+            'email_block_plus_alias' => in_array($values['email_block_plus_alias'], [true, 1, '1', 'true', 'on'], true),
+            'email_block_gmail_dots' => in_array($values['email_block_gmail_dots'], [true, 1, '1', 'true', 'on'], true),
         ];
     }
 

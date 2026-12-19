@@ -3,7 +3,8 @@
 # 适配链路：Cloudflare (CF) -> SafeLine (雷池) -> 本 Nginx (+ Coraza CRS v4) -> TuraIDC
 #
 # 使用前请替换：
-#   - 198.51.100.10          -> SafeLine / 上游反代转发到本机的真实内网源 IP 占位符
+#   - 将 nginx-turaidc-edge-real-ip.conf.example 安装为 /etc/nginx/snippets/turaidc-edge-real-ip.conf
+#     并替换其中的 SafeLine 内网回源地址。启用限流前确认 $remote_addr 已还原为访客地址。
 #   - example.com            -> 实际主域名（www / console / admin / api）
 #   - /etc/nginx/ssl/...     -> 源站证书（建议 Cloudflare Origin Certificate）
 # ============================================================================
@@ -12,6 +13,16 @@
 # limit_req_zone $binary_remote_addr zone=tura_auth:10m rate=10r/m;
 # limit_req_zone $binary_remote_addr zone=tura_code:10m rate=5r/m;
 # limit_req_status 429;
+
+# 上游已提供 CSP 时保留原头，允许应用按页面设置面板和交接页策略。
+map $upstream_http_content_security_policy $turaidc_api_fallback_csp {
+    default "";
+    "" "default-src 'none'; frame-ancestors 'none'; sandbox";
+}
+map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_edge_api_fallback_xfo {
+    default "";
+    "|" "SAMEORIGIN";
+}
 
 # ----------------------------------------------------------------------------
 # 1. API 站点（api.example.com -> 本机回环内部 PHP-FPM Nginx 127.0.0.1:8080）
@@ -28,10 +39,8 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
 
-    # 真实 IP 单一还原点：仅信任 SafeLine 内网源地址（部署前替换为实际内网 IP）
-    set_real_ip_from 198.51.100.10;
-    real_ip_header X-Forwarded-For;
-    real_ip_recursive on;
+    include /etc/nginx/snippets/turaidc-edge-real-ip.conf;
+    client_max_body_size 100m;
 
     # 如使用 Coraza Nginx 模块，引入统一规则与 TuraIDC 排除集（前 72 小时观察模式）
     # coraza on;
@@ -41,9 +50,10 @@ server {
     if ($http_proxy != "") { return 400; }
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options "nosniff" always;
-    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Frame-Options $turaidc_edge_api_fallback_xfo always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Content-Security-Policy $turaidc_api_fallback_csp always;
 
     # 严禁在此处配置 error_page 404，避免吞掉 Laravel JSON 404 响应
 
@@ -128,9 +138,7 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
 
-    set_real_ip_from 198.51.100.10;
-    real_ip_header X-Forwarded-For;
-    real_ip_recursive on;
+    include /etc/nginx/snippets/turaidc-edge-real-ip.conf;
 
     if ($http_proxy != "") { return 400; }
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -168,9 +176,7 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
 
-    set_real_ip_from 198.51.100.10;
-    real_ip_header X-Forwarded-For;
-    real_ip_recursive on;
+    include /etc/nginx/snippets/turaidc-edge-real-ip.conf;
 
     if ($http_proxy != "") { return 400; }
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -208,9 +214,7 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
 
-    set_real_ip_from 198.51.100.10;
-    real_ip_header X-Forwarded-For;
-    real_ip_recursive on;
+    include /etc/nginx/snippets/turaidc-edge-real-ip.conf;
 
     if ($http_proxy != "") { return 400; }
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;

@@ -62,6 +62,20 @@ class CaptchaCapPluginTest extends TestCase
         });
     }
 
+    public function test_verify_rejects_a_string_false_result(): void
+    {
+        Http::fake(['captcha.example.test/*' => Http::response(['success' => 'false'])]);
+
+        $result = $this->service()->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['token' => 'cap-token'],
+            'config' => self::CONFIG,
+        ]);
+
+        $this->assertFalse($result['success']);
+        $this->assertFalse($result['data']['verified']);
+    }
+
     public function test_verify_rejects_private_endpoint_before_sending_secret(): void
     {
         Http::fake();

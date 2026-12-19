@@ -27,6 +27,8 @@ class ApiKey extends Model
         'scopes', 'expires_at', 'ip_allowlist', 'status', 'last_used_at',
     ];
 
+    protected $hidden = ['secret_hash'];
+
     protected $casts = [
         'scopes' => 'array',
         'ip_allowlist' => 'array',

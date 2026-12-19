@@ -26,6 +26,8 @@ class SocialLoginService
 
     private const STATE_CACHE_PREFIX = 'social_login_state:';
 
+    private const REGISTER_INTENT_CACHE_PREFIX = 'social_register_intent:';
+
     /**
      * 签发一次性 state 并缓存绑定上下文。
      *
@@ -69,7 +71,7 @@ class SocialLoginService
         }
 
         $key = self::STATE_CACHE_PREFIX.$state;
-        $payload = Cache::pull($key);
+        $payload = $this->consumeCachedPayload($key);
 
         if (! is_array($payload)) {
             throw new BusinessException('第三方登录校验已过期，请重新发起', 42200, 422);
@@ -81,6 +83,40 @@ class SocialLoginService
             'intent' => (string) ($payload['intent'] ?? 'login'),
             'user_id' => isset($payload['user_id']) ? (int) $payload['user_id'] : null,
         ];
+    }
+
+    /**
+     * @param  array{social_uid: string, nickname?: string, avatar?: string, gender?: string, location?: string}  $profile
+     */
+    public function issueRegisterIntent(string $provider, string $channel, array $profile): string
+    {
+        $intent = Str::random(48);
+        Cache::put(self::REGISTER_INTENT_CACHE_PREFIX.$intent, [
+            'provider' => $provider,
+            'channel' => $channel,
+            'profile' => $profile,
+        ], self::STATE_TTL_SECONDS);
+
+        return $intent;
+    }
+
+    /**
+     * @return array{provider: string, channel: string, profile: array{social_uid: string, nickname?: string, avatar?: string, gender?: string, location?: string}}
+     */
+    public function consumeRegisterIntent(string $intent): array
+    {
+        $payload = $this->consumeCachedPayload(self::REGISTER_INTENT_CACHE_PREFIX.$intent);
+        if (! is_array($payload)) {
+            throw new BusinessException('第三方注册校验已过期，请重新发起', 42200, 422);
+        }
+
+        return $payload;
+    }
+
+    private function consumeCachedPayload(string $key): mixed
+    {
+        // Cache::pull 本身分开读、删，两个请求可能同时读到同一个意向。
+        return Cache::lock($key.':consume', 10)->get(static fn () => Cache::pull($key));
     }
 
     /**

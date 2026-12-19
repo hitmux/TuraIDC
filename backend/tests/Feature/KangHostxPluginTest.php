@@ -246,7 +246,7 @@ class KangHostxPluginTest extends TestCase
         $this->assertTrue((bool) ($result['success'] ?? false));
         $this->assertSame('connected', $result['data']['remote']['connection_status'] ?? null);
         $this->assertSame('panel-3.5', $result['data']['remote']['client']['version'] ?? null);
-        $this->assertSame('http://panel.example.test:3312', $fields->get('panel_url')['value'] ?? null);
+        $this->assertSame('https://panel.example.test:3312', $fields->get('panel_url')['value'] ?? null);
         $this->assertSame('正常', $fields->get('connection_status')['value'] ?? null);
     }
 
@@ -280,7 +280,7 @@ class KangHostxPluginTest extends TestCase
             'context' => [
                 'supplier' => $this->makeSupplier(),
                 'binding' => [
-                    'base_url' => 'http://panel.example.test:3312',
+                    'base_url' => 'https://panel.example.test:3312',
                     'has_api_key' => true,
                 ],
             ],
@@ -306,7 +306,7 @@ class KangHostxPluginTest extends TestCase
         $supplier->id = 88;
         $supplier->name = '康乐测试供应商';
         $supplier->setAttribute('provider_key', 'kanghostx');
-        $supplier->setAttribute('api_url', 'http://panel.example.test:3312');
+        $supplier->setAttribute('api_url', 'https://panel.example.test:3312');
         $supplier->setAttribute('api_key', 'secret-accesshash');
         $supplier->setAttribute('provider_config', [
             'ssl_verify' => false,

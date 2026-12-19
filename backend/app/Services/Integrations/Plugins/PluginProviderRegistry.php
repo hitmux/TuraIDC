@@ -8,12 +8,14 @@ use App\Exceptions\BusinessException;
 use App\Exceptions\PluginBoundaryViolationException;
 use App\Models\IntegrationPlugin;
 use App\Support\DatabaseSchema;
+use Illuminate\Container\Container as LaravelContainer;
 use Illuminate\Console\Scheduling\Event as ScheduleEvent;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
+use Illuminate\Routing\CompiledRouteCollection;
 use Illuminate\Routing\Route;
-use Illuminate\Routing\RouteCollection;
+use Illuminate\Routing\RouteCollectionInterface;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -70,10 +72,12 @@ class PluginProviderRegistry
                 $manifest = $this->manifestFromDescriptor($descriptor);
                 $this->activate($manifest);
             } catch (PluginBoundaryViolationException $exception) {
-                $this->disableOffendingPlugin($domain, $slug);
-                $this->safeLog('error', '[plugins] 检测到插件 Provider 越界注册系统级组件，已拒绝激活并自动禁用', [
+                $disabled = (! app()->runningInConsole() || app()->runningUnitTests())
+                    && $this->disableOffendingPlugin($domain, $slug);
+                $this->safeLog('error', '[plugins] 检测到插件 Provider 越界注册系统级组件，已拒绝激活', [
                     'domain' => $domain,
                     'slug' => $slug,
+                    'disabled' => $disabled,
                     'message' => $exception->getMessage(),
                 ]);
             } catch (\Throwable $exception) {
@@ -242,7 +246,9 @@ class PluginProviderRegistry
      *     schedules: list<string>,
      *     middleware: array<string, string>,
      *     middleware_groups: array<string, list<string>>,
-     *     kernel_global_middleware: list<string>
+     *     kernel_global_middleware: list<string>,
+     *     middleware_priority: list<string>,
+     *     patterns: array<string, string>
      * }
      */
     private function captureSystemLevelRegistrations(Router $router, ?Schedule $schedule, ?object $kernel = null): array
@@ -261,6 +267,8 @@ class PluginProviderRegistry
                 'uri' => $route->uri(),
                 'name' => $route->getName(),
                 'action' => $this->normalizeActionFingerprint($route->getAction()),
+                'wheres' => $this->normalizeDescriptorValue($route->wheres),
+                'defaults' => $this->normalizeDescriptorValue($route->defaults),
                 // 仅读取路由声明的中间件，避免激活插件时调用 gatherMiddleware() 提前实例化并缓存控制器
                 'middleware' => array_map($this->normalizeDescriptorValue(...), (array) $route->middleware()),
             ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: $key;
@@ -308,6 +316,8 @@ class PluginProviderRegistry
             'middleware' => $middleware,
             'middleware_groups' => $middlewareGroups,
             'kernel_global_middleware' => $kernelGlobalMiddleware,
+            'middleware_priority' => $router->middlewarePriority,
+            'patterns' => $router->getPatterns(),
         ];
     }
 
@@ -318,7 +328,9 @@ class PluginProviderRegistry
      *     schedules: list<string>,
      *     middleware: array<string, string>,
      *     middleware_groups: array<string, list<string>>,
-     *     kernel_global_middleware: list<string>
+     *     kernel_global_middleware: list<string>,
+     *     middleware_priority: list<string>,
+     *     patterns: array<string, string>
      * }  $baseline
      */
     private function assertNoSystemLevelRegistration(
@@ -336,7 +348,7 @@ class PluginProviderRegistry
         // 修改任何中间件组、注册 HTTP Kernel 全局中间件或系统级调度。
         $isAddon = $manifest->domain === PluginDomain::ADDONS;
 
-        if (! $isAddon && $now['routes'] !== $baseline['routes']) {
+        if ($now['patterns'] !== $baseline['patterns'] || (! $isAddon && $now['routes'] !== $baseline['routes'])) {
             $violations[] = '系统级路由';
         } elseif ($isAddon) {
             foreach ($baseline['route_map'] as $routeKey => $routeFingerprint) {
@@ -352,7 +364,8 @@ class PluginProviderRegistry
         }
 
         $middlewareViolated = $now['kernel_global_middleware'] !== $baseline['kernel_global_middleware']
-            || $now['middleware_groups'] !== $baseline['middleware_groups'];
+            || $now['middleware_groups'] !== $baseline['middleware_groups']
+            || $now['middleware_priority'] !== $baseline['middleware_priority'];
 
         if (! $isAddon && $now['middleware'] !== $baseline['middleware']) {
             $middlewareViolated = true;
@@ -385,11 +398,17 @@ class PluginProviderRegistry
 
     /**
      * @return array{
-     *     route_collection: RouteCollection,
-     *     route_actions: list<array{route: Route, action: array<string, mixed>}>,
+     *     route_collection: RouteCollectionInterface,
+     *     route_actions: list<array{route: Route, action: array<string, mixed>, wheres: array<string, string>, defaults: array<string, mixed>, compiled: mixed}>,
      *     middleware: array<string, mixed>,
      *     middleware_groups: array<string, array<int, mixed>>,
      *     kernel_global_middleware: list<mixed>|null,
+     *     kernel_groups: array<string, array<int, mixed>>|null,
+     *     kernel_aliases: array<string, mixed>|null,
+     *     kernel_priority: list<string>|null,
+     *     middleware_priority: list<string>,
+     *     patterns: array<string, string>,
+     *     container: array<string, mixed>,
      *     schedule_events: list<mixed>
      * }
      */
@@ -401,28 +420,57 @@ class PluginProviderRegistry
             $routeActions[] = [
                 'route' => $route,
                 'action' => $route->getAction(),
+                'wheres' => $route->wheres,
+                'defaults' => $route->defaults,
+                'compiled' => $route->compiled,
             ];
         }
 
+        $routeSnapshot = clone $routeCollection;
+        if ($routeCollection instanceof CompiledRouteCollection) {
+            $property = new \ReflectionProperty(CompiledRouteCollection::class, 'routes');
+            $property->setValue($routeSnapshot, clone $property->getValue($routeCollection));
+        }
+
+        $containerState = [];
+        if ($this->container instanceof LaravelContainer) {
+            foreach (['bindings', 'instances', 'resolved', 'aliases', 'abstractAliases', 'scopedInstances', 'extenders', 'contextual'] as $name) {
+                $property = new \ReflectionProperty(LaravelContainer::class, $name);
+                $containerState[$name] = $property->getValue($this->container);
+            }
+        }
+
         return [
-            'route_collection' => $routeCollection instanceof RouteCollection ? clone $routeCollection : new RouteCollection,
+            'route_collection' => $routeSnapshot,
             'route_actions' => $routeActions,
             'middleware' => $router->getMiddleware(),
             'middleware_groups' => $router->getMiddlewareGroups(),
             'kernel_global_middleware' => ($kernel !== null && method_exists($kernel, 'getGlobalMiddleware'))
                 ? $kernel->getGlobalMiddleware()
                 : null,
+            'kernel_groups' => $kernel !== null && method_exists($kernel, 'getMiddlewareGroups') ? $kernel->getMiddlewareGroups() : null,
+            'kernel_aliases' => $kernel !== null && method_exists($kernel, 'getMiddlewareAliases') ? $kernel->getMiddlewareAliases() : null,
+            'kernel_priority' => $kernel !== null && method_exists($kernel, 'getMiddlewarePriority') ? $kernel->getMiddlewarePriority() : null,
+            'middleware_priority' => $router->middlewarePriority,
+            'patterns' => $router->getPatterns(),
+            'container' => $containerState,
             'schedule_events' => $schedule instanceof Schedule ? $schedule->events() : [],
         ];
     }
 
     /**
      * @param  array{
-     *     route_collection: RouteCollection,
-     *     route_actions: list<array{route: Route, action: array<string, mixed>}>,
+     *     route_collection: RouteCollectionInterface,
+     *     route_actions: list<array{route: Route, action: array<string, mixed>, wheres: array<string, string>, defaults: array<string, mixed>, compiled: mixed}>,
      *     middleware: array<string, mixed>,
      *     middleware_groups: array<string, array<int, mixed>>,
      *     kernel_global_middleware: list<mixed>|null,
+     *     kernel_groups: array<string, array<int, mixed>>|null,
+     *     kernel_aliases: array<string, mixed>|null,
+     *     kernel_priority: list<string>|null,
+     *     middleware_priority: list<string>,
+     *     patterns: array<string, string>,
+     *     container: array<string, mixed>,
      *     schedule_events: list<mixed>
      * }  $state
      */
@@ -430,13 +478,24 @@ class PluginProviderRegistry
     {
         foreach ($state['route_actions'] as $snapshot) {
             $snapshot['route']->setAction($snapshot['action']);
+            $snapshot['route']->wheres = $snapshot['wheres'];
+            $snapshot['route']->setDefaults($snapshot['defaults']);
+            $snapshot['route']->compiled = $snapshot['compiled'];
         }
-        $router->setRoutes($state['route_collection']);
+        (new \ReflectionProperty(Router::class, 'routes'))->setValue($router, $state['route_collection']);
 
-        $middlewareProp = new \ReflectionProperty(Router::class, 'middleware');
-        $middlewareProp->setAccessible(true);
-        $middlewareProp->setValue($router, $state['middleware']);
-
+        if ($kernel !== null && $state['kernel_groups'] !== null && method_exists($kernel, 'setMiddlewareGroups')) {
+            $kernel->setMiddlewareGroups($state['kernel_groups']);
+        }
+        if ($kernel !== null && $state['kernel_aliases'] !== null && method_exists($kernel, 'setMiddlewareAliases')) {
+            $kernel->setMiddlewareAliases($state['kernel_aliases']);
+        }
+        if ($kernel !== null && $state['kernel_priority'] !== null && method_exists($kernel, 'setMiddlewarePriority')) {
+            $kernel->setMiddlewarePriority($state['kernel_priority']);
+        }
+        (new \ReflectionProperty(Router::class, 'middleware'))->setValue($router, $state['middleware']);
+        (new \ReflectionProperty(Router::class, 'patterns'))->setValue($router, $state['patterns']);
+        $router->middlewarePriority = $state['middleware_priority'];
         $router->flushMiddlewareGroups();
         foreach ($state['middleware_groups'] as $group => $entries) {
             $router->middlewareGroup($group, $entries);
@@ -451,29 +510,32 @@ class PluginProviderRegistry
             $eventsProp->setAccessible(true);
             $eventsProp->setValue($schedule, $state['schedule_events']);
         }
+
+        foreach ($state['container'] as $name => $value) {
+            (new \ReflectionProperty(LaravelContainer::class, $name))->setValue($this->container, $value);
+        }
+        $this->container->instance('routes', $state['route_collection']);
     }
 
-    private function disableOffendingPlugin(string $domain, string $slug): void
+    private function disableOffendingPlugin(string $domain, string $slug): bool
     {
-        self::forgetCache();
-
         if (! $this->isDatabaseAvailable()) {
-            return;
+            return false;
         }
 
         try {
             if (! DatabaseSchema::hasTable('integration_plugins')) {
-                return;
+                return false;
             }
 
-            DB::transaction(function () use ($domain, $slug): void {
+            $disabled = DB::transaction(function () use ($domain, $slug): bool {
                 $plugin = IntegrationPlugin::query()
                     ->where('domain', $domain)
                     ->where('slug', $slug)
                     ->first();
 
                 if (! $plugin instanceof IntegrationPlugin) {
-                    return;
+                    return false;
                 }
 
                 $plugin->forceFill([
@@ -488,11 +550,20 @@ class PluginProviderRegistry
                             'updated_at' => now(),
                         ]);
                 }
+                if (Schema::hasTable('supplier_plugin_bindings')) {
+                    DB::table('supplier_plugin_bindings')->where('plugin_id', (int) $plugin->id)
+                        ->update(['status' => 0, 'updated_at' => now()]);
+                }
+
+                return true;
             });
 
             self::forgetCache();
+
+            return $disabled;
         } catch (\Throwable) {
             // 数据库不可用或回滚受阻时不抛出，由外层安全日志记录并拒绝对外激活
+            return false;
         }
     }
 

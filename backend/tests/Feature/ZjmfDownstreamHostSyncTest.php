@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\User;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
+use App\Services\ZjmfUpstream\HostSyncPushReceiver;
 use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -324,6 +326,25 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
     /**
      * @return array<string, mixed>
      */
+    #[Test]
+    public function host_sync_keeps_binding_and_preserves_status_for_unknown_upstream_state(): void
+    {
+        $service = $this->makeService();
+        $receiver = app(HostSyncPushReceiver::class);
+        $payload = ['id' => $service->id, 'host_id' => 8801, 'domainstatus' => 'upstream-maintenance'];
+        $receiver->receive($payload);
+        $this->assertSame(ServiceStatus::ACTIVE, (int) $service->fresh()->status);
+
+        try {
+            $receiver->receive(array_replace($payload, ['host_id' => 8802, 'domainstatus' => 'Suspended']));
+            $this->fail('主机绑定不一致时应拒绝更新');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('绑定不一致', $exception->getMessage());
+        }
+        $this->assertSame(8801, data_get($service->fresh()->provision_data, 'upstream_host_id'));
+        $this->assertSame(ServiceStatus::ACTIVE, (int) $service->fresh()->status);
+    }
+
     private function basePayload(int $serviceId): array
     {
         return [
@@ -405,7 +426,7 @@ final class ZjmfDownstreamHostSyncTest extends TestCase
             'status' => ServiceStatus::ACTIVE,
             'locked_pricing' => [],
             'provision_data' => [
-                'upstream_host_id' => 8800,
+                'upstream_host_id' => 8801,
                 'dedicated_ip' => '203.0.113.9',
                 'assigned_ips' => ['203.0.113.9'],
                 'os' => 'Debian 12',

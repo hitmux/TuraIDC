@@ -4,17 +4,21 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Exceptions\BusinessException;
+use App\Models\AccountTransaction;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\Refund;
 use App\Models\User;
 use App\Services\Finance\AdminOrderNotificationService;
 use App\Services\Finance\CouponService;
+use App\Services\Finance\FinanceDocumentService;
 use App\Services\Finance\InvoiceService;
 use App\Services\Finance\PaymentService;
 use App\Services\Order\PaidOrderBusinessFlowDispatcher;
@@ -255,6 +259,80 @@ class OriginalRefundReconciliationTest extends TestCase
         $service = $this->payments($gateway);
         $this->assertBusinessFailure(fn () => DB::transaction(fn () => $service->refundOrderByGateway(PaymentGatewayCode::ALIPAY, $order)), '独立事务');
         $this->assertSame(0, $gateway->countCalls('refund'));
+    }
+
+    public function test_late_recharge_refund_reserves_cash_and_releases_it_only_after_confirmed_failure(): void
+    {
+        [$user, $invoice, $payment] = $this->rechargeFixture();
+        $gateway = $this->makeFakePaymentGateway(['refund' => new \RuntimeException('uncertain transport')]);
+        $service = $this->payments($gateway);
+        $this->assertBusinessFailure(fn () => $service->refundRechargeByGateway($invoice), '待核对');
+        $this->assertSame('0.00', $user->fresh()->balance);
+        $this->assertSame('unknown', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
+        $this->assertBusinessFailure(fn () => $service->refundRechargeByGateway($invoice), '未核对');
+        $this->assertBusinessFailure(fn () => $service->refundInvoiceToBalance($user, $invoice), '充值款');
+        $this->assertSame(1, $gateway->countCalls('refund'));
+
+        $service->reconcileOriginalRefund($payment->id, 'failed', 'fixture confirms no refund');
+        $service->reconcileOriginalRefund($payment->id, 'failed', 'replay');
+        $this->assertSame('25.00', $user->fresh()->balance);
+
+        $request = data_get($payment->fresh()->callback_raw, 'original_refund.request_no');
+        $success = $this->payments($this->makeFakePaymentGateway(['refund' => ['refund_fee' => '25.00']]));
+        $result = $success->refundRechargeByGateway($invoice);
+        $this->assertSame($request, $result['refund']['out_request_no']);
+        $this->assertSame('0.00', $user->fresh()->balance);
+        $this->assertTrue($success->refundRechargeByGateway($invoice)['already_refunded']);
+        $this->assertSame(InvoiceStatus::REFUNDED, (int) $invoice->fresh()->status);
+        $this->assertSame(1, Refund::query()->where('invoice_id', $invoice->id)->count());
+        $this->assertDatabaseHas('recharge_records', [
+            'refund_id' => $result['refund_id'],
+            'amount' => '-25.00',
+            'entry_type' => 'refund_offset',
+        ]);
+    }
+
+    public function test_admin_user_refund_entry_resolves_the_late_credited_payment(): void
+    {
+        [$user, $invoice, $payment] = $this->rechargeFixture();
+        $gateway = $this->makeFakePaymentGateway(['refund' => ['refund_fee' => '25.00']]);
+        app()->instance(PaymentService::class, $this->payments($gateway));
+        $result = app(\App\Services\User\UserService::class)->refundInvoice($user, $invoice->id, ['refund_method' => 'original']);
+        $this->assertSame(1, $gateway->countCalls('refund'));
+        $this->assertSame(PaymentStatus::REFUNDED, (int) $payment->fresh()->status);
+        foreach (['refund_id', 'refund_invoice_id', 'recharge_record_id'] as $document) {
+            $this->assertGreaterThan(0, (int) data_get($result, 'document_links.'.$document));
+        }
+    }
+
+    public function test_recharge_with_spent_cash_requires_manual_verification_without_gateway_call(): void
+    {
+        [$user, $invoice, $payment] = $this->rechargeFixture();
+        $user->forceFill(['balance' => '24.99'])->save();
+        $gateway = $this->makeFakePaymentGateway();
+        $this->assertBusinessFailure(fn () => $this->payments($gateway)->refundRechargeByGateway($invoice), '余额不足');
+        $this->assertSame(0, $gateway->countCalls('refund'));
+        $this->assertNull(data_get($payment->fresh()->callback_raw, 'original_refund'));
+    }
+
+    private function rechargeFixture(): array
+    {
+        $suffix = bin2hex(random_bytes(6));
+        $user = User::query()->create(['email' => 'recharge-'.$suffix.'@example.test', 'password' => 'fixture', 'status' => 1]);
+        $user->forceFill(['balance' => '25.00'])->save();
+        $payment = Payment::query()->create([
+            'payment_no' => Payment::generatePaymentNo(), 'user_id' => $user->id, 'gateway' => PaymentGatewayCode::ALIPAY,
+            'amount' => '25.00', 'status' => PaymentStatus::SUCCESS, 'trade_no' => 'TRADE-'.$suffix,
+            'callback_raw' => ['credited_to_balance' => true, 'late_recharge_credit' => true],
+        ]);
+        $invoice = app(InvoiceService::class)->createForRecharge($user, 25, $payment);
+        $transaction = AccountTransaction::query()->create([
+            'user_id' => $user->id, 'account_type' => 'cash', 'event_type' => FinanceLedgerEventType::RECHARGE,
+            'change_amount' => '25.00', 'balance_after' => '25.00', 'source_type' => 'payment', 'source_id' => $payment->id,
+        ]);
+        app(FinanceDocumentService::class)->recordRecharge($invoice, $payment, $transaction, 'cancelled_recharge_late_credit');
+
+        return [$user, $invoice, $payment];
     }
 
     private function expireLease(Payment $payment): void

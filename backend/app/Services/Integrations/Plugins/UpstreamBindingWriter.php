@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Integrations\Plugins;
 
+use App\Exceptions\BusinessException;
 use App\Models\Product;
 use App\Models\Supplier;
 use App\Services\Integrations\Plugins\Concerns\PersistsBindingRowsOnChange;
@@ -11,6 +12,7 @@ use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\Support\WebSessionCookieParser;
 use App\Support\DatabaseSchema;
+use App\Support\SubmittedSecret;
 use Illuminate\Support\Facades\DB;
 
 class UpstreamBindingWriter
@@ -26,7 +28,20 @@ class UpstreamBindingWriter
             return null;
         }
 
-        $bindingPayload ??= [];
+        if ($bindingPayload === null) {
+            return $this->existingSupplierBindingId($supplier);
+        }
+
+        return DB::transaction(function () use ($supplier, $bindingPayload): ?int {
+            $lockedSupplier = Supplier::query()->lockForUpdate()->findOrFail($supplier->id);
+
+            return $this->persistSupplierBinding($lockedSupplier, $bindingPayload);
+        });
+    }
+
+    /** @param array<string, mixed> $bindingPayload */
+    private function persistSupplierBinding(Supplier $supplier, array $bindingPayload): ?int
+    {
         $existingBinding = $this->existingSupplierBinding((int) $supplier->id);
         $providerKey = trim((string) ($bindingPayload['provider_key'] ?? $existingBinding?->provider_key ?? ''));
         $pluginId = $this->pluginIdForProvider($providerKey);
@@ -45,26 +60,29 @@ class UpstreamBindingWriter
         ];
         $existingRow = $this->findBindingRow('supplier_plugin_bindings', $identity);
 
-        $existingSecrets = $this->existingSupplierSecrets((int) $supplier->id, $pluginId, $environment);
-        $providerConfig = is_array($bindingPayload['provider_config'] ?? null)
-            ? (array) $bindingPayload['provider_config']
-            : (is_array($existingSecrets['provider_config'] ?? null) ? (array) $existingSecrets['provider_config'] : []);
-        $apiKey = $this->nullableString($bindingPayload['api_key'] ?? null, 255);
-        if ($apiKey === null) {
-            $apiKey = $this->nullableString($existingSecrets['api_key'] ?? null, 255);
+        $existingSecrets = $this->decryptBindingSecrets($existingRow->secret_json ?? null);
+        $storedConfig = (array) ($existingSecrets['provider_config'] ?? []);
+        $submittedConfig = (array) ($bindingPayload['provider_config'] ?? []);
+        $providerConfig = array_replace($storedConfig, $submittedConfig);
+        SubmittedSecret::rejectMask($bindingPayload['api_key'] ?? null);
+        foreach ((array) (app(ProviderRegistry::class)->descriptor($providerKey)?->supplierForm['fields'] ?? []) as $field) {
+            if (is_array($field) && ($field['secret'] ?? false)) {
+                SubmittedSecret::rejectMask($submittedConfig[$field['key'] ?? ''] ?? null);
+            }
         }
 
-        // 上游 Web 会话 Cookie 纳入加密存储：优先 bindingPayload 显式提交，
-        // 其次从供应商 notes 的会话 Cookie 行提取迁入（历史明文），最后保留既有 secret。
-        $webSessionCookie = $this->nullableString($bindingPayload['web_session_cookie'] ?? null, 4000);
-        if ($webSessionCookie === null) {
-            $webSessionCookie = $this->nullableString(
-                $this->webSessionCookieFromNotes((string) ($supplier->notes ?? '')),
-                4000
-            );
+        $submittedApiKey = $this->nullableString($bindingPayload['api_key'] ?? null, 255);
+        $apiKey = $submittedApiKey ?? $this->nullableString($existingSecrets['api_key'] ?? null, 255);
+        $submittedCookie = $this->nullableString($bindingPayload['web_session_cookie'] ?? null, 4000);
+        if ($submittedCookie === null && ($existingRow === null || ($bindingPayload['import_notes_cookie'] ?? false))) {
+            $submittedCookie = $this->webSessionCookieFromNotes((string) ($supplier->notes ?? ''));
         }
-        if ($webSessionCookie === null) {
-            $webSessionCookie = $this->nullableString($existingSecrets['web_session_cookie'] ?? null, 4000);
+        SubmittedSecret::rejectMask($submittedCookie);
+        $webSessionCookie = $submittedCookie ?? $this->nullableString($existingSecrets['web_session_cookie'] ?? null, 4000);
+
+        if ($existingSecrets === null
+            && ($submittedApiKey !== null || $submittedCookie !== null || $submittedConfig !== [])) {
+            throw new BusinessException('现有密钥暂无法解密，请恢复原密钥后再修改凭据', 42200);
         }
 
         $now = now();
@@ -80,11 +98,11 @@ class UpstreamBindingWriter
             'environment' => $environment,
             'status' => (int) ($bindingPayload['status'] ?? $existingBinding?->status ?? $supplier->status ?? 0),
             'ticket_delivery_enabled' => $providerKey === ProviderKey::ZJMF_FINANCE_API
-                ? (int) ($bindingPayload['ticket_delivery_enabled'] ?? $existingBinding?->ticket_delivery_enabled ?? 0)
+                ? (int) ($bindingPayload['ticket_delivery_enabled'] ?? $existingRow?->ticket_delivery_enabled ?? 0)
                 : 0,
             'priority' => (int) ($bindingPayload['priority'] ?? $existingBinding?->priority ?? $supplier->sort_order ?? 0),
-            'base_url' => $this->nullableString($bindingPayload['base_url'] ?? $existingBinding?->base_url ?? null, 255),
-            'account_name' => $this->nullableString($bindingPayload['account_name'] ?? $existingBinding?->account_name ?? null, 120),
+            'base_url' => $this->nullableString($bindingPayload['base_url'] ?? $existingRow?->base_url ?? null, 255),
+            'account_name' => $this->nullableString($bindingPayload['account_name'] ?? $existingRow?->account_name ?? null, 120),
             'config_json' => $this->encodeJson([
                 'legacy_supplier_code' => $this->nullableString($supplier->code ?? null, 120),
                 'provider_config_present' => $providerConfig !== [],
@@ -98,6 +116,10 @@ class UpstreamBindingWriter
             'has_secret_json' => $this->encodeJson($this->supplierSecretMap($providerKey, $secretPayload)),
             'updated_at' => $now,
         ];
+
+        if ($existingSecrets === null) {
+            unset($payload['secret_json'], $payload['has_secret_json'], $payload['config_json']);
+        }
 
         if ($existingRow === null) {
             $bindingId = (int) DB::table('supplier_plugin_bindings')
@@ -252,24 +274,6 @@ class UpstreamBindingWriter
             ->first(['id']);
 
         return $binding === null ? null : (int) $binding->id;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function existingSupplierSecrets(int $supplierId, int $pluginId, string $environment = 'production'): array
-    {
-        if ($supplierId <= 0 || $pluginId <= 0) {
-            return [];
-        }
-
-        $encrypted = DB::table('supplier_plugin_bindings')
-            ->where('supplier_id', $supplierId)
-            ->where('plugin_id', $pluginId)
-            ->where('environment', $environment)
-            ->value('secret_json');
-
-        return $this->decryptBindingSecrets(is_string($encrypted) ? $encrypted : null);
     }
 
     /**

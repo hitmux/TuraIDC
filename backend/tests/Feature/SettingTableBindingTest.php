@@ -6,11 +6,33 @@ namespace Tests\Feature;
 
 use App\Models\Setting;
 use App\Services\System\SettingService;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class SettingTableBindingTest extends TestCase
 {
+    public function test_transient_settings_query_failure_is_retried_in_the_same_process(): void
+    {
+        $group = 'settings-retry-'.bin2hex(random_bytes(4));
+        Setting::setValue($group, 'flag', 'stored');
+        $failNextRead = true;
+        $connection = DB::connection();
+        $connection->beforeExecuting(function (string $query, array $bindings) use ($group, $connection, &$failNextRead): void {
+            if ($failNextRead && in_array($group, $bindings, true) && str_starts_with($query, 'select')) {
+                $failNextRead = false;
+                throw new QueryException($connection->getName(), $query, $bindings, new \RuntimeException('暂时无法查询'));
+            }
+        });
+
+        try {
+            $this->assertSame('fallback', Setting::getValue($group, 'flag', 'fallback'));
+            $this->assertSame('stored', Setting::getValue($group, 'flag', 'fallback'));
+        } finally {
+            DB::table('settings')->where('group_key', $group)->delete();
+        }
+    }
+
     public function test_site_config_endpoint_reads_basic_settings_from_settings_table(): void
     {
         $keys = ['site_name', 'browser_title', 'site_logo', 'site_favicon', 'client_console_icon', 'service_phone', 'service_email', 'service_hours', 'support_group_title', 'support_group_text', 'support_group_qr'];

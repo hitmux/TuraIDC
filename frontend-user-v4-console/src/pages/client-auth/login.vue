@@ -591,9 +591,12 @@ async function handleSocialCallback(channel: string, code: string, state: string
       return;
     }
 
-    // 未绑定：把凭据暂存到带 TTL 的 sessionStorage（避免通过 URL query 暴露 code/state），并保留原 redirect 路径跳注册页
-    if (payload?.auto_register) {
-      savePendingSocialRegister({ channel, code, state });
+    // 将一次性注册意向暂存于 sessionStorage，授权凭据不进入注册流程。
+    if (payload?.auto_register && payload.register_intent) {
+      if (!savePendingSocialRegister(payload.register_intent)) {
+        MessagePlugin.error(t('clientAuth.social.callbackFailed'));
+        return;
+      }
       navigated = true;
       await router.replace({
         path: '/client/register',

@@ -374,7 +374,7 @@ class FinanceAuditFixesRegressionTest extends TestCase
                 ->update(['referral_available_balance' => '50.00']);
 
             $withdrawal = $referralService->createWithdrawal($referrer->fresh(), [
-                'amount' => '20.00',
+                'amount' => '50.00',
                 'method' => ReferralWithdrawal::METHOD_BALANCE,
             ], 'withdraw-trace-'.$suffix);
 

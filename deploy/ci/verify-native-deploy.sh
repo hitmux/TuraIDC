@@ -8,7 +8,7 @@
 #   1. PHP 8.4 运行环境自检（app:doctor）与权限隔离（www-data 非 root 运行、.env 0600）
 #   2. 生产安全预检（production_preflight.mjs --env --nginx-conf）
 #   3. systemd 单元静态与路径校验（systemd-analyze verify）
-#   4. 真实 HTTPS 反代（backend-api.conf.example + frontend-csp.conf）、安全响应头、
+#   4. 真实 HTTPS 反代（backend-api.conf.example + frontend-csp-www.conf）、安全响应头、
 #      上传目录禁执行 PHP、隐藏文件拒绝、httpoxy 拦截、CORS 预检与本地 file:// SEO 渲染
 #   5. 独立调度存活探针（未运行前告警失败 -> schedule:run 后通过）
 #   6. VNC WebSocket 中继经由 Nginx /ws/vnc 转发与鉴权拒绝
@@ -218,7 +218,7 @@ done
 test "$(stat -c '%U' /run/php/php8.4-fpm.sock)" = "www-data" || fail "PHP-FPM socket 属主非 www-data"
 ps -eo user,comm | awk '$2 ~ /^php-fpm/ && $1 == "www-data" {found=1} END {exit !found}' || fail "未检测到 www-data 运行的 php-fpm worker"
 
-log "6. 配置真实 Nginx 模板（backend-api.conf.example + frontend-csp.conf）与自签 TLS"
+log "6. 配置真实 Nginx 模板（backend-api.conf.example + frontend-csp-www.conf）与自签 TLS"
 mkdir -p /etc/nginx/ssl /etc/nginx/snippets
 openssl req -x509 -nodes -days 30 -newkey rsa:2048 \
     -keyout "/etc/nginx/ssl/${API_DOMAIN}.key" \
@@ -234,13 +234,8 @@ sed \
     "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" \
     > /etc/nginx/sites-available/turaidc-api.conf
 
-# 直接从仓库 deploy/nginx/frontend-csp.conf 提取官网段响应头
-awk '
-    /^# ---------- 官网/ { capture=1; next }
-    /^# ---------- 用户控制台/ { capture=0 }
-    capture && /^add_header / { print }
-' "$DEPLOY_DIR/deploy/nginx/frontend-csp.conf" > /etc/nginx/snippets/turaidc-www-csp.conf
-[ -s /etc/nginx/snippets/turaidc-www-csp.conf ] || fail "未能从 frontend-csp.conf 提取官网 CSP 响应头"
+cp "$DEPLOY_DIR/deploy/nginx/frontend-csp-www.conf" /etc/nginx/snippets/turaidc-www-csp.conf
+[ -s /etc/nginx/snippets/turaidc-www-csp.conf ] || fail "官网 CSP 响应头片段为空"
 
 cat > /etc/nginx/sites-available/turaidc-www.conf <<EOF
 server {
@@ -392,7 +387,7 @@ rm -f \
     "$DEPLOY_DIR/backend/public/uploads/ok.txt" \
     "$DEPLOY_DIR/backend/public/media/ok.txt"
 
-# 官网经由真实 HTTPS 反代 + frontend-csp.conf 的 SEO 动态渲染
+# 官网经由真实 HTTPS 反代 + frontend-csp-www.conf 的 SEO 动态渲染
 WWW_HEADERS="$TMP_ROOT/www.headers"
 WWW_BODY="$TMP_ROOT/www.body"
 WWW_CODE="$(www_curl -D "$WWW_HEADERS" -o "$WWW_BODY" -w '%{http_code}' "https://${WWW_DOMAIN}/about")"

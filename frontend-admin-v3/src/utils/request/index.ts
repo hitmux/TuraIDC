@@ -29,6 +29,19 @@ if (!host) {
 }
 
 const SAFE_RETRY_METHODS = new Set(['get', 'head', 'options']);
+const ADMIN_LOGIN_PATH = '/admin/login';
+let redirectingToLogin = false;
+
+function redirectLogin() {
+  const { path, fullPath } = router.currentRoute.value;
+  if (redirectingToLogin || path === ADMIN_LOGIN_PATH) return;
+
+  redirectingToLogin = true;
+  removeAdminSession();
+  void router.replace({ path: ADMIN_LOGIN_PATH, query: { redirect: fullPath } }).finally(() => {
+    redirectingToLogin = false;
+  });
+}
 
 function normalizeRequestMethod(config: Recordable | undefined): string {
   return String(config?.method || 'get').toLowerCase();
@@ -86,8 +99,7 @@ const transform: AxiosTransform = {
     const message = toUserMessage(data.message, t('common.requestFailedWithCode', { code }));
     // 登录接口自身的失败（用户名或密码错误）不需要清 token 或跳转，避免重复导航
     if (code === 40100 && !/\/(?:auth\/)?login$/.test(String(res.config?.url ?? ''))) {
-      removeAdminSession();
-      router.push('/admin/login');
+      redirectLogin();
     }
     const apiError = new Error(message) as Error & {
       code?: unknown;
@@ -194,8 +206,7 @@ const transform: AxiosTransform = {
   responseInterceptorsCatch: (error: any, instance: AxiosInstance) => {
     const { config } = error;
     if (error.response?.status === 401 && !/\/(?:auth\/)?login$/.test(String(config?.url || ''))) {
-      removeAdminSession();
-      router.push('/admin/login');
+      redirectLogin();
     }
     const responseMessage = error?.response?.data?.message;
     if (responseMessage) {

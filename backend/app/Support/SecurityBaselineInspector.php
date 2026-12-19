@@ -44,6 +44,10 @@ final class SecurityBaselineInspector
         $hasWildcardCorsWithCredentials = $corsSupportsCredentials
             && (in_array('*', $corsAllowedOrigins, true) || self::hasWildcardOriginPattern($corsAllowedOriginPatterns));
 
+        $trustedProxies = (array) ($cfg['trusted_proxies'] ?? []);
+        $trustsAllProxies = array_intersect(['*', '**', '0.0.0.0/0', '::/0'], $trustedProxies) !== [];
+        $safeLineTls = ! ($cfg['safeline_enabled'] ?? false) || ($cfg['safeline_verify_tls'] ?? true);
+
         return [
             [
                 'name' => '应用密钥 APP_KEY',
@@ -90,6 +94,18 @@ final class SecurityBaselineInspector
                     : ($corsSupportsCredentials ? '未发现凭据模式下的通配符来源' : '未开启跨源凭据携带'),
             ],
             [
+                'name' => '受信代理范围',
+                'required' => $isProduction,
+                'passed' => ! $trustsAllProxies,
+                'message' => $trustsAllProxies ? '请将 TRUSTED_PROXIES 限定为实际反向代理来源' : '未配置全网受信代理',
+            ],
+            [
+                'name' => 'SafeLine TLS 证书校验',
+                'required' => $isProduction,
+                'passed' => (bool) $safeLineTls,
+                'message' => $safeLineTls ? 'SafeLine 同步已验证证书或未启用' : 'SafeLine 同步已启用，请恢复 TLS 证书校验',
+            ],
+            [
                 'name' => '入站 WAF 防护状态（建议）',
                 'required' => false,
                 'passed' => $wafEnabled && ! $wafObserveOnly,
@@ -113,6 +129,9 @@ final class SecurityBaselineInspector
             'app_url' => (string) config('app.url', ''),
             'session_http_only' => (bool) config('session.http_only', true),
             'session_secure' => (bool) config('session.secure', false),
+            'trusted_proxies' => config('trustedproxy.proxies', []),
+            'safeline_enabled' => (bool) config('security_access.edge_sync.safeline.enabled', false),
+            'safeline_verify_tls' => (bool) config('security_access.edge_sync.safeline.verify_tls', true),
             'waf_enabled' => (bool) config('waf.enabled', true),
             'waf_observe_only' => (bool) config('waf.observe_only', false),
             'cors_supports_credentials' => (bool) config('cors.supports_credentials', false),

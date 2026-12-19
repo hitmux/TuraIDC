@@ -11,6 +11,7 @@ use App\Constants\ServiceStatus;
 use App\Models\Refund;
 use App\Models\Service;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Tests\Support\InstallsAutoRefundAddon;
@@ -36,6 +37,7 @@ class AutoRefundPolicyTest extends TestCase
     {
         parent::setUp();
 
+        $this->travelTo(Carbon::parse('2026-01-04 12:00:00'));
         Cache::flush();
         $this->installAutoRefundAddon();
         $this->user = $this->makeRefundUser();
@@ -45,7 +47,7 @@ class AutoRefundPolicyTest extends TestCase
 
     public function test_duration_rule_prorates_by_actual_period_seconds(): void
     {
-        // 100 元 / 30 天周期，已用 3 天 → 100 - 100/30*3 = 90.00
+        // 当期为 31 天，当前到期时间只能缩短可退覆盖期。
         $fixture = $this->makeRefundService($this->user, [
             'amount' => '100.00',
             'created_days_ago' => 3,
@@ -55,7 +57,7 @@ class AutoRefundPolicyTest extends TestCase
 
         $evaluation = $this->evaluate($fixture['service']->id, '9100');
 
-        $this->assertSame('90.00', $evaluation['estimated_amount']);
+        $this->assertSame('87.10', $evaluation['estimated_amount']);
         $this->assertSame([], $evaluation['blocked_reasons']);
         $this->assertTrue($evaluation['refundable']);
         $this->assertStringContainsString('按时长折算', $evaluation['estimate_hint']);
@@ -63,11 +65,11 @@ class AutoRefundPolicyTest extends TestCase
 
     public function test_duration_rule_boundary_just_opened_refunds_in_full(): void
     {
-        // 刚开通：已用秒数 ≈ 0 → 金额 ≈ 首付实付
+        // 刚开通且完整保留首购周期，金额等于首付实付。
         $fixture = $this->makeRefundService($this->user, [
             'amount' => '100.00',
             'created_days_ago' => 0,
-            'expires_in_days' => 30,
+            'expires_in_days' => 31,
             'refund_rule' => AutoRefundProductRule::RULE_DURATION,
         ]);
 
@@ -110,12 +112,35 @@ class AutoRefundPolicyTest extends TestCase
         $this->assertContains(AutoRefundPolicy::REASON_EXPIRED, $evaluation['blocked_reasons']);
     }
 
+    public function test_duration_rule_caps_extended_expiry_and_subtracts_completed_refunds_after_proration(): void
+    {
+        $fixture = $this->makeRefundService($this->user, [
+            'amount' => '310.00',
+            'created_days_ago' => 3,
+            'expires_in_days' => 90,
+            'refund_rule' => AutoRefundProductRule::RULE_DURATION,
+        ]);
+        $fixture['invoice']->forceFill(['status' => InvoiceStatus::PARTIALLY_REFUNDED])->save();
+        Refund::query()->create([
+            'refund_no' => Refund::generateRefundNo(),
+            'invoice_id' => $fixture['invoice']->id,
+            'user_id' => $this->user->id,
+            'amount' => '50.00',
+            'status' => Refund::STATUS_COMPLETED,
+            'refund_method' => 'balance',
+        ]);
+
+        $this->assertSame('230.00', $this->evaluate($fixture['service']->id, '9100')['estimated_amount']);
+    }
+
     public function test_month_rule_rounds_used_months_up(): void
     {
         // 300 元 / 90 天周期；已用 31 天 → ceil(31/30) = 2 个月
         // 月单价 = 300 × 2592000 / 7776000 = 100 → 金额 = 300 - 200 = 100.00
+        $this->travelTo(Carbon::parse('2026-02-01 12:00:00'));
         $fixture = $this->makeRefundService($this->user, [
             'amount' => '300.00',
+            'billing_cycle' => 'quarterly',
             'created_days_ago' => 31,
             'expires_in_days' => 59,
             'refund_rule' => AutoRefundProductRule::RULE_MONTH,
@@ -444,7 +469,7 @@ class AutoRefundPolicyTest extends TestCase
         $this->assertSame((int) $fixture['product']->id, $snapshot['product_id']);
         $this->assertTrue($snapshot['configured']);
         $this->assertSame(AutoRefundProductRule::RULE_DURATION, $snapshot['refund_rule']);
-        $this->assertSame('90.00', $snapshot['resolved']['amount']);
+        $this->assertSame('87.10', $snapshot['resolved']['amount']);
         $this->assertSame('100.00', $snapshot['resolved']['base_amount']);
         $this->assertGreaterThan(0, $snapshot['resolved']['used_seconds']);
     }

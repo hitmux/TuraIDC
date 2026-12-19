@@ -144,13 +144,13 @@ done < <(
                 }
             }
         }
-        foreach (["DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"] as $key) {
+        foreach (["DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD", "DB_SOCKET", "MYSQL_ATTR_SSL_CA"] as $key) {
             echo (string) ($values[$key] ?? ""), "\0";
         }
     ' -- "$ENV_FILE" "$PROJECT_ROOT/vendor/autoload.php"
 )
 
-if [ "${#ENV_FIELDS[@]}" -ne 5 ]; then
+if [ "${#ENV_FIELDS[@]}" -ne 7 ]; then
     echo "[ERROR] 解析 .env 失败: $ENV_FILE" >&2
     exit 1
 fi
@@ -160,22 +160,26 @@ DB_PORT="${ENV_FIELDS[1]}"
 DB_DATABASE="${ENV_FIELDS[2]}"
 DB_USERNAME="${ENV_FIELDS[3]}"
 DB_PASSWORD="${ENV_FIELDS[4]}"
+DB_SOCKET="${ENV_FIELDS[5]}"
+MYSQL_SSL_CA="${ENV_FIELDS[6]}"
 
 # 校验必要参数
 if [ -z "$DB_DATABASE" ] || [ -z "$DB_USERNAME" ]; then
     echo "[ERROR] DB_DATABASE 或 DB_USERNAME 为空，请检查 .env" >&2
     exit 1
 fi
-if [[ "$DB_DATABASE" == *"/"* || "$DB_DATABASE" == *".."* || "$DB_DATABASE" =~ [*?\[\][:space:]] ]]; then
+if [[ "$DB_DATABASE" == -* || "$DB_DATABASE" == *"/"* || "$DB_DATABASE" == *".."* || "$DB_DATABASE" =~ [*?\[\][:space:]] ]]; then
     echo "[ERROR] DB_DATABASE 包含非法路径或通配符字符: $DB_DATABASE" >&2
     exit 1
 fi
 
-DB_PORT="${DB_PORT:-3306}"
-validate_positive_int "DB_PORT" "$DB_PORT"
-if [ "$DB_PORT" -gt 65535 ]; then
-    echo "[ERROR] DB_PORT 超出有效端口范围 (1-65535): $DB_PORT" >&2
-    exit 1
+if [ -z "$DB_SOCKET" ]; then
+    DB_PORT="${DB_PORT:-3306}"
+    validate_positive_int "DB_PORT" "$DB_PORT"
+    if [ "${#DB_PORT}" -gt 5 ] || [ "$DB_PORT" -gt 65535 ]; then
+        echo "[ERROR] DB_PORT 超出有效端口范围 (1-65535): $DB_PORT" >&2
+        exit 1
+    fi
 fi
 validate_positive_int "RETENTION_DAYS" "$RETENTION_DAYS"
 
@@ -195,33 +199,49 @@ echo "[INFO] 备份文件: $BACKUP_FILE"
 DEFAULTS_FILE="$(mktemp)"
 chmod 600 "$DEFAULTS_FILE"
 
-ESCAPED_HOST="$(escape_cnf_value "${DB_HOST:-127.0.0.1}")"
 ESCAPED_USER="$(escape_cnf_value "$DB_USERNAME")"
 ESCAPED_PASSWORD="$(escape_cnf_value "$DB_PASSWORD")"
 
-cat > "$DEFAULTS_FILE" <<EOF
-[client]
-host="${ESCAPED_HOST}"
-port=${DB_PORT:-3306}
-user="${ESCAPED_USER}"
-password="${ESCAPED_PASSWORD}"
-EOF
+if [ -n "$DB_SOCKET" ]; then
+    ESCAPED_SOCKET="$(escape_cnf_value "$DB_SOCKET")"
+    CONNECTION_OPTIONS=("protocol=socket" "socket=\"${ESCAPED_SOCKET}\"")
+else
+    ESCAPED_HOST="$(escape_cnf_value "${DB_HOST:-127.0.0.1}")"
+    CONNECTION_OPTIONS=("host=\"${ESCAPED_HOST}\"" "port=${DB_PORT}")
+    if [ -n "$MYSQL_SSL_CA" ]; then
+        ESCAPED_CA="$(escape_cnf_value "$MYSQL_SSL_CA")"
+        CONNECTION_OPTIONS+=("ssl-ca=\"${ESCAPED_CA}\"")
+    fi
+fi
+printf '%s\n' '[client]' "${CONNECTION_OPTIONS[@]}" "user=\"${ESCAPED_USER}\"" \
+    "password=\"${ESCAPED_PASSWORD}\"" > "$DEFAULTS_FILE"
 
 # 兼容 MySQL 官方客户端与 Debian 默认 MariaDB 客户端
 # 先捕获 --help 再匹配，避免 set -o pipefail 下 grep -q 提前关闭管道触发 SIGPIPE(141)
 DUMP_ARGS=(
-    "--defaults-extra-file=$DEFAULTS_FILE"
+    "--defaults-file=$DEFAULTS_FILE"
     "--single-transaction"
     "--routines"
     "--triggers"
 )
-MYSQLDUMP_HELP="$("$MYSQLDUMP_BIN" --help 2>&1 || true)"
+MYSQLDUMP_HELP="$(MYSQL_TEST_LOGIN_FILE="${DEFAULTS_FILE}.no-login" "$MYSQLDUMP_BIN" --no-defaults --help 2>&1 || true)"
 if [[ "$MYSQLDUMP_HELP" == *"--set-gtid-purged"* ]]; then
     DUMP_ARGS+=("--set-gtid-purged=OFF")
 fi
+if [[ "$MYSQLDUMP_HELP" == *"--column-statistics"* ]]; then
+    DUMP_ARGS+=("--column-statistics=0")
+fi
+if [ -z "$DB_SOCKET" ] && [ -n "$MYSQL_SSL_CA" ]; then
+    if [[ "$MYSQLDUMP_HELP" == *"--ssl-mode"* ]]; then
+        DUMP_ARGS+=("--ssl-mode=VERIFY_IDENTITY")
+    else
+        DUMP_ARGS+=("--ssl-verify-server-cert")
+    fi
+fi
 
 # 执行备份到临时文件；任一阶段失败由 pipefail + trap 自动清理，不留下半成品
-"$MYSQLDUMP_BIN" "${DUMP_ARGS[@]}" "$DB_DATABASE" | gzip > "$TMP_BACKUP_FILE"
+# MySQL 即使用 --defaults-file 仍会读登录路径。为子进程指定一个不存在的私有路径。
+MYSQL_TEST_LOGIN_FILE="${DEFAULTS_FILE}.no-login" "$MYSQLDUMP_BIN" "${DUMP_ARGS[@]}" "$DB_DATABASE" | gzip > "$TMP_BACKUP_FILE"
 
 # 立即删除凭据文件
 rm -f "$DEFAULTS_FILE"

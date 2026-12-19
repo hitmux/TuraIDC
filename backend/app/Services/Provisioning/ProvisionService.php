@@ -13,6 +13,7 @@ use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Jobs\SyncSupplierBalanceJob;
 use App\Models\Invoice;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
@@ -34,6 +35,7 @@ use App\Support\ProductProvisionHostname;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\ServiceHostname;
 use Carbon\Carbon;
+use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -234,9 +236,7 @@ class ProvisionService
 
         $this->assertNoUnresolvedUpstreamProvisionInvoice($service);
 
-        $this->prepareServiceForProvisionRetry($order, $service);
-
-        return $this->submitUpstreamProvision($order, $service, true);
+        return $this->submitUpstreamProvision($order, $service, true, prepareRetry: true);
     }
 
     public function retryFailedProvisionByInvoice(Invoice $invoice): Service
@@ -291,19 +291,46 @@ class ProvisionService
      * 开头的幂等回查就能看到已落库的上游实例并直接复用。锁不改变任何既有判断逻辑，
      * 单通道重试场景下没有竞争，语义与改动前一致。
      */
-    private function submitUpstreamProvision(Order $order, Service $service, bool $throwOnFailure = false): Service
+    private function submitUpstreamProvision(Order $order, Service $service, bool $throwOnFailure = false, bool $prepareRetry = false): Service
     {
         // 未落库订单没有稳定锁键（部分过渡链路的内存模型），直接走原逻辑
         if (! $order->exists || (int) $order->id <= 0) {
             return $this->submitUpstreamProvisionUnlocked($order, $service, $throwOnFailure);
         }
 
-        $lockKey = "lock:order-provision:{$order->id}";
-
-        return Cache::lock($lockKey, $this->supplierCartLockTtl())->block(
+        return self::orderProvisionLock((int) $order->id)->block(
             $this->provisionSerializationWaitSeconds(),
-            fn (): Service => $this->submitUpstreamProvisionUnlocked($order, $service, $throwOnFailure)
+            function () use ($order, $service, $throwOnFailure, $prepareRetry): Service {
+                if ($order::class === Order::class) {
+                    $order = $order->fresh(['product.supplier', 'user', 'invoice']) ?? $order;
+                }
+                $service = $service->fresh() ?? $service;
+
+                if ((int) $service->status === ServiceStatus::ACTIVE
+                    && $this->resolveReusableServiceUpstreamServiceId($service) !== null
+                    && ! $this->canReconcileUpstreamProvision($service)) {
+                    return $service;
+                }
+
+                throw_if(
+                    ! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING, OrderStatus::COMPLETED], true),
+                    new BusinessException('当前订单状态不支持上游开通')
+                );
+
+                $this->assertHistoricalInvoiceIsReconciled($order);
+                $this->assertNoUnresolvedUpstreamProvisionInvoice($service);
+                if ($prepareRetry) {
+                    $this->prepareServiceForProvisionRetry($order, $service);
+                }
+
+                return $this->submitUpstreamProvisionUnlocked($order, $service, $throwOnFailure);
+            }
         );
+    }
+
+    public static function orderProvisionLock(int $orderId): Lock
+    {
+        return Cache::lock("lock:order-provision:{$orderId}", self::supplierCartLockTtl());
     }
 
     /**
@@ -317,7 +344,35 @@ class ProvisionService
 
     private function submitUpstreamProvisionUnlocked(Order $order, Service $service, bool $throwOnFailure = false): Service
     {
-        $this->markPending($order, $service);
+        if ($order::class === Order::class && $order->exists) {
+            DB::transaction(function () use ($order, $service): void {
+                $invoice = Invoice::query()->where('order_id', $order->id)->lockForUpdate()->first();
+                $lockedOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
+                throw_if(
+                    ($invoice instanceof Invoice && ((int) $invoice->status !== InvoiceStatus::PAID || $invoice->requiresPaymentReconciliation()))
+                        || ! in_array((int) $lockedOrder->status, [OrderStatus::PAID, OrderStatus::PROCESSING, OrderStatus::COMPLETED], true),
+                    new ProvisionRetryNotAllowedException('账单状态已变化，暂不能上游开通')
+                );
+                if ($invoice instanceof Invoice) {
+                    throw_if(Payment::query()->where('invoice_id', $invoice->id)
+                        ->whereIn('callback_raw->original_refund->state', ['processing', 'unknown'])->exists(),
+                        new ProvisionRetryNotAllowedException('账单原路退款待核对，暂不能上游开通'));
+                }
+                $service->refresh();
+                $data = (array) $service->provision_data;
+                throw_if(! empty($data['upstream_provision_local_attempt'])
+                    && ! $this->canReconcileUpstreamProvision($service)
+                    && $this->resolveReusableServiceUpstreamServiceId($service) === null,
+                    new ProvisionRetryNotAllowedException('上次开通尝试需先核实上游结果'));
+
+                $data['upstream_provision_local_attempt'] = now()->toDateTimeString();
+                $service->forceFill(['provision_data' => $data])->save();
+                $this->markPending($order, $service);
+            });
+        } else {
+            $this->markPending($order, $service);
+        }
+
         $providerKey = $this->resolveProviderKeyForProduct($order->product);
         $persistedProvisionCommitted = false;
         $upstreamProvisionConfirmed = false;
@@ -358,7 +413,7 @@ class ProvisionService
                 'connection_cached_at' => now()->format('Y-m-d H:i:s'),
                 'last_provisioned_at' => now()->format('Y-m-d H:i:s'),
             ]);
-            unset($provisionData['provision_error']);
+            unset($provisionData['provision_error'], $provisionData['upstream_provision_local_attempt'], $provisionData['upstream_provision_landing_pending_at']);
             $persistedProvisionData = $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
 
             DB::transaction(function () use (
@@ -452,6 +507,22 @@ class ProvisionService
                     'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
                     'exception' => $exception::class,
                 ]);
+                $hostIds = array_values(array_filter(array_merge(
+                    (array) ($result['upstream_host_ids'] ?? []),
+                    [$result['upstream_host_id'] ?? null]
+                )));
+                $this->persistPartialUpstreamProvisionIdentifiers($freshService ?? $service, (int) ($result['upstream_invoice_id'] ?? 0), $hostIds, (int) $order->id);
+                $current = $this->refreshProvisionServiceModel($service) ?? $service;
+                $data = $this->latestServiceProvisionData($current);
+                if ($this->resolveReusableServiceUpstreamServiceId($current) === null) {
+                    $data['upstream_provision_uncertain_at'] ??= now()->toDateTimeString();
+                } else {
+                    $data['upstream_provision_landing_pending_at'] = now()->toDateTimeString();
+                }
+                $data['provision_error'] = '上游已确认交付，本地记录待核对';
+                $current->forceFill(['provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData($data)])->save();
+
+                throw new ProvisionRetryNotAllowedException($data['provision_error']);
             }
 
             $message = $exception instanceof BusinessException
@@ -468,6 +539,10 @@ class ProvisionService
                 'last_provision_attempt_at' => now()->format('Y-m-d H:i:s'),
                 'provision_error' => $message,
             ]);
+            if (! $exception instanceof ProvisionRetryNotAllowedException && empty($provisionData['upstream_provision_submit'])
+                && empty($provisionData['upstream_provision_uncertain_at']) && empty($provisionData['upstream_provision_landing_pending_at'])) {
+                unset($provisionData['upstream_provision_local_attempt']);
+            }
             $persistedProvisionData = $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
             $service->forceFill([
                 'status' => ServiceStatus::PENDING,
@@ -737,7 +812,7 @@ class ProvisionService
             $cartLockKey = $this->supplierCartLockKey($supplier);
 
             try {
-                return Cache::lock($cartLockKey, $this->supplierCartLockTtl())->block(10, function () use ($order, $supplier, $provisioning, $service) {
+                return Cache::lock($cartLockKey, self::supplierCartLockTtl())->block(10, function () use ($order, $supplier, $provisioning, $service) {
                     // 锁内基于 DB 最新状态复查幂等：并发"队列履约 + 管理员手动重试"时，
                     // 另一路径可能已 checkout 并提交 checkpoint（upstream_invoice_id/upstream_host_id 已落库）。
                     // 必须用 fresh 数据做幂等回查，避免基于旧内存值重复走购物车流程造成上游二次开通。
@@ -775,7 +850,7 @@ class ProvisionService
 
         $startedAt = microtime(true);
 
-        return Cache::lock($cartLockKey, $this->supplierCartLockTtl())->block(10, function () use ($order, $product, $supplier, $startedAt, $provisioning, $service) {
+        return Cache::lock($cartLockKey, self::supplierCartLockTtl())->block(10, function () use ($order, $product, $supplier, $startedAt, $provisioning, $service) {
             // 锁内重读 DB 最新状态并复查幂等边界：
             // 并发请求在锁外均通过了初始检查时，后拿到锁的进程必须刷新 $order/$service 并重新核对
             // 已有 hostId、未决上游账单及完成态，防止清购物车后重复向上游下单。
@@ -1973,10 +2048,30 @@ class ProvisionService
      */
     public function clearUpstreamProvisionUncertainty(Service $service, string $reason = ''): Service
     {
-        $service = $service->fresh() ?? $service;
+        $orderId = (int) $service->order_id;
+        if ($orderId <= 0) {
+            return $this->clearConfirmedProvisionAttempt($service->fresh() ?? $service, $reason);
+        }
+
+        $cleared = self::orderProvisionLock($orderId)->get(function () use ($service, $reason): Service {
+            $current = $service->fresh() ?? $service;
+            foreach (['upstream_provision_local_attempt', 'upstream_provision_submit', 'upstream_provision_uncertain_at', 'upstream_invoice_id'] as $key) {
+                throw_if(data_get($current->provision_data, $key) !== data_get($service->provision_data, $key),
+                    new ProvisionRetryNotAllowedException('上次开通记录已变化，请重新核实上游结果'));
+            }
+
+            return $this->clearConfirmedProvisionAttempt($current, $reason);
+        });
+        throw_if($cleared === false, new ProvisionRetryNotAllowedException('开通正在处理，请稍后重新核实上游结果'));
+
+        return $cleared;
+    }
+
+    private function clearConfirmedProvisionAttempt(Service $service, string $reason): Service
+    {
         $provisionData = $this->serviceProvisionData($service, includeSecrets: true);
         throw_if(
-            $this->nonBlank($provisionData['upstream_host_id'] ?? null) !== null,
+            $this->resolveReusableServiceUpstreamServiceId($service) !== null,
             new ProvisionRetryNotAllowedException('已有明确的上游实例 ID，请先核对或绑定原实例，禁止直接清除重试开通')
         );
         $previousUncertainAt = trim((string) ($provisionData['upstream_provision_uncertain_at'] ?? ''));
@@ -2006,6 +2101,8 @@ class ProvisionService
 
         // 没有实例标识时，残留的上游账单号本身就在拦路；管理员核实过上游无单，一并清掉。
         unset($provisionData['upstream_invoice_id'], $provisionData['upstream_host_ids']);
+
+        unset($provisionData['upstream_provision_local_attempt']);
 
         $service->forceFill([
             'provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData),
@@ -2084,7 +2181,7 @@ class ProvisionService
         }
     }
 
-    private function supplierCartLockTtl(): int
+    private static function supplierCartLockTtl(): int
     {
         return max(90, (int) config('queue.turaidc_worker_timeout', 1200) + 60);
     }

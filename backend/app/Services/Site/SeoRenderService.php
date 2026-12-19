@@ -688,7 +688,7 @@ HTML;
                 'brand_primary_color' => (string) $siteConfig['brand_primary_color'],
                 'brand_radius' => (string) $siteConfig['brand_radius'],
             ],
-            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE
         );
 
         // 品牌 CSS 变量必须和站点配置一起、进到 head 里最靠前的位置：
@@ -811,7 +811,7 @@ HTML;
             // 一条存储型 XSS 通道。JSON_UNESCAPED_SLASHES 恰好关掉了 `/` → `\/` 这层默认
             // 保护，必须去掉；再叠加 JSON_HEX_TAG 把 `<` `>` 转成 < > 双保险。
             $head .= "\n".'  <script type="application/ld+json">'
-                .json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG)
+                .json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE)
                 .'</script>';
         }
 

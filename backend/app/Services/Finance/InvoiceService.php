@@ -1343,14 +1343,16 @@ class InvoiceService
      */
     public function refundByPaymentMethod(Invoice $invoice, array $payload, array $context = []): array
     {
-        $invoice->loadMissing('order');
+        if ($invoice->type === InvoiceType::RECHARGE) {
+            throw_if(($payload['refund_method'] ?? 'original') !== 'original', new BusinessException('充值款只支持原路冲回'));
+            $result = app(PaymentService::class)->refundRechargeByGateway($invoice, $payload, $context);
+        } else {
+            $invoice->loadMissing('order');
 
-        throw_if(
-            ! $invoice->order instanceof Order,
-            new BusinessException('账单未关联订单，暂不支持原路退款')
-        );
+            throw_if(! $invoice->order instanceof Order, new BusinessException('账单未关联订单，暂不支持原路退款'));
 
-        $result = app(PaymentService::class)->refundOrder($invoice->order, $payload, $context);
+            $result = app(PaymentService::class)->refundOrder($invoice->order, $payload, $context);
+        }
 
         if (($result['already_refunded'] ?? false) !== true) {
             $refund = (array) ($result['refund'] ?? []);

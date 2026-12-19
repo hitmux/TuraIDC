@@ -240,6 +240,7 @@ class ServiceUpstreamBindingWriter
         ];
         $identity = ['service_id' => $serviceId, 'connection_type' => 'default'];
         $existingRow = $this->findBindingRow('service_connection_snapshots', $identity);
+        $storedSecrets = $this->decryptBindingSecrets($existingRow->secret_json ?? null);
 
         $payload = [
             'service_upstream_binding_id' => $bindingId,
@@ -252,12 +253,16 @@ class ServiceUpstreamBindingWriter
             'secret_json' => $this->stableEncryptedSecrets(
                 $existingRow->secret_json ?? null,
                 $secrets,
-                $this->decryptBindingSecrets($existingRow->secret_json ?? null)
+                $storedSecrets
             ),
             'has_secret_json' => $this->encodeJson($this->hasSecretMap($secrets)),
             'checked_at' => $now,
             'updated_at' => $now,
         ];
+
+        if ($storedSecrets === null) {
+            unset($payload['secret_json'], $payload['has_secret_json']);
+        }
 
         if ($existingRow === null) {
             DB::table('service_connection_snapshots')

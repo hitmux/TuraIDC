@@ -35,7 +35,6 @@ class UpsertSupplierRequest extends AdminFormRequest
 
     public function rules(): array
     {
-        $supplier = $this->supplier();
         $existingBinding = $this->existingBindingProjection();
         $hasExistingApiUrl = trim((string) ($existingBinding['base_url'] ?? '')) !== '';
         $hasExistingApiKey = (bool) ($existingBinding['has_api_key'] ?? false);
@@ -83,7 +82,7 @@ class UpsertSupplierRequest extends AdminFormRequest
 
         foreach ($this->providerConfigFields($fields) as $field) {
             $key = $this->fieldKey($field);
-            $rules["provider_config.{$key}"] = $this->rulesForProviderConfigField($field, $supplier);
+            $rules["provider_config.{$key}"] = $this->rulesForProviderConfigField($field, $existingBinding);
         }
 
         return array_merge($rules, $this->allPaginationRules());
@@ -91,37 +90,16 @@ class UpsertSupplierRequest extends AdminFormRequest
 
     public function payload(): array
     {
-        $supplier = $this->supplier();
         $validated = $this->validated();
-        $existingBinding = $this->existingBindingProjection();
-
         $validated['status'] = (int) ($validated['status'] ?? $this->input('status', 1));
         $validated['sort_order'] = (int) ($validated['sort_order'] ?? $this->input('sort_order', 0));
         $validated['provider_key'] = (string) ($validated['provider_key'] ?? '');
         $validated['api_url'] = $this->normalizeApiUrl((string) ($validated['api_url'] ?? ''));
         $validated['api_username'] = trim((string) ($validated['api_username'] ?? ''));
         $validated['api_key'] = trim((string) ($validated['api_key'] ?? ''));
-        $validated['provider_config'] = $this->normalizeProviderConfig(
-            (array) ($validated['provider_config'] ?? []),
-            is_array($existingBinding['provider_config'] ?? null) ? (array) $existingBinding['provider_config'] : []
-        );
-        $validated['ticket_delivery_enabled'] = (string) ($validated['provider_key'] ?? '') === ProviderKey::ZJMF_FINANCE_API
-            && (array_key_exists('ticket_delivery_enabled', $validated)
-                ? (bool) $validated['ticket_delivery_enabled']
-                : (bool) ($existingBinding['ticket_delivery_enabled'] ?? false));
-
-        if ($supplier !== null) {
-            if ($validated['api_url'] === '') {
-                $validated['api_url'] = trim((string) ($existingBinding['base_url'] ?? ''));
-            }
-
-            if ($validated['api_username'] === '') {
-                $validated['api_username'] = trim((string) ($existingBinding['account_name'] ?? ''));
-            }
-
-            if ($validated['api_key'] === '') {
-                $validated['api_key'] = trim((string) ($existingBinding['api_key'] ?? ''));
-            }
+        $validated['provider_config'] = $this->normalizeProviderConfig((array) ($validated['provider_config'] ?? []));
+        if (array_key_exists('ticket_delivery_enabled', $validated)) {
+            $validated['ticket_delivery_enabled'] = (bool) $validated['ticket_delivery_enabled'];
         }
 
         $validated['contact_name'] = null;
@@ -181,16 +159,20 @@ class UpsertSupplierRequest extends AdminFormRequest
     {
         $payload = $this->payload();
 
-        return [
+        $binding = [
             'provider_key' => $payload['provider_key'],
-            'base_url' => $payload['api_url'],
-            'account_name' => $payload['api_username'],
+            'base_url' => $payload['api_url'] ?: null,
+            'account_name' => $payload['api_username'] ?: null,
             'api_key' => $payload['api_key'],
             'provider_config' => $payload['provider_config'],
             'status' => $payload['status'],
             'priority' => $payload['sort_order'],
-            'ticket_delivery_enabled' => (bool) ($payload['ticket_delivery_enabled'] ?? false),
         ];
+        if (array_key_exists('ticket_delivery_enabled', $payload)) {
+            $binding['ticket_delivery_enabled'] = $payload['ticket_delivery_enabled'];
+        }
+
+        return $binding;
     }
 
     private function supplier(): ?Supplier
@@ -325,15 +307,13 @@ class UpsertSupplierRequest extends AdminFormRequest
     /**
      * @return array<int, mixed>
      */
-    private function rulesForProviderConfigField(array $field, ?Supplier $supplier): array
+    private function rulesForProviderConfigField(array $field, array $existingBinding): array
     {
         $key = $this->fieldKey($field);
         $required = (bool) ($field['required'] ?? false);
         $secret = (bool) ($field['secret'] ?? false);
-        $existingBinding = $this->existingBindingProjection();
-        $existingConfig = is_array($existingBinding['provider_config'] ?? null) ? (array) $existingBinding['provider_config'] : [];
-        $existingValue = $existingConfig[$key] ?? null;
-        $rules = $required && ! ($secret && $this->filledValue($existingValue))
+        $hasStoredSecret = (bool) ($existingBinding['has_secret_values'][$key] ?? false);
+        $rules = $required && ! ($secret && $hasStoredSecret)
             ? ['required']
             : ['nullable'];
 
@@ -347,21 +327,17 @@ class UpsertSupplierRequest extends AdminFormRequest
 
     /**
      * @param  array<string, mixed>  $input
-     * @param  array<string, mixed>  $existing
      * @return array<string, mixed>
      */
-    private function normalizeProviderConfig(array $input, array $existing): array
+    private function normalizeProviderConfig(array $input): array
     {
         $config = [];
 
         foreach ($this->providerConfigFields($this->providerFormFields()) as $field) {
             $key = $this->fieldKey($field);
             $value = $input[$key] ?? null;
-            $secret = (bool) ($field['secret'] ?? false);
-
-            if ($secret && ! $this->filledValue($value) && $this->filledValue($existing[$key] ?? null)) {
-                $config[$key] = $existing[$key];
-
+            if (! array_key_exists($key, $input)
+                || (($field['secret'] ?? false) && ! $this->filledValue($value))) {
                 continue;
             }
 
@@ -372,7 +348,7 @@ class UpsertSupplierRequest extends AdminFormRequest
             };
         }
 
-        return array_filter($config, fn (mixed $value): bool => $this->filledValue($value));
+        return $config;
     }
 
     private function fieldKey(array $field): string
@@ -390,7 +366,11 @@ class UpsertSupplierRequest extends AdminFormRequest
             return [];
         }
 
-        return app(PluginBindingResolver::class)->supplierBindingProjection($supplier, includeSecrets: true);
+        $providerKey = app(ProviderResolver::class)->normalizeKey((string) $this->input('provider_key', ''));
+
+        return $providerKey === null
+            ? []
+            : app(PluginBindingResolver::class)->supplierBindingProjection($supplier, providerKey: $providerKey);
     }
 
     private function filledValue(mixed $value): bool

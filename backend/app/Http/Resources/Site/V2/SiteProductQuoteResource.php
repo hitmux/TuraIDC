@@ -35,7 +35,6 @@ class SiteProductQuoteResource extends JsonResource
             'customer_group_id' => $payload['customer_group_id'] ?? null,
             'customer_group_name' => (string) ($payload['customer_group_name'] ?? ''),
             'product_discount_group_id' => $payload['product_discount_group_id'] ?? null,
-            'cost_amount' => $this->money($payload['cost_amount'] ?? 0),
             'quantity' => (int) ($payload['quantity'] ?? 1),
             'coupon' => $this->coupon($payload['coupon'] ?? null),
             'user_coupon_id' => (int) ($payload['user_coupon_id'] ?? 0),

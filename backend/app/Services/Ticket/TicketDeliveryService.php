@@ -477,15 +477,24 @@ class TicketDeliveryService
         if ($binding->upstream_ticket_id !== null) {
             return;
         }
-        $claimed = TicketUpstreamBinding::query()
-            ->whereKey($binding->id)
-            ->whereNull('upstream_ticket_id')
-            ->where(function ($query): void {
-                $query->whereIn('status', ['pending', 'failed'])
-                    ->orWhere(fn ($stale) => $stale->where('status', 'sending')->where('last_attempt_at', '<', now()->subMinutes(10)));
-            })
-            ->update(['status' => 'sending', 'last_attempt_at' => now()]);
-        if ($claimed !== 1) {
+        $firstReply = DB::transaction(function () use ($ticket, $binding): ?TicketReply {
+            $first = $ticket->replies()->oldest('id')->lockForUpdate()->first();
+            if (! $first instanceof TicketReply || $first->recalled_at !== null) {
+                return null;
+            }
+
+            $claimed = TicketUpstreamBinding::query()
+                ->whereKey($binding->id)
+                ->whereNull('upstream_ticket_id')
+                ->where(function ($query): void {
+                    $query->whereIn('status', ['pending', 'failed'])
+                        ->orWhere(fn ($stale) => $stale->where('status', 'sending')->where('last_attempt_at', '<', now()->subMinutes(10)));
+                })
+                ->update(['status' => 'sending', 'last_attempt_at' => now()]);
+
+            return $claimed === 1 ? $first : null;
+        });
+        if ($firstReply === null) {
             $this->recordLog($ticket, [
                 'binding_id' => $binding->id,
                 'operation' => 'ticket.create',
@@ -512,7 +521,7 @@ class TicketDeliveryService
             'message' => '开始提交工单到上游',
         ]);
 
-        $this->attemptBinding($binding, function () use ($ticket, $binding): string {
+        $this->attemptBinding($binding, function () use ($ticket, $binding, $firstReply): string {
             $service = $ticket->service;
             throw_if($service === null, new BusinessException('工单关联服务不存在', 42200));
 
@@ -530,9 +539,8 @@ class TicketDeliveryService
                 'message' => '已注册上游工单回调地址 /api/ticket_reply/sync',
             ]);
 
-            $firstReply = $ticket->replies()->oldest('id')->first();
-            $content = (string) ($firstReply?->content ?? '');
-            $attachments = (array) ($firstReply?->attachments ?? []);
+            $content = (string) $firstReply->content;
+            $attachments = (array) $firstReply->attachments;
             $payload = [
                 'dptid' => $binding->upstream_department_id,
                 'hostid' => $binding->upstream_service_id,
@@ -616,7 +624,7 @@ class TicketDeliveryService
     public function deliverReply(int $replyId): void
     {
         $reply = TicketReply::query()->with(['ticket.service', 'ticket.upstreamBinding', 'delivery'])->find($replyId);
-        if (! $reply instanceof TicketReply || ! $reply->ticket instanceof Ticket) {
+        if (! $reply instanceof TicketReply || $reply->recalled_at !== null || ! $reply->ticket instanceof Ticket) {
             return;
         }
 
@@ -693,17 +701,24 @@ class TicketDeliveryService
 
             return;
         }
-        if ($delivery->status === 'delivered') {
+        if (in_array($delivery->status, ['delivered', 'cancelled'], true)) {
             return;
         }
-        $claimed = TicketReplyDelivery::query()
-            ->whereKey($delivery->id)
-            ->where(function ($query): void {
-                $query->whereIn('status', ['pending', 'failed'])
-                    ->orWhere(fn ($stale) => $stale->where('status', 'sending')->where('last_attempt_at', '<', now()->subMinutes(10)));
-            })
-            ->update(['status' => 'sending', 'last_attempt_at' => now()]);
-        if ($claimed !== 1) {
+        $claimed = DB::transaction(function () use ($reply, $delivery): bool {
+            $current = TicketReply::query()->lockForUpdate()->find($reply->id);
+            if (! $current instanceof TicketReply || $current->recalled_at !== null) {
+                return false;
+            }
+
+            return TicketReplyDelivery::query()
+                ->whereKey($delivery->id)
+                ->where(function ($query): void {
+                    $query->whereIn('status', ['pending', 'failed'])
+                        ->orWhere(fn ($stale) => $stale->where('status', 'sending')->where('last_attempt_at', '<', now()->subMinutes(10)));
+                })
+                ->update(['status' => 'sending', 'last_attempt_at' => now()]) === 1;
+        });
+        if (! $claimed) {
             $this->recordLog($reply->ticket, [
                 'ticket_reply_id' => $reply->id,
                 'delivery_id' => $delivery->id,
@@ -865,16 +880,23 @@ class TicketDeliveryService
 
     private function queueReply(TicketReply $reply, string $prefix): void
     {
-        $delivery = TicketReplyDelivery::query()->firstOrCreate(
-            ['ticket_reply_id' => $reply->id],
-            [
-                'direction' => self::DIRECTION_OUTBOUND,
-                'content_prefix' => $prefix,
-                'status' => 'pending',
-                'idempotency_key' => 'ticket-reply:'.$reply->id,
-            ]
-        );
-        if ($delivery->status === 'delivered') {
+        $delivery = DB::transaction(function () use ($reply, $prefix): ?TicketReplyDelivery {
+            $current = TicketReply::query()->lockForUpdate()->find($reply->id);
+            if (! $current instanceof TicketReply || $current->recalled_at !== null) {
+                return null;
+            }
+
+            return TicketReplyDelivery::query()->firstOrCreate(
+                ['ticket_reply_id' => $reply->id],
+                [
+                    'direction' => self::DIRECTION_OUTBOUND,
+                    'content_prefix' => $prefix,
+                    'status' => 'pending',
+                    'idempotency_key' => 'ticket-reply:'.$reply->id,
+                ]
+            );
+        });
+        if ($delivery === null || in_array($delivery->status, ['delivered', 'cancelled'], true)) {
             return;
         }
 

@@ -34,6 +34,11 @@ final class VerifyTicketUpstreamCallbackSignature
         }
 
         $payload = $request->all();
+        foreach (['signature', 'signature_version', 'event_id', 'rid', 'tid', 'id', 'token', 'timestamp', 'nonce', 'rand_str', 'content', 'admin_name'] as $field) {
+            if (isset($payload[$field]) && ! is_scalar($payload[$field])) {
+                return response()->json(['status' => 400, 'msg' => '签名验证失败'], 200);
+            }
+        }
 
         // v2 与 legacy_full 都校验完整载荷；旧 identity-only MD5 不再接收入站。
         $signatureVersion = strtolower(trim((string) ($payload['signature_version'] ?? '')));
@@ -152,7 +157,13 @@ final class VerifyTicketUpstreamCallbackSignature
 
     private function verifyModern(Request $request, Closure $next): Response
     {
-        $signature = trim((string) $request->input('signature', ''));
+        $payload = $request->all();
+        foreach (['signature', 'signature_version', 'event_id', 'rid', 'tid', 'id', 'token', 'timestamp', 'nonce', 'content', 'admin_name'] as $field) {
+            if (isset($payload[$field]) && ! is_scalar($payload[$field])) {
+                return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
+            }
+        }
+        $signature = is_scalar($payload['signature'] ?? null) ? trim((string) $payload['signature']) : '';
         $secret = trim((string) config('ticket_upstream.callback_secret', ''));
         if ($signature === '' || $secret === '') {
             $this->delivery->recordInboundCallbackFailure(
@@ -168,7 +179,6 @@ final class VerifyTicketUpstreamCallbackSignature
             return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
         }
 
-        $payload = $request->all();
         unset($payload['signature']);
         $this->ksortRecursive($payload);
         $expected = hash_hmac('sha256', (string) json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $secret);
@@ -187,43 +197,47 @@ final class VerifyTicketUpstreamCallbackSignature
             return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
         }
 
-        // 携带 timestamp / nonce 时强制成对校验新鲜度（±300s）与原子防重放，防止重放攻击；
-        // 仅携带其中一个字段也拒绝放行，避免降级绕过。
-        $hasTimestamp = array_key_exists('timestamp', $payload) && trim((string) $payload['timestamp']) !== '';
-        $hasNonce = array_key_exists('nonce', $payload) && trim((string) $payload['nonce']) !== '';
-        if ($hasTimestamp || $hasNonce) {
-            if (! $hasTimestamp || ! $hasNonce || ! is_numeric($payload['timestamp'])) {
-                $this->delivery->recordInboundCallbackFailure(
-                    (string) $request->input('tid', ''),
-                    'modern_replay_fields_invalid',
-                    '上游工单新版回调时间戳或随机串参数非法'
-                );
+        // 成对校验新字段，同时兼容既有不携带两者的客户端协议。
+        $timestampValue = $payload['timestamp'] ?? null;
+        $nonceValue = $payload['nonce'] ?? null;
+        if (! array_key_exists('timestamp', $payload) && ! array_key_exists('nonce', $payload)
+            && ! config('ticket_upstream.callback_require_freshness', false)) {
+            return $next($request);
+        }
 
-                return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
-            }
+        if (! is_scalar($timestampValue) || ! is_scalar($nonceValue)
+            || trim((string) $timestampValue) === '' || trim((string) $nonceValue) === ''
+            || ! ctype_digit((string) $timestampValue)) {
+            $this->delivery->recordInboundCallbackFailure(
+                (string) $request->input('tid', ''),
+                'modern_replay_fields_invalid',
+                '上游工单新版回调时间戳或随机串参数非法'
+            );
 
-            $timestamp = (int) $payload['timestamp'];
-            if (abs(time() - $timestamp) > 300) {
-                $this->delivery->recordInboundCallbackFailure(
-                    (string) $request->input('tid', ''),
-                    'modern_timestamp_expired',
-                    '上游工单新版回调时间戳已过期'
-                );
+            return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
+        }
 
-                return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
-            }
+        $timestamp = (int) $timestampValue;
+        if (abs(time() - $timestamp) > 300) {
+            $this->delivery->recordInboundCallbackFailure(
+                (string) $request->input('tid', ''),
+                'modern_timestamp_expired',
+                '上游工单新版回调时间戳已过期'
+            );
 
-            $nonce = trim((string) $payload['nonce']);
-            $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', $nonce);
-            if (! Cache::add($nonceKey, 1, 600)) {
-                $this->delivery->recordInboundCallbackFailure(
-                    (string) $request->input('tid', ''),
-                    'modern_nonce_replayed',
-                    '上游工单新版回调检测到重放请求'
-                );
+            return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
+        }
 
-                return ApiResponseBuilder::error(40100, '上游回调重放请求已被拒绝', null, 401);
-            }
+        $nonce = trim((string) $nonceValue);
+        $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', $nonce);
+        if (! Cache::add($nonceKey, 1, 600)) {
+            $this->delivery->recordInboundCallbackFailure(
+                (string) $request->input('tid', ''),
+                'modern_nonce_replayed',
+                '上游工单新版回调检测到重放请求'
+            );
+
+            return ApiResponseBuilder::error(40100, '上游回调重放请求已被拒绝', null, 401);
         }
 
         return $next($request);

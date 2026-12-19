@@ -4,6 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Http\Controllers\BrowserSessionController;
+use App\Http\Controllers\Client\V2\AuthController;
+use App\Http\Controllers\Client\V2\InvoiceWorkflowController;
+use App\Http\Controllers\Client\V2\RechargeController;
+use App\Http\Controllers\Client\V2\ServiceConsoleController;
+use App\Http\Controllers\Client\V2\ServiceController;
+use App\Http\Controllers\Client\V2\VerificationController;
 use App\Models\User;
 use App\Services\Security\EmailPolicyService;
 use App\Support\ApiResponseBuilder;
@@ -38,6 +45,28 @@ class EnsureClientAuthenticated
             return ApiResponseBuilder::error(40300, '当前账号不可用');
         }
 
+        if (ForbidAdminImpersonationMutation::isImpersonation($user->currentAccessToken())
+            && ! $this->allowsImpersonation($request)) {
+            return ApiResponseBuilder::error(40300, '代登录会话禁止执行此操作', null, 403);
+        }
+
         return $next($request);
+    }
+
+    private function allowsImpersonation(Request $request): bool
+    {
+        $action = $request->route()?->getActionName();
+        if (in_array($action, [AuthController::class.'@logout', BrowserSessionController::class.'@migrate'], true)) {
+            return true;
+        }
+
+        return in_array($request->method(), ['GET', 'HEAD'], true)
+            && ! in_array($action, [
+                InvoiceWorkflowController::class.'@queryAlipayStatus',
+                RechargeController::class.'@status',
+                ServiceConsoleController::class.'@vnc',
+                ServiceController::class.'@connection',
+                VerificationController::class.'@status',
+            ], true);
     }
 }

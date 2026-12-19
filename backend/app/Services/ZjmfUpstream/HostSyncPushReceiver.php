@@ -8,6 +8,7 @@ use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Models\Service;
 use App\Models\ZjmfHostSyncEvent;
+use App\Services\Integrations\Plugins\PluginBindingResolver;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -190,8 +191,15 @@ class HostSyncPushReceiver
 
         $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
 
-        if ((int) ($payload['host_id'] ?? 0) > 0) {
-            $provisionData['upstream_host_id'] = (int) $payload['host_id'];
+        $incomingHostId = (int) ($payload['host_id'] ?? 0);
+        $boundHostId = (int) (app(PluginBindingResolver::class)->upstreamServiceIdForService($service) ?? 0);
+        if ($boundHostId <= 0) {
+            $boundHostId = (int) ($provisionData['upstream_host_id'] ?? 0);
+        }
+        throw_if($incomingHostId > 0 && $boundHostId > 0 && $incomingHostId !== $boundHostId,
+            new BusinessException('推送主机与服务绑定不一致', 42200));
+        if ($incomingHostId > 0) {
+            $provisionData['upstream_host_id'] = $incomingHostId;
         }
         if (array_key_exists('dedicatedip', $payload)) {
             $provisionData['dedicated_ip'] = trim((string) $payload['dedicatedip']);
@@ -217,8 +225,9 @@ class HostSyncPushReceiver
         $updates = ['provision_data' => $provisionData];
 
         $domainStatus = strtolower(trim((string) ($payload['domainstatus'] ?? '')));
-        if ($domainStatus !== '') {
-            $updates['status'] = $this->mapStatus($domainStatus);
+        $status = $this->mapStatus($domainStatus);
+        if ($status !== null) {
+            $updates['status'] = $status;
             if ($updates['status'] === ServiceStatus::SUSPENDED) {
                 $reason = trim((string) ($payload['suspendreason'] ?? ''));
                 if ($reason !== '') {
@@ -240,13 +249,14 @@ class HostSyncPushReceiver
         $service->fill($updates)->save();
     }
 
-    private function mapStatus(string $domainStatus): int
+    private function mapStatus(string $domainStatus): ?int
     {
         return match ($domainStatus) {
             'active' => ServiceStatus::ACTIVE,
             'suspended' => ServiceStatus::SUSPENDED,
             'cancelled', 'deleted' => ServiceStatus::CANCELLED,
-            default => ServiceStatus::PENDING,
+            'pending' => ServiceStatus::PENDING,
+            default => null,
         };
     }
 

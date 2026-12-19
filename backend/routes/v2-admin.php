@@ -163,6 +163,7 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     // 服务实例权限与用户管理解耦：这两条原本借 user.manage，等于「改实例主机名」
     // 必须连带用户的增删改、余额与登录态。os-options 只是实例配置用的只读下拉数据，走 view。
     Route::middleware(['permission:'.AdminPermissions::SERVICE_VIEW])->group(function (): void {
+        Route::get('/services', [ServiceController::class, 'index']);
         Route::get('/os-options', [UserController::class, 'osOptions']);
     });
 
@@ -296,7 +297,6 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::get('/products/{product}/spec-highlight', [ProductSpecHighlightController::class, 'show']);
         Route::get('/products/{product}/description', [ProductDescriptionController::class, 'show']);
         Route::get('/products/{product}', [ProductController::class, 'show']);
-        Route::get('/services', [ServiceController::class, 'index']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::PRODUCT_MANAGE])->group(function (): void {

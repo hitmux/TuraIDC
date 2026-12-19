@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,29 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 
 
 class InstallDbGuardTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "需要 O_NOFOLLOW")
+    def test_explicit_migration_log_does_not_follow_final_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "existing.log"
+            target.write_text("retain", encoding="utf-8")
+            link = Path(directory) / "migration.log"
+            link.symlink_to(target)
+
+            with self.assertRaises(OSError):
+                reset_init_and_migrate_idc_dump.TeeLogger(reset_init_and_migrate_idc_dump.resolve_log_file(str(link)))
+            self.assertEqual(target.read_text(encoding="utf-8"), "retain")
+
+    @unittest.skipUnless(hasattr(os, "fchmod"), "需要 POSIX 文件权限")
+    def test_migration_logger_tightens_permissions_before_first_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log_file = Path(directory) / "migration.log"
+            log_file.touch(mode=0o644)
+            logger = reset_init_and_migrate_idc_dump.TeeLogger(log_file)
+            try:
+                self.assertEqual(stat.S_IMODE(log_file.stat().st_mode), 0o600)
+            finally:
+                logger.close()
+
     def test_production_reset_is_rejected_without_exact_confirm(self):
         with self.assertRaises(install_db.InstallDbError):
             install_db.guard_reset_allowed(

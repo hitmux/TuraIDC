@@ -54,6 +54,8 @@ class MultiSmtpRoundRobinService
 
         $cooldownSeconds = max((int) ($config['cooldown_seconds'] ?? 60), 1);
         $lastException = null;
+        $invalidSenderCount = 0;
+        $invalidSender = null;
         $accountCount = count($accounts);
         $startIndex = $this->nextIndex($accountCount);
 
@@ -71,6 +73,13 @@ class MultiSmtpRoundRobinService
 
                 return;
             } catch (MailDeliveryException $exception) {
+                if ($exception->failureReason === MailDeliveryClassifier::REASON_INVALID_SENDER) {
+                    $invalidSender = $exception;
+                    $invalidSenderCount++;
+
+                    continue;
+                }
+
                 // 不可重试的永久失败（如收件人非法）不代表当前 SMTP 账号异常，直接向上抛出且不置冷却。
                 if (! $exception->isRetryable()) {
                     throw $exception;
@@ -86,6 +95,10 @@ class MultiSmtpRoundRobinService
 
         if ($lastException instanceof MailDeliveryException) {
             throw $lastException;
+        }
+
+        if ($invalidSender !== null && $invalidSenderCount === $accountCount) {
+            throw $invalidSender;
         }
 
         throw new BusinessException($lastException?->getMessage() ?: '多 SMTP 轮询发送失败', 42200);

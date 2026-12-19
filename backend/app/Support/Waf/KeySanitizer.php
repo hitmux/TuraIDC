@@ -36,6 +36,8 @@ final class KeySanitizer
     /** 递归深度上限，防御畸形深层嵌套。与 PayloadScanner 同口径。 */
     private const MAX_DEPTH = 12;
 
+    public const MAX_INPUT_KEYS = 4096;
+
     /**
      * 是否存在脏键（含嵌套）。
      *
@@ -43,7 +45,15 @@ final class KeySanitizer
      */
     public function hasDirtyKey(array $input, int $depth = 0): bool
     {
-        if ($depth > self::MAX_DEPTH) {
+        $remaining = self::MAX_INPUT_KEYS;
+
+        return $this->checkKeys($input, $depth, $remaining);
+    }
+
+    private function checkKeys(array $input, int $depth, int &$remaining): bool
+    {
+        $remaining -= count($input);
+        if ($remaining < 0 || $depth > self::MAX_DEPTH) {
             return true;
         }
 
@@ -52,7 +62,7 @@ final class KeySanitizer
                 return true;
             }
 
-            if (is_array($value) && $this->hasDirtyKey($value, $depth + 1)) {
+            if (is_array($value) && $this->checkKeys($value, $depth + 1, $remaining)) {
                 return true;
             }
         }

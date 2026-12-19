@@ -33,7 +33,7 @@ class AuthenticateApiKey
     /**
      * 中间件参数为所需 scope，如 `api.key:services,write`；不传则仅认证不校验业务域。
      */
-    public function handle(Request $request, Closure $next, string $domain = '', string $level = 'read'): Response
+    public function handle(Request $request, Closure $next, string $domain = '', string $level = 'read', string $additionalDomain = ''): Response
     {
         $startedAt = microtime(true);
         $ip = (string) $request->ip();
@@ -49,6 +49,9 @@ class AuthenticateApiKey
 
             if ($domain !== '' && $level !== '') {
                 $this->keys->assertScope($key, $domain, $level);
+            }
+            if ($additionalDomain !== '') {
+                $this->keys->assertScope($key, $additionalDomain, $level);
             }
             $this->keys->assertIpAllowed($key, $ip);
 

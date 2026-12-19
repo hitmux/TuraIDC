@@ -18,7 +18,6 @@ use App\Support\SecretLogData;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use LogicException;
 use Throwable;
 
 final class ServiceDeliveryNotification
@@ -58,6 +57,8 @@ final class ServiceDeliveryNotification
 
     public function recoverPending(): int
     {
+        $this->reconcileAttempts();
+
         $invoiceIds = Invoice::query()
             ->where('status', InvoiceStatus::PAID)
             ->where('config_snapshot->'.self::SNAPSHOT_KEY.'->status', 'pending')
@@ -68,6 +69,29 @@ final class ServiceDeliveryNotification
         }
 
         return $invoiceIds->count();
+    }
+
+    private function reconcileAttempts(): void
+    {
+        $key = 'config_snapshot->'.self::SNAPSHOT_KEY;
+        $threshold = now()->subMinutes(5)->toDateTimeString();
+        Invoice::query()->where($key.'->status', 'attempting')
+            ->where($key.'->updated_at', '<=', $threshold)
+            ->orderBy('id')->limit(100)->pluck('id')
+            ->each(function ($id) use ($threshold): void {
+                DB::transaction(function () use ($id, $threshold): void {
+                    $invoice = Invoice::query()->lockForUpdate()->find($id);
+                    $event = data_get($invoice?->config_snapshot, self::SNAPSHOT_KEY);
+                    if (! is_array($event) || ($event['status'] ?? '') !== 'attempting'
+                        || ($event['updated_at'] ?? '') > $threshold) {
+                        return;
+                    }
+
+                    $template = $this->templateForEvent((string) ($event['event'] ?? ''));
+                    $sent = $template !== null && $this->notificationService->hasAcknowledgedEmailDelivery("service-delivery:{$id}", $template);
+                    $this->updateState($invoice, $event, $sent ? 'sent' : 'uncertain', $sent ? null : 'worker_interrupted');
+                });
+            });
     }
 
     private function dispatch(int $invoiceId): void
@@ -85,56 +109,46 @@ final class ServiceDeliveryNotification
 
     public function send(int $invoiceId): void
     {
-        $claimed = DB::transaction(function () use ($invoiceId): ?array {
-            $invoice = Invoice::query()->lockForUpdate()->find($invoiceId);
-            $event = data_get($invoice?->config_snapshot, self::SNAPSHOT_KEY);
-            if (! is_array($event) || ($event['status'] ?? '') !== 'pending') {
-                return null;
-            }
-            if ((int) $invoice->status !== InvoiceStatus::PAID || $invoice->requiresPaymentReconciliation()) {
-                $this->updateState($invoice, $event, 'suppressed', 'invoice_not_eligible');
+        $invoice = Invoice::query()->find($invoiceId);
+        $event = data_get($invoice?->config_snapshot, self::SNAPSHOT_KEY);
+        if (! is_array($event) || ($event['status'] ?? '') !== 'pending') {
+            return;
+        }
+        if ((int) $invoice->status !== InvoiceStatus::PAID || $invoice->requiresPaymentReconciliation()) {
+            $this->transition($invoiceId, 'pending', 'suppressed', 'invoice_not_eligible');
 
-                return null;
-            }
-
-            $this->updateState($invoice, $event, 'attempting');
-
-            return [$invoice, $event];
-        });
-        if ($claimed === null) {
             return;
         }
 
-        [$invoice, $event] = $claimed;
         $invoice->load('user');
         $service = Service::query()->where('user_id', $invoice->user_id)->find($event['service_id']);
         $user = $invoice->user instanceof User ? $invoice->user : null;
         $to = MailRecipient::normalize($user !== null ? (string) $user->email : '');
         if ($to === null || ! $user instanceof User || ! $service instanceof Service || ! $this->notificationService->isEmailEnabled()) {
-            $this->finish($invoiceId, 'suppressed', 'recipient_service_or_channel_unavailable');
+            $this->transition($invoiceId, 'pending', 'suppressed', 'recipient_service_or_channel_unavailable');
 
             return;
         }
 
-        $template = match ($event['event']) {
-            'activation' => NotificationService::TEMPLATE_SERVICE_ACTIVATED,
-            'renewal' => NotificationService::TEMPLATE_PAYMENT_SUCCESS,
-            default => null,
-        };
+        $template = $this->templateForEvent((string) $event['event']);
         if ($template === null) {
-            $this->finish($invoiceId, 'suppressed', 'unknown_service_delivery_event');
+            $this->transition($invoiceId, 'pending', 'suppressed', 'unknown_service_delivery_event');
 
             return;
         }
         if (! app(NotificationTemplateService::class)->isEnabled('email', $template)) {
-            $this->finish($invoiceId, 'suppressed', 'template_disabled');
+            $this->transition($invoiceId, 'pending', 'suppressed', 'template_disabled');
 
             return;
         }
 
+        $paidAtRaw = trim((string) ($invoice->paid_at ?? ''));
+        $paidAt = $paidAtRaw !== '' ? Carbon::parse($paidAtRaw)->format('Y-m-d H:i:s') : null;
+        if (! $this->transition($invoiceId, 'pending', 'attempting')) {
+            return;
+        }
+
         try {
-            $paidAtRaw = trim((string) ($invoice->paid_at ?? ''));
-            $paidAt = $paidAtRaw !== '' ? Carbon::parse($paidAtRaw)->format('Y-m-d H:i:s') : null;
             $this->notificationService->sendTemplateEmail($to, $template, [
                 'display_name' => $user->display_name,
                 'invoice_no' => $invoice->invoice_no,
@@ -150,12 +164,11 @@ final class ServiceDeliveryNotification
             ], "service-delivery:{$invoiceId}");
         } catch (Throwable $exception) {
             $reason = MailDeliveryClassifier::reason($exception);
-            $retryableBeforeSend = $reason === MailDeliveryClassifier::REASON_CHANNEL_UNCONFIGURED
-                || $exception instanceof LogicException;
+            $retryableBeforeSend = $reason === MailDeliveryClassifier::REASON_CHANNEL_UNCONFIGURED;
             // SMTP 可能已收件但响应丢失，传输失败与进程中断均保留结果供核实。
             $status = $retryableBeforeSend ? 'pending'
                 : (MailDeliveryClassifier::isRetryable($exception) ? 'uncertain' : 'failed');
-            $this->finish($invoiceId, $status, $reason);
+            $this->transition($invoiceId, 'attempting', $status, $reason);
             if ($status === 'uncertain') {
                 Log::warning('服务交付邮件结果待核实', [
                     'invoice_id' => $invoiceId,
@@ -167,7 +180,7 @@ final class ServiceDeliveryNotification
             throw $exception;
         }
 
-        $this->finish($invoiceId, 'sent');
+        $this->transition($invoiceId, 'attempting', 'sent');
     }
 
     /**
@@ -198,15 +211,32 @@ final class ServiceDeliveryNotification
         ];
     }
 
-    private function finish(int $invoiceId, string $status, ?string $reason = null): void
+    private function transition(int $invoiceId, string $from, string $status, ?string $reason = null): bool
     {
-        DB::transaction(function () use ($invoiceId, $status, $reason): void {
+        return DB::transaction(function () use ($invoiceId, $from, $status, $reason): bool {
             $invoice = Invoice::query()->lockForUpdate()->find($invoiceId);
             $event = data_get($invoice?->config_snapshot, self::SNAPSHOT_KEY);
-            if (is_array($event) && ($event['status'] ?? '') === 'attempting') {
-                $this->updateState($invoice, $event, $status, $reason);
+            if (! is_array($event) || ($event['status'] ?? '') !== $from) {
+                return false;
             }
+            if ($status === 'attempting' && ((int) $invoice->status !== InvoiceStatus::PAID || $invoice->requiresPaymentReconciliation())) {
+                $this->updateState($invoice, $event, 'suppressed', 'invoice_not_eligible');
+
+                return false;
+            }
+            $this->updateState($invoice, $event, $status, $reason);
+
+            return true;
         });
+    }
+
+    private function templateForEvent(string $event): ?string
+    {
+        return match ($event) {
+            'activation' => NotificationService::TEMPLATE_SERVICE_ACTIVATED,
+            'renewal' => NotificationService::TEMPLATE_PAYMENT_SUCCESS,
+            default => null,
+        };
     }
 
     /** @param array<string, mixed> $event */

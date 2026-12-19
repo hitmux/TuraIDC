@@ -582,7 +582,6 @@ class AdminLogService
         ]);
     }
 
-    // 管理端短信/邮件日志查询返回完整 content、params 与收件人，不做脱敏（项目红线：管理员需真实审计信息）
     private function buildSmsLogQuery(array $filters): ?Builder
     {
         if (! DatabaseSchema::hasTableOrView('message_logs')) {
@@ -619,6 +618,17 @@ class AdminLogService
         return $query;
     }
 
+    private function matchNonVerificationEmailBody(Builder $query, string $keyword): void
+    {
+        $like = SqlLike::contains($keyword);
+        $query->orWhere(function (Builder $body) use ($like): void {
+            $body->where(fn (Builder $template) => $template->whereNull('template_code')
+                ->orWhere('template_code', '!=', NotificationService::TEMPLATE_EMAIL_CODE))
+                ->where(fn (Builder $message) => $message->where('subject', 'like', $like)
+                    ->orWhere('content', 'like', $like));
+        });
+    }
+
     private function buildEmailLogQuery(array $filters): ?Builder
     {
         if (! DatabaseSchema::hasTableOrView('message_logs')) {
@@ -641,9 +651,8 @@ class AdminLogService
         if (! empty($filters['keyword'])) {
             $keyword = trim((string) ($filters['keyword'] ?? ''));
             $query->where(function ($builder) use ($keyword, $tableName) {
-                $builder->where('template_code', 'like', SqlLike::contains($keyword))
-                    ->orWhere('subject', 'like', SqlLike::contains($keyword))
-                    ->orWhere('content', 'like', SqlLike::contains($keyword));
+                $builder->where('template_code', 'like', SqlLike::contains($keyword));
+                $this->matchNonVerificationEmailBody($builder, $keyword);
 
                 $this->applyOptionalKeywordColumns($builder, $tableName, $keyword, ['driver_key', 'trace_id']);
             });
@@ -692,9 +701,8 @@ class AdminLogService
                     return;
                 }
 
-                $builder->where('content', 'like', SqlLike::contains($keyword))
-                    ->orWhere('template_code', 'like', SqlLike::contains($keyword))
-                    ->orWhere('subject', 'like', SqlLike::contains($keyword));
+                $builder->where('template_code', 'like', SqlLike::contains($keyword));
+                $this->matchNonVerificationEmailBody($builder, $keyword);
 
                 if ($hasRequestId) {
                     $builder->orWhere('request_id', 'like', SqlLike::contains($keyword));

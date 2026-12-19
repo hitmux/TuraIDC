@@ -10,7 +10,7 @@
  * 用法：
  *   node backend/scripts/check_architecture.mjs
  *   node backend/scripts/check_architecture.mjs --changed              # 额外检查工作区「前端改动要带 e2e」
- *   node backend/scripts/check_architecture.mjs --changed-base=<sha>   # 基于 git diff <sha>...HEAD 检查
+ *   node backend/scripts/check_architecture.mjs --changed-base=<sha>   # 基于 git diff <sha> HEAD 检查
  *   node backend/scripts/check_architecture.mjs --json
  */
 
@@ -109,6 +109,14 @@ function lineNumberAt(text, index) {
   return line;
 }
 
+function phpHeredocLabel(text) {
+  return /<<<[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[ \t]*$/.exec(text)?.[2] ?? null;
+}
+
+function phpHeredocEnds(text, label) {
+  return new RegExp(`^[ \t]*${label}(?![A-Za-z0-9_])`).test(text);
+}
+
 /**
  * 剥离 PHP 注释（//、# 非注解、/* ... *\/）但保留换行符以维持精确行号，
  * 同时跳过单双引号字符串字面量内的伪注释符号（如 https://...）。
@@ -157,6 +165,19 @@ function stripPhpCommentsPreservingLines(source) {
         quote = null;
       }
       continue;
+    }
+
+    if (ch === '<' && source.startsWith('<<<', i)) {
+      const remaining = source.slice(i);
+      const openingLine = /^[^\r\n]*/.exec(remaining)[0];
+      const label = phpHeredocLabel(openingLine);
+      if (label !== null) {
+        const end = new RegExp(`^[ \t]*${label}(?![A-Za-z0-9_])`, 'm').exec(remaining);
+        const length = end === null ? remaining.length : end.index + end[0].length;
+        out += remaining.slice(0, length);
+        i += length - 1;
+        continue;
+      }
     }
 
     if (ch === "'" || ch === '"') {
@@ -232,6 +253,8 @@ function methodBody(file, methodName, commentStrippedText = null) {
   const body = [];
   let depth = 0;
   let started = false;
+  let heredoc = null;
+  let quote = null;
 
   for (let i = startIndex; i < all.length; i += 1) {
     const text = all[i];
@@ -241,8 +264,26 @@ function methodBody(file, methodName, commentStrippedText = null) {
 
     body.push({ line: i + 1, text });
 
-    for (const char of text) {
-      if (char === '{') {
+    let syntax = text;
+    if (heredoc !== null) {
+      if (!phpHeredocEnds(text, heredoc)) continue;
+      syntax = text.trimStart().slice(heredoc.length);
+      heredoc = null;
+    }
+
+    for (let cursor = 0; cursor < syntax.length; cursor += 1) {
+      const char = syntax[cursor];
+      if (quote !== null) {
+        if (char === '\\') cursor += 1;
+        else if (char === quote) quote = null;
+        continue;
+      }
+      if (char === "'" || char === '"') {
+        quote = char;
+      } else if (char === '<' && syntax.startsWith('<<<', cursor)) {
+        heredoc = phpHeredocLabel(syntax.slice(cursor));
+        if (heredoc !== null) break;
+      } else if (char === '{') {
         depth += 1;
         started = true;
       } else if (char === '}') {
@@ -367,14 +408,24 @@ for (const file of migrationCandidates) {
   }
 
   const upJoined = upBody.map((entry) => entry.text).join('\n');
-  const rawDdlPattern =
-    /\bDB::(?:statement|unprepared)\s*\([\s\S]{0,400}?\b(?:DROP\s+(?:TABLE|COLUMN|INDEX|KEY|FOREIGN\s+KEY)|ALTER\s+TABLE\b[\s\S]{0,200}?\b(?:DROP|CHANGE|RENAME))\b/gi;
-  let ddlMatch;
-  while ((ddlMatch = rawDdlPattern.exec(upJoined)) !== null) {
-    const offsetLines = upJoined.slice(0, ddlMatch.index).split(/\r?\n/).length - 1;
+  const rawSqlCall = /\bDB::(?:statement|unprepared)\s*\(/gi;
+  const destructiveDdl = /\b(?:DROP\s+(?:TABLE|COLUMN|INDEX|KEY|FOREIGN\s+KEY)|ALTER\s+TABLE\b[\s\S]*?\b(?:DROP|CHANGE|RENAME))\b/i;
+  for (const call of upJoined.matchAll(rawSqlCall)) {
+    const offsetLines = upJoined.slice(0, call.index).split(/\r?\n/).length - 1;
     const hitLine = upBody[offsetLines]?.line ?? upBody[0].line;
-    report('migration-additive-only', file, hitLine, '迁移的 up() 禁止通过 DB::statement/unprepared 执行 DROP/CHANGE/RENAME');
+    const input = upJoined.slice(call.index + call[0].length).trimStart();
+    const label = phpHeredocLabel(input.split(/\r?\n/, 1)[0]);
+    const body = label === null ? null : new RegExp(`^[ \t]*${label}(?![A-Za-z0-9_])`, 'm').exec(input);
+    const literal = body === null
+      ? /^(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')(?=\s*[,\)])/.exec(input)?.[0]
+      : input.slice(0, body.index);
+    if (literal === undefined) {
+      report('migration-additive-only', file, hitLine, '迁移的 up() 必须使用迁移构造器或可静态检查的 SQL 字面量');
+    } else if (destructiveDdl.test(stripSqlCommentsPreservingLines(literal))) {
+      report('migration-additive-only', file, hitLine, '迁移的 up() 禁止通过 DB::statement/unprepared 执行 DROP/CHANGE/RENAME');
+    }
   }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -674,7 +725,7 @@ function isStrictSignatureVar(varName) {
 
 function isCompareCounterpartVar(varName) {
   const raw = varName.replace(/^\$/, '');
-  return isStrictSignatureVar(varName) || /^(?:expected|actual|provided|computed|calculated)$/i.test(raw);
+  return isStrictSignatureVar(varName) || /^(?:expected|actual|provided|computed|calculated)(?:_?hash)?$/i.test(raw);
 }
 
 // docs/develop/security.md 第 6 节登记的唯一 CLI 守护进程命令（参数均经过 escapeshellarg/%d 严格转义）
@@ -741,6 +792,16 @@ for (const file of trackedFiles(['backend/app', 'backend/plugins'])) {
           `签名/HMAC 比对（${left} vs ${right}）必须使用 hash_equals()，禁止 == / ===`,
         );
       }
+    }
+
+    const directHmacComparison = trimmed.match(/(?:===?|!==?)\s*\bhash_hmac\s*\(/i);
+    if (directHmacComparison) {
+      report(
+        'security-no-non-constant-time-signature-compare',
+        file,
+        index + 1,
+        'HMAC 比对必须使用 hash_equals()，禁止直接与 hash_hmac() 的返回值比较',
+      );
     }
 
     const hmacMatch = /\bhash_hmac\s*\(/i.exec(trimmed);
@@ -889,29 +950,11 @@ if (changedMode || changedBase !== '') {
   const changedSet = new Set();
 
   if (changedBase !== '') {
-    try {
-      const baseFiles = execFileSync('git', ['diff', '--name-only', `${changedBase}...HEAD`], {
-        cwd: root,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-        .split(/\r?\n/)
-        .filter(Boolean);
-      for (const file of baseFiles) changedSet.add(file.replaceAll('\\', '/'));
-    } catch {
-      try {
-        const directFiles = execFileSync('git', ['diff', '--name-only', changedBase, 'HEAD'], {
-          cwd: root,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
-        })
-          .split(/\r?\n/)
-          .filter(Boolean);
-        for (const file of directFiles) changedSet.add(file.replaceAll('\\', '/'));
-      } catch {
-        // 基线不可达时跳过 git diff 补充
-      }
-    }
+    const baseFiles = execFileSync('git', ['diff', '--name-only', changedBase, 'HEAD', '--'], {
+      cwd: root,
+      encoding: 'utf8',
+    }).split(/\r?\n/).filter(Boolean);
+    for (const file of baseFiles) changedSet.add(file.replaceAll('\\', '/'));
   }
 
   if (changedMode) {

@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
+use App\Services\Admin\Rbac\AdminStaffService;
 use App\Support\AdminPermissions;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -120,6 +123,27 @@ class AdminStaffAccountManagementTest extends TestCase
 
         $this->assertDatabaseHas('admin_users', ['id' => (int) $activeStaff->id]);
         $this->assertDatabaseMissing('admin_users', ['id' => (int) $disabledStaff->id]);
+    }
+
+    public function test_staff_status_change_rechecks_that_the_operator_is_still_active(): void
+    {
+        DB::beginTransaction();
+        try {
+            $operator = $this->createAdmin([AdminPermissions::ALL]);
+            $staff = $this->createStaff($this->createRole([AdminPermissions::STAFF_LIST]), ['status' => 1]);
+            AdminUser::query()->whereKey($operator->id)->update(['status' => 0]);
+
+            try {
+                app(AdminStaffService::class)->toggleStatus($staff, $operator);
+                $this->fail('已停用的操作员不能更改员工状态');
+            } catch (BusinessException $exception) {
+                $this->assertSame('操作管理员已停用', $exception->getMessage());
+            }
+
+            $this->assertSame(1, (int) $staff->fresh()->status);
+        } finally {
+            DB::rollBack();
+        }
     }
 
     public function test_admin_can_update_own_password_with_current_password(): void

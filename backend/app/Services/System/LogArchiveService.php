@@ -6,7 +6,7 @@ namespace App\Services\System;
 
 use App\Models\ArchiveAuditLog;
 use Carbon\CarbonImmutable;
-use Illuminate\Process\Pool;
+use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Schema;
@@ -43,6 +43,7 @@ class LogArchiveService
     {
         $settings = $this->resolveSettings($options);
         $policies = $this->resolvePolicies($options['tables'] ?? []);
+        $deadline = hrtime(true) + $settings['process_timeout'] * 1_000_000_000;
         $this->assertPreconditions($policies, $settings, false);
 
         $report = $this->buildReport('dry_run', $policies, $settings);
@@ -50,7 +51,7 @@ class LogArchiveService
         $this->appendExecutionEvent($report, 'run_started');
 
         try {
-            $report = $this->runPtArchiver($report, $settings, true);
+            $this->runPtArchiver($report, $settings, true, $deadline);
             $report = $this->finishReport($report);
             $this->writeReport($report);
             $this->appendExecutionEvent($report, 'run_finished');
@@ -76,6 +77,7 @@ class LogArchiveService
         $settings = $this->resolveSettings($options);
         $policies = $this->resolvePolicies($options['tables'] ?? []);
         $lock = $this->acquireGlobalLock();
+        $deadline = hrtime(true) + $settings['process_timeout'] * 1_000_000_000;
 
         try {
             $this->assertPreconditions($policies, $settings, true);
@@ -91,7 +93,7 @@ class LogArchiveService
             $this->appendExecutionEvent($report, 'run_started');
 
             try {
-                $report = $this->runPtArchiver($report, $settings, false, $audits);
+                $this->runPtArchiver($report, $settings, false, $deadline, $audits);
                 $report['cleanup'] = $this->cleanupExpiredArchives(
                     (string) $settings['archive_root'],
                     (int) $settings['file_retention_days'],
@@ -186,51 +188,70 @@ class LogArchiveService
      * @param  array<string, mixed>  $report
      * @param  array<string, mixed>  $settings
      * @param  array<string, ArchiveAuditLog>  $audits
-     * @return array<string, mixed>
      */
-    private function runPtArchiver(array $report, array $settings, bool $dryRun, array $audits = []): array
+    private function runPtArchiver(array &$report, array $settings, bool $dryRun, int|float $deadline, array $audits = []): void
     {
         $tables = array_keys((array) $report['tables']);
 
         foreach (array_chunk($tables, (int) $settings['concurrency']) as $group) {
-            $commands = [];
-            foreach ($group as $table) {
-                $commands[$table] = $this->buildCommand(
-                    $table,
-                    (string) $report['tables'][$table]['archive_file'],
-                    $settings,
-                    $dryRun,
-                );
-                $report['tables'][$table]['status'] = 'running';
-                $report['tables'][$table]['started_at'] = now()->toISOString();
-            }
-            $this->writeReport($report);
+            $processes = [];
+            $results = [];
+            $timedOut = [];
+            try {
+                foreach ($group as $table) {
+                    $timeout = (int) floor(($deadline - hrtime(true)) / 1_000_000_000);
+                    if ($timeout < 1) {
+                        break;
+                    }
 
-            $timeoutSeconds = (int) ($settings['process_timeout'] ?? 3300);
-            $results = Process::concurrently(function (Pool $pool) use ($commands, $timeoutSeconds): void {
-                foreach ($commands as $table => $command) {
-                    // 显式设置子进程超时（默认 3300s < 任务总锁 3660s），避免 pt-archiver 挂死占满锁窗口。
-                    $pool->as($table)->timeout($timeoutSeconds)->command($command);
+                    $command = $this->buildCommand($table, (string) $report['tables'][$table]['archive_file'], $settings, $dryRun);
+                    $processes[$table] = Process::timeout($timeout)->start($command);
+                    $report['tables'][$table]['status'] = 'running';
+                    $report['tables'][$table]['started_at'] = now()->toISOString();
                 }
-            });
+                $this->writeReport($report);
+
+                foreach ($processes as $table => $process) {
+                    try {
+                        $results[$table] = $process->wait();
+                    } catch (ProcessTimedOutException $exception) {
+                        $results[$table] = $exception->result;
+                        $timedOut[$table] = true;
+                    }
+                }
+            } finally {
+                foreach ($processes as $process) {
+                    if ($process->running()) {
+                        $process->stop(0);
+                    }
+                }
+            }
 
             foreach ($group as $table) {
-                $result = $results[$table];
-                $output = trim($result->output().PHP_EOL.$result->errorOutput());
+                $result = $results[$table] ?? null;
+                $output = $result === null ? '' : trim($result->output().PHP_EOL.$result->errorOutput());
                 $tableReport = (array) $report['tables'][$table];
-                $tableReport['exit_code'] = $result->exitCode();
+                $tableReport['exit_code'] = $result?->exitCode();
                 $tableReport['tool_output'] = $this->truncate($output, 8000);
                 $tableReport['finished_at'] = now()->toISOString();
 
-                if ($dryRun) {
+                if ($result === null) {
+                    $tableReport['status'] = 'failed';
+                    $tableReport['error_message'] = 'Archive time budget exhausted before starting the table.';
+                } elseif ($dryRun) {
                     $tableReport['status'] = $result->successful() ? 'completed' : 'failed';
                     $tableReport['error_message'] = $result->successful()
                         ? null
                         : $this->failureMessage($output, $result->exitCode());
                 } else {
                     $tableReport = $this->finishArchiveTable($table, $tableReport, $result->successful(), $output);
-                    $audit = $audits[$table];
-                    $this->finishAuditLog($audit, [
+                }
+                if (isset($timedOut[$table])) {
+                    $tableReport['status'] = 'failed';
+                    $tableReport['error_message'] = 'Archive process exceeded the remaining time budget.';
+                }
+                if (isset($audits[$table])) {
+                    $this->finishAuditLog($audits[$table], [
                         'row_count' => (int) $tableReport['deleted_rows'],
                         'file_path' => (string) $tableReport['archive_file'],
                         'file_size' => $tableReport['file_size'],
@@ -247,8 +268,6 @@ class LogArchiveService
             $report = $this->refreshTotals($report);
             $this->writeReport($report);
         }
-
-        return $report;
     }
 
     /**

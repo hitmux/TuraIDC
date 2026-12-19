@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic.md
-sourceHash: accf1e9712968a393ff245234dc90171a7c3c5be91f759ebc433a83d3df60bcb
+sourceHash: 0fe5fed9d487a34842530ad17bec23016e395c817cfcd4f4e798adddb23a745d
 generated: zh-hk
 ---
 
@@ -216,7 +216,7 @@ server {
 ```
 
 ```nginx [前端配置]
-<!-- 三个前端使用同一套配置模板，替换 `server_name` 与 `root` 即可；生产环境请同时引入 `deploy/nginx/frontend-csp.conf` -->
+<!-- 三个前端使用同一套配置模板，替换 `server_name` 与 `root` 即可；生产环境请按站点分别引入 `deploy/nginx/frontend-csp-{www,console,admin}.conf` -->
 server {
     listen 443 ssl http2;
     server_name www.example.com;
@@ -232,7 +232,7 @@ server {
 
 :::
 
-完整後端安全 Nginx 模板見 `deploy/nginx/backend-api.conf.example`，三端 CSP 響應頭片段見 `deploy/nginx/frontend-csp.conf`。
+完整後端安全 Nginx 模板見 `deploy/nginx/backend-api.conf.example`，三端 CSP 響應頭片段見 `deploy/nginx/frontend-csp-{www,console,admin}.conf`。
 
 ## 6. 計劃任務、存活探針與進程守護
 

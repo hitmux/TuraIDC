@@ -26,7 +26,7 @@ class ZjmfSignatureService
 
         $expectedAppId = trim((string) config('zjmf_bridge.app_id', ''));
         $appId = trim((string) $request->headers->get('X-ZJMF-App-Id', ''));
-        if ($expectedAppId !== '' && $appId !== $expectedAppId) {
+        if ($expectedAppId !== '' && ! hash_equals($expectedAppId, $appId)) {
             return ['ok' => false, 'status' => 401, 'http_status' => 401, 'message' => '应用凭证无效'];
         }
 
@@ -52,7 +52,8 @@ class ZjmfSignatureService
             return ['ok' => false, 'status' => 401, 'http_status' => 401, 'message' => '签名校验失败'];
         }
 
-        $nonceKey = sprintf('zjmf_bridge:nonce:%s:%s', $appId !== '' ? $appId : 'default', $nonce);
+        // 重放命名空间只取服务端配置，兼容现有签名协议。
+        $nonceKey = sprintf('zjmf_bridge:nonce:%s:%s', $expectedAppId !== '' ? $expectedAppId : 'default', $nonce);
         if (! Cache::add($nonceKey, true, $tolerance * 2)) {
             return ['ok' => false, 'status' => 409, 'http_status' => 409, 'message' => '重复请求'];
         }
@@ -82,9 +83,19 @@ class ZjmfSignatureService
      */
     private function canonicalQuery(array $query): string
     {
-        ksort($query);
+        $this->sortQuery($query);
 
         return http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    private function sortQuery(array &$query): void
+    {
+        ksort($query);
+        foreach ($query as &$value) {
+            if (is_array($value)) {
+                $this->sortQuery($value);
+            }
+        }
     }
 
     /**

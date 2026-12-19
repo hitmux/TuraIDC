@@ -108,6 +108,7 @@ class ServiceUpgradeService
         // （负金额会被支付链路算成「无需支付」并直接置为已付，等于白送一次降配）
         throw_if($rawAmount < 0, new BusinessException('目标配置低于当前配置，升级不支持退还差价；降级请联系客服处理'));
         $amount = number_format($rawAmount, 2, '.', '');
+        throw_if((float) $amount <= 0, new BusinessException('升降级差价必须至少为 0.01 元'));
         $productId = (int) $quote['product_id'];
         $billingCycle = (string) $quote['billing_cycle'];
         $promoCode = trim((string) ($selection['promo_code'] ?? ''));
@@ -404,6 +405,9 @@ class ServiceUpgradeService
             return $service->fresh(['product.supplier', 'order']) ?? $service;
         }
 
+        throw_if(! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true),
+            new BusinessException('订单状态已变化，暂不能履约'));
+
         $meta = (array) data_get($order->config_pricing_snapshot ?? [], 'meta', []);
         $productId = (int) ($meta['product_id'] ?? 0);
         $billingCycle = trim((string) ($meta['billing_cycle'] ?? ''));
@@ -464,14 +468,15 @@ class ServiceUpgradeService
                 $detailPayload = $this->detailService->extractPayload($detailResponse);
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
             }
-            if ($hostDetail !== []) {
-                $this->detailService->syncServiceFromRemote($service, $hostDetail);
-                $service->refresh();
-            }
-
-            $provisionData = DB::transaction(function () use ($service, $order, $invoiceId, $productId, $billingCycle): array {
+            $provisionData = DB::transaction(function () use ($service, $order, $hostDetail, $invoiceId, $productId, $billingCycle): array {
                 $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
                 $provisionData = $this->serviceProvisionData($locked);
+                ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'upgrade_inflight', $order);
+                if ($hostDetail !== []) {
+                    $this->detailService->syncServiceFromRemote($locked, $hostDetail);
+                    $locked->refresh();
+                    $provisionData = $this->serviceProvisionData($locked);
+                }
                 unset($provisionData['upgrade_inflight'], $provisionData['upgrade_error']);
                 $provisionData['last_upgrade_kind'] = self::ORDER_KIND;
                 $provisionData['last_upgrade_order_id'] = (int) $order->id;
@@ -522,6 +527,10 @@ class ServiceUpgradeService
             $this->calibrateTargetStockForUpgrade($order, $exception);
 
             $provisionData = DB::transaction(function () use ($service, $order, $exception): array {
+                $currentOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
+                if (! in_array((int) $currentOrder->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true)) {
+                    throw $exception;
+                }
                 $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
                 $provisionData = $this->serviceProvisionData($locked);
                 $provisionData['upgrade_error'] = $exception instanceof BusinessException ? $exception->getMessage() : '产品升降级失败，请联系管理员处理';
@@ -689,8 +698,12 @@ class ServiceUpgradeService
     private function persistUpgradeInflight(Service $service, Order $order, int $productId, string $billingCycle): void
     {
         DB::transaction(function () use ($service, $order, $productId, $billingCycle): void {
+            ServiceChangeRecovery::lockPaidOrderForSubmission($order);
             $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
             $provisionData = $this->serviceProvisionData($locked);
+            throw_if(! empty($provisionData['upgrade_inflight']) || ! empty($provisionData['traffic_inflight']),
+                new ProvisionRetryNotAllowedException('当前实例已有服务变更待核对'));
+
             $provisionData['upgrade_inflight'] = [
                 'order_id' => (int) $order->id,
                 'target_product_id' => $productId,
@@ -708,6 +721,7 @@ class ServiceUpgradeService
         DB::transaction(function () use ($service, $order, $invoiceId, $productId, $billingCycle): void {
             $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
             $provisionData = $this->serviceProvisionData($locked);
+            ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'upgrade_inflight', $order);
             $existing = is_array($provisionData['upgrade_inflight'] ?? null) ? $provisionData['upgrade_inflight'] : [];
             $provisionData['upgrade_inflight'] = array_merge($existing, [
                 'order_id' => (int) $order->id,

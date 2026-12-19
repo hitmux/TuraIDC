@@ -39,6 +39,56 @@ class VncRelayCommandSecurityTest extends TestCase
         }
     }
 
+    public function test_waiting_for_one_upstream_does_not_prevent_another_session_from_forwarding(): void
+    {
+        [$waiting, $waitingPeer] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+        [$upstream, $upstreamPeer] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+        [$client, $clientPeer] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+        $sockets = [$waiting, $waitingPeer, $upstream, $upstreamPeer, $client, $clientPeer];
+        foreach ($sockets as $socket) {
+            stream_set_blocking($socket, false);
+        }
+
+        try {
+            $command = new VncRelayCommand;
+            $connections = new \ReflectionProperty($command, 'connections');
+            $connections->setValue($command, [
+                1 => ['upstream' => $waiting, 'upstream_handshake' => [
+                    'phase' => 'read', 'response' => '', 'deadline' => microtime(true) + 5,
+                ]],
+                2 => ['client' => $client, 'upstream' => $upstream, 'client_in' => '', 'client_out' => '',
+                    'upstream_in' => '', 'upstream_out' => '', 'handshake_done' => true, 'upstream_alive' => false],
+            ]);
+
+            (new ReflectionMethod($command, 'advanceUpstreamHandshake'))->invoke($command, 1);
+            $read = new ReflectionMethod($command, 'readUpstreamSocket');
+            fwrite($upstreamPeer, "\x89\x00");
+            $read->invoke($command, 2);
+            $this->assertFalse($connections->getValue($command)[2]['upstream_alive']);
+            $frame = "\x82\x03RFB";
+            fwrite($upstreamPeer, $frame);
+            $read->invoke($command, 2);
+            $this->assertTrue($connections->getValue($command)[2]['upstream_alive']);
+            (new ReflectionMethod($command, 'writeSocketBuffer'))->invoke($command, 2, 'client');
+            $this->assertSame($frame, fread($clientPeer, 64));
+            $this->assertSame('read', $connections->getValue($command)[1]['upstream_handshake']['phase']);
+        } finally {
+            foreach ($sockets as $socket) {
+                fclose($socket);
+            }
+        }
+    }
+
+    public function test_frame_parser_rejects_payload_sizes_above_buffer_limit_before_reading_body(): void
+    {
+        $relay = new VncRelayCommand;
+        $method = new ReflectionMethod($relay, 'extractFrame');
+        $buffer = "\x82\x7f".pack('NN', 0, 2 * 1024 * 1024);
+        $this->expectExceptionMessage('无效的 WebSocket 扩展长度');
+
+        $method->invokeArgs($relay, [&$buffer, false]);
+    }
+
     public function test_close_with_reason_flushes_close_frame_before_closing_socket(): void
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);

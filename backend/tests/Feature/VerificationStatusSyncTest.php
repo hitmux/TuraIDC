@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\User;
+use App\Models\VerificationHistory;
 use App\Services\Auth\VerificationService;
 use App\Services\Integrations\Plugins\IntegrationDriverBindingResolver;
 use App\Services\Verification\Contracts\VerificationDriver;
@@ -35,7 +37,11 @@ class VerificationStatusSyncTest extends TestCase
     public function test_network_error_does_not_mark_user_as_failed(): void
     {
         $user = $this->createUser('verification-network');
-        $user->forceFill(['verification_status' => 4, 'verification_message' => '等待认证'])->save();
+        $user->forceFill([
+            'verification_status' => 4,
+            'verification_message' => '等待认证',
+            'verification_certify_id' => 'cert-network',
+        ])->save();
         $service = $this->makeService();
 
         $service->syncUserStatus(
@@ -55,8 +61,11 @@ class VerificationStatusSyncTest extends TestCase
         $user = $this->createUser('verification-poll');
         $service = $this->makeService();
 
-        // 第一次同步：从未认证(0)写入待认证(4)。
-        $service->syncUserStatus($user, ['status' => 4, 'msg' => '认证处理中'], 'cert-poll');
+        $user->forceFill([
+            'verification_status' => 4,
+            'verification_message' => '认证处理中',
+            'verification_certify_id' => 'cert-poll',
+        ])->save();
 
         $updateCount = 0;
         DB::listen(function ($query) use (&$updateCount): void {
@@ -81,8 +90,11 @@ class VerificationStatusSyncTest extends TestCase
         $user = $this->createUser('verification-poll-change');
         $service = $this->makeService();
 
-        // 第一次：待认证。
-        $service->syncUserStatus($user, ['status' => 4, 'msg' => '认证处理中'], 'cert-change');
+        $user->forceFill([
+            'verification_status' => 4,
+            'verification_message' => '认证处理中',
+            'verification_certify_id' => 'cert-change',
+        ])->save();
 
         // 消息变化（如审核通过）仍应写库，跳过逻辑不能吞掉真实状态迁移。
         // 注意：status=1 为驱动层“成功”内部码，syncUserStatus 会落库为业务状态 2。
@@ -96,6 +108,43 @@ class VerificationStatusSyncTest extends TestCase
         $this->assertSame(2, (int) $fresh->verification_status);
         $this->assertSame(1, (int) $fresh->is_verified);
         $this->assertNotNull($fresh->verified_at);
+    }
+
+    public function test_old_session_cannot_overwrite_the_current_session_or_downgrade_success(): void
+    {
+        $user = $this->createUser('verification-stale-session');
+        $user->forceFill(['verification_status' => 4, 'verification_certify_id' => 'cert-current'])->save();
+        $service = $this->makeService();
+
+        $old = $service->syncUserStatus($user, ['status' => 2, 'msg' => '旧会话失败'], 'cert-old');
+        $this->assertSame(4, (int) $old->verification_status);
+        $this->assertSame('cert-current', $old->verification_certify_id);
+
+        $verified = $service->syncUserStatus($user, ['status' => 1, 'msg' => '审核通过'], 'cert-current');
+        $late = $service->syncUserStatus($user, ['status' => 2, 'msg' => '迟到的失败'], 'cert-current');
+
+        $this->assertSame(2, (int) $late->verification_status);
+        $this->assertSame(1, (int) $late->is_verified);
+        $this->assertNotNull($late->verified_at);
+        $this->assertEquals($verified->verified_at, $late->verified_at);
+    }
+
+    public function test_history_write_failure_rolls_back_verification_status(): void
+    {
+        $user = $this->createUser('verification-history-write');
+        $user->forceFill(['verification_status' => 4, 'verification_certify_id' => 'cert-history-write'])->save();
+        VerificationHistory::creating(static function (): void {
+            throw new \RuntimeException('History write failed');
+        });
+
+        try {
+            $this->makeService()->syncUserStatus($user, ['status' => 1], 'cert-history-write');
+            $this->fail('实名历史写入失败时必须回滚状态');
+        } catch (BusinessException $exception) {
+            $this->assertSame(500, $exception->getCode());
+        }
+
+        $this->assertSame(4, (int) $user->fresh()->verification_status);
     }
 
     private function makeService(): VerificationService

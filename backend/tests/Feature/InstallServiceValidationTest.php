@@ -58,6 +58,41 @@ class InstallServiceValidationTest extends TestCase
         $this->assertSame('https://admin.example.com', $normalized['admin_url']);
     }
 
+    public function test_database_host_accepts_a_hostname_and_bracketed_ipv6(): void
+    {
+        $service = app(InstallService::class);
+
+        $this->assertSame('mysql_srv.local', $service->validatePayload($this->basePayload(['db_host' => 'mysql_srv.local']))['db_host']);
+        $this->assertSame('::1', $service->validatePayload($this->basePayload(['db_host' => '[::1]']))['db_host']);
+    }
+
+    public function test_database_host_rejects_pdo_separators_before_using_the_connection(): void
+    {
+        $this->expectException(InstallException::class);
+        $this->expectExceptionMessage('数据库主机须为主机名或 IP 地址');
+
+        app(InstallService::class)->validatePayload($this->basePayload(['db_host' => 'db;invalid']));
+    }
+
+    public function test_installation_preserves_a_valid_raw_app_key_for_an_existing_database(): void
+    {
+        $service = app(InstallService::class);
+        $key = str_repeat('f', 32);
+        config(['app.key' => $key]);
+
+        $this->assertSame($key, (new ReflectionMethod($service, 'resolveAppKey'))->invoke($service, 12));
+    }
+
+    public function test_installation_does_not_generate_a_new_key_for_an_existing_database(): void
+    {
+        $service = app(InstallService::class);
+        config(['app.key' => null]);
+
+        $this->expectException(InstallException::class);
+        $this->expectExceptionMessage('请配置有效的现有 APP_KEY');
+        (new ReflectionMethod($service, 'resolveAppKey'))->invoke($service, 12);
+    }
+
     public function test_same_origin_subpath_deployment_passes_validation(): void
     {
         $service = app(InstallService::class);

@@ -62,7 +62,7 @@ final class OutboundEndpointPolicy
         }
 
         $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
-        if ($port < 1) {
+        if ($port < 1 || $port > 65535) {
             throw new BusinessException('外部接口端口无效', 42200);
         }
 

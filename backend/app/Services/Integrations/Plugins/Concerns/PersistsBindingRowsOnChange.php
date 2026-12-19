@@ -108,10 +108,14 @@ trait PersistsBindingRowsOnChange
     protected function stableEncryptedSecrets(
         ?string $existingCipherText,
         array $secrets,
-        array $existingPlainText = []
+        ?array $existingPlainText = []
     ): ?string {
         $existingCipherText = $existingCipherText === null ? null : trim($existingCipherText);
         $existingCipherText = $existingCipherText === '' ? null : $existingCipherText;
+        if ($existingPlainText === null) {
+            return $existingCipherText;
+        }
+
         $filtered = $this->bindingPresentValues($secrets);
 
         // 语义与 encryptSecrets 一致：没有密钥就清空该列。
@@ -131,7 +135,7 @@ trait PersistsBindingRowsOnChange
      *
      * @return array<string, mixed>
      */
-    protected function decryptBindingSecrets(?string $cipherText): array
+    protected function decryptBindingSecrets(?string $cipherText): ?array
     {
         $cipherText = trim((string) ($cipherText ?? ''));
         if ($cipherText === '') {
@@ -139,12 +143,12 @@ trait PersistsBindingRowsOnChange
         }
 
         try {
-            $decoded = json_decode(Crypt::decryptString($cipherText), true);
+            $decoded = json_decode(Crypt::decryptString($cipherText), true, flags: JSON_THROW_ON_ERROR);
         } catch (\Throwable) {
-            return [];
+            return null;
         }
 
-        return is_array($decoded) ? $decoded : [];
+        return is_array($decoded) ? $decoded : null;
     }
 
     /**

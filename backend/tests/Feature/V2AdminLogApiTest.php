@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Services\System\AdminLogService;
 use App\Services\System\NotificationService;
 use App\Support\AdminPermissions;
+use App\Support\SecretLogData;
 use App\Support\SmsTemplateCatalog;
 use Laravel\Sanctum\Sanctum;
 use Mockery\MockInterface;
@@ -289,7 +290,7 @@ class V2AdminLogApiTest extends TestCase
             ->assertJsonPath('data.summary', []);
     }
 
-    public function test_notification_log_list_summary_and_detail_return_raw_log_payloads(): void
+    public function test_notification_log_list_summary_and_detail_preserve_audit_fields_and_hide_credentials(): void
     {
         $smsLog = MessageLog::query()->create([
             'channel' => 'sms',
@@ -343,11 +344,11 @@ class V2AdminLogApiTest extends TestCase
             ->assertJsonPath('data.list.0.channel', 'sms')
             ->assertJsonPath('data.list.0.phone', '13800138000')
             ->assertJsonPath('data.list.0.driver_key', 'aliyun_sms')
-            ->assertJsonPath('data.list.0.error_excerpt', 'secret=must-not-leak')
+            ->assertJsonPath('data.list.0.error_excerpt', 'secret='.SecretLogData::fingerprint('must-not-leak', 'text-field'))
             ->assertJsonMissingPath('data.list.0.content')
             ->assertJsonMissingPath('data.list.0.params')
             ->assertJsonMissingPath('data.list.0.params_json');
-        $this->assertStringContainsString('验证码 123456', (string) $listResponse->json('data.list.0.message_excerpt'));
+        $this->assertStringContainsString('验证码 [SECRET:', (string) $listResponse->json('data.list.0.message_excerpt'));
 
         $this->assertLessThan(100 * 1024, strlen((string) $listResponse->getContent()));
 
@@ -368,12 +369,12 @@ class V2AdminLogApiTest extends TestCase
             ->assertJsonPath('data.log.channel', 'sms')
             ->assertJsonPath('data.log.fields.phone', '13800138000')
             ->assertJsonPath('data.log.fields.driver_key', 'aliyun_sms')
-            ->assertJsonPath('data.log.fields.error_msg', 'secret=must-not-leak')
-            ->assertJsonPath('data.log.context.params.code', '123456')
-            ->assertJsonPath('data.log.context.params.password', 'must-not-leak')
-            ->assertJsonPath('data.log.context.params.api_key', 'must-not-leak');
+            ->assertJsonPath('data.log.fields.error_msg', 'secret='.SecretLogData::fingerprint('must-not-leak', 'text-field'))
+            ->assertJsonPath('data.log.context.params.code', fn (string $value): bool => str_starts_with($value, '[SECRET:'))
+            ->assertJsonPath('data.log.context.params.password', fn (string $value): bool => str_starts_with($value, '[SECRET:'))
+            ->assertJsonPath('data.log.context.params.api_key', fn (string $value): bool => str_starts_with($value, '[SECRET:'));
 
-        $this->assertStringContainsString('验证码 123456', (string) $detailResponse->json('data.log.message'));
+        $this->assertStringContainsString('验证码 [SECRET:', (string) $detailResponse->json('data.log.message'));
         $this->assertLessThan(100 * 1024, strlen((string) $detailResponse->getContent()));
 
         $emailListResponse = $this->getJson('/api/v2/admin/logs/email?'.http_build_query([
@@ -387,8 +388,8 @@ class V2AdminLogApiTest extends TestCase
             ->assertJsonPath('data.list.0.channel', 'email')
             ->assertJsonPath('data.list.0.to_email', 'raw-log@example.com')
             ->assertJsonPath('data.list.0.driver_key', 'smtp_mail')
-            ->assertJsonPath('data.list.0.error_excerpt', 'secret=email-visible');
-        $this->assertStringContainsString('邮箱验证码 654321', (string) $emailListResponse->json('data.list.0.message_excerpt'));
+            ->assertJsonPath('data.list.0.error_excerpt', 'secret='.SecretLogData::fingerprint('email-visible', 'text-field'));
+        $this->assertStringContainsString('邮箱验证码 [SECRET:', (string) $emailListResponse->json('data.list.0.message_excerpt'));
 
         $this->getJson('/api/v2/admin/logs/email/'.$emailLog->id)
             ->assertOk()
@@ -396,11 +397,11 @@ class V2AdminLogApiTest extends TestCase
             ->assertJsonPath('data.log.channel', 'email')
             ->assertJsonPath('data.log.fields.to_email', 'raw-log@example.com')
             ->assertJsonPath('data.log.fields.driver_key', 'smtp_mail')
-            ->assertJsonPath('data.log.fields.error_msg', 'secret=email-visible')
-            ->assertJsonPath('data.log.message', '邮箱验证码 654321，用于登录确认。')
-            ->assertJsonPath('data.log.context.params.code', '654321')
-            ->assertJsonPath('data.log.context.params.password', 'email-must-be-visible')
-            ->assertJsonPath('data.log.context.params.api_key', 'email-key-visible');
+            ->assertJsonPath('data.log.fields.error_msg', 'secret='.SecretLogData::fingerprint('email-visible', 'text-field'))
+            ->assertJsonPath('data.log.message', fn (string $value): bool => str_starts_with($value, '邮箱验证码 [SECRET:') && ! str_contains($value, '654321'))
+            ->assertJsonPath('data.log.context.params.code', fn (string $value): bool => str_starts_with($value, '[SECRET:'))
+            ->assertJsonPath('data.log.context.params.password', fn (string $value): bool => str_starts_with($value, '[SECRET:'))
+            ->assertJsonPath('data.log.context.params.api_key', fn (string $value): bool => str_starts_with($value, '[SECRET:'));
     }
 
     private function createApiLog(): OperationLog

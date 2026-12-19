@@ -91,7 +91,10 @@ async function mockConsoleApi(page: Page, preloadAll?: boolean, contentHtml?: st
     if (url.pathname.endsWith(`/services/${SERVICE_ID}/console-area/content`)) {
       const module = url.searchParams.get('module') || '';
       return route.fulfill({
-        contentType: 'text/html; charset=utf-8',
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': "default-src 'none'; script-src 'self'; form-action 'none'",
+        },
         body: contentHtml || `<!DOCTYPE html><html><body><p>面板 ${module}</p></body></html>`,
       });
     }
@@ -165,7 +168,36 @@ test('净化后的面板仍可通过本地运行时提交表单动作', async ({
   await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
 
   await sidebarItem(page, '设置').click();
+  await expect(areaFrames(page).first()).toHaveAttribute('sandbox', 'allow-scripts allow-popups allow-forms');
+  const panel = page.frameLocator('iframe.area-frame').first();
+  const postedAction = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === `/api/v2/client/services/${SERVICE_ID}/console-area/actions`,
+    { timeout: 10000 },
+  );
+  await panel.getByRole('button', { name: '提交动作' }).click();
+  expect((await postedAction).postData()).toContain('fixture');
+  await expect(panel.locator('[data-tura-result]')).toHaveText('操作已提交');
+});
+
+test('面板表单保留当前服务动作地址限制', async ({ page }) => {
+  const runtime = readFileSync(
+    new URL('../../../backend/public/media/console-panel/panel-runtime.js', import.meta.url),
+    'utf8',
+  );
+  await page.route('**/media/console-panel/panel-runtime.js', (route) =>
+    route.fulfill({ contentType: 'application/javascript', body: runtime }),
+  );
+  await mockConsoleApi(
+    page,
+    false,
+    '<!doctype html><html><body><form action="../actions" method="post"><button>提交动作</button><output data-tura-result></output></form><script src="/media/console-panel/panel-runtime.js"></script></body></html>',
+  );
+  await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+  await sidebarItem(page, '设置').click();
   const panel = page.frameLocator('iframe.area-frame').first();
   await panel.getByRole('button', { name: '提交动作' }).click();
-  await expect(panel.locator('[data-tura-result]')).toHaveText('操作已提交');
+  await expect(panel.locator('[data-tura-result]')).toHaveText('操作地址无效');
 });

@@ -162,6 +162,11 @@ final class ZjmfSyncSignature
     /** @param array<string, mixed> $params */
     private static function verifyFullPayload(array $params, string $token, string $version): bool
     {
+        foreach (['signature', 'signature_version', 'timestamp', 'nonce', 'event_id'] as $field) {
+            if (isset($params[$field]) && ! is_scalar($params[$field])) {
+                return false;
+            }
+        }
         $token = trim($token);
         $signature = strtoupper(trim((string) ($params['signature'] ?? '')));
         if ($token === '' || $signature === '' || trim((string) ($params['signature_version'] ?? '')) !== $version) {
@@ -196,13 +201,15 @@ final class ZjmfSyncSignature
      */
     public static function isV2(array $params): bool
     {
-        return trim((string) ($params['signature_version'] ?? '')) === self::VERSION_V2;
+        return is_scalar($params['signature_version'] ?? null)
+            && trim((string) $params['signature_version']) === self::VERSION_V2;
     }
 
     /** @param array<string, mixed> $params */
     public static function isLegacyFull(array $params): bool
     {
-        return trim((string) ($params['signature_version'] ?? '')) === self::VERSION_LEGACY_FULL;
+        return is_scalar($params['signature_version'] ?? null)
+            && trim((string) $params['signature_version']) === self::VERSION_LEGACY_FULL;
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Jobs\SendLoginVerificationCodeJob;
 use App\Models\ApiKey;
 use App\Models\SecurityEmailBlock;
@@ -17,8 +18,11 @@ use App\Services\Security\IpBlockService;
 use App\Services\System\NotificationService;
 use App\Services\System\SettingService;
 use App\Services\System\SmsService;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Routing\Middleware\ThrottleRequests;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -115,6 +119,45 @@ final class SecurityEmailPolicyTest extends TestCase
             'password' => 'StrongPass@123',
             'code' => '123456',
         ])->assertStatus(422)->assertJsonPath('code', 42200);
+    }
+
+    public function test_dynamic_blocks_are_loaded_from_database_when_cache_reads_fail(): void
+    {
+        SecurityEmailBlock::query()->create([
+            'match_type' => SecurityEmailBlock::TYPE_DOMAIN,
+            'pattern' => 'blocked.example.test',
+            'pattern_hash' => SecurityEmailBlock::buildHash(SecurityEmailBlock::TYPE_DOMAIN, 'blocked.example.test'),
+            'status' => 1,
+            'source' => SecurityEmailBlock::SOURCE_MANUAL,
+            'reason' => '测试规则',
+        ]);
+        Cache::shouldReceive('store')->with('redis_volatile')->andThrow(new \RuntimeException('缓存暂时不可用'));
+
+        $this->assertTrue(app(EmailPolicyService::class)->isBanned('client@blocked.example.test'));
+        $this->assertFalse(app(EmailPolicyService::class)->isBanned('client@allowed.example.test'));
+    }
+
+    public function test_unavailable_database_does_not_disable_email_policy(): void
+    {
+        Setting::setValue(SettingService::SECURITY_ACCESS_GROUP, 'email_domain_whitelist_enabled', '1');
+        Cache::shouldReceive('get')->andThrow(new \RuntimeException('缓存暂时不可用'));
+        Cache::shouldReceive('store')->with('redis_volatile')->andThrow(new \RuntimeException('缓存暂时不可用'));
+        $connection = DB::connection();
+        $connection->beforeExecuting(function (string $query, array $bindings) use ($connection): void {
+            if (str_contains($query, 'from `settings`') || str_contains($query, 'from `security_email_blocks`')) {
+                throw new QueryException($connection->getName(), $query, $bindings, new \RuntimeException('暂时无法查询'));
+            }
+        });
+
+        $policy = app(EmailPolicyService::class);
+        foreach ([$policy->whitelistConfig(...), fn () => $policy->isBanned('client@fixture.test')] as $check) {
+            try {
+                $check();
+                $this->fail('无法读取准入规则时必须拒绝继续');
+            } catch (BusinessException $exception) {
+                $this->assertSame(503, $exception->render()->getStatusCode());
+            }
+        }
     }
 
     public function test_static_opcache_feed_blocks_all_canonical_variants_across_auth_endpoints(): void

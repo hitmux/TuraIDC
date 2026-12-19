@@ -41,14 +41,17 @@ class TicketAutomationService
         // 只关闭"员工已回复"且超时无客户跟进的工单
         // STATUS_STAFF_REPLY = 2，等待客户确认
         $count = 0;
+        $cutoff = now()->subHours($hours);
 
         Ticket::query()
             ->where('status', TicketService::STATUS_STAFF_REPLY)
-            ->where('updated_at', '<=', now()->subHours($hours))
+            ->where('updated_at', '<=', $cutoff)
             ->orderBy('id')
-            ->chunkById(200, function ($tickets) use ($hours, &$count): void {
+            ->chunkById(200, function ($tickets) use ($hours, $cutoff, &$count): void {
                 foreach ($tickets as $ticket) {
-                    $this->ticketService->autoClose($ticket);
+                    if (! $this->ticketService->autoClose($ticket, $cutoff)) {
+                        continue;
+                    }
 
                     Log::info('[定时任务] 工单自动关闭', [
                         'ticket_id' => $ticket->id,

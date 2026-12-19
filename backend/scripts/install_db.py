@@ -596,8 +596,8 @@ def main() -> int:
             fail(f"当前脚本仅支持 mysql，实际为：{db_connection}")
         if not db_database:
             fail(".env 中缺少 DB_DATABASE，且未传入 --target-db")
-        if any(ch in db_database for ch in ("\r", "\n", "\x00")):
-            fail("目标数据库名包含非法控制字符")
+        if re.fullmatch(r"[A-Za-z0-9_]{1,64}", db_database) is None:
+            fail("目标数据库名须为 1-64 位字母、数字或下划线")
         if not db_username:
             fail(".env 中缺少 DB_USERNAME")
 
@@ -706,6 +706,8 @@ def main() -> int:
             ) or "0"
 
         if not app_key_value:
+            if int(existing_table_count) > 0:
+                fail("目标数据库已有表，请配置原 APP_KEY 后再安装")
             log("未检测到 APP_KEY，开始生成 Laravel 应用密钥")
             run_command(
                 ["php", "artisan", "key:generate", "--ansi"],

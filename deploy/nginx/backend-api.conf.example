@@ -6,6 +6,11 @@
 # deploy/security/nginx-turaidc-edge.conf.example 并确保应用端口仅监听本机回环。
 # ============================================================================
 
+map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_backend_api_fallback_xfo {
+    default "";
+    "|" "SAMEORIGIN";
+}
+
 server {
     listen 80;
     server_name api.example.com;
@@ -36,7 +41,7 @@ server {
     if ($http_proxy != "") { return 400; }
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options "nosniff" always;
-    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
 

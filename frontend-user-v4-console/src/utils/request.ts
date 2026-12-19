@@ -84,7 +84,8 @@ function showError(msg: string) {
 }
 
 function redirectLogin() {
-  if (redirectingToLogin) {
+  const { path, fullPath } = router.currentRoute.value;
+  if (redirectingToLogin || path === '/client/login') {
     return;
   }
 
@@ -93,7 +94,7 @@ function redirectLogin() {
   if (typeof window !== 'undefined') {
     window.localStorage.removeItem('client_user');
   }
-  router.push('/client/login').finally(() => {
+  void router.replace({ path: '/client/login', query: { redirect: fullPath } }).finally(() => {
     redirectingToLogin = false;
   });
 }

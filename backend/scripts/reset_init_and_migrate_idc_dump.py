@@ -34,9 +34,20 @@ class WorkflowError(RuntimeError):
 
 class TeeLogger:
     def __init__(self, log_file: Path) -> None:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.log_file = log_file
-        self.handle = log_file.open("w", encoding="utf-8", newline="")
+        self.handle = open(log_file, "w", encoding="utf-8", newline="", opener=self.open_private)
+
+    @staticmethod
+    def open_private(path: str, flags: int) -> int:
+        descriptor = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o600)
+        except OSError:
+            os.close(descriptor)
+            raise
+        return descriptor
 
     def close(self) -> None:
         self.handle.close()
@@ -96,12 +107,15 @@ def timestamp() -> str:
 
 def resolve_log_file(raw_path: str) -> Path:
     if raw_path:
-        return Path(raw_path).expanduser().resolve()
+        path = Path(raw_path).expanduser()
+        return path.parent.resolve() / path.name
 
     if DEFAULT_LOG_DIR.parent.exists():
         return DEFAULT_LOG_DIR / f"idc-local-migration-{timestamp()}.log"
 
-    return Path(tempfile.gettempdir()) / "turaidc-migration-records" / f"idc-local-migration-{timestamp()}.log"
+    handle, filename = tempfile.mkstemp(prefix=f"idc-local-migration-{timestamp()}-", suffix=".log")
+    os.close(handle)
+    return Path(filename)
 
 
 def ensure_file(path: Path, message: str) -> None:
@@ -183,8 +197,12 @@ def main() -> int:
     args = parse_args()
     dump_path = Path(args.dump).expanduser().resolve()
     env_file = Path(args.env).expanduser().resolve()
-    log_file = resolve_log_file(args.log_file)
-    logger = TeeLogger(log_file)
+    try:
+        log_file = resolve_log_file(args.log_file)
+        logger = TeeLogger(log_file)
+    except OSError as exc:
+        print(f"无法打开迁移记录文件：{exc}", file=sys.stderr)
+        return 1
 
     try:
         ensure_file(dump_path, f"未找到 dump 文件：{dump_path}")

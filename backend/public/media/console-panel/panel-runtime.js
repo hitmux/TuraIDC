@@ -23,7 +23,9 @@
 
   var eventName = 'tura:open-url';
   var nativeOpen = window.open.bind(window);
-  var sequence = 0;
+  var parentOrigin = '';
+  try { parentOrigin = new URLSearchParams(window.location.hash.slice(1)).get('parent') || ''; } catch (error) {}
+  try { if (window.parent === window || new URL(parentOrigin).origin !== parentOrigin) parentOrigin = ''; } catch (error) { parentOrigin = ''; }
 
   function isHttpUrl(value) {
     try {
@@ -43,34 +45,15 @@
       return nativeOpen(url, target, features);
     }
 
-    try {
-      if (window.parent && window.parent !== window) {
-        sequence += 1;
-        var id = 'tura-open-' + sequence;
-        var acknowledged = false;
-        var timer = window.setTimeout(function () {
-          if (!acknowledged) {
-            nativeOpen(href, '_blank', 'noopener,noreferrer');
-          }
-        }, 1200);
-
-        window.addEventListener('message', function handler(message) {
-          if (acknowledged || !message.data || message.data.type !== eventName + ':ack' || message.data.id !== id) {
-            return;
-          }
-          acknowledged = true;
-          window.clearTimeout(timer);
-          window.removeEventListener('message', handler);
-        });
-
-        window.parent.postMessage({ type: eventName, id: id, url: href }, '*');
-        return null;
-      }
-    } catch (error) {
-      // 父页面未监听时由下方原生行为兜底。
+    var absoluteUrl = new URL(href, window.location.href).href;
+    if (window.parent === window) {
+      return nativeOpen(absoluteUrl, '_blank', 'noopener,noreferrer');
     }
 
-    return nativeOpen(url, target, features);
+    if (parentOrigin) {
+      window.parent.postMessage({ type: eventName, url: absoluteUrl }, parentOrigin);
+    }
+    return null;
   };
 
   if (window.__turaPanelActionRuntime) {
@@ -85,20 +68,24 @@
     target.classList.toggle('error', Boolean(isError));
   }
 
-  // 上游脚本被移除后，保留 HTML 表单的业务交互：动作只提交到服务端已改写的
-  // 相对 actions 地址，浏览器自动携带路径限定 Cookie，页面本身不会执行供应商 JS。
+  function applyActionResult(form, result) {
+    var payload = result.payload || {};
+    var message = payload.msg || payload.message || (result.ok ? '操作已提交' : '操作失败，请稍后重试');
+    renderActionResult(form, String(message), !result.ok || Number(payload.status) >= 400);
+    window.dispatchEvent(new CustomEvent('tura:panel-action-result', { detail: payload }));
+  }
+
+  // 票据 Cookie 不因 sandbox 的 opaque origin 泄露给面板 DOM。
+  // 表单字段经 MessageChannel 交给父页，父页只向当前服务的 actions 端点提交。
   document.addEventListener('submit', function (event) {
     var form = event.target;
     if (!form || String(form.tagName).toLowerCase() !== 'form') return;
-    var method = String(form.getAttribute('method') || 'get').toLowerCase();
-    if (method === 'get') return;
-
     event.preventDefault();
-    var action = form.getAttribute('action') || 'actions';
-    var url;
+    var destination = new URL('actions', window.location.href);
     try {
-      url = new URL(action, window.location.href);
-      if (url.origin !== window.location.origin || !/^https?:$/.test(url.protocol)) {
+      var method = String(form.getAttribute('method') || 'get').toLowerCase();
+      var action = new URL(form.getAttribute('action') || 'actions', window.location.href);
+      if (method !== 'post' || action.href !== destination.href) {
         renderActionResult(form, '操作地址无效', true);
         return;
       }
@@ -107,21 +94,41 @@
       return;
     }
 
-    fetch(url.href, {
-      method: method.toUpperCase(),
-      body: new FormData(form),
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-    }).then(function (response) {
-      return response.text().then(function (body) {
-        var payload;
-        try { payload = JSON.parse(body); } catch (error) { payload = {}; }
-        var message = payload.msg || payload.message || (response.ok ? '操作已提交' : '操作失败，请稍后重试');
-        renderActionResult(form, String(message), !response.ok || Number(payload.status) >= 400);
-        window.dispatchEvent(new CustomEvent('tura:panel-action-result', { detail: payload }));
+    var formData = new FormData(form);
+    if (window.parent === window) {
+      fetch(destination, {
+        method: 'POST',
+        body: formData,
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        redirect: 'error',
+      }).then(function (response) {
+        return response.json().then(function (payload) {
+          applyActionResult(form, { ok: response.ok, payload: payload });
+        });
+      }).catch(function () {
+        applyActionResult(form, { ok: false });
       });
-    }).catch(function () {
+      return;
+    }
+
+    if (!parentOrigin || typeof MessageChannel !== 'function') {
+      renderActionResult(form, '面板动作通道不可用，请刷新页面重试', true);
+      return;
+    }
+
+    var channel = new MessageChannel();
+    var timer = window.setTimeout(function () {
+      channel.port1.close();
       renderActionResult(form, '操作失败，请稍后重试', true);
-    });
+    }, 15000);
+    channel.port1.onmessage = function (message) {
+      window.clearTimeout(timer);
+      channel.port1.close();
+      applyActionResult(form, message.data || {});
+    };
+
+    var fields = Array.from(formData.entries());
+    window.parent.postMessage({ type: 'tura:panel-action', fields: fields }, parentOrigin, [channel.port2]);
   });
 })();

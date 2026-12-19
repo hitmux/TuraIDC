@@ -9,6 +9,7 @@ use App\Models\AdminUser;
 use App\Models\IntegrationPlugin;
 use App\Models\IntegrationPluginConfig;
 use App\Support\DatabaseSchema;
+use App\Support\SubmittedSecret;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -32,7 +33,7 @@ class PluginConfigRepository
 
         return array_merge(
             is_array($config->config_json) ? $config->config_json : [],
-            $this->decodeSecrets((string) ($config->secret_json ?? ''))
+            $this->decodeSecrets((string) ($config->secret_json ?? '')) ?? []
         );
     }
 
@@ -155,24 +156,49 @@ class PluginConfigRepository
      */
     public function save(IntegrationPlugin $plugin, PluginManifest $manifest, array $input, ?AdminUser $admin = null): array
     {
-        $previousResolvedConfig = $this->resolvedConfig($plugin);
-        [$nonSecretPayload, $secretPayload] = $this->partitionConfigPayload($manifest, $input, $plugin);
-        $hasSecretValues = array_map(fn (mixed $value): bool => ! $this->isBlankConfigValue($value), $secretPayload);
-        $this->assertRequiredFields($manifest, array_merge($nonSecretPayload, $secretPayload));
+        [$previousResolvedConfig, $resolvedConfig] = DB::transaction(function () use ($plugin, $manifest, $input, $admin): array {
+            // 同一插件的部分保存与密钥轮换需要读取同一份配置并串行更新。
+            $lockedPlugin = IntegrationPlugin::query()->lockForUpdate()->findOrFail($plugin->getKey());
+            $config = $lockedPlugin->config()->first();
+            $storedConfig = (array) ($config?->config_json ?? []);
+            $storedSecrets = $this->decodeSecrets((string) ($config?->secret_json ?? ''));
+            $hasSecrets = (array) ($config?->has_secret_json ?? []);
+            $existing = array_merge($storedConfig, $storedSecrets ?? []);
+            [$nonSecretPayload, $secretPayload] = $this->partitionConfigPayload($manifest, $input, $existing);
 
-        DB::transaction(function () use ($plugin, $nonSecretPayload, $secretPayload, $hasSecretValues, $admin): void {
-            $plugin->config()->updateOrCreate(
-                ['plugin_id' => (int) $plugin->id],
+            if ($storedSecrets === null) {
+                foreach ($secretPayload as $value) {
+                    if (! $this->isBlankConfigValue($value)) {
+                        throw new BusinessException('现有密钥暂无法解密，请恢复原密钥后再修改凭据', 42200);
+                    }
+                }
+            } else {
+                $hasSecrets = array_map(fn (mixed $value): bool => ! $this->isBlankConfigValue($value), $secretPayload);
+            }
+
+            $resolved = array_merge($nonSecretPayload, $secretPayload);
+            $requiredValues = $resolved;
+            if ($storedSecrets === null) {
+                foreach (array_filter($hasSecrets) as $key => $configured) {
+                    $requiredValues[$key] = $configured;
+                }
+            }
+            $this->assertRequiredFields($manifest, $requiredValues);
+
+            $lockedPlugin->config()->updateOrCreate(
+                ['plugin_id' => (int) $lockedPlugin->id],
                 [
                     'config_json' => $nonSecretPayload,
-                    'secret_json' => $this->encodeSecrets($secretPayload),
-                    'has_secret_json' => $hasSecretValues,
+                    'secret_json' => $storedSecrets === null ? $config?->secret_json : $this->encodeSecrets($secretPayload),
+                    'has_secret_json' => $hasSecrets,
                     'updated_by' => $admin?->id,
                 ]
             );
+
+            return [$existing, $resolved];
         });
 
-        $this->clearConfigSavedRuntimeCaches($manifest, $previousResolvedConfig, array_merge($nonSecretPayload, $secretPayload));
+        $this->clearConfigSavedRuntimeCaches($manifest, $previousResolvedConfig, $resolvedConfig);
 
         return $this->displayConfig($plugin->fresh('config') ?? $plugin);
     }
@@ -186,9 +212,8 @@ class PluginConfigRepository
      * @param  array<string, mixed>  $input
      * @return array{0: array<string, mixed>, 1: array<string, mixed>}
      */
-    private function partitionConfigPayload(PluginManifest $manifest, array $input, IntegrationPlugin $plugin): array
+    private function partitionConfigPayload(PluginManifest $manifest, array $input, array $existing): array
     {
-        $existing = $this->resolvedConfig($plugin);
         $nonSecretPayload = [];
         $secretPayload = [];
 
@@ -215,6 +240,7 @@ class PluginConfigRepository
 
                     continue;
                 }
+                SubmittedSecret::rejectMask($submittedValue);
 
                 if (! $hasSubmittedValue || $submittedValue === '' || $submittedValue === null) {
                     $secretPayload[$schemaKey] = $existing[$schemaKey] ?? null;
@@ -400,18 +426,25 @@ class PluginConfigRepository
                 continue;
             }
 
-            $existingIndex = array_key_exists('__index', $submitted)
-                ? (int) $submitted['__index']
-                : (int) $position;
-            $existing = is_array($existingAccounts[$existingIndex] ?? null) ? $existingAccounts[$existingIndex] : [];
-            $password = trim((string) ($submitted['password'] ?? '')) !== ''
-                ? (string) $submitted['password']
-                : (string) ($existing['password'] ?? '');
-
-            $accounts[] = [
+            $account = [
                 'host' => trim((string) ($submitted['host'] ?? '')),
                 'port' => (int) (($submitted['port'] ?? 0) ?: 0),
                 'username' => trim((string) ($submitted['username'] ?? '')),
+            ];
+            $existingIndex = array_key_exists('__index', $submitted) ? $submitted['__index'] : $position;
+            $existing = is_numeric($existingIndex) && is_array($existingAccounts[(int) $existingIndex] ?? null)
+                ? $existingAccounts[(int) $existingIndex]
+                : [];
+            $submittedPassword = (string) ($submitted['password'] ?? '');
+            SubmittedSecret::rejectMask($submittedPassword);
+            $password = (! empty($submitted['password_edited']) || trim((string) ($existing['password'] ?? '')) === '')
+                ? $submittedPassword
+                : '';
+            if (trim($password) === '') {
+                $password = (string) ($existing['password'] ?? '');
+            }
+
+            $accounts[] = $account + [
                 'password' => $password,
                 'from_name' => trim((string) ($submitted['from_name'] ?? '')),
                 'encryption' => trim((string) ($submitted['encryption'] ?? '')),
@@ -427,17 +460,17 @@ class PluginConfigRepository
      */
     private function encodeSecrets(array $secrets): ?string
     {
-        if ($secrets === []) {
-            return null;
-        }
+        $secrets = array_filter($secrets, fn (mixed $value): bool => ! $this->isBlankConfigValue($value));
 
-        return Crypt::encryptString((string) json_encode($secrets, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        return $secrets === [] ? null : Crypt::encryptString(
+            json_encode($secrets, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
+        );
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function decodeSecrets(string $payload): array
+    private function decodeSecrets(string $payload): ?array
     {
         if (trim($payload) === '') {
             return [];
@@ -446,9 +479,9 @@ class PluginConfigRepository
         try {
             $decoded = json_decode(Crypt::decryptString($payload), true, 512, JSON_THROW_ON_ERROR);
         } catch (\Throwable) {
-            return [];
+            return null;
         }
 
-        return is_array($decoded) ? $decoded : [];
+        return is_array($decoded) ? $decoded : null;
     }
 }

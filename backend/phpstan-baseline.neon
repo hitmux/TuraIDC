@@ -4243,12 +4243,6 @@ parameters:
 			path: app/Services/Finance/PaymentService.php
 
 		-
-			message: '#^Strict comparison using \!\=\= between 1\|6 and 5 will always evaluate to true\.$#'
-			identifier: notIdentical.alwaysTrue
-			count: 1
-			path: app/Services/Finance/PaymentService.php
-
-		-
 			message: '#^Ternary operator condition is always false\.$#'
 			identifier: ternary.alwaysFalse
 			count: 2

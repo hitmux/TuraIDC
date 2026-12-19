@@ -290,7 +290,7 @@ trait InstallsAutoRefundAddon
             'type' => 'new',
             'amount' => $amount,
             'paid_amount' => $amount,
-            'billing_cycle' => 'monthly',
+            'billing_cycle' => (string) ($options['billing_cycle'] ?? 'monthly'),
             'quantity' => 1,
             'status' => OrderStatus::PAID,
             'paid_at' => now()->subDays($createdDaysAgo),
@@ -334,7 +334,7 @@ trait InstallsAutoRefundAddon
             'invoice_id' => (int) $invoice->id,
             'name' => '香港-CN2-'.$suffix,
             'domain' => 'hk'.strtolower($suffix).'.example.com',
-            'billing_cycle' => 'monthly',
+            'billing_cycle' => (string) ($options['billing_cycle'] ?? 'monthly'),
             'amount' => $amount,
             'status' => (int) ($options['service_status'] ?? ServiceStatus::ACTIVE),
             'provision_data' => [

@@ -9,6 +9,7 @@ use App\Support\PublicIpPolicy;
 use App\Support\PublicUrl;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
+use Symfony\Component\Process\Process;
 use Throwable;
 
 class VncRelayCommand extends Command
@@ -92,14 +93,20 @@ class VncRelayCommand extends Command
         $this->line(sprintf('前端代理路径：%s', (string) config('idc.vnc_relay.path', '/ws/vnc')));
 
         while ($this->running) {
+            $this->collectPreparedUpstreams();
             $this->reapStaleConnections();
 
             $read = [$this->server];
             $write = [];
             $except = [];
             $socketMap = [];
+            $pollSeconds = 1;
 
             foreach ($this->connections as $id => $connection) {
+                if (isset($connection['upstream_deadline'])) {
+                    $pollSeconds = 0;
+                }
+
                 if (is_resource($connection['client'] ?? null)) {
                     $client = $connection['client'];
                     $read[] = $client;
@@ -112,16 +119,20 @@ class VncRelayCommand extends Command
 
                 if (is_resource($connection['upstream'] ?? null)) {
                     $upstream = $connection['upstream'];
-                    $read[] = $upstream;
+                    $phase = $connection['upstream_handshake']['phase'] ?? null;
+                    if (! ($connection['close_after_flush'] ?? false) && $phase !== 'connect' && $phase !== 'send') {
+                        $read[] = $upstream;
+                    }
                     $socketMap[(int) $upstream] = [$id, 'upstream'];
 
-                    if (($connection['upstream_out'] ?? '') !== '') {
+                    if (($connection['upstream_out'] ?? '') !== '' || in_array($phase, ['connect', 'send'], true)
+                        || ($phase === 'tls' && ($connection['upstream_handshake']['tls_retry_at'] ?? 0) <= microtime(true))) {
                         $write[] = $upstream;
                     }
                 }
             }
 
-            $ready = @stream_select($read, $write, $except, 1);
+            $ready = @stream_select($read, $write, $except, $pollSeconds, $pollSeconds === 0 ? 50000 : 0);
             if ($ready === false) {
                 usleep(100000);
 
@@ -150,7 +161,11 @@ class VncRelayCommand extends Command
                     if ($side === 'client') {
                         $this->readClientSocket($connectionId, $consoleService);
                     } else {
-                        $this->readUpstreamSocket($connectionId);
+                        if (isset($this->connections[$connectionId]['upstream_handshake'])) {
+                            $this->advanceUpstreamHandshake($connectionId);
+                        } else {
+                            $this->readUpstreamSocket($connectionId);
+                        }
                     }
                 } catch (Throwable $e) {
                     $this->closeConnection($connectionId);
@@ -170,7 +185,11 @@ class VncRelayCommand extends Command
                 }
 
                 try {
-                    $this->writeSocketBuffer($connectionId, $side);
+                    if ($side === 'upstream' && isset($this->connections[$connectionId]['upstream_handshake'])) {
+                        $this->advanceUpstreamHandshake($connectionId);
+                    } else {
+                        $this->writeSocketBuffer($connectionId, $side);
+                    }
                 } catch (Throwable $e) {
                     $this->closeConnection($connectionId);
                 }
@@ -227,7 +246,7 @@ class VncRelayCommand extends Command
         $now = time();
 
         foreach ($this->connections as $id => $connection) {
-            if (! is_resource($connection['client'] ?? null)) {
+            if (! is_resource($connection['client'] ?? null) && ! ($connection['close_after_flush'] ?? false)) {
                 $this->closeConnection($id);
 
                 continue;
@@ -235,7 +254,8 @@ class VncRelayCommand extends Command
 
             // 任一侧转发缓冲超限：视为异常/滥用连接，关闭。
             foreach (['client_in', 'client_out', 'upstream_in', 'upstream_out'] as $bufferKey) {
-                if (strlen((string) ($connection[$bufferKey] ?? '')) > self::MAX_BUFFER_BYTES) {
+                $closeReserve = ($connection['close_after_flush'] ?? false) && str_ends_with($bufferKey, '_out') ? 131 : 0;
+                if (strlen((string) ($connection[$bufferKey] ?? '')) > self::MAX_BUFFER_BYTES + $closeReserve) {
                     $this->closeConnection($id);
 
                     continue 2;
@@ -247,14 +267,27 @@ class VncRelayCommand extends Command
 
             // 等待 close 帧写完后再收尾，设置 5s 兜底防止对端不可写时永久挂起。
             if (($connection['close_after_flush'] ?? false)
-                && (($connection['client_out'] ?? '') === '' || ($now - (int) ($connection['close_initiated_at'] ?? $now)) > 5)) {
+                && ((($connection['client_out'] ?? '') === '' && ($connection['upstream_out'] ?? '') === '')
+                    || ($now - (int) ($connection['close_initiated_at'] ?? $now)) > 5)) {
                 $this->closeConnection($id);
 
                 continue;
             }
 
-            // 握手超时：客户端连接后未在时限内完成 WebSocket 握手。
-            if (! ($connection['handshake_done'] ?? false) && ($now - $createdAt) > self::HANDSHAKE_TIMEOUT_SECONDS) {
+            if (isset($connection['upstream_preparation']) && microtime(true) >= $connection['upstream_deadline']) {
+                $this->failUpstreamHandshake($id, allowRefresh: false);
+
+                continue;
+            }
+
+            if (isset($connection['upstream_handshake']) && microtime(true) >= $connection['upstream_handshake']['deadline']) {
+                $this->failUpstreamHandshake($id);
+
+                continue;
+            }
+
+            if (! isset($connection['upstream_deadline']) && ! ($connection['handshake_done'] ?? false)
+                && ($now - $createdAt) > self::HANDSHAKE_TIMEOUT_SECONDS) {
                 $this->closeConnection($id);
 
                 continue;
@@ -336,7 +369,7 @@ class VncRelayCommand extends Command
 
         $chunk = @fread($connection['client'], 8192);
         if (($chunk === false || $chunk === '') && feof($connection['client'])) {
-            $this->closeConnection($connectionId);
+            $this->closeSocketSide($connectionId, 'client');
 
             return;
         }
@@ -354,7 +387,9 @@ class VncRelayCommand extends Command
         $this->connections[$connectionId] = $connection;
 
         if (! ($connection['handshake_done'] ?? false)) {
-            $this->tryHandshake($connectionId, $consoleService);
+            if (! isset($connection['upstream_deadline'])) {
+                $this->tryHandshake($connectionId, $consoleService);
+            }
 
             return;
         }
@@ -368,6 +403,10 @@ class VncRelayCommand extends Command
         if (! is_array($connection) || ! is_resource($connection['upstream'] ?? null)) {
             $this->closeConnection($connectionId);
 
+            return;
+        }
+
+        if ($connection['close_after_flush'] ?? false) {
             return;
         }
 
@@ -391,7 +430,6 @@ class VncRelayCommand extends Command
 
         $connection['upstream_in'] .= $chunk;
         $connection['last_activity_at'] = time();
-        $connection['upstream_alive'] = true;
         $this->connections[$connectionId] = $connection;
 
         $this->forwardUpstreamFrames($connectionId);
@@ -413,7 +451,7 @@ class VncRelayCommand extends Command
 
         $written = @fwrite($connection[$socketKey], $connection[$bufferKey]);
         if ($written === false) {
-            $this->closeConnection($connectionId);
+            $this->closeSocketSide($connectionId, $side);
 
             return;
         }
@@ -423,7 +461,7 @@ class VncRelayCommand extends Command
             $this->connections[$connectionId] = $connection;
         }
 
-        if ($side === 'client' && ($connection['close_after_flush'] ?? false) && $connection[$bufferKey] === '') {
+        if (($connection['close_after_flush'] ?? false) && $connection['client_out'] === '' && $connection['upstream_out'] === '') {
             $this->closeConnection($connectionId);
         }
     }
@@ -476,7 +514,13 @@ class VncRelayCommand extends Command
                 return;
             }
 
-            [$upstream, $upstreamExtra] = $this->connectUpstreamWithRetry($consoleService, $params);
+            $connection['client_in'] = $extra;
+            $connection['token'] = $token;
+            $connection['upstream_params'] = $params;
+            $connection['client_key'] = $wsKey;
+            $connection['upstream_deadline'] = microtime(true) + $this->upstreamTimeout();
+            $this->connections[$connectionId] = $connection;
+            $this->prepareUpstream($connectionId);
         } catch (Throwable $e) {
             Log::warning('[VNC Relay] 上游连接失败', [
                 'token' => $this->maskToken($token),
@@ -496,24 +540,208 @@ class VncRelayCommand extends Command
             return;
         }
 
-        $connection['client_in'] = $extra;
-        $connection['upstream'] = $upstream;
-        $connection['upstream_in'] = $upstreamExtra;
-        $connection['handshake_done'] = true;
-        $connection['token'] = $token;
-        $connection['upstream_connected_at'] = time();
-        // 握手阶段就可能带回首帧数据，此时算作上游已存活，避免首包超时误杀。
-        $connection['upstream_alive'] = $upstreamExtra !== '';
-        $connection['client_out'] .= $this->buildClientHandshakeResponse($wsKey);
+    }
+
+    private function prepareUpstream(int $connectionId, bool $refresh = false): void
+    {
+        $connection = $this->connections[$connectionId];
+        $params = $connection['upstream_params'];
+        $host = trim((string) ($params['host'] ?? ''));
+        if (! $refresh && filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            $this->beginUpstreamHandshake($connectionId, [$host]);
+
+            return;
+        }
+
+        // 系统 DNS 和供应商取链均可能阻塞；子进程只通过标准输入取得连接参数。
+        $script = <<<'PHP'
+            $input = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+            $params = $input['params'];
+            if ($input['refresh']) {
+                require 'vendor/autoload.php';
+                $app = require 'bootstrap/app.php';
+                $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+                $params = $app->make(App\Services\ClientServiceConsole\ClientServiceConsoleService::class)
+                    ->refreshUpstreamVncParams($params);
+            }
+            $host = trim((string) ($params['host'] ?? ''));
+            $addresses = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : [
+                ...(@gethostbynamel($host) ?: []),
+                ...array_column(@dns_get_record($host, DNS_AAAA) ?: [], 'ipv6'),
+            ];
+            fwrite(STDOUT, json_encode(['params' => $params, 'addresses' => $addresses], JSON_THROW_ON_ERROR));
+            PHP;
+        $process = new Process([PHP_BINARY, '-r', $script], base_path(), null,
+            json_encode(['params' => $params, 'refresh' => $refresh], JSON_THROW_ON_ERROR));
+        $process->start();
+        $this->connections[$connectionId]['upstream_preparation'] = $process;
+    }
+
+    private function collectPreparedUpstreams(): void
+    {
+        foreach ($this->connections as $id => $connection) {
+            $process = $connection['upstream_preparation'] ?? null;
+            if (! $process instanceof Process || $process->isRunning()) {
+                continue;
+            }
+
+            unset($this->connections[$id]['upstream_preparation']);
+            try {
+                $result = $process->isSuccessful() ? json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR) : null;
+                if (! is_array($result) || ! is_array($result['params'] ?? null) || ! is_array($result['addresses'] ?? null)) {
+                    throw new \RuntimeException('无法获取上游 VNC 地址');
+                }
+                if (($connection['upstream_refreshed'] ?? false)
+                    && $result['params'] === $connection['upstream_params']) {
+                    throw new \RuntimeException('上游 VNC 地址未刷新');
+                }
+
+                $this->connections[$id]['upstream_params'] = $result['params'];
+                $this->beginUpstreamHandshake($id, $result['addresses']);
+            } catch (Throwable) {
+                $this->failUpstreamHandshake($id);
+            }
+        }
+    }
+
+    private function beginUpstreamHandshake(int $connectionId, array $addresses): void
+    {
+        $connection = $this->connections[$connectionId];
+        [$socket, $state] = $this->connectUpstream($connection['upstream_params'], $addresses);
+        $state['deadline'] = $connection['upstream_deadline'];
+        $state['client_key'] = $connection['client_key'];
+        $this->connections[$connectionId]['upstream'] = $socket;
+        $this->connections[$connectionId]['upstream_handshake'] = $state;
+    }
+
+    private function upstreamTimeout(): int
+    {
+        return max(1, min(self::HANDSHAKE_TIMEOUT_SECONDS, (int) config('idc.vnc_relay.connect_timeout', 10)));
+    }
+
+    private function advanceUpstreamHandshake(int $connectionId): void
+    {
+        $connection = $this->connections[$connectionId];
+        $state = $connection['upstream_handshake'];
+        $socket = $connection['upstream'];
+        if (microtime(true) >= $state['deadline']) {
+            $this->failUpstreamHandshake($connectionId);
+
+            return;
+        }
+
+        if ($state['phase'] === 'connect') {
+            if (@stream_socket_get_name($socket, true) === false) {
+                $this->failUpstreamHandshake($connectionId);
+
+                return;
+            }
+            $state['phase'] = $state['secure'] ? 'tls' : 'send';
+        }
+
+        if ($state['phase'] === 'tls') {
+            $tls = @stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
+            if ($tls === false) {
+                $this->failUpstreamHandshake($connectionId);
+
+                return;
+            }
+            if ($tls === true) {
+                $state['phase'] = 'send';
+            } else {
+                $state['tls_retry_at'] = microtime(true) + 0.1;
+            }
+        }
+
+        if ($state['phase'] === 'send') {
+            $written = @fwrite($socket, $state['request']);
+            if ($written === false || feof($socket)) {
+                $this->failUpstreamHandshake($connectionId);
+
+                return;
+            }
+
+            $state['request'] = substr($state['request'], $written);
+            if ($state['request'] === '') {
+                $state['phase'] = 'read';
+            }
+            $connection['upstream_handshake'] = $state;
+            $this->connections[$connectionId] = $connection;
+
+            return;
+        }
+
+        if ($state['phase'] === 'read') {
+            $chunk = @fread($socket, 8192);
+            if ($chunk === false || ($chunk === '' && feof($socket))) {
+                $this->failUpstreamHandshake($connectionId);
+
+                return;
+            }
+
+            $state['response'] .= $chunk;
+            $end = strpos($state['response'], "\r\n\r\n");
+            if (($end === false ? strlen($state['response']) : $end) > self::UPSTREAM_HANDSHAKE_MAX_BYTES) {
+                $this->failUpstreamHandshake($connectionId);
+
+                return;
+            }
+
+            if ($end !== false) {
+                $headerBlock = substr($state['response'], 0, $end);
+                $headers = $this->parseHttpHeaders($headerBlock);
+                if (! preg_match('#^HTTP/1\.[01]\s+101\b#i', $headerBlock)
+                    || ! hash_equals($state['expected_accept'], trim($headers['sec-websocket-accept'] ?? ''))) {
+                    $this->failUpstreamHandshake($connectionId);
+
+                    return;
+                }
+
+                unset($connection['upstream_handshake'], $connection['upstream_deadline'], $connection['upstream_params'], $connection['client_key']);
+                $connection['handshake_done'] = true;
+                $connection['upstream_connected_at'] = time();
+                $connection['upstream_alive'] = false;
+                $connection['upstream_in'] = substr($state['response'], $end + 4);
+                $connection['client_out'] .= $this->buildClientHandshakeResponse($state['client_key']);
+                $this->connections[$connectionId] = $connection;
+                $this->forwardClientFrames($connectionId);
+                if (! ($this->connections[$connectionId]['close_after_flush'] ?? true)) {
+                    $this->forwardUpstreamFrames($connectionId);
+                }
+
+                return;
+            }
+        }
+
+        $connection['upstream_handshake'] = $state;
         $this->connections[$connectionId] = $connection;
+    }
 
-        if ($extra !== '') {
-            $this->forwardClientFrames($connectionId);
+    private function failUpstreamHandshake(int $connectionId, bool $allowRefresh = true): void
+    {
+        $connection = $this->connections[$connectionId];
+        if ($allowRefresh && ! ($connection['upstream_refreshed'] ?? false)
+            && (int) ($connection['upstream_params']['service_id'] ?? 0) > 0
+            && microtime(true) < $connection['upstream_deadline']) {
+            if (is_resource($connection['upstream'] ?? null)) {
+                @fclose($connection['upstream']);
+            }
+            $connection['upstream'] = null;
+            $connection['upstream_refreshed'] = true;
+            unset($connection['upstream_handshake']);
+            $this->connections[$connectionId] = $connection;
+            try {
+                $this->prepareUpstream($connectionId, refresh: true);
+
+                return;
+            } catch (Throwable) {
+                // 保留原始握手总时限，无法刷新时关闭当前连接。
+            }
         }
 
-        if ($upstreamExtra !== '') {
-            $this->forwardUpstreamFrames($connectionId);
-        }
+        Log::warning('[VNC Relay] 上游握手失败', ['token' => $this->maskToken($connection['token'])]);
+        $this->writeHttpError($connection['client'], 502, 'Bad Gateway', 'VNC 中转连接上游失败');
+        $this->closeConnection($connectionId);
     }
 
     /**
@@ -567,38 +795,17 @@ class VncRelayCommand extends Command
      * 由服务端重新申请一条上游链接并重试一次，避免用户侧「怎么点都连不上」。
      *
      * @param  array<string, mixed>  $params
-     * @return array{0: resource, 1: string}
+     * @param  list<string>  $addresses
+     * @return array{resource, array{phase:string, secure:bool, request:string, response:string, expected_accept:string}}
      */
-    private function connectUpstreamWithRetry(ClientServiceConsoleService $consoleService, array $params): array
-    {
-        try {
-            return $this->connectUpstream($params);
-        } catch (Throwable $firstError) {
-            $freshParams = $consoleService->refreshUpstreamVncParams($params);
-
-            // 上游链接没有变化时重试没有意义，直接抛出原始错误。
-            if (($freshParams['path'] ?? '') === ($params['path'] ?? '')
-                && ($freshParams['host'] ?? '') === ($params['host'] ?? '')) {
-                throw $firstError;
-            }
-
-            Log::info('[VNC Relay] 上游被拒，已重新获取链接并重试', [
-                'service_id' => (int) ($params['service_id'] ?? 0),
-                'host' => $freshParams['host'] ?? '',
-            ]);
-
-            return $this->connectUpstream($freshParams);
-        }
-    }
-
-    private function connectUpstream(array $params): array
+    private function connectUpstream(array $params, array $addresses = []): array
     {
         $host = trim((string) ($params['host'] ?? ''));
         $port = (int) ($params['port'] ?? 0);
         $path = ltrim(trim((string) ($params['path'] ?? '')), '/');
         $secure = (string) ($params['encrypt'] ?? '0') === '1';
 
-        if ($host === '' || $port <= 0) {
+        if ($host === '' || $port <= 0 || $port > 65535) {
             throw new \RuntimeException('上游 VNC 参数无效');
         }
 
@@ -616,9 +823,9 @@ class VncRelayCommand extends Command
         }
 
         // SSRF 纵深防护：拒绝内网/保留地址，避免上游或 Redis 受控时把 relay 变成内网 TCP 桥。
-        $connectHost = $this->assertPublicUpstreamTarget($host);
+        $connectHost = $this->assertPublicUpstreamTarget($host, $addresses);
 
-        $timeout = max(1, (int) config('idc.vnc_relay.connect_timeout', 10));
+        $timeout = $this->upstreamTimeout();
         $contextOptions = [];
 
         if ($secure) {
@@ -638,18 +845,15 @@ class VncRelayCommand extends Command
         }
 
         $context = stream_context_create($contextOptions);
-        $transport = $secure ? 'tls' : 'tcp';
-        $address = sprintf('%s://%s:%d', $transport, $this->formatSocketHost($connectHost), $port);
+        $address = sprintf('tcp://%s:%d', $this->formatSocketHost($connectHost), $port);
         $errno = 0;
         $errstr = '';
 
-        $socket = @stream_socket_client($address, $errno, $errstr, $timeout, STREAM_CLIENT_CONNECT, $context);
+        $socket = @stream_socket_client($address, $errno, $errstr, $timeout, STREAM_CLIENT_CONNECT | STREAM_CLIENT_ASYNC_CONNECT, $context);
         if (! is_resource($socket)) {
-            throw new \RuntimeException($errstr ?: '连接上游失败');
+            throw new \RuntimeException('连接上游失败');
         }
-
-        stream_set_blocking($socket, true);
-        stream_set_timeout($socket, $timeout);
+        stream_set_blocking($socket, false);
 
         $wsKey = base64_encode(random_bytes(16));
         $handshake = [
@@ -665,57 +869,13 @@ class VncRelayCommand extends Command
             $handshake[] = 'Origin: '.$origin;
         }
 
-        $payload = implode("\r\n", $handshake)."\r\n\r\n";
-        $writeResult = @fwrite($socket, $payload);
-        if ($writeResult === false || $writeResult < strlen($payload)) {
-            @fclose($socket);
-            throw new \RuntimeException('上游握手请求发送失败');
-        }
-
-        $response = '';
-        $deadline = microtime(true) + $timeout;
-        while (! str_contains($response, "\r\n\r\n")) {
-            if (microtime(true) >= $deadline) {
-                @fclose($socket);
-                throw new \RuntimeException('上游握手超时');
-            }
-
-            $chunk = @fread($socket, 8192);
-            if ($chunk === false || $chunk === '') {
-                $meta = stream_get_meta_data($socket);
-                @fclose($socket);
-                throw new \RuntimeException(($meta['timed_out'] ?? false) ? '上游握手超时' : '上游握手响应为空');
-            }
-
-            $response .= $chunk;
-            if (strlen($response) > self::UPSTREAM_HANDSHAKE_MAX_BYTES && ! str_contains($response, "\r\n\r\n")) {
-                @fclose($socket);
-                throw new \RuntimeException('上游握手响应头超出大小限制');
-            }
-        }
-
-        [$headerBlock, $extra] = explode("\r\n\r\n", $response, 2);
-        if (strlen($headerBlock) > self::UPSTREAM_HANDSHAKE_MAX_BYTES) {
-            @fclose($socket);
-            throw new \RuntimeException('上游握手响应头超出大小限制');
-        }
-
-        if (! preg_match('#^HTTP/1\.[01]\s+101\b#i', $headerBlock)) {
-            @fclose($socket);
-            throw new \RuntimeException('上游拒绝 WebSocket 握手');
-        }
-
-        $responseHeaders = $this->parseHttpHeaders($headerBlock);
-        $expectedAccept = base64_encode(sha1($wsKey.'258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
-        $actualAccept = trim((string) ($responseHeaders['sec-websocket-accept'] ?? ''));
-        if ($actualAccept === '' || ! hash_equals($expectedAccept, $actualAccept)) {
-            @fclose($socket);
-            throw new \RuntimeException('上游 WebSocket 握手 Accept 校验失败');
-        }
-
-        stream_set_blocking($socket, false);
-
-        return [$socket, $extra];
+        return [$socket, [
+            'phase' => 'connect',
+            'secure' => $secure,
+            'request' => implode("\r\n", $handshake)."\r\n\r\n",
+            'response' => '',
+            'expected_accept' => base64_encode(sha1($wsKey.'258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true)),
+        ]];
     }
 
     /**
@@ -744,13 +904,17 @@ class VncRelayCommand extends Command
      * 目标 host 虽来自上游 VNC 地址或缓存连接数据（非用户直接输入），但上游或 Redis
      * 受控时可能被导向内网任意主机端口，形成内网 TCP 桥。此处解析目标并拦截内网段。
      */
-    private function assertPublicUpstreamTarget(string $host): string
+    private function assertPublicUpstreamTarget(string $host, array $resolved): string
     {
         // 代理 fake-ip 环境（Clash TUN 等）域名统一解析为保留地址，DNS 校验不可靠；
         // 该环境仅限本地联调，Relay 只监听内网端口，默认跳过，生产保持严格。
         if ((bool) config('idc.vnc_relay.allow_private_upstream', false)
             && app()->environment('local', 'testing')) {
-            return $host;
+            if ($resolved === []) {
+                throw new \RuntimeException('上游 VNC 目标无法解析，已拒绝连接');
+            }
+
+            return (string) $resolved[0];
         }
 
         $host = trim($host);
@@ -767,7 +931,6 @@ class VncRelayCommand extends Command
             throw new \RuntimeException('上游 VNC 目标为本地地址，已拒绝连接');
         }
 
-        $resolved = $this->resolveTargetIps($host);
         if ($resolved === []) {
             throw new \RuntimeException('上游 VNC 目标无法解析，已拒绝连接');
         }
@@ -780,39 +943,6 @@ class VncRelayCommand extends Command
 
         // 连接必须使用本次校验得到的地址，避免校验后再次按 hostname 解析造成 DNS TOCTOU。
         return (string) $resolved[0];
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function resolveTargetIps(string $host): array
-    {
-        if (filter_var($host, FILTER_VALIDATE_IP)) {
-            return [$host];
-        }
-
-        $ips = [];
-        $ipv4 = @gethostbynamel($host);
-        if (is_array($ipv4)) {
-            $ips = array_merge($ips, array_values($ipv4));
-        }
-
-        if (function_exists('dns_get_record')) {
-            try {
-                $records = @dns_get_record($host, DNS_AAAA);
-                if (is_array($records)) {
-                    foreach ($records as $record) {
-                        if (($record['type'] ?? '') === 'AAAA' && ! empty($record['ipv6'])) {
-                            $ips[] = (string) $record['ipv6'];
-                        }
-                    }
-                }
-            } catch (Throwable) {
-                // 解析失败由调用方统一 fail-closed，不能把未校验 hostname 交给连接层。
-            }
-        }
-
-        return $ips;
     }
 
     private function formatSocketHost(string $host): string
@@ -982,7 +1112,8 @@ class VncRelayCommand extends Command
 
             switch ($frame['opcode']) {
                 case 0x8:
-                    $this->closeConnection($connectionId);
+                    $this->connections[$connectionId] = $connection;
+                    $this->queueCloseFrames($connectionId, $frame['payload'], echoUpstream: true);
 
                     return;
 
@@ -1017,7 +1148,8 @@ class VncRelayCommand extends Command
 
             switch ($frame['opcode']) {
                 case 0x8:
-                    $this->closeConnection($connectionId);
+                    $this->connections[$connectionId] = $connection;
+                    $this->queueCloseFrames($connectionId, $frame['payload'], echoUpstream: true);
 
                     return;
 
@@ -1029,6 +1161,9 @@ class VncRelayCommand extends Command
                     break;
 
                 default:
+                    if (in_array($frame['opcode'], [0x1, 0x2], true) && $frame['payload'] !== '') {
+                        $connection['upstream_alive'] = true;
+                    }
                     $connection['client_out'] .= $this->encodeFrame($frame['opcode'], $frame['payload'], false, $frame['fin']);
                     break;
             }
@@ -1054,6 +1189,13 @@ class VncRelayCommand extends Command
         $payloadLength = $byte2 & 0x7F;
         $offset = 2;
 
+        if (($byte1 & 0x70) !== 0 || $masked !== $expectMasked
+            || ! in_array($opcode, [0, 1, 2, 8, 9, 10], true)
+            || ($opcode >= 8 && (! $fin || $payloadLength > 125))
+            || ($opcode === 8 && $payloadLength === 1)) {
+            throw new \RuntimeException('无效的 WebSocket 帧头');
+        }
+
         if ($payloadLength === 126) {
             if (strlen($buffer) < $offset + 2) {
                 return null;
@@ -1061,13 +1203,19 @@ class VncRelayCommand extends Command
 
             $payloadLength = unpack('nlen', substr($buffer, $offset, 2))['len'];
             $offset += 2;
+            if ($payloadLength < 126) {
+                throw new \RuntimeException('无效的 WebSocket 扩展长度');
+            }
         } elseif ($payloadLength === 127) {
             if (strlen($buffer) < $offset + 8) {
                 return null;
             }
 
             $extended = unpack('Nhigh/Nlow', substr($buffer, $offset, 8));
-            $payloadLength = ((int) $extended['high'] << 32) | (int) $extended['low'];
+            if ($extended['high'] !== 0 || $extended['low'] < 65536 || $extended['low'] > self::MAX_BUFFER_BYTES) {
+                throw new \RuntimeException('无效的 WebSocket 扩展长度');
+            }
+            $payloadLength = $extended['low'];
             $offset += 8;
         }
 
@@ -1079,11 +1227,12 @@ class VncRelayCommand extends Command
 
             $maskKey = substr($buffer, $offset, 4);
             $offset += 4;
-        } elseif ($expectMasked) {
-            throw new \RuntimeException('浏览器发送了未掩码帧');
         }
 
-        if (strlen($buffer) < $offset + $payloadLength) {
+        if ($payloadLength > self::MAX_BUFFER_BYTES - $offset) {
+            throw new \RuntimeException('WebSocket 帧超出缓冲区限制');
+        }
+        if (strlen($buffer) - $offset < $payloadLength) {
             return null;
         }
 
@@ -1142,6 +1291,11 @@ class VncRelayCommand extends Command
      */
     private function closeWithReason(int $connectionId, int $code, string $reason): void
     {
+        $this->queueCloseFrames($connectionId, pack('n', $code).$reason);
+    }
+
+    private function queueCloseFrames(int $connectionId, string $payload, bool $echoUpstream = false): void
+    {
         $connection = $this->connections[$connectionId] ?? null;
         if (! is_array($connection)) {
             return;
@@ -1152,8 +1306,13 @@ class VncRelayCommand extends Command
         }
 
         if (is_resource($connection['upstream'] ?? null)) {
-            @fclose($connection['upstream']);
-            $connection['upstream'] = null;
+            if ($echoUpstream) {
+                $connection['upstream_out'] .= $this->encodeFrame(0x8, $payload, true, true);
+            } else {
+                @fclose($connection['upstream']);
+                $connection['upstream'] = null;
+                $connection['upstream_out'] = '';
+            }
         }
 
         $client = $connection['client'] ?? null;
@@ -1163,7 +1322,6 @@ class VncRelayCommand extends Command
             return;
         }
 
-        $payload = pack('n', $code).$reason;
         $frame = $this->encodeFrame(0x8, $payload, false, true);
         $connection['client_out'] = (string) ($connection['client_out'] ?? '').$frame;
         $connection['close_after_flush'] = true;
@@ -1173,11 +1331,35 @@ class VncRelayCommand extends Command
         $this->writeSocketBuffer($connectionId, 'client');
     }
 
+    private function closeSocketSide(int $connectionId, string $side): void
+    {
+        $connection = $this->connections[$connectionId];
+        if (! ($connection['close_after_flush'] ?? false)) {
+            $this->closeConnection($connectionId);
+
+            return;
+        }
+
+        @fclose($connection[$side]);
+        $connection[$side] = null;
+        $connection[$side.'_out'] = '';
+        $this->connections[$connectionId] = $connection;
+
+        if ($connection['client_out'] === '' && $connection['upstream_out'] === '') {
+            $this->closeConnection($connectionId);
+        }
+    }
+
     private function closeConnection(int $connectionId): void
     {
         $connection = $this->connections[$connectionId] ?? null;
         if (! is_array($connection)) {
             return;
+        }
+
+        $preparation = $connection['upstream_preparation'] ?? null;
+        if ($preparation instanceof Process && $preparation->isRunning()) {
+            $preparation->stop(0);
         }
 
         foreach (['client', 'upstream'] as $socketKey) {

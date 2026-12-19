@@ -123,7 +123,6 @@ class CapCaptchaService
             if (! $response->successful()) {
                 Log::warning('[captcha:cap] siteverify request failed', [
                     'status' => $response->status(),
-                    'body' => $response->body(),
                 ]);
 
                 return $this->failure($action, '人机验证服务暂时不可用，请稍后重试', [
@@ -133,7 +132,7 @@ class CapCaptchaService
             }
 
             $data = $response->json();
-            if (! is_array($data) || ! (bool) ($data['success'] ?? false)) {
+            if (! is_array($data) || ! in_array($data['success'] ?? null, [true, 1, '1', 'true'], true)) {
                 return $this->failure($action, '人机验证未通过，请重试', ['verified' => false]);
             }
 

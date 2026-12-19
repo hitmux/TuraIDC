@@ -189,7 +189,6 @@ class ServiceTransformService
             'custom_service_name' => (string) ($provisionData['custom_service_name'] ?? ''),
             'has_custom_service_name' => trim((string) ($provisionData['custom_service_name'] ?? '')) !== '',
             'upstream' => [
-                'host_id' => (int) (($this->bindingResolver()->upstreamServiceIdForService($service) ?? 0) ?: 0),
                 'status' => (string) ($provisionData['upstream_status'] ?? ''),
                 'status_label' => $this->resolveUpstreamStatusLabel((string) ($provisionData['upstream_status'] ?? '')),
                 'dedicated_ip' => $this->sanitizeIpValue((string) ($provisionData['dedicated_ip'] ?? '')),
@@ -473,7 +472,7 @@ class ServiceTransformService
     public function sanitizeClientDetail(array $detail): array
     {
         if (is_array($detail['upstream'] ?? null)) {
-            foreach (['provider_key', 'supplier_id', 'upstream_product_id', 'invoice_id'] as $field) {
+            foreach (['provider_key', 'supplier_id', 'upstream_product_id', 'invoice_id', 'host_id', 'remote_error'] as $field) {
                 unset($detail['upstream'][$field]);
             }
         }
@@ -503,9 +502,12 @@ class ServiceTransformService
 
     // ── Operation log transform ────────────────────────────────────────────
 
-    public function transformServiceOperationLog(OperationLog $log): array
+    public function transformServiceOperationLog(OperationLog $log, bool $includeUpstream = true): array
     {
         $detail = is_array($log->detail ?? null) ? $log->detail : [];
+        if (! $includeUpstream) {
+            unset($detail['host_id']);
+        }
         $category = trim((string) ($detail['category'] ?? $this->resolveOperationCategoryByAction((string) $log->action)));
         $actionLabel = trim((string) ($detail['operation_label'] ?? self::OPERATION_ACTION_LABELS[$log->action] ?? '')) ?: '实例操作';
         $actorType = trim((string) ($detail['actor_type'] ?? $log->user_type ?? ''));

@@ -15,6 +15,7 @@ class ShowSecureAssetRequest extends FormRequest
     {
         return [
             'path' => ['required', 'string', 'max:255'],
+            'ticket_reply_id' => ['sometimes', 'integer', 'min:1'],
         ];
     }
 }

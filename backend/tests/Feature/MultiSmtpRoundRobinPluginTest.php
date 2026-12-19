@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\IntegrationPlugin;
 use App\Models\Setting;
 use App\Services\Integrations\Plugins\PluginConfigRepository;
@@ -14,6 +15,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
+use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
 use Tests\TestCase;
 use TuraIDC\Plugins\Mail\MultiSmtpRoundRobin\Lib\MultiSmtpRoundRobinService;
 
@@ -51,7 +53,8 @@ class MultiSmtpRoundRobinPluginTest extends TestCase
                         'host' => 'smtp-new.example.test',
                         'port' => 587,
                         'username' => 'mail-new@example.com',
-                        'password' => '',
+                        'password' => 'broken-secret',
+                        'from_address' => 'not-an-email',
                         'from_name' => 'New Name',
                         'encryption' => 'tls',
                         'enabled' => false,
@@ -68,6 +71,25 @@ class MultiSmtpRoundRobinPluginTest extends TestCase
             $preview = $configRepository->secretPreviews($plugin->fresh('config') ?? $plugin, $manifest);
             $this->assertFalse((bool) ($preview['accounts']['items'][0]['enabled'] ?? true));
             $this->assertTrue((bool) ($preview['accounts']['items'][0]['password_configured'] ?? false));
+
+            $config = $plugin->config()->firstOrFail();
+            $ciphertext = $config->secret_json;
+            try {
+                $configRepository->save($plugin, $manifest, [
+                    'accounts' => [['__index' => 0, 'password' => '••••••••']],
+                ]);
+                $this->fail('掩码不能保存为 SMTP 密码');
+            } catch (BusinessException) {
+                $this->assertSame($ciphertext, $config->refresh()->secret_json);
+            }
+
+            $configuredFields = $config->has_secret_json;
+            $config->update(['secret_json' => 'ciphertext-from-unavailable-key']);
+            $configRepository->save($plugin, $manifest, ['cooldown_seconds' => 60]);
+            $config->refresh();
+            $this->assertSame(60, data_get($config->config_json, 'cooldown_seconds'));
+            $this->assertSame('ciphertext-from-unavailable-key', $config->secret_json);
+            $this->assertSame($configuredFields, $config->has_secret_json);
         } finally {
             $this->deleteMultiSmtpPluginForTest();
         }
@@ -236,7 +258,19 @@ class MultiSmtpRoundRobinPluginTest extends TestCase
         {
             public array $messages = [];
 
-            public function forgetMailers(): void {}
+            private EsmtpTransport $transport;
+
+            public function build(array $config): self
+            {
+                $this->transport = new EsmtpTransport($config['host'], $config['port']);
+
+                return $this;
+            }
+
+            public function getSymfonyTransport(): EsmtpTransport
+            {
+                return $this->transport;
+            }
 
             public function html(string $html, callable $callback): void
             {

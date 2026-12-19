@@ -27,8 +27,9 @@
           :key="frameSrc"
           ref="frameRef"
           class="area-frame"
-          :src="frameSrc"
+          :src="panelFrameUrl(frameSrc)"
           :title="panelTitle"
+          sandbox="allow-scripts allow-popups allow-forms"
           referrerpolicy="no-referrer"
           @load="handleFrameLoaded"
         />
@@ -53,7 +54,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
+import { handlePanelBridgeMessage, panelFrameUrl, sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { JumpIcon, RefreshIcon } from 'tdesign-icons-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
@@ -189,45 +190,8 @@ function openInNewWindow() {
   }
 }
 
-/**
- * 接住 iframe 内 window.open 的桥接请求。
- *
- * iframe 与控制台不同源，跨源弹窗会被浏览器静默拦掉（面板里「跳转到面板」
- * 点了没反应就是这个原因）。后端在注入运行时里包装了 window.open，
- * 把地址 postMessage 过来，这里以父页面的用户手势代开并回执。
- * 只放行 http/https 绝对地址。
- */
-const POPUP_BRIDGE_EVENT = 'tura:open-url';
-
 function handleBridgeMessage(event: MessageEvent) {
-  // 只接受本组件 iframe 发来的消息：监听器挂在 window 上，
-  // 同页任意窗口（包括被面板打开的第三方页面）都能发 postMessage，
-  // 不校验来源等于把「代开任意网址」的能力交给了任何页面。
-  const frame = frameRef.value;
-  if (!frame || event.source !== frame.contentWindow) return;
-  try {
-    const expectedOrigin = new URL(frame.src, window.location.href).origin;
-    if (event.origin !== expectedOrigin) return;
-  } catch {
-    return;
-  }
-
-  const data = event.data as { type?: string; id?: string; url?: string } | null;
-  if (!data || data.type !== POPUP_BRIDGE_EVENT || !data.url) return;
-
-  const href = sanitizeHttpUrl(data.url);
-  if (!href) return;
-
-  window.open(href, '_blank', 'noopener,noreferrer');
-
-  if (data.id) {
-    try {
-      // event.origin 已在上方校验等于预期 iframe origin，直接限定回执目标避免向通配 '*' 发送消息
-      (event.source as Window | null)?.postMessage({ type: `${POPUP_BRIDGE_EVENT}:ack`, id: data.id }, event.origin);
-    } catch {
-      // 回执失败不处理：iframe 侧有 1.2s 兜底会自行打开
-    }
-  }
+  handlePanelBridgeMessage(event, frameRef.value, frameSrc.value);
 }
 
 onMounted(() => window.addEventListener('message', handleBridgeMessage));

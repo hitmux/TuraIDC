@@ -799,7 +799,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         throw_if(trim($jwt) === '', new BusinessException('上游会话不可用', 50000));
         throw_if(! extension_loaded('curl'), new BusinessException('限时上游请求需要 cURL 扩展', 50000));
 
-        $url = $this->buildUrl(trim((string) $supplier->getAttribute('api_url')), $uri, $query, $deadline);
+        $url = $this->buildUrl($supplier->upstreamBaseUrl(), $uri, $query, $deadline);
         $resolve = $this->curlResolveForUrl($url, $deadline);
         $remaining = $deadline->remainingMilliseconds() / 1000;
         throw_if($remaining <= 0, new BusinessException('上游请求超时', 50000));
@@ -1003,11 +1003,18 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
     {
         $requestHeaders = [];
 
+        if ($jwt !== null && strpbrk($jwt, "\r\n") !== false) {
+            throw new BusinessException('上游请求头格式无效', 42200);
+        }
+
         if ($jwt !== null && trim($jwt) !== '' && ! $this->hasAuthorizationHeader($headers)) {
             $requestHeaders[] = 'authorization: JWT '.trim($jwt);
         }
 
         foreach ($headers as $header) {
+            if (! is_string($header) || strpbrk($header, "\r\n") !== false) {
+                throw new BusinessException('上游请求头格式无效', 42200);
+            }
             $header = trim((string) $header);
             if ($header !== '') {
                 $requestHeaders[] = $header;
@@ -1290,7 +1297,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
     /** 附件在登录前准备目标；与普通请求共用域名准入和连接固定。 */
     public function prepareAttachmentRequest(Supplier $supplier): array
     {
-        $url = $this->buildUrl((string) $supplier->getAttribute('api_url'), '/upload_image');
+        $url = $this->buildUrl($supplier->upstreamBaseUrl(), '/upload_image');
         $resolve = $this->curlResolveForUrl($url);
         if (! extension_loaded('curl')) {
             throw new BusinessException('附件安全传输需要 cURL 扩展', 50000);
@@ -1334,29 +1341,23 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
      */
     public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, ?string $jwt = null, string $apiUrl = ''): string
     {
-        // 控制台面板轮询热点（审计 ×80）：内容只在管理员编辑自定义 tab 时变化，
-        // 缓存 15 秒并沿用写请求版本号失效（post 内部 bump 会同时清掉本缓存）。
-        $key = $this->customPageCacheKey($supplier, $hostId, $moduleKey);
+        $response = $this->request(
+            $supplier,
+            'POST',
+            $this->resolveSupplierRootUrl($supplier).'/zjmf_api/provision/custom/content',
+            [
+                'id' => $hostId,
+                'key' => $moduleKey,
+                'api_url' => $apiUrl,
+                'now_jwt' => (string) $jwt,
+            ],
+        );
 
-        return $this->jwtCache()->remember($key, 15, function () use ($supplier, $hostId, $moduleKey, $jwt, $apiUrl) {
-            $response = $this->request(
-                $supplier,
-                'POST',
-                $this->resolveSupplierRootUrl($supplier).'/zjmf_api/provision/custom/content',
-                [
-                    'id' => $hostId,
-                    'key' => $moduleKey,
-                    'api_url' => $apiUrl,
-                    'now_jwt' => (string) $jwt,
-                ],
-            );
+        if ((int) ($response['status'] ?? 0) !== 200) {
+            return '';
+        }
 
-            if ((int) ($response['status'] ?? 0) !== 200) {
-                return '';
-            }
-
-            return trim((string) ($response['data']['html'] ?? ''));
-        });
+        return trim((string) ($response['data']['html'] ?? ''));
     }
 
     public function fetchCustomModulePageWithin(
@@ -1629,11 +1630,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
                     'message' => $message,
                 ]);
 
-                if (str_contains(strtolower($message), 'proc_open')) {
-                    $allowSyncFallback = true;
-                } else {
-                    throw new BusinessException('无法解析供应商接口域名', 42200);
-                }
+                throw new BusinessException('无法解析供应商接口域名', 42200);
             }
         }
 
@@ -2044,14 +2041,6 @@ PHP;
         }
     }
 
-    private function customPageCacheKey(Supplier $supplier, int $hostId, string $moduleKey): string
-    {
-        $providerKey = trim((string) ($supplier->provider_key ?? '')) ?: ProviderKey::HOSTING_PANEL_API;
-        $generation = (int) $this->jwtCache()->get($this->hostHeaderGenerationKey($supplier), 0);
-
-        return "upstream:{$providerKey}:custom_page:{$supplier->id}:gen{$generation}:{$hostId}:{$moduleKey}";
-    }
-
     private function jwtCacheKey(Supplier $supplier): string
     {
         $providerKey = trim((string) ($supplier->provider_key ?? '')) ?: ProviderKey::HOSTING_PANEL_API;
@@ -2172,12 +2161,9 @@ PHP;
 
     private function isLoginEndpoint(string $uri): bool
     {
-        $uri = strtolower(trim($uri));
+        $path = parse_url(strtolower(trim($uri)), PHP_URL_PATH);
 
-        return $uri === '/v1/login_api'
-            || str_contains($uri, '/v1/login_api?')
-            || $uri === '/zjmf_api_login'
-            || str_contains($uri, '/zjmf_api_login?');
+        return in_array($path, ['/v1/login_api', '/zjmf_api_login'], true);
     }
 
     private function resolveJwtCacheTtlSeconds(string $jwt): int

@@ -165,7 +165,36 @@ return new class extends Migration {
 `,
   );
 
+  writeFixture(
+    'database/migrations/2026_01_01_000004_dynamic_sql.php',
+    `<?php
+return new class extends Migration
+{
+    public function up(): void
+    {
+        $sql = 'SELECT 1';
+        DB::statement($sql);
+    }
+};
+`,
+  );
+  writeFixture(
+    'database/migrations/2026_01_01_000005_static_multiline_sql.php',
+    `<?php
+return new class extends Migration
+{
+    public function up(): void
+    {
+        DB::statement(<<<'SQL'
+            ALTER TABLE t ADD COLUMN added INT
+            SQL);
+    }
+};
+`,
+  );
   const r2 = runCheck(sandbox);
+  assert(r2.violations.some((v) => v.file.includes('dynamic_sql') && v.rule === 'migration-additive-only'), '迁移 SQL 参数必须可静态检查');
+  assert(!r2.violations.some((v) => v.file.includes('static_multiline_sql')), '可静态检查的新增列 nowdoc 可通过');
   const migrationHits = r2.violations?.filter((v) => v.rule === 'migration-additive-only') ?? [];
   assert(
     migrationHits.some((v) => v.file.includes('drop_evil_bypass_attempt')),
@@ -370,6 +399,8 @@ class BadSecurityService
     public function badUnserializeTrue(string $raw): mixed { return unserialize($raw, ['allowed_classes' => true]); }
     public function badSignCompare(string $signature, string $expected): bool { return $signature === $expected; }
     public function badSignCompareWithComment(string $signature, string $expected): bool { return $signature === $expected; // hash_equals }
+    public function badSignCompareExpectedHash(string $signature, string $expectedHash): bool { return $signature === $expectedHash; }
+    public function badDirectHmacCompare(string $signature, string $data, string $secret): bool { return $signature === hash_hmac('sha256', $data, $secret); }
     public function badEmptyHmac(string $data): string { return hash_hmac('sha256', $data, ''); }
     public function badCommaArgEmptyHmac(array $parts): string { return hash_hmac('sha256', implode('|', $parts), '   '); }
     public function badConfigHmac(string $data): string { return hash_hmac('sha256', json_encode($data, JSON_UNESCAPED_UNICODE), trim((string) config('x.secret', ''))); }
@@ -454,7 +485,7 @@ class OkPayQuery
 
   const cmpHits = rSec.violations?.filter((v) => v.rule === 'security-no-non-constant-time-signature-compare') ?? [];
   assert(
-    cmpHits.filter((v) => v.file.includes('BadSecurityService')).length === 2,
+    cmpHits.filter((v) => v.file.includes('BadSecurityService')).length === 4,
     '签名使用 === 裸比对（含同行注释写 hash_equals）均被判定为违规',
   );
   assert(

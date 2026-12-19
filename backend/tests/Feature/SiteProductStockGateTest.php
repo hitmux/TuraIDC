@@ -17,12 +17,14 @@ use App\Models\Supplier;
 use App\Models\ThirdProductGroup;
 use App\Services\Automation\Heartbeat\HeartbeatTaskRegistry;
 use App\Services\ProductCatalog\ProductCatalogService;
+use App\Services\ProductCatalog\ProductSyncService;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\UpstreamStockCache;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
@@ -148,6 +150,59 @@ class SiteProductStockGateTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.stock', 3);
         $this->assertSame(1, $catalog->stockCalls, '缓存全过期后浏览路径只能回退快照，不得发起上游调用');
+    }
+
+    public function test_stock_endpoint_and_checkout_keep_their_stock_rules_during_a_cache_outage(): void
+    {
+        $catalog = new GateRecordingCatalog(stocks: [self::UPSTREAM_PRODUCT_ID => 6]);
+        $this->bindUpstreamCatalog($catalog);
+        [$productId] = $this->createSaleProduct(stock: 4);
+
+        $store = Mockery::mock(Repository::class);
+        $store->shouldReceive('get')->with('site_product_stock:v2:'.$productId)->once()
+            ->andThrow(new \RuntimeException('volatility cache unavailable'));
+        $store->shouldNotReceive(['has', 'getMultiple', 'put', 'add']);
+        Cache::extend('unavailable_stock_fixture', fn (): Repository => $store);
+        config(['cache.stores.redis_volatile.driver' => 'unavailable_stock_fixture']);
+        Cache::purge('redis_volatile');
+
+        $this->getJson('/api/v2/site/products/'.$productId.'/stock')
+            ->assertOk()
+            ->assertJsonPath('data.stock', 4);
+        $this->assertSame(0, $catalog->stockCalls);
+
+        $this->strictLiveStock($productId);
+        $this->assertSame(6, (int) Product::query()->findOrFail($productId)->stock);
+
+        $catalog->replaceStocks([]);
+        $missing = $this->strictStockFailure($productId);
+        $this->assertSame(503, $missing->getCode());
+        $this->assertSame(50301, $missing->getErrorCode());
+
+        $catalog->failWith(new \RuntimeException('Connection timed out after 25000 ms'));
+        $failed = $this->strictStockFailure($productId);
+        $this->assertSame(503, $failed->getCode());
+        $this->assertSame(50300, $failed->getErrorCode());
+        $this->assertSame(3, $catalog->stockCalls);
+        $this->assertSame(6, (int) Product::query()->findOrFail($productId)->stock);
+    }
+
+    public function test_shortage_marker_overrides_browse_cache_and_checkout_stock(): void
+    {
+        $catalog = new GateRecordingCatalog(stocks: [self::UPSTREAM_PRODUCT_ID => 6]);
+        $this->bindUpstreamCatalog($catalog);
+        [$productId] = $this->createSaleProduct(stock: 4);
+        $this->strictLiveStock($productId);
+        $this->getJson('/api/v2/site/products/'.$productId.'/stock')->assertJsonPath('data.stock', 6);
+
+        app(ProductSyncService::class)->markUpstreamStockShortage($productId);
+        $this->getJson('/api/v2/site/products/'.$productId.'/stock')->assertOk()->assertJsonPath('data.stock', 0);
+        $this->assertSame(1, $catalog->stockCalls);
+
+        $failure = $this->strictStockFailure($productId);
+        $this->assertSame('该商品库存不足，无法继续下单', $failure->getMessage());
+        $this->assertSame(2, $catalog->stockCalls);
+        $this->assertSame(0, (int) Product::query()->findOrFail($productId)->stock);
     }
 
     public function test_stock_endpoint_serves_available_stock_even_when_snapshot_cannot_be_written(): void

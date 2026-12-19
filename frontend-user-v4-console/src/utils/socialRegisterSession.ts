@@ -2,32 +2,24 @@ const SOCIAL_REGISTER_STORAGE_KEY = 'turaidc:social-auto-register';
 const SOCIAL_REGISTER_TTL_MS = 10 * 60 * 1000;
 
 export interface PendingSocialRegister {
-  channel: string;
-  code: string;
-  state: string;
+  register_intent: string;
 }
 
 interface StoredSocialRegister extends PendingSocialRegister {
   expires_at: number;
 }
 
-export function savePendingSocialRegister(payload: PendingSocialRegister): void {
-  if (typeof window === 'undefined') return;
-  const channel = String(payload.channel || '').trim();
-  const code = String(payload.code || '').trim();
-  const state = String(payload.state || '').trim();
-  if (!channel || !code || !state) return;
-
+export function savePendingSocialRegister(registerIntent: string): boolean {
+  if (typeof window === 'undefined') return false;
   const entry: StoredSocialRegister = {
-    channel,
-    code,
-    state,
+    register_intent: registerIntent,
     expires_at: Date.now() + SOCIAL_REGISTER_TTL_MS,
   };
   try {
     window.sessionStorage.setItem(SOCIAL_REGISTER_STORAGE_KEY, JSON.stringify(entry));
+    return true;
   } catch {
-    // sessionStorage 在受限隐私模式下可能不可用，静默忽略
+    return false;
   }
 }
 
@@ -38,14 +30,17 @@ export function readPendingSocialRegister(): PendingSocialRegister | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredSocialRegister> | null;
     const expiresAt = Number(parsed?.expires_at || 0);
-    const channel = String(parsed?.channel || '').trim();
-    const code = String(parsed?.code || '').trim();
-    const state = String(parsed?.state || '').trim();
-    if (!channel || !code || !state || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    const registerIntent = parsed?.register_intent;
+    if (
+      typeof registerIntent !== 'string' ||
+      !registerIntent ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt <= Date.now()
+    ) {
       window.sessionStorage.removeItem(SOCIAL_REGISTER_STORAGE_KEY);
       return null;
     }
-    return { channel, code, state };
+    return { register_intent: registerIntent };
   } catch {
     clearPendingSocialRegister();
     return null;

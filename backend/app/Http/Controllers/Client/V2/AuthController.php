@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Client\V2;
 
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\ForbidAdminImpersonationMutation;
 use App\Http\Requests\Client\V2\Auth\ExchangeLoginAsCodeRequest;
 use App\Http\Requests\Client\V2\Auth\LoginByCodeRequest;
 use App\Http\Requests\Client\V2\Auth\LoginRequest;
@@ -20,6 +21,7 @@ use App\Http\Requests\Client\V2\Auth\UpdatePasswordRequest;
 use App\Http\Requests\Client\V2\Auth\UpdatePhoneRequest;
 use App\Http\Requests\Client\V2\Auth\UpdateProfileRequest;
 use App\Jobs\SendLoginVerificationCodeJob;
+use App\Models\MessageLog;
 use App\Models\User;
 use App\Services\Auth\AccountPolicyService;
 use App\Services\Auth\AuthService;
@@ -32,11 +34,10 @@ use App\Services\Security\EmailPolicyService;
 use App\Services\System\NotificationService;
 use App\Services\System\SmsService;
 use App\Support\AccountIdentifier;
-use App\Support\ApiResponseBuilder;
 use App\Support\OptionalFeature;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
-use Laravel\Sanctum\PersonalAccessToken;
+use Illuminate\Support\Facades\Log;
 
 class AuthController extends Controller
 {
@@ -425,10 +426,6 @@ class AuthController extends Controller
 
     public function updateAlipayAccount(UpdateAlipayAccountRequest $request)
     {
-        if ($response = $this->rejectAdminLoginAsMutation($request)) {
-            return $response;
-        }
-
         $data = $request->validated();
 
         $user = $request->user();
@@ -512,10 +509,6 @@ class AuthController extends Controller
 
     public function updatePhone(UpdatePhoneRequest $request)
     {
-        if ($response = $this->rejectAdminLoginAsMutation($request)) {
-            return $response;
-        }
-
         $data = $request->validated();
 
         $user = $request->user();
@@ -581,12 +574,12 @@ class AuthController extends Controller
                 'purpose' => (string) ($data['purpose'] ?? 'generic'),
             ]);
         } catch (\Throwable $exception) {
-            report($exception);
+            Log::warning('短信验证码发送失败', ['exception' => $exception::class]);
 
-            // 插件层已带用户可读原因的（如阿里云 biz.FREQUENCY 频繁限制）直接透传，
-            // 其余未知异常回退通用文案，避免吞掉关键提示导致用户盲目重试。
-            if ($exception instanceof BusinessException && trim((string) $exception->getMessage()) !== '') {
-                return $this->error(42200, $exception->getMessage());
+            if ($exception instanceof BusinessException && trim($exception->getMessage()) !== '') {
+                $message = MessageLog::redactVerificationText($exception->getMessage(), $code);
+
+                return $this->error(42200, $message);
             }
 
             return $this->error(42200, '短信服务暂不可用，请稍后重试');
@@ -600,10 +593,6 @@ class AuthController extends Controller
 
     public function updateEmail(UpdateEmailRequest $request)
     {
-        if ($response = $this->rejectAdminLoginAsMutation($request)) {
-            return $response;
-        }
-
         $data = $request->validated();
 
         $user = $request->user();
@@ -683,7 +672,7 @@ class AuthController extends Controller
         try {
             $this->notificationService->sendEmailCode($email, $code);
         } catch (\Throwable $exception) {
-            report($exception);
+            Log::warning('邮箱验证码发送失败', ['exception' => $exception::class]);
 
             return $this->error(42200, '邮件服务暂不可用，请稍后重试');
         }
@@ -789,10 +778,6 @@ class AuthController extends Controller
 
     public function updatePassword(UpdatePasswordRequest $request)
     {
-        if ($response = $this->rejectAdminLoginAsMutation($request)) {
-            return $response;
-        }
-
         $data = $request->validated();
 
         $this->authService->updateClientPassword(
@@ -803,26 +788,6 @@ class AuthController extends Controller
         );
 
         return $this->success(null, '密码修改成功');
-    }
-
-    private function rejectAdminLoginAsMutation(Request $request)
-    {
-        $token = $request->user()?->currentAccessToken();
-        if (! $token instanceof PersonalAccessToken) {
-            return null;
-        }
-
-        $tokenName = (string) ($token->name ?? '');
-        $isImpersonationToken = $tokenName === 'admin-login-as'
-            || str_starts_with($tokenName, 'admin-login-as:')
-            || ($token->can('client:impersonated') && ! $token->can('*'));
-        $isPersistedScopedToken = $token->exists && ! $token->can('account:security');
-
-        if ($isImpersonationToken || $isPersistedScopedToken) {
-            return ApiResponseBuilder::error(40300, '代登录会话禁止执行敏感账户变更', null, 403);
-        }
-
-        return null;
     }
 
     private function clientOperationContext(Request $request): array
@@ -837,6 +802,9 @@ class AuthController extends Controller
     private function resolveAuthenticatedClient(Request $request): ?User
     {
         $user = $request->user('sanctum');
+        if ($user instanceof User && ForbidAdminImpersonationMutation::isImpersonation($user->currentAccessToken())) {
+            throw new BusinessException('代登录会话禁止发送账号验证码', 40300, 403);
+        }
         if (! $user instanceof User) {
             return null;
         }

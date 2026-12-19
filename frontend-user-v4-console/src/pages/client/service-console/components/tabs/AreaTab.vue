@@ -24,8 +24,9 @@
           :key="frameSrc"
           ref="frameRef"
           class="area-frame"
-          :src="frameSrc"
+          :src="panelFrameUrl(frameSrc)"
           :title="panelTitle"
+          sandbox="allow-scripts allow-popups allow-forms"
           referrerpolicy="no-referrer"
           @load="handleFrameLoaded"
         />
@@ -52,7 +53,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
+import { handlePanelBridgeMessage, panelFrameUrl, sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { JumpIcon, RefreshIcon } from 'tdesign-icons-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
@@ -80,9 +81,6 @@ const props = defineProps<{
    */
   moduleKey?: string;
 }>();
-
-/** 与后端注入的 popupBridgeScript 约定一致的桥接事件名 */
-const POPUP_BRIDGE_EVENT = 'tura:open-url';
 
 const { serviceId, activeTab, consoleAreaLabels, detail } = useServiceConsoleContext();
 
@@ -192,41 +190,8 @@ function openPanelEntry() {
   }
 }
 
-/**
- * 弹窗桥接：上游面板的「跳转到面板」用 window.open 打第三方面板，
- * 而 iframe 属于跨域上下文，浏览器会把它判为「无用户手势的跨源弹窗」直接静默拦掉，
- * 表现就是「点了没反应，连拦截提示都没有」。后端已注入脚本把地址 postMessage 过来，
- * 这里负责代开并回执，让 iframe 侧不必等它 1.2s 的兜底超时。
- */
 function handleBridgeMessage(event: MessageEvent) {
-  // 只接受本组件 iframe 发来的消息：监听器挂在 window 上，
-  // 同页任意窗口（含被面板打开的第三方页面）都能发postMessage，
-  // 不校验来源等于把「代开任意网址」的能力交给了任何页面。
-  const frame = frameRef.value;
-  if (!frame || event.source !== frame.contentWindow) return;
-  try {
-    const expectedOrigin = new URL(frame.src, window.location.href).origin;
-    if (event.origin !== expectedOrigin) return;
-  } catch {
-    return;
-  }
-
-  const data = event.data as { type?: string; id?: string; url?: string } | null;
-  if (!data || data.type !== POPUP_BRIDGE_EVENT || !data.url) return;
-
-  // 只放行 http/https，避免上游 HTML 里的 javascript: 之类借桥接执行
-  const href = sanitizeHttpUrl(data.url);
-  if (!href) return;
-
-  window.open(href, '_blank', 'noopener,noreferrer');
-
-  if (data.id) {
-    try {
-      (event.source as Window | null)?.postMessage({ type: `${POPUP_BRIDGE_EVENT}:ack`, id: data.id }, event.origin);
-    } catch {
-      // 回执失败不影响已开出的窗口，iframe 侧有 1.2s 兜底
-    }
-  }
+  handlePanelBridgeMessage(event, frameRef.value, frameSrc.value);
 }
 
 onMounted(() => window.addEventListener('message', handleBridgeMessage));

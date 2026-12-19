@@ -34,7 +34,7 @@ class ServicePowerService
     private const REINSTALL_OPTIONS_CACHE_TTL_SECONDS = 300;
 
     /** 控制台动作（电源/重装）互斥锁：同一实例同时只允许一个动作在上游执行 */
-    private const CONSOLE_ACTION_LOCK_TTL_SECONDS = 120;
+    private const CONSOLE_ACTION_LOCK_TTL_SECONDS = 180;
 
     public function __construct(
         private readonly OperationLogService $operationLogService,
@@ -588,38 +588,40 @@ class ServicePowerService
      */
     public function cancelTaskForUser(User $user, int $serviceId, array $context = []): array
     {
-        $service = $this->detailService->findUserService($user, $serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
-            'product.productGroup.secondProductGroup.firstProductGroup',
-            'product.supplier',
-            'order:id,order_no,status,paid_at,created_at',
-        ]);
-        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+        return $this->withConsoleActionLock($serviceId, function () use ($user, $serviceId, $context): array {
+            $service = $this->detailService->findUserService($user, $serviceId, [
+                'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
+                'product.productGroup.secondProductGroup.firstProductGroup',
+                'product.supplier',
+                'order:id,order_no,status,paid_at,created_at',
+            ]);
+            throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
-        [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
-        $response = is_callable([$runtime, 'cancelTask'])
-            ? $runtime->cancelTask($supplier, $hostId, $jwt)
-            : $runtime->post(
-                $supplier,
-                '/dcim/cancel_task',
-                ['id' => $hostId, 'is_api' => 1],
-                $jwt,
-                ['content-type: application/x-www-form-urlencoded']
-            );
-        $this->detailService->assertSuccess($response, '取消任务');
+            [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            $response = is_callable([$runtime, 'cancelTask'])
+                ? $runtime->cancelTask($supplier, $hostId, $jwt)
+                : $runtime->post(
+                    $supplier,
+                    '/dcim/cancel_task',
+                    ['id' => $hostId, 'is_api' => 1],
+                    $jwt,
+                    ['content-type: application/x-www-form-urlencoded']
+                );
+            $this->detailService->assertSuccess($response, '取消任务');
 
-        $message = trim((string) ($response['msg'] ?? '')) ?: '取消指令已提交';
-        $this->operationLogService->writeServiceConsoleLog($service, 'service.console.task.cancel', [
-            'category' => 'reinstall',
-            'summary' => '提交取消当前任务请求',
-            'host_id' => $hostId,
-            'message' => $message,
-        ], $context);
+            $message = trim((string) ($response['msg'] ?? '')) ?: '取消指令已提交';
+            $this->operationLogService->writeServiceConsoleLog($service, 'service.console.task.cancel', [
+                'category' => 'reinstall',
+                'summary' => '提交取消当前任务请求',
+                'host_id' => $hostId,
+                'message' => $message,
+            ], $context);
 
-        return [
-            'message' => $message,
-            'second_verify' => $this->detailService->extractSecondVerify($response),
-            'detail' => $this->transformService->transformDetail($service),
-        ];
+            return [
+                'message' => $message,
+                'second_verify' => $this->detailService->extractSecondVerify($response),
+                'detail' => $this->transformService->transformDetail($service),
+            ];
+        });
     }
 }

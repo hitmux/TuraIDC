@@ -69,6 +69,7 @@ class EdgeWafSyncService
 
         try {
             $request = Http::timeout($timeout)
+                ->withoutRedirecting()
                 ->acceptJson()
                 ->withHeaders([
                     'Authorization' => 'Bearer '.$apiToken,
@@ -96,6 +97,11 @@ class EdgeWafSyncService
                 ];
             }
 
+            $payload = $response->json();
+            if (! is_array($payload) || ! array_key_exists('err', $payload) || $payload['err'] !== null) {
+                return ['attempted' => true, 'ok' => false, 'message' => 'SafeLine 未确认业务成功'];
+            }
+
             return [
                 'attempted' => true,
                 'ok' => true,
@@ -104,7 +110,6 @@ class EdgeWafSyncService
         } catch (\Throwable $exception) {
             Log::warning('[security:edge-sync] SafeLine IP 同步异常', [
                 'exception' => $exception::class,
-                'message' => $exception->getMessage(),
             ]);
 
             return [
@@ -144,6 +149,7 @@ class EdgeWafSyncService
 
         try {
             $response = Http::timeout($timeout)
+                ->withoutRedirecting()
                 ->acceptJson()
                 ->withToken($apiToken)
                 ->post($endpoint, [
@@ -166,11 +172,11 @@ class EdgeWafSyncService
             }
 
             $payload = $response->json();
-            if (is_array($payload) && array_key_exists('success', $payload) && ! (bool) $payload['success']) {
+            if (! is_array($payload) || ($payload['success'] ?? false) !== true) {
                 return [
                     'attempted' => true,
                     'ok' => false,
-                    'message' => 'Cloudflare 接口返回 success=false',
+                    'message' => 'Cloudflare 未确认业务成功',
                 ];
             }
 
@@ -182,7 +188,6 @@ class EdgeWafSyncService
         } catch (\Throwable $exception) {
             Log::warning('[security:edge-sync] Cloudflare IP 同步异常', [
                 'exception' => $exception::class,
-                'message' => $exception->getMessage(),
             ]);
 
             return [

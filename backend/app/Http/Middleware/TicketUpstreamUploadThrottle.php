@@ -77,7 +77,7 @@ final class TicketUpstreamUploadThrottle
 
     private function isWhitelisted(string $ip): bool
     {
-        return IpAllowlistMatcher::matchesAny($ip, $this->allowedIps());
+        return IpAllowlistMatcher::matchesAny($ip, self::allowedIps());
     }
 
     /**
@@ -85,24 +85,15 @@ final class TicketUpstreamUploadThrottle
      *
      * @return list<string>
      */
-    private function allowedIps(): array
+    public static function allowedIps(): array
     {
-        $rawSources = [
-            (string) Setting::getValue('ticket_upstream', 'allowed_ips', ''),
-            (string) config('ticket_upstream.upload_allowed_ips', ''),
-        ];
+        $raw = (string) Setting::getValue(
+            'ticket_upstream',
+            'allowed_ips',
+            config('ticket_upstream.upload_allowed_ips', ''),
+        );
 
-        $ips = [];
-        foreach ($rawSources as $raw) {
-            foreach (preg_split('/[\s,]+/', $raw) ?: [] as $item) {
-                $trimmed = trim($item);
-                if ($trimmed !== '') {
-                    $ips[] = $trimmed;
-                }
-            }
-        }
-
-        return array_values(array_unique($ips));
+        return preg_split('/[\s,]+/', $raw, -1, PREG_SPLIT_NO_EMPTY) ?: [];
     }
 
     private function maxAttempts(): int

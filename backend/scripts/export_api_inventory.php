@@ -213,17 +213,20 @@ function resolveAction(Route $route): string
  */
 function resolveAuth(array $middleware): string
 {
-    $middlewareText = implode(',', $middleware);
-
-    if (str_contains($middlewareText, 'ensure.admin')) {
+    $aliases = array_map(static fn (string $name): string => explode(':', $name, 2)[0], $middleware);
+    if (in_array('ensure.admin', $aliases, true)) {
         return 'admin';
     }
 
-    if (str_contains($middlewareText, 'ensure.client')) {
+    if (in_array('ensure.client', $aliases, true)) {
         return 'client';
     }
 
-    if (str_contains($middlewareText, 'auth:sanctum') || in_array('zjmf.upstream', $middleware, true)) {
+    if (array_intersect($aliases, [
+        'auth', 'api.key', 'zjmf.upstream', 'verify.alipay.callback',
+        'verify.payment.callback', 'verify.callback', 'verify.ticket.upstream.callback',
+        'verify.ticket.upstream.upload',
+    ]) !== []) {
         return 'auth';
     }
 

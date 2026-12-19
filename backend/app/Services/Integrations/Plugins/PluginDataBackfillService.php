@@ -8,6 +8,7 @@ use App\Constants\PaymentGatewayCode;
 use App\Models\Setting;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -44,7 +45,10 @@ class PluginDataBackfillService
             throw new RuntimeException('Backfill has unresolved provider/gateway/driver keys; run dry-run with --json for details.');
         }
 
-        return DB::transaction(fn (): array => $this->run(true, $resolvedBatchId, $chunkSize), 3);
+        return Cache::lock('plugin-data-backfill', 600)->block(
+            10,
+            fn (): array => DB::transaction(fn (): array => $this->run(true, $resolvedBatchId, $chunkSize), 3)
+        );
     }
 
     /**
@@ -296,10 +300,6 @@ class PluginDataBackfillService
         string $batchId,
         int $chunkSize = 500,
     ): void {
-        if ($execute) {
-            DB::table('service_provision_attempts')->where('backfill_batch_id', $batchId)->delete();
-        }
-
         DB::table('services')->orderBy('id')->chunkById(
             max(1, $chunkSize),
             function (Collection $services) use ($serviceBindings, &$report, $execute, $batchId): void {
@@ -379,10 +379,18 @@ class PluginDataBackfillService
                 }
 
                 foreach ($attemptRows as $row) {
-                    DB::table('service_provision_attempts')->insert(array_merge($row, [
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]));
+                    // 一条源历史记录只导入一次，保持首次导入批次以供追踪。
+                    $alreadyImported = DB::table('service_provision_attempts')
+                        ->where('service_id', $row['service_id'])
+                        ->where('action', $row['action'])
+                        ->whereNotNull('backfill_batch_id')
+                        ->exists();
+                    if (! $alreadyImported) {
+                        DB::table('service_provision_attempts')->insert(array_merge($row, [
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]));
+                    }
                 }
             },
         );

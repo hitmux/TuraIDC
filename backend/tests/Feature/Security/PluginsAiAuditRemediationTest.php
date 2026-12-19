@@ -42,6 +42,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Symfony\Component\Mailer\Exception\TransportException;
+use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
 use Tests\Support\InstallsZjmfBridgeAddon;
 use Tests\TestCase;
 use TuraIDC\Plugins\Addons\DemoStyle\Lib\DemoStyleHook;
@@ -410,7 +411,19 @@ class PluginsAiAuditRemediationTest extends TestCase
         try {
             $failingMailer = new class
             {
-                public function forgetMailers(): void {}
+                private EsmtpTransport $transport;
+
+                public function build(array $config): self
+                {
+                    $this->transport = new EsmtpTransport($config['host'], $config['port']);
+
+                    return $this;
+                }
+
+                public function getSymfonyTransport(): EsmtpTransport
+                {
+                    return $this->transport;
+                }
 
                 public function html(string $html, callable $callback): void
                 {
@@ -973,10 +986,15 @@ class PluginsAiAuditRemediationTest extends TestCase
 
     public function test_native_deploy_configs_enforce_security_headers_upload_isolation_and_env_escaping(): void
     {
-        $frontendCsp = (string) file_get_contents(base_path('../deploy/nginx/frontend-csp.conf'));
-        $this->assertSame(3, substr_count($frontendCsp, 'add_header Content-Security-Policy'));
-        $this->assertSame(3, substr_count($frontendCsp, 'add_header X-Frame-Options "SAMEORIGIN" always;'));
-        $this->assertSame(3, substr_count($frontendCsp, 'add_header X-Content-Type-Options "nosniff" always;'));
+        foreach (['www', 'console', 'admin'] as $frontend) {
+            $frontendCsp = (string) file_get_contents(base_path('../deploy/nginx/frontend-csp-'.$frontend.'.conf'));
+            $this->assertSame(1, substr_count($frontendCsp, 'add_header Content-Security-Policy'));
+            $this->assertStringContainsString('add_header X-Frame-Options "SAMEORIGIN" always;', $frontendCsp);
+            $this->assertStringContainsString('add_header X-Content-Type-Options "nosniff" always;', $frontendCsp);
+            $this->assertStringNotContainsString('https://api.example.com', $frontendCsp);
+            $this->assertSame($frontend !== 'www', str_contains($frontendCsp, ' wss:'));
+            $this->assertSame($frontend === 'console', str_contains($frontendCsp, ' alipays:'));
+        }
 
         $backendNginx = (string) file_get_contents(base_path('../deploy/nginx/backend-api.conf.example'));
         $this->assertStringContainsString('location ^~ /media/', $backendNginx);
@@ -985,13 +1003,23 @@ class PluginsAiAuditRemediationTest extends TestCase
         $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }'));
         $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'try_files $uri =404;'));
         $this->assertGreaterThanOrEqual(3, substr_count($backendNginx, 'add_header X-Content-Type-Options "nosniff" always;'));
-        $this->assertGreaterThanOrEqual(3, substr_count($backendNginx, 'add_header X-Frame-Options "SAMEORIGIN" always;'));
+        $this->assertSame(2, substr_count($backendNginx, 'add_header X-Frame-Options "SAMEORIGIN" always;'));
+        $this->assertStringContainsString('map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_backend_api_fallback_xfo', $backendNginx);
+        $this->assertStringContainsString('"|" "SAMEORIGIN";', $backendNginx);
+        $this->assertStringContainsString('add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;', $backendNginx);
         $this->assertGreaterThanOrEqual(3, substr_count($backendNginx, 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;'));
         $this->assertStringContainsString('fastcgi_param HTTP_PROXY       "";', $backendNginx);
         $this->assertStringContainsString('location ~ /\.(?!well-known).* {', $backendNginx);
 
         $edgeNginx = (string) file_get_contents(base_path('../deploy/security/nginx-turaidc-edge.conf.example'));
-        $this->assertStringContainsString('set_real_ip_from', $edgeNginx);
+        $trustedProxies = (string) file_get_contents(base_path('../deploy/security/nginx-turaidc-edge-real-ip.conf.example'));
+        $this->assertSame(4, substr_count($edgeNginx, 'include /etc/nginx/snippets/turaidc-edge-real-ip.conf;'));
+        $this->assertStringContainsString('set_real_ip_from 198.51.100.10;', $trustedProxies);
+        $this->assertStringContainsString('set_real_ip_from 173.245.48.0/20;', $trustedProxies);
+        $this->assertStringContainsString('set_real_ip_from 2606:4700::/32;', $trustedProxies);
+        $this->assertStringContainsString('real_ip_recursive on;', $trustedProxies);
+        $this->assertStringContainsString('client_max_body_size 100m;', $edgeNginx);
+        $this->assertStringContainsString('add_header Content-Security-Policy $turaidc_api_fallback_csp always;', $edgeNginx);
         $this->assertStringContainsString('proxy_set_header X-Forwarded-For   $remote_addr;', $edgeNginx);
         $this->assertStringNotContainsString('$proxy_add_x_forwarded_for', $edgeNginx);
         $this->assertStringContainsString('proxy_set_header CF-Connecting-IP  "";', $edgeNginx);
@@ -999,11 +1027,12 @@ class PluginsAiAuditRemediationTest extends TestCase
 
         $installService = (string) file_get_contents(app_path('Services/Install/InstallService.php'));
         $this->assertStringContainsString('formatEnvValue(', $installService);
-        $this->assertStringContainsString('/\A[a-zA-Z0-9_]+\z/', $installService);
+        $this->assertStringContainsString('/\A[a-zA-Z0-9_]{1,64}\z/', $installService);
 
         $backupScript = (string) file_get_contents(base_path('scripts/backup_mysql.sh'));
         $this->assertStringContainsString('umask 077', $backupScript);
-        $this->assertStringContainsString('--defaults-extra-file=$DEFAULTS_FILE', $backupScript);
+        $this->assertStringContainsString('--defaults-file=$DEFAULTS_FILE', $backupScript);
+        $this->assertStringContainsString('MYSQL_TEST_LOGIN_FILE="${DEFAULTS_FILE}.no-login"', $backupScript);
         $this->assertStringContainsString('chmod 600 "$DEFAULTS_FILE"', $backupScript);
         $this->assertStringContainsString('chmod 600 "$TMP_BACKUP_FILE"', $backupScript);
         $this->assertStringContainsString('trap cleanup EXIT INT TERM', $backupScript);

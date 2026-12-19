@@ -34,6 +34,7 @@ const GENERIC_CONFIG_EXTENSIONS = new Set([
   ".php",
   ".properties",
   ".ps1",
+  ".py",
   ".sh",
   ".ts",
   ".tsx",
@@ -139,12 +140,17 @@ export function isPlaceholder(rawValue) {
 }
 
 function isSourceCode(relativePath) {
-  return new Set([".cjs", ".js", ".mjs", ".php", ".ts", ".tsx", ".vue"]).has(
+  return new Set([".cjs", ".js", ".mjs", ".php", ".py", ".ts", ".tsx", ".vue"]).has(
     path.posix.extname(relativePath.replaceAll("\\", "/").toLowerCase()),
   );
 }
 
-function sourceCredentialLiteral(rawValue) {
+function sourceCredentialLiteral(rawValue, isPython) {
+  if (isPython) {
+    const literal = String(rawValue).match(/^\s*(["'])((?:\\.|(?!\1).)*)\1\s*,?\s*(?:#.*)?$/);
+    return literal?.[2] ?? null;
+  }
+
   const value = String(rawValue ?? "")
     .trim()
     .replace(/[;,]\s*$/, "")
@@ -473,6 +479,7 @@ function scanGenericAssignments(text, relativePath, findings) {
 
   const lines = text.split(/\r?\n/);
   const sourceCode = isSourceCode(relativePath);
+  const isPython = relativePath.toLowerCase().endsWith(".py");
   lines.forEach((lineText, index) => {
     const candidates = [];
     if (!sourceCode) {
@@ -581,7 +588,7 @@ function scanGenericAssignments(text, relativePath, findings) {
     }
 
     for (const [key, value, rule, literalOnly] of candidates) {
-      const inspectedValue = literalOnly ? sourceCredentialLiteral(value) : value;
+      const inspectedValue = literalOnly ? sourceCredentialLiteral(value, isPython) : value;
       if (
         isCredentialKey(key) &&
         inspectedValue !== null &&

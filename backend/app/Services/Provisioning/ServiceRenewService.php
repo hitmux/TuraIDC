@@ -15,6 +15,7 @@ use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\Automation\ServiceLifecycleAutomationService;
 use App\Services\ClientServiceConsole\ServiceSuspensionService;
 use App\Services\Finance\AgentDiscountService;
 use App\Services\Finance\CheckoutService;
@@ -308,7 +309,7 @@ class ServiceRenewService
 
         for ($attempt = 0; $attempt < 3; $attempt++) {
             if ($invoiceToCancel instanceof Invoice) {
-                app(CheckoutService::class)->cancel($invoiceToCancel, array_merge($context, [
+                $this->cancelReplacedInvoice($invoiceToCancel, array_merge($context, [
                     'actor_type' => 'system',
                     'actor_user_id' => (int) $user->id,
                     'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
@@ -320,7 +321,8 @@ class ServiceRenewService
             $txResult = DB::transaction(function () use ($user, $service, $cycle, $amount, $renewConfig, $cycleOption, $effectiveProduct, $userCouponId, $context, $sourceProvisionData): array {
                 // 锁服务行串行化并发续费建单：把「复用检查」与「建单」收敛到同一事务/锁内，
                 // 杜绝检查-新建窗口内的 TOCTOU 双账单（手动续费/支付回调/履约重试路径无缓存锁保护）。
-                Service::query()->lockForUpdate()->findOrFail($service->id);
+                $lockedService = Service::query()->lockForUpdate()->findOrFail($service->id);
+                $this->assertRenewStillAvailable($user, $lockedService, $cycle);
 
                 // 锁内重查可复用未付账单：并发请求在服务行锁释放后能看到前一请求已创建的账单并复用。
                 $concurrentInvoice = Invoice::query()
@@ -595,7 +597,7 @@ class ServiceRenewService
 
         for ($attempt = 0; $attempt < 3; $attempt++) {
             if ($invoiceToCancel instanceof Invoice) {
-                app(CheckoutService::class)->cancel($invoiceToCancel, array_merge($context, [
+                $this->cancelReplacedInvoice($invoiceToCancel, array_merge($context, [
                     'actor_type' => 'system',
                     'actor_user_id' => (int) $user->id,
                     'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
@@ -607,7 +609,8 @@ class ServiceRenewService
             $txResult = DB::transaction(function () use ($user, $service, $cycle, $amount, $renewConfig, $cycleOption, $effectiveProduct, $userCouponId, $context, $sourceProvisionData): array {
                 // 锁服务行串行化并发续费建单：把「复用检查」与「建单」收敛到同一事务/锁内，
                 // 杜绝检查-新建窗口内的 TOCTOU 双订单（手动续费/支付回调/履约重试路径无缓存锁保护）。
-                Service::query()->lockForUpdate()->findOrFail($service->id);
+                $lockedService = Service::query()->lockForUpdate()->findOrFail($service->id);
+                $this->assertRenewStillAvailable($user, $lockedService, $cycle);
 
                 // 锁内重查可复用未付订单：并发请求在服务行锁释放后能看到前一请求已创建的订单并复用。
                 $concurrentOrder = Order::query()
@@ -761,6 +764,24 @@ class ServiceRenewService
         ], $context);
 
         return $order;
+    }
+
+    private function cancelReplacedInvoice(Invoice $invoice, array $context): void
+    {
+        try {
+            app(CheckoutService::class)->cancel($invoice, $context);
+        } catch (BusinessException $exception) {
+            $current = Invoice::query()->findOrFail($invoice->id);
+            if (in_array((int) $current->status, [InvoiceStatus::CANCELLED, InvoiceStatus::REFUNDED], true)) {
+                return;
+            }
+
+            if ((int) $current->status === InvoiceStatus::PAID) {
+                throw new BusinessException('已有续费账单完成支付，请刷新实例状态后重试');
+            }
+
+            throw $exception;
+        }
     }
 
     /**
@@ -1364,9 +1385,7 @@ class ServiceRenewService
         );
 
         // 续费后自动解除上游暂停：本地状态已恢复 ACTIVE，上游若仍暂停则主动 unsuspend
-        if (in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true)) {
-            $this->suspensionService()->tryUnsuspendUpstream($updatedService, true);
-        }
+        $this->unsuspendUpstreamAfterRenew($updatedService, $previousStatus);
 
         return $updatedService;
     }
@@ -1652,11 +1671,25 @@ class ServiceRenewService
         );
 
         // 续费后自动解除上游暂停：本地状态已恢复 ACTIVE，上游若仍暂停则主动 unsuspend
-        if (in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true)) {
-            $this->suspensionService()->tryUnsuspendUpstream($updatedService, true);
-        }
+        $this->unsuspendUpstreamAfterRenew($updatedService, $previousStatus);
 
         return $updatedService;
+    }
+
+    private function unsuspendUpstreamAfterRenew(Service $updatedService, int $previousStatus): void
+    {
+        $pendingSuspend = data_get($updatedService->provision_data, ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY);
+        if ((in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true) || $pendingSuspend !== null)
+            && $this->suspensionService()->tryUnsuspendUpstream($updatedService, true) && $pendingSuspend !== null) {
+            DB::transaction(function () use ($updatedService, $pendingSuspend): void {
+                $current = Service::query()->lockForUpdate()->findOrFail($updatedService->id);
+                $data = (array) $current->provision_data;
+                if (($data[ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY] ?? null) === $pendingSuspend) {
+                    unset($data[ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY]);
+                    $current->forceFill(['provision_data' => $data])->save();
+                }
+            });
+        }
     }
 
     private function isRenewOrderAlreadyCompleted(Order $order, Service $service): bool
@@ -1821,16 +1854,7 @@ class ServiceRenewService
 
     private function findBlockingPaidRenewInvoice(User $user, Service $service, string $cycle): ?Invoice
     {
-        // 防双扣拦截不区分券选择：带券 A 的已付账单对换券 B / 去券请求同样生效，
-        // 否则换券请求会绕过同周期防重造成并存扣款。
-        $latestPaidInvoice = Invoice::query()
-            ->where('user_id', $user->id)
-            ->where('service_id', $service->id)
-            ->where('type', OrderType::RENEW)
-            ->where('billing_cycle', $cycle)
-            ->where('status', InvoiceStatus::PAID)
-            ->latest('id')
-            ->first();
+        $latestPaidInvoice = $this->latestPaidRenewInvoice($user, $service, $cycle);
 
         if (! $latestPaidInvoice instanceof Invoice) {
             return null;
@@ -1847,6 +1871,28 @@ class ServiceRenewService
         return $this->isRenewInvoiceFulfilled($latestPaidInvoice, $service)
             ? null
             : $latestPaidInvoice;
+    }
+
+    private function latestPaidRenewInvoice(User $user, Service $service, string $cycle): ?Invoice
+    {
+        // 防双扣拦截不区分券选择：带券 A 的已付账单对换券 B / 去券请求同样生效，
+        // 否则换券请求会绕过同周期防重造成并存扣款。
+        return Invoice::query()
+            ->where('user_id', $user->id)
+            ->where('service_id', $service->id)
+            ->where('type', OrderType::RENEW)
+            ->where('billing_cycle', $cycle)
+            ->where('status', InvoiceStatus::PAID)
+            ->latest('id')
+            ->first();
+    }
+
+    private function assertRenewStillAvailable(User $user, Service $service, string $cycle): void
+    {
+        $latest = $this->latestPaidRenewInvoice($user, $service, $cycle);
+        throw_if($latest instanceof Invoice && ! $this->isRenewInvoiceFulfilled($latest, $service),
+            new BusinessException('已有续费账单完成支付，请刷新实例状态后重试'));
+        $this->assertNoFulfilledRenewForCycle($service, $cycle);
     }
 
     /**

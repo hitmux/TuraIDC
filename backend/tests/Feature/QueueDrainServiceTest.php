@@ -29,9 +29,7 @@ class QueueDrainServiceTest extends TestCase
 
         $automationLock = Cache::lock('scheduler:queue-drain:automation', 60);
         $this->assertTrue($automationLock->get());
-        // 残锁自愈：锁被占且存活心跳缺失/过期时，drain 会判为上一次崩溃留下的残锁并强制释放。
-        // 本用例模拟的是「活着的 worker 正在排空」，因此补写心跳键使其不被误回收。
-        Cache::put('scheduler:queue-drain:automation:heartbeat', time(), 300);
+        // 即使心跳缺失，也必须等待持有者释放或租约到期。
 
         $service = new class extends QueueDrainService
         {

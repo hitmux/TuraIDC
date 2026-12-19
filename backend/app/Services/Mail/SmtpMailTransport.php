@@ -6,9 +6,10 @@ namespace App\Services\Mail;
 
 use App\Support\PublicIpPolicy;
 use App\Support\SensitiveDataSanitizer;
-use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
+use Symfony\Component\Mailer\Transport\Smtp\Stream\SocketStream;
 use Throwable;
 
 class SmtpMailTransport
@@ -36,14 +37,14 @@ class SmtpMailTransport
 
         $host = trim((string) ($account['host'] ?? ''));
         $port = (int) (($account['port'] ?? 0) ?: 0);
-        $username = trim((string) ($account['username'] ?? ''));
+        $rawUsername = (string) ($account['username'] ?? '');
+        $username = trim($rawUsername);
         $password = (string) ($account['password'] ?? '');
         $fromName = str_replace(["\r", "\n"], '', trim((string) ($account['from_name'] ?? config('app.name', '图拉云'))));
         // 发件人地址允许与 SMTP 账号不同：未配置（留空）时回退使用账号，保持老配置行为不变。
-        $fromAddress = trim((string) ($account['from_address'] ?? ''));
-        if ($fromAddress === '') {
-            $fromAddress = $username;
-        }
+        $rawFromAddress = (string) ($account['from_address'] ?? '');
+        $rawFromAddress = trim($rawFromAddress, " \t") === '' ? $rawUsername : $rawFromAddress;
+        $fromAddress = trim($rawFromAddress);
 
         if ($host === '' || $port <= 0 || $port > 65535 || $username === '' || $password === '') {
             // 通道未配置属于「站长还没配好」：按可重试处理（配好之后重投即可成功）
@@ -53,27 +54,40 @@ class SmtpMailTransport
             );
         }
 
-        $this->assertAllowedSmtpHost($host);
+        if (strpbrk($rawFromAddress, "\r\n") !== false || filter_var($fromAddress, FILTER_VALIDATE_EMAIL) === false) {
+            throw MailDeliveryException::permanent(
+                '发件人邮箱格式非法',
+                MailDeliveryClassifier::REASON_INVALID_SENDER,
+            );
+        }
 
-        Config::set('mail.default', 'smtp');
-        Config::set('mail.mailers.smtp.host', $host);
-        Config::set('mail.mailers.smtp.port', $port);
-        Config::set('mail.mailers.smtp.username', $username);
-        Config::set('mail.mailers.smtp.password', $password);
-        Config::set('mail.mailers.smtp.encryption', $this->resolveEncryption(
-            $port,
-            isset($account['encryption']) ? (string) $account['encryption'] : null
-        ));
-        Config::set('mail.mailers.smtp.timeout', $this->resolveTimeoutSeconds(
-            isset($account['timeout_seconds']) ? (int) $account['timeout_seconds'] : null
-        ));
-        Config::set('mail.from.address', $fromAddress);
-        Config::set('mail.from.name', $fromName);
-
-        app('mail.manager')->forgetMailers();
-
+        $socketHost = $this->resolveSocketHost($host);
         try {
-            Mail::html($html, function ($message) use ($recipient, $subject, $fromAddress, $fromName): void {
+            $mailer = Mail::build(array_replace(config('mail.mailers.smtp'), [
+                'name' => 'smtp',
+                'host' => $socketHost,
+                'port' => $port,
+                'username' => $username,
+                'password' => $password,
+                'encryption' => $this->resolveEncryption(
+                    $port,
+                    isset($account['encryption']) ? (string) $account['encryption'] : null
+                ),
+                'timeout' => $this->resolveTimeoutSeconds(
+                    isset($account['timeout_seconds']) ? (int) $account['timeout_seconds'] : null
+                ),
+            ]));
+            $transport = $mailer->getSymfonyTransport();
+            $stream = $transport instanceof EsmtpTransport ? $transport->getStream() : null;
+            if (! $stream instanceof SocketStream) {
+                throw new \RuntimeException('SMTP socket stream missing');
+            }
+
+            $options = $stream->getStreamOptions();
+            $options['ssl']['peer_name'] = rtrim(trim($host, '[]'), '.');
+            $stream->setStreamOptions($options);
+
+            $mailer->html($html, function ($message) use ($recipient, $subject, $fromAddress, $fromName): void {
                 $message->to($recipient)->subject($subject)->from($fromAddress, $fromName);
             });
         } catch (Throwable $exception) {
@@ -97,14 +111,10 @@ class SmtpMailTransport
     }
 
     /**
-     * 在连接 SMTP 前校验目标主机全量 A/AAAA 解析结果，防止通过发信配置探测内网或云元数据。
+     * 校验全部 A/AAAA 记录，连接时使用其中一个已通过校验的数值地址。
      */
-    private function assertAllowedSmtpHost(string $host): void
+    private function resolveSocketHost(string $host): string
     {
-        if ($this->allowsPrivateRelay()) {
-            return;
-        }
-
         $normalized = strtolower(trim($host));
         $ipCandidate = str_starts_with($normalized, '[') && str_ends_with($normalized, ']')
             ? substr($normalized, 1, -1)
@@ -118,7 +128,7 @@ class SmtpMailTransport
         }
 
         if (filter_var($ipCandidate, FILTER_VALIDATE_IP) !== false) {
-            if (! PublicIpPolicy::allows($ipCandidate)) {
+            if (! $this->allowsPrivateRelay() && ! PublicIpPolicy::allows($ipCandidate)) {
                 Log::warning('[mail:smtp] 已拦截指向内网或保留地址的 SMTP 主机', [
                     'host' => $host,
                     'addresses' => [$ipCandidate],
@@ -130,7 +140,7 @@ class SmtpMailTransport
                 );
             }
 
-            return;
+            return $this->formatSocketAddress($ipCandidate);
         }
 
         if (filter_var($normalized, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false
@@ -139,6 +149,10 @@ class SmtpMailTransport
                 'SMTP 主机地址格式非法',
                 MailDeliveryClassifier::REASON_TRANSPORT_ERROR,
             );
+        }
+
+        if ($this->allowsPrivateRelay()) {
+            return $normalized;
         }
 
         $addresses = $this->resolveHostAddresses($normalized);
@@ -166,6 +180,15 @@ class SmtpMailTransport
                 );
             }
         }
+
+        return $this->formatSocketAddress($addresses[0]);
+    }
+
+    private function formatSocketAddress(string $ip): string
+    {
+        $ip = trim($ip, '[] ');
+
+        return str_contains($ip, ':') ? '['.$ip.']' : $ip;
     }
 
     /**

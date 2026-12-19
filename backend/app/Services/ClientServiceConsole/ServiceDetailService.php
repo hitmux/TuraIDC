@@ -357,7 +357,7 @@ class ServiceDetailService
 
         return [
             'list' => collect($paginator->items())
-                ->map(fn (OperationLog $log) => $this->transformService->transformServiceOperationLog($log))
+                ->map(fn (OperationLog $log) => $this->transformService->transformServiceOperationLog($log, includeUpstream: false))
                 ->values()->all(),
             'summary' => [
                 'total' => $paginator->total(),
@@ -483,7 +483,9 @@ class ServiceDetailService
             'nat_remote_port' => $natRemote['port'],
             'nat_remote_checked_at' => $natRemote['checked_at'],
             'connection_cached_hostname' => $mergedConnection['hostname'],
-            'connection_secret' => $this->transformService->writeCachedConnection($mergedConnection),
+            'connection_secret' => $mergedConnection['password'] === '' && ! empty($currentProvisionData['connection_secret'])
+                ? $currentProvisionData['connection_secret']
+                : $this->transformService->writeCachedConnection($mergedConnection),
             'connection_cached_at' => now()->format('Y-m-d H:i:s'),
             'last_synced_at' => now()->format('Y-m-d H:i:s'),
         ]);

@@ -70,23 +70,25 @@ export function useServiceHeaderFacts(options: UseServiceHeaderFactsOptions) {
     return `${upstreamRootUrl.value}/servicedetail?id=${upstreamHostId.value}`;
   });
 
+  let supplierRequest = 0;
   async function loadSupplier(id: number) {
+    const request = ++supplierRequest;
+    supplier.value = null;
+    supplierLoading.value = id > 0;
     if (id <= 0) {
-      supplier.value = null;
       return;
     }
-    supplierLoading.value = true;
     try {
-      supplier.value = (await supplierApi.detail(id)) || null;
+      const result = await supplierApi.detail(id);
+      if (request === supplierRequest) supplier.value = result || null;
     } catch {
       // 上游信息缺失不影响主信息区展示，只是没有跳转入口
-      supplier.value = null;
     } finally {
-      supplierLoading.value = false;
+      if (request === supplierRequest) supplierLoading.value = false;
     }
   }
 
-  watch(supplierId, (id) => void loadSupplier(id), { immediate: true });
+  watch(supplierId, (id) => void loadSupplier(id), { immediate: true, flush: 'sync' });
 
   return {
     userId,

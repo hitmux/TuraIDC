@@ -179,7 +179,9 @@ final class TicketUpstreamCallbackService
                     'remote_event_id' => $eventId,
                     'delivered_at' => now(),
                 ]);
-                $ticket->update(['status' => TicketService::STATUS_STAFF_REPLY]);
+                if ((int) $ticket->getAttribute('status') !== TicketService::STATUS_CLOSED) {
+                    $ticket->update(['status' => TicketService::STATUS_STAFF_REPLY]);
+                }
                 $replyId = (int) $reply->id;
                 if ($nonceKey !== null) {
                     DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->update(['reply_id' => $replyId]);

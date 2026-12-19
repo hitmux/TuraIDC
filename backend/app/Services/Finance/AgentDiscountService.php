@@ -131,6 +131,10 @@ class AgentDiscountService
     public function apply(Product $product, ?User $user, float $amount): array
     {
         $pricing = $this->resolveForProduct($user, $product);
+        $group = $this->resolveProductDiscountGroup($product);
+        if ($group instanceof ProductDiscountGroup && (int) $group->status === 1) {
+            $pricing['cost_rate'] = Money::round($group->cost_rate);
+        }
         $originalAmount = Money::round($amount);
         // 折扣率是百分比：除以 100 后再按原金额折算，除法阶段保留精度（如 87.50 -> 0.8750），
         // 仅在最终金额处统一四舍五入到分，避免把比率提前量化成整百分点导致多收/少收。

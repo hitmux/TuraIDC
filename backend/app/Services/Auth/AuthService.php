@@ -381,8 +381,12 @@ class AuthService
             $this->ensureUniqueClientPhone($phone);
 
             $storablePhone = $phone !== null && $phone !== '' ? $phone : null;
+            $social = app(SocialLoginService::class);
+            $intent = isset($data['social_register_intent'])
+                ? $social->consumeRegisterIntent((string) $data['social_register_intent'])
+                : null;
 
-            $user = DB::transaction(function () use ($data, $ip, $email, $storablePhone) {
+            $user = DB::transaction(function () use ($data, $ip, $email, $storablePhone, $social, $intent) {
                 $nickname = TextSanitizer::clean((string) ($data['nickname'] ?? ''));
                 $normalizedNickname = $nickname !== '' ? $nickname : '';
 
@@ -395,6 +399,10 @@ class AuthService
                     'last_login_at' => now(),
                     'last_login_ip' => $ip,
                 ]);
+
+                if ($intent !== null) {
+                    $social->bind($user, $intent['provider'], $intent['channel'], $intent['profile']);
+                }
 
                 $this->referralService->ensureReferralCode($user);
                 $this->referralService->bindReferrer($user, $data['referral_code'] ?? null, [

@@ -62,6 +62,23 @@ final class WafPayloadScannerTest extends TestCase
         return $request;
     }
 
+    public function test_scanner_bounds_total_structure_width(): void
+    {
+        $request = $this->request(method: 'POST', body: [
+            'a' => array_fill(0, 3000, 'fixture'),
+            'b' => array_fill(0, 3000, 'fixture'),
+        ]);
+
+        $this->assertSame('limit', $this->scanner->inspect($request)['group']);
+        $this->assertNull($this->scanner->inspect($this->request()));
+    }
+
+    public function test_scanner_reads_json_object_without_content_type(): void
+    {
+        $request = Request::create('/test', 'POST', content: '{"data":["fixture"]}');
+        $this->assertSame(['data' => ['fixture']], $this->scanner->bodyInputForScan($request));
+    }
+
     // ---------- 攻击载荷应被拦截 ----------
 
     public function test_detects_sql_union_injection_in_query(): void

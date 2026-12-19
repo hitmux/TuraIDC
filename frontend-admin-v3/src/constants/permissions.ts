@@ -101,6 +101,7 @@ export const VISITOR_PERMISSION_CODES = [
   AdminPermissions.INVOICE_LIST,
   AdminPermissions.INVOICE_DETAIL,
   AdminPermissions.TICKET_LIST,
+  AdminPermissions.SERVICE_VIEW,
   AdminPermissions.PRODUCT_LIST,
   AdminPermissions.COUPON_LIST,
   AdminPermissions.SUPPLIER_LIST,
@@ -184,6 +185,8 @@ export function impliedPermissions(permission: string): string[] {
     case AdminPermissions.INTEGRATION_PLUGIN_MANAGE:
     case AdminPermissions.INTEGRATION_PLUGIN_TEST:
       return [AdminPermissions.INTEGRATION_PLUGIN_VIEW];
+    case AdminPermissions.AI_MANAGE:
+      return [AdminPermissions.AI_VIEW];
     case AdminPermissions.SCHEDULE_TRIGGER:
     case AdminPermissions.SCHEDULE_RETRY:
     case AdminPermissions.SCHEDULE_QUEUE_MANAGE:

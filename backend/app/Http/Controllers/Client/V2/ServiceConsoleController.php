@@ -26,6 +26,7 @@ use App\Http\Requests\Client\V2\Service\UpdateNameRequest;
 use App\Http\Requests\Client\V2\Service\UpdateRemarkRequest;
 use App\Services\ClientServiceConsole\ClientServiceConsoleService;
 use App\Services\Provisioning\ServiceRenewService;
+use App\Support\ClientPricingData;
 use App\Support\PublicUrl;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
@@ -69,12 +70,12 @@ class ServiceConsoleController extends Controller
         $data = $request->validated();
 
         return $this->success(
-            $this->serviceRenewService->previewForUser(
+            ClientPricingData::renewal($this->serviceRenewService->previewForUser(
                 $request->user(),
                 $id,
                 $data['billing_cycle'] ?? null,
                 (int) ($data['user_coupon_id'] ?? 0)
-            )
+            ))
         );
     }
 
@@ -123,21 +124,21 @@ class ServiceConsoleController extends Controller
         $data = $request->validated();
 
         return $this->success(
-            $this->clientServiceConsoleService->quoteTrafficPackageForUser(
+            ClientPricingData::serviceQuote($this->clientServiceConsoleService->quoteTrafficPackageForUser(
                 $request->user(),
                 $id,
                 $data
-            )
+            ))
         );
     }
 
     public function hostUpgradePreview(Request $request, int $id)
     {
         return $this->success(
-            $this->clientServiceConsoleService->getHostUpgradePreviewForUser(
+            ClientPricingData::serviceQuote($this->clientServiceConsoleService->getHostUpgradePreviewForUser(
                 $request->user(),
                 $id
-            )
+            ))
         );
     }
 
@@ -146,11 +147,11 @@ class ServiceConsoleController extends Controller
         $data = $request->validated();
 
         return $this->success(
-            $this->clientServiceConsoleService->quoteHostUpgradeForUser(
+            ClientPricingData::serviceQuote($this->clientServiceConsoleService->quoteHostUpgradeForUser(
                 $request->user(),
                 $id,
                 $data
-            )
+            ))
         );
     }
 

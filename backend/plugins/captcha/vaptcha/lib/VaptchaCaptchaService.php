@@ -88,7 +88,7 @@ class VaptchaCaptchaService
             return $this->failure($action, '行为验证 IP 缺失，请稍后重试');
         }
 
-        $replayKey = $this->replayCacheKey($config, $token, $knock, $dfu, $ip);
+        $replayKey = $this->replayCacheKey($config, $token, $knock, $ip);
         if (Cache::has($replayKey)) {
             return $this->failure($action, '行为验证已使用，请重新验证', ['verified' => false]);
         }
@@ -244,9 +244,9 @@ class VaptchaCaptchaService
      */
     private function replayTtlSeconds(array $config): int
     {
-        $seconds = (int) ($config['replay_ttl_seconds'] ?? 3);
+        $seconds = (int) ($config['replay_ttl_seconds'] ?? 300);
 
-        return max(1, min(30, $seconds));
+        return max(300, min(1800, $seconds));
     }
 
     private function isHttpsUrl(string $url): bool
@@ -291,12 +291,11 @@ class VaptchaCaptchaService
     /**
      * @param  array<string, mixed>  $config
      */
-    private function replayCacheKey(array $config, string $token, string $knock, string $dfu, string $ip): string
+    private function replayCacheKey(array $config, string $token, string $knock, string $ip): string
     {
         return CacheKey::vaptchaVerifiedToken(hash('sha256', implode('|', [
             $this->vid($config),
             $ip,
-            $dfu,
             $knock,
             $token,
         ])));

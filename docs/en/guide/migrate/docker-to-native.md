@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/docker-to-native.md
-sourceHash: 9fbaa8b11f94e6e40c1ab74a4f94af60d90b392b237777a8d13e83764d94032e
+sourceHash: ae2571108fc8881f3b959283a502991395d4308b7e4757b022bd132d1402c348
 translatedAt: 2026-12-12
 ---
 
@@ -135,7 +135,7 @@ pnpm run build:frontends
 
 ## 4. Start Native Services, Cut Over, and Verify
 
-1. **Configure native Nginx and security headers**: apply `deploy/nginx/backend-api.conf.example`, `deploy/nginx/frontend-csp.conf`, and [Nginx Rewrite Rules for the Four Sites](../maintain/nginx-rules.md) to point the four sites to `backend/public` and the three `dist/` directories, then run `nginx -t && systemctl reload nginx`.
+1. **Configure native Nginx and security headers**: apply `deploy/nginx/backend-api.conf.example`, `deploy/nginx/frontend-csp-{www,console,admin}.conf`, and [Nginx Rewrite Rules for the Four Sites](../maintain/nginx-rules.md) to point the four sites to `backend/public` and the three `dist/` directories, then run `nginx -t && systemctl reload nginx`.
 2. **Start scheduling, independent liveness probe, and VNC Relay**:
    - Configure `/etc/cron.d/turaidc` (per-minute `schedule:run`)
    - Enable `turaidc-scheduler-liveness.timer` per [Bare-Metal Source Deployment](../deploy/bare-metal.md) and set `TURAIDC_EXTERNAL_LIVENESS_LOOP=true`

@@ -20,6 +20,7 @@ jobs:
     name: 判断 CI 范围
     runs-on: ubuntu-latest
     outputs:
+      base: ${{ steps.decide.outputs.base }}
       docs: ${{ steps.decide.outputs.docs }}
       docs_web: ${{ steps.decide.outputs.docs_web }}
       code: ${{ steps.decide.outputs.code }}
@@ -44,8 +45,12 @@ jobs:
             exit 0
           fi
 
-          # PR 事件没有 before，用 PR 基线提交
-          BASE="${BEFORE:-$PR_BASE}"
+          # PR 的 github.sha 是当前 merge ref，比较它与目标分支的基线。
+          case "$EVENT_NAME" in
+            pull_request) BASE="$PR_BASE" ;;
+            push) BASE="$BEFORE" ;;
+            *) BASE="" ;;
+          esac
 
           # 拿不到基线提交或基线不可达（新分支、强推、浅历史）时保守全跑，
           # 绝不退回只检查最后一个提交，避免漏检多提交变更。
@@ -64,6 +69,7 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           }
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
           if [[ -z "$CHANGED" ]]; then
             echo "本次无文件变更，跳过所有检查"
             echo "docs=false" >> "$GITHUB_OUTPUT"
@@ -192,10 +198,8 @@ jobs:
 
       - name: Check architecture rules (changed PR base E2E rule)
         env:
-          BEFORE: ${{ github.event.before }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ needs.changes.outputs.base }}
         run: |
-          BASE="${BEFORE:-$PR_BASE}"
           if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             node backend/scripts/check_architecture.mjs --changed-base="$BASE"
           else
@@ -204,7 +208,7 @@ jobs:
 
       - name: Run sensitive-file scan and workspace health check
         run: |
-          node --test backend/scripts/sensitive_file_scan.test.mjs
+          node --test backend/scripts/ci_scope.test.mjs backend/scripts/check_frontend_dist.test.mjs backend/scripts/sensitive_file_scan.test.mjs
           node backend/scripts/sensitive_file_scan.mjs
           node backend/scripts/workspace_health_check.mjs
 

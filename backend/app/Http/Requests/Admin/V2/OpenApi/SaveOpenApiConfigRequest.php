@@ -8,12 +8,22 @@ use App\Http\Requests\Admin\V2\Common\AdminFormRequest;
 
 class SaveOpenApiConfigRequest extends AdminFormRequest
 {
+    protected function prepareForValidation(): void
+    {
+        foreach (['enabled', 'require_phone', 'require_verified'] as $key) {
+            $value = $this->input($key);
+            if ($value === 'true' || $value === 'false') {
+                $this->merge([$key => $value === 'true']);
+            }
+        }
+    }
+
     public function rules(): array
     {
         return [
-            'enabled' => ['sometimes', 'in:0,1,true,false'],
-            'require_phone' => ['sometimes', 'in:0,1,true,false'],
-            'require_verified' => ['sometimes', 'in:0,1,true,false'],
+            'enabled' => ['sometimes', 'boolean'],
+            'require_phone' => ['sometimes', 'boolean'],
+            'require_verified' => ['sometimes', 'boolean'],
             'max_keys_per_user' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'rate_limit' => ['sometimes', 'integer', 'min:1', 'max:3600'],
             'write_rate_limit' => ['sometimes', 'integer', 'min:1', 'max:3600'],

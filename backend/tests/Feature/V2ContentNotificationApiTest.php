@@ -149,6 +149,22 @@ class V2ContentNotificationApiTest extends TestCase
         ]);
     }
 
+    public function test_impersonation_can_read_notice_without_changing_users_read_state(): void
+    {
+        $fixture = $this->createContentFixture('impersonation');
+        $user = $this->createClientUser('notice-reader');
+        $token = $user->createToken('admin-login-as', ['client:impersonated'])->plainTextToken;
+        $articleId = $fixture['notice']->id;
+
+        $this->withToken($token)->getJson('/api/v2/client/notices/'.$articleId)
+            ->assertOk()
+            ->assertJsonPath('data.article.id', $articleId);
+        $this->assertDatabaseMissing('notice_reads', [
+            'user_id' => $user->id,
+            'article_id' => $articleId,
+        ]);
+    }
+
     public function test_client_notifications_are_owner_scoped_paginated_and_whitelisted(): void
     {
         $fixture = $this->createContentFixture('notifications');

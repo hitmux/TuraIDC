@@ -12,7 +12,7 @@ WorkingDirectory=/opt/turaidc/backend
 ExecStart=/usr/bin/php artisan queue:work --queue=%i --sleep=3 --tries=3 --max-time=3600
 Restart=always
 RestartSec=5
-StopSignal=SIGTERM
+KillSignal=SIGTERM
 TimeoutStopSec=60
 LimitNOFILE=8192
 NoNewPrivileges=yes

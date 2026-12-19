@@ -19,6 +19,8 @@ use Illuminate\Support\Facades\Log;
 
 class ServiceLifecycleAutomationService
 {
+    public const EXPIRED_SUSPEND_PENDING_KEY = 'expired_suspend_pending_at';
+
     private const EXPIRED_SUSPENDED_AT_KEY = 'expired_suspended_at';
 
     public function __construct(
@@ -64,55 +66,79 @@ class ServiceLifecycleAutomationService
             ->where('expires_at', '<', $threshold)   // 严格小于，避免误杀刚好今天到期的
             ->chunkById(200, function ($services) use (&$count, $handledAt, $threshold): void {
                 foreach ($services as $service) {
-                    $suspendedService = DB::transaction(function () use ($service, $handledAt, $threshold): ?Service {
-                        $locked = Service::query()->lockForUpdate()->find((int) $service->id);
-
-                        if (! $locked instanceof Service || $locked->hasPendingLifecycleReview()) {
-                            return null;
-                        }
-
-                        // 写前重读校验：续费等并发操作已改变状态或到期时间时跳过，防止把刚续费的服务打回暂停
-                        if ((int) $locked->status !== ServiceStatus::ACTIVE
-                            || ! $locked->expires_at instanceof Carbon
-                            || $locked->expires_at->gte($threshold)) {
-                            return null;
-                        }
-
-                        $provisionData = is_array($locked->provision_data ?? null) ? $locked->provision_data : [];
-                        $provisionData[self::EXPIRED_SUSPENDED_AT_KEY] = $handledAt->format('Y-m-d H:i:s');
-
-                        $locked->forceFill([
-                            'status' => ServiceStatus::SUSPENDED,
-                            'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
-                            'provision_data' => $provisionData,
-                        ])->save();
-
-                        return $locked;
-                    });
-
-                    if (! $suspendedService instanceof Service) {
+                    $lock = Cache::lock("lock:renew:service:{$service->id}", 300);
+                    if (! $lock->get()) {
                         continue;
                     }
 
-                    $this->suspensionService()->trySuspendUpstream($suspendedService, '到期自动暂停');
+                    try {
+                        $candidate = DB::transaction(function () use ($service, $threshold): ?Service {
+                            $locked = Service::query()->lockForUpdate()->find((int) $service->id);
+                            if (! $this->canSuspendExpiredService($locked, $threshold)) {
+                                return null;
+                            }
 
-                    PushServiceToZjmfDownstreamJob::dispatch(
-                        (int) $suspendedService->id,
-                        ZjmfDownstreamPushService::TYPE_SUSPEND
-                    );
+                            $data = (array) $locked->provision_data;
+                            $data[self::EXPIRED_SUSPEND_PENDING_KEY] ??= now()->toDateTimeString();
+                            $locked->forceFill(['provision_data' => $data])->save();
 
-                    Log::info('[定时任务] 服务到期自动暂停', [
-                        'service_id' => $suspendedService->id,
-                        'service_name' => $suspendedService->name,
-                        'expires_at' => $suspendedService->expires_at?->toDateTimeString(),
-                        'suspended_at' => $handledAt->toDateTimeString(),
-                    ]);
+                            return $locked;
+                        });
+                        if ($candidate === null || ! $this->suspensionService()->trySuspendUpstream($candidate, '到期自动暂停')) {
+                            continue;
+                        }
 
-                    $count++;
+                        $suspendedService = DB::transaction(function () use ($service, $handledAt, $threshold): ?Service {
+                            $locked = Service::query()->lockForUpdate()->find((int) $service->id);
+                            if (! $this->canSuspendExpiredService($locked, $threshold)) {
+                                return null;
+                            }
+
+                            $provisionData = (array) $locked->provision_data;
+                            unset($provisionData[self::EXPIRED_SUSPEND_PENDING_KEY]);
+                            $provisionData[self::EXPIRED_SUSPENDED_AT_KEY] = $handledAt->format('Y-m-d H:i:s');
+                            $locked->forceFill([
+                                'status' => ServiceStatus::SUSPENDED,
+                                'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
+                                'provision_data' => $provisionData,
+                            ])->save();
+
+                            return $locked;
+                        });
+
+                        if (! $suspendedService instanceof Service) {
+                            continue;
+                        }
+
+                        PushServiceToZjmfDownstreamJob::dispatch(
+                            (int) $suspendedService->id,
+                            ZjmfDownstreamPushService::TYPE_SUSPEND
+                        );
+
+                        Log::info('[定时任务] 服务到期自动暂停', [
+                            'service_id' => $suspendedService->id,
+                            'service_name' => $suspendedService->name,
+                            'expires_at' => $suspendedService->expires_at?->toDateTimeString(),
+                            'suspended_at' => $handledAt->toDateTimeString(),
+                        ]);
+
+                        $count++;
+                    } finally {
+                        $lock->release();
+                    }
                 }
             });
 
         return $count;
+    }
+
+    private function canSuspendExpiredService(?Service $service, Carbon $threshold): bool
+    {
+        return $service instanceof Service
+            && ! $service->hasPendingLifecycleReview()
+            && (int) $service->status === ServiceStatus::ACTIVE
+            && $service->expires_at instanceof Carbon
+            && $service->expires_at->lt($threshold);
     }
 
     private function sendSuspendNotifications(array $config): int

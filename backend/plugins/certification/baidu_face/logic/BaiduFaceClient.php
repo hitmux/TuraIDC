@@ -437,6 +437,10 @@ class BaiduFaceClient
             return true;
         }
 
+        if ($status !== '') {
+            return false;
+        }
+
         // H5 结果详情接口：仅认证完成且通过时才返回 verify_result 明细与证件确认信息，
         // 两者齐备且无显式失败状态字段即可判定通过（审核中/未出结论不会有该结构）。
         $verifyResult = $result['result']['verify_result'] ?? null;

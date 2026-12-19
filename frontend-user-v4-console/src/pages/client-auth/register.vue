@@ -454,13 +454,7 @@ async function runRegister() {
           referral_code: form.referral_code || undefined,
           password: form.password,
           password_confirmation: form.password_confirmation,
-          ...(pendingSocial
-            ? {
-                social_channel: pendingSocial.channel,
-                social_code: pendingSocial.code,
-                social_state: pendingSocial.state,
-              }
-            : {}),
+          ...(pendingSocial ? { social_register_intent: pendingSocial.register_intent } : {}),
           ...(captcha ? { captcha } : {}),
         });
       },

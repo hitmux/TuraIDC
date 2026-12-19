@@ -169,55 +169,54 @@ class V2AdminRedisStatusApiTest extends TestCase
         ]], $status['keyspace']);
     }
 
-    public function test_flush_cache_refuses_fallback_to_default_and_same_database_index(): void
+    public function test_flush_cache_checks_actual_database_for_every_protected_connection(): void
     {
         if (! extension_loaded('redis')) {
-            $this->markTestSkipped('需要 phpredis 扩展以验证 RedisStatusService::flushCache 隔离逻辑。');
+            $this->markTestSkipped('需要 phpredis 扩展');
         }
 
-        // 1) 同 DB 索引拒绝清理
-        config([
-            'database.redis.default.database' => 0,
-            'database.redis.cache.database' => 0,
-        ]);
+        config(['cache.default' => 'array', 'database.redis.cache.database' => 5]);
+        $cache = \Mockery::mock(PhpRedisConnection::class);
+        $default = \Mockery::mock(PhpRedisConnection::class);
+        $volatile = \Mockery::mock(PhpRedisConnection::class);
+        foreach (['cache' => $cache, 'default' => $default, 'volatile' => $volatile] as $name => $connection) {
+            Redis::shouldReceive('connection')->with($name)->andReturn($connection);
+            $connection->shouldReceive('client')->andReturn(null);
+            $connection->shouldReceive('command')->with('info', ['server'])->andReturn(['run_id' => 'test-instance']);
+        }
+        $cache->shouldReceive('command')->with('client', ['INFO'])->twice()->andReturn('id=1 db=1 age=42');
+        $default->shouldReceive('command')->with('client', ['INFO'])->twice()->andReturn('id=2 db=0 age=42');
+        $volatile->shouldReceive('command')->with('client', ['INFO'])->twice()->andReturn('id=3 db=1 age=42', 'id=3 db=2 age=42');
+        $cache->shouldReceive('command')->with('flushdb')->once()->andReturn(true);
 
-        Redis::shouldReceive('connection')->never();
-
+        $service = app(RedisStatusService::class);
         try {
-            app(RedisStatusService::class)->flushCache();
-            $this->fail('同数据库索引配置必须拒绝清理缓存。');
+            $service->flushCache();
+            $this->fail('配置不同但实际连接共用数据库时必须拒绝');
         } catch (BusinessException $exception) {
             $this->assertSame(40900, $exception->getErrorCode());
         }
 
-        // 2) cache 连接不可用时绝不回退到 default 连接
-        config([
-            'database.redis.default.database' => 0,
-            'database.redis.cache.database' => 1,
-        ]);
-
-        Redis::shouldReceive('connection')->with('cache')->once()->andThrow(new \RuntimeException('cache down'));
-        Redis::shouldReceive('connection')->with('default')->never();
-
-        try {
-            app(RedisStatusService::class)->flushCache();
-            $this->fail('cache 连接异常时绝不能回退到 default。');
-        } catch (BusinessException $exception) {
-            $this->assertSame(50000, $exception->getErrorCode());
-        }
-
-        // 3) 独立 DB 且 cache 可用时只清理 cache 连接
-        $cacheConnection = \Mockery::mock(PhpRedisConnection::class);
-        $cacheConnection->shouldReceive('command')->with('flushdb')->once()->andReturn(true);
-
-        Redis::shouldReceive('connection')->with('cache')->once()->andReturn($cacheConnection);
         $this->mock(OperationLogService::class, function (MockInterface $mock): void {
             $mock->shouldReceive('write')->once();
         });
-
         $result = app(RedisStatusService::class)->flushCache(1, '127.0.0.1');
         $this->assertSame('completed', $result['status']);
-        $this->assertSame(1, $result['detail']['database'] ?? null);
+        $this->assertSame(1, $result['detail']['database']);
+    }
+
+    public function test_flush_cache_does_not_fall_back_if_cache_connection_is_unavailable(): void
+    {
+        if (! extension_loaded('redis')) {
+            $this->markTestSkipped('需要 phpredis 扩展');
+        }
+
+        config(['cache.default' => 'array']);
+        Redis::shouldReceive('connection')->with('cache')->once()->andThrow(new \RuntimeException('cache down'));
+        Redis::shouldReceive('connection')->with('default')->never();
+        $this->expectExceptionMessage('未找到可用的 Redis cache 连接');
+
+        app(RedisStatusService::class)->flushCache();
     }
 
     /**

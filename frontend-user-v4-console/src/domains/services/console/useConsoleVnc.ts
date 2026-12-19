@@ -1,6 +1,6 @@
 import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { onBeforeUnmount, ref } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 
 import clientApi from '@/api/client';
 import { t } from '@/locales';
@@ -22,12 +22,31 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
   const vncUrl = ref('');
   const externalVncUrl = ref('');
   const storedCredentialKeys = new Set<string>();
+  let vncRequest = 0;
+  let opening = false;
+  let pendingPopup: Window | null = null;
+
+  function resetVnc() {
+    vncRequest += 1;
+    pendingPopup?.close();
+    pendingPopup = null;
+    if (opening) {
+      opening = false;
+      actionLoading.value = false;
+    }
+    vncUrl.value = '';
+    externalVncUrl.value = '';
+    cleanupStoredVncCredentials();
+  }
+
+  watch(() => serviceId.value, resetVnc, { flush: 'sync' });
+  onBeforeUnmount(resetVnc);
 
   function sweepExpiredVncCredentials(targetWindow: Window | null = window) {
-    const storage = targetWindow?.sessionStorage;
-    if (!storage) return;
-    const now = Date.now();
     try {
+      const storage = targetWindow?.sessionStorage;
+      if (!storage) return;
+      const now = Date.now();
       for (let index = storage.length - 1; index >= 0; index -= 1) {
         const key = storage.key(index);
         if (!key || !key.startsWith(VNC_CREDENTIAL_STORAGE_PREFIX)) continue;
@@ -57,8 +76,6 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
       storedCredentialKeys.clear();
     }
   }
-
-  onBeforeUnmount(cleanupStoredVncCredentials);
 
   function decorateVncUrl(rawUrl: unknown): string {
     const safeUrl = sanitizeHttpUrl(rawUrl, { allowRelative: true });
@@ -116,11 +133,13 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
     }
   }
 
-  async function requestVncUrl(targetWindow: Window | null = null): Promise<{ url: string; external: boolean }> {
-    const res = await clientApi.serviceVnc(serviceId.value, { silentError: true });
-    const url = String(res.data?.url || '').trim();
+  function resolveVncUrl(data: Awaited<ReturnType<typeof clientApi.serviceVnc>>['data']): {
+    url: string;
+    external: boolean;
+  } {
+    const url = String(data?.url || '').trim();
     if (!url) throw new Error(t('serviceConsole.errors.vncUrlMissing'));
-    if (res.data?.launch_mode === 'external') {
+    if (data?.launch_mode === 'external') {
       const safeExternalUrl = sanitizeHttpUrl(url);
       if (!safeExternalUrl) {
         throw new Error(t('serviceConsole.errors.vncUrlMissing'));
@@ -134,17 +153,12 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
     }
     const decoratedUrl = decorateVncUrl(url);
     if (!decoratedUrl) throw new Error(t('serviceConsole.errors.vncUrlMissing'));
-    const credentials = res.data?.vnc_credentials;
-    // window 模式只把凭据写入新窗口 sessionStorage，避免残留到父控制台窗口
-    if (targetWindow) {
-      storeVncCredentialsForUrl(decoratedUrl, credentials, targetWindow);
-    } else {
-      storeVncCredentialsForUrl(decoratedUrl, credentials);
-    }
     return { url: decoratedUrl, external: false };
   }
 
   async function handleOpenVnc(mode: 'embed' | 'window' = 'embed') {
+    if (opening) return;
+
     const popup = mode === 'window' ? window.open('about:blank', '_blank') : null;
     if (mode === 'window' && !popup) {
       MessagePlugin.warning(t('serviceConsole.vnc.popupBlocked'));
@@ -155,9 +169,16 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
       popup.opener = null;
     }
 
+    const request = ++vncRequest;
+    const requestedServiceId = serviceId.value;
+    opening = true;
+    pendingPopup = popup;
     actionLoading.value = true;
     try {
-      const { url, external } = await requestVncUrl(popup);
+      const res = await clientApi.serviceVnc(requestedServiceId, { silentError: true });
+      if (request !== vncRequest || requestedServiceId !== serviceId.value) return;
+      const { url, external } = resolveVncUrl(res.data);
+      if (!external) storeVncCredentialsForUrl(url, res.data?.vnc_credentials, popup ?? window);
       externalVncUrl.value = external ? url : '';
       if (external) vncUrl.value = '';
       activeTab.value = 'vnc';
@@ -169,10 +190,15 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
         MessagePlugin.success(t('serviceConsole.vnc.loaded'));
       }
     } catch (error: unknown) {
-      if (popup) popup.close();
+      popup?.close();
+      if (request !== vncRequest) return;
       MessagePlugin.error(resolveErrorMessage(error, t('serviceConsole.errors.vncUrlFailed')));
     } finally {
-      actionLoading.value = false;
+      if (request === vncRequest) {
+        opening = false;
+        pendingPopup = null;
+        actionLoading.value = false;
+      }
     }
   }
 

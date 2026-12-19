@@ -91,7 +91,7 @@ final class KangHostxClient
             ->acceptJson()
             // 不设置 verify：项目硬规则要求插件不提供 SSL 与 CA 配置，统一依赖系统 CA。
             // 经 OutboundEndpointPolicy 校验公网地址、禁用跳转/代理并固定解析 IP，防止 SSRF。
-            ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: false))
+            ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
             ->get($endpoint, $query);
 
         if (! $response->successful()) {

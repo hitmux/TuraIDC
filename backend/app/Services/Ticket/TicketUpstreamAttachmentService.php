@@ -40,6 +40,10 @@ final class TicketUpstreamAttachmentService
             return ['status' => 400, 'msg' => '仅支持 JPG、PNG、WEBP 图片'];
         }
 
+        if (! UploadedImage::hasSafeDimensions($file)) {
+            return ['status' => 400, 'msg' => '图片尺寸无效或超过上限'];
+        }
+
         // 根路径的回调附件和 JWT 账号附件共用清理目录，文件名分属两个空间。
         $filename = $accountId === null
             ? 'upstream-'.now()->format('YmdHis').'-'.Str::lower(Str::random(20)).'.'.$extension

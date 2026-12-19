@@ -209,10 +209,11 @@ test.describe('登录页第三方登录入口', () => {
     await expect(page).toHaveURL(/\/client\/login/);
   });
 
-  test('未绑定且允许自动注册时凭据进 sessionStorage 不暴露在 URL，注册提交后携带并清理', async ({ page }) => {
+  test('未绑定时仅暂存一次性注册意向，注册成功后清理', async ({ page }) => {
     await mockProviders(page, { ...PROVIDERS_WITH_TWO, auto_register: true });
     await page.route('**/api/v2/site/config*', (route) => route.fulfill({ json: { code: 0, data: {} } }));
 
+    const registerIntent = 'a'.repeat(48);
     let registerPayload: Record<string, unknown> | null = null;
     await page.route('**/api/v2/client/**', async (route: Route) => {
       const url = new URL(route.request().url());
@@ -226,6 +227,7 @@ test.describe('登录页第三方登录入口', () => {
         return reply({
           bound: false,
           auto_register: true,
+          register_intent: registerIntent,
           channel: 'qq',
           nickname: '新用户',
           avatar: '',
@@ -255,10 +257,12 @@ test.describe('登录页第三方登录入口', () => {
     await expect(page).toHaveURL(/\/client\/register\?redirect=(?:%2F|\/)client(?:%2F|\/)orders$/, { timeout: 15000 });
     expect(page.url()).not.toContain('secret-oauth-code');
     expect(page.url()).not.toContain('secret-oauth-state');
+    expect(page.url()).not.toContain(registerIntent);
 
     const stored = await page.evaluate(() => window.sessionStorage.getItem('turaidc:social-auto-register'));
-    expect(stored).toContain('secret-oauth-code');
-    expect(stored).toContain('secret-oauth-state');
+    expect(stored).toContain(registerIntent);
+    expect(stored).not.toContain('secret-oauth-code');
+    expect(stored).not.toContain('secret-oauth-state');
 
     await page.getByPlaceholder('请输入手机号或邮箱').fill('social-auto@example.test');
     await page.getByPlaceholder('请输入验证码').fill('123456');
@@ -268,11 +272,10 @@ test.describe('登录页第三方登录入口', () => {
     await page.getByRole('button', { name: '注册并进入控制台' }).click();
 
     await expect.poll(() => registerPayload).not.toBeNull();
-    expect(registerPayload).toMatchObject({
-      social_channel: 'qq',
-      social_code: 'secret-oauth-code',
-      social_state: 'secret-oauth-state',
-    });
+    expect(registerPayload).toMatchObject({ social_register_intent: registerIntent });
+    expect(registerPayload).not.toHaveProperty('social_channel');
+    expect(registerPayload).not.toHaveProperty('social_code');
+    expect(registerPayload).not.toHaveProperty('social_state');
     await expect
       .poll(() => page.evaluate(() => window.sessionStorage.getItem('turaidc:social-auto-register')))
       .toBeNull();

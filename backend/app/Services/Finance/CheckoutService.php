@@ -24,6 +24,7 @@ use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductFullPathResolver;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Support\Money;
 use App\Support\OrderInvoiceNoGenerator;
 use App\Support\StockReservation;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -213,7 +214,7 @@ class CheckoutService
                         $userCouponId, $userId, $product, $billingCycle, $amount, InvoiceType::NEW_PURCHASE
                     );
                     $discountAmount = (float) ($couponPayload['discount_amount'] ?? 0);
-                    $payableAmount = max($amount - $discountAmount, 0);
+                    $payableAmount = self::payableAmount($amount, $discountAmount, (float) $agentPricing['cost_amount']);
 
                     $this->checkoutSecurityService->assertQuoteToken(
                         $quoteToken, $product->id, $billingCycle, $quantity, $normalizedConfig,
@@ -323,6 +324,14 @@ class CheckoutService
 
             throw $exception;
         }
+    }
+
+    public static function payableAmount(float $subtotal, float $discount, float $cost): float
+    {
+        $payable = max(Money::subtract($subtotal, $discount), 0.0);
+        throw_if($payable < Money::round($cost), new BusinessException('当前优惠无法与此商品价格叠加'));
+
+        return $payable;
     }
 
     /**
