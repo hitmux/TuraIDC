@@ -189,10 +189,6 @@ def guard_reset_allowed(
             )
 
 
-def mask_secret(value: str) -> str:
-    return "******" if value else "(空)"
-
-
 def resolve_admin_password(app_env: str) -> str:
     configured = read_env_value(ADMIN_PASSWORD_ENV_KEY) or os.environ.get(ADMIN_PASSWORD_ENV_KEY, "")
     normalized_env = app_env.strip().lower()
@@ -648,7 +644,6 @@ def main() -> int:
         log(f"后端目录：{BACKEND_DIR}")
         log(f"环境配置：{env_path}")
         log(f"数据库连接：{db_username}@{db_host}:{db_port}/{db_database}")
-        log(f"数据库密码：{mask_secret(db_password)}")
         if db_socket:
             log("检测到 DB_SOCKET，将优先使用 Unix Socket 连接")
 

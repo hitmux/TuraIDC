@@ -433,7 +433,7 @@ class ProvisionService
 
             return $service;
         } catch (\Throwable $exception) {
-            $freshService = $service->fresh();
+            $freshService = $this->refreshProvisionServiceModel($service);
             if ($persistedProvisionCommitted || ($freshService instanceof Service && (int) $freshService->status === ServiceStatus::ACTIVE)) {
                 Log::warning('[自动开通] 上游已确认开通，跳过将 ACTIVE 服务回退 PENDING', [
                     'order_id' => (int) $order->id,
@@ -442,7 +442,7 @@ class ProvisionService
                     'exception' => $exception::class,
                 ]);
 
-                return $service->fresh() ?? $service;
+                return $freshService ?? $service;
             }
 
             if ($upstreamProvisionConfirmed) {
@@ -741,12 +741,15 @@ class ProvisionService
                     // 锁内基于 DB 最新状态复查幂等：并发"队列履约 + 管理员手动重试"时，
                     // 另一路径可能已 checkout 并提交 checkpoint（upstream_invoice_id/upstream_host_id 已落库）。
                     // 必须用 fresh 数据做幂等回查，避免基于旧内存值重复走购物车流程造成上游二次开通。
-                    $freshService = ($service ?? $order->service)?->fresh();
+                    $existingService = $service ?? $order->service;
+                    $freshService = $existingService instanceof Service
+                        ? $this->refreshProvisionServiceModel($existingService)
+                        : null;
                     if ($freshService instanceof Service) {
                         $this->assertNoUnresolvedUpstreamProvisionInvoice($freshService);
                     }
 
-                    return $provisioning->provisionOrder($order, $supplier, $freshService ?? $service ?? $order->service);
+                    return $provisioning->provisionOrder($order, $supplier, $freshService);
                 });
             } catch (UpstreamStockShortageException $exception) {
                 // 上游的加购/结算是唯一的真实库存闸门，被「库存不足」拒绝说明本地快照

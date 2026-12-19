@@ -705,8 +705,6 @@ jobs:
         env:
           MYSQL_DATABASE: finance
           MYSQL_ROOT_PASSWORD: root
-        ports:
-          - 3306:3306
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
           --health-interval=10s
@@ -717,10 +715,12 @@ jobs:
 
       - name: Run Debian 13 native deployment integration verification
         # 注：离线环境未探测容器镜像 digest，上线 CI 前建议联网通过 skopeo/docker inspect 补充真实 @sha256 digest 钉死 debian:trixie
+        env:
+          MYSQL_NETWORK: ${{ job.services.mysql.network }}
         run: |
-          docker run --rm --network host \
+          docker run --rm --network "${MYSQL_NETWORK:?}" \
             -v "${GITHUB_WORKSPACE}:/src:ro" \
-            -e MYSQL_HOST=127.0.0.1 \
+            -e MYSQL_HOST=mysql \
             -e MYSQL_PORT=3306 \
             -e MYSQL_ROOT_PASSWORD=root \
             debian:trixie \

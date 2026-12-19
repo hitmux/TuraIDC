@@ -183,7 +183,6 @@ class SettingTableBindingTest extends TestCase
             'sort_order' => 0,
             'is_visible' => 1,
             'is_system' => 0,
-            'legacy_product_type' => 'vps',
         ]);
     }
 

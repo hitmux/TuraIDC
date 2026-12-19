@@ -125,7 +125,12 @@ export function createSessionDriver(
   options: SessionDriverOptions,
 ): SessionDriver {
   const idleTimeoutMs = Number(options.idleTimeoutMs || 3 * 60 * 60 * 1000);
-  const base = String(options.apiBaseURL || "").replace(/\/+$/, "");
+  const apiBaseURL = String(options.apiBaseURL || "");
+  let baseEnd = apiBaseURL.length;
+  while (baseEnd > 0 && apiBaseURL[baseEnd - 1] === "/") {
+    baseEnd -= 1;
+  }
+  const base = apiBaseURL.slice(0, baseEnd);
   const endpoint = `${base}/v2/${options.role}/auth/browser-session`;
   const doFetch: typeof fetch =
     options.fetchImpl ?? ((input, init) => fetch(input, init));

@@ -258,6 +258,7 @@ class UploadSecurityTest extends TestCase
 
     public function test_legacy_anonymous_upload_requires_a_well_formed_source_allowlist(): void
     {
+        Setting::setValues('ticket_upstream', ['allowed_ips' => '']);
         config([
             'ticket_upstream.upload_token_required' => false,
             'ticket_upstream.upload_legacy_anonymous_enabled' => true,

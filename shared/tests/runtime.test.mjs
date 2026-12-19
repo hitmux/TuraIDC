@@ -130,7 +130,7 @@ const adminCalls = [];
 const admin = createSessionDriver({
   tokenKey: "admin_token",
   lastActiveKey: "admin_active",
-  apiBaseURL: "/api",
+  apiBaseURL: "/api///",
   role: "admin",
   fetchImpl: async (url, init) => {
     adminCalls.push({ url, ...init });

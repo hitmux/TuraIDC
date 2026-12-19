@@ -10,6 +10,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse, TEXT_NODE } from "ultrahtml";
+import { querySelector, querySelectorAll } from "ultrahtml/selector";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = resolve(root, "dist");
@@ -59,14 +61,46 @@ function walk(directory) {
   });
 }
 
+function textContent(node, separator = " ") {
+  if (!node || ["script", "style"].includes(node.name?.toLowerCase())) {
+    return "";
+  }
+  if (node.type === TEXT_NODE) {
+    return node.value;
+  }
+  return (node.children ?? [])
+    .map((child) => textContent(child, separator))
+    .join(separator);
+}
+
+function attribute(node, name) {
+  return node.attributes[name]?.replaceAll("&amp;", "&") ?? "";
+}
+
+function hasLink(document, href) {
+  return querySelectorAll(document, "a[href]").some(
+    (link) => attribute(link, "href") === href,
+  );
+}
+
+function hasImageAttributes(image) {
+  if (!image) return false;
+  const { width, height, loading, decoding, referrerpolicy } = image.attributes;
+  return (
+    /^\d+$/.test(width) &&
+    /^\d+$/.test(height) &&
+    loading === "lazy" &&
+    decoding === "async" &&
+    referrerpolicy === "no-referrer"
+  );
+}
+
 const indexHtml = read("index.html");
 check("dist/index.html 存在", indexHtml.length > 0);
+const indexDocument = parse(indexHtml);
 
-// 去掉标签和注释后的可见文本，用于确认正文不是空壳
-const visibleText = indexHtml
-  .replace(/<script[\s\S]*?<\/script>/gi, " ")
-  .replace(/<style[\s\S]*?<\/style>/gi, " ")
-  .replace(/<[^>]+>/g, " ")
+// 从文本节点检查正文，跳过脚本、样式和注释
+const visibleText = textContent(indexDocument)
   .replace(/&nbsp;/g, " ")
   .replace(/\s+/g, " ")
   .trim();
@@ -158,9 +192,7 @@ check(
   implementationLeaks.join("、"),
 );
 
-// 属性里的 & 会被转义成 &amp;，比对前先还原一遍，否则 URL 永远匹配不上
-const html = indexHtml.replace(/&amp;/g, "&");
-const imgTags = html.match(/<img\b[^>]*>/g) ?? [];
+const imgTags = querySelectorAll(indexDocument, "img[src]");
 
 /**
  * 徽章墙的 11 枚徽章：地址写死在这里，改了 src/data/site.ts 就得同步改这里。
@@ -214,102 +246,119 @@ const SHIELD_BADGES = [
 ];
 
 for (const [name, url] of SHIELD_BADGES) {
-  const tag = imgTags.find((item) => item.includes(url)) ?? "";
+  const tag = imgTags.find((item) => attribute(item, "src") === url);
   check(`实时徽章 ${name} 在页面里`, Boolean(tag), url);
-  check(
-    `实时徽章 ${name} 带尺寸与降级属性`,
-    /width="\d+"/.test(tag) &&
-      /height="\d+"/.test(tag) &&
-      /loading="lazy"/.test(tag) &&
-      /decoding="async"/.test(tag) &&
-      /referrerpolicy="no-referrer"/.test(tag),
-    tag.slice(0, 120),
-  );
+  check(`实时徽章 ${name} 带尺寸与降级属性`, hasImageAttributes(tag), url);
 }
 
-const shieldCount = imgTags.filter(
-  (item) => item.includes("img.shields.io") || item.includes("/badge.svg"),
-).length;
+const shieldCount = imgTags.filter((item) => {
+  const url = URL.parse(attribute(item, "src"));
+  return (
+    url?.origin === "https://img.shields.io" ||
+    (url?.origin === "https://github.com" &&
+      url.pathname.endsWith("/badge.svg"))
+  );
+}).length;
 check("徽章墙共 11 枚实时徽章", shieldCount === 11, `${shieldCount} 枚`);
 
 // 社区板块：三张第三方图片 + 语言占比 + 交流群
-const communityHtml =
-  indexHtml.match(/<section id="community"[\s\S]*?<\/section>/)?.[0] ?? "";
-const community = communityHtml.replace(/&amp;/g, "&");
-check("社区板块已渲染", communityHtml.length > 0);
+const communitySection = querySelector(indexDocument, "section#community");
+check("社区板块已渲染", Boolean(communitySection));
+const community = communitySection ?? parse("");
+const communityImages = querySelectorAll(community, "img[src]");
 
-const STAR_HISTORY_LIGHT =
-  "https://api.star-history.com/chart?repos=25Cloud/TuraIDC&type=date&legend=top-left&sealed_token=";
-const STAR_HISTORY_DARK =
-  "https://api.star-history.com/chart?repos=25Cloud/TuraIDC&type=date&theme=dark&legend=top-left&sealed_token=";
-check("社区板块含 star-history 浅色图", community.includes(STAR_HISTORY_LIGHT));
-check("社区板块含 star-history 深色图", community.includes(STAR_HISTORY_DARK));
+function isStarHistoryChart(source, theme) {
+  const url = URL.parse(source);
+  return (
+    url?.origin === "https://api.star-history.com" &&
+    url.pathname === "/chart" &&
+    url.searchParams.get("repos") === "25Cloud/TuraIDC" &&
+    url.searchParams.get("type") === "date" &&
+    url.searchParams.get("legend") === "top-left" &&
+    url.searchParams.get("theme") === theme &&
+    Boolean(url.searchParams.get("sealed_token"))
+  );
+}
+
+const starHistoryLight = communityImages.find((img) =>
+  isStarHistoryChart(attribute(img, "src"), null),
+);
+const starHistoryDark = querySelectorAll(community, "source[srcset]").find(
+  (source) => isStarHistoryChart(attribute(source, "srcset"), "dark"),
+);
+check("社区板块含 star-history 浅色图", Boolean(starHistoryLight));
+check("社区板块含 star-history 深色图", Boolean(starHistoryDark));
 check(
   "star-history 用 prefers-color-scheme 切换深浅",
-  /<source[^>]*media="\(prefers-color-scheme: dark\)"/.test(community),
+  starHistoryDark?.attributes.media === "(prefers-color-scheme: dark)",
 );
 check(
   "star-history 外链到 star-history.com",
-  community.includes(
+  hasLink(
+    community,
     "https://www.star-history.com/?repos=25Cloud%2FTuraIDC&type=date&legend=top-left",
   ),
 );
-check(
-  "社区板块含 contrib.rocks 头像墙",
-  community.includes("https://contrib.rocks/image?repo=25Cloud/TuraIDC"),
+const contributorsImage = communityImages.find(
+  (img) =>
+    attribute(img, "src") ===
+    "https://contrib.rocks/image?repo=25Cloud/TuraIDC",
 );
+check("社区板块含 contrib.rocks 头像墙", Boolean(contributorsImage));
 check(
   "贡献者头像墙链接到贡献者列表",
-  community.includes("https://github.com/25Cloud/TuraIDC/graphs/contributors"),
+  hasLink(community, "https://github.com/25Cloud/TuraIDC/graphs/contributors"),
 );
 
-const languageSlices = (community.match(/class="slice"/g) ?? []).length;
+const languageSlices = querySelectorAll(community, ".slice");
 check(
   "语言占比条至少渲染 3 种语言",
-  languageSlices >= 3,
-  `${languageSlices} 段`,
+  languageSlices.length >= 3,
+  `${languageSlices.length} 段`,
 );
-const languageRows = (community.match(/class="lang-percent"/g) ?? []).length;
+const languageRows = querySelectorAll(community, ".lang-percent").length;
 check("语言列表至少渲染 3 行占比", languageRows >= 3, `${languageRows} 行`);
 check(
   "语言占比条带颜色",
-  /class="slice"[^>]*style="[^"]*background:/.test(community),
+  languageSlices.some((slice) =>
+    attribute(slice, "style").includes("background:"),
+  ),
 );
 
 check("社区板块展示 QQ 群号", visibleText.includes("1105174267"));
 check(
   "社区板块给出加群链接",
-  community.includes("https://qm.qq.com/q/Doa31p5M30"),
+  hasLink(community, "https://qm.qq.com/q/Doa31p5M30"),
+);
+const qqImage = communityImages.find(
+  (img) => attribute(img, "src") === "/images/qq-group.jpg",
 );
 check(
   "二维码用站内图片",
-  /<img[^>]*src="\/images\/qq-group\.jpg"/.test(community) &&
-    !community.includes("raw.githubusercontent.com"),
+  Boolean(qqImage) &&
+    communityImages.every(
+      (img) =>
+        URL.parse(attribute(img, "src"), PAGES[0].canonical)?.hostname !==
+        "raw.githubusercontent.com",
+    ),
 );
 
 // 社区板块同样零客户端 JS：图片就是图片，没有脚本、没有内联事件
 check(
   "社区板块不含脚本与内联事件",
-  !/<script/i.test(communityHtml) &&
-    !/<iframe/i.test(communityHtml) &&
-    !/\son[a-z]+=/i.test(communityHtml),
+  querySelectorAll(community, "*").every(
+    (node) =>
+      !["script", "iframe"].includes(node.name.toLowerCase()) &&
+      Object.keys(node.attributes).every((name) => !/^on/i.test(name)),
+  ),
 );
 
-for (const [label, needle] of [
-  ["star-history", "api.star-history.com/chart"],
-  ["contrib.rocks", "contrib.rocks/image"],
-  ["QQ 群二维码", "images/qq-group.jpg"],
+for (const [label, image] of [
+  ["star-history", starHistoryLight],
+  ["contrib.rocks", contributorsImage],
+  ["QQ 群二维码", qqImage],
 ]) {
-  const tag = imgTags.find((item) => item.includes(needle)) ?? "";
-  check(
-    `社区图片 ${label} 带尺寸与降级属性`,
-    /width="\d+"/.test(tag) &&
-      /height="\d+"/.test(tag) &&
-      /loading="lazy"/.test(tag) &&
-      /decoding="async"/.test(tag) &&
-      /referrerpolicy="no-referrer"/.test(tag),
-    tag.slice(0, 120),
-  );
+  check(`社区图片 ${label} 带尺寸与降级属性`, hasImageAttributes(image));
 }
 
 // 实拍图必须带宽高，否则首屏图片加载时整块布局会跳
@@ -324,7 +373,7 @@ for (const name of ["catalog"]) {
   );
 }
 
-check("演示站链接指向二五云", indexHtml.includes("https://idc.25y.cn/"));
+check("演示站链接指向二五云", hasLink(indexDocument, "https://idc.25y.cn/"));
 
 for (const page of PAGES) {
   const html = read(page.file);
@@ -375,17 +424,13 @@ for (const page of PAGES) {
 
   check(`${page.file} 未被 noindex`, !html.includes("noindex"));
 
-  const h1Text =
-    html
-      .match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1]
-      ?.replace(/<[^>]+>/g, "")
-      .replace(/\s+/g, " ")
-      .trim() ?? "";
-  check(`${page.file} h1 含 IDC`, h1Text.includes("IDC"), h1Text);
-  check(
-    `${page.file} 只有一个 h1`,
-    (html.match(/<h1[\s>]/g) ?? []).length === 1,
+  const headings = querySelectorAll(
+    page.file === "index.html" ? indexDocument : parse(html),
+    "h1",
   );
+  const h1Text = textContent(headings[0], "").replace(/\s+/g, " ").trim();
+  check(`${page.file} h1 含 IDC`, h1Text.includes("IDC"), h1Text);
+  check(`${page.file} 只有一个 h1`, headings.length === 1);
 
   const ldMatch = html.match(
     /<script type="application\/ld\+json">([\s\S]*?)<\/script>/,
