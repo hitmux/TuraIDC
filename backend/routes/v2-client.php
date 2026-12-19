@@ -40,8 +40,8 @@ Route::post('/auth/phone-code', [AuthController::class, 'sendPhoneCode'])->middl
 Route::post('/auth/email-code', [AuthController::class, 'sendEmailCode'])->middleware('throttle:3,1,client-auth-email-code');
 Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:5,1,client-auth-reset-password');
 Route::post('/auth/login-by-code', [AuthController::class, 'loginByCode'])->middleware('throttle:5,1,client-auth-login-by-code');
-Route::match(['GET', 'POST'], '/verification/callback', [VerificationController::class, 'callback'])->middleware('verify.callback');
-Route::get('/verification/scan', [VerificationController::class, 'scan']);
+Route::match(['GET', 'POST'], '/verification/callback', [VerificationController::class, 'callback'])->middleware(['throttle:30,1,client-verification-callback', 'verify.callback']);
+Route::get('/verification/scan', [VerificationController::class, 'scan'])->middleware('throttle:30,1,client-verification-scan');
 // 支付回调为未认证入口：限流放在验签之前，避免高频请求打穿验签与 DB 写入。
 // 60/分钟按 IP 计数，足以覆盖网关正常重试（支付宝异步通知最多 8 次递增退避），
 // 又能挡住脚本化高频刷回调造成的写放大。
@@ -73,14 +73,14 @@ Route::post('/auth/social/{channel}/callback', [SocialAuthController::class, 'ca
 Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::get('/auth/info', [AuthController::class, 'info']);
     Route::post('/auth/logout', [AuthController::class, 'logout']);
-    Route::put('/password', [AuthController::class, 'updatePassword']);
+    Route::put('/password', [AuthController::class, 'updatePassword'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-password-update']);
     Route::put('/auth/profile', [AuthController::class, 'updateProfile']);
     Route::get('/auth/alipay-account', [AuthController::class, 'alipayAccount']);
-    Route::put('/auth/alipay-account', [AuthController::class, 'updateAlipayAccount']);
+    Route::put('/auth/alipay-account', [AuthController::class, 'updateAlipayAccount'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-alipay-account']);
     Route::get('/auth/notification-preferences', [AuthController::class, 'notificationPreferences']);
     Route::put('/auth/notification-preferences', [AuthController::class, 'updateNotificationPreferences']);
-    Route::put('/auth/phone', [AuthController::class, 'updatePhone']);
-    Route::put('/auth/email', [AuthController::class, 'updateEmail']);
+    Route::put('/auth/phone', [AuthController::class, 'updatePhone'])->middleware('forbid.impersonated.mutation');
+    Route::put('/auth/email', [AuthController::class, 'updateEmail'])->middleware('forbid.impersonated.mutation');
 
     Route::get('/api-access', [ApiAccessController::class, 'show']);
     Route::post('/api-access', [ApiAccessController::class, 'store'])->middleware('throttle:10,1,api-access-apply');

@@ -295,7 +295,8 @@ class AdminConfigurationV2QueryService
 
         $updated = DB::transaction(function () use ($supplier, $supplierPayload, $bindingPayload, $balanceSettings): bool {
             $updated = $supplier->update($supplierPayload);
-            app(UpstreamBindingWriter::class)->syncSupplierBinding($supplier->refresh(), $bindingPayload);
+            $bindingPayload['import_notes_cookie'] = $supplier->wasChanged('notes');
+            app(UpstreamBindingWriter::class)->syncSupplierBinding($supplier, $bindingPayload);
             $this->applySupplierBalanceSettings($supplier, $balanceSettings);
 
             return $updated;

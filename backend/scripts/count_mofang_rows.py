@@ -2,51 +2,33 @@
 """精确统计魔方 dump 各表 INSERT 行数（流式解析，不载入全部）。"""
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
+
+from mofang_to_turaidc_migrator import DumpScanner, SqlDumpError
 
 
 def count_rows(dump_path: Path) -> dict[str, int]:
     counts: dict[str, int] = {}
-    current_table: str | None = None
-    insert_re = re.compile(r"INSERT INTO `([^`]+)`")
-    # 兼容多行 VALUES：统计 '(' 在 VALUES 段的数量需要状态机。简化：
-    # 逐行匹配 "INSERT INTO `t` VALUES" 或 "INSERT INTO `t` (`a`,`b`) VALUES"
-    # 行数统计：每个元组以行首 ',' 或 VALUES 后的 '(' 开始（粗略：统计 '),(' 出现次数 +1）
-    values_pending: str | None = None
-
-    with dump_path.open("r", encoding="utf-8", errors="replace") as f:
-        for raw in f:
-            line = raw.rstrip("\r\n")
-            if current_table and values_pending is not None:
-                # 上一行 VALUES 未完，继续累计
-                counts[current_table] = counts.get(current_table, 0) + line.count("),(") + (1 if line.startswith("(") and not values_pending_done else 0)
-                if line.endswith(";"):
-                    values_pending = None
-                continue
-            m = insert_re.search(line)
-            if m:
-                current_table = m.group(1)
-                counts.setdefault(current_table, 0)
-                # 单行 INSERT: VALUES (...);
-                if line.count("),(") > 0:
-                    counts[current_table] += line.count("),(") + 1
-                    current_table = None
-                elif "VALUES" in line.upper() and line.rstrip().endswith(";"):
-                    counts[current_table] += 1
-                    current_table = None
-                elif "VALUES" in line.upper():
-                    counts[current_table] += 1
-                    current_table = None
-                else:
-                    current_table = None
+    scanner = DumpScanner(dump_path)
+    with scanner.open_checked() as dump:
+        scanner.pre_scan_create_tables(dump)
+        dump.seek(0)
+        for table, _, rows in scanner.scan(dump):
+            counts[table] = counts.get(table, 0) + len(rows)
     return counts
 
 
 def main() -> int:
-    dump = Path(sys.argv[1] if len(sys.argv) > 1 else r"e:\TuraIDC\25y_2026-08-17_20-39-46_mysql_data_HSoN5.sql")
-    counts = count_rows(dump)
+    if len(sys.argv) < 2:
+        print("用法：python backend/scripts/count_mofang_rows.py <dump.sql>", file=sys.stderr)
+        return 2
+    dump = Path(sys.argv[1])
+    try:
+        counts = count_rows(dump)
+    except (OSError, SqlDumpError) as exc:
+        print(f"无法统计 dump 行数：{exc}", file=sys.stderr)
+        return 2
     interesting = [
         "shd_clients", "shd_user", "shd_products", "shd_product_groups", "shd_product_first_groups",
         "shd_orders", "shd_invoices", "shd_invoice_items", "shd_host", "shd_user_products",

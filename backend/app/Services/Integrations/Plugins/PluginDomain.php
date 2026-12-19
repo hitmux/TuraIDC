@@ -88,6 +88,7 @@ final class PluginDomain
             self::UPSTREAM => 'servers',
             self::ADDONS => 'addons',
             self::SOCIAL => 'social',
+            default => throw new InvalidArgumentException("Unsupported plugin domain [{$domain}]"),
         };
     }
 }

@@ -331,12 +331,13 @@ class AdminIntegrationPluginControllerTest extends TestCase
         $this->assertDirectoryExists(base_path('plugins/servers/zjmf_finance'));
     }
 
-    public function test_installed_demo_plugin_is_not_reported_as_missing_manifest(): void
+    public function test_installed_demo_plugin_remains_visible_with_high_risk_flag_and_uninstalled_demo_is_hidden(): void
     {
         $this->ensurePluginTables();
         Sanctum::actingAs($this->createAdmin());
 
-        // demo 插件文件真实存在，安装记录也在，列表不能把它当成“文件已丢失”。
+        // 已安装的 demo 插件必须保留在管理列表并标明高危，防止成为无法停用/卸载的“幽灵插件”；
+        // 未安装的 demo 插件仍从安装列表中隐藏。
         app(PluginInstaller::class)->install('payment', 'demo_pay');
 
         $list = $this->getJson('/api/v2/admin/integration-plugins?domain=payment')
@@ -348,7 +349,17 @@ class AdminIntegrationPluginControllerTest extends TestCase
             array_map(fn (array $item): bool => (bool) ($item['manifest_missing'] ?? false), $list),
             'demo 插件已安装且文件存在，不应出现 manifest_missing 条目'
         );
-        $this->assertNull(collect($list)->firstWhere('slug', 'demo_pay'));
+
+        $installedDemo = collect($list)->firstWhere('slug', 'demo_pay');
+        $this->assertIsArray($installedDemo);
+        $this->assertTrue((bool) ($installedDemo['is_demo'] ?? false));
+        $this->assertTrue((bool) ($installedDemo['high_risk'] ?? false));
+        $this->assertFalse((bool) ($installedDemo['manifest_missing'] ?? true));
+
+        $verificationList = $this->getJson('/api/v2/admin/integration-plugins?domain=verification')
+            ->assertOk()
+            ->json('data.list');
+        $this->assertNull(collect($verificationList)->firstWhere('slug', 'demo_verification'));
     }
 
     public function test_admin_cannot_install_demo_plugin(): void

@@ -774,6 +774,7 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
         $service = null;
         $upgradeOrder = null;
         $trafficOrder = null;
+        $trafficServiceFixture = null;
 
         try {
             $user = User::query()->create([
@@ -909,13 +910,18 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
             $this->assertSame('上游升级失败模拟', (string) data_get($service->fresh()->provision_data ?? [], 'upgrade_error', ''));
 
             // 4) BUG-H3 + BUG-H6: ServiceTrafficPackageService 锁内 refresh 幂等 + 上游失败重抛异常
+            $trafficServiceFixture = $service->replicate()->forceFill([
+                'domain' => 'traffic-audit-'.$suffix.'.example.test',
+                'provision_data' => [],
+            ]);
+            $trafficServiceFixture->save();
             $trafficOrder = Order::query()->create([
                 'order_no' => 'TRFA'.strtoupper($suffix),
                 'user_id' => (int) $user->id,
                 'product_id' => (int) $product->id,
                 'product_spec_snapshot' => '流量包测试',
                 'product_type_snapshot' => 'vps',
-                'service_id' => (int) $service->id,
+                'service_id' => (int) $trafficServiceFixture->id,
                 'type' => OrderType::UPGRADE,
                 'amount' => '15.00',
                 'discount' => '0.00',
@@ -978,7 +984,7 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
                 $this->assertSame('上游流量包失败模拟', $e->getMessage());
             }
             $this->assertSame(OrderStatus::PROCESSING, (int) $trafficOrder->fresh()->status);
-            $this->assertSame('上游流量包失败模拟', (string) data_get($service->fresh()->provision_data ?? [], 'upgrade_error', ''));
+            $this->assertSame('上游流量包失败模拟', (string) data_get($trafficServiceFixture->fresh()->provision_data ?? [], 'upgrade_error', ''));
         } finally {
             if ($upgradeOrder instanceof Order) {
                 DB::table('orders')->where('id', (int) $upgradeOrder->id)->delete();
@@ -986,10 +992,12 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
             if ($trafficOrder instanceof Order) {
                 DB::table('orders')->where('id', (int) $trafficOrder->id)->delete();
             }
-            if ($service instanceof Service) {
-                DB::table('service_provision_attempts')->where('service_id', (int) $service->id)->delete();
-                DB::table('service_runtime_snapshots')->where('service_id', (int) $service->id)->delete();
-                DB::table('services')->where('id', (int) $service->id)->delete();
+            foreach ([$service, $trafficServiceFixture] as $fixture) {
+                if ($fixture instanceof Service) {
+                    DB::table('service_provision_attempts')->where('service_id', (int) $fixture->id)->delete();
+                    DB::table('service_runtime_snapshots')->where('service_id', (int) $fixture->id)->delete();
+                    DB::table('services')->where('id', (int) $fixture->id)->delete();
+                }
             }
             if ($product instanceof Product) {
                 DB::table('products')->where('id', (int) $product->id)->delete();

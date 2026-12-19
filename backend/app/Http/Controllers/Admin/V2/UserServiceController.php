@@ -167,6 +167,16 @@ class UserServiceController extends Controller
 
     public function createAreaTicket(ShowUserServiceRequest $request, User $user, int $service): JsonResponse
     {
+        // 生产票据依赖 Secure Cookie；TLS 必须在受信反代上正确传递 scheme。
+        if (app()->environment('production') && ! $request->isSecure()) {
+            throw new BusinessException('生产控制台需要 HTTPS 才能签发面板票据', 40300, 403);
+        }
+
+        $sameSite = strtolower(trim((string) config('session.same_site', 'lax')));
+        if (! in_array($sameSite, ['lax', 'strict', 'none'], true)) {
+            $sameSite = 'lax';
+        }
+
         $payload = $this->users->createServiceConsoleAreaTicket($user, $service);
 
         return $this->success($payload, '已生成访问凭证')->withCookie(cookie(
@@ -178,7 +188,7 @@ class UserServiceController extends Controller
             $request->isSecure() || app()->environment('production'),
             true,
             true,
-            'lax'
+            $sameSite
         ));
     }
 

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ArrowRightIcon } from "tdesign-icons-vue-next";
 
-import { LINKS } from "../data/site";
+import { docsUrl } from "../data/site";
 import { useSite } from "../i18n/context";
 import { ICONS } from "../icons";
 
-const { messages } = useSite();
+const { messages, locale } = useSite();
 const section = messages.migrate;
+const migrateHref = docsUrl(locale.code, "/guide/migrate/zjmf-finance");
 </script>
 
 <template>
@@ -19,7 +20,7 @@ const section = messages.migrate;
           </span>
           <h2>{{ section.title }}</h2>
           <p>{{ section.desc }}</p>
-          <a class="btn btn-primary" :href="LINKS.migrate">
+          <a class="btn btn-primary" :href="migrateHref">
             {{ messages.actions.migrate }}
             <ArrowRightIcon size="16px" aria-hidden="true" />
           </a>

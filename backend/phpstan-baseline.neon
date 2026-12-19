@@ -103,20 +103,8 @@ parameters:
 			path: app/Console/Commands/SyncUpstreamsCommand.php
 
 		-
-			message: '#^Offset ''timed_out'' on array\{timed_out\: bool, blocked\: bool, eof\: bool, unread_bytes\: int, stream_type\: string, wrapper_type\: string, wrapper_data\: mixed, mode\: string, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Console/Commands/VncRelayCommand.php
-
-		-
 			message: '#^Offset 2 on array\{non\-falsy\-string, non\-falsy\-string, non\-empty\-string\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Console/Commands/VncRelayCommand.php
-
-		-
-			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
-			identifier: arrayValues.list
 			count: 1
 			path: app/Console/Commands/VncRelayCommand.php
 
@@ -205,21 +193,9 @@ parameters:
 			path: app/Http/Controllers/Admin/V2/IntegrationPluginController.php
 
 		-
-			message: '#^Access to an undefined property App\\Models\\ApiKey\:\:\$user\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Http/Controllers/Admin/V2/OpenApiAdminController.php
-
-		-
 			message: '#^Relation ''user'' is not found in App\\Models\\ApiKey model\.$#'
 			identifier: larastan.relationExistence
 			count: 1
-			path: app/Http/Controllers/Admin/V2/OpenApiAdminController.php
-
-		-
-			message: '#^Using nullsafe method call on non\-nullable type Carbon\\Carbon\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 2
 			path: app/Http/Controllers/Admin/V2/OpenApiAdminController.php
 
 		-
@@ -269,12 +245,6 @@ parameters:
 			identifier: nullCoalesce.offset
 			count: 2
 			path: app/Http/Controllers/Admin/V2/ProductDescriptionSyncController.php
-
-		-
-			message: '#^Match expression does not handle remaining values\: int\<min, 0\>\|int\<4, max\>$#'
-			identifier: match.unhandled
-			count: 1
-			path: app/Http/Controllers/Admin/V2/ProductGroupController.php
 
 		-
 			message: '#^Call to an undefined method Illuminate\\Contracts\\Pagination\\LengthAwarePaginator\:\:setCollection\(\)\.$#'
@@ -637,12 +607,6 @@ parameters:
 			path: app/Http/Controllers/Open/V2/OpenServiceController.php
 
 		-
-			message: '#^Cannot call method format\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: app/Http/Controllers/Open/V2/OpenServiceController.php
-
-		-
 			message: '#^Parameter \#1 \$items of method App\\Http\\Controllers\\Open\\V2\\OpenServiceController\:\:listPayload\(\) expects Illuminate\\Support\\Collection\<int, array\<string, mixed\>\>, Illuminate\\Support\\Collection\<int, array\> given\.$#'
 			identifier: argument.type
 			count: 1
@@ -667,24 +631,6 @@ parameters:
 			path: app/Http/Middleware/EnsureClientAuthenticated.php
 
 		-
-			message: '#^Anonymous function with return type void returns null but should not return anything\.$#'
-			identifier: return.void
-			count: 1
-			path: app/Http/Requests/Admin/V2/Invoice/ListInvoicesRequest.php
-
-		-
-			message: '#^Anonymous function with return type void returns null but should not return anything\.$#'
-			identifier: return.void
-			count: 1
-			path: app/Http/Requests/Admin/V2/Order/ListOrdersRequest.php
-
-		-
-			message: '#^Offset ''provider_key'' on non\-empty\-array\<string, mixed\> on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Http/Requests/Admin/V2/Supplier/UpsertSupplierRequest.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>email" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -695,18 +641,6 @@ parameters:
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Http/Requests/Client/V2/Auth/UpdatePhoneRequest.php
-
-		-
-			message: '#^Anonymous function with return type void returns null but should not return anything\.$#'
-			identifier: return.void
-			count: 1
-			path: app/Http/Requests/Client/V2/Invoice/ListInvoicesRequest.php
-
-		-
-			message: '#^Anonymous function with return type void returns null but should not return anything\.$#'
-			identifier: return.void
-			count: 1
-			path: app/Http/Requests/Client/V2/Ledger/ListLedgerRequest.php
 
 		-
 			message: '#^Access to an undefined property App\\Http\\Resources\\Admin\\V2\\AdminAgentGroupListItemResource\:\:\$code\.$#'
@@ -1657,30 +1591,6 @@ parameters:
 			path: app/Models/Payment.php
 
 		-
-			message: '#^Method App\\Models\\Payment\:\:rechargeRecord\(\) has invalid return type App\\Models\\HasOne\.$#'
-			identifier: class.notFound
-			count: 1
-			path: app/Models/Payment.php
-
-		-
-			message: '#^Method App\\Models\\Payment\:\:rechargeRecord\(\) should return App\\Models\\HasOne but returns Illuminate\\Database\\Eloquent\\Relations\\HasOne\<App\\Models\\RechargeRecord, \$this\(App\\Models\\Payment\)\>\.$#'
-			identifier: return.type
-			count: 1
-			path: app/Models/Payment.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Payment\:\:gatewayStorageColumn\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 2
-			path: app/Models/Payment.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Payment\:\:paymentColumnExists\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 2
-			path: app/Models/Payment.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>payload_json" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 2
@@ -1747,12 +1657,6 @@ parameters:
 			path: app/Models/ReferralWithdrawal.php
 
 		-
-			message: '#^Cannot call method isPast\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: app/Models/Service.php
-
-		-
 			message: '#^Unsafe usage of new static\(\)\.$#'
 			identifier: new.static
 			count: 1
@@ -1781,66 +1685,6 @@ parameters:
 			identifier: property.notFound
 			count: 2
 			path: app/Models/ServiceInstance.php
-
-		-
-			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:decodeValue\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 1
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:encodeValue\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 1
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:forgetGroupCache\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 3
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:getGroupRawValues\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 1
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:groupCacheKey\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 2
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:markSettingsTableMissing\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 1
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:normalizeDisplayValue\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 3
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:settingsTableExists\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 1
-			path: app/Models/Setting.php
-
-		-
-			message: '#^Unsafe call to private method App\\Models\\Setting\:\:writeValue\(\) through static\:\:\.$#'
-			identifier: staticClassAccess.privateMethod
-			count: 2
-			path: app/Models/Setting.php
 
 		-
 			message: '#^Unsafe usage of new static\(\)\.$#'
@@ -2221,12 +2065,6 @@ parameters:
 			path: app/Services/Automation/AutoRenewService.php
 
 		-
-			message: '#^Instanceof between string\|null and Carbon\\Carbon will always evaluate to false\.$#'
-			identifier: instanceof.alwaysFalse
-			count: 1
-			path: app/Services/Automation/AutoRenewService.php
-
-		-
 			message: '#^Parameter \#1 \$user of method App\\Services\\Provisioning\\ServiceRenewService\:\:createRenewOrderForUser\(\) expects App\\Models\\User, Illuminate\\Database\\Eloquent\\Model given\.$#'
 			identifier: argument.type
 			count: 1
@@ -2240,12 +2078,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$user of method App\\Services\\Provisioning\\ServiceRenewService\:\:previewForUser\(\) expects App\\Models\\User, Illuminate\\Database\\Eloquent\\Model given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Automation/AutoRenewService.php
-
-		-
-			message: '#^Parameter \#2 \$user of method App\\Services\\Finance\\PaymentService\:\:payOrderByBalance\(\) expects App\\Models\\User, Illuminate\\Database\\Eloquent\\Model given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Automation/AutoRenewService.php
@@ -2284,12 +2116,6 @@ parameters:
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$order_no\.$#'
 			identifier: property.notFound
 			count: 1
-			path: app/Services/Automation/BillingAutomationService.php
-
-		-
-			message: '#^Instanceof between string\|null and Carbon\\Carbon will always evaluate to false\.$#'
-			identifier: instanceof.alwaysFalse
-			count: 3
 			path: app/Services/Automation/BillingAutomationService.php
 
 		-
@@ -2377,42 +2203,6 @@ parameters:
 			path: app/Services/Automation/ServiceLifecycleAutomationService.php
 
 		-
-			message: '#^Cannot call method format\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 2
-			path: app/Services/Automation/ServiceLifecycleAutomationService.php
-
-		-
-			message: '#^Cannot call method toDateTimeString\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: app/Services/Automation/ServiceLifecycleAutomationService.php
-
-		-
-			message: '#^Instanceof between string\|null and Carbon\\Carbon will always evaluate to false\.$#'
-			identifier: instanceof.alwaysFalse
-			count: 2
-			path: app/Services/Automation/ServiceLifecycleAutomationService.php
-
-		-
-			message: '#^Negated boolean expression is always true\.$#'
-			identifier: booleanNot.alwaysTrue
-			count: 1
-			path: app/Services/Automation/ServiceLifecycleAutomationService.php
-
-		-
-			message: '#^Result of \|\| is always true\.$#'
-			identifier: booleanOr.alwaysTrue
-			count: 2
-			path: app/Services/Automation/ServiceLifecycleAutomationService.php
-
-		-
-			message: '#^Unreachable statement \- code above always terminates\.$#'
-			identifier: deadCode.unreachable
-			count: 2
-			path: app/Services/Automation/ServiceLifecycleAutomationService.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>display_name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -2423,18 +2213,6 @@ parameters:
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Services/Automation/ServiceLifecycleAutomationService.php
-
-		-
-			message: '#^Cannot call method toDateTimeString\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: app/Services/Automation/ServiceStatusSyncService.php
-
-		-
-			message: '#^Instanceof between string\|null and Carbon\\Carbon will always evaluate to false\.$#'
-			identifier: instanceof.alwaysFalse
-			count: 2
-			path: app/Services/Automation/ServiceStatusSyncService.php
 
 		-
 			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<\(int\|string\),Illuminate\\Database\\Eloquent\\Model\>\:\:filter\(\) expects \(callable\(Illuminate\\Database\\Eloquent\\Model, int\|string\)\: bool\)\|null, Closure\(App\\Models\\Service\)\: bool given\.$#'
@@ -2464,12 +2242,6 @@ parameters:
 			message: '#^Parameter \#2 \$product of method App\\Services\\Integrations\\Plugins\\ServiceUpstreamBindingWriter\:\:syncServiceState\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
 			count: 1
-			path: app/Services/Automation/ServiceStatusSyncService.php
-
-		-
-			message: '#^Result of && is always false\.$#'
-			identifier: booleanAnd.alwaysFalse
-			count: 5
 			path: app/Services/Automation/ServiceStatusSyncService.php
 
 		-
@@ -2559,7 +2331,7 @@ parameters:
 		-
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
-			count: 2
+			count: 1
 			path: app/Services/ClientServiceConsole/ServiceDetailService.php
 
 		-
@@ -2629,18 +2401,6 @@ parameters:
 			path: app/Services/ClientServiceConsole/ServiceDetailService.php
 
 		-
-			message: '#^Parameter \#1 \$product of method App\\Services\\Integrations\\Plugins\\PluginBindingResolver\:\:supplierForProduct\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/ClientServiceConsole/ServiceDetailService.php
-
-		-
-			message: '#^Parameter \#1 \$product of method App\\Services\\Integrations\\Plugins\\PluginBindingResolver\:\:supplierIdForProduct\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/ClientServiceConsole/ServiceDetailService.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>console_template" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 2
@@ -2683,26 +2443,8 @@ parameters:
 			path: app/Services/ClientServiceConsole/ServiceOverviewService.php
 
 		-
-			message: '#^Cannot call method format\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: app/Services/ClientServiceConsole/ServiceOverviewService.php
-
-		-
-			message: '#^Cannot call method lte\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 2
-			path: app/Services/ClientServiceConsole/ServiceOverviewService.php
-
-		-
 			message: '#^Offset ''count'' on array\{label\: string, value\: string, icon\: string\|null, icon_text\: string\|null, icon_image\: string\|null, icon_resolved\: array\{mode\: string, image\: string\|null, text\: string\|null, icon_name\: string\|null, abbr\: string\}, count\: int\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/ClientServiceConsole/ServiceOverviewService.php
-
-		-
-			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,mixed\>\:\:map\(\) contains unresolvable type\.$#'
-			identifier: argument.unresolvableType
 			count: 1
 			path: app/Services/ClientServiceConsole/ServiceOverviewService.php
 
@@ -3051,18 +2793,12 @@ parameters:
 		-
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
-			count: 3
+			count: 1
 			path: app/Services/ClientServiceConsole/ServiceTransformService.php
 
 		-
 			message: '#^Instanceof between App\\Models\\Product and App\\Models\\Product will always evaluate to true\.$#'
 			identifier: instanceof.alwaysTrue
-			count: 1
-			path: app/Services/ClientServiceConsole/ServiceTransformService.php
-
-		-
-			message: '#^Method App\\Services\\ClientServiceConsole\\ServiceTransformService\:\:resolveExpiry\(\) should return Carbon\\Carbon\|null but returns string\|null\.$#'
-			identifier: return.type
 			count: 1
 			path: app/Services/ClientServiceConsole/ServiceTransformService.php
 
@@ -3529,21 +3265,9 @@ parameters:
 			path: app/Services/Finance/AdminOrderNotificationService.php
 
 		-
-			message: '#^Cannot access property \$invoice_no on null\.$#'
-			identifier: property.nonObject
-			count: 1
-			path: app/Services/Finance/AdminOrderNotificationService.php
-
-		-
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
 			count: 5
-			path: app/Services/Finance/AdminOrderNotificationService.php
-
-		-
-			message: '#^Expression on left side of \?\? is always null\.$#'
-			identifier: nullCoalesce.expr
-			count: 1
 			path: app/Services/Finance/AdminOrderNotificationService.php
 
 		-
@@ -3560,12 +3284,6 @@ parameters:
 
 		-
 			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 1
-			path: app/Services/Finance/AdminOrderNotificationService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>invoice_no" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Services/Finance/AdminOrderNotificationService.php
@@ -4030,12 +3748,6 @@ parameters:
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
 			count: 2
-			path: app/Services/Finance/FinanceLedgerQueryService.php
-
-		-
-			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,App\\Models\\PaymentCallback\>\:\:map\(\) contains unresolvable type\.$#'
-			identifier: argument.unresolvableType
-			count: 1
 			path: app/Services/Finance/FinanceLedgerQueryService.php
 
 		-
@@ -4507,21 +4219,9 @@ parameters:
 			path: app/Services/Finance/PaymentService.php
 
 		-
-			message: '#^Strict comparison using \!\=\= between 1\|6 and 5 will always evaluate to true\.$#'
-			identifier: notIdentical.alwaysTrue
-			count: 1
-			path: app/Services/Finance/PaymentService.php
-
-		-
 			message: '#^Ternary operator condition is always false\.$#'
 			identifier: ternary.alwaysFalse
 			count: 2
-			path: app/Services/Finance/PaymentService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>amount" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 1
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -4607,18 +4307,6 @@ parameters:
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Services/Integrations/Plugins/IntegrationPluginService.php
-
-		-
-			message: '#^Method App\\Services\\Integrations\\Plugins\\PluginBindingResolver\:\:nullableString\(\) invoked with 2 parameters, 1 required\.$#'
-			identifier: arguments.count
-			count: 3
-			path: app/Services/Integrations/Plugins/PluginBindingResolver.php
-
-		-
-			message: '#^Match expression does not handle remaining value\: string$#'
-			identifier: match.unhandled
-			count: 1
-			path: app/Services/Integrations/Plugins/PluginDomain.php
 
 		-
 			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
@@ -5769,7 +5457,7 @@ parameters:
 		-
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
-			count: 2
+			count: 1
 			path: app/Services/Provisioning/AdminServiceListService.php
 
 		-
@@ -6007,12 +5695,6 @@ parameters:
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
-			message: '#^Parameter \#3 \$existingService of method App\\Services\\Upstream\\Contracts\\ProvidesOrderProvisioning\:\:provisionOrder\(\) expects App\\Models\\Service\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Provisioning/ProvisionService.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -6067,12 +5749,6 @@ parameters:
 			path: app/Services/Provisioning/ServiceRenewService.php
 
 		-
-			message: '#^Cannot call method format\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 2
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
 			message: '#^Comparison operation "\>" between int\<1, max\> and 0 is always true\.$#'
 			identifier: greater.alwaysTrue
 			count: 2
@@ -6087,18 +5763,6 @@ parameters:
 		-
 			message: '#^Instanceof between App\\Models\\Supplier and App\\Models\\Supplier will always evaluate to true\.$#'
 			identifier: instanceof.alwaysTrue
-			count: 1
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
-			message: '#^Instanceof between string and Carbon\\Carbon will always evaluate to false\.$#'
-			identifier: instanceof.alwaysFalse
-			count: 1
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
-			message: '#^Instanceof between string\|null and Carbon\\Carbon will always evaluate to false\.$#'
-			identifier: instanceof.alwaysFalse
 			count: 1
 			path: app/Services/Provisioning/ServiceRenewService.php
 
@@ -6135,12 +5799,6 @@ parameters:
 		-
 			message: '#^Method App\\Services\\Provisioning\\ServiceRenewService\:\:resolveRenewedExpiry\(\) never returns null so it can be removed from the return type\.$#'
 			identifier: return.unusedType
-			count: 1
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
-			message: '#^Negated boolean expression is always true\.$#'
-			identifier: booleanNot.alwaysTrue
 			count: 1
 			path: app/Services/Provisioning/ServiceRenewService.php
 
@@ -6196,12 +5854,6 @@ parameters:
 			message: '#^Parameter \#2 \$product of method App\\Services\\Provisioning\\ServiceRenewService\:\:supportsUpstreamRenew\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
 			count: 2
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
-			message: '#^Result of && is always false\.$#'
-			identifier: booleanAnd.alwaysFalse
-			count: 3
 			path: app/Services/Provisioning/ServiceRenewService.php
 
 		-
@@ -7441,25 +7093,7 @@ parameters:
 			path: app/Services/System/SmsService.php
 
 		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$attachments\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$attempts\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$content\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$content_prefix\.$#'
 			identifier: property.notFound
 			count: 1
 			path: app/Services/Ticket/TicketDeliveryService.php
@@ -7615,19 +7249,7 @@ parameters:
 			path: app/Services/Ticket/TicketDeliveryService.php
 
 		-
-			message: '#^Using nullsafe property access "\?\-\>attachments" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>attempts" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>content" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Services/Ticket/TicketDeliveryService.php
@@ -7699,15 +7321,9 @@ parameters:
 			path: app/Services/Ticket/TicketService.php
 
 		-
-			message: '#^Call to function is_array\(\) with string will always evaluate to false\.$#'
-			identifier: function.impossibleType
-			count: 3
-			path: app/Services/Ticket/TicketService.php
-
-		-
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
-			count: 4
+			count: 2
 			path: app/Services/Ticket/TicketService.php
 
 		-
@@ -7756,12 +7372,6 @@ parameters:
 			message: '#^Property App\\Services\\Ticket\\TicketService\:\:\$notificationService is never read, only written\.$#'
 			identifier: property.onlyWritten
 			count: 1
-			path: app/Services/Ticket/TicketService.php
-
-		-
-			message: '#^Unreachable statement \- code above always terminates\.$#'
-			identifier: deadCode.unreachable
-			count: 2
 			path: app/Services/Ticket/TicketService.php
 
 		-
@@ -7819,30 +7429,6 @@ parameters:
 			path: app/Services/Ticket/TicketUpstreamCallbackService.php
 
 		-
-			message: '#^Call to function is_array\(\) with \*NEVER\* will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: app/Services/Ticket/TicketUpstreamCallbackService.php
-
-		-
-			message: '#^Call to function is_array\(\) with string\|null will always evaluate to false\.$#'
-			identifier: function.impossibleType
-			count: 1
-			path: app/Services/Ticket/TicketUpstreamCallbackService.php
-
-		-
-			message: '#^Method App\\Services\\Ticket\\TicketUpstreamCallbackService\:\:referencedUploadPaths\(\) should return array\<string, true\> but returns array\<non\-empty\-string, bool\>\.$#'
-			identifier: return.type
-			count: 1
-			path: app/Services/Ticket/TicketUpstreamCallbackService.php
-
-		-
-			message: '#^Offset ''path'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Ticket/TicketUpstreamCallbackService.php
-
-		-
 			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
 			identifier: arrayValues.list
 			count: 1
@@ -7893,12 +7479,6 @@ parameters:
 		-
 			message: '#^Method App\\Services\\Upstream\\Drivers\\HostingPanelApi\\HostingPanelApiTransport\:\:sanitizeLogPayload\(\) is unused\.$#'
 			identifier: method.unused
-			count: 1
-			path: app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php
-
-		-
-			message: '#^Method Illuminate\\Http\\Client\\Response\:\:header\(\) invoked with 2 parameters, 1 required\.$#'
-			identifier: arguments.count
 			count: 1
 			path: app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php
 
@@ -8449,12 +8029,6 @@ parameters:
 			path: app/Services/ZjmfUpstream/CreditService.php
 
 		-
-			message: '#^Variable \$osValue might not be defined\.$#'
-			identifier: variable.undefined
-			count: 1
-			path: app/Services/ZjmfUpstream/DcimService.php
-
-		-
 			message: '#^Access to an undefined property App\\Models\\Payment\:\:\$gateway\.$#'
 			identifier: property.notFound
 			count: 1
@@ -8525,12 +8099,6 @@ parameters:
 			identifier: method.nonObject
 			count: 1
 			path: app/Services/ZjmfUpstream/UpstreamCredentialPolicy.php
-
-		-
-			message: '#^Cannot call method format\(\) on string\.$#'
-			identifier: method.nonObject
-			count: 1
-			path: app/Services/ZjmfUpstream/ZjmfDownstreamPushService.php
 
 		-
 			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'

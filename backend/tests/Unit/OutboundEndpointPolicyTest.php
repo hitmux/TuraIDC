@@ -40,17 +40,23 @@ final class OutboundEndpointPolicyTest extends TestCase
         $this->assertSame(['panel.example.test:443:8.8.8.8'], $result['curl_resolve']);
     }
 
-    public function test_http_options_preserve_http_plugins_but_allow_https_to_be_required(): void
+    public function test_http_options_defaults_to_https_only_and_allows_explicit_http_opt_in(): void
     {
         $url = 'http://panel.example.test:8080/callback';
-        $options = OutboundEndpointPolicy::httpOptions($url);
+        $options = OutboundEndpointPolicy::httpOptions($url, httpsOnly: false);
 
         $this->assertSame(['panel.example.test:8080:8.8.8.8'], $options['curl'][CURLOPT_RESOLVE]);
         $this->assertFalse($options['allow_redirects']);
         $this->assertSame('', $options['proxy']);
 
+        $httpsOptions = OutboundEndpointPolicy::httpOptions('https://panel.example.test:8443/callback');
+        $this->assertSame(['panel.example.test:8443:8.8.8.8'], $httpsOptions['curl'][CURLOPT_RESOLVE]);
+        $this->assertFalse($httpsOptions['allow_redirects']);
+        $this->assertSame('', $httpsOptions['proxy']);
+
         $this->expectException(BusinessException::class);
-        OutboundEndpointPolicy::httpOptions($url, httpsOnly: true);
+        $this->expectExceptionMessage('HTTPS');
+        OutboundEndpointPolicy::httpOptions($url);
     }
 
     public function test_public_ip_literal_does_not_require_a_dns_pin(): void

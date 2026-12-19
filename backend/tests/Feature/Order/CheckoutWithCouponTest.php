@@ -7,17 +7,69 @@ namespace Tests\Feature\Order;
 use App\Constants\CouponStatus;
 use App\Constants\InvoiceStatus;
 use App\Constants\UserCouponStatus;
+use App\Exceptions\BusinessException;
 use App\Jobs\SyncInvoiceCouponUsageJob;
 use App\Models\Coupon;
 use App\Models\Invoice;
+use App\Models\Product;
+use App\Models\ProductDiscountGroup;
 use App\Models\User;
 use App\Models\UserCoupon;
+use App\Services\Finance\AgentDiscountService;
+use App\Services\Finance\CheckoutService;
 use App\Services\Finance\CouponService;
+use App\Services\Site\SiteProductQuoteService;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 class CheckoutWithCouponTest extends TestCase
 {
+    public function test_quote_and_checkout_enforce_cost_after_the_coupon_and_preserve_coupon_and_stock(): void
+    {
+        $suffix = bin2hex(random_bytes(5));
+        $user = User::query()->create(['email' => "cost-{$suffix}@example.test", 'password' => 'fixture', 'status' => 1]);
+        $group = ProductDiscountGroup::query()->create([
+            'name' => "cost-{$suffix}", 'code' => "cost-{$suffix}", 'status' => 1,
+            'cost_rate' => '70.00', 'min_discount_rate' => '0.00',
+        ]);
+        $product = Product::query()->create([
+            'name' => "cost-{$suffix}", 'product_type' => 'vps', 'product_discount_group_id' => $group->id,
+            'pricing' => ['monthly' => '100.00'], 'stock' => 3, 'status' => 1, 'auto_setup' => 0,
+        ]);
+        $coupon = Coupon::query()->create([
+            'name' => "cost-{$suffix}", 'code' => "cost-{$suffix}", 'status' => CouponStatus::ACTIVE,
+            'distribution_type' => 'public', 'discount_scope' => 'first_month', 'discount_type' => 'fixed', 'discount_value' => '30.00',
+            'starts_at' => now()->subHour(), 'expires_at' => now()->addDay(),
+        ]);
+        $owned = UserCoupon::query()->create([
+            'coupon_id' => $coupon->id, 'user_id' => $user->id, 'receive_type' => 'claim', 'status' => UserCouponStatus::OWNED,
+            'claimed_at' => now(),
+        ]);
+        $quotes = app(SiteProductQuoteService::class);
+        $selection = ['product_id' => $product->id, 'billing_cycle' => 'monthly', 'user_coupon_id' => $owned->id];
+        $quote = $quotes->quoteForUser($product, $selection, $user);
+        $this->assertSame('70.00', $quote['total_amount']);
+
+        $group->forceFill(['cost_rate' => '70.01'])->save();
+        $product->refresh();
+        app()->forgetInstance(AgentDiscountService::class);
+        foreach ([
+            fn () => app(SiteProductQuoteService::class)->quoteForUser($product, $selection, $user),
+            fn () => app(CheckoutService::class)->create($user->id, $selection + ['quote_token' => $quote['quote_token']], ['idempotency_key' => $suffix]),
+        ] as $operation) {
+            try {
+                $operation();
+                $this->fail('优惠后低于成本一分的请求应被拦截');
+            } catch (BusinessException $exception) {
+                $this->assertSame('当前优惠无法与此商品价格叠加', $exception->getMessage());
+            }
+        }
+        $this->assertSame(UserCouponStatus::OWNED, (int) $owned->fresh()->status);
+        $this->assertSame(3, (int) $product->fresh()->stock);
+        $this->assertSame(0, Invoice::query()->where('user_id', $user->id)->count());
+        $this->assertSame(0.0, CheckoutService::payableAmount(100.0, 100.0, 0.0));
+    }
+
     public function test_invoice_coupon_sync_after_response_dispatches_coupon_queue_job(): void
     {
         Queue::fake();

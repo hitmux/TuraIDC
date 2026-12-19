@@ -136,11 +136,16 @@ class SocialAuthController extends Controller
         );
 
         if (! $user instanceof User) {
+            $autoRegister = $provider->autoRegisterEnabled();
+
             // 未绑定：不自动登入任何账号。
             // 交给前端走「补填邮箱/手机号注册」或「先登录再绑定」，由 auto_register 决定可行性。
             return $this->success([
                 'bound' => false,
-                'auto_register' => $provider->autoRegisterEnabled(),
+                'auto_register' => $autoRegister,
+                'register_intent' => $autoRegister
+                    ? $this->socialLoginService->issueRegisterIntent($provider->key(), $channel, $profile)
+                    : null,
                 'channel' => $channel,
                 'nickname' => $profile['nickname'],
                 'avatar' => $profile['avatar'],

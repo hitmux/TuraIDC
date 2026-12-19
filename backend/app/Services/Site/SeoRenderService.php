@@ -61,7 +61,7 @@ class SeoRenderService
         //   页面只剩服务端预渲染的老结构、交互全部失效。
         // - 目录版本：商品上架/下架/改价只 bump siteCatalogSplitVersion、不 bump
         //   ContentPublishedCacheVersion，此前官网 SEO 商品页要等 300s TTL 才更新。
-        $cacheKey = self::PAGE_CACHE_PREFIX.$path
+        $cacheKey = self::PAGE_CACHE_PREFIX.(string) ($page['cache_key'] ?? 'unknown')
             .':v'.ContentPublishedCacheVersion::current()
             .':c'.app(SiteCatalogCacheInvalidator::class)->currentVersion()
             .':s'.substr(sha1($this->fetchShellTemplate()), 0, 12);
@@ -148,18 +148,18 @@ class SeoRenderService
         $first = $segments[0] ?? '';
 
         return match ($first) {
-            '' => $this->homePage(),
-            'products' => count($segments) > 2 ? null : $this->productsPage($segments),
-            // 解决方案与 products/about 同级：前端导航一级项，列表页需可被索引
-            'solutions' => $this->staticPage('solutions', '解决方案', '为千行百业提供全面的解决方案。'),
-            'about' => $this->staticPage('about', '关于我们', '了解 IDC 服务能力、节点覆盖和平台优势。'),
+            '' => count($segments) === 0 ? $this->homePage() : null,
+            'products' => $this->productsPage($segments),
+            // 解决方案与 products/about 同级：支持 /solutions 概览及 /solutions/{key} 行业详情
+            'solutions' => $this->solutionsPage($segments),
+            'about' => count($segments) === 1 ? $this->staticPage('about', '关于我们', '了解 IDC 服务能力、节点覆盖和平台优势。') : null,
             // 开源与商业许可：AGPL 强制源码提供入口，页脚有链接，必须可被渲染与索引
-            'open-source' => $this->staticPage('open-source', '开源版本与商业许可', '查看 AGPL-3.0-or-later 开源义务、源码获取方式与商业授权说明。'),
-            'terms' => $this->staticPage('terms', '服务条款', '查看服务条款。'),
-            'privacy' => $this->staticPage('privacy', '隐私政策', '查看隐私政策。'),
+            'open-source' => count($segments) === 1 ? $this->staticPage('open-source', '开源版本与商业许可', '查看 AGPL-3.0-or-later 开源义务、源码获取方式与商业授权说明。') : null,
+            'terms' => count($segments) === 1 ? $this->staticPage('terms', '服务条款', '查看服务条款。') : null,
+            'privacy' => count($segments) === 1 ? $this->staticPage('privacy', '隐私政策', '查看隐私政策。') : null,
             'notices' => $this->articleListPage('notices', '官方公告', '查看平台公告和服务通知。', ContentArticle::TYPE_NOTICE, $segments),
             'help' => $this->articleListPage('help', '帮助中心', '查看产品购买、账单支付和服务管理帮助。', ContentArticle::TYPE_HELP, $segments),
-            default => $this->landingPage($first),
+            default => count($segments) === 1 ? $this->landingPage($first) : null,
         };
     }
 
@@ -181,6 +181,7 @@ class SeoRenderService
 
         return [
             'type' => 'home',
+            'cache_key' => 'home',
             // 首页标题取站点配置的 browser_title（与 SPA 首页口径一致）：
             // 站长可在后台填带关键词的标题，爬虫与服务端渲染拿到同一个值。
             'title' => (string) ($config['browser_title'] ?? ''),
@@ -192,78 +193,135 @@ class SeoRenderService
         ];
     }
 
-    private function productsPage(array $segments): array
+    private function productsPage(array $segments): ?array
     {
-        $productId = isset($segments[1]) && ctype_digit($segments[1]) ? (int) $segments[1] : 0;
+        $segmentCount = count($segments);
 
-        if ($productId > 0) {
-            $product = $this->siteProductReadService->productDetail($productId);
-
-            if ($product === null) {
-                return [
-                    'type' => 'products',
-                    'title' => '产品与服务',
-                    'description' => '浏览云服务器、独立服务器、云电脑与 IDC 产品方案。',
-                    'keywords' => '产品,云服务器,独立服务器',
-                    'canonical' => '/products',
-                    'robots' => 'noindex,nofollow',
-                    'data' => null,
-                ];
-            }
-
-            $productName = (string) ($product['combined_display_name'] ?? $product['name'] ?? '');
-            $groupName = (string) ($product['group']['full_name'] ?? $product['group']['name'] ?? '');
-            $spec = (string) ($product['instance_spec_text'] ?? '');
-            $price = (string) ($product['primary_price'] ?? '');
-            $cycle = (string) ($product['primary_cycle'] ?? '');
-            $description = trim("{$groupName} {$productName}".($spec !== '' ? "，{$spec}" : '').'。提供在线购买、部署与工单支持。');
-
+        if ($segmentCount === 1) {
             return [
-                'type' => 'product_detail',
-                'title' => $productName !== '' ? $productName : '产品详情',
-                'description' => $description,
-                'keywords' => "{$productName},云服务器,独立服务器",
-                'canonical' => "/products/{$productId}",
+                'type' => 'products',
+                'cache_key' => 'products',
+                'title' => '产品与服务',
+                'description' => '浏览云服务器、独立服务器、云电脑与 IDC 产品方案。',
+                'keywords' => '产品,云服务器,独立服务器,高防服务器,云电脑',
+                'canonical' => '/products',
                 'robots' => '',
                 'data' => [
-                    'id' => $productId,
-                    'name' => $productName,
-                    'spec' => $spec,
-                    'price' => $price,
-                    'cycle' => $cycle,
-                    'group_name' => $groupName,
-                    'group_full_name' => (string) ($product['group']['full_name'] ?? ''),
-                    'group_slogan' => (string) ($product['group']['slogan'] ?? ''),
-                    'type_label' => (string) ($product['type_label'] ?? ''),
-                    'cpu_display' => (string) ($product['cpu_display'] ?? ''),
-                    'memory_display' => (string) ($product['memory_display'] ?? ''),
-                    'stock' => (string) ($product['stock'] ?? ''),
-                    'auto_setup' => (string) ($product['auto_setup'] ?? ''),
-                    // 以下四项此前只下发给前端、没有进正文快照：
-                    // 商品描述与价格表是页面独有内容的主体，同分类配置是天然内链。
-                    'remark' => (string) ($product['remark'] ?? ''),
-                    // 商品描述 HTML 才是真正的独有正文来源：生产 765 个在售商品里
-                    // 758 个填了它（带宽/防御/线路/流量/优惠），此前完全没进快照。
-                    'description_html' => $this->productDescriptionHtml($productId),
-                    'pricing_entries' => $product['pricing_entries'] ?? [],
-                    'siblings' => $product['siblings'] ?? [],
-                    'config_options' => $product['config_options'] ?? [],
-                    'canonical' => "/products/{$productId}",
+                    'types' => $this->siteProductReadService->productTypes()['list'] ?? [],
+                    'groups' => $this->siteProductReadService->productGroups()['list'] ?? [],
+                    'products' => $this->catalogProductLinks(),
                 ],
             ];
         }
 
+        if ($segmentCount === 2) {
+            if (! ctype_digit($segments[1]) || (int) $segments[1] <= 0) {
+                return null;
+            }
+
+            $productId = (int) $segments[1];
+            $product = $this->siteProductReadService->productDetail($productId);
+            if ($product === null) {
+                return null;
+            }
+
+            return $this->buildProductDetailPage(
+                $product,
+                $productId,
+                "/products/{$productId}",
+                "product:{$productId}"
+            );
+        }
+
+        // 支持前端 4 段商品路径 /products/{typeSlug}/{groupId}/{childGroupId}/{productId}
+        if ($segmentCount === 5) {
+            $typeSlug = trim((string) $segments[1]);
+            if ($typeSlug === ''
+                || preg_match('/^[A-Za-z0-9_-]+$/', $typeSlug) !== 1
+                || ! ctype_digit($segments[2])
+                || ! ctype_digit($segments[3])
+                || ! ctype_digit($segments[4])) {
+                return null;
+            }
+
+            $groupId = (int) $segments[2];
+            $childGroupId = (int) $segments[3];
+            $productId = (int) $segments[4];
+            if ($groupId <= 0 || $childGroupId <= 0 || $productId <= 0) {
+                return null;
+            }
+
+            $product = $this->siteProductReadService->productDetail($productId);
+            if ($product === null) {
+                return null;
+            }
+
+            $expectedTypeSlug = trim((string) ($product['first_product_group_slug'] ?? $product['group']['first_product_group_slug'] ?? ''));
+            $expectedTypeCode = trim((string) ($product['first_product_group_code'] ?? $product['group']['first_product_group_code'] ?? ''));
+            $expectedGroupId = (int) ($product['second_product_group_id'] ?? $product['group']['second_product_group_id'] ?? 0);
+            $expectedChildGroupId = (int) ($product['third_product_group_id'] ?? $product['group']['third_product_group_id'] ?? 0);
+
+            $slugMatched = ($expectedTypeSlug !== '' && $typeSlug === $expectedTypeSlug)
+                || ($expectedTypeCode !== '' && $typeSlug === $expectedTypeCode);
+            if (! $slugMatched || $expectedGroupId !== $groupId || $expectedChildGroupId !== $childGroupId) {
+                return null;
+            }
+
+            $canonicalTypeSlug = $expectedTypeSlug !== '' ? $expectedTypeSlug : $expectedTypeCode;
+            $canonicalPath = "/products/{$canonicalTypeSlug}/{$expectedGroupId}/{$expectedChildGroupId}/{$productId}";
+
+            return $this->buildProductDetailPage(
+                $product,
+                $productId,
+                $canonicalPath,
+                "product:{$productId}:{$canonicalTypeSlug}:{$expectedGroupId}:{$expectedChildGroupId}"
+            );
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $product
+     * @return array<string, mixed>
+     */
+    private function buildProductDetailPage(array $product, int $productId, string $canonicalPath, string $cacheKey): array
+    {
+        $productName = (string) ($product['combined_display_name'] ?? $product['name'] ?? '');
+        $groupName = (string) ($product['group']['full_name'] ?? $product['group']['name'] ?? '');
+        $spec = (string) ($product['instance_spec_text'] ?? '');
+        $price = (string) ($product['primary_price'] ?? '');
+        $cycle = (string) ($product['primary_cycle'] ?? '');
+        $description = trim("{$groupName} {$productName}".($spec !== '' ? "，{$spec}" : '').'。提供在线购买、部署与工单支持。');
+
         return [
-            'type' => 'products',
-            'title' => '产品与服务',
-            'description' => '浏览云服务器、独立服务器、云电脑与 IDC 产品方案。',
-            'keywords' => '产品,云服务器,独立服务器,高防服务器,云电脑',
-            'canonical' => '/products',
+            'type' => 'product_detail',
+            'cache_key' => $cacheKey,
+            'title' => $productName !== '' ? $productName : '产品详情',
+            'description' => $description,
+            'keywords' => "{$productName},云服务器,独立服务器",
+            'canonical' => $canonicalPath,
             'robots' => '',
             'data' => [
-                'types' => $this->siteProductReadService->productTypes()['list'] ?? [],
-                'groups' => $this->siteProductReadService->productGroups()['list'] ?? [],
-                'products' => $this->catalogProductLinks(),
+                'id' => $productId,
+                'name' => $productName,
+                'spec' => $spec,
+                'price' => $price,
+                'cycle' => $cycle,
+                'group_name' => $groupName,
+                'group_full_name' => (string) ($product['group']['full_name'] ?? ''),
+                'group_slogan' => (string) ($product['group']['slogan'] ?? ''),
+                'type_label' => (string) ($product['type_label'] ?? ''),
+                'cpu_display' => (string) ($product['cpu_display'] ?? ''),
+                'memory_display' => (string) ($product['memory_display'] ?? ''),
+                'stock' => (string) ($product['stock'] ?? ''),
+                'auto_setup' => (string) ($product['auto_setup'] ?? ''),
+                'remark' => (string) ($product['remark'] ?? ''),
+                'description_html' => $this->productDescriptionHtml($productId),
+                'pricing_entries' => $product['pricing_entries'] ?? [],
+                'siblings' => $product['siblings'] ?? [],
+                'config_options' => $product['config_options'] ?? [],
+                'canonical' => $canonicalPath,
             ],
         ];
     }
@@ -324,6 +382,7 @@ class SeoRenderService
 
         return [
             'type' => 'landing',
+            'cache_key' => 'landing:'.$slug,
             'title' => $page['title'],
             'description' => $page['description'],
             'keywords' => $page['keywords'],
@@ -336,10 +395,111 @@ class SeoRenderService
         ];
     }
 
+    /**
+     * @param  array<int, string>  $segments
+     * @return array<string, mixed>|null
+     */
+    private function solutionsPage(array $segments): ?array
+    {
+        $segmentCount = count($segments);
+        if ($segmentCount === 1) {
+            return $this->staticPage('solutions', '解决方案', '为千行百业提供全面的解决方案。');
+        }
+
+        if ($segmentCount !== 2) {
+            return null;
+        }
+
+        $key = trim((string) $segments[1]);
+        $catalog = $this->industrySolutionsCatalog();
+        if (! isset($catalog[$key])) {
+            return null;
+        }
+
+        $solution = $catalog[$key];
+
+        return [
+            'type' => 'solution_detail',
+            'cache_key' => 'solutions:'.$key,
+            'title' => $solution['title'].' - 行业解决方案',
+            'description' => $solution['description'],
+            'keywords' => $solution['keywords'],
+            'canonical' => '/solutions/'.$key,
+            'robots' => '',
+            'data' => $solution + ['key' => $key],
+        ];
+    }
+
+    /**
+     * @return array<string, array{title: string, subtitle: string, description: string, keywords: string, points: list<string>, scenarios: list<string>}>
+     */
+    private function industrySolutionsCatalog(): array
+    {
+        return [
+            'ecommerce' => [
+                'title' => '电商行业解决方案',
+                'subtitle' => '应对大促高并发与弹性扩缩容',
+                'description' => '面向电商交易平台与独立站提供弹性云服务器、高可用节点与快速交付能力，从容应对活动峰值流量与订单并发。',
+                'keywords' => '电商云服务器,大促高并发,弹性扩容,电商基础设施',
+                'points' => ['活动爆发期弹性扩容与快速交付', '多节点访问加速与负载均衡支撑', '商品与订单业务链路稳定运行', '高防节点与基础安全防护保障'],
+                'scenarios' => ['电商大促活动与秒杀站点', '跨境独立站与多区域访问业务', '高并发交易系统与仓储接口集群'],
+            ],
+            'game' => [
+                'title' => '游戏行业解决方案',
+                'subtitle' => '低延迟网络与高防抗攻击',
+                'description' => '面向游戏开服、联机加速与玩家社区场景提供高主频算力、低延迟 CN2 优化线路与 DDoS 防护支撑。',
+                'keywords' => '游戏服务器,高防服务器,低延迟线路,游戏联机托管',
+                'points' => ['弹性资源调度应对开服与活动峰值', '低延迟优化回国网络降低玩家卡顿', '高防 IP 与清洗策略抵御流量攻击', '多节点灾备与实例状态实时监控'],
+                'scenarios' => ['联机对战游戏服务端与大厅节点', '开服活动区服快速上线交付', '游戏社区论坛与补丁分发节点'],
+            ],
+            'security' => [
+                'title' => '安全防护解决方案',
+                'subtitle' => '边界防御与业务合规隔离',
+                'description' => '聚焦高防清洗、身份与访问权限隔离、操作日志留痕追踪与异常访问拦截，保障核心业务持续稳定在线。',
+                'keywords' => '高防服务器,安全隔离,操作审计,异常防护',
+                'points' => ['细粒度身份与访问控制隔离', '全链路关键操作日志审计与留痕', '安全组与黑白名单策略编排', '异常访问拦截与高防流量清洗'],
+                'scenarios' => ['政企敏感业务门户与 API 网关', '金融级安全审计与内网隔离环境', '易受攻击业务的高防代理与清洗节点'],
+            ],
+            'website' => [
+                'title' => '企业建站解决方案',
+                'subtitle' => '快速部署与高性价比托管',
+                'description' => '为企业官网、品牌展示站与内容管理系统提供开箱即用的云服务器与轻量实例环境，支持快速重装与快照备份。',
+                'keywords' => '企业建站服务器,官网托管,独立IP云主机,网站主机',
+                'points' => ['快速交付与一键系统重装', '独立公网 IP 与稳定带宽支撑', '多站点集中托管与资源扩展', '自动快照备份保障站点数据安全'],
+                'scenarios' => ['企业品牌官网与产品展示门户', '新闻资讯、知识库与帮助文档中心', '中小企业业务系统与开发测试环境'],
+            ],
+            'finance' => [
+                'title' => '金融合规解决方案',
+                'subtitle' => '账务可溯与核心高可用',
+                'description' => '针对金融科技、结算系统与合规业务场景提供清晰的账务开票体系、关键操作审计追踪与核心资源高可用部署。',
+                'keywords' => '金融云服务器,高可用架构,合规审计,业务连续性',
+                'points' => ['清晰的计费账单与对账体系', '核心业务资源高可用部署支撑', '关键运维操作与鉴权轨迹完整审计', '满足严苛场景的访问控制与隔离要求'],
+                'scenarios' => ['支付清算网关与风控后台', '高可用财务报表与数据归档服务', '合规要求严格的专有云部署单元'],
+            ],
+            'go-global' => [
+                'title' => '出海业务解决方案',
+                'subtitle' => '全球节点覆盖与跨境优化',
+                'description' => '依托香港、美国及海外多地节点与优化跨境线路，助力跨境电商、海外 SaaS 与全球应用实现就近接入与稳定交付。',
+                'keywords' => '海外云服务器,香港服务器,美国服务器,出海基础设施',
+                'points' => ['覆盖香港、美国与全球关键节点接入', '优化跨境访问路径降低跨区网络抖动', '多地域实例统一控制台集中调度', '助力海外业务与 SaaS 团队快速交付'],
+                'scenarios' => ['海外独立站与本地化 SaaS 应用', '跨国企业分支机构互联与办公环境', '面向全球用户的 API 服务与内容分发'],
+            ],
+            'government' => [
+                'title' => '政企上云解决方案',
+                'subtitle' => '分级权限与规范交付运维',
+                'description' => '面向政企与大型组织提供统一规划交付、分级权限流程管控、可追溯文档化交付与长期稳定运维技术支持。',
+                'keywords' => '政企上云,分级权限管控,稳定托管,IDC 专线服务',
+                'points' => ['统一架构规划与标准化交付流程', '多角色分级权限与操作边界管控', '完善的操作记录与交付运维文档支撑', '7x24 工单响应与长期稳定运维保障'],
+                'scenarios' => ['政务公开门户与业务协同平台', '集团型企业多部门独立权限托管', '长期稳定运行的内部管理系统与档案库'],
+            ],
+        ];
+    }
+
     private function staticPage(string $type, string $title, string $description): array
     {
         return [
             'type' => $type,
+            'cache_key' => $type,
             'title' => $title,
             'description' => $description,
             'keywords' => $type === 'about' ? '关于我们,IDC 服务' : $title,
@@ -353,16 +513,24 @@ class SeoRenderService
 
     private function articleListPage(string $type, string $title, string $description, string $articleType, array $segments): ?array
     {
-        $articleId = isset($segments[1]) && ctype_digit($segments[1]) ? (int) $segments[1] : 0;
+        $segmentCount = count($segments);
+        if ($segmentCount === 2) {
+            if (! ctype_digit($segments[1]) || (int) $segments[1] <= 0) {
+                return null;
+            }
 
-        if ($articleId > 0) {
-            return $this->articleDetailPage($type, $articleType, $articleId);
+            return $this->articleDetailPage($type, $articleType, (int) $segments[1]);
+        }
+
+        if ($segmentCount !== 1) {
+            return null;
         }
 
         $articles = $this->contentArticleService->publishedList($articleType, [], 50)->items();
 
         return [
             'type' => $type,
+            'cache_key' => $type,
             'title' => $title,
             'description' => $description,
             'keywords' => $title,
@@ -395,6 +563,7 @@ class SeoRenderService
 
         return [
             'type' => $type === 'notices' ? 'notice_detail' : 'help_detail',
+            'cache_key' => $type.':'.$articleId,
             'title' => $articleTitle,
             'description' => $excerpt,
             'keywords' => $articleTitle,
@@ -519,7 +688,7 @@ HTML;
                 'brand_primary_color' => (string) $siteConfig['brand_primary_color'],
                 'brand_radius' => (string) $siteConfig['brand_radius'],
             ],
-            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE
         );
 
         // 品牌 CSS 变量必须和站点配置一起、进到 head 里最靠前的位置：
@@ -642,7 +811,7 @@ HTML;
             // 一条存储型 XSS 通道。JSON_UNESCAPED_SLASHES 恰好关掉了 `/` → `\/` 这层默认
             // 保护，必须去掉；再叠加 JSON_HEX_TAG 把 `<` `>` 转成 < > 双保险。
             $head .= "\n".'  <script type="application/ld+json">'
-                .json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG)
+                .json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE)
                 .'</script>';
         }
 
@@ -661,8 +830,50 @@ HTML;
             'notices', 'help' => $this->renderArticleListBody($page['type'], $page['title'], $page['data']['articles'] ?? []),
             'notice_detail', 'help_detail' => $this->renderArticleDetailBody($page['data'] ?? []),
             'product_detail' => $this->renderProductDetailBody($page['data'] ?? []),
+            'solution_detail' => $this->renderSolutionDetailBody($page['data'] ?? []),
             default => $this->renderStaticBody($page),
         };
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function renderSolutionDetailBody(array $data): string
+    {
+        $title = (string) ($data['title'] ?? '解决方案');
+        $subtitle = (string) ($data['subtitle'] ?? '');
+        $description = (string) ($data['description'] ?? '');
+        $points = is_array($data['points'] ?? null) ? $data['points'] : [];
+        $scenarios = is_array($data['scenarios'] ?? null) ? $data['scenarios'] : [];
+
+        $html = '<article class="seo-content"><header><h1>'.e($title).'</h1>';
+        if ($subtitle !== '') {
+            $html .= '<p><strong>'.e($subtitle).'</strong></p>';
+        }
+        if ($description !== '') {
+            $html .= '<p>'.e($description).'</p>';
+        }
+        $html .= '</header>';
+
+        if ($points !== []) {
+            $html .= '<section><h2>核心能力</h2><ul>';
+            foreach ($points as $point) {
+                $html .= '<li>'.e((string) $point).'</li>';
+            }
+            $html .= '</ul></section>';
+        }
+
+        if ($scenarios !== []) {
+            $html .= '<section><h2>适用场景</h2><ul>';
+            foreach ($scenarios as $scenario) {
+                $html .= '<li>'.e((string) $scenario).'</li>';
+            }
+            $html .= '</ul></section>';
+        }
+
+        $html .= '<section><h2>相关入口</h2><p><a href="/products">浏览产品与配置</a> · <a href="/solutions">全部解决方案</a> · <a href="/help">帮助中心</a></p></section>';
+
+        return $html.'</article>';
     }
 
     private function renderHomeBody(array $data): string

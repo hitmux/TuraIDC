@@ -54,7 +54,7 @@ owner: platform-security
 
 按 [从智简魔方财务系统迁移](../../../guide/migrate/zjmf-finance.md) 执行并补齐安全数据迁移：
 
-1. 使用 `--single-transaction --routines --triggers` 导出旧站快照，运行 `normalize_mofang_dump.py` 与 `mofang_to_turaidc_migrator.py`（先 `--dry-run`，确认后 `--truncate`）。
+1. 使用 `--single-transaction --routines --triggers` 导出旧站快照。将可信 dump 恢复到隔离的 MySQL 实例，使用查询结果集核对表、字段和行数。使用保留 `shd_` 表名的原始 dump 运行 `mofang_to_turaidc_migrator.py`，先执行 `--dry-run` 并核对计数，再对干净目标库执行 `--truncate`。
 2. 执行 `app:reorganize-product-groups`、`mofang_config_options_migrator.py`、`app:fix-os-versions`，确保三级目录、`service_type_code`、`products.pricing` 扁平格式、`config_options` 数组与 OS `大类^版本` 全部正确。
 3. 执行 `app:sync-upstreams`（使用 OpenSSL legacy provider 或 `--api-keys-file` 解密旧站 DES-CBC 上游密钥）、`app:migrate-real-name`、`services:backfill-upstream-bindings`。
 4. 执行安全基线回填与存量清理：
@@ -73,7 +73,7 @@ owner: platform-security
 1. **Cloudflare**：4 个域名启用 Proxied 与 Full (Strict)；边缘拦截大规模威胁 IP/ASN/Tor；**禁止**对 `/api/v2/client/login`、`/register`、`/auth/*` 挂默认 HTML 质询页（避免 SPA JSON 请求失败）。
 2. **SafeLine 雷池**：客户端真实 IP 来源配置为 `CF-Connecting-IP`（仅信任 CF 回源段）；配置持久化危险 IP 组与分路径频控（参考 `deploy/security/safeline-turaidc-policy.example.yaml`）。
 3. **宿主机 Nginx + Coraza（OWASP CRS v4）**：
-   - 使用 `deploy/security/nginx-turaidc-edge.conf.example`：`set_real_ip_from <SafeLine内网IP>` 还原 `$remote_addr`，并在 `proxy_set_header` 中把 `X-Forwarded-For` 重置为单一 `$remote_addr`、清空 `CF-Connecting-IP`/`True-Client-IP`/`Client-IP`，确保全链路真实 IP 不可伪造；保留 `/ws/vnc` WebSocket 升级且禁用覆盖 JSON 404 的 `error_page`。
+   - 使用 `deploy/security/nginx-turaidc-edge.conf.example` 和同目录的 `nginx-turaidc-edge-real-ip.conf.example`。边缘 Nginx 入口仅向 SafeLine 开放。SafeLine 校验 Cloudflare 来源并将其对端地址追加到 `X-Forwarded-For`。Nginx 根据 SafeLine 内网 IP 和 Cloudflare 官方回源网段递归还原 `$remote_addr`，对应用仅转发此地址。保留 `/ws/vnc` WebSocket 升级及应用 JSON 404。
    - 加载 `deploy/security/coraza-crs-v4-turaidc-exclusions.conf`：上线前 72 小时保持 `SecRuleEngine DetectionOnly`、`PL1`、`SecResponseBodyAccess Off`，显式排除支付回调、实名回调、ZJMF 上游回调、文章/工单正文与密码字段误报。
 
 ### Phase 4：灰度验收清单（不动现网流量）

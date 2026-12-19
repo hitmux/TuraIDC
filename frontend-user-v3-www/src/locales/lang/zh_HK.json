@@ -278,7 +278,8 @@
       "myServices": "我的實例",
       "profile": "個人資料",
       "recharge": "賬戶充值",
-      "signOut": "登出"
+      "signOut": "登出",
+      "signOutFailed": "登出失敗，請重試"
     },
     "a11y": {
       "skipToMainContent": "跳到主內容",

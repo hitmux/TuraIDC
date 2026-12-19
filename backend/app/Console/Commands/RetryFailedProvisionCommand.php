@@ -13,6 +13,7 @@ use App\Services\Provisioning\ProvisionService;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
 use App\Services\Upstream\ProviderResolver;
+use App\Support\SecretLogData;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -148,8 +149,7 @@ class RetryFailedProvisionCommand extends Command
             ->whereHas('order', function ($query): void {
                 $query->where('status', OrderStatus::PROCESSING);
             })
-            ->whereNotNull(DB::raw("JSON_EXTRACT(provision_data, '$.provision_error')"))
-            ->whereRaw("JSON_EXTRACT(provision_data, '$.provision_error') != ''")
+            ->whereRaw("JSON_TYPE(JSON_EXTRACT(provision_data, '$.provision_error')) = 'STRING' AND JSON_UNQUOTE(JSON_EXTRACT(provision_data, '$.provision_error')) <> ''")
             ->orderBy('id')
             ->limit($limit)
             ->get()
@@ -267,11 +267,33 @@ class RetryFailedProvisionCommand extends Command
 
     private function incrementRetryCount(Service $service, string $errorMessage): void
     {
-        $provisionData = (array) ($service->provision_data ?? []);
-        $provisionData['retry_count'] = (int) ($provisionData['retry_count'] ?? 0) + 1;
-        $provisionData['last_retry_at'] = now()->format('Y-m-d H:i:s');
-        $provisionData['last_retry_error'] = mb_substr($errorMessage, 0, 200);
+        $update = function () use ($service, $errorMessage): void {
+            DB::transaction(function () use ($service, $errorMessage): void {
+                $locked = Service::query()->lockForUpdate()->find($service->id);
+                if (! $locked instanceof Service || (int) $locked->status !== ServiceStatus::PENDING) {
+                    return;
+                }
+                $provisionData = (array) $locked->provision_data;
+                $provisionData['retry_count'] = (int) ($provisionData['retry_count'] ?? 0) + 1;
+                $provisionData['last_retry_at'] = now()->toDateTimeString();
+                $provisionData['last_retry_error'] = mb_substr(SecretLogData::text($errorMessage), 0, 200);
+                $locked->forceFill(['provision_data' => $provisionData])->save();
+            });
+        };
 
-        $service->forceFill(['provision_data' => $provisionData])->save();
+        if ((int) $service->order_id <= 0) {
+            $update();
+
+            return;
+        }
+
+        $lock = ProvisionService::orderProvisionLock((int) $service->order_id);
+        if ($lock->get()) {
+            try {
+                $update();
+            } finally {
+                $lock->release();
+            }
+        }
     }
 }

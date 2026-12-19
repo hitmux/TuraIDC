@@ -156,6 +156,33 @@ class VerificationCodeAttemptLimitTest extends TestCase
         $this->assertTrue($service->verifyPhoneCode('guest', $phone, '123456'));
     }
 
+    public function test_otp_codes_are_isolated_by_purpose_and_normalized(): void
+    {
+        $service = app(VerificationCodeService::class);
+        $email = 'purpose-'.bin2hex(random_bytes(4)).'@example.com';
+        $phone = '13900001234';
+
+        $this->assertSame('reset_password', VerificationCodeService::normalizePurpose('reset'));
+        $this->assertSame('reset_password', VerificationCodeService::normalizePurpose('password_reset'));
+        $this->assertSame('change_email', VerificationCodeService::normalizePurpose('bind_email'));
+        $this->assertSame('default', VerificationCodeService::normalizePurpose('unexpected_purpose'));
+
+        $service->storeEmailCode('guest', $email, '123456', purpose: 'login');
+        $this->assertFalse($service->verifyEmailCode('guest', $email, '123456', purpose: 'reset_password'));
+        $this->assertFalse($service->verifyEmailCode('guest', $email, '123456', purpose: 'register'));
+        $this->assertTrue($service->verifyEmailCode('guest', $email, '123456', purpose: 'login'));
+
+        $service->storeEmailCode(10, $email, '654321', purpose: 'verify_bound_email');
+        $this->assertFalse($service->verifyEmailCode(10, $email, '654321', purpose: 'change_email'));
+        $this->assertTrue($service->verifyEmailCode(10, $email, '654321', purpose: 'verify_bound_email'));
+
+        $service->storePhoneCode('guest', $phone, '111222', purpose: 'reset_password');
+        $service->storeEmailCode('guest', $email, '333444', purpose: 'login');
+        $service->invalidateLoginCodes(10, $email, $phone);
+        $this->assertFalse($service->verifyPhoneCode('guest', $phone, '111222', purpose: 'reset_password'));
+        $this->assertFalse($service->verifyEmailCode('guest', $email, '333444', purpose: 'login'));
+    }
+
     private function useIsolatedRedis(): void
     {
         try {
@@ -171,8 +198,8 @@ class VerificationCodeAttemptLimitTest extends TestCase
 
     private function trackPhoneKeys(string $phone): void
     {
-        $this->redisKeys[] = CacheKey::verificationCode('phone_code:guest:'.$phone);
-        $this->redisKeys[] = 'phone_code_attempts:guest:'.$phone;
+        $this->redisKeys[] = CacheKey::verificationCode('phone_code:default:guest:'.$phone);
+        $this->redisKeys[] = 'phone_code_attempts:default:guest:'.$phone;
     }
 
     protected function tearDown(): void

@@ -17,6 +17,10 @@ turaidc/
 ├── frontend-user-v3-www/     官网与用户入口，Vue 3 + Element Plus
 ├── frontend-user-v4-console/ 新版用户控制台，Vue 3 + TDesign
 ├── shared/                   跨前端共享包
+├── site-web/                 Astro 开源宣传官网（www.turaidc.com）
+├── docs-web/                 VitePress 多语言文档站（docs.turaidc.com）
+├── deploy/                   部署模板与运维辅助脚本
+├── demo/                     演示站点与快速试用配置
 └── docs/                     项目长期开发文档
 ```
 
@@ -29,7 +33,7 @@ turaidc/
 - PHP 8.3+
 - Laravel 12
 - Sanctum 4 Token 鉴权
-- MySQL 8
+- MySQL 5.7.44 / 8.x 双版本兼容
 - Redis 缓存
 - `database` 队列驱动
 - 本地统一入口：`php artisan app:serve`
@@ -84,10 +88,10 @@ API 直接重构路由口径：
 第三方插件化现状：
 
 - 插件元数据和启用配置由 `integration_plugins`、`integration_plugin_configs` 承载。
-- 插件按能力域放在 `backend/plugins/{domain}/{slug}/`，当前包含 `addons`、`captcha`、`certification`、`gateways`、`mail`、`servers`、`sms` 等域。
+- 插件按能力域放在 `backend/plugins/{domain}/{slug}/`，当前共 8 个插件域：`addons`、`captcha`、`certification`（域键 `verification`）、`gateways`（域键 `payment`）、`mail`、`servers`（域键 `upstream`）、`sms`、`social`。
 - 插件配置中的敏感字段进入加密存储，前端只展示是否已配置和脱敏预览。
 - 支付、实名、短信、邮件、上游服务器能力由平台内部接口/manager 调用，不允许业务 Controller 直接依赖插件实现类。
-- 上游供应商驱动统一走 `app/Services/Upstream/` 的 `UpstreamDriver` 契约与 `Provides*` 能力接口分层；`ProviderRegistry` 只从已启用的 upstream 域插件解析驱动。当前 provider key：`hosting_panel_api`（应用内 transport）、`zjmf_finance_api`（ZJMF 财务插件）、`tura_open_api`（TuraIDC 开放接口插件，纯自有协议转售链）。
+- 上游供应商驱动统一走 `app/Services/Upstream/` 的 `UpstreamDriver` 契约与 `Provides*` 能力接口分层；`ProviderRegistry` 只从已启用的 upstream 域插件解析驱动（当前内置 `demo_servers`、`kanghostx`、`mofang_cloud`、`rainyun_rcs`、`tura_open_api`、`zjmf_finance`）。核心传输与协议 key 包括 `hosting_panel_api`（应用内 transport）、`zjmf_finance_api`（ZJMF 财务插件）、`tura_open_api`（TuraIDC 开放接口插件，纯自有协议转售链）。
 - ZJMF 财务上游保持独立 `zjmf_finance_api` provider key，不得折叠为 `hosting_panel_api`。
 - ZJMF 财务 adapter 必须显式声明平台可调用方法，不得恢复 `__call()` 动态转发。
 - 本系统亦可作为上游被魔方财务对接：`app/Services/ZjmfUpstream/` + 路由 `/api/v2/zjmf`，协议参考 `docs/develop/integrations/zjmf-upstream-api.md`。
@@ -183,8 +187,12 @@ pnpm run dev:user-v4-console
 - 阶段执行记录、审查快照、一次性审计报告和计划按 `docs/` 的分类维护；仍有效的规则应沉淀到对应真源。
 - 历史旧系统解包目录、前端 zip 导入包、根目录 SQL dump、旧构建产物属于迁移/导入临时资产，确认无使用后应清理或移出仓库。
 
+## 8. 商品分层与领域术语
+
+商品目录严格只有**三层分组**（无第四层）：`一级分组`（商品大类/顶级导航）→ `二级分组`（地区/机房）→ `三级分组`（线路/规格分区，商品挂载在这一层）。`业务类型`是一级分组携带的技术归类字段，用于接口协商，不参与层级编号。禁止把前后端界面或接口术语写为「一级菜单」「一级分类」「地区」「可用区」或「第四层」。完整术语边界见 [商品分层术语规范](https://github.com/25Cloud/TuraIDC/blob/main/CONTEXT.md)。
+
 ## 关联文档
 
 - [后端工程规范](backend.md) / [前端项目规范](frontend.md)：两侧的工程约束细节。
 - [使用者文档](../guide/index.md)：部署、调度与日常运营操作入口。
-- [设计文档索引](../internal/designs/index.md)：架构与方案级决策记录。
+- [设计文档索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/designs/index.md)：架构与方案级决策记录。

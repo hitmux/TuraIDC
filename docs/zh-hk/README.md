@@ -2,7 +2,7 @@
 title: TuraIDC 文檔中心
 titleTemplate: false
 source: README.md
-sourceHash: a625480036b05906c7514070318cda006aab337f3b18ef8d312a3de537975b08
+sourceHash: 6fb168314be9377fe27f54c4aab6e3cd58a0ee0b6855bb60473d7e1672d561c5
 generated: zh-hk
 ---
 
@@ -19,22 +19,22 @@ generated: zh-hk
 2. 編輯前讀 [工作規則](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/WORKING_RULES.md) 與 [文檔治理](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/DOCUMENTATION_POLICY.md)。
 3. 按任務進入下面的索引，不做全量閲讀。
 
-| 任務                         | 入口                                                                                                                              |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| 部署、配置與日常運營         | [使用者文檔](guide/index.md)                                                                                                      |
-| 系統邊界、目錄和運行模型     | [系統架構](develop/architecture.md)                                                                                               |
-| 後端、前端、數據庫、視覺約束 | [後端規範](develop/backend.md)、[前端規範](develop/frontend.md)、[數據庫快照](/develop/database)、[視覺規範](develop/design.md) |
-| 從智簡魔方財務系統遷移       | [從智簡魔方財務系統遷移](guide/migrate/zjmf-finance.md)                                                                           |
-| 接口契約與 API 清單          | [API 文檔](develop/api/index.md)                                                                                                  |
-| 本地啟動、測試與提交         | [本地啟動](develop/local-development.md)、[測試指南](develop/testing.md)、[工程踩坑記錄](develop/pitfalls.md)                     |
-| 方案和架構決策               | [設計文檔索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/designs/index.md)                                                                                         |
-| 用戶價值、範圍與驗收         | [產品規格索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/product-specs/README.md)                                                                                  |
-| 當前工作、已完成工作、技術債 | [執行計劃索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/execution-plans/README.md)                                                                                |
-| 一次性線上修復記錄           | [修復記錄](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/fix-records/README.md)                                                                                        |
-| 版本變更記錄                 | [變更記錄](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/changelog.md)                                                                                                 |
-| 工作規則與文檔治理           | [治理規則](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/README.md)                                                                                         |
-| 官方文檔站維護與發佈         | [文檔官網維護指南](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/docs-web-maintenance.md)                                                                   |
-| 文檔站翻譯與術語             | [多語言維護規則](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/i18n/README.md)、[術語表](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/i18n/glossary.md)                                                    |
+| 任務                         | 入口                                                                                                                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 部署、配置與日常運營         | [使用者文檔](guide/index.md)                                                                                                                                                       |
+| 系統邊界、目錄和運行模型     | [系統架構](develop/architecture.md)、[商品分層術語](https://github.com/25Cloud/TuraIDC/blob/main/CONTEXT.md)                                                                       |
+| 後端、前端、數據庫、視覺約束 | [後端規範](develop/backend.md)、[前端規範](develop/frontend.md)、[數據庫快照](/develop/database)、[視覺規範](develop/design.md)                                                  |
+| 從智簡魔方財務系統遷移       | [從智簡魔方財務系統遷移](guide/migrate/zjmf-finance.md)                                                                                                                            |
+| 接口契約與 API 清單          | [API 文檔](develop/api/index.md)                                                                                                                                                   |
+| 本地啟動、測試與提交         | [本地啟動](develop/local-development.md)、[測試指南](develop/testing.md)、[工程踩坑記錄](develop/pitfalls.md)                                                                      |
+| 方案和架構決策               | [設計文檔索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/designs/index.md)                                                                                        |
+| 用戶價值、範圍與驗收         | [產品規格索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/product-specs/README.md)                                                                                 |
+| 當前工作、已完成工作、技術債 | [執行計劃索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/execution-plans/README.md)                                                                               |
+| 一次性線上修復記錄           | [修復記錄](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/fix-records/README.md)                                                                                       |
+| 版本變更記錄                 | [變更記錄](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/changelog.md)                                                                                                |
+| 工作規則與文檔治理           | [治理規則](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/README.md)                                                                                        |
+| 官方文檔站維護與發佈         | [文檔官網維護指南](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/docs-web-maintenance.md)                                                                  |
+| 文檔站翻譯與術語             | [多語言維護規則](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/i18n/README.md)、[術語表](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/i18n/glossary.md) |
 
 ## 2. 目錄邊界
 

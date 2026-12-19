@@ -129,7 +129,7 @@ pnpm run build:frontends
 
 ## 4. 启动原生服务、切流与验收
 
-1. **配置原生 Nginx 与安全头**：参考 `deploy/nginx/backend-api.conf.example`、`deploy/nginx/frontend-csp.conf` 与 [四端 Nginx 伪静态配置](../maintain/nginx-rules.md)，将四端分别指向 `backend/public` 与三端 `dist/`，并执行 `nginx -t && systemctl reload nginx`。
+1. **配置原生 Nginx 与安全头**：参考 `deploy/nginx/backend-api.conf.example`、`deploy/nginx/frontend-csp-{www,console,admin}.conf` 与 [四端 Nginx 伪静态配置](../maintain/nginx-rules.md)，将四端分别指向 `backend/public` 与三端 `dist/`，并执行 `nginx -t && systemctl reload nginx`。
 2. **启动调度、独立存活探针与 VNC Relay**：
    - 配置 `/etc/cron.d/turaidc`（每分钟 `schedule:run`）
    - 按 [裸机源码部署 - 独立调度存活探针](../deploy/bare-metal.md) 启用 `turaidc-scheduler-liveness.timer` 并设置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true`

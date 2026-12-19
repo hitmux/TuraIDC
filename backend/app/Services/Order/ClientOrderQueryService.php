@@ -9,7 +9,9 @@ use App\Constants\OrderType;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Services\ProductCatalog\ProductFullPathResolver;
+use App\Support\ClientPricingData;
 use App\Support\PaymentChannelProjection;
+use App\Support\SqlLike;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -41,7 +43,7 @@ class ClientOrderQueryService
             $query->where('type', $filters['type']);
         }
         if (! empty($filters['keyword'])) {
-            $query->where('order_no', 'like', '%'.trim((string) $filters['keyword']).'%');
+            $query->where('order_no', 'like', SqlLike::contains(trim((string) $filters['keyword'])));
         }
         $this->applyDateFilter($query, $filters);
 
@@ -192,8 +194,8 @@ class ClientOrderQueryService
             'due_date' => $order->invoice->due_date?->format('Y-m-d H:i:s'),
             'created_at' => $order->invoice->created_at?->format('Y-m-d H:i:s'),
         ] : null;
-        $base['config_snapshot'] = (array) ($order->config_snapshot ?? []);
-        $base['config_pricing_snapshot'] = (array) ($order->config_pricing_snapshot ?? []);
+        $base['config_snapshot'] = ClientPricingData::snapshot((array) ($order->config_snapshot ?? []));
+        $base['config_pricing_snapshot'] = ClientPricingData::snapshot((array) ($order->config_pricing_snapshot ?? []));
         $base['payment_summary'] = $this->paymentSummary($order);
 
         return $base;

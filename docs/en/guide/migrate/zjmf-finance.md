@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/zjmf-finance.md
-sourceHash: 068ac16f3a268b2a02874891b0743be6b6a89df1ba64e3f32fa9ec61feaedac3
+sourceHash: 15c029d88b915f330371349052a25b2caf34314fe01b0215f743b0458fc7bb01
 translatedAt: 2026-10-26
 ---
 
@@ -105,10 +105,11 @@ php artisan app:reorganize-product-groups             # 实际重建
 
 ## 5. Step 3: Product / User / Order Migration
 
+Restore the trusted original dump to a MySQL instance isolated from the target. Query the source tables to verify the tables, columns, and row counts. Pass the original UTF-8 dump with its `shd_` table names to the main migrator. The output of `normalize_mofang_dump.py` is for other migration workflows.
+
 ```bash
-# dump 已用 normalize_mofang_dump.py 规范化后，执行主迁移器
-python3 backend/scripts/mofang_to_turaidc_migrator.py --dry-run   # 预演
-python3 backend/scripts/mofang_to_turaidc_migrator.py --truncate  # 干净库实际迁移
+python3 backend/scripts/mofang_to_turaidc_migrator.py --dump /path/to/shd_dump.sql --dry-run
+python3 backend/scripts/mofang_to_turaidc_migrator.py --dump /path/to/shd_dump.sql --truncate  # Write to a clean target after verifying the results
 ```
 
 Output:

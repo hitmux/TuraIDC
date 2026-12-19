@@ -1,7 +1,5 @@
 name: CI
 
-# 之前只有 workflow_dispatch：CI 实际上从未在推送或 PR 上跑过，
-# 代码库里因此累积了 170 多处风格问题，徽章长期停在 2026-08-24 那次失败上。
 on:
   push:
     branches: [main]
@@ -22,7 +20,9 @@ jobs:
     name: 判断 CI 范围
     runs-on: ubuntu-latest
     outputs:
+      base: ${{ steps.decide.outputs.base }}
       docs: ${{ steps.decide.outputs.docs }}
+      docs_web: ${{ steps.decide.outputs.docs_web }}
       code: ${{ steps.decide.outputs.code }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -37,49 +37,50 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           AFTER: ${{ github.sha }}
         run: |
-          # 手动触发要跑全套：用于验证 CI 自身改动或主动回归
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          # 手动或复用工作流触发时保守全跑：确保 CI 自身与回归验证不被跳过
+          if [[ "$EVENT_NAME" == "workflow_dispatch" || "$EVENT_NAME" == "workflow_call" ]]; then
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "docs_web=true" >> "$GITHUB_OUTPUT"
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # PR 事件没有 before，用 PR 基线提交
-          BASE="${BEFORE:-$PR_BASE}"
+          # PR 的 github.sha 是当前 merge ref，比较它与目标分支的基线。
+          case "$EVENT_NAME" in
+            pull_request) BASE="$PR_BASE" ;;
+            push) BASE="$BEFORE" ;;
+            *) BASE="" ;;
+          esac
 
-          # 拿不到基线提交（新分支、异常事件）时保守全跑，
-          # 宁可多跑一轮，也不能让真实代码改动被漏检
-          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+          # 拿不到基线提交或基线不可达（新分支、强推、浅历史）时保守全跑，
+          # 绝不退回只检查最后一个提交，避免漏检多提交变更。
+          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "基线提交缺失或不可达，保守执行完整 CI"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "docs_web=true" >> "$GITHUB_OUTPUT"
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # 强推会覆盖 before 指向的提交，checkout 里未必还有这个对象；
-          # 取不到基线时退回看当前提交自身的改动，避免误判为「无法判断」而全跑。
-          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            CHANGED="$(git diff --name-only "$BASE" "$AFTER" 2>/dev/null)"
-            DIFF_STATUS=$?
-          else
-            CHANGED="$(git show --pretty=format: --name-only "$AFTER" 2>/dev/null | sed '/^$/d')"
-            DIFF_STATUS=$?
-          fi
-          if [[ $DIFF_STATUS -ne 0 ]]; then
+          CHANGED="$(git diff --name-only "$BASE" "$AFTER" 2>/dev/null)" || {
             echo "取不到变更清单，保守执行完整 CI"
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "docs_web=true" >> "$GITHUB_OUTPUT"
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
-          fi
+          }
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
           if [[ -z "$CHANGED" ]]; then
             echo "本次无文件变更，跳过所有检查"
             echo "docs=false" >> "$GITHUB_OUTPUT"
+            echo "docs_web=false" >> "$GITHUB_OUTPUT"
             echo "code=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "本次变更文件："
           echo "$CHANGED"
 
-          # 文档校验范围：只有文档本身改动才跑 docs job
+          # 文档校验范围：文档、docs-web、site-web 或 Markdown 改动跑 docs job
           DOC_PATTERN='^(docs/|docs-web/|site-web/|.*\.md$)'
           if echo "$CHANGED" | grep -Eq "$DOC_PATTERN"; then
             echo "docs=true" >> "$GITHUB_OUTPUT"
@@ -87,61 +88,50 @@ jobs:
             echo "docs=false" >> "$GITHUB_OUTPUT"
           fi
 
-          # 只有全部文件都落在「无需 CI 校验」范围内才跳过重型 job；
-          # 只要混进一个代码/构建配置文件就执行完整 CI。
-          # 覆盖范围：文档目录、Markdown，以及不改变构建产物的根目录元数据
-          # （.gitignore / .gitattributes / .editorconfig /
-          #  .coderabbit.yaml / .commitlintrc.json / edgeone.json / install.sh /
-          #  .husky/ / .github/ 下的非 workflow 文件）。
-          # workflow 自身的语法由 GitHub 解析时校验，改 CI 配置不需要跑业务测试。
-          NO_CI_PATTERN='^(docs/|docs-web/|site-web/|\.github/ISSUE_TEMPLATE/|\.husky/|.*\.md$|\.gitattributes$|\.gitignore$|\.editorconfig$|\.coderabbit\.yaml$|\.commitlintrc\.json$|edgeone\.json$|install\.sh$|\.github/workflows/)'
+          # 只有 docs/ 或 docs-web/ 改动才触发 VitePress 构建验证死链
+          DOCS_WEB_PATTERN='^(docs/|docs-web/)'
+          if echo "$CHANGED" | grep -Eq "$DOCS_WEB_PATTERN"; then
+            echo "docs_web=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_web=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # 只有全部文件都落在纯文档/模板/编辑器元数据范围内才跳过重型代码 job；
+          # 改动 .github/workflows/、.husky/、.commitlintrc.json 等均会触发完整校验。
+          NO_CI_PATTERN='^(docs/|docs-web/|site-web/|\.github/ISSUE_TEMPLATE/|.*\.md$|\.gitattributes$|\.gitignore$|\.editorconfig$|\.coderabbit\.yaml$|edgeone\.json$)'
           if echo "$CHANGED" | grep -Evq "$NO_CI_PATTERN"; then
-            echo "检测到代码/构建配置变更，执行完整 CI"
+            echo "检测到代码/构建/CI 配置变更，执行完整 CI"
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
-            echo "无需 CI 校验的变更，跳过后端/前端/E2E"
+            echo "纯文档或元数据变更，跳过后端/前端/E2E"
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
 
   backend:
-    name: Backend (Laravel)
+    name: Backend (Laravel static & scripts)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    services:
-      mysql:
-        image: mysql:8.0@sha256:62fb722c78b24245ddff1796a0fcee4a49cc5b87e0aaaf20c92d1da9e0a2497b
-        env:
-          MYSQL_DATABASE: finance
-          MYSQL_ROOT_PASSWORD: root
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=10
     defaults:
       run:
         working-directory: backend
     env:
+      APP_ENV: testing
       APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      DB_CONNECTION: mysql
-      DB_HOST: 127.0.0.1
-      DB_PORT: 3306
-      DB_DATABASE: finance
-      DB_USERNAME: root
-      DB_PASSWORD: root
+      DB_CONNECTION: sqlite
+      DB_DATABASE: ':memory:'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.4
 
       - name: Setup PHP
         uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
         with:
-          # 8.3 是浮动版本：setup-php 每次都取该分支的最新补丁版（当前 ≥ 8.3.36）。
-          # 8.3.36 起修复 CVE-2026-109618 / CVE-2026-109619——两个未认证远程代码执行（CVSS 9.2），
-          # 可在应用代码执行前触发。不要把版本钉到具体补丁号，避免停在修复前的旧补丁。
-          php-version: "8.3"
+          php-version: "8.4"
           extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
           coverage: none
           tools: composer:v2
@@ -169,11 +159,14 @@ jobs:
       - name: Generate APP key
         run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\n')" >> "$GITHUB_ENV"
 
-      - name: Check native backup script syntax and unit tests
+      - name: Check native shell/Python scripts and unit tests
         run: |
           bash -n scripts/backup_mysql.sh
+          bash -n scripts/install_db.sh
+          bash -n ../deploy/build-frontends.sh
           bash -n ../deploy/ci/verify-native-deploy.sh
           node --test scripts/backup_mysql.test.mjs
+          PYTHONPATH=scripts python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Check code style (Pint)
         run: composer format:check
@@ -181,14 +174,10 @@ jobs:
       - name: Static analysis (PHPStan)
         run: composer analyse
 
-  # 架构约束：把「写在 AGENTS.md 里靠人记」的硬规则变成程序判定。
-  # 静态扫描，不连数据库、不启动框架，秒级完成；配套自测证明每条规则真的会抓违规
-  # （见 check_architecture.test.mjs，故意造违规样本后断言必须报错）。
+  # 架构约束与工作区健康度：静态扫描，不连数据库，秒级完成
   architecture:
-    name: Architecture rules
+    name: Architecture & security gates
     needs: changes
-    # 文档改动也要跑：本 job 含「大文档必须有不要通读提示」与
-    # 「AGENTS.md 引用必须真实存在」两条文档规则，纯 md 改动同样要校验。
     if: needs.changes.outputs.code == 'true' || needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -199,19 +188,39 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22'
+          node-version: 22.23.4
 
       - name: Run architecture rule self-test
         run: node backend/scripts/check_architecture.test.mjs
 
-      - name: Check architecture rules
+      - name: Check architecture rules (full)
         run: node backend/scripts/check_architecture.mjs
 
+      - name: Check architecture rules (changed PR base E2E rule)
+        env:
+          BASE: ${{ needs.changes.outputs.base }}
+        run: |
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            node backend/scripts/check_architecture.mjs --changed-base="$BASE"
+          else
+            echo "未获取到可达的基线提交，跳过 --changed-base 检查"
+          fi
+
+      - name: Run sensitive-file scan and workspace health check
+        run: |
+          node --test backend/scripts/ci_scope.test.mjs backend/scripts/check_frontend_dist.test.mjs backend/scripts/sensitive_file_scan.test.mjs
+          node backend/scripts/sensitive_file_scan.mjs
+          node backend/scripts/workspace_health_check.mjs
+
   backend-tests:
-    name: Backend tests
+    name: Backend tests (PHP ${{ matrix.php-version }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['8.3', '8.4']
     services:
       mysql:
         image: mysql:8.0@sha256:62fb722c78b24245ddff1796a0fcee4a49cc5b87e0aaaf20c92d1da9e0a2497b
@@ -225,9 +234,6 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
-      # redis 扩展装上之后，魔方财务相关用例会真的去连 Redis（JWT 缓存），
-      # 本机没装扩展时它们靠「找不到类」的路径侥幸通过，CI 一旦装上就 Connection refused。
-      # 与其把扩展去掉掩盖依赖，不如按真实环境起一个 Redis。
       redis:
         image: redis:7-alpine@sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b
         ports:
@@ -257,7 +263,7 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
         with:
-          php-version: "8.3"
+          php-version: ${{ matrix.php-version }}
           extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
           coverage: none
           tools: composer:v2
@@ -277,11 +283,6 @@ jobs:
       - name: Generate APP key for feature tests
         run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\n')" >> "$GITHUB_ENV"
 
-      # 测试库不是空库跑 migrate：本仓的安装基线是 database/schema/mysql-schema.sql，
-      # 迁移只叠加增量（docs/develop/testing.md 第 173 行记的就是这套）。
-      # 直接对空库 migrate 会因为早期迁移依赖基线表而失败。
-      # 干净 clone 里也没有 storage/ 与 bootstrap/cache（同样被 gitignore，本地是安装时生成的），
-      # 缺了它们 Laravel 抛「Please provide a valid cache path.」，路由类用例会整批失败。
       - name: Prepare runtime directories and test database
         working-directory: .
         run: |
@@ -296,40 +297,27 @@ jobs:
       - name: Migrate test database
         run: php artisan migrate --force
 
-      - name: Migrate Bridge credential storage
-        run: php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php
-
       - name: Discover Laravel packages
         run: php artisan package:discover --ansi
 
-      # 路由权限审计：api/v2/admin 每条路由都必须挂 CheckPermission（白名单只放登录与
-      # 「管理员本人」自服务端点）。缺权限或未知权限码时命令退出码为 1。
-      # 关于插件：命令只审「已注册」路由，CI 干净库里安装的插件与本地不同，注册出来的路由
-      # 会变；但插件自带的 admin 路由同样挂在 permission: 分组里（如 auto_refund
-      # 的 routes/admin.php 都是整段分组），所以安装状态只改变路由条数，不会造成误报。
-      # 因此这里不加 `|| true`：一旦红了就是真的有人新加了没挂权限的 admin 路由，必须挡合并。
       - name: Audit admin route permissions
         run: php artisan audit:admin-routes
 
-      # 插件用例（含自助退款、bridge、支付/登录插件）与单元用例：快、确定、不依赖外网。
-      # 注意 PHPUnit 的 --testsuite 只接受一个值（重复传会互相覆盖），所以拆成两步。
       - name: Run plugin tests
         run: php artisan test --testsuite=Plugins
 
       - name: Run unit tests
         run: php artisan test --testsuite=Unit
 
-  # 功能用例 330+ 个文件、单进程跑约 8 分钟，是全流水线最长的一段。
-  # 按文件名哈希余数分片到多个 job：每个 job 自带独立 MySQL/Redis 服务容器，
-  # 天然不共享测试库，分片之间不存在串扰；总墙钟时间降到约 1/N。
   backend-feature-tests:
-    name: Backend feature tests (${{ matrix.shard }}/${{ matrix.total }})
+    name: Backend feature tests (PHP ${{ matrix.php-version }} · ${{ matrix.shard }}/${{ matrix.total }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        php-version: ['8.3', '8.4']
         shard: [1, 2, 3]
         total: [3]
     services:
@@ -374,7 +362,7 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
         with:
-          php-version: '8.3'
+          php-version: ${{ matrix.php-version }}
           extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
           coverage: none
           tools: composer:v2
@@ -390,7 +378,6 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist --no-progress --no-scripts
 
-      # 真实随机密钥，覆盖 job env 中的全零占位值；否则 UpstreamJwt / 工单回调签名会按设计拒绝。
       - name: Generate APP key for feature tests
         run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\n')" >> "$GITHUB_ENV"
 
@@ -408,9 +395,6 @@ jobs:
       - name: Migrate test database
         run: php artisan migrate --force
 
-      - name: Migrate Bridge credential storage
-        run: php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php
-
       - name: Discover Laravel packages
         run: php artisan package:discover --ansi
 
@@ -422,6 +406,100 @@ jobs:
           mapfile -t files < <(find tests/Feature -name '*Test.php' | sort | awk -v s="$SHARD" -v n="$SHARDS" 'NR % n == s - 1')
           echo "分片 $SHARD/$SHARDS：${#files[@]} 个用例文件"
           php artisan test "${files[@]}"
+
+  mysql57-compat:
+    name: MySQL 5.7.44 schema & migration compatibility
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        # 建议联网后通过 docker buildx imagetools inspect / skopeo 补全真实 @sha256 digest 钉死版本
+        image: mysql:5.7.44
+        env:
+          MYSQL_DATABASE: idc_test
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:7-alpine@sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      APP_ENV: testing
+      APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: idc_test
+      DB_USERNAME: root
+      DB_PASSWORD: root
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
+        with:
+          php-version: "8.4"
+          extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
+          coverage: none
+          tools: composer:v2
+
+      - name: Cache Composer dependencies
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/composer/files
+          key: composer-archives-${{ runner.os }}-${{ hashFiles('backend/composer.lock') }}
+          restore-keys: |
+            composer-archives-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress --no-scripts
+
+      - name: Generate APP key
+        run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\n')" >> "$GITHUB_ENV"
+
+      - name: Import baseline schema and run migrations on MySQL 5.7.44
+        working-directory: .
+        run: |
+          mkdir -p backend/storage/app/public backend/storage/framework/cache/data \
+                   backend/storage/framework/sessions backend/storage/framework/views \
+                   backend/storage/logs backend/bootstrap/cache
+          chmod -R u+rwX,g+rX,o-rwx backend/storage backend/bootstrap/cache
+          VERSION="$(mysql -h127.0.0.1 -P3306 -uroot -proot -Nse 'SELECT VERSION();')"
+          echo "MySQL 5.7.44 target version: ${VERSION}"
+          [[ "$VERSION" == 5.7.* ]]
+          mysql -h127.0.0.1 -P3306 -uroot -proot \
+            -e "CREATE DATABASE IF NOT EXISTS idc_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          mysql -h127.0.0.1 -P3306 -uroot -proot idc_test < backend/database/schema/mysql-schema.sql
+
+      - name: Migrate, seed defaults, and run MySQL 5.7 compatibility tests
+        run: |
+          php artisan migrate --force
+          php artisan migrate:status
+          php artisan db:seed --class=SettingsSeeder --force
+          php artisan test \
+            tests/Unit/ProductionMigrationSafetyTest.php \
+            tests/Feature/InstallDatabaseVersionGateTest.php \
+            tests/Feature/DatabaseIndexOptimizationRegressionTest.php \
+            tests/Feature/DatabaseOptimizationRegressionTest.php \
+            tests/Feature/AdminUpstreamDeliveryLogQueryTest.php \
+            tests/Feature/V2AdminLogApiTest.php
 
   frontend:
     name: Frontend (Vue 3)
@@ -454,19 +532,35 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck:frontends
 
-      - name: Verify native frontend build and production preflight scripts
+      - name: Run shared unit tests
+        run: pnpm run test:shared
+
+      - name: Verify native frontend build, production preflight, and demo fixtures
         run: |
           node backend/scripts/build_frontends.test.mjs
           node --test backend/scripts/production_preflight.test.mjs
+          node demo/fixtures/generate.mjs --check
 
-      - name: Build
+      - name: Build production frontends
         run: pnpm run build:frontends
         env:
-          APP_URL: https://api.example.com
-          FRONTEND_URL: https://www.example.com
-          CLIENT_CONSOLE_URL: https://console.example.com
-          ADMIN_URL: https://admin.example.com
-          CLIENT_SESSION_COOKIE_DOMAIN: .example.com
+          APP_URL: https://api.turaidc-verify.com
+          FRONTEND_URL: https://www.turaidc-verify.com
+          CLIENT_CONSOLE_URL: https://console.turaidc-verify.com
+          ADMIN_URL: https://admin.turaidc-verify.com
+          CLIENT_SESSION_COOKIE_DOMAIN: .turaidc-verify.com
+
+      - name: Check production dist artifacts
+        run: |
+          pnpm run check:dist
+          node backend/scripts/check_frontend_dist.mjs --expect api.turaidc-verify.com
+
+      - name: Verify refactor guardrails (www)
+        run: pnpm --filter turaidc-user-v3-www verify:refactor
+        env:
+          VITE_API_BASE_URL: https://api.turaidc-verify.com/api
+          VITE_PUBLIC_SITE_URL: https://www.turaidc-verify.com
+          VITE_CONSOLE_SITE_URL: https://console.turaidc-verify.com
 
   frontend-e2e:
     name: Frontend E2E (${{ matrix.app }})
@@ -474,29 +568,13 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # 三端各自一个 job，互不排队：admin 是最大的一套（138 个用例），单独跑约 1.5 分钟。
-    #
-    # 为什么跑构建产物而不是 dev server：dev server 按需编译，多个 worker 同时首屏会互相
-    # 抢编译，5 秒断言随机超时——同一套 admin 用例实测 dev 12.5 分钟且大面积假红，
-    # 换成 vite preview 后 81 秒全绿。这里构建时不注入公开地址（保持相对资源路径），
-    # 与生产发布用的 build:frontends 是两条独立链路。
-    #
-    # 只跑 desktop：tablet/mobile 两个 project 是同一批用例的响应式复跑，留给夜间全量。
     strategy:
       fail-fast: false
       matrix:
         include:
           - app: admin
             package: turaidc-admin-v3
-            # admin 这套用例里有几张重表格（用户详情/订单/日志），4 worker 在 4 核
-            # runner 上会互相抢渲染，出现「元素还没挂上就断言」的偶发；降到 2 后
-            # 墙钟只多一分钟，稳定性明显好于 4。2026-12-03 又出现连续 3 次重试全红
-            # 的「用户详情账单抽屉」用例（本地 1 秒过，CI 上抽屉 15s 不出现）——
-            # 进一步降到 1 worker：单进程串行时 preview 冷启与 TDesign 抽屉动画不再
-            # 和别的用例抢时序，代价约 +1~2 分钟，换稳定全绿。
             workers: 1
-            # 重试 2 次：这套里还有几条「点开抽屉/弹窗后等详情」的用例，偶发率约 1%，
-            # 每次重试只重跑失败的，代价远小于整轮红掉重来。
             retries: 2
           - app: www
             package: turaidc-user-v3-www
@@ -528,8 +606,6 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          # lock 一变（加/升级依赖）key 就换新，若没有前缀回退就要重下整套浏览器，
-          # 每次多花 1-2 分钟；带上前缀至少能命中旧缓存里的同版本 chromium。
           restore-keys: |
             playwright-${{ runner.os }}-
 
@@ -537,10 +613,6 @@ jobs:
         run: pnpm --filter turaidc-admin-v3 exec playwright install --with-deps chromium
 
       - name: Build ${{ matrix.app }}
-        # CI 里没有各端目录下的 .env（gitignore），构建期变量必须显式给，
-        # 否则资源路径/接口地址为空，页面渲染不出来、整套用例全红。
-        # 三端共用同一份：多给的键对别的端无害。
-        # 注意 ASSET_BASE_URL 必须是 /（相对），写成完整地址 preview 下会 404。
         env:
           VITE_API_BASE_URL: http://127.0.0.1:8000/api
           VITE_BASE_URL: /
@@ -549,8 +621,6 @@ jobs:
           VITE_PUBLIC_SITE_URL: https://www.example.com
           VITE_CONSOLE_SITE_URL: https://console.example.com
           VITE_CONSOLE_BASE_PATH: /console
-        # 单一 less worker 在 4 核 runner 上偶发 "Failed to receive message from sync port"，
-        # 本地同款构建连跑多次均通过，属于 runner 侧瞬时故障；重试一次即可，不再放大为整轮红。
         run: |
           for attempt in 1 2; do
             if pnpm --filter ${{ matrix.package }} build; then
@@ -563,9 +633,6 @@ jobs:
           done
 
       - name: Check bundle budget
-        # 体积预算守卫：官网战役把 locales 从 260KB 压到 114KB（-52KB gzip），
-        # 这类收益极易被后续随手 import 的大依赖吃掉——构建完成后立刻校验，
-        # 超阈值直接红，避免等 Lighthouse 掉分才发现。
         run: node shared/scripts/check-bundle-budget.mjs
 
       - name: Run ${{ matrix.app }} E2E
@@ -578,8 +645,6 @@ jobs:
             --retries=${{ matrix.retries }} \
             --reporter=github
 
-      # 窄视口口径：官网/控制台整套用例在 390×844 下重跑（桌面口径红不代表窄屏形态对）。
-      # 管理端窄屏由 mobile/tablet 项目与本地窄屏契约覆盖，且 webkit 不在 CI 浏览器矩阵内，跳过。
       - name: Run narrow E2E
         if: matrix.app != 'admin'
         env:
@@ -588,7 +653,6 @@ jobs:
         run: |
           pnpm --filter ${{ matrix.package }} test:e2e:narrow
 
-      # 官网 node 单测（8 条，含 i18n 契约）：无需浏览器，秒级完成。
       - name: Run www unit tests
         if: matrix.app == 'www'
         run: |
@@ -616,7 +680,8 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24.11.0
+          # site-web engines 要求 >=22.23.4，与 Node 22.23.4 及 Node 24 均兼容
+          node-version: 22.23.4
           cache: npm
           cache-dependency-path: site-web/package-lock.json
 
@@ -644,8 +709,6 @@ jobs:
         env:
           MYSQL_DATABASE: finance
           MYSQL_ROOT_PASSWORD: root
-        ports:
-          - 3306:3306
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
           --health-interval=10s
@@ -655,10 +718,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Run Debian 13 native deployment integration verification
+        # 注：离线环境未探测容器镜像 digest，上线 CI 前建议联网通过 skopeo/docker inspect 补充真实 @sha256 digest 钉死 debian:trixie
+        env:
+          MYSQL_NETWORK: ${{ job.services.mysql.network }}
         run: |
-          docker run --rm --network host \
+          docker run --rm --network "${MYSQL_NETWORK:?}" \
             -v "${GITHUB_WORKSPACE}:/src:ro" \
-            -e MYSQL_HOST=127.0.0.1 \
+            -e MYSQL_HOST=mysql \
             -e MYSQL_PORT=3306 \
             -e MYSQL_ROOT_PASSWORD=root \
             debian:trixie \
@@ -675,9 +741,15 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 22.23.4
 
-      # 校验脚本只依赖 node 内置模块与仓库内脚本，不需要装依赖；
-      # 纯文档改动因此几秒出结果，不占 runner 时长。
       - name: Check docs
         run: node backend/scripts/check_docs.mjs
+
+      - name: Build docs-web (VitePress)
+        if: needs.changes.outputs.docs_web == 'true'
+        working-directory: docs-web
+        run: |
+          npm ci
+          npm audit --omit=dev --audit-level=high
+          npm run build

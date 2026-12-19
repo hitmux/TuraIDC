@@ -15,6 +15,8 @@
     "pricing": "Licensing",
     "faq": "FAQ"
   },
+  "navLabel": "Primary navigation",
+  "mobileNavLabel": "Toggle navigation menu",
   "actions": {
     "docs": "Read the docs",
     "github": "Source on GitHub",
@@ -24,6 +26,7 @@
     "viewDocs": "Docs",
     "demo": "Live demo",
     "demoSite": "Interactive demo",
+    "demoEntriesLabel": "Interactive demo:",
     "demoUser": "Storefront",
     "demoConsole": "Console",
     "demoAdmin": "Admin"
@@ -54,9 +57,9 @@
         "label": "Catalog, orders, finance, users and more"
       },
       {
-        "value": "6",
-        "unit": "plugins",
-        "label": "Upstream · payment · SMS · captcha · KYC · mail"
+        "value": "8",
+        "unit": "plugin domains",
+        "label": "Payment · KYC · captcha · mail · SMS · upstream · addons · social"
       },
       {
         "value": "0",
@@ -106,7 +109,7 @@
       },
       {
         "title": "Plugins",
-        "desc": "Six plugin families with clear boundaries: swap an upstream without touching the core."
+        "desc": "Eight plugin domains with clear boundaries: swap an upstream without touching the core."
       }
     ]
   },
@@ -194,7 +197,7 @@
       },
       {
         "title": "Plugin architecture",
-        "desc": "Six plugin families with explicit boundaries, replaceable end to end."
+        "desc": "Eight plugin domains with explicit boundaries, replaceable end to end."
       },
       {
         "title": "Automated fallbacks",
@@ -244,7 +247,7 @@
   "pricing": {
     "kicker": "Licensing",
     "title": "Free to self-host, paid only to close the source",
-    "lead": "Both editions are feature-identical: stay open and pay nothing, or buy a license to keep your fork closed. No per-instance or per-order tax.",
+    "lead": "Both editions are feature-identical: stay open and pay nothing, or buy a license per production deployment to keep your fork closed — never priced per sold cloud instance or order volume.",
     "plans": [
       {
         "name": "Open source",
@@ -295,7 +298,7 @@
       },
       {
         "q": "Which upstreams and payment channels are supported?",
-        "a": "Upstreams, payments, SMS, captcha, KYC and mail are all plugins. ZJMF, KangHostx and EPay ship built in; anything else follows the plugin contract without touching the core."
+        "a": "All 8 plugin domains are modular: ZJMF, MofangCloud, RainyunRCS, TuraOpenApi, KangHostx, Alipay, EPay, GorixPay, AutoRefund and Rainbow social login ship built in; anything else follows the plugin contract without touching the core."
       },
       {
         "q": "What server environment does it need?",

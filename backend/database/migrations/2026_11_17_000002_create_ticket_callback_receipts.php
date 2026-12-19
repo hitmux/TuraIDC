@@ -8,6 +8,10 @@ return new class extends Migration
 {
     public function up(): void
     {
+        if (Schema::hasTable('ticket_callback_receipts')) {
+            return;
+        }
+
         Schema::create('ticket_callback_receipts', function (Blueprint $table): void {
             $table->id();
             $table->foreignId('binding_id')->constrained('ticket_upstream_bindings')->restrictOnDelete();

@@ -78,7 +78,7 @@ class ServiceVncTokenSecurityTest extends TestCase
         $service->resolveVncToken('never-issued-token');
     }
 
-    public function test_admin_public_vnc_token_is_exchangeable_but_relay_token_is_reusable(): void
+    public function test_admin_public_vnc_token_is_exchangeable_and_relay_token_is_single_use(): void
     {
         Cache::store('redis_volatile')->put('vnc_token:admin-token', [
             'service_id' => 34,
@@ -91,15 +91,19 @@ class ServiceVncTokenSecurityTest extends TestCase
         $service = $this->makeVncService();
 
         $payload = $service->resolvePublicVncTokenPayload('admin-token');
+        $previewParams = $service->previewVncToken((string) $payload['token']);
         $firstParams = $service->resolveVncToken((string) $payload['token']);
-        $secondParams = $service->resolveVncToken((string) $payload['token']);
 
         $this->assertSame(34, $payload['service_id']);
         $this->assertSame('/ws/vnc', $payload['relay_path']);
         $this->assertArrayNotHasKey('password', $payload);
-        // relay token 复用重连时同样不含明文 VNC 密码。
+        $this->assertArrayNotHasKey('password', $previewParams);
         $this->assertArrayNotHasKey('password', $firstParams);
-        $this->assertArrayNotHasKey('password', $secondParams);
+        $this->assertFalse(Cache::store('redis_volatile')->has('vnc_token:'.$payload['token']));
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('VNC 链接已过期或无效，请重新获取');
+        $service->resolveVncToken((string) $payload['token']);
     }
 
     public function test_vnc_token_exchange_rejects_non_whitelisted_origin(): void
@@ -185,7 +189,7 @@ class ServiceVncTokenSecurityTest extends TestCase
         $this->makeVncService()->resolvePublicVncTokenPayload('log-token');
     }
 
-    public function test_admin_vnc_token_can_be_resolved_multiple_times_by_relay(): void
+    public function test_admin_vnc_token_preview_is_reusable_but_resolve_consumes_atomically(): void
     {
         Cache::store('redis_volatile')->put('vnc_token:admin-relay-token', [
             'service_id' => 56,
@@ -197,12 +201,19 @@ class ServiceVncTokenSecurityTest extends TestCase
 
         $service = $this->makeVncService();
 
-        $firstParams = $service->resolveVncToken('admin-relay-token');
-        $secondParams = $service->resolveVncToken('admin-relay-token');
-
-        $this->assertSame('relay-secret', $firstParams['password']);
-        $this->assertSame('relay-secret', $secondParams['password']);
+        $previewFirst = $service->previewVncToken('admin-relay-token');
+        $previewSecond = $service->previewVncToken('admin-relay-token');
+        $this->assertSame('relay-secret', $previewFirst['password']);
+        $this->assertSame('relay-secret', $previewSecond['password']);
         $this->assertTrue(Cache::store('redis_volatile')->has('vnc_token:admin-relay-token'));
+
+        $resolvedParams = $service->resolveVncToken('admin-relay-token');
+        $this->assertSame('relay-secret', $resolvedParams['password']);
+        $this->assertFalse(Cache::store('redis_volatile')->has('vnc_token:admin-relay-token'));
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('VNC 链接已过期或无效，请重新获取');
+        $service->resolveVncToken('admin-relay-token');
     }
 
     public function test_service_transform_service_redacts_raw_remote_error_message(): void

@@ -6,6 +6,7 @@ use App\Constants\PaymentGatewayCode;
 use App\Exceptions\BusinessException;
 use App\Models\Setting;
 use App\Services\System\GatewayLogService;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SecretLogData;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -366,7 +367,13 @@ class AlipayClient
      */
     public function verifyNotify(array $params): bool
     {
-        $sign = (string) ($params['sign'] ?? '');
+        foreach ($params as $value) {
+            if ($value !== null && ! is_scalar($value)) {
+                return false;
+            }
+        }
+
+        $sign = $params['sign'] ?? '';
         // 支付宝通知协议只允许明确声明 RSA2。缺失或未知值必须 fail-closed，
         // 不能让请求方选择 SHA1 等较弱算法。
         $signType = $params['sign_type'] ?? null;
@@ -375,14 +382,12 @@ class AlipayClient
         }
 
         unset($params['sign'], $params['sign_type']);
-        ksort($params);
-
         // 缺少签名或未配置支付宝公钥时直接判定失败，避免 openssl_verify 抛出 PHP 警告导致 500。
-        if ($sign === '' || trim((string) $this->alipayPublicKey) === '') {
+        if (! is_string($sign) || $sign === '' || trim((string) $this->alipayPublicKey) === '') {
             return false;
         }
 
-        $stringToSign = urldecode(http_build_query($params));
+        $stringToSign = $this->buildSignContent($params);
 
         $publicKey = "-----BEGIN PUBLIC KEY-----\n"
             .wordwrap($this->alipayPublicKey, 64, "\n", true)
@@ -433,7 +438,9 @@ class AlipayClient
         $url = $this->gateway.'?charset='.$this->charset;
 
         try {
-            return $this->buildHttpClient()->post($url, $params);
+            return $this->buildHttpClient()
+                ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
+                ->post($url, $params);
         } catch (ConnectionException $exception) {
             Log::error('[支付宝当面付] 网关请求失败', [
                 'gateway' => $this->gateway,
@@ -580,6 +587,7 @@ class AlipayClient
     private function buildHttpClient(): PendingRequest
     {
         return Http::asForm()
+            ->connectTimeout(10)
             ->timeout(15)
             ->retry(1, 200);
     }
@@ -677,8 +685,7 @@ class AlipayClient
      */
     private function generateSign(array $params): string
     {
-        ksort($params);
-        $stringToSign = urldecode(http_build_query($params));
+        $stringToSign = $this->buildSignContent($params);
 
         // 自动检测 PKCS8 / PKCS1 格式
         $key = $this->privateKey;
@@ -697,5 +704,18 @@ class AlipayClient
         openssl_sign($stringToSign, $signature, $pemKey, $algorithm);
 
         return base64_encode($signature);
+    }
+
+    private function buildSignContent(array $params): string
+    {
+        ksort($params);
+        $pairs = [];
+        foreach ($params as $key => $value) {
+            if ($value !== null) {
+                $pairs[] = $key.'='.(is_bool($value) ? (int) $value : $value);
+            }
+        }
+
+        return implode('&', $pairs);
     }
 }

@@ -34,6 +34,7 @@ const GENERIC_CONFIG_EXTENSIONS = new Set([
   ".php",
   ".properties",
   ".ps1",
+  ".py",
   ".sh",
   ".ts",
   ".tsx",
@@ -139,12 +140,17 @@ export function isPlaceholder(rawValue) {
 }
 
 function isSourceCode(relativePath) {
-  return new Set([".cjs", ".js", ".mjs", ".php", ".ts", ".tsx", ".vue"]).has(
+  return new Set([".cjs", ".js", ".mjs", ".php", ".py", ".ts", ".tsx", ".vue"]).has(
     path.posix.extname(relativePath.replaceAll("\\", "/").toLowerCase()),
   );
 }
 
-function sourceCredentialLiteral(rawValue) {
+function sourceCredentialLiteral(rawValue, isPython) {
+  if (isPython) {
+    const literal = String(rawValue).match(/^\s*(["'])((?:\\.|(?!\1).)*)\1\s*,?\s*(?:#.*)?$/);
+    return literal?.[2] ?? null;
+  }
+
   const value = String(rawValue ?? "")
     .trim()
     .replace(/[;,]\s*$/, "")
@@ -248,6 +254,7 @@ function shouldInspectGenericAssignments(relativePath) {
 
   if (
     basename === "package-lock.json" ||
+    basename === "pnpm-lock.yaml" ||
     basename === "composer.lock" ||
     basename.endsWith(".snap") ||
     normalized.startsWith("backend/bootstrap/cache/") ||
@@ -269,7 +276,187 @@ function shouldInspectGenericAssignments(relativePath) {
   );
 }
 
-function addFinding(findings, relativePath, line, rule) {
+const VERIFIED_BENIGN_ALLOWLIST = [
+  // CI 容器测试占位密码与初始化前全零占位 APP_KEY
+  {
+    path: /^\.github\/workflows\/ci\.yml$/,
+    rule: "credential-assignment",
+    match: /(?:MYSQL_ROOT_PASSWORD|DB_PASSWORD):\s*root\b|APP_KEY:\s*base64:A{43}=/,
+  },
+  // Laravel 模型工厂默认测试密码
+  {
+    path: /^backend\/database\/factories\/(?:AdminUserFactory|UserFactory)\.php$/,
+    rule: "credential-assignment",
+    match: /'password'\s*=>\s*'Temp@123456'/,
+  },
+  // 插件健康检查探针占位与配置表单标签/文档说明
+  {
+    path: /^backend\/plugins\/captcha\/geetest\/lib\/GeetestCaptchaService\.php$/,
+    rule: "credential-assignment",
+    match: /'pass_token'\s*=>\s*'turaidc-health-check'/,
+  },
+  {
+    path: /^backend\/plugins\/sms\/aliyun_sms\/lib\/AliyunSmsApiService\.php$/,
+    rule: "credential-assignment",
+    match: /'(?:access|secret)_key'\s*=>\s*'AccessKey (?:ID|Secret)'/,
+  },
+  {
+    path: /^backend\/plugins\/servers\/tura_open_api\/README\.md$/,
+    rule: "credential-in-prose",
+    match: /重置密码：开放接口未提供对应端点/,
+  },
+  // AI Skill JSON Schema 字段声明（type/required/minLength，非真实密钥）
+  {
+    path: /^backend\/resources\/ai-skill\/turaidc\/manifest\.json$/,
+    rule: "credential-assignment",
+    match: /"(?:quote_token|password)"\s*:\s*\{\s*"type"\s*:\s*"string"/,
+  },
+  // 前端字段映射常量名
+  {
+    path: /^frontend-admin-v3\/src\/pages\/finance\/orders\/detail\/index\.vue$/,
+    rule: "credential-assignment",
+    match: /connection_secret:\s*'snapshotConnectionSecret'/,
+  },
+  // 演示站静态示例 JSON 夹具（明确无后端、非生产凭据）
+  {
+    path: /^demo\/fixtures\/(?:admin|console|user)\.json$/,
+    rule: "credential-assignment",
+    match: /"(?:token|password|quote_token)"\s*:\s*"(?:demo-admin-token|demo-client-token-demo|Demo@123456|demo-quote-\d+)"/,
+  },
+  // 自动化测试中的合成测试夹具（精确匹配已审计样本，高熵真密钥仍拦截）
+  {
+    path: /^backend\/tests\/Feature\/AdminSettingsSanitizationTest\.php$/,
+    rule: "credential-assignment",
+    match: /-----BEGIN PRIVATE KEY-----\\nMIIB<Ag>EAAoIBAQ==\\n-----END PRIVATE KEY-----/,
+  },
+  {
+    path: /^backend\/tests\/Feature\/ClientProfileRegressionTest\.php$/,
+    rule: "credential-assignment",
+    match: /'password'\s*=>\s*'WrongPassword123'/,
+  },
+  {
+    path: /^backend\/tests\/Feature\/Finance\/FinanceAuditFixesRegressionTest\.php$/,
+    rule: "credential-assignment",
+    match: /'api_key'\s*=>\s*'plain-secret-123'/,
+  },
+  {
+    path: /^backend\/tests\/Feature\/Security\/AuthCallbackSeoBoundaryFixTest\.php$/,
+    rule: "credential-assignment",
+    match: /'(?:newPassword|password)'\s*=>\s*'(?:NewValidPass@123|WrongPassword123)'/,
+  },
+  {
+    path: /^backend\/tests\/Feature\/InstallServiceValidationTest\.php$/,
+    rule: "credential-assignment",
+    match: /'(?:db|redis)_password'\s*=>\s*'(?:StrongPass#2026!|Redis\$Secret2026)'/,
+  },
+  {
+    path: /^backend\/tests\/Feature\/InstallServiceValidationTest\.php$/,
+    rule: "credential-in-url",
+    match: /'https:\/\/user:pass@api\.example\.com'/,
+  },
+  {
+    path: /^backend\/tests\/Feature\/PasswordChangeSessionRaceTest\.php$/,
+    rule: "credential-assignment",
+    match: /(?:New|Reset)Secret@123456/,
+  },
+  {
+    path: /^backend\/tests\/Feature\/Security\/PaymentCallbackSecurityInvariantTest\.php$/,
+    rule: "credential-assignment",
+    match: /'(?:configured-demo-pay-secret-2026|recharge-invariant-secret-2026)'/,
+  },
+  {
+    path: /^backend\/tests\/Feature\/ZjmfUpstreamApiTest\.php$/,
+    rule: "credential-assignment",
+    match: /'password'\s*=>\s*'DownstreamPass123'/,
+  },
+  {
+    path: /^backend\/tests\/Unit\/InstallDbSecretOutputTest\.php$/,
+    rule: "credential-assignment",
+    match: /'synthetic-install-admin-secret-20261117'/,
+  },
+  {
+    path: /^backend\/tests\/Unit\/OutboundEndpointPolicyTest\.php$/,
+    rule: "credential-in-url",
+    match: /http:\/\/user:pass@example\.test\/callback/,
+  },
+  {
+    path: /^backend\/tests\/Unit\/SecretLogDataTest\.php$/,
+    rule: "credential-assignment",
+    match: /'synthetic-secret-123'/,
+  },
+  {
+    path: /^backend\/tests\/Unit\/ZjmfConsoleAndNetworkServiceTest\.php$/,
+    rule: "credential-in-url",
+    match: /https:\/\/user:pass@8\.8\.8\.8\/callback/,
+  },
+  // README 公开 Star History 徽章 URL 参数
+  {
+    path: /^README\.md$/,
+    rule: "credential-in-prose",
+    match: /https:\/\/api\.star-history\.com\/chart\?.*sealed_token=/,
+  },
+  // 文档中引用代码片段或设计 token 术语（非真实凭据）
+  {
+    path: /^docs\/(?:(?:en|zh-hk|zh-tw)\/)?develop\/security\.md$/,
+    rule: "credential-in-prose",
+    match: /\$secret === ''/,
+  },
+  {
+    path: /^docs\/(?:(?:en|zh-hk|zh-tw)\/)?guide\/configure\/upstream\.md$/,
+    rule: "credential-in-prose",
+    match: /API key:\s*the (?:accesshash|full key created)/,
+  },
+  {
+    path: /^docs\/(?:(?:en|zh-hk|zh-tw)\/)?guide\/migrate\/zjmf-finance\.md$/,
+    rule: "credential-in-prose",
+    match: /username=\.\.&password=明文/,
+  },
+  {
+    path: /^docs\/internal\/designs\/frontend\/site-web-landing-design\.md$/,
+    rule: "credential-in-prose",
+    match: /的 token：主色/,
+  },
+  {
+    path: /^docs\/internal\/execution-plans\/active\/expert-review-remediation-2026-08-12\.md$/,
+    rule: "credential-pair-in-prose",
+    match: /密码策略收紧影响存量 6 位密码用户：仅在修改密码\/注册时生效/,
+  },
+  {
+    path: /^docs\/internal\/execution-plans\/active\/open-api-2026-08-24\.md$/,
+    rule: "credential-in-prose",
+    match: /if \(\$secret === ''\)|->where\('status', ApiKey::STATUS_ENABLED\)/,
+  },
+  {
+    path: /^docs\/internal\/execution-plans\/active\/site-web-landing-2026-10-24\.md$/,
+    rule: "credential-in-prose",
+    match: /视觉 token：/,
+  },
+  {
+    path: /^docs\/internal\/fix-records\/2026-09-25-vnc-mobile-adaptation-and-gray-screen-fix\.md$/,
+    rule: "credential-in-prose",
+    match: /ws\/vnc\?token=\.\.\./,
+  },
+  {
+    path: /^docs\/internal\/governance\/ai-doc-slimming-2026-12-13\.md$/,
+    rule: "credential-in-prose",
+    match: /`if \(\$secret === ''\)`/,
+  },
+];
+
+function isVerifiedBenignFinding(relativePath, rule, lineText) {
+  const normalized = relativePath.replaceAll("\\", "/");
+  return VERIFIED_BENIGN_ALLOWLIST.some(
+    (entry) =>
+      entry.rule === rule &&
+      entry.path.test(normalized) &&
+      entry.match.test(lineText),
+  );
+}
+
+function addFinding(findings, relativePath, line, rule, lineText = "") {
+  if (isVerifiedBenignFinding(relativePath, rule, lineText)) {
+    return;
+  }
   if (
     !findings.some(
       (finding) =>
@@ -292,18 +479,21 @@ function scanGenericAssignments(text, relativePath, findings) {
 
   const lines = text.split(/\r?\n/);
   const sourceCode = isSourceCode(relativePath);
+  const isPython = relativePath.toLowerCase().endsWith(".py");
   lines.forEach((lineText, index) => {
     const candidates = [];
-    const envAssignment = lineText.match(
-      /^\s*(?:export\s+)?([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/,
-    );
-    if (envAssignment) {
-      candidates.push([
-        envAssignment[1],
-        envAssignment[2],
-        "credential-assignment",
-        false,
-      ]);
+    if (!sourceCode) {
+      const envAssignment = lineText.match(
+        /^\s*(?:export\s+)?([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/,
+      );
+      if (envAssignment) {
+        candidates.push([
+          envAssignment[1],
+          envAssignment[2],
+          "credential-assignment",
+          false,
+        ]);
+      }
     }
 
     const xmlEnvironment = lineText.match(
@@ -398,7 +588,7 @@ function scanGenericAssignments(text, relativePath, findings) {
     }
 
     for (const [key, value, rule, literalOnly] of candidates) {
-      const inspectedValue = literalOnly ? sourceCredentialLiteral(value) : value;
+      const inspectedValue = literalOnly ? sourceCredentialLiteral(value, isPython) : value;
       if (
         isCredentialKey(key) &&
         inspectedValue !== null &&
@@ -411,7 +601,7 @@ function scanGenericAssignments(text, relativePath, findings) {
             !looksLikeHighEntropyCredential(inspectedValue))
         )
       ) {
-        addFinding(findings, relativePath, index + 1, rule);
+        addFinding(findings, relativePath, index + 1, rule, lineText);
       }
     }
   });
@@ -419,13 +609,14 @@ function scanGenericAssignments(text, relativePath, findings) {
 
 export function scanText(text, relativePath = "<memory>") {
   const findings = [];
+  const textLines = text.split(/\r?\n/);
 
   for (const [rule, pattern] of TOKEN_PATTERNS) {
     pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(text)) !== null) {
       const line = lineNumberAt(text, match.index);
-      addFinding(findings, relativePath, line, rule);
+      addFinding(findings, relativePath, line, rule, textLines[line - 1] ?? "");
     }
   }
 
@@ -435,7 +626,13 @@ export function scanText(text, relativePath = "<memory>") {
   while ((credentialUrl = credentialUrlPattern.exec(text)) !== null) {
     const line = lineNumberAt(text, credentialUrl.index);
     if (!isPlaceholder(credentialUrl[1])) {
-      addFinding(findings, relativePath, line, "credential-in-url");
+      addFinding(
+        findings,
+        relativePath,
+        line,
+        "credential-in-url",
+        textLines[line - 1] ?? "",
+      );
     }
   }
 

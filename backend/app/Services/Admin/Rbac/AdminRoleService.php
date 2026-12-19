@@ -77,24 +77,23 @@ class AdminRoleService
      */
     public function update(Role $role, array $data, ?AdminUser $operator = null): Role
     {
-        if ($role->isLocked()) {
-            throw new BusinessException('系统默认角色不可直接编辑，请复制后自定义');
-        }
+        return DB::transaction(function () use ($role, $data, $operator): Role {
+            $role = Role::query()->lockForUpdate()->findOrFail($role->id);
+            if ($role->isLocked()) {
+                throw new BusinessException('系统默认角色不可直接编辑，请复制后自定义');
+            }
 
-        // 先校验操作者对目标角色「现有权限」的管辖范围，防止非超管篡改或降权高于自身权限的角色。
-        $this->assertPermissionsGrantable($role->resolvedPermissions(), $operator);
+            $this->assertPermissionsGrantable($role->resolvedPermissions(), $operator);
+            $name = $this->normalizeName($data['name'] ?? '');
+            if (AdminPermissions::isBuiltInRoleName($name)) {
+                throw new BusinessException('系统默认角色编码不可用于自定义角色');
+            }
 
-        $name = $this->normalizeName($data['name'] ?? '');
-        if (AdminPermissions::isBuiltInRoleName($name)) {
-            throw new BusinessException('系统默认角色编码不可用于自定义角色');
-        }
+            $permissions = $this->normalizePermissions((array) ($data['permissions'] ?? []), $operator);
+            if ($this->roleHasAllPermission($role) && ! in_array(AdminPermissions::ALL, $permissions, true)) {
+                throw new BusinessException('不能移除超级角色的全部权限');
+            }
 
-        $permissions = $this->normalizePermissions((array) ($data['permissions'] ?? []), $operator);
-        if ($this->roleHasAllPermission($role) && ! in_array(AdminPermissions::ALL, $permissions, true)) {
-            throw new BusinessException('不能移除超级角色的全部权限');
-        }
-
-        return DB::transaction(function () use ($role, $data, $name, $permissions): Role {
             $role->update([
                 'name' => $name,
                 'label' => $this->normalizeLabel($data['label'] ?? ''),

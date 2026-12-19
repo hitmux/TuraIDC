@@ -279,6 +279,47 @@ class ZjmfServiceProviderTest extends TestCase
         $registry->activate($manifest);
     }
 
+    public function test_plugin_provider_restores_route_configuration_and_bindings_on_rejection(): void
+    {
+        $router = app(Router::class);
+        $route = $router->get('/plugin-fixture/{value}', fn (): string => 'fixture')
+            ->name('plugin.config.fixture')
+            ->where('value', 'baseline')
+            ->defaults('value', 'baseline');
+        $router->getRoutes()->refreshNameLookups();
+        app()->instance('plugin.config.fixture', 'baseline');
+
+        $registry = new PluginProviderRegistry(
+            app(),
+            $this->createMock(PluginScanner::class),
+            $this->createMock(PluginFileLoader::class),
+        );
+        $manifest = new PluginManifest(
+            domain: 'test',
+            slug: 'route-config-fixture',
+            key: 'route_config_fixture',
+            name: '路由配置测试插件',
+            version: '1.0.0',
+            entryClass: self::class,
+            providerClass: FakeRouteConfigurationProvider::class,
+            capabilities: [],
+            configSchema: [],
+            basePath: base_path('plugins'),
+        );
+
+        try {
+            $registry->activate($manifest);
+            self::fail('插件更改核心路由配置后必须拒绝激活');
+        } catch (BusinessException $exception) {
+            self::assertStringContainsString('系统级路由', $exception->getMessage());
+        }
+
+        self::assertSame(['value' => 'baseline'], $route->wheres);
+        self::assertSame(['value' => 'baseline'], $route->defaults);
+        self::assertSame('baseline', app('plugin.config.fixture'));
+        self::assertSame($router->getRoutes(), app('routes'));
+    }
+
     private function ensureZjmfPluginEnabled(): void
     {
         $this->ensurePluginTables();
@@ -353,5 +394,19 @@ final class FakeSystemScheduleProvider extends ServiceProvider
     public function boot(): void
     {
         app(Schedule::class)->command('fake:plugin-system-schedule')->everyMinute();
+    }
+}
+
+final class FakeRouteConfigurationProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        $this->app->instance('plugin.config.fixture', 'pending');
+    }
+
+    public function boot(): void
+    {
+        $route = $this->app->make(Router::class)->getRoutes()->getByName('plugin.config.fixture');
+        $route->where('value', 'pending')->defaults('value', 'pending');
     }
 }

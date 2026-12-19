@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Addons\DemoStyle\Lib;
 
+use App\Exceptions\BusinessException;
 use App\Services\Automation\Heartbeat\Contracts\ScheduledTask;
 use App\Services\Automation\Heartbeat\Data\TaskContext;
 use App\Services\Automation\Heartbeat\ScheduleRule;
@@ -49,6 +50,10 @@ final class DemoStyleScheduledTask implements ScheduledTask
      */
     public function handle(TaskContext $context): array
     {
+        if (app()->environment('production')) {
+            throw new BusinessException('示例扩展插件禁止在生产环境运行', 42200);
+        }
+
         $results = $this->hookService->run(self::HOOK, array_replace($context->toLogContext(), [
             'hook' => self::HOOK,
             'addon' => 'demo_style',

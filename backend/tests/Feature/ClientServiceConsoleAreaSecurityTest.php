@@ -76,6 +76,7 @@ class ClientServiceConsoleAreaSecurityTest extends TestCase
         $this->assertStringContainsString("style-src 'self'", $csp);
         $this->assertStringContainsString("object-src 'none'", $csp);
         $this->assertStringContainsString("base-uri 'none'", $csp);
+        $this->assertStringContainsString("form-action 'none'", $csp);
         $this->assertDoesNotMatchRegularExpression(
             '/(?:default-src|script-src|style-src|img-src|font-src|connect-src|media-src)[^;]*(?:http:|https:)/i',
             $csp,

@@ -16,9 +16,7 @@ return [
     'turaidc_worker_max_timeout' => 3600,
     'turaidc_worker_tries' => 3,
     'turaidc_worker_drain_lock_ttl' => 3960,
-    // drain 锁的存活心跳刷新间隔与判定过期阈值（秒）。
-    // 锁本身的 TTL 必须覆盖最长任务（见 drainLockTtl()），进程被 SIGKILL 时
-    // 无法靠 TTL 及时释放；改由这个短周期心跳判定持有者是否已死。
+    // 按持有者记录的观测心跳，失联时由互斥锁自身的 TTL 兜底。
     'turaidc_worker_drain_heartbeat_ttl' => 90,
 
     'connections' => [
@@ -32,7 +30,7 @@ return [
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => env('DB_QUEUE', 'default'),
             'retry_after' => max(60, (int) env('DB_QUEUE_RETRY_AFTER', 3900)),
-            'after_commit' => false,
+            'after_commit' => true,
         ],
 
         'redis' => [
@@ -41,7 +39,7 @@ return [
             'queue' => env('REDIS_QUEUE', 'default'),
             'retry_after' => max(60, (int) env('REDIS_QUEUE_RETRY_AFTER', 3900)),
             'block_for' => env('REDIS_QUEUE_BLOCK_FOR'),
-            'after_commit' => false,
+            'after_commit' => true,
         ],
     ],
 

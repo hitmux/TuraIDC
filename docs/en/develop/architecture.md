@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/architecture.md
-sourceHash: 5d8e2a3e787b569c273366bf153685ef49c73c0b23fb8e41cc6c476a8af6d289
+sourceHash: ac05290f18ba0fa1aaa721235413bf644600562fc10c99e1a71dad65441c20cb
 translatedAt: 2026-10-26
 ---
 
@@ -20,6 +20,10 @@ turaidc/
 ├── frontend-user-v3-www/     官网与用户入口，Vue 3 + Element Plus
 ├── frontend-user-v4-console/ 新版用户控制台，Vue 3 + TDesign
 ├── shared/                   跨前端共享包
+├── site-web/                 Astro 开源宣传官网（www.turaidc.com）
+├── docs-web/                 VitePress 多语言文档站（docs.turaidc.com）
+├── deploy/                   部署模板与运维辅助脚本
+├── demo/                     演示站点与快速试用配置
 └── docs/                     项目长期开发文档
 ```
 
@@ -32,7 +36,7 @@ Technology baseline:
 - PHP 8.3+
 - Laravel 12
 - Sanctum 4 token authentication
-- MySQL 8
+- MySQL 5.7.44 / 8.x dual-version compatible
 - Redis cache
 - `database` queue driver
 - Local unified entry point: `php artisan app:serve`
@@ -87,10 +91,10 @@ Key business constraints:
 Current state of third-party pluginization:
 
 - Plugin metadata and enabled configuration are carried by `integration_plugins` and `integration_plugin_configs`.
-- Plugins live in `backend/plugins/{domain}/{slug}/` by capability domain; the current domains include `addons`, `captcha`, `certification`, `gateways`, `mail`, `servers`, `sms`, and others.
+- Plugins live in `backend/plugins/{domain}/{slug}/` by capability domain across 8 plugin domains: `addons`, `captcha`, `certification` (domain key `verification`), `gateways` (domain key `payment`), `mail`, `servers` (domain key `upstream`), `sms`, and `social`.
 - Sensitive fields in plugin configuration are stored encrypted; the frontend only shows whether they are configured plus a masked preview.
 - Payment, real-name verification, SMS, mail, and upstream server capabilities are invoked through internal platform interfaces/managers; business Controllers must not depend directly on plugin implementation classes.
-- Upstream provider drivers uniformly use the `UpstreamDriver` contract and the `Provides*` capability interface layering under `app/Services/Upstream/`; `ProviderRegistry` resolves drivers only from enabled upstream-domain plugins. Current provider keys: `hosting_panel_api` (in-app transport), `zjmf_finance_api` (ZJMF Finance plugin), `tura_open_api` (TuraIDC open API plugin, a pure proprietary-protocol resale chain).
+- Upstream provider drivers uniformly use the `UpstreamDriver` contract and the `Provides*` capability interface layering under `app/Services/Upstream/`; `ProviderRegistry` resolves drivers only from enabled upstream-domain plugins (currently built-in: `demo_servers`, `kanghostx`, `mofang_cloud`, `rainyun_rcs`, `tura_open_api`, `zjmf_finance`). Core transport/protocol keys: `hosting_panel_api` (in-app transport), `zjmf_finance_api` (ZJMF Finance plugin), `tura_open_api` (TuraIDC open API plugin, a pure proprietary-protocol resale chain).
 - The ZJMF Finance upstream keeps its independent `zjmf_finance_api` provider key and must not be collapsed into `hosting_panel_api`.
 - The ZJMF Finance adapter must explicitly declare the methods the platform can call; do not restore `__call()` dynamic forwarding.
 - This system can also serve as an upstream for ZJMF Finance: `app/Services/ZjmfUpstream/` + the `/api/v2/zjmf` route, with the protocol documented in `docs/develop/integrations/zjmf-upstream-api.md`.
@@ -185,6 +189,10 @@ Do not use `php artisan serve` in place of `app:serve`.
 - `docs/` is the record system for long-term development, integration, deployment, and maintenance.
 - Phase execution records, review snapshots, one-off audit reports, and plans are maintained by the `docs/` classification; rules that still apply should be distilled into the corresponding source of truth.
 - Unpacked directories of the legacy system, frontend zip import packages, root-level SQL dumps, and old build artifacts are temporary migration/import assets and should be cleaned up or moved out of the repository once confirmed unused.
+
+## 8. Product Tiers and Domain Terminology
+
+The product catalog strictly has **three group levels** (and no fourth level): Level-1 group (`一级分组` / top-level catalog nav) → Level-2 group (`二级分组` / region or datacenter) → Level-3 group (`三级分组` / network route or tier where products attach). Business type (`业务类型`) is a technical classification field carried on Level-1 groups for protocol negotiation and does not count as a hierarchy level. Do not refer to UI or API terms as Level-1 menu (`一级菜单`), Level-1 category (`一级分类`), region (`地区`), availability zone (`可用区`), or a fourth level. See the [Product tier terminology spec](https://github.com/25Cloud/TuraIDC/blob/main/CONTEXT.md) for full boundaries.
 
 ## Related Documents
 

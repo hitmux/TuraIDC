@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Addons\AutoRefund;
 
+use App\Contracts\Addons\AutoRefundSettlementRecovery;
 use App\Contracts\Addons\AutoRefundUpstreamSync;
 use TuraIDC\Plugins\Addons\AutoRefund\Logic\AutoRefundStatus;
 use TuraIDC\Plugins\Addons\AutoRefund\Services\AutoRefundService;
@@ -24,7 +25,7 @@ use TuraIDC\Plugins\Addons\AutoRefund\Services\AutoRefundService;
  * 而核心不能直接依赖插件类（插件类不在 composer autoload 内，静态期不可见），
  * 只能通过契约拿到。这里只做委托，逻辑仍在 AutoRefundService。
  */
-final class AutoRefundPlugin implements AutoRefundUpstreamSync
+final class AutoRefundPlugin implements AutoRefundSettlementRecovery, AutoRefundUpstreamSync
 {
     public function __construct(
         private readonly AutoRefundStatus $status,
@@ -59,5 +60,10 @@ final class AutoRefundPlugin implements AutoRefundUpstreamSync
     public function recheckUpstreamPresence(int $olderThanMinutes, int $limit, bool $apply): array
     {
         return $this->service->recheckUpstreamPresence($olderThanMinutes, $limit, $apply);
+    }
+
+    public function recoverSettlements(?int $applicationId, bool $apply): array
+    {
+        return $this->service->recoverSettlements($applicationId, $apply);
     }
 }

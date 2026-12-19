@@ -32,27 +32,96 @@ export function observeAdminSession(payload: { browser_session?: BrowserSessionS
   }
 }
 
+let sessionWatchersInitialized = false;
+
+/**
+ * 初始化管理端会话活跃追踪与跨标签页登录态守卫：
+ * 合并 window focus 与 document visibilitychange 监听，避免切回标签页时双发请求；
+ * 登录页跳过自动刷新，防止无令牌状态下的刷新死循环。
+ */
 export function initAdminSessionActivityTracking() {
-  initSessionActivityTracking('admin', () => driver.touchSessionActivity());
-  if (typeof window !== 'undefined') {
-    let initialReady = false;
-    void driver.ensureSession().then(() => {
-      initialReady = true;
-    });
-    const refresh = async () => {
-      const previouslyReady = initialReady;
-      const previous = driver.getSessionIdentity();
-      await driver.ensureSession(true);
-      // Reload account-bound stores and route permissions after another tab changes the cookie.
-      if (previouslyReady && previous !== driver.getSessionIdentity()) window.location.reload();
-    };
-    window.addEventListener('focus', () => {
-      void refresh();
-    });
-    window.addEventListener('storage', (event) => {
-      if (event.key === 'admin_last_active_at' && event.newValue === null) void refresh();
-    });
+  if (sessionWatchersInitialized) {
+    return;
   }
+  sessionWatchersInitialized = true;
+
+  initSessionActivityTracking('admin', () => driver.touchSessionActivity());
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+
+  let initialReady = false;
+  let reloading = false;
+  let lastSyncAt = 0;
+  let syncPending: Promise<void> | null = null;
+
+  void driver.ensureSession().then(() => {
+    initialReady = true;
+  });
+
+  const isLoginRoute = () => {
+    const { pathname, hash } = window.location;
+    return pathname.includes('/login') || hash.includes('/login');
+  };
+
+  const syncSessionOnResume = (options: { force?: boolean } = {}) => {
+    if (reloading) {
+      return Promise.resolve();
+    }
+    const now = Date.now();
+    // 浏览器切回标签页会连续派发 visibilitychange 与 focus，短时间窗口内复用/节流合并为单次校验
+    if (!options.force && (syncPending || now - lastSyncAt < 500)) {
+      return syncPending ?? Promise.resolve();
+    }
+
+    lastSyncAt = now;
+    const run = (async () => {
+      try {
+        const previouslyReady = initialReady;
+        const wasLoggedIn = driver.isLoggedIn();
+        const previousIdentity = driver.getSessionIdentity();
+        await driver.ensureSession(true);
+        initialReady = true;
+
+        // 登录页本身允许处于未登录态，必须跳过自动 reload
+        if (isLoginRoute()) {
+          return;
+        }
+
+        const nowLoggedIn = driver.isLoggedIn();
+        const currentIdentity = driver.getSessionIdentity();
+        const sessionLost = wasLoggedIn && !nowLoggedIn;
+        const identityChanged = previouslyReady && previousIdentity !== currentIdentity;
+        if (sessionLost || identityChanged) {
+          reloading = true;
+          window.location.reload();
+        }
+      } catch {
+        // 忽略：受限环境（禁用 Cookie 等）下读不到会话，不应打断页面
+      } finally {
+        if (syncPending === run) {
+          syncPending = null;
+        }
+      }
+    })();
+
+    syncPending = run;
+    return run;
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void syncSessionOnResume();
+    }
+  });
+  window.addEventListener('focus', () => {
+    void syncSessionOnResume();
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'admin_last_active_at' && event.newValue === null) {
+      void syncSessionOnResume({ force: true });
+    }
+  });
 }
 
 /**
@@ -67,48 +136,5 @@ export function initAdminSessionActivityTracking() {
  * 而 reload 不依赖 router 实例、不引入新的事件协议，改动面最小。
  */
 export function initAdminSessionCrossTabGuard() {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return;
-  }
-
-  let reloading = false;
-
-  const check = async () => {
-    // 同一页面生命周期只 reload 一次，避免判定条件失效时反复刷新
-    if (reloading) {
-      return;
-    }
-
-    // 读取 Cookie / 会话失败时不要在切换标签时抛未捕获异常：
-    // 静默返回，交给下一次接口请求的 401 处理链路即可，
-    // 与既有失效处理保持一致。
-    try {
-      // 登录页本身没有令牌，必须排除，否则会刷新死循环
-      const { pathname, hash } = window.location;
-      if (pathname.includes('/login') || hash.includes('/login')) {
-        return;
-      }
-
-      if (!driver.isLoggedIn()) {
-        return;
-      }
-
-      const previous = driver.getSessionIdentity();
-      await driver.ensureSession(true);
-      if (driver.isLoggedIn() && previous === driver.getSessionIdentity()) {
-        return;
-      }
-
-      reloading = true;
-      window.location.reload();
-    } catch {
-      // 忽略：受限环境（禁用 Cookie 等）下读不到会话，不应打断页面
-    }
-  };
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      void check();
-    }
-  });
+  initAdminSessionActivityTracking();
 }

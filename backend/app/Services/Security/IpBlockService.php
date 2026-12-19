@@ -12,6 +12,7 @@ use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * 高性能危险 IP 拦截服务。
@@ -27,7 +28,7 @@ class IpBlockService
 {
     public const BLOCKED_ERROR_CODE = 40309;
 
-    private const DYNAMIC_INDEX_CACHE_KEY = 'sec:ip:dynamic_index:v1';
+    private const DYNAMIC_INDEX_CACHE_KEY = 'sec:ip:dynamic_index:v2';
 
     private const DYNAMIC_INDEX_TTL_SECONDS = 300;
 
@@ -65,12 +66,34 @@ class IpBlockService
             return false;
         }
 
-        $allowlist = array_merge(
-            ['127.0.0.1', '::1'],
-            (array) config('security_access.ip_block.allowlist', [])
-        );
+        return IpAllowlistMatcher::matchesAny($normalized, $this->protectedNetworks());
+    }
 
-        return IpAllowlistMatcher::matchesAny($normalized, $allowlist);
+    private function protectedNetworks(): array
+    {
+        return array_merge(
+            ['127.0.0.0/8', '::1'],
+            (array) config('security_access.ip_block.allowlist', []),
+            (array) config('trustedproxy.proxies', [])
+        );
+    }
+
+    private function targetIntersectsProtectedNetwork(string $target, ?string $operatorIp): bool
+    {
+        $targetIp = explode('/', $target, 2)[0];
+        $protected = $this->protectedNetworks();
+        if ($operatorIp !== null) {
+            $protected[] = $operatorIp;
+        }
+
+        foreach ($protected as $network) {
+            if (IpAllowlistMatcher::matches(explode('/', $network, 2)[0], $target)
+                || IpAllowlistMatcher::matches($targetIp, $network)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -120,13 +143,14 @@ class IpBlockService
         ?CarbonInterface $expiresAt = null,
         ?int $createdBy = null,
         bool $syncToEdge = false,
+        ?string $operatorIp = null,
     ): SecurityIpBlock {
         $parsed = $this->parseTarget($rawTarget);
         if ($parsed === null) {
             throw new BusinessException('请输入合法的 IP 地址或 CIDR 网段', 42200, 422);
         }
 
-        if ($parsed['match_type'] === SecurityIpBlock::TYPE_IP && $this->isAllowlisted($parsed['target'])) {
+        if ($this->targetIntersectsProtectedNetwork($parsed['target'], $operatorIp)) {
             throw new BusinessException('目标 IP 位于安全白名单中，禁止封禁以免自锁', 42200, 422);
         }
 
@@ -143,6 +167,8 @@ class IpBlockService
                 'status' => 1,
                 'expires_at' => $expiresAt,
                 'created_by' => $createdBy,
+                'edge_sync_generation' => $syncToEdge ? (string) Str::uuid() : null,
+                'edge_synced_at' => null,
             ]
         );
 
@@ -154,7 +180,17 @@ class IpBlockService
         $this->invalidateDynamicCache();
 
         if ($syncToEdge) {
-            SyncBlockedIpToEdgeJob::dispatch($parsed['target'], $cleanReason, (int) $block->id)->afterResponse();
+            foreach (['safeline', 'cloudflare'] as $destination) {
+                if ((bool) config('security_access.edge_sync.'.$destination.'.enabled', false)) {
+                    try {
+                        SyncBlockedIpToEdgeJob::dispatch($parsed['target'], $cleanReason, (int) $block->id, $destination, $block->edge_sync_generation)->afterCommit();
+                    } catch (\Throwable $exception) {
+                        Log::warning('[安全封禁] 无法派发边缘同步', [
+                            'block_id' => $block->id, 'destination' => $destination, 'exception' => $exception::class,
+                        ]);
+                    }
+                }
+            }
         }
 
         return $block;
@@ -386,7 +422,7 @@ class IpBlockService
         }
 
         $sortedIpv4 = array_values($ipv4Ranges);
-        usort($sortedIpv4, static fn (array $a, array $b): int => $a['start'] <=> $b['start']);
+        $sortedIpv4 = $this->indexIpv4Ranges($sortedIpv4);
 
         $payload = [
             'generated_at' => now()->toIso8601String(),
@@ -444,6 +480,18 @@ class IpBlockService
         }
 
         $normalizedSubnet = $this->normalizeIp($subnet);
+        $bits = (int) trim($bitsRaw);
+        if ($normalizedSubnet !== null && ! str_contains($normalizedSubnet, ':') && str_contains($subnet, ':')) {
+            if ($bits < 96) {
+                $packed = @inet_pton(trim($subnet));
+                $normalizedSubnet = $packed === false ? null : inet_ntop($packed);
+            } else {
+                $bits -= 96;
+                if ($bits === 0) {
+                    return null;
+                }
+            }
+        }
         if ($normalizedSubnet === null) {
             return null;
         }
@@ -453,7 +501,6 @@ class IpBlockService
             return null;
         }
 
-        $bits = (int) trim($bitsRaw);
         $maxBits = strlen($bin) * 8;
         if ($bits < 1 || $bits > $maxBits) {
             return null;
@@ -471,19 +518,7 @@ class IpBlockService
             return null;
         }
 
-        $trimmed = trim($ip);
-        if ($trimmed === '' || filter_var($trimmed, FILTER_VALIDATE_IP) === false) {
-            return null;
-        }
-
-        $packed = @inet_pton($trimmed);
-        if ($packed === false) {
-            return null;
-        }
-
-        $canonical = @inet_ntop($packed);
-
-        return is_string($canonical) ? strtolower($canonical) : strtolower($trimmed);
+        return IpAllowlistMatcher::normalizeIp($ip);
     }
 
     /**
@@ -499,6 +534,23 @@ class IpBlockService
         $mtime = (int) (@filemtime($path) ?: 0);
         if (! isset(self::$feedFileCache[$path]) || self::$feedFileCache[$path]['mtime'] !== $mtime) {
             $loaded = require $path;
+            if (is_array($loaded)) {
+                foreach (array_keys((array) ($loaded['exact'] ?? [])) as $address) {
+                    $ip = $this->normalizeIp((string) $address);
+                    if ($ip !== null) {
+                        $loaded['exact'][$ip] = true;
+                    }
+                }
+                $ranges = (array) ($loaded['ipv4_ranges'] ?? []);
+                foreach ((array) ($loaded['ipv6_cidrs'] ?? []) as $cidr) {
+                    $parsed = $this->parseTarget((string) $cidr);
+                    $range = $this->ipv4CidrToRange($parsed['target'] ?? '');
+                    if ($range !== null) {
+                        $ranges[] = $range + ['target' => $parsed['target']];
+                    }
+                }
+                $loaded['ipv4_ranges'] = $this->indexIpv4Ranges($ranges);
+            }
             self::$feedFileCache[$path] = [
                 'mtime' => $mtime,
                 'data' => is_array($loaded) ? $loaded : [],
@@ -667,13 +719,17 @@ class IpBlockService
                     'expires_ts' => $expiresTs,
                 ];
 
-                if ($row->match_type === SecurityIpBlock::TYPE_IP) {
-                    $index['exact'][strtolower((string) $row->target)] = $meta;
+                $parsed = $this->parseTarget((string) $row->target);
+                if ($parsed === null) {
+                    continue;
+                }
+                if ($parsed['match_type'] === SecurityIpBlock::TYPE_IP) {
+                    $index['exact'][$parsed['target']] = $meta;
 
                     continue;
                 }
 
-                $range = $this->ipv4CidrToRange((string) $row->target);
+                $range = $this->ipv4CidrToRange($parsed['target']);
                 if ($range !== null) {
                     $index['ipv4_ranges'][] = array_merge($meta, $range);
                 } else {
@@ -681,7 +737,7 @@ class IpBlockService
                 }
             }
 
-            usort($index['ipv4_ranges'], static fn (array $a, array $b): int => $a['start'] <=> $b['start']);
+            $index['ipv4_ranges'] = $this->indexIpv4Ranges($index['ipv4_ranges']);
             Cache::store('redis_volatile')->put(
                 self::DYNAMIC_INDEX_CACHE_KEY,
                 $index,
@@ -778,6 +834,18 @@ class IpBlockService
         return ['start' => $start, 'end' => $end];
     }
 
+    private function indexIpv4Ranges(array $ranges): array
+    {
+        usort($ranges, static fn (array $a, array $b): int => $a['start'] <=> $b['start']);
+        $maxEnd = 0;
+        foreach ($ranges as &$range) {
+            $maxEnd = max($maxEnd, $range['end']);
+            $range['max_end'] = $maxEnd;
+        }
+
+        return $ranges;
+    }
+
     /**
      * 对按 start 升序的 IPv4 区间执行二分查找（并向前回扫处理重叠网段）。
      *
@@ -808,9 +876,7 @@ class IpBlockService
                     return $range;
                 }
             }
-            // 若当前区间起点已经早于前面更大前缀可能覆盖范围，常规不重叠情况下直接退出；
-            // 为兼顾嵌套超网，只回扫有限步长（常见嵌套深度 <= 16）。
-            if (($candidate - $i) >= 16) {
+            if (($range['max_end'] ?? PHP_INT_MAX) < $ipInt) {
                 break;
             }
         }

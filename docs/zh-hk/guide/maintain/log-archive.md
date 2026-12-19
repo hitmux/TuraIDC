@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/log-archive.md
-sourceHash: 933468182b5ead1c3f3d2b4bcaa33dc4b1b2f2d6578c9ca56419cfffbeaef470
+sourceHash: 2e3237e1943cd3c9ec22c4327e57c78f5dde667bbddd454f6bff9e6f5d737be7
 generated: zh-hk
 ---
 
@@ -40,16 +40,16 @@ created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)
 ```text
 backend/storage/app/private/log-archives/
 └── operation_logs/
-    └── operation_logs_20260721.log
+    └── operation_logs_20260721_020000_1a2b3c4d.log
 ```
 
 歸檔數據文件格式為：
 
 ```text
-backend/storage/app/private/log-archives/{表名}/{表名}_YYYYMMDD.log
+backend/storage/app/private/log-archives/{表名}/{表名}_YYYYMMDD_HHMMSS_{batch8}.log
 ```
 
-文件內容是帶表頭的 CSV。同一張表同一天重跑時，pt-archiver 追加到原文件且不重複寫表頭。執行報告和機器可讀運行日誌固定存放在 `backend/storage/logs/log-archive/`，不與歸檔數據混放。
+文件內容是帶表頭的 CSV。每次執行以當前時間戳和 `batch_id` 前 8 位生成獨立歸檔文件，重試或同一天多次執行不會覆蓋已有歸檔。執行報告和機器可讀運行日誌固定存放在 `backend/storage/logs/log-archive/`，不與歸檔數據混放。
 
 超過 180 天的歸檔數據 `*.log` 會在正式歸檔結束後自動刪除。dry-run 不創建歸檔數據文件，也不執行歷史文件清理。
 
@@ -77,7 +77,7 @@ sudo chown root:root /etc/turaidc/pt-archiver.cnf
 sudo chmod 600 /etc/turaidc/pt-archiver.cnf
 ```
 
-歸檔賬號只授予目標庫上述 8 張表的 `SELECT`、`DELETE` 權限。不要把密碼寫入 Crontab、命令參數、項目代碼或執行日誌。
+歸檔賬號只授予目標庫上述 7 張表的 `SELECT`、`DELETE` 權限。不要把密碼寫入 Crontab、命令參數、項目代碼或執行日誌。
 
 歸檔目錄不通過 `.env` 或管理員後台配置：歸檔數據固定寫入 `storage_path('app/private/log-archives')`，報告固定寫入 `storage_path('logs/log-archive')`。不支持 NAS 掛載路徑或外部目錄。
 
@@ -199,11 +199,11 @@ expire_logs_days=30
 
 線上出現過一個實例的 `backend/storage/logs/laravel.log` 長到 **1.2GB 單文件**，原因有三層，缺一層都不會這樣：
 
-| 層     | 問題                                                                                       | 現在的口徑                                                                                      |
-| ------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `.env` | `LOG_STACK=single` + `LOG_LEVEL=debug`，`single` 通道寫死一個文件且永不切分                 | `.env.example` 已改為 `LOG_STACK=daily`，`LOG_LEVEL` 留空按環境推導（生產為 `info`）             |
-| 代碼   | 上游接口每調一次就按 INFO 落一條完整響應摘要，定時任務每天數萬次，單條几 KB                 | 只有 4xx/5xx 或耗時 ≥ 2 秒才升級為 warning 並帶響應體，正常的 2xx 快響應降為 debug              |
-| 系統   | 沒有任何 logrotate 規則管應用日誌                                                          | 倉庫內 [deploy/logrotate/turaidc](https://github.com/25Cloud/TuraIDC/blob/main/deploy/logrotate/turaidc) |
+| 層     | 問題                                                                        | 現在的口徑                                                                                               |
+| ------ | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `.env` | `LOG_STACK=single` + `LOG_LEVEL=debug`，`single` 通道寫死一個文件且永不切分 | `.env.example` 已改為 `LOG_STACK=daily`，`LOG_LEVEL` 留空按環境推導（生產為 `info`）                     |
+| 代碼   | 上游接口每調一次就按 INFO 落一條完整響應摘要，定時任務每天數萬次，單條几 KB | 只有 4xx/5xx 或耗時 ≥ 2 秒才升級為 warning 並帶響應體，正常的 2xx 快響應降為 debug                       |
+| 系統   | 沒有任何 logrotate 規則管應用日誌                                           | 倉庫內 [deploy/logrotate/turaidc](https://github.com/25Cloud/TuraIDC/blob/main/deploy/logrotate/turaidc) |
 
 安裝兜底輪轉規則（即使有人把 `LOG_STACK` 改回 `single` 也不會無限增長）：
 

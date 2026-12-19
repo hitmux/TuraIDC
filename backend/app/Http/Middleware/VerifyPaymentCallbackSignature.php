@@ -25,7 +25,15 @@ class VerifyPaymentCallbackSignature
         $gatewayKey = $this->paymentGatewayBindingResolver->normalizeGatewayKey(
             trim((string) $request->route('gateway', ''))
         );
+        if ($gatewayKey === '' || preg_match('/\A[a-z0-9_-]+\z/i', $gatewayKey) !== 1) {
+            return response('fail', 200)->header('Content-Type', 'text/plain');
+        }
         $params = $request->all();
+        foreach ($params as $value) {
+            if ($value !== null && ! is_scalar($value)) {
+                return response('fail', 200)->header('Content-Type', 'text/plain');
+            }
+        }
 
         try {
             $gateway = $this->paymentGatewayManager->gateway($gatewayKey);

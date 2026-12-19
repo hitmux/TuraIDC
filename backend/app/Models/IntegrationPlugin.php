@@ -56,6 +56,7 @@ class IntegrationPlugin extends Model
         static::deleted($flush);
     }
 
+    /** @return HasOne<IntegrationPluginConfig, $this> */
     public function config(): HasOne
     {
         return $this->hasOne(IntegrationPluginConfig::class, 'plugin_id');

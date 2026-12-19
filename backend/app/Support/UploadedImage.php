@@ -15,6 +15,19 @@ class UploadedImage
         'image/webp' => 'webp',
     ];
 
+    public static function hasSafeDimensions(UploadedFile $file): bool
+    {
+        $info = @getimagesize($file->getPathname());
+        if ($info === false) {
+            return false;
+        }
+
+        [$width, $height] = $info;
+
+        return $width > 0 && $height > 0 && $width <= 8192 && $height <= 8192
+            && $width * $height <= 24000000;
+    }
+
     public static function extension(UploadedFile $file): string
     {
         $mimeType = self::mimeType($file);

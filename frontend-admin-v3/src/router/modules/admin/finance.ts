@@ -253,7 +253,7 @@ export const financeRoutes: RouteRecordRaw[] = [
         zh_TW: '實例列表',
         en_US: 'Instances',
       },
-      permission: 'product.list',
+      permission: 'service.view',
     },
   },
   {
@@ -266,7 +266,7 @@ export const financeRoutes: RouteRecordRaw[] = [
         zh_TW: '例項管理',
         en_US: 'Instance Detail',
       },
-      permission: 'product.list',
+      permission: 'service.view',
       hidden: true,
     },
   },

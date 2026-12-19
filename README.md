@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="https://docs.turaidc.com/">文档</a> · <a href="https://docs.turaidc.com/DESIGN">设计</a> · <a href="https://docs.turaidc.com/ARCHITECTURE">架构</a>
+  <a href="https://docs.turaidc.com/en/">English</a> · <a href="https://docs.turaidc.com/">文档</a> · <a href="https://docs.turaidc.com/develop/design">设计</a> · <a href="https://docs.turaidc.com/develop/architecture">架构</a>
 </p>
 
 ---
@@ -48,7 +48,7 @@
 
 - **对接智简魔方财务系统**：作为上游供应商接入，商品目录、库存、开通、续费、网络/安全操作等通过官方 API 完整适配。
 - **支持被智简魔方财务系统原生对接（实验）**：通过内置 ZJMF Bridge 插件，为存量智简魔方财务系统提供兼容 API 与签名校验，让旧生态无缝迁移，降低替换成本。
-- **从智简魔方财务系统迁移**：老站业务数据（产品/用户/订单/上游/实名）完整迁移教程见 [从智简魔方财务系统迁移](https://docs.turaidc.com/references/database/migrate-from-zjmf-finance)。
+- **从智简魔方财务系统迁移**：老站业务数据（产品/用户/订单/上游/实名）完整迁移教程见 [从智简魔方财务系统迁移](https://docs.turaidc.com/guide/migrate/zjmf-finance)。
 
 ## ❌ 我们没有
 
@@ -84,12 +84,12 @@ flowchart TB
     subgraph Backend["Laravel 12 后端（REST API）"]
         D[API 层<br/>V1 / V2]
         E[业务服务层<br/>订单 / 财务 / 开通 / 工单]
-        F[插件引擎<br/>供应商 / 支付 / 短信 / 验证码 / 邮件]
+        F[插件引擎<br/>8 个插件域]
         G[调度与队列<br/>Queue / Schedule]
     end
 
     subgraph Data["数据层"]
-        H[(MySQL 8)]
+        H[(MySQL 5.7.44 / 8.x)]
         I[(Redis 6+)]
     end
 
@@ -125,17 +125,18 @@ flowchart TB
 
 ## 🤝 生态与合作伙伴
 
-系统通过插件机制对接的成熟服务商生态：
+系统通过 **8 个插件域**对接成熟服务商与扩展生态：
 
-| 类别       | 已适配                                         |
-| ---------- | ---------------------------------------------- |
-| 上游供应商 | 智简魔方财务（ZJMF）、KangHostx                |
-| 支付网关   | 支付宝（AliPay）、易支付（EPay）               |
-| 短信服务   | 阿里云短信（Aliyun）、Stay33                   |
-| 验证码     | 极验（Geetest）、Vaptcha、Corptcha             |
-| 实名认证   | 百度人脸（BaiduFace）、LeafFace、Smapi、Stay33 |
-| 邮件       | SMTP、多 SMTP 轮询（MultiSmtpRoundRobin）      |
-| 桥接扩展   | ZJMF Bridge（存量智简魔方数据兼容）            |
+| 类别       | 已适配                                                                                  |
+| ---------- | --------------------------------------------------------------------------------------- |
+| 上游供应商 | 智简魔方财务（ZJMF）、魔方云（MofangCloud）、雨云（RainyunRCS）、TuraOpenApi、KangHostx |
+| 支付网关   | 支付宝（AliPay）、易支付（EPay）、GorixPay                                              |
+| 短信服务   | 阿里云短信（Aliyun / AliyunSMS）、Stay33                                                |
+| 验证码     | 极验（Geetest）、Vaptcha、Cloudflare Turnstile、Corptcha、Cap                           |
+| 实名认证   | 支付宝实名（AlipayCertify）、百度人脸（BaiduFace）、LeafFace、Smapi、Stay33             |
+| 邮件       | SMTP、多 SMTP 轮询（MultiSmtpRoundRobin）                                               |
+| 功能扩展   | 自助退款（AutoRefund）、ZJMF Bridge 兼容、DemoStyle                                     |
+| 第三方登录 | 彩虹聚合登录（Rainbow）                                                                 |
 
 ## 🤝 Trusted Partners
 
@@ -154,7 +155,7 @@ flowchart TB
     <img src="./docs/images/turaidc.png" alt="二五云" height="80" />
   </a><!--
   --><a href="https://www.idcxl.cn/" target="_blank">
-    <img src="https://image.mefrp-tpca.yealqp.cn/images/new_logo.webp" alt="仙林云" height="80" />
+    <img src="./docs/images/xianlin.webp" alt="仙林云" height="80" />
   </a><!--
   --><a href="https://cloud.shanshui.site/" target="_blank">
     <img src="./docs/images/shanshui.png" alt="山水画路" height="80" />
@@ -210,19 +211,24 @@ TuraIDC/
 │   │   ├── schema/           # 完整结构基线 mysql-schema.sql（新环境初始化）
 │   │   ├── migrations/       # 增量迁移
 │   │   └── seeders/          # 系统默认配置
-│   ├── plugins/              # 插件（供应商/支付/短信/验证码/邮件）
-│   ├── routes/               # api.php / v2-admin.php / v2-client.php / web.php
+│   ├── plugins/              # 8 个插件域（供应商/支付/短信/验证码/实名/邮件/扩展/社交登录）
+│   ├── routes/               # api.php / v2-admin.php / v2-client.php / v2-open.php / v2-zjmf-upstream.php / web.php
 │   └── scripts/              # 构建与运维脚本
 ├── frontend-admin-v3/        # 管理后台（端口 5174）
 ├── frontend-user-v3-www/     # 官网门户（端口 5175）
 ├── frontend-user-v4-console/ # 用户控制台（端口 5173）
-└── shared/                   # 跨前端共享包
+├── shared/                   # 跨前端共享包
+├── site-web/                 # Astro 开源宣传官网（www.turaidc.com）
+├── docs-web/                 # VitePress 多语言文档站（docs.turaidc.com）
+├── deploy/                   # 原生部署、Nginx、systemd、安全与 CI 脚本模板
+├── demo/                     # 静态演示站与构建脚本
+└── docs/                     # 项目长期文档记录系统
 ```
 
 ## 🔧 环境要求
 
-- PHP 8.3+（扩展：`pdo_mysql`、`redis`、`mbstring`、`openssl`、`zip` 等）
-- MySQL 8.0+（推荐；最低兼容 5.7.8，5.7 已 EOL 仅兼容性支持；5.7 部署需在 my.cnf 设置 `explicit_defaults_for_timestamp=ON`，详见 docs/guide/deploy/generic.md）
+- PHP 8.3+（必需扩展：`pdo_mysql`、`redis`、`openssl`、`mbstring`、`fileinfo`、`json`；建议 `curl`、`zip`、`gd`）
+- MySQL 5.7.9+ / 5.7.44 或 8.0+（双版本兼容基线，最低支持 5.7.8；5.7 部署需在 my.cnf 设置 `explicit_defaults_for_timestamp=ON`，详见 docs/guide/deploy/generic.md）
 - Redis 6.0+（生产环境必需，分布式锁依赖 Redis）
 - Composer 2.x
 - Node.js 20+（构建前端）
@@ -273,29 +279,30 @@ App\Models\AdminUser::create([
     'status'   => 1,
 ]);
 
-# 启动开发服务（默认 127.0.0.1:8000）
-php artisan serve
+# 启动开发服务（统一使用 app:serve，不使用 php artisan serve）
+php artisan app:serve
 ```
 
 ### 2. 前端
 
 ```bash
-# 仓库根目录安装依赖（npm workspaces）
-npm install
+# 仓库根目录安装依赖（pnpm workspace）
+pnpm install --frozen-lockfile --shamefully-hoist
+pnpm config set verify-deps-before-run false
 
 # 分别启动三端（开发端口：官网 5175 / 控制台 5173 / 管理端 5174）
-npm run dev:user-v3-www
-npm run dev:user-v4-console
-npm run dev:admin-v3
+pnpm run dev:user-v3-www
+pnpm run dev:user-v4-console
+pnpm run dev:admin-v3
 ```
 
 ### 3. 后台进程
 
-生产环境需常驻两个进程（详见 [部署指南](docs/guide/deploy/generic.md)）：
+生产环境由每分钟 `cron` 驱动 `php artisan schedule:run`（调起 `scheduler:heartbeat`、`queue:drain` 与 `scheduler:liveness`）并配合独立 `vnc:relay` 常驻进程，详见 [部署与调度指南](docs/guide/deploy/scheduling.md)：
 
 ```bash
-php artisan queue:work --queue=provision,referral,notification,coupon,default --sleep=1 --tries=3 --timeout=1200
-php artisan schedule:work
+php artisan schedule:run
+php artisan vnc:relay
 ```
 
 ## 🚀 快速开始（原生部署）

@@ -43,24 +43,40 @@ end
 return 0
 LUA;
 
+    public static function normalizePurpose(?string $purpose): string
+    {
+        return match (strtolower(trim((string) $purpose))) {
+            'login' => 'login',
+            'register' => 'register',
+            'reset', 'reset_password', 'password_reset' => 'reset_password',
+            'verify_bound_email' => 'verify_bound_email',
+            'change_email', 'bind_email' => 'change_email',
+            'verify_bound_phone', 'verify_phone' => 'verify_bound_phone',
+            'change_phone', 'phone_change', 'update_phone' => 'change_phone',
+            'bind_phone', 'new_phone' => 'bind_phone',
+            'alipay_account' => 'alipay_account',
+            default => 'default',
+        };
+    }
+
     /**
      * 存储邮箱验证码
      */
-    public function storeEmailCode(int|string $userId, string $email, string $code, int $minutes = 10): void
+    public function storeEmailCode(int|string $userId, string $email, string $code, int $minutes = 10, string $purpose = 'default'): void
     {
-        $key = $this->emailCodeKey($userId, $email);
+        $key = $this->emailCodeKey($userId, $email, $purpose);
         Cache::store('redis_volatile')->put(CacheKey::verificationCode($key), $code, now()->addMinutes($minutes));
-        Cache::store('redis_volatile')->forget($this->emailCodeAttemptKey($userId, $email));
+        Cache::store('redis_volatile')->forget($this->emailCodeAttemptKey($userId, $email, $purpose));
     }
 
     /**
      * 验证邮箱验证码
      */
-    public function verifyEmailCode(int|string $userId, string $email, string $code): bool
+    public function verifyEmailCode(int|string $userId, string $email, string $code, string $purpose = 'default'): bool
     {
-        $key = $this->emailCodeKey($userId, $email);
+        $key = $this->emailCodeKey($userId, $email, $purpose);
         $cacheKey = CacheKey::verificationCode($key);
-        $attemptKey = $this->emailCodeAttemptKey($userId, $email);
+        $attemptKey = $this->emailCodeAttemptKey($userId, $email, $purpose);
 
         $atomicResult = $this->verifyAndConsumeOnRedis($cacheKey, $attemptKey, $code);
         if ($atomicResult !== null) {
@@ -82,21 +98,21 @@ LUA;
     /**
      * 存储手机验证码
      */
-    public function storePhoneCode(int|string $userId, string $phone, string $code, int $minutes = 5): void
+    public function storePhoneCode(int|string $userId, string $phone, string $code, int $minutes = 5, string $purpose = 'default'): void
     {
-        $key = $this->phoneCodeKey($userId, $phone);
+        $key = $this->phoneCodeKey($userId, $phone, $purpose);
         Cache::store('redis_volatile')->put(CacheKey::verificationCode($key), $code, now()->addMinutes($minutes));
-        Cache::store('redis_volatile')->forget($this->phoneCodeAttemptKey($userId, $phone));
+        Cache::store('redis_volatile')->forget($this->phoneCodeAttemptKey($userId, $phone, $purpose));
     }
 
     /**
      * 验证手机验证码
      */
-    public function verifyPhoneCode(int|string $userId, string $phone, string $code): bool
+    public function verifyPhoneCode(int|string $userId, string $phone, string $code, string $purpose = 'default'): bool
     {
-        $key = $this->phoneCodeKey($userId, $phone);
+        $key = $this->phoneCodeKey($userId, $phone, $purpose);
         $cacheKey = CacheKey::verificationCode($key);
-        $attemptKey = $this->phoneCodeAttemptKey($userId, $phone);
+        $attemptKey = $this->phoneCodeAttemptKey($userId, $phone, $purpose);
 
         $atomicResult = $this->verifyAndConsumeOnRedis($cacheKey, $attemptKey, $code);
         if ($atomicResult !== null) {
@@ -119,14 +135,18 @@ LUA;
     public function invalidateLoginCodes(int $userId, string $email, string $phone): void
     {
         $cache = Cache::store('redis_volatile');
+        $purposes = ['login', 'reset_password', 'default'];
+
         foreach (['guest', $userId] as $scope) {
-            if ($email !== '') {
-                $cache->forget(CacheKey::verificationCode($this->emailCodeKey($scope, $email)));
-                $cache->forget($this->emailCodeAttemptKey($scope, $email));
-            }
-            if ($phone !== '') {
-                $cache->forget(CacheKey::verificationCode($this->phoneCodeKey($scope, $phone)));
-                $cache->forget($this->phoneCodeAttemptKey($scope, $phone));
+            foreach ($purposes as $purpose) {
+                if ($email !== '') {
+                    $cache->forget(CacheKey::verificationCode($this->emailCodeKey($scope, $email, $purpose)));
+                    $cache->forget($this->emailCodeAttemptKey($scope, $email, $purpose));
+                }
+                if ($phone !== '') {
+                    $cache->forget(CacheKey::verificationCode($this->phoneCodeKey($scope, $phone, $purpose)));
+                    $cache->forget($this->phoneCodeAttemptKey($scope, $phone, $purpose));
+                }
             }
         }
     }
@@ -183,23 +203,23 @@ LUA;
         return false;
     }
 
-    private function emailCodeKey(int|string $userId, string $email): string
+    private function emailCodeKey(int|string $userId, string $email, string $purpose = 'default'): string
     {
-        return 'email_code:'.$userId.':'.md5(mb_strtolower($email));
+        return 'email_code:'.self::normalizePurpose($purpose).':'.$userId.':'.md5(mb_strtolower($email));
     }
 
-    private function phoneCodeKey(int|string $userId, string $phone): string
+    private function phoneCodeKey(int|string $userId, string $phone, string $purpose = 'default'): string
     {
-        return 'phone_code:'.$userId.':'.preg_replace('/\D+/', '', $phone);
+        return 'phone_code:'.self::normalizePurpose($purpose).':'.$userId.':'.preg_replace('/\D+/', '', $phone);
     }
 
-    private function emailCodeAttemptKey(int|string $userId, string $email): string
+    private function emailCodeAttemptKey(int|string $userId, string $email, string $purpose = 'default'): string
     {
-        return 'email_code_attempts:'.$userId.':'.md5(mb_strtolower($email));
+        return 'email_code_attempts:'.self::normalizePurpose($purpose).':'.$userId.':'.md5(mb_strtolower($email));
     }
 
-    private function phoneCodeAttemptKey(int|string $userId, string $phone): string
+    private function phoneCodeAttemptKey(int|string $userId, string $phone, string $purpose = 'default'): string
     {
-        return 'phone_code_attempts:'.$userId.':'.preg_replace('/\D+/', '', $phone);
+        return 'phone_code_attempts:'.self::normalizePurpose($purpose).':'.$userId.':'.preg_replace('/\D+/', '', $phone);
     }
 }

@@ -463,6 +463,18 @@ class AuthRbacAuditRemediationTest extends TestCase
         }
         $this->assertSame(1, $failCalls);
         $this->assertSame('10.00', (string) $fundedUser->fresh()->balance, '外部通道失败后应退回已预扣的实名认证费用');
+
+        $transactions = DB::table('account_transactions')
+            ->where('user_id', $fundedUser->id)
+            ->where('source_type', 'verification')
+            ->where('source_id', $fundedUser->id)
+            ->orderBy('id')
+            ->get(['origin_type', 'origin_id', 'trace_id']);
+
+        $this->assertSame(['verification', 'verification_refund'], $transactions->pluck('origin_type')->all());
+        $this->assertSame([$fundedUser->id, $fundedUser->id], $transactions->pluck('origin_id')->map(fn ($id) => (int) $id)->all());
+        $this->assertNotEmpty($transactions[0]->trace_id);
+        $this->assertSame($transactions[0]->trace_id, $transactions[1]->trace_id);
     }
 
     public function test_sec_m15_push_ticket_reply_sync_scopes_to_user_and_rejects_legacy_md5(): void

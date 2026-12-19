@@ -71,4 +71,18 @@ const { resolveRichTextContent } = await import('../content/richText.ts')
   assert.equal(result.html.includes('二次转义'), true)
 }
 
+// 9. 仅含 <img> 等媒体标签的合法富文本不得降级回原始 HTML 纯文本
+{
+  const result = resolveRichTextContent('<img src="https://example.com/a.png" alt="截图">')
+  assert.equal(result.isHtml, true, '仅含图片的富文本应保留 HTML 渲染')
+  assert.equal(result.html.includes('<img'), true)
+  assert.equal(result.text, '')
+}
+
+{
+  const escapedImg = resolveRichTextContent('&lt;img src="https://example.com/b.png" alt="截图" /&gt;')
+  assert.equal(escapedImg.isHtml, true, '转义后的纯图片富文本也应还原为 HTML 渲染')
+  assert.equal(escapedImg.html.includes('https://example.com/b.png'), true)
+}
+
 console.log('rich-text 测试全部通过')

@@ -14,22 +14,20 @@
            https://static.geetest.com/v4/gt4.js；gt4.js 运行期还会用脚本标签加载
            gcaptcha4.* / static.* 的验证库与降级脚本、并向 monitor.geetest.com 埋点，
            只放 static 会在初始化阶段被拦成「网络错误」，客户端已固定 https。
-         · https://res.25y.cn：本文件顶部 preconnect 注释所述的人机验证适配脚本内部 SDK
-           （Corptcha），由插件配置的 script_url 下发，缺它验证码组件起不来。
-         ·：t-icon 默认 loadDefaultIcons 的 SVG 雪碧图（页面 19 处）。
+         · 人机验证插件外链脚本：若插件配置了独立外部 script_url，需在 deploy/nginx/frontend-csp.conf 的
+           script-src 中显式放行（与 API 源站占位符同理），不在静态 HTML 预置具体第三方业务域名。
+         · 'self' 与图标：t-icon 默认从本地包体引入，不外链远程雪碧图。
          · style-src 'unsafe-inline'：TDesign 运行时注入样式；+ 极验 gt4.js 动态插入的 gcaptcha4.css。
          · font-src data:：src/style/font-family.less 的 TencentSansW7 是 base64 data URI。
          · img/media/connect/frame-src 的 https:：API 源站与面板 iframe 地址由 VITE_API_BASE_URL
-           决定，静态 HTML 写不死；开发态 http 源站由 shared/vite/apiConnectSrcPlugin.mjs 注入。 -->
+           决定，静态 HTML 写不死；connect-src 含 wss: 与 Nginx CSP 对齐；开发态 http 源站由 shared/vite/apiConnectSrcPlugin.mjs 注入。 -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.geetest.com https://static.geevisit.com https://gcaptcha4.geetest.com https://gcaptcha4.geevisit.com https://gcaptcha4.gsensebot.com https://monitor.geetest.com https://res.25y.cn; style-src 'self' 'unsafe-inline' https://static.geetest.com https://static.geevisit.com; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https:; media-src 'self' https: blob:; frame-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.geetest.com https://static.geevisit.com https://gcaptcha4.geetest.com https://gcaptcha4.geevisit.com https://gcaptcha4.gsensebot.com https://monitor.geetest.com; style-src 'self' 'unsafe-inline' https://static.geetest.com https://static.geevisit.com; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' https: blob:; frame-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'"
     />
     <link rel="icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <!-- 人机验证适配脚本内部还会再加载 https://res.25y.cn 的外网 SDK，这里提前握手省掉一整轮 DNS+TCP+TLS -->
-    <link rel="preconnect" href="https://res.25y.cn" crossorigin />
     <title>管理后台</title>
   </head>
   <body>

@@ -44,9 +44,14 @@ const jsonLd = buildJsonLd(entry);
     <meta property="og:description" content={messages.meta.description} />
     <meta property="og:url" content={canonical} />
     <meta property="og:locale" content={entry.ogLocale} />
+    <meta property="og:image" content={`${SITE_URL}/og-cover.png`} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={messages.shot.alt} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={messages.meta.title} />
     <meta name="twitter:description" content={messages.meta.description} />
+    <meta name="twitter:image" content={`${SITE_URL}/og-cover.png`} />
     <script type="application/ld+json" set:html={serializeJsonLd(jsonLd)} />
 
     <!--
@@ -64,6 +69,25 @@ const jsonLd = buildJsonLd(entry);
           return pref;
         }
 
+        function applyTheme(nextPref) {
+          var resolved = resolve(nextPref);
+          root.setAttribute("data-theme-pref", nextPref);
+          root.setAttribute("data-theme", resolved);
+
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute("content", resolved === "dark" ? "#0b1220" : "#165DFF");
+          }
+
+          var buttons = document.querySelectorAll("[data-theme-set]");
+          for (var i = 0; i < buttons.length; i += 1) {
+            buttons[i].setAttribute(
+              "aria-pressed",
+              buttons[i].getAttribute("data-theme-set") === nextPref ? "true" : "false",
+            );
+          }
+        }
+
         var pref = "auto";
         try {
           var saved = window.localStorage.getItem(KEY);
@@ -74,12 +98,15 @@ const jsonLd = buildJsonLd(entry);
           /* 隐私模式下读不到就走系统偏好 */
         }
 
-        root.setAttribute("data-theme-pref", pref);
-        root.setAttribute("data-theme", resolve(pref));
+        applyTheme(pref);
+
+        document.addEventListener("DOMContentLoaded", function () {
+          applyTheme(root.getAttribute("data-theme-pref") || pref);
+        });
 
         media.addEventListener("change", function () {
           if (root.getAttribute("data-theme-pref") === "auto") {
-            root.setAttribute("data-theme", resolve("auto"));
+            applyTheme("auto");
           }
         });
 
@@ -90,21 +117,12 @@ const jsonLd = buildJsonLd(entry);
           if (!button) return;
 
           var next = button.getAttribute("data-theme-set");
-          root.setAttribute("data-theme-pref", next);
-          root.setAttribute("data-theme", resolve(next));
+          applyTheme(next);
 
           try {
             window.localStorage.setItem(KEY, next);
           } catch (error) {
             /* 存不下就只影响下次访问 */
-          }
-
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) {
-            meta.setAttribute(
-              "content",
-              resolve(next) === "dark" ? "#0b1220" : "#165DFF",
-            );
           }
         });
       })();

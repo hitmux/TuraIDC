@@ -599,6 +599,7 @@ final class ZjmfFinanceTransport
 
         try {
             $response = Http::timeout(30)
+                ->connectTimeout(10)
                 ->setHandler(new CurlHandler)
                 ->withOptions($prepared['options'])
                 ->withToken($jwt)

@@ -27,6 +27,8 @@ final class MailDeliveryClassifier
 {
     public const REASON_INVALID_RECIPIENT = 'invalid_recipient';
 
+    public const REASON_INVALID_SENDER = 'invalid_sender';
+
     public const REASON_TEMPLATE_MISSING = 'template_missing';
 
     public const REASON_CHANNEL_DISABLED = 'channel_disabled';

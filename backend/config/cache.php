@@ -35,10 +35,10 @@ return [
             'driver' => env('CACHE_VOLATILE_DRIVER', 'redis'),
             'connection' => 'volatile',
             'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'default'),
-            'path' => storage_path('framework/cache/data'),
+            'path' => storage_path('framework/cache/volatile'),
         ],
     ],
 
-    // 缓存键前缀，留空则不加前缀
-    'prefix' => env('CACHE_PREFIX', ''),
+    // 缓存键前缀：留空或未设置时回退安全非空默认值，避免共享 Redis 实例时键名冲突
+    'prefix' => trim((string) env('CACHE_PREFIX', '')) ?: 'turaidc_cache_',
 ];

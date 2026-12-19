@@ -93,12 +93,6 @@ final class VerifyTicketUpstreamUploadToken
             return false;
         }
 
-        $raw = (string) config('ticket_upstream.upload_allowed_ips', '');
-        $allowed = array_values(array_filter(array_map(
-            static fn (string $item): string => trim($item),
-            preg_split('/[\s,]+/', $raw) ?: []
-        ), static fn (string $item): bool => $item !== ''));
-
-        return IpAllowlistMatcher::matchesAny($ip, $allowed);
+        return IpAllowlistMatcher::matchesAny($ip, TicketUpstreamUploadThrottle::allowedIps());
     }
 }

@@ -168,9 +168,116 @@ test.describe('登录页第三方登录入口', () => {
       }
       return reply({ list: [], total: 0 });
     });
+    await page.route('**/api/v2/site/config*', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data: {} }) }),
+    );
 
+    const initialSession = page.waitForRequest(
+      (request) => request.method() === 'GET' && new URL(request.url()).pathname.endsWith('/auth/browser-session'),
+    );
     await page.goto('/client/login?type=qq&code=bound-code&state=bound-state');
-    await expect(page).toHaveURL(/\/client\/(dashboard|services|profile)?/, { timeout: 15000 });
-    await expect(page).not.toHaveURL(/\/client\/login/);
+    const request = await initialSession;
+    expect(new URL(request.url()).pathname).toBe('/api/v2/client/auth/browser-session');
+    expect(request.headers()['x-browser-session']).toBe('v1');
+    await expect(page).toHaveURL(/\/client\/(dashboard|services|profile)/, { timeout: 15000 });
+    await expect(page).not.toHaveURL(/\/client\/login/, { timeout: 15000 });
+  });
+
+  test('第三方跳转返回非 HTTP(S) 协议时拒绝导航并提示失败', async ({ page }) => {
+    await page.route('**/api/v2/client/auth/browser-session*', (route) =>
+      route.fulfill({ json: { code: 0, data: { authenticated: false, csrf_token: null } } }),
+    );
+    await page.route('**/api/v2/site/config*', (route) => route.fulfill({ json: { code: 0, data: {} } }));
+    await mockProviders(page, PROVIDERS_WITH_TWO);
+    await page.route('**/api/v2/client/auth/social/qq/redirect*', async (route: Route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 0,
+          data: { redirect_url: 'javascript:alert(1)', state: 's' },
+        }),
+      });
+    });
+
+    await page.goto('/client/login');
+    await page.locator('.social-login__button').first().click();
+
+    await expect(
+      page.locator('.t-message.t-is-error').filter({ hasText: '无法发起第三方登录，请稍后重试' }),
+    ).toBeVisible();
+    await expect(page).toHaveURL(/\/client\/login/);
+  });
+
+  test('未绑定时仅暂存一次性注册意向，注册成功后清理', async ({ page }) => {
+    await mockProviders(page, { ...PROVIDERS_WITH_TWO, auto_register: true });
+    await page.route('**/api/v2/site/config*', (route) => route.fulfill({ json: { code: 0, data: {} } }));
+
+    const registerIntent = 'a'.repeat(48);
+    let registerPayload: Record<string, unknown> | null = null;
+    await page.route('**/api/v2/client/**', async (route: Route) => {
+      const url = new URL(route.request().url());
+      const reply = (data: unknown) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+      if (url.pathname.endsWith('/auth/browser-session')) {
+        return reply({ authenticated: Boolean(registerPayload), csrf_token: registerPayload ? 'reg-csrf' : null });
+      }
+      if (url.pathname.endsWith('/auth/social/qq/callback')) {
+        return reply({
+          bound: false,
+          auto_register: true,
+          register_intent: registerIntent,
+          channel: 'qq',
+          nickname: '新用户',
+          avatar: '',
+          social_uid: 'uid-new',
+          login_token: null,
+        });
+      }
+      if (url.pathname.endsWith('/auth/captcha-config')) {
+        return reply({ enabled: false });
+      }
+      if (url.pathname.endsWith('/register') && route.request().method() === 'POST') {
+        registerPayload = route.request().postDataJSON() as Record<string, unknown>;
+        return reply({
+          browser_session: { authenticated: true, csrf_token: 'reg-csrf' },
+          user: { id: 2, email: 'social-auto@example.test', features: {} },
+        });
+      }
+      if (url.pathname.endsWith('/auth/info')) {
+        return reply({ id: 2, email: 'social-auto@example.test', features: {} });
+      }
+      return reply({ list: [], total: 0 });
+    });
+
+    await page.goto(
+      '/client/login?type=qq&code=secret-oauth-code&state=secret-oauth-state&redirect=%2Fclient%2Forders',
+    );
+    await expect(page).toHaveURL(/\/client\/register\?redirect=(?:%2F|\/)client(?:%2F|\/)orders$/, { timeout: 15000 });
+    expect(page.url()).not.toContain('secret-oauth-code');
+    expect(page.url()).not.toContain('secret-oauth-state');
+    expect(page.url()).not.toContain(registerIntent);
+
+    const stored = await page.evaluate(() => window.sessionStorage.getItem('turaidc:social-auto-register'));
+    expect(stored).toContain(registerIntent);
+    expect(stored).not.toContain('secret-oauth-code');
+    expect(stored).not.toContain('secret-oauth-state');
+
+    await page.getByPlaceholder('请输入手机号或邮箱').fill('social-auto@example.test');
+    await page.getByPlaceholder('请输入验证码').fill('123456');
+    await page.getByPlaceholder('请输入至少 8 位密码').fill('example-password');
+    await page.getByPlaceholder('请再次输入密码').fill('example-password');
+    await page.locator('.client-auth-agree .t-checkbox__input').click();
+    await page.getByRole('button', { name: '注册并进入控制台' }).click();
+
+    await expect.poll(() => registerPayload).not.toBeNull();
+    expect(registerPayload).toMatchObject({ social_register_intent: registerIntent });
+    expect(registerPayload).not.toHaveProperty('social_channel');
+    expect(registerPayload).not.toHaveProperty('social_code');
+    expect(registerPayload).not.toHaveProperty('social_state');
+    await expect
+      .poll(() => page.evaluate(() => window.sessionStorage.getItem('turaidc:social-auto-register')))
+      .toBeNull();
   });
 });

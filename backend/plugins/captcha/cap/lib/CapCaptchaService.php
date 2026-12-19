@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Captcha\Cap\Lib;
 
+use App\Exceptions\BusinessException;
 use App\Support\CacheKey;
 use App\Support\OutboundEndpointPolicy;
+use GuzzleHttp\Psr7\Uri;
+use GuzzleHttp\Psr7\UriResolver;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -22,6 +26,11 @@ class CapCaptchaService
 {
     /** 前端 widget 脚本（生产环境固定版本）。 */
     private const WIDGET_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@cap.js/widget@0.1.56';
+
+    /** @var list<string> */
+    private const ALLOWED_SCRIPT_HOSTS = ['cdn.jsdelivr.net'];
+
+    private const MAX_SCRIPT_REDIRECTS = 3;
 
     private const SCRIPT_CACHE_TTL_SECONDS = 43200;
 
@@ -103,7 +112,8 @@ class CapCaptchaService
 
         try {
             $response = Http::timeout(10)
-                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
+                ->connectTimeout(10)
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true))
                 ->withHeaders(['Content-Type' => 'application/json'])
                 ->post($endpoint, [
                     'secret' => $this->secretKey($config),
@@ -113,7 +123,6 @@ class CapCaptchaService
             if (! $response->successful()) {
                 Log::warning('[captcha:cap] siteverify request failed', [
                     'status' => $response->status(),
-                    'body' => $response->body(),
                 ]);
 
                 return $this->failure($action, '人机验证服务暂时不可用，请稍后重试', [
@@ -123,7 +132,7 @@ class CapCaptchaService
             }
 
             $data = $response->json();
-            if (! is_array($data) || ! (bool) ($data['success'] ?? false)) {
+            if (! is_array($data) || ! in_array($data['success'] ?? null, [true, 1, '1', 'true'], true)) {
                 return $this->failure($action, '人机验证未通过，请重试', ['verified' => false]);
             }
 
@@ -163,7 +172,7 @@ class CapCaptchaService
         }
 
         try {
-            $response = Http::timeout(10)->get(self::WIDGET_SCRIPT_URL);
+            $response = $this->fetchTrustedScript(self::WIDGET_SCRIPT_URL);
 
             if (! $response->successful()) {
                 throw new \RuntimeException('Cap 脚本拉取失败，状态码：'.$response->status());
@@ -188,6 +197,56 @@ class CapCaptchaService
             ]);
 
             return $this->failure($action, '人机验证脚本暂时不可用，请稍后重试');
+        }
+    }
+
+    private function fetchTrustedScript(string $url): Response
+    {
+        $currentUrl = trim($url);
+
+        for ($redirects = 0; ; $redirects++) {
+            $this->assertTrustedScriptUrl($currentUrl);
+            $response = Http::timeout(10)
+                ->connectTimeout(10)
+                ->withOptions(OutboundEndpointPolicy::httpOptions($currentUrl, httpsOnly: true))
+                ->get($currentUrl);
+
+            if (! $response->redirect()) {
+                return $response;
+            }
+
+            if ($redirects >= self::MAX_SCRIPT_REDIRECTS) {
+                throw new BusinessException('Cap 脚本重定向次数超过限制', 42200);
+            }
+
+            $location = trim((string) $response->header('Location'));
+            if ($location === '') {
+                throw new BusinessException('Cap 脚本重定向缺少 Location', 42200);
+            }
+
+            try {
+                $currentUrl = (string) UriResolver::resolve(new Uri($currentUrl), new Uri($location));
+            } catch (\Throwable) {
+                throw new BusinessException('Cap 脚本重定向地址非法', 42200);
+            }
+        }
+    }
+
+    private function assertTrustedScriptUrl(string $url): void
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts)) {
+            throw new BusinessException('Cap 脚本地址格式非法', 42200);
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower(trim((string) ($parts['host'] ?? '')));
+        if ($scheme !== 'https' || $host === '' || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+            throw new BusinessException('Cap 脚本地址必须为安全的 HTTPS 地址', 42200);
+        }
+
+        if (! in_array($host, self::ALLOWED_SCRIPT_HOSTS, true)) {
+            throw new BusinessException("Cap 脚本域名不在白名单内：{$host}", 42200);
         }
     }
 

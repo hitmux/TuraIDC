@@ -4,9 +4,18 @@ import { useData } from "vitepress";
 import { siteChromeFor } from "../data/siteChrome";
 
 // 首页文案按语言分文件存放（siteChrome.*.json），这里只负责按当前语言渲染。
-const { lang, localeIndex, site } = useData();
+const { lang, localeIndex, site, isDark } = useData();
 const copy = computed(() => siteChromeFor(lang.value));
 const audiences = computed(() => copy.value.audiences);
+const themeLabel = computed(() => {
+  if (isDark.value) {
+    return copy.value.themeToggle?.toLight ?? "Switch to light mode";
+  }
+  return copy.value.themeToggle?.toDark ?? "Switch to dark mode";
+});
+const toggleTheme = () => {
+  isDark.value = !isDark.value;
+};
 
 // 首页由本组件整体接管布局，默认导航栏（含 VitePress 语言菜单）不渲染，
 // 所以语言入口要在这里补一份，否则首页本身没法切换语言。
@@ -36,19 +45,87 @@ const otherLocales = computed(() =>
         :href="copy.prefix + '/'"
         :aria-label="copy.brandAria"
       >
-        <img src="/branding/favicon.png" alt="TuraIDC" />
+        <img src="/branding/favicon.png" alt="TuraIDC" width="38" height="38" />
         <span>{{ copy.brand }}</span>
       </a>
-      <nav class="portal-nav" :aria-label="copy.navAria">
-        <a
-          v-for="item in copy.nav"
-          :key="item.href"
-          :href="item.href"
-          :target="item.href.startsWith('http') ? '_blank' : undefined"
-          :rel="item.href.startsWith('http') ? 'noreferrer' : undefined"
-          >{{ item.text }}</a
+      <div class="portal-header-actions">
+        <nav class="portal-nav" :aria-label="copy.navAria">
+          <a
+            v-for="item in copy.nav"
+            :key="item.href"
+            :href="item.href"
+            :target="item.href.startsWith('http') ? '_blank' : undefined"
+            :rel="item.href.startsWith('http') ? 'noreferrer' : undefined"
+            >{{ item.text }}</a
+          >
+        </nav>
+        <button
+          type="button"
+          class="portal-theme-btn"
+          :aria-pressed="isDark"
+          :aria-label="themeLabel"
+          :title="themeLabel"
+          @click="toggleTheme"
         >
-      </nav>
+          <svg
+            v-if="isDark"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="4" />
+            <path
+              d="M12 2v2M12 20v2m-7.07-15.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2m-15.66 6.34-1.41 1.41M19.07 4.93l-1.41 1.41"
+            />
+          </svg>
+          <svg
+            v-else
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+          </svg>
+        </button>
+        <details class="portal-mobile-menu">
+          <summary :aria-label="copy.navAria">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </summary>
+          <nav class="portal-mobile-nav" :aria-label="copy.navAria">
+            <a
+              v-for="item in copy.nav"
+              :key="`mobile-${item.href}`"
+              :href="item.href"
+              :target="item.href.startsWith('http') ? '_blank' : undefined"
+              :rel="item.href.startsWith('http') ? 'noreferrer' : undefined"
+              >{{ item.text }}</a
+            >
+          </nav>
+        </details>
+      </div>
     </header>
 
     <main>
@@ -75,6 +152,8 @@ const otherLocales = computed(() =>
             class="portal-hero-logo"
             src="/branding/turaidc-logo.png"
             alt="TuraIDC"
+            width="989"
+            height="184"
           />
         </div>
       </section>
@@ -113,6 +192,9 @@ const otherLocales = computed(() =>
 
     <footer class="portal-footer">
       <span>{{ copy.footer.copyright }}</span>
+      <a v-if="copy.footer.license" :href="`${copy.prefix}/guide/licensing`">{{
+        copy.footer.license
+      }}</a>
       <a
         href="https://github.com/25Cloud/TuraIDC"
         target="_blank"
@@ -232,6 +314,88 @@ const otherLocales = computed(() =>
 
 .portal-nav {
   gap: 28px;
+}
+
+.portal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.portal-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--portal-border);
+  border-radius: 6px;
+  background: var(--portal-bg);
+  color: var(--portal-text-2);
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    color 0.2s ease,
+    background-color 0.2s ease;
+}
+
+.portal-theme-btn:hover,
+.portal-theme-btn:focus-visible {
+  border-color: var(--portal-brand);
+  color: var(--portal-brand);
+  background: var(--portal-bg-alt);
+}
+
+.portal-mobile-menu {
+  position: relative;
+  display: none;
+}
+
+.portal-mobile-menu summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--portal-border);
+  border-radius: 6px;
+  color: var(--portal-text-1);
+  list-style: none;
+  cursor: pointer;
+}
+
+.portal-mobile-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.portal-mobile-nav {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 20;
+  min-width: 180px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--portal-border);
+  border-radius: 8px;
+  background: var(--portal-bg);
+  box-shadow: 0 12px 28px var(--portal-card-shadow);
+}
+
+.portal-mobile-nav a {
+  padding: 8px 10px;
+  border-radius: 6px;
+  color: var(--portal-text-1);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.portal-mobile-nav a:hover {
+  background: var(--portal-bg-alt);
+  color: var(--portal-brand);
 }
 
 .portal-nav a,
@@ -498,6 +662,8 @@ const otherLocales = computed(() =>
 .portal-footer {
   min-height: 80px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
   align-items: center;
   justify-content: space-between;
   color: var(--portal-text-2);
@@ -543,6 +709,10 @@ const otherLocales = computed(() =>
 
   .portal-nav {
     display: none;
+  }
+
+  .portal-mobile-menu {
+    display: block;
   }
 
   .portal-hero {

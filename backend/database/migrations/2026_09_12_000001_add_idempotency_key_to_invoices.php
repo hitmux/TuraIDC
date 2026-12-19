@@ -15,11 +15,23 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::table('invoices', function (Blueprint $table): void {
-            $table->string('idempotency_key', 64)->nullable()->after('trace_id')
-                ->comment('开放 API 下单幂等键，同一用户内唯一；站内下单为 NULL');
-            $table->unique(['user_id', 'idempotency_key'], 'invoices_user_idempotency_key_unique');
-        });
+        if (! Schema::hasTable('invoices')) {
+            return;
+        }
+
+        if (! Schema::hasColumn('invoices', 'idempotency_key')) {
+            Schema::table('invoices', function (Blueprint $table): void {
+                $table->string('idempotency_key', 64)->nullable()->after('trace_id')
+                    ->comment('开放 API 下单幂等键，同一用户内唯一；站内下单为 NULL');
+            });
+        }
+
+        if (! Schema::hasIndex('invoices', 'invoices_user_idempotency_key_unique')
+            && ! Schema::hasIndex('invoices', ['user_id', 'idempotency_key'], 'unique')) {
+            Schema::table('invoices', function (Blueprint $table): void {
+                $table->unique(['user_id', 'idempotency_key'], 'invoices_user_idempotency_key_unique');
+            });
+        }
     }
 
     public function down(): void

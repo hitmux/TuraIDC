@@ -19,7 +19,6 @@ use App\Models\User;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Support\AdminPrivacy;
 use App\Support\ServiceHostname;
-use App\Support\SqlIdentifier;
 use App\Support\SqlLike;
 use App\Support\VersionedJson;
 use Carbon\CarbonImmutable;
@@ -66,7 +65,7 @@ class FinanceLedgerQueryService
 
     public function detailForClient(User $user, int $ledgerId): array
     {
-        $record = $this->buildQuery(['user_id' => (int) $user->id])
+        $record = $this->buildQuery(['user_id' => (int) $user->id], true, true)
             ->where('account_transactions.id', $ledgerId)
             ->firstOrFail();
 
@@ -75,7 +74,7 @@ class FinanceLedgerQueryService
 
     public function detailForAdmin(int $ledgerId): array
     {
-        $record = $this->buildQuery([])
+        $record = $this->buildQuery([], true, true)
             ->where('account_transactions.id', $ledgerId)
             ->firstOrFail();
 
@@ -113,32 +112,38 @@ class FinanceLedgerQueryService
 
         $this->applyFilters($baseQuery, $filters);
 
-        $normalizedEventSql = $this->normalizedEventTypeSql('account_transactions.event_type');
+        $rechargeTypes = [FinanceLedgerEventType::RECHARGE, FinanceLedgerEventType::MANUAL_RECHARGE];
+        [$rechargeInSql, $rechargeInBindings] = $this->eventTypeInSql('account_transactions.event_type', $rechargeTypes);
+        [$invoicePaymentSql, $invoicePaymentBindings] = $this->eventTypeInSql('account_transactions.event_type', [
+            FinanceLedgerEventType::INVOICE_PAYMENT,
+        ]);
+        [$invoiceRefundSql, $invoiceRefundBindings] = $this->eventTypeInSql('account_transactions.event_type', [
+            FinanceLedgerEventType::INVOICE_REFUND,
+        ]);
+        [$manualAdjustSql, $manualAdjustBindings] = $this->eventTypeInSql('account_transactions.event_type', [
+            FinanceLedgerEventType::MANUAL_DEDUCTION,
+            FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
+        ]);
+
         $summaryRow = (clone $baseQuery)
             ->selectRaw('COALESCE(SUM(CASE WHEN change_amount > 0 THEN change_amount ELSE 0 END), 0) as total_in')
             ->selectRaw('COALESCE(SUM(CASE WHEN change_amount < 0 THEN ABS(change_amount) ELSE 0 END), 0) as total_out')
             ->selectRaw('COUNT(*) as total_count')
             ->selectRaw(
-                "COALESCE(SUM(CASE WHEN {$normalizedEventSql} = ? THEN change_amount ELSE 0 END), 0) as recharge_in",
-                array_merge($this->normalizedEventTypeBindings(), [FinanceLedgerEventType::RECHARGE])
+                "COALESCE(SUM(CASE WHEN {$rechargeInSql} THEN change_amount ELSE 0 END), 0) as recharge_in",
+                $rechargeInBindings
             )
             ->selectRaw(
-                "COALESCE(SUM(CASE WHEN {$normalizedEventSql} = ? THEN ABS(change_amount) ELSE 0 END), 0) as invoice_payment_out",
-                array_merge($this->normalizedEventTypeBindings(), [FinanceLedgerEventType::INVOICE_PAYMENT])
+                "COALESCE(SUM(CASE WHEN {$invoicePaymentSql} THEN ABS(change_amount) ELSE 0 END), 0) as invoice_payment_out",
+                $invoicePaymentBindings
             )
             ->selectRaw(
-                "COALESCE(SUM(CASE WHEN {$normalizedEventSql} = ? THEN change_amount ELSE 0 END), 0) as refund_in",
-                array_merge($this->normalizedEventTypeBindings(), [FinanceLedgerEventType::INVOICE_REFUND])
+                "COALESCE(SUM(CASE WHEN {$invoiceRefundSql} THEN change_amount ELSE 0 END), 0) as refund_in",
+                $invoiceRefundBindings
             )
             ->selectRaw(
-                "COALESCE(SUM(CASE WHEN {$normalizedEventSql} IN (?, ?) THEN ABS(change_amount) ELSE 0 END), 0) as manual_adjust_out",
-                array_merge(
-                    $this->normalizedEventTypeBindings(),
-                    [
-                        FinanceLedgerEventType::MANUAL_DEDUCTION,
-                        FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
-                    ]
-                )
+                "COALESCE(SUM(CASE WHEN {$manualAdjustSql} AND change_amount < 0 THEN ABS(change_amount) ELSE 0 END), 0) as manual_adjust_out",
+                $manualAdjustBindings
             )
             ->first();
 
@@ -155,18 +160,12 @@ class FinanceLedgerQueryService
 
         $recharge30Days = (clone $baseQuery)
             ->where('created_at', '>=', now()->subDays(30))
-            ->whereRaw(
-                $this->normalizedEventTypeSql('account_transactions.event_type').' = ?',
-                array_merge($this->normalizedEventTypeBindings(), [FinanceLedgerEventType::RECHARGE])
-            )
+            ->whereIn('event_type', $this->expandEventTypes($rechargeTypes))
             ->sum('change_amount');
 
         $refund30Days = (clone $baseQuery)
             ->where('created_at', '>=', now()->subDays(30))
-            ->whereRaw(
-                $this->normalizedEventTypeSql('account_transactions.event_type').' = ?',
-                array_merge($this->normalizedEventTypeBindings(), [FinanceLedgerEventType::INVOICE_REFUND])
-            )
+            ->whereIn('event_type', $this->expandEventTypes([FinanceLedgerEventType::INVOICE_REFUND]))
             ->sum('change_amount');
 
         $balance = $boundUser?->balance;
@@ -209,21 +208,17 @@ class FinanceLedgerQueryService
     {
         ksort($filters);
 
-        return 'finance:ledger:summary:'.md5((string) json_encode(
+        return 'finance:ledger:summary:v2:'.md5((string) json_encode(
             $filters,
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         ));
     }
 
-    private function buildQuery(array $filters, bool $withRelations = true): Builder
+    private function buildQuery(array $filters, bool $withRelations = true, bool $includeCallbacks = false): Builder
     {
         $query = AccountTransaction::query()
             ->where('account_type', 'cash')
-            ->select('account_transactions.*')
-            ->selectRaw(
-                $this->normalizedEventTypeSql('account_transactions.event_type').' as normalized_event_type',
-                $this->normalizedEventTypeBindings()
-            );
+            ->select('account_transactions.*');
 
         if ($withRelations) {
             $query->with(['user']);
@@ -234,7 +229,7 @@ class FinanceLedgerQueryService
         $rows = $query->orderByDesc('created_at')->orderByDesc('id');
 
         if ($withRelations) {
-            $this->attachContextResolvers($rows);
+            $this->attachContextResolvers($rows, $includeCallbacks);
         }
 
         return $rows;
@@ -247,10 +242,7 @@ class FinanceLedgerQueryService
         }
 
         if (! empty($filters['event_type'])) {
-            $query->whereRaw(
-                $this->normalizedEventTypeSql('account_transactions.event_type').' = ?',
-                array_merge($this->normalizedEventTypeBindings(), [$filters['event_type']])
-            );
+            $query->whereIn('event_type', $this->expandEventTypes([(string) $filters['event_type']]));
         }
 
         if (! empty($filters['direction'])) {
@@ -269,93 +261,107 @@ class FinanceLedgerQueryService
 
         if (! empty($filters['tab'])) {
             match ($filters['tab']) {
-                'invoices' => $query->whereRaw(
-                    $this->normalizedEventTypeSql('account_transactions.event_type').' IN (?, ?)',
-                    array_merge(
-                        $this->normalizedEventTypeBindings(),
-                        [
-                            FinanceLedgerEventType::INVOICE_PAYMENT,
-                            FinanceLedgerEventType::INVOICE_REFUND,
-                        ]
-                    )
-                ),
-                'balance' => $query->whereRaw(
-                    $this->normalizedEventTypeSql('account_transactions.event_type').' IN (?, ?, ?, ?, ?)',
-                    array_merge(
-                        $this->normalizedEventTypeBindings(),
-                        [
-                            FinanceLedgerEventType::RECHARGE,
-                            FinanceLedgerEventType::MANUAL_RECHARGE,
-                            FinanceLedgerEventType::MANUAL_DEDUCTION,
-                            FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
-                            FinanceLedgerEventType::REFERRAL_CREDIT_CASH,
-                        ]
-                    )
-                ),
-                'recharge' => $query->whereRaw(
-                    $this->normalizedEventTypeSql('account_transactions.event_type').' IN (?, ?)',
-                    array_merge(
-                        $this->normalizedEventTypeBindings(),
-                        [
-                            FinanceLedgerEventType::RECHARGE,
-                            FinanceLedgerEventType::MANUAL_RECHARGE,
-                        ]
-                    )
-                ),
-                'adjustment' => $query->whereRaw(
-                    $this->normalizedEventTypeSql('account_transactions.event_type').' IN (?, ?)',
-                    array_merge(
-                        $this->normalizedEventTypeBindings(),
-                        [
-                            FinanceLedgerEventType::MANUAL_DEDUCTION,
-                            FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
-                        ]
-                    )
-                ),
+                'invoices' => $query->whereIn('event_type', $this->expandEventTypes([
+                    FinanceLedgerEventType::INVOICE_PAYMENT,
+                    FinanceLedgerEventType::INVOICE_REFUND,
+                ])),
+                'balance' => $query->whereIn('event_type', $this->expandEventTypes([
+                    FinanceLedgerEventType::RECHARGE,
+                    FinanceLedgerEventType::RECHARGE_REFUND,
+                    FinanceLedgerEventType::MANUAL_RECHARGE,
+                    FinanceLedgerEventType::MANUAL_DEDUCTION,
+                    FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
+                    FinanceLedgerEventType::REFERRAL_CREDIT_CASH,
+                    FinanceLedgerEventType::VERIFICATION_FEE,
+                ])),
+                'recharge' => $query->whereIn('event_type', $this->expandEventTypes([
+                    FinanceLedgerEventType::RECHARGE,
+                    FinanceLedgerEventType::RECHARGE_REFUND,
+                    FinanceLedgerEventType::MANUAL_RECHARGE,
+                ])),
+                'adjustment' => $query->whereIn('event_type', $this->expandEventTypes([
+                    FinanceLedgerEventType::MANUAL_DEDUCTION,
+                    FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
+                ])),
                 default => null,
             };
         }
 
         if (isset($filters['status']) && $filters['status'] !== '' && $filters['status'] !== null) {
             $status = (int) $filters['status'];
-            $query->where(function (Builder $builder) use ($status) {
-                $matchingInvoiceIds = Invoice::query()->where('status', $status)->pluck('id');
-                $matchingPaymentIds = Payment::query()->where('status', $status)->pluck('id');
-
-                $builder->where(function (Builder $inner) use ($matchingInvoiceIds) {
-                    $inner->where('source_type', 'invoice')->whereIn('source_id', $matchingInvoiceIds);
-                })->orWhere(function (Builder $inner) use ($matchingPaymentIds) {
-                    $inner->where('source_type', 'payment')->whereIn('source_id', $matchingPaymentIds);
+            $query->where(function (Builder $builder) use ($status): void {
+                $builder->where(function (Builder $inner) use ($status): void {
+                    $inner->where('source_type', 'invoice')
+                        ->whereExists(function ($subQuery) use ($status): void {
+                            $subQuery->selectRaw('1')
+                                ->from('invoices')
+                                ->whereNull('invoices.deleted_at')
+                                ->whereColumn('invoices.id', 'account_transactions.source_id')
+                                ->where('invoices.status', $status);
+                        });
+                })->orWhere(function (Builder $inner) use ($status): void {
+                    $inner->where('source_type', 'payment')
+                        ->whereExists(function ($subQuery) use ($status): void {
+                            $subQuery->selectRaw('1')
+                                ->from('payments')
+                                ->whereNull('payments.deleted_at')
+                                ->whereColumn('payments.id', 'account_transactions.source_id')
+                                ->where('payments.status', $status);
+                        });
                 });
             });
         }
 
         if (! empty($filters['invoice_no'])) {
-            $invoiceIds = Invoice::query()
-                ->where('invoice_no', 'like', SqlLike::contains(trim((string) $filters['invoice_no'])))
-                ->pluck('id');
-            $paymentIds = Payment::query()->whereIn('invoice_id', $invoiceIds)->pluck('id');
+            $invoiceNoLike = SqlLike::contains(trim((string) $filters['invoice_no']));
 
-            $query->where(function (Builder $builder) use ($invoiceIds, $paymentIds) {
-                $builder->where(function (Builder $inner) use ($invoiceIds) {
-                    $inner->where('source_type', 'invoice')->whereIn('source_id', $invoiceIds);
-                })->orWhere(function (Builder $inner) use ($paymentIds) {
-                    $inner->where('source_type', 'payment')->whereIn('source_id', $paymentIds);
+            $query->where(function (Builder $builder) use ($invoiceNoLike): void {
+                $builder->where(function (Builder $inner) use ($invoiceNoLike): void {
+                    $inner->where('source_type', 'invoice')
+                        ->whereExists(function ($subQuery) use ($invoiceNoLike): void {
+                            $subQuery->selectRaw('1')
+                                ->from('invoices')
+                                ->whereNull('invoices.deleted_at')
+                                ->whereColumn('invoices.id', 'account_transactions.source_id')
+                                ->where('invoices.invoice_no', 'like', $invoiceNoLike);
+                        });
+                })->orWhere(function (Builder $inner) use ($invoiceNoLike): void {
+                    $inner->where('source_type', 'payment')
+                        ->whereExists(function ($subQuery) use ($invoiceNoLike): void {
+                            $subQuery->selectRaw('1')
+                                ->from('payments')
+                                ->join('invoices', 'invoices.id', '=', 'payments.invoice_id')
+                                ->whereNull('payments.deleted_at')
+                                ->whereNull('invoices.deleted_at')
+                                ->whereColumn('payments.id', 'account_transactions.source_id')
+                                ->where('invoices.invoice_no', 'like', $invoiceNoLike);
+                        });
                 });
             });
         }
 
         if (! empty($filters['payment_no'])) {
-            $paymentIds = Payment::query()
-                ->where('payment_no', 'like', SqlLike::contains(trim((string) $filters['payment_no'])))
-                ->pluck('id');
-            $invoiceIds = Payment::query()->whereIn('id', $paymentIds)->whereNotNull('invoice_id')->pluck('invoice_id');
+            $paymentNoLike = SqlLike::contains(trim((string) $filters['payment_no']));
 
-            $query->where(function (Builder $builder) use ($paymentIds, $invoiceIds) {
-                $builder->where(function (Builder $inner) use ($paymentIds) {
-                    $inner->where('source_type', 'payment')->whereIn('source_id', $paymentIds);
-                })->orWhere(function (Builder $inner) use ($invoiceIds) {
-                    $inner->where('source_type', 'invoice')->whereIn('source_id', $invoiceIds);
+            $query->where(function (Builder $builder) use ($paymentNoLike): void {
+                $builder->where(function (Builder $inner) use ($paymentNoLike): void {
+                    $inner->where('source_type', 'payment')
+                        ->whereExists(function ($subQuery) use ($paymentNoLike): void {
+                            $subQuery->selectRaw('1')
+                                ->from('payments')
+                                ->whereNull('payments.deleted_at')
+                                ->whereColumn('payments.id', 'account_transactions.source_id')
+                                ->where('payments.payment_no', 'like', $paymentNoLike);
+                        });
+                })->orWhere(function (Builder $inner) use ($paymentNoLike): void {
+                    $inner->where('source_type', 'invoice')
+                        ->whereExists(function ($subQuery) use ($paymentNoLike): void {
+                            $subQuery->selectRaw('1')
+                                ->from('payments')
+                                ->whereNull('payments.deleted_at')
+                                ->whereColumn('payments.invoice_id', 'account_transactions.source_id')
+                                ->where('payments.payment_no', 'like', $paymentNoLike);
+                        });
                 });
             });
         }
@@ -367,24 +373,45 @@ class FinanceLedgerQueryService
             if (ctype_digit($keyword)) {
                 $query->where('user_id', (int) $keyword);
             } else {
-                $invoiceIds = Invoice::query()
-                    ->where('invoice_no', 'like', SqlLike::contains($keyword))
-                    ->pluck('id');
-                $paymentIdsFromInvoice = Payment::query()->whereIn('invoice_id', $invoiceIds)->pluck('id');
+                $keywordLike = SqlLike::contains($keyword);
 
-                $paymentIds = Payment::query()
-                    ->where('payment_no', 'like', SqlLike::contains($keyword))
-                    ->pluck('id');
-                $invoiceIdsFromPayment = Payment::query()->whereIn('id', $paymentIds)->whereNotNull('invoice_id')->pluck('invoice_id');
-
-                $allInvoiceIds = $invoiceIds->merge($invoiceIdsFromPayment)->unique();
-                $allPaymentIds = $paymentIds->merge($paymentIdsFromInvoice)->unique();
-
-                $query->where(function (Builder $builder) use ($allInvoiceIds, $allPaymentIds) {
-                    $builder->where(function (Builder $inner) use ($allInvoiceIds) {
-                        $inner->where('source_type', 'invoice')->whereIn('source_id', $allInvoiceIds);
-                    })->orWhere(function (Builder $inner) use ($allPaymentIds) {
-                        $inner->where('source_type', 'payment')->whereIn('source_id', $allPaymentIds);
+                $query->where(function (Builder $builder) use ($keywordLike): void {
+                    $builder->where(function (Builder $inner) use ($keywordLike): void {
+                        $inner->where('source_type', 'invoice')
+                            ->where(function (Builder $match) use ($keywordLike): void {
+                                $match->whereExists(function ($subQuery) use ($keywordLike): void {
+                                    $subQuery->selectRaw('1')
+                                        ->from('invoices')
+                                        ->whereNull('invoices.deleted_at')
+                                        ->whereColumn('invoices.id', 'account_transactions.source_id')
+                                        ->where('invoices.invoice_no', 'like', $keywordLike);
+                                })->orWhereExists(function ($subQuery) use ($keywordLike): void {
+                                    $subQuery->selectRaw('1')
+                                        ->from('payments')
+                                        ->whereNull('payments.deleted_at')
+                                        ->whereColumn('payments.invoice_id', 'account_transactions.source_id')
+                                        ->where('payments.payment_no', 'like', $keywordLike);
+                                });
+                            });
+                    })->orWhere(function (Builder $inner) use ($keywordLike): void {
+                        $inner->where('source_type', 'payment')
+                            ->where(function (Builder $match) use ($keywordLike): void {
+                                $match->whereExists(function ($subQuery) use ($keywordLike): void {
+                                    $subQuery->selectRaw('1')
+                                        ->from('payments')
+                                        ->whereNull('payments.deleted_at')
+                                        ->whereColumn('payments.id', 'account_transactions.source_id')
+                                        ->where('payments.payment_no', 'like', $keywordLike);
+                                })->orWhereExists(function ($subQuery) use ($keywordLike): void {
+                                    $subQuery->selectRaw('1')
+                                        ->from('payments')
+                                        ->join('invoices', 'invoices.id', '=', 'payments.invoice_id')
+                                        ->whereNull('payments.deleted_at')
+                                        ->whereNull('invoices.deleted_at')
+                                        ->whereColumn('payments.id', 'account_transactions.source_id')
+                                        ->where('invoices.invoice_no', 'like', $keywordLike);
+                                });
+                            });
                     });
                 });
             }
@@ -397,22 +424,45 @@ class FinanceLedgerQueryService
             return;
         }
 
-        $invoiceIds = Invoice::query()
-            ->where('service_id', $serviceId)
-            ->pluck('id');
-        $orderInvoiceIds = Invoice::query()
-            ->whereHas('order', fn (Builder $builder) => $builder->where('service_id', $serviceId))
-            ->pluck('id');
-        $invoiceIds = $invoiceIds->merge($orderInvoiceIds)->unique()->values();
-        $paymentIds = Payment::query()
-            ->whereIn('invoice_id', $invoiceIds)
-            ->pluck('id');
-
-        $query->where(function (Builder $builder) use ($invoiceIds, $paymentIds) {
-            $builder->where(function (Builder $inner) use ($invoiceIds) {
-                $inner->where('source_type', 'invoice')->whereIn('source_id', $invoiceIds);
-            })->orWhere(function (Builder $inner) use ($paymentIds) {
-                $inner->where('source_type', 'payment')->whereIn('source_id', $paymentIds);
+        $query->where(function (Builder $builder) use ($serviceId): void {
+            $builder->where(function (Builder $inner) use ($serviceId): void {
+                $inner->where('source_type', 'invoice')
+                    ->whereExists(function ($subQuery) use ($serviceId): void {
+                        $subQuery->selectRaw('1')
+                            ->from('invoices')
+                            ->whereNull('invoices.deleted_at')
+                            ->whereColumn('invoices.id', 'account_transactions.source_id')
+                            ->where(function ($scope) use ($serviceId): void {
+                                $scope->where('invoices.service_id', $serviceId)
+                                    ->orWhereExists(function ($orderQuery) use ($serviceId): void {
+                                        $orderQuery->selectRaw('1')
+                                            ->from('orders')
+                                            ->whereNull('orders.deleted_at')
+                                            ->whereColumn('orders.id', 'invoices.order_id')
+                                            ->where('orders.service_id', $serviceId);
+                                    });
+                            });
+                    });
+            })->orWhere(function (Builder $inner) use ($serviceId): void {
+                $inner->where('source_type', 'payment')
+                    ->whereExists(function ($subQuery) use ($serviceId): void {
+                        $subQuery->selectRaw('1')
+                            ->from('payments')
+                            ->join('invoices', 'invoices.id', '=', 'payments.invoice_id')
+                            ->whereNull('payments.deleted_at')
+                            ->whereNull('invoices.deleted_at')
+                            ->whereColumn('payments.id', 'account_transactions.source_id')
+                            ->where(function ($scope) use ($serviceId): void {
+                                $scope->where('invoices.service_id', $serviceId)
+                                    ->orWhereExists(function ($orderQuery) use ($serviceId): void {
+                                        $orderQuery->selectRaw('1')
+                                            ->from('orders')
+                                            ->whereNull('orders.deleted_at')
+                                            ->whereColumn('orders.id', 'invoices.order_id')
+                                            ->where('orders.service_id', $serviceId);
+                                    });
+                            });
+                    });
             });
         });
     }
@@ -444,10 +494,9 @@ class FinanceLedgerQueryService
         $query->where('created_at', '<=', CarbonImmutable::parse($end)->endOfDay());
     }
 
-    private function attachContextResolvers(Builder $query): void
+    private function attachContextResolvers(Builder $query, bool $includeCallbacks = false): void
     {
-        $query->withCasts(['normalized_event_type' => 'string']);
-        $query->afterQuery(function ($records) {
+        $query->afterQuery(function ($records) use ($includeCallbacks) {
             $isCollection = $records instanceof Collection;
             $items = $isCollection ? $records : collect($records);
             if ($items->isEmpty()) {
@@ -471,10 +520,13 @@ class FinanceLedgerQueryService
                 ->all();
 
             // Payment-sourced ledger rows reference their invoice indirectly. Include those
-            // invoice IDs in the same eager-load batch so the row loop never falls back
-            // to one Invoice query per payment row.
-            $paymentMap = Payment::query()
-                ->whereIn('id', array_unique($paymentIds))
+            // invoice IDs (and on detail views, payment callbacks) in the same eager-load batch
+            // so row loops never fall back to N+1 queries on payment_callbacks or invoices.
+            $paymentQuery = Payment::query()->whereIn('id', array_unique($paymentIds));
+            if ($includeCallbacks) {
+                $paymentQuery->with(['callbacks' => fn ($relation) => $relation->orderBy('received_at')->orderBy('id')]);
+            }
+            $paymentMap = $paymentQuery
                 ->get()
                 ->keyBy('id');
 
@@ -489,7 +541,12 @@ class FinanceLedgerQueryService
 
             $invoiceMap = Invoice::query()
                 ->with([
-                    'payments' => fn ($relation) => $relation->orderByDesc('id'),
+                    'payments' => function ($relation) use ($includeCallbacks): void {
+                        if ($includeCallbacks) {
+                            $relation->with(['callbacks' => fn ($callbackQuery) => $callbackQuery->orderBy('received_at')->orderBy('id')]);
+                        }
+                        $relation->orderByDesc('id');
+                    },
                     'service:id,name,domain,status,expires_at,provision_data',
                     'order:id,order_no,type,service_id,billing_cycle,quantity,remark,operator,trace_id,product_spec_snapshot',
                 ])
@@ -800,16 +857,23 @@ class FinanceLedgerQueryService
             return [];
         }
 
-        $callbacks = PaymentCallback::query()
-            ->where('payment_id', (int) $payment->id)
-            ->orderBy('received_at')
-            ->orderBy('id')
-            ->get();
+        /** @var Collection<int, PaymentCallback> $callbacks */
+        $callbacks = $payment->relationLoaded('callbacks')
+            ? $payment->callbacks->sortBy([
+                ['received_at', 'asc'],
+                ['id', 'asc'],
+            ])->values()
+            : PaymentCallback::query()
+                ->where('payment_id', (int) $payment->id)
+                ->orderBy('received_at')
+                ->orderBy('id')
+                ->get();
 
-        return $callbacks->map(function (PaymentCallback $callback) {
+        $items = [];
+        foreach ($callbacks as $callback) {
             $payload = (array) ($callback->payload_json ?? []);
 
-            return [
+            $items[] = [
                 'id' => (int) $callback->id,
                 'callback_type' => (string) ($callback->callback_type ?? ''),
                 'gateway_trade_no' => (string) ($callback->gateway_trade_no ?? ''),
@@ -818,7 +882,9 @@ class FinanceLedgerQueryService
                 'summary' => $this->stringifyDetail($payload),
                 'payload' => $payload,
             ];
-        })->values()->all();
+        }
+
+        return $items;
     }
 
     private function buildTraceLinks(AccountTransaction $record, ?Invoice $invoice, ?Payment $payment, ?Order $order): array
@@ -1010,29 +1076,53 @@ class FinanceLedgerQueryService
         return implode(' | ', $pairs);
     }
 
-    private function normalizedEventTypeSql(string $column): string
+    /**
+     * 将标准化 event_type 集合在 PHP 层反向展开为等价的原始值集合，
+     * 使 WHERE 条件直接走 event_type 列索引而不是 CASE 表达式全表扫描。
+     *
+     * @param  list<string>  $eventTypes
+     * @return list<string>
+     */
+    private function expandEventTypes(array $eventTypes): array
     {
-        // 列名插值进 CASE 表达式无法参数绑定，过标识符白名单（调用点均为硬编码常量）。
-        SqlIdentifier::assertSafeQualified($column, '流水事件列名');
+        $reverseMap = [
+            FinanceLedgerEventType::INVOICE_PAYMENT => [FinanceLedgerEventType::INVOICE_PAYMENT, 'consume'],
+            FinanceLedgerEventType::INVOICE_REFUND => [FinanceLedgerEventType::INVOICE_REFUND, 'refund'],
+            FinanceLedgerEventType::MANUAL_DEDUCTION => [FinanceLedgerEventType::MANUAL_DEDUCTION, 'admin_deduct', 'deduct'],
+            FinanceLedgerEventType::SYSTEM_ADJUSTMENT => [FinanceLedgerEventType::SYSTEM_ADJUSTMENT, 'adjust'],
+            FinanceLedgerEventType::REFERRAL_CREDIT_CASH => [FinanceLedgerEventType::REFERRAL_CREDIT_CASH, 'referral_withdraw_approved'],
+        ];
 
-        return "CASE
-            WHEN {$column} = 'consume' THEN ?
-            WHEN {$column} = 'refund' THEN ?
-            WHEN {$column} IN ('admin_deduct', 'deduct') THEN ?
-            WHEN {$column} = 'adjust' THEN ?
-            WHEN {$column} = 'referral_withdraw_approved' THEN ?
-            ELSE {$column}
-        END";
+        $expanded = [];
+        foreach ($eventTypes as $rawEventType) {
+            $trimmed = trim((string) $rawEventType);
+            if ($trimmed === '') {
+                continue;
+            }
+
+            $normalized = FinanceLedgerEventType::normalize($trimmed);
+            foreach ($reverseMap[$normalized] ?? [$normalized] as $candidate) {
+                $expanded[] = $candidate;
+            }
+            $expanded[] = $trimmed;
+        }
+
+        return array_values(array_unique($expanded));
     }
 
-    private function normalizedEventTypeBindings(): array
+    /**
+     * @param  list<string>  $eventTypes
+     * @return array{0: string, 1: list<string>}
+     */
+    private function eventTypeInSql(string $column, array $eventTypes): array
     {
-        return [
-            FinanceLedgerEventType::INVOICE_PAYMENT,
-            FinanceLedgerEventType::INVOICE_REFUND,
-            FinanceLedgerEventType::MANUAL_DEDUCTION,
-            FinanceLedgerEventType::SYSTEM_ADJUSTMENT,
-            FinanceLedgerEventType::REFERRAL_CREDIT_CASH,
-        ];
+        $values = $this->expandEventTypes($eventTypes);
+        if ($values === []) {
+            return ['1 = 0', []];
+        }
+
+        $placeholders = implode(', ', array_fill(0, count($values), '?'));
+
+        return ["{$column} IN ({$placeholders})", $values];
     }
 }

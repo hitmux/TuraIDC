@@ -10,3 +10,13 @@ WorkingDirectory=/opt/turaidc/backend
 ExecStart=/usr/bin/php artisan scheduler:liveness --max-age=180
 NoNewPrivileges=yes
 PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/turaidc/backend/storage
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes

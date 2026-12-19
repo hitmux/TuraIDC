@@ -117,7 +117,12 @@
   ],
   "footer": {
     "copyright": "© TuraIDC Contributors",
+    "license": "AGPL-3.0-or-later / 商业双许可",
     "repo": "GitHub 仓库"
+  },
+  "themeToggle": {
+    "toLight": "切换到浅色模式",
+    "toDark": "切换到深色模式"
   },
   "deploySelector": [
     {

@@ -1,7 +1,8 @@
 ---
 source: guide/migrate/zjmf-finance.md
-sourceHash: 068ac16f3a268b2a02874891b0743be6b6a89df1ba64e3f32fa9ec61feaedac3
+sourceHash: 15c029d88b915f330371349052a25b2caf34314fe01b0215f743b0458fc7bb01
 generated: zh-hk
+translatedAt: 2026-12-19
 ---
 
 <!-- 本檔案由 docs-i18n.mjs trad zh-hk 從 docs/guide/migrate/zjmf-finance.md 產生，請勿手動編輯。 -->
@@ -106,10 +107,11 @@ php artisan app:reorganize-product-groups             # 实际重建
 
 ## 5. Step 3：產品 / 用戶 / 訂單遷移
 
+先將可信的原始 dump 還原至與目標資料庫隔離的 MySQL 實例，讀取來源表結果集並核對資料表、欄位及行數。主遷移器需要保留 `shd_` 表名的原始 UTF-8 dump，`normalize_mofang_dump.py` 的輸出僅供其他遷移流程使用。
+
 ```bash
-# dump 已用 normalize_mofang_dump.py 规范化后，执行主迁移器
-python3 backend/scripts/mofang_to_turaidc_migrator.py --dry-run   # 预演
-python3 backend/scripts/mofang_to_turaidc_migrator.py --truncate  # 干净库实际迁移
+python3 backend/scripts/mofang_to_turaidc_migrator.py --dump /path/to/shd_dump.sql --dry-run
+python3 backend/scripts/mofang_to_turaidc_migrator.py --dump /path/to/shd_dump.sql --truncate  # 核對後才寫入乾淨的目標資料庫
 ```
 
 產出：

@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Contracts\Integrations\Social\SocialLoginProvider;
 use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Models\UserSocialBinding;
 use App\Services\Auth\SocialLoginPluginResolver;
 use App\Services\Auth\SocialLoginService;
+use App\Services\Auth\VerificationCodeService;
 use App\Services\Integrations\Plugins\PluginDomain;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Mockery;
 use Tests\TestCase;
 
 /**
@@ -187,6 +190,64 @@ class SocialLoginTest extends TestCase
         // 第二次消费必须失败：state 一次性，重放不允许通过。
         $this->expectExceptionMessage('校验已过期');
         $service->consumeState($state);
+    }
+
+    public function test_social_register_intent_is_single_use_and_keeps_profile_server_side(): void
+    {
+        $service = app(SocialLoginService::class);
+        $profile = ['social_uid' => 'register-uid', 'nickname' => '新用户'];
+        $intent = $service->issueRegisterIntent(self::PROVIDER, 'qq', $profile);
+
+        $this->assertSame([
+            'provider' => self::PROVIDER,
+            'channel' => 'qq',
+            'profile' => $profile,
+        ], $service->consumeRegisterIntent($intent));
+
+        $this->expectExceptionMessage('第三方注册校验已过期');
+        $service->consumeRegisterIntent($intent);
+    }
+
+    public function test_social_callback_intent_registers_and_binds_the_new_account(): void
+    {
+        $service = app(SocialLoginService::class);
+        $socialUid = 'register-'.bin2hex(random_bytes(8));
+        $profile = ['social_uid' => $socialUid, 'nickname' => '新用户', 'avatar' => ''];
+        $provider = Mockery::mock(SocialLoginProvider::class);
+        $provider->shouldReceive('isEnabled')->andReturn(true);
+        $provider->shouldReceive('autoRegisterEnabled')->andReturn(true);
+        $provider->shouldReceive('key')->andReturn(self::PROVIDER);
+        $provider->shouldReceive('fetchUser')->once()->with('qq', 'provider-code')->andReturn($profile);
+        $this->mock(SocialLoginPluginResolver::class)->shouldReceive('resolve')->andReturn($provider);
+
+        $callback = $this->postJson('/api/v2/client/auth/social/qq/callback', [
+            'code' => 'provider-code',
+            'state' => $service->issueState(self::PROVIDER, 'qq', ['intent' => 'login']),
+        ])->assertOk()->assertJsonPath('data.bound', false);
+        $intent = $callback->json('data.register_intent');
+        $this->assertIsString($intent);
+
+        $email = $socialUid.'@example.test';
+        $codes = app(VerificationCodeService::class);
+        $payload = [
+            'account' => $email,
+            'code' => '123456',
+            'password' => 'example-password',
+            'password_confirmation' => 'example-password',
+            'social_register_intent' => $intent,
+        ];
+        $codes->storeEmailCode('guest', $email, $payload['code'], purpose: 'register');
+        $registeredUserId = $this->postJson('/api/v2/client/register', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.user.email', $email)
+            ->json('data.user.id');
+        $this->assertSame($registeredUserId, $service->findBoundUser(self::PROVIDER, 'qq', $socialUid)?->id);
+
+        $replayEmail = 'replay-'.$email;
+        $codes->storeEmailCode('guest', $replayEmail, $payload['code'], purpose: 'register');
+        $this->postJson('/api/v2/client/register', array_replace($payload, ['account' => $replayEmail]))
+            ->assertUnprocessable();
+        $this->assertDatabaseMissing('users', ['email' => $replayEmail]);
     }
 
     public function test_state_carries_bind_intent_and_user_id(): void

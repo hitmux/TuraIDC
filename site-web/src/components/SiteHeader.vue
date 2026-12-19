@@ -7,10 +7,11 @@ import {
   TranslateIcon,
 } from "tdesign-icons-vue-next";
 
-import { LINKS, NAV_LINKS } from "../data/site";
+import { LINKS, NAV_LINKS, docsUrl } from "../data/site";
 import { useSite } from "../i18n/context";
 
 const { messages, locale, locales } = useSite();
+const docsHome = docsUrl(locale.code, "/");
 </script>
 
 <template>
@@ -28,7 +29,7 @@ const { messages, locale, locales } = useSite();
         <span class="hd-edition">AGPL-3.0</span>
       </a>
 
-      <nav class="hd-nav" aria-label="Sections">
+      <nav class="hd-nav" :aria-label="messages.navLabel">
         <a v-for="link in NAV_LINKS" :key="link.key" :href="link.href">
           {{ messages.nav[link.key] }}
         </a>
@@ -63,6 +64,7 @@ const { messages, locale, locales } = useSite();
           <button
             type="button"
             data-theme-set="light"
+            aria-pressed="false"
             :title="messages.theme.light"
             :aria-label="messages.theme.light"
           >
@@ -71,6 +73,7 @@ const { messages, locale, locales } = useSite();
           <button
             type="button"
             data-theme-set="dark"
+            aria-pressed="false"
             :title="messages.theme.dark"
             :aria-label="messages.theme.dark"
           >
@@ -79,6 +82,7 @@ const { messages, locale, locales } = useSite();
           <button
             type="button"
             data-theme-set="auto"
+            aria-pressed="true"
             :title="messages.theme.auto"
             :aria-label="messages.theme.auto"
           >
@@ -86,7 +90,7 @@ const { messages, locale, locales } = useSite();
           </button>
         </div>
 
-        <a class="btn btn-ghost btn-sm hd-docs" :href="LINKS.docs">
+        <a class="btn btn-ghost btn-sm hd-docs" :href="docsHome">
           {{ messages.actions.viewDocs }}
         </a>
         <a
@@ -98,6 +102,33 @@ const { messages, locale, locales } = useSite();
           <LogoGithubIcon size="16px" aria-hidden="true" />
           <span>GitHub</span>
         </a>
+
+        <details class="hd-mobile">
+          <summary :aria-label="messages.mobileNavLabel">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </summary>
+          <nav class="hd-mobile-list" :aria-label="messages.navLabel">
+            <a
+              v-for="link in NAV_LINKS"
+              :key="`m-${link.key}`"
+              :href="link.href"
+            >
+              {{ messages.nav[link.key] }}
+            </a>
+            <a :href="docsHome">{{ messages.actions.viewDocs }}</a>
+          </nav>
+        </details>
       </div>
     </div>
   </header>
@@ -264,11 +295,64 @@ const { messages, locale, locales } = useSite();
   color: var(--brand);
 }
 
+.hd-mobile {
+  position: relative;
+  display: none;
+}
+
+.hd-mobile summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.hd-mobile summary::-webkit-details-marker {
+  display: none;
+}
+
+.hd-mobile-list {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  min-width: 156px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+
+.hd-mobile-list a {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.hd-mobile-list a:hover {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
 @media (max-width: 1080px) {
   .hd-nav,
   .hd-edition,
   .lang-current {
     display: none;
+  }
+
+  .hd-mobile {
+    display: block;
   }
 }
 

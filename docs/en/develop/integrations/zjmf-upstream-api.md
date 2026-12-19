@@ -1,6 +1,6 @@
 ---
 source: develop/integrations/zjmf-upstream-api.md
-sourceHash: 6bc55f79d9a6cc060c4cc402475c72bd22d1aa165509d33ef02d0e33147da46c
+sourceHash: 0065880419ce1d1dab3dbcd25cebff27360ad90775da2c450252eafb972b7a87
 translatedAt: 2026-10-26
 ---
 
@@ -8,7 +8,7 @@ translatedAt: 2026-10-26
 
 TuraIDC implements the ZJMF Finance upstream provider protocol: ZJMF Finance configures TuraIDC as an API-type upstream under "Upstream", and this protocol carries its customers when they purchase, renew, or control products on the TuraIDC side. Routes are defined in `backend/routes/v2-zjmf-upstream.php`; the implementation lives in `backend/app/Http/Controllers/ZjmfUpstream/` and `backend/app/Services/ZjmfUpstream/`.
 
-Before enabling or upgrading the Bridge addon, run its controlled migration during maintenance: `php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php`. The addon does not register system migrations. Credential creation refuses service until the migration is applied and never falls back to plaintext. Inventory existing integrations before allowing administrator approval. Core approval fields and ticket receipts use the normal `php artisan migrate --force` command.
+Before enabling or upgrading the Bridge addon, run standard core migrations (`php artisan migrate --force`, which includes `2026_11_17_000001_protect_agent_api_credentials`). Credential creation refuses service until the migration is applied and never falls back to plaintext. Inventory existing integrations before allowing administrator approval. Core approval fields and ticket receipts are also upgraded by the normal `php artisan migrate --force` command.
 
 The Bridge migration encrypts legacy plaintext keys, stores a verifier, and clears the plaintext field. It locks each row and stops if APP_KEY is missing; restore the correct key before rerunning. It never approves legacy access automatically. Back up the database and its matching APP_KEY before maintenance.
 

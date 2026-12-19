@@ -225,6 +225,11 @@ class V2AdminConfigurationApiTest extends TestCase
             ->assertJsonPath('code', 42200)
             ->assertJsonStructure(['data' => ['errors' => ['per_page']]]);
 
+        // 排除测试库历史无事务测试用例残留在自增主键上的孤儿绑定行，确保卸载契约可独立验证
+        foreach (['supplier_plugin_bindings', 'product_upstream_bindings', 'service_upstream_bindings'] as $bindingTable) {
+            DB::table($bindingTable)->where('plugin_id', $pluginId)->delete();
+        }
+
         $deleteResponse = $this->deleteJson('/api/v2/admin/integration-plugins/'.$pluginId)
             ->assertOk()
             ->assertJsonPath('code', 0)
@@ -738,6 +743,9 @@ class V2AdminConfigurationApiTest extends TestCase
             'capabilities',
             'is_installed',
             'is_enabled',
+            'is_demo',
+            'high_risk',
+            'risk_warning',
             'can_enable',
             'enable_disabled_reason',
             'status',

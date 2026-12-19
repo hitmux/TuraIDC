@@ -179,7 +179,9 @@ final class TicketUpstreamCallbackService
                     'remote_event_id' => $eventId,
                     'delivered_at' => now(),
                 ]);
-                $ticket->update(['status' => TicketService::STATUS_STAFF_REPLY]);
+                if ((int) $ticket->getAttribute('status') !== TicketService::STATUS_CLOSED) {
+                    $ticket->update(['status' => TicketService::STATUS_STAFF_REPLY]);
+                }
                 $replyId = (int) $reply->id;
                 if ($nonceKey !== null) {
                     DB::table('ticket_callback_receipts')->where('nonce_key', $nonceKey)->update(['reply_id' => $replyId]);
@@ -344,11 +346,28 @@ final class TicketUpstreamCallbackService
 
         $secret = trim((string) config('ticket_upstream.callback_secret', ''));
         throw_if($secret === '', new BusinessException('新版上游回调签名未配置', 40100));
-        $signed = $payload;
-        unset($signed['signature']);
-        ksort($signed);
+        $signed = $this->ksortRecursive(array_diff_key($payload, ['signature' => true]));
         $expected = hash_hmac('sha256', (string) json_encode($signed, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $secret);
         throw_unless(hash_equals($expected, $provided), new BusinessException('上游回调签名无效', 40100));
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     * @return array<mixed>
+     */
+    private function ksortRecursive(array $data): array
+    {
+        if (! array_is_list($data)) {
+            ksort($data);
+        }
+
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = $this->ksortRecursive($value);
+            }
+        }
+
+        return $data;
     }
 
     /**
@@ -573,7 +592,7 @@ final class TicketUpstreamCallbackService
      * Return attachment paths referenced by any reply in one bounded query.
      *
      * @param  list<string>  $paths
-     * @return array<string, true>
+     * @return array<string, bool>
      */
     private function referencedUploadPaths(array $paths): array
     {
@@ -592,9 +611,9 @@ final class TicketUpstreamCallbackService
             ->flatMap(static function (TicketReply $reply): array {
                 $attachments = $reply->attachments;
 
-                return is_array($attachments) ? $attachments : [];
+                return $attachments;
             })
-            ->map(static fn (mixed $attachment): string => is_array($attachment) ? (string) ($attachment['path'] ?? '') : '')
+            ->map(static fn (array $attachment): string => (string) ($attachment['path'] ?? ''))
             ->filter(static fn (string $path): bool => $path !== '')
             ->flip()
             ->map(static fn (): bool => true)

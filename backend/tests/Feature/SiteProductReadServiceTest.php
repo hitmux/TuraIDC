@@ -490,7 +490,7 @@ class SiteProductReadServiceTest extends TestCase
             ->method('availableCouponsForCheckout')
             ->with(88, $product, 'monthly', 208.0, 'new')
             ->willReturn([
-                ['id' => 9, 'name' => 'Test Coupon'],
+                ['id' => 9, 'name' => 'Test Coupon', 'final_amount' => '200.00'],
             ]);
 
         $securityService = $this->createMock(CheckoutSecurityService::class);
@@ -534,6 +534,7 @@ class SiteProductReadServiceTest extends TestCase
         $this->assertSame('200.00', $payload['total_amount']);
         $this->assertSame('quote-token-001', $payload['quote_token']);
         $this->assertSame(9, $payload['user_coupon_id']);
+        $this->assertSame([9], array_column($payload['available_coupons'], 'id'));
     }
 
     public function test_site_product_controller_delegates_to_read_and_quote_services(): void

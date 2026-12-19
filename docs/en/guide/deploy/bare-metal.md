@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 3eca75741b9ab358b580aa87dc45bd79cf81886405d53f93a519bc76e8287103
+sourceHash: 1cc88fffc6e1804fa5a31dc8d8b100a2652825d96c1e09260519a0c6c9757d91
 translatedAt: 2026-11-28
 ---
 
@@ -328,7 +328,7 @@ server {
 
 > [!WARNING] Note
 > Plain HTTP internal forwarding has no forced-HTTPS 301 interception; if HTTPS is enabled later, follow section 3.1 of the BaoTa guide.
-> In production, apply the repository security templates `deploy/nginx/backend-api.conf.example` (defaulting to `/run/php/php8.4-fpm.sock`, setting `X-Content-Type-Options: nosniff`, and blocking PHP execution under `/media/` and `/uploads/`) and `deploy/nginx/frontend-csp.conf`, then run `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <api-site.conf>` to verify production settings and the active PHP-FPM socket.
+> In production, apply the repository security templates `deploy/nginx/backend-api.conf.example` (defaulting to `/run/php/php8.4-fpm.sock`, setting `X-Content-Type-Options: nosniff`, and blocking PHP execution under `/media/` and `/uploads/`) and `deploy/nginx/frontend-csp-{www,console,admin}.conf`, then run `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <api-site.conf>` to verify production settings and the active PHP-FPM socket.
 
 ## 7. Scheduling and Daemons
 

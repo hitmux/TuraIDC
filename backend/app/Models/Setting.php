@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Exceptions\BusinessException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
@@ -45,22 +46,22 @@ class Setting extends Model
 
     public static function getValue(string $group, string $key, $default = null)
     {
-        $values = static::getGroupRawValues($group);
+        $values = self::getGroupRawValues($group);
 
         if (! array_key_exists($key, $values)) {
-            return static::normalizeDisplayValue($key, $default);
+            return self::normalizeDisplayValue($key, $default);
         }
 
-        return static::normalizeDisplayValue(
+        return self::normalizeDisplayValue(
             $key,
-            static::decodeValue($key, $values[$key])
+            self::decodeValue($key, $values[$key])
         );
     }
 
     public static function setValue(string $group, string $key, $value): void
     {
-        static::writeValue($group, $key, $value);
-        static::forgetGroupCache($group);
+        self::writeValue($group, $key, $value);
+        self::forgetGroupCache($group);
     }
 
     /**
@@ -78,16 +79,16 @@ class Setting extends Model
 
         DB::transaction(function () use ($group, $values) {
             foreach ($values as $key => $value) {
-                static::writeValue($group, (string) $key, $value);
+                self::writeValue($group, (string) $key, $value);
             }
         });
 
-        static::forgetGroupCache($group);
+        self::forgetGroupCache($group);
     }
 
     public static function forgetCachedGroup(string $group): void
     {
-        static::forgetGroupCache($group);
+        self::forgetGroupCache($group);
     }
 
     /**
@@ -116,7 +117,7 @@ class Setting extends Model
 
     private static function writeValue(string $group, string $key, mixed $value): void
     {
-        $encoded = static::encodeValue($key, static::normalizeDisplayValue($key, $value));
+        $encoded = self::encodeValue($key, self::normalizeDisplayValue($key, $value));
 
         DB::table(self::TABLE_NAME)->updateOrInsert(
             ['group_key' => $group, 'item_key' => $key],
@@ -190,32 +191,57 @@ class Setting extends Model
     /**
      * @return array<string, mixed>
      */
-    private static function getGroupRawValues(string $group): array
+    private static function getGroupRawValues(string $group, bool $required = false): array
     {
-        if (! static::settingsTableExists()) {
+        if (! $required && ! self::settingsTableExists()) {
             return [];
         }
 
-        $cacheKey = static::groupCacheKey($group);
+        $cacheKey = self::groupCacheKey($group);
+        try {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                return $cached;
+            }
+        } catch (\Throwable) {
+            // 缓存读取失败时继续查数据库。
+        }
 
         try {
-            $values = Cache::remember($cacheKey, now()->addSeconds(self::CACHE_TTL_SECONDS), function () use ($group) {
-                return DB::table(self::TABLE_NAME)
-                    ->where('group_key', $group)
-                    ->orderBy('id')
-                    ->get(['item_key', 'item_value'])
-                    ->mapWithKeys(fn ($item) => [
-                        (string) ($item->item_key ?? '') => $item->item_value,
-                    ])
-                    ->all();
-            });
+            $values = DB::table(self::TABLE_NAME)
+                ->where('group_key', $group)
+                ->orderBy('id')
+                ->get(['item_key', 'item_value'])
+                ->mapWithKeys(fn ($item) => [(string) ($item->item_key ?? '') => $item->item_value])
+                ->all();
         } catch (QueryException $exception) {
-            static::markSettingsTableMissing($exception, $group);
+            self::reportSettingsReadFailure($exception, $group);
+            if ($required) {
+                throw new BusinessException('邮箱准入设置暂不可用，请稍后重试', 50300, 503);
+            }
 
             return [];
         }
 
-        return is_array($values) ? $values : [];
+        try {
+            Cache::put($cacheKey, $values, now()->addSeconds(self::CACHE_TTL_SECONDS));
+        } catch (\Throwable) {
+            // 数据库返回的值也可以用于本次请求。
+        }
+
+        return $values;
+    }
+
+    /** @param array<string, mixed> $defaults */
+    public static function getRequiredGroupValues(string $group, array $defaults): array
+    {
+        $raw = self::getGroupRawValues($group, required: true);
+        $values = [];
+        foreach ($defaults as $key => $default) {
+            $values[$key] = array_key_exists($key, $raw) ? self::decodeValue($key, $raw[$key]) : $default;
+        }
+
+        return $values;
     }
 
     private static function settingsTableExists(): bool
@@ -227,7 +253,11 @@ class Setting extends Model
         }
 
         try {
-            return self::$tableExistsCache[$connectionName] = Schema::connection($connectionName)->hasTable(self::TABLE_NAME);
+            if (Schema::connection($connectionName)->hasTable(self::TABLE_NAME)) {
+                return self::$tableExistsCache[$connectionName] = true;
+            }
+
+            return false;
         } catch (\Throwable $exception) {
             Log::warning('[settings] 检查 settings 表失败，回退到默认配置', [
                 'connection' => $connectionName,
@@ -235,16 +265,16 @@ class Setting extends Model
                 'exception' => $exception::class,
             ]);
 
-            return self::$tableExistsCache[$connectionName] = false;
+            return false;
         }
     }
 
-    private static function markSettingsTableMissing(QueryException $exception, string $group): void
+    private static function reportSettingsReadFailure(QueryException $exception, string $group): void
     {
         $connectionName = (new static)->getConnectionName() ?: config('database.default', 'default');
-        self::$tableExistsCache[$connectionName] = false;
+        unset(self::$tableExistsCache[$connectionName]);
 
-        Log::warning('[settings] 读取 settings 表失败，回退到默认配置', [
+        Log::warning('[settings] 读取 settings 表失败', [
             'group' => $group,
             'connection' => $connectionName,
             'message' => $exception->getMessage(),
@@ -254,7 +284,7 @@ class Setting extends Model
 
     private static function forgetGroupCache(string $group): void
     {
-        Cache::forget(static::groupCacheKey($group));
+        Cache::forget(self::groupCacheKey($group));
 
         if ($group === 'basic') {
             Cache::forget(self::SITE_NAME_CACHE_KEY);

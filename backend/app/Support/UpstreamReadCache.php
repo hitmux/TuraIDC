@@ -42,9 +42,8 @@ final class UpstreamReadCache
      */
     public static function singleFlight(string $key, Closure $callback): mixed
     {
-        $lock = Cache::lock('upstream-read:'.sha1($key), self::LOCK_WAIT_SECONDS + 30);
-
         try {
+            $lock = Cache::lock('upstream-read:'.sha1($key), self::LOCK_WAIT_SECONDS + 30);
             $lock->block(self::LOCK_WAIT_SECONDS);
         } catch (LockTimeoutException) {
             // 没抢到锁：自己算，保持原有可用性
@@ -74,28 +73,21 @@ final class UpstreamReadCache
      */
     public static function remember(string $key, int $ttlSeconds, Closure $fetch): mixed
     {
-        $cached = Cache::get($key);
+        try {
+            $cached = Cache::get($key);
 
-        if ($cached !== null) {
-            return $cached;
+            if ($cached !== null) {
+                return $cached;
+            }
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return $fetch();
         }
 
-        $lock = Cache::lock('upstream-read:'.sha1($key), max($ttlSeconds, 5) + 10);
-
         try {
-            return $lock->block(self::LOCK_WAIT_SECONDS, function () use ($key, $ttlSeconds, $fetch) {
-                // 二次检查：等锁期间可能已被别的请求回填
-                $again = Cache::get($key);
-
-                if ($again !== null) {
-                    return $again;
-                }
-
-                $value = $fetch();
-                Cache::put($key, $value, now()->addSeconds($ttlSeconds));
-
-                return $value;
-            });
+            $lock = Cache::lock('upstream-read:'.sha1($key), max($ttlSeconds, 5) + 10);
+            $lock->block(self::LOCK_WAIT_SECONDS);
         } catch (LockTimeoutException) {
             // 没抢到锁：自己打上游，保持原有可用性
             return $fetch();
@@ -104,6 +96,29 @@ final class UpstreamReadCache
             report($exception);
 
             return $fetch();
+        }
+
+        try {
+            // 二次检查：等锁期间可能已被别的请求回填；读缓存失败时降级直查上游。
+            try {
+                $again = Cache::get($key);
+
+                if ($again !== null) {
+                    return $again;
+                }
+            } catch (Throwable $exception) {
+                report($exception);
+            }
+
+            $value = $fetch();
+
+            try {
+                Cache::put($key, $value, now()->addSeconds($ttlSeconds));
+            } catch (Throwable $exception) {
+                report($exception);
+            }
+
+            return $value;
         } finally {
             try {
                 $lock->release();

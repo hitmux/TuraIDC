@@ -29,6 +29,19 @@ if (!host) {
 }
 
 const SAFE_RETRY_METHODS = new Set(['get', 'head', 'options']);
+const ADMIN_LOGIN_PATH = '/admin/login';
+let redirectingToLogin = false;
+
+function redirectLogin() {
+  const { path, fullPath } = router.currentRoute.value;
+  if (redirectingToLogin || path === ADMIN_LOGIN_PATH) return;
+
+  redirectingToLogin = true;
+  removeAdminSession();
+  void router.replace({ path: ADMIN_LOGIN_PATH, query: { redirect: fullPath } }).finally(() => {
+    redirectingToLogin = false;
+  });
+}
 
 function normalizeRequestMethod(config: Recordable | undefined): string {
   return String(config?.method || 'get').toLowerCase();
@@ -86,8 +99,7 @@ const transform: AxiosTransform = {
     const message = toUserMessage(data.message, t('common.requestFailedWithCode', { code }));
     // 登录接口自身的失败（用户名或密码错误）不需要清 token 或跳转，避免重复导航
     if (code === 40100 && !/\/(?:auth\/)?login$/.test(String(res.config?.url ?? ''))) {
-      removeAdminSession();
-      router.push('/admin/login');
+      redirectLogin();
     }
     const apiError = new Error(message) as Error & {
       code?: unknown;
@@ -158,16 +170,28 @@ const transform: AxiosTransform = {
   },
 
   // 请求拦截器处理
-  requestInterceptors: async (config) => {
+  requestInterceptors: async (config, _options, instance) => {
     // 请求之前处理config
     const headers = { ...((config as Recordable).headers || {}) };
-    Object.assign(headers, await adminSessionHeaders(String(config.method || 'GET')));
+    const method = String(config.method || 'GET');
+    Object.assign(headers, await adminSessionHeaders(method));
 
     if (!SAFE_RETRY_METHODS.has(normalizeRequestMethod(config as Recordable))) {
       headers['X-Request-Id'] = String(headers['X-Request-Id'] || createRequestId());
     }
 
     (config as Recordable).headers = headers;
+
+    // 在 adminSessionHeaders 完成会话恢复后再挂载去重，避免多请求拦截器 LIFO 执行顺序在首屏就绪前因 sessionScope 为空跳过去重
+    const sharedConfig = config as Recordable;
+    const safeRequest = isSafeRequest(method.toLowerCase());
+    const sessionScope = getAdminSessionIdentity() || 'anon';
+    if (safeRequest && sharedConfig.dedupeSafeRequest !== false && !sharedConfig.signal && !sharedConfig.cancelToken) {
+      sharedConfig.__safeRequest = true;
+      sharedConfig.__safeRequestScope = sessionScope;
+      sharedConfig.__safeRequestKey = buildSafeRequestKey(sharedConfig);
+      attachSafeRequestDedupe(sharedConfig, sharedConfig.adapter || instance?.defaults.adapter);
+    }
 
     return config;
   },
@@ -182,8 +206,7 @@ const transform: AxiosTransform = {
   responseInterceptorsCatch: (error: any, instance: AxiosInstance) => {
     const { config } = error;
     if (error.response?.status === 401 && !/\/(?:auth\/)?login$/.test(String(config?.url || ''))) {
-      removeAdminSession();
-      router.push('/admin/login');
+      redirectLogin();
     }
     const responseMessage = error?.response?.data?.message;
     if (responseMessage) {
@@ -261,27 +284,6 @@ function createAxios(opt?: Partial<CreateAxiosOptions>) {
       opt || {},
     ),
   );
-
-  const axiosInstance = vAxios.getAxios();
-  axiosInstance.interceptors.request.use((config) => {
-    const sharedConfig = config as Recordable;
-    const method = String(sharedConfig.method || 'get').toLowerCase();
-    const safeRequest = isSafeRequest(method);
-    const sessionScope = getAdminSessionIdentity();
-    if (
-      safeRequest &&
-      sharedConfig.dedupeSafeRequest !== false &&
-      !sharedConfig.signal &&
-      !sharedConfig.cancelToken &&
-      sessionScope
-    ) {
-      sharedConfig.__safeRequest = true;
-      sharedConfig.__safeRequestScope = sessionScope;
-      sharedConfig.__safeRequestKey = buildSafeRequestKey(sharedConfig);
-      attachSafeRequestDedupe(sharedConfig, axiosInstance.defaults.adapter);
-    }
-    return config;
-  });
 
   return vAxios;
 }

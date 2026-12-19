@@ -307,6 +307,7 @@ export interface ServiceVncCredentials {
 
 export interface ServiceVncPayload {
   url?: string;
+  launch_mode?: 'external' | string;
   vnc_credentials?: ServiceVncCredentials | null;
   [key: string]: unknown;
 }

@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/backend.md
-sourceHash: 8f5b9f6107c37132433e79a5e2845d79f04fef76d0b8ed6a95eea5e022c33ad7
+sourceHash: c72f52e4e161b7ec14f7f8a41e29c50be5293943502c06b94555aa59703166cb
 generated: zh-hk
 ---
 

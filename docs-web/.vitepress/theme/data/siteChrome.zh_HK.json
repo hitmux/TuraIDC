@@ -14,8 +14,8 @@
       "href": "/zh-hk/develop/"
     },
     {
-      "text": "API 參考",
-      "href": "/zh-hk/develop/api/backend-api-catalog"
+      "text": "API 參考（中文）",
+      "href": "/develop/api/backend-api-catalog"
     },
     {
       "text": "GitHub",
@@ -155,8 +155,8 @@
               "/zh-hk/develop/frontend"
             ],
             [
-              "數據庫快照",
-              "/zh-hk/develop/database"
+              "數據庫快照（中文）",
+              "/develop/database"
             ]
           ]
         },
@@ -173,8 +173,8 @@
               "/zh-hk/develop/api/catalog-navigation"
             ],
             [
-              "後端 API 清單",
-              "/zh-hk/develop/api/backend-api-catalog"
+              "後端 API 清單（中文）",
+              "/develop/api/backend-api-catalog"
             ],
             [
               "插件開發",
@@ -231,7 +231,12 @@
   ],
   "footer": {
     "copyright": "© TuraIDC Contributors",
+    "license": "AGPL-3.0-or-later / 商業雙許可",
     "repo": "GitHub 倉庫"
+  },
+  "themeToggle": {
+    "toLight": "切換到淺色模式",
+    "toDark": "切換到深色模式"
   },
   "deploySelector": [
     {

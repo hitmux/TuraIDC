@@ -7,6 +7,7 @@ namespace App\Services\Admin\Rbac;
 use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
+use App\Services\Auth\LoginRiskControlService;
 use App\Services\System\OperationLogService;
 use App\Services\User\AdminRoleBridgeService;
 use App\Support\AdminPermissions;
@@ -25,6 +26,7 @@ class AdminStaffService
         private readonly AdminRoleBridgeService $adminRoleBridgeService,
         private readonly OperationLogService $operationLogService,
         private readonly BuiltinAdminRoleService $builtinAdminRoleService,
+        private readonly ?LoginRiskControlService $loginRiskControlService = null,
     ) {}
 
     /**
@@ -132,30 +134,30 @@ class AdminStaffService
 
         $this->ensureAssignableRole($targetRoleId, $operator);
 
-        $targetStatus = (int) ($data['status'] ?? $staff->status);
-        if ((int) $staff->id === (int) $operator->id && $targetStatus !== 1) {
-            throw new BusinessException('不能停用当前登录管理员');
-        }
+        $updated = DB::transaction(function () use ($staff, $data, $targetRoleId, $operator): AdminUser {
+            $admins = AdminUser::query()->orderBy('id')->lockForUpdate()->get();
+            $lockedStaff = $admins->findOrFail($staff->id);
+            $lockedOperator = $admins->findOrFail($operator->id);
+            throw_if((int) $lockedOperator->status !== 1, new BusinessException('操作管理员已停用', 40300, 403));
+            $this->ensureManageableStaff($lockedStaff, $lockedOperator, '无权修改权限高于或超出自身范围的员工');
+            $this->ensureAssignableRole($targetRoleId, $lockedOperator);
+            if (! in_array(AdminPermissions::ALL, $lockedOperator->resolvedPermissions(), true)) {
+                throw_if(array_key_exists('username', $data) || array_key_exists('email', $data),
+                    new BusinessException('只有超级管理员可以修改员工账号和邮箱', 40300, 403));
+                throw_if((int) $lockedStaff->id === (int) $lockedOperator->id && $targetRoleId !== (int) $lockedStaff->role_id,
+                    new BusinessException('不能修改当前登录管理员自己的角色', 40300, 403));
+            }
+            $originalStatus = (int) $lockedStaff->status;
+            $originalRoleId = (int) ($lockedStaff->role_id ?? 0);
+            $targetStatus = (int) ($data['status'] ?? $originalStatus);
+            throw_if((int) $lockedStaff->id === (int) $lockedOperator->id && $targetStatus !== 1,
+                new BusinessException('不能停用当前登录管理员'));
 
-        if ((int) $staff->status === 1 && $targetStatus !== 1 && $this->isLastSuperAdmin($staff)) {
-            throw new BusinessException('不能停用最后一个超级管理员');
-        }
-
-        if (
-            (int) $staff->status === 1
-            && $targetStatus === 1
-            && (int) ($staff->role_id ?? 0) !== (int) $data['role_id']
-            && $this->isLastSuperAdmin($staff)
-            && ! $this->roleHasAllPermission((int) $data['role_id'])
-        ) {
-            throw new BusinessException('不能移除最后一个超级管理员的超级权限');
-        }
-
-        $originalRoleId = (int) ($staff->role_id ?? 0);
-        $originalStatus = (int) $staff->status;
-
-        $updated = DB::transaction(function () use ($staff, $data, $targetStatus, $targetRoleId, $originalRoleId, $originalStatus): AdminUser {
-            $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
+            if ($originalStatus === 1 && $this->isLastSuperAdmin($lockedStaff, $admins)) {
+                throw_if($targetStatus !== 1, new BusinessException('不能停用最后一个超级管理员'));
+                throw_if($originalRoleId !== $targetRoleId && ! $this->roleHasAllPermission($targetRoleId),
+                    new BusinessException('不能移除最后一个超级管理员的超级权限'));
+            }
 
             $updates = [
                 'nickname' => $this->nullableString($data['nickname'] ?? null),
@@ -196,18 +198,17 @@ class AdminStaffService
     {
         $this->ensureManageableStaff($staff, $operator, '无权变更权限高于或超出自身范围的员工状态');
 
-        $targetStatus = (int) $staff->status === 1 ? 0 : 1;
-
-        if ((int) $staff->id === (int) $operator->id && $targetStatus !== 1) {
-            throw new BusinessException('不能停用当前登录管理员');
-        }
-
-        if ((int) $staff->status === 1 && $targetStatus !== 1 && $this->isLastSuperAdmin($staff)) {
-            throw new BusinessException('不能停用最后一个超级管理员');
-        }
-
-        $staff = DB::transaction(function () use ($staff, $targetStatus): AdminUser {
-            $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
+        $staff = DB::transaction(function () use ($staff, $operator): AdminUser {
+            $admins = AdminUser::query()->orderBy('id')->lockForUpdate()->get();
+            $lockedStaff = $admins->findOrFail($staff->id);
+            $lockedOperator = $admins->findOrFail($operator->id);
+            throw_if((int) $lockedOperator->status !== 1, new BusinessException('操作管理员已停用', 40300, 403));
+            $this->ensureManageableStaff($lockedStaff, $lockedOperator, '无权变更权限高于或超出自身范围的员工状态');
+            $targetStatus = (int) $lockedStaff->status === 1 ? 0 : 1;
+            if ($targetStatus !== 1) {
+                throw_if((int) $lockedStaff->id === (int) $lockedOperator->id, new BusinessException('不能停用当前登录管理员'));
+                throw_if($this->isLastSuperAdmin($lockedStaff, $admins), new BusinessException('不能停用最后一个超级管理员'));
+            }
             $lockedStaff->update(['status' => $targetStatus]);
             $lockedStaff->tokens()->delete();
 
@@ -216,7 +217,7 @@ class AdminStaffService
 
         $this->writeLog($operator, 'admin.staff.status', $staff, [
             'username' => (string) $staff->username,
-            'status' => $targetStatus,
+            'status' => (int) $staff->status,
         ], $ipAddress);
 
         return $staff;
@@ -239,22 +240,54 @@ class AdminStaffService
 
     public function updateOwnPassword(AdminUser $staff, string $currentPassword, string $password, ?string $ipAddress = null): void
     {
+        $riskControl = $this->loginRiskControlService ?? app(LoginRiskControlService::class);
+        $username = trim((string) $staff->username);
+        $ip = trim((string) ($ipAddress ?? ''));
+
+        if ($riskControl->isLoginLocked(
+            $username,
+            $ip,
+            false,
+            LoginRiskControlService::SCOPE_ADMIN,
+            captchaActive: false
+        )) {
+            throw new BusinessException('尝试次数过多，请稍后再试', 42900, 429);
+        }
+
         $currentTokenId = $staff->currentAccessToken()?->id;
 
-        DB::transaction(function () use ($staff, $currentPassword, $password, $currentTokenId): void {
-            $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
+        try {
+            DB::transaction(function () use ($staff, $currentPassword, $password, $currentTokenId): void {
+                $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
 
-            $storedPassword = (string) ($lockedStaff->password ?? '');
-            if (! $this->isBcryptHash($storedPassword) || ! Hash::check($currentPassword, $storedPassword)) {
-                throw new BusinessException('当前密码不正确');
+                $storedPassword = (string) ($lockedStaff->password ?? '');
+                if (! $this->isBcryptHash($storedPassword) || ! Hash::check($currentPassword, $storedPassword)) {
+                    throw new BusinessException('当前密码不正确');
+                }
+
+                $lockedStaff->update(['password' => $password]);
+
+                $lockedStaff->tokens()
+                    ->when($currentTokenId !== null, fn ($query) => $query->where('id', '!=', $currentTokenId))
+                    ->delete();
+            });
+        } catch (BusinessException $exception) {
+            if ($exception->getMessage() === '当前密码不正确') {
+                $riskControl->recordFailedAttempt(
+                    $username,
+                    $ip,
+                    LoginRiskControlService::SCOPE_ADMIN
+                );
             }
 
-            $lockedStaff->update(['password' => $password]);
+            throw $exception;
+        }
 
-            $lockedStaff->tokens()
-                ->when($currentTokenId !== null, fn ($query) => $query->where('id', '!=', $currentTokenId))
-                ->delete();
-        });
+        $riskControl->clearSuccessfulLogin(
+            $username,
+            $ip,
+            LoginRiskControlService::SCOPE_ADMIN
+        );
 
         $this->writeLog($staff, 'admin.auth.password_update', $staff, [
             'username' => (string) $staff->username,
@@ -269,40 +302,36 @@ class AdminStaffService
             throw new BusinessException('不能删除当前登录管理员');
         }
 
-        if ((int) $staff->status === 1) {
-            throw new BusinessException('只能删除已停用的员工');
-        }
+        [$deleted, $detail] = DB::transaction(function () use ($staff, $operator): array {
+            $admins = AdminUser::query()->orderBy('id')->lockForUpdate()->get();
+            $lockedStaff = $admins->findOrFail($staff->id);
+            $lockedOperator = $admins->findOrFail($operator->id);
+            throw_if((int) $lockedOperator->status !== 1, new BusinessException('操作管理员已停用', 40300, 403));
+            $this->ensureSuperAdmin($lockedOperator, '只有超级管理员可以删除员工');
+            throw_if((int) $lockedStaff->status === 1, new BusinessException('只能删除已停用的员工'));
+            throw_if($this->isLastSuperAdmin($lockedStaff, $admins), new BusinessException('不能删除最后一个超级管理员'));
 
-        if ($this->isLastSuperAdmin($staff)) {
-            throw new BusinessException('不能删除最后一个超级管理员');
-        }
+            $detail = [
+                'username' => (string) $lockedStaff->username,
+                'role_id' => (int) ($lockedStaff->role_id ?? 0),
+            ];
+            $lockedStaff->tokens()->delete();
+            $lockedStaff->roles()->detach();
+            $lockedStaff->delete();
 
-        $detail = [
-            'username' => (string) $staff->username,
-            'role_id' => (int) ($staff->role_id ?? 0),
-        ];
-
-        DB::transaction(function () use ($staff): void {
-            $staff->tokens()->delete();
-            $staff->roles()->detach();
-            $staff->delete();
+            return [$lockedStaff, $detail];
         });
 
-        $this->writeLog($operator, 'admin.staff.delete', $staff, $detail, $ipAddress);
+        $this->writeLog($operator, 'admin.staff.delete', $deleted, $detail, $ipAddress);
     }
 
-    private function isLastSuperAdmin(AdminUser $staff): bool
+    /** @param Collection<int, AdminUser> $admins */
+    private function isLastSuperAdmin(AdminUser $staff, Collection $admins): bool
     {
-        if (! in_array(AdminPermissions::ALL, $staff->resolvedPermissions(), true)) {
-            return false;
-        }
-
-        return AdminUser::query()
-            ->active()
-            ->where('id', '!=', (int) $staff->id)
-            ->get()
-            ->filter(fn (AdminUser $admin) => in_array(AdminPermissions::ALL, $admin->resolvedPermissions(), true))
-            ->isEmpty();
+        return in_array(AdminPermissions::ALL, $staff->resolvedPermissions(), true)
+            && ! $admins->contains(fn (AdminUser $admin): bool => (int) $admin->id !== (int) $staff->id
+                && (int) $admin->status === 1
+                && in_array(AdminPermissions::ALL, $admin->resolvedPermissions(), true));
     }
 
     private function nullableString(mixed $value): ?string

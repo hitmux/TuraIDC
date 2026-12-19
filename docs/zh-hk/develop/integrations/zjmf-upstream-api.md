@@ -1,6 +1,6 @@
 ---
 source: develop/integrations/zjmf-upstream-api.md
-sourceHash: 6bc55f79d9a6cc060c4cc402475c72bd22d1aa165509d33ef02d0e33147da46c
+sourceHash: 0065880419ce1d1dab3dbcd25cebff27360ad90775da2c450252eafb972b7a87
 generated: zh-hk
 ---
 
@@ -9,7 +9,7 @@ generated: zh-hk
 
 TuraIDC 實現了魔方財務的上游服務商協議：魔方財務在「上游」裡把 TuraIDC 配置為 API 類型上游，其客戶購買/續費/控制 TuraIDC 側產品時由本協議承載。路由定義見 `backend/routes/v2-zjmf-upstream.php`，實現位於 `backend/app/Http/Controllers/ZjmfUpstream/` 與 `backend/app/Services/ZjmfUpstream/`。
 
-啟用或升級 Bridge 附加插件時，在部署維護窗口執行該插件的受控遷移：`php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php`。插件不自行註冊系統遷移，生產需顯式執行；未升級時憑據生成拒絕服務，不回退明文。遷移會把舊 Bridge 明文 key 轉為密文和 verifier 並清空明文字段；按行加鎖，缺少 APP_KEY 時中斷，恢復正確密鑰後可重跑，不自動批准舊授權。維護前備份數據庫與對應 APP_KEY；遷移完成並盤點舊授權後，再開放管理員審批。核心用戶審批字段與工單回執由普通 `php artisan migrate --force` 升級。
+啟用或升級 Bridge 附加插件前，需先執行標準核心遷移（`php artisan migrate --force`，其中 `2026_11_17_000001_protect_agent_api_credentials` 已歸入核心遷移）；未升級時憑據生成拒絕服務，不回退明文。遷移會把舊 Bridge 明文 key 轉為密文和 verifier 並清空明文字段；按行加鎖，缺少 APP_KEY 時中斷，恢復正確密鑰後可重跑，不自動批准舊授權。維護前備份數據庫與對應 APP_KEY；遷移完成並盤點舊授權後，再開放管理員審批。核心用戶審批字段與工單回執同樣由 `php artisan migrate --force` 升級。
 
 ## 下游側配置（魔方財務管理端）
 

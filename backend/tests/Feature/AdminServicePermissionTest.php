@@ -127,6 +127,20 @@ class AdminServicePermissionTest extends TestCase
         $this->assertNotContains('api/v2/admin/services/custom-hostnames/batch', $covered);
     }
 
+    public function test_product_reader_backfill_only_adds_service_view_and_is_idempotent(): void
+    {
+        $suffix = bin2hex(random_bytes(6));
+        $reader = $this->insertRole('product-reader-'.$suffix, [AdminPermissions::PRODUCT_LIST]);
+        $otherRole = $this->insertRole('service-unrelated-'.$suffix, [AdminPermissions::USER_LIST]);
+        $migration = require database_path('migrations/2026_12_19_000002_backfill_service_view_to_product_reader_roles.php');
+
+        $migration->up();
+        $migration->up();
+
+        $this->assertSame([AdminPermissions::PRODUCT_LIST, AdminPermissions::SERVICE_VIEW], $this->rolePermissions($reader));
+        $this->assertSame([AdminPermissions::USER_LIST], $this->rolePermissions($otherRole));
+    }
+
     /**
      * @param  list<string>  $permissions
      */

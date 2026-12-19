@@ -1,6 +1,6 @@
 ---
 source: guide/licensing.md
-sourceHash: 8b604a62aed5d13a249d122964599deb6e34a92e8204ce318322fd63326437be
+sourceHash: 33c6454320daa98d24157c71382d9510495645668e5ccc69d797f0c77b496011
 translatedAt: 2026-10-26
 ---
 

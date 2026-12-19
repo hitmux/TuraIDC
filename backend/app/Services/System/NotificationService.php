@@ -11,6 +11,7 @@ use App\Services\Mail\MailDeliveryException;
 use App\Services\Mail\MailDriverManager;
 use App\Services\Mail\MailRecipient;
 use App\Support\PublicUrl;
+use App\Support\SecretLogData;
 use App\Support\SiteConfigPayload;
 use App\Support\UploadUrl;
 use Illuminate\Support\Facades\Log;
@@ -122,16 +123,18 @@ class NotificationService
      * `$deliveryKey` 由队列任务传入（任务 uuid，重试期间不变）：只有同一 uuid 的重试会复用同一行日志，
      * 不会给 message_logs 每次尝试留一行。同步调用方不传，行为与旧版一致（一次调用一条日志）。
      */
-    public function sendEmail(string $to, string $subject, string $content, ?string $templateCode = null, ?string $deliveryKey = null): void
+    public function sendEmail(string $to, string $subject, string $content, ?string $templateCode = null, ?string $deliveryKey = null, ?string $verificationCode = null): void
     {
         if ($this->shouldSkipDisabledTemplate('email', $templateCode)) {
             return;
         }
 
+        $logSubject = $verificationCode === null ? $subject : MessageLog::redactVerificationText($subject, $verificationCode);
+        $logContent = $verificationCode === null ? $content : MessageLog::redactVerificationText($content, $verificationCode);
         $recipient = MailRecipient::normalize($to);
 
         if ($recipient === null) {
-            $logContext = $this->createEmailLog($to, $subject, $content, $templateCode, $deliveryKey);
+            $logContext = $this->createEmailLog($to, $logSubject, $logContent, $templateCode, $deliveryKey);
             $this->updateEmailLog($logContext, [
                 'status' => 'failed',
                 'error_msg' => MailDeliveryClassifier::REASON_INVALID_RECIPIENT,
@@ -146,7 +149,7 @@ class NotificationService
             return;
         }
 
-        $logContext = $this->createEmailLog($recipient, $subject, $content, $templateCode, $deliveryKey);
+        $logContext = $this->createEmailLog($recipient, $logSubject, $logContent, $templateCode, $deliveryKey);
 
         try {
             if (! $this->isEmailEnabled()) {
@@ -168,7 +171,9 @@ class NotificationService
         } catch (\Throwable $exception) {
             $this->updateEmailLog($logContext, [
                 'status' => 'failed',
-                'error_msg' => $this->describeDeliveryFailure($exception),
+                'error_msg' => MessageLog::isVerificationTemplate($templateCode)
+                    ? MessageLog::redactVerificationText($this->describeDeliveryFailure($exception), $verificationCode ?? '')
+                    : $this->describeDeliveryFailure($exception),
             ]);
 
             throw $exception;
@@ -205,7 +210,8 @@ class NotificationService
             $this->renderTemplateContent($contentTemplate, $renderParams)
         );
 
-        $this->sendEmail($to, $subject, $content, $templateCode, $deliveryKey);
+        $this->sendEmail($to, $subject, $content, $templateCode, $deliveryKey,
+            $templateCode === self::TEMPLATE_EMAIL_CODE ? (string) ($params['code'] ?? '') : null);
     }
 
     /**
@@ -449,7 +455,6 @@ class NotificationService
     /**
      * @return array{id: int|null}
      */
-    // 邮件日志明文保存完整正文，供管理端真实审计；管理员端不做脱敏（项目红线）
     private function createEmailLog(string $to, string $subject, string $content, ?string $templateCode, ?string $deliveryKey = null): array
     {
         $deliveryKey = trim((string) $deliveryKey);
@@ -526,6 +531,13 @@ class NotificationService
         return substr($channel.':'.$template.':'.str_replace('-', '', (string) Str::uuid()), 0, 64);
     }
 
+    public function hasAcknowledgedEmailDelivery(string $deliveryKey, string $templateCode): bool
+    {
+        return MessageLog::query()->where('channel', 'email')
+            ->where('trace_id', $this->deliveryTraceId($deliveryKey, $templateCode))
+            ->where('status', 'success')->whereNotNull('sent_at')->exists();
+    }
+
     /**
      * 由队列任务的 uuid 派生的稳定 trace_id：同一次投递的多次重试命中同一行日志。
      */
@@ -546,6 +558,10 @@ class NotificationService
 
         if ($id <= 0) {
             return;
+        }
+
+        if (is_string($attributes['error_msg'] ?? null)) {
+            $attributes['error_msg'] = SecretLogData::text($attributes['error_msg']);
         }
 
         try {

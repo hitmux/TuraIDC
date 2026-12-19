@@ -33,16 +33,16 @@ created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)
 ```text
 backend/storage/app/private/log-archives/
 └── operation_logs/
-    └── operation_logs_20260721.log
+    └── operation_logs_20260721_020000_1a2b3c4d.log
 ```
 
 归档数据文件格式为：
 
 ```text
-backend/storage/app/private/log-archives/{表名}/{表名}_YYYYMMDD.log
+backend/storage/app/private/log-archives/{表名}/{表名}_YYYYMMDD_HHMMSS_{batch8}.log
 ```
 
-文件内容是带表头的 CSV。同一张表同一天重跑时，pt-archiver 追加到原文件且不重复写表头。执行报告和机器可读运行日志固定存放在 `backend/storage/logs/log-archive/`，不与归档数据混放。
+文件内容是带表头的 CSV。每次执行以当前时间戳和 `batch_id` 前 8 位生成独立归档文件，重试或同一天多次执行不会覆盖已有归档。执行报告和机器可读运行日志固定存放在 `backend/storage/logs/log-archive/`，不与归档数据混放。
 
 超过 180 天的归档数据 `*.log` 会在正式归档结束后自动删除。dry-run 不创建归档数据文件，也不执行历史文件清理。
 
@@ -70,7 +70,7 @@ sudo chown root:root /etc/turaidc/pt-archiver.cnf
 sudo chmod 600 /etc/turaidc/pt-archiver.cnf
 ```
 
-归档账号只授予目标库上述 8 张表的 `SELECT`、`DELETE` 权限。不要把密码写入 Crontab、命令参数、项目代码或执行日志。
+归档账号只授予目标库上述 7 张表的 `SELECT`、`DELETE` 权限。不要把密码写入 Crontab、命令参数、项目代码或执行日志。
 
 归档目录不通过 `.env` 或管理员后台配置：归档数据固定写入 `storage_path('app/private/log-archives')`，报告固定写入 `storage_path('logs/log-archive')`。不支持 NAS 挂载路径或外部目录。
 
@@ -192,11 +192,11 @@ expire_logs_days=30
 
 线上出现过一个实例的 `backend/storage/logs/laravel.log` 长到 **1.2GB 单文件**，原因有三层，缺一层都不会这样：
 
-| 层     | 问题                                                                                       | 现在的口径                                                                                      |
-| ------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `.env` | `LOG_STACK=single` + `LOG_LEVEL=debug`，`single` 通道写死一个文件且永不切分                 | `.env.example` 已改为 `LOG_STACK=daily`，`LOG_LEVEL` 留空按环境推导（生产为 `info`）             |
-| 代码   | 上游接口每调一次就按 INFO 落一条完整响应摘要，定时任务每天数万次，单条几 KB                 | 只有 4xx/5xx 或耗时 ≥ 2 秒才升级为 warning 并带响应体，正常的 2xx 快响应降为 debug              |
-| 系统   | 没有任何 logrotate 规则管应用日志                                                          | 仓库内 [deploy/logrotate/turaidc](https://github.com/25Cloud/TuraIDC/blob/main/deploy/logrotate/turaidc) |
+| 层     | 问题                                                                        | 现在的口径                                                                                               |
+| ------ | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `.env` | `LOG_STACK=single` + `LOG_LEVEL=debug`，`single` 通道写死一个文件且永不切分 | `.env.example` 已改为 `LOG_STACK=daily`，`LOG_LEVEL` 留空按环境推导（生产为 `info`）                     |
+| 代码   | 上游接口每调一次就按 INFO 落一条完整响应摘要，定时任务每天数万次，单条几 KB | 只有 4xx/5xx 或耗时 ≥ 2 秒才升级为 warning 并带响应体，正常的 2xx 快响应降为 debug                       |
+| 系统   | 没有任何 logrotate 规则管应用日志                                           | 仓库内 [deploy/logrotate/turaidc](https://github.com/25Cloud/TuraIDC/blob/main/deploy/logrotate/turaidc) |
 
 安装兜底轮转规则（即使有人把 `LOG_STACK` 改回 `single` 也不会无限增长）：
 

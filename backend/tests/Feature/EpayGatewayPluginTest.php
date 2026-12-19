@@ -30,10 +30,14 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Tests\TestCase;
 use TuraIDC\Plugins\Gateways\Epay\EpayPlugin;
 use TuraIDC\Plugins\Gateways\Epay\Lib\EpayClient;
 
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 class EpayGatewayPluginTest extends TestCase
 {
     public function test_private_gateway_is_rejected_before_sending_merchant_credentials(): void
@@ -52,6 +56,9 @@ class EpayGatewayPluginTest extends TestCase
 
     protected function setUp(): void
     {
+        // PHP 在当前进程首次调用命名空间 DNS 函数时缓存解析结果。
+        require_once __DIR__.'/../Fakes/OutboundEndpointDns.php';
+
         parent::setUp();
 
         $this->ensurePluginTables();
@@ -677,6 +684,7 @@ class EpayGatewayPluginTest extends TestCase
         $payload['sign'] = $this->sign($payload);
 
         $this->assertTrue($client->verifyNotify($payload));
+        $this->assertFalse($client->verifyNotify($payload + ['extra' => ['value']]));
 
         $payload['money'] = '13.30';
         $this->assertFalse($client->verifyNotify($payload));

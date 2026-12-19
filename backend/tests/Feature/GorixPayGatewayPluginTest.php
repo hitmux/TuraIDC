@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Constants\PaymentGatewayCode;
 use App\Exceptions\BusinessException;
+use App\Services\Integrations\Payments\Data\PaymentRefundRequest;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
 use Illuminate\Support\Facades\Http;
@@ -201,6 +202,10 @@ class GorixPayGatewayPluginTest extends TestCase
         $rsaNotify['sign'] = $this->rsaSign($this->canonicalString($rsaNotify), $keys['private_key']);
 
         $this->assertTrue($v2Client->verifyNotify($rsaNotify));
+        $this->assertFalse($v2Client->verifyNotify($rsaNotify + ['extra' => ['value']]));
+        $stale = array_replace($rsaNotify, ['timestamp' => (string) (time() - 301)]);
+        $stale['sign'] = $this->rsaSign($this->canonicalString($stale), $keys['private_key']);
+        $this->assertFalse($v2Client->verifyNotify($stale));
 
         // V1 商户同时配置了平台公钥时，允许接受 MD5 或更安全的 RSA 通知，但拒绝未知 sign_type
         $v1Client = new GorixPayClient($this->config([
@@ -215,6 +220,51 @@ class GorixPayGatewayPluginTest extends TestCase
         $tampered = $rsaNotify;
         $tampered['money'] = '0.01';
         $this->assertFalse($v2Client->verifyNotify($tampered));
+    }
+
+    public function test_v2_query_accepts_a_signed_numeric_decimal_amount(): void
+    {
+        $this->loadPlugin();
+        $keys = $this->rsaKeyPair();
+        $body = [
+            'code' => 0,
+            'pid' => '10001',
+            'out_trade_no' => 'ORDER006',
+            'trade_no' => 'GX006',
+            'status' => 1,
+            'money' => 19.99,
+            'timestamp' => time(),
+        ];
+        $body['sign'] = $this->rsaSign($this->canonicalString($body), $keys['private_key']);
+        Http::fake(['*' => Http::response($body)]);
+        $client = new GorixPayClient($this->config([
+            'merchant_private_key' => $keys['private_key'],
+            'platform_public_key' => $keys['public_key'],
+        ]));
+
+        $this->assertSame('19.99', $client->query('ORDER006')['total_amount']);
+    }
+
+    public function test_v2_refund_and_lookup_reject_unsigned_success_responses(): void
+    {
+        $this->loadPlugin();
+        $keys = $this->rsaKeyPair();
+        Http::fake(['*' => Http::response(['code' => 0, 'status' => 'success'])]);
+        $client = new GorixPayClient($this->config([
+            'merchant_private_key' => $keys['private_key'],
+            'platform_public_key' => $keys['public_key'],
+        ]));
+
+        try {
+            $client->refund(new PaymentRefundRequest('ORDER006', 19.99, outRequestNo: 'REFUND006'));
+            $this->fail('未验签的退款响应不得成功返回');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('退款响应验签失败', $exception->getMessage());
+        }
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('退款查询响应验签失败');
+        $client->refundQuery('REFUND006');
     }
 
     public function test_epay_plugin_carries_security_notice_and_drops_gorixpay_copy(): void

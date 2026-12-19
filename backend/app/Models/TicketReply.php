@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
+/** @property array<int, array<string, mixed>> $attachments */
 class TicketReply extends Model
 {
     public $timestamps = false;
@@ -26,6 +27,7 @@ class TicketReply extends Model
         return $this->belongsTo(Ticket::class);
     }
 
+    /** @return HasOne<TicketReplyDelivery, $this> */
     public function delivery(): HasOne
     {
         return $this->hasOne(TicketReplyDelivery::class);

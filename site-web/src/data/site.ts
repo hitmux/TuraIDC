@@ -3,6 +3,8 @@
  * 文案一律在 src/i18n/*.json，两者不要互相包含。
  */
 
+import type { LocaleCode } from "../i18n";
+
 export const DOCS_URL = "https://docs.turaidc.com";
 export const REPO_URL = "https://github.com/25Cloud/TuraIDC";
 /** GitHub 仓库标识，实时徽章与图表地址都由它拼出来 */
@@ -16,8 +18,16 @@ export const DEMO_SITE_URL = "https://demo.turaidc.com/";
 /** 演示站三端入口：官网与演示站互相指路，访客不用猜「管理端在哪」 */
 export const DEMO_ENTRIES = [
   { key: "user" as const, path: "/", account: null },
-  { key: "console" as const, path: "/console/#/client/login", account: "demo@example.com / demo123456" },
-  { key: "admin" as const, path: "/admin/#/admin/dashboard", account: "admin / demo123456" },
+  {
+    key: "console" as const,
+    path: "/console/#/client/login",
+    account: "demo@example.com / demo123456",
+  },
+  {
+    key: "admin" as const,
+    path: "/admin/#/admin/dashboard",
+    account: "admin / demo123456",
+  },
 ];
 
 export const NAV_LINKS = [
@@ -36,7 +46,7 @@ export const LINKS = {
   issues: `${REPO_URL}/issues`,
   demo: DEMO_URL,
   demoSite: DEMO_SITE_URL,
-  quickStart: `${DOCS_URL}/quick-start`,
+  quickStart: `${DOCS_URL}/guide/deploy/`,
   deployDocs: `${DOCS_URL}/guide/deploy/scheduling`,
   api: `${DOCS_URL}/develop/api`,
   plugins: `${DOCS_URL}/develop/plugins`,
@@ -52,6 +62,36 @@ export const DEPLOY_HREFS = [
   `${DOCS_URL}/guide/deploy/bt-panel`,
   `${DOCS_URL}/guide/deploy/generic`,
 ];
+
+const DOCS_LOCALE_PREFIX: Record<LocaleCode, string> = {
+  zh_CN: "",
+  zh_TW: "/zh-tw",
+  zh_HK: "/zh-hk",
+  en_US: "/en",
+};
+
+const DOCS_ONLY_ZH_PATHS = [
+  "/develop/database",
+  "/develop/api/backend-api-catalog",
+];
+
+/** 按当前官网语言生成对应文档站链接；仅中文自动生成页固定不加语言前缀 */
+export function docsUrl(localeCode: LocaleCode, path = "/"): string {
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  if (DOCS_ONLY_ZH_PATHS.some((onlyZh) => normalized.startsWith(onlyZh))) {
+    return `${DOCS_URL}${normalized}`;
+  }
+  const prefix = DOCS_LOCALE_PREFIX[localeCode] ?? "";
+  return `${DOCS_URL}${prefix}${normalized}`;
+}
+
+export function deployHrefs(localeCode: LocaleCode): string[] {
+  return [
+    docsUrl(localeCode, "/guide/deploy/bare-metal"),
+    docsUrl(localeCode, "/guide/deploy/bt-panel"),
+    docsUrl(localeCode, "/guide/deploy/generic"),
+  ];
+}
 
 /** 与 i18n 的 features.items 顺序一致 */
 export const FEATURE_ICONS = [
@@ -246,6 +286,7 @@ export const LANGUAGE_COLORS: Record<string, string> = {
   Blade: "#f7523f",
   Shell: "#89e051",
   CSS: "#563d7c",
+  Less: "#1d365d",
 };
 
 export const LANGUAGE_FALLBACK_COLOR = "#8b949e";
@@ -272,3 +313,24 @@ export const FOOTER_HREFS: Record<string, string> = {
   architecture: LINKS.architecture,
   migrate: LINKS.migrate,
 };
+
+export function footerHref(localeCode: LocaleCode, kind: string): string {
+  switch (kind) {
+    case "quickStart":
+      return docsUrl(localeCode, "/guide/deploy/");
+    case "deploy":
+      return docsUrl(localeCode, "/guide/deploy/scheduling");
+    case "api":
+      return docsUrl(localeCode, "/develop/api");
+    case "plugins":
+      return docsUrl(localeCode, "/develop/plugins");
+    case "licensing":
+      return docsUrl(localeCode, "/guide/licensing");
+    case "architecture":
+      return docsUrl(localeCode, "/develop/architecture");
+    case "migrate":
+      return docsUrl(localeCode, "/guide/migrate/zjmf-finance");
+    default:
+      return FOOTER_HREFS[kind] ?? REPO_URL;
+  }
+}

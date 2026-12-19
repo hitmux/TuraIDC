@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -64,7 +65,7 @@ class Payment extends Model
             }
 
             if ($gateway !== '') {
-                if (static::paymentColumnExists('gateway_key') && trim((string) ($payment->gateway_key ?? '')) === '') {
+                if (self::paymentColumnExists('gateway_key') && trim((string) ($payment->gateway_key ?? '')) === '') {
                     $payment->gateway_key = $gateway;
                 }
             }
@@ -105,7 +106,7 @@ class Payment extends Model
 
     public function scopeWhereGatewayKey(Builder $query, string $gateway): Builder
     {
-        return $query->where(static::gatewayStorageColumn(), PaymentGatewayCode::normalize($gateway));
+        return $query->where(self::gatewayStorageColumn(), PaymentGatewayCode::normalize($gateway));
     }
 
     public function scopeWhereGatewayKeyIn(Builder $query, array $gateways): Builder
@@ -118,7 +119,7 @@ class Payment extends Model
             static fn (string $gateway): bool => $gateway !== ''
         )));
 
-        return $query->whereIn(static::gatewayStorageColumn(), $gatewayKeys);
+        return $query->whereIn(self::gatewayStorageColumn(), $gatewayKeys);
     }
 
     public function getCallbackRawAttribute(mixed $value): array
@@ -235,7 +236,7 @@ class Payment extends Model
             static fn (string $column): bool => $column !== 'gateway' && $column !== 'gateway_key'
         ));
 
-        if (static::paymentColumnExists('gateway_key')) {
+        if (self::paymentColumnExists('gateway_key')) {
             $result[] = 'gateway_key';
         }
 

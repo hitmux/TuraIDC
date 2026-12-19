@@ -9,7 +9,7 @@
 ## 2. 修改边界
 
 - 后端控制器保持薄层；上游调用进入专用 Service、Driver 或插件。**由 `check:architecture` 强制**。
-- 支付记录只改状态，不物理删除；迁移只新增，不补跑历史激进迁移。**迁移部分由 `check:architecture` 强制**，Payment 部分靠评审。
+- 支付记录只改状态，不物理删除；迁移只新增，不补跑历史激进迁移。**迁移与模型删除约束由 `check:architecture`（含 Payment 物理删除扫描）与人工评审共保**。
 - 数据库绝不删表、删列、删索引：存量升级与魔方财务搬迁依赖表结构稳定，冗余只记录不动手。
 - 数据库与 SQL 改动须同时兼容 MySQL 5.7.44 与 8.x；新增表首个 `timestamp` 列须给显式默认值或可空。细则见 [MySQL 版本兼容基线](../../develop/mysql-compatibility.md)。
 - 插件特有逻辑、路由、调度、中间件与语言文件必须收敛在 `backend/plugins/{domain}/{slug}/`。
@@ -19,23 +19,17 @@
 
 ## 3. 验证与提交
 
-- 改了哪部分跑哪部分：`pnpm run verify:changed` 会按改动自动挑选检查。命令清单见 [AGENTS.md](../../../AGENTS.md#验证)。
-- 前端改动追加对应 e2e。**由 `check:architecture --changed` 强制**。
-- 提交信息格式由 commitlint 强制，无需记忆。
-- 每个子任务先给改动与验证摘要。
-
-## 4. 验证与提交
-
+- 改了哪部分跑哪部分：`pnpm run verify:changed` 会按改动自动挑选检查。命令清单见 [AGENTS.md](../../../AGENTS.md#验证矩阵)。
 - 文档改动运行 `pnpm run docs:check`；必要时运行 `pnpm run docs:freshness`。
-- 后端改动运行受影响的 `php artisan test`；前端按受影响应用运行 `pnpm run build`，重构按各应用规范补充 `verify:refactor`。
-- 每个子任务完成必要验证并给出改动与验证摘要后，可直接独立提交，无需用户确认；提交格式遵循 `.commitlintrc.json`（全小写 conventional type，如 `fix: ...`、`feat: ...`、`refactor: ...`）。
-- 所有改动均通过 `caokai674/TuraIDC` 的同仓 PR 交付，详见 [主仓库 PR 与安全补丁交付](../../../AGENTS.md#主仓库-pr-与安全补丁交付)。
+- 后端改动运行受影响的 `php artisan test`；前端按受影响应用运行 `pnpm run build`，重构按各应用规范补充 `verify:refactor`，前端界面改动按要求补充 e2e 并由 `check:architecture --changed` 强制。
+- 提交信息格式遵循 `.commitlintrc.json`（全小写 conventional type，如 `fix: 中文描述`、`feat: 中文描述`、`refactor: 中文描述`），由 commitlint 强制校验。
+- 每个子任务完成必要验证并给出改动与验证摘要后，按主仓库同仓 PR 流程交付，详见 [主仓库 PR 与安全补丁交付](../../../AGENTS.md#主仓库-pr-与安全补丁交付)。
 
-## 5. 生产部署
+## 4. 生产部署
 
 PR 合并到主仓库 `main` 后必须完成生产增量部署才算交付。
 
-- 生产机为宝塔面板 + 独立站点目录 `/www/wwwroot/TuraIDC`，站点域名：`idc.25y.cn`（官网）、`admin.25y.cn`（管理端）、`dash.25y.cn`（控制台）、`api.25y.cn`（API）。nginx 各站点 root 分别指向对应前端应用的 `dist`。
+- 生产机采用宝塔面板 + 独立站点目录 `/www/wwwroot/<project>`，四端域名按 `backend/.env` 配置独立划分（官网 `FRONTEND_URL`、管理端 `ADMIN_URL`、控制台 `CLIENT_CONSOLE_URL`、API `APP_URL`），Nginx 各站点 root 分别指向对应前端应用的 `dist`。
 - 执行 PHP 命令必须显式用面板内版本路径（`/www/server/php/83/bin/php`）：系统默认 `php` 指向另一版本，会加载到不存在的扩展目录并刷启动告警。
 - 部署顺序：数据库备份 → `git fetch && git pull --ff-only origin main` → `php artisan migrate --force` → `php artisan optimize:clear` 与 `config:cache` / `route:cache` → 根目录 `pnpm run build:frontends` → 重启面板 PHP-FPM → `php artisan app:doctor` 与四个域名健康检查。
 - 前端构建产物三端各自落在应用目录的 `dist`，不写入 `backend/public`；不要手工拷贝。

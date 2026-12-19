@@ -15,6 +15,7 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,9 +34,20 @@ class WorkflowError(RuntimeError):
 
 class TeeLogger:
     def __init__(self, log_file: Path) -> None:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.log_file = log_file
-        self.handle = log_file.open("w", encoding="utf-8", newline="")
+        self.handle = open(log_file, "w", encoding="utf-8", newline="", opener=self.open_private)
+
+    @staticmethod
+    def open_private(path: str, flags: int) -> int:
+        descriptor = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o600)
+        except OSError:
+            os.close(descriptor)
+            raise
+        return descriptor
 
     def close(self) -> None:
         self.handle.close()
@@ -78,7 +90,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--log-file",
         default="",
-        help="迁移记录文件路径，默认写入 migration-output/migration-records/。",
+        help="迁移记录文件路径，默认写入系统临时目录（或已忽略的 migration-output/migration-records/）。",
+    )
+    parser.add_argument(
+        "--confirm-production-reset",
+        default="",
+        help="当 APP_ENV=production 时，必须传入真实目标库名进行二次确认。",
     )
 
     return parser.parse_args()
@@ -90,9 +107,15 @@ def timestamp() -> str:
 
 def resolve_log_file(raw_path: str) -> Path:
     if raw_path:
-        return Path(raw_path).expanduser().resolve()
+        path = Path(raw_path).expanduser()
+        return path.parent.resolve() / path.name
 
-    return DEFAULT_LOG_DIR / f"idc-local-migration-{timestamp()}.log"
+    if DEFAULT_LOG_DIR.parent.exists():
+        return DEFAULT_LOG_DIR / f"idc-local-migration-{timestamp()}.log"
+
+    handle, filename = tempfile.mkstemp(prefix=f"idc-local-migration-{timestamp()}-", suffix=".log")
+    os.close(handle)
+    return Path(filename)
 
 
 def ensure_file(path: Path, message: str) -> None:
@@ -132,8 +155,20 @@ def run_step(name: str, args: list[str], logger: TeeLogger) -> None:
         raise WorkflowError(f"{name} 失败，退出码 {returncode}")
 
 
-def build_install_command(dry_run: bool) -> list[str]:
+def build_install_command(
+    dry_run: bool,
+    *,
+    env_file: Path | None = None,
+    target_db: str = "",
+    confirm_production_reset: str = "",
+) -> list[str]:
     args = [sys.executable, str(SCRIPT_DIR / "install_db.py"), "--reset"]
+    if env_file is not None:
+        args.extend(["--env", str(env_file)])
+    if target_db.strip():
+        args.extend(["--target-db", target_db.strip()])
+    if confirm_production_reset.strip():
+        args.extend(["--confirm-production-reset", confirm_production_reset.strip()])
     if dry_run:
         args.append("--dry-run")
 
@@ -162,8 +197,12 @@ def main() -> int:
     args = parse_args()
     dump_path = Path(args.dump).expanduser().resolve()
     env_file = Path(args.env).expanduser().resolve()
-    log_file = resolve_log_file(args.log_file)
-    logger = TeeLogger(log_file)
+    try:
+        log_file = resolve_log_file(args.log_file)
+        logger = TeeLogger(log_file)
+    except OSError as exc:
+        print(f"无法打开迁移记录文件：{exc}", file=sys.stderr)
+        return 1
 
     try:
         ensure_file(dump_path, f"未找到 dump 文件：{dump_path}")
@@ -176,7 +215,16 @@ def main() -> int:
         logger.write(f"env 文件：{env_file}")
         logger.write(f"dry-run：{'是' if args.dry_run else '否'}")
 
-        run_step("1. 清空并初始化本地数据库", build_install_command(args.dry_run), logger)
+        run_step(
+            "1. 清空并初始化本地数据库",
+            build_install_command(
+                args.dry_run,
+                env_file=env_file,
+                target_db=args.target_db,
+                confirm_production_reset=args.confirm_production_reset,
+            ),
+            logger,
+        )
         run_step("2. 迁移 dump 数据到当前结构", build_migration_command(args, dump_path, env_file), logger)
 
         logger.write("")

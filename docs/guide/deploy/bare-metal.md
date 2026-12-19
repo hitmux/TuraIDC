@@ -322,7 +322,7 @@ server {
 
 > [!WARNING] 注意
 > 纯 HTTP 内部转发不存在强制 HTTPS 301 拦截问题；若日后启用 HTTPS，需遵守宝塔指南 3.1 节的说明。
-> 生产站点请按仓库模板 `deploy/nginx/backend-api.conf.example`（默认使用 `/run/php/php8.4-fpm.sock`，为 `/media/`、`/uploads/` 启用 `X-Content-Type-Options: nosniff` 并禁止上传目录执行 PHP）与 `deploy/nginx/frontend-csp.conf` 补齐安全响应头，并使用 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <API站点配置>` 校验生产配置与实际 PHP-FPM socket。
+> 生产站点请按仓库模板 `deploy/nginx/backend-api.conf.example`（默认使用 `/run/php/php8.4-fpm.sock`，为 `/media/`、`/uploads/` 启用 `X-Content-Type-Options: nosniff` 并禁止上传目录执行 PHP）与 `deploy/nginx/frontend-csp-{www,console,admin}.conf` 补齐安全响应头，并使用 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <API站点配置>` 校验生产配置与实际 PHP-FPM socket。
 
 ## 7. 调度与守护进程
 

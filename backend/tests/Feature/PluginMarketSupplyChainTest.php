@@ -662,4 +662,104 @@ class PluginMarketSupplyChainTest extends TestCase
 
         return $manifest;
     }
+
+    public function test_extract_zip_rejects_unix_symlink_entries_and_cleans_destination(): void
+    {
+        $zipPath = $this->tmp.DIRECTORY_SEPARATOR.'symlink.zip';
+        $extractDir = $this->tmp.DIRECTORY_SEPARATOR.'extracted-symlink';
+
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE));
+        $zip->addFromString('example-plugin-sha/plugin.json', '{"info":{"domain":"addons","slug":"evil","key":"evil","name":"Evil","version":"1.0.0","entry":"Evil"}}');
+        $zip->addFromString('example-plugin-sha/evil-link', '/etc/passwd');
+        $zip->setExternalAttributesName('example-plugin-sha/evil-link', \ZipArchive::OPSYS_UNIX, 0120777 << 16);
+        $zip->close();
+
+        $method = (new ReflectionClass(PluginMarketService::class))->getMethod('extractZip');
+        $method->setAccessible(true);
+
+        try {
+            $method->invoke(app(PluginMarketService::class), $zipPath, $extractDir);
+            $this->fail('extractZip 必须拒绝 Unix 符号链接条目');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('符号链接', $exception->getMessage());
+            $this->assertDirectoryDoesNotExist($extractDir);
+        }
+    }
+
+    public function test_extract_zip_rejects_windows_drive_letter_paths(): void
+    {
+        $zipPath = $this->tmp.DIRECTORY_SEPARATOR.'drive.zip';
+        $extractDir = $this->tmp.DIRECTORY_SEPARATOR.'extracted-drive';
+
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE));
+        $zip->addFromString('C:\\Windows\\evil.php', '<?php echo 1;');
+        $zip->close();
+
+        $method = (new ReflectionClass(PluginMarketService::class))->getMethod('extractZip');
+        $method->setAccessible(true);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('非法路径');
+        $method->invoke(app(PluginMarketService::class), $zipPath, $extractDir);
+    }
+
+    public function test_extract_zip_rejects_excessive_entry_count(): void
+    {
+        $zipPath = $this->tmp.DIRECTORY_SEPARATOR.'many-files.zip';
+        $extractDir = $this->tmp.DIRECTORY_SEPARATOR.'extracted-many';
+
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE));
+        for ($i = 0; $i < 2001; $i++) {
+            $zip->addFromString("example-plugin-sha/f-{$i}.txt", 'x');
+        }
+        $zip->close();
+
+        $method = (new ReflectionClass(PluginMarketService::class))->getMethod('extractZip');
+        $method->setAccessible(true);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('2000');
+        $method->invoke(app(PluginMarketService::class), $zipPath, $extractDir);
+    }
+
+    public function test_assert_archive_top_matches_rejects_extra_top_level_entries(): void
+    {
+        $extractDir = $this->tmp.DIRECTORY_SEPARATOR.'top-check';
+        $sha = str_repeat('b', 40);
+        File::ensureDirectoryExists($extractDir.DIRECTORY_SEPARATOR.'example-plugin-'.$sha);
+        File::ensureDirectoryExists($extractDir.DIRECTORY_SEPARATOR.'unexpected-sibling');
+
+        $method = (new ReflectionClass(PluginMarketService::class))->getMethod('assertArchiveTopMatches');
+        $method->setAccessible(true);
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage($sha);
+        $method->invoke(app(PluginMarketService::class), $extractDir, '25Cloud/example-plugin', $sha, 'safe_plugin');
+    }
+
+    public function test_trusted_response_enforces_outbound_endpoint_policy_options(): void
+    {
+        Http::fake(function ($request, array $options) {
+            $this->assertFalse($options['allow_redirects'] ?? true);
+            $this->assertSame('', $options['proxy'] ?? null);
+            $this->assertNotEmpty($options['curl'][CURLOPT_RESOLVE] ?? []);
+
+            return Http::response('ok', 200);
+        });
+
+        $method = (new ReflectionClass(PluginMarketService::class))->getMethod('getTrustedResponse');
+        $method->setAccessible(true);
+
+        $response = $method->invoke(
+            app(PluginMarketService::class),
+            'https://raw.githubusercontent.com/25Cloud/example-plugin/main/plugins.json',
+            10,
+            '插件市场索引',
+        );
+
+        $this->assertSame(200, $response->status());
+    }
 }

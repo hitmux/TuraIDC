@@ -84,10 +84,13 @@ class SiteProductQuoteService
         $quote['cost_rate'] = number_format((float) $pricing['cost_rate'], 2, '.', '');
         $quote['subtotal_amount'] = number_format($subtotalAmount, 2, '.', '');
         $quote['discount_amount'] = number_format($discountAmount, 2, '.', '');
-        $quote['total_amount'] = number_format(max($subtotalAmount - $discountAmount, 0), 2, '.', '');
+        $quote['total_amount'] = number_format(CheckoutService::payableAmount($subtotalAmount, $discountAmount, (float) $pricing['cost_amount']), 2, '.', '');
         $quote['coupon'] = $coupon;
         $quote['user_coupon_id'] = (int) ($coupon['user_coupon_id'] ?? 0);
-        $quote['available_coupons'] = $availableCoupons;
+        $quote['available_coupons'] = array_values(array_filter(
+            $availableCoupons,
+            static fn (array $coupon): bool => (float) $coupon['final_amount'] >= (float) $pricing['cost_amount']
+        ));
 
         $securityPayload = $this->checkoutSecurityService->issueQuoteToken(
             (int) $product->id,
@@ -139,14 +142,17 @@ class SiteProductQuoteService
         $quote['cost_rate'] = number_format((float) $pricing['cost_rate'], 2, '.', '');
         $quote['subtotal_amount'] = number_format($agentAmount, 2, '.', '');
         $quote['discount_amount'] = number_format($discountAmount, 2, '.', '');
-        $quote['total_amount'] = number_format(max($agentAmount - $discountAmount, 0), 2, '.', '');
+        $quote['total_amount'] = number_format(CheckoutService::payableAmount($agentAmount, $discountAmount, (float) $pricing['cost_amount']), 2, '.', '');
         $quote['coupon'] = $coupon;
         $quote['user_coupon_id'] = (int) ($coupon['user_coupon_id'] ?? 0);
 
         $availableCoupons = $userId > 0
             ? $this->couponService->availableCouponsForCheckout($userId, $product, $billingCycle, $agentAmount, 'new')
             : [];
-        $quote['available_coupons'] = $availableCoupons;
+        $quote['available_coupons'] = array_values(array_filter(
+            $availableCoupons,
+            static fn (array $coupon): bool => (float) $coupon['final_amount'] >= (float) $pricing['cost_amount']
+        ));
 
         return array_merge($quote, $this->checkoutSecurityService->issueQuoteToken(
             (int) $product->id,

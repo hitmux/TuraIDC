@@ -195,7 +195,7 @@ class BaiduFacePluginTest extends TestCase
         $this->assertTrue($result['data']['passed']);
     }
 
-    public function test_verify_callback_accepts_empty_certify_id_for_guidance(): void
+    public function test_verify_callback_rejects_empty_certify_id(): void
     {
         $plugin = new BaiduFace;
 
@@ -206,12 +206,12 @@ class BaiduFacePluginTest extends TestCase
         ]);
 
         $this->assertTrue($result['success']);
-        $this->assertTrue($result['data']['passed']);
-        $this->assertSame(200, $result['data']['http_status']);
+        $this->assertFalse($result['data']['passed']);
+        $this->assertSame(400, $result['data']['http_status']);
         $this->assertStringContainsString('前端页面', $result['data']['message']);
     }
 
-    public function test_verify_callback_accepts_empty_payload_for_guidance(): void
+    public function test_verify_callback_rejects_empty_payload(): void
     {
         $plugin = new BaiduFace;
 
@@ -222,8 +222,8 @@ class BaiduFacePluginTest extends TestCase
         ]);
 
         $this->assertTrue($result['success']);
-        $this->assertTrue($result['data']['passed']);
-        $this->assertSame(200, $result['data']['http_status']);
+        $this->assertFalse($result['data']['passed']);
+        $this->assertSame(400, $result['data']['http_status']);
     }
 
     // ============================================================
@@ -978,7 +978,12 @@ class BaiduFacePluginTest extends TestCase
         $client = new BaiduFaceClient($this->defaultConfig());
 
         $this->assertFalse($this->invokeClientMethod($client, 'isVerificationPassed', [[
-            'success' => true, 'result' => ['status' => 'failed'],
+            'success' => true,
+            'result' => [
+                'status' => 'failed',
+                'verify_result' => ['score' => 1],
+                'idcard_confirm' => ['confirmed' => false],
+            ],
         ]]));
         $this->assertFalse($this->invokeClientMethod($client, 'isVerificationPassed', [[
             'success' => true, 'result' => ['status' => 'rejected'],

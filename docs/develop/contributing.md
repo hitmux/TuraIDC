@@ -33,20 +33,20 @@
 
 ## 4. CLA 签署与许可授权
 
-本项目采用 **AGPL-3.0-or-later 与商业许可双许可**。为了让项目方能同时按两种许可分发你的贡献，**第一次提交 PR 前需要签署[贡献者许可协议（CLA）](../../CLA.md)**：
+本项目采用 **AGPL-3.0-or-later 与商业许可双许可**。为了让项目方能同时按两种许可分发你的贡献，**第一次提交 PR 前需要签署[贡献者许可协议（CLA）](https://github.com/25Cloud/TuraIDC/blob/main/CLA.md)**：
 
 - **个人贡献者**：在任意一个 PR 评论中回复 `I have read the CLA Document and I hereby sign the CLA（我已阅读并同意 CLA.md）`，维护者登记后生效；也可向 `contact@turaidc.com` 发邮件签署。
-- **组织贡献**（员工/外包人员在履职范围内提交）：由组织授权代表按 [CLA.md 第二部分](../../CLA.md)向 `contact@turaidc.com` 发邮件签署，并附指定贡献者的 GitHub 用户名清单。
-- **生效时间与历史贡献**：CLA 自 **2026-10-21** 起生效，适用于此后的新贡献。生效日前已提交的贡献默认仍按 AGPL 授权，不自动追溯；历史贡献者可在签署声明中加「并适用于我在 2026-10-21 前已提交的全部贡献」自愿补签，未补签的第三方历史贡献不进入商业版本。详见 [CLA 开头的说明](../../CLA.md#生效日期历史贡献与可行性结论)。
+- **组织贡献**（员工/外包人员在履职范围内提交）：由组织授权代表按 [CLA.md 第二部分](https://github.com/25Cloud/TuraIDC/blob/main/CLA.md)向 `contact@turaidc.com` 发邮件签署，并附指定贡献者的 GitHub 用户名清单。
+- **生效时间与历史贡献**：CLA 自 **2026-10-21** 起生效，适用于此后的新贡献。生效日前已提交的贡献默认仍按 AGPL 授权，不自动追溯；历史贡献者可在签署声明中加「并适用于我在 2026-10-21 前已提交的全部贡献」自愿补签，未补签的第三方历史贡献不进入商业版本。详见 [CLA 开头的说明](https://github.com/25Cloud/TuraIDC/blob/main/CLA.md#生效日期历史贡献与可行性结论)。
 - 签署一次即覆盖此后向本项目提交的全部贡献，不需要每个 PR 重复签；未签署的 PR 会在评审时被提醒，无法取得再许可授权的贡献可能不予合并。
 - 贡献一经合并，即同时按 AGPL-3.0-or-later 向公众提供，并授权项目方以商业许可再分发；**已经按 AGPL 获得的公众权利不会减少**，你仍是自己贡献的版权人。
-- 不同意上述授权时请不要提交贡献；你仍可以按 AGPL 自由使用本项目。行为规范见[行为准则](../../CODE_OF_CONDUCT.md)。
+- 不同意上述授权时请不要提交贡献；你仍可以按 AGPL 自由使用本项目。行为规范见[行为准则](https://github.com/25Cloud/TuraIDC/blob/main/CODE_OF_CONDUCT.md)。
 
-安全漏洞不要通过公开 Issue 或 PR 提交，请按[安全策略](../../SECURITY.md)私下报告。
+安全漏洞不要通过公开 Issue 或 PR 提交，请按[安全策略](https://github.com/25Cloud/TuraIDC/blob/main/SECURITY.md)私下报告。
 
 ## 5. 提交与协作
 
-- 一个提交只做一件事，信息用中文：`Fix:中文描述`、`Feat:中文描述`、`Refactor:中文描述`；仓库钩子要求冒号后带一个空格。
+- 一个提交只做一件事，信息用全小写 type 的中文格式：`fix: 中文描述`、`feat: 中文描述`、`refactor: 中文描述`；仓库 `commitlint` 校验全小写 type 且冒号后带一个空格。
 - 改动通过 Pull Request 合入 `main`，描述里写清改动范围、验证命令与结果。
 - 涉及路由、数据库结构、部署方式、接口契约或用户流程的改动，必须同步复核对应文档；确实无需文档变更时，在 PR 里说明理由。
 - 自动生成物（数据库快照与后端 API 清单）只能通过脚本重刷，禁止手工编辑。
@@ -58,4 +58,4 @@
 - [工程踩坑记录](pitfalls.md)：提交、测试与增量部署环节的实测坑。
 - [测试指南](testing.md)：测试环境、命令与范围。
 - [开源与商业许可](../guide/licensing.md)：AGPL 强制义务、商业授权适用场景与获取方式。
-- [贡献者许可协议 CLA](../../CLA.md)、[商业许可草案](../../LICENSE-COMMERCIAL.md)。
+- [贡献者许可协议 CLA](https://github.com/25Cloud/TuraIDC/blob/main/CLA.md)、[商业许可草案](https://github.com/25Cloud/TuraIDC/blob/main/LICENSE-COMMERCIAL.md)。

@@ -6,12 +6,14 @@ namespace Tests\Feature;
 
 use App\Exceptions\BusinessException;
 use App\Models\Setting;
+use App\Services\System\LogArchiveService;
 use App\Services\System\SettingService;
 use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
+use ReflectionMethod;
 use Tests\TestCase;
 
 class DatabaseArchiveLogsCommandTest extends TestCase
@@ -112,7 +114,8 @@ class DatabaseArchiveLogsCommandTest extends TestCase
         Process::assertRan(function (PendingProcess $process): bool {
             $command = (array) $process->command;
 
-            return in_array('--dry-run', $command, true)
+            return $process->timeout > 0 && $process->timeout <= 3300
+                && in_array('--dry-run', $command, true)
                 && in_array('--purge', $command, true)
                 && in_array('--output-format=csv', $command, true)
                 && in_array('--where=created_at < DATE_SUB(NOW(), INTERVAL 45 DAY)', $command, true)
@@ -309,6 +312,28 @@ class DatabaseArchiveLogsCommandTest extends TestCase
             if (isset($batchId) && $batchId !== '') {
                 DB::table('archive_audit_logs')->where('batch_id', $batchId)->delete();
             }
+        }
+    }
+
+    public function test_exhausted_budget_skips_every_unstarted_group(): void
+    {
+        Process::fake();
+        File::ensureDirectoryExists($this->reportRoot);
+        $service = app(LogArchiveService::class);
+        $settings = (new ReflectionMethod($service, 'resolveSettings'))->invoke($service, ['concurrency' => 1]);
+        $report = (new ReflectionMethod($service, 'buildReport'))->invoke($service, 'dry_run', [
+            'operation_logs' => 'Operations',
+            'activity_logs' => 'Activity',
+        ], $settings);
+
+        (new ReflectionMethod($service, 'runPtArchiver'))->invokeArgs($service, [&$report, $settings, true, hrtime(true)]);
+
+        Process::assertNothingRan();
+        $this->assertSame(2, $report['totals']['failed_tables']);
+        foreach ($report['tables'] as $table) {
+            $this->assertSame('failed', $table['status']);
+            $this->assertNull($table['started_at']);
+            $this->assertStringContainsString('Archive time budget exhausted', $table['error_message']);
         }
     }
 

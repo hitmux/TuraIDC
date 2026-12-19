@@ -211,9 +211,17 @@ class FinanceDocumentService
         }
 
         $thirdPartyAmount = (float) Payment::query()
+            ->with('callbacks')
             ->where('invoice_id', (int) $invoice->id)
             ->whereIn('status', [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED])
-            ->sum('amount');
+            ->get()
+            ->reject(function (Payment $payment): bool {
+                $callbackRaw = (array) ($payment->callback_raw ?? []);
+
+                return (bool) data_get($callbackRaw, 'credited_to_balance', false)
+                    || (bool) data_get($callbackRaw, 'duplicate_paid', false);
+            })
+            ->sum(fn (Payment $payment): float => (float) $payment->amount);
         $orderId = (int) ($invoice->order_id ?? 0);
         $hasLegacyOrderFallback = $orderId > 0 && $orderId !== (int) $invoice->id;
         $hasCollidingInvoice = $hasLegacyOrderFallback

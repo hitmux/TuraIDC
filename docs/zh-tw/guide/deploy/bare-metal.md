@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 3eca75741b9ab358b580aa87dc45bd79cf81886405d53f93a519bc76e8287103
+sourceHash: 1cc88fffc6e1804fa5a31dc8d8b100a2652825d96c1e09260519a0c6c9757d91
 generated: zh-tw
 ---
 
@@ -329,7 +329,7 @@ server {
 
 > [!WARNING] 注意
 > 純 HTTP 內部轉發不存在強制 HTTPS 301 攔截問題；若日後啟用 HTTPS，需遵守寶塔指南 3.1 節的說明。
-> 生產站點請按倉庫模板 `deploy/nginx/backend-api.conf.example`（預設使用 `/run/php/php8.4-fpm.sock`，為 `/media/`、`/uploads/` 啟用 `X-Content-Type-Options: nosniff` 並禁止上傳目錄執行 PHP）與 `deploy/nginx/frontend-csp.conf` 補齊安全響應頭，並使用 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <API站点配置>` 校驗生產配置與實際 PHP-FPM socket。
+> 生產站點請按倉庫模板 `deploy/nginx/backend-api.conf.example`（預設使用 `/run/php/php8.4-fpm.sock`，為 `/media/`、`/uploads/` 啟用 `X-Content-Type-Options: nosniff` 並禁止上傳目錄執行 PHP）與 `deploy/nginx/frontend-csp-{www,console,admin}.conf` 補齊安全響應頭，並使用 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <API站点配置>` 校驗生產配置與實際 PHP-FPM socket。
 
 ## 7. 排程與守護程序
 

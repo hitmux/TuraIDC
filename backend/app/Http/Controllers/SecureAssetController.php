@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\Site\ShowSecureAssetRequest;
+use App\Models\TicketReply;
 use App\Support\MediaAssetTypes;
 use App\Support\SecureAsset;
 use Illuminate\Support\Facades\File;
@@ -21,6 +22,15 @@ class SecureAssetController extends Controller
             abort(404);
         }
 
+        $replyId = (int) ($data['ticket_reply_id'] ?? 0);
+        if ($replyId > 0) {
+            $reply = TicketReply::query()->whereNull('recalled_at')->find($replyId);
+            abort_unless($reply instanceof TicketReply && collect($reply->attachments)->contains(
+                static fn (array $attachment): bool => ($attachment['path'] ?? null) === $path
+                    && empty($attachment['deleted'])
+            ), 404);
+        }
+
         abort_unless(File::exists($absolutePath), 404);
 
         // 用白名单而不是 `image/` 前缀：前缀会放行 image/svg+xml，而 SVG 是可内嵌
@@ -29,7 +39,7 @@ class SecureAssetController extends Controller
         abort_unless(MediaAssetTypes::isAllowedImageMimeType(File::mimeType($absolutePath) ?: ''), 404);
 
         return response()->file($absolutePath, [
-            'Cache-Control' => 'private, max-age=300, must-revalidate',
+            'Cache-Control' => $replyId > 0 ? 'private, no-store' : 'private, max-age=300, must-revalidate',
             'X-Content-Type-Options' => 'nosniff',
             'Content-Disposition' => 'inline; filename="'.basename($absolutePath).'"',
         ]);

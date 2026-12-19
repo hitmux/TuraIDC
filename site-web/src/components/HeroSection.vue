@@ -1,17 +1,25 @@
 <script setup lang="ts">
 import { ArrowRightIcon, LogoGithubIcon } from "tdesign-icons-vue-next";
 
-import { DEMO_ENTRIES, DEMO_SITE_URL, LINKS } from "../data/site";
+import { DEMO_ENTRIES, DEMO_SITE_URL, LINKS, docsUrl } from "../data/site";
 import { useSite } from "../i18n/context";
 import SystemShot from "./SystemShot.vue";
 
-const { messages } = useSite();
+const { messages, locale } = useSite();
 const hero = messages.hero;
+const docsHome = docsUrl(locale.code, "/");
+const migrateHref = docsUrl(locale.code, "/guide/migrate/zjmf-finance");
 
 /** 演示站三端入口：路径来自 data/site.ts，文案走 i18n 的 actions.demoUser/Console/Admin */
-const DEMO_LABEL_KEYS = { user: "demoUser", console: "demoConsole", admin: "demoAdmin" } as const;
-const demoHref = (path: string) => `${DEMO_SITE_URL.replace(/\/+$/, "")}${path}`;
-const demoLabel = (key: keyof typeof DEMO_LABEL_KEYS) => messages.actions[DEMO_LABEL_KEYS[key]];
+const DEMO_LABEL_KEYS = {
+  user: "demoUser",
+  console: "demoConsole",
+  admin: "demoAdmin",
+} as const;
+const demoHref = (path: string) =>
+  `${DEMO_SITE_URL.replace(/\/+$/, "")}${path}`;
+const demoLabel = (key: keyof typeof DEMO_LABEL_KEYS) =>
+  messages.actions[DEMO_LABEL_KEYS[key]];
 
 const TITLE_PARTS = [
   { text: hero.titleLead, accent: false },
@@ -41,7 +49,7 @@ const TITLE_PARTS = [
         <p class="note anim" style="--d: 170ms">{{ hero.note }}</p>
 
         <div class="cta anim" style="--d: 230ms">
-          <a class="btn btn-primary" :href="LINKS.docs">
+          <a class="btn btn-primary" :href="docsHome">
             {{ messages.actions.docs }}
             <ArrowRightIcon size="16px" aria-hidden="true" />
           </a>
@@ -73,38 +81,23 @@ const TITLE_PARTS = [
           >
             {{ messages.actions.demo }} →
           </a>
-          <a class="ghost-link" :href="LINKS.migrate">
+          <a class="ghost-link" :href="migrateHref">
             {{ messages.actions.migrate }} →
           </a>
         </div>
 
         <!-- 演示站：三端各给一条直链。访客最常问的就是「管理端在哪」，这里一次说清。 -->
-        <div
-          class="demo-entries anim"
-          style="
-            --d: 300ms;
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-            margin-top: 14px;
-            font-size: 13px;
-          "
-        >
-          <span style="opacity: 0.72">{{ messages.actions.demoSite }}：</span>
+        <div class="demo-entries anim" style="--d: 300ms">
+          <span class="demo-entries-label">{{
+            messages.actions.demoEntriesLabel
+          }}</span>
           <a
             v-for="entry in DEMO_ENTRIES"
             :key="entry.key"
+            class="demo-entry-chip"
             :href="demoHref(entry.path)"
             target="_blank"
             rel="noopener noreferrer"
-            style="
-              padding: 4px 10px;
-              border-radius: 999px;
-              border: 1px solid rgba(148, 163, 184, 0.4);
-              text-decoration: none;
-              color: inherit;
-            "
             >{{ demoLabel(entry.key) }}</a
           >
         </div>
@@ -267,6 +260,44 @@ h1 {
 .ghost-link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.demo-entries {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: 13px;
+}
+
+.demo-entries-label {
+  color: var(--text-2);
+}
+
+.demo-entry-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  text-decoration: none;
+  transition:
+    border-color 0.18s ease,
+    color 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.demo-entry-chip:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.demo-entry-chip:focus-visible,
+.ghost-link:focus-visible,
+.btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 
 .stats {

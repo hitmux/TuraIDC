@@ -143,24 +143,6 @@ final class ZjmfSyncSignature
         ];
     }
 
-    /** 魔方发送整数服务 ID，本系统历史版本曾使用字符串。 */
-    public static function verifyLegacy(int $id, string $token, string $randStr, string $signature): bool
-    {
-        if ($id <= 0 || $token === '' || $randStr === '' || $signature === '') {
-            return false;
-        }
-
-        foreach ([$id, (string) $id] as $signedId) {
-            $signed = ['id' => $signedId, 'token' => $token, 'rand_str' => $randStr];
-            ksort($signed, SORT_STRING);
-            if (hash_equals(strtoupper(md5((string) json_encode($signed))), strtoupper($signature))) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     /**
      * 校验 v2 签名。timestamp / nonce 的基本合法性也在这里挡掉。
      *
@@ -180,6 +162,11 @@ final class ZjmfSyncSignature
     /** @param array<string, mixed> $params */
     private static function verifyFullPayload(array $params, string $token, string $version): bool
     {
+        foreach (['signature', 'signature_version', 'timestamp', 'nonce', 'event_id'] as $field) {
+            if (isset($params[$field]) && ! is_scalar($params[$field])) {
+                return false;
+            }
+        }
         $token = trim($token);
         $signature = strtoupper(trim((string) ($params['signature'] ?? '')));
         if ($token === '' || $signature === '' || trim((string) ($params['signature_version'] ?? '')) !== $version) {
@@ -214,13 +201,15 @@ final class ZjmfSyncSignature
      */
     public static function isV2(array $params): bool
     {
-        return trim((string) ($params['signature_version'] ?? '')) === self::VERSION_V2;
+        return is_scalar($params['signature_version'] ?? null)
+            && trim((string) $params['signature_version']) === self::VERSION_V2;
     }
 
     /** @param array<string, mixed> $params */
     public static function isLegacyFull(array $params): bool
     {
-        return trim((string) ($params['signature_version'] ?? '')) === self::VERSION_LEGACY_FULL;
+        return is_scalar($params['signature_version'] ?? null)
+            && trim((string) $params['signature_version']) === self::VERSION_LEGACY_FULL;
     }
 
     /**

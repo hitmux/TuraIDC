@@ -38,6 +38,8 @@ class ListOrdersRequest extends AdminFormRequest
 
     public function withValidator(Validator $validator): void
     {
-        $validator->after(fn (Validator $validator): mixed => $this->validateDateRange($validator));
+        $validator->after(function (Validator $validator): void {
+            $this->validateDateRange($validator);
+        });
     }
 }

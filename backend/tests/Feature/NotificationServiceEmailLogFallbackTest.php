@@ -182,7 +182,7 @@ class NotificationServiceEmailLogFallbackTest extends TestCase
         }
     }
 
-    public function test_email_verification_code_is_kept_raw_in_logs(): void
+    public function test_email_verification_code_is_delivered_but_not_logged(): void
     {
         if (! Schema::hasTable('message_logs')) {
             $this->markTestSkipped('message_logs 表不存在，无法验证统一消息日志原文。');
@@ -212,7 +212,8 @@ class NotificationServiceEmailLogFallbackTest extends TestCase
                 ->first();
 
             $this->assertNotNull($log);
-            $this->assertStringContainsString($code, (string) $log->content);
+            $this->assertStringNotContainsString($code, (string) $log->content);
+            $this->assertStringContainsString($code, (string) $fakeMailDriver->messages[0]['html']);
 
             DB::table('message_logs')
                 ->where('id', $log->id)
@@ -223,7 +224,7 @@ class NotificationServiceEmailLogFallbackTest extends TestCase
                 ->first(fn (array $item): bool => ($item['to_email'] ?? null) === $to);
 
             $this->assertNotNull($adminLog);
-            $this->assertStringContainsString($code, (string) ($adminLog['content'] ?? ''));
+            $this->assertStringNotContainsString($code, (string) ($adminLog['content'] ?? ''));
         } finally {
             $this->deleteEmailLogsByRecipient($to);
 

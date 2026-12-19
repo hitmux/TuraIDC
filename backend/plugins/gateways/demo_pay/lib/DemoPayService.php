@@ -93,6 +93,10 @@ class DemoPayService
      */
     public function verifyNotify(array $payload, array $config = []): bool
     {
+        if (function_exists('app') && app()->environment('production')) {
+            return false;
+        }
+
         $secret = trim((string) ($config['secret_key'] ?? ''));
         $provided = trim((string) ($payload['demo_sign'] ?? ''));
 
@@ -130,6 +134,15 @@ class DemoPayService
     public function execute(array $request): array
     {
         $action = trim((string) ($request['action'] ?? ''));
+        if (function_exists('app') && app()->environment('production')) {
+            return [
+                'success' => false,
+                'action' => $action,
+                'message' => '演示网关禁止在生产环境使用',
+                'data' => [],
+            ];
+        }
+
         $payload = is_array($request['payload'] ?? null) ? $request['payload'] : [];
         $config = is_array($request['config'] ?? null) ? $request['config'] : [];
 

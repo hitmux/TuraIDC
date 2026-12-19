@@ -33,9 +33,11 @@ Route::middleware(['api.key:services,read'])->group(function (): void {
     Route::get('/services/{service}/flow-packages', [OpenServiceController::class, 'flowPackages']);
 });
 
+Route::post('/services/{service}/renew', [OpenServiceController::class, 'renew'])
+    ->middleware(['api.key:services,write,orders', 'throttle:open-api-write']);
+
 Route::middleware(['api.key:services,write', 'throttle:open-api-write'])->group(function (): void {
     Route::post('/services/{service}/power', [OpenServiceController::class, 'power']);
-    Route::post('/services/{service}/renew', [OpenServiceController::class, 'renew']);
     Route::post('/services/{service}/reinstall', [OpenServiceController::class, 'reinstall']);
     Route::post('/services/{service}/password-resets', [OpenServiceController::class, 'resetPassword']);
     // 升级报价 / 升级账单 / 流量包账单：都会产生可支付的账单，按写端点限流

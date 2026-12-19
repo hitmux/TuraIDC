@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/log-archive.md
-sourceHash: 933468182b5ead1c3f3d2b4bcaa33dc4b1b2f2d6578c9ca56419cfffbeaef470
+sourceHash: 2e3237e1943cd3c9ec22c4327e57c78f5dde667bbddd454f6bff9e6f5d737be7
 translatedAt: 2026-10-26
 ---
 
@@ -39,16 +39,16 @@ The archive directory is fixed and managed by the backend:
 ```text
 backend/storage/app/private/log-archives/
 └── operation_logs/
-    └── operation_logs_20260721.log
+    └── operation_logs_20260721_020000_1a2b3c4d.log
 ```
 
 The archive data file format is:
 
 ```text
-backend/storage/app/private/log-archives/{表名}/{表名}_YYYYMMDD.log
+backend/storage/app/private/log-archives/{表名}/{表名}_YYYYMMDD_HHMMSS_{batch8}.log
 ```
 
-File content is CSV with a header row. When the same table is re-run on the same day, pt-archiver appends to the existing file and does not write the header row again. Execution reports and machine-readable run logs are always stored in `backend/storage/logs/log-archive/` and are never mixed with archive data.
+File content is CSV with a header row. Each run writes to a separate file stamped with the timestamp and the first 8 characters of `batch_id`, so retries or multiple runs on the same day never overwrite existing archives. Execution reports and machine-readable run logs are always stored in `backend/storage/logs/log-archive/` and are never mixed with archive data.
 
 Archive data `*.log` older than 180 days is deleted automatically after the formal archiving finishes. A dry-run neither creates archive data files nor runs historical file cleanup.
 
@@ -76,7 +76,7 @@ sudo chown root:root /etc/turaidc/pt-archiver.cnf
 sudo chmod 600 /etc/turaidc/pt-archiver.cnf
 ```
 
-The archive account is granted only `SELECT` and `DELETE` on the 8 tables above in the target database. Never write the password into Crontab, command arguments, project code, or execution logs.
+The archive account is granted only `SELECT` and `DELETE` on the 7 tables above in the target database. Never write the password into Crontab, command arguments, project code, or execution logs.
 
 The archive directory is not configured through `.env` or the admin console: archive data is always written to `storage_path('app/private/log-archives')`, and reports are always written to `storage_path('logs/log-archive')`. NAS mount paths and external directories are not supported.
 
@@ -198,11 +198,11 @@ Application logs are a separate concern from the database logs above and need th
 
 One production instance grew `backend/storage/logs/laravel.log` to a **single 1.2GB file**. Three layers combined to cause it, and removing any one of them would have prevented it:
 
-| Layer    | Problem                                                                                                      | Current position                                                                                                     |
-| -------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `.env`   | `LOG_STACK=single` + `LOG_LEVEL=debug`; the `single` channel writes one file and never splits it               | `.env.example` now ships `LOG_STACK=daily`, with `LOG_LEVEL` left unset so the environment decides (`info` in production) |
-| Code     | Every upstream call logged a full response summary at INFO; scheduled tasks make tens of thousands of calls a day, a few KB each | Only 4xx/5xx or calls slower than 2 seconds are promoted to warning with the response body; healthy 2xx responses drop to debug |
-| System   | No logrotate rule managed application logs at all                                                             | [deploy/logrotate/turaidc](https://github.com/25Cloud/TuraIDC/blob/main/deploy/logrotate/turaidc) in the repository    |
+| Layer  | Problem                                                                                                                          | Current position                                                                                                                |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `.env` | `LOG_STACK=single` + `LOG_LEVEL=debug`; the `single` channel writes one file and never splits it                                 | `.env.example` now ships `LOG_STACK=daily`, with `LOG_LEVEL` left unset so the environment decides (`info` in production)       |
+| Code   | Every upstream call logged a full response summary at INFO; scheduled tasks make tens of thousands of calls a day, a few KB each | Only 4xx/5xx or calls slower than 2 seconds are promoted to warning with the response body; healthy 2xx responses drop to debug |
+| System | No logrotate rule managed application logs at all                                                                                | [deploy/logrotate/turaidc](https://github.com/25Cloud/TuraIDC/blob/main/deploy/logrotate/turaidc) in the repository             |
 
 Install the fallback rotation rule (this keeps growth bounded even if someone changes `LOG_STACK` back to `single`):
 

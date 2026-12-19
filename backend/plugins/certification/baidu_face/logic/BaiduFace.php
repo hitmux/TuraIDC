@@ -89,16 +89,15 @@ class BaiduFace
     private function verifyCallback(array $requestPayload): array
     {
         $payload = is_array($requestPayload['payload'] ?? null) ? $requestPayload['payload'] : [];
-        $certifyId = trim((string) ($payload['certify_id'] ?? $payload['token'] ?? ''));
+        $value = $payload['certify_id'] ?? $payload['token'] ?? null;
+        $certifyId = is_string($value) ? trim($value) : '';
 
         if ($certifyId === '') {
-            // H5 回跳不承载可信签名，空参数同属前端引导场景：
-            // 放行到结果页，由后验结果查询（queryStatus）给出真实结论。
             return [
-                'passed' => true,
+                'passed' => false,
                 'message' => '回跳参数缺失，请在前端页面重新查询认证结果',
-                'code' => 0,
-                'http_status' => 200,
+                'code' => 40001,
+                'http_status' => 400,
             ];
         }
 

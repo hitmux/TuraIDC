@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\ZjmfUpstream;
 
 use App\Models\User;
+use App\Services\Security\EmailPolicyService;
 use App\Support\IpAllowlistMatcher;
 
 /**
@@ -24,8 +25,13 @@ final class UpstreamCredentialPolicy
      */
     public function rejectionReason(User $user, string $ip): string
     {
-        if ((int) $user->status !== 1) {
+        if ((int) $user->status !== 1 || $user->trashed()) {
             return '账号已停用';
+        }
+
+        $email = trim((string) ($user->email ?? ''));
+        if ($email !== '' && app(EmailPolicyService::class)->isBanned($email)) {
+            return '该邮箱已被永久封禁';
         }
 
         if ($user->api_access_status !== 'approved') {

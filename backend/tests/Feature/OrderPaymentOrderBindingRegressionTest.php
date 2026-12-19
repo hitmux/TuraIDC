@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
+use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
@@ -15,6 +16,7 @@ use App\Models\AccountTransaction;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\Refund;
 use App\Models\User;
 use App\Services\Automation\InvoiceCleanupAutomationService;
 use App\Services\Finance\AdminOrderNotificationService;
@@ -843,22 +845,61 @@ class OrderPaymentOrderBindingRegressionTest extends TestCase
         }
         $this->assertSame(0, $refundGateway->countCalls('refund'));
 
-        // 退回余额：可退金额扣除已入余额部分后为 0，拒绝退款且余额不变。
-        try {
-            $refundService->refundOrder($order->fresh(['invoice']), ['refund_method' => 'balance'], [
-                'operator_type' => 'admin',
-                'operator_id' => 1,
-                'operator_name' => 'test-admin',
-                'trace_id' => 'dup-credit-refund-balance',
-            ]);
-            $this->fail('重复支付已入余额的账单不应再次退回余额');
-        } catch (BusinessException $exception) {
-            $this->assertSame('该账单款项已通过重复支付转入余额，无需再退款', $exception->getMessage());
-        }
+        // 账单本身由余额 100 正常付清：伴生的重复支付支付宝款项已转入余额，
+        // 退回余额时仅退回账单自身的余额支付 100（100 -> 200），绝不再动重复支付宝支付单。
+        $refundResult = $refundService->refundOrder($order->fresh(['invoice']), ['refund_method' => 'balance'], [
+            'operator_type' => 'admin',
+            'operator_id' => 1,
+            'operator_name' => 'test-admin',
+            'trace_id' => 'dup-credit-refund-balance',
+        ]);
 
-        $this->assertSame('100.00', (string) User::query()->findOrFail((int) $user->id)->balance);
+        $this->assertFalse((bool) ($refundResult['already_refunded'] ?? false));
+        $this->assertSame('200.00', (string) User::query()->findOrFail((int) $user->id)->balance);
         $this->assertSame(PaymentStatus::SUCCESS, (int) $payment->refresh()->status);
-        $this->assertSame(InvoiceStatus::PAID, (int) $invoice->refresh()->status);
+        $this->assertSame(InvoiceStatus::REFUNDED, (int) $invoice->refresh()->status);
+    }
+
+    public function test_credited_only_invoice_without_normal_or_balance_payment_is_still_blocked(): void
+    {
+        [$user, $order, $invoice] = $this->createUserOrderInvoice('creditedonly', '100.00', '0.00');
+        $invoice->forceFill([
+            'status' => InvoiceStatus::PAID,
+            'paid_amount' => '100.00',
+            'paid_at' => now(),
+        ])->save();
+        $order->forceFill([
+            'status' => OrderStatus::PAID,
+            'paid_amount' => '100.00',
+            'paid_at' => now(),
+        ])->save();
+
+        Payment::query()->create([
+            'payment_no' => Payment::generatePaymentNo(),
+            'user_id' => (int) $user->id,
+            'order_id' => (int) $order->id,
+            'invoice_id' => (int) $invoice->id,
+            'gateway' => PaymentGatewayCode::ALIPAY,
+            'amount' => '100.00',
+            'status' => PaymentStatus::SUCCESS,
+            'trace_id' => 'credited-only-trace',
+            'callback_raw' => [
+                'credited_to_balance' => true,
+                'duplicate_paid' => true,
+            ],
+        ]);
+
+        $service = $this->makePaymentService($this->makeFakePaymentGateway(['enabled' => true]));
+
+        $this->expectException(BusinessException::class);
+        $this->expectExceptionMessage('该账单款项已通过重复支付转入余额，无需再退款');
+
+        $service->refundOrder($order->fresh(['invoice']), ['refund_method' => 'balance'], [
+            'operator_type' => 'admin',
+            'operator_id' => 1,
+            'operator_name' => 'test-admin',
+            'trace_id' => 'credited-only-refund-balance',
+        ]);
     }
 
     public function test_pure_alipay_invoice_original_refund_still_works(): void
@@ -912,6 +953,20 @@ class OrderPaymentOrderBindingRegressionTest extends TestCase
         $this->assertSame(PaymentStatus::REFUNDED, (int) $payment->refresh()->status);
         $this->assertSame(InvoiceStatus::REFUNDED, (int) $invoice->refresh()->status);
         $this->assertSame(OrderStatus::REFUNDED, (int) $order->refresh()->status);
+
+        $refundRow = Refund::query()->where('payment_id', (int) $payment->id)->first();
+        $this->assertInstanceOf(Refund::class, $refundRow);
+        $this->assertSame('original', (string) $refundRow->refund_method);
+        $this->assertSame('50.00', number_format((float) $refundRow->amount, 2, '.', ''));
+        $this->assertNotNull($refundRow->refund_invoice_id);
+        $this->assertDatabaseHas('invoices', [
+            'id' => (int) $refundRow->refund_invoice_id,
+            'origin_invoice_id' => (int) $invoice->id,
+            'type' => InvoiceType::REFUND,
+            'amount' => '-50.00',
+            'paid_amount' => '-50.00',
+        ]);
+        $this->assertSame('0.00', (string) User::query()->findOrFail((int) $user->id)->balance);
     }
 
     public function test_stale_full_alipay_qr_after_mix_payment_restores_reserved_balance(): void

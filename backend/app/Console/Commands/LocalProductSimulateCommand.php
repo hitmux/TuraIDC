@@ -46,6 +46,12 @@ class LocalProductSimulateCommand extends Command
 
     public function handle(): int
     {
+        if (! app()->environment('local', 'testing')) {
+            $this->error('simulate:product 仅允许在 local 或 testing 环境运行。');
+
+            return self::FAILURE;
+        }
+
         Config::set('queue.default', 'sync');
 
         $this->user = User::query()->findOrFail(1);

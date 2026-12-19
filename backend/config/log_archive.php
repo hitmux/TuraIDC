@@ -17,6 +17,7 @@ return [
     'concurrency' => 2,
     'batch_size' => 1000,
     'sleep_seconds' => 1,
+    'pt_archiver_timeout_seconds' => (int) env('LOG_ARCHIVE_TIMEOUT_SECONDS', 3300),
 
     'tables' => [
         'operation_logs' => 'API/后台操作及管理员登录日志',

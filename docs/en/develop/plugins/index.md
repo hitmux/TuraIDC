@@ -1,6 +1,6 @@
 ---
 source: develop/plugins/index.md
-sourceHash: b6edabb38f273ad9f2362a91cce99ff9a5f301c8853b3e676c7aaac30e167bf9
+sourceHash: 87b68781aa0eb3c711253f172fa7a80631018de36b61159ccacae0895ddf7c55
 translatedAt: 2026-10-26
 ---
 
@@ -676,8 +676,10 @@ The following plugins are placed directly under `backend/plugins/{能力域}/` a
 | Upstream provisioning/control | `backend/plugins/servers/zjmf_finance`            | ZJMF Finance upstream plugin                                                                               |
 | Upstream provisioning/control | `backend/plugins/servers/tura_open_api`           | TuraIDC open API upstream driver plugin                                                                    |
 | Upstream provisioning/control | `backend/plugins/servers/kanghostx`               | KangLe virtual host plugin                                                                                 |
+| Upstream provisioning/control | `backend/plugins/servers/mofang_cloud`            | MofangCloud upstream plugin                                                                                |
 | Upstream provisioning/control | `backend/plugins/servers/rainyun_rcs`             | Rainyun RCS and add-on resource billing                                                                    |
 | Upstream provisioning/control | `backend/plugins/servers/demo_servers`            | Simulated upstream plugin                                                                                  |
+| Social login                  | `backend/plugins/social/rainbow`                  | Rainbow aggregated social login plugin                                                                     |
 | Feature extension             | `backend/plugins/addons/auto_refund`              | Self-service refunds: console applications, upstream AutoRefund integration, ledger settlement and voiding |
 | Feature extension             | `backend/plugins/addons/demo_style`               | Addon, scheduled task, and hook example plugin                                                             |
 | Feature extension             | `backend/plugins/addons/zjmf_bridge`              | ZJMF Bridge compatibility interface plugin                                                                 |

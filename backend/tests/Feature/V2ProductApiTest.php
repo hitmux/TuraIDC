@@ -673,7 +673,6 @@ class V2ProductApiTest extends TestCase
             'customer_group_id',
             'customer_group_name',
             'product_discount_group_id',
-            'cost_amount',
             'quantity',
             'coupon',
             'user_coupon_id',

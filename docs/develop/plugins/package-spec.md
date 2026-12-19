@@ -9,11 +9,11 @@
 
 目标形态是**插件市场**：开发者按统一格式创建独立插件仓库，用户通过管理端安装/升级。分三步走：
 
-| 阶段            | 内容                                                                                         | 状态   |
-| --------------- | -------------------------------------------------------------------------------------------- | ------ |
-| M1 模板与脚手架 | `php artisan plugin:make` 生成骨架 + 独立模板仓库 + 本文档                                   | 已落地 |
-| M2 插件市场     | 可信 GitHub 索引 + 固定引用与 SHA-256 审核锁定下载 + `plugin:market:install` + 手动 zip 加载 | 已落地 |
-| M3 市场页与签名 | 管理端市场页一键安装/升级、包签名校验                                                        | 规划中 |
+| 阶段            | 内容                                                                                         | 状态     |
+| --------------- | -------------------------------------------------------------------------------------------- | -------- |
+| M1 模板与脚手架 | `php artisan plugin:make` 生成骨架 + 独立模板仓库 + 本文档                                   | 已落地   |
+| M2 插件市场     | 可信 GitHub 索引 + 固定引用与 SHA-256 审核锁定下载 + `plugin:market:install` + 手动 zip 加载 | 已落地   |
+| M3 市场页与签名 | 管理端市场页与来源签名：索引侧 `SLH-DSA-SHA2-128f` 校验已落地，市场页 UI 持续完善            | 持续完善 |
 
 无论哪一步，**运行期契约不变**：插件仍是 `backend/plugins/{domain-dir}/{slug}/` 下的一组文件，`config.php` 声明本地插件 manifest，入口类提供 `execute()`。变化的只是「代码如何进入服务器」这一层。远程插件市场包在安装前不得执行包内 PHP 清单，必须提供纯数据 `plugin.json`；安装器会拒绝带 `config.php` 的市场包。内置插件继续使用本地 `config.php`，不受市场包规则影响。
 
@@ -28,14 +28,14 @@ php artisan plugin:make sms my_sms --name="我的短信" --provider --task
 
 参数：
 
-| 参数/选项    | 说明                                                                                    |
-| ------------ | --------------------------------------------------------------------------------------- |
-| `domain`     | 插件域：`payment` / `verification` / `captcha` / `mail` / `sms` / `upstream` / `addons` |
-| `slug`       | 插件标识，snake_case（如 `my_sms`），与目录名一致                                       |
-| `--name`     | 显示名，缺省取 slug 的可读形式                                                          |
-| `--provider` | 生成 `src/Providers/{Studly}ServiceProvider.php` 并在 manifest 声明                     |
-| `--task`     | 生成心跳定时任务并在 manifest 声明                                                      |
-| `--force`    | 目录已存在时覆盖                                                                        |
+| 参数/选项    | 说明                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------ |
+| `domain`     | 8 个插件域：`payment` / `verification` / `captcha` / `mail` / `sms` / `upstream` / `addons` / `social` |
+| `slug`       | 插件标识，snake_case（如 `my_sms`），与目录名一致                                                      |
+| `--name`     | 显示名，缺省取 slug 的可读形式                                                                         |
+| `--provider` | 生成 `src/Providers/{Studly}ServiceProvider.php` 并在 manifest 声明                                    |
+| `--task`     | 生成心跳定时任务并在 manifest 声明                                                                     |
+| `--force`    | 目录已存在时覆盖                                                                                       |
 
 生成结果：
 
@@ -79,7 +79,7 @@ my-sms-plugin/
 - **类多就走 PSR-4**：核心 `PluginFileLoader` 会先装载声明了接口 / trait / enum 的文件、再装载其余文件，
   所以「实现类先于接口」不再 fatal；剩下的风险是**类继承类**（父类在另一个文件）——几十个类、且有被
   多处 `extends` 的父类时，把类放进 `src/` 并加 `logic/autoload.php` 只为本插件命名空间注册
-  `spl_autoload_register`（完整写法见 [开发指南](index.md) 第 2 节，`ai_assistant` 是现成例子）。
+  `spl_autoload_register`（完整写法见 [开发指南](index.md) 第 2 节，`backend/plugins/addons/auto_refund/logic/autoload.php` 是现成例子）。
 - **周期能力只能走清单**：`info.extra.scheduled_tasks` / `schedule_hooks`，不要在插件里注册
   Laravel `Schedule`；同样**不要指望主仓 `routes/console.php` 去 schedule 你这个插件的命令**——
   插件卸载后那条 Schedule 会留下每天一次「命令不存在」的失败记录。
@@ -177,7 +177,7 @@ php artisan plugin:market:install my_sms --force  # 目标目录已存在时覆�
 ```json
 {
   "repo": "25Cloud/TuraIDC",
-  "path": "backend/plugins/addons/ai_assistant",
+  "path": "backend/plugins/addons/auto_refund",
   "sha": "67cd977fe6a714fe3f78f9a9f58785675ea0492c",
   "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "ref": "main",
@@ -193,7 +193,7 @@ php artisan plugin:market:install my_sms --force  # 目标目录已存在时覆�
 - **只写 `ref` 不写 `path` 会被直接拒绝**（「ref 必须与 path 一起使用」），而且是在发请求之前拒。否则下载到整仓快照后会退回「最浅 manifest」去猜，可能装成仓库里的另一个插件——比装不上严重得多。
 - **`sha` 可与 `path` 叠加**，这是最稳的形态：既能精确取子目录，又保留「审核锁定 + 顶层目录名强校验」的防篡改能力。只写 `ref: main` 等于跟随分支漂移，不建议用于已上架条目。
 - **下载体量差一到两个数量级**：monorepo 下载的是整仓快照（几十 MB），独立仓库通常几百 KB。超时取 `max(PLUGIN_MARKET_TIMEOUT, PLUGIN_MARKET_MONOREPO_TIMEOUT)`，后者默认 120 秒。
-- **随主仓内置发布的插件优先提供独立发行仓**：条目指向发行仓的固定 `sha`，下载量小、锁定强、不依赖主仓分支状态。发行镜像包必须只带纯数据 `plugin.json`，不得带可执行 `config.php`；主仓 `backend/plugins/addons/ai_assistant` 仍是唯一真源并保留本地 `config.php`。monorepo 形态留给「不想额外开仓」的场景。
+- **随主仓内置发布的插件优先提供独立发行仓**：条目指向发行仓的固定 `sha`，下载量小、锁定强、不依赖主仓分支状态。发行镜像包必须只带纯数据 `plugin.json`，不得带可执行 `config.php`；主仓 `backend/plugins/addons/auto_refund` 仍是唯一真源并保留本地 `config.php`。monorepo 形态留给「不想额外开仓」的场景。
 
 回归：`tests/Feature/PluginMarketMonorepoEntryTest.php` 锁住「path/ref 不被 normalize 丢掉、archive 只使用锁定 sha、按 path 精确落位而不是挑到别的插件、越界 path 被拒」。
 
@@ -228,7 +228,7 @@ php vendor/bin/pint --test plugins/sms/demo_check
 php vendor/bin/phpunit tests/Feature/PluginMakeCommandTest.php
 
 # 插件自己的用例
-php vendor/bin/phpunit plugins/addons/ai_assistant/tests
+php vendor/bin/phpunit plugins/addons/auto_refund/tests
 
 # 插件市场
 php artisan plugin:market:list --force

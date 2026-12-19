@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Certification\DemoVerification\Logic;
 
+use App\Exceptions\BusinessException;
+
 class DemoVerification
 {
     public function key(): string
@@ -21,6 +23,8 @@ class DemoVerification
      */
     public function initialize(string $realName, string $idCard): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'msg' => 'Demo 认证已初始化',
@@ -33,6 +37,8 @@ class DemoVerification
      */
     public function generateScanUrl(string $certifyId): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'msg' => 'Demo 扫码链接已生成',
@@ -45,6 +51,8 @@ class DemoVerification
      */
     public function queryStatus(string $certifyId): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 4,
             'msg' => 'Demo 认证待完成',
@@ -58,6 +66,8 @@ class DemoVerification
      */
     public function verifyCallback(array $requestPayload, array $config): array
     {
+        $this->assertNotProduction();
+
         $payload = is_array($requestPayload['payload'] ?? null) ? $requestPayload['payload'] : [];
         $headers = is_array($requestPayload['headers'] ?? null) ? $requestPayload['headers'] : [];
         $certifyId = trim((string) ($payload['certify_id'] ?? ''));
@@ -95,6 +105,8 @@ class DemoVerification
      */
     public function feeConfig(array $config): array
     {
+        $this->assertNotProduction();
+
         $chargeEnabled = filter_var($config['charge_enabled'] ?? false, FILTER_VALIDATE_BOOL);
         $amount = max(0.0, (float) ($config['amount'] ?? 0));
         $freeTimes = max(0, (int) ($config['free_times'] ?? 0));
@@ -158,5 +170,12 @@ class DemoVerification
             'code' => 40001,
             'http_status' => 401,
         ];
+    }
+
+    private function assertNotProduction(): void
+    {
+        if (app()->environment('production')) {
+            throw new BusinessException('示例实名认证插件禁止在生产环境运行', 42200);
+        }
     }
 }

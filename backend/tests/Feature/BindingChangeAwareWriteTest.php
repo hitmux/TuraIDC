@@ -154,6 +154,25 @@ class BindingChangeAwareWriteTest extends TestCase
         $this->assertSame($newApiKey, (string) data_get(json_decode(Crypt::decryptString($cipher), true), 'api_key'));
     }
 
+    public function test_supplier_metadata_save_preserves_unreadable_ciphertext(): void
+    {
+        $supplier = $this->createSupplier(bin2hex(random_bytes(4)));
+        $writer = app(UpstreamBindingWriter::class);
+        $binding = $writer->syncSupplierBinding($supplier, [
+            'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+            'api_key' => 'fixture-key',
+        ]);
+        $row = DB::table('supplier_plugin_bindings')->where('id', $binding);
+        $row->update(['secret_json' => 'ciphertext-from-unavailable-key']);
+        $map = $row->value('has_secret_json');
+
+        $writer->syncSupplierBinding($supplier, ['priority' => 8]);
+
+        $this->assertSame(8, (int) $row->value('priority'));
+        $this->assertSame('ciphertext-from-unavailable-key', $row->value('secret_json'));
+        $this->assertSame($map, $row->value('has_secret_json'));
+    }
+
     public function test_product_binding_sync_does_not_write_when_only_sync_timestamp_moves(): void
     {
         $suffix = bin2hex(random_bytes(4));

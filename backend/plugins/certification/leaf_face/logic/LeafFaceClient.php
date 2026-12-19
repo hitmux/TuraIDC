@@ -330,7 +330,7 @@ class LeafFaceClient
         return Http::timeout(30)
             ->connectTimeout(10)
             ->acceptJson()
-            ->withOptions(array_replace($this->httpOptions(), OutboundEndpointPolicy::httpOptions($endpoint)));
+            ->withOptions(array_replace($this->httpOptions(), OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true)));
     }
 
     /**

@@ -21,7 +21,10 @@ def extract_inserts(dump: Path, table: str, limit: int = 2) -> list[str]:
 
 
 def main() -> int:
-    dump = Path(sys.argv[1] if len(sys.argv) > 1 else r"e:\TuraIDC\25y_2026-08-17_20-39-46_mysql_data_HSoN5.sql")
+    if len(sys.argv) < 2:
+        print("用法：python backend/scripts/peek_mofang_rows.py <dump.sql> [表1,表2] [条数]", file=sys.stderr)
+        return 2
+    dump = Path(sys.argv[1])
     tables = sys.argv[2].split(",") if len(sys.argv) > 2 else ["shd_clients"]
     limit = int(sys.argv[3]) if len(sys.argv) > 3 else 2
 

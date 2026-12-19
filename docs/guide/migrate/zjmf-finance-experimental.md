@@ -13,8 +13,8 @@
 
 ## 2. 脚本与依赖
 
-| 脚本                                                                                    | 作用                                                        |
-| --------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| 脚本                                                                                                                        | 作用                                                        |
+| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
 | [mofang_to_turaidc_migrator.py](https://github.com/25Cloud/TuraIDC/blob/main/backend/scripts/mofang_to_turaidc_migrator.py) | 主迁移器，解析 dump、字段映射、批量写入、pricing JSON 转换  |
 | [mofang_migrate.conf.example](https://github.com/25Cloud/TuraIDC/blob/main/backend/scripts/mofang_migrate.conf.example)     | 迁移器配置文件模板（复制为 `mofang_migrate.conf` 免输参数） |
 | [normalize_mofang_dump.py](https://github.com/25Cloud/TuraIDC/blob/main/backend/scripts/normalize_mofang_dump.py)           | 预处理 dump，剥离 `shd_` 等前缀并重命名冲突表               |
@@ -234,4 +234,4 @@ IntegrityError: (1062, "Duplicate entry '...' for key '...'")
 ## 10. 相关文档
 
 - [本地 IDC 数据迁移流程](local-idc.md) — 正式迁移流程
-- [ZJMF 统一迁移方案](../../internal/execution-plans/completed/zjmf-unified-migration.md) — ZJMF 兼容性整体方案
+- [ZJMF 统一迁移方案](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/execution-plans/completed/zjmf-unified-migration.md) — ZJMF 兼容性整体方案

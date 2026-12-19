@@ -5,10 +5,10 @@ namespace App\Http\Middleware;
 use App\Models\AdminUser;
 use App\Models\User;
 use App\Services\System\OperationLogService;
+use App\Support\RequestId;
 use App\Support\SensitiveDataSanitizer;
 use Closure;
 use Illuminate\Http\Request;
-use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
@@ -209,18 +209,7 @@ class LogOperation
 
     private function resolveRequestId(Request $request): string
     {
-        $requestId = trim((string) ($request->headers->get('X-Request-Id') ?: $request->attributes->get('request_id', '')));
-
-        if ($requestId === '') {
-            $requestId = (string) Str::ulid();
-        }
-
-        $requestId = mb_substr($requestId, 0, 64);
-
-        $request->headers->set('X-Request-Id', $requestId);
-        $request->attributes->set('request_id', $requestId);
-
-        return $requestId;
+        return RequestId::resolve($request);
     }
 
     private function elapsedMilliseconds(?float $startedAt): int

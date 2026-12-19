@@ -143,10 +143,12 @@ if (want('architecture') && (backendPhp.length > 0 || backendScripts.length > 0 
     }
 }
 
+const existingBackendPhp = backendPhp.filter((file) => existsSync(join(ROOT, file)));
+
 // 1) 语法：改动到的 PHP 文件先过一遍 php -l，语法错不该等到 phpunit 才暴露
-if (want('lint') && backendPhp.length > 0) {
+if (want('lint') && existingBackendPhp.length > 0) {
     console.log('\n[1/4] PHP 语法检查');
-    for (const file of backendPhp) {
+    for (const file of existingBackendPhp) {
         if (! run(`php -l ${file}`, PHP, ['-l', file], { cwd: ROOT })) {
             failed.push(`语法错误：${file}`);
         }
@@ -154,9 +156,9 @@ if (want('lint') && backendPhp.length > 0) {
 }
 
 // 2) 静态分析：只分析改动文件，且必须带 APP_ENV=testing（本机 .env 的库连接要 40 秒级）
-if (want('phpstan') && backendPhp.filter((file) => file.startsWith('backend/app/')).length > 0) {
+if (want('phpstan') && existingBackendPhp.filter((file) => file.startsWith('backend/app/')).length > 0) {
     console.log('\n[2/4] phpstan（仅改动文件，APP_ENV=testing）');
-    const targets = backendPhp.filter((file) => file.startsWith('backend/app/')).map((file) => relative(BACKEND, join(ROOT, file)));
+    const targets = existingBackendPhp.filter((file) => file.startsWith('backend/app/')).map((file) => relative(BACKEND, join(ROOT, file)));
     if (! run('phpstan', PHP, ['vendor/bin/phpstan', 'analyse', '--no-progress', '--memory-limit=1G', ...targets], {
         cwd: BACKEND,
         env: { APP_ENV: 'testing' },
@@ -166,13 +168,13 @@ if (want('phpstan') && backendPhp.filter((file) => file.startsWith('backend/app/
 }
 
 // 3) 测试：改动文件 → 引用到该类的测试文件（按类名整词匹配），命中不了就跳过
-if (want('test') && backendPhp.length > 0) {
+if (want('test') && existingBackendPhp.length > 0) {
     console.log('\n[3/4] 相关测试');
     const index = testIndex();
     const matched = new Set();
     const unmapped = [];
 
-    for (const file of backendPhp) {
+    for (const file of existingBackendPhp) {
         if (file.startsWith('backend/tests/') || file.includes('/Tests/')) {
             matched.add(file);
             continue;
@@ -185,7 +187,7 @@ if (want('test') && backendPhp.length > 0) {
         }
 
         const source = readFileSync(join(ROOT, file), 'utf8');
-        const className = /(?:final\s+|abstract\s+)?class\s+(\w+)/.exec(source)?.[1] ?? '';
+        const className = /(?:(?:final|abstract|readonly)\s+)*(?:class|interface|trait|enum)\s+(\w+)/.exec(source)?.[1] ?? '';
         if (className === '') {
             unmapped.push(file);
             continue;
@@ -220,13 +222,28 @@ if (want('test') && backendPhp.length > 0) {
     }
 }
 
-// 4) 前端构建：只有改到哪个前端才构建哪个
+// 4) 前端与站点构建：改动 shared/ 时触发 test:shared 及受影响的三端构建；改动 site-web/ 时追加 verify
 if (want('build') && frontends.length > 0) {
-    console.log('\n[4/4] 前端构建');
-    for (const dir of frontends) {
+    console.log('\n[4/4] 前端与站点构建');
+    const buildTargets = new Set(frontends);
+    if (buildTargets.has('shared')) {
+        if (! run('shared 单测', 'pnpm', ['run', 'test:shared'])) {
+            failed.push('shared 单测失败');
+        }
+        buildTargets.add('frontend-admin-v3');
+        buildTargets.add('frontend-user-v3-www');
+        buildTargets.add('frontend-user-v4-console');
+    }
+
+    for (const dir of buildTargets) {
         const [command, commandArgs] = FRONTEND_BUILDS[dir];
         if (! run(`${dir} 构建`, command, commandArgs)) {
             failed.push(`${dir} 构建失败`);
+        }
+        if (dir === 'site-web') {
+            if (! run('site-web 输出校验', 'npm', ['--prefix', 'site-web', 'run', 'verify'])) {
+                failed.push('site-web 输出校验失败');
+            }
         }
     }
 }

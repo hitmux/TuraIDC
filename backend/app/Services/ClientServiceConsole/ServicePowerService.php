@@ -34,7 +34,7 @@ class ServicePowerService
     private const REINSTALL_OPTIONS_CACHE_TTL_SECONDS = 300;
 
     /** 控制台动作（电源/重装）互斥锁：同一实例同时只允许一个动作在上游执行 */
-    private const CONSOLE_ACTION_LOCK_TTL_SECONDS = 120;
+    private const CONSOLE_ACTION_LOCK_TTL_SECONDS = 180;
 
     public function __construct(
         private readonly OperationLogService $operationLogService,
@@ -308,42 +308,44 @@ class ServicePowerService
         ]);
         throw_if(! $this->transformService->canResetPassword($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
-        [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
-        $password = (string) ($data['password'] ?? '');
-        $response = is_callable([$runtime, 'resetPassword'])
-            ? $runtime->resetPassword($supplier, $hostId, $password, $jwt)
-            : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/repassword", [
-                'password' => $password,
-            ], $jwt);
-        $this->detailService->assertSuccess($response, '重置密码');
-        $secondVerify = $this->detailService->extractSecondVerify($response);
+        return $this->withConsoleActionLock($service->id, function () use ($service, $data, $context): array {
+            [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            $password = (string) ($data['password'] ?? '');
+            $response = is_callable([$runtime, 'resetPassword'])
+                ? $runtime->resetPassword($supplier, $hostId, $password, $jwt)
+                : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/repassword", [
+                    'password' => $password,
+                ], $jwt);
+            $this->detailService->assertSuccess($response, '重置密码');
+            $secondVerify = $this->detailService->extractSecondVerify($response);
 
-        if ($secondVerify === [] && $password !== '') {
-            $this->transformService->cacheSubmittedPasswordForService($service, $password);
-            $service->refresh()->loadMissing([
-                'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
-                'product.productGroup.secondProductGroup.firstProductGroup',
-                'product.supplier',
-                'order:id,order_no,status,paid_at,created_at',
-            ]);
-        }
+            if ($secondVerify === [] && $password !== '') {
+                $this->transformService->cacheSubmittedPasswordForService($service, $password);
+                $service->refresh()->loadMissing([
+                    'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
+                    'product.productGroup.secondProductGroup.firstProductGroup',
+                    'product.supplier',
+                    'order:id,order_no,status,paid_at,created_at',
+                ]);
+            }
 
-        $taskStatus = $this->detailService->buildPasswordResetPendingStatus();
-        $message = trim((string) ($response['msg'] ?? '')) ?: '重置密码指令已提交';
-        $this->operationLogService->writeServiceConsoleLog($service, 'service.console.password.reset', [
-            'category' => 'password',
-            'summary' => '提交密码重置请求',
-            'host_id' => $hostId,
-            'message' => $message,
-            'second_verify_required' => $secondVerify !== [],
-        ], $context);
+            $taskStatus = $this->detailService->buildPasswordResetPendingStatus();
+            $message = trim((string) ($response['msg'] ?? '')) ?: '重置密码指令已提交';
+            $this->operationLogService->writeServiceConsoleLog($service, 'service.console.password.reset', [
+                'category' => 'password',
+                'summary' => '提交密码重置请求',
+                'host_id' => $hostId,
+                'message' => $message,
+                'second_verify_required' => $secondVerify !== [],
+            ], $context);
 
-        return [
-            'message' => $message,
-            'second_verify' => $secondVerify,
-            'status' => $taskStatus,
-            'detail' => $this->transformService->transformDetail($service),
-        ];
+            return [
+                'message' => $message,
+                'second_verify' => $secondVerify,
+                'status' => $taskStatus,
+                'detail' => $this->transformService->transformDetail($service),
+            ];
+        });
     }
 
     public function reinstallForUser(User $user, int $serviceId, array $data, array $context = []): array
@@ -507,29 +509,31 @@ class ServicePowerService
         $system = (string) ($data['system'] ?? '1');
         throw_if(! in_array($system, ['1', '2'], true), new BusinessException('不支持的救援系统', 42200));
 
-        [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
-        $payload = ['system' => $system];
-        $response = is_callable([$runtime, 'rescue'])
-            ? $runtime->rescue($supplier, $hostId, $system, $jwt)
-            : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/rescue", $payload, $jwt);
-        $this->detailService->assertSuccess($response, '进入救援模式');
+        return $this->withConsoleActionLock($service->id, function () use ($service, $system, $context): array {
+            [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            $payload = ['system' => $system];
+            $response = is_callable([$runtime, 'rescue'])
+                ? $runtime->rescue($supplier, $hostId, $system, $jwt)
+                : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/rescue", $payload, $jwt);
+            $this->detailService->assertSuccess($response, '进入救援模式');
 
-        $message = trim((string) ($response['msg'] ?? '')) ?: '救援模式指令已提交';
-        $this->operationLogService->writeServiceConsoleLog($service, 'service.console.rescue.submit', [
-            'category' => 'reinstall',
-            'summary' => '提交进入救援模式请求',
-            'host_id' => $hostId,
-            'system' => $system === '2' ? 'windows' : 'linux',
-            'system_label' => $system === '2' ? 'Windows' : 'Linux',
-            'message' => $message,
-            'second_verify_required' => $this->detailService->extractSecondVerify($response) !== [],
-        ], $context);
+            $message = trim((string) ($response['msg'] ?? '')) ?: '救援模式指令已提交';
+            $this->operationLogService->writeServiceConsoleLog($service, 'service.console.rescue.submit', [
+                'category' => 'reinstall',
+                'summary' => '提交进入救援模式请求',
+                'host_id' => $hostId,
+                'system' => $system === '2' ? 'windows' : 'linux',
+                'system_label' => $system === '2' ? 'Windows' : 'Linux',
+                'message' => $message,
+                'second_verify_required' => $this->detailService->extractSecondVerify($response) !== [],
+            ], $context);
 
-        return [
-            'message' => $message,
-            'second_verify' => $this->detailService->extractSecondVerify($response),
-            'detail' => $this->transformService->transformDetail($service),
-        ];
+            return [
+                'message' => $message,
+                'second_verify' => $this->detailService->extractSecondVerify($response),
+                'detail' => $this->transformService->transformDetail($service),
+            ];
+        });
     }
 
     /**
@@ -548,31 +552,33 @@ class ServicePowerService
         ]);
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
-        [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
-        $response = is_callable([$runtime, 'exitRescue'])
-            ? $runtime->exitRescue($supplier, $hostId, $jwt)
-            : $runtime->post(
-                $supplier,
-                '/provision/default',
-                ['id' => $hostId, 'func' => 'exit_rescue', 'is_api' => 1],
-                $jwt,
-                ['content-type: application/x-www-form-urlencoded']
-            );
-        $this->detailService->assertSuccess($response, '退出救援模式');
+        return $this->withConsoleActionLock($service->id, function () use ($service, $context): array {
+            [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            $response = is_callable([$runtime, 'exitRescue'])
+                ? $runtime->exitRescue($supplier, $hostId, $jwt)
+                : $runtime->post(
+                    $supplier,
+                    '/provision/default',
+                    ['id' => $hostId, 'func' => 'exit_rescue', 'is_api' => 1],
+                    $jwt,
+                    ['content-type: application/x-www-form-urlencoded']
+                );
+            $this->detailService->assertSuccess($response, '退出救援模式');
 
-        $message = trim((string) ($response['msg'] ?? '')) ?: '退出救援指令已提交';
-        $this->operationLogService->writeServiceConsoleLog($service, 'service.console.rescue.exit', [
-            'category' => 'reinstall',
-            'summary' => '提交退出救援模式请求',
-            'host_id' => $hostId,
-            'message' => $message,
-        ], $context);
+            $message = trim((string) ($response['msg'] ?? '')) ?: '退出救援指令已提交';
+            $this->operationLogService->writeServiceConsoleLog($service, 'service.console.rescue.exit', [
+                'category' => 'reinstall',
+                'summary' => '提交退出救援模式请求',
+                'host_id' => $hostId,
+                'message' => $message,
+            ], $context);
 
-        return [
-            'message' => $message,
-            'second_verify' => $this->detailService->extractSecondVerify($response),
-            'detail' => $this->transformService->transformDetail($service),
-        ];
+            return [
+                'message' => $message,
+                'second_verify' => $this->detailService->extractSecondVerify($response),
+                'detail' => $this->transformService->transformDetail($service),
+            ];
+        });
     }
 
     /**
@@ -582,37 +588,40 @@ class ServicePowerService
      */
     public function cancelTaskForUser(User $user, int $serviceId, array $context = []): array
     {
-        $service = $this->detailService->findUserService($user, $serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
-            'product.productGroup.secondProductGroup.firstProductGroup',
-            'product.supplier',
-            'order:id,order_no,status,paid_at,created_at',
-        ]);
+        return $this->withConsoleActionLock($serviceId, function () use ($user, $serviceId, $context): array {
+            $service = $this->detailService->findUserService($user, $serviceId, [
+                'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
+                'product.productGroup.secondProductGroup.firstProductGroup',
+                'product.supplier',
+                'order:id,order_no,status,paid_at,created_at',
+            ]);
+            throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
-        [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
-        $response = is_callable([$runtime, 'cancelTask'])
-            ? $runtime->cancelTask($supplier, $hostId, $jwt)
-            : $runtime->post(
-                $supplier,
-                '/dcim/cancel_task',
-                ['id' => $hostId, 'is_api' => 1],
-                $jwt,
-                ['content-type: application/x-www-form-urlencoded']
-            );
-        $this->detailService->assertSuccess($response, '取消任务');
+            [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            $response = is_callable([$runtime, 'cancelTask'])
+                ? $runtime->cancelTask($supplier, $hostId, $jwt)
+                : $runtime->post(
+                    $supplier,
+                    '/dcim/cancel_task',
+                    ['id' => $hostId, 'is_api' => 1],
+                    $jwt,
+                    ['content-type: application/x-www-form-urlencoded']
+                );
+            $this->detailService->assertSuccess($response, '取消任务');
 
-        $message = trim((string) ($response['msg'] ?? '')) ?: '取消指令已提交';
-        $this->operationLogService->writeServiceConsoleLog($service, 'service.console.task.cancel', [
-            'category' => 'reinstall',
-            'summary' => '提交取消当前任务请求',
-            'host_id' => $hostId,
-            'message' => $message,
-        ], $context);
+            $message = trim((string) ($response['msg'] ?? '')) ?: '取消指令已提交';
+            $this->operationLogService->writeServiceConsoleLog($service, 'service.console.task.cancel', [
+                'category' => 'reinstall',
+                'summary' => '提交取消当前任务请求',
+                'host_id' => $hostId,
+                'message' => $message,
+            ], $context);
 
-        return [
-            'message' => $message,
-            'second_verify' => $this->detailService->extractSecondVerify($response),
-            'detail' => $this->transformService->transformDetail($service),
-        ];
+            return [
+                'message' => $message,
+                'second_verify' => $this->detailService->extractSecondVerify($response),
+                'detail' => $this->transformService->transformDetail($service),
+            ];
+        });
     }
 }

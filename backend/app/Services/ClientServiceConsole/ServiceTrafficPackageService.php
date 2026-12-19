@@ -9,6 +9,7 @@ use App\Constants\OrderStatus;
 use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Exceptions\ProvisionRetryNotAllowedException;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
@@ -458,6 +459,9 @@ class ServiceTrafficPackageService
             return $service->fresh(['product.supplier', 'order']) ?? $service;
         }
 
+        throw_if(! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true),
+            new BusinessException('订单状态已变化，暂不能履约'));
+
         $meta = (array) data_get($order->config_pricing_snapshot ?? [], 'meta', []);
         $mode = (string) ($meta['mode'] ?? 'upgradeconfig');
         $configOption = (array) ($meta['configoption'] ?? []);
@@ -470,15 +474,18 @@ class ServiceTrafficPackageService
         }
 
         $attemptRequestMeta = $this->trafficPackageAttemptRequestMeta($order, $mode, $configOption, $flowPacketId);
+        $this->assertNoInflightTrafficAttempt($service);
+
         $resolvedHostId = 0;
+        $invoiceId = 0;
 
         try {
             [$catalog, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
             $resolvedHostId = (int) $hostId;
-            $invoiceId = 0;
             $hostDetail = [];
 
             if (is_callable([$catalog, 'purchaseTrafficPackage'])) {
+                $this->persistTrafficInflight($service, $order, $mode);
                 $purchaseResult = $catalog->purchaseTrafficPackage(
                     $supplier,
                     $hostId,
@@ -489,19 +496,28 @@ class ServiceTrafficPackageService
                     $jwt
                 );
                 $invoiceId = (int) ($purchaseResult['upstream_invoice_id'] ?? 0);
+                if ($invoiceId > 0) {
+                    $this->checkpointTrafficUpstreamInvoice($service, $order, $invoiceId, $mode);
+                }
                 $hostDetail = is_array($purchaseResult['host_detail'] ?? null) ? $purchaseResult['host_detail'] : [];
             } else {
                 if ($mode === 'flowpacket') {
                     $rootUrl = $this->detailService->resolveSupplierRootUrl($supplier);
+                    $this->persistTrafficInflight($service, $order, $mode);
                     $buyResponse = $catalog->buyFlowPacket($supplier, $rootUrl, $flowPacketId, $hostId, $jwt);
                     $buyCode = (int) ($buyResponse['code'] ?? -1);
                     throw_if($buyCode !== 0, new BusinessException(
                         '上游流量包购买失败：'.(string) ($buyResponse['msg'] ?? $buyResponse['message'] ?? '未知错误')
                     ));
                     $invoiceId = (int) ($buyResponse['data']['invoiceid'] ?? $buyResponse['invoiceid'] ?? 0);
+                    if ($invoiceId > 0) {
+                        $this->checkpointTrafficUpstreamInvoice($service, $order, $invoiceId, $mode);
+                    }
                 } else {
                     $previewResponse = $catalog->previewHostConfigUpgrade($supplier, $hostId, $configOption, $jwt);
                     $this->detailService->assertSuccess($previewResponse, '提交流量包升级配置');
+
+                    $this->persistTrafficInflight($service, $order, $mode);
 
                     $checkoutResponse = $catalog->checkoutHostConfigUpgrade($supplier, $hostId, $jwt);
                     $this->detailService->assertSuccess($checkoutResponse, '生成流量包账单');
@@ -509,6 +525,8 @@ class ServiceTrafficPackageService
                     $invoiceId = (int) ($checkoutPayload['invoiceid'] ?? $checkoutResponse['invoiceid'] ?? 0);
 
                     throw_if($invoiceId <= 0, new BusinessException('上游未返回流量包账单 ID'));
+
+                    $this->checkpointTrafficUpstreamInvoice($service, $order, $invoiceId, $mode);
 
                     $fundResponse = $catalog->post($supplier, "/v1/invoices/{$invoiceId}/fund", [], $jwt);
                     $this->detailService->assertSuccess($fundResponse, '使用供应商余额支付流量包账单');
@@ -524,29 +542,34 @@ class ServiceTrafficPackageService
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
             }
 
-            if ($hostDetail !== []) {
-                $this->detailService->syncServiceFromRemote($service, $hostDetail);
-                $service->refresh();
-            }
+            $provisionData = DB::transaction(function () use ($service, $order, $hostDetail, $invoiceId): array {
+                $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+                $provisionData = $this->serviceProvisionData($locked);
+                ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'traffic_inflight', $order);
+                if ($hostDetail !== []) {
+                    $this->detailService->syncServiceFromRemote($locked, $hostDetail);
+                    $locked->refresh();
+                    $provisionData = $this->serviceProvisionData($locked);
+                }
+                unset($provisionData['traffic_inflight'], $provisionData['upgrade_error']);
+                $provisionData['last_upgrade_kind'] = self::TRAFFIC_ORDER_KIND;
+                $provisionData['last_upgrade_order_id'] = (int) $order->id;
+                $provisionData['last_upgrade_order_no'] = (string) $order->order_no;
+                $provisionData['last_upgrade_invoice_id'] = $invoiceId;
+                $provisionData['last_upgrade_target_label'] = (string) data_get($order->config_pricing_snapshot ?? [], 'meta.target_label', '');
+                $provisionData['last_upgraded_at'] = now()->format('Y-m-d H:i:s');
 
-            $provisionData = $this->serviceProvisionData($service);
-            $provisionData['last_upgrade_kind'] = self::TRAFFIC_ORDER_KIND;
-            $provisionData['last_upgrade_order_id'] = (int) $order->id;
-            $provisionData['last_upgrade_order_no'] = (string) $order->order_no;
-            $provisionData['last_upgrade_invoice_id'] = $invoiceId;
-            $provisionData['last_upgrade_target_label'] = (string) data_get($order->config_pricing_snapshot ?? [], 'meta.target_label', '');
-            $provisionData['last_upgraded_at'] = now()->format('Y-m-d H:i:s');
-            $provisionData['upgrade_error'] = null;
-
-            DB::transaction(function () use ($service, $order, $provisionData) {
-                $service->forceFill([
+                $locked->forceFill([
                     'provision_data' => $provisionData,
                 ])->save();
 
                 $order->forceFill([
                     'status' => OrderStatus::COMPLETED,
                 ])->save();
+
+                return $provisionData;
             });
+            $service->refresh();
             $this->serviceBindingWriter()->syncServiceState($service, $service->product, $provisionData);
             $this->serviceBindingWriter()->recordProvisionAttempt(
                 $service,
@@ -582,20 +605,29 @@ class ServiceTrafficPackageService
                 ? $exception->getMessage()
                 : '流量包购买失败，请联系管理员处理';
 
-            $provisionData = $this->serviceProvisionData($service);
-            $provisionData['upgrade_error'] = $message;
-            $provisionData['last_upgrade_attempt_at'] = now()->format('Y-m-d H:i:s');
-            $provisionData['last_upgrade_kind'] = self::TRAFFIC_ORDER_KIND;
+            $provisionData = DB::transaction(function () use ($service, $order, $message, $exception): array {
+                $currentOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
+                if (! in_array((int) $currentOrder->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true)) {
+                    throw $exception;
+                }
+                $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+                $provisionData = $this->serviceProvisionData($locked);
+                $provisionData['upgrade_error'] = $message;
+                $provisionData['last_upgrade_attempt_at'] = now()->format('Y-m-d H:i:s');
+                $provisionData['last_upgrade_kind'] = self::TRAFFIC_ORDER_KIND;
 
-            DB::transaction(function () use ($service, $order, $provisionData) {
-                $service->forceFill([
+                $locked->forceFill([
                     'provision_data' => $provisionData,
                 ])->save();
 
                 $order->forceFill([
                     'status' => OrderStatus::PROCESSING,
                 ])->save();
+
+                return $provisionData;
             });
+            $service->refresh();
+            $checkpointInvoiceId = max($invoiceId, (int) data_get($provisionData, 'traffic_inflight.upstream_invoice_id', 0));
             $this->serviceBindingWriter()->syncServiceState($service, $service->product, $provisionData);
             $this->serviceBindingWriter()->recordProvisionAttempt(
                 $service,
@@ -604,9 +636,10 @@ class ServiceTrafficPackageService
                 'failed',
                 $message,
                 $attemptRequestMeta,
-                [
+                array_filter([
                     'upstream_host_id' => $resolvedHostId > 0 ? $resolvedHostId : null,
-                ],
+                    'upstream_invoice_id' => $checkpointInvoiceId > 0 ? $checkpointInvoiceId : null,
+                ], static fn (mixed $value): bool => $value !== null),
                 self::TRAFFIC_ORDER_KIND
             );
 
@@ -614,6 +647,7 @@ class ServiceTrafficPackageService
                 'order_id' => (int) $order->id,
                 'order_no' => (string) $order->order_no,
                 'service_id' => (int) $service->id,
+                'upstream_invoice_id' => $checkpointInvoiceId > 0 ? $checkpointInvoiceId : null,
                 'message' => $message,
                 'exception' => $exception::class,
             ]);
@@ -1501,6 +1535,71 @@ class ServiceTrafficPackageService
         }
 
         return $fallback;
+    }
+
+    private function assertNoInflightTrafficAttempt(Service $service): void
+    {
+        $existingInflight = DB::transaction(function () use ($service): ?array {
+            $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+            $provisionData = $this->serviceProvisionData($locked);
+            $inflight = $provisionData['traffic_inflight'] ?? null;
+
+            return is_array($inflight) && $inflight !== [] ? $inflight : null;
+        });
+
+        if ($existingInflight === null) {
+            return;
+        }
+
+        $inflightOrderId = (int) ($existingInflight['order_id'] ?? 0);
+        $inflightInvoiceId = (int) ($existingInflight['upstream_invoice_id'] ?? 0);
+        $startedAt = trim((string) ($existingInflight['started_at'] ?? ''));
+
+        throw new ProvisionRetryNotAllowedException(sprintf(
+            '该服务存在未完结的流量包上游结算尝试（order_id=%d%s%s），禁止自动重试扣款，请人工核实上游后处理',
+            $inflightOrderId,
+            $inflightInvoiceId > 0 ? ', upstream_invoice_id='.$inflightInvoiceId : '',
+            $startedAt !== '' ? ', started_at='.$startedAt : ''
+        ));
+    }
+
+    private function persistTrafficInflight(Service $service, Order $order, string $mode): void
+    {
+        DB::transaction(function () use ($service, $order, $mode): void {
+            ServiceChangeRecovery::lockPaidOrderForSubmission($order);
+            $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+            $provisionData = $this->serviceProvisionData($locked);
+            throw_if(! empty($provisionData['upgrade_inflight']) || ! empty($provisionData['traffic_inflight']),
+                new ProvisionRetryNotAllowedException('当前实例已有服务变更待核对'));
+
+            $provisionData['traffic_inflight'] = [
+                'order_id' => (int) $order->id,
+                'mode' => $mode,
+                'started_at' => now()->format('Y-m-d H:i:s'),
+                'upstream_invoice_id' => 0,
+            ];
+
+            $locked->forceFill(['provision_data' => $provisionData])->save();
+        });
+    }
+
+    private function checkpointTrafficUpstreamInvoice(Service $service, Order $order, int $invoiceId, string $mode): void
+    {
+        DB::transaction(function () use ($service, $order, $invoiceId, $mode): void {
+            $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+            $provisionData = $this->serviceProvisionData($locked);
+            ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'traffic_inflight', $order);
+            $existing = is_array($provisionData['traffic_inflight'] ?? null) ? $provisionData['traffic_inflight'] : [];
+            $provisionData['traffic_inflight'] = array_merge($existing, [
+                'order_id' => (int) $order->id,
+                'mode' => $mode,
+                'started_at' => (string) ($existing['started_at'] ?? now()->format('Y-m-d H:i:s')),
+                'upstream_invoice_id' => $invoiceId,
+                'invoice_created_at' => now()->format('Y-m-d H:i:s'),
+            ]);
+
+            $locked->forceFill(['provision_data' => $provisionData])->save();
+        });
     }
 
     private function isTrafficPackageOrderAlreadyCompleted(Order $order, Service $service): bool

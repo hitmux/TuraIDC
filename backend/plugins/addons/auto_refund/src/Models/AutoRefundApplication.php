@@ -35,6 +35,8 @@ class AutoRefundApplication extends Model
 
     public const STATUS_PENDING_REVIEW = 'pending_review';
 
+    public const STATUS_SETTLING = 'settling';
+
     public const STATUS_CANCELLED = 'cancelled';
 
     public const STATUS_SETTLED = 'settled';
@@ -48,10 +50,10 @@ class AutoRefundApplication extends Model
     public const STATUS_CLOSED = 'closed';
 
     /**
-     * 「在途」状态：这两个状态必须保留 `active_service_id`，否则用户重提会造出
-     * 第二笔上游申请（`uncertain` 尤其不能释放闸门）。
+     * 「在途」状态：这些状态必须保留 `active_service_id`，否则并发/重提会造出
+     * 第二笔上游申请或重复结算退费（`settling`/`uncertain` 尤其不能释放闸门）。
      */
-    public const ACTIVE_STATUSES = [self::STATUS_PENDING_REVIEW, self::STATUS_UNCERTAIN];
+    public const ACTIVE_STATUSES = [self::STATUS_PENDING_REVIEW, self::STATUS_SETTLING, self::STATUS_UNCERTAIN];
 
     /** 收口状态：写入时 `active_service_id` 一律置 NULL */
     public const TERMINAL_STATUSES = [
@@ -70,6 +72,7 @@ class AutoRefundApplication extends Model
      */
     public const FIRST_ONLY_COUNTED_STATUSES = [
         self::STATUS_PENDING_REVIEW,
+        self::STATUS_SETTLING,
         self::STATUS_UNCERTAIN,
         self::STATUS_SETTLED,
         self::STATUS_CANCELLED,
@@ -85,16 +88,18 @@ class AutoRefundApplication extends Model
      */
     public const BLOCKING_STATUSES = [
         self::STATUS_PENDING_REVIEW,
+        self::STATUS_SETTLING,
         self::STATUS_UNCERTAIN,
         self::STATUS_SETTLED,
         self::STATUS_REJECTED,
         self::STATUS_CLOSED,
     ];
 
-    /** @var array<int, string> */
+    /** @var array<string, string> */
     public const STATUS_LABELS = [
         self::STATUS_CREATED => '已创建',
         self::STATUS_PENDING_REVIEW => '待上游审核',
+        self::STATUS_SETTLING => '结算处理中',
         self::STATUS_CANCELLED => '已取消',
         self::STATUS_SETTLED => '已结算',
         self::STATUS_REJECTED => '已驳回',
@@ -238,6 +243,11 @@ class AutoRefundApplication extends Model
     public function isPendingReview(): bool
     {
         return (string) $this->status === self::STATUS_PENDING_REVIEW;
+    }
+
+    public function isSettling(): bool
+    {
+        return (string) $this->status === self::STATUS_SETTLING;
     }
 
     /**

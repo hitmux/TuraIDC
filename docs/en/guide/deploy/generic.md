@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic.md
-sourceHash: accf1e9712968a393ff245234dc90171a7c3c5be91f759ebc433a83d3df60bcb
+sourceHash: 0fe5fed9d487a34842530ad17bec23016e395c817cfcd4f4e798adddb23a745d
 translatedAt: 2026-11-28
 ---
 
@@ -216,7 +216,7 @@ server {
 ```
 
 ```nginx [Frontend settings]
-<!-- All three frontends share this template; replace `server_name` and `root`, and include `deploy/nginx/frontend-csp.conf` in production -->
+<!-- All three frontends share this template; replace `server_name` and `root`, and include the corresponding `deploy/nginx/frontend-csp-{www,console,admin}.conf` in production -->
 server {
     listen 443 ssl http2;
     server_name www.example.com;
@@ -232,7 +232,7 @@ server {
 
 :::
 
-See `deploy/nginx/backend-api.conf.example` for the complete hardened backend Nginx template and `deploy/nginx/frontend-csp.conf` for the three frontend CSP header snippets.
+See `deploy/nginx/backend-api.conf.example` for the complete hardened backend Nginx template and `deploy/nginx/frontend-csp-{www,console,admin}.conf` for the three frontend CSP header snippets.
 
 ## 6. Cron Scheduling, Liveness Probe, and Process Supervision
 

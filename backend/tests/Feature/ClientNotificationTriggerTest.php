@@ -124,8 +124,8 @@ class ClientNotificationTriggerTest extends TestCase
 
         Sanctum::actingAs($user);
 
-        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, '13800000099', '123456');
-        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, '13800000003', '654321');
+        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, '13800000099', '123456', purpose: 'change_phone');
+        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, '13800000003', '654321', purpose: 'verify_bound_phone');
 
         $mock = Mockery::mock(NotificationService::class);
         $mock->shouldReceive('sendPhoneChangedEmailAlertToAddress')
@@ -165,8 +165,8 @@ class ClientNotificationTriggerTest extends TestCase
 
         Sanctum::actingAs($user);
 
-        app(VerificationCodeService::class)->storeEmailCode((int) $user->id, 'new-email-alert@example.com', '654321');
-        app(VerificationCodeService::class)->storeEmailCode((int) $user->id, 'old-email-alert@example.com', '123456');
+        app(VerificationCodeService::class)->storeEmailCode((int) $user->id, 'new-email-alert@example.com', '654321', purpose: 'change_email');
+        app(VerificationCodeService::class)->storeEmailCode((int) $user->id, 'old-email-alert@example.com', '123456', purpose: 'verify_bound_email');
 
         $mock = Mockery::mock(NotificationService::class);
         $mock->shouldReceive('sendEmailChangedEmailAlertToAddress')

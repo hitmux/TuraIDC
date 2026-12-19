@@ -11,8 +11,10 @@ use App\Models\User;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
 use App\Support\EmailCanonicalizer;
+use App\Support\SqlLike;
 use Carbon\CarbonInterface;
 use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -474,8 +476,8 @@ class EmailPolicyService
         } else {
             // 整域匹配：同时覆盖根域与子域，并在循环内用 domainHierarchy 精确二次核对
             $query->where(function ($builder) use ($pattern): void {
-                $builder->where('email', 'like', '%@'.$pattern)
-                    ->orWhere('email', 'like', '%@%.'.$pattern);
+                $builder->where('email', 'like', SqlLike::contains('@'.$pattern))
+                    ->orWhere('email', 'like', SqlLike::contains('.'.$pattern));
             });
         }
 
@@ -583,7 +585,7 @@ class EmailPolicyService
                 return $this->requestDynamicIndex = $cached;
             }
         } catch (\Throwable) {
-            return $this->requestDynamicIndex = ['exact' => [], 'canonical' => [], 'domain' => []];
+            // 缓存不可用时从数据库查询实际规则。
         }
 
         $index = ['exact' => [], 'canonical' => [], 'domain' => []];
@@ -593,29 +595,33 @@ class EmailPolicyService
                 ->active()
                 ->select(['id', 'match_type', 'pattern', 'source', 'reason', 'expires_at'])
                 ->get();
+        } catch (QueryException) {
+            throw new BusinessException('邮箱准入规则暂不可用，请稍后重试', 50300, 503);
+        }
 
-            foreach ($rows as $row) {
-                $bucket = match ($row->match_type) {
-                    SecurityEmailBlock::TYPE_EXACT => 'exact',
-                    SecurityEmailBlock::TYPE_DOMAIN => 'domain',
-                    default => 'canonical',
-                };
+        foreach ($rows as $row) {
+            $bucket = match ($row->match_type) {
+                SecurityEmailBlock::TYPE_EXACT => 'exact',
+                SecurityEmailBlock::TYPE_DOMAIN => 'domain',
+                default => 'canonical',
+            };
 
-                $index[$bucket][strtolower((string) $row->pattern)] = [
-                    'id' => (int) $row->id,
-                    'source' => (string) $row->source,
-                    'reason' => (string) $row->reason,
-                    'expires_ts' => $row->expires_at?->getTimestamp(),
-                ];
-            }
+            $index[$bucket][strtolower((string) $row->pattern)] = [
+                'id' => (int) $row->id,
+                'source' => (string) $row->source,
+                'reason' => (string) $row->reason,
+                'expires_ts' => $row->expires_at?->getTimestamp(),
+            ];
+        }
 
+        try {
             Cache::store('redis_volatile')->put(
                 self::DYNAMIC_INDEX_CACHE_KEY,
                 $index,
                 now()->addSeconds(self::DYNAMIC_INDEX_TTL_SECONDS)
             );
         } catch (\Throwable) {
-            // 首次迁移前或 DB 异常时安全降级
+            // 下次请求可继续直接查询数据库。
         }
 
         return $this->requestDynamicIndex = $index;

@@ -191,7 +191,10 @@ final class DcimsCloudClient implements CloudApiClient
      */
     private function http(): PendingRequest
     {
-        return Http::acceptJson()->setHandler(new CurlHandler)->withOptions(OutboundEndpointPolicy::httpOptions($this->credentials->baseUrl));
+        return Http::acceptJson()
+            ->connectTimeout(10)
+            ->setHandler(new CurlHandler)
+            ->withOptions(OutboundEndpointPolicy::httpOptions($this->credentials->baseUrl, httpsOnly: false));
     }
 
     /**

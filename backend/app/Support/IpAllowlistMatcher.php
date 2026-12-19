@@ -16,6 +16,22 @@ namespace App\Support;
  */
 final class IpAllowlistMatcher
 {
+    public static function normalizeIp(string $ip): ?string
+    {
+        $packed = @inet_pton(trim($ip));
+
+        return $packed === false ? null : inet_ntop(self::unmap($packed));
+    }
+
+    private static function unmap(string $packed): string
+    {
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\0", 10)."\xff\xff") {
+            return substr($packed, 12);
+        }
+
+        return $packed;
+    }
+
     public static function matchesAny(string $ip, array $entries): bool
     {
         foreach ($entries as $entry) {
@@ -39,7 +55,7 @@ final class IpAllowlistMatcher
             $ipBin = @inet_pton($ip);
             $entryBin = @inet_pton($entry);
 
-            return $ipBin !== false && $entryBin !== false && $ipBin === $entryBin;
+            return $ipBin !== false && $entryBin !== false && self::unmap($ipBin) === self::unmap($entryBin);
         }
 
         [$subnet, $bitsRaw] = explode('/', $entry, 2);
@@ -54,17 +70,23 @@ final class IpAllowlistMatcher
             return false;
         }
 
-        // IPv4 与 IPv6 的二进制长度不同，地址族不一致直接不匹配
+        $bits = (int) $bitsRaw;
+        if ($bits > strlen($subnetBin) * 8) {
+            return false;
+        }
+
+        $unmappedSubnet = self::unmap($subnetBin);
+        if ($bits >= 96 && $unmappedSubnet !== $subnetBin) {
+            $subnetBin = $unmappedSubnet;
+            $bits -= 96;
+        }
+        if (strlen($subnetBin) === 4) {
+            $ipBin = self::unmap($ipBin);
+        }
         if (strlen($ipBin) !== strlen($subnetBin)) {
             return false;
         }
 
-        $maxBits = strlen($ipBin) * 8;
-        if ($bitsRaw > $maxBits) {
-            return false;
-        }
-
-        $bits = (int) $bitsRaw;
         $fullBytes = intdiv($bits, 8);
         if (substr($ipBin, 0, $fullBytes) !== substr($subnetBin, 0, $fullBytes)) {
             return false;

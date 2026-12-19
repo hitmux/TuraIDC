@@ -141,6 +141,20 @@ const previous = existsSync(target)
   ? JSON.parse(readFileSync(target, "utf8").replace(/^\uFEFF/, ""))
   : null;
 
+const offlineMode =
+  process.argv.includes("--no-network") || process.env.SITE_OFFLINE === "1";
+
+if (offlineMode) {
+  if (!previous) {
+    console.error("离线模式下缺少历史 GitHub 快照：src/data/github.json");
+    process.exit(1);
+  }
+  console.log(
+    `离线模式跳过 GitHub 抓取，沿用现有快照（${previous.releases[0]?.tag}）。`,
+  );
+  process.exit(0);
+}
+
 try {
   const [repo, releases] = await Promise.all([
     getJson(API),

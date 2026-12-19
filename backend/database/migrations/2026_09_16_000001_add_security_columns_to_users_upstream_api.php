@@ -20,14 +20,30 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('users', function (Blueprint $table) {
-            // JSON 数组，条目为精确 IP 或 CIDR；null/空表示不限制
-            $table->json('api_ip_allowlist')->nullable()->after('api_password');
-            // 到期即拒登（与 api_keys.expires_at 同语义）；null 表示永不过期
-            $table->timestamp('api_expires_at')->nullable()->after('api_ip_allowlist');
-            // 最近一次成功换取 JWT 的时间；用于控制台展示与长期未用凭据排查
-            $table->timestamp('api_last_used_at')->nullable()->after('api_expires_at');
-        });
+        if (! Schema::hasTable('users')) {
+            return;
+        }
+
+        if (! Schema::hasColumn('users', 'api_ip_allowlist')) {
+            Schema::table('users', function (Blueprint $table): void {
+                // JSON 数组，条目为精确 IP 或 CIDR；null/空表示不限制
+                $table->json('api_ip_allowlist')->nullable()->after('api_password');
+            });
+        }
+
+        if (! Schema::hasColumn('users', 'api_expires_at')) {
+            Schema::table('users', function (Blueprint $table): void {
+                // 到期即拒登（与 api_keys.expires_at 同语义）；null 表示永不过期
+                $table->timestamp('api_expires_at')->nullable()->after('api_ip_allowlist');
+            });
+        }
+
+        if (! Schema::hasColumn('users', 'api_last_used_at')) {
+            Schema::table('users', function (Blueprint $table): void {
+                // 最近一次成功换取 JWT 的时间；用于控制台展示与长期未用凭据排查
+                $table->timestamp('api_last_used_at')->nullable()->after('api_expires_at');
+            });
+        }
     }
 
     public function down(): void

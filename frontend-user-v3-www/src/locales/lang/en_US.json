@@ -278,7 +278,8 @@
       "myServices": "My instances",
       "profile": "Profile",
       "recharge": "Add funds",
-      "signOut": "Sign out"
+      "signOut": "Sign out",
+      "signOutFailed": "Sign out failed. Please try again."
     },
     "a11y": {
       "skipToMainContent": "Skip to main content",

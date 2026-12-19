@@ -15,11 +15,13 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Laravel\Sanctum\Sanctum;
 use Mockery;
 use Tests\Support\InstallsAutoRefundAddon;
 use Tests\TestCase;
 use TuraIDC\Plugins\Addons\AutoRefund\Models\AutoRefundApplication;
+use TuraIDC\Plugins\Addons\AutoRefund\Services\AutoRefundService;
 
 /**
  * 管理端自助退款台账：结算走既有账务链路、超上限被拒、越权被拒、驳回/作废、上游连通性。
@@ -292,6 +294,133 @@ class AdminAutoRefundTest extends TestCase
         $this->assertNull($response->json('data.list.0.ticket_id'));
         $this->assertNull($response->json('data.list.0.upstream_ticket_id'));
         $this->assertIsArray($response->json('data.list.0.policy_snapshot'));
+    }
+
+    public function test_settle_claims_settling_before_refund_and_prevents_concurrent_or_duplicate_partial_settle(): void
+    {
+        $fixture = $this->makeRefundService($this->user, ['amount' => '100.00']);
+        $application = $this->makePendingApplication($fixture['service']->id, '60.00');
+        $application->forceFill([
+            'order_id' => (int) $fixture['order']->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+        ])->save();
+
+        $admin = $this->makeAdmin([
+            AdminPermissions::INVOICE_LIST,
+            AdminPermissions::INVOICE_MANAGE,
+        ]);
+        Sanctum::actingAs($admin);
+
+        // 先模拟应用处于 STATUS_SETTLING，验证无法再次触发结算
+        $application->forceFill(['status' => AutoRefundApplication::STATUS_SETTLING])->save();
+
+        $this->postJson('/api/v2/admin/auto-refund/applications/'.$application->id.'/settle', [
+            'amount' => '60.00',
+            'remark' => '并发重复结算测试',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        $this->assertSame(0, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
+
+        // 恢复 PENDING_REVIEW，验证首次部分退款成功
+        $application->forceFill(['status' => AutoRefundApplication::STATUS_PENDING_REVIEW])->save();
+
+        $this->postJson('/api/v2/admin/auto-refund/applications/'.$application->id.'/settle', [
+            'amount' => '40.00',
+            'remark' => '部分退款测试',
+        ])->assertOk();
+
+        $this->assertSame(AutoRefundApplication::STATUS_SETTLED, (string) $application->fresh()->status);
+        $this->assertSame(1, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
+    }
+
+    public function test_settle_keeps_settling_status_and_logs_critical_when_phase2_db_write_fails(): void
+    {
+        Log::spy();
+
+        $fixture = $this->makeRefundService($this->user, ['amount' => '100.00']);
+        $application = $this->makePendingApplication($fixture['service']->id, '50.00');
+        $application->forceFill([
+            'order_id' => (int) $fixture['order']->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+        ])->save();
+
+        $admin = $this->makeAdmin([
+            AdminPermissions::INVOICE_LIST,
+            AdminPermissions::INVOICE_MANAGE,
+        ]);
+
+        // 二阶段写库前触发保存异常，模拟落库失败：退款已成功但申请单必须停在 STATUS_SETTLING，绝不能回退 PENDING_REVIEW
+        $thrown = false;
+        AutoRefundApplication::saving(function (AutoRefundApplication $model) use (&$thrown): void {
+            if ($model->isDirty('status') && (string) $model->status === AutoRefundApplication::STATUS_SETTLED) {
+                $thrown = true;
+                throw new \RuntimeException('模拟二阶段持久化失败');
+            }
+        });
+
+        try {
+            app(AutoRefundService::class)->settle($admin, (int) $application->id, '50.00', '二阶段异常测试');
+            $this->fail('应当捕获模拟的二阶段持久化失败');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('模拟二阶段持久化失败', $exception->getMessage());
+        } finally {
+            AutoRefundApplication::flushEventListeners();
+        }
+
+        $this->assertTrue($thrown);
+        $this->assertSame(AutoRefundApplication::STATUS_SETTLING, (string) $application->fresh()->status);
+        $this->assertSame(1, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
+        Log::shouldHaveReceived('critical')->atLeast()->once();
+        $this->artisan('auto-refund:recover-settlements', ['application_id' => $application->id])->assertSuccessful();
+        $this->assertSame(AutoRefundApplication::STATUS_SETTLING, (string) $application->fresh()->status);
+        $this->artisan('auto-refund:recover-settlements', ['application_id' => $application->id, '--apply' => true])->assertSuccessful();
+        $this->assertSame(AutoRefundApplication::STATUS_SETTLED, (string) $application->fresh()->status);
+        $this->assertSame('50.00', (string) $application->fresh()->settled_amount);
+        $this->assertSame(1, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
+    }
+
+    public function test_settle_rolls_back_to_pending_review_when_invoice_already_has_unresolved_original_refund(): void
+    {
+        $fixture = $this->makeRefundService($this->user, ['amount' => '100.00']);
+        $payment = $fixture['payment'];
+        $this->assertNotNull($payment);
+
+        $payment->forceFill([
+            'callback_raw' => [
+                'source' => 'auto_refund_test',
+                'original_refund' => [
+                    'state' => 'processing',
+                    'claim_id' => 'preexisting-claim-01',
+                    'request_no' => 'REQ-PREEXISTING-01',
+                    'claimed_at' => now()->subMinute()->toIso8601String(),
+                    'lease_expires_at' => now()->addMinutes(4)->toIso8601String(),
+                ],
+            ],
+        ])->save();
+
+        $application = $this->makePendingApplication($fixture['service']->id, '100.00');
+        $application->forceFill([
+            'order_id' => (int) $fixture['order']->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+        ])->save();
+
+        Sanctum::actingAs($this->makeAdmin([
+            AdminPermissions::INVOICE_LIST,
+            AdminPermissions::INVOICE_MANAGE,
+        ]));
+
+        $this->postJson('/api/v2/admin/auto-refund/applications/'.$application->id.'/settle', [
+            'amount' => '100.00',
+            'remark' => '已有在途原路退款阻断测试',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        $fresh = AutoRefundApplication::query()->findOrFail($application->id);
+        $this->assertSame(AutoRefundApplication::STATUS_PENDING_REVIEW, (string) $fresh->status);
+        $this->assertSame(0, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
     }
 
     /**

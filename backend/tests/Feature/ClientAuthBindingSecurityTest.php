@@ -58,8 +58,8 @@ class ClientAuthBindingSecurityTest extends TestCase
             (new SendLoginVerificationCodeJob($channel, $target, 'guest'))->handle(app(AuthService::class), $codes, $notifications, $sms);
             $verify = $channel === 'sms' ? 'verifyPhoneCode' : 'verifyEmailCode';
             $this->assertMatchesRegularExpression('/^[0-9]{6}$/', $sentCode);
-            $this->assertTrue($codes->{$verify}('guest', $target, $sentCode));
-            $this->assertFalse($codes->{$verify}('guest', $target, $sentCode));
+            $this->assertTrue($codes->{$verify}('guest', $target, $sentCode, 'login'));
+            $this->assertFalse($codes->{$verify}('guest', $target, $sentCode, 'login'));
         }
     }
 
@@ -95,7 +95,7 @@ class ClientAuthBindingSecurityTest extends TestCase
             (new SendLoginVerificationCodeJob($channel, $target, 'guest'))->handle(app(AuthService::class), $codes, $notifications, $sms);
             $verify = $channel === 'sms' ? 'verifyPhoneCode' : 'verifyEmailCode';
             $this->assertNotSame('', $sentCode);
-            $this->assertFalse($codes->{$verify}('guest', $target, $sentCode));
+            $this->assertFalse($codes->{$verify}('guest', $target, $sentCode, 'login'));
         }
     }
 
@@ -131,14 +131,14 @@ class ClientAuthBindingSecurityTest extends TestCase
         Sanctum::actingAs($user);
     }
 
-    private function storePhoneCode(int|string $ownerId, string $phone, string $code): void
+    private function storePhoneCode(int|string $ownerId, string $phone, string $code, string $purpose = 'default'): void
     {
-        app(VerificationCodeService::class)->storePhoneCode($ownerId, $phone, $code);
+        app(VerificationCodeService::class)->storePhoneCode($ownerId, $phone, $code, purpose: $purpose);
     }
 
-    private function storeEmailCode(int|string $ownerId, string $email, string $code): void
+    private function storeEmailCode(int|string $ownerId, string $email, string $code, string $purpose = 'default'): void
     {
-        app(VerificationCodeService::class)->storeEmailCode($ownerId, $email, $code);
+        app(VerificationCodeService::class)->storeEmailCode($ownerId, $email, $code, purpose: $purpose);
     }
 
     public function test_change_phone_requires_old_code_when_phone_bound(): void
@@ -147,7 +147,7 @@ class ClientAuthBindingSecurityTest extends TestCase
         $this->actingAsClient($user);
 
         $newPhone = '15'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
-        $this->storePhoneCode((int) $user->id, $newPhone, '111111');
+        $this->storePhoneCode((int) $user->id, $newPhone, '111111', 'change_phone');
 
         $this->putJson('/api/v2/client/auth/phone', [
             'phone' => $newPhone,
@@ -161,8 +161,8 @@ class ClientAuthBindingSecurityTest extends TestCase
         $this->actingAsClient($user);
 
         $newPhone = '15'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
-        $this->storePhoneCode((int) $user->id, (string) $user->phone, '222222');
-        $this->storePhoneCode((int) $user->id, $newPhone, '111111');
+        $this->storePhoneCode((int) $user->id, (string) $user->phone, '222222', 'verify_bound_phone');
+        $this->storePhoneCode((int) $user->id, $newPhone, '111111', 'change_phone');
 
         $this->putJson('/api/v2/client/auth/phone', [
             'phone' => $newPhone,
@@ -179,8 +179,8 @@ class ClientAuthBindingSecurityTest extends TestCase
         $this->actingAsClient($user);
 
         $newPhone = '15'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
-        $this->storePhoneCode((int) $user->id, (string) $user->phone, '222222');
-        $this->storePhoneCode((int) $user->id, $newPhone, '111111');
+        $this->storePhoneCode((int) $user->id, (string) $user->phone, '222222', 'verify_bound_phone');
+        $this->storePhoneCode((int) $user->id, $newPhone, '111111', 'change_phone');
 
         $this->putJson('/api/v2/client/auth/phone', [
             'phone' => $newPhone,
@@ -198,7 +198,7 @@ class ClientAuthBindingSecurityTest extends TestCase
 
         $newPhone = '15'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
         // 攻击者用未登录的 guest 作用域验证码尝试换绑，必须失败
-        $this->storePhoneCode('guest', $newPhone, '111111');
+        $this->storePhoneCode('guest', $newPhone, '111111', 'change_phone');
 
         $this->putJson('/api/v2/client/auth/phone', [
             'phone' => $newPhone,
@@ -215,7 +215,7 @@ class ClientAuthBindingSecurityTest extends TestCase
         $this->actingAsClient($user);
 
         $newPhone = '15'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
-        $this->storePhoneCode((int) $user->id, $newPhone, '111111');
+        $this->storePhoneCode((int) $user->id, $newPhone, '111111', 'bind_phone');
 
         $this->putJson('/api/v2/client/auth/phone', [
             'phone' => $newPhone,
@@ -231,8 +231,8 @@ class ClientAuthBindingSecurityTest extends TestCase
         $this->actingAsClient($user);
 
         $newEmail = 'bind-new-'.bin2hex(random_bytes(4)).'@example.com';
-        $this->storeEmailCode((int) $user->id, (string) $user->email, '222222');
-        $this->storeEmailCode((int) $user->id, $newEmail, '111111');
+        $this->storeEmailCode((int) $user->id, (string) $user->email, '222222', 'verify_bound_email');
+        $this->storeEmailCode((int) $user->id, $newEmail, '111111', 'change_email');
 
         $this->putJson('/api/v2/client/auth/email', [
             'email' => $newEmail,
@@ -250,7 +250,7 @@ class ClientAuthBindingSecurityTest extends TestCase
 
         $newEmail = 'bind-new-'.bin2hex(random_bytes(4)).'@example.com';
         // guest 作用域验证码（未登录下发）不能用于已登录换绑
-        $this->storeEmailCode('guest', $newEmail, '111111');
+        $this->storeEmailCode('guest', $newEmail, '111111', 'change_email');
 
         $this->putJson('/api/v2/client/auth/email', [
             'email' => $newEmail,

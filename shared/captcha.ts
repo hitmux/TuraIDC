@@ -17,23 +17,27 @@ export interface CapChallenge {
   difficulty: number;
 }
 
-/** API 请求超时：Cap 实例不可达（配置错误/宕机）时不让卡片无限转圈 */
+/** API 请求超时与 Worker 求解超时：防止误配置或高难度挑战导致永久挂起 */
 const CAP_FETCH_TIMEOUT_MS = 15_000;
+const CAP_SOLVE_TIMEOUT_MS = 45_000;
 
 /** challenge 参数上限（capjs 默认量级为 count≤16、difficulty≤8）：防恶意/误配置实例让 Worker 空转 */
 const CAP_COUNT_LIMIT = 64;
 const CAP_DIFFICULTY_LIMIT = 8;
 const CAP_SALT_LENGTH_LIMIT = 128;
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CAP_FETCH_TIMEOUT_MS);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (error) {
     // AbortError 转成可读错误；网络异常原样抛给上层统一提示
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new Error('验证服务响应超时，请稍后重试', { cause: error });
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new Error("验证服务响应超时，请稍后重试", { cause: error });
     }
     throw error;
   } finally {
@@ -43,9 +47,9 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
 
 async function fetchCapChallenge(apiEndpoint: string): Promise<CapChallenge> {
   const res = await fetchWithTimeout(`${apiEndpoint}challenge`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
   });
   if (!res.ok) {
     throw new Error(`获取验证挑战失败 (HTTP ${res.status})`);
@@ -56,27 +60,42 @@ async function fetchCapChallenge(apiEndpoint: string): Promise<CapChallenge> {
   const token = root.token as string | undefined;
   const challenge = root.challenge as Record<string, unknown> | undefined;
   if (!token || !challenge) {
-    throw new Error('验证挑战接口缺少 token/challenge');
+    throw new Error("验证挑战接口缺少 token/challenge");
   }
 
   const count = Number(challenge.c);
   const saltLength = Number(challenge.s);
   const difficulty = Number(challenge.d);
-  if (!Number.isFinite(count) || !Number.isFinite(saltLength) || !Number.isFinite(difficulty)) {
-    throw new Error('验证挑战参数解析失败');
+  if (
+    !Number.isFinite(count) ||
+    !Number.isFinite(saltLength) ||
+    !Number.isFinite(difficulty)
+  ) {
+    throw new Error("验证挑战参数解析失败");
   }
 
-  if (count <= 0 || count > CAP_COUNT_LIMIT || difficulty > CAP_DIFFICULTY_LIMIT || saltLength > CAP_SALT_LENGTH_LIMIT) {
-    throw new Error('验证挑战参数超出安全范围');
+  if (
+    count <= 0 ||
+    count > CAP_COUNT_LIMIT ||
+    difficulty <= 0 ||
+    difficulty > CAP_DIFFICULTY_LIMIT ||
+    saltLength <= 0 ||
+    saltLength > CAP_SALT_LENGTH_LIMIT
+  ) {
+    throw new Error("验证挑战参数超出安全范围");
   }
 
   return { token, count, saltLength, difficulty };
 }
 
-async function redeemCapSolution(apiEndpoint: string, token: string, solutions: number[]): Promise<string> {
+async function redeemCapSolution(
+  apiEndpoint: string,
+  token: string,
+  solutions: number[],
+): Promise<string> {
   const res = await fetchWithTimeout(`${apiEndpoint}redeem`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, solutions }),
   });
   if (!res.ok) {
@@ -86,10 +105,10 @@ async function redeemCapSolution(apiEndpoint: string, token: string, solutions: 
   const body = await res.json();
   const root = (body.data || body) as Record<string, unknown>;
   if (root.success === false) {
-    throw new Error(`服务端拒绝: ${String(root.message || 'unknown')}`);
+    throw new Error(`服务端拒绝: ${String(root.message || "unknown")}`);
   }
   if (!root.token) {
-    throw new Error('服务端未返回 token');
+    throw new Error("服务端未返回 token");
   }
 
   return String(root.token);
@@ -99,7 +118,7 @@ let worker: Worker | null = null;
 let workerRequestSeq = 0;
 
 interface CapWorkerReply {
-  type: 'progress' | 'done' | 'error';
+  type: "progress" | "done" | "error";
   id: number;
   pct?: number;
   solutions?: number[];
@@ -108,7 +127,9 @@ interface CapWorkerReply {
 
 function getCapWorker(): Worker {
   if (!worker) {
-    worker = new Worker(new URL('./captcha.worker.ts', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL("./captcha.worker.ts", import.meta.url), {
+      type: "module",
+    });
   }
   return worker;
 }
@@ -124,7 +145,10 @@ export function destroyCapWorker(): void {
  * @param apiEndpoint Cap 实例端点（{server}/{siteId}/，须以 / 结尾）
  * @param onProgress 进度回调（0-100）
  */
-export async function solveCapCaptcha(apiEndpoint: string, onProgress?: (pct: number) => void): Promise<string> {
+export async function solveCapCaptcha(
+  apiEndpoint: string,
+  onProgress?: (_percent: number) => void,
+): Promise<string> {
   onProgress?.(5);
 
   const challenge = await fetchCapChallenge(apiEndpoint);
@@ -137,10 +161,23 @@ export async function solveCapCaptcha(apiEndpoint: string, onProgress?: (pct: nu
 
   const solutions = await new Promise<number[]>((resolve, reject) => {
     const w = getCapWorker();
+    let solveTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      solveTimer = null;
+      detach();
+      w.terminate();
+      if (worker === w) {
+        worker = null;
+      }
+      reject(new Error("验证求解超时，请稍后重试"));
+    }, CAP_SOLVE_TIMEOUT_MS);
 
     const detach = () => {
-      w.removeEventListener('message', onMessage);
-      w.removeEventListener('error', onError);
+      if (solveTimer !== null) {
+        clearTimeout(solveTimer);
+        solveTimer = null;
+      }
+      w.removeEventListener("message", onMessage);
+      w.removeEventListener("error", onError);
     };
 
     const onMessage = (e: MessageEvent<CapWorkerReply>) => {
@@ -148,14 +185,14 @@ export async function solveCapCaptcha(apiEndpoint: string, onProgress?: (pct: nu
         return;
       }
 
-      if (e.data.type === 'progress') {
+      if (e.data.type === "progress") {
         onProgress?.(15 + Math.round(((e.data.pct ?? 0) / 100) * 55));
-      } else if (e.data.type === 'done') {
+      } else if (e.data.type === "done") {
         detach();
         resolve(e.data.solutions ?? []);
-      } else if (e.data.type === 'error') {
+      } else if (e.data.type === "error") {
         detach();
-        reject(new Error(e.data.error || '验证求解失败'));
+        reject(new Error(e.data.error || "验证求解失败"));
       }
     };
 
@@ -167,17 +204,24 @@ export async function solveCapCaptcha(apiEndpoint: string, onProgress?: (pct: nu
       if (worker === w) {
         worker = null;
       }
-      reject(new Error(err.message || '验证求解失败'));
+      reject(new Error(err.message || "验证求解失败"));
     };
 
-    w.addEventListener('message', onMessage);
-    w.addEventListener('error', onError);
+    w.addEventListener("message", onMessage);
+    w.addEventListener("error", onError);
 
-    w.postMessage({ type: 'solve', id: requestId, token, count, saltLength, difficulty });
+    w.postMessage({
+      type: "solve",
+      id: requestId,
+      token,
+      count,
+      saltLength,
+      difficulty,
+    });
   });
 
   if (solutions.length === 0) {
-    throw new Error('求解器未产生任何 nonce');
+    throw new Error("求解器未产生任何 nonce");
   }
   onProgress?.(70);
 

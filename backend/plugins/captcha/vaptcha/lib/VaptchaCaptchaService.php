@@ -88,7 +88,7 @@ class VaptchaCaptchaService
             return $this->failure($action, '行为验证 IP 缺失，请稍后重试');
         }
 
-        $replayKey = $this->replayCacheKey($config, $token, $knock, $dfu, $ip);
+        $replayKey = $this->replayCacheKey($config, $token, $knock, $ip);
         if (Cache::has($replayKey)) {
             return $this->failure($action, '行为验证已使用，请重新验证', ['verified' => false]);
         }
@@ -105,9 +105,11 @@ class VaptchaCaptchaService
         $endpoint = $this->verifyEndpoint($config);
 
         try {
+            $timeout = $this->requestTimeout($config);
             $response = Http::asJson()
-                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
-                ->timeout($this->requestTimeout($config))
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true))
+                ->timeout($timeout)
+                ->connectTimeout(min($timeout, 10))
                 ->post($endpoint, $requestPayload);
 
             if (! $response->successful()) {
@@ -214,7 +216,7 @@ class VaptchaCaptchaService
     {
         $endpoint = trim((string) ($config['verify_endpoint'] ?? ''));
 
-        return $this->isHttpUrl($endpoint) ? $endpoint : self::DEFAULT_VERIFY_ENDPOINT;
+        return $endpoint !== '' ? $endpoint : self::DEFAULT_VERIFY_ENDPOINT;
     }
 
     /**
@@ -224,7 +226,7 @@ class VaptchaCaptchaService
     {
         $sdkUrl = trim((string) ($config['sdk_url'] ?? ''));
 
-        return $this->isHttpUrl($sdkUrl) ? $sdkUrl : self::DEFAULT_SDK_URL;
+        return $this->isHttpsUrl($sdkUrl) ? $sdkUrl : self::DEFAULT_SDK_URL;
     }
 
     /**
@@ -242,20 +244,20 @@ class VaptchaCaptchaService
      */
     private function replayTtlSeconds(array $config): int
     {
-        $seconds = (int) ($config['replay_ttl_seconds'] ?? 3);
+        $seconds = (int) ($config['replay_ttl_seconds'] ?? 300);
 
-        return max(1, min(30, $seconds));
+        return max(300, min(1800, $seconds));
     }
 
-    private function isHttpUrl(string $url): bool
+    private function isHttpsUrl(string $url): bool
     {
         if ($url === '') {
             return false;
         }
 
-        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
 
-        return in_array($scheme, ['http', 'https'], true);
+        return $scheme === 'https';
     }
 
     /**
@@ -289,12 +291,11 @@ class VaptchaCaptchaService
     /**
      * @param  array<string, mixed>  $config
      */
-    private function replayCacheKey(array $config, string $token, string $knock, string $dfu, string $ip): string
+    private function replayCacheKey(array $config, string $token, string $knock, string $ip): string
     {
         return CacheKey::vaptchaVerifiedToken(hash('sha256', implode('|', [
             $this->vid($config),
             $ip,
-            $dfu,
             $knock,
             $token,
         ])));

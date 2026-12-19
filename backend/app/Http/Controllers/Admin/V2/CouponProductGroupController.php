@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin\V2;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Admin\V2\CouponProductGroup\BatchCouponProductGroupProductsRequest;
 use App\Http\Requests\Admin\V2\CouponProductGroup\ListCouponProductGroupChildrenRequest;
 use App\Http\Requests\Admin\V2\CouponProductGroup\ListCouponProductGroupProductsRequest;
 use App\Http\Requests\Admin\V2\CouponProductGroup\ListCouponProductGroupsRequest;
 use App\Http\Resources\Admin\V2\CouponProductGroupResource;
+use App\Http\Resources\Admin\V2\CouponProductGroupTreeGroupResource;
+use App\Http\Resources\Admin\V2\CouponProductGroupTreeProductResource;
 use App\Http\Resources\Admin\V2\CouponProductResource;
 use App\Services\ProductCatalog\CouponProductGroupQueryService;
 use Illuminate\Http\JsonResponse;
@@ -18,10 +21,9 @@ use Illuminate\Support\Facades\Cache;
 class CouponProductGroupController extends Controller
 {
     /**
-     * 整树接口缓存键。整树体积大（三层分组 + 全量产品），
-     * 一次性序列化/展示名解析成本不低，60s 缓存吸收掉。
+     * 整树接口缓存键。整树仅投影树构建所需的轻量字段，60s 缓存吸收重复渲染开销。
      */
-    private const TREE_CACHE_KEY = 'coupon_product_group_tree_v1';
+    private const TREE_CACHE_KEY = 'coupon_product_group_tree_v2';
 
     public function __construct(
         private readonly CouponProductGroupQueryService $queryService,
@@ -51,11 +53,11 @@ class CouponProductGroupController extends Controller
             $products = [];
             foreach ($data['products'] as $product) {
                 $key = '3:'.(int) $product->product_group_id;
-                $products[$key][] = CouponProductResource::make($product)->resolve($request);
+                $products[$key][] = CouponProductGroupTreeProductResource::make($product)->resolve($request);
             }
 
             return [
-                'groups' => CouponProductGroupResource::collection($data['groups'])->resolve($request),
+                'groups' => CouponProductGroupTreeGroupResource::collection($data['groups'])->resolve($request),
                 'products' => $products,
             ];
         });
@@ -91,11 +93,11 @@ class CouponProductGroupController extends Controller
         );
     }
 
-    public function batchProducts(Request $request): JsonResponse
+    public function batchProducts(BatchCouponProductGroupProductsRequest $request): JsonResponse
     {
-        $groups = $request->input('groups', []);
+        $groups = $request->resolvedGroups();
 
-        if (! is_array($groups) || empty($groups)) {
+        if ($groups === []) {
             return $this->success([]);
         }
 

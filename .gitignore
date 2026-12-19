@@ -123,6 +123,7 @@ backend/scripts/mofang_migrate.conf
 # ---- 魔方财务迁移源 dump（含客户数据，勿提交）----
 25y_*.sql
 *_mysql_data_*.sql
+migration-output/
 
 # ---- 其他临时文件 ----
 *.sql.dump

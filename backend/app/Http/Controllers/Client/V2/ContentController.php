@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Client\V2;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\ForbidAdminImpersonationMutation;
 use App\Http\Requests\V2\Content\ListPublishedContentRequest;
 use App\Http\Requests\V2\Content\ShowContentOverviewRequest;
 use App\Http\Requests\V2\Content\ShowPublishedContentRequest;
@@ -37,7 +38,9 @@ class ContentController extends Controller
     public function noticeDetail(ShowPublishedContentRequest $request, int $article)
     {
         $payload = $this->contentQueryService->publishedDetail(ContentArticle::TYPE_NOTICE, $article);
-        $this->noticeReadService->markRead((int) $request->user()->id, $article);
+        if (! ForbidAdminImpersonationMutation::isImpersonation($request->user()->currentAccessToken())) {
+            $this->noticeReadService->markRead((int) $request->user()->id, $article);
+        }
 
         return $this->success($payload);
     }

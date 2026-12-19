@@ -12,8 +12,9 @@
     <t-form ref="formRef" class="client-auth-form" :data="form" :rules="rules" label-width="0" @submit="handleSubmit">
       <t-form-item name="account">
         <div class="client-auth-field">
-          <label class="client-auth-label is-required">{{ $t('auth.accountLabel') }}</label>
+          <label class="client-auth-label is-required" for="forgot-account">{{ $t('auth.accountLabel') }}</label>
           <t-input
+            id="forgot-account"
             v-model="form.account"
             size="large"
             clearable
@@ -25,9 +26,15 @@
 
       <t-form-item name="code">
         <div class="client-auth-field">
-          <label class="client-auth-label is-required">{{ $t('auth.codeLabel') }}</label>
+          <label class="client-auth-label is-required" for="forgot-code">{{ $t('auth.codeLabel') }}</label>
           <div class="client-auth-code-row">
-            <t-input v-model="form.code" size="large" maxlength="6" :placeholder="$t('auth.codePlaceholder')" />
+            <t-input
+              id="forgot-code"
+              v-model="form.code"
+              size="large"
+              maxlength="6"
+              :placeholder="$t('auth.codePlaceholder')"
+            />
             <t-button
               variant="outline"
               :disabled="countdown > 0"
@@ -42,8 +49,9 @@
 
       <t-form-item name="password">
         <div class="client-auth-field">
-          <label class="client-auth-label is-required">{{ $t('auth.newPassword') }}</label>
+          <label class="client-auth-label is-required" for="forgot-password">{{ $t('auth.newPassword') }}</label>
           <t-input
+            id="forgot-password"
             v-model="form.password"
             size="large"
             :type="showPassword ? 'text' : 'password'"
@@ -53,8 +61,7 @@
           >
             <template #prefix-icon><lock-on-icon /></template>
             <template #suffix-icon>
-              <browse-icon v-if="showPassword" class="client-auth-password-icon" @click="showPassword = false" />
-              <browse-off-icon v-else class="client-auth-password-icon" @click="showPassword = true" />
+              <password-toggle v-model="showPassword" />
             </template>
           </t-input>
         </div>
@@ -62,8 +69,11 @@
 
       <t-form-item name="password_confirmation">
         <div class="client-auth-field">
-          <label class="client-auth-label is-required">{{ $t('auth.confirmNewPassword') }}</label>
+          <label class="client-auth-label is-required" for="forgot-confirm-password">{{
+            $t('auth.confirmNewPassword')
+          }}</label>
           <t-input
+            id="forgot-confirm-password"
             v-model="form.password_confirmation"
             size="large"
             :type="showConfirmPassword ? 'text' : 'password'"
@@ -74,12 +84,7 @@
           >
             <template #prefix-icon><lock-on-icon /></template>
             <template #suffix-icon>
-              <browse-icon
-                v-if="showConfirmPassword"
-                class="client-auth-password-icon"
-                @click="showConfirmPassword = false"
-              />
-              <browse-off-icon v-else class="client-auth-password-icon" @click="showConfirmPassword = true" />
+              <password-toggle v-model="showConfirmPassword" />
             </template>
           </t-input>
         </div>
@@ -102,7 +107,7 @@
   </auth-shell>
 </template>
 <script setup lang="ts">
-import { BrowseIcon, BrowseOffIcon, LockOnIcon } from 'tdesign-icons-vue-next';
+import { LockOnIcon } from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule, FormValidateMessage, SubmitContext } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
@@ -110,6 +115,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import { clientAuthApi } from '@/api/auth';
 import AuthShell from '@/components/auth/AuthShell.vue';
+import PasswordToggle from '@/components/auth/PasswordToggle.vue';
 import { useGeeTestCaptcha } from '@/composables/useGeeTestCaptcha';
 import { t } from '@/locales';
 import { buildAccountPayload, detectAccountType, normalizeAccountValue } from '@/utils/account';
@@ -229,7 +235,7 @@ async function handleSendCode() {
         if (accountPayload.accountType === 'phone') {
           await clientAuthApi.sendPhoneCode({ phone: accountPayload.phone, purpose: 'reset_password', captcha });
         } else {
-          await clientAuthApi.sendEmailCode({ email: accountPayload.email, captcha });
+          await clientAuthApi.sendEmailCode({ email: accountPayload.email, purpose: 'reset_password', captcha });
         }
       },
       { scene: accountPayload.accountType === 'phone' ? 'phone_code' : 'email_code' },

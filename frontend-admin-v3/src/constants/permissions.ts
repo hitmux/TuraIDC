@@ -21,6 +21,8 @@ export const AdminPermissions = {
   TICKET_MANAGE: 'ticket.manage',
   TICKET_DELIVERY_MANAGE: 'ticket.delivery_manage',
   TICKET_PRE_REPLY_MANAGE: 'ticket.pre_reply_manage',
+  SERVICE_VIEW: 'service.view',
+  SERVICE_MANAGE: 'service.manage',
   PRODUCT_LIST: 'product.list',
   PRODUCT_MANAGE: 'product.manage',
   PRODUCT_SYNC: 'product.sync',
@@ -49,6 +51,8 @@ export const AdminPermissions = {
   SITE_MANAGE: 'site.manage',
   LOG_LIST: 'log.list',
   LOG_MANAGE: 'log.manage',
+  AI_VIEW: 'ai.view',
+  AI_MANAGE: 'ai.manage',
   REFERRAL_LIST: 'referral.list',
   FINANCE_REPORT: 'finance.report',
   FINANCE_WITHDRAW: 'finance.withdraw',
@@ -97,7 +101,9 @@ export const VISITOR_PERMISSION_CODES = [
   AdminPermissions.INVOICE_LIST,
   AdminPermissions.INVOICE_DETAIL,
   AdminPermissions.TICKET_LIST,
+  AdminPermissions.SERVICE_VIEW,
   AdminPermissions.PRODUCT_LIST,
+  AdminPermissions.COUPON_LIST,
   AdminPermissions.SUPPLIER_LIST,
   AdminPermissions.SUPPLIER_DETAIL,
   AdminPermissions.SETTINGS_VIEW,
@@ -122,6 +128,7 @@ export const VISITOR_PERMISSION_CODES = [
 export const ADMIN_DEFAULT_PERMISSION_CODES = [
   ...VISITOR_PERMISSION_CODES,
   AdminPermissions.USER_MANAGE,
+  AdminPermissions.SERVICE_MANAGE,
   AdminPermissions.VERIFICATION_UNBIND,
   AdminPermissions.ORDER_MANAGE,
   AdminPermissions.INVOICE_MANAGE,
@@ -131,6 +138,7 @@ export const ADMIN_DEFAULT_PERMISSION_CODES = [
   AdminPermissions.TICKET_PRE_REPLY_MANAGE,
   AdminPermissions.PRODUCT_MANAGE,
   AdminPermissions.PRODUCT_SYNC,
+  AdminPermissions.COUPON_MANAGE,
   AdminPermissions.SUPPLIER_MANAGE,
   AdminPermissions.SUPPLIER_SYNC,
   AdminPermissions.SITE_MANAGE,
@@ -139,6 +147,8 @@ export const ADMIN_DEFAULT_PERMISSION_CODES = [
   AdminPermissions.AGENT_DISCOUNT_MANAGE,
   AdminPermissions.OPEN_API_VIEW,
   AdminPermissions.OPEN_API_MANAGE,
+  AdminPermissions.AI_VIEW,
+  AdminPermissions.AI_MANAGE,
   AdminPermissions.CONTENT_MANAGE,
 ] as const;
 
@@ -150,6 +160,8 @@ export function impliedPermissions(permission: string): string[] {
   switch (permission) {
     case AdminPermissions.USER_MANAGE:
       return [AdminPermissions.USER_LIST, AdminPermissions.USER_DETAIL];
+    case AdminPermissions.SERVICE_MANAGE:
+      return [AdminPermissions.SERVICE_VIEW];
     case AdminPermissions.ORDER_MANAGE:
       return [AdminPermissions.ORDER_LIST, AdminPermissions.ORDER_DETAIL];
     case AdminPermissions.INVOICE_MANAGE:
@@ -173,6 +185,8 @@ export function impliedPermissions(permission: string): string[] {
     case AdminPermissions.INTEGRATION_PLUGIN_MANAGE:
     case AdminPermissions.INTEGRATION_PLUGIN_TEST:
       return [AdminPermissions.INTEGRATION_PLUGIN_VIEW];
+    case AdminPermissions.AI_MANAGE:
+      return [AdminPermissions.AI_VIEW];
     case AdminPermissions.SCHEDULE_TRIGGER:
     case AdminPermissions.SCHEDULE_RETRY:
     case AdminPermissions.SCHEDULE_QUEUE_MANAGE:

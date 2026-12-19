@@ -59,6 +59,29 @@ class ServiceDeliveryNotificationTest extends TestCase
         $this->assertSame('uncertain', $this->deliveryState($invoice));
     }
 
+    public function test_recovery_closes_acknowledged_attempt_and_keeps_unconfirmed_attempt_from_resending(): void
+    {
+        $sent = $this->createPendingDelivery();
+        $unknown = $this->createPendingDelivery();
+        foreach ([$sent, $unknown] as $invoice) {
+            $snapshot = $invoice->config_snapshot;
+            $snapshot[ServiceDeliveryNotification::SNAPSHOT_KEY]['status'] = 'attempting';
+            $snapshot[ServiceDeliveryNotification::SNAPSHOT_KEY]['updated_at'] = now()->subMinutes(10)->toDateTimeString();
+            $invoice->forceFill(['config_snapshot' => $snapshot])->save();
+        }
+        $mailer = Mockery::mock(NotificationService::class);
+        $mailer->shouldReceive('hasAcknowledgedEmailDelivery')->with('service-delivery:'.$sent->id, NotificationService::TEMPLATE_SERVICE_ACTIVATED)->once()->andReturnTrue();
+        $mailer->shouldReceive('hasAcknowledgedEmailDelivery')->with('service-delivery:'.$unknown->id, NotificationService::TEMPLATE_SERVICE_ACTIVATED)->once()->andReturnFalse();
+        $mailer->shouldNotReceive('sendTemplateEmail');
+
+        $service = new ServiceDeliveryNotification($mailer);
+        $service->recoverPending();
+        $service->send($sent->id);
+        $service->send($unknown->id);
+        $this->assertSame('sent', $this->deliveryState($sent));
+        $this->assertSame('uncertain', $this->deliveryState($unknown));
+    }
+
     private function createPendingDelivery(): Invoice
     {
         $suffix = bin2hex(random_bytes(4));

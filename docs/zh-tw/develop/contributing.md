@@ -1,6 +1,6 @@
 ---
 source: develop/contributing.md
-sourceHash: ee9a52c508f4bb7e42faef0146a3256a229eef54b6624b4cc8c3598abdb3f444
+sourceHash: 0efb4a3c2fdf5ad2d558079c9424df4f36f92abb86753fafa9bee051ba5fccdb
 generated: zh-tw
 ---
 
@@ -53,7 +53,7 @@ generated: zh-tw
 
 ## 5. 提交與協作
 
-- 一個提交只做一件事，資訊用中文：`Fix:中文描述`、`Feat:中文描述`、`Refactor:中文描述`；倉庫鉤子要求冒號後帶一個空格。
+- 一個提交只做一件事，資訊用全小寫 type 的中文格式：`fix: 中文描述`、`feat: 中文描述`、`refactor: 中文描述`；倉庫 `commitlint` 校驗全小寫 type 且冒號後帶一個空格。
 - 改動通過 Pull Request 合入 `main`，描述裡寫清改動範圍、驗證命令與結果。
 - 涉及路由、資料庫結構、部署方式、介面契約或使用者流程的改動，必須同步複核對應文件；確實無需文件變更時，在 PR 裡說明理由。
 - 自動生成物（資料庫快照與後端 API 清單）只能通過指令碼重刷，禁止手工編輯。

@@ -303,4 +303,4 @@ php artisan test
 - [架构现状说明](architecture.md)：系统结构与运行模型。
 - [后端目录分类规范](backend-structure.md)：新增文件落点。
 - [API 格式规范](api/format.md)：请求与响应契约。
-- [工作规则](../internal/governance/WORKING_RULES.md)：验证与提交要求。
+- [工作规则](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/WORKING_RULES.md)：验证与提交要求。

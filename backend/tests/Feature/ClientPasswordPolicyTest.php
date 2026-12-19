@@ -44,7 +44,7 @@ class ClientPasswordPolicyTest extends TestCase
     {
         $suffix = bin2hex(random_bytes(4));
         $email = "pwd-register-{$suffix}@example.com";
-        app(VerificationCodeService::class)->storeEmailCode('guest', $email, '123456');
+        app(VerificationCodeService::class)->storeEmailCode('guest', $email, '123456', purpose: 'register');
 
         $this->postJson('/api/v2/client/register', [
             'account' => $email,
@@ -60,7 +60,7 @@ class ClientPasswordPolicyTest extends TestCase
     {
         $suffix = bin2hex(random_bytes(4));
         $email = "pwd-register-{$suffix}@example.com";
-        app(VerificationCodeService::class)->storeEmailCode('guest', $email, '123456');
+        app(VerificationCodeService::class)->storeEmailCode('guest', $email, '123456', purpose: 'register');
 
         $this->postJson('/api/v2/client/register', [
             'account' => $email,
@@ -76,7 +76,7 @@ class ClientPasswordPolicyTest extends TestCase
     public function test_reset_password_rejects_short_password(): void
     {
         $user = $this->createClientUser();
-        app(VerificationCodeService::class)->storeEmailCode('guest', (string) $user->email, '654321');
+        app(VerificationCodeService::class)->storeEmailCode('guest', (string) $user->email, '654321', purpose: 'reset_password');
 
         $this->postJson('/api/v2/client/auth/reset-password', [
             'account' => $user->email,

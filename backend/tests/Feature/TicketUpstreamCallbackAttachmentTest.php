@@ -286,8 +286,20 @@ final class TicketUpstreamCallbackAttachmentTest extends TestCase
         $replyId = $this->postJson($path, $first)->assertOk()->assertJsonPath('data.duplicate', false)->json('data.reply_id');
         $this->postJson($path, $first)->assertOk()->assertJsonPath('data.duplicate', true)->assertJsonPath('data.reply_id', $replyId);
         $this->postJson($path, $second)->assertOk()->assertJsonPath('data.duplicate', false);
+        $this->postJson($path, $sign(array_replace($payload, ['content' => ['invalid']])))->assertUnauthorized();
+        $this->postJson($path, $sign($payload + ['admin_name' => ['invalid']]))->assertUnauthorized();
         $this->assertSame(0, DB::table('ticket_callback_receipts')->where('binding_id', $ticket->upstreamBinding->id)->count());
         $this->assertSame(2, $ticket->replies()->count());
+
+        config(['ticket_upstream.callback_require_freshness' => true]);
+        $third = $payload + ['event_id' => 'modern-'.$this->suffix()];
+        $this->postJson($path, $sign($third))->assertUnauthorized();
+        $nonce = bin2hex(random_bytes(16));
+        $this->postJson($path, $sign($third + ['timestamp' => time() - 301, 'nonce' => $nonce]))->assertUnauthorized();
+        $fresh = $sign($third + ['timestamp' => time(), 'nonce' => $nonce]);
+        $this->postJson($path, $fresh)->assertOk()->assertJsonPath('data.duplicate', false);
+        $this->postJson($path, $fresh)->assertUnauthorized();
+        $this->assertSame(3, $ticket->replies()->count());
     }
 
     public function test_ticket_callback_rejects_identity_only_legacy_signatures(): void

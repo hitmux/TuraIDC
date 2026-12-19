@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Models\Setting;
+use App\Support\IpAllowlistMatcher;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -76,65 +77,23 @@ final class TicketUpstreamUploadThrottle
 
     private function isWhitelisted(string $ip): bool
     {
-        foreach ($this->allowedIps() as $entry) {
-            if ($this->ipInRange($ip, trim($entry))) {
-                return true;
-            }
-        }
-
-        return false;
+        return IpAllowlistMatcher::matchesAny($ip, self::allowedIps());
     }
 
     /**
-     * 判断 IP 是否落在条目（IPv4 或 IPv4/CIDR）范围内。
-     * CIDR 前缀必须是纯数字（ctype_digit），否则 "1.2.3.4/foo" 会被 (int) 强转为 0，
-     * 误匹配全部 IPv4 导致白名单保护失效；"1.2.3.4/0" 仍为合法输入（匹配所有地址）。
-     */
-    private function ipInRange(string $ip, string $entry): bool
-    {
-        if ($entry === '') {
-            return false;
-        }
-
-        if (str_contains($entry, '/')) {
-            [$subnet, $bits] = array_pad(explode('/', $entry, 2), 2, '');
-            if (! ctype_digit($bits)) {
-                return false;
-            }
-            $bits = (int) $bits;
-            if ($bits < 0 || $bits > 32 || ! filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                return false;
-            }
-
-            $ipLong = ip2long($ip);
-            $subnetLong = ip2long($subnet);
-            if ($ipLong === false || $subnetLong === false) {
-                return false;
-            }
-
-            $mask = $bits === 0 ? 0 : (-1 << (32 - $bits)) & 0xFFFFFFFF;
-
-            return ($ipLong & $mask) === ($subnetLong & $mask);
-        }
-
-        return $ip === $entry;
-    }
-
-    /**
+     * 合并数据库设置与环境变量中的上传白名单，与 VerifyTicketUpstreamUploadToken 保持同一来源口径。
+     *
      * @return list<string>
      */
-    private function allowedIps(): array
+    public static function allowedIps(): array
     {
         $raw = (string) Setting::getValue(
             'ticket_upstream',
             'allowed_ips',
-            (string) config('ticket_upstream.upload_allowed_ips', '')
+            config('ticket_upstream.upload_allowed_ips', ''),
         );
 
-        return array_values(array_filter(array_map(
-            static fn (string $item): string => trim($item),
-            preg_split('/[\s,]+/', $raw) ?: []
-        ), static fn (string $item): bool => $item !== ''));
+        return preg_split('/[\s,]+/', $raw, -1, PREG_SPLIT_NO_EMPTY) ?: [];
     }
 
     private function maxAttempts(): int

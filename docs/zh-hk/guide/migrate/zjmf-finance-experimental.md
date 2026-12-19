@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/zjmf-finance-experimental.md
-sourceHash: e4a32200d9fc9b61de7b4801bd387ce485dc8de2315376ca7546474a3ac2d0af
+sourceHash: 84381e04e2f55452ea3e6c422ea8c9859231d39a70b5a03322fef15ecd558e72
 generated: zh-hk
 ---
 
@@ -20,8 +20,8 @@ generated: zh-hk
 
 ## 2. 腳本與依賴
 
-| 腳本                                                                                    | 作用                                                        |
-| --------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| 腳本                                                                                                                        | 作用                                                        |
+| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
 | [mofang_to_turaidc_migrator.py](https://github.com/25Cloud/TuraIDC/blob/main/backend/scripts/mofang_to_turaidc_migrator.py) | 主遷移器，解析 dump、字段映射、批量寫入、pricing JSON 轉換  |
 | [mofang_migrate.conf.example](https://github.com/25Cloud/TuraIDC/blob/main/backend/scripts/mofang_migrate.conf.example)     | 遷移器配置文件模板（複製為 `mofang_migrate.conf` 免輸參數） |
 | [normalize_mofang_dump.py](https://github.com/25Cloud/TuraIDC/blob/main/backend/scripts/normalize_mofang_dump.py)           | 預處理 dump，剝離 `shd_` 等前綴並重命名衝突表               |

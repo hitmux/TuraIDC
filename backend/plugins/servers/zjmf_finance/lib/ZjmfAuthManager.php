@@ -117,14 +117,17 @@ final class ZjmfAuthManager
             return;
         }
 
-        if ($httpCode === 401 || (is_array($decoded) && (int) ($decoded['status'] ?? $decoded['code'] ?? $decoded['status_code'] ?? 0) === 401)) {
+        $status = is_array($decoded) ? (int) ($decoded['status'] ?? $decoded['code'] ?? $decoded['status_code'] ?? 0) : 0;
+        if (in_array($httpCode, [401, 405], true) || in_array($status, [401, 405], true)) {
             $this->forget($supplier);
         }
     }
 
     public function jwtCacheKey(Supplier $supplier): string
     {
-        return 'upstream:'.ProviderKey::ZJMF_FINANCE_API.':jwt:'.$supplier->id;
+        $context = trim((string) $supplier->api_url)."\0".trim((string) $supplier->api_username);
+
+        return 'upstream:'.ProviderKey::ZJMF_FINANCE_API.':jwt:'.$supplier->id.':'.hash('sha256', $context);
     }
 
     private function jwtCache(): CacheRepository

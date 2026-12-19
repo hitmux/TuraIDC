@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/architecture.md
-sourceHash: 5d8e2a3e787b569c273366bf153685ef49c73c0b23fb8e41cc6c476a8af6d289
+sourceHash: ac05290f18ba0fa1aaa721235413bf644600562fc10c99e1a71dad65441c20cb
 generated: zh-tw
 ---
 
@@ -21,6 +21,10 @@ turaidc/
 ├── frontend-user-v3-www/     官网与用户入口，Vue 3 + Element Plus
 ├── frontend-user-v4-console/ 新版用户控制台，Vue 3 + TDesign
 ├── shared/                   跨前端共享包
+├── site-web/                 Astro 开源宣传官网（www.turaidc.com）
+├── docs-web/                 VitePress 多语言文档站（docs.turaidc.com）
+├── deploy/                   部署模板与运维辅助脚本
+├── demo/                     演示站点与快速试用配置
 └── docs/                     项目长期开发文档
 ```
 
@@ -33,7 +37,7 @@ turaidc/
 - PHP 8.3+
 - Laravel 12
 - Sanctum 4 Token 鑑權
-- MySQL 8
+- MySQL 5.7.44 / 8.x 雙版本相容
 - Redis 快取
 - `database` 佇列驅動
 - 本地統一入口：`php artisan app:serve`
@@ -88,10 +92,10 @@ API 直接重構路由口徑：
 第三方外掛化現狀：
 
 - 外掛後設資料和啟用配置由 `integration_plugins`、`integration_plugin_configs` 承載。
-- 外掛按能力域放在 `backend/plugins/{domain}/{slug}/`，當前包含 `addons`、`captcha`、`certification`、`gateways`、`mail`、`servers`、`sms` 等域。
+- 外掛按能力域放在 `backend/plugins/{domain}/{slug}/`，當前共 8 個外掛域：`addons`、`captcha`、`certification`（域鍵 `verification`）、`gateways`（域鍵 `payment`）、`mail`、`servers`（域鍵 `upstream`）、`sms`、`social`。
 - 外掛配置中的敏感欄位進入加密儲存，前端只展示是否已配置和脫敏預覽。
 - 支付、實名、簡訊、郵件、上游伺服器能力由平臺內部介面/manager 呼叫，不允許業務 Controller 直接依賴外掛實現類。
-- 上游供應商驅動統一走 `app/Services/Upstream/` 的 `UpstreamDriver` 契約與 `Provides*` 能力介面分層；`ProviderRegistry` 只從已啟用的 upstream 域外掛解析驅動。當前 provider key：`hosting_panel_api`（應用內 transport）、`zjmf_finance_api`（ZJMF 財務外掛）、`tura_open_api`（TuraIDC 開放介面外掛，純自有協議轉售鏈）。
+- 上游供應商驅動統一走 `app/Services/Upstream/` 的 `UpstreamDriver` 契約與 `Provides*` 能力介面分層；`ProviderRegistry` 只從已啟用的 upstream 域外掛解析驅動（當前內建 `demo_servers`、`kanghostx`、`mofang_cloud`、`rainyun_rcs`、`tura_open_api`、`zjmf_finance`）。核心傳輸與協議 key 包括 `hosting_panel_api`（應用內 transport）、`zjmf_finance_api`（ZJMF 財務外掛）、`tura_open_api`（TuraIDC 開放介面外掛，純自有協議轉售鏈）。
 - ZJMF 財務上游保持獨立 `zjmf_finance_api` provider key，不得摺疊為 `hosting_panel_api`。
 - ZJMF 財務 adapter 必須顯式宣告平臺可呼叫方法，不得恢復 `__call()` 動態轉發。
 - 本系統亦可作為上游被魔方財務對接：`app/Services/ZjmfUpstream/` + 路由 `/api/v2/zjmf`，協議參考 `docs/develop/integrations/zjmf-upstream-api.md`。
@@ -186,6 +190,10 @@ pnpm run dev:user-v4-console
 - `docs/` 是長期開發、聯調、部署和維護的記錄系統。
 - 階段執行記錄、審查快照、一次性審計報告和計劃按 `docs/` 的分類維護；仍有效的規則應沉澱到對應真源。
 - 歷史舊系統解包目錄、前端 zip 匯入包、根目錄 SQL dump、舊構建產物屬於遷移/匯入臨時資產，確認無使用後應清理或移出倉庫。
+
+## 8. 商品分層與領域術語
+
+商品目錄嚴格只有**三層分組**（無第四層）：`一级分组`（商品大類/頂級導航）→ `二级分组`（地區/機房）→ `三级分组`（線路/規格分割槽，商品掛載在這一層）。`业务类型`是一級分組攜帶的技術歸類欄位，用於介面協商，不參與層級編號。禁止把前後端介面或介面術語寫為「一級選單」「一級分類」「地區」「可用區」或「第四層」。完整術語邊界見 [商品分層術語規範](https://github.com/25Cloud/TuraIDC/blob/main/CONTEXT.md)。
 
 ## 關聯文件
 

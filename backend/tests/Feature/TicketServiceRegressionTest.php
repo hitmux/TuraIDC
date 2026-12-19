@@ -23,7 +23,10 @@ use App\Services\Ticket\TicketDeliveryService;
 use App\Services\Ticket\TicketPreReplyService;
 use App\Services\Ticket\TicketService;
 use App\Support\AdminPermissions;
+use App\Support\SecureAsset;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -184,6 +187,38 @@ class TicketServiceRegressionTest extends TestCase
         $this->assertFalse((bool) data_get($reply->attachments[0] ?? [], 'deleted'));
     }
 
+    public function test_recalling_a_reply_revokes_its_attachment_url_and_pending_delivery(): void
+    {
+        $service = $this->makeTicketService();
+        $user = $this->createClientUser('ticket-recall-asset');
+        $ticket = $service->create((int) $user->id, [
+            'department' => 'support', 'subject' => 'Recall', 'content' => 'Initial message',
+        ]);
+        $attachmentPath = 'private/tickets/temp/recall-'.bin2hex(random_bytes(5)).'.png';
+        $absolutePath = storage_path('app/'.$attachmentPath);
+        File::ensureDirectoryExists(dirname($absolutePath));
+        $image = UploadedFile::fake()->image('recall.png');
+        copy($image->getPathname(), $absolutePath);
+        try {
+            $reply = TicketReply::query()->create([
+                'ticket_id' => $ticket->id, 'user_id' => $user->id, 'content' => 'Pending',
+                'is_staff' => 0, 'attachments' => [['path' => $attachmentPath]],
+            ]);
+            $delivery = $reply->delivery()->create([
+                'direction' => TicketDeliveryService::DIRECTION_OUTBOUND,
+                'status' => 'pending', 'idempotency_key' => 'test-recall-'.$reply->id,
+            ]);
+            $url = SecureAsset::temporaryUrl($attachmentPath, ticketReplyId: (int) $reply->id);
+            $this->get($url)->assertOk();
+            $service->recallReply($ticket, (int) $reply->id, (int) $user->id);
+
+            $this->get($url)->assertNotFound();
+            $this->assertSame('cancelled', $delivery->fresh()->status);
+        } finally {
+            unlink($absolutePath);
+        }
+    }
+
     public function test_reopen_rejects_non_closed_ticket(): void
     {
         $service = $this->makeTicketService();
@@ -232,7 +267,17 @@ class TicketServiceRegressionTest extends TestCase
         $staff = $this->createStaffUser();
         $service->staffReply($ticket->fresh(), (int) $staff->id, 'Staff reply', []);
 
-        $service->autoClose($ticket->fresh());
+        $stale = $ticket->fresh();
+        $cutoff = now()->subHour();
+        $this->assertFalse($service->autoClose($stale, $cutoff));
+        Ticket::query()->whereKey($ticket->id)->update(['updated_at' => now()->subHours(2)]);
+        $candidate = $ticket->fresh();
+        $service->clientReply($ticket->fresh(), (int) $user->id, 'Still need help');
+        $this->assertFalse($service->autoClose($candidate, $cutoff));
+
+        $service->staffReply($ticket->fresh(), (int) $staff->id, 'Staff followup', []);
+        Ticket::query()->whereKey($ticket->id)->update(['updated_at' => now()->subHours(2)]);
+        $this->assertTrue($service->autoClose($ticket->fresh(), $cutoff));
 
         $this->assertSame(TicketService::STATUS_CLOSED, (int) $ticket->refresh()->status);
         $this->assertSame(TicketService::CLOSE_REASON_AUTO, $ticket->refresh()->close_reason);
@@ -338,24 +383,26 @@ class TicketServiceRegressionTest extends TestCase
      */
     public function test_admin_list_buckets_split_by_who_waits_for_whom(): void
     {
-        $suffix = bin2hex(random_bytes(4));
         $service = $this->makeTicketService();
         $user = $this->createClientUser('ticket-buckets');
 
-        $makeTicket = function (int $status, string $label) use ($user, $suffix): Ticket {
+        $makeTicket = function (int $status, string $subject) use ($user): Ticket {
             return Ticket::query()->create([
                 'user_id' => (int) $user->id,
                 'department' => 'support',
-                'subject' => $label.' '.$suffix,
+                'subject' => $subject,
                 'priority' => 2,
                 'status' => $status,
             ]);
         };
 
-        $openTicket = $makeTicket(TicketService::STATUS_OPEN, 'Open');
-        $clientReplyTicket = $makeTicket(TicketService::STATUS_CLIENT_REPLY, 'ClientReply');
-        $staffReplyTicket = $makeTicket(TicketService::STATUS_STAFF_REPLY, 'StaffReply');
-        $closedTicket = $makeTicket(TicketService::STATUS_CLOSED, 'Closed');
+        // 带数字前缀的文本关键字不能匹配同编号的无关工单。
+        $unrelatedTicket = $makeTicket(TicketService::STATUS_OPEN, 'Unrelated');
+        $suffix = $unrelatedTicket->id.'-'.bin2hex(random_bytes(4));
+        $openTicket = $makeTicket(TicketService::STATUS_OPEN, 'Open '.$suffix);
+        $clientReplyTicket = $makeTicket(TicketService::STATUS_CLIENT_REPLY, 'ClientReply '.$suffix);
+        $staffReplyTicket = $makeTicket(TicketService::STATUS_STAFF_REPLY, 'StaffReply '.$suffix);
+        $closedTicket = $makeTicket(TicketService::STATUS_CLOSED, 'Closed '.$suffix);
 
         $idsFor = function (string $bucket) use ($service, $suffix): array {
             $result = $service->adminList(['status' => $bucket, 'keyword' => $suffix], 50);
@@ -375,6 +422,9 @@ class TicketServiceRegressionTest extends TestCase
         // 三桶不重叠，且合计等于全部工单数（当前筛选范围内共 4 张）
         $this->assertCount(0, array_intersect($pending, $handled, $closed));
         $this->assertCount(4, array_merge($pending, $handled, $closed));
+
+        $byId = $service->adminList(['keyword' => (string) $unrelatedTicket->id], 50);
+        $this->assertContains($unrelatedTicket->id, $byId->getCollection()->pluck('id')->all());
     }
 
     public function test_ticket_detail_only_depends_on_service_id_when_product_name_column_is_missing(): void

@@ -275,13 +275,39 @@ class GorixPayClient
             throw new BusinessException('GorixPay 订单查询失败，请稍后重试');
         }
 
-        $tradeStatus = (int) ($result['status'] ?? 0) === 1 ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY';
+        $pid = $result['pid'] ?? null;
+        if (! is_scalar($pid) || ! $this->matchesMerchantId((string) $pid)) {
+            $this->recordFailure('query', 'V2 查询响应商户号不匹配', $outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 订单查询响应异常，请稍后重试');
+        }
+
+        if (! $this->isFreshTimestamp($result['timestamp'] ?? null)) {
+            $this->recordFailure('query', 'V2 查询响应时间戳无效或已过期', $outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 订单查询响应异常，请稍后重试');
+        }
+
+        foreach (['trade_no', 'out_trade_no'] as $field) {
+            if (isset($result[$field]) && ! is_string($result[$field])) {
+                $this->recordFailure('query', 'V2 查询响应订单号格式无效', $outTradeNo, $payload, $result);
+                throw new BusinessException('GorixPay 订单查询响应异常，请稍后重试');
+            }
+        }
+
+        $paid = (int) ($result['status'] ?? 0) === 1;
+        $tradeStatus = $paid ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY';
+        $money = $result['money'] ?? ($paid ? '' : '0.00');
+        if ((! is_string($money) && ! is_int($money) && ! is_float($money))
+            || preg_match('/\A[0-9]{1,12}(?:\.[0-9]{1,2})?\z/', (string) $money) !== 1) {
+            $this->recordFailure('query', 'V2 查询响应金额格式无效', $outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 订单查询响应异常，请稍后重试');
+        }
 
         return [
             'trade_status' => $tradeStatus,
             'trade_no' => (string) ($result['trade_no'] ?? ''),
-            'out_trade_no' => (string) ($result['out_trade_no'] ?? $outTradeNo),
-            'total_amount' => number_format((float) ($result['money'] ?? 0), 2, '.', ''),
+            // 供应商未返回第三方订单号时保持为空，不能用请求值回退伪造绑定结果
+            'out_trade_no' => (string) ($result['out_trade_no'] ?? ''),
+            'total_amount' => number_format((float) $money, 2, '.', ''),
             'raw' => $result,
         ];
     }
@@ -328,7 +354,7 @@ class GorixPayClient
         }
         $payload = $this->withApiCredentials($payload);
 
-        $result = $this->request('post', $this->endpoint('api.php'), $payload);
+        $result = $this->request('post', $this->endpoint('api.php'), $payload, retry: false);
 
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
             $errorMsg = SecretLogData::text(trim((string) ($result['msg'] ?? '')));
@@ -384,19 +410,15 @@ class GorixPayClient
 
         $result = $this->request('post', $this->endpoint('api/pay/refund'), $payload);
 
+        if (! $this->verifyV2Response($result)) {
+            $this->recordFailure('refund', 'V2 退款响应验签失败，退款结果待对账', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款响应验签失败，请核对退款结果');
+        }
+
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
             $errorMsg = SecretLogData::text(trim((string) ($result['msg'] ?? '')));
             $this->recordFailure('refund', $errorMsg !== '' ? $errorMsg : '退款失败', $request->outTradeNo, $payload, $result);
             throw new BusinessException('GorixPay 退款失败：'.($errorMsg !== '' ? $errorMsg : '请稍后重试'));
-        }
-
-        $verified = $this->verifyV2Response($result);
-        if (! $verified) {
-            Log::warning('[GorixPay] V2 退款响应验签失败，退款结果待对账', SecretLogData::sanitize([
-                'out_trade_no' => $request->outTradeNo,
-                'out_refund_no' => $outRefundNo,
-                'response' => $result,
-            ]));
         }
 
         $this->recordSuccess('refund', $request->outTradeNo, $payload, $result);
@@ -405,7 +427,7 @@ class GorixPayClient
 
         return [
             // V2 的 status 语义由平台定义：成功受理即认为已发起，钱到账与否交给 refundquery。
-            'confirmed' => $verified && in_array($status, ['1', '2', 'success', 'SUCCESS'], true),
+            'confirmed' => in_array($status, ['1', '2', 'success', 'SUCCESS'], true),
             'payload' => [
                 'trade_no' => (string) ($result['trade_no'] ?? $request->tradeNo ?? ''),
                 'out_trade_no' => $request->outTradeNo,
@@ -414,7 +436,7 @@ class GorixPayClient
                 'out_request_no' => $outRefundNo,
                 'fund_change' => '',
                 'gmt_refund_pay' => '',
-                'verified' => $verified,
+                'verified' => true,
                 'raw' => $result,
             ],
         ];
@@ -443,6 +465,11 @@ class GorixPayClient
 
         $result = $this->request('post', $this->endpoint('api/pay/refundquery'), $payload);
 
+        if (! $this->verifyV2Response($result)) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应验签失败', $outRefundNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款查询响应验签失败，请核对退款结果');
+        }
+
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
             $this->recordFailure('refund_query', (string) ($result['msg'] ?? '退款查询失败'), $outRefundNo, $payload, $result);
             throw new BusinessException('GorixPay 退款查询失败，请稍后重试');
@@ -455,7 +482,7 @@ class GorixPayClient
             'out_trade_no' => (string) ($result['out_trade_no'] ?? ''),
             'money' => number_format((float) ($result['money'] ?? 0), 2, '.', ''),
             'status' => (string) ($result['status'] ?? ''),
-            'verified' => $this->verifyV2Response($result),
+            'verified' => true,
             'raw' => $result,
         ];
     }
@@ -502,12 +529,12 @@ class GorixPayClient
             return false;
         }
 
-        $sign = trim((string) ($payload['sign'] ?? ''));
-        if ($sign === '') {
+        $sign = $payload['sign'] ?? null;
+        if (! is_string($sign) || trim($sign) === '') {
             return false;
         }
 
-        return $this->verifyRsaSignature($payload, $sign);
+        return $this->verifyRsaSignature($payload, trim($sign));
     }
 
     /**
@@ -515,6 +542,12 @@ class GorixPayClient
      */
     public function verifyNotify(array $payload): bool
     {
+        foreach ($payload as $value) {
+            if ($value !== null && ! is_scalar($value)) {
+                return false;
+            }
+        }
+
         $sign = trim((string) ($payload['sign'] ?? ''));
         $signType = strtoupper(trim((string) ($payload['sign_type'] ?? '')));
 
@@ -532,7 +565,15 @@ class GorixPayClient
             return $this->merchantKey !== '' && hash_equals(strtolower($sign), $this->sign($payload, self::SIGN_TYPE_MD5));
         }
 
-        return $this->platformPublicKey !== '' && $this->verifyRsaSignature($payload, $sign);
+        return $this->platformPublicKey !== ''
+            && $this->isFreshTimestamp($payload['timestamp'] ?? null)
+            && $this->verifyRsaSignature($payload, $sign);
+    }
+
+    private function isFreshTimestamp(mixed $timestamp): bool
+    {
+        return (is_int($timestamp) || (is_string($timestamp) && ctype_digit($timestamp)))
+            && abs(time() - (int) $timestamp) <= 300;
     }
 
     private function configString(string $key, string $default = ''): string
@@ -722,10 +763,10 @@ class GorixPayClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    private function request(string $method, string $url, array $payload): array
+    private function request(string $method, string $url, array $payload, bool $retry = true): array
     {
         try {
-            $client = $this->buildHttpClient()
+            $client = $this->buildHttpClient($retry)
                 ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true));
             $response = $method === 'get'
                 ? $client->get($url, $payload)
@@ -773,12 +814,14 @@ class GorixPayClient
         return in_array((string) $code, $allowed, true);
     }
 
-    private function buildHttpClient(): PendingRequest
+    private function buildHttpClient(bool $retry = true): PendingRequest
     {
-        return Http::asForm()
+        $client = Http::asForm()
             ->withOptions(['verify' => true])
-            ->timeout(15)
-            ->retry(1, 200);
+            ->connectTimeout(10)
+            ->timeout(15);
+
+        return $retry ? $client->retry(1, 200) : $client;
     }
 
     /**
