@@ -179,9 +179,14 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         private readonly ?WebSessionCookieParser $webSessionCookieParser = null,
     ) {
         $defaultConfig = config('idc.hosting_panel_api', []);
+        $sslVerify = $this->normalizeBoolean($defaultConfig['ssl_verify'] ?? true);
+        if (app()->environment('production') && ! $sslVerify) {
+            throw new BusinessException('生产环境禁止关闭上游 TLS 证书校验（ssl_verify=false）', 50000);
+        }
+
         $this->serviceConfig = [
             'user_agent' => (string) ($defaultConfig['user_agent'] ?? 'mozilla/5.0 (compatible; msie 5.01; windows nt 5.0)'),
-            'ssl_verify' => $this->normalizeBoolean($defaultConfig['ssl_verify'] ?? true),
+            'ssl_verify' => $sslVerify,
             'ca_bundle' => (string) ($defaultConfig['ca_bundle'] ?? ''),
             'allowed_hosts' => array_values(array_filter(array_map(
                 static fn (string $item): string => strtolower(trim($item)),
@@ -606,7 +611,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
             if ($response instanceof Response) {
                 $status = $response->status();
                 $body = trim((string) $response->body(), "\xEF\xBB\xBF");
-                $contentType = trim((string) $response->header('Content-Type', ''));
+                $contentType = trim($response->header('Content-Type'));
                 $decoded = json_decode($body, true);
 
                 if (! is_array($decoded)) {
@@ -1605,18 +1610,34 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
     protected function lookupHostAddresses(string $host): array
     {
         $addresses = [];
+        $allowSyncFallback = ! $this->isProcOpenAvailable();
 
-        try {
-            $addresses = $this->runDnsLookupProcess($host, (int) $this->serviceConfig['dns_resolver_timeout']);
-        } catch (\Throwable $e) {
-            if ($e instanceof ProcessTimedOutException) {
-                $this->safeLog('warning', '[主机面板接口] 异步DNS解析超时', ['host' => $host, 'message' => $e->getMessage()]);
-            } else {
-                $this->safeLog('warning', '[主机面板接口] 异步DNS解析失败', ['host' => $host, 'message' => $e->getMessage()]);
+        if (! $allowSyncFallback) {
+            try {
+                $addresses = $this->runDnsLookupProcess($host, (int) $this->serviceConfig['dns_resolver_timeout']);
+            } catch (ProcessTimedOutException $e) {
+                $this->safeLog('warning', '[主机面板接口] 异步DNS解析超时，拒绝回退同步解析', [
+                    'host' => $host,
+                    'message' => $e->getMessage(),
+                ]);
+
+                throw new BusinessException('供应商接口域名解析超时', 42200);
+            } catch (\Throwable $e) {
+                $message = $e->getMessage();
+                $this->safeLog('warning', '[主机面板接口] 异步DNS解析失败', [
+                    'host' => $host,
+                    'message' => $message,
+                ]);
+
+                if (str_contains(strtolower($message), 'proc_open')) {
+                    $allowSyncFallback = true;
+                } else {
+                    throw new BusinessException('无法解析供应商接口域名', 42200);
+                }
             }
         }
 
-        if ($addresses === []) {
+        if ($addresses === [] && $allowSyncFallback) {
             $records = @dns_get_record($host, DNS_A + DNS_AAAA);
 
             if (is_array($records)) {
@@ -1629,7 +1650,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
             }
         }
 
-        if ($addresses === []) {
+        if ($addresses === [] && $allowSyncFallback) {
             $fallback = @gethostbynamel($host);
 
             if (is_array($fallback)) {
@@ -1645,6 +1666,20 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         throw_if($addresses === [], new BusinessException('无法解析供应商接口域名', 42200));
 
         return array_values(array_unique($addresses));
+    }
+
+    protected function isProcOpenAvailable(): bool
+    {
+        if (! function_exists('proc_open')) {
+            return false;
+        }
+
+        $disabled = array_map(
+            static fn (string $item): string => strtolower(trim($item)),
+            explode(',', (string) ini_get('disable_functions'))
+        );
+
+        return ! in_array('proc_open', $disabled, true);
     }
 
     private function shouldBypassDnsLookupForLocalTestHost(string $host): bool

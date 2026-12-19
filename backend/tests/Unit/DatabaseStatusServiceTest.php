@@ -8,8 +8,10 @@ use App\Exceptions\BusinessException;
 use App\Services\System\DatabaseEngineeringService;
 use App\Services\System\DatabaseStatusService;
 use App\Services\System\OperationLogService;
+use Illuminate\Contracts\Process\ProcessResult;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Process;
 use Mockery;
 use Tests\TestCase;
 
@@ -164,5 +166,117 @@ class DatabaseStatusServiceTest extends TestCase
         } finally {
             $lock->release();
         }
+    }
+
+    public function test_create_backup_uses_defaults_extra_file_and_sanitizes_stderr_on_failure(): void
+    {
+        $this->mockDatabaseConnectionCleanup();
+        $connection = Mockery::mock();
+        $connection->shouldReceive('getDriverName')->once()->andReturn('mysql');
+        $connection->shouldReceive('getConfig')->once()->andReturn([
+            'database' => 'idc_test',
+            'host' => '127.0.0.1',
+            'port' => 3306,
+            'username' => 'backup_user',
+            'password' => 'test-pass"word\\fixture',
+        ]);
+        DB::shouldReceive('connection')->once()->andReturn($connection);
+
+        $capturedCommand = null;
+        $capturedDefaultsContent = null;
+        $capturedDefaultsMode = null;
+
+        Process::shouldReceive('timeout')
+            ->once()
+            ->with(600)
+            ->andReturnSelf();
+        Process::shouldReceive('env')->never();
+        Process::shouldReceive('run')
+            ->once()
+            ->withArgs(function (array $command) use (&$capturedCommand, &$capturedDefaultsContent, &$capturedDefaultsMode): bool {
+                $capturedCommand = $command;
+                foreach ($command as $arg) {
+                    if (is_string($arg) && str_starts_with($arg, '--defaults-extra-file=')) {
+                        $file = substr($arg, strlen('--defaults-extra-file='));
+                        if (is_file($file)) {
+                            $capturedDefaultsContent = file_get_contents($file) ?: '';
+                            $capturedDefaultsMode = fileperms($file) & 0777;
+                        }
+                    }
+                }
+
+                return true;
+            })
+            ->andReturn(new class implements ProcessResult
+            {
+                public function command(): string
+                {
+                    return 'mysqldump';
+                }
+
+                public function successful(): bool
+                {
+                    return false;
+                }
+
+                public function failed(): bool
+                {
+                    return true;
+                }
+
+                public function exitCode(): ?int
+                {
+                    return 2;
+                }
+
+                public function output(): string
+                {
+                    return '';
+                }
+
+                public function errorOutput(): string
+                {
+                    return 'mysqldump: Got error: 1045: Access denied with token=secret_value';
+                }
+
+                public function seeInOutput(string $output): bool
+                {
+                    return false;
+                }
+
+                public function seeInErrorOutput(string $output): bool
+                {
+                    return str_contains($this->errorOutput(), $output);
+                }
+
+                public function throw(?callable $callback = null): static
+                {
+                    return $this;
+                }
+
+                public function throwIf(bool $condition, ?callable $callback = null): static
+                {
+                    return $this;
+                }
+            });
+
+        $engineering = Mockery::mock(DatabaseEngineeringService::class);
+        $operationLogs = Mockery::mock(OperationLogService::class);
+
+        try {
+            (new DatabaseStatusService($engineering, $operationLogs))->createBackup(1, '127.0.0.1');
+            $this->fail('备份失败应抛出异常');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('导出数据库备份失败，请检查服务器日志与 mysqldump 配置', $exception->getMessage());
+            $this->assertStringNotContainsString('secret_value', $exception->getMessage());
+        }
+
+        $this->assertIsArray($capturedCommand);
+        $defaultsArgs = array_values(array_filter($capturedCommand, static fn (mixed $v): bool => is_string($v) && str_starts_with($v, '--defaults-extra-file=')));
+        $this->assertCount(1, $defaultsArgs);
+        $defaultsPath = substr($defaultsArgs[0], strlen('--defaults-extra-file='));
+        $this->assertFileDoesNotExist($defaultsPath, '临时配置文件必须在 finally 中删除');
+        $this->assertSame(0600, $capturedDefaultsMode);
+        $this->assertStringContainsString('password="test-pass\\"word\\\\fixture"', (string) $capturedDefaultsContent);
     }
 }

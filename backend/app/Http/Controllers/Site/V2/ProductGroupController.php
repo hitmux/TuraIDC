@@ -16,10 +16,13 @@ use App\Models\ThirdProductGroup;
 use App\Models\User;
 use App\Services\ProductCatalog\ProductGroupV2QueryService;
 use App\Support\ApiResponseBuilder;
+use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class ProductGroupController extends Controller
 {
@@ -59,7 +62,7 @@ class ProductGroupController extends Controller
         // 绝不会把折扣价泄露给没有折扣身份的人。
         $cacheKey = 'v1:'.$group.':'.$level.':'.$this->resolveClientUserId($request).':'.md5(json_encode($payload));
 
-        $data = Cache::tags(['site-products'])->remember($cacheKey, 60, function () use ($group, $level, $payload): array {
+        $data = $this->rememberSiteProductsCache($cacheKey, 60, function () use ($group, $level, $payload): array {
             return ApiResponseBuilder::pagination(
                 $this->productGroups->paginateSiteProducts($group, $level, $payload),
                 SiteProductCardResource::class
@@ -87,7 +90,7 @@ class ProductGroupController extends Controller
         // 同 products()：响应里含代理折扣，缓存键必须区分用户。
         $cacheKey = 'v2-catalog:'.$group.':'.$childGroupId.':'.$resolveId.':'.$this->resolveClientUserId($request);
 
-        $data = Cache::tags(['site-products'])->remember($cacheKey, 300, function () use ($request, $group, $childGroupId, $resolveId): array {
+        $data = $this->rememberSiteProductsCache($cacheKey, 300, function () use ($request, $group, $childGroupId, $resolveId): array {
             $childrenPaginator = $this->productGroups->paginateSiteChildren($group, [
                 'page' => 1,
                 'page_size' => 50,
@@ -221,5 +224,44 @@ class ProductGroupController extends Controller
         } while (count($products) < $paginator->total() && $page <= 4);
 
         return $products;
+    }
+
+    /**
+     * 商品卡标签缓存降级包装：非 tag 缓存驱动（file/database）或 Redis 抖动时回退直查，
+     * 不阻断官网选购接口。
+     *
+     * @param  Closure(): array<string, mixed>  $resolver
+     * @return array<string, mixed>
+     */
+    private function rememberSiteProductsCache(string $cacheKey, int $ttlSeconds, Closure $resolver): array
+    {
+        try {
+            $cached = Cache::tags(['site-products'])->get($cacheKey);
+            if (is_array($cached)) {
+                return $cached;
+            }
+        } catch (Throwable $exception) {
+            Log::warning('[site-catalog] 读取商品卡标签缓存失败，已降级直查数据库', [
+                'key' => $cacheKey,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+
+            return $resolver();
+        }
+
+        $value = $resolver();
+
+        try {
+            Cache::tags(['site-products'])->put($cacheKey, $value, $ttlSeconds);
+        } catch (Throwable $exception) {
+            Log::warning('[site-catalog] 回填商品卡标签缓存失败，已返回实时查询结果', [
+                'key' => $cacheKey,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+        }
+
+        return $value;
     }
 }

@@ -132,7 +132,12 @@
   ],
   "footer": {
     "copyright": "© TuraIDC Contributors",
+    "license": "AGPL-3.0-or-later / Commercial dual-license",
     "repo": "GitHub repository"
+  },
+  "themeToggle": {
+    "toLight": "Switch to light mode",
+    "toDark": "Switch to dark mode"
   },
   "deploySelector": [
     {

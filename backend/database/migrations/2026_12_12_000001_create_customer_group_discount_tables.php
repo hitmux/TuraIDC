@@ -18,47 +18,56 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('customer_groups', function (Blueprint $table): void {
-            $table->id();
-            $table->string('name', 50);
-            $table->string('code', 30)->unique();
-            // 组内用户购买/续费未命中矩阵的商品时的全局兜底折扣率；null 表示只按矩阵生效
-            $table->decimal('default_discount_rate', 5, 2)->nullable();
-            // 默认客户组：未指派客户组的用户与未登录访客都按这一组解析折扣
-            $table->boolean('is_default')->default(false);
-            $table->tinyInteger('status')->default(1);
-            $table->integer('sort_order')->default(0);
-            $table->string('remark')->nullable();
-            $table->timestamps();
-        });
+        if (! Schema::hasTable('customer_groups')) {
+            Schema::create('customer_groups', function (Blueprint $table): void {
+                $table->id();
+                $table->string('name', 50);
+                $table->string('code', 30)->unique();
+                // 组内用户购买/续费未命中矩阵的商品时的全局兜底折扣率；null 表示只按矩阵生效
+                $table->decimal('default_discount_rate', 5, 2)->nullable();
+                // 默认客户组：未指派客户组的用户与未登录访客都按这一组解析折扣
+                $table->boolean('is_default')->default(false);
+                $table->tinyInteger('status')->default(1);
+                $table->integer('sort_order')->default(0);
+                $table->string('remark')->nullable();
+                $table->timestamps();
+            });
+        }
 
-        Schema::create('customer_group_discounts', function (Blueprint $table): void {
-            $table->id();
-            $table->foreignId('customer_group_id')->constrained('customer_groups')->cascadeOnDelete();
-            $table->foreignId('product_discount_group_id')->constrained('product_discount_groups')->cascadeOnDelete();
-            $table->decimal('discount_rate', 5, 2);
-            $table->timestamps();
-            $table->unique(['customer_group_id', 'product_discount_group_id'], 'customer_group_discount_unique');
-        });
+        if (! Schema::hasTable('customer_group_discounts')) {
+            Schema::create('customer_group_discounts', function (Blueprint $table): void {
+                $table->id();
+                $table->foreignId('customer_group_id')->constrained('customer_groups')->cascadeOnDelete();
+                $table->foreignId('product_discount_group_id')->constrained('product_discount_groups')->cascadeOnDelete();
+                $table->decimal('discount_rate', 5, 2);
+                $table->timestamps();
+                $table->unique(['customer_group_id', 'product_discount_group_id'], 'customer_group_discount_unique');
+            });
+        }
 
         // 预置一个默认客户组：未指派客户组的用户与未登录访客都落到它上面。
         // 折扣率留空（null）= 不打折，与升级前的行为一致；管理员只需在矩阵里填折扣率，
         // 不必先手工建组，否则「默认组」这个必填前提会变成一个隐性上手门槛。
-        DB::table('customer_groups')->insert([
-            'name' => '默认客户组',
-            'code' => 'default',
-            'default_discount_rate' => null,
-            'is_default' => true,
-            'status' => 1,
-            'sort_order' => 0,
-            'remark' => '系统预置：未指派客户组的用户与未登录访客按此组解析折扣',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        if (Schema::hasTable('customer_groups')
+            && ! DB::table('customer_groups')->where('code', 'default')->exists()) {
+            DB::table('customer_groups')->insert([
+                'name' => '默认客户组',
+                'code' => 'default',
+                'default_discount_rate' => null,
+                'is_default' => true,
+                'status' => 1,
+                'sort_order' => 0,
+                'remark' => '系统预置：未指派客户组的用户与未登录访客按此组解析折扣',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
 
-        Schema::table('users', function (Blueprint $table): void {
-            $table->foreignId('customer_group_id')->nullable()->nullOnDelete();
-        });
+        if (Schema::hasTable('users') && ! Schema::hasColumn('users', 'customer_group_id')) {
+            Schema::table('users', function (Blueprint $table): void {
+                $table->foreignId('customer_group_id')->nullable()->nullOnDelete();
+            });
+        }
     }
 
     public function down(): void

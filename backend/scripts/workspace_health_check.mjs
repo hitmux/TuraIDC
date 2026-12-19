@@ -34,14 +34,22 @@ function existingTrackedPaths(pathspec) {
     .filter((trackedPath) => existsSync(path.join(root, trackedPath)));
 }
 
+// 注：docs-web/package-lock.json 与 site-web/package-lock.json 是各自独立 npm 子工程
+// （VitePress / Astro，供 CI 与 EdgeOne `npm ci` 使用）的合法锁文件，不列入禁用列表；
+// pnpm 工作区子包（frontend-*/shared/backend）仍严禁混入 package-lock.json。
 const trackedForbiddenPathspecs = [
   'backend/storage/framework/testing/*.sqlite',
   'frontend-admin-v3/dist/*',
   'frontend-user-v3-www/dist/*',
   'frontend-user-v4-console/dist/*',
+  'demo/dist/*',
+  'site-web/dist/*',
+  'docs-web/.vitepress/dist/*',
   'node_modules/*',
   '*/node_modules/*',
-  '*/package-lock.json',
+  'frontend-*/package-lock.json',
+  'shared/package-lock.json',
+  'backend/package-lock.json',
   '*.zip',
   'backend/storage/app/private/tmp*',
 ];
@@ -67,10 +75,19 @@ for (const forbiddenDirectory of [
   }
 }
 
+// 已登记的根目录 Markdown 文档（法律协议、安全策略、治理规则与规划台账）
 const rootAllowedMarkdown = new Set([
   'AGENTS.md',
+  'Bug.md',
+  'CLA.md',
   'CLAUDE.md',
+  'CODE_OF_CONDUCT.md',
+  'CONTEXT.md',
+  'LICENSE-COMMERCIAL.md',
+  'Plan.md',
   'README.md',
+  'SECURITY.md',
+  'codex-security-strategy.md',
 ]);
 
 for (const entry of readdirSync(root)) {
@@ -104,7 +121,14 @@ const appRootMarkdownAllowlist = new Set([
   'CONTRIBUTING.md',
 ]);
 
-for (const appRoot of ['frontend-admin-v3', 'frontend-user-v3-www', 'frontend-user-v4-console']) {
+for (const appRoot of [
+  'frontend-admin-v3',
+  'frontend-user-v3-www',
+  'frontend-user-v4-console',
+  'site-web',
+  'docs-web',
+  'demo',
+]) {
   const fullAppRoot = path.join(root, appRoot);
   if (!existsSync(fullAppRoot)) {
     continue;

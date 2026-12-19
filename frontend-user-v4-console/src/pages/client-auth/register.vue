@@ -154,7 +154,7 @@
   </auth-shell>
 </template>
 <script setup lang="ts">
-import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
+import { resolveSafeInternalPath, sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { LockOnIcon } from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule, FormValidateMessage, SubmitContext } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
@@ -176,6 +176,7 @@ import {
   REFERRAL_CODE_MAX_LENGTH,
   rememberReferralCode,
 } from '@/utils/referralCode';
+import { clearPendingSocialRegister, readPendingSocialRegister } from '@/utils/socialRegisterSession';
 import { toUserMessage } from '@/utils/userMessage';
 
 interface RegisterForm {
@@ -255,13 +256,17 @@ const redirectPath = computed(() => resolveSafeInternalPath(route.query.redirect
 const siteBranding = useSiteBrandingStore();
 const agreedError = ref('');
 
-const officialBase = computed(() => String(siteBranding.frontendUrl || '').replace(/\/+$/, ''));
+const officialBase = computed(() => sanitizeHttpUrl(siteBranding.frontendUrl).replace(/\/+$/, ''));
 
 const termsLink = computed(
-  () => siteBranding.termsUrl || (officialBase.value ? `${officialBase.value}/terms` : '/terms'),
+  () =>
+    sanitizeHttpUrl(siteBranding.termsUrl, { allowRelative: true }) ||
+    (officialBase.value ? `${officialBase.value}/terms` : '/terms'),
 );
 const privacyLink = computed(
-  () => siteBranding.privacyUrl || (officialBase.value ? `${officialBase.value}/privacy` : '/privacy'),
+  () =>
+    sanitizeHttpUrl(siteBranding.privacyUrl, { allowRelative: true }) ||
+    (officialBase.value ? `${officialBase.value}/privacy` : '/privacy'),
 );
 
 const accountRule: FormRule = {
@@ -342,7 +347,7 @@ async function handleSendCode() {
         if (accountPayload.accountType === 'phone') {
           await clientAuthApi.sendPhoneCode({ phone: accountPayload.phone, purpose: 'register', captcha });
         } else {
-          await clientAuthApi.sendEmailCode({ email: accountPayload.email, captcha });
+          await clientAuthApi.sendEmailCode({ email: accountPayload.email, purpose: 'register', captcha });
         }
       },
       { scene: accountPayload.accountType === 'phone' ? 'phone_code' : 'email_code' },
@@ -439,6 +444,7 @@ async function runRegister() {
   try {
     // 注册提交需要独立的人机验证：发码时那次的 token 已被一次性消费，
     // 这里取的是组件重置后新解出的结果。注册是刷号主入口，后端默认要求验证。
+    const pendingSocial = readPendingSocialRegister();
     await runWithCaptcha(
       async (captcha: unknown) => {
         await userStore.clientRegister({
@@ -448,11 +454,19 @@ async function runRegister() {
           referral_code: form.referral_code || undefined,
           password: form.password,
           password_confirmation: form.password_confirmation,
+          ...(pendingSocial
+            ? {
+                social_channel: pendingSocial.channel,
+                social_code: pendingSocial.code,
+                social_state: pendingSocial.state,
+              }
+            : {}),
           ...(captcha ? { captcha } : {}),
         });
       },
       { scene: 'client_register' },
     );
+    clearPendingSocialRegister();
     MessagePlugin.success(t('clientAuth.register.success'));
     await router.push(redirectPath.value);
   } catch (error: unknown) {
@@ -466,6 +480,9 @@ async function runRegister() {
 }
 
 onMounted(() => {
+  // 清理过期或残缺的第三方注册暂存凭据
+  void readPendingSocialRegister();
+
   // inline 形态：页面加载即渲染验证组件，用户可提前完成挑战并保留已验证状态
   if (renderMode.value === 'inline') {
     void prepareCaptcha();

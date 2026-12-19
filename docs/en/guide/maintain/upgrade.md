@@ -1,9 +1,9 @@
 ---
 status: current
-updated: 2026-10-16
+updated: 2026-11-28
 owner: ops
 source: guide/maintain/upgrade.md
-sourceHash: b96bb38def8d580c20fedbad63b4e059bbcaee22d2c4922caca588c77de2d4b0
+sourceHash: 02e74897bb7a29b512be18506484ab0ba69e2ab92c77e1415b3667f5fa34200a
 translatedAt: 2026-10-26
 ---
 
@@ -22,6 +22,9 @@ Complete these in order; do not start if any item fails.
 | Current version trace    | `git log --oneline -1`, `php artisan migrate:status \| tail -5`    | Record the commit hash and the last migration     |
 | Free disk space          | `df -h`                                                            | Enough space for one full build plus a backup     |
 | Production config        | `node backend/scripts/production_preflight.mjs --env=backend/.env` | All `[PASS]`, no `[FAIL]`                         |
+
+- Sites using ZJMF Finance ticket and server callbacks should inventory the actual signing protocol of each upstream first. 3.7.6 upstreams that only support MD5 callbacks must be upgraded to a v2-capable version (protocol baseline 3.8.0), or have the vendor provide compatible `legacy_full` signing adaptation. Before release, verify in staging with a real upstream by triggering both a ticket reply callback and a host status callback, and inspect the business response, DB persistence, and duplicate delivery handling. Legacy inbound env vars cannot restore MD5 callbacks.
+- Sites relying on the plugin marketplace must obtain the publisher's SLH-DSA-SHA2-128f (NIST FIPS 205 stateless hash-based post-quantum) signed index and public key first, and configure `PLUGIN_MARKET_INDEX_URL` and `PLUGIN_MARKET_TRUSTED_SIGNING_KEYS`. The index must include `signature_algorithm: "SLH-DSA-SHA2-128f"`, the signing key ID, plus each package's pinned commit `sha` and archive `sha256`. Verify listing and installation in staging before release; if the default upstream index lacks these signing materials, marketplace features cannot pass release acceptance.
 
 ```bash
 TS=$(date +%Y%m%d-%H%M%S)

@@ -8,6 +8,7 @@ use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Services\Auth\AuthService;
 use App\Services\OpenApi\ApiAccessService;
+use App\Services\Security\EmailPolicyService;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Models\AgentApplication;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Services\ZjmfErrorMapper;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Services\ZjmfFinanceService;
@@ -236,8 +237,13 @@ class ZjmfBridge
         }
 
         $user = User::query()->with(['account', 'memberLevel'])->find($application->user_id);
-        if (! $user || (int) $application->api_access_version !== (int) $user->api_access_version) {
+        if (! $user || (int) $user->status !== 1 || $user->trashed() || (int) $application->api_access_version !== (int) $user->api_access_version) {
             return $this->apiFail('关联用户不可用或 API 凭据已撤销');
+        }
+
+        $userEmail = trim((string) ($user->email ?? ''));
+        if ($userEmail !== '' && app(EmailPolicyService::class)->isBanned($userEmail)) {
+            return $this->apiFail('该邮箱已被永久封禁，无法访问');
         }
 
         $userId = (int) $user->id;

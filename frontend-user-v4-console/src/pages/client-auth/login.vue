@@ -176,7 +176,7 @@
   </auth-shell>
 </template>
 <script setup lang="ts">
-import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
+import { resolveSafeInternalPath, sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { LockOnIcon, UserIcon } from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule, FormValidateMessage, SubmitContext } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
@@ -194,6 +194,7 @@ import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import { buildAccountPayload, detectAccountType, normalizeAccountValue } from '@/utils/account';
 import { authEntryQuery } from '@/utils/referralCode';
+import { savePendingSocialRegister } from '@/utils/socialRegisterSession';
 import { toUserMessage } from '@/utils/userMessage';
 
 interface LoginForm {
@@ -552,15 +553,15 @@ async function handleSocialLogin(item: SocialProvider) {
   try {
     const redirectUri = `${window.location.origin}${window.location.pathname}`;
     const response = await clientAuthApi.socialRedirect(item.channel, redirectUri);
-    const url = response.data?.redirect_url ?? '';
+    const safeUrl = sanitizeHttpUrl(response.data?.redirect_url ?? '');
 
-    if (!url) {
+    if (!safeUrl) {
       MessagePlugin.error(t('clientAuth.social.startFailed'));
       socialLoadingChannel.value = '';
       return;
     }
 
-    window.location.href = url;
+    window.location.href = safeUrl;
   } catch (error) {
     MessagePlugin.error(toUserMessage(error, t('clientAuth.social.startFailed')));
     socialLoadingChannel.value = '';
@@ -590,16 +591,13 @@ async function handleSocialCallback(channel: string, code: string, state: string
       return;
     }
 
-    // 未绑定：把凭据带到注册页，避免用户再授权一次
+    // 未绑定：把凭据暂存到带 TTL 的 sessionStorage（避免通过 URL query 暴露 code/state），并保留原 redirect 路径跳注册页
     if (payload?.auto_register) {
+      savePendingSocialRegister({ channel, code, state });
       navigated = true;
       await router.replace({
         path: '/client/register',
-        query: {
-          social_channel: channel,
-          social_code: code,
-          social_state: state,
-        },
+        query: authEntryQuery(route.query),
       });
       return;
     }

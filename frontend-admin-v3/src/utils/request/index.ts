@@ -158,16 +158,28 @@ const transform: AxiosTransform = {
   },
 
   // 请求拦截器处理
-  requestInterceptors: async (config) => {
+  requestInterceptors: async (config, _options, instance) => {
     // 请求之前处理config
     const headers = { ...((config as Recordable).headers || {}) };
-    Object.assign(headers, await adminSessionHeaders(String(config.method || 'GET')));
+    const method = String(config.method || 'GET');
+    Object.assign(headers, await adminSessionHeaders(method));
 
     if (!SAFE_RETRY_METHODS.has(normalizeRequestMethod(config as Recordable))) {
       headers['X-Request-Id'] = String(headers['X-Request-Id'] || createRequestId());
     }
 
     (config as Recordable).headers = headers;
+
+    // 在 adminSessionHeaders 完成会话恢复后再挂载去重，避免多请求拦截器 LIFO 执行顺序在首屏就绪前因 sessionScope 为空跳过去重
+    const sharedConfig = config as Recordable;
+    const safeRequest = isSafeRequest(method.toLowerCase());
+    const sessionScope = getAdminSessionIdentity() || 'anon';
+    if (safeRequest && sharedConfig.dedupeSafeRequest !== false && !sharedConfig.signal && !sharedConfig.cancelToken) {
+      sharedConfig.__safeRequest = true;
+      sharedConfig.__safeRequestScope = sessionScope;
+      sharedConfig.__safeRequestKey = buildSafeRequestKey(sharedConfig);
+      attachSafeRequestDedupe(sharedConfig, sharedConfig.adapter || instance?.defaults.adapter);
+    }
 
     return config;
   },
@@ -261,27 +273,6 @@ function createAxios(opt?: Partial<CreateAxiosOptions>) {
       opt || {},
     ),
   );
-
-  const axiosInstance = vAxios.getAxios();
-  axiosInstance.interceptors.request.use((config) => {
-    const sharedConfig = config as Recordable;
-    const method = String(sharedConfig.method || 'get').toLowerCase();
-    const safeRequest = isSafeRequest(method);
-    const sessionScope = getAdminSessionIdentity();
-    if (
-      safeRequest &&
-      sharedConfig.dedupeSafeRequest !== false &&
-      !sharedConfig.signal &&
-      !sharedConfig.cancelToken &&
-      sessionScope
-    ) {
-      sharedConfig.__safeRequest = true;
-      sharedConfig.__safeRequestScope = sessionScope;
-      sharedConfig.__safeRequestKey = buildSafeRequestKey(sharedConfig);
-      attachSafeRequestDedupe(sharedConfig, axiosInstance.defaults.adapter);
-    }
-    return config;
-  });
 
   return vAxios;
 }

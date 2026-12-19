@@ -22,8 +22,11 @@ CORE_TABLES = [
 ]
 
 def main() -> int:
-    dump = Path(sys.argv[1] if len(sys.argv) > 1 else r"e:\TuraIDC\25y_2026-08-17_20-39-46_mysql_data_HSoN5.sql")
-    out = Path(sys.argv[2] if len(sys.argv) > 2 else r"D:\turaidc_migration\core_tables_ddl.txt")
+    if len(sys.argv) < 2:
+        print("用法：python backend/scripts/extract_mofang_core_tables.py <dump.sql> [输出路径]", file=sys.stderr)
+        return 2
+    dump = Path(sys.argv[1])
+    out = Path(sys.argv[2] if len(sys.argv) > 2 else "core_tables_ddl.txt")
     text = dump.read_text(encoding="utf-8", errors="replace")
 
     pattern = re.compile(r"CREATE TABLE `(shd_[^`]+)` \((.*?)\n\) ENGINE=", re.S)

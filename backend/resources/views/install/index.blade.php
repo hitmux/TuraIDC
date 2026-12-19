@@ -158,9 +158,19 @@
         box.scrollTop = box.scrollHeight;
     }
 
-    // 部署令牌：页面以 ?token=xxx 打开，后续请求携带 X-Install-Token 头，
-    // 不在表单中出现、不写入 .env。
+    // 部署令牌：仅首访页面允许以 ?token=xxx 引导，随后立即从地址栏剥离避免留在历史/Referer 中，
+    // 后续所有接口统一通过 X-Install-Token 请求头传递，不进入表单、不写入 .env。
     var installToken = @json($install_token ?? '');
+    if (window.location && window.location.search && window.history && typeof window.history.replaceState === 'function') {
+        try {
+            var cleanUrl = new URL(window.location.href);
+            if (cleanUrl.searchParams.has('token')) {
+                cleanUrl.searchParams.delete('token');
+                var nextSearch = cleanUrl.searchParams.toString();
+                window.history.replaceState(null, '', cleanUrl.pathname + (nextSearch ? '?' + nextSearch : '') + cleanUrl.hash);
+            }
+        } catch (e) {}
+    }
 
     function api(url, body) {
         var headers = { 'Content-Type': 'application/json' };

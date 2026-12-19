@@ -6,16 +6,17 @@
 
 默认文件位于 `deploy/nginx/frontend-csp.conf`，复制进对应 `server {}` 即可，策略含义是：
 
-| 策略                         | 说明                                                                             |
-| ---------------------------- | -------------------------------------------------------------------------------- |
-| `script-src 'unsafe-inline'` | 官网、控制台和管理端内联；静态托管无 nonce 可用。脚本外移至 `/assets` 后可去掉。 |
-| `script-src 'unsafe-eval'`   | 三端使用 vue-i18n 编译语言包。若接入预编译可去掉。                               |
-| 极验域名                     | 登录验证码；`gt4.js` 使用标签加载验证库，仅放行 `static` 会在初始化阶段被拦截。  |
-| `https://res.25y.cn`         | 人机验证适配脚本（Corptcha）的外网 SDK，由插件配置的 `script_url` 决定。         |
-| `https://tdesign.gtimg.com`  | TDesign `t-icon` 默认 `loadDefaultIcons` 的 SVG 雪碧图。                         |
-| `style-src 'unsafe-inline'`  | TDesign / Element Plus 运行时注入样式，首屏 splash 与验证码样式也是内联。        |
-| `frame-src ... alipays:`     | 控制台充值页用隐藏 iframe 拉起支付宝 App。                                       |
-| `frame-ancestors 'self'`     | 只允许同源页面嵌入（`dash.example.com` 等同域面板）。                            |
+| 策略                             | 说明                                                                                                                                                                    |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `script-src 'unsafe-inline'`     | 官网、控制台和管理端内联；静态托管无 nonce 可用。脚本外移至 `/assets` 后可去掉。                                                                                        |
+| `script-src 'unsafe-eval'`       | 三端使用 vue-i18n 编译语言包。若接入预编译可去掉。                                                                                                                      |
+| 极验域名                         | 登录验证码；`gt4.js` 使用标签加载验证库，仅放行 `static` 会在初始化阶段被拦截。                                                                                         |
+| 跨源 API 源站占位符              | `deploy/nginx/frontend-csp.conf` 使用 `https://api.example.com` 占位，部署时替换为实际 `APP_URL` 源站；如启用 Cloudflare Turnstile 等外部验证脚本需按注释追加对应域名。 |
+| `connect-src 'self' https: wss:` | 对接 API 源站及控制台 VNC `/ws/vnc` WebSocket 连接（官网仅保留 `https:`）。                                                                                             |
+| 本地打包图标与字体               | TDesign `t-icon` 与字体已随 `/assets` 本地打包，无需放行 `tdesign.gtimg.com`。                                                                                          |
+| `style-src 'unsafe-inline'`      | TDesign / Element Plus 运行时注入样式，首屏 splash 与验证码样式也是内联。                                                                                               |
+| `frame-src ... alipays:`         | 控制台充值页用隐藏 iframe 拉起支付宝 App。                                                                                                                              |
+| `frame-ancestors 'self'`         | 只允许同源页面嵌入（`dash.example.com` 等同域面板）。                                                                                                                   |
 
 > [!WARNING] 警告：有关Nginx
 > 在Nginx下，`add_header` 不会继承。

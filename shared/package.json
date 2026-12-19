@@ -2,6 +2,7 @@
   "name": "@turaidc/shared",
   "private": true,
   "version": "1.0.0",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "exports": {
     ".": "./index.ts",
@@ -13,7 +14,6 @@
     "./components/CapCaptchaCard.vue": "./components/CapCaptchaCard.vue",
     "./billingCycle": "./billingCycle.js",
     "./statusConfig": "./statusConfig.js",
-    "./extraStatusMaps": "./extraStatusMaps.js",
     "./htmlSanitizer": "./htmlSanitizer.js",
     "./captcha": "./captcha.ts",
     "./color/gradation": "./color/gradation.ts"

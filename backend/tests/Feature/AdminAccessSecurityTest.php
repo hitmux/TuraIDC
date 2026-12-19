@@ -36,7 +36,7 @@ class AdminAccessSecurityTest extends TestCase
         $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.99'])
             ->postJson('/api/v2/admin/login', [
                 'username' => $admin->username,
-                'password' => 'WrongPassword123',
+                'password' => Str::random(24),
             ])
             ->assertForbidden()
             ->assertJsonPath('code', 40300);

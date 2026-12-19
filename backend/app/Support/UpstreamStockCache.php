@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use DateTimeInterface;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
@@ -89,13 +91,13 @@ final class UpstreamStockCache
             return ['stocks' => [], 'source' => self::SOURCE_EMPTY, 'error' => null];
         }
 
-        $fresh = $this->store()->get($this->key($supplierId, $ids, 'fresh'));
+        $fresh = $this->storeGet($this->key($supplierId, $ids, 'fresh'));
         if (is_array($fresh)) {
             return ['stocks' => $fresh, 'source' => self::SOURCE_FRESH, 'error' => null];
         }
 
         // 退避窗口内单独标一个来源：值仍然是陈旧的，但调用方据此知道「现在推刷新也只会立刻失败」。
-        if ($this->store()->has($this->key($supplierId, $ids, 'blocked'))) {
+        if ($this->storeHas($this->key($supplierId, $ids, 'blocked'))) {
             return [
                 'stocks' => $this->readStale($supplierId, $ids) ?? [],
                 'source' => self::SOURCE_BACKOFF,
@@ -129,12 +131,12 @@ final class UpstreamStockCache
             return ['stocks' => [], 'source' => self::SOURCE_EMPTY, 'error' => null];
         }
 
-        $fresh = $this->store()->get($this->key($supplierId, $ids, 'fresh'));
+        $fresh = $this->storeGet($this->key($supplierId, $ids, 'fresh'));
         if (! $requireFreshFetch && is_array($fresh)) {
             return ['stocks' => $fresh, 'source' => self::SOURCE_FRESH, 'error' => null];
         }
 
-        if ($this->store()->has($this->key($supplierId, $ids, 'blocked'))) {
+        if ($this->storeHas($this->key($supplierId, $ids, 'blocked'))) {
             return [
                 'stocks' => $this->readStale($supplierId, $ids) ?? [],
                 'source' => self::SOURCE_BACKOFF,
@@ -145,7 +147,7 @@ final class UpstreamStockCache
         try {
             $stocks = $fetch($ids);
         } catch (Throwable $exception) {
-            $this->store()->put(
+            $this->storePut(
                 $this->key($supplierId, $ids, 'blocked'),
                 true,
                 now()->addSeconds(self::FAILURE_BACKOFF_SECONDS)
@@ -158,18 +160,18 @@ final class UpstreamStockCache
             ];
         }
 
-        $this->store()->put(
+        $this->storePut(
             $this->key($supplierId, $ids, 'fresh'),
             $stocks,
             now()->addSeconds(self::FRESH_TTL_SECONDS)
         );
-        $this->store()->put(
+        $this->storePut(
             $this->key($supplierId, $ids, 'stale'),
             $stocks,
             now()->addSeconds(self::STALE_TTL_SECONDS)
         );
         // 上游恢复后立刻放行下一次真实请求，不必等退避窗口自然过期。
-        $this->store()->forget($this->key($supplierId, $ids, 'blocked'));
+        $this->storeForget($this->key($supplierId, $ids, 'blocked'));
         if (array_filter($stocks, static fn (?int $stock): bool => $stock !== null) !== []) {
             $this->markSynced($supplierId);
         }
@@ -184,7 +186,7 @@ final class UpstreamStockCache
      */
     public function markSynced(int $supplierId): void
     {
-        $this->store()->put(
+        $this->storePut(
             $this->syncedAtKey($supplierId),
             now()->getTimestamp(),
             now()->addSeconds(self::SYNCED_AT_TTL_SECONDS)
@@ -196,7 +198,17 @@ final class UpstreamStockCache
      */
     public function refreshRequestDue(int $supplierId): bool
     {
-        $lastSyncedAt = $this->store()->get($this->syncedAtKey($supplierId));
+        try {
+            $lastSyncedAt = $this->store()->get($this->syncedAtKey($supplierId));
+        } catch (Throwable $exception) {
+            Log::warning('[upstream-stock-cache] 读取库存同步时间戳失败，已降级跳过补刷判断', [
+                'supplier_id' => $supplierId,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+
+            return false;
+        }
 
         if (! is_numeric($lastSyncedAt)) {
             return true;
@@ -213,7 +225,7 @@ final class UpstreamStockCache
      */
     public function claimRefreshRequest(int $supplierId): bool
     {
-        return (bool) $this->store()->add(
+        return $this->storeAdd(
             $this->refreshLockKey($supplierId),
             now()->getTimestamp(),
             now()->addSeconds(self::REFRESH_REQUEST_INTERVAL_SECONDS)
@@ -236,7 +248,7 @@ final class UpstreamStockCache
      */
     private function readStale(int $supplierId, array $ids): ?array
     {
-        $stale = $this->store()->get($this->key($supplierId, $ids, 'stale'));
+        $stale = $this->storeGet($this->key($supplierId, $ids, 'stale'));
 
         return is_array($stale) ? $stale : null;
     }
@@ -277,5 +289,76 @@ final class UpstreamStockCache
     private function store(): Repository
     {
         return Cache::store(self::STORE);
+    }
+
+    private function storeGet(string $key): mixed
+    {
+        try {
+            return $this->store()->get($key);
+        } catch (Throwable $exception) {
+            Log::warning('[upstream-stock-cache] 读取缓存失败，已降级', [
+                'key' => $key,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+
+            return null;
+        }
+    }
+
+    private function storeHas(string $key): bool
+    {
+        try {
+            return $this->store()->has($key);
+        } catch (Throwable $exception) {
+            Log::warning('[upstream-stock-cache] 检查缓存键失败，已降级', [
+                'key' => $key,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+
+            return false;
+        }
+    }
+
+    private function storePut(string $key, mixed $value, DateTimeInterface $ttl): void
+    {
+        try {
+            $this->store()->put($key, $value, $ttl);
+        } catch (Throwable $exception) {
+            Log::warning('[upstream-stock-cache] 写入缓存失败，已跳过', [
+                'key' => $key,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+        }
+    }
+
+    private function storeForget(string $key): void
+    {
+        try {
+            $this->store()->forget($key);
+        } catch (Throwable $exception) {
+            Log::warning('[upstream-stock-cache] 删除缓存失败，已跳过', [
+                'key' => $key,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+        }
+    }
+
+    private function storeAdd(string $key, mixed $value, DateTimeInterface $ttl): bool
+    {
+        try {
+            return (bool) $this->store()->add($key, $value, $ttl);
+        } catch (Throwable $exception) {
+            Log::warning('[upstream-stock-cache] 抢占刷新锁失败，已跳过补刷', [
+                'key' => $key,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+
+            return false;
+        }
     }
 }

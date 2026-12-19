@@ -344,11 +344,28 @@ final class TicketUpstreamCallbackService
 
         $secret = trim((string) config('ticket_upstream.callback_secret', ''));
         throw_if($secret === '', new BusinessException('新版上游回调签名未配置', 40100));
-        $signed = $payload;
-        unset($signed['signature']);
-        ksort($signed);
+        $signed = $this->ksortRecursive(array_diff_key($payload, ['signature' => true]));
         $expected = hash_hmac('sha256', (string) json_encode($signed, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $secret);
         throw_unless(hash_equals($expected, $provided), new BusinessException('上游回调签名无效', 40100));
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     * @return array<mixed>
+     */
+    private function ksortRecursive(array $data): array
+    {
+        if (! array_is_list($data)) {
+            ksort($data);
+        }
+
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = $this->ksortRecursive($value);
+            }
+        }
+
+        return $data;
     }
 
     /**
@@ -573,7 +590,7 @@ final class TicketUpstreamCallbackService
      * Return attachment paths referenced by any reply in one bounded query.
      *
      * @param  list<string>  $paths
-     * @return array<string, true>
+     * @return array<string, bool>
      */
     private function referencedUploadPaths(array $paths): array
     {

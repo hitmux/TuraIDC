@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Servers\ZjmfFinance\Lib;
 
+use App\Models\Supplier;
 use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
 use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesCheckpointedInvoiceRenewal;
@@ -24,10 +25,11 @@ use App\Services\Upstream\Contracts\ProvidesScheduledAuthRefresh;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
 use App\Services\Upstream\Contracts\ProvidesSupplierBalance;
 use App\Services\Upstream\Contracts\ProvidesSupplierFormSchema;
+use App\Services\Upstream\Contracts\ProvidesTicketDelivery;
 use App\Services\Upstream\Contracts\UpstreamDriver;
 use App\Services\Upstream\ProviderKey;
 
-final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, UpstreamDriver
+final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, ProvidesTicketDelivery, UpstreamDriver
 {
     private const CAPABILITIES = [
         ProvidesBatchStatusSync::class,
@@ -51,10 +53,12 @@ final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, UpstreamDri
         ProvidesScheduledAuthRefresh::class,
         ProvidesStatusSync::class,
         ProvidesSupplierBalance::class,
+        ProvidesTicketDelivery::class,
     ];
 
     public function __construct(
         private readonly ZjmfFinanceAdapter $adapter,
+        private readonly ?ZjmfFinanceTransport $transport = null,
     ) {}
 
     public function key(): string
@@ -75,12 +79,66 @@ final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, UpstreamDri
     public function supports(string $capability): bool
     {
         return in_array($capability, self::CAPABILITIES, true)
-            && $this->adapter instanceof $capability;
+            && ($this->adapter instanceof $capability || $this instanceof $capability);
     }
 
     public function resolve(string $capability): ?object
     {
-        return $this->supports($capability) ? $this->adapter : null;
+        if (! in_array($capability, self::CAPABILITIES, true)) {
+            return null;
+        }
+
+        if ($this->adapter instanceof $capability) {
+            return $this->adapter;
+        }
+
+        return $this instanceof $capability ? $this : null;
+    }
+
+    public function getTicketDepartments(Supplier $supplier, ?string $jwt = null): array
+    {
+        return $this->transport()->getTicketDepartments($supplier, $jwt);
+    }
+
+    public function postTicketEndpoint(
+        Supplier $supplier,
+        string $uri,
+        array|string $payload = [],
+        ?string $jwt = null,
+        array $headers = [],
+        array $query = [],
+    ): array {
+        return $this->transport()->post($supplier, $uri, $payload, $jwt, $headers, $query);
+    }
+
+    public function registerTicketDownstreamCallback(
+        Supplier $supplier,
+        int $upstreamHostId,
+        int $upstreamProductId,
+        int $downstreamId,
+        string $downstreamUrl,
+        string $downstreamToken,
+        ?string $jwt = null,
+    ): array {
+        return $this->transport()->registerDownstreamCallback(
+            $supplier,
+            $upstreamHostId,
+            $upstreamProductId,
+            $downstreamId,
+            $downstreamUrl,
+            $downstreamToken,
+            $jwt,
+        );
+    }
+
+    public function uploadTicketAttachment(Supplier $supplier, string $path): string
+    {
+        return $this->transport()->uploadTicketAttachment($supplier, $path);
+    }
+
+    private function transport(): ZjmfFinanceTransport
+    {
+        return $this->transport ?? app(ZjmfFinanceTransport::class);
     }
 
     public function supplierFormSchema(): array

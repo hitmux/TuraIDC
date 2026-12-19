@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace App\Services\Automation\Heartbeat;
 
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
 class QueueDrainService
@@ -94,6 +96,8 @@ class QueueDrainService
         $processes = [];
         $outputs = [];
 
+        $timedOutWorkers = [];
+
         try {
             foreach ($definitions as $name => $queues) {
                 $process = $this->buildWorkerProcess($queues);
@@ -112,6 +116,27 @@ class QueueDrainService
                 foreach ($processes as $name => $process) {
                     $this->captureProcessOutput($outputs[$name], $process);
                     if ($process->isRunning()) {
+                        try {
+                            $process->checkTimeout();
+                        } catch (ProcessTimedOutException $timeoutException) {
+                            Log::error('[调度] 队列 Worker 执行超时，已停止该超时 Worker 并释放其锁（不影响其余并行 Worker）', [
+                                'worker' => $name,
+                                'queue' => $definitions[$name],
+                                'timeout' => $this->workerProcessTimeout(),
+                                'message' => $timeoutException->getMessage(),
+                            ]);
+                            $process->stop(1);
+                            $this->captureProcessOutput($outputs[$name], $process);
+                            $this->releaseWorkerLock($locks, $name);
+                            $timedOutWorkers[$name] = sprintf(
+                                '%s Worker 执行超时（>%ds）',
+                                $name,
+                                $this->workerProcessTimeout()
+                            );
+
+                            continue;
+                        }
+
                         $hasRunningProcess = true;
 
                         continue;
@@ -128,8 +153,8 @@ class QueueDrainService
                 // 刷新周期取心跳 TTL 的三分之一，既留足容错又不至于每 100ms 打一次缓存。
                 $now = microtime(true);
                 if ($now - $heartbeatRefreshedAt >= max(5, (int) ($this->drainHeartbeatTtl() / 3))) {
-                    foreach (array_keys($locks) as $name) {
-                        $this->touchDrainHeartbeat($name);
+                    foreach ($locks as $name => $lock) {
+                        $this->touchDrainHeartbeat($name, $this->lockOwner($lock));
                     }
                     $heartbeatRefreshedAt = $now;
                 }
@@ -158,6 +183,19 @@ class QueueDrainService
         $workers = [];
         $failures = [];
         foreach ($processes as $name => $process) {
+            if (isset($timedOutWorkers[$name])) {
+                $workers[$name] = [
+                    'queue' => $definitions[$name],
+                    'exit_code' => $process->getExitCode(),
+                    'status' => 'timed_out',
+                    'output' => $this->truncateOutput($outputs[$name]['stdout']),
+                    'error_output' => $this->truncateOutput($outputs[$name]['stderr']),
+                ];
+                $failures[] = $timedOutWorkers[$name];
+
+                continue;
+            }
+
             $exitCode = $process->getExitCode();
             $worker = [
                 'queue' => $definitions[$name],
@@ -266,7 +304,11 @@ class QueueDrainService
             }
 
             try {
-                if (DB::connection($connection)->table($table)->whereIn('queue', $queues)->exists()) {
+                if (DB::connection($connection)->table($table)
+                    ->whereIn('queue', $queues)
+                    ->whereNull('reserved_at')
+                    ->where('available_at', '<=', now()->getTimestamp())
+                    ->exists()) {
                     $nonEmpty[$name] = $queueCsv;
                 }
             } catch (\Throwable $exception) {
@@ -311,7 +353,7 @@ class QueueDrainService
             try {
                 $lock = Cache::lock('scheduler:queue-drain:'.$name, $this->drainLockTtl());
                 if ($lock->get()) {
-                    $this->touchDrainHeartbeat($name);
+                    $this->touchDrainHeartbeat($name, $this->lockOwner($lock));
                     $available[$name] = $queues;
                     $locks[$name] = $lock;
 
@@ -320,24 +362,12 @@ class QueueDrainService
 
                 // 锁被占用时要区分两种情形：确有 drain 在跑，还是上一个持有者
                 // 被 SIGKILL / OOM / 容器重启带走后留下的残锁。
-                // 锁 TTL 必须覆盖最长任务（drainLockTtl() 可达 3960s）且无法续期，
-                // 仅靠它自然过期会让队列静默停摆最长 66 分钟；这里用短周期心跳判活。
-                if ($this->drainHeartbeatIsStale($name)) {
-                    Log::warning('[调度] 检测到队列 Worker 残锁（持有者心跳已过期），强制释放后重试', [
-                        'worker' => $name,
-                        'queue' => $queues,
-                        'heartbeat_ttl' => $this->drainHeartbeatTtl(),
-                    ]);
+                // 使用短仲裁锁 + 宽限复检消除「刚拿锁尚未写心跳」和「多进程同时 forceRelease」的 TOCTOU 竞态。
+                if ($this->tryRecoverStaleWorkerLock($lock, $name, $queues)) {
+                    $available[$name] = $queues;
+                    $locks[$name] = $lock;
 
-                    $lock->forceRelease();
-
-                    if ($lock->get()) {
-                        $this->touchDrainHeartbeat($name);
-                        $available[$name] = $queues;
-                        $locks[$name] = $lock;
-
-                        continue;
-                    }
+                    continue;
                 }
 
                 $busyWorkers[$name] = $queues;
@@ -391,9 +421,92 @@ class QueueDrainService
             return;
         }
 
+        $owner = $this->lockOwner($locks[$name]);
         $locks[$name]->release();
         unset($locks[$name]);
-        $this->forgetDrainHeartbeat($name);
+        $this->forgetDrainHeartbeat($name, $owner);
+    }
+
+    /**
+     * 使用短仲裁锁串行化残锁检测与强拆，并做一次宽限期复检以消除刚拿锁尚未写心跳的 TOCTOU 竞态。
+     */
+    private function tryRecoverStaleWorkerLock(mixed $lock, string $name, string $queues): bool
+    {
+        if (! $this->drainHeartbeatIsStale($name)) {
+            return false;
+        }
+
+        try {
+            $arbiter = Cache::lock('scheduler:queue-drain:arbiter:'.$name, 10);
+
+            return (bool) $arbiter->block(2, function () use ($lock, $name, $queues): bool {
+                // 在仲裁锁内先重试直接获取：上一持锁者可能刚刚正常释放。
+                if ($this->attemptWorkerLockAcquisition($lock)) {
+                    $this->touchDrainHeartbeat($name, $this->lockOwner($lock));
+
+                    return true;
+                }
+
+                // 宽限期复检：如果上一进程刚刚 $lock->get() 尚未运行到 touchDrainHeartbeat()，
+                // 短暂等待后心跳将出现，此时禁止 forceRelease。
+                $graceUs = $this->staleHeartbeatGraceMicroseconds();
+                if ($graceUs > 0) {
+                    usleep($graceUs);
+                }
+
+                if ($this->attemptWorkerLockAcquisition($lock)) {
+                    $this->touchDrainHeartbeat($name, $this->lockOwner($lock));
+
+                    return true;
+                }
+
+                if (! $this->drainHeartbeatIsStale($name)) {
+                    return false;
+                }
+
+                Log::warning('[调度] 检测到队列 Worker 残锁（持有者心跳已过期），强制释放后重试', [
+                    'worker' => $name,
+                    'queue' => $queues,
+                    'heartbeat_ttl' => $this->drainHeartbeatTtl(),
+                ]);
+
+                $lock->forceRelease();
+
+                if ($this->attemptWorkerLockAcquisition($lock)) {
+                    $this->touchDrainHeartbeat($name, $this->lockOwner($lock));
+
+                    return true;
+                }
+
+                return false;
+            });
+        } catch (LockTimeoutException) {
+            return false;
+        }
+    }
+
+    /**
+     * @phpstan-impure
+     */
+    private function attemptWorkerLockAcquisition(mixed $lock): bool
+    {
+        return (bool) $lock->get();
+    }
+
+    protected function staleHeartbeatGraceMicroseconds(): int
+    {
+        return 300000;
+    }
+
+    private function lockOwner(mixed $lock): ?string
+    {
+        if (! is_object($lock) || ! method_exists($lock, 'owner')) {
+            return null;
+        }
+
+        $owner = trim((string) $lock->owner());
+
+        return $owner !== '' ? $owner : null;
     }
 
     /**
@@ -427,10 +540,23 @@ class QueueDrainService
      * 进程被 SIGKILL / OOM 带走后不会再刷新，心跳随即过期——这正是残锁的判定依据。
      * 写失败只记日志不抛：心跳仅服务于残锁判定，不应影响本轮 drain 的正常执行。
      */
-    private function touchDrainHeartbeat(string $name): void
+    private function touchDrainHeartbeat(string $name, ?string $expectedOwner = null): void
     {
         try {
-            Cache::put($this->drainHeartbeatKey($name), time(), $this->drainHeartbeatTtl());
+            if ($expectedOwner !== null) {
+                $existing = Cache::get($this->drainHeartbeatKey($name));
+                if (is_array($existing)) {
+                    $currentOwner = trim((string) ($existing['owner'] ?? ''));
+                    if ($currentOwner !== '' && $currentOwner !== $expectedOwner) {
+                        return;
+                    }
+                }
+            }
+
+            Cache::put($this->drainHeartbeatKey($name), [
+                'owner' => $expectedOwner,
+                'touched_at' => time(),
+            ], $this->drainHeartbeatTtl());
         } catch (\Throwable $exception) {
             // 心跳只服务于残锁判定，写失败不应影响本轮 drain 的正常执行
             Log::warning('[调度] 写入队列 Worker 存活心跳失败', [
@@ -465,12 +591,23 @@ class QueueDrainService
 
     /**
      * 正常释放锁时清掉对应的存活心跳，避免残留键误导下一轮判定。
+     * 若心跳已被其他新持锁者接管则跳过删除。
      *
      * 清理失败可忽略：心跳自带 TTL，会在有效期内自然过期。
      */
-    private function forgetDrainHeartbeat(string $name): void
+    private function forgetDrainHeartbeat(string $name, ?string $expectedOwner = null): void
     {
         try {
+            if ($expectedOwner !== null) {
+                $existing = Cache::get($this->drainHeartbeatKey($name));
+                if (is_array($existing)) {
+                    $currentOwner = trim((string) ($existing['owner'] ?? ''));
+                    if ($currentOwner !== '' && $currentOwner !== $expectedOwner) {
+                        return;
+                    }
+                }
+            }
+
             Cache::forget($this->drainHeartbeatKey($name));
         } catch (\Throwable) {
             // 心跳残留会在 TTL 内自然过期，忽略即可
@@ -553,7 +690,7 @@ class QueueDrainService
     }
 
     /** 进程级硬超时：worker 处理最长任务之外再多留 60 秒余量。 */
-    private function workerProcessTimeout(): int
+    protected function workerProcessTimeout(): int
     {
         return $this->workerTimeout() + 60;
     }

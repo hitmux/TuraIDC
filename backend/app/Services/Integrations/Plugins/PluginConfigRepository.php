@@ -157,7 +157,7 @@ class PluginConfigRepository
     {
         $previousResolvedConfig = $this->resolvedConfig($plugin);
         [$nonSecretPayload, $secretPayload] = $this->partitionConfigPayload($manifest, $input, $plugin);
-        $hasSecretValues = array_map(static fn (mixed $value): bool => $value !== null && $value !== '', $secretPayload);
+        $hasSecretValues = array_map(fn (mixed $value): bool => ! $this->isBlankConfigValue($value), $secretPayload);
         $this->assertRequiredFields($manifest, array_merge($nonSecretPayload, $secretPayload));
 
         DB::transaction(function () use ($plugin, $nonSecretPayload, $secretPayload, $hasSecretValues, $admin): void {

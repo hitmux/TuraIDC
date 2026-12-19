@@ -10,7 +10,6 @@ import { useUserStore } from '@/store';
 import type {
   ClientFinanceListParams,
   InvoiceAlipayPaymentPayload,
-  InvoiceListSummary,
   InvoicePaymentMethod,
   InvoicePaymentSecurity,
   InvoiceRecord,
@@ -173,12 +172,10 @@ export function useInvoiceList(options: { fixedTypes?: unknown; pageSize?: numbe
   const router = useRouter();
   const route = useRoute();
   const loading = ref(false);
-  const summaryLoading = ref(false);
   const canceling = ref(false);
   const list = shallowRef<InvoiceRecord[]>([]);
   const listError = ref('');
   const total = ref(0);
-  const summary = shallowRef<InvoiceListSummary>({});
   const detailVisible = ref(false);
   const routeDetailId = ref(0);
   const currentRow = shallowRef<InvoiceRecord | null>(null);
@@ -214,18 +211,6 @@ export function useInvoiceList(options: { fixedTypes?: unknown; pageSize?: numbe
     return params;
   }
 
-  async function loadSummary() {
-    summaryLoading.value = true;
-    try {
-      const res = await clientApi.invoicesSummary(buildParams());
-      summary.value = res.data || {};
-    } catch {
-      summary.value = {};
-    } finally {
-      summaryLoading.value = false;
-    }
-  }
-
   async function loadList() {
     loading.value = true;
     try {
@@ -245,7 +230,7 @@ export function useInvoiceList(options: { fixedTypes?: unknown; pageSize?: numbe
   }
 
   async function loadData() {
-    await Promise.allSettled([loadSummary(), loadList()]);
+    await loadList();
   }
 
   function handleSearch() {
@@ -379,19 +364,16 @@ export function useInvoiceList(options: { fixedTypes?: unknown; pageSize?: numbe
   return {
     router,
     loading,
-    summaryLoading,
     canceling,
     list,
     listError,
     total,
-    summary,
     filters,
     detailVisible,
     currentRow,
     showTypeSelector,
     loadList,
     loadData,
-    loadSummary,
     handleSearch,
     handlePageSizeChange,
     applyQuickFilter,
@@ -606,6 +588,8 @@ export function useInvoiceDetail() {
   }
 
   async function executeBalancePayment() {
+    if (paying.value) return;
+
     const sessionToken = String(paySecurity.value.session_token || '');
     if (!invoiceId.value || !sessionToken) {
       MessagePlugin.warning(t('finance.invoice.sessionExpired'));
@@ -650,6 +634,8 @@ export function useInvoiceDetail() {
   }
 
   async function handlePayByAlipay() {
+    if (paying.value) return;
+
     const sessionToken = String(paySecurity.value.session_token || '');
     if (!invoiceId.value || !sessionToken) {
       MessagePlugin.warning(t('finance.invoice.sessionExpired'));

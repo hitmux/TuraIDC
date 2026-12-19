@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Sms\DemoSms\Lib;
 
+use App\Exceptions\BusinessException;
 use App\Services\Sms\Data\SmsMessageRequest;
 use App\Services\Sms\Data\SmsSendRequest;
 use App\Services\Sms\Data\SmsSendResult;
@@ -23,6 +24,8 @@ class DemoSmsService
 
     public function sendMessage(SmsMessageRequest $request): SmsSendResult
     {
+        $this->assertNotProduction();
+
         return new SmsSendResult(
             status: 'success',
             requestId: 'demo-sms-'.date('YmdHis'),
@@ -38,6 +41,8 @@ class DemoSmsService
 
     public function sendVerifyCode(SmsSendRequest $request): SmsSendResult
     {
+        $this->assertNotProduction();
+
         return new SmsSendResult(
             status: 'success',
             requestId: 'demo-sms-'.date('YmdHis'),
@@ -49,6 +54,8 @@ class DemoSmsService
 
     public function execute(array $request): array
     {
+        $this->assertNotProduction();
+
         $action = trim((string) ($request['action'] ?? ''));
         $payload = is_array($request['payload'] ?? null) ? $request['payload'] : [];
         $config = is_array($request['config'] ?? null) ? $request['config'] : [];
@@ -111,5 +118,12 @@ class DemoSmsService
         }
 
         return $options;
+    }
+
+    private function assertNotProduction(): void
+    {
+        if (app()->environment('production')) {
+            throw new BusinessException('示例短信插件禁止在生产环境运行', 42200);
+        }
     }
 }

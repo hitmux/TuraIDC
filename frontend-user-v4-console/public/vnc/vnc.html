@@ -570,7 +570,7 @@
 <div id="noVNC_error">
   <div id="noVNC_error_box">
     <div id="noVNC_error_icon">✕</div>
-    <div id="noVNC_error_title" onclick="window.close()">VNC 连接失败</div>
+    <div id="noVNC_error_title">VNC 连接失败</div>
     <div id="noVNC_error_message">未知错误</div>
     <button id="btn_retry">重新尝试</button>
   </div>
@@ -588,6 +588,7 @@
   const transEl        = document.getElementById('noVNC_transition')
   const transText      = document.getElementById('noVNC_transition_text')
   const errorEl        = document.getElementById('noVNC_error')
+  const errorTitleEl   = document.getElementById('noVNC_error_title')
   const errorMsgEl     = document.getElementById('noVNC_error_message')
   const controlBar     = document.getElementById('noVNC_control_bar')
   const barHandle      = document.getElementById('noVNC_control_bar_handle')
@@ -604,6 +605,7 @@
   let rfb = null
   let disconnectRequestedByUser = null
   let statusTimer = null
+  let connectSeq = 0
 
   // ---- 移动端键盘支持 ----
   const isTouchDevice = (() => {
@@ -728,8 +730,9 @@
     rfb?.disconnect()
   })
 
-  // ---- 重试 ----
+  // ---- 重试与标题关闭 ----
   btnRetry.addEventListener('click', connectVnc)
+  errorTitleEl?.addEventListener('click', () => window.close())
 
   // ---- 剪贴板同步 ----
   clipboardText.addEventListener('change', () => {
@@ -1067,6 +1070,7 @@
   }
 
   async function connectVnc() {
+    const seq = ++connectSeq
     const previous = rfb
     rfb = null
     disconnectRequestedByUser = null
@@ -1078,9 +1082,15 @@
 
     try {
       const apiBase = await trustedApiBase
+      if (seq !== connectSeq) return
       const { url, credentials: creds } = await resolveConnectionForViewer(apiBase)
+      if (seq !== connectSeq) return
       let disconnectMessage = ''
       const connection = new RFB(container, url, { credentials: creds })
+      if (seq !== connectSeq) {
+        try { connection.disconnect() } catch (_) {}
+        return
+      }
       rfb = connection
       // Relay 在上游长时间无数据时会带着原因关闭（1011）。noVNC 自身的 disconnect
       // 事件里拿不到 reason，这里在底层 WebSocket 上旁听一次，把原因透给错误层。
@@ -1132,13 +1142,23 @@
       })
 
     } catch (err) {
+      if (seq !== connectSeq) return
       const detail = err?.message || 'VNC 连接失败'
       showError(detail)
       console.error('[VNC] connectVnc 失败:', detail, err)
     }
   }
 
-  window.addEventListener('beforeunload', () => { try { rfb?.disconnect() } catch (_) {} })
+  function disconnectOnLeave() {
+    connectSeq += 1
+    const active = rfb
+    rfb = null
+    if (!active) return
+    try { active.disconnect() } catch (_) {}
+  }
+
+  window.addEventListener('pagehide', disconnectOnLeave)
+  window.addEventListener('beforeunload', disconnectOnLeave)
 
   // 图标同步与建连共同等待可信配置，通过校验后分别发起。
   const trustedApiBase = loadTrustedApiBase()

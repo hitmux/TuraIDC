@@ -40,6 +40,7 @@ use App\Services\System\SettingService;
 use App\Services\User\Concerns\HandlesAdminUserServices;
 use App\Support\AccountIdentifier;
 use App\Support\DatabaseSchema;
+use App\Support\SqlLike;
 use App\Support\TextSanitizer;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -737,7 +738,7 @@ class UserService
         $query = OperationLog::where('user_id', $userId)->where('user_type', 'client');
 
         if (! empty($filters['keyword'])) {
-            $query->where('action', 'like', "%{$filters['keyword']}%");
+            $query->where('action', 'like', SqlLike::contains((string) $filters['keyword']));
         }
 
         // 用范围比较而不是 whereDate()：whereDate 会把列包进 DATE() 函数，
@@ -751,7 +752,7 @@ class UserService
         }
 
         if (! empty($filters['ip_address'])) {
-            $query->where('ip_address', 'like', "%{$filters['ip_address']}%");
+            $query->where('ip_address', 'like', SqlLike::contains((string) $filters['ip_address']));
         }
 
         if (! empty($filters['source'])) {

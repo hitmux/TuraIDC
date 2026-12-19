@@ -358,6 +358,21 @@ for (const page of PAGES) {
     hreflangs.join(", "),
   );
 
+  const ogImage =
+    html.match(/<meta property="og:image" content="([^"]*)"/)?.[1] ?? "";
+  check(
+    `${page.file} 包含 og:image`,
+    ogImage === "https://www.turaidc.com/og-cover.png",
+    ogImage,
+  );
+  const twitterImage =
+    html.match(/<meta name="twitter:image" content="([^"]*)"/)?.[1] ?? "";
+  check(
+    `${page.file} 包含 twitter:image`,
+    twitterImage === "https://www.turaidc.com/og-cover.png",
+    twitterImage,
+  );
+
   check(`${page.file} 未被 noindex`, !html.includes("noindex"));
 
   const h1Text =
@@ -486,6 +501,7 @@ check("站内链接都有落点", brokenHrefs.length === 0, brokenHrefs.join(", 
 const requiredAssets = [
   "favicon.png",
   "apple-touch-icon.png",
+  "og-cover.png",
   "turaidc-logo.webp",
   "shots/catalog.webp",
   "images/qq-group.jpg",

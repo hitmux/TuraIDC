@@ -222,7 +222,7 @@ function handleBridgeMessage(event: MessageEvent) {
 
   if (data.id) {
     try {
-      (event.source as Window | null)?.postMessage({ type: `${POPUP_BRIDGE_EVENT}:ack`, id: data.id }, '*');
+      (event.source as Window | null)?.postMessage({ type: `${POPUP_BRIDGE_EVENT}:ack`, id: data.id }, event.origin);
     } catch {
       // 回执失败不影响已开出的窗口，iframe 侧有 1.2s 兜底
     }

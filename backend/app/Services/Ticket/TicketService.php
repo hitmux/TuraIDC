@@ -387,7 +387,7 @@ class TicketService
         }
 
         if (! empty($filters['keyword'])) {
-            $query->where('subject', 'like', "%{$filters['keyword']}%");
+            $query->where('subject', 'like', SqlLike::contains((string) $filters['keyword']));
         }
 
         return $query->orderByDesc('updated_at')->paginate($perPage);

@@ -14,6 +14,7 @@ body {
   color-scheme: light;
 }
 
+html[data-theme="dark"],
 html[data-theme="dark"] body {
   background: #0b1220;
   color-scheme: dark;
@@ -36,7 +37,7 @@ html[data-theme="dark"] body {
   --line: #eef2f7;
   --text: #1f2937;
   --text-2: #5b6b82;
-  --text-3: #94a0b2;
+  --text-3: #5f6b7d;
   --success: #12b76a;
   --success-soft: #eafbf3;
   --ok-ink: #0b7a45;
@@ -91,7 +92,7 @@ html[data-theme="dark"] .site {
   --line: #182337;
   --text: #e6edf8;
   --text-2: #9db0c9;
-  --text-3: #6c7f99;
+  --text-3: #8a9bb3;
   --success: #34d399;
   --success-soft: #10291f;
   --ok-ink: #6ee7b7;

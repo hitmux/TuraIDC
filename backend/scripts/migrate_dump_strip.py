@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -99,13 +100,18 @@ def fail(message: str) -> None:
     raise MigrationError(message)
 
 
-def read_env_value(key: str) -> str:
-    if not ENV_FILE.is_file():
-        fail(f"未找到 .env 文件：{ENV_FILE}")
+def read_env_value(key: str, env_file: Path | None = None) -> str:
+    target_env = env_file or ENV_FILE
+    if not target_env.is_file():
+        fail(f"未找到 .env 文件：{target_env}")
 
     value = ""
-    for raw_line in ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw_line in target_env.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw_line.lstrip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
         if not line.startswith(f"{key}=") and not line.startswith(f"{key} "):
             continue
         if "=" not in line:
@@ -115,6 +121,26 @@ def read_env_value(key: str) -> str:
         if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
             value = value[1:-1]
     return value
+
+
+def guard_production_destructive_import(
+    app_env: str,
+    db_database: str,
+    *,
+    dry_run: bool,
+    confirm_production_reset: str,
+) -> None:
+    if dry_run:
+        return
+
+    shell_env = os.environ.get("APP_ENV", "").strip().lower()
+    target_env = app_env.strip().lower()
+    if target_env == "production" or shell_env == "production":
+        if not db_database or confirm_production_reset.strip() != db_database:
+            fail(
+                "生产环境（APP_ENV=production）禁止直接 TRUNCATE 并导入 dump；"
+                "如确需执行，请显式传入 --confirm-production-reset=<目标数据库名>"
+            )
 
 
 def mysql_env(db_password: str) -> dict[str, str]:
@@ -196,64 +222,82 @@ def filter_dump(dump_path: Path, output_path: Path) -> tuple[int, int]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="过滤并导入旧 MySQL dump 到目标数据库。")
     parser.add_argument("--dump", required=True, help="旧 MySQL dump 文件路径")
+    parser.add_argument("--env", default=str(ENV_FILE), help=f"后端 .env 文件路径，默认：{ENV_FILE}")
+    parser.add_argument("--target-db", default="", help="目标数据库名（默认读取 .env 的 DB_DATABASE）")
+    parser.add_argument(
+        "--confirm-production-reset",
+        default="",
+        help="当 APP_ENV=production 时，必须传入真实目标库名才允许执行 TRUNCATE 与导入。",
+    )
     parser.add_argument("--dry-run", action="store_true", help="只过滤不导入")
     args = parser.parse_args()
 
-    dump_path = Path(args.dump).resolve()
+    dump_path = Path(args.dump).expanduser().resolve()
     if not dump_path.is_file():
         fail(f"未找到 dump 文件：{dump_path}")
 
-    db_host = read_env_value("DB_HOST") or "127.0.0.1"
-    db_port = read_env_value("DB_PORT") or "3306"
-    db_database = read_env_value("DB_DATABASE")
-    db_username = read_env_value("DB_USERNAME")
-    db_password = read_env_value("DB_PASSWORD")
+    env_path = Path(args.env).expanduser().resolve()
+    app_env = read_env_value("APP_ENV", env_path) or os.environ.get("APP_ENV", "local")
+    db_host = read_env_value("DB_HOST", env_path) or "127.0.0.1"
+    db_port = read_env_value("DB_PORT", env_path) or "3306"
+    db_database = args.target_db.strip() or read_env_value("DB_DATABASE", env_path)
+    db_username = read_env_value("DB_USERNAME", env_path)
+    db_password = read_env_value("DB_PASSWORD", env_path)
 
     if not db_database:
-        fail(".env 中缺少 DB_DATABASE")
+        fail(".env 中缺少 DB_DATABASE，且未传入 --target-db")
     if not db_username:
         fail(".env 中缺少 DB_USERNAME")
+
+    guard_production_destructive_import(
+        app_env,
+        db_database,
+        dry_run=args.dry_run,
+        confirm_production_reset=args.confirm_production_reset,
+    )
 
     log(f"数据库：{db_username}@{db_host}:{db_port}/{db_database}")
     log(f"源文件：{dump_path} ({dump_path.stat().st_size / 1024 / 1024:.1f} MB)")
 
-    # 1. 过滤 dump
-    filtered_path = dump_path.parent / f"{dump_path.stem}_filtered.sql"
-    log("过滤 SUPER 权限行...")
-    total, skipped = filter_dump(dump_path, filtered_path)
-    log(f"  总行数：{total}，跳过：{skipped} 行（SUPER 权限行）")
+    # 1. 过滤 dump 到系统临时目录（0600 权限），finally 确保全量明文数据必定清理
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="turaidc_strip_", suffix="_filtered.sql")
+    os.close(tmp_fd)
+    filtered_path = Path(tmp_name)
 
-    if args.dry_run:
-        log("dry-run 模式：已完成过滤，退出。")
+    try:
+        log("过滤 SUPER 权限行...")
+        total, skipped = filter_dump(dump_path, filtered_path)
+        log(f"  总行数：{total}，跳过：{skipped} 行（SUPER 权限行）")
+
+        if args.dry_run:
+            log("dry-run 模式：已完成过滤，退出。")
+            return 0
+
+        # 2. Truncate 目标表
+        mysql_base = mysql_args(db_host, db_port, db_username, db_database)
+        for table in TABLES_TO_TRUNCATE:
+            log(f"清理：TRUNCATE TABLE `{table}`")
+            run_mysql(mysql_base, db_password, f"SET FOREIGN_KEY_CHECKS=0; TRUNCATE TABLE `{table}`; SET FOREIGN_KEY_CHECKS=1;")
+
+        # 3. 导入过滤后的 dump
+        log("导入数据（这可能需要几分钟）...")
+        env = mysql_env(db_password)
+        with open(filtered_path, "r", encoding="utf-8") as filtered_handle:
+            completed = subprocess.run(
+                mysql_base,
+                stdin=filtered_handle,
+                text=True,
+                capture_output=True,
+                env=env,
+            )
+        if completed.returncode != 0:
+            detail = (completed.stderr or "").strip()[-500:]
+            log(f"导入失败：{detail}")
+            return 1
+
+        log("导入完成")
+    finally:
         filtered_path.unlink(missing_ok=True)
-        return 0
-
-    # 2. Truncate 目标表
-    mysql_base = mysql_args(db_host, db_port, db_username, db_database)
-    for table in TABLES_TO_TRUNCATE:
-        log(f"清理：TRUNCATE TABLE `{table}`")
-        run_mysql(mysql_base, db_password, f"SET FOREIGN_KEY_CHECKS=0; TRUNCATE TABLE `{table}`; SET FOREIGN_KEY_CHECKS=1;")
-
-    # 3. 导入过滤后的 dump
-    log("导入数据（这可能需要几分钟）...")
-    env = mysql_env(db_password)
-    completed = subprocess.run(
-        mysql_base,
-        stdin=open(filtered_path, "r", encoding="utf-8"),
-        text=True,
-        capture_output=True,
-        env=env,
-    )
-    if completed.returncode != 0:
-        detail = (completed.stderr or "").strip()[-500:]
-        log(f"导入失败：{detail}")
-        filtered_path.unlink(missing_ok=True)
-        return 1
-
-    log("导入完成")
-
-    # 4. 清理过滤文件
-    filtered_path.unlink(missing_ok=True)
 
     # 5. 验证
     log("验证导入行数...")

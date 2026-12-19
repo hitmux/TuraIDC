@@ -53,7 +53,7 @@ class ZjmfSignatureService
         }
 
         $nonceKey = sprintf('zjmf_bridge:nonce:%s:%s', $appId !== '' ? $appId : 'default', $nonce);
-        if (! Cache::add($nonceKey, true, $tolerance)) {
+        if (! Cache::add($nonceKey, true, $tolerance * 2)) {
             return ['ok' => false, 'status' => 409, 'http_status' => 409, 'message' => '重复请求'];
         }
 

@@ -51,9 +51,22 @@ resolve_php_bin() {
 
 escape_cnf_value() {
     local val="$1"
+    if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
+        echo "[ERROR] 数据库配置包含非法换行控制字符，拒绝写入临时凭据文件" >&2
+        exit 1
+    fi
     val="${val//\\/\\\\}"
     val="${val//\"/\\\"}"
     printf '%s' "$val"
+}
+
+validate_positive_int() {
+    local name="$1"
+    local val="$2"
+    if [[ ! "$val" =~ ^[1-9][0-9]*$ ]]; then
+        echo "[ERROR] ${name} 必须是正整数，当前为: ${val}" >&2
+        exit 1
+    fi
 }
 
 if [ ! -f "$ENV_FILE" ]; then
@@ -153,6 +166,18 @@ if [ -z "$DB_DATABASE" ] || [ -z "$DB_USERNAME" ]; then
     echo "[ERROR] DB_DATABASE 或 DB_USERNAME 为空，请检查 .env" >&2
     exit 1
 fi
+if [[ "$DB_DATABASE" == *"/"* || "$DB_DATABASE" == *".."* || "$DB_DATABASE" =~ [*?\[\][:space:]] ]]; then
+    echo "[ERROR] DB_DATABASE 包含非法路径或通配符字符: $DB_DATABASE" >&2
+    exit 1
+fi
+
+DB_PORT="${DB_PORT:-3306}"
+validate_positive_int "DB_PORT" "$DB_PORT"
+if [ "$DB_PORT" -gt 65535 ]; then
+    echo "[ERROR] DB_PORT 超出有效端口范围 (1-65535): $DB_PORT" >&2
+    exit 1
+fi
+validate_positive_int "RETENTION_DAYS" "$RETENTION_DAYS"
 
 # 创建备份目录并收紧权限（仅属主可访问）
 mkdir -p "$BACKUP_DIR"
@@ -183,13 +208,15 @@ password="${ESCAPED_PASSWORD}"
 EOF
 
 # 兼容 MySQL 官方客户端与 Debian 默认 MariaDB 客户端
+# 先捕获 --help 再匹配，避免 set -o pipefail 下 grep -q 提前关闭管道触发 SIGPIPE(141)
 DUMP_ARGS=(
     "--defaults-extra-file=$DEFAULTS_FILE"
     "--single-transaction"
     "--routines"
     "--triggers"
 )
-if "$MYSQLDUMP_BIN" --help 2>&1 | grep -q -- '--set-gtid-purged'; then
+MYSQLDUMP_HELP="$("$MYSQLDUMP_BIN" --help 2>&1 || true)"
+if [[ "$MYSQLDUMP_HELP" == *"--set-gtid-purged"* ]]; then
     DUMP_ARGS+=("--set-gtid-purged=OFF")
 fi
 
@@ -219,8 +246,8 @@ TMP_BACKUP_FILE=""
 BACKUP_SIZE="$(du -h "$BACKUP_FILE" | cut -f1)"
 echo "[OK] 备份成功: $BACKUP_FILE ($BACKUP_SIZE)"
 
-# 清理过期备份
+# 清理过期备份（收窄至当前库命名的备份文件，避免误删同目录其他文件）
 echo "[INFO] 清理 ${RETENTION_DAYS} 天前的旧备份..."
-find "$BACKUP_DIR" -maxdepth 1 -name "*.sql.gz" -type f -mtime +"$RETENTION_DAYS" -delete -print 2>/dev/null || true
+find "$BACKUP_DIR" -maxdepth 1 -name "${DB_DATABASE}_*.sql.gz" -type f -mtime +"$RETENTION_DAYS" -delete -print 2>/dev/null || true
 
 echo "[INFO] 备份完成"

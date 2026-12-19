@@ -39,6 +39,10 @@ class PluginInstaller
     public function install(string $domain, string $slug): IntegrationPlugin
     {
         $manifest = $this->scanner->requireManifest($domain, $slug);
+        if (app()->environment('production') && ($this->isDemoIdentifier($slug) || $this->isDemoManifest($manifest))) {
+            throw new BusinessException('生产环境禁止安装示例（demo_*）插件', 42200);
+        }
+
         $this->assertManifestExecutable($manifest);
 
         $plugin = DB::transaction(function () use ($manifest): IntegrationPlugin {
@@ -68,7 +72,15 @@ class PluginInstaller
 
     public function enable(IntegrationPlugin $plugin): IntegrationPlugin
     {
+        if (app()->environment('production') && ($this->isDemoIdentifier((string) $plugin->slug) || $this->isDemoIdentifier((string) $plugin->plugin_key))) {
+            throw new BusinessException('生产环境禁止启用示例（demo_*）插件', 42200);
+        }
+
         $manifest = $this->scanner->requireManifest((string) $plugin->domain, (string) $plugin->slug);
+        if (app()->environment('production') && $this->isDemoManifest($manifest)) {
+            throw new BusinessException('生产环境禁止启用示例（demo_*）插件', 42200);
+        }
+
         $this->assertManifestExecutable($manifest);
 
         DB::transaction(function () use ($plugin, $manifest): void {
@@ -529,5 +541,19 @@ class PluginInstaller
         foreach ($classes as $class) {
             $this->container->forgetInstance($class);
         }
+    }
+
+    private function isDemoManifest(PluginManifest $manifest): bool
+    {
+        return $this->isDemoIdentifier($manifest->slug)
+            || $this->isDemoIdentifier($manifest->key)
+            || str_starts_with(strtolower(trim($manifest->name)), 'demo ');
+    }
+
+    private function isDemoIdentifier(string $identifier): bool
+    {
+        $normalized = strtolower(trim($identifier));
+
+        return $normalized === 'demo' || str_starts_with($normalized, 'demo_') || str_starts_with($normalized, 'demo-');
     }
 }

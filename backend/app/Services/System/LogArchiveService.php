@@ -206,9 +206,11 @@ class LogArchiveService
             }
             $this->writeReport($report);
 
-            $results = Process::concurrently(function (Pool $pool) use ($commands): void {
+            $timeoutSeconds = (int) ($settings['process_timeout'] ?? 3300);
+            $results = Process::concurrently(function (Pool $pool) use ($commands, $timeoutSeconds): void {
                 foreach ($commands as $table => $command) {
-                    $pool->as($table)->forever()->command($command);
+                    // 显式设置子进程超时（默认 3300s < 任务总锁 3660s），避免 pt-archiver 挂死占满锁窗口。
+                    $pool->as($table)->timeout($timeoutSeconds)->command($command);
                 }
             });
 
@@ -359,7 +361,7 @@ class LogArchiveService
                 'retention_days' => (int) $settings['retention_days'],
                 'where' => $archiveWhere,
                 'cutoff' => $now->subDays((int) $settings['retention_days'])->toDateTimeString(),
-                'total_rows' => (int) DB::table($table)->count(),
+                'total_rows' => $this->estimateTotalRows($table),
                 'eligible_rows' => $eligibleRows,
                 'eligible_remaining' => $eligibleRows,
                 'oldest_at' => DB::table($table)->min('created_at'),
@@ -458,8 +460,31 @@ class LogArchiveService
             'concurrency' => $this->boundedInteger($options['concurrency'] ?? $runtime['concurrency'], 1, 8, 'concurrency'),
             'batch_size' => $this->boundedInteger($options['batch_size'] ?? $runtime['batch_size'], 100, 10000, 'batch size'),
             'sleep_seconds' => $this->boundedInteger($options['sleep_seconds'] ?? $runtime['sleep_seconds'], 0, 60, 'sleep seconds'),
+            'process_timeout' => $this->boundedInteger(config('log_archive.pt_archiver_timeout_seconds', 3300), 60, 3600, 'process timeout'),
             'lock_path' => storage_path('framework/cache/log-archive.lock'),
         ];
+    }
+
+    /**
+     * 预检估算表总行数：优先读 MySQL 元数据 TABLE_ROWS，避免对百万级日志表做全表 COUNT(*)。
+     */
+    private function estimateTotalRows(string $table): int
+    {
+        if (DB::getDriverName() === 'mysql') {
+            try {
+                $row = DB::selectOne(
+                    'SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
+                    [(string) DB::getDatabaseName(), $table],
+                );
+                if ($row !== null && $row->TABLE_ROWS !== null) {
+                    return max(0, (int) $row->TABLE_ROWS);
+                }
+            } catch (Throwable) {
+                // 元数据查询异常时兜底直查，避免影响预检流程
+            }
+        }
+
+        return (int) DB::table($table)->count();
     }
 
     private function isAllowedPtArchiverBinary(string $binary): bool

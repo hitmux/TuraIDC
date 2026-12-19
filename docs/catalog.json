@@ -10,19 +10,19 @@
       "path": "develop/api/catalog-navigation.md",
       "status": "current",
       "summary": "接口业务域导航。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/api/format.md",
       "status": "current",
       "summary": "API 契约和工程化规范。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/architecture.md",
       "status": "current",
       "summary": "运行中的系统结构与边界。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/backend-structure.md",
@@ -33,13 +33,13 @@
       "path": "develop/backend.md",
       "status": "current",
       "summary": "后端工程治理基线。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/contributing.md",
       "status": "current",
       "summary": "贡献流程：改动落点、验证矩阵、提交格式与文档放置规则。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/database.md",
@@ -50,19 +50,19 @@
       "path": "develop/design.md",
       "status": "current",
       "summary": "视觉 token 与交互边界。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/financial-documents.md",
       "status": "current",
       "summary": "财务单据生成规则。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/frontend.md",
       "status": "current",
       "summary": "三端前端与共享模块约束。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/i18n.md",
@@ -79,19 +79,19 @@
       "path": "develop/integrations/zjmf-upstream-api.md",
       "status": "current",
       "summary": "TuraIDC 作为上游被魔方财务对接的配置、鉴权与接口参考。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/local-development.md",
       "status": "current",
       "summary": "本地启动与构建命令。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/mysql-compatibility.md",
       "status": "current",
       "summary": "MySQL 5.7.44 / 8.x 双版本兼容基线：8.0 专属语法禁令、5.7 隐式时间戳陷阱、只增不删铁律与自检清单。",
-      "review_by": "2026-11-25"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/pitfalls.md",
@@ -103,25 +103,25 @@
       "path": "develop/plugins/demo-ali-pay.md",
       "status": "current",
       "summary": "支付插件示例。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/plugins/package-spec.md",
       "status": "current",
       "summary": "插件包规范：独立仓库开发、打包、分发与插件市场对接。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/security.md",
       "status": "current",
       "summary": "安全分层模型、WAF 边界、密钥空值即拒绝、XSS 白名单净化与自检清单。",
-      "review_by": "2026-11-28"
+      "review_by": "2027-03-18"
     },
     {
       "path": "develop/testing.md",
       "status": "current",
       "summary": "测试环境和验证方法。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/configure/auto-refund.md",
@@ -133,13 +133,13 @@
       "path": "guide/configure/mail-and-sms.md",
       "status": "current",
       "summary": "邮件与短信通道配置、通知模板与发送验证。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/configure/payment.md",
       "status": "current",
       "summary": "支付渠道接入：网关插件、回调地址与密钥纪律。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/configure/rainyun-rcs.md",
@@ -151,13 +151,13 @@
       "path": "guide/configure/site-settings.md",
       "status": "current",
       "summary": "站点名称、浏览器标题、Logo 与主题色等三端可见配置。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/configure/upstream.md",
       "status": "current",
       "summary": "上游供应商对接：凭据、库存与定价同步、连通性自检。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/deploy/bare-metal.md",
@@ -169,31 +169,31 @@
       "path": "guide/deploy/bt-panel.md",
       "status": "current",
       "summary": "全新服务器部署流程。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/deploy/generic-more.md",
       "status": "current",
       "summary": "进阶运维配置：前端站点 CSP、点击劫持防护与 Nginx add_header 继承陷阱。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/deploy/generic.md",
       "status": "current",
       "summary": "从零部署到生产环境的通用部署指南（环境要求、后端、前端、进程守护）。",
-      "review_by": "2026-11-28"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/deploy/index.md",
       "status": "current",
       "summary": "生产环境部署方式选择与部署后检查入口。",
-      "review_by": "2026-11-20"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/deploy/scheduling.md",
       "status": "current",
       "summary": "生产部署、调度与队列规则。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/licensing.md",
@@ -205,25 +205,25 @@
       "path": "guide/maintain/backup.md",
       "status": "current",
       "summary": "备份对象、备份策略、恢复流程与有效性验证。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/maintain/log-archive.md",
       "status": "current",
       "summary": "日志归档与 MySQL 维护。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/maintain/nginx-rules.md",
       "status": "current",
       "summary": "前端站点 Nginx 规则。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/maintain/upgrade.md",
       "status": "current",
       "summary": "版本升级流程：升级前检查、迁移执行与失败回退。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/migrate/docker-to-native.md",
@@ -235,7 +235,7 @@
       "path": "guide/migrate/local-idc.md",
       "status": "current",
       "summary": "本地 IDC 数据迁移操作。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/migrate/zjmf-finance-experimental.md",
@@ -247,61 +247,60 @@
       "path": "guide/migrate/zjmf-finance.md",
       "status": "current",
       "summary": "智简魔方财务（ZJMF）→ TuraIDC 完整迁移教程：10 步流程、工具清单与生产踩坑记录。",
-      "review_by": "2026-09-19"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/operate/finance.md",
       "status": "current",
       "summary": "余额与充值、发票账单、退款与对账口径。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/operate/notifications.md",
       "status": "current",
       "summary": "站内信、邮件与短信的通知模板、触发点与发送排查。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/operate/orders.md",
       "status": "current",
       "summary": "下单到自动开通的完整链路、失败重试与人工重跑。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/operate/products.md",
       "status": "current",
       "summary": "商品分组、配置项、多计费周期定价、库存与上架。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/operate/tickets.md",
       "status": "current",
       "summary": "工单部门与权限、分配回复、预回复、超时关闭与上游传递。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/operate/users.md",
       "status": "current",
       "summary": "注册登录与风控、实名认证、会员等级、代理折扣与分销提现。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "guide/troubleshooting.md",
       "status": "current",
       "summary": "常见故障的症状、检查步骤与处理方式。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/changelog.md",
       "status": "current",
       "summary": "仓库级完整变更记录，按 Keep a Changelog 规范维护。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/designs/architecture/2026-10-26-ai-assistant.md",
-      "status": "active",
-      "summary": "AI 助手与 AI 导购设计：模型网关、16 个工具分级、写操作确认协议、全局浮窗与控制台独立页形态。",
-      "review_by": "2026-11-25"
+      "status": "archived",
+      "summary": "（已下线归档）原 AI 助手与 AI 导购设计方案，功能已从仓库移除，保留历史架构决策。"
     },
     {
       "path": "internal/designs/architecture/plugin-architecture.md",
@@ -312,13 +311,13 @@
       "path": "internal/designs/backend/2026-08-20-agent-discount-design.md",
       "status": "active",
       "summary": "代理折扣体系设计：与会员等级独立、矩阵折扣、成本价保护与优惠券兼容。",
-      "review_by": "2026-09-20"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/designs/backend/2026-08-24-open-api-design.md",
       "status": "active",
       "summary": "开放 API（Open API v2）设计：API Key 认证、业务域×读写 scope、实例间对接与转售链路。",
-      "review_by": "2026-09-30"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/designs/backend/direct-api-refactor.md",
@@ -329,7 +328,7 @@
       "path": "internal/designs/backend/log-and-archive-coordination-refactor.md",
       "status": "active",
       "summary": "日志真源、冷热检索、两阶段归档与删除边界。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/designs/backend/mofang-cloud-upstream.md",
@@ -340,7 +339,8 @@
     {
       "path": "internal/designs/backend/plugin-standard-v2-2026-10-27.md",
       "status": "current",
-      "summary": "插件标准 v2：清单字段、生命周期接口、数据边界、路由约束与插件索引 schema。"
+      "summary": "插件标准 v2：清单字段、生命周期接口、数据边界、路由约束与插件索引 schema。",
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/designs/backend/rainyun-rcs-plugin.md",
@@ -385,60 +385,43 @@
       "path": "internal/execution-plans/active/2026-08-20-agent-discount.md",
       "status": "active",
       "summary": "代理折扣体系实施计划：AgentDiscountService 与三张配置表的落地任务拆分。",
-      "review_by": "2026-09-20"
-    },
-    {
-      "path": "internal/execution-plans/active/admin-capability-gap-2026-12-09.md",
-      "status": "active",
-      "summary": "管理端对照魔方财务的能力补齐计划：先做后端已就绪、前端缺入口的财务台账与产品收入报表。",
-      "review_by": "2027-03-09"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/admin-console-and-user-experience-batch-2026-10-15.md",
       "status": "active",
       "summary": "管理端与用户端体验整改：补齐可点击链接、登录验证码首屏、实例台预加载与遮罩、实例详情信息架构、上游跳转、语言自适应。",
-      "review_by": "2026-11-14"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/admin-settings-ux-audit-2026-10-26.md",
       "status": "active",
       "summary": "管理端设置信息架构与字段排版整改：设置页分组重组、死 tab 清理、命名自解释、字段三行排版与保存位置统一、三端三档视口实拍复核。",
-      "review_by": "2026-11-26"
-    },
-    {
-      "path": "internal/execution-plans/active/ai-assistant-2026-10-26.md",
-      "status": "active",
-      "summary": "AI 助手与 AI 导购实施计划：P0 网关骨架、P1 只读对话、P2 确认协议与控制台独立页、P3 流式与官网浮窗、P4 管理端治理。",
-      "review_by": "2026-11-25"
-    },
-    {
-      "path": "internal/execution-plans/active/auto-refund-original-and-upstream-sync-2026-12-11.md",
-      "status": "completed",
-      "summary": "自助退款插件补齐原路退款（默认原路优先、网关不支持回退余额）与上游可见性复查（hostid 消失推断，只标记不动钱）；含「上游无状态接口」的硬约束说明。"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/auto-refund-plugin-2026-11-01.md",
       "status": "active",
       "summary": "自助退款插件：控制台自助申请、上游 query/submit/cancel 串联、本地台账与管理端结算，兼容智简魔方财务 AutoRefund 接口契约。",
-      "review_by": "2026-12-01"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/backend-expert-review-remediation-2026-08-13.md",
       "status": "active",
       "summary": "6 功能域 × 5 视角专家团审查结论的分批修复计划，P0 资金与账号安全优先。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/binding-table-write-amplification-2026-09-16.md",
       "status": "active",
       "summary": "绑定表与快照表的无变化重写治理：改为变更感知写入，收敛生产 binlog 写入放大。",
-      "review_by": "2026-12-16"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/coderabbit-security-remediation-ticket-upstream-2026-08-21.md",
       "status": "active",
       "summary": "按 PR #20 CodeRabbit 审查修复工单上游传递安全与一致性问题，含上游 zjmfv376 配套改动。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/compliance-filing-links-2026-11-27.md",
@@ -447,21 +430,16 @@
       "review_by": "2026-12-27"
     },
     {
-      "path": "internal/execution-plans/active/customer-group-discount-2026-12-12.md",
-      "status": "completed",
-      "summary": "客户组折扣：让无代理组用户与未登录访客享受并看到折扣。默认客户组兜底访客，代理优先不叠加；解析回退收进 AgentDiscountService 唯一入口，四处动钱调用点零改动。"
-    },
-    {
       "path": "internal/execution-plans/active/database-expert-review-remediation-2026-08-13.md",
       "status": "active",
       "summary": "数据库结构专家团审查发现的分组修复与回归计划。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/demo-site-2026-11-09.md",
       "status": "active",
       "summary": "纯静态演示站落地：shared/demo 传输层、三端 demo 挂载、fixtures 生成器、build_demo 组装与 EdgeOne 首次部署。",
-      "review_by": "2026-12-09"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/epay-refund-and-multi-instance-2026-12-09.md",
@@ -473,18 +451,13 @@
       "path": "internal/execution-plans/active/expert-review-remediation-2026-08-12.md",
       "status": "active",
       "summary": "专家团审查结论中的换绑安全、密码策略、履约锁、升级锁、共享状态常量、回调 URL 与文档索引修复。",
-      "review_by": "2026-12-13"
-    },
-    {
-      "path": "internal/execution-plans/active/finance-channel-reconciliation-2026-12-11.md",
-      "status": "completed",
-      "summary": "支付渠道对账（导入渠道结算单与 payments 三向比对）、手续费与净收入、资金流水防篡改；含「不做复式记账/发票/多币种」的取舍依据。"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/log-archive-reliability-refactor-2026-08-01.md",
       "status": "active",
       "summary": "日志写入、检索、归档、存储、运维与恢复实施计划。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/mofang-migration-remediation.md",
@@ -496,7 +469,7 @@
       "path": "internal/execution-plans/active/open-api-2026-08-24.md",
       "status": "active",
       "summary": "开放 API v2 实施计划：api_keys 表、open 网关中间件、Open 控制器与三端配置管理界面。",
-      "review_by": "2026-09-30"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/pr3-checkout-nat-regressions-2026-11-21.md",
@@ -508,19 +481,19 @@
       "path": "internal/execution-plans/active/product-cart-display-mode-and-description-2026-10-15.md",
       "status": "active",
       "summary": "购物车列表式 / 卡片式切换与商品描述：描述复用规格维度识别自动生成，管理端双模式编辑。",
-      "review_by": "2026-11-14"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/product-category-hierarchy-and-console-routing-fix-2026-10-05.md",
       "status": "active",
       "summary": "一级 / 二级 / 三级分类显式分层、同类型一级菜单不再并项、官网登录注册导向与按钮可见性修复。",
-      "review_by": "2026-11-04"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/product-description-upstream-sync-2026-10-22.md",
       "status": "active",
       "summary": "商品描述同步上游：单商品同步、二级/三级分组批量同步与定时自动同步，含同步设置弹窗。",
-      "review_by": "2026-11-21"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/production-migration-and-security-hardening-2026-12-05.md",
@@ -532,47 +505,37 @@
       "path": "internal/execution-plans/active/rainyun-rcs-plugin-2026-10-21.md",
       "status": "active",
       "summary": "雨云 RCS 插件移植、授权联调和交付计划。",
-      "review_by": "2026-11-21"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/scheduler-refactor-2026-08-09.md",
       "status": "active",
       "summary": "ZJMF 定时任务机制与 TuraIDC 心跳、队列、台账、Hook 和人工重跑能力的差距及分阶段重构计划。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/scheduler-vnc-provisioning-renewal-review-2026-08-13.md",
       "status": "active",
       "summary": "定时任务、Hooks、VNC、上游开通、续费与插件链路的专项审查与修复，含续费幂等、同周期双扣、并发开通等资金安全项。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/security-audit-remediation-2026-11-08.md",
       "status": "active",
       "summary": "Issue_idc 安全审查整改：认证、回源、控制台票据/CSP、回调幂等、插件供应链、Docker 密钥、依赖与 CI 门禁。",
-      "review_by": "2026-12-08"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/security-audit-remediation-2026-11-17.md",
       "status": "active",
       "summary": "Bug.md S1/S2/G 与历史安全批次的本地实施、会话迁移和分层验收真源。",
-      "review_by": "2026-12-17"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/security-audit-remediation-2026-11-28.md",
       "status": "active",
       "summary": "2026-11-28 全栈安全审计与缺陷整改执行计划：P0/P1/P2 分批修复、分工边界、回滚预案与验证矩阵。",
       "review_by": "2026-12-28"
-    },
-    {
-      "path": "internal/execution-plans/active/seo-content-snapshot-2026-12-11.md",
-      "status": "completed",
-      "summary": "官网 SEO 正文快照加厚与结构精简：商品页正文 112→1631 字节，剥离首屏骨架；含生产实测与不做 SSR 迁移的决策依据。"
-    },
-    {
-      "path": "internal/execution-plans/active/service-list-multi-ip-2026-12-12.md",
-      "status": "completed",
-      "summary": "控制台「我的服务」列表补齐多 IP 下发与展示（+N 入口 + 完整地址弹层）；含上游 assignedips 脏数据收敛口径与「为何只改列表层」的取舍。"
     },
     {
       "path": "internal/execution-plans/active/site-web-landing-2026-10-24.md",
@@ -596,13 +559,13 @@
       "path": "internal/execution-plans/active/ticket-pre-reply-2026-08-23.md",
       "status": "active",
       "summary": "工单预回复：用户建单后以配置管理员名义自动回复，管理端预回复设置页与独立权限。",
-      "review_by": "2026-09-20"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/ticket-upstream-delivery-logs-and-auto-delivery-troubleshooting-2026-08-20.md",
       "status": "active",
       "summary": "工单上游转发事件日志、管理端状态展示与自动转发未触发原因排查。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/translated-code-comments-and-code-group-labels-2026-11-28.md",
@@ -613,7 +576,8 @@
     {
       "path": "internal/execution-plans/active/upstream-fixes-2026-11-21.md",
       "status": "active",
-      "summary": "同步并验证控制台、开通主机名、计费、商品配置和 E2E 修复。"
+      "summary": "同步并验证控制台、开通主机名、计费、商品配置和 E2E 修复。",
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/execution-plans/active/zjmf-upstream-integration-2026-09-15.md",
@@ -622,16 +586,36 @@
       "review_by": "2027-01-15"
     },
     {
+      "path": "internal/execution-plans/archived/ai-assistant-2026-10-26.md",
+      "status": "archived",
+      "summary": "（已下线归档）原 AI 助手与导购插件实施计划，功能已从仓库移除，保留历史决策依据。"
+    },
+    {
+      "path": "internal/execution-plans/completed/admin-capability-gap-2026-12-09.md",
+      "status": "completed",
+      "summary": "管理端对照魔方财务的能力补齐计划：先做后端已就绪、前端缺入口的财务台账与产品收入报表。"
+    },
+    {
       "path": "internal/execution-plans/completed/admin-impersonation-reliability-fix-2026-08-01.md",
       "status": "completed",
       "summary": "管理端代登录弹窗可靠性、消息交接与 E2E 契约修复。",
       "review_by": "2026-12-13"
     },
     {
+      "path": "internal/execution-plans/completed/auto-refund-original-and-upstream-sync-2026-12-11.md",
+      "status": "completed",
+      "summary": "自助退款插件补齐原路退款（默认原路优先、网关不支持回退余额）与上游可见性复查（hostid 消失推断，只标记不动钱）；含「上游无状态接口」的硬约束说明。"
+    },
+    {
       "path": "internal/execution-plans/completed/brand-terms-skeleton-license-2026-10-20.md",
       "status": "completed",
       "summary": "同步信息 42200 解耦、商品/实例术语统一、官网骨架、侧栏动画、图标库收口、CLA 与双许可。",
       "review_by": "2027-01-18"
+    },
+    {
+      "path": "internal/execution-plans/completed/customer-group-discount-2026-12-12.md",
+      "status": "completed",
+      "summary": "客户组折扣：让无代理组用户与未登录访客享受并看到折扣。默认客户组兜底访客，代理优先不叠加；解析回退收进 AgentDiscountService 唯一入口，四处动钱调用点零改动。"
     },
     {
       "path": "internal/execution-plans/completed/documentation-path-migration-2026-08-20.md",
@@ -642,6 +626,11 @@
       "path": "internal/execution-plans/completed/epay-gateway-identifier-rename-2026-09-13.md",
       "status": "completed",
       "summary": "易支付网关标识全量统一为 epay：插件包/命名空间/编码改名，存量落库值迁移与回调别名兼容。"
+    },
+    {
+      "path": "internal/execution-plans/completed/finance-channel-reconciliation-2026-12-11.md",
+      "status": "completed",
+      "summary": "支付渠道对账（导入渠道结算单与 payments 三向比对）、手续费与净收入、资金流水防篡改；含「不做复式记账/发票/多币种」的取舍依据。"
     },
     {
       "path": "internal/execution-plans/completed/financial-ledger-consistency-regression-fix-2026-08-04.md",
@@ -677,10 +666,20 @@
       "summary": "生产 MySQL 备份已隔离验证、映射并完整恢复至本地 idc。"
     },
     {
+      "path": "internal/execution-plans/completed/seo-content-snapshot-2026-12-11.md",
+      "status": "completed",
+      "summary": "官网 SEO 正文快照加厚与结构精简：商品页正文 112→1631 字节，剥离首屏骨架；含生产实测与不做 SSR 迁移的决策依据。"
+    },
+    {
       "path": "internal/execution-plans/completed/seo-crawlability-fix-2026-10-22.md",
       "status": "completed",
       "summary": "官网 SEO 链路修复：nginx 补齐 SEO 转发、源码部署前端壳改走 file://、商品详情页纳入 sitemap。",
       "review_by": "2026-11-21"
+    },
+    {
+      "path": "internal/execution-plans/completed/service-list-multi-ip-2026-12-12.md",
+      "status": "completed",
+      "summary": "控制台「我的服务」列表补齐多 IP 下发与展示（+N 入口 + 完整地址弹层）；含上游 assignedips 脏数据收敛口径与「为何只改列表层」的取舍。"
     },
     {
       "path": "internal/execution-plans/completed/tura-open-api-driver-2026-09-12.md",
@@ -782,13 +781,13 @@
       "path": "internal/governance/DOCUMENTATION_POLICY.md",
       "status": "current",
       "summary": "文档分类、生命周期和自动化规则。",
-      "review_by": "2026-10-20"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/governance/WORKING_RULES.md",
       "status": "current",
       "summary": "协作、验证和安全工作规则。",
-      "review_by": "2026-10-20"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/governance/ai-doc-slimming-2026-12-13.md",
@@ -799,7 +798,7 @@
       "path": "internal/governance/docs-web-maintenance.md",
       "status": "current",
       "summary": "VitePress 官方文档站的内容、导航、构建和独立发布维护流程。",
-      "review_by": "2026-11-20"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/governance/edgeone-deploy-budget.md",
@@ -847,7 +846,7 @@
       "path": "internal/product-specs/active/log-search-archive-coordination-2026-08-01.md",
       "status": "active",
       "summary": "管理端日志检索、留存与归档的验收边界。",
-      "review_by": "2026-12-13"
+      "review_by": "2027-03-18"
     },
     {
       "path": "internal/product-specs/active/report-center.md",

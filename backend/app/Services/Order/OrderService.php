@@ -116,11 +116,7 @@ class OrderService
                 'status' => OrderStatus::CANCELLED,
             ])->save();
 
-            if ($invoice instanceof Invoice) {
-                $this->couponService->syncInvoiceCouponUsage($invoice);
-            }
-
-            // 仅新购订单在创建时预扣库存，取消时按创建时实际预扣量对称恢复。
+            // 仅新购订单在创建时预扣库存，取消时按创建时实际预扣量对称恢复（先 Product 后 Coupon/UserCoupon）。
             if ((string) $lockedOrder->type === OrderType::NEW && $lockedOrder->product_id) {
                 $product = Product::query()
                     ->lockForUpdate()
@@ -131,8 +127,12 @@ class OrderService
                 }
             }
 
+            if ($invoice instanceof Invoice) {
+                $this->couponService->syncInvoiceCouponUsage($invoice);
+            }
+
             return $lockedOrder->fresh(['user:id,email,nickname', 'product', 'invoice', 'service']) ?? $lockedOrder;
-        });
+        }, 3);
 
         $actorType = trim((string) ($context['actor_type'] ?? 'system')) ?: 'system';
         $actorUserId = isset($context['actor_user_id']) ? (int) ($context['actor_user_id'] ?? 0) : 0;

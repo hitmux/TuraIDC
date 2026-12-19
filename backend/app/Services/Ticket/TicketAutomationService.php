@@ -40,25 +40,26 @@ class TicketAutomationService
     {
         // 只关闭"员工已回复"且超时无客户跟进的工单
         // STATUS_STAFF_REPLY = 2，等待客户确认
-        $tickets = Ticket::query()
-            ->where('status', TicketService::STATUS_STAFF_REPLY)
-            ->where('updated_at', '<=', now()->subHours($hours))
-            ->get();
-
         $count = 0;
 
-        foreach ($tickets as $ticket) {
-            $this->ticketService->autoClose($ticket);
+        Ticket::query()
+            ->where('status', TicketService::STATUS_STAFF_REPLY)
+            ->where('updated_at', '<=', now()->subHours($hours))
+            ->orderBy('id')
+            ->chunkById(200, function ($tickets) use ($hours, &$count): void {
+                foreach ($tickets as $ticket) {
+                    $this->ticketService->autoClose($ticket);
 
-            Log::info('[定时任务] 工单自动关闭', [
-                'ticket_id' => $ticket->id,
-                'subject' => $ticket->subject,
-                'idle_hours' => $hours,
-                'last_update' => $ticket->updated_at?->toDateTimeString(),
-            ]);
+                    Log::info('[定时任务] 工单自动关闭', [
+                        'ticket_id' => $ticket->id,
+                        'subject' => $ticket->subject,
+                        'idle_hours' => $hours,
+                        'last_update' => $ticket->updated_at?->toDateTimeString(),
+                    ]);
 
-            $count++;
-        }
+                    $count++;
+                }
+            });
 
         return $count;
     }
@@ -77,44 +78,45 @@ class TicketAutomationService
 
         $now = now();
 
-        $tickets = Ticket::query()
+        $count = 0;
+
+        Ticket::query()
             ->with('user:id')
             ->where('status', TicketService::STATUS_STAFF_REPLY)
             ->where('updated_at', '<=', $now->copy()->subHours($remindAfterHours))
             ->where('updated_at', '>', $now->copy()->subHours($hours))
-            ->get();
+            ->orderBy('id')
+            ->chunkById(200, function ($tickets) use ($hours, $remindAfterHours, &$count): void {
+                foreach ($tickets as $ticket) {
+                    $userId = (int) ($ticket->user_id ?? 0);
+                    if ($userId <= 0) {
+                        continue;
+                    }
 
-        $count = 0;
+                    // 以本轮等待的起点（updated_at）作为幂等键，客户一旦回复 updated_at 变化即重新计算
+                    $ruleKey = 'idle_since:'.($ticket->updated_at?->format('YmdHis') ?? '0');
+                    if (! AutomationLog::recordOnce('ticket-maintenance', 'ticket_pending_remind', 'ticket', (int) $ticket->id, $ruleKey)) {
+                        continue;
+                    }
 
-        foreach ($tickets as $ticket) {
-            $userId = (int) ($ticket->user_id ?? 0);
-            if ($userId <= 0) {
-                continue;
-            }
+                    $hoursLeft = max(1, $hours - $remindAfterHours);
+                    $this->userNotificationService->create(
+                        $userId,
+                        UserNotificationType::TICKET_PENDING_REMINDER,
+                        '工单待您处理',
+                        "工单「{$ticket->subject}」客服已回复，若 {$hoursLeft} 小时内无后续回复将自动关闭，请及时查看。",
+                        '/client/tickets/'.$ticket->id,
+                        ['ticket_id' => (int) $ticket->id]
+                    );
 
-            // 以本轮等待的起点（updated_at）作为幂等键，客户一旦回复 updated_at 变化即重新计算
-            $ruleKey = 'idle_since:'.($ticket->updated_at?->format('YmdHis') ?? '0');
-            if (! AutomationLog::recordOnce('ticket-maintenance', 'ticket_pending_remind', 'ticket', (int) $ticket->id, $ruleKey)) {
-                continue;
-            }
+                    AutomationLog::markExecuted('ticket-maintenance', 'ticket_pending_remind', 'ticket', (int) $ticket->id, $ruleKey, [
+                        'idle_hours' => $remindAfterHours,
+                        'auto_close_hours' => $hours,
+                    ]);
 
-            $hoursLeft = max(1, $hours - $remindAfterHours);
-            $this->userNotificationService->create(
-                $userId,
-                UserNotificationType::TICKET_PENDING_REMINDER,
-                '工单待您处理',
-                "工单「{$ticket->subject}」客服已回复，若 {$hoursLeft} 小时内无后续回复将自动关闭，请及时查看。",
-                '/client/tickets/'.$ticket->id,
-                ['ticket_id' => (int) $ticket->id]
-            );
-
-            AutomationLog::markExecuted('ticket-maintenance', 'ticket_pending_remind', 'ticket', (int) $ticket->id, $ruleKey, [
-                'idle_hours' => $remindAfterHours,
-                'auto_close_hours' => $hours,
-            ]);
-
-            $count++;
-        }
+                    $count++;
+                }
+            });
 
         return $count;
     }

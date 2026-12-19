@@ -15,6 +15,7 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -78,7 +79,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--log-file",
         default="",
-        help="迁移记录文件路径，默认写入 migration-output/migration-records/。",
+        help="迁移记录文件路径，默认写入系统临时目录（或已忽略的 migration-output/migration-records/）。",
+    )
+    parser.add_argument(
+        "--confirm-production-reset",
+        default="",
+        help="当 APP_ENV=production 时，必须传入真实目标库名进行二次确认。",
     )
 
     return parser.parse_args()
@@ -92,7 +98,10 @@ def resolve_log_file(raw_path: str) -> Path:
     if raw_path:
         return Path(raw_path).expanduser().resolve()
 
-    return DEFAULT_LOG_DIR / f"idc-local-migration-{timestamp()}.log"
+    if DEFAULT_LOG_DIR.parent.exists():
+        return DEFAULT_LOG_DIR / f"idc-local-migration-{timestamp()}.log"
+
+    return Path(tempfile.gettempdir()) / "turaidc-migration-records" / f"idc-local-migration-{timestamp()}.log"
 
 
 def ensure_file(path: Path, message: str) -> None:
@@ -132,8 +141,20 @@ def run_step(name: str, args: list[str], logger: TeeLogger) -> None:
         raise WorkflowError(f"{name} 失败，退出码 {returncode}")
 
 
-def build_install_command(dry_run: bool) -> list[str]:
+def build_install_command(
+    dry_run: bool,
+    *,
+    env_file: Path | None = None,
+    target_db: str = "",
+    confirm_production_reset: str = "",
+) -> list[str]:
     args = [sys.executable, str(SCRIPT_DIR / "install_db.py"), "--reset"]
+    if env_file is not None:
+        args.extend(["--env", str(env_file)])
+    if target_db.strip():
+        args.extend(["--target-db", target_db.strip()])
+    if confirm_production_reset.strip():
+        args.extend(["--confirm-production-reset", confirm_production_reset.strip()])
     if dry_run:
         args.append("--dry-run")
 
@@ -176,7 +197,16 @@ def main() -> int:
         logger.write(f"env 文件：{env_file}")
         logger.write(f"dry-run：{'是' if args.dry_run else '否'}")
 
-        run_step("1. 清空并初始化本地数据库", build_install_command(args.dry_run), logger)
+        run_step(
+            "1. 清空并初始化本地数据库",
+            build_install_command(
+                args.dry_run,
+                env_file=env_file,
+                target_db=args.target_db,
+                confirm_production_reset=args.confirm_production_reset,
+            ),
+            logger,
+        )
         run_step("2. 迁移 dump 数据到当前结构", build_migration_command(args, dump_path, env_file), logger)
 
         logger.write("")

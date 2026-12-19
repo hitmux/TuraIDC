@@ -114,4 +114,59 @@ class UpstreamReadCacheTest extends TestCase
 
         $this->assertSame('lock released', $result);
     }
+
+    public function test_remember_degrades_to_fetch_when_cache_get_throws(): void
+    {
+        Cache::shouldReceive('get')
+            ->once()
+            ->with('probe:redis-down-get')
+            ->andThrow(new \RuntimeException('Redis connection refused'));
+
+        $calls = 0;
+        $result = UpstreamReadCache::remember('probe:redis-down-get', 60, function () use (&$calls): array {
+            $calls++;
+
+            return ['degraded' => true];
+        });
+
+        $this->assertSame(['degraded' => true], $result);
+        $this->assertSame(1, $calls);
+    }
+
+    public function test_remember_degrades_to_fetch_when_cache_lock_throws(): void
+    {
+        Cache::shouldReceive('get')
+            ->once()
+            ->with('probe:redis-down-lock')
+            ->andReturn(null);
+        Cache::shouldReceive('lock')
+            ->once()
+            ->andThrow(new \RuntimeException('Redis lock connection refused'));
+
+        $calls = 0;
+        $result = UpstreamReadCache::remember('probe:redis-down-lock', 60, function () use (&$calls): array {
+            $calls++;
+
+            return ['degraded' => 'lock'];
+        });
+
+        $this->assertSame(['degraded' => 'lock'], $result);
+        $this->assertSame(1, $calls);
+    }
+
+    public function test_remember_calls_fetch_only_once_when_fetch_throws(): void
+    {
+        $calls = 0;
+
+        try {
+            UpstreamReadCache::remember('probe:fetch-once-boom', 60, function () use (&$calls): never {
+                $calls++;
+                throw new \RuntimeException('上游接口报错');
+            });
+            $this->fail('Expected RuntimeException to propagate.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('上游接口报错', $exception->getMessage());
+            $this->assertSame(1, $calls);
+        }
+    }
 }

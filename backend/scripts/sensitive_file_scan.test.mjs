@@ -138,3 +138,28 @@ test("does not allow an inline marker to suppress a credential", () => {
 
   assert.equal(findings.length, 1);
 });
+
+test("ignores non-literal variable assignments in source code and pnpm-lock entries while catching real secrets in allowlisted paths", () => {
+  assert.deepEqual(
+    scanText("token = value;\ncsrfToken = String(state.csrf_token || '');", "frontend/src/captcha.ts"),
+    [],
+  );
+  assert.deepEqual(
+    scanText("  parse-passwd: 1.0.0", "pnpm-lock.yaml"),
+    [],
+  );
+
+  // 白名单仅放行精确匹配的占位符，同一文件出现真实高熵密钥仍必须报警
+  assert.deepEqual(
+    scanText("DB_PASSWORD: root\n", ".github/workflows/ci.yml"),
+    [],
+  );
+  assert.equal(
+    scanText("PROD_SECRET_TOKEN: A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6\n", ".github/workflows/ci.yml").length,
+    1,
+  );
+  assert.equal(
+    scanText('"password": "RealHighEntropySecret#2026!"\n', "demo/fixtures/console.json").length,
+    1,
+  );
+});

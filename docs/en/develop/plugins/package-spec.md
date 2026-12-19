@@ -1,6 +1,6 @@
 ---
 source: develop/plugins/package-spec.md
-sourceHash: f6ffab3bc78c8b5b4c5efa9eacca73ef1aeaedd98db34ddf41e81db0ad785da8
+sourceHash: f2279ab724fe79bffd26bb785ab1fb45c11c1984bb3fb272a089550a69149162
 translatedAt: 2026-10-26
 ---
 
@@ -15,11 +15,11 @@ The main repository is an AGPL open-source project, and plugins have long been c
 
 The target form is a **plugin marketplace**: developers create standalone plugin repositories in a uniform format, and users install/upgrade them from the admin side. It is delivered in three steps:
 
-| Phase                           | Content                                                                                                   | Status    |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------- | --------- |
-| M1 Template and scaffolding     | `php artisan plugin:make` generates the skeleton + standalone template repository + this document         | Delivered |
-| M2 Plugin marketplace           | GitHub index + fixed commit/SHA-256 review-locked download + `plugin:market:install` + manual zip loading | Delivered |
-| M3 Marketplace page and signing | One-click install/upgrade on the admin marketplace page, package signature verification                   | Planned   |
+| Phase                           | Content                                                                                                                    | Status    |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | --------- |
+| M1 Template and scaffolding     | `php artisan plugin:make` generates the skeleton + standalone template repository + this document                          | Delivered |
+| M2 Plugin marketplace           | GitHub index + fixed commit/SHA-256 review-locked download + `plugin:market:install` + manual zip loading                  | Delivered |
+| M3 Marketplace page and signing | Admin marketplace page and source signing: `SLH-DSA-SHA2-128f` index verification delivered; UI & package signing evolving | Evolving  |
 
 Whatever the step, the **runtime contract stays unchanged**: a plugin is still a set of files under `backend/plugins/{domain-dir}/{slug}/`, `config.php` declares the local manifest, and the entry class provides `execute()`. Only the "how the code gets onto the server" layer changes. A remote marketplace package must provide a data-only `plugin.json` and must not include `config.php`; built-in plugins continue to use their local `config.php`.
 
@@ -34,14 +34,14 @@ php artisan plugin:make sms my_sms --name="我的短信" --provider --task
 
 Arguments:
 
-| Argument/Option | Description                                                                                    |
-| --------------- | ---------------------------------------------------------------------------------------------- |
-| `domain`        | Plugin domain: `payment` / `verification` / `captcha` / `mail` / `sms` / `upstream` / `addons` |
-| `slug`          | Plugin identifier, snake_case (for example `my_sms`), identical to the directory name          |
-| `--name`        | Display name; defaults to a readable form of the slug                                          |
-| `--provider`    | Generates `src/Providers/{Studly}ServiceProvider.php` and declares it in the manifest          |
-| `--task`        | Generates the heartbeat scheduled task and declares it in the manifest                         |
-| `--force`       | Overwrites the directory when it already exists                                                |
+| Argument/Option | Description                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------ |
+| `domain`        | 8 plugin domains: `payment` / `verification` / `captcha` / `mail` / `sms` / `upstream` / `addons` / `social` |
+| `slug`          | Plugin identifier, snake_case (for example `my_sms`), identical to the directory name                        |
+| `--name`        | Display name; defaults to a readable form of the slug                                                        |
+| `--provider`    | Generates `src/Providers/{Studly}ServiceProvider.php` and declares it in the manifest                        |
+| `--task`        | Generates the heartbeat scheduled task and declares it in the manifest                                       |
+| `--force`       | Overwrites the directory when it already exists                                                              |
 
 Generated result:
 
@@ -82,7 +82,7 @@ Conventions:
 - **Do not commit** `vendor/` or runtime artifacts; when shipping bundled dependencies (such as an SDK) with the package, provide `composer.json` or a lock file.
 - **Version numbers** follow semantic versioning `MAJOR.MINOR.PATCH`, and the manifest `info.version` stays consistent with the Git tag.
 - **License**: plugins are licensed independently. Built-in plugins distributed with the main repository follow the main repository license; standalone repositories may choose their own license, but an implementation derived from main-repository code must still fulfil the main repository's license obligations (see Section 7).
-- **Go PSR-4 once classes pile up**: core's `PluginFileLoader` `require`s files in directory order, so with dozens of classes and interfaces `extends`/`implements`-ed in many places, a child loaded before its parent fails outright. Put the classes in `src/` and add a `logic/autoload.php` that registers `spl_autoload_register` for your namespace only (full example in the [development guide](index.md) Section 2; `ai_assistant` is a working reference).
+- **Go PSR-4 once classes pile up**: core's `PluginFileLoader` loads interface/trait/enum files first, and then the remaining files; for dozens of classes with inheritance across files, put the classes in `src/` and add a `logic/autoload.php` that registers `spl_autoload_register` for your namespace only (full example in the [development guide](index.md) Section 2; `backend/plugins/addons/auto_refund/logic/autoload.php` is a working reference).
 - **Periodic capability only through the manifest**: `info.extra.scheduled_tasks` / `schedule_hooks`, never a Laravel `Schedule` inside the plugin. Equally, **do not expect the main repository's `routes/console.php` to schedule your plugin command** — that `Schedule` entry outlives plugin removal and leaves one "command does not exist" failure per day.
 
 ## 4. Plugin Package Format
@@ -179,7 +179,7 @@ An entry may point at a **subdirectory of a repository** instead of a standalone
 ```json
 {
   "repo": "25Cloud/TuraIDC",
-  "path": "backend/plugins/addons/ai_assistant",
+  "path": "backend/plugins/addons/auto_refund",
   "sha": "67cd977fe6a714fe3f78f9a9f58785675ea0492c",
   "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "ref": "main",
@@ -195,7 +195,7 @@ Rules:
 - **`ref` without `path` is rejected outright** ("ref must be used together with path"), and rejected before any request is sent. Otherwise the whole-repository snapshot is downloaded and placement falls back to "shallowest plugin.json", which may install a _different_ plugin from the same repository — far worse than failing to install.
 - **`sha` may be combined with `path`**, and that is the strongest form: it selects the exact subdirectory _and_ keeps the anti-tampering guarantees (audit pinning plus the top-level directory name check). `ref: main` alone follows a moving branch and is not recommended for an already-listed entry.
 - **Download size differs by one to two orders of magnitude**: a monorepo entry downloads the whole repository snapshot (tens of MB), a standalone repository is usually a few hundred KB. The timeout is `max(PLUGIN_MARKET_TIMEOUT, PLUGIN_MARKET_MONOREPO_TIMEOUT)`, the latter defaulting to 120 seconds.
-- **A plugin shipped inside the main repository should still provide a standalone release repository**: point the entry at that repository's fixed `sha` — smaller download, stronger pinning, and no dependency on the main repository's branch state. The release mirror must contain only the data-only `plugin.json`, without executable `config.php`; the main repository's `backend/plugins/addons/ai_assistant` remains the single source of truth and keeps its local `config.php`. The monorepo form is there for "I don't want to run a second repository".
+- **A plugin shipped inside the main repository should still provide a standalone release repository**: point the entry at that repository's fixed `sha` — smaller download, stronger pinning, and no dependency on the main repository's branch state. The release mirror must contain only the data-only `plugin.json`, without executable `config.php`; the main repository's `backend/plugins/addons/auto_refund` remains the single source of truth and keeps its local `config.php`. The monorepo form is there for "I don't want to run a second repository".
 
 Regression: `tests/Feature/PluginMarketMonorepoEntryTest.php` locks down "path/ref survive normalisation, `{ref}` priority, exact placement by path instead of picking another plugin, and out-of-tree paths being rejected".
 
@@ -231,7 +231,7 @@ php vendor/bin/pint --test plugins/sms/demo_check
 php vendor/bin/phpunit tests/Feature/PluginMakeCommandTest.php
 
 # 插件自己的用例
-php vendor/bin/phpunit plugins/addons/ai_assistant/tests
+php vendor/bin/phpunit plugins/addons/auto_refund/tests
 
 # 插件市场
 php artisan plugin:market:list --force

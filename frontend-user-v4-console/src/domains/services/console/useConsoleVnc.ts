@@ -1,6 +1,6 @@
 import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { ref } from 'vue';
+import { onBeforeUnmount, ref } from 'vue';
 
 import clientApi from '@/api/client';
 import { t } from '@/locales';
@@ -14,11 +14,51 @@ export interface UseConsoleVncOptions {
   activeTab: { value: string };
 }
 
+const VNC_CREDENTIAL_TTL_MS = 10 * 60 * 1000;
+
 export function useConsoleVnc(options: UseConsoleVncOptions) {
   const { serviceId, actionLoading, activeTab } = options;
 
   const vncUrl = ref('');
   const externalVncUrl = ref('');
+  const storedCredentialKeys = new Set<string>();
+
+  function sweepExpiredVncCredentials(targetWindow: Window | null = window) {
+    const storage = targetWindow?.sessionStorage;
+    if (!storage) return;
+    const now = Date.now();
+    try {
+      for (let index = storage.length - 1; index >= 0; index -= 1) {
+        const key = storage.key(index);
+        if (!key || !key.startsWith(VNC_CREDENTIAL_STORAGE_PREFIX)) continue;
+        try {
+          const parsed = JSON.parse(storage.getItem(key) || '{}') as { saved_at?: number };
+          const savedAt = Number(parsed?.saved_at || 0);
+          if (!Number.isFinite(savedAt) || now - savedAt >= VNC_CREDENTIAL_TTL_MS) {
+            storage.removeItem(key);
+          }
+        } catch {
+          storage.removeItem(key);
+        }
+      }
+    } catch {
+      // sessionStorage 不可用时静默忽略
+    }
+  }
+
+  function cleanupStoredVncCredentials() {
+    try {
+      for (const key of storedCredentialKeys) {
+        window.sessionStorage?.removeItem?.(key);
+      }
+    } catch {
+      // sessionStorage 不可用时静默忽略
+    } finally {
+      storedCredentialKeys.clear();
+    }
+  }
+
+  onBeforeUnmount(cleanupStoredVncCredentials);
 
   function decorateVncUrl(rawUrl: unknown): string {
     const safeUrl = sanitizeHttpUrl(rawUrl, { allowRelative: true });
@@ -61,11 +101,16 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
     const credentials = normalizeVncCredentials(payload);
     if (!token || !credentials) return;
 
+    sweepExpiredVncCredentials(targetWindow);
+    const storageKey = `${VNC_CREDENTIAL_STORAGE_PREFIX}${token}`;
     try {
       targetWindow?.sessionStorage?.setItem?.(
-        `${VNC_CREDENTIAL_STORAGE_PREFIX}${token}`,
+        storageKey,
         JSON.stringify({ ...credentials, service_id: serviceId.value, saved_at: Date.now() }),
       );
+      if (targetWindow === window) {
+        storedCredentialKeys.add(storageKey);
+      }
     } catch {
       // sessionStorage can be unavailable in restricted or cross-origin windows.
     }

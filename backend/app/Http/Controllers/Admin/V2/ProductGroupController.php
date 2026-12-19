@@ -137,6 +137,7 @@ class ProductGroupController extends Controller
             1 => (array) ($payload['first_product_group_ids'] ?? []),
             2 => (array) ($payload['second_product_group_ids'] ?? []),
             3 => (array) ($payload['third_product_group_ids'] ?? []),
+            default => [],
         };
 
         return $this->success(

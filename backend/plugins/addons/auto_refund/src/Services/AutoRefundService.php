@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Addons\AutoRefund\Services;
 
+use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Invoice;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Product;
+use App\Models\Refund;
 use App\Models\Service;
 use App\Models\ServiceUpstreamBinding;
 use App\Models\Ticket;
@@ -34,6 +37,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Throwable;
 use TuraIDC\Plugins\Addons\AutoRefund\Data\AutoRefundApiResult;
@@ -150,7 +154,7 @@ final class AutoRefundService
             'rule_table_ready' => $this->productRuleTableReady(),
             'console_notice' => (string) $snapshot['console_notice'],
             'policy' => $snapshot['policy'],
-            'ticket' => $snapshot['ticket'],
+            'ticket_ready' => (bool) ($snapshot['ticket_ready'] ?? false),
             'request_timeout' => (int) $snapshot['request_timeout'],
             'status_options' => AutoRefundApplication::statusOptions(),
             'refund_type_options' => AutoRefundProductRule::typeOptions(),
@@ -499,7 +503,9 @@ final class AutoRefundService
             $application = null;
             $payload = Cache::lock("lock:auto_refund:app:{$applicationId}", 30)
                 ->block(5, function () use ($admin, $applicationId, $settleAmount, $remark, $context, &$application): array {
-                    $prepared = DB::transaction(function () use ($applicationId, $settleAmount, $remark): array {
+                    $idempotencyKey = $this->settleIdempotencyKey($applicationId, $settleAmount);
+
+                    $prepared = DB::transaction(function () use ($applicationId, $settleAmount, $remark, $idempotencyKey): array {
                         $application = $this->lockedApplication($applicationId);
 
                         $this->assertSettleable($application);
@@ -514,12 +520,28 @@ final class AutoRefundService
                             throw new BusinessException('申请关联的服务不存在，无法确定退款方式', 42200);
                         }
 
+                        $refundMethod = $this->resolveSettleRefundMethod($service, $settleAmount);
+                        $settleRemark = $this->buildSettleRemark($application, $remark);
+
+                        // 一阶段原子抢占：在调用外部/财务退款前推进到 STATUS_SETTLING，锁死并发结算入口。
+                        $application->forceFill([
+                            'status' => AutoRefundApplication::STATUS_SETTLING,
+                            'response_meta' => $this->mergeMeta($application, [
+                                'settle_claim' => [
+                                    'idempotency_key' => $idempotencyKey,
+                                    'operator_id' => 0,
+                                    'amount' => number_format($settleAmount, 2, '.', ''),
+                                    'claimed_at' => now()->format('Y-m-d H:i:s'),
+                                ],
+                            ]),
+                        ])->save();
+
                         return [
                             'application' => $application,
                             'user' => $user,
                             'service' => $service,
-                            'refund_method' => $this->resolveSettleRefundMethod($service, $settleAmount),
-                            'settle_remark' => $this->buildSettleRemark($application, $remark),
+                            'refund_method' => $refundMethod,
+                            'settle_remark' => $settleRemark,
                         ];
                     });
 
@@ -527,57 +549,106 @@ final class AutoRefundService
                     $application = $prepared['application'];
                     /** @var User $user */
                     $user = $prepared['user'];
+                    /** @var Service $service */
+                    $service = $prepared['service'];
                     /** @var array{method: string, original_supported: bool} $refundMethod */
                     $refundMethod = $prepared['refund_method'];
                     $settleRemark = (string) $prepared['settle_remark'];
+                    $invoiceId = (int) (($application->invoice_id ?? 0) ?: ($service->invoice_id ?? 0));
+                    $refundCountBefore = $this->completedRefundCountForInvoice($invoiceId);
+                    $preSettlePaymentSnapshot = $this->capturePreSettlePaymentSnapshot($invoiceId);
 
-                    // 既有链路：UserService::refundService → PaymentService::refundOrder
-                    // 原路退款要求在独立事务边界发起，因此放在外层分布式锁内、DB::transaction 之外执行；
-                    // 余额退款仍由 PaymentService::refundOrder 自行开启事务并锁账单。
-                    $result = $this->userService->refundService($user, (int) $application->service_id, [
-                        'refund_method' => $refundMethod['method'],
-                        'amount' => $settleAmount,
-                        'remark' => $settleRemark,
-                    ], $context + [
-                        'operator_id' => (int) $admin->id,
-                        'operator_name' => $this->adminName($admin),
-                        'trace_id' => (string) $application->application_no,
-                    ]);
+                    $refundSucceeded = false;
 
-                    return DB::transaction(function () use ($admin, $applicationId, $settleAmount, $settleRemark, $refundMethod, $result, &$application): array {
-                        $application = $this->lockedApplication($applicationId);
-                        $application->forceFill([
-                            'status' => AutoRefundApplication::STATUS_SETTLED,
-                            'settled_amount' => number_format($settleAmount, 2, '.', ''),
-                            'settled_at' => now(),
-                            'active_service_id' => null,
-                            'operator_id' => (int) $admin->id,
-                            'settle_remark' => $this->truncate($settleRemark),
-                            'response_meta' => $this->mergeMeta($application, [
-                                'settle' => [
-                                    'operator_id' => (int) $admin->id,
-                                    'amount' => number_format($settleAmount, 2, '.', ''),
-                                    'already_refunded' => (bool) ($result['already_refunded'] ?? false),
-                                    'refund_method' => $refundMethod['method'],
-                                    'original_supported' => $refundMethod['original_supported'],
-                                    'settled_at' => now()->format('Y-m-d H:i:s'),
-                                ],
-                            ]),
-                        ])->save();
-
-                        $this->logger->record('settle', 'settled', [
-                            'application_id' => (int) $application->id,
-                            'application_no' => (string) $application->application_no,
-                            'service_id' => (int) $application->service_id,
-                            'amount' => number_format($settleAmount, 2, '.', ''),
-                            'operator_id' => (int) $admin->id,
+                    try {
+                        // 既有链路：UserService::refundService → PaymentService::refundOrder
+                        // 原路退款要求在独立事务边界发起，因此放在外层分布式锁内、DB::transaction 之外执行；
+                        // 余额退款仍由 PaymentService::refundOrder 自行开启事务并锁账单。
+                        $result = $this->userService->refundService($user, (int) $application->service_id, [
                             'refund_method' => $refundMethod['method'],
+                            'amount' => $settleAmount,
+                            'remark' => $settleRemark,
+                        ], $context + [
+                            'operator_id' => (int) $admin->id,
+                            'operator_name' => $this->adminName($admin),
+                            'trace_id' => $idempotencyKey,
+                            'idempotency_key' => $idempotencyKey,
                         ]);
+                        $refundSucceeded = true;
 
-                        return array_merge($this->presentApplication($application->fresh() ?? $application, true), [
-                            'refund' => $result['refund'] ?? [],
-                        ]);
-                    });
+                        return DB::transaction(function () use ($admin, $applicationId, $settleAmount, $settleRemark, $refundMethod, $result, $idempotencyKey, &$application): array {
+                            $application = $this->lockedApplication($applicationId);
+                            $application->forceFill([
+                                'status' => AutoRefundApplication::STATUS_SETTLED,
+                                'settled_amount' => number_format($settleAmount, 2, '.', ''),
+                                'settled_at' => now(),
+                                'active_service_id' => null,
+                                'operator_id' => (int) $admin->id,
+                                'settle_remark' => $this->truncate($settleRemark),
+                                'response_meta' => $this->mergeMeta($application, [
+                                    'settle' => [
+                                        'idempotency_key' => $idempotencyKey,
+                                        'operator_id' => (int) $admin->id,
+                                        'amount' => number_format($settleAmount, 2, '.', ''),
+                                        'already_refunded' => (bool) ($result['already_refunded'] ?? false),
+                                        'refund_method' => $refundMethod['method'],
+                                        'original_supported' => $refundMethod['original_supported'],
+                                        'settled_at' => now()->format('Y-m-d H:i:s'),
+                                    ],
+                                ]),
+                            ])->save();
+
+                            $this->logger->record('settle', 'settled', [
+                                'application_id' => (int) $application->id,
+                                'application_no' => (string) $application->application_no,
+                                'service_id' => (int) $application->service_id,
+                                'amount' => number_format($settleAmount, 2, '.', ''),
+                                'operator_id' => (int) $admin->id,
+                                'refund_method' => $refundMethod['method'],
+                            ]);
+
+                            return array_merge($this->presentApplication($application->fresh() ?? $application, true), [
+                                'refund' => $result['refund'] ?? [],
+                            ]);
+                        });
+                    } catch (Throwable $exception) {
+                        $refundStateMoved = $refundSucceeded
+                            || $this->hasRefundProgressedForInvoice($invoiceId, $refundCountBefore, $idempotencyKey, $preSettlePaymentSnapshot);
+
+                        if (! $refundStateMoved && $exception instanceof BusinessException) {
+                            // 资金尚未发生任何扣减或网关在途状态，安全退回 pending_review（如超额校验拦截）。
+                            DB::transaction(function () use ($applicationId, $exception): void {
+                                $locked = $this->lockedApplication($applicationId);
+                                if ((string) $locked->status === AutoRefundApplication::STATUS_SETTLING) {
+                                    $locked->forceFill([
+                                        'status' => AutoRefundApplication::STATUS_PENDING_REVIEW,
+                                        'response_meta' => $this->mergeMeta($locked, [
+                                            'last_settle_error' => mb_substr($exception->getMessage(), 0, 255),
+                                        ]),
+                                    ])->save();
+                                }
+                            });
+                        } else {
+                            // 二阶段写库异常或退款状态不确定时严禁回退 pending_review，保持 STATUS_SETTLING 并记录高危告警！
+                            Log::critical('[auto_refund] 结算阶段异常，申请保留 settling 状态以防二次退费', [
+                                'application_id' => (int) $application->id,
+                                'application_no' => (string) $application->application_no,
+                                'invoice_id' => $invoiceId,
+                                'refund_succeeded' => $refundSucceeded,
+                                'error' => $exception->getMessage(),
+                                'exception' => $exception::class,
+                            ]);
+                            $this->logger->record('settle', 'settle_stuck_settling', [
+                                'application_id' => (int) $application->id,
+                                'application_no' => (string) $application->application_no,
+                                'invoice_id' => $invoiceId,
+                                'refund_succeeded' => $refundSucceeded,
+                                'error' => $exception->getMessage(),
+                            ]);
+                        }
+
+                        throw $exception;
+                    }
                 });
         } catch (LockTimeoutException) {
             throw new BusinessException('退款申请处理中，请稍后重试', 42200);
@@ -1332,6 +1403,12 @@ final class AutoRefundService
 
         return Cache::lock("lock:auto_refund:app:{$application->id}", 30)
             ->block(5, function () use ($application, $remarkPrefix, $amount, &$upstreamTerminated): AutoRefundApplication {
+                $idempotencyKey = $this->settleIdempotencyKey((int) $application->id, $amount);
+                $invoiceId = (int) ($application->invoice_id ?? 0);
+                $refundCountBefore = $this->completedRefundCountForInvoice($invoiceId);
+                $preSettlePaymentSnapshot = $this->capturePreSettlePaymentSnapshot($invoiceId);
+                $refundSucceeded = false;
+
                 try {
                     $user = $application->user ?? User::query()->find((int) $application->user_id);
                     if (! $user instanceof User) {
@@ -1345,14 +1422,21 @@ final class AutoRefundService
                         throw new BusinessException('申请关联的服务不存在，无法确定退款方式');
                     }
 
-                    // 在执行任何不可逆的销毁/取消操作前，先确认申请未结算且退款方式可行，
+                    $invoiceId = (int) (($application->invoice_id ?? 0) ?: ($service->invoice_id ?? 0));
+                    $refundCountBefore = $this->completedRefundCountForInvoice($invoiceId);
+                    $preSettlePaymentSnapshot = $this->capturePreSettlePaymentSnapshot($invoiceId);
+
+                    // 在执行任何不可逆的销毁/取消操作前，先确认申请未进入终态/结算中且退款方式可行，
                     // 避免「配置强制原路但网关不支持」时先销毁了用户实例再退款失败。
-                    $alreadySettled = DB::transaction(function () use ($application): bool {
+                    $alreadyHandled = DB::transaction(function () use ($application): bool {
                         $lockedApp = $this->lockedApplication((int) $application->id);
 
-                        return (string) $lockedApp->status === AutoRefundApplication::STATUS_SETTLED;
+                        return in_array((string) $lockedApp->status, [
+                            AutoRefundApplication::STATUS_SETTLED,
+                            AutoRefundApplication::STATUS_SETTLING,
+                        ], true);
                     });
-                    if ($alreadySettled) {
+                    if ($alreadyHandled) {
                         return $application->fresh() ?? $application;
                     }
 
@@ -1365,10 +1449,14 @@ final class AutoRefundService
                         $upstreamTerminated = true;
                     }
 
-                    // 先在独立事务内持久化本地服务取消态，避免后续网关退款异常时服务仍显示可用
-                    $alreadySettled = DB::transaction(function () use ($application): bool {
+                    // 先在独立事务内持久化本地服务取消态并原子抢占 STATUS_SETTLING，
+                    // 避免并发管理端结算/用户撤单与后续阶段异常触发二次退费。
+                    $alreadyHandled = DB::transaction(function () use ($application, $idempotencyKey, $amount): bool {
                         $lockedApp = $this->lockedApplication((int) $application->id);
-                        if ((string) $lockedApp->status === AutoRefundApplication::STATUS_SETTLED) {
+                        if (in_array((string) $lockedApp->status, [
+                            AutoRefundApplication::STATUS_SETTLED,
+                            AutoRefundApplication::STATUS_SETTLING,
+                        ], true)) {
                             return true;
                         }
 
@@ -1380,10 +1468,21 @@ final class AutoRefundService
                             ])->save();
                         }
 
+                        $lockedApp->forceFill([
+                            'status' => AutoRefundApplication::STATUS_SETTLING,
+                            'response_meta' => $this->mergeMeta($lockedApp, [
+                                'settle_claim' => [
+                                    'idempotency_key' => $idempotencyKey,
+                                    'amount' => number_format($amount, 2, '.', ''),
+                                    'claimed_at' => now()->format('Y-m-d H:i:s'),
+                                ],
+                            ]),
+                        ])->save();
+
                         return false;
                     });
 
-                    if ($alreadySettled) {
+                    if ($alreadyHandled) {
                         return $application->fresh() ?? $application;
                     }
 
@@ -1395,10 +1494,12 @@ final class AutoRefundService
                     ], [
                         'operator_id' => 0,
                         'operator_name' => 'auto_refund',
-                        'trace_id' => (string) $application->application_no,
+                        'trace_id' => $idempotencyKey,
+                        'idempotency_key' => $idempotencyKey,
                     ]);
+                    $refundSucceeded = true;
 
-                    $application = DB::transaction(function () use ($application, $amount, $remarkPrefix, $upstreamTerminated, $refundMethod): AutoRefundApplication {
+                    $application = DB::transaction(function () use ($application, $amount, $remarkPrefix, $upstreamTerminated, $refundMethod, $idempotencyKey): AutoRefundApplication {
                         $lockedApp = $this->lockedApplication((int) $application->id);
                         if ((string) $lockedApp->status === AutoRefundApplication::STATUS_SETTLED) {
                             return $lockedApp;
@@ -1413,6 +1514,7 @@ final class AutoRefundService
                             'settle_remark' => $this->truncate($remarkPrefix.' '.number_format($amount, 2, '.', '')),
                             'response_meta' => $this->mergeMeta($lockedApp, [
                                 'auto_settle' => 'settled',
+                                'settle_idempotency_key' => $idempotencyKey,
                                 'settled_amount' => number_format($amount, 2, '.', ''),
                                 'refund_method' => $refundMethod['method'],
                                 'original_supported' => $refundMethod['original_supported'],
@@ -1431,9 +1533,17 @@ final class AutoRefundService
                         'upstream_terminated' => $upstreamTerminated,
                     ]);
                 } catch (Throwable $exception) {
-                    $application = DB::transaction(function () use ($application, $exception, $upstreamTerminated): AutoRefundApplication {
+                    $refundStateMoved = $refundSucceeded
+                        || $this->hasRefundProgressedForInvoice($invoiceId, $refundCountBefore, $idempotencyKey, $preSettlePaymentSnapshot);
+
+                    $application = DB::transaction(function () use ($application, $exception, $upstreamTerminated, $refundStateMoved): AutoRefundApplication {
                         $lockedApp = $this->lockedApplication((int) $application->id);
                         if ((string) $lockedApp->status === AutoRefundApplication::STATUS_SETTLED) {
+                            return $lockedApp;
+                        }
+
+                        // 若退款已成功（二阶段落库失败）或存在在途/已生成退款记录，严禁回退 pending_review。
+                        if ($refundStateMoved && (string) $lockedApp->status === AutoRefundApplication::STATUS_SETTLING) {
                             return $lockedApp;
                         }
 
@@ -1450,12 +1560,30 @@ final class AutoRefundService
                         return $lockedApp;
                     });
 
-                    $this->logger->record('settle', 'auto_settle_failed', [
-                        'application_id' => (int) $application->id,
-                        'application_no' => (string) $application->application_no,
-                        'upstream_terminated' => $upstreamTerminated,
-                        'error' => $exception->getMessage(),
-                    ]);
+                    if ($refundStateMoved && (string) $application->status === AutoRefundApplication::STATUS_SETTLING) {
+                        Log::critical('[auto_refund] 自动结算二阶段异常，保留 settling 状态以防二次退费', [
+                            'application_id' => (int) $application->id,
+                            'application_no' => (string) $application->application_no,
+                            'invoice_id' => $invoiceId,
+                            'refund_succeeded' => $refundSucceeded,
+                            'error' => $exception->getMessage(),
+                            'exception' => $exception::class,
+                        ]);
+                        $this->logger->record('settle', 'auto_settle_stuck_settling', [
+                            'application_id' => (int) $application->id,
+                            'application_no' => (string) $application->application_no,
+                            'invoice_id' => $invoiceId,
+                            'refund_succeeded' => $refundSucceeded,
+                            'error' => $exception->getMessage(),
+                        ]);
+                    } else {
+                        $this->logger->record('settle', 'auto_settle_failed', [
+                            'application_id' => (int) $application->id,
+                            'application_no' => (string) $application->application_no,
+                            'upstream_terminated' => $upstreamTerminated,
+                            'error' => $exception->getMessage(),
+                        ]);
+                    }
                 }
 
                 return $application;
@@ -1679,9 +1807,124 @@ final class AutoRefundService
             throw new BusinessException('该申请已经结算完成，不要重复结算', 42200);
         }
 
+        if ($application->isSettling()) {
+            throw new BusinessException('退款申请正在结算处理中，请稍后核对结果', 42200);
+        }
+
         if (! $application->isPendingReview()) {
             throw new BusinessException('只有「待上游审核」的申请可以结算', 42200);
         }
+    }
+
+    private function settleIdempotencyKey(int $applicationId, float $amount): string
+    {
+        return sprintf('auto_refund:settle:%d:%s', $applicationId, number_format($amount, 2, '.', ''));
+    }
+
+    private function completedRefundCountForInvoice(int $invoiceId): int
+    {
+        if ($invoiceId <= 0) {
+            return 0;
+        }
+
+        return Refund::query()
+            ->where('invoice_id', $invoiceId)
+            ->where('status', Refund::STATUS_COMPLETED)
+            ->count();
+    }
+
+    /**
+     * @return array<int, array{status: int, original_refund: mixed}>
+     */
+    private function capturePreSettlePaymentSnapshot(int $invoiceId): array
+    {
+        if ($invoiceId <= 0) {
+            return [];
+        }
+
+        $snapshot = [];
+        $payments = Payment::query()
+            ->with('callbacks')
+            ->where('invoice_id', $invoiceId)
+            ->get();
+
+        foreach ($payments as $payment) {
+            $snapshot[(int) $payment->id] = [
+                'status' => (int) $payment->status,
+                'original_refund' => data_get((array) ($payment->callback_raw ?? []), 'original_refund'),
+            ];
+        }
+
+        return $snapshot;
+    }
+
+    /**
+     * @param  array<int, array{status: int, original_refund: mixed}>  $preSettlePaymentSnapshot
+     */
+    private function hasRefundProgressedForInvoice(
+        int $invoiceId,
+        int $refundCountBefore,
+        string $idempotencyKey,
+        array $preSettlePaymentSnapshot = []
+    ): bool {
+        if ($invoiceId <= 0) {
+            return false;
+        }
+
+        if (Refund::query()
+            ->where('invoice_id', $invoiceId)
+            ->where('trace_id', $idempotencyKey)
+            ->exists()) {
+            return true;
+        }
+
+        if ($this->completedRefundCountForInvoice($invoiceId) > $refundCountBefore) {
+            return true;
+        }
+
+        $payments = Payment::query()
+            ->with('callbacks')
+            ->where('invoice_id', $invoiceId)
+            ->get();
+
+        foreach ($payments as $payment) {
+            $raw = (array) ($payment->callback_raw ?? []);
+
+            if ((string) data_get($raw, 'refund.trace_id', '') === $idempotencyKey
+                || (string) data_get($raw, 'original_refund.requested_by.trace_id', '') === $idempotencyKey) {
+                return true;
+            }
+
+            $before = $preSettlePaymentSnapshot[(int) $payment->id] ?? null;
+
+            if ((int) $payment->status === PaymentStatus::REFUNDED
+                && ($before === null || (int) $before['status'] !== PaymentStatus::REFUNDED)) {
+                return true;
+            }
+
+            $originalRefund = data_get($raw, 'original_refund');
+            $originalRefundState = (string) data_get($raw, 'original_refund.state', '');
+            if (in_array($originalRefundState, ['processing', 'unknown', 'completed'], true)) {
+                $beforeOriginal = is_array($before['original_refund'] ?? null) ? $before['original_refund'] : [];
+                $beforeOriginalState = (string) ($beforeOriginal['state'] ?? '');
+                $samePreExistingClaim = $before !== null
+                    && is_array($originalRefund)
+                    && (string) ($originalRefund['claim_id'] ?? '') === (string) ($beforeOriginal['claim_id'] ?? '')
+                    && (
+                        $originalRefundState === $beforeOriginalState
+                        || (
+                            in_array($beforeOriginalState, ['processing', 'unknown'], true)
+                            && in_array($originalRefundState, ['processing', 'unknown'], true)
+                        )
+                    );
+
+                if (! $samePreExistingClaim) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -2,7 +2,7 @@
 title: TuraIDC Documentation Center
 titleTemplate: false
 source: README.md
-sourceHash: a625480036b05906c7514070318cda006aab337f3b18ef8d312a3de537975b08
+sourceHash: 6fb168314be9377fe27f54c4aab6e3cd58a0ee0b6855bb60473d7e1672d561c5
 translatedAt: 2026-10-26
 ---
 
@@ -21,7 +21,7 @@ Documentation is layered by reader identity: `guide/` is for site operators who 
 | Task                                              | Entry point                                                                                                                                                                                          |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Deployment, configuration, and daily operations   | [User documentation](guide/index.md)                                                                                                                                                                 |
-| System boundaries, directories, and runtime model | [System architecture](develop/architecture.md)                                                                                                                                                       |
+| System boundaries, directories, and runtime model | [System architecture](develop/architecture.md), [Product tier terminology](https://github.com/25Cloud/TuraIDC/blob/main/CONTEXT.md)                                                                  |
 | Backend, frontend, database, visual constraints   | [Backend guidelines](develop/backend.md), [Frontend guidelines](develop/frontend.md), [Database snapshot](/develop/database), [Visual guidelines](develop/design.md)                                 |
 | Migrating from ZJMF Finance                       | [Migrating from ZJMF Finance](guide/migrate/zjmf-finance.md)                                                                                                                                         |
 | API contracts and the API catalog                 | [API documentation](develop/api/index.md)                                                                                                                                                            |

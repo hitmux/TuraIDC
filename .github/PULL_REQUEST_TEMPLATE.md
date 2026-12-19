@@ -14,8 +14,8 @@ Closes #<!-- 关联的 Issue 编号 -->
 
 ## 检查清单
 
-- [ ] 已阅读 [CONTRIBUTING.md](../CONTRIBUTING.md)
-- [ ] 已运行相关 lint 与静态检查（`composer format:check` / `npm run lint:frontends` 等）
+- [ ] 已阅读 [CONTRIBUTING.md](./CONTRIBUTING.md)
+- [ ] 已运行相关 lint 与静态检查（`composer format:check` / `pnpm run lint:frontends` 等）
 - [ ] 数据库变更通过新增 migration 实现，未改动 `database/schema/mysql-schema.sql` 基线
 - [ ] 未提交任何敏感信息（密钥、`.env`、真实域名等）
 

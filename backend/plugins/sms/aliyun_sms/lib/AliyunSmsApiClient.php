@@ -272,8 +272,7 @@ class AliyunSmsApiClient
 
         $logContext = ['action' => $action, 'endpoint' => $endpoint];
         if ($phone !== '') {
-            // 按项目规范记录完整手机号：日志不做脱敏，否则发送异常时无法定位到具体号码
-            $logContext['phone'] = $phone;
+            $logContext['phone'] = $this->maskPhone($phone);
         }
         Log::info('[短信] 请求阿里云短信服务', $logContext);
 
@@ -287,6 +286,7 @@ class AliyunSmsApiClient
                 // 不设置 verify：项目硬规则要求插件不提供 SSL 与 CA 配置，统一依赖系统 CA
                 ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
                 ->timeout($this->requestTimeout())
+                ->connectTimeout(10)
                 // body 必须为空：签名计算用的是空 body 的 sha256
                 ->send('POST', $url);
         } catch (\Throwable $exception) {
@@ -520,5 +520,15 @@ class AliyunSmsApiClient
         }
 
         return '短信接口请求失败，请检查服务器外网访问';
+    }
+
+    private function maskPhone(string $phone): string
+    {
+        $normalized = trim($phone);
+        if (mb_strlen($normalized) <= 7) {
+            return $normalized === '' ? '' : '****';
+        }
+
+        return mb_substr($normalized, 0, 3).'****'.mb_substr($normalized, -4);
     }
 }

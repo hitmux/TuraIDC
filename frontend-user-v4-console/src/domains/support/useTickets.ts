@@ -55,7 +55,8 @@ function normalizeList(data: unknown): TicketRecord[] {
 export function formatTicketTime(value: unknown) {
   const raw = String(value || '').trim();
   if (!raw) return '--';
-  const date = new Date(raw);
+  const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
+  const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return raw.slice(0, 16).replace('T', ' ');
   const pad = (num: number) => String(num).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -274,6 +275,7 @@ export function useTicketList() {
   }
 
   async function submitTicket() {
+    if (creating.value) return false;
     if (!createForm.subject.trim()) {
       MessagePlugin.warning(t('ticket.create.titleRequired'));
       return false;
@@ -380,7 +382,10 @@ export function useTicketDetail() {
     const ownerId = currentUserId();
     if (ownerId && Number(reply.user_id) !== ownerId) return false;
     if (!reply.created_at) return false;
-    return Date.now() - new Date(reply.created_at).getTime() <= 120000;
+    const rawCreatedAt = String(reply.created_at).trim();
+    const createdTime = new Date(rawCreatedAt.includes('T') ? rawCreatedAt : rawCreatedAt.replace(' ', 'T')).getTime();
+    if (Number.isNaN(createdTime)) return false;
+    return Date.now() - createdTime <= 120000;
   }
 
   async function loadDetail() {
@@ -443,6 +448,7 @@ export function useTicketDetail() {
   }
 
   async function submitReply() {
+    if (replying.value) return false;
     if (replyUploading.value) {
       MessagePlugin.warning(t('ticket.reply.uploading'));
       return false;
@@ -472,6 +478,7 @@ export function useTicketDetail() {
   }
 
   async function recallReply(reply: TicketReplyRecord) {
+    if (recalling.value) return false;
     if (!ticketId.value || !reply?.id) return false;
     recalling.value = true;
     try {

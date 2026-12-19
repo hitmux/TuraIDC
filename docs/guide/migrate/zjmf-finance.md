@@ -350,4 +350,4 @@ for t, exp in expected.items():
 - [裸机源码部署](../deploy/bare-metal.md)
 - [宝塔部署](../deploy/bt-panel.md)
 - [部署与调度指南](../deploy/scheduling.md)
-- [ZJMF 统一迁移方案](../../internal/execution-plans/completed/zjmf-unified-migration.md)
+- [ZJMF 统一迁移方案](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/execution-plans/completed/zjmf-unified-migration.md)

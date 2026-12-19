@@ -180,3 +180,118 @@ test('易支付充值关闭后清理旧二维码并停止轮询', async ({ page 
   await page.clock.fastForward(6000);
   expect(payment.pollCount()).toBe(2);
 });
+
+test('刷新充值二维码时在途轮询不锁死提交按钮，且旧轮询回包不覆盖新订单', async ({ page }) => {
+  await mockClientBrowserSession(page);
+
+  let orderCount = 0;
+  let releaseStalePoll: (() => void) | null = null;
+  let stalePollStarted = false;
+
+  await page.route(
+    (url) => url.pathname.startsWith('/api/v2/') && !url.pathname.endsWith('/auth/browser-session'),
+    async (route) => {
+      const url = new URL(route.request().url());
+      const respond = (data: unknown) =>
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+      if (url.pathname.endsWith('/recharge') && route.request().method() === 'POST') {
+        orderCount += 1;
+        return respond({
+          gateway: 'epay',
+          payment_no: `PAY-RACE-${orderCount}`,
+          poll_token: `poll-token-${orderCount}`,
+          qr_code: `https://epay.example.test/qr-${orderCount}`,
+          amount: '20.00',
+        });
+      }
+
+      if (url.pathname.endsWith('/recharge/PAY-RACE-1/status')) {
+        stalePollStarted = true;
+        await new Promise<void>((resolve) => {
+          releaseStalePoll = resolve;
+        });
+        return respond({ paid: true, trade_no: 'STALE-PAID', balance: '999.00' });
+      }
+
+      if (url.pathname.endsWith('/recharge/PAY-RACE-2/status')) {
+        return respond({ paid: false, trade_status: 'WAITING_CALLBACK' });
+      }
+
+      if (url.pathname.endsWith('/auth/info')) {
+        return respond({ id: 1, name: '测试用户', cash_balance: '0.00' });
+      }
+      if (url.pathname.endsWith('/recharge/gateways')) return respond({ list: [GATEWAY] });
+      if (url.pathname.endsWith('/services')) return respond({ list: [], total: 0 });
+      if (url.pathname.endsWith('/notifications/feed')) return respond({ list: [], unread_count: 0 });
+      return respond({});
+    },
+  );
+
+  await page.goto('/client/recharge');
+  await page.getByRole('button', { name: '生成易支付二维码' }).click();
+  await page.getByRole('button', { name: '确认支付' }).click();
+  await expect(page.locator('.qrcode-svg')).toBeVisible();
+  await expect(page.getByText('PAY-RACE-1')).toBeVisible();
+  await expect.poll(() => stalePollStarted).toBe(true);
+
+  // 在 PAY-RACE-1 轮询仍在途时刷新二维码生成新单，提交按钮不得因轮询推进 seq 而被锁死在「正在生成二维码」
+  await page.getByRole('button', { name: '刷新支付二维码' }).click();
+  await page.getByRole('button', { name: '确认支付' }).click();
+  await expect(page.getByText('PAY-RACE-2')).toBeVisible();
+  const refreshButton = page.getByRole('button', { name: '刷新支付二维码' });
+  await expect(refreshButton).toBeVisible();
+  await expect(refreshButton).toBeEnabled();
+
+  // 释放旧单迟到的「已支付」轮询回包：不得将新单误标为已支付
+  releaseStalePoll?.();
+  await page.waitForTimeout(200);
+  await expect(page.locator('.qrcode-success')).toHaveCount(0);
+  await expect(page.getByText('PAY-RACE-2')).toBeVisible();
+});
+
+test('充值下单在途时连续触发不会发出重复下单请求', async ({ page }) => {
+  await mockClientBrowserSession(page);
+
+  let postCount = 0;
+  let releaseCreate: (() => void) | null = null;
+
+  await page.route(
+    (url) => url.pathname.startsWith('/api/v2/') && !url.pathname.endsWith('/auth/browser-session'),
+    async (route) => {
+      const url = new URL(route.request().url());
+      const respond = (data: unknown) =>
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+      if (url.pathname.endsWith('/recharge') && route.request().method() === 'POST') {
+        postCount += 1;
+        await new Promise<void>((resolve) => {
+          releaseCreate = resolve;
+        });
+        return respond(PAYMENT);
+      }
+
+      if (url.pathname.endsWith(`/recharge/${PAYMENT.payment_no}/status`)) {
+        return respond({ paid: false, trade_status: 'WAITING_CALLBACK' });
+      }
+      if (url.pathname.endsWith('/auth/info')) return respond({ id: 1, name: '测试用户', cash_balance: '0.00' });
+      if (url.pathname.endsWith('/recharge/gateways')) return respond({ list: [GATEWAY] });
+      if (url.pathname.endsWith('/services')) return respond({ list: [], total: 0 });
+      if (url.pathname.endsWith('/notifications/feed')) return respond({ list: [], unread_count: 0 });
+      return respond({});
+    },
+  );
+
+  await page.goto('/client/recharge');
+  await page.getByRole('button', { name: '生成易支付二维码' }).click();
+  await page.getByRole('button', { name: '确认支付' }).click();
+
+  await expect.poll(() => postCount).toBe(1);
+  const submittingBtn = page.getByRole('button', { name: /正在生成二维码/ });
+  await expect(submittingBtn).toBeDisabled();
+  expect(postCount).toBe(1);
+
+  releaseCreate?.();
+  await expect(page.locator('.qrcode-svg')).toBeVisible();
+  await expect(page.getByRole('button', { name: '刷新支付二维码' })).toBeEnabled();
+});

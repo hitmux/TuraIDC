@@ -63,7 +63,7 @@ Route::post('/auth/browser-session', [BrowserSessionController::class, 'migrate'
 Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::get('/auth/info', [AuthController::class, 'info']);
     Route::put('/auth/profile', [AuthController::class, 'updateProfile']);
-    Route::put('/auth/password', [AuthController::class, 'updatePassword']);
+    Route::put('/auth/password', [AuthController::class, 'updatePassword'])->middleware('throttle:5,1,admin-auth-password-update');
     Route::post('/auth/logout', [AuthController::class, 'logout']);
 
     Route::middleware(['permission:'.AdminPermissions::DASHBOARD_VIEW])->group(function (): void {
@@ -218,7 +218,7 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     });
 
     Route::middleware(['permission:'.AdminPermissions::USER_LOGIN_AS])->group(function (): void {
-        Route::post('/users/{user}/login-as', [UserController::class, 'loginAs']);
+        Route::post('/users/{user}/login-as', [UserController::class, 'loginAs'])->middleware('throttle:10,1,admin-user-login-as');
     });
 
     Route::middleware(['permission:'.AdminPermissions::USER_RECHARGE])->group(function (): void {

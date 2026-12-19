@@ -7,6 +7,7 @@ namespace TuraIDC\Plugins\Captcha\Geetest\Lib;
 use App\Services\Integrations\Plugins\PluginConfigRepository;
 use App\Services\Integrations\Plugins\PluginDomain;
 use App\Support\CacheKey;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -59,7 +60,10 @@ class GeetestCaptchaService
 
         // 第一步：官方脚本可达性
         try {
-            $scriptResponse = Http::timeout(10)->get(self::SCRIPT_UPSTREAM_URL);
+            $scriptResponse = Http::timeout(10)
+                ->connectTimeout(10)
+                ->withOptions(OutboundEndpointPolicy::httpOptions(self::SCRIPT_UPSTREAM_URL, httpsOnly: true))
+                ->get(self::SCRIPT_UPSTREAM_URL);
             if (! $scriptResponse->successful()) {
                 return $this->unhealthy(
                     '拉取极验前端脚本失败，状态码：'.$scriptResponse->status(),
@@ -75,9 +79,12 @@ class GeetestCaptchaService
 
         // 第二步：校验接口可达性与 captcha_id 有效性
         try {
+            $validateEndpoint = self::API_SERVER.'/validate';
             $validateResponse = Http::asForm()
                 ->timeout(10)
-                ->post(self::API_SERVER.'/validate', [
+                ->connectTimeout(10)
+                ->withOptions(OutboundEndpointPolicy::httpOptions($validateEndpoint, httpsOnly: true))
+                ->post($validateEndpoint, [
                     'lot_number' => 'turaidc-health-check',
                     'captcha_output' => 'turaidc-health-check',
                     'pass_token' => 'turaidc-health-check',
@@ -212,6 +219,8 @@ class GeetestCaptchaService
         try {
             $response = Http::asForm()
                 ->timeout(10)
+                ->connectTimeout(10)
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true))
                 ->post($endpoint, [
                     'lot_number' => $lotNumber,
                     'captcha_output' => $captchaOutput,
@@ -286,6 +295,8 @@ class GeetestCaptchaService
 
         try {
             $response = Http::timeout(10)
+                ->connectTimeout(10)
+                ->withOptions(OutboundEndpointPolicy::httpOptions(self::SCRIPT_UPSTREAM_URL, httpsOnly: true))
                 ->get(self::SCRIPT_UPSTREAM_URL);
 
             if (! $response->successful()) {

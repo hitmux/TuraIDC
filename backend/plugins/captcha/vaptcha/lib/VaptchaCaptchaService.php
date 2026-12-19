@@ -105,9 +105,11 @@ class VaptchaCaptchaService
         $endpoint = $this->verifyEndpoint($config);
 
         try {
+            $timeout = $this->requestTimeout($config);
             $response = Http::asJson()
-                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
-                ->timeout($this->requestTimeout($config))
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true))
+                ->timeout($timeout)
+                ->connectTimeout(min($timeout, 10))
                 ->post($endpoint, $requestPayload);
 
             if (! $response->successful()) {
@@ -214,7 +216,7 @@ class VaptchaCaptchaService
     {
         $endpoint = trim((string) ($config['verify_endpoint'] ?? ''));
 
-        return $this->isHttpUrl($endpoint) ? $endpoint : self::DEFAULT_VERIFY_ENDPOINT;
+        return $endpoint !== '' ? $endpoint : self::DEFAULT_VERIFY_ENDPOINT;
     }
 
     /**
@@ -224,7 +226,7 @@ class VaptchaCaptchaService
     {
         $sdkUrl = trim((string) ($config['sdk_url'] ?? ''));
 
-        return $this->isHttpUrl($sdkUrl) ? $sdkUrl : self::DEFAULT_SDK_URL;
+        return $this->isHttpsUrl($sdkUrl) ? $sdkUrl : self::DEFAULT_SDK_URL;
     }
 
     /**
@@ -247,15 +249,15 @@ class VaptchaCaptchaService
         return max(1, min(30, $seconds));
     }
 
-    private function isHttpUrl(string $url): bool
+    private function isHttpsUrl(string $url): bool
     {
         if ($url === '') {
             return false;
         }
 
-        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
 
-        return in_array($scheme, ['http', 'https'], true);
+        return $scheme === 'https';
     }
 
     /**

@@ -62,4 +62,24 @@ class SiteCatalogCacheInvalidatorTest extends TestCase
 
         $this->assertNotSame($beforeKey, $invalidator->versionedKey(CacheKey::siteCatalog()));
     }
+
+    public function test_flush_and_current_version_degrade_gracefully_when_tags_or_cache_fail(): void
+    {
+        Cache::shouldReceive('tags')
+            ->once()
+            ->with(['site-products'])
+            ->andThrow(new \BadMethodCallException('This cache store does not support tagging.'));
+        Cache::shouldReceive('forget')->times(3)->andReturn(true);
+        Cache::shouldReceive('add')->once()->andReturn(true);
+        Cache::shouldReceive('increment')->once()->andReturn(2);
+        Cache::shouldReceive('get')
+            ->once()
+            ->with(CacheKey::siteCatalogSplitVersion(), 1)
+            ->andThrow(new \RuntimeException('Redis down'));
+
+        $invalidator = app(SiteCatalogCacheInvalidator::class);
+        $invalidator->flush();
+
+        $this->assertSame(1, $invalidator->currentVersion());
+    }
 }

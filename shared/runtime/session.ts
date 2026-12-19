@@ -112,7 +112,13 @@ function cookieDomainCandidates(primary?: string): (string | undefined)[] {
 
 function deleteLegacyCookie(name: string, cookieDomain?: string) {
   if (typeof document === "undefined") return;
-  document.cookie = `${encodeURIComponent(name)}=; path=/; max-age=0; SameSite=Lax${cookieDomain ? `; domain=${cookieDomain}` : ""}`;
+  const domainPart = cookieDomain ? `; domain=${cookieDomain}` : "";
+  const base = `${encodeURIComponent(name)}=; path=/; max-age=0; SameSite=Lax${domainPart}`;
+  document.cookie = base;
+  // HTTPS 环境下旧凭据可能带 Secure 标记写入，删除时补充带 Secure 的变体
+  if (typeof window !== "undefined" && window.location?.protocol === "https:") {
+    document.cookie = `${base}; Secure`;
+  }
 }
 
 export function createSessionDriver(
@@ -265,8 +271,12 @@ export function createSessionDriver(
             Authorization: `Bearer ${legacy}`,
           },
         });
-        const result = await migrated.json();
-        if (!migrated.ok || result.code !== 0) {
+        const result = await migrated.json().catch((): null => null);
+        if (!migrated.ok || result?.code !== 0) {
+          const authRejected =
+            migrated.status === 401 ||
+            migrated.status === 403 ||
+            result?.code === 40100;
           // 另一标签页可能已旋转旧凭据；只重读 Cookie 状态，绝不重复提交业务动作。
           const restored = await doFetch(endpoint, {
             method: "GET",
@@ -274,15 +284,25 @@ export function createSessionDriver(
             cache: "no-store",
             headers: { Accept: "application/json", "X-Browser-Session": "v1" },
           });
-          const restoredBody = await restored.json();
+          const restoredBody = await restored.json().catch((): null => null);
           if (
-            !restored.ok ||
-            restoredBody.code !== 0 ||
-            restoredBody.data?.authenticated !== true
+            restored.ok &&
+            restoredBody?.code === 0 &&
+            restoredBody.data?.authenticated === true
           ) {
+            state = restoredBody.data as BrowserSessionState;
+          } else if (
+            authRejected &&
+            restored.ok &&
+            restoredBody?.code === 0 &&
+            restoredBody.data?.authenticated === false
+          ) {
+            // 服务端已明确拒绝旧 Bearer 且当前无有效会话：清理旧凭据后按未登录放行，避免刷新死循环。
+            clearLegacy();
+            state = restoredBody.data as BrowserSessionState;
+          } else {
             throw new Error("无法迁移登录会话");
           }
-          state = restoredBody.data as BrowserSessionState;
         } else {
           state = result.data as BrowserSessionState;
         }

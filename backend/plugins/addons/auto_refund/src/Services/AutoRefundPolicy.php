@@ -10,6 +10,7 @@ use App\Constants\ServiceStatus;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\Refund;
 use App\Models\Service;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -326,7 +327,8 @@ final class AutoRefundPolicy
     }
 
     /**
-     * 首购实付金额：`paid_amount` 为 0 时退回 `amount`（都是账单口径，不含优惠券快照推算）。
+     * 首购实付金额：`paid_amount` 为 0 时退回 `amount`（都是账单口径，不含优惠券快照推算），
+     * 并扣减同一账单上已完成的退款金额，防止按比例退款基数虚高或叠加超退。
      */
     private function baseAmount(?Invoice $invoice): float
     {
@@ -335,11 +337,20 @@ final class AutoRefundPolicy
         }
 
         $paid = (float) ($invoice->paid_amount ?? 0);
-        if ($paid > 0) {
-            return round($paid, 2);
+        $gross = $paid > 0
+            ? round($paid, 2)
+            : round((float) ($invoice->amount ?? 0), 2);
+
+        if ($gross <= 0) {
+            return 0.0;
         }
 
-        return round((float) ($invoice->amount ?? 0), 2);
+        $completedRefundAmount = round((float) Refund::query()
+            ->where('invoice_id', (int) $invoice->id)
+            ->where('status', Refund::STATUS_COMPLETED)
+            ->sum('amount'), 2);
+
+        return max(0.0, round($gross - $completedRefundAmount, 2));
     }
 
     /**

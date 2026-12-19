@@ -32,9 +32,11 @@ use App\Services\Security\EmailPolicyService;
 use App\Services\System\NotificationService;
 use App\Services\System\SmsService;
 use App\Support\AccountIdentifier;
+use App\Support\ApiResponseBuilder;
 use App\Support\OptionalFeature;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
@@ -148,13 +150,13 @@ class AuthController extends Controller
         $user = $this->authService->findClientByAccount($accountType, $account);
 
         $verified = $accountType === 'phone'
-            ? $this->codeService->verifyPhoneCode('guest', $account, $code)
-            : $this->codeService->verifyEmailCode('guest', $account, $code);
+            ? $this->codeService->verifyPhoneCode('guest', $account, $code, 'login')
+            : $this->codeService->verifyEmailCode('guest', $account, $code, 'login');
 
         if (! $verified && $user) {
             $verified = $accountType === 'phone'
-                ? $this->codeService->verifyPhoneCode((int) $user->id, $account, $code)
-                : $this->codeService->verifyEmailCode((int) $user->id, $account, $code);
+                ? $this->codeService->verifyPhoneCode((int) $user->id, $account, $code, 'login')
+                : $this->codeService->verifyEmailCode((int) $user->id, $account, $code, 'login');
         }
 
         if (! $verified || ! $user) {
@@ -213,8 +215,8 @@ class AuthController extends Controller
         }
 
         $verified = $accountType === 'phone'
-            ? $this->codeService->verifyPhoneCode('guest', $account, (string) $data['code'])
-            : $this->codeService->verifyEmailCode('guest', $account, (string) $data['code']);
+            ? $this->codeService->verifyPhoneCode('guest', $account, (string) $data['code'], 'register')
+            : $this->codeService->verifyEmailCode('guest', $account, (string) $data['code'], 'register');
 
         if (! $verified) {
             return $this->error(42200, $accountType === 'phone' ? '短信验证码错误或已过期' : '邮箱验证码错误或已过期');
@@ -423,6 +425,10 @@ class AuthController extends Controller
 
     public function updateAlipayAccount(UpdateAlipayAccountRequest $request)
     {
+        if ($response = $this->rejectAdminLoginAsMutation($request)) {
+            return $response;
+        }
+
         $data = $request->validated();
 
         $user = $request->user();
@@ -431,7 +437,7 @@ class AuthController extends Controller
 
         // 密码二次确认失败会累积登录风险计数；先按锁定状态拒绝，防止该接口成为
         // 无速率限制的密码爆破预言机（拿到 token 即可高频尝试、凭响应差异还原密码）。
-        if ($this->loginRiskControlService->isLoginLocked($account, $requestIp)) {
+        if ($this->loginRiskControlService->isLoginLocked($account, $requestIp, captchaActive: false)) {
             return $this->error(42900, '登录尝试次数过多，请稍后再试');
         }
 
@@ -448,7 +454,7 @@ class AuthController extends Controller
         $this->loginRiskControlService->clearSuccessfulLogin($account, $requestIp);
 
         $phone = trim((string) $data['account']);
-        $verified = $this->codeService->verifyPhoneCode($user->id, $phone, (string) $data['code']);
+        $verified = $this->codeService->verifyPhoneCode($user->id, $phone, (string) $data['code'], 'alipay_account');
 
         if (! $verified) {
             return $this->error(42200, '短信验证码错误或已过期');
@@ -506,6 +512,10 @@ class AuthController extends Controller
 
     public function updatePhone(UpdatePhoneRequest $request)
     {
+        if ($response = $this->rejectAdminLoginAsMutation($request)) {
+            return $response;
+        }
+
         $data = $request->validated();
 
         $user = $request->user();
@@ -513,11 +523,12 @@ class AuthController extends Controller
         $oldPhone = trim((string) ($user->phone ?? ''));
 
         // 已有绑定手机时，必须验证旧手机验证码，防止登录态被直接换绑
-        if ($oldPhone !== '' && ! $this->codeService->verifyPhoneCode($user->id, $oldPhone, (string) $data['old_code'])) {
+        if ($oldPhone !== '' && ! $this->codeService->verifyPhoneCode($user->id, $oldPhone, (string) $data['old_code'], 'verify_bound_phone')) {
             return $this->error(42200, '原手机验证码错误或已过期');
         }
 
-        $verified = $this->codeService->verifyPhoneCode($user->id, $phone, (string) $data['code']);
+        $newPhonePurpose = $oldPhone !== '' ? 'change_phone' : 'bind_phone';
+        $verified = $this->codeService->verifyPhoneCode($user->id, $phone, (string) $data['code'], $newPhonePurpose);
         if (! $verified) {
             return $this->error(42200, '短信验证码错误或已过期');
         }
@@ -542,13 +553,14 @@ class AuthController extends Controller
         }
 
         $phone = (string) $data['phone'];
+        $purpose = VerificationCodeService::normalizePurpose((string) ($data['purpose'] ?? ''));
 
-        if (($data['purpose'] ?? null) === 'login') {
-            return $this->sendAnonymousLoginCode($request, 'sms', $phone);
+        if ($purpose === 'login' || $purpose === 'reset_password') {
+            return $this->sendAnonymousLoginCode($request, 'sms', $phone, $purpose);
         }
 
         // 旧手机验证场景：目标必须是当前账号已绑定的手机，防止向任意号码发送旧码
-        if (in_array((string) ($data['purpose'] ?? ''), ['verify_bound_phone', 'verify_phone'], true)) {
+        if ($purpose === 'verify_bound_phone') {
             $currentUser = $this->resolveAuthenticatedClient($request);
             $currentPhone = $currentUser instanceof User ? trim((string) ($currentUser->phone ?? '')) : '';
             if ($currentPhone === '' || $currentPhone !== $phone) {
@@ -581,13 +593,17 @@ class AuthController extends Controller
         }
 
         $this->messageRateLimitService->hit('sms', $phone, $ip);
-        $this->codeService->storePhoneCode($userId, $phone, $code);
+        $this->codeService->storePhoneCode($userId, $phone, $code, purpose: $purpose);
 
         return $this->success(null, '短信验证码已发送');
     }
 
     public function updateEmail(UpdateEmailRequest $request)
     {
+        if ($response = $this->rejectAdminLoginAsMutation($request)) {
+            return $response;
+        }
+
         $data = $request->validated();
 
         $user = $request->user();
@@ -597,11 +613,11 @@ class AuthController extends Controller
         $this->emailPolicyService->assertNewEmailAllowed($email, (string) $request->ip(), (int) $user->id);
 
         // 已有绑定邮箱时，必须验证旧邮箱验证码，防止登录态被直接换绑
-        if ($oldEmail !== '' && ! $this->codeService->verifyEmailCode($user->id, $oldEmail, (string) $data['old_code'])) {
+        if ($oldEmail !== '' && ! $this->codeService->verifyEmailCode($user->id, $oldEmail, (string) $data['old_code'], 'verify_bound_email')) {
             return $this->error(42200, '原邮箱验证码错误或已过期');
         }
 
-        $verified = $this->codeService->verifyEmailCode($user->id, $email, (string) $data['code']);
+        $verified = $this->codeService->verifyEmailCode($user->id, $email, (string) $data['code'], 'change_email');
         if (! $verified) {
             return $this->error(42200, '邮箱验证码错误或已过期');
         }
@@ -626,14 +642,21 @@ class AuthController extends Controller
         }
 
         $email = (string) $data['email'];
-        $purpose = (string) ($data['purpose'] ?? '');
+        $purpose = VerificationCodeService::normalizePurpose((string) ($data['purpose'] ?? ''));
 
         if ($purpose === 'login') {
-            return $this->sendAnonymousLoginCode($request, 'email', $email);
+            return $this->sendAnonymousLoginCode($request, 'email', $email, 'login');
+        }
+
+        // 找回密码场景：仅校验邮箱黑名单，不校验注册域名白名单/已注册去重，并走匿名统一响应防止 Gmail 状态枚举。
+        if ($purpose === 'reset_password') {
+            $this->emailPolicyService->assertNotBanned($email, (string) $request->ip());
+
+            return $this->sendAnonymousLoginCode($request, 'email', $email, 'reset_password');
         }
 
         // 旧邮箱验证场景：只校验黑名单，不以新注册白名单拦截存量老邮箱
-        if (in_array($purpose, ['verify_bound_email', 'change_email'], true)) {
+        if ($purpose === 'verify_bound_email') {
             $this->emailPolicyService->assertNotBanned($email, (string) $request->ip());
             $currentUser = $this->resolveAuthenticatedClient($request);
             $currentEmail = $currentUser instanceof User ? trim((string) ($currentUser->email ?? '')) : '';
@@ -666,12 +689,12 @@ class AuthController extends Controller
         }
 
         $this->messageRateLimitService->hit('email', $email, $ip);
-        $this->codeService->storeEmailCode($userId, $email, $code);
+        $this->codeService->storeEmailCode($userId, $email, $code, purpose: $purpose);
 
         return $this->success(null, '邮箱验证码已发送');
     }
 
-    private function sendAnonymousLoginCode(Request $request, string $channel, string $target)
+    private function sendAnonymousLoginCode(Request $request, string $channel, string $target, string $purpose = 'login')
     {
         $ip = $request->ip();
         if ($response = $this->ensureMessageRateLimitPassed($channel, $target, $ip)) {
@@ -679,7 +702,12 @@ class AuthController extends Controller
         }
         // 未注册和禁用账号也计入同一限流，避免通过响应或配额探测账号。
         $this->messageRateLimitService->hit($channel, $target, $ip);
-        SendLoginVerificationCodeJob::dispatch($channel, $target, $this->resolveCodeOwnerId($request))->afterResponse();
+        SendLoginVerificationCodeJob::dispatch(
+            $channel,
+            $target,
+            $this->resolveCodeOwnerId($request),
+            $purpose
+        )->afterResponse();
 
         return $this->success(null, '如账号可用，验证码将发送至对应联系方式');
     }
@@ -722,15 +750,15 @@ class AuthController extends Controller
 
         // 先校验验证码再解析用户，未注册与验证码错误统一文案并保持时序一致
         $verified = $accountType === 'phone'
-            ? $this->codeService->verifyPhoneCode('guest', $account, (string) $data['code'])
-            : $this->codeService->verifyEmailCode('guest', $account, (string) $data['code']);
+            ? $this->codeService->verifyPhoneCode('guest', $account, (string) $data['code'], 'reset_password')
+            : $this->codeService->verifyEmailCode('guest', $account, (string) $data['code'], 'reset_password');
 
         $user = $this->authService->findClientByAccount($accountType, $account);
 
         if (! $verified && $user) {
             $verified = $accountType === 'phone'
-                ? $this->codeService->verifyPhoneCode((int) $user->id, $account, (string) $data['code'])
-                : $this->codeService->verifyEmailCode((int) $user->id, $account, (string) $data['code']);
+                ? $this->codeService->verifyPhoneCode((int) $user->id, $account, (string) $data['code'], 'reset_password')
+                : $this->codeService->verifyEmailCode((int) $user->id, $account, (string) $data['code'], 'reset_password');
         }
 
         if (! $verified || ! $user) {
@@ -761,6 +789,10 @@ class AuthController extends Controller
 
     public function updatePassword(UpdatePasswordRequest $request)
     {
+        if ($response = $this->rejectAdminLoginAsMutation($request)) {
+            return $response;
+        }
+
         $data = $request->validated();
 
         $this->authService->updateClientPassword(
@@ -771,6 +803,26 @@ class AuthController extends Controller
         );
 
         return $this->success(null, '密码修改成功');
+    }
+
+    private function rejectAdminLoginAsMutation(Request $request)
+    {
+        $token = $request->user()?->currentAccessToken();
+        if (! $token instanceof PersonalAccessToken) {
+            return null;
+        }
+
+        $tokenName = (string) ($token->name ?? '');
+        $isImpersonationToken = $tokenName === 'admin-login-as'
+            || str_starts_with($tokenName, 'admin-login-as:')
+            || ($token->can('client:impersonated') && ! $token->can('*'));
+        $isPersistedScopedToken = $token->exists && ! $token->can('account:security');
+
+        if ($isImpersonationToken || $isPersistedScopedToken) {
+            return ApiResponseBuilder::error(40300, '代登录会话禁止执行敏感账户变更', null, 403);
+        }
+
+        return null;
     }
 
     private function clientOperationContext(Request $request): array

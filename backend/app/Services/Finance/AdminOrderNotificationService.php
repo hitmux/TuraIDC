@@ -87,7 +87,7 @@ class AdminOrderNotificationService
                     'user_name' => $order->user?->display_name ?: '客户',
                     'user_email' => (string) ($order->user?->email ?? '未绑定'),
                     'order_no' => (string) $order->order_no,
-                    'invoice_no' => (string) ($order->invoice?->invoice_no ?? ''),
+                    'invoice_no' => '',
                     'product_name' => $this->resolveOrderProductDisplayText($order),
                     'billing_cycle_label' => $this->resolveBillingCycleLabel((string) $order->billing_cycle),
                     'order_amount' => number_format((float) ($order->amount ?? 0), 2, '.', ''),
@@ -111,19 +111,20 @@ class AdminOrderNotificationService
         ]);
 
         $payment = $this->resolveLatestSuccessfulPayment($order);
+        $invoice = $order->invoice;
 
         $this->sendToAdmins(
             $order,
             NotificationService::TEMPLATE_ADMIN_ORDER_PAID,
             'order_paid',
-            function (AdminUser $admin) use ($order, $payment): array {
+            function (AdminUser $admin) use ($order, $invoice, $payment): array {
                 return [
                     'site_name' => $this->siteName(),
                     'recipient_name' => $admin->display_name,
                     'user_name' => $order->user?->display_name ?: '客户',
                     'user_email' => (string) ($order->user?->email ?? '未绑定'),
                     'order_no' => (string) $order->order_no,
-                    'invoice_no' => (string) ($order->invoice?->invoice_no ?? ''),
+                    'invoice_no' => $invoice instanceof Invoice ? (string) $invoice->invoice_no : '',
                     'product_name' => $this->resolveOrderProductDisplayText($order),
                     'billing_cycle_label' => $this->resolveBillingCycleLabel((string) $order->billing_cycle),
                     'paid_amount' => number_format((float) ($order->paid_amount ?? $order->amount ?? 0), 2, '.', ''),

@@ -75,6 +75,7 @@ class ReconcilePendingServicesCommand extends Command
 
         $orphans = [];
         $needsUpstreamVerdict = [];
+        $unboundPendingOrders = [];
 
         foreach ($services as $service) {
             $orderStatus = (int) ($orderStatuses[$service->order_id] ?? -1);
@@ -90,17 +91,22 @@ class ReconcilePendingServicesCommand extends Command
             }
 
             if (in_array($orderStatus, [OrderStatus::PAID, OrderStatus::PROCESSING], true)) {
-                $needsUpstreamVerdict[] = $service;
+                if ($bound) {
+                    $needsUpstreamVerdict[] = $service;
+                } else {
+                    $unboundPendingOrders[] = $service;
+                }
             }
         }
 
         $this->line(sprintf(
-            'PENDING 总数 %d：已终结订单（取消/退款）孤儿 %d 条；需回查上游 %d 条（付费 %d / 开通中 %d）',
+            'PENDING 总数 %d：已终结订单（取消/退款）孤儿 %d 条；带绑定需回查上游 %d 条（付费 %d / 开通中 %d）；无绑定待排查 %d 条',
             $services->count(),
             count($orphans),
             count($needsUpstreamVerdict),
             count(array_filter($needsUpstreamVerdict, fn (Service $s) => (int) $orderStatuses[$s->order_id] === OrderStatus::PAID)),
             count(array_filter($needsUpstreamVerdict, fn (Service $s) => (int) $orderStatuses[$s->order_id] === OrderStatus::PROCESSING)),
+            count($unboundPendingOrders),
         ));
 
         if ($orphans !== []) {
@@ -111,8 +117,15 @@ class ReconcilePendingServicesCommand extends Command
         }
 
         if ($needsUpstreamVerdict !== []) {
-            $this->line('-- 需回查上游清单 --');
+            $this->line('-- 带上游绑定需回查上游清单 --');
             foreach ($needsUpstreamVerdict as $service) {
+                $this->line('  svc='.$service->id.' order='.$service->order_id.'/'.$orderStatuses[$service->order_id]);
+            }
+        }
+
+        if ($unboundPendingOrders !== []) {
+            $this->line('-- 无上游绑定付费/开通中清单（需人工或 retry-failed 排查） --');
+            foreach ($unboundPendingOrders as $service) {
                 $this->line('  svc='.$service->id.' order='.$service->order_id.'/'.$orderStatuses[$service->order_id]);
             }
         }
@@ -127,14 +140,18 @@ class ReconcilePendingServicesCommand extends Command
 
         if ($orphans !== []) {
             $orphanIds = array_map(fn (Service $s) => (int) $s->id, $orphans);
-            Service::query()->whereIn('id', $orphanIds)->update([
-                'status' => ServiceStatus::CANCELLED,
-                'updated_at' => now(),
-            ]);
+            $updatedOrphans = Service::query()
+                ->whereIn('id', $orphanIds)
+                ->where('status', ServiceStatus::PENDING)
+                ->update([
+                    'status' => ServiceStatus::CANCELLED,
+                    'updated_at' => now(),
+                ]);
             Log::info('[服务对账] 已取消订单的孤儿 PENDING 服务批量置为 CANCELLED', [
                 'service_ids' => $orphanIds,
+                'updated' => $updatedOrphans,
             ]);
-            $this->info('孤儿服务已置 CANCELLED：'.count($orphanIds));
+            $this->info('孤儿服务已置 CANCELLED：'.$updatedOrphans);
         }
 
         $manualCount = count($needsUpstreamVerdict);

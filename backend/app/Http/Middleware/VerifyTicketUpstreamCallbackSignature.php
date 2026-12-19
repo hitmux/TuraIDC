@@ -11,6 +11,7 @@ use App\Services\ZjmfUpstream\ZjmfSyncSignature;
 use App\Support\ApiResponseBuilder;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -29,7 +30,7 @@ final class VerifyTicketUpstreamCallbackSignature
         $isTicketReply = $request->is('api/ticket_reply/sync');
         $isHostSync = $request->is('api/host/sync');
         if (! $isTicketReply && ! $isHostSync) {
-            return $next($request);
+            return ApiResponseBuilder::error(40300, '未知回调路径', null, 403);
         }
 
         $payload = $request->all();
@@ -169,7 +170,7 @@ final class VerifyTicketUpstreamCallbackSignature
 
         $payload = $request->all();
         unset($payload['signature']);
-        ksort($payload);
+        $this->ksortRecursive($payload);
         $expected = hash_hmac('sha256', (string) json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $secret);
         if (! hash_equals($expected, $signature)) {
             $this->delivery->recordInboundCallbackFailure(
@@ -186,7 +187,63 @@ final class VerifyTicketUpstreamCallbackSignature
             return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
         }
 
+        // 携带 timestamp / nonce 时强制成对校验新鲜度（±300s）与原子防重放，防止重放攻击；
+        // 仅携带其中一个字段也拒绝放行，避免降级绕过。
+        $hasTimestamp = array_key_exists('timestamp', $payload) && trim((string) $payload['timestamp']) !== '';
+        $hasNonce = array_key_exists('nonce', $payload) && trim((string) $payload['nonce']) !== '';
+        if ($hasTimestamp || $hasNonce) {
+            if (! $hasTimestamp || ! $hasNonce || ! is_numeric($payload['timestamp'])) {
+                $this->delivery->recordInboundCallbackFailure(
+                    (string) $request->input('tid', ''),
+                    'modern_replay_fields_invalid',
+                    '上游工单新版回调时间戳或随机串参数非法'
+                );
+
+                return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
+            }
+
+            $timestamp = (int) $payload['timestamp'];
+            if (abs(time() - $timestamp) > 300) {
+                $this->delivery->recordInboundCallbackFailure(
+                    (string) $request->input('tid', ''),
+                    'modern_timestamp_expired',
+                    '上游工单新版回调时间戳已过期'
+                );
+
+                return ApiResponseBuilder::error(40100, '上游回调签名无效', null, 401);
+            }
+
+            $nonce = trim((string) $payload['nonce']);
+            $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', $nonce);
+            if (! Cache::add($nonceKey, 1, 600)) {
+                $this->delivery->recordInboundCallbackFailure(
+                    (string) $request->input('tid', ''),
+                    'modern_nonce_replayed',
+                    '上游工单新版回调检测到重放请求'
+                );
+
+                return ApiResponseBuilder::error(40100, '上游回调重放请求已被拒绝', null, 401);
+            }
+        }
+
         return $next($request);
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     */
+    private function ksortRecursive(array &$data): void
+    {
+        if (! array_is_list($data)) {
+            ksort($data);
+        }
+
+        foreach ($data as &$value) {
+            if (is_array($value)) {
+                $this->ksortRecursive($value);
+            }
+        }
+        unset($value);
     }
 
     private function legacyToken(?Service $service): string

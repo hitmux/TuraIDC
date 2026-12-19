@@ -53,13 +53,15 @@ final class ServiceConsoleAssetService
         'instance-data.ec2.internal',
     ];
 
-    /** 允许原样回传的 Content-Type 前缀；不在表内的一律降级为 text/plain */
+    /**
+     * 允许原样回传的 Content-Type 前缀；不在表内的一律降级为 text/plain。
+     * 保留 application/javascript 以兼容上游面板合法 JS 静态资源代理及既有单测契约，
+     * 同时移除冗余历史 JS MIME；所有资源响应均带有 X-Content-Type-Options: nosniff 与严格 CSP。
+     */
     private const ALLOWED_CONTENT_TYPES = [
         'text/css',
-        'text/javascript',
         'text/plain',
         'application/javascript',
-        'application/x-javascript',
         'application/json',
         'image/jpeg',
         'image/png',

@@ -21,6 +21,7 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
   const clientApi = createServiceConsoleApi(userId);
 
   const vncUrl = ref('');
+  const externalVncUrl = ref('');
 
   function decorateVncUrl(rawUrl: unknown): string {
     const safeUrl = sanitizeHttpUrl(rawUrl, { allowRelative: true });
@@ -73,10 +74,22 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
     }
   }
 
-  async function requestVncUrl(targetWindow: Window | null = null): Promise<string> {
+  async function requestVncUrl(targetWindow: Window | null = null): Promise<{ url: string; external: boolean }> {
     const res = await clientApi.serviceVnc(serviceId.value);
     const url = String(res.data?.url || '').trim();
     if (!url) throw new Error(t('services.console.vncUrlMissing'));
+    if (res.data?.launch_mode === 'external') {
+      const safeExternalUrl = sanitizeHttpUrl(url);
+      if (!safeExternalUrl) {
+        throw new Error(t('services.console.vncUrlMissing'));
+      }
+      const parsed = new URL(safeExternalUrl);
+      if (parsed.username || parsed.password) {
+        throw new Error(t('services.console.vncUrlMissing'));
+      }
+      // 外部受签控制台链接直接安全打开，不拼装内部参数，也不在本地暂存 noVNC 凭据
+      return { url: safeExternalUrl, external: true };
+    }
     const decoratedUrl = decorateVncUrl(url);
     if (!decoratedUrl) throw new Error(t('services.console.vncUrlMissing'));
     const credentials = res.data?.vnc_credentials;
@@ -86,7 +99,7 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
     } else {
       storeVncCredentialsForUrl(decoratedUrl, credentials);
     }
-    return decoratedUrl;
+    return { url: decoratedUrl, external: false };
   }
 
   async function handleOpenVnc(mode: 'embed' | 'window' = 'embed') {
@@ -102,12 +115,14 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
 
     actionLoading.value = true;
     try {
-      const url = await requestVncUrl(popup);
+      const { url, external } = await requestVncUrl(popup);
+      externalVncUrl.value = external ? url : '';
+      if (external) vncUrl.value = '';
       activeTab.value = 'vnc';
       if (mode === 'window' && popup) {
         popup.location.replace(url);
         MessagePlugin.success(t('services.console.vncWindowOpened'));
-      } else {
+      } else if (!external) {
         vncUrl.value = url;
         MessagePlugin.success(t('services.console.vncLoaded'));
       }
@@ -121,6 +136,7 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
 
   return {
     vncUrl,
+    externalVncUrl,
     handleOpenVnc,
   };
 }

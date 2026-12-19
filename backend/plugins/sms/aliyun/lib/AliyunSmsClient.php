@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Sms\Aliyun\Lib;
 
+use App\Exceptions\BusinessException;
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -14,8 +16,6 @@ class AliyunSmsClient
     private const VERIFY_ENDPOINT = 'https://dypnsapi.aliyuncs.com/';
 
     private const SMS_ENDPOINT = 'https://dysmsapi.aliyuncs.com/';
-
-    private const DEFAULT_SIGN_NAME = '恒创联众';
 
     private const VERIFY_TEMPLATE_LOGIN_REGISTER = '100001';
 
@@ -91,6 +91,10 @@ class AliyunSmsClient
 
         if ($accessKeyId === '' || $accessKeySecret === '') {
             return ['success' => false, 'message' => '短信接口配置不完整'];
+        }
+
+        if ($signName === '') {
+            return ['success' => false, 'message' => '短信接口配置不完整：请填写短信签名'];
         }
 
         $params = [
@@ -179,13 +183,27 @@ class AliyunSmsClient
         $sign = base64_encode(hash_hmac('sha256', $stringToSign, $accessKeySecret.'&', true));
         $body = 'Signature='.$this->encode($sign).$sortedQuery;
 
+        try {
+            $target = OutboundEndpointPolicy::validate($url, httpsOnly: true);
+        } catch (BusinessException $exception) {
+            $this->lastCurlError = [
+                'errno' => 0,
+                'error' => $exception->getMessage(),
+            ];
+            Log::warning('[短信] 阿里云短信出站地址校验失败', [
+                'url' => $url,
+                'message' => $exception->getMessage(),
+            ]);
+
+            return false;
+        }
+
         $logContext = [
             'url' => $url,
             'action' => $params['Action'] ?? null,
         ];
         if ($phone !== '') {
-            // 按项目规范记录完整手机号：日志不做脱敏，否则发送异常时无法定位到具体号码
-            $logContext['phone'] = $phone;
+            $logContext['phone'] = $this->maskPhone($phone);
         }
 
         Log::info('[短信] 请求阿里云短信接口', $logContext);
@@ -195,27 +213,30 @@ class AliyunSmsClient
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
         curl_setopt($ch, CURLOPT_HTTPHEADER, ['x-sdk-client: php/2.0.0']);
+        curl_setopt($ch, CURLOPT_RESOLVE, $target['curl_resolve']);
+        curl_setopt($ch, CURLOPT_PROXY, '');
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         $this->configureCurlSsl($ch);
 
         try {
             $result = curl_exec($ch);
+            if ($result === false) {
+                $this->lastCurlError = [
+                    'errno' => curl_errno($ch),
+                    'error' => curl_error($ch),
+                ];
+                Log::error('[短信] CURL 请求失败', [
+                    'errno' => $this->lastCurlError['errno'],
+                    'error' => $this->lastCurlError['error'],
+                ]);
+
+                return false;
+            }
         } finally {
             curl_close($ch);
-        }
-        if ($result === false) {
-            $this->lastCurlError = [
-                'errno' => curl_errno($ch),
-                'error' => curl_error($ch),
-            ];
-            Log::error('[短信] CURL 请求失败', [
-                'errno' => $this->lastCurlError['errno'],
-                'error' => $this->lastCurlError['error'],
-            ]);
-
-            return false;
         }
 
         return json_decode($result, true) ?: false;
@@ -272,9 +293,17 @@ class AliyunSmsClient
      */
     private function resolveSignName(array $options): string
     {
-        $signName = trim((string) ($options['sign_name'] ?? $this->config['sign_name'] ?? ''));
+        return trim((string) ($options['sign_name'] ?? $this->config['sign_name'] ?? ''));
+    }
 
-        return $signName !== '' ? $signName : self::DEFAULT_SIGN_NAME;
+    private function maskPhone(string $phone): string
+    {
+        $normalized = trim($phone);
+        if (mb_strlen($normalized) <= 7) {
+            return $normalized === '' ? '' : '****';
+        }
+
+        return mb_substr($normalized, 0, 3).'****'.mb_substr($normalized, -4);
     }
 
     /**
@@ -386,6 +415,10 @@ class AliyunSmsClient
 
         if ($errno === 28 || str_contains($error, 'timeout')) {
             return '短信接口请求超时，请稍后重试';
+        }
+
+        if ($errno === 0 && $this->lastCurlError !== null && trim((string) $this->lastCurlError['error']) !== '') {
+            return trim((string) $this->lastCurlError['error']);
         }
 
         return '短信接口请求失败，请稍后重试';

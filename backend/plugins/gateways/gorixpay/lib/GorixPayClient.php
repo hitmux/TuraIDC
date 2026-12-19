@@ -275,13 +275,41 @@ class GorixPayClient
             throw new BusinessException('GorixPay 订单查询失败，请稍后重试');
         }
 
-        $tradeStatus = (int) ($result['status'] ?? 0) === 1 ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY';
+        $pid = $result['pid'] ?? null;
+        if (! is_scalar($pid) || ! $this->matchesMerchantId((string) $pid)) {
+            $this->recordFailure('query', 'V2 查询响应商户号不匹配', $outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 订单查询响应异常，请稍后重试');
+        }
+
+        $timestamp = $result['timestamp'] ?? null;
+        if ((! is_int($timestamp) && (! is_string($timestamp) || ctype_digit($timestamp) === false))
+            || abs(time() - (int) $timestamp) > 300) {
+            $this->recordFailure('query', 'V2 查询响应时间戳无效或已过期', $outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 订单查询响应异常，请稍后重试');
+        }
+
+        foreach (['trade_no', 'out_trade_no'] as $field) {
+            if (isset($result[$field]) && ! is_string($result[$field])) {
+                $this->recordFailure('query', 'V2 查询响应订单号格式无效', $outTradeNo, $payload, $result);
+                throw new BusinessException('GorixPay 订单查询响应异常，请稍后重试');
+            }
+        }
+
+        $paid = (int) ($result['status'] ?? 0) === 1;
+        $tradeStatus = $paid ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY';
+        $money = $result['money'] ?? ($paid ? '' : '0.00');
+        if ((! is_string($money) && ! is_int($money))
+            || preg_match('/\A[0-9]{1,12}(?:\.[0-9]{1,2})?\z/', (string) $money) !== 1) {
+            $this->recordFailure('query', 'V2 查询响应金额格式无效', $outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 订单查询响应异常，请稍后重试');
+        }
 
         return [
             'trade_status' => $tradeStatus,
             'trade_no' => (string) ($result['trade_no'] ?? ''),
-            'out_trade_no' => (string) ($result['out_trade_no'] ?? $outTradeNo),
-            'total_amount' => number_format((float) ($result['money'] ?? 0), 2, '.', ''),
+            // 供应商未返回第三方订单号时保持为空，不能用请求值回退伪造绑定结果
+            'out_trade_no' => (string) ($result['out_trade_no'] ?? ''),
+            'total_amount' => number_format((float) $money, 2, '.', ''),
             'raw' => $result,
         ];
     }
@@ -328,7 +356,7 @@ class GorixPayClient
         }
         $payload = $this->withApiCredentials($payload);
 
-        $result = $this->request('post', $this->endpoint('api.php'), $payload);
+        $result = $this->request('post', $this->endpoint('api.php'), $payload, retry: false);
 
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
             $errorMsg = SecretLogData::text(trim((string) ($result['msg'] ?? '')));
@@ -722,10 +750,10 @@ class GorixPayClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    private function request(string $method, string $url, array $payload): array
+    private function request(string $method, string $url, array $payload, bool $retry = true): array
     {
         try {
-            $client = $this->buildHttpClient()
+            $client = $this->buildHttpClient($retry)
                 ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true));
             $response = $method === 'get'
                 ? $client->get($url, $payload)
@@ -773,12 +801,14 @@ class GorixPayClient
         return in_array((string) $code, $allowed, true);
     }
 
-    private function buildHttpClient(): PendingRequest
+    private function buildHttpClient(bool $retry = true): PendingRequest
     {
-        return Http::asForm()
+        $client = Http::asForm()
             ->withOptions(['verify' => true])
-            ->timeout(15)
-            ->retry(1, 200);
+            ->connectTimeout(10)
+            ->timeout(15);
+
+        return $retry ? $client->retry(1, 200) : $client;
     }
 
     /**

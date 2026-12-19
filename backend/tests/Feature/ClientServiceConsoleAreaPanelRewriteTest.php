@@ -102,6 +102,25 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
     }
 
     #[Test]
+    public function css_backslash_escapes_and_comments_cannot_bypass_style_sanitization(): void
+    {
+        $fragment = '<style>'
+            .'.safe{color:#165dff;'
+            .'background:\\75 rl("https://evil.example/hex.png");'
+            .'background-image:u/**/rl("//evil.example/comment.png");'
+            .'width:\\65 xpression(alert(1));}'
+            .'\\40 import "https://evil.example/escaped.css";'
+            .'</style><div class="safe">ok</div>';
+
+        $out = $this->rewrite($fragment);
+
+        $this->assertStringContainsString('color:#165dff', $out);
+        $this->assertStringNotContainsString('evil.example', $out);
+        $this->assertStringNotContainsString('expression(', strtolower($out));
+        $this->assertStringNotContainsString('@import', strtolower($out));
+    }
+
+    #[Test]
     public function panel_fragment_is_wrapped_with_local_runtime_without_inline_scripts(): void
     {
         $out = $this->rewrite($this->panelFragment());

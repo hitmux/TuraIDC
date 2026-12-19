@@ -32,7 +32,7 @@ return [
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => env('DB_QUEUE', 'default'),
             'retry_after' => max(60, (int) env('DB_QUEUE_RETRY_AFTER', 3900)),
-            'after_commit' => false,
+            'after_commit' => true,
         ],
 
         'redis' => [
@@ -41,7 +41,7 @@ return [
             'queue' => env('REDIS_QUEUE', 'default'),
             'retry_after' => max(60, (int) env('REDIS_QUEUE_RETRY_AFTER', 3900)),
             'block_for' => env('REDIS_QUEUE_BLOCK_FOR'),
-            'after_commit' => false,
+            'after_commit' => true,
         ],
     ],
 

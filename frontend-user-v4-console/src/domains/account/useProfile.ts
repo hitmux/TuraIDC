@@ -150,7 +150,7 @@ export function useProfile() {
         if (resetForm.type === 'phone') {
           await clientAuthApi.sendPhoneCode({ phone: profileForm.phone, purpose: 'reset_password', captcha });
         } else {
-          await clientAuthApi.sendEmailCode({ email: profileForm.email, captcha });
+          await clientAuthApi.sendEmailCode({ email: profileForm.email, purpose: 'reset_password', captcha });
         }
       });
       MessagePlugin.success(t('profile.codeSent'));
@@ -308,7 +308,11 @@ export function useProfile() {
     }
     try {
       await runWithCaptcha(async (captcha: unknown) => {
-        await clientAuthApi.sendEmailCode({ email: emailForm.email, captcha });
+        await clientAuthApi.sendEmailCode({
+          email: emailForm.email,
+          purpose: profileForm.email ? 'change_email' : 'bind_email',
+          captcha,
+        });
       });
       MessagePlugin.success(t('profile.codeSent'));
       emailCountdown.value = 60;

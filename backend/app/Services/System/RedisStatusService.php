@@ -53,6 +53,22 @@ class RedisStatusService
             throw new BusinessException('PHP redis 扩展未安装，无法清理缓存', 50000, 500);
         }
 
+        $cacheConfig = config('database.redis.cache');
+        if (! is_array($cacheConfig)) {
+            throw new BusinessException('未配置独立的 Redis cache 连接，拒绝清理缓存', 50000, 500);
+        }
+
+        $cacheDatabase = $this->connectionDatabaseIndex('cache');
+        $defaultDatabase = $this->connectionDatabaseIndex('default');
+
+        if ($cacheDatabase === $defaultDatabase) {
+            throw new BusinessException(
+                sprintf('Redis cache 与 default 共用数据库索引（DB %d），为避免误清分布式锁与队列，拒绝执行清理', $cacheDatabase),
+                40900,
+                409,
+            );
+        }
+
         $lock = Cache::lock(self::FLUSH_LOCK_KEY, self::FLUSH_LOCK_SECONDS);
 
         if (! $lock->get()) {
@@ -60,10 +76,10 @@ class RedisStatusService
         }
 
         try {
-            $connection = $this->connection('cache') ?? $this->connection('default');
+            $connection = $this->connection('cache');
 
             if ($connection === null) {
-                throw new BusinessException('未找到可用的 Redis 连接', 50000, 500);
+                throw new BusinessException('未找到可用的 Redis cache 连接，无法清理缓存', 50000, 500);
             }
 
             $cleared = (bool) $connection->command('flushdb');
@@ -77,7 +93,7 @@ class RedisStatusService
                 targetId: null,
                 detail: [
                     'status' => $cleared ? 'completed' : 'failed',
-                    'database' => $this->databaseIndex(),
+                    'database' => $cacheDatabase,
                 ],
                 ipAddress: $ipAddress,
             );
@@ -88,7 +104,7 @@ class RedisStatusService
                 'message' => $message,
                 'detail' => [
                     'cleared' => $cleared,
-                    'database' => $this->databaseIndex(),
+                    'database' => $cacheDatabase,
                 ],
             ];
         } catch (BusinessException $exception) {
@@ -96,7 +112,11 @@ class RedisStatusService
         } catch (Throwable $exception) {
             throw new BusinessException('缓存清理失败：'.$exception->getMessage(), 50000, 500);
         } finally {
-            $lock->release();
+            try {
+                $lock->release();
+            } catch (Throwable) {
+                // 锁释放异常不覆盖主流程结果
+            }
         }
     }
 
@@ -294,11 +314,6 @@ class RedisStatusService
         $value = config('database.redis.'.$name.'.database', 0);
 
         return is_numeric($value) ? (int) $value : 0;
-    }
-
-    private function databaseIndex(): int
-    {
-        return $this->connectionDatabaseIndex('cache') ?: $this->connectionDatabaseIndex('default');
     }
 
     private function extensionLoaded(): bool

@@ -205,7 +205,7 @@ class AdminLogService
                 $builder->where('action', 'like', SqlLike::contains($keyword))
                     ->orWhere('module', 'like', SqlLike::contains($keyword))
                     ->orWhere('ip_address', 'like', SqlLike::contains($keyword))
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.request_id')) like ?", ["%{$keyword}%"]);
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.request_id')) like ?", [SqlLike::contains($keyword)]);
             });
         }
 
@@ -480,9 +480,9 @@ class AdminLogService
             $keyword = trim((string) $filters['keyword']);
             $query->where(function ($builder) use ($keyword) {
                 $builder->where('ip_address', 'like', SqlLike::contains($keyword))
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.admin_username')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.admin_nickname')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.role_name')) like ?", ["%{$keyword}%"]);
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.admin_username')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.admin_nickname')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.role_name')) like ?", [SqlLike::contains($keyword)]);
             });
         }
 
@@ -599,7 +599,7 @@ class AdminLogService
         $this->applyPluginLogFilters($query, $tableName, $filters, 'driver_key');
 
         if (! empty($filters['phone'])) {
-            $query->where($recipientColumn, 'like', '%'.trim((string) $filters['phone']).'%');
+            $query->where($recipientColumn, 'like', SqlLike::contains(trim((string) $filters['phone'])));
         }
 
         if (! empty($filters['keyword'])) {
@@ -635,7 +635,7 @@ class AdminLogService
         $this->applyPluginLogFilters($query, $tableName, $filters, 'driver_key');
 
         if (! empty($filters['email'])) {
-            $query->where($recipientColumn, 'like', '%'.trim((string) $filters['email']).'%');
+            $query->where($recipientColumn, 'like', SqlLike::contains(trim((string) $filters['email'])));
         }
 
         if (! empty($filters['keyword'])) {
@@ -670,11 +670,11 @@ class AdminLogService
         $this->applyPluginLogFilters($query, $tableName, $filters, 'driver_key');
 
         if ($channel === 'sms' && ! empty($filters['phone'])) {
-            $query->where($recipientColumn, 'like', '%'.trim((string) $filters['phone']).'%');
+            $query->where($recipientColumn, 'like', SqlLike::contains(trim((string) $filters['phone'])));
         }
 
         if ($channel === 'email' && ! empty($filters['email'])) {
-            $query->where($recipientColumn, 'like', '%'.trim((string) $filters['email']).'%');
+            $query->where($recipientColumn, 'like', SqlLike::contains(trim((string) $filters['email'])));
         }
 
         if (! empty($filters['keyword'])) {
@@ -746,7 +746,7 @@ class AdminLogService
         }
 
         if (! empty($filters['trace_id']) && $this->tableHasColumn($tableName, 'trace_id')) {
-            $query->where('trace_id', 'like', '%'.trim((string) $filters['trace_id']).'%');
+            $query->where('trace_id', 'like', SqlLike::contains(trim((string) $filters['trace_id'])));
         }
     }
 
@@ -928,8 +928,8 @@ class AdminLogService
             $keyword = trim((string) $filters['keyword']);
             $query->where(function ($builder) use ($keyword) {
                 $builder->where('description', 'like', SqlLike::contains($keyword))
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.task_key')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.error_message')) like ?", ["%{$keyword}%"]);
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.task_key')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.error_message')) like ?", [SqlLike::contains($keyword)]);
             });
         }
 
@@ -1013,7 +1013,7 @@ class AdminLogService
         }
 
         if (! empty($filters['trace_id'])) {
-            $query->where('trace_id', 'like', '%'.trim((string) $filters['trace_id']).'%');
+            $query->where('trace_id', 'like', SqlLike::contains(trim((string) $filters['trace_id'])));
         }
 
         if (! empty($filters['status'])) {
@@ -1819,7 +1819,7 @@ class AdminLogService
         }
 
         if (! empty($filters['ip_address'])) {
-            $query->where('ip_address', 'like', '%'.trim((string) $filters['ip_address']).'%');
+            $query->where('ip_address', 'like', SqlLike::contains(trim((string) $filters['ip_address'])));
         }
 
         if (! empty($filters['module'])) {
@@ -1884,10 +1884,10 @@ class AdminLogService
                 $builder->where('action', 'like', SqlLike::contains($keyword))
                     ->orWhere('module', 'like', SqlLike::contains($keyword))
                     ->orWhere('ip_address', 'like', SqlLike::contains($keyword))
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.title')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.message')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.content')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.target')) like ?", ["%{$keyword}%"]);
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.title')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.message')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.content')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.target')) like ?", [SqlLike::contains($keyword)]);
 
                 if (ctype_digit($keyword) && $subjectIdColumn !== null) {
                     $builder->orWhere($subjectIdColumn, (int) $keyword);
@@ -1941,15 +1941,15 @@ class AdminLogService
             $keyword = trim((string) $filters['description_keyword']);
             $query->where(function ($builder) use ($keyword) {
                 $builder->where('action', 'like', SqlLike::contains($keyword))
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.title')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.message')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.content')) like ?", ["%{$keyword}%"])
-                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.target')) like ?", ["%{$keyword}%"]);
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.title')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.message')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.content')) like ?", [SqlLike::contains($keyword)])
+                    ->orWhereRaw("JSON_UNQUOTE(JSON_EXTRACT(context, '$.target')) like ?", [SqlLike::contains($keyword)]);
             });
         }
 
         if (! empty($filters['ip_address'])) {
-            $query->where('ip_address', 'like', '%'.trim((string) $filters['ip_address']).'%');
+            $query->where('ip_address', 'like', SqlLike::contains(trim((string) $filters['ip_address'])));
         }
 
         if (! empty($filters['module'])) {

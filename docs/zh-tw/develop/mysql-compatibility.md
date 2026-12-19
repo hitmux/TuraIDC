@@ -1,6 +1,6 @@
 ---
 source: develop/mysql-compatibility.md
-sourceHash: ca23de043a3bf90dd64da344c2ae8fcadad9de96b6102ca18d2079a614689692
+sourceHash: 5510b51b5de876b0e528b96a3cf8608405ed06b4748a01c8d11a70f4a702d005
 generated: zh-tw
 ---
 
@@ -11,7 +11,7 @@ generated: zh-tw
 
 ## 1. 為什麼必須雙版本相容
 
-- 系統最低支援 MySQL **5.7.8**，推薦 8.0+，5.7 屬相容支援檔（5.7 已 EOL）。存量使用者裡有相當比例仍在 5.7 上執行。
+- 系統最低支援 MySQL **5.7.8**（推薦 **5.7.9+ / 5.7.44** 或 **8.0.x**），5.7 屬相容支援檔（5.7 已 EOL）。存量使用者裡有相當比例仍在 5.7 上執行。
 - 從智簡魔方財務（ZJMF）搬遷過來的老站，其原有環境普遍是 5.7。搬遷工具鏈依賴表結構穩定。
 - 只在 8.0 上驗證的寫法，在 5.7 上往往不是"降級執行"而是**直接拋 SQL 語法錯誤**，且通常只在特定頁面觸發，線上極難排查。
 
@@ -45,8 +45,8 @@ MySQL 5.7 預設 `explicit_defaults_for_timestamp=OFF`（8.0 預設 ON）。此�
 
 ### 2.3 版本下限相關
 
-- `json` 列型別、虛擬生成列上的唯一索引：**5.7.8 起**才支援，這是最低版本 5.7.8 的由來。基線含 58 個 `json` 列，不可退到 5.6。
-- 索引鍵長度：5.7 若未開 `innodb_large_prefix`（預設值隨小版本變化），`utf8mb4` 下單列索引超過 191 字元可能失敗。新增索引列儘量控制在 `varchar(191)` 以內，超長欄位用字首索引或雜湊列。
+- `json` 列型別、虛擬生成列上的唯一索引：**5.7.8 起**才支援；`innodb_default_row_format=DYNAMIC` 與 `innodb_large_prefix=ON` 從 **5.7.9** 起成為預設值。基線含 58 個 `json` 列，不可退到 5.6。
+- 行格式與索引鍵長度：新建與存量業務表統一使用 `ROW_FORMAT=DYNAMIC`（`utf8mb4` 單列索引上限 3072 位元組）；對從舊環境遷入、可能仍處於 `COMPACT` / `REDUNDANT` 行格式或未開 `innodb_large_prefix` 的 5.7 表，單列索引超過 191 字元可能報 `1071 Specified key was too long`。新增索引列儘量控制在 `varchar(191)` 以內，超長欄位用字首索引或雜湊列，並確認錶行格式為 `DYNAMIC`。
 
 ## 3. 資料庫只增不刪（鐵律）
 

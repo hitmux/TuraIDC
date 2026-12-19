@@ -205,7 +205,7 @@ class InvoiceService
             'order.product:id,product_type,service_type_code,product_group_id,remark,config_options,purchase_requires,custom_display_name',
             'product:id,product_type,service_type_code,product_group_id,remark,config_options,purchase_requires,custom_display_name',
             'service:id,name,status,expires_at',
-            'payments',
+            'payments.callbacks',
             'items',
         ]);
 
@@ -265,7 +265,7 @@ class InvoiceService
             'order.product.productGroup.secondProductGroup.firstProductGroup:id,code,name',
             'product:id,product_type,service_type_code,product_group_id,remark,config_options,purchase_requires',
             'service:id,name,status,expires_at',
-            'payments',
+            'payments.callbacks',
             'items',
         ])->findOrFail($id);
 
@@ -417,7 +417,7 @@ class InvoiceService
             'product.productGroup.secondProductGroup:id,first_product_group_id,name',
             'product.productGroup.secondProductGroup.firstProductGroup:id,code,name',
             'service:id,name,status,expires_at',
-            'payments',
+            'payments.callbacks',
             'items',
         ]);
 
@@ -507,7 +507,7 @@ class InvoiceService
             'order.product.productGroup.secondProductGroup.firstProductGroup:id,code,name',
             'product:id,product_type,service_type_code,product_group_id,remark,config_options,purchase_requires',
             'service:id,name,status,expires_at',
-            'payments',
+            'payments.callbacks',
             'items',
         ]);
 

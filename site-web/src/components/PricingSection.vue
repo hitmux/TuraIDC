@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ArrowRightIcon } from "tdesign-icons-vue-next";
 
-import { LINKS } from "../data/site";
+import { docsUrl } from "../data/site";
 import { useSite } from "../i18n/context";
 import { ICONS } from "../icons";
 
-const { messages } = useSite();
+const { messages, locale } = useSite();
 const section = messages.pricing;
-const planHref = [LINKS.licensing, LINKS.licensing];
+const licensingHref = docsUrl(locale.code, "/guide/licensing");
+const planHref = [licensingHref, licensingHref];
 </script>
 
 <template>

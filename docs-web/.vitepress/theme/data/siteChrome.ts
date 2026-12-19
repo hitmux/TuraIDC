@@ -46,7 +46,8 @@ export interface SiteChromeCopy {
     secondary: SiteChromeAction;
   };
   audiences: SiteChromeAudience[];
-  footer: { copyright: string; repo: string };
+  footer: { copyright: string; license?: string; repo: string };
+  themeToggle?: { toLight: string; toDark: string };
   deploySelector: {
     kicker: string;
     title: string;

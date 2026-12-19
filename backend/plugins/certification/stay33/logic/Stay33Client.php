@@ -148,7 +148,7 @@ class Stay33Client
             'Content-Type: application/x-www-form-urlencoded',
         ];
         $postfields = http_build_query($params);
-        $target = OutboundEndpointPolicy::validate($api, httpsOnly: false);
+        $target = OutboundEndpointPolicy::validate($api, httpsOnly: true);
 
         $ch = curl_init();
         curl_setopt_array($ch, [

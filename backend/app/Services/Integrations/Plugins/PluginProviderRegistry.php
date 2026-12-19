@@ -5,13 +5,20 @@ declare(strict_types=1);
 namespace App\Services\Integrations\Plugins;
 
 use App\Exceptions\BusinessException;
+use App\Exceptions\PluginBoundaryViolationException;
 use App\Models\IntegrationPlugin;
 use App\Support\DatabaseSchema;
+use Illuminate\Console\Scheduling\Event as ScheduleEvent;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
+use Illuminate\Routing\Route;
+use Illuminate\Routing\RouteCollection;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 
 class PluginProviderRegistry
@@ -47,17 +54,14 @@ class PluginProviderRegistry
             if ($descriptors === []) {
                 return;
             }
-        } catch (\Throwable $exception) {
-            Log::warning('[plugins] enabled provider scan skipped', [
-                'message' => $exception->getMessage(),
-            ]);
-
+        } catch (\Throwable) {
+            // 无数据库连接或早期引导阶段静默跳过，避免在 PHPStan/构建环境强写日志报错
             return;
         }
 
         foreach ($descriptors as $descriptor) {
-            $domain = (string) ($descriptor['domain']);
-            $slug = (string) ($descriptor['slug']);
+            $domain = (string) $descriptor['domain'];
+            $slug = (string) $descriptor['slug'];
             if ($domain === '' || $slug === '') {
                 continue;
             }
@@ -65,8 +69,15 @@ class PluginProviderRegistry
             try {
                 $manifest = $this->manifestFromDescriptor($descriptor);
                 $this->activate($manifest);
+            } catch (PluginBoundaryViolationException $exception) {
+                $this->disableOffendingPlugin($domain, $slug);
+                $this->safeLog('error', '[plugins] 检测到插件 Provider 越界注册系统级组件，已拒绝激活并自动禁用', [
+                    'domain' => $domain,
+                    'slug' => $slug,
+                    'message' => $exception->getMessage(),
+                ]);
             } catch (\Throwable $exception) {
-                Log::error('[plugins] provider boot failed', [
+                $this->safeLog('error', '[plugins] provider boot failed', [
                     'domain' => $domain,
                     'slug' => $slug,
                     'message' => $exception->getMessage(),
@@ -93,17 +104,29 @@ class PluginProviderRegistry
 
         // 基线快照：插件 register/boot 期间不允许注册系统级路由、调度或全局中间件，
         // 违反 AGENTS.md「插件不得注册系统级路由、调度或全局中间件」的边界。
-        // 在启用入口（PluginInstaller::enable）调用本方法时，违规会抛异常并回滚插件为禁用。
+        // 在启用入口（PluginInstaller::enable）或启动期调用本方法时，违规会回滚状态并拒绝激活。
         $router = $this->container->make(Router::class);
         // 调度注册属于系统级副作用，HTTP 引导与启用入口必须使用同一条边界校验。
         // 仅在 CLI 校验会让插件绕过 HTTP 引导路径注册全局调度。
         $schedule = $this->container->make(Schedule::class);
-        $baseline = $this->captureSystemLevelRegistrations($router, $schedule);
+        $kernel = $this->resolveHttpKernel();
+        $baselineState = $this->captureSystemLevelState($router, $schedule, $kernel);
+        $baseline = $this->captureSystemLevelRegistrations($router, $schedule, $kernel);
 
-        $provider->register();
-        $this->container->call([$provider, 'boot']);
+        try {
+            $provider->register();
+            $this->container->call([$provider, 'boot']);
 
-        $this->assertNoSystemLevelRegistration($manifest, $router, $schedule, $baseline);
+            $this->assertNoSystemLevelRegistration($manifest, $router, $schedule, $kernel, $baseline);
+        } catch (PluginBoundaryViolationException $exception) {
+            $this->restoreSystemLevelState($router, $schedule, $kernel, $baselineState);
+
+            throw $exception;
+        } catch (\Throwable $exception) {
+            $this->restoreSystemLevelState($router, $schedule, $kernel, $baselineState);
+
+            throw $exception;
+        }
 
         $this->bootedProviders[$providerClass] = true;
     }
@@ -134,6 +157,10 @@ class PluginProviderRegistry
             }
         } catch (\Throwable) {
             // 缓存不可用时回退查库
+        }
+
+        if (! $this->isDatabaseAvailable()) {
+            return [];
         }
 
         if (! DatabaseSchema::hasTable('integration_plugins')) {
@@ -172,7 +199,7 @@ class PluginProviderRegistry
                     'entry_class' => $manifest->entryClass,
                 ];
             } catch (\Throwable $exception) {
-                Log::error('[plugins] provider manifest resolve failed', [
+                $this->safeLog('error', '[plugins] provider manifest resolve failed', [
                     'domain' => $domain,
                     'slug' => $slug,
                     'message' => $exception->getMessage(),
@@ -207,37 +234,138 @@ class PluginProviderRegistry
     }
 
     /**
-     * @return array{routes:int,schedules:int,middleware:int,middleware_groups:int}
+     * 采集路由、中间件别名、中间件组、HTTP Kernel 全局中间件及定时任务的结构指纹。
+     *
+     * @return array{
+     *     routes: array<int, string>,
+     *     route_map: array<string, string>,
+     *     schedules: list<string>,
+     *     middleware: array<string, string>,
+     *     middleware_groups: array<string, list<string>>,
+     *     kernel_global_middleware: list<string>
+     * }
      */
-    private function captureSystemLevelRegistrations(Router $router, ?Schedule $schedule): array
+    private function captureSystemLevelRegistrations(Router $router, ?Schedule $schedule, ?object $kernel = null): array
     {
+        $kernel ??= $this->resolveHttpKernel();
+
+        $routes = [];
+        $routeMap = [];
+        foreach ($router->getRoutes()->getRoutes() as $route) {
+            $methods = $route->methods();
+            sort($methods);
+            $key = implode('|', $methods).' '.((string) ($route->getDomain() ?? '')).':'.$route->uri();
+            $fingerprint = json_encode([
+                'methods' => $methods,
+                'domain' => $route->getDomain(),
+                'uri' => $route->uri(),
+                'name' => $route->getName(),
+                'action' => $this->normalizeActionFingerprint($route->getAction()),
+                // 仅读取路由声明的中间件，避免激活插件时调用 gatherMiddleware() 提前实例化并缓存控制器
+                'middleware' => array_map($this->normalizeDescriptorValue(...), (array) $route->middleware()),
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: $key;
+
+            $routes[] = $fingerprint;
+            $routeMap[$key] = $fingerprint;
+        }
+
+        $middleware = [];
+        foreach ($router->getMiddleware() as $alias => $target) {
+            $middleware[(string) $alias] = $this->normalizeDescriptorValue($target);
+        }
+        ksort($middleware);
+
+        $middlewareGroups = [];
+        foreach ($router->getMiddlewareGroups() as $group => $entries) {
+            $middlewareGroups[(string) $group] = array_values(array_map(
+                $this->normalizeDescriptorValue(...),
+                is_array($entries) ? $entries : [$entries],
+            ));
+        }
+        ksort($middlewareGroups);
+
+        $kernelGlobalMiddleware = [];
+        if ($kernel !== null && method_exists($kernel, 'getGlobalMiddleware')) {
+            /** @var list<mixed> $global */
+            $global = $kernel->getGlobalMiddleware();
+            $kernelGlobalMiddleware = array_map(
+                $this->normalizeDescriptorValue(...),
+                $global,
+            );
+        }
+
+        $schedules = [];
+        if ($schedule instanceof Schedule) {
+            foreach ($schedule->events() as $event) {
+                $schedules[] = $this->normalizeScheduleEventFingerprint($event);
+            }
+        }
+
         return [
-            'routes' => count($router->getRoutes()->getRoutes()),
-            'schedules' => $schedule instanceof Schedule ? count($schedule->events()) : 0,
-            'middleware' => count($router->getMiddleware()),
-            'middleware_groups' => count($router->getMiddlewareGroups()),
+            'routes' => $routes,
+            'route_map' => $routeMap,
+            'schedules' => $schedules,
+            'middleware' => $middleware,
+            'middleware_groups' => $middlewareGroups,
+            'kernel_global_middleware' => $kernelGlobalMiddleware,
         ];
     }
 
     /**
-     * @param  array{routes:int,schedules:int,middleware:int,middleware_groups:int}  $baseline
+     * @param  array{
+     *     routes: array<int, string>,
+     *     route_map: array<string, string>,
+     *     schedules: list<string>,
+     *     middleware: array<string, string>,
+     *     middleware_groups: array<string, list<string>>,
+     *     kernel_global_middleware: list<string>
+     * }  $baseline
      */
-    private function assertNoSystemLevelRegistration(PluginManifest $manifest, Router $router, ?Schedule $schedule, array $baseline): void
-    {
-        $now = $this->captureSystemLevelRegistrations($router, $schedule);
+    private function assertNoSystemLevelRegistration(
+        PluginManifest $manifest,
+        Router $router,
+        ?Schedule $schedule,
+        ?object $kernel,
+        array $baseline,
+    ): void {
+        $now = $this->captureSystemLevelRegistrations($router, $schedule, $kernel);
         $violations = [];
 
         // addons 域插件（如 ZJMF Bridge）以提供对外扩展接口为核心能力，
-        // 注册自己的路由命名空间与中间件别名属于合法边界；但系统级调度仍一律禁止。
+        // 允许注册自己的新路由与中间件别名，但禁止覆盖/篡改既有核心路由或中间件别名、
+        // 修改任何中间件组、注册 HTTP Kernel 全局中间件或系统级调度。
         $isAddon = $manifest->domain === PluginDomain::ADDONS;
 
-        if (! $isAddon && $now['routes'] > $baseline['routes']) {
+        if (! $isAddon && $now['routes'] !== $baseline['routes']) {
             $violations[] = '系统级路由';
+        } elseif ($isAddon) {
+            foreach ($baseline['route_map'] as $routeKey => $routeFingerprint) {
+                if (($now['route_map'][$routeKey] ?? null) !== $routeFingerprint) {
+                    $violations[] = '系统级路由';
+                    break;
+                }
+            }
         }
-        if ($schedule instanceof Schedule && $now['schedules'] > $baseline['schedules']) {
+
+        if ($schedule instanceof Schedule && $now['schedules'] !== $baseline['schedules']) {
             $violations[] = '系统级调度';
         }
-        if (! $isAddon && ($now['middleware'] > $baseline['middleware'] || $now['middleware_groups'] > $baseline['middleware_groups'])) {
+
+        $middlewareViolated = $now['kernel_global_middleware'] !== $baseline['kernel_global_middleware']
+            || $now['middleware_groups'] !== $baseline['middleware_groups'];
+
+        if (! $isAddon && $now['middleware'] !== $baseline['middleware']) {
+            $middlewareViolated = true;
+        } elseif ($isAddon) {
+            foreach ($baseline['middleware'] as $alias => $target) {
+                if (($now['middleware'][$alias] ?? null) !== $target) {
+                    $middlewareViolated = true;
+                    break;
+                }
+            }
+        }
+
+        if ($middlewareViolated) {
             $violations[] = '全局中间件';
         }
 
@@ -245,13 +373,244 @@ class PluginProviderRegistry
             return;
         }
 
-        Log::error('[plugins] 插件 Provider 注册了系统级组件，已拒绝激活', [
+        $this->safeLog('error', '[plugins] 插件 Provider 注册了系统级组件，已拒绝激活', [
             'domain' => $manifest->domain,
             'slug' => $manifest->slug,
             'provider' => $manifest->providerClass,
             'violations' => $violations,
         ]);
 
-        throw new BusinessException('插件 Provider 不得注册系统级'.implode('、', $violations).'，已拒绝激活', 42200);
+        throw new PluginBoundaryViolationException('插件 Provider 不得注册系统级'.implode('、', $violations).'，已拒绝激活');
+    }
+
+    /**
+     * @return array{
+     *     route_collection: RouteCollection,
+     *     route_actions: list<array{route: Route, action: array<string, mixed>}>,
+     *     middleware: array<string, mixed>,
+     *     middleware_groups: array<string, array<int, mixed>>,
+     *     kernel_global_middleware: list<mixed>|null,
+     *     schedule_events: list<mixed>
+     * }
+     */
+    private function captureSystemLevelState(Router $router, ?Schedule $schedule, ?object $kernel): array
+    {
+        $routeActions = [];
+        $routeCollection = $router->getRoutes();
+        foreach ($routeCollection->getRoutes() as $route) {
+            $routeActions[] = [
+                'route' => $route,
+                'action' => $route->getAction(),
+            ];
+        }
+
+        return [
+            'route_collection' => $routeCollection instanceof RouteCollection ? clone $routeCollection : new RouteCollection,
+            'route_actions' => $routeActions,
+            'middleware' => $router->getMiddleware(),
+            'middleware_groups' => $router->getMiddlewareGroups(),
+            'kernel_global_middleware' => ($kernel !== null && method_exists($kernel, 'getGlobalMiddleware'))
+                ? $kernel->getGlobalMiddleware()
+                : null,
+            'schedule_events' => $schedule instanceof Schedule ? $schedule->events() : [],
+        ];
+    }
+
+    /**
+     * @param  array{
+     *     route_collection: RouteCollection,
+     *     route_actions: list<array{route: Route, action: array<string, mixed>}>,
+     *     middleware: array<string, mixed>,
+     *     middleware_groups: array<string, array<int, mixed>>,
+     *     kernel_global_middleware: list<mixed>|null,
+     *     schedule_events: list<mixed>
+     * }  $state
+     */
+    private function restoreSystemLevelState(Router $router, ?Schedule $schedule, ?object $kernel, array $state): void
+    {
+        foreach ($state['route_actions'] as $snapshot) {
+            $snapshot['route']->setAction($snapshot['action']);
+        }
+        $router->setRoutes($state['route_collection']);
+
+        $middlewareProp = new \ReflectionProperty(Router::class, 'middleware');
+        $middlewareProp->setAccessible(true);
+        $middlewareProp->setValue($router, $state['middleware']);
+
+        $router->flushMiddlewareGroups();
+        foreach ($state['middleware_groups'] as $group => $entries) {
+            $router->middlewareGroup($group, $entries);
+        }
+
+        if ($kernel !== null && $state['kernel_global_middleware'] !== null && method_exists($kernel, 'setGlobalMiddleware')) {
+            $kernel->setGlobalMiddleware($state['kernel_global_middleware']);
+        }
+
+        if ($schedule instanceof Schedule) {
+            $eventsProp = new \ReflectionProperty(Schedule::class, 'events');
+            $eventsProp->setAccessible(true);
+            $eventsProp->setValue($schedule, $state['schedule_events']);
+        }
+    }
+
+    private function disableOffendingPlugin(string $domain, string $slug): void
+    {
+        self::forgetCache();
+
+        if (! $this->isDatabaseAvailable()) {
+            return;
+        }
+
+        try {
+            if (! DatabaseSchema::hasTable('integration_plugins')) {
+                return;
+            }
+
+            DB::transaction(function () use ($domain, $slug): void {
+                $plugin = IntegrationPlugin::query()
+                    ->where('domain', $domain)
+                    ->where('slug', $slug)
+                    ->first();
+
+                if (! $plugin instanceof IntegrationPlugin) {
+                    return;
+                }
+
+                $plugin->forceFill([
+                    'status' => IntegrationPlugin::STATUS_DISABLED,
+                ])->save();
+
+                if (Schema::hasTable('integration_plugin_bindings')) {
+                    DB::table('integration_plugin_bindings')
+                        ->where('plugin_id', (int) $plugin->id)
+                        ->update([
+                            'status' => 0,
+                            'updated_at' => now(),
+                        ]);
+                }
+            });
+
+            self::forgetCache();
+        } catch (\Throwable) {
+            // 数据库不可用或回滚受阻时不抛出，由外层安全日志记录并拒绝对外激活
+        }
+    }
+
+    private function resolveHttpKernel(): ?object
+    {
+        try {
+            if (! $this->container->bound(HttpKernelContract::class)) {
+                return null;
+            }
+
+            $kernel = $this->container->make(HttpKernelContract::class);
+
+            return $kernel;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function isDatabaseAvailable(): bool
+    {
+        try {
+            if (! $this->container->bound('db')) {
+                return false;
+            }
+
+            DB::connection()->getPdo();
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function safeLog(string $level, string $message, array $context = []): void
+    {
+        try {
+            if (! $this->container->bound('log')) {
+                return;
+            }
+
+            Log::{$level}($message, $context);
+        } catch (\Throwable) {
+            // 无日志通道（如早期启动或测试精简容器）时静默跳过
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $action
+     * @return array<string, mixed>
+     */
+    private function normalizeActionFingerprint(array $action): array
+    {
+        $normalized = [];
+        foreach ($action as $key => $value) {
+            $normalized[(string) $key] = $this->normalizeDescriptorValue($value);
+        }
+        ksort($normalized);
+
+        return $normalized;
+    }
+
+    private function normalizeDescriptorValue(mixed $value): string
+    {
+        if ($value instanceof \Closure) {
+            try {
+                $ref = new \ReflectionFunction($value);
+
+                return 'closure:'.$ref->getFileName().':'.$ref->getStartLine().'-'.$ref->getEndLine();
+            } catch (\ReflectionException) {
+                return 'closure#'.spl_object_id($value);
+            }
+        }
+
+        if (is_object($value)) {
+            return 'object:'.$value::class.'#'.spl_object_id($value);
+        }
+
+        if (is_array($value)) {
+            $items = [];
+            foreach ($value as $k => $v) {
+                $items[(string) $k] = $this->normalizeDescriptorValue($v);
+            }
+
+            return json_encode($items, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: 'array';
+        }
+
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
+
+        return (string) ($value ?? '');
+    }
+
+    private function normalizeScheduleEventFingerprint(mixed $event): string
+    {
+        if ($event instanceof ScheduleEvent) {
+            $parts = [
+                'class' => $event::class,
+                'expression' => $event->expression,
+                'command' => $event->command ?? '',
+                'description' => $event->description ?? '',
+                'timezone' => $event->timezone instanceof \DateTimeZone
+                    ? $event->timezone->getName()
+                    : (string) $event->timezone,
+                'mutex' => $event->mutexName(),
+            ];
+            if (property_exists($event, 'callback')) {
+                $callbackProp = new \ReflectionProperty($event, 'callback');
+                $callbackProp->setAccessible(true);
+                $parts['callback'] = $this->normalizeDescriptorValue($callbackProp->getValue($event));
+            }
+
+            return json_encode($parts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: $event::class;
+        }
+
+        return $this->normalizeDescriptorValue($event);
     }
 }

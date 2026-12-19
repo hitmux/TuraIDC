@@ -10,7 +10,6 @@ allowBuilds:
   '@parcel/watcher': true
   core-js-pure: false
   esbuild: true
-  pnpm: true
 
 overrides:
   form-data: 4.0.6

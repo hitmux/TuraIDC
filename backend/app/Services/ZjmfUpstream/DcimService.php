@@ -118,10 +118,11 @@ class DcimService
      */
     private function resolveOsId(User $user, int $serviceId, string $osId): string
     {
+        $osValue = '';
+
         try {
             $service = Service::query()->with('product')->find($serviceId);
             $product = $service?->product;
-            $osValue = '';
             if ($product instanceof Product) {
                 foreach ((array) ($product->config_options ?? []) as $item) {
                     $item = is_array($item) ? $item : [];

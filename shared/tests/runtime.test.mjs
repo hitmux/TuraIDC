@@ -426,6 +426,84 @@ assert.deepEqual(await offlineGuest.requestHeaders("POST"), {
   "X-Browser-Session": "v1",
 });
 
+// FE-04: 旧 Bearer 迁移返回 401/403（或 code=40100）且随后 GET 确认未登录时，必须清理旧凭据并就绪放行，避免死循环重试；
+// HTTPS 下同步清理带 `; Secure` 的变体；5xx/网络错误则保留旧凭据以便后续重试。
+for (const rejection of [
+  { name: "401", status: 401, code: 40100 },
+  { name: "403", status: 403, code: 40300 },
+]) {
+  const tokenKey = `stale_${rejection.name}_token`;
+  const activeKey = `stale_${rejection.name}_active`;
+  storage.set(tokenKey, "dead-legacy-local");
+  setJarCookie(tokenKey, "dead-legacy-cookie");
+  setJarCookie(activeKey, String(Date.now() - 1000));
+  cookieWrites.length = 0;
+  global.window.location.protocol = "https:";
+
+  let fetchCount = 0;
+  const rejectedDriver = createSessionDriver({
+    tokenKey,
+    lastActiveKey: activeKey,
+    apiBaseURL: "/api",
+    role: "client",
+    fetchImpl: async (_url, init) => {
+      fetchCount += 1;
+      if (init.method === "POST") {
+        return Response.json(
+          { code: rejection.code, message: "invalid token" },
+          { status: rejection.status },
+        );
+      }
+      return Response.json({
+        code: 0,
+        data: { authenticated: false, csrf_token: null },
+      });
+    },
+  });
+
+  assert.equal(await rejectedDriver.ensureSession(), false);
+  assert.equal(fetchCount, 3);
+  assert.equal(storage.has(tokenKey), false);
+  assert.equal(hasJarCookie(tokenKey), false);
+  assert.equal(hasJarCookie(activeKey), false);
+  assert.equal(
+    cookieWrites.some(
+      (entry) =>
+        entry.startsWith(`${tokenKey}=;`) && entry.includes("; Secure"),
+    ),
+    true,
+    "HTTPS 下清理旧 Cookie 应包含 Secure 变体",
+  );
+  // 已就绪为未登录态，二次 ensureSession 不应继续迁移或打接口
+  assert.equal(await rejectedDriver.ensureSession(), false);
+  assert.equal(fetchCount, 3);
+  global.window.location.protocol = "http:";
+}
+
+storage.set("server_error_token", "keep-me-for-retry");
+setJarCookie("server_error_token", "keep-me-cookie");
+const serverErrorDriver = createSessionDriver({
+  tokenKey: "server_error_token",
+  lastActiveKey: "server_error_active",
+  apiBaseURL: "/api",
+  role: "client",
+  fetchImpl: async (_url, init) => {
+    if (init.method === "POST") {
+      return Response.json(
+        { code: 50000, message: "upstream busy" },
+        { status: 500 },
+      );
+    }
+    return Response.json({
+      code: 0,
+      data: { authenticated: false, csrf_token: null },
+    });
+  },
+});
+assert.equal(await serverErrorDriver.ensureSession(), false);
+assert.equal(storage.get("server_error_token"), "keep-me-for-retry");
+assert.equal(hasJarCookie("server_error_token"), true);
+
 delete global.window;
 delete global.document;
 console.log("shared runtime tests passed");

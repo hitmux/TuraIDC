@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Mail\DemoMail\Lib;
 
+use App\Exceptions\BusinessException;
 use App\Services\System\NotificationService;
 use Illuminate\Support\Facades\Log;
 
@@ -21,6 +22,8 @@ class DemoMailService
 
     public function sendHtml(string $to, string $subject, string $html, array $context = []): void
     {
+        $this->assertNotProduction();
+
         Log::info('[demo-mail] pretend to send html mail', [
             'to' => $to,
             'subject' => $subject,
@@ -31,6 +34,8 @@ class DemoMailService
 
     public function execute(array $request): array
     {
+        $this->assertNotProduction();
+
         $action = trim((string) ($request['action'] ?? ''));
         $payload = is_array($request['payload'] ?? null) ? $request['payload'] : [];
 
@@ -102,5 +107,12 @@ class DemoMailService
     private function verificationBody(string $code): string
     {
         return "您的邮箱验证码为：{$code}，10分钟内有效。如非本人操作，请忽略此邮件。";
+    }
+
+    private function assertNotProduction(): void
+    {
+        if (app()->environment('production')) {
+            throw new BusinessException('示例邮件插件禁止在生产环境运行', 42200);
+        }
     }
 }

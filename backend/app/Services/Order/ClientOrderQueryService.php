@@ -10,6 +10,7 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Services\ProductCatalog\ProductFullPathResolver;
 use App\Support\PaymentChannelProjection;
+use App\Support\SqlLike;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -41,7 +42,7 @@ class ClientOrderQueryService
             $query->where('type', $filters['type']);
         }
         if (! empty($filters['keyword'])) {
-            $query->where('order_no', 'like', '%'.trim((string) $filters['keyword']).'%');
+            $query->where('order_no', 'like', SqlLike::contains(trim((string) $filters['keyword'])));
         }
         $this->applyDateFilter($query, $filters);
 

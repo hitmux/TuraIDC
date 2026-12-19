@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Servers\DemoServers\Logic;
 
+use App\Exceptions\BusinessException;
 use App\Models\Order;
 use App\Models\Service;
 use App\Models\Supplier;
@@ -91,6 +92,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function execute(array $request): array
     {
+        $this->assertNotProduction();
+
         $action = trim((string) ($request['action'] ?? ''));
         $payload = is_array($request['payload'] ?? null) ? $request['payload'] : [];
         $config = is_array($request['config'] ?? null) ? $request['config'] : [];
@@ -146,6 +149,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function healthCheck(): array
     {
+        $this->assertNotProduction();
+
         return [
             'healthy' => true,
             'message' => 'Demo 上游服务加载正常',
@@ -154,16 +159,22 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function login(Supplier $supplier): string
     {
+        $this->assertNotProduction();
+
         return 'demo-jwt-'.$this->supplierId($supplier);
     }
 
     public function refreshJwt(Supplier $supplier): string
     {
+        $this->assertNotProduction();
+
         return 'demo-jwt-refreshed-'.$this->supplierId($supplier);
     }
 
     public function loginResponse(Supplier $supplier): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -175,6 +186,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getUserProfile(Supplier $supplier): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -186,6 +199,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getBalance(Supplier $supplier): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -197,6 +212,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getProductCatalog(Supplier $supplier): array
     {
+        $this->assertNotProduction();
+
         $products = [
             $this->catalogProduct(1001, 'Demo 云服务器 1C2G', 'cloud', '39.00', 100),
             $this->catalogProduct(1002, 'Demo 独立服务器 E3', 'server', '299.00', 10),
@@ -221,11 +238,15 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function fetchRealConfigOptions(Supplier $supplier, int $productId): array
     {
+        $this->assertNotProduction();
+
         return $this->getProductConfigTemplate($supplier, $productId);
     }
 
     public function fetchBatchProductConfigOptions(Supplier $supplier, array $productIds, int $chunkSize = 8): array
     {
+        $this->assertNotProduction();
+
         $items = [];
         foreach ($productIds as $productId) {
             $items[(int) $productId] = $this->getProductConfigTemplate($supplier, (int) $productId);
@@ -236,6 +257,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function fetchBatchProductStocks(Supplier $supplier, array $productIds, int $chunkSize = 8): array
     {
+        $this->assertNotProduction();
+
         $items = [];
         foreach ($productIds as $productId) {
             $items[(int) $productId] = [
@@ -250,6 +273,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getProductConfigTemplate(Supplier $supplier, int $productId): array
     {
+        $this->assertNotProduction();
+
         return [
             'product_id' => $productId,
             'config_options' => [
@@ -279,6 +304,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function provisionOrder(Order $order, Supplier $supplier, ?Service $existingService = null): array
     {
+        $this->assertNotProduction();
+
         $hostId = 900000 + max(1, (int) ($order->id ?? 0));
 
         return [
@@ -292,6 +319,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getProductProvisionConfig(Supplier $supplier, int $productId): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -307,6 +336,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getHostRenewInfo(Supplier $supplier, int $hostId, ?string $billingCycle = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -319,6 +350,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function renewHost(Supplier $supplier, int $hostId, string $billingCycle): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -331,6 +364,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function renewServiceInvoice(Supplier $supplier, int $hostId, string $billingCycle): array
     {
+        $this->assertNotProduction();
+
         $invoiceId = 700000 + $hostId;
 
         return [
@@ -349,6 +384,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function recoverRenewInvoice(Supplier $supplier, int $hostId, int $upstreamInvoiceId): ?array
     {
+        $this->assertNotProduction();
+
         return [
             'upstream_invoice_id' => $upstreamInvoiceId,
             'fund_response' => [
@@ -364,6 +401,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function syncServiceStatuses(Supplier $supplier, array $items, int $chunkSize = 10): array
     {
+        $this->assertNotProduction();
+
         $services = [];
         foreach ($items as $item) {
             $serviceId = (int) ($item['service_id'] ?? 0);
@@ -391,6 +430,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getHostDetail(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -401,6 +442,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getVncUrl(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -413,6 +456,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function powerAction(Supplier $supplier, int $hostId, string $action, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -425,6 +470,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function suspendHost(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -436,6 +483,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function unsuspendHost(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -447,6 +496,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getModuleStatus(Supplier $supplier, int $hostId, string $type = 'host', ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -459,6 +510,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getReinstallOptions(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -472,6 +525,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function resetPassword(Supplier $supplier, int $hostId, string $password, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -483,6 +538,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function reinstall(Supplier $supplier, int $hostId, string $osId, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -495,6 +552,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function getSupportedModules(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -505,6 +564,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, ?string $jwt = null): string
     {
+        $this->assertNotProduction();
+
         return '<div data-demo-module="'.htmlspecialchars($moduleKey, ENT_QUOTES, 'UTF-8').'">Demo module page</div>';
     }
 
@@ -516,6 +577,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
         UpstreamRequestDeadline $deadline,
         bool $fallback = false,
     ): string {
+        $this->assertNotProduction();
+
         return $fallback || $deadline->remainingMilliseconds() <= 0
             ? ''
             : $this->fetchCustomModulePage($supplier, $hostId, $moduleKey, $jwt);
@@ -523,6 +586,8 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
 
     public function submitCustomModuleAction(Supplier $supplier, string $endpoint, array $payload, ?string $jwt = null): array
     {
+        $this->assertNotProduction();
+
         return [
             'status' => 200,
             'data' => [
@@ -586,5 +651,12 @@ class DemoServers implements ProvidesBatchStatusSync, ProvidesBoundedCustomModul
         $region = trim((string) ($config['demo_region'] ?? ''));
 
         return $region !== '' ? $region : 'ap-demo-1';
+    }
+
+    private function assertNotProduction(): void
+    {
+        if (app()->environment('production')) {
+            throw new BusinessException('示例上游插件禁止在生产环境运行', 42200);
+        }
     }
 }

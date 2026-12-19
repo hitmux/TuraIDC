@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
+use App\Services\System\OperationLogService;
 use App\Services\System\RedisStatusService;
 use App\Support\AdminPermissions;
 use Illuminate\Redis\Connections\PhpRedisConnection;
@@ -165,6 +167,57 @@ class V2AdminRedisStatusApiTest extends TestCase
             'expires' => 3,
             'avg_ttl' => 0,
         ]], $status['keyspace']);
+    }
+
+    public function test_flush_cache_refuses_fallback_to_default_and_same_database_index(): void
+    {
+        if (! extension_loaded('redis')) {
+            $this->markTestSkipped('需要 phpredis 扩展以验证 RedisStatusService::flushCache 隔离逻辑。');
+        }
+
+        // 1) 同 DB 索引拒绝清理
+        config([
+            'database.redis.default.database' => 0,
+            'database.redis.cache.database' => 0,
+        ]);
+
+        Redis::shouldReceive('connection')->never();
+
+        try {
+            app(RedisStatusService::class)->flushCache();
+            $this->fail('同数据库索引配置必须拒绝清理缓存。');
+        } catch (BusinessException $exception) {
+            $this->assertSame(40900, $exception->getErrorCode());
+        }
+
+        // 2) cache 连接不可用时绝不回退到 default 连接
+        config([
+            'database.redis.default.database' => 0,
+            'database.redis.cache.database' => 1,
+        ]);
+
+        Redis::shouldReceive('connection')->with('cache')->once()->andThrow(new \RuntimeException('cache down'));
+        Redis::shouldReceive('connection')->with('default')->never();
+
+        try {
+            app(RedisStatusService::class)->flushCache();
+            $this->fail('cache 连接异常时绝不能回退到 default。');
+        } catch (BusinessException $exception) {
+            $this->assertSame(50000, $exception->getErrorCode());
+        }
+
+        // 3) 独立 DB 且 cache 可用时只清理 cache 连接
+        $cacheConnection = \Mockery::mock(PhpRedisConnection::class);
+        $cacheConnection->shouldReceive('command')->with('flushdb')->once()->andReturn(true);
+
+        Redis::shouldReceive('connection')->with('cache')->once()->andReturn($cacheConnection);
+        $this->mock(OperationLogService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('write')->once();
+        });
+
+        $result = app(RedisStatusService::class)->flushCache(1, '127.0.0.1');
+        $this->assertSame('completed', $result['status']);
+        $this->assertSame(1, $result['detail']['database'] ?? null);
     }
 
     /**

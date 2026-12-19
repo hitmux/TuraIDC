@@ -305,6 +305,7 @@ class HeartbeatScheduler
 
             $queues = [];
             foreach ([
+                (string) config('queue.turaidc_provision_queues', 'provision'),
                 (string) config('queue.turaidc_business_queues', ''),
                 (string) config('queue.turaidc_schedule_queue', ''),
                 (string) config('queue.turaidc_schedule_fast_queue', ''),

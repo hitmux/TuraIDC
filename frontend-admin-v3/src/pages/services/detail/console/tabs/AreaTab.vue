@@ -222,8 +222,8 @@ function handleBridgeMessage(event: MessageEvent) {
 
   if (data.id) {
     try {
-      // iframe 内容与本站同源（走本地代理下发），但运行时无法静态确认，保留 '*' 并只回传 id
-      (event.source as Window | null)?.postMessage({ type: `${POPUP_BRIDGE_EVENT}:ack`, id: data.id }, '*');
+      // event.origin 已在上方校验等于预期 iframe origin，直接限定回执目标避免向通配 '*' 发送消息
+      (event.source as Window | null)?.postMessage({ type: `${POPUP_BRIDGE_EVENT}:ack`, id: data.id }, event.origin);
     } catch {
       // 回执失败不处理：iframe 侧有 1.2s 兜底会自行打开
     }

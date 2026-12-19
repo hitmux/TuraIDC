@@ -354,6 +354,7 @@ class RainbowClient implements SocialLoginProvider
             // 用一个不存在的平台类型探测：服务端会回业务错误，但只要能解析出
             // JSON 就说明地址可达、返回格式符合预期。
             $response = Http::timeout(self::TIMEOUT_SECONDS)
+                ->connectTimeout(self::TIMEOUT_SECONDS)
                 ->withOptions(OutboundEndpointPolicy::httpOptions($probeUrl, httpsOnly: true))
                 ->acceptJson()
                 ->get(
@@ -435,6 +436,7 @@ class RainbowClient implements SocialLoginProvider
 
         try {
             $response = Http::timeout(self::TIMEOUT_SECONDS)
+                ->connectTimeout(self::TIMEOUT_SECONDS)
                 ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
                 ->acceptJson()
                 ->get($url, $query);

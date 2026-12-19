@@ -8,6 +8,7 @@ require_once __DIR__.'/../Support/InstallsAutoRefundAddon.php';
 
 use App\Constants\InvoiceStatus;
 use App\Constants\ServiceStatus;
+use App\Models\Refund;
 use App\Models\Service;
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -446,6 +447,37 @@ class AutoRefundPolicyTest extends TestCase
         $this->assertSame('90.00', $snapshot['resolved']['amount']);
         $this->assertSame('100.00', $snapshot['resolved']['base_amount']);
         $this->assertGreaterThan(0, $snapshot['resolved']['used_seconds']);
+    }
+
+    public function test_base_amount_deducts_completed_refunds(): void
+    {
+        $fixture = $this->makeRefundService($this->user, [
+            'amount' => '100.00',
+            'created_days_ago' => 0,
+            'expires_in_days' => 30,
+            'refund_rule' => AutoRefundProductRule::RULE_FULL,
+        ]);
+
+        Refund::query()->create([
+            'refund_no' => Refund::generateRefundNo(),
+            'user_id' => (int) $this->user->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+            'amount' => '35.00',
+            'status' => Refund::STATUS_COMPLETED,
+            'refund_method' => 'balance',
+            'currency' => 'CNY',
+            'reason' => '部分退款前置记录',
+            'refunded_at' => now(),
+        ]);
+        $fixture['invoice']->forceFill([
+            'status' => InvoiceStatus::PARTIALLY_REFUNDED,
+        ])->save();
+
+        $evaluation = $this->evaluate($fixture['service']->id, '9100');
+
+        $this->assertTrue($evaluation['refundable']);
+        $this->assertSame('65.00', $evaluation['policy_snapshot']['resolved']['base_amount']);
+        $this->assertSame('65.00', $evaluation['estimated_amount']);
     }
 
     private function evaluate(int $serviceId, string $hostId): array

@@ -319,9 +319,12 @@ class ProvisionService
     {
         $this->markPending($order, $service);
         $providerKey = $this->resolveProviderKeyForProduct($order->product);
+        $persistedProvisionCommitted = false;
+        $upstreamProvisionConfirmed = false;
 
         try {
             $result = $this->provisionViaUpstream($order, $service);
+            $upstreamProvisionConfirmed = true;
             // 插件路径（ProvidesOrderProvisioning）的返回结构没有强制契约，缺键直接下标
             // 会触发 Undefined array key 警告并被转成 ErrorException；它不属于
             // ProvisionRetryNotAllowedException，队列会照常走满 $tries=3 重试，
@@ -354,61 +357,103 @@ class ProvisionService
                 ]),
                 'connection_cached_at' => now()->format('Y-m-d H:i:s'),
                 'last_provisioned_at' => now()->format('Y-m-d H:i:s'),
-                'provision_error' => null,
             ]);
+            unset($provisionData['provision_error']);
             $persistedProvisionData = $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
 
-            $service->forceFill([
-                'status' => $serviceStatus,
-                'name' => (string) ($service->name ?: $order->display_product_name ?: $order->product?->name ?: '未命名服务'),
-                'domain' => (string) ($hostDetail['domain'] ?? $requestedHost),
-                'expires_at' => $this->resolveServiceExpiry($hostDetail, $order),
-                'suspended_reason' => null,
-                'provision_data' => $persistedProvisionData,
-            ])->save();
-            $this->serviceBindingWriter()->recordProvisionAttempt(
+            DB::transaction(function () use (
                 $service,
-                $order->product,
+                $order,
+                $serviceStatus,
+                $hostDetail,
+                $requestedHost,
+                $persistedProvisionData,
                 $provisionData,
-                'success',
-                null,
-                [
-                    'order_id' => (int) $order->id,
-                    'order_no' => (string) $order->order_no,
-                    'supplier_id' => $this->resolveProductSupplierId($order->product),
-                    'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
-                    'requested_host' => $result['requested_host'] ?? null,
-                ],
-                [
-                    'upstream_invoice_id' => $result['upstream_invoice_id'] ?? null,
-                    'upstream_host_id' => $result['upstream_host_id'] ?? null,
-                    'upstream_host_ids' => $result['upstream_host_ids'] ?? null,
-                ]
-            );
+                $result
+            ): void {
+                $service->forceFill([
+                    'status' => $serviceStatus,
+                    'name' => (string) ($service->name ?: $order->display_product_name ?: $order->product?->name ?: '未命名服务'),
+                    'domain' => (string) ($hostDetail['domain'] ?? $requestedHost),
+                    'expires_at' => $this->resolveServiceExpiry($hostDetail, $order),
+                    'suspended_reason' => null,
+                    'provision_data' => $persistedProvisionData,
+                ])->save();
+                $this->serviceBindingWriter()->recordProvisionAttempt(
+                    $service,
+                    $order->product,
+                    $provisionData,
+                    'success',
+                    null,
+                    [
+                        'order_id' => (int) $order->id,
+                        'order_no' => (string) $order->order_no,
+                        'supplier_id' => $this->resolveProductSupplierId($order->product),
+                        'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
+                        'requested_host' => $result['requested_host'] ?? null,
+                    ],
+                    [
+                        'upstream_invoice_id' => $result['upstream_invoice_id'] ?? null,
+                        'upstream_host_id' => $result['upstream_host_id'] ?? null,
+                        'upstream_host_ids' => $result['upstream_host_ids'] ?? null,
+                    ]
+                );
 
-            $order->forceFill([
-                'service_id' => $service->id,
-                'status' => $serviceStatus === ServiceStatus::ACTIVE ? OrderStatus::COMPLETED : OrderStatus::PROCESSING,
-                'service_snapshot' => $this->buildServiceSnapshot($service),
-            ])->save();
+                $order->forceFill([
+                    'service_id' => $service->id,
+                    'status' => $serviceStatus === ServiceStatus::ACTIVE ? OrderStatus::COMPLETED : OrderStatus::PROCESSING,
+                    'service_snapshot' => $this->buildServiceSnapshot($service),
+                ])->save();
 
-            if ($serviceStatus === ServiceStatus::ACTIVE) {
-                $this->reconcileActiveOrder($service);
-            }
+                if ($serviceStatus === ServiceStatus::ACTIVE) {
+                    $this->reconcileActiveOrder($service);
+                }
+            });
+            $persistedProvisionCommitted = true;
 
             // 开通成功后刷新该上游余额：开通才是真正扣减上游余额的动作，此刻拉取
             // 才能拿到消耗后的真实值。异步进行，不拖慢开通链路，失败也不影响开通结果。
-            $this->dispatchSupplierBalanceSync($order->product, (int) $order->id);
+            try {
+                $this->dispatchSupplierBalanceSync($order->product, (int) $order->id);
 
-            // 同步状态给魔方财务下游（若该服务登记过回推目标）。同样异步旁路：
-            // 下游仍可主动 host/header 兜底，推送失败不得影响开通结果。
-            PushServiceToZjmfDownstreamJob::dispatch(
-                (int) $service->id,
-                ZjmfDownstreamPushService::TYPE_CREATE
-            );
+                // 同步状态给魔方财务下游（若该服务登记过回推目标）。同样异步旁路：
+                // 下游仍可主动 host/header 兜底，推送失败不得影响开通结果。
+                PushServiceToZjmfDownstreamJob::dispatch(
+                    (int) $service->id,
+                    ZjmfDownstreamPushService::TYPE_CREATE
+                );
+            } catch (\Throwable $postCommitException) {
+                Log::warning('[自动开通] 上游开通已落库，但后置异步派发失败（已忽略）', [
+                    'order_id' => (int) $order->id,
+                    'service_id' => (int) $service->id,
+                    'message' => SensitiveDataSanitizer::sanitizeText($postCommitException->getMessage()),
+                    'exception' => $postCommitException::class,
+                ]);
+            }
 
             return $service;
         } catch (\Throwable $exception) {
+            $freshService = $service->fresh();
+            if ($persistedProvisionCommitted || ($freshService instanceof Service && (int) $freshService->status === ServiceStatus::ACTIVE)) {
+                Log::warning('[自动开通] 上游已确认开通，跳过将 ACTIVE 服务回退 PENDING', [
+                    'order_id' => (int) $order->id,
+                    'service_id' => (int) $service->id,
+                    'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                    'exception' => $exception::class,
+                ]);
+
+                return $service->fresh() ?? $service;
+            }
+
+            if ($upstreamProvisionConfirmed) {
+                Log::error('[自动开通] 上游开通已确认但本地落库事务异常，保留现有检查点待人工/对账收口', [
+                    'order_id' => (int) $order->id,
+                    'service_id' => (int) $service->id,
+                    'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                    'exception' => $exception::class,
+                ]);
+            }
+
             $message = $exception instanceof BusinessException
                 ? $exception->getMessage()
                 : '上游开通失败，请检查供应商配置或日志';
@@ -1928,11 +1973,25 @@ class ProvisionService
         $service = $service->fresh() ?? $service;
         $provisionData = $this->serviceProvisionData($service, includeSecrets: true);
         throw_if(
-            ! empty($provisionData['upstream_provision_submit']),
-            new ProvisionRetryNotAllowedException('已有待对账的开通尝试，请先核对原上游账单或绑定原实例')
+            $this->nonBlank($provisionData['upstream_host_id'] ?? null) !== null,
+            new ProvisionRetryNotAllowedException('已有明确的上游实例 ID，请先核对或绑定原实例，禁止直接清除重试开通')
         );
         $previousUncertainAt = trim((string) ($provisionData['upstream_provision_uncertain_at'] ?? ''));
         $previousInvoiceId = (int) ($provisionData['upstream_invoice_id'] ?? 0);
+        $previousSubmit = $provisionData['upstream_provision_submit'] ?? null;
+
+        if (! empty($previousSubmit)) {
+            $history = is_array($provisionData['upstream_provision_submit_history'] ?? null)
+                ? $provisionData['upstream_provision_submit_history']
+                : [];
+            $history[] = [
+                'submit' => $previousSubmit,
+                'cleared_at' => now()->format('Y-m-d H:i:s'),
+                'reason' => $reason,
+            ];
+            $provisionData['upstream_provision_submit_history'] = array_slice($history, -20);
+            unset($provisionData['upstream_provision_submit']);
+        }
 
         foreach ([
             'upstream_provision_uncertain_at',
@@ -1943,9 +2002,7 @@ class ProvisionService
         }
 
         // 没有实例标识时，残留的上游账单号本身就在拦路；管理员核实过上游无单，一并清掉。
-        if ($this->nonBlank($provisionData['upstream_host_id'] ?? null) === null) {
-            unset($provisionData['upstream_invoice_id'], $provisionData['upstream_host_ids']);
-        }
+        unset($provisionData['upstream_invoice_id'], $provisionData['upstream_host_ids']);
 
         $service->forceFill([
             'provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData),
@@ -1956,6 +2013,7 @@ class ProvisionService
             'service_id' => (int) $service->id,
             'previous_uncertain_at' => $previousUncertainAt,
             'previous_upstream_invoice_id' => $previousInvoiceId,
+            'had_submit_marker' => ! empty($previousSubmit),
             'reason' => $reason,
         ]);
 

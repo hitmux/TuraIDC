@@ -4,16 +4,21 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Admin\V2;
 
+use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Admin\V2\OpenApi\ListOpenApiKeysRequest;
+use App\Http\Requests\Admin\V2\OpenApi\ListOpenApiUsageLogsRequest;
+use App\Http\Requests\Admin\V2\OpenApi\ListUpstreamUsageLogsRequest;
+use App\Http\Requests\Admin\V2\OpenApi\SaveOpenApiConfigRequest;
+use App\Http\Requests\Admin\V2\OpenApi\UpdateOpenApiKeyStatusRequest;
+use App\Http\Resources\Admin\V2\AdminOpenApiKeyResource;
+use App\Http\Resources\Admin\V2\AdminOpenApiUsageLogResource;
 use App\Models\ApiKey;
 use App\Models\ApiKeyUsageLog;
 use App\Models\Setting;
-use App\Models\User;
 use App\Services\OpenApi\OpenApiConfig;
 use App\Support\SqlLike;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
 
 class OpenApiAdminController extends Controller
 {
@@ -29,17 +34,9 @@ class OpenApiAdminController extends Controller
         return $this->success($this->config->toArray());
     }
 
-    public function saveConfig(Request $request): JsonResponse
+    public function saveConfig(SaveOpenApiConfigRequest $request): JsonResponse
     {
-        $data = $this->validate($request, [
-            'enabled' => ['sometimes', 'in:0,1,true,false'],
-            'require_phone' => ['sometimes', 'in:0,1,true,false'],
-            'require_verified' => ['sometimes', 'in:0,1,true,false'],
-            'max_keys_per_user' => ['sometimes', 'integer', 'min:1', 'max:100'],
-            'rate_limit' => ['sometimes', 'integer', 'min:1', 'max:3600'],
-            'write_rate_limit' => ['sometimes', 'integer', 'min:1', 'max:3600'],
-            'usage_log_retention_days' => ['sometimes', 'integer', 'min:1', 'max:3650'],
-        ]);
+        $data = $request->validated();
 
         $values = [];
         foreach (['enabled', 'require_phone', 'require_verified'] as $booleanKey) {
@@ -60,14 +57,15 @@ class OpenApiAdminController extends Controller
         return $this->success($this->config->toArray(), '开放接口配置已更新');
     }
 
-    public function keys(Request $request): JsonResponse
+    public function keys(ListOpenApiKeysRequest $request): JsonResponse
     {
-        $page = max((int) $request->input('page', 1), 1);
-        $pageSize = min(max((int) $request->input('page_size', 20), 1), 100);
+        $data = $request->validated();
+        $page = $request->pageNumber();
+        $pageSize = $request->pageSize();
 
         $query = ApiKey::query()->with('user:id,email,phone,nickname,status');
 
-        $keyword = trim((string) $request->input('keyword', ''));
+        $keyword = trim((string) ($data['keyword'] ?? ''));
         if ($keyword !== '') {
             $query->where(function ($builder) use ($keyword): void {
                 $builder->where('name', 'like', SqlLike::contains($keyword))
@@ -75,7 +73,7 @@ class OpenApiAdminController extends Controller
             });
         }
 
-        $status = trim((string) $request->input('status', ''));
+        $status = trim((string) ($data['status'] ?? ''));
         if ($status === ApiKey::STATUS_ENABLED) {
             $query->where('status', ApiKey::STATUS_ENABLED);
         } elseif ($status === ApiKey::STATUS_DISABLED) {
@@ -84,25 +82,22 @@ class OpenApiAdminController extends Controller
 
         $paginator = $query->orderByDesc('id')->paginate($pageSize, ['*'], 'page', $page);
 
-        $items = collect($paginator->items())->map(fn (ApiKey $key) => $this->present($key));
-
-        return $this->success([
-            'list' => $items,
-            'total' => (int) $paginator->total(),
-            'page' => $page,
-            'page_size' => $pageSize,
-        ]);
+        return $this->paginate($paginator, AdminOpenApiKeyResource::class);
     }
 
-    public function setStatus(Request $request, int $id): JsonResponse
+    public function setStatus(UpdateOpenApiKeyStatusRequest $request, int $id): JsonResponse
     {
-        $data = $this->validate($request, ['status' => ['required', 'in:enabled,disabled']]);
+        $data = $request->validated();
         $key = $this->findKey($id);
 
         $storedStatus = $data['status'] === 'enabled' ? ApiKey::STATUS_ENABLED : self::STATUS_ADMIN_DISABLED;
         $key->forceFill(['status' => $storedStatus])->save();
+        $key->loadMissing('user:id,email,phone,nickname,status');
 
-        return $this->success(['key' => $this->present($key)], $data['status'] === 'enabled' ? '密钥已启用' : '密钥已停用');
+        return $this->success(
+            ['key' => AdminOpenApiKeyResource::make($key)->resolve($request)],
+            $data['status'] === 'enabled' ? '密钥已启用' : '密钥已停用'
+        );
     }
 
     public function destroy(int $id): JsonResponse
@@ -113,33 +108,19 @@ class OpenApiAdminController extends Controller
         return $this->success([], 'API 密钥已删除');
     }
 
-    public function usageLogs(Request $request, int $id): JsonResponse
+    public function usageLogs(ListOpenApiUsageLogsRequest $request, int $id): JsonResponse
     {
         $this->findKey($id);
 
-        $page = max((int) $request->input('page', 1), 1);
-        $pageSize = min(max((int) $request->input('page_size', 20), 1), 100);
+        $page = $request->pageNumber();
+        $pageSize = $request->pageSize();
 
         $paginator = ApiKeyUsageLog::query()
             ->where('api_key_id', $id)
             ->orderByDesc('created_at')
             ->paginate($pageSize, ['*'], 'page', $page);
 
-        $items = collect($paginator->items())->map(fn (ApiKeyUsageLog $log) => [
-            'method' => (string) $log->method,
-            'path' => (string) $log->path,
-            'status_code' => (int) $log->status_code,
-            'ip' => (string) $log->ip,
-            'duration_ms' => (int) $log->duration_ms,
-            'created_at' => $log->created_at?->format('Y-m-d H:i:s'),
-        ]);
-
-        return $this->success([
-            'list' => $items,
-            'total' => (int) $paginator->total(),
-            'page' => $page,
-            'page_size' => $pageSize,
-        ]);
+        return $this->paginate($paginator, AdminOpenApiUsageLogResource::class);
     }
 
     /**
@@ -151,17 +132,11 @@ class OpenApiAdminController extends Controller
      *
      * 支持按 user_id 与状态码过滤，分页口径与 usageLogs() 一致。
      */
-    public function upstreamUsageLogs(Request $request): JsonResponse
+    public function upstreamUsageLogs(ListUpstreamUsageLogsRequest $request): JsonResponse
     {
-        $data = $this->validate($request, [
-            'page' => ['sometimes', 'integer', 'min:1'],
-            'page_size' => ['sometimes', 'integer', 'min:1', 'max:100'],
-            'user_id' => ['sometimes', 'integer', 'min:1'],
-            'status_code' => ['sometimes', 'integer', 'min:100', 'max:599'],
-        ]);
-
-        $page = max((int) ($data['page'] ?? 1), 1);
-        $pageSize = min(max((int) ($data['page_size'] ?? 20), 1), 100);
+        $data = $request->validated();
+        $page = $request->pageNumber();
+        $pageSize = $request->pageSize();
 
         $query = ApiKeyUsageLog::query()
             ->where('channel', ApiKeyUsageLog::CHANNEL_ZJMF_UPSTREAM)
@@ -171,59 +146,17 @@ class OpenApiAdminController extends Controller
 
         $paginator = $query->paginate($pageSize, ['*'], 'page', $page);
 
-        $items = collect($paginator->items())->map(fn (ApiKeyUsageLog $log) => [
-            'id' => (int) $log->id,
-            'user_id' => (int) $log->user_id,
-            'method' => (string) $log->method,
-            'path' => (string) $log->path,
-            'status_code' => (int) $log->status_code,
-            'ip' => (string) $log->ip,
-            'duration_ms' => (int) $log->duration_ms,
-            'created_at' => $log->created_at?->format('Y-m-d H:i:s'),
-        ]);
-
-        return $this->success([
-            'list' => $items,
-            'total' => (int) $paginator->total(),
-            'page' => $page,
-            'page_size' => $pageSize,
-        ]);
+        return $this->paginate($paginator, AdminOpenApiUsageLogResource::class);
     }
 
     private function findKey(int $id): ApiKey
     {
         $key = ApiKey::query()->find($id);
 
-        if (! $key) {
-            throw ValidationException::withMessages(['id' => 'API 密钥不存在']);
+        if (! $key instanceof ApiKey) {
+            throw new BusinessException('API 密钥不存在', 40400, 404);
         }
 
         return $key;
-    }
-
-    private function present(ApiKey $key): array
-    {
-        $user = $key->user;
-
-        return [
-            'id' => (int) $key->id,
-            'name' => (string) $key->name,
-            'key_prefix' => (string) $key->key_prefix,
-            'secret_last4' => (string) $key->secret_last4,
-            'scopes' => is_array($key->scopes) ? $key->scopes : [],
-            'expires_at' => $key->expires_at?->format('Y-m-d H:i:s'),
-            'ip_allowlist' => is_array($key->ip_allowlist) ? $key->ip_allowlist : [],
-            'status' => (string) $key->status === ApiKey::STATUS_ENABLED ? ApiKey::STATUS_ENABLED : ApiKey::STATUS_DISABLED,
-            'disabled_by_admin' => (string) $key->status === self::STATUS_ADMIN_DISABLED,
-            'last_used_at' => $key->last_used_at?->format('Y-m-d H:i:s'),
-            'created_at' => $key->created_at?->format('Y-m-d H:i:s'),
-            'user' => $user instanceof User ? [
-                'id' => (int) $user->id,
-                'email' => (string) ($user->email ?? ''),
-                'phone' => (string) ($user->phone ?? ''),
-                'nickname' => (string) ($user->nickname ?? ''),
-                'status' => (int) ($user->status ?? 0),
-            ] : null,
-        ];
     }
 }

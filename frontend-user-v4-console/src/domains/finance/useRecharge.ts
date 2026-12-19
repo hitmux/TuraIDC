@@ -130,10 +130,10 @@ export function useRecharge() {
     },
   });
 
-  // 并发守卫：支付单槽位会被「生成订单 / 轮询状态」重复写入，而改金额、换支付方式
-  // 又会清空它。不失效在途请求的话，清空之后晚返回的「已支付」轮询会把旧支付单
-  // 连同 paid 状态一起复活，用户看着已支付实际没有这单。
-  let paymentRequestSeq = 0;
+  // 并发守卫：拆分下单序号（createOrderSeq）与轮询世代（pollGeneration），
+  // 防止状态轮询修改下单序号导致 createRechargeOrder 的 finally 漏解锁 submitting。
+  let createOrderSeq = 0;
+  let pollGeneration = 0;
 
   const activePreset = computed(() => (RECHARGE_PRESET_AMOUNTS.includes(inputAmount.value) ? inputAmount.value : null));
   const amountText = computed(() => formatMoney(inputAmount.value).replace(/\.00$/, ''));
@@ -170,22 +170,6 @@ export function useRecharge() {
 
     return t('finance.messages.chooseAmountTip');
   });
-  const summaryCards = computed(() => [
-    {
-      key: 'balance',
-      label: t('recharge.currentBalance'),
-      value: rechargeSummary.cashBalance,
-      suffix: '元',
-    },
-    {
-      key: 'renew-needed-7-days',
-      label: t('recharge.renewalNeeded'),
-      value: rechargeSummary.renewNeeded7Days,
-      suffix: '元',
-      hint: t('recharge.renewalScanHint'),
-      quickFilter: 'expiring_7d',
-    },
-  ]);
 
   function selectPreset(value: number) {
     inputAmount.value = value;
@@ -209,8 +193,9 @@ export function useRecharge() {
   }
 
   function clearPaymentPayload() {
-    // 先失效在途的订单创建/状态轮询，再清槽位：晚返回的旧结果不得写回
-    paymentRequestSeq += 1;
+    // 同时失效在途的订单创建与状态轮询，再清槽位：晚返回的旧结果不得写回
+    createOrderSeq += 1;
+    pollGeneration += 1;
     clearPollingTimer();
     polling.value = false;
     rechargePaid.value = false;
@@ -223,6 +208,8 @@ export function useRecharge() {
   }
 
   async function createRechargeOrder(overrideAmount?: number) {
+    if (submitting.value) return null;
+
     const targetAmount = normalizeRechargeAmount(overrideAmount ?? amount.value);
     const gateway = selectedPaymentGateway.value;
     if (!gateway) {
@@ -230,9 +217,13 @@ export function useRecharge() {
       return null;
     }
 
+    // 刷新二维码前先停掉旧轮询并使在途轮询失效，避免旧单结果覆盖新单
+    clearPollingTimer();
+    pollGeneration += 1;
+    polling.value = false;
     submitting.value = true;
     rechargePaid.value = false;
-    const seq = ++paymentRequestSeq;
+    const seq = ++createOrderSeq;
     try {
       const payload: Record<string, unknown> = { amount: targetAmount, gateway: gateway.key };
       if (gateway.payment_type) {
@@ -240,21 +231,19 @@ export function useRecharge() {
       }
 
       const response = await clientApi.recharge(payload);
-      if (seq !== paymentRequestSeq) return null;
+      if (seq !== createOrderSeq) return null;
       amount.value = targetAmount;
       inputAmount.value = targetAmount;
       paymentPayload.value = response.data || null;
       MessagePlugin.success(t('recharge.qrCodeGenerated'));
       return paymentPayload.value;
     } catch (error: unknown) {
-      if (seq !== paymentRequestSeq) return null;
+      if (seq !== createOrderSeq) return null;
       // 充值会被账户策略拦截（40301 + scope=account_policy）：拦截器弹了补齐对话框就不再 toast
       reportRequestError(error, t('finance.messages.createRechargeFailed'));
       return null;
     } finally {
-      if (seq === paymentRequestSeq) {
-        submitting.value = false;
-      }
+      submitting.value = false;
     }
   }
 
@@ -267,10 +256,10 @@ export function useRecharge() {
     }
 
     polling.value = true;
-    const seq = ++paymentRequestSeq;
+    const seq = ++pollGeneration;
     try {
       const response = await clientApi.rechargeStatus(pollPaymentNo, { poll_token: pollToken });
-      if (seq !== paymentRequestSeq) return;
+      if (seq !== pollGeneration) return;
       const payload = response.data || {};
       const gateway = paymentPayload.value?.gateway || paymentPayload.value?.gateway_key;
       const terminalMessage = epayTerminalPaymentMessage(gateway, payload.trade_status);
@@ -298,10 +287,10 @@ export function useRecharge() {
         MessagePlugin.info(payload.message || t('finance.messages.notPaidYet'));
       }
     } catch (error: unknown) {
-      if (seq !== paymentRequestSeq) return;
+      if (seq !== pollGeneration) return;
       reportRequestError(error, t('finance.messages.queryRechargeStatusFailed'));
     } finally {
-      if (seq === paymentRequestSeq) {
+      if (seq === pollGeneration) {
         polling.value = false;
       }
     }
@@ -561,7 +550,6 @@ export function useRecharge() {
     hasPaymentGateways,
     selectedPaymentGateway,
     selectedPaymentGatewayName,
-    summaryCards,
     selectPreset,
     selectPaymentGateway,
     handleAmountChange,

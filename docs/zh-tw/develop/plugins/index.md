@@ -1,6 +1,6 @@
 ---
 source: develop/plugins/index.md
-sourceHash: c7a80207311f3fd49ce154cc7b8a21b9ff65ff2d138f5ccce16acfa1586be9eb
+sourceHash: 87b68781aa0eb3c711253f172fa7a80631018de36b61159ccacae0895ddf7c55
 generated: zh-tw
 ---
 
@@ -693,8 +693,10 @@ php artisan schedule:list
 | 上游開通/控制 | `backend/plugins/servers/zjmf_finance`            | ZJMF 財務上游外掛                                          |
 | 上游開通/控制 | `backend/plugins/servers/tura_open_api`           | TuraIDC 開放介面上游驅動外掛                               |
 | 上游開通/控制 | `backend/plugins/servers/kanghostx`               | 康樂虛擬主機外掛                                           |
+| 上游開通/控制 | `backend/plugins/servers/mofang_cloud`            | 魔方雲上游外掛                                             |
 | 上游開通/控制 | `backend/plugins/servers/rainyun_rcs`             | 雨雲 RCS 與附加資源賬單                                    |
 | 上游開通/控制 | `backend/plugins/servers/demo_servers`            | 模擬上游外掛                                               |
+| 第三方登入    | `backend/plugins/social/rainbow`                  | 彩虹聚合登入第三方登入外掛                                 |
 | 功能擴充套件      | `backend/plugins/addons/auto_refund`              | 自助退款：控制台申請、上游 AutoRefund 串聯、臺賬結算與作廢 |
 | 功能擴充套件      | `backend/plugins/addons/demo_style`               | Addon、排程任務和 hook 示例外掛                            |
 | 功能擴充套件      | `backend/plugins/addons/zjmf_bridge`              | ZJMF Bridge 相容介面外掛                                   |

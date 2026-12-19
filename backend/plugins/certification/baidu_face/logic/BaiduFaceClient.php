@@ -353,7 +353,7 @@ class BaiduFaceClient
     {
         $request = Http::timeout(30)
             ->connectTimeout(10)
-            ->withOptions(array_replace($this->httpOptions(), OutboundEndpointPolicy::httpOptions($endpoint)));
+            ->withOptions(array_replace($this->httpOptions(), OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true)));
 
         return $request;
     }

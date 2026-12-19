@@ -7,6 +7,7 @@ namespace App\Services\Admin\Rbac;
 use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
+use App\Services\Auth\LoginRiskControlService;
 use App\Services\System\OperationLogService;
 use App\Services\User\AdminRoleBridgeService;
 use App\Support\AdminPermissions;
@@ -25,6 +26,7 @@ class AdminStaffService
         private readonly AdminRoleBridgeService $adminRoleBridgeService,
         private readonly OperationLogService $operationLogService,
         private readonly BuiltinAdminRoleService $builtinAdminRoleService,
+        private readonly ?LoginRiskControlService $loginRiskControlService = null,
     ) {}
 
     /**
@@ -239,22 +241,54 @@ class AdminStaffService
 
     public function updateOwnPassword(AdminUser $staff, string $currentPassword, string $password, ?string $ipAddress = null): void
     {
+        $riskControl = $this->loginRiskControlService ?? app(LoginRiskControlService::class);
+        $username = trim((string) $staff->username);
+        $ip = trim((string) ($ipAddress ?? ''));
+
+        if ($riskControl->isLoginLocked(
+            $username,
+            $ip,
+            false,
+            LoginRiskControlService::SCOPE_ADMIN,
+            captchaActive: false
+        )) {
+            throw new BusinessException('尝试次数过多，请稍后再试', 42900, 429);
+        }
+
         $currentTokenId = $staff->currentAccessToken()?->id;
 
-        DB::transaction(function () use ($staff, $currentPassword, $password, $currentTokenId): void {
-            $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
+        try {
+            DB::transaction(function () use ($staff, $currentPassword, $password, $currentTokenId): void {
+                $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
 
-            $storedPassword = (string) ($lockedStaff->password ?? '');
-            if (! $this->isBcryptHash($storedPassword) || ! Hash::check($currentPassword, $storedPassword)) {
-                throw new BusinessException('当前密码不正确');
+                $storedPassword = (string) ($lockedStaff->password ?? '');
+                if (! $this->isBcryptHash($storedPassword) || ! Hash::check($currentPassword, $storedPassword)) {
+                    throw new BusinessException('当前密码不正确');
+                }
+
+                $lockedStaff->update(['password' => $password]);
+
+                $lockedStaff->tokens()
+                    ->when($currentTokenId !== null, fn ($query) => $query->where('id', '!=', $currentTokenId))
+                    ->delete();
+            });
+        } catch (BusinessException $exception) {
+            if ($exception->getMessage() === '当前密码不正确') {
+                $riskControl->recordFailedAttempt(
+                    $username,
+                    $ip,
+                    LoginRiskControlService::SCOPE_ADMIN
+                );
             }
 
-            $lockedStaff->update(['password' => $password]);
+            throw $exception;
+        }
 
-            $lockedStaff->tokens()
-                ->when($currentTokenId !== null, fn ($query) => $query->where('id', '!=', $currentTokenId))
-                ->delete();
-        });
+        $riskControl->clearSuccessfulLogin(
+            $username,
+            $ip,
+            LoginRiskControlService::SCOPE_ADMIN
+        );
 
         $this->writeLog($staff, 'admin.auth.password_update', $staff, [
             'username' => (string) $staff->username,

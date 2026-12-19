@@ -22,15 +22,15 @@
 
     # dry-run 全量预演（全部参数手动指定，优先级最高）
     python backend/scripts/mofang_to_turaidc_migrator.py \\
-        --dump e:\\TuraIDC\\25y_2026-08-17_20-39-46_mysql_data_HSoN5.sql \\
-        --host 43.240.220.81 --port 3306 \\
+        --dump /path/to/legacy_dump.sql \\
+        --host 127.0.0.1 --port 3306 \\
         --user turaidc --password <PASSWORD> \\
         --database turaidc --dry-run
 
     # 实际迁移（按白名单表）
     python backend/scripts/mofang_to_turaidc_migrator.py \\
-        --dump e:\\TuraIDC\\25y_2026-08-17_20-39-46_mysql_data_HSoN5.sql \\
-        --host 43.240.220.81 --port 3306 \\
+        --dump /path/to/legacy_dump.sql \\
+        --host 127.0.0.1 --port 3306 \\
         --user turaidc --password <PASSWORD> \\
         --database turaidc \\
         --tables shd_clients,shd_products,shd_orders,shd_invoices,shd_host,shd_ticket
@@ -1517,14 +1517,14 @@ def _load_config_file(config_path: Path) -> dict[str, str]:
 
     示例：
         [db]
-        host = 43.240.220.81
+        host = 127.0.0.1
         port = 3306
         user = turaidc
-        password = xxx
+        password = <PASSWORD>
         database = turaidc
 
         [source]
-        dump = e:\\TuraIDC\\25y_xxx_mysql_data.sql
+        dump = /path/to/legacy_dump.sql
     """
     if not config_path.is_file():
         return {}

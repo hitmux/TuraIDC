@@ -170,3 +170,34 @@ test('登录页切回标签不得重新加载（防刷新死循环）', async ({
 
   expect(await isContextAlive(page), '登录页无令牌时不得触发刷新，否则形成死循环').toBe(true);
 });
+
+test('切回标签同时派发 visibilitychange 与 focus 仅发出一次会话校验请求', async ({ page }) => {
+  let checkCalls = 0;
+  await page.route(
+    (url) => url.pathname === '/api/v2/admin/auth/browser-session',
+    (route) => {
+      checkCalls += 1;
+      return route.fulfill({
+        json: {
+          code: 0,
+          data: { authenticated: true, csrf_token: 'cross-tab-csrf' },
+        },
+      });
+    },
+  );
+  await mockAdminApi(page);
+
+  await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1200);
+  const callsBeforeResume = checkCalls;
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForTimeout(300);
+
+  expect(checkCalls - callsBeforeResume).toBe(1);
+});

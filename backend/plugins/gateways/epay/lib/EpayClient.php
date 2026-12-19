@@ -291,7 +291,7 @@ class EpayClient
         }
         $payload = $this->withApiCredentials($payload);
 
-        $result = $this->request($this->endpoint('api.php'), $payload);
+        $result = $this->request($this->endpoint('api.php'), $payload, retry: false);
 
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
             $errorMsg = SecretLogData::text(trim((string) ($result['msg'] ?? '')));
@@ -666,10 +666,10 @@ class EpayClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    private function request(string $url, array $payload): array
+    private function request(string $url, array $payload, bool $retry = true): array
     {
         try {
-            $response = $this->buildHttpClient()
+            $response = $this->buildHttpClient($retry)
                 ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
                 ->post($url, $payload);
         } catch (ConnectionException $exception) {
@@ -711,12 +711,14 @@ class EpayClient
         return in_array((string) $code, ['1', '200'], true);
     }
 
-    private function buildHttpClient(): PendingRequest
+    private function buildHttpClient(bool $retry = true): PendingRequest
     {
-        return Http::asForm()
+        $client = Http::asForm()
             ->withOptions(['verify' => true])
-            ->timeout(15)
-            ->retry(1, 200);
+            ->connectTimeout(10)
+            ->timeout(15);
+
+        return $retry ? $client->retry(1, 200) : $client;
     }
 
     /**

@@ -187,7 +187,7 @@ export function useServiceConsole(userId: number | string) {
   });
 
   // VNC
-  const { vncUrl, handleOpenVnc } = useConsoleVnc({
+  const { vncUrl, externalVncUrl, handleOpenVnc } = useConsoleVnc({
     userId,
     serviceId,
     actionLoading,
@@ -419,6 +419,7 @@ export function useServiceConsole(userId: number | string) {
     showPassword,
     activeTab,
     vncUrl,
+    externalVncUrl,
     renewVisible,
     renewLoading,
     renewSubmitting,

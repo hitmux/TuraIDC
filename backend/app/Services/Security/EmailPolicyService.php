@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
 use App\Support\EmailCanonicalizer;
+use App\Support\SqlLike;
 use Carbon\CarbonInterface;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Support\Facades\Cache;
@@ -474,8 +475,8 @@ class EmailPolicyService
         } else {
             // 整域匹配：同时覆盖根域与子域，并在循环内用 domainHierarchy 精确二次核对
             $query->where(function ($builder) use ($pattern): void {
-                $builder->where('email', 'like', '%@'.$pattern)
-                    ->orWhere('email', 'like', '%@%.'.$pattern);
+                $builder->where('email', 'like', SqlLike::contains('@'.$pattern))
+                    ->orWhere('email', 'like', SqlLike::contains('.'.$pattern));
             });
         }
 

@@ -3,7 +3,7 @@
 
 用法:
     python backend/scripts/normalize_mofang_dump.py \
-        --src 25y_2026-08-17_18-47-55_mysql_data_ji0VZ.sql \
+        --src legacy_dump.sql \
         --out mofang_normalized.sql
 """
 from __future__ import annotations

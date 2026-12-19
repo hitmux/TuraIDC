@@ -45,7 +45,10 @@ def count_rows(dump_path: Path) -> dict[str, int]:
 
 
 def main() -> int:
-    dump = Path(sys.argv[1] if len(sys.argv) > 1 else r"e:\TuraIDC\25y_2026-08-17_20-39-46_mysql_data_HSoN5.sql")
+    if len(sys.argv) < 2:
+        print("用法：python backend/scripts/count_mofang_rows.py <dump.sql>", file=sys.stderr)
+        return 2
+    dump = Path(sys.argv[1])
     counts = count_rows(dump)
     interesting = [
         "shd_clients", "shd_user", "shd_products", "shd_product_groups", "shd_product_first_groups",

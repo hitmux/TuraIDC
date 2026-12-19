@@ -17,8 +17,11 @@
         </div>
 
         <div class="vnc-frame-shell">
+          <a v-if="externalVncUrl" :href="externalVncUrl" target="_blank" rel="noopener noreferrer" class="vnc-empty">
+            {{ $t('services.console.vncTab.openInNewWindow') }}
+          </a>
           <iframe
-            v-if="vncUrl"
+            v-else-if="vncUrl"
             :key="vncUrl"
             class="vnc-frame"
             :src="vncUrl"
@@ -35,5 +38,5 @@
 <script setup lang="ts">
 import { useServiceConsoleContext } from '../context';
 
-const { vncUrl, actionLoading, handleOpenVnc } = useServiceConsoleContext();
+const { vncUrl, externalVncUrl, actionLoading, handleOpenVnc } = useServiceConsoleContext();
 </script>

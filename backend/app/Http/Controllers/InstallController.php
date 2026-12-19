@@ -28,19 +28,22 @@ class InstallController extends Controller
 
     public function index(Request $request)
     {
-        $this->assertInstallAccess();
+        $this->assertInstallAccess(allowQueryToken: true);
 
         abort_if($this->installer->isInstalled(), 404);
 
-        return view('install.index', [
-            // 与 assertInstallAccess() 取值逻辑一致：header 优先，URL 参数兜底。
-            'install_token' => (string) $request->header('X-Install-Token', (string) $request->query('token', '')),
-        ]);
+        return response()
+            ->view('install.index', [
+                // 仅首访 GET 允许 URL ?token= 引导，页面脚本随即剥离地址栏 token，后续接口仅接受 X-Install-Token 头。
+                'install_token' => (string) $request->header('X-Install-Token', (string) $request->query('token', '')),
+            ])
+            ->header('Referrer-Policy', 'no-referrer')
+            ->header('Cache-Control', 'no-store, private');
     }
 
     public function requirements(Request $request): JsonResponse
     {
-        $this->assertInstallAccess();
+        $this->assertInstallAccess(allowQueryToken: false);
 
         abort_if($this->installer->isInstalled(), 404);
 
@@ -55,7 +58,7 @@ class InstallController extends Controller
 
     public function test(Request $request): JsonResponse
     {
-        $this->assertInstallAccess();
+        $this->assertInstallAccess(allowQueryToken: false);
 
         abort_if($this->installer->isInstalled(), 404);
 
@@ -90,7 +93,7 @@ class InstallController extends Controller
 
     public function run(Request $request): JsonResponse
     {
-        $this->assertInstallAccess();
+        $this->assertInstallAccess(allowQueryToken: false);
 
         abort_if($this->installer->isInstalled(), 404);
 
@@ -115,7 +118,7 @@ class InstallController extends Controller
         } catch (Throwable $exception) {
             report($exception);
 
-            return $this->installError('安装出现意外错误：'.$exception->getMessage(), $logs);
+            return $this->installError('安装过程中出现未预期错误，请查看服务端日志后重试', $logs);
         }
 
         return response()->json([
@@ -143,14 +146,17 @@ class InstallController extends Controller
     }
 
     /**
-     * 部署级访问控制：校验安装令牌（header X-Install-Token 或 URL 参数 token）。
-     * 未配置 INSTALL_TOKEN 或令牌不匹配一律 404，避免暴露安装入口存在性，
-     * 防止外部请求者抢先安装创建管理员。
+     * 部署级访问控制：校验安装令牌。
+     * 仅首访 GET /install 允许 URL ?token= 引导；后续 JSON 接口强制使用 X-Install-Token 请求头。
+     * 未配置 INSTALL_TOKEN 或令牌不匹配一律 404，避免暴露安装入口存在性。
      */
-    private function assertInstallAccess(): void
+    private function assertInstallAccess(bool $allowQueryToken = false): void
     {
         $expectedToken = trim((string) config('install.token'));
-        $providedToken = trim((string) request()->header('X-Install-Token', (string) request()->query('token', '')));
+        $headerToken = trim((string) request()->header('X-Install-Token', ''));
+        $providedToken = $headerToken !== ''
+            ? $headerToken
+            : ($allowQueryToken ? trim((string) request()->query('token', '')) : '');
 
         if ($expectedToken === '' || ! hash_equals($expectedToken, $providedToken)) {
             abort(404);

@@ -18,13 +18,14 @@ import { gunzipSync } from "node:zlib";
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const backupScript = path.join(scriptDirectory, "backup_mysql.sh");
 
-function createFakeMysqldump(binDir, { shouldFail = false, capturedDefaultsPath }) {
+function createFakeMysqldump(binDir, { shouldFail = false, capturedDefaultsPath, largeHelp = false }) {
   const dumpPath = path.join(binDir, "mysqldump");
+  const helpNoise = largeHelp ? "seq 1 4000 | sed 's/^/-- option line /'\n" : "";
   const script = `#!/usr/bin/env bash
 set -euo pipefail
 if [ "\${1:-}" = "--help" ]; then
   echo "  --set-gtid-purged[=name]"
-  exit 0
+  ${helpNoise}exit 0
 fi
 for arg in "$@"; do
   case "$arg" in
@@ -148,6 +149,131 @@ test("backup_mysql.sh leaves no partial .sql.gz or .tmp files when mysqldump fai
     // 同时确认单引号内含双引号与 $ 的密码也完整保留
     const defaultsText = readFileSync(capturedDefaults, "utf8");
     assert.match(defaultsText, /password="single\\"quoted\$pass"/);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("backup_mysql.sh handles large --help output without SIGPIPE failure", () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-sigpipe-"));
+  try {
+    const backupDir = path.join(workDir, "backups");
+    const envPath = path.join(workDir, ".env");
+    const capturedDefaults = path.join(workDir, "captured-defaults.cnf");
+    const fakeDump = createFakeMysqldump(workDir, {
+      capturedDefaultsPath: capturedDefaults,
+      largeHelp: true,
+    });
+
+    writeFileSync(
+      envPath,
+      [
+        "DB_HOST=127.0.0.1",
+        "DB_PORT=3306",
+        "DB_DATABASE=turaidc_sigpipe",
+        "DB_USERNAME=idc_user",
+        "DB_PASSWORD=safe_password_123",
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    const result = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: fakeDump,
+      },
+    });
+
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("backup_mysql.sh rejects non-numeric DB_PORT, RETENTION_DAYS, and newline control chars", () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-validate-"));
+  try {
+    const backupDir = path.join(workDir, "backups");
+    const envPath = path.join(workDir, ".env");
+    const capturedDefaults = path.join(workDir, "captured-defaults.cnf");
+    const fakeDump = createFakeMysqldump(workDir, {
+      capturedDefaultsPath: capturedDefaults,
+    });
+
+    // 非法 DB_PORT
+    writeFileSync(
+      envPath,
+      "DB_HOST=127.0.0.1\nDB_PORT=3306abc\nDB_DATABASE=turaidc_bad\nDB_USERNAME=u\nDB_PASSWORD=p\n",
+      { mode: 0o600 },
+    );
+    let res = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: { ...process.env, ENV_FILE: envPath, BACKUP_DIR: backupDir, MYSQLDUMP_BIN: fakeDump },
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /DB_PORT/);
+
+    // 非法 RETENTION_DAYS
+    writeFileSync(
+      envPath,
+      "DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=turaidc_bad\nDB_USERNAME=u\nDB_PASSWORD=p\n",
+      { mode: 0o600 },
+    );
+    res = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: fakeDump,
+        BACKUP_RETENTION_DAYS: "-5",
+      },
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /RETENTION_DAYS/);
+
+    // 密码含换行控制字符（.cnf 注入企图）
+    writeFileSync(
+      envPath,
+      'DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=turaidc_bad\nDB_USERNAME=u\nDB_PASSWORD="p\\n[mysqldump]\\nuser=evil"\n',
+      { mode: 0o600 },
+    );
+    res = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: { ...process.env, ENV_FILE: envPath, BACKUP_DIR: backupDir, MYSQLDUMP_BIN: fakeDump },
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /非法换行控制字符/);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("backup_mysql.sh narrows expired cleanup strictly to current DB_DATABASE prefix", () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-cleanup-"));
+  try {
+    const backupDir = path.join(workDir, "backups");
+    const envPath = path.join(workDir, ".env");
+    const capturedDefaults = path.join(workDir, "captured-defaults.cnf");
+    const fakeDump = createFakeMysqldump(workDir, {
+      capturedDefaultsPath: capturedDefaults,
+    });
+    const scriptText = readFileSync(backupScript, "utf8");
+    assert.match(scriptText, /-name "\$\{DB_DATABASE\}_\*\.sql\.gz"/);
+
+    writeFileSync(
+      envPath,
+      "DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=turaidc_main\nDB_USERNAME=u\nDB_PASSWORD=p\n",
+      { mode: 0o600 },
+    );
+    const res = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: { ...process.env, ENV_FILE: envPath, BACKUP_DIR: backupDir, MYSQLDUMP_BIN: fakeDump },
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

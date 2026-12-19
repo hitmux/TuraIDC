@@ -123,9 +123,9 @@ class AutoRenewServiceTest extends TestCase
 
         $paymentService = $this->createMock(PaymentService::class);
         $paymentService->expects($this->once())
-            ->method('payOrderByBalance')
+            ->method('payByBalance')
             ->with(
-                $this->callback(fn ($model) => $model instanceof Order && (int) $model->id === 999001),
+                $this->callback(fn ($model) => $model instanceof Invoice && (int) $model->id === (int) $invoice->id),
                 $this->callback(fn ($model) => $model instanceof User && (int) $model->id === (int) $user->id),
                 $this->callback(fn (array $context): bool => ($context['auto_renew'] ?? false) === true)
             );
@@ -212,7 +212,7 @@ class AutoRenewServiceTest extends TestCase
         $renewService->expects($this->never())->method('createRenewOrderForUser');
 
         $paymentService = $this->createMock(PaymentService::class);
-        $paymentService->expects($this->never())->method('payOrderByBalance');
+        $paymentService->expects($this->never())->method('payByBalance');
 
         $summary = (new AutoRenewService($renewService, $paymentService))->handle();
 
@@ -279,7 +279,7 @@ class AutoRenewServiceTest extends TestCase
         $renewService->expects($this->never())->method('createRenewOrderForUser');
 
         $paymentService = $this->createMock(PaymentService::class);
-        $paymentService->expects($this->never())->method('payOrderByBalance');
+        $paymentService->expects($this->never())->method('payByBalance');
 
         $beforeBalance = (string) ($user->fresh()->balance ?? '0.00');
         $summary = (new AutoRenewService($renewService, $paymentService))->handle();
@@ -330,5 +330,110 @@ class AutoRenewServiceTest extends TestCase
                 ->whereNotNull('executed_at')
                 ->exists(),
         );
+    }
+
+    #[Test]
+    public function it_renews_recently_expired_suspended_service_within_grace_window(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+
+        Service::query()->update(['auto_renew' => 0]);
+
+        $user = User::query()->create([
+            'email' => 'auto-renew-grace-'.$suffix.'@example.com',
+            'password' => 'Temp@123456',
+            'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+            'status' => 1,
+            'nickname' => 'Auto Renew Grace',
+            'real_name' => '',
+            'id_card' => '',
+            'verification_status' => 0,
+            'verification_message' => '',
+            'verification_certify_id' => null,
+            'member_level_id' => null,
+            'total_sales_amount' => '0.00',
+            'referrer_user_id' => null,
+            'verified_at' => null,
+        ]);
+        $user->forceFill(['balance' => '100.00'])->save();
+        $user->refresh();
+
+        $product = Product::query()->create([
+            'name' => 'Auto Renew Grace Product '.$suffix,
+            'product_type' => 'vps',
+            'pricing' => ['monthly' => '49.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+
+        $service = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'name' => 'Auto Renew Grace Service '.$suffix,
+            'domain' => 'auto-renew-grace-'.$suffix.'.example.com',
+            'billing_cycle' => 'monthly',
+            'amount' => '49.00',
+            'status' => ServiceStatus::SUSPENDED,
+            'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
+            'locked_pricing' => ['monthly' => '49.00'],
+            'provision_data' => [
+                'expired_suspended_at' => now()->subHours(12)->format('Y-m-d H:i:s'),
+            ],
+            'expires_at' => Carbon::now()->subDays(1),
+            'auto_renew' => 1,
+        ]);
+
+        $invoice = Invoice::query()->create([
+            'invoice_no' => 'INVGRACE'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'service_id' => (int) $service->id,
+            'type' => 'renew',
+            'amount' => '49.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'status' => 0,
+            'due_date' => now()->addDay(),
+        ]);
+
+        $order = new Order([
+            'order_no' => 'ORDGRACE'.strtoupper($suffix),
+            'billing_cycle' => 'monthly',
+        ]);
+        $order->id = 999002;
+        $order->exists = true;
+        $order->setRelation('invoice', $invoice);
+
+        $renewService = $this->createMock(ServiceRenewService::class);
+        $renewService->expects($this->once())
+            ->method('previewForUser')
+            ->willReturn([
+                'default_cycle' => 'monthly',
+                'renew_price' => '49.00',
+                'cycles' => [
+                    ['billing_cycle' => 'monthly', 'amount' => '49.00'],
+                ],
+            ]);
+        $renewService->expects($this->once())
+            ->method('createRenewOrderForUser')
+            ->willReturn($order);
+
+        $paymentService = $this->createMock(PaymentService::class);
+        $paymentService->expects($this->once())
+            ->method('payByBalance')
+            ->with(
+                $this->callback(fn ($model) => $model instanceof Invoice && (int) $model->id === (int) $invoice->id),
+                $this->callback(fn ($model) => $model instanceof User && (int) $model->id === (int) $user->id),
+                $this->callback(fn (array $context): bool => ($context['auto_renew'] ?? false) === true)
+            );
+
+        $summary = (new AutoRenewService($renewService, $paymentService))->handle();
+
+        $this->assertSame(1, $summary['matched']);
+        $this->assertSame(1, $summary['paid']);
     }
 }

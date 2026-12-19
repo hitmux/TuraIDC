@@ -2,5 +2,5 @@
   "installCommand": "cd .. && HUSKY=0 pnpm install --frozen-lockfile --filter \"!turaidc-docs-web\"",
   "buildCommand": "cd .. && node backend/scripts/build_demo.mjs",
   "outputDirectory": "dist",
-  "nodeVersion": "24.18.0"
+  "nodeVersion": "22.23.4"
 }

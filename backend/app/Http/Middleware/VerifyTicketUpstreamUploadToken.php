@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Models\Service;
+use App\Models\Setting;
 use App\Models\User;
 use App\Services\Ticket\TicketUpstreamCallbackToken;
 use App\Support\IpAllowlistMatcher;
@@ -93,11 +94,20 @@ final class VerifyTicketUpstreamUploadToken
             return false;
         }
 
-        $raw = (string) config('ticket_upstream.upload_allowed_ips', '');
-        $allowed = array_values(array_filter(array_map(
-            static fn (string $item): string => trim($item),
-            preg_split('/[\s,]+/', $raw) ?: []
-        ), static fn (string $item): bool => $item !== ''));
+        $rawSources = [
+            (string) Setting::getValue('ticket_upstream', 'allowed_ips', ''),
+            (string) config('ticket_upstream.upload_allowed_ips', ''),
+        ];
+        $allowed = [];
+        foreach ($rawSources as $raw) {
+            foreach (preg_split('/[\s,]+/', $raw) ?: [] as $item) {
+                $trimmed = trim($item);
+                if ($trimmed !== '') {
+                    $allowed[] = $trimmed;
+                }
+            }
+        }
+        $allowed = array_values(array_unique($allowed));
 
         return IpAllowlistMatcher::matchesAny($ip, $allowed);
     }

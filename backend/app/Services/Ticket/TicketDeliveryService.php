@@ -16,7 +16,9 @@ use App\Models\TicketReplyDelivery;
 use App\Models\TicketUpstreamBinding;
 use App\Models\TicketUpstreamDeliveryLog;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
+use App\Services\Upstream\Contracts\ProvidesTicketDelivery;
 use App\Services\Upstream\ProviderKey;
+use App\Services\Upstream\ProviderResolver;
 use App\Support\PublicUrl;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
@@ -25,7 +27,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfFinanceTransport;
 
 class TicketDeliveryService
 {
@@ -33,9 +34,14 @@ class TicketDeliveryService
 
     public const DIRECTION_INBOUND = 'inbound';
 
+    private readonly ProviderResolver $providers;
+
     public function __construct(
         private readonly PluginBindingResolver $bindings,
-    ) {}
+        ?ProviderResolver $providers = null,
+    ) {
+        $this->providers = $providers ?? app(ProviderResolver::class);
+    }
 
     /**
      * @return array<int, array{id: string, name: string, description: string}>
@@ -53,7 +59,7 @@ class TicketDeliveryService
             ->first(['id']);
         throw_if($binding === null, new BusinessException('供应商未配置启用的智简魔方财务接口绑定', 42200));
 
-        return $this->zjmfTransport()->getTicketDepartments($supplier);
+        return $this->ticketDelivery($supplier)->getTicketDepartments($supplier);
     }
 
     public function registerTicketCallback(Ticket $ticket): void
@@ -448,7 +454,12 @@ class TicketDeliveryService
 
             return;
         }
-        $decision = $this->resolveContextDecision($ticket);
+        // queueRefundTicket() 等直连通道在落库时已确定 supplier_id 与 upstream_department_id，
+        // 不依赖普通工单传递规则表，按完整绑定免规则匹配继续投递。
+        $hasCompleteBinding = (int) $binding->supplier_id > 0
+            && trim((string) $binding->upstream_department_id) !== ''
+            && trim((string) $binding->upstream_service_id) !== '';
+        $decision = $this->resolveContextDecision($ticket, requireRule: ! $hasCompleteBinding);
         if ($decision['context'] === null) {
             $this->recordLog($ticket, [
                 'binding_id' => $binding->id,
@@ -533,7 +544,7 @@ class TicketDeliveryService
                 'request_id' => 'ticket-create:'.$binding->id,
             ];
 
-            $response = $this->zjmfTransport()->post($supplier, '/ticket/create', $payload);
+            $response = $this->ticketDelivery($supplier)->postTicketEndpoint($supplier, '/ticket/create', $payload);
             $upstreamId = $this->extractRemoteId($response);
             throw_if($upstreamId === null, new BusinessException((string) ($response['msg'] ?? '上游工单创建失败'), 42200));
 
@@ -728,7 +739,7 @@ class TicketDeliveryService
         $this->attemptReply($delivery, function () use ($reply, $binding, $delivery): void {
             $supplier = $this->supplierForBinding($reply->ticket);
             $attachments = $this->uploadAttachments($supplier, (array) $reply->attachments);
-            $response = $this->zjmfTransport()->post($supplier, '/ticket/reply', [
+            $response = $this->ticketDelivery($supplier)->postTicketEndpoint($supplier, '/ticket/reply', [
                 'tid' => $binding->upstream_ticket_id,
                 'content' => (string) ($reply->delivery?->content_prefix ?? '').ltrim((string) $reply->content),
                 'attachment' => $attachments,
@@ -1008,15 +1019,12 @@ class TicketDeliveryService
     /** @return array<string, mixed> */
     private function registerTicketCallbackRequest(Supplier $supplier, Service $service, TicketUpstreamBinding $binding): array
     {
-        $transport = $this->zjmfTransport();
-        if (! method_exists($transport, 'registerDownstreamCallback')) {
-            throw new BusinessException('当前上游驱动不支持工单回调注册', 42200);
-        }
+        $delivery = $this->ticketDelivery($supplier);
 
         $upstreamProductId = $this->bindings->upstreamProductIdForService($service);
         throw_if($upstreamProductId === null, new BusinessException('关联服务未配置上游产品，无法注册回调', 42200));
 
-        $response = $transport->registerDownstreamCallback(
+        $response = $delivery->registerTicketDownstreamCallback(
             $supplier,
             (int) $binding->upstream_service_id,
             (int) $upstreamProductId,
@@ -1094,9 +1102,17 @@ class TicketDeliveryService
         };
     }
 
-    private function zjmfTransport(): object
+    private function ticketDelivery(Supplier $supplier): ProvidesTicketDelivery
     {
-        return app(ZjmfFinanceTransport::class);
+        $resolved = $this->providers->resolveForSupplier($supplier)->maybe(ProvidesTicketDelivery::class)
+            ?? $this->providers->resolveByRawKey(ProviderKey::ZJMF_FINANCE_API)->require(
+                ProvidesTicketDelivery::class,
+                '当前上游驱动不支持工单投递',
+            );
+
+        throw_if(! $resolved instanceof ProvidesTicketDelivery, new BusinessException('当前上游驱动不支持工单投递', 42200));
+
+        return $resolved;
     }
 
     private function uploadAttachments(Supplier $supplier, array $attachments): array
@@ -1107,8 +1123,8 @@ class TicketDeliveryService
             if ($path === '') {
                 continue;
             }
-            $remote = $this->zjmfTransport()->uploadTicketAttachment($supplier, $path);
-            if ($remote !== null) {
+            $remote = $this->ticketDelivery($supplier)->uploadTicketAttachment($supplier, $path);
+            if ($remote !== '') {
                 $result[] = $remote;
             }
         }

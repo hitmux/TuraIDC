@@ -1158,15 +1158,24 @@ class ServiceConsoleAreaService
 
     /**
      * 保留必要的面板 CSS，但删除会引入外部资源或执行浏览器脚本的声明。
+     * 先剥离注释并解码 CSS 反斜杠转义（如 \75rl(...)），防止转义绕过过滤。
      * 内容响应会把清理后的 style 块加入 CSP hash，仍不放开任意 inline style。
      */
     private function sanitizeModuleStyle(DOMElement $element): void
     {
-        $css = (string) $element->textContent;
-        $css = (string) preg_replace('~@import\s+[^;]+;?~i', '', $css);
-        $css = (string) preg_replace('~url\(\s*["\']?\s*(?:https?:|//|data:|file:|javascript:)[^)]*\)~i', 'none', $css);
-        $css = (string) preg_replace('~(?:expression\s*\([^)]*\)|-moz-binding\s*:[^;}]*)~i', '', $css);
-        $css = (string) preg_replace('~\bbehavior\s*:[^;}]*(?:;|})~i', '', $css);
+        $css = $this->normalizeCssForSanitization((string) $element->textContent);
+
+        for ($round = 0; $round < 3; $round++) {
+            $previous = $css;
+            $css = (string) preg_replace('~/\*[\s\S]*?(?:\*/|\z)~', '', $css);
+            $css = (string) preg_replace('~@import\s+[^;{}]+;?~i', '', $css);
+            $css = (string) preg_replace('~url\(\s*["\']?\s*(?:https?:|//|data:|file:|javascript:|vbscript:)[^)]*\)~i', 'none', $css);
+            $css = (string) preg_replace('~(?:expression\s*\([^)]*\)|-moz-binding\s*:[^;}]*)~i', '', $css);
+            $css = (string) preg_replace('~\bbehavior\s*:[^;}]*(?:;|})~i', '', $css);
+            if ($css === $previous) {
+                break;
+            }
+        }
 
         // libxml 对 <style> 内文本按原样输出。正则替换可能拼出 </style> 注入，
         // 故在所有替换之后拒绝任何含 '<' 的样式块，维持 DOM 白名单边界。
@@ -1180,6 +1189,35 @@ class ServiceConsoleAreaService
             $element->removeChild($element->firstChild);
         }
         $element->appendChild($element->ownerDocument->createTextNode($css));
+    }
+
+    /**
+     * 按 CSS Syntax Level 3 规则剥离注释、反斜杠续行与反斜杠十六进制/单字符转义，
+     * 避免通过 \75rl(...)、u\/**\/rl(...) 等形式绕过样式净化。
+     */
+    private function normalizeCssForSanitization(string $css): string
+    {
+        $css = str_replace("\0", '', $css);
+        $css = (string) preg_replace('~\\\\(?:\r\n|[\r\n\f])~', '', $css);
+        $css = (string) preg_replace('~/\*[\s\S]*?(?:\*/|\z)~', '', $css);
+
+        $css = (string) preg_replace_callback(
+            '~\\\\([0-9a-fA-F]{1,6})[\t\n\f\r ]?~',
+            static function (array $matches): string {
+                $codePoint = hexdec($matches[1]);
+                if ($codePoint <= 0 || $codePoint > 0x10FFFF || ($codePoint >= 0xD800 && $codePoint <= 0xDFFF)) {
+                    return '';
+                }
+
+                return mb_chr((int) $codePoint, 'UTF-8');
+            },
+            $css,
+        );
+
+        $css = (string) preg_replace('~\\\\([^\r\n\f0-9a-fA-F])~', '$1', $css);
+        $css = (string) preg_replace('~/\*[\s\S]*?(?:\*/|\z)~', '', $css);
+
+        return str_replace("\0", '', $css);
     }
 
     private function isSafeModuleUrl(string $value, string $tagName, string $attribute): bool

@@ -1,17 +1,30 @@
 [Unit]
 Description=TuraIDC VNC Relay (php artisan vnc:relay)
 After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=www-data
 Group=www-data
 WorkingDirectory=/opt/turaidc/backend
-ExecStart=/usr/bin/php artisan vnc:relay
+ExecStart=/usr/bin/php artisan vnc:relay --host=127.0.0.1
 Restart=always
 RestartSec=3
+LimitNOFILE=8192
 NoNewPrivileges=yes
 PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/turaidc/backend/storage
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

@@ -22,6 +22,7 @@ class HostingPanelApiTransportTest extends TestCase
 
     public function test_loopback_http_supplier_is_allowed_in_testing_environment(): void
     {
+        $this->expectNotToPerformAssertions();
         $transport = new HostingPanelApiTransport;
 
         $this->invokePrivateMethod($transport, 'assertTrustedBaseUrl', ['http://127.0.0.1']);

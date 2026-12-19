@@ -1,7 +1,7 @@
 # AI 助手与 AI 导购设计文档
 
-- 文档性质：设计方案（已实施）
-- 对齐时间：`2026-10-26`
+- 文档性质：设计方案（已下线归档）
+- 对齐时间：`2026-10-26`（归档于 `2026-12-18`）
 - 读者画像：后端开发、前端开发、运维、产品
 - 上游依据：[后端工程规范](../../../develop/backend.md)、[API 格式规范](../../../develop/api/format.md)、[后端目录分类规范](../../../develop/backend-structure.md)、[开放 API 设计](../backend/2026-08-24-open-api-design.md)
 
@@ -35,18 +35,18 @@
 
 ## 2. 已确认的关键决策
 
-| 决策 | 结论 | 原因 |
-| --- | --- | --- |
-| 模型接入位置 | 核心服务 `Services/Integrations/Ai/`（能力域接口 + 驱动 + DTO），不进 `plugins/` 插件运行时 | AI 供应商无回调、无按商户绑定、无签名协议，与支付/短信插件模型不同；插件注册成本换不来收益。再插件化的触发条件写入第 12 节 |
-| 协议形态 | 三个驱动对应三种上游格式：`chat_completions`→`/v1/chat/completions`、`responses`→`/v1/responses`、`anthropic_messages`→`/v1/messages`，由设置项 `protocol` 切换 | DeepSeek、通义、Moonshot、vLLM、Ollama 走对话补全；需要 Responses 或 Claude 的站点直接切换协议，无需改代码 |
-| 权限档位 | 三档：`read_only` 仅可查看、`confirm` 完全权限（写操作需确认）、`auto_approve` 自动审批（beta）。站点可设上限，用户只能在不超过上限的范围内切换 | 高危动作（重装、动钱）在任何档位都必须确认，硬底线写在执行器里而不是提示词里 |
-| 业务执行面 | 工具内部直接调既有 Service（与 `/api/v2/open/*`、用户控制台同源），不 HTTP 自调用 | Open 控制器已验证为薄壳转发 `ServiceDetailService`/`ServicePowerService`/`ServiceRenewService`/`PaymentService`，复用同一批服务避免二次实现与协议漂移 |
-| 写操作安全 | 三段式：`read` 立即执行、`write` 生成待确认动作、`dangerous` 必须携带确认令牌 | 模型幻觉与提示注入无法自行完成扣款/重装；令牌绑定用户、参数指纹、TTL |
-| 扣款 | 一期默认关闭 AI 直接余额支付（`ai.allow_balance_pay=0`），AI 只建未支付账单 | 建单不等于扣钱，用户到既有支付页确认；站长可显式开启 |
-| 会话存储 | 新增 4 张表（会话/消息/工具调用/用量），JSON 一律 `text` 存储 | MySQL 5.7.44 与 8.x 双兼容，禁窗口函数/CTE |
-| 密钥存储 | `settings` 表 `group=ai`，`api_key` 加入 `Setting::SENSITIVE_KEYS` 走 `enc:` 加密，接口只回 `has_value` | 与现有设置密钥纪律一致 |
-| 前端共享 | 共享层放 `shared/runtime/ai/`（纯 TS + Vue 组合式），外观组件各端自实现 | `shared/user-v3` 的组件全是 TDesign 标签，www 是 Element Plus 且禁止混用框架，共享组件层不可行；共享状态机可行 |
-| 匿名导购 | 官网浮窗要求登录后可用，未登录点击浮球引导登录 | 不新增匿名 token 消耗面，会话可审计到用户 |
+| 决策         | 结论                                                                                                                                                            | 原因                                                                                                                                                  |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 模型接入位置 | 核心服务 `Services/Integrations/Ai/`（能力域接口 + 驱动 + DTO），不进 `plugins/` 插件运行时                                                                     | AI 供应商无回调、无按商户绑定、无签名协议，与支付/短信插件模型不同；插件注册成本换不来收益。再插件化的触发条件写入第 12 节                            |
+| 协议形态     | 三个驱动对应三种上游格式：`chat_completions`→`/v1/chat/completions`、`responses`→`/v1/responses`、`anthropic_messages`→`/v1/messages`，由设置项 `protocol` 切换 | DeepSeek、通义、Moonshot、vLLM、Ollama 走对话补全；需要 Responses 或 Claude 的站点直接切换协议，无需改代码                                            |
+| 权限档位     | 三档：`read_only` 仅可查看、`confirm` 完全权限（写操作需确认）、`auto_approve` 自动审批（beta）。站点可设上限，用户只能在不超过上限的范围内切换                 | 高危动作（重装、动钱）在任何档位都必须确认，硬底线写在执行器里而不是提示词里                                                                          |
+| 业务执行面   | 工具内部直接调既有 Service（与 `/api/v2/open/*`、用户控制台同源），不 HTTP 自调用                                                                               | Open 控制器已验证为薄壳转发 `ServiceDetailService`/`ServicePowerService`/`ServiceRenewService`/`PaymentService`，复用同一批服务避免二次实现与协议漂移 |
+| 写操作安全   | 三段式：`read` 立即执行、`write` 生成待确认动作、`dangerous` 必须携带确认令牌                                                                                   | 模型幻觉与提示注入无法自行完成扣款/重装；令牌绑定用户、参数指纹、TTL                                                                                  |
+| 扣款         | 一期默认关闭 AI 直接余额支付（`ai.allow_balance_pay=0`），AI 只建未支付账单                                                                                     | 建单不等于扣钱，用户到既有支付页确认；站长可显式开启                                                                                                  |
+| 会话存储     | 新增 4 张表（会话/消息/工具调用/用量），JSON 一律 `text` 存储                                                                                                   | MySQL 5.7.44 与 8.x 双兼容，禁窗口函数/CTE                                                                                                            |
+| 密钥存储     | `settings` 表 `group=ai`，`api_key` 加入 `Setting::SENSITIVE_KEYS` 走 `enc:` 加密，接口只回 `has_value`                                                         | 与现有设置密钥纪律一致                                                                                                                                |
+| 前端共享     | 共享层放 `shared/runtime/ai/`（纯 TS + Vue 组合式），外观组件各端自实现                                                                                         | `shared/user-v3` 的组件全是 TDesign 标签，www 是 Element Plus 且禁止混用框架，共享组件层不可行；共享状态机可行                                        |
+| 匿名导购     | 官网浮窗要求登录后可用，未登录点击浮球引导登录                                                                                                                  | 不新增匿名 token 消耗面，会话可审计到用户                                                                                                             |
 
 ## 3. 整体架构
 
@@ -71,29 +71,29 @@ AiProviderManager ──► OpenAiCompatibleDriver / AnthropicDriver / FakeAiPro
 
 复用的既有构件（不重复造）：
 
-| 需求 | 复用对象 |
-| --- | --- |
-| 统一响应外层与错误码 | `ApiResponse` trait、`ApiResponseBuilder`、`BusinessException` |
-| 认证与鉴权 | `auth:sanctum` + `ensure.client` / `ensure.admin` / `permission:{code}`，主体取 `$request->user()` |
-| 设置读写与密钥加密 | `App\Models\Setting`（`enc:` 前缀 + `SENSITIVE_KEYS`）、`SettingService::saveGroupSettings/revealSensitiveSetting` |
-| 商品检索与报价 | `ProductV2QueryService::paginateSiteProducts/purchaseContext`、结算报价链路 |
-| 建单与幂等 | `CheckoutService::create`、`CheckoutSecurityService::buildCheckoutFingerprint/resolveIdempotentInvoiceId` |
-| 实例操作 | `ServiceDetailService`、`ServicePowerService`、`ServiceRenewService` |
-| 余额支付 | `PaymentService::payByBalance` |
-| 第三方错误映射 | `Services/Integrations/Support/ProviderErrorMapper` 同模式，新增 `AiErrorMapper` |
-| 审计与日志 | `OperationLogService::write`（写 `operation_logs` 并同步 `activity_logs`）、`LogOperation` 中间件、`trace_id` 约定 |
-| 限流 | `AppServiceProvider` 内 `RateLimiter::for` + 路由 `throttle:<n>,<m>,<name>`。**api 组没有全局默认限流**，AI 路由必须逐条显式声明 |
-| 异步 | `Jobs`（`ShouldBeUnique`/`onQueue`/`afterCommit`）+ `queue:drain` 分钟级消费 |
+| 需求                 | 复用对象                                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 统一响应外层与错误码 | `ApiResponse` trait、`ApiResponseBuilder`、`BusinessException`                                                                   |
+| 认证与鉴权           | `auth:sanctum` + `ensure.client` / `ensure.admin` / `permission:{code}`，主体取 `$request->user()`                               |
+| 设置读写与密钥加密   | `App\Models\Setting`（`enc:` 前缀 + `SENSITIVE_KEYS`）、`SettingService::saveGroupSettings/revealSensitiveSetting`               |
+| 商品检索与报价       | `ProductV2QueryService::paginateSiteProducts/purchaseContext`、结算报价链路                                                      |
+| 建单与幂等           | `CheckoutService::create`、`CheckoutSecurityService::buildCheckoutFingerprint/resolveIdempotentInvoiceId`                        |
+| 实例操作             | `ServiceDetailService`、`ServicePowerService`、`ServiceRenewService`                                                             |
+| 余额支付             | `PaymentService::payByBalance`                                                                                                   |
+| 第三方错误映射       | `Services/Integrations/Support/ProviderErrorMapper` 同模式，新增 `AiErrorMapper`                                                 |
+| 审计与日志           | `OperationLogService::write`（写 `operation_logs` 并同步 `activity_logs`）、`LogOperation` 中间件、`trace_id` 约定               |
+| 限流                 | `AppServiceProvider` 内 `RateLimiter::for` + 路由 `throttle:<n>,<m>,<name>`。**api 组没有全局默认限流**，AI 路由必须逐条显式声明 |
+| 异步                 | `Jobs`（`ShouldBeUnique`/`onQueue`/`afterCommit`）+ `queue:drain` 分钟级消费                                                     |
 
 ## 4. 入口形态与前端架构
 
 ### 4.1 三个挂载点（按实际可挂位置落）
 
-| 应用 | 挂载文件 | 形态 |
-| --- | --- | --- |
-| `frontend-user-v4-console` | `src/layouts/index.vue`（已有 `<setting-com />` 这类非路由全局组件的先例，浮层挂同级）；再在 `src/App.vue` 兜一层，覆盖 `/client/login` 等游客页 | 浮球 + `t-drawer` 面板；另有独立页 `src/pages/client/ai/index.vue` |
-| `frontend-user-v3-www` | **只能挂 `src/App.vue`**：`layout/WebsiteLayout.vue` 内部没有 `<slot>`，模板收在末尾 `</div>`，layout 层无稳定挂点 | 浮球 + `el-drawer` 面板（复用 `MobileSheet.vue` 的封装思路），商品选购与详情页注入商品上下文 |
-| `frontend-admin-v3` | `src/layouts/index.vue`（同 v4 先例） | 浮球 + `t-drawer` 面板，受 `ai.view` 权限控制 |
+| 应用                       | 挂载文件                                                                                                                                         | 形态                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `frontend-user-v4-console` | `src/layouts/index.vue`（已有 `<setting-com />` 这类非路由全局组件的先例，浮层挂同级）；再在 `src/App.vue` 兜一层，覆盖 `/client/login` 等游客页 | 浮球 + `t-drawer` 面板；另有独立页 `src/pages/client/ai/index.vue`                           |
+| `frontend-user-v3-www`     | **只能挂 `src/App.vue`**：`layout/WebsiteLayout.vue` 内部没有 `<slot>`，模板收在末尾 `</div>`，layout 层无稳定挂点                               | 浮球 + `el-drawer` 面板（复用 `MobileSheet.vue` 的封装思路），商品选购与详情页注入商品上下文 |
+| `frontend-admin-v3`        | `src/layouts/index.vue`（同 v4 先例）                                                                                                            | 浮球 + `t-drawer` 面板，受 `ai.view` 权限控制                                                |
 
 要点：
 
@@ -146,11 +146,11 @@ shared/runtime/ai/context.ts    # aiContextBus：页面注册当前主体（商�
 
 ### 5.0 权限档位（与 harness 体验对齐）
 
-| 档位 | 只读工具 | 普通写工具 | 高危工具（重装/动钱） |
-| --- | --- | --- | --- |
-| `read_only` 仅可查看 | 执行 | 拒绝并返回中文原因 | 拒绝 |
-| `confirm` 完全权限（默认） | 执行 | 生成确认卡片 | 生成确认卡片 |
-| `auto_approve` 自动审批（beta） | 执行 | 直接执行 | **仍须确认** |
+| 档位                            | 只读工具 | 普通写工具         | 高危工具（重装/动钱） |
+| ------------------------------- | -------- | ------------------ | --------------------- |
+| `read_only` 仅可查看            | 执行     | 拒绝并返回中文原因 | 拒绝                  |
+| `confirm` 完全权限（默认）      | 执行     | 生成确认卡片       | 生成确认卡片          |
+| `auto_approve` 自动审批（beta） | 执行     | 直接执行           | **仍须确认**          |
 
 - 档位随会话保存（`ai_conversations.permission_mode`），用户切换即时生效，切换前的历史不受影响。
 - 站点可在管理端设 `default_permission_mode` 与 `max_permission_mode`：用户请求超过上限时被收敛到上限，前端只展示允许的档位。
@@ -163,24 +163,24 @@ shared/runtime/ai/context.ts    # aiContextBus：页面注册当前主体（商�
 
 ### 5.2 一期工具清单
 
-| 工具 | 风险 | 底层入口 |
-| --- | --- | --- |
-| `search_products` | read | `ProductV2QueryService::paginateSiteProducts` |
-| `get_product_detail` | read | `ProductV2QueryService::findSiteProduct` + `purchaseContext` |
-| `quote_price` | read | 结算报价链路（返回价格明细，不落库） |
-| `list_my_services` | read | `ServiceOverviewService::paginateForUser` |
-| `get_service_detail` | read | `ServiceDetailService::getDetailForUser` |
-| `get_renew_quote` | read | `ServiceRenewService::previewForUser` |
-| `list_my_invoices` | read | `InvoiceV2QueryService::paginateClientInvoices` / `findClientInvoice` |
-| `get_balance` | read | `AccountService::cashBalance` |
-| `list_my_tickets` / `get_ticket` | read | `TicketService::clientList` / `v2Detail` |
-| `create_draft_invoice` | write | `SiteProductQuoteService::quoteForUser` 取 `quote_token` → `CheckoutService::create`（必带 `X-Idempotency-Key`） |
-| `renew_invoice` | write | `ServiceRenewService::createRenewInvoiceForUser`（建单，不自动付） |
-| `power_action` | write | `ClientServiceConsoleService::powerActionForUser`（门面内含 120s 动作锁） |
-| `reset_service_password` | write | `ServicePowerService::resetPasswordForUser` |
-| `reinstall_service` | dangerous | `ServicePowerService::reinstallForUser` |
-| `pay_invoice_by_balance` | dangerous | `PaymentService::payByBalance`（`ai.allow_balance_pay=0` 时该工具不注册） |
-| `create_ticket` | write | `TicketService` |
+| 工具                             | 风险      | 底层入口                                                                                                         |
+| -------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------- |
+| `search_products`                | read      | `ProductV2QueryService::paginateSiteProducts`                                                                    |
+| `get_product_detail`             | read      | `ProductV2QueryService::findSiteProduct` + `purchaseContext`                                                     |
+| `quote_price`                    | read      | 结算报价链路（返回价格明细，不落库）                                                                             |
+| `list_my_services`               | read      | `ServiceOverviewService::paginateForUser`                                                                        |
+| `get_service_detail`             | read      | `ServiceDetailService::getDetailForUser`                                                                         |
+| `get_renew_quote`                | read      | `ServiceRenewService::previewForUser`                                                                            |
+| `list_my_invoices`               | read      | `InvoiceV2QueryService::paginateClientInvoices` / `findClientInvoice`                                            |
+| `get_balance`                    | read      | `AccountService::cashBalance`                                                                                    |
+| `list_my_tickets` / `get_ticket` | read      | `TicketService::clientList` / `v2Detail`                                                                         |
+| `create_draft_invoice`           | write     | `SiteProductQuoteService::quoteForUser` 取 `quote_token` → `CheckoutService::create`（必带 `X-Idempotency-Key`） |
+| `renew_invoice`                  | write     | `ServiceRenewService::createRenewInvoiceForUser`（建单，不自动付）                                               |
+| `power_action`                   | write     | `ClientServiceConsoleService::powerActionForUser`（门面内含 120s 动作锁）                                        |
+| `reset_service_password`         | write     | `ServicePowerService::resetPasswordForUser`                                                                      |
+| `reinstall_service`              | dangerous | `ServicePowerService::reinstallForUser`                                                                          |
+| `pay_invoice_by_balance`         | dangerous | `PaymentService::payByBalance`（`ai.allow_balance_pay=0` 时该工具不注册）                                        |
+| `create_ticket`                  | write     | `TicketService`                                                                                                  |
 
 ### 5.3 确认协议（写操作唯一通路）
 
@@ -217,20 +217,20 @@ shared/runtime/ai/context.ts    # aiContextBus：页面注册当前主体（商�
 
 ### 6.1 `ai_conversations`
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `id` | bigint PK | |
-| `user_id` | bigint index | 归属用户 |
-| `channel` | varchar(16) | `console` / `site` / `admin` |
-| `subject_type` | varchar(32) null | `product` / `service` / `invoice` / `ticket` |
-| `subject_id` | bigint null | |
-| `title` | varchar(120) | 首条消息摘要 |
-| `message_count` | int default 0 | |
-| `prompt_tokens` / `completion_tokens` | int default 0 | 累计 |
-| `cost_cents` | int default 0 | 按配置单价折算 |
-| `last_message_at` | datetime null | |
-| `status` | tinyint default 1 | 1 正常 / 0 用户删除（软删） |
-| `created_at` / `updated_at` | datetime null | |
+| 字段                                  | 类型              | 说明                                         |
+| ------------------------------------- | ----------------- | -------------------------------------------- |
+| `id`                                  | bigint PK         |                                              |
+| `user_id`                             | bigint index      | 归属用户                                     |
+| `channel`                             | varchar(16)       | `console` / `site` / `admin`                 |
+| `subject_type`                        | varchar(32) null  | `product` / `service` / `invoice` / `ticket` |
+| `subject_id`                          | bigint null       |                                              |
+| `title`                               | varchar(120)      | 首条消息摘要                                 |
+| `message_count`                       | int default 0     |                                              |
+| `prompt_tokens` / `completion_tokens` | int default 0     | 累计                                         |
+| `cost_cents`                          | int default 0     | 按配置单价折算                               |
+| `last_message_at`                     | datetime null     |                                              |
+| `status`                              | tinyint default 1 | 1 正常 / 0 用户删除（软删）                  |
+| `created_at` / `updated_at`           | datetime null     |                                              |
 
 ### 6.2 `ai_messages`
 
@@ -256,30 +256,30 @@ shared/runtime/ai/context.ts    # aiContextBus：页面注册当前主体（商�
 
 ### 7.1 用户端（`/api/v2/client/ai/*`，Bearer）
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/ai/bootstrap` | 开关、可用工具、剩余配额、当前模型显示名（不含密钥） |
-| POST | `/ai/messages` | 非流式：发送消息，返回完整回复与 `pending_actions` |
-| POST | `/ai/messages/stream` | SSE 流式：`delta` / `tool` / `pending_action` / `done` / `error` |
-| GET | `/ai/conversations` | 会话分页列表（`page`、`page_size`） |
-| POST | `/ai/conversations` | 新建会话 |
-| GET | `/ai/conversations/{id}` | 会话详情（消息分页） |
-| PATCH | `/ai/conversations/{id}` | 重命名 |
-| DELETE | `/ai/conversations/{id}` | 软删除 |
-| POST | `/ai/actions/{id}/confirm` | 确认待执行动作 |
-| POST | `/ai/actions/{id}/reject` | 拒绝待执行动作 |
+| 方法   | 路径                       | 说明                                                             |
+| ------ | -------------------------- | ---------------------------------------------------------------- |
+| GET    | `/ai/bootstrap`            | 开关、可用工具、剩余配额、当前模型显示名（不含密钥）             |
+| POST   | `/ai/messages`             | 非流式：发送消息，返回完整回复与 `pending_actions`               |
+| POST   | `/ai/messages/stream`      | SSE 流式：`delta` / `tool` / `pending_action` / `done` / `error` |
+| GET    | `/ai/conversations`        | 会话分页列表（`page`、`page_size`）                              |
+| POST   | `/ai/conversations`        | 新建会话                                                         |
+| GET    | `/ai/conversations/{id}`   | 会话详情（消息分页）                                             |
+| PATCH  | `/ai/conversations/{id}`   | 重命名                                                           |
+| DELETE | `/ai/conversations/{id}`   | 软删除                                                           |
+| POST   | `/ai/actions/{id}/confirm` | 确认待执行动作                                                   |
+| POST   | `/ai/actions/{id}/reject`  | 拒绝待执行动作                                                   |
 
 限流：`throttle:20,1,client-ai-message`、`throttle:10,1,client-ai-stream`、`throttle:30,1,client-ai-confirm`。触发限流返回 `42900+` 业务码（HTTP 429），`message` 为简体中文提示。
 
 ### 7.2 管理端（`/api/v2/admin/ai/*`，权限 `ai.view` / `ai.manage`）
 
-| 方法 | 路径 | 权限 | 说明 |
-| --- | --- | --- | --- |
-| GET/PUT | `/ai/settings` | `ai.manage` | 读写配置；`api_key` 空值保留、非空替换，响应只回 `has_value` |
-| POST | `/ai/settings/test` | `ai.manage` | 连通性自检（固定短提示词，超时 15s） |
-| GET | `/ai/usage` | `ai.view` | 按日用量与成本（用户维度汇总） |
-| GET | `/ai/conversations` | `ai.view` | 全站会话审计（管理端不脱敏） |
-| GET | `/ai/conversations/{id}` | `ai.view` | 会话详情含工具调用记录 |
+| 方法    | 路径                     | 权限        | 说明                                                         |
+| ------- | ------------------------ | ----------- | ------------------------------------------------------------ |
+| GET/PUT | `/ai/settings`           | `ai.manage` | 读写配置；`api_key` 空值保留、非空替换，响应只回 `has_value` |
+| POST    | `/ai/settings/test`      | `ai.manage` | 连通性自检（固定短提示词，超时 15s）                         |
+| GET     | `/ai/usage`              | `ai.view`   | 按日用量与成本（用户维度汇总）                               |
+| GET     | `/ai/conversations`      | `ai.view`   | 全站会话审计（管理端不脱敏）                                 |
+| GET     | `/ai/conversations/{id}` | `ai.view`   | 会话详情含工具调用记录                                       |
 
 ### 7.3 非目标接口
 
@@ -287,16 +287,16 @@ shared/runtime/ai/context.ts    # aiContextBus：页面注册当前主体（商�
 
 ## 8. 安全与成本
 
-| 面 | 措施 |
-| --- | --- |
-| 资损 | 写操作确认协议 + 幂等键唯一索引 + 独立写限流；余额支付默认关闭；重装需二次确认并提示数据丢失 |
-| 越权 | 工具按认证用户校验资源归属（复用既有 `*ForUser` 服务）；会话 ID 非本人一律 404 |
-| 提示注入 | 工具结果包裹标记 + 系统提示声明数据非指令 + 用户可控文本（商品描述、工单正文）不进 system + 参数 schema 严校验 |
-| 隐私 | `AiRedactor` 对出站内容做手机号/身份证/邮箱/地址掩码；工具只返回必要字段；`redact_pii` 可关（站长自担） |
-| 成本 | 用户日额度 + 全站日额度 + 日成本熔断（Redis 计数，超限返回中文提示并降级只读）；单轮 `max_tool_rounds` 与总超时 |
-| 密钥 | `settings` 加密存储，API 不回显，日志不打印；错误经 `AiErrorMapper` 转中文 |
-| 幻觉价格 | 价格只能来自 `quote_price` 工具结果，系统提示禁止自报价；未拿到报价时明确说「需实时报价」 |
-| 审计 | 每次工具调用落 `ai_tool_invocations`；写操作走 `OperationLogService::write`（`module=<业务域>`、`action=<动作>`、`context` 带工具名与 `trace_id`），与 `secret.reveal` 等既有敏感动作同构 |
+| 面       | 措施                                                                                                                                                                                      |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 资损     | 写操作确认协议 + 幂等键唯一索引 + 独立写限流；余额支付默认关闭；重装需二次确认并提示数据丢失                                                                                              |
+| 越权     | 工具按认证用户校验资源归属（复用既有 `*ForUser` 服务）；会话 ID 非本人一律 404                                                                                                            |
+| 提示注入 | 工具结果包裹标记 + 系统提示声明数据非指令 + 用户可控文本（商品描述、工单正文）不进 system + 参数 schema 严校验                                                                            |
+| 隐私     | `AiRedactor` 对出站内容做手机号/身份证/邮箱/地址掩码；工具只返回必要字段；`redact_pii` 可关（站长自担）                                                                                   |
+| 成本     | 用户日额度 + 全站日额度 + 日成本熔断（Redis 计数，超限返回中文提示并降级只读）；单轮 `max_tool_rounds` 与总超时                                                                           |
+| 密钥     | `settings` 加密存储，API 不回显，日志不打印；错误经 `AiErrorMapper` 转中文                                                                                                                |
+| 幻觉价格 | 价格只能来自 `quote_price` 工具结果，系统提示禁止自报价；未拿到报价时明确说「需实时报价」                                                                                                 |
+| 审计     | 每次工具调用落 `ai_tool_invocations`；写操作走 `OperationLogService::write`（`module=<业务域>`、`action=<动作>`、`context` 带工具名与 `trace_id`），与 `secret.reveal` 等既有敏感动作同构 |
 
 ## 9. 上下文与记忆
 
@@ -310,13 +310,13 @@ shared/runtime/ai/context.ts    # aiContextBus：页面注册当前主体（商�
 
 ## 10. 实施分期
 
-| 阶段 | 内容 | 可上线 | 线上影响 |
-| --- | --- | --- | --- |
-| P0 | 迁移、模型、`AiConfig`、驱动、`FakeAiProvider`、`AiChatService` 骨架、`ai:doctor` 命令、单测 | 是 | 无 UI，`enabled=0` 默认关闭 |
-| P1 | 只读工具 + `/ai/messages`（非流式）+ 控制台浮窗 + 共享层 | 是 | 控制台可见；只读，不动钱 |
-| P2 | 确认协议 + 写工具 + 控制台独立页 | 是 | 需要用户确认才写 |
-| P3 | SSE 流式 + 官网导购浮窗 + admin 浮窗 | 是 | nginx 缓冲与 PHP 超时需同步配置 |
-| P4 | 管理端设置/审计/用量页 + 摘要压缩 + 清理命令 + 成本看板 | 是 | 运维可见 |
+| 阶段 | 内容                                                                                         | 可上线 | 线上影响                        |
+| ---- | -------------------------------------------------------------------------------------------- | ------ | ------------------------------- |
+| P0   | 迁移、模型、`AiConfig`、驱动、`FakeAiProvider`、`AiChatService` 骨架、`ai:doctor` 命令、单测 | 是     | 无 UI，`enabled=0` 默认关闭     |
+| P1   | 只读工具 + `/ai/messages`（非流式）+ 控制台浮窗 + 共享层                                     | 是     | 控制台可见；只读，不动钱        |
+| P2   | 确认协议 + 写工具 + 控制台独立页                                                             | 是     | 需要用户确认才写                |
+| P3   | SSE 流式 + 官网导购浮窗 + admin 浮窗                                                         | 是     | nginx 缓冲与 PHP 超时需同步配置 |
+| P4   | 管理端设置/审计/用量页 + 摘要压缩 + 清理命令 + 成本看板                                      | 是     | 运维可见                        |
 
 ## 11. 测试策略
 
@@ -327,22 +327,22 @@ shared/runtime/ai/context.ts    # aiContextBus：页面注册当前主体（商�
 
 ## 12. 风险与对策
 
-| 风险 | 对策 |
-| --- | --- |
-| 模型自行扣款 | `pay_invoice_by_balance` 默认不注册；开启后仍需确认卡片 |
-| 提示注入导致越权 | 工具内不信任任何模型给的 ID；全部走 `*ForUser` 校验 |
-| token 成本失控 | 双层额度 + 熔断 + 单轮上限；用量每日可见 |
-| SSE 被 nginx 缓冲 | 全仓当前没有任何流式响应先例（后端 `response()->stream` / `text/event-stream`、前端 `EventSource`/`ReadableStream` 均 0 命中），属首次引入：响应头 `X-Accel-Buffering: no`、站点补 `fastcgi_buffering off;`、PHP `max_execution_time` ≥ 120s，并保留非流式端点兜底 |
-| 浮窗与既有弹层层级冲突 | www 固定取 3300/3400 段（Element 全局 3200、启动骨架 9999）；冲突时降级为仅独立页入口 |
-| 会话被当作日志污染 | 独立表 + 保留期清理，不写 `laravel.log` 正文 |
-| 与存量迁移冲突 | 只新增表；不触碰 `payments`/`balance_logs` 等审计边界 |
-| MySQL 5.7 兼容 | 不用窗口函数/CTE/JSON 函数；JSON 存 `text`；首个时间列可空 |
-| 插件化倒退 | 触发条件：需要按站点/用户授予不同模型供应商，或需要第三方以插件包形式交付模型时，再迁入 `plugins/addons` 的 `ai` 域 |
-| AGPL | 新模块随仓库开源，保留许可与署名 |
+| 风险                   | 对策                                                                                                                                                                                                                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 模型自行扣款           | `pay_invoice_by_balance` 默认不注册；开启后仍需确认卡片                                                                                                                                                                                                            |
+| 提示注入导致越权       | 工具内不信任任何模型给的 ID；全部走 `*ForUser` 校验                                                                                                                                                                                                                |
+| token 成本失控         | 双层额度 + 熔断 + 单轮上限；用量每日可见                                                                                                                                                                                                                           |
+| SSE 被 nginx 缓冲      | 全仓当前没有任何流式响应先例（后端 `response()->stream` / `text/event-stream`、前端 `EventSource`/`ReadableStream` 均 0 命中），属首次引入：响应头 `X-Accel-Buffering: no`、站点补 `fastcgi_buffering off;`、PHP `max_execution_time` ≥ 120s，并保留非流式端点兜底 |
+| 浮窗与既有弹层层级冲突 | www 固定取 3300/3400 段（Element 全局 3200、启动骨架 9999）；冲突时降级为仅独立页入口                                                                                                                                                                              |
+| 会话被当作日志污染     | 独立表 + 保留期清理，不写 `laravel.log` 正文                                                                                                                                                                                                                       |
+| 与存量迁移冲突         | 只新增表；不触碰 `payments`/`balance_logs` 等审计边界                                                                                                                                                                                                              |
+| MySQL 5.7 兼容         | 不用窗口函数/CTE/JSON 函数；JSON 存 `text`；首个时间列可空                                                                                                                                                                                                         |
+| 插件化倒退             | 触发条件：需要按站点/用户授予不同模型供应商，或需要第三方以插件包形式交付模型时，再迁入 `plugins/addons` 的 `ai` 域                                                                                                                                                |
+| AGPL                   | 新模块随仓库开源，保留许可与署名                                                                                                                                                                                                                                   |
 
 ## 关联文档
 
 - [开放 API 设计](../backend/2026-08-24-open-api-design.md)：scope 模型与审计口径来源。
 - [后端工程规范](../../../develop/backend.md)：服务分层、第三方能力接入标准。
 - [API 格式规范](../../../develop/api/format.md)：统一响应与错误码。
-- [执行计划](../../execution-plans/active/ai-assistant-2026-10-26.md)：实施步骤与验收。
+- [执行计划](../../execution-plans/archived/ai-assistant-2026-10-26.md)：实施步骤与归档说明。

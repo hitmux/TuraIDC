@@ -3,9 +3,21 @@ import { useAppStore } from "@/stores/app";
 import { applyRouteMeta } from "@/utils/pageMeta";
 import { ensureClientSession } from "@/app/runtime/session";
 
-// 兜底公开站地址：VITE_PUBLIC_SITE_URL 未配置时用于 canonical/og:url。
-// 旧值是历史演示域名（coyjs.cn），会随产物进全站 meta 误导排查，改为生产域名。
-const DEFAULT_PUBLIC_SITE_URL = "https://idc.25y.cn";
+/**
+ * 兜底公开站地址：VITE_PUBLIC_SITE_URL 未配置时从当前浏览源站推导，
+ * 避免将特定环境域名硬编码进构建产物。
+ */
+function resolveFallbackPublicSiteUrl(): string {
+  const configured = String(import.meta.env.VITE_PUBLIC_SITE_URL || "").trim();
+  if (configured) {
+    return configured.replace(/\/+$/, "");
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  return "";
+}
+
 const DYNAMIC_IMPORT_RELOAD_KEY = "www-router-dynamic-import-reload";
 const dynamicImportErrorPattern =
   /Failed to fetch dynamically imported module|Importing a module script failed/i;
@@ -23,7 +35,7 @@ export function applyRouteMetaFor(to) {
 
   const appStore = useAppStore();
   applyRouteMeta(to, {
-    siteUrl: import.meta.env.VITE_PUBLIC_SITE_URL || DEFAULT_PUBLIC_SITE_URL,
+    siteUrl: resolveFallbackPublicSiteUrl(),
     siteName: appStore.siteName || "",
     browserTitle: appStore.browserTitle || "",
     siteLogo: appStore.siteLogo || "",

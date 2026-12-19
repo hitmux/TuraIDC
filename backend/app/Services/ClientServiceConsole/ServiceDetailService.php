@@ -838,9 +838,10 @@ class ServiceDetailService
         if ($supplierId > 0) {
             $service->loadMissing('product.supplier');
             $supplier = $this->bindingResolver->supplierForService($service);
+            $product = $service->product;
 
-            if (! $supplier instanceof Supplier && (int) ($this->bindingResolver->supplierIdForProduct($service->product) ?? 0) === $supplierId) {
-                $supplier = $this->bindingResolver->supplierForProduct($service->product);
+            if (! $supplier instanceof Supplier && $product instanceof Product && (int) ($this->bindingResolver->supplierIdForProduct($product) ?? 0) === $supplierId) {
+                $supplier = $this->bindingResolver->supplierForProduct($product);
             }
 
             if (! $supplier instanceof Supplier) {
@@ -1596,8 +1597,9 @@ class ServiceDetailService
     {
         $supplierId = (int) (($this->bindingResolver->supplierIdForService($service) ?? 0) ?: 0);
 
-        if ($supplierId <= 0 && $service->product instanceof Product) {
-            $supplierId = (int) (($this->bindingResolver->supplierIdForProduct($service->product) ?? 0) ?: 0);
+        $product = $service->product;
+        if ($supplierId <= 0 && $product instanceof Product) {
+            $supplierId = (int) (($this->bindingResolver->supplierIdForProduct($product) ?? 0) ?: 0);
         }
 
         if ($supplierId > 0) {

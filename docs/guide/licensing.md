@@ -4,7 +4,7 @@ TuraIDC 采用 **AGPL-3.0-or-later 与商业许可的双许可模式**：默认�
 
 本文面向**部署并运营 TuraIDC 的站长与企业技术负责人**，讲清两件事：免费路径下你必须履行哪些义务、什么情况下需要买商业许可、以及如何取得源码与授权。
 
-> 本文是工程侧整理的合规要点，**不构成法律意见**；正式条款以 [AGPL-3.0-or-later 全文](../../LICENSE)、[商业许可草案](../../LICENSE-COMMERCIAL.md) 与双方签署的授权文件为准。有争议场景请咨询法务。
+> 本文是工程侧整理的合规要点，**不构成法律意见**；正式条款以 [AGPL-3.0-or-later 全文](https://github.com/25Cloud/TuraIDC/blob/main/LICENSE)、[商业许可草案](https://github.com/25Cloud/TuraIDC/blob/main/LICENSE-COMMERCIAL.md) 与双方签署的授权文件为准。有争议场景请咨询法务。
 
 ## 1. 两条路径一眼看懂
 
@@ -42,7 +42,7 @@ AGPL 第 13 条要求：如果你修改了本项目，并通过网络让用户�
 
 - 二次开发后的对外服务仍受 AGPL 约束；
 - 对外分发（发给客户、客户部署、镜像/安装包）必须整体按 AGPL 授权，接收者同样获得 AGPL 权利；
-- 想闭源商用，只能另行取得[商业许可](../../LICENSE-COMMERCIAL.md)，**不能自行去掉许可证与版权声明**。
+- 想闭源商用，只能另行取得[商业许可](https://github.com/25Cloud/TuraIDC/blob/main/LICENSE-COMMERCIAL.md)，**不能自行去掉许可证与版权声明**。
 
 ### 3.3 保留署名、许可证与仓库链接
 
@@ -102,7 +102,7 @@ AGPL 第 13 条要求：如果你修改了本项目，并通过网络让用户�
 - **200 元/年**；
 - 按**每个组织、每个生产部署**计；
 - 多部署、集团多主体、OEM/白牌、SaaS 对外销售等可协商，教育/非营利可申请减免；
-- 最终价格与授权数量以双方签署的订单为准（详见[商业许可草案](../../LICENSE-COMMERCIAL.md)）。
+- 最终价格与授权数量以双方签署的订单为准（详见[商业许可草案](https://github.com/25Cloud/TuraIDC/blob/main/LICENSE-COMMERCIAL.md)）。
 
 ### 5.3 授予的权利
 
@@ -177,6 +177,6 @@ A：不需要，按 AGPL 合规使用即可。
 - [部署安装](deploy/index.md)：先选部署方式；[部署与调度](deploy/scheduling.md)：上线后的定时任务与队列。
 - [版本升级](maintain/upgrade.md)：升级流程与回退。
 - [贡献指南](../develop/contributing.md)：提交贡献与 CLA 签署流程。
-- [AGPL-3.0-or-later 全文](../../LICENSE)：免费路径的唯一许可依据。
-- [商业许可草案](../../LICENSE-COMMERCIAL.md)：200 元/年商业许可的完整条款与待法务复核项。
-- [贡献者许可协议 CLA](../../CLA.md)：双许可模式的授权来源。
+- [AGPL-3.0-or-later 全文](https://github.com/25Cloud/TuraIDC/blob/main/LICENSE)：免费路径的唯一许可依据。
+- [商业许可草案](https://github.com/25Cloud/TuraIDC/blob/main/LICENSE-COMMERCIAL.md)：200 元/年商业许可的完整条款与待法务复核项。
+- [贡献者许可协议 CLA](https://github.com/25Cloud/TuraIDC/blob/main/CLA.md)：双许可模式的授权来源。

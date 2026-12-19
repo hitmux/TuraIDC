@@ -693,17 +693,23 @@ class DatabaseEngineeringService
             return 0;
         }
 
-        $ids = DB::table($table)
+        $affected = 0;
+
+        DB::table($table)
             ->leftJoin($parentTable.' as parent', "{$table}.{$column}", '=', "parent.{$parentColumn}")
             ->whereNotNull("{$table}.{$column}")
             ->whereNull("parent.{$parentColumn}")
-            ->pluck("{$table}.{$primaryColumn}");
+            ->select("{$table}.{$primaryColumn} as chunk_primary_id")
+            ->chunkById(500, function ($rows) use ($table, $primaryColumn, &$affected): void {
+                $batchIds = $rows->pluck('chunk_primary_id')->all();
+                if ($batchIds === []) {
+                    return;
+                }
 
-        if ($ids->isEmpty()) {
-            return 0;
-        }
+                $affected += DB::table($table)->whereIn($primaryColumn, $batchIds)->delete();
+            }, "{$table}.{$primaryColumn}", 'chunk_primary_id');
 
-        return DB::table($table)->whereIn($primaryColumn, $ids->all())->delete();
+        return $affected;
     }
 
     private function clearOrphansToNull(string $table, string $column, string $parentTable, string $parentColumn): int
@@ -717,17 +723,23 @@ class DatabaseEngineeringService
             return 0;
         }
 
-        $ids = DB::table($table)
+        $affected = 0;
+
+        DB::table($table)
             ->leftJoin($parentTable.' as parent', "{$table}.{$column}", '=', "parent.{$parentColumn}")
             ->whereNotNull("{$table}.{$column}")
             ->whereNull("parent.{$parentColumn}")
-            ->pluck("{$table}.id");
+            ->select("{$table}.id as chunk_primary_id")
+            ->chunkById(500, function ($rows) use ($table, $column, &$affected): void {
+                $batchIds = $rows->pluck('chunk_primary_id')->all();
+                if ($batchIds === []) {
+                    return;
+                }
 
-        if ($ids->isEmpty()) {
-            return 0;
-        }
+                $affected += DB::table($table)->whereIn('id', $batchIds)->update([$column => null]);
+            }, "{$table}.id", 'chunk_primary_id');
 
-        return DB::table($table)->whereIn('id', $ids->all())->update([$column => null]);
+        return $affected;
     }
 
     private function countEquals(string $table, string $column, int $value): int

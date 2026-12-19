@@ -148,8 +148,7 @@ class RetryFailedProvisionCommand extends Command
             ->whereHas('order', function ($query): void {
                 $query->where('status', OrderStatus::PROCESSING);
             })
-            ->whereNotNull(DB::raw("JSON_EXTRACT(provision_data, '$.provision_error')"))
-            ->whereRaw("JSON_EXTRACT(provision_data, '$.provision_error') != ''")
+            ->whereRaw("JSON_TYPE(JSON_EXTRACT(provision_data, '$.provision_error')) = 'STRING' AND JSON_UNQUOTE(JSON_EXTRACT(provision_data, '$.provision_error')) <> ''")
             ->orderBy('id')
             ->limit($limit)
             ->get()

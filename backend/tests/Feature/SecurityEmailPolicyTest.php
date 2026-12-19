@@ -108,7 +108,7 @@ final class SecurityEmailPolicyTest extends TestCase
         $this->createClientUser(['email' => $gmailBase.'@gmail.com']);
 
         $variantEmail = substr($gmailBase, 0, 3).'.'.substr($gmailBase, 3).'@gmail.com';
-        app(VerificationCodeService::class)->storeEmailCode('guest', $variantEmail, '123456');
+        app(VerificationCodeService::class)->storeEmailCode('guest', $variantEmail, '123456', purpose: 'register');
 
         $this->postJson('/api/v2/client/register', [
             'account' => $variantEmail,

@@ -6,6 +6,7 @@ use App\Constants\PaymentGatewayCode;
 use App\Exceptions\BusinessException;
 use App\Models\Setting;
 use App\Services\System\GatewayLogService;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SecretLogData;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -433,7 +434,9 @@ class AlipayClient
         $url = $this->gateway.'?charset='.$this->charset;
 
         try {
-            return $this->buildHttpClient()->post($url, $params);
+            return $this->buildHttpClient()
+                ->withOptions(OutboundEndpointPolicy::httpOptions($url, httpsOnly: true))
+                ->post($url, $params);
         } catch (ConnectionException $exception) {
             Log::error('[支付宝当面付] 网关请求失败', [
                 'gateway' => $this->gateway,
@@ -580,6 +583,7 @@ class AlipayClient
     private function buildHttpClient(): PendingRequest
     {
         return Http::asForm()
+            ->connectTimeout(10)
             ->timeout(15)
             ->retry(1, 200);
     }

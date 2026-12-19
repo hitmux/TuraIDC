@@ -278,7 +278,8 @@
       "myServices": "我的实例",
       "profile": "个人资料",
       "recharge": "账户充值",
-      "signOut": "退出登录"
+      "signOut": "退出登录",
+      "signOutFailed": "退出失败，请重试"
     },
     "a11y": {
       "skipToMainContent": "跳到主内容",

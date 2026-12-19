@@ -50,7 +50,7 @@
             </t-descriptions>
           </aside>
 
-          <section class="ticket-conversation-card">
+          <section class="ticket-conversation-card" :class="{ 'is-detail-tab': activeMobileTab === 'detail' }">
             <t-tabs v-model="activeMobileTab" class="mobile-ticket-tabs">
               <t-tab-panel value="chat" :label="$t('client.ticketDetail.chatTab')" />
               <t-tab-panel value="detail" :label="$t('client.ticketDetail.detailTab')" />
@@ -193,12 +193,12 @@
                     :autosize="{ minRows: 1, maxRows: 4 }"
                     maxlength="5000"
                     :placeholder="$t('client.ticketDetail.replyPlaceholder')"
-                    @enter="submitReply"
+                    @enter="handleReplyEnter"
                   />
                   <t-button
                     theme="primary"
                     :loading="replying"
-                    :disabled="!canSubmitReply || replyUploading"
+                    :disabled="!canSubmitReply || replyUploading || replying"
                     @click="submitReply"
                   >
                     {{ $t('client.ticketDetail.send') }}
@@ -269,6 +269,11 @@ const {
   closeTicket,
   goBack,
 } = useTicketDetail();
+
+function handleReplyEnter() {
+  if (replying.value) return;
+  void submitReply();
+}
 
 async function handleReplyUpload(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -646,7 +651,7 @@ onMounted(() => {
     display: flex;
   }
 
-  .ticket-conversation-card:has(.t-tabs__nav-item:nth-child(3).t-is-active) {
+  .ticket-conversation-card.is-detail-tab {
     .mobile-detail-card {
       display: grid;
     }

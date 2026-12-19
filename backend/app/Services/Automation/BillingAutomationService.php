@@ -67,8 +67,10 @@ class BillingAutomationService
         $siteName = (string) config('idc.site_name', config('app.name', '服务商'));
         $maxRenewNoticeDays = max($renewNoticeDays);
 
+        $count = 0;
+
         // 仅通知正常与已暂停的服务（已取消、已终止不再提醒）
-        $services = Service::query()
+        Service::query()
             ->withoutPendingLifecycleReview()
             ->with('user:id,email,nickname')
             ->whereIn('status', [ServiceStatus::ACTIVE, ServiceStatus::SUSPENDED])
@@ -77,81 +79,79 @@ class BillingAutomationService
                 $resolvedNow->copy()->startOfDay(),
                 $resolvedNow->copy()->addDays($maxRenewNoticeDays)->endOfDay(),
             ])
-            ->get();
+            ->chunkById(200, function ($services) use (&$count, $resolvedNow, $renewNoticeDays, $siteName): void {
+                foreach ($services as $service) {
+                    $email = trim((string) ($service->user?->email ?? ''));
+                    if ($email === '') {
+                        continue;
+                    }
 
-        $count = 0;
+                    $expiresAt = $service->expires_at instanceof Carbon
+                        ? $service->expires_at
+                        : Carbon::parse($service->expires_at);
 
-        foreach ($services as $service) {
-            $email = trim((string) ($service->user?->email ?? ''));
-            if ($email === '') {
-                continue;
-            }
+                    $days = $this->resolveDaysLeft($expiresAt, $resolvedNow);
+                    $milestoneDays = $this->resolveRenewNoticeMilestone($days, $renewNoticeDays);
 
-            $expiresAt = $service->expires_at instanceof Carbon
-                ? $service->expires_at
-                : Carbon::parse($service->expires_at);
+                    if ($milestoneDays === null) {
+                        continue;
+                    }
 
-            $days = $this->resolveDaysLeft($expiresAt, $resolvedNow);
-            $milestoneDays = $this->resolveRenewNoticeMilestone($days, $renewNoticeDays);
+                    $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':days:'.$milestoneDays;
+                    if (! AutomationLog::recordOnce('billing-maintenance', 'renew_notice', 'service', (int) $service->id, $ruleKey)) {
+                        continue;
+                    }
 
-            if ($milestoneDays === null) {
-                continue;
-            }
+                    $displayName = $service->user?->display_name ?? '客户';
+                    $expiryStr = $expiresAt->format('Y-m-d H:i');
 
-            $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':days:'.$milestoneDays;
-            if (! AutomationLog::recordOnce('billing-maintenance', 'renew_notice', 'service', (int) $service->id, $ruleKey)) {
-                continue;
-            }
+                    $urgencyLine = $days === 0
+                        ? "您的服务 {$service->name} 今天到期，请立即续费。"
+                        : ($days === 1
+                            ? "您的服务 {$service->name} 明天到期，请尽快完成续费。"
+                            : "您的服务 {$service->name} 将在 {$days} 天后到期。");
 
-            $displayName = $service->user?->display_name ?? '客户';
-            $expiryStr = $expiresAt->format('Y-m-d H:i');
-
-            $urgencyLine = $days === 0
-                ? "您的服务 {$service->name} 今天到期，请立即续费。"
-                : ($days === 1
-                    ? "您的服务 {$service->name} 明天到期，请尽快完成续费。"
-                    : "您的服务 {$service->name} 将在 {$days} 天后到期。");
-
-            try {
-                $this->notificationService->sendTemplateEmail($email, NotificationService::TEMPLATE_SERVICE_RENEW_REMINDER, [
-                    'site_name' => $siteName,
-                    'display_name' => $displayName,
-                    'service_name' => (string) $service->name,
-                    'days_left' => $days,
-                    'expires_at' => $expiryStr,
-                    'billing_cycle_label' => $this->resolveCycleLabel((string) $service->billing_cycle),
-                    'urgency_message' => $urgencyLine,
-                ]);
-                $this->userNotificationService->create(
-                    (int) $service->user_id,
-                    UserNotificationType::SERVICE_RENEW_REMINDER,
-                    '服务续费提醒',
-                    $urgencyLine,
-                    '/client/services/'.$service->id,
-                    ['service_id' => (int) $service->id, 'days_left' => $days, 'expires_at' => $expiryStr]
-                );
-                AutomationLog::markExecuted(
-                    'billing-maintenance',
-                    'renew_notice',
-                    'service',
-                    (int) $service->id,
-                    $ruleKey,
-                    [
-                        'email' => $email,
-                        'days_left' => $days,
-                        'expires_at' => $expiryStr,
-                    ]
-                );
-                $count++;
-            } catch (\Throwable $exception) {
-                AutomationLog::forgetRecord('billing-maintenance', 'renew_notice', 'service', (int) $service->id, $ruleKey);
-                Log::warning('[定时任务] 服务续费提醒发送失败', [
-                    'service_id' => $service->id,
-                    'email' => $email,
-                    'message' => $exception->getMessage(),
-                ]);
-            }
-        }
+                    try {
+                        $this->notificationService->sendTemplateEmail($email, NotificationService::TEMPLATE_SERVICE_RENEW_REMINDER, [
+                            'site_name' => $siteName,
+                            'display_name' => $displayName,
+                            'service_name' => (string) $service->name,
+                            'days_left' => $days,
+                            'expires_at' => $expiryStr,
+                            'billing_cycle_label' => $this->resolveCycleLabel((string) $service->billing_cycle),
+                            'urgency_message' => $urgencyLine,
+                        ]);
+                        $this->userNotificationService->create(
+                            (int) $service->user_id,
+                            UserNotificationType::SERVICE_RENEW_REMINDER,
+                            '服务续费提醒',
+                            $urgencyLine,
+                            '/client/services/'.$service->id,
+                            ['service_id' => (int) $service->id, 'days_left' => $days, 'expires_at' => $expiryStr]
+                        );
+                        AutomationLog::markExecuted(
+                            'billing-maintenance',
+                            'renew_notice',
+                            'service',
+                            (int) $service->id,
+                            $ruleKey,
+                            [
+                                'email' => $email,
+                                'days_left' => $days,
+                                'expires_at' => $expiryStr,
+                            ]
+                        );
+                        $count++;
+                    } catch (\Throwable $exception) {
+                        AutomationLog::forgetRecord('billing-maintenance', 'renew_notice', 'service', (int) $service->id, $ruleKey);
+                        Log::warning('[定时任务] 服务续费提醒发送失败', [
+                            'service_id' => $service->id,
+                            'email' => $email,
+                            'message' => $exception->getMessage(),
+                        ]);
+                    }
+                }
+            });
 
         return $count;
     }
@@ -177,7 +177,9 @@ class BillingAutomationService
         $siteName = (string) config('idc.site_name', config('app.name', '服务商'));
         $targetDate = $resolvedNow->copy()->addDays($noticeDay)->toDateString();
 
-        $services = Service::query()
+        $count = 0;
+
+        Service::query()
             ->withoutPendingLifecycleReview()
             ->with('user:id,email,nickname')
             ->where('auto_renew', 1)
@@ -187,78 +189,76 @@ class BillingAutomationService
                 $targetDate.' 00:00:00',
                 $targetDate.' 23:59:59',
             ])
-            ->get();
+            ->chunkById(200, function ($services) use (&$count, $autoRenewDays, $noticeDay, $siteName): void {
+                foreach ($services as $service) {
+                    $email = trim((string) ($service->user?->email ?? ''));
+                    if ($email === '') {
+                        continue;
+                    }
 
-        $count = 0;
+                    $expiresAt = $service->expires_at instanceof Carbon
+                        ? $service->expires_at
+                        : Carbon::parse($service->expires_at);
 
-        foreach ($services as $service) {
-            $email = trim((string) ($service->user?->email ?? ''));
-            if ($email === '') {
-                continue;
-            }
+                    $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_renew_upcoming:'.$noticeDay;
+                    if (! AutomationLog::recordOnce(
+                        'billing-maintenance', 'auto_renew_upcoming', 'service', (int) $service->id, $ruleKey
+                    )) {
+                        continue;
+                    }
 
-            $expiresAt = $service->expires_at instanceof Carbon
-                ? $service->expires_at
-                : Carbon::parse($service->expires_at);
+                    $displayName = $service->user?->display_name ?? '客户';
+                    $expiryStr = $expiresAt->format('Y-m-d H:i');
+                    $autoRenewDate = $expiresAt->copy()->subDays($autoRenewDays)->format('Y-m-d');
+                    $cycleLabel = $this->resolveCycleLabel((string) $service->billing_cycle);
 
-            $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_renew_upcoming:'.$noticeDay;
-            if (! AutomationLog::recordOnce(
-                'billing-maintenance', 'auto_renew_upcoming', 'service', (int) $service->id, $ruleKey
-            )) {
-                continue;
-            }
+                    $urgencyLine = "您的服务 {$service->name} 将于 {$autoRenewDate} 由系统自动续费（{$cycleLabel}），请确保账户余额充足。如不希望自动续费，请在 {$autoRenewDate} 前登录控制台关闭自动续费。";
 
-            $displayName = $service->user?->display_name ?? '客户';
-            $expiryStr = $expiresAt->format('Y-m-d H:i');
-            $autoRenewDate = $expiresAt->copy()->subDays($autoRenewDays)->format('Y-m-d');
-            $cycleLabel = $this->resolveCycleLabel((string) $service->billing_cycle);
-
-            $urgencyLine = "您的服务 {$service->name} 将于 {$autoRenewDate} 由系统自动续费（{$cycleLabel}），请确保账户余额充足。如不希望自动续费，请在 {$autoRenewDate} 前登录控制台关闭自动续费。";
-
-            try {
-                $this->notificationService->sendTemplateEmail(
-                    $email,
-                    NotificationService::TEMPLATE_AUTO_RENEW_UPCOMING,
-                    [
-                        'site_name' => $siteName,
-                        'display_name' => $displayName,
-                        'service_name' => (string) $service->name,
-                        'expires_at' => $expiryStr,
-                        'auto_renew_date' => $autoRenewDate,
-                        'billing_cycle_label' => $cycleLabel,
-                        'urgency_message' => $urgencyLine,
-                    ]
-                );
-                $this->userNotificationService->create(
-                    (int) $service->user_id,
-                    UserNotificationType::SERVICE_AUTO_RENEW_UPCOMING,
-                    '即将自动续费',
-                    $urgencyLine,
-                    '/client/services/'.$service->id,
-                    ['service_id' => (int) $service->id, 'expires_at' => $expiryStr, 'auto_renew_date' => $autoRenewDate]
-                );
-                AutomationLog::markExecuted(
-                    'billing-maintenance',
-                    'auto_renew_upcoming',
-                    'service',
-                    (int) $service->id,
-                    $ruleKey,
-                    [
-                        'email' => $email,
-                        'expires_at' => $expiryStr,
-                        'auto_renew_date' => $autoRenewDate,
-                    ]
-                );
-                $count++;
-            } catch (\Throwable $exception) {
-                AutomationLog::forgetRecord('billing-maintenance', 'auto_renew_upcoming', 'service', (int) $service->id, $ruleKey);
-                Log::warning('[定时任务] 自动续费预告发送失败', [
-                    'service_id' => $service->id,
-                    'email' => $email,
-                    'message' => $exception->getMessage(),
-                ]);
-            }
-        }
+                    try {
+                        $this->notificationService->sendTemplateEmail(
+                            $email,
+                            NotificationService::TEMPLATE_AUTO_RENEW_UPCOMING,
+                            [
+                                'site_name' => $siteName,
+                                'display_name' => $displayName,
+                                'service_name' => (string) $service->name,
+                                'expires_at' => $expiryStr,
+                                'auto_renew_date' => $autoRenewDate,
+                                'billing_cycle_label' => $cycleLabel,
+                                'urgency_message' => $urgencyLine,
+                            ]
+                        );
+                        $this->userNotificationService->create(
+                            (int) $service->user_id,
+                            UserNotificationType::SERVICE_AUTO_RENEW_UPCOMING,
+                            '即将自动续费',
+                            $urgencyLine,
+                            '/client/services/'.$service->id,
+                            ['service_id' => (int) $service->id, 'expires_at' => $expiryStr, 'auto_renew_date' => $autoRenewDate]
+                        );
+                        AutomationLog::markExecuted(
+                            'billing-maintenance',
+                            'auto_renew_upcoming',
+                            'service',
+                            (int) $service->id,
+                            $ruleKey,
+                            [
+                                'email' => $email,
+                                'expires_at' => $expiryStr,
+                                'auto_renew_date' => $autoRenewDate,
+                            ]
+                        );
+                        $count++;
+                    } catch (\Throwable $exception) {
+                        AutomationLog::forgetRecord('billing-maintenance', 'auto_renew_upcoming', 'service', (int) $service->id, $ruleKey);
+                        Log::warning('[定时任务] 自动续费预告发送失败', [
+                            'service_id' => $service->id,
+                            'email' => $email,
+                            'message' => $exception->getMessage(),
+                        ]);
+                    }
+                }
+            });
 
         return $count;
     }
@@ -283,7 +283,9 @@ class BillingAutomationService
         // 取最大提前天数作为建单窗口，窗口内若此前未建单则补建一次。
         $triggerDays = max($renewNoticeDays);
 
-        $services = Service::query()
+        $count = 0;
+
+        Service::query()
             ->withoutPendingLifecycleReview()
             ->with('user:id,email,nickname')
             ->where('status', ServiceStatus::ACTIVE)
@@ -293,59 +295,57 @@ class BillingAutomationService
                 $resolvedNow->copy()->startOfDay(),
                 $resolvedNow->copy()->addDays($triggerDays)->endOfDay(),
             ])
-            ->get();
+            ->chunkById(200, function ($services) use (&$count, $resolvedNow, $triggerDays): void {
+                foreach ($services as $service) {
+                    if (! $service->user) {
+                        continue;
+                    }
 
-        $count = 0;
+                    $expiresAt = $service->expires_at instanceof Carbon
+                        ? $service->expires_at
+                        : Carbon::parse($service->expires_at);
 
-        foreach ($services as $service) {
-            if (! $service->user) {
-                continue;
-            }
+                    $days = $this->resolveDaysLeft($expiresAt, $resolvedNow);
+                    if ($days < 0 || $days > $triggerDays) {
+                        continue;
+                    }
 
-            $expiresAt = $service->expires_at instanceof Carbon
-                ? $service->expires_at
-                : Carbon::parse($service->expires_at);
+                    $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_order:'.$triggerDays;
+                    if (! AutomationLog::recordOnce(
+                        'billing-maintenance', 'renew_order_create', 'service', (int) $service->id, $ruleKey
+                    )) {
+                        continue;
+                    }
 
-            $days = $this->resolveDaysLeft($expiresAt, $resolvedNow);
-            if ($days < 0 || $days > $triggerDays) {
-                continue;
-            }
-
-            $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_order:'.$triggerDays;
-            if (! AutomationLog::recordOnce(
-                'billing-maintenance', 'renew_order_create', 'service', (int) $service->id, $ruleKey
-            )) {
-                continue;
-            }
-
-            try {
-                $this->serviceRenewService->createRenewInvoiceForUser(
-                    $service->user, (int) $service->id, (string) $service->billing_cycle
-                );
-                Log::info('[定时任务] 自动生成续费订单', [
-                    'service_id' => $service->id,
-                    'days_left' => $days,
-                ]);
-                AutomationLog::markExecuted(
-                    'billing-maintenance',
-                    'renew_order_create',
-                    'service',
-                    (int) $service->id,
-                    $ruleKey,
-                    [
-                        'days_left' => $days,
-                        'expires_at' => $expiresAt->format('Y-m-d H:i:s'),
-                    ]
-                );
-                $count++;
-            } catch (\Throwable $exception) {
-                AutomationLog::forgetRecord('billing-maintenance', 'renew_order_create', 'service', (int) $service->id, $ruleKey);
-                Log::warning('[定时任务] 自动生成续费订单失败', [
-                    'service_id' => $service->id,
-                    'message' => $exception->getMessage(),
-                ]);
-            }
-        }
+                    try {
+                        $this->serviceRenewService->createRenewInvoiceForUser(
+                            $service->user, (int) $service->id, (string) $service->billing_cycle
+                        );
+                        Log::info('[定时任务] 自动生成续费订单', [
+                            'service_id' => $service->id,
+                            'days_left' => $days,
+                        ]);
+                        AutomationLog::markExecuted(
+                            'billing-maintenance',
+                            'renew_order_create',
+                            'service',
+                            (int) $service->id,
+                            $ruleKey,
+                            [
+                                'days_left' => $days,
+                                'expires_at' => $expiresAt->format('Y-m-d H:i:s'),
+                            ]
+                        );
+                        $count++;
+                    } catch (\Throwable $exception) {
+                        AutomationLog::forgetRecord('billing-maintenance', 'renew_order_create', 'service', (int) $service->id, $ruleKey);
+                        Log::warning('[定时任务] 自动生成续费订单失败', [
+                            'service_id' => $service->id,
+                            'message' => $exception->getMessage(),
+                        ]);
+                    }
+                }
+            });
 
         return $count;
     }
@@ -366,7 +366,9 @@ class BillingAutomationService
         // 目标日期是可确定计算的，直接下推到 SQL；同文件 sendRenewNotices 早已是这个写法。
         $targetDate = now()->startOfDay()->addDays($targetDays);
 
-        $invoices = Invoice::query()
+        $count = 0;
+
+        Invoice::query()
             ->with(['user:id,email,nickname', 'order.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires'])
             ->where('status', InvoiceStatus::UNPAID)
             ->withReconciledPaymentState()
@@ -376,56 +378,54 @@ class BillingAutomationService
             })
             ->whereNotNull('due_date')
             ->whereBetween('due_date', [$targetDate->copy()->startOfDay(), $targetDate->copy()->endOfDay()])
-            ->get();
+            ->chunkById(200, function ($invoices) use (&$count, $targetDays, $siteName): void {
+                foreach ($invoices as $invoice) {
+                    $dueDate = Carbon::parse($invoice->due_date);
+                    $days = (int) now()->startOfDay()->diffInDays($dueDate->copy()->startOfDay(), false);
 
-        $count = 0;
+                    // SQL 已按目标日筛过，这里保留判断作为时区/边界的兜底，语义与原实现一致
+                    if ($days !== $targetDays) {
+                        continue;
+                    }
 
-        foreach ($invoices as $invoice) {
-            $dueDate = Carbon::parse($invoice->due_date);
-            $days = (int) now()->startOfDay()->diffInDays($dueDate->copy()->startOfDay(), false);
+                    $ruleKey = 'due:'.$dueDate->format('Y-m-d').':before:'.$days;
+                    if (! AutomationLog::recordOnce(
+                        'billing-maintenance', 'invoice_before_due', 'invoice', (int) $invoice->id, $ruleKey
+                    )) {
+                        continue;
+                    }
 
-            // SQL 已按目标日筛过，这里保留判断作为时区/边界的兜底，语义与原实现一致
-            if ($days !== $targetDays) {
-                continue;
-            }
+                    $tailText = $days === 0
+                        ? '账单今天到期，请立即完成付款，避免账单逾期影响您的服务使用。'
+                        : ($days === 1
+                            ? '账单明天到期，请尽快完成付款。'
+                            : "账单将在 {$days} 天后到期，请及时完成付款。");
 
-            $ruleKey = 'due:'.$dueDate->format('Y-m-d').':before:'.$days;
-            if (! AutomationLog::recordOnce(
-                'billing-maintenance', 'invoice_before_due', 'invoice', (int) $invoice->id, $ruleKey
-            )) {
-                continue;
-            }
+                    if ($this->sendInvoiceReminderEmail(
+                        $invoice,
+                        $siteName,
+                        NotificationService::TEMPLATE_INVOICE_PAYMENT_REMINDER,
+                        $tailText
+                    )) {
+                        AutomationLog::markExecuted(
+                            'billing-maintenance',
+                            'invoice_before_due',
+                            'invoice',
+                            (int) $invoice->id,
+                            $ruleKey,
+                            [
+                                'days_before_due' => $days,
+                                'due_date' => $dueDate->format('Y-m-d'),
+                            ]
+                        );
+                        $count++;
 
-            $tailText = $days === 0
-                ? '账单今天到期，请立即完成付款，避免账单逾期影响您的服务使用。'
-                : ($days === 1
-                    ? '账单明天到期，请尽快完成付款。'
-                    : "账单将在 {$days} 天后到期，请及时完成付款。");
+                        continue;
+                    }
 
-            if ($this->sendInvoiceReminderEmail(
-                $invoice,
-                $siteName,
-                NotificationService::TEMPLATE_INVOICE_PAYMENT_REMINDER,
-                $tailText
-            )) {
-                AutomationLog::markExecuted(
-                    'billing-maintenance',
-                    'invoice_before_due',
-                    'invoice',
-                    (int) $invoice->id,
-                    $ruleKey,
-                    [
-                        'days_before_due' => $days,
-                        'due_date' => $dueDate->format('Y-m-d'),
-                    ]
-                );
-                $count++;
-
-                continue;
-            }
-
-            AutomationLog::forgetRecord('billing-maintenance', 'invoice_before_due', 'invoice', (int) $invoice->id, $ruleKey);
-        }
+                    AutomationLog::forgetRecord('billing-maintenance', 'invoice_before_due', 'invoice', (int) $invoice->id, $ruleKey);
+                }
+            });
 
         return $count;
     }
@@ -458,7 +458,9 @@ class BillingAutomationService
             return 0;
         }
 
-        $invoices = Invoice::query()
+        $count = 0;
+
+        Invoice::query()
             ->with(['user:id,email,nickname', 'order.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires'])
             ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
             ->withReconciledPaymentState()
@@ -472,52 +474,50 @@ class BillingAutomationService
                     $builder->orWhereBetween('due_date', $range);
                 }
             })
-            ->get();
+            ->chunkById(200, function ($invoices) use (&$count, $reminderDays, $siteName): void {
+                foreach ($invoices as $invoice) {
+                    $dueDate = Carbon::parse($invoice->due_date);
+                    $overdue = (int) $dueDate->copy()->startOfDay()->diffInDays(now()->startOfDay(), false);
 
-        $count = 0;
+                    // SQL 已按目标日筛过，保留判断作为时区/边界兜底
+                    if ($overdue <= 0 || ! in_array($overdue, $reminderDays, true)) {
+                        continue;
+                    }
 
-        foreach ($invoices as $invoice) {
-            $dueDate = Carbon::parse($invoice->due_date);
-            $overdue = (int) $dueDate->copy()->startOfDay()->diffInDays(now()->startOfDay(), false);
+                    $ruleKey = 'due:'.$dueDate->format('Y-m-d').':overdue:'.$overdue;
+                    if (! AutomationLog::recordOnce(
+                        'billing-maintenance', 'invoice_overdue', 'invoice', (int) $invoice->id, $ruleKey
+                    )) {
+                        continue;
+                    }
 
-            // SQL 已按目标日筛过，保留判断作为时区/边界兜底
-            if ($overdue <= 0 || ! in_array($overdue, $reminderDays, true)) {
-                continue;
-            }
+                    $tailText = "账单已逾期 {$overdue} 天，请尽快完成付款，以避免影响您的服务使用。若继续未付，我们将按相关条款处理。";
 
-            $ruleKey = 'due:'.$dueDate->format('Y-m-d').':overdue:'.$overdue;
-            if (! AutomationLog::recordOnce(
-                'billing-maintenance', 'invoice_overdue', 'invoice', (int) $invoice->id, $ruleKey
-            )) {
-                continue;
-            }
+                    if ($this->sendInvoiceReminderEmail(
+                        $invoice,
+                        $siteName,
+                        NotificationService::TEMPLATE_INVOICE_OVERDUE_REMINDER,
+                        $tailText
+                    )) {
+                        AutomationLog::markExecuted(
+                            'billing-maintenance',
+                            'invoice_overdue',
+                            'invoice',
+                            (int) $invoice->id,
+                            $ruleKey,
+                            [
+                                'overdue_days' => $overdue,
+                                'due_date' => $dueDate->format('Y-m-d'),
+                            ]
+                        );
+                        $count++;
 
-            $tailText = "账单已逾期 {$overdue} 天，请尽快完成付款，以避免影响您的服务使用。若继续未付，我们将按相关条款处理。";
+                        continue;
+                    }
 
-            if ($this->sendInvoiceReminderEmail(
-                $invoice,
-                $siteName,
-                NotificationService::TEMPLATE_INVOICE_OVERDUE_REMINDER,
-                $tailText
-            )) {
-                AutomationLog::markExecuted(
-                    'billing-maintenance',
-                    'invoice_overdue',
-                    'invoice',
-                    (int) $invoice->id,
-                    $ruleKey,
-                    [
-                        'overdue_days' => $overdue,
-                        'due_date' => $dueDate->format('Y-m-d'),
-                    ]
-                );
-                $count++;
-
-                continue;
-            }
-
-            AutomationLog::forgetRecord('billing-maintenance', 'invoice_overdue', 'invoice', (int) $invoice->id, $ruleKey);
-        }
+                    AutomationLog::forgetRecord('billing-maintenance', 'invoice_overdue', 'invoice', (int) $invoice->id, $ruleKey);
+                }
+            });
 
         return $count;
     }

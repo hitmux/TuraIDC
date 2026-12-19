@@ -21,6 +21,8 @@ class SyncBlockedIpToEdgeJob implements ShouldQueue
 
     public int $tries = 2;
 
+    public int $timeout = 60;
+
     public function __construct(
         public string $target,
         public string $reason = '',

@@ -306,7 +306,8 @@ cp "$DEPLOY_DIR/deploy/systemd/"*.service "$DEPLOY_DIR/deploy/systemd/"*.timer /
 systemd-analyze verify \
     /etc/systemd/system/turaidc-scheduler-liveness.service \
     /etc/systemd/system/turaidc-scheduler-liveness.timer \
-    /etc/systemd/system/turaidc-vnc-relay.service
+    /etc/systemd/system/turaidc-vnc-relay.service \
+    /etc/systemd/system/turaidc-queue-worker@default.service
 
 log "8. 校验独立调度存活探针（停滞告警 -> schedule:run -> 探针通过）"
 if su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan scheduler:liveness --max-age=180"; then

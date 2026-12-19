@@ -4,11 +4,13 @@ namespace App\Services\Automation;
 
 use App\Constants\ServiceStatus;
 use App\Models\AutomationLog;
+use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Service;
 use App\Models\User;
 use App\Services\Finance\PaymentService;
 use App\Services\Provisioning\ServiceRenewService;
+use App\Services\System\SettingService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -23,16 +25,15 @@ class AutoRenewService
     public function handle(): array
     {
         $aheadDays = (int) config('idc.auto_renew_days_before', 3);
-        // 滚动窗口，而不是「只认 now+aheadDays 落在那一个自然日」。
-        //
-        // 原来的 whereBetween 把范围锁死在单日：如果当天最后一轮之后进程被 kill、
-        // 或 cron 整体停摆了一天，这批服务就永久错过自动续费，直接进入到期暂停/终止
-        // —— 用户余额充足也照停。窗口错过没有任何补偿路径。
-        //
-        // 现在取「到期时间落在 [今天, aheadDays 天后] 之间」的全部服务，
-        // 靠 AutomationLog::recordOnce 的 ruleKey（含到期日）保证同一续费周期只扣一次，
-        // 所以同一天重复运行不会被重复扣款。已过期的服务仍交给暂停/终止链路，不在这里补扣。
+        $automationConfig = app(SettingService::class)->getAutomationConfig();
+        $graceDays = max(1, (int) ($automationConfig['expire_terminate_after_days'] ?? 1))
+            + max(0, (int) ($automationConfig['expire_suspend_after_days'] ?? 0));
+        // 滚动窗口覆盖：
+        // 1) [今天, aheadDays 天后] 内待续费的 ACTIVE / EXPIRED 服务；
+        // 2) 刚因过期被自动暂停（SUSPENDED + expired）且仍在宽限终止窗口内的服务，
+        //    避免生命周期维护任务先一步暂停导致自动续费直接错过窗口。
         $windowStart = now()->startOfDay()->toDateTimeString();
+        $graceWindowStart = now()->subDays($graceDays)->startOfDay()->toDateTimeString();
         $windowEnd = now()->addDays($aheadDays)->endOfDay()->toDateTimeString();
 
         $summary = [
@@ -49,9 +50,17 @@ class AutoRenewService
             ->withoutPendingLifecycleReview()
             ->with(['user', 'product.supplier', 'order'])
             ->where('auto_renew', 1)
-            ->whereIn('status', [ServiceStatus::ACTIVE, ServiceStatus::EXPIRED])
             ->whereNotNull('expires_at')
-            ->whereBetween('expires_at', [$windowStart, $windowEnd])
+            ->where(function ($query) use ($windowStart, $graceWindowStart, $windowEnd): void {
+                $query->where(function ($activeQuery) use ($windowStart, $windowEnd): void {
+                    $activeQuery->whereIn('status', [ServiceStatus::ACTIVE, ServiceStatus::EXPIRED])
+                        ->whereBetween('expires_at', [$windowStart, $windowEnd]);
+                })->orWhere(function ($graceQuery) use ($graceWindowStart, $windowEnd): void {
+                    $graceQuery->where('status', ServiceStatus::SUSPENDED)
+                        ->where('suspended_reason', Service::SUSPENDED_REASON_EXPIRED)
+                        ->whereBetween('expires_at', [$graceWindowStart, $windowEnd]);
+                });
+            })
             ->orderBy('id')
             ->chunkById(100, function ($services) use (&$summary, $aheadDays) {
                 foreach ($services as $service) {
@@ -62,7 +71,7 @@ class AutoRenewService
                         : Carbon::parse($service->expires_at);
 
                     $ruleKey = 'expiry:'.$expiresAt->format('Y-m-d').':auto_renew:'.$aheadDays;
-                    $lock = Cache::lock("lock:auto-renew:service:{$service->id}", 30);
+                    $lock = Cache::lock("lock:auto-renew:service:{$service->id}", 300);
 
                     $processed = $lock->get(function () use ($service, &$summary, $ruleKey, $expiresAt) {
                         // Re-read the account while holding the per-service lock. Disabled or
@@ -167,9 +176,23 @@ class AutoRenewService
                                 return true;
                             }
 
-                            $this->paymentService->payOrderByBalance(
-                                $order->fresh(['invoice.product.supplier', 'invoice.service']) ?? $order,
-                                $service->user,
+                            $freshOrder = $order->fresh(['invoice.product.supplier', 'invoice.service', 'invoice.order']) ?? $order;
+                            $invoice = $freshOrder->invoice;
+                            if (! $invoice instanceof Invoice) {
+                                $invoice = $order->invoice;
+                            }
+
+                            $owner = $service->user;
+                            if (! $owner instanceof User) {
+                                $summary['skipped']++;
+                                AutomationLog::forgetRecord('auto_renew', 'charge', 'service', (int) $service->id, $ruleKey);
+
+                                return true;
+                            }
+
+                            $this->paymentService->payByBalance(
+                                $invoice,
+                                $owner,
                                 $autoRenewContext
                             );
 

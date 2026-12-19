@@ -170,6 +170,34 @@ final class ServiceDeliveryNotification
         $this->finish($invoiceId, 'sent');
     }
 
+    /**
+     * 检查账单的服务交付邮件是否已落在终结失败/待核实态（不能也不应重发，但队列不能当成成功消费）。
+     *
+     * @return array{status: string, reason: string}|null
+     */
+    public function unresolvedFailureForInvoice(int $invoiceId): ?array
+    {
+        $invoice = Invoice::query()->select(['id', 'config_snapshot'])->find($invoiceId);
+        if (! $invoice instanceof Invoice) {
+            return null;
+        }
+
+        $event = data_get($invoice->config_snapshot, self::SNAPSHOT_KEY);
+        if (! is_array($event)) {
+            return null;
+        }
+
+        $status = (string) ($event['status'] ?? '');
+        if (! in_array($status, ['failed', 'uncertain'], true)) {
+            return null;
+        }
+
+        return [
+            'status' => $status,
+            'reason' => (string) ($event['reason'] ?? 'unknown'),
+        ];
+    }
+
     private function finish(int $invoiceId, string $status, ?string $reason = null): void
     {
         DB::transaction(function () use ($invoiceId, $status, $reason): void {

@@ -33,7 +33,7 @@ class MultiSmtpRoundRobinPluginTest extends TestCase
             $configRepository->save($plugin, $manifest, [
                 'accounts' => [
                     [
-                        'host' => 'smtp.example.com',
+                        'host' => 'smtp.example.test',
                         'port' => 465,
                         'username' => 'mail@example.com',
                         'password' => 'original-secret',
@@ -48,7 +48,7 @@ class MultiSmtpRoundRobinPluginTest extends TestCase
                 'accounts' => [
                     [
                         '__index' => 0,
-                        'host' => 'smtp-new.example.com',
+                        'host' => 'smtp-new.example.test',
                         'port' => 587,
                         'username' => 'mail-new@example.com',
                         'password' => '',
@@ -62,7 +62,7 @@ class MultiSmtpRoundRobinPluginTest extends TestCase
 
             $resolved = $configRepository->resolvedConfig($plugin->fresh('config') ?? $plugin);
             $this->assertSame('original-secret', $resolved['accounts'][0]['password'] ?? null);
-            $this->assertSame('smtp-new.example.com', $resolved['accounts'][0]['host'] ?? null);
+            $this->assertSame('smtp-new.example.test', $resolved['accounts'][0]['host'] ?? null);
             $this->assertFalse((bool) ($resolved['accounts'][0]['enabled'] ?? true));
 
             $preview = $configRepository->secretPreviews($plugin->fresh('config') ?? $plugin, $manifest);
@@ -100,7 +100,7 @@ class MultiSmtpRoundRobinPluginTest extends TestCase
                         'from_name' => 'Broken',
                     ],
                     [
-                        'host' => 'smtp.example.com',
+                        'host' => 'smtp.example.test',
                         'port' => 465,
                         'username' => 'ok@example.com',
                         'password' => 'secret',

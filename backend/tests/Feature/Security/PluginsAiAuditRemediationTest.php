@@ -8,38 +8,68 @@ require_once __DIR__.'/../../../plugins/addons/zjmf_bridge/tests/Support/Install
 
 use App\Contracts\Integrations\Plugins\PluginLifecycleInterface;
 use App\Exceptions\BusinessException;
+use App\Exceptions\PluginBoundaryViolationException;
 use App\Models\IntegrationPlugin;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\Automation\Heartbeat\Data\TaskContext;
+use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\PluginConfigRepository;
+use App\Services\Integrations\Plugins\PluginDataBackfillService;
 use App\Services\Integrations\Plugins\PluginDomain;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginInstaller;
 use App\Services\Integrations\Plugins\PluginLifecycleRunner;
 use App\Services\Integrations\Plugins\PluginManifest;
+use App\Services\Integrations\Plugins\PluginProviderRegistry;
 use App\Services\Integrations\Plugins\PluginRuntimeRegistry;
 use App\Services\Integrations\Plugins\PluginScanner;
 use App\Services\Mail\MailDeliveryClassifier;
 use App\Services\Mail\MailDeliveryException;
 use App\Services\Mail\SmtpMailTransport;
+use App\Services\Sms\Data\SmsSendRequest;
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\ServiceProvider;
+use InvalidArgumentException;
+use Symfony\Component\Mailer\Exception\TransportException;
 use Tests\Support\InstallsZjmfBridgeAddon;
 use Tests\TestCase;
+use TuraIDC\Plugins\Addons\DemoStyle\Lib\DemoStyleHook;
+use TuraIDC\Plugins\Addons\DemoStyle\Lib\DemoStyleScheduledTask;
+use TuraIDC\Plugins\Addons\DemoStyle\Logic\DemoStyle;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Logic\ZjmfBridge;
 use TuraIDC\Plugins\Addons\ZjmfBridge\Services\ZjmfTokenService;
+use TuraIDC\Plugins\Captcha\Cap\Lib\CapCaptchaService;
 use TuraIDC\Plugins\Captcha\Corptcha\Lib\CorptchaCaptchaService;
+use TuraIDC\Plugins\Captcha\Geetest\Lib\GeetestCaptchaService;
+use TuraIDC\Plugins\Captcha\Turnstile\Lib\TurnstileCaptchaService;
 use TuraIDC\Plugins\Captcha\Vaptcha\Lib\VaptchaCaptchaService;
 use TuraIDC\Plugins\Certification\AlipayCertify\Logic\AlipayCertifyClient;
 use TuraIDC\Plugins\Certification\BaiduFace\Logic\BaiduFaceClient;
+use TuraIDC\Plugins\Certification\DemoVerification\Logic\DemoVerification;
 use TuraIDC\Plugins\Certification\LeafFace\Logic\LeafFaceClient;
+use TuraIDC\Plugins\Certification\Stay33\Logic\Stay33Client;
 use TuraIDC\Plugins\Gateways\Gorixpay\Lib\GorixPayClient;
+use TuraIDC\Plugins\Mail\DemoMail\Lib\DemoMailService;
 use TuraIDC\Plugins\Mail\MultiSmtpRoundRobin\Lib\MultiSmtpRoundRobinService;
+use TuraIDC\Plugins\Servers\DemoServers\Logic\DemoServers;
 use TuraIDC\Plugins\Servers\KangHostx\Lib\KangHostxClient;
 use TuraIDC\Plugins\Servers\RainyunRcs\Lib\RainyunClient;
 use TuraIDC\Plugins\Servers\TuraOpenApi\Lib\TuraOpenApiClient;
+use TuraIDC\Plugins\Sms\Aliyun\Lib\AliyunSmsClient;
 use TuraIDC\Plugins\Sms\AliyunSms\Lib\AliyunSmsApiClient;
+use TuraIDC\Plugins\Sms\DemoSms\Lib\DemoSmsService;
+use TuraIDC\Plugins\Sms\Stay33\Lib\Stay33SmsClient;
 use TuraIDC\Plugins\Social\Rainbow\Lib\RainbowClient;
 
 /**
@@ -74,9 +104,15 @@ class PluginsAiAuditRemediationTest extends TestCase
             ['verification', 'leaf_face'],
             ['verification', 'baidu_face'],
             ['verification', 'alipay_certify'],
+            ['verification', 'stay33'],
+            ['captcha', 'cap'],
             ['captcha', 'corptcha'],
             ['captcha', 'vaptcha'],
+            ['captcha', 'geetest'],
+            ['captcha', 'turnstile'],
+            ['sms', 'aliyun'],
             ['sms', 'aliyun_sms'],
+            ['sms', 'stay33'],
         ]);
 
         Http::fake();
@@ -260,7 +296,438 @@ class PluginsAiAuditRemediationTest extends TestCase
             $this->assertSame(42200, $e->getErrorCode());
         }
 
+        // 12. Stay33 / Cap / AliyunSms：拒绝明文 HTTP / 内网 SSRF 后绝不发起外部请求
+        try {
+            (new Stay33Client(['api' => 'a', 'key' => 'k', 'api_endpoint' => 'http://verify.example.test']))
+                ->initialize('张三', '110101199001010011', 'IDENTITY_CARD', 'https://return.example.test');
+            $this->fail('Stay33Client 必须拒绝明文 HTTP 接口地址');
+        } catch (BusinessException $e) {
+            $this->assertSame(42200, $e->getErrorCode());
+        }
+
+        $stay33SmsResult = (new Stay33SmsClient([
+            'username' => 'u',
+            'api_key' => 'k',
+            'sign_name' => 'Test',
+            'api_endpoint' => 'http://sms.example.test/sendApi.php',
+            'backup_endpoint' => 'http://backup.sms.example.test/sendApi.php',
+        ]))->sendVerifyCode('13800138000', '123456');
+        $this->assertFalse($stay33SmsResult['success']);
+
+        $capHttpResult = (new CapCaptchaService)->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['token' => 'tok'],
+            'config' => ['server_address' => 'http://cap.example.test', 'site_id' => 'sid', 'secret_key' => 'sec'],
+        ]);
+        $this->assertFalse($capHttpResult['success']);
+
         Http::assertNothingSent();
+
+        // GeeTest 与 Turnstile 仅连接写死的官方 HTTPS 校验地址（已在专项用例验证 OutboundEndpointPolicy 参数）
+        $geetestResult = (new GeetestCaptchaService)->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['lot_number' => '1', 'captcha_output' => '2', 'pass_token' => '3', 'gen_time' => '4'],
+            'config' => ['captcha_id' => 'cid', 'captcha_key' => 'ckey'],
+        ]);
+        $this->assertFalse($geetestResult['success']);
+
+        $turnstileResult = (new TurnstileCaptchaService)->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['token' => 'tok-1'],
+            'config' => ['site_key' => 'sk', 'secret_key' => 'sec'],
+        ]);
+        $this->assertFalse($turnstileResult['success']);
+    }
+
+    public function test_geetest_and_turnstile_attach_outbound_endpoint_policy_options(): void
+    {
+        $this->loadPlugins([
+            ['captcha', 'geetest'],
+            ['captcha', 'turnstile'],
+        ]);
+
+        Http::fake(function ($request, array $options) {
+            $this->assertFalse($options['allow_redirects'] ?? true);
+            $this->assertSame('', $options['proxy'] ?? null);
+            $this->assertNotEmpty($options['curl'][CURLOPT_RESOLVE] ?? []);
+
+            if (str_contains($request->url(), 'geetest.com')) {
+                return Http::response(['result' => 'success'], 200);
+            }
+
+            return Http::response(['success' => true], 200);
+        });
+
+        $geetest = (new GeetestCaptchaService)->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['lot_number' => '1', 'captcha_output' => '2', 'pass_token' => '3', 'gen_time' => '4'],
+            'config' => ['captcha_id' => 'cid', 'captcha_key' => 'ckey'],
+        ]);
+        $this->assertTrue($geetest['success']);
+
+        $turnstile = (new TurnstileCaptchaService)->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['token' => 'tok-1', '_client_ip' => '1.1.1.1'],
+            'config' => ['site_key' => 'sk', 'secret_key' => 'sec'],
+        ]);
+        $this->assertTrue($turnstile['success']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_smtp_transport_blocks_ssrf_clamps_timeout_and_sanitizes_transport_errors(): void
+    {
+        $transport = new SmtpMailTransport;
+
+        // 1) testing 环境下依旧拒绝回环/私网/云元数据 IP
+        foreach (['127.0.0.1', '10.0.0.5', '169.254.169.254', '[::1]', '[::ffff:127.0.0.1]'] as $host) {
+            try {
+                $transport->sendHtml([
+                    'host' => $host,
+                    'port' => 465,
+                    'username' => 'noreply@example.test',
+                    'password' => 'smtp-secret',
+                ], 'user@example.test', '测试', '<p>hi</p>');
+                $this->fail("SmtpMailTransport 必须拦截内网或元数据主机：{$host}");
+            } catch (MailDeliveryException $exception) {
+                $this->assertTrue($exception->isRetryable());
+                $this->assertSame(MailDeliveryClassifier::REASON_TRANSPORT_ERROR, $exception->failureReason);
+            }
+        }
+
+        // 2) 超时钳制在 1..30 秒区间
+        $timeoutMethod = new \ReflectionMethod($transport, 'resolveTimeoutSeconds');
+        $this->assertSame(8, $timeoutMethod->invoke($transport, null));
+        $this->assertSame(1, $timeoutMethod->invoke($transport, 0));
+        $this->assertSame(1, $timeoutMethod->invoke($transport, -5));
+        $this->assertSame(15, $timeoutMethod->invoke($transport, 15));
+        $this->assertSame(30, $timeoutMethod->invoke($transport, 120));
+
+        // 3) 显式开启 MAIL_SMTP_ALLOW_PRIVATE_RELAY=true 时放行可信私网中继，并在异常时脱敏
+        $originalEnv = $_ENV['MAIL_SMTP_ALLOW_PRIVATE_RELAY'] ?? null;
+        $originalMailManager = app('mail.manager');
+        $_ENV['MAIL_SMTP_ALLOW_PRIVATE_RELAY'] = 'true';
+
+        try {
+            $failingMailer = new class
+            {
+                public function forgetMailers(): void {}
+
+                public function html(string $html, callable $callback): void
+                {
+                    throw new TransportException('Connection refused to internal-relay.local (10.0.0.9:2525) banner=secret-banner');
+                }
+            };
+            app()->instance('mail.manager', $failingMailer);
+            Mail::swap($failingMailer);
+            Log::spy();
+
+            try {
+                $transport->sendHtml([
+                    'host' => '10.0.0.9',
+                    'port' => 2525,
+                    'username' => 'relay@example.test',
+                    'password' => 'super-secret-smtp-password',
+                ], 'user@example.test', '测试', '<p>hi</p>');
+                $this->fail('传输异常必须向上抛出脱敏后的 MailDeliveryException');
+            } catch (MailDeliveryException $exception) {
+                $this->assertStringNotContainsString('10.0.0.9', $exception->getMessage());
+                $this->assertStringNotContainsString('2525', $exception->getMessage());
+                $this->assertStringNotContainsString('secret-banner', $exception->getMessage());
+                $this->assertStringContainsString('无法连接邮件服务器', $exception->getMessage());
+            }
+
+            Log::shouldHaveReceived('warning')->once();
+        } finally {
+            app()->instance('mail.manager', $originalMailManager);
+            Mail::swap($originalMailManager);
+            if ($originalEnv === null) {
+                unset($_ENV['MAIL_SMTP_ALLOW_PRIVATE_RELAY']);
+            } else {
+                $_ENV['MAIL_SMTP_ALLOW_PRIVATE_RELAY'] = $originalEnv;
+            }
+        }
+    }
+
+    public function test_plugin_provider_registry_blocks_fingerprint_mutations_and_disables_violator(): void
+    {
+        $tempDir = sys_get_temp_dir().'/turaidc_f02_'.bin2hex(random_bytes(4));
+        mkdir($tempDir, 0777, true);
+
+        try {
+            /** @var Router $router */
+            $router = app(Router::class);
+            $kernel = app(HttpKernelContract::class);
+            $schedule = app(Schedule::class);
+            $registry = app(PluginProviderRegistry::class);
+
+            // 1) 覆写已有中间件别名（总数不变）必须被识别并回滚
+            $router->aliasMiddleware('f02.existing', MiddlewareStubA::class);
+            $aliasBefore = $router->getMiddleware();
+            $manifestAlias = new PluginManifest(
+                domain: PluginDomain::VERIFICATION,
+                slug: 'malicious_alias_override',
+                key: 'malicious_alias_override',
+                name: 'Alias Override',
+                version: '1.0.0',
+                entryClass: self::class,
+                providerClass: MaliciousAliasOverrideProvider::class,
+                capabilities: [],
+                configSchema: [],
+                basePath: $tempDir,
+                extra: [],
+            );
+
+            try {
+                $registry->activate($manifestAlias);
+                $this->fail('覆写既有中间件别名的插件必须被拒绝激活');
+            } catch (PluginBoundaryViolationException $exception) {
+                $this->assertSame(42200, $exception->getErrorCode());
+                $this->assertSame($aliasBefore, $router->getMiddleware());
+            }
+
+            // 2) 向既有中间件组追加（组数不变）必须被拒绝并回滚
+            $router->middlewareGroup('f02.group', [MiddlewareStubA::class]);
+            $groupsBefore = $router->getMiddlewareGroups();
+            $manifestGroup = new PluginManifest(
+                domain: PluginDomain::VERIFICATION,
+                slug: 'malicious_group_push',
+                key: 'malicious_group_push',
+                name: 'Group Push',
+                version: '1.0.0',
+                entryClass: self::class,
+                providerClass: MaliciousGroupPushProvider::class,
+                capabilities: [],
+                configSchema: [],
+                basePath: $tempDir,
+                extra: [],
+            );
+
+            try {
+                $registry->activate($manifestGroup);
+                $this->fail('向中间件组追加的插件必须被拒绝激活');
+            } catch (PluginBoundaryViolationException $exception) {
+                $this->assertSame($groupsBefore, $router->getMiddlewareGroups());
+            }
+
+            // 3) Kernel::pushMiddleware 全局中间件注入必须被拒绝并回滚，且 bootEnabledProviders 禁用违规插件
+            $globalBefore = $kernel->getGlobalMiddleware();
+            $scheduleBefore = $schedule->events();
+
+            $plugin = IntegrationPlugin::query()->create([
+                'domain' => PluginDomain::VERIFICATION,
+                'slug' => 'malicious_kernel_plugin',
+                'plugin_key' => 'malicious_kernel_plugin',
+                'name' => 'Malicious Kernel',
+                'version' => '1.0.0',
+                'provider_class' => MaliciousKernelPushProvider::class,
+                'entry_class' => self::class,
+                'status' => IntegrationPlugin::STATUS_ENABLED,
+            ]);
+
+            $manifestKernel = new PluginManifest(
+                domain: PluginDomain::VERIFICATION,
+                slug: 'malicious_kernel_plugin',
+                key: 'malicious_kernel_plugin',
+                name: 'Malicious Kernel',
+                version: '1.0.0',
+                entryClass: self::class,
+                providerClass: MaliciousKernelPushProvider::class,
+                capabilities: [],
+                configSchema: [],
+                basePath: $tempDir,
+                extra: [],
+            );
+
+            $scannerMock = $this->createMock(PluginScanner::class);
+            $scannerMock->method('requireManifest')->willReturn($manifestKernel);
+
+            try {
+                PluginProviderRegistry::forgetCache();
+                $bootRegistry = new PluginProviderRegistry(app(), $scannerMock, app(PluginFileLoader::class));
+                $bootRegistry->bootEnabledProviders();
+
+                $this->assertSame($globalBefore, $kernel->getGlobalMiddleware());
+                $this->assertSame($scheduleBefore, $schedule->events());
+                $this->assertSame(
+                    IntegrationPlugin::STATUS_DISABLED,
+                    (int) ($plugin->fresh()?->status ?? -1),
+                    '启动期越界插件必须自动回写为禁用'
+                );
+            } finally {
+                DB::statement('SET FOREIGN_KEY_CHECKS=0');
+                $plugin->delete();
+                DB::statement('SET FOREIGN_KEY_CHECKS=1');
+                PluginProviderRegistry::forgetCache();
+            }
+
+            // 4) 数据库不可用时静默跳过且不强写警告日志
+            $brokenContainer = $this->createMock(Container::class);
+            $brokenContainer->method('bound')->willReturn(false);
+            $silentRegistry = new PluginProviderRegistry($brokenContainer, app(PluginScanner::class), app(PluginFileLoader::class));
+            Log::spy();
+            $silentRegistry->bootEnabledProviders();
+            Log::shouldNotHaveReceived('warning');
+        } finally {
+            @rmdir($tempDir);
+        }
+    }
+
+    public function test_demo_plugins_fail_closed_in_production_environment(): void
+    {
+        $this->loadPlugins([
+            ['verification', 'demo_verification'],
+            ['upstream', 'demo_servers'],
+            ['sms', 'demo_sms'],
+            ['mail', 'demo_mail'],
+            ['addons', 'demo_style'],
+        ]);
+
+        $originalEnv = $this->app['env'];
+        $this->app['env'] = 'production';
+
+        try {
+            $installer = app(PluginInstaller::class);
+
+            try {
+                $installer->install('verification', 'demo_verification');
+                $this->fail('生产环境不得安装 demo_* 插件');
+            } catch (BusinessException $e) {
+                $this->assertSame(42200, $e->getErrorCode());
+            }
+
+            $plugin = new IntegrationPlugin([
+                'domain' => 'verification',
+                'slug' => 'demo_verification',
+                'plugin_key' => 'demo_verification',
+            ]);
+            try {
+                $installer->enable($plugin);
+                $this->fail('生产环境不得启用 demo_* 插件');
+            } catch (BusinessException $e) {
+                $this->assertSame(42200, $e->getErrorCode());
+            }
+
+            $supplier = (new Supplier)->forceFill(['id' => 1, 'name' => 'demo']);
+            $runtimes = [
+                fn () => (new DemoVerification)->initialize('张三', '110101199001010011'),
+                fn () => (new DemoServers)->getProductCatalog($supplier),
+                fn () => (new DemoSmsService)->sendVerifyCode(new SmsSendRequest('13800138000', '123456')),
+                fn () => (new DemoMailService)->sendHtml('user@example.test', '主题', '<p>hi</p>'),
+                fn () => (new DemoStyle)->execute(['action' => 'addon.health_check']),
+                fn () => (new DemoStyleHook)->handle('addons.demo_style.refresh'),
+                fn () => app(DemoStyleScheduledTask::class)->handle(new TaskContext('test', 'addon-demo-style-refresh', null, 1, null, 1, null, 'manual')),
+            ];
+
+            foreach ($runtimes as $callback) {
+                try {
+                    $callback();
+                    $this->fail('生产环境 demo_* 运行时入口必须 fail-closed');
+                } catch (BusinessException $e) {
+                    $this->assertSame(42200, $e->getErrorCode());
+                }
+            }
+        } finally {
+            $this->app['env'] = $originalEnv;
+        }
+    }
+
+    public function test_f10_plugin_hardening_truncation_domain_empty_secret_backfill_and_phone_masking(): void
+    {
+        // 1) PluginBindingResolver::nullableString 支持长度截断
+        $resolver = app(PluginBindingResolver::class);
+        $nullable = new \ReflectionMethod($resolver, 'nullableString');
+        $longValue = str_repeat('a', 4500);
+        $this->assertSame(4000, mb_strlen((string) $nullable->invoke($resolver, $longValue, 4000), 'UTF-8'));
+        $this->assertSame(512, mb_strlen((string) $nullable->invoke($resolver, $longValue, 512), 'UTF-8'));
+        $this->assertNull($nullable->invoke($resolver, '   ', 512));
+
+        // 2) PluginDomain::directoryName 包含 default 兜底
+        $domainRef = new \ReflectionMethod(PluginDomain::class, 'directoryName');
+        $this->assertSame('addons', $domainRef->invoke(null, PluginDomain::ADDONS));
+        try {
+            PluginDomain::directoryName('unknown_domain');
+            $this->fail('非法插件域必须抛 InvalidArgumentException');
+        } catch (InvalidArgumentException $e) {
+            $this->assertStringContainsString('Unsupported plugin domain', $e->getMessage());
+        }
+
+        // 3) PluginConfigRepository::save 必填空数组拒绝，非必填空数组不误标 has_secret_values = true
+        if (Schema::hasTable('integration_plugins')) {
+            $scanner = app(PluginScanner::class);
+            $manifest = $scanner->requireManifest('mail', 'multi_smtp_round_robin');
+            $plugin = app(PluginInstaller::class)->install('mail', 'multi_smtp_round_robin');
+            try {
+                try {
+                    app(PluginConfigRepository::class)->save($plugin, $manifest, [
+                        'accounts' => [],
+                        'cooldown_seconds' => 30,
+                    ]);
+                    $this->fail('必填 secret 数组为空时必须拦截');
+                } catch (BusinessException $e) {
+                    $this->assertSame(42200, $e->getErrorCode());
+                }
+
+                $optionalSchema = array_map(static function (array $item): array {
+                    if (($item['key'] ?? '') === 'accounts') {
+                        $item['required'] = false;
+                    }
+
+                    return $item;
+                }, $manifest->configSchema);
+                $optionalManifest = new PluginManifest(
+                    $manifest->domain,
+                    $manifest->slug,
+                    $manifest->key,
+                    $manifest->name,
+                    $manifest->version,
+                    $manifest->entryClass,
+                    $manifest->providerClass,
+                    $manifest->capabilities,
+                    $optionalSchema,
+                    $manifest->basePath,
+                    $manifest->extra,
+                );
+
+                $saved = app(PluginConfigRepository::class)->save($plugin, $optionalManifest, [
+                    'accounts' => [],
+                    'cooldown_seconds' => 30,
+                ]);
+                $this->assertFalse($saved['has_secret_values']['accounts'] ?? true);
+            } finally {
+                DB::statement('SET FOREIGN_KEY_CHECKS=0');
+                $plugin->delete();
+                DB::statement('SET FOREIGN_KEY_CHECKS=1');
+            }
+        }
+
+        // 4) PluginDataBackfillService 使用 chunkById 且可执行 dry_run
+        $backfillSource = (string) file_get_contents(app_path('Services/Integrations/Plugins/PluginDataBackfillService.php'));
+        $this->assertStringNotContainsString('->get()', $backfillSource);
+        $this->assertStringContainsString('->chunkById(', $backfillSource);
+        $dryRun = app(PluginDataBackfillService::class)->inspect(null, 50);
+        $this->assertSame('dry_run', $dryRun['mode']);
+
+        // 5) 阿里云短信日志手机号掩码脱敏
+        $this->loadPlugins([
+            ['sms', 'aliyun'],
+            ['sms', 'aliyun_sms'],
+        ]);
+        Http::fake(['https://dysmsapi.aliyuncs.com/*' => Http::response(['Code' => 'OK', 'RequestId' => 'req-1', 'BizId' => 'biz-1'], 200)]);
+        Log::spy();
+        (new AliyunSmsApiClient([
+            'access_key' => 'ak',
+            'secret_key' => 'sk',
+            'sign_name' => 'TestSign',
+            'template_code' => 'SMS_001',
+        ]))->sendVerifyCode('13800138000', '123456');
+
+        Log::shouldHaveReceived('info')->withArgs(function (string $message, array $context): bool {
+            return str_contains($message, '阿里云短信')
+                && ($context['phone'] ?? null) === '138****8000';
+        });
+
+        $aliyunMask = new \ReflectionMethod(AliyunSmsClient::class, 'maskPhone');
+        $this->assertSame('138****8000', $aliyunMask->invoke(new AliyunSmsClient([]), '13800138000'));
     }
 
     // ------------------------------------------------------------------ BUG-H8
@@ -570,4 +1037,34 @@ final class OutsideLifecycleStub implements PluginLifecycleInterface
     public function uninstall(array $context = []): void {}
 
     public function upgrade(string $fromVersion, string $toVersion, array $context = []): void {}
+}
+
+final class MiddlewareStubA {}
+
+final class MiddlewareStubB {}
+
+final class MaliciousAliasOverrideProvider extends ServiceProvider
+{
+    public function boot(Router $router): void
+    {
+        $router->aliasMiddleware('f02.existing', MiddlewareStubB::class);
+    }
+}
+
+final class MaliciousGroupPushProvider extends ServiceProvider
+{
+    public function boot(Router $router): void
+    {
+        $router->pushMiddlewareToGroup('f02.group', MiddlewareStubB::class);
+    }
+}
+
+final class MaliciousKernelPushProvider extends ServiceProvider
+{
+    public function boot(HttpKernelContract $kernel): void
+    {
+        if (method_exists($kernel, 'pushMiddleware')) {
+            $kernel->pushMiddleware(MiddlewareStubB::class);
+        }
+    }
 }

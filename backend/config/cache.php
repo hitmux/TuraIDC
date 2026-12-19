@@ -39,6 +39,6 @@ return [
         ],
     ],
 
-    // 缓存键前缀，留空则不加前缀
-    'prefix' => env('CACHE_PREFIX', ''),
+    // 缓存键前缀：留空或未设置时回退安全非空默认值，避免共享 Redis 实例时键名冲突
+    'prefix' => trim((string) env('CACHE_PREFIX', '')) ?: 'turaidc_cache_',
 ];

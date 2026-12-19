@@ -13,7 +13,12 @@ import type { AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 import axios from 'axios';
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
 
-import { clientSessionHeaders, observeClientSession, removeClientSession } from '@/app/runtime/session';
+import {
+  clientSessionHeaders,
+  getClientSessionIdentity,
+  observeClientSession,
+  removeClientSession,
+} from '@/app/runtime/session';
 import { i18n } from '@/locales';
 import router from '@/router';
 import type { ClientAccountPolicyItem } from '@/types/client';
@@ -43,6 +48,7 @@ interface ClientConfigExtras {
   silent?: boolean;
   __safeRequest?: boolean;
   __safeRequestKey?: string;
+  __safeRequestScope?: string;
   __safeRetryCount?: number;
   __skipSafeDedupe?: boolean;
 }
@@ -243,6 +249,7 @@ httpClient.interceptors.request.use(
 
     if (canDedupeSafeRequest(runtimeConfig, safeRequest)) {
       const sharedConfig = runtimeConfig as SharedSafeRequestConfig;
+      sharedConfig.__safeRequestScope = getClientSessionIdentity() || 'anon';
       sharedConfig.__safeRequestKey = buildSafeRequestKey(sharedConfig);
       attachSafeRequestDedupe(sharedConfig, httpClient.defaults.adapter);
     }

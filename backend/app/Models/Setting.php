@@ -45,22 +45,22 @@ class Setting extends Model
 
     public static function getValue(string $group, string $key, $default = null)
     {
-        $values = static::getGroupRawValues($group);
+        $values = self::getGroupRawValues($group);
 
         if (! array_key_exists($key, $values)) {
-            return static::normalizeDisplayValue($key, $default);
+            return self::normalizeDisplayValue($key, $default);
         }
 
-        return static::normalizeDisplayValue(
+        return self::normalizeDisplayValue(
             $key,
-            static::decodeValue($key, $values[$key])
+            self::decodeValue($key, $values[$key])
         );
     }
 
     public static function setValue(string $group, string $key, $value): void
     {
-        static::writeValue($group, $key, $value);
-        static::forgetGroupCache($group);
+        self::writeValue($group, $key, $value);
+        self::forgetGroupCache($group);
     }
 
     /**
@@ -78,16 +78,16 @@ class Setting extends Model
 
         DB::transaction(function () use ($group, $values) {
             foreach ($values as $key => $value) {
-                static::writeValue($group, (string) $key, $value);
+                self::writeValue($group, (string) $key, $value);
             }
         });
 
-        static::forgetGroupCache($group);
+        self::forgetGroupCache($group);
     }
 
     public static function forgetCachedGroup(string $group): void
     {
-        static::forgetGroupCache($group);
+        self::forgetGroupCache($group);
     }
 
     /**
@@ -116,7 +116,7 @@ class Setting extends Model
 
     private static function writeValue(string $group, string $key, mixed $value): void
     {
-        $encoded = static::encodeValue($key, static::normalizeDisplayValue($key, $value));
+        $encoded = self::encodeValue($key, self::normalizeDisplayValue($key, $value));
 
         DB::table(self::TABLE_NAME)->updateOrInsert(
             ['group_key' => $group, 'item_key' => $key],
@@ -192,11 +192,11 @@ class Setting extends Model
      */
     private static function getGroupRawValues(string $group): array
     {
-        if (! static::settingsTableExists()) {
+        if (! self::settingsTableExists()) {
             return [];
         }
 
-        $cacheKey = static::groupCacheKey($group);
+        $cacheKey = self::groupCacheKey($group);
 
         try {
             $values = Cache::remember($cacheKey, now()->addSeconds(self::CACHE_TTL_SECONDS), function () use ($group) {
@@ -210,7 +210,7 @@ class Setting extends Model
                     ->all();
             });
         } catch (QueryException $exception) {
-            static::markSettingsTableMissing($exception, $group);
+            self::markSettingsTableMissing($exception, $group);
 
             return [];
         }
@@ -254,7 +254,7 @@ class Setting extends Model
 
     private static function forgetGroupCache(string $group): void
     {
-        Cache::forget(static::groupCacheKey($group));
+        Cache::forget(self::groupCacheKey($group));
 
         if ($group === 'basic') {
             Cache::forget(self::SITE_NAME_CACHE_KEY);

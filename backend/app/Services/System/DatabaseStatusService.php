@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Services\System;
 
 use App\Exceptions\BusinessException;
+use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -218,17 +220,17 @@ class DatabaseStatusService
         }
 
         $directory = $this->backupDirectory();
-        File::ensureDirectoryExists($directory, 0750);
+        File::ensureDirectoryExists($directory, 0700);
+        @chmod($directory, 0700);
 
         $filename = sprintf('backup_%s_%s.sql', date('YmdHis'), Str::lower(Str::random(6)));
         $absolutePath = $directory.DIRECTORY_SEPARATOR.$filename;
         $mysqldump = $this->resolveMysqldumpBinary();
+        $defaultsFile = $this->writeTemporaryMysqlDefaultsFile($directory, $host, $port, $username, $password);
 
         $command = [
             $mysqldump,
-            '--host='.$host,
-            '--port='.(string) $port,
-            '--user='.$username,
+            '--defaults-extra-file='.$defaultsFile,
             '--single-transaction',
             '--routines',
             '--triggers',
@@ -238,20 +240,30 @@ class DatabaseStatusService
             $database,
         ];
 
-        $result = Process::timeout(600)
-            ->env([
-                'MYSQL_PWD' => $password,
-            ])
-            ->run($command);
+        try {
+            $result = Process::timeout(600)->run($command);
+        } finally {
+            if (is_file($defaultsFile)) {
+                @unlink($defaultsFile);
+            }
+        }
 
         if (! $result->successful() || ! File::exists($absolutePath) || File::size($absolutePath) <= 0) {
             if (File::exists($absolutePath)) {
                 File::delete($absolutePath);
             }
 
-            $error = trim($result->errorOutput() ?: $result->output());
-            throw new RuntimeException($error !== '' ? $error : '导出数据库备份失败');
+            $rawError = trim($result->errorOutput() ?: $result->output());
+            Log::error('[database] 导出数据库备份失败', [
+                'database' => $database,
+                'exit_code' => $result->exitCode(),
+                'error' => SensitiveDataSanitizer::sanitizeText($rawError),
+            ]);
+
+            throw new RuntimeException('导出数据库备份失败，请检查服务器日志与 mysqldump 配置');
         }
+
+        @chmod($absolutePath, 0600);
 
         $this->pruneOldBackups($directory);
 
@@ -354,6 +366,42 @@ class DatabaseStatusService
         }
 
         throw new RuntimeException('未找到 mysqldump，请配置 MYSQLDUMP_PATH 或安装 MySQL 客户端');
+    }
+
+    private function writeTemporaryMysqlDefaultsFile(
+        string $directory,
+        string $host,
+        int $port,
+        string $username,
+        string $password,
+    ): string {
+        $path = $directory.DIRECTORY_SEPARATOR.'.mysqldump_'.Str::lower(Str::random(16)).'.cnf';
+        $content = implode("\n", [
+            '[client]',
+            'host='.$this->escapeMysqlDefaultsValue($host),
+            'port='.(string) max(1, min(65535, $port)),
+            'user='.$this->escapeMysqlDefaultsValue($username),
+            'password='.$this->escapeMysqlDefaultsValue($password),
+            '',
+        ]);
+
+        if (@file_put_contents($path, $content) === false) {
+            throw new RuntimeException('无法创建临时数据库备份配置文件');
+        }
+        @chmod($path, 0600);
+
+        return $path;
+    }
+
+    private function escapeMysqlDefaultsValue(string $value): string
+    {
+        if (preg_match('/[\r\n\0]/', $value) === 1) {
+            throw new RuntimeException('数据库备份配置存在非法控制字符');
+        }
+
+        $escaped = str_replace(['\\', '"'], ['\\\\', '\\"'], $value);
+
+        return '"'.$escaped.'"';
     }
 
     private function pruneOldBackups(string $directory): void
