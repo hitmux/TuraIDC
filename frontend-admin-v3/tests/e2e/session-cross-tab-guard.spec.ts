@@ -127,7 +127,13 @@ test('无令牌时切回标签会重新加载', async ({ page }) => {
   const session = await mockBrowserSession(page, true);
   await mockAdminApi(page);
 
+  const initialSession = page.waitForRequest(
+    (request) => request.method() === 'GET' && new URL(request.url()).pathname.endsWith('/auth/browser-session'),
+  );
   await page.goto('/admin/dashboard', { waitUntil: 'domcontentloaded' });
+  const request = await initialSession;
+  expect(new URL(request.url()).pathname).toBe('/api/v2/admin/auth/browser-session');
+  expect(request.headers()['x-browser-session']).toBe('v1');
   await page.waitForTimeout(1200);
 
   // 模拟另一个标签登出：服务端 HttpOnly 会话失效，同时清空浏览器态。

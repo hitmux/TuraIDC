@@ -67,7 +67,17 @@ for (const query of [
     const { authorizationHeaders, profileRequests } =
       await mockWebsiteApi(page);
 
+    const initialSession = page.waitForRequest(
+      (request) =>
+        request.method() === "GET" &&
+        new URL(request.url()).pathname.endsWith("/auth/browser-session"),
+    );
     await page.goto(`/about?${query}&${preservedQuery}`);
+    const request = await initialSession;
+    expect(new URL(request.url()).pathname).toBe(
+      "/api/v2/client/auth/browser-session",
+    );
+    expect(request.headers()["x-browser-session"]).toBe("v1");
 
     await expect(page).toHaveURL(`/about?${preservedQuery}`);
     await expect(page.locator(".header-user-name")).toHaveText("正常会话");

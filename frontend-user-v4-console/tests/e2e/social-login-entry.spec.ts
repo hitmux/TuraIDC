@@ -172,7 +172,13 @@ test.describe('登录页第三方登录入口', () => {
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data: {} }) }),
     );
 
+    const initialSession = page.waitForRequest(
+      (request) => request.method() === 'GET' && new URL(request.url()).pathname.endsWith('/auth/browser-session'),
+    );
     await page.goto('/client/login?type=qq&code=bound-code&state=bound-state');
+    const request = await initialSession;
+    expect(new URL(request.url()).pathname).toBe('/api/v2/client/auth/browser-session');
+    expect(request.headers()['x-browser-session']).toBe('v1');
     await expect(page).toHaveURL(/\/client\/(dashboard|services|profile)/, { timeout: 15000 });
     await expect(page).not.toHaveURL(/\/client\/login/, { timeout: 15000 });
   });
