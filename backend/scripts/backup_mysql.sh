@@ -144,13 +144,13 @@ done < <(
                 }
             }
         }
-        foreach (["DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD", "DB_SOCKET", "MYSQL_ATTR_SSL_CA"] as $key) {
+        foreach (["DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD", "DB_SOCKET", "MYSQL_ATTR_SSL_CA", "MYSQL_SSL_VERIFY_SERVER_CERT"] as $key) {
             echo (string) ($values[$key] ?? ""), "\0";
         }
     ' -- "$ENV_FILE" "$PROJECT_ROOT/vendor/autoload.php"
 )
 
-if [ "${#ENV_FIELDS[@]}" -ne 7 ]; then
+if [ "${#ENV_FIELDS[@]}" -ne 8 ]; then
     echo "[ERROR] 解析 .env 失败: $ENV_FILE" >&2
     exit 1
 fi
@@ -162,6 +162,7 @@ DB_USERNAME="${ENV_FIELDS[3]}"
 DB_PASSWORD="${ENV_FIELDS[4]}"
 DB_SOCKET="${ENV_FIELDS[5]}"
 MYSQL_SSL_CA="${ENV_FIELDS[6]}"
+MYSQL_SSL_VERIFY_SERVER_CERT="${ENV_FIELDS[7]:-true}"
 
 # 校验必要参数
 if [ -z "$DB_DATABASE" ] || [ -z "$DB_USERNAME" ]; then
@@ -231,7 +232,7 @@ fi
 if [[ "$MYSQLDUMP_HELP" == *"--column-statistics"* ]]; then
     DUMP_ARGS+=("--column-statistics=0")
 fi
-if [ -z "$DB_SOCKET" ] && [ -n "$MYSQL_SSL_CA" ]; then
+if [ -z "$DB_SOCKET" ] && [ -n "$MYSQL_SSL_CA" ] && [[ "${MYSQL_SSL_VERIFY_SERVER_CERT,,}" != "false" ]]; then
     if [[ "$MYSQLDUMP_HELP" == *"--ssl-mode"* ]]; then
         DUMP_ARGS+=("--ssl-mode=VERIFY_IDENTITY")
     else

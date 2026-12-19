@@ -611,9 +611,9 @@ final class TicketUpstreamCallbackService
             ->flatMap(static function (TicketReply $reply): array {
                 $attachments = $reply->attachments;
 
-                return is_array($attachments) ? $attachments : [];
+                return $attachments;
             })
-            ->map(static fn (mixed $attachment): string => is_array($attachment) ? (string) ($attachment['path'] ?? '') : '')
+            ->map(static fn (array $attachment): string => (string) ($attachment['path'] ?? ''))
             ->filter(static fn (string $path): bool => $path !== '')
             ->flip()
             ->map(static fn (): bool => true)

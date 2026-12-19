@@ -160,9 +160,9 @@ class PluginConfigRepository
             // 同一插件的部分保存与密钥轮换需要读取同一份配置并串行更新。
             $lockedPlugin = IntegrationPlugin::query()->lockForUpdate()->findOrFail($plugin->getKey());
             $config = $lockedPlugin->config()->first();
-            $storedConfig = (array) ($config?->config_json ?? []);
-            $storedSecrets = $this->decodeSecrets((string) ($config?->secret_json ?? ''));
-            $hasSecrets = (array) ($config?->has_secret_json ?? []);
+            $storedConfig = (array) ($config === null ? [] : $config->config_json);
+            $storedSecrets = $this->decodeSecrets((string) ($config === null ? '' : $config->secret_json));
+            $hasSecrets = (array) ($config === null ? [] : $config->has_secret_json);
             $existing = array_merge($storedConfig, $storedSecrets ?? []);
             [$nonSecretPayload, $secretPayload] = $this->partitionConfigPayload($manifest, $input, $existing);
 

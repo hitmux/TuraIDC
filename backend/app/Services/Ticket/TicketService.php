@@ -295,9 +295,7 @@ class TicketService
                 ->each(function (TicketReply $reply): void {
                     $attachments = collect($reply->attachments ?? [])
                         ->map(function ($attachment) {
-                            if (is_array($attachment)) {
-                                $attachment['deleted'] = false;
-                            }
+                            $attachment['deleted'] = false;
 
                             return $attachment;
                         })
@@ -1095,10 +1093,6 @@ class TicketService
             foreach ($replies as $reply) {
                 $attachments = collect($reply->attachments ?? [])
                     ->map(function ($attachment) {
-                        if (! is_array($attachment)) {
-                            return $attachment;
-                        }
-
                         $path = trim((string) ($attachment['path'] ?? ''));
                         if ($path !== '' && empty($attachment['deleted'])) {
                             $attachment['deleted'] = true;
@@ -1306,9 +1300,6 @@ class TicketService
         $isRecalled = $reply->recalled_at !== null;
 
         $attachments = $isRecalled ? [] : collect($reply->attachments ?? [])->map(function ($item) use ($reply) {
-            if (! is_array($item)) {
-                return null;
-            }
             if (! empty($item['deleted'])) {
                 $publicId = trim((string) ($item['path'] ?? '')) !== ''
                     ? $this->uploadedAssetReferenceService->publicId((string) $item['path'])

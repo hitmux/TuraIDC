@@ -103,20 +103,8 @@ parameters:
 			path: app/Console/Commands/SyncUpstreamsCommand.php
 
 		-
-			message: '#^Offset ''timed_out'' on array\{timed_out\: bool, blocked\: bool, eof\: bool, unread_bytes\: int, stream_type\: string, wrapper_type\: string, wrapper_data\: mixed, mode\: string, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Console/Commands/VncRelayCommand.php
-
-		-
 			message: '#^Offset 2 on array\{non\-falsy\-string, non\-falsy\-string, non\-empty\-string\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Console/Commands/VncRelayCommand.php
-
-		-
-			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
-			identifier: arrayValues.list
 			count: 1
 			path: app/Console/Commands/VncRelayCommand.php
 
@@ -641,12 +629,6 @@ parameters:
 			identifier: function.alreadyNarrowedType
 			count: 1
 			path: app/Http/Middleware/EnsureClientAuthenticated.php
-
-		-
-			message: '#^Offset ''provider_key'' on non\-empty\-array\<string, mixed\> on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Http/Requests/Admin/V2/Supplier/UpsertSupplierRequest.php
 
 		-
 			message: '#^Using nullsafe property access "\?\-\>email" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
@@ -1703,12 +1685,6 @@ parameters:
 			identifier: property.notFound
 			count: 2
 			path: app/Models/ServiceInstance.php
-
-		-
-			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: app/Models/Setting.php
 
 		-
 			message: '#^Unsafe usage of new static\(\)\.$#'
@@ -7117,25 +7093,7 @@ parameters:
 			path: app/Services/System/SmsService.php
 
 		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$attachments\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$attempts\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$content\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$content_prefix\.$#'
 			identifier: property.notFound
 			count: 1
 			path: app/Services/Ticket/TicketDeliveryService.php
@@ -7291,19 +7249,7 @@ parameters:
 			path: app/Services/Ticket/TicketDeliveryService.php
 
 		-
-			message: '#^Using nullsafe property access "\?\-\>attachments" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>attempts" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 1
-			path: app/Services/Ticket/TicketDeliveryService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>content" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Services/Ticket/TicketDeliveryService.php
@@ -7375,12 +7321,6 @@ parameters:
 			path: app/Services/Ticket/TicketService.php
 
 		-
-			message: '#^Call to function is_array\(\) with string will always evaluate to false\.$#'
-			identifier: function.impossibleType
-			count: 3
-			path: app/Services/Ticket/TicketService.php
-
-		-
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
 			count: 2
@@ -7435,12 +7375,6 @@ parameters:
 			path: app/Services/Ticket/TicketService.php
 
 		-
-			message: '#^Unreachable statement \- code above always terminates\.$#'
-			identifier: deadCode.unreachable
-			count: 2
-			path: app/Services/Ticket/TicketService.php
-
-		-
 			message: '#^Using nullsafe method call on non\-nullable type string\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -7491,24 +7425,6 @@ parameters:
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$user_id\.$#'
 			identifier: property.notFound
-			count: 1
-			path: app/Services/Ticket/TicketUpstreamCallbackService.php
-
-		-
-			message: '#^Call to function is_array\(\) with \*NEVER\* will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: app/Services/Ticket/TicketUpstreamCallbackService.php
-
-		-
-			message: '#^Call to function is_array\(\) with string\|null will always evaluate to false\.$#'
-			identifier: function.impossibleType
-			count: 1
-			path: app/Services/Ticket/TicketUpstreamCallbackService.php
-
-		-
-			message: '#^Offset ''path'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
 			count: 1
 			path: app/Services/Ticket/TicketUpstreamCallbackService.php
 

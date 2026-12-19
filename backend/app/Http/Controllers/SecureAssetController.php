@@ -26,8 +26,8 @@ class SecureAssetController extends Controller
         if ($replyId > 0) {
             $reply = TicketReply::query()->whereNull('recalled_at')->find($replyId);
             abort_unless($reply instanceof TicketReply && collect($reply->attachments)->contains(
-                static fn (mixed $attachment): bool => is_array($attachment)
-                    && ($attachment['path'] ?? null) === $path && empty($attachment['deleted'])
+                static fn (array $attachment): bool => ($attachment['path'] ?? null) === $path
+                    && empty($attachment['deleted'])
             ), 404);
         }
 
