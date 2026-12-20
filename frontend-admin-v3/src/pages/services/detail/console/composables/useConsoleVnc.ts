@@ -61,6 +61,7 @@ export function useConsoleVnc(options: UseConsoleVncOptions) {
     try {
       const target = new URL(safeUrl, window.location.origin);
       if (target.protocol !== 'http:' && target.protocol !== 'https:') return '';
+      if (target.origin !== window.location.origin || target.username || target.password) return '';
       target.searchParams.set('service_id', String(serviceId.value));
       return target.toString();
     } catch {

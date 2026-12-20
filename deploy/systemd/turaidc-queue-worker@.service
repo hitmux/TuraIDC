@@ -1,6 +1,6 @@
 [Unit]
 Description=TuraIDC Laravel Queue Worker (%i)
-After=network.target
+After=network-online.target mariadb.service mysql.service redis-server.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

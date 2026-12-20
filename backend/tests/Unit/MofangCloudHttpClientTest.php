@@ -10,6 +10,7 @@ use App\Services\Integrations\Plugins\PluginScanner;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 use TuraIDC\Plugins\Servers\MofangCloud\Lib\CloudApiException;
 use TuraIDC\Plugins\Servers\MofangCloud\Lib\CloudApiMode;
@@ -45,14 +46,16 @@ class MofangCloudHttpClientTest extends TestCase
         $address = stream_socket_get_name($listener, false);
         try {
             foreach ([CloudApiMode::Legacy, CloudApiMode::Dcims] as $mode) {
-                $credentials = new CloudCredentials(987, 'http://'.$address, 'synthetic-user', 'synthetic-secret', $mode);
-                Cache::put($credentials->tokenCacheKey(), 'synthetic-cached-token');
-                $client = $mode === CloudApiMode::Legacy ? new LegacyCloudClient($credentials) : new DcimsCloudClient($credentials);
-                try {
-                    $client->request('GET', '/test');
-                    $this->fail('私网目标未拒绝');
-                } catch (BusinessException $exception) {
-                    $this->assertSame(42200, $exception->getErrorCode());
+                foreach ([false, true] as $allowInsecureHttp) {
+                    $credentials = new CloudCredentials(987, 'http://'.$address, 'synthetic-user', 'synthetic-secret', $mode, allowInsecureHttp: $allowInsecureHttp);
+                    Cache::put($credentials->tokenCacheKey(), 'synthetic-cached-token');
+                    $client = $mode === CloudApiMode::Legacy ? new LegacyCloudClient($credentials) : new DcimsCloudClient($credentials);
+                    try {
+                        $client->request('GET', '/test');
+                        $this->fail('私网目标未拒绝');
+                    } catch (BusinessException $exception) {
+                        $this->assertSame(42200, $exception->getErrorCode());
+                    }
                 }
             }
             $read = [$listener];
@@ -214,6 +217,35 @@ class MofangCloudHttpClientTest extends TestCase
         $this->assertNull(CloudApiMode::tryFromConfig('auto'));
         $this->assertNull(CloudApiMode::tryFromConfig(''));
         $this->assertNull(CloudApiMode::tryFromConfig('something-else'));
+    }
+
+    public function test_plaintext_http_is_rejected_by_default_and_logs_warning_only_when_explicitly_enabled(): void
+    {
+        Http::fake([
+            'http://cloud.test/api/v1/test*' => Http::response(['status' => 200, 'data' => []], 200),
+            'http://cloud.test/v1/login*' => Http::response('"token-http"', 200),
+            'http://cloud.test/v1/clouds/88/status' => Http::response(['status' => 'on'], 200),
+        ]);
+
+        foreach ([CloudApiMode::Dcims, CloudApiMode::Legacy] as $mode) {
+            $defaultCreds = new CloudCredentials(1, 'http://cloud.test', 'user', 'pass', $mode);
+            $client = $mode === CloudApiMode::Dcims ? new DcimsCloudClient($defaultCreds) : new LegacyCloudClient($defaultCreds);
+            try {
+                $client->request('GET', $mode === CloudApiMode::Dcims ? '/test' : '/clouds/88/status');
+                $this->fail('默认配置必须拒绝明文 HTTP 出站');
+            } catch (BusinessException $exception) {
+                $this->assertSame(42200, $exception->getErrorCode());
+                $this->assertStringContainsString('HTTPS', $exception->getMessage());
+            }
+        }
+        Http::assertNothingSent();
+
+        Log::spy();
+        $dcimsHttp = new CloudCredentials(1, 'http://cloud.test', 'appid', 'secret', CloudApiMode::Dcims, allowInsecureHttp: true);
+        $this->assertSame(200, (new DcimsCloudClient($dcimsHttp))->request('GET', '/test')['status']);
+        $legacyHttp = new CloudCredentials(2, 'http://cloud.test', 'user', 'pass', CloudApiMode::Legacy, allowInsecureHttp: true);
+        $this->assertSame('on', (new LegacyCloudClient($legacyHttp))->request('GET', '/clouds/88/status')['status']);
+        Log::shouldHaveReceived('warning')->atLeast()->twice();
     }
 
     private function dcimsCredentials(): CloudCredentials

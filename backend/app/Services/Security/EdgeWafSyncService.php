@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Security;
 
+use App\Support\OutboundEndpointPolicy;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -149,7 +150,7 @@ class EdgeWafSyncService
 
         try {
             $response = Http::timeout($timeout)
-                ->withoutRedirecting()
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true))
                 ->acceptJson()
                 ->withToken($apiToken)
                 ->post($endpoint, [

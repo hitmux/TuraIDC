@@ -17,6 +17,7 @@ use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\ClientServiceConsole\ServiceChangeRecovery;
 use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\ClientServiceConsole\ServiceTrafficPackageService;
 use App\Services\ClientServiceConsole\ServiceUpgradeService;
@@ -423,5 +424,62 @@ class UpgradeAndTrafficInflightCheckpointTest extends TestCase
         $this->assertSame('applied', data_get($invoice->fresh()->config_snapshot, 'service_change_recovery.outcome'));
         $this->assertArrayNotHasKey('traffic_inflight', (array) $service->fresh()->provision_data);
         $this->assertArrayNotHasKey('upgrade_error', (array) $service->fresh()->provision_data);
+    }
+
+    public function test_inspect_lists_paid_change_orders_even_before_checkpoint_is_written(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::query()->create([
+            'email' => 'inspect-nockpt-'.$suffix.'@example.test',
+            'password' => 'Temp@123456',
+            'status' => 1,
+        ]);
+        $product = Product::query()->create([
+            'name' => 'Inspect Product '.$suffix,
+            'product_type' => 'vps',
+            'pricing' => ['monthly' => '20.00'],
+            'status' => 1,
+        ]);
+        $service = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'name' => 'Inspect Service '.$suffix,
+            'billing_cycle' => 'monthly',
+            'amount' => '20.00',
+            'status' => ServiceStatus::ACTIVE,
+            'provision_data' => [],
+        ]);
+        $order = Order::query()->create([
+            'order_no' => 'INSP'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'product_spec_snapshot' => '未写检查点变更单',
+            'product_type_snapshot' => 'vps',
+            'service_id' => (int) $service->id,
+            'type' => OrderType::UPGRADE,
+            'amount' => '40.00',
+            'paid_amount' => '40.00',
+            'billing_cycle' => 'monthly',
+            'config_pricing_snapshot' => ['meta' => ['kind' => 'host_upgrade', 'product_id' => 999]],
+            'status' => OrderStatus::PAID,
+            'paid_at' => now(),
+        ]);
+        Invoice::query()->create([
+            'invoice_no' => 'INSPI'.strtoupper($suffix),
+            'user_id' => (int) $user->id,
+            'order_id' => (int) $order->id,
+            'service_id' => (int) $service->id,
+            'type' => OrderType::UPGRADE,
+            'amount' => '40.00',
+            'paid_amount' => '40.00',
+            'status' => InvoiceStatus::PAID,
+        ]);
+
+        $rows = app(ServiceChangeRecovery::class)->inspect(null);
+        $matched = collect($rows)->first(fn (array $row): bool => $row[0] === (int) $order->id);
+        $this->assertNotNull($matched);
+        $this->assertSame((int) $service->id, $matched[1]);
+        $this->assertSame('host_upgrade', $matched[2]);
+        $this->assertSame(0, $matched[3]);
     }
 }

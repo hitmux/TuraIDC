@@ -3,7 +3,7 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/backup.md
-sourceHash: 713539e1204b9ad66f53a059569fe4f46333dcc3dddacb7aa7eb98e44bdbe49e
+sourceHash: 1d27a0580bfd0c0ab74495b4f610d771ac820a2e4713989b2b6c73110869b644
 translatedAt: 2026-10-26
 ---
 
@@ -34,7 +34,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-`backend/scripts/backup_mysql.sh` reads connection settings from `backend/.env`. It uses the Unix socket when `DB_SOCKET` is set and otherwise uses `DB_HOST` and `DB_PORT`. For TCP, it verifies the server against `MYSQL_ATTR_SSL_CA` when configured. Credentials are passed through a temporary `defaults-file` with mode `600`, which is removed when the backup ends. The backup directory uses mode `700`, and archives use mode `600`. The script disables GTID statements and column statistics when supported. It writes to a temporary file in the backup directory, checks gzip integrity, atomically publishes the `.sql.gz` archive, and then removes expired backups.
+`backend/scripts/backup_mysql.sh` reads connection settings from `backend/.env`. It uses the Unix socket when `DB_SOCKET` is set and otherwise uses `DB_HOST` and `DB_PORT`. For TCP, it verifies the server against `MYSQL_ATTR_SSL_CA` when configured; `MYSQL_SSL_VERIFY_SERVER_CERT` defaults to `true` and may only be set to `false` in isolated self-signed acceptance environments (emits a warning, keeps TLS transport encryption enabled, and cannot be combined with `MYSQL_ATTR_SSL_CA`). Credentials are passed through a temporary `defaults-file` with mode `600`, which is removed when the backup ends. The backup directory uses mode `700`, and archives use mode `600`. The script disables GTID statements and column statistics when supported. It writes to a temporary file in the backup directory, checks gzip integrity, atomically publishes the `.sql.gz` archive, and then removes expired backups.
 
 | Environment variable    | Default value                   | Description                                     |
 | ----------------------- | ------------------------------- | ----------------------------------------------- |

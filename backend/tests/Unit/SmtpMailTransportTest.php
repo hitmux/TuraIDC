@@ -11,6 +11,7 @@ use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Mail\Mailer;
 use Illuminate\Mail\MailManager;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
@@ -86,6 +87,31 @@ class SmtpMailTransportTest extends TestCase
             $this->assertFalse($exception->isRetryable());
             $this->assertSame(MailDeliveryClassifier::REASON_INVALID_SENDER, $exception->failureReason);
         }
+    }
+
+    public function test_port_25_without_explicit_encryption_logs_plaintext_warning(): void
+    {
+        Log::spy();
+        Event::listen(MessageSending::class, static fn (): bool => false);
+
+        $transport = new class extends SmtpMailTransport
+        {
+            protected function resolveHostAddresses(string $host): array
+            {
+                return ['8.8.8.8'];
+            }
+        };
+
+        $transport->sendHtml(
+            ['port' => 25] + $this->account(),
+            'recipient@example.test',
+            'Hello',
+            '<p>Hello</p>',
+        );
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->withArgs(static fn (string $message): bool => str_contains($message, '端口 25 未配置加密方式'));
     }
 
     private function account(): array

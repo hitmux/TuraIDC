@@ -203,6 +203,11 @@ chmod 600 "$DEFAULTS_FILE"
 ESCAPED_USER="$(escape_cnf_value "$DB_USERNAME")"
 ESCAPED_PASSWORD="$(escape_cnf_value "$DB_PASSWORD")"
 
+if [ -z "$DB_SOCKET" ] && [ -n "$MYSQL_SSL_CA" ] && [[ "${MYSQL_SSL_VERIFY_SERVER_CERT,,}" == "false" ]]; then
+    echo "[ERROR] MYSQL_SSL_VERIFY_SERVER_CERT=false 与 MYSQL_ATTR_SSL_CA 冲突：已配置 CA 时禁止关闭服务端证书校验" >&2
+    exit 1
+fi
+
 if [ -n "$DB_SOCKET" ]; then
     ESCAPED_SOCKET="$(escape_cnf_value "$DB_SOCKET")"
     CONNECTION_OPTIONS=("protocol=socket" "socket=\"${ESCAPED_SOCKET}\"")
@@ -238,9 +243,14 @@ if [ -z "$DB_SOCKET" ] && [ -n "$MYSQL_SSL_CA" ] && [[ "${MYSQL_SSL_VERIFY_SERVE
     else
         DUMP_ARGS+=("--ssl-verify-server-cert")
     fi
-elif [ -z "$DB_SOCKET" ] && [[ "${MYSQL_SSL_VERIFY_SERVER_CERT,,}" == "false" ]] && [[ "$MYSQLDUMP_HELP" == *"--skip-ssl-verify-server-cert"* ]]; then
-    # Keep TLS enabled while allowing ephemeral self-signed certificates in isolated test environments.
-    DUMP_ARGS+=("--skip-ssl-verify-server-cert")
+elif [ -z "$DB_SOCKET" ] && [[ "${MYSQL_SSL_VERIFY_SERVER_CERT,,}" == "false" ]]; then
+    echo "[WARN] MYSQL_SSL_VERIFY_SERVER_CERT=false：已关闭服务端证书链校验（仅限隔离自签名验收环境使用）" >&2
+    if [[ "$MYSQLDUMP_HELP" == *"--ssl-mode"* ]]; then
+        DUMP_ARGS+=("--ssl-mode=REQUIRED")
+    elif [[ "$MYSQLDUMP_HELP" == *"--skip-ssl-verify-server-cert"* ]]; then
+        # Keep TLS enabled while allowing ephemeral self-signed certificates in isolated test environments.
+        DUMP_ARGS+=("--skip-ssl-verify-server-cert")
+    fi
 fi
 
 # 执行备份到临时文件；任一阶段失败由 pipefail + trap 自动清理，不留下半成品

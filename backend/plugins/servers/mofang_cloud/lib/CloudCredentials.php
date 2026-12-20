@@ -32,6 +32,10 @@ final class CloudCredentials
          * 用它把各自的本地用户 id 命名空间隔开，避免不同系统抢同一个上游客户。
          */
         public readonly string $userPrefix = '',
+        /**
+         * 仅用于兼容未配置 TLS 的历史魔方云面板；默认 false，强制 HTTPS 出站。
+         */
+        public readonly bool $allowInsecureHttp = false,
     ) {}
 
     public function withMode(CloudApiMode $mode): self
@@ -44,6 +48,7 @@ final class CloudCredentials
             mode: $mode,
             agentAccount: $this->agentAccount,
             userPrefix: $this->userPrefix,
+            allowInsecureHttp: $this->allowInsecureHttp,
         );
     }
 

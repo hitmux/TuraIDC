@@ -1,15 +1,34 @@
-import { sanitizeHttpUrl } from "./url";
-
 export function panelFrameUrl(contentUrl: string): string {
   const url = new URL(contentUrl, window.location.href);
   url.hash = new URLSearchParams({ parent: window.location.origin }).toString();
   return url.href;
 }
 
+function stripControlChars(value: string): string {
+  let result = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code > 0x1f && code !== 0x7f) {
+      result += value[index];
+    }
+  }
+  return result;
+}
+
+function isLocalDevHost(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]"
+  );
+}
+
 export function handlePanelBridgeMessage(
   event: MessageEvent,
   frame: HTMLIFrameElement | null,
   contentUrl: string,
+  extraAllowedOrigins: readonly string[] = [],
 ): void {
   if (
     !contentUrl ||
@@ -18,7 +37,8 @@ export function handlePanelBridgeMessage(
     event.origin !== "null"
   )
     return;
-  if (frame.src !== panelFrameUrl(contentUrl)) return;
+  const trustedFrameHref = panelFrameUrl(contentUrl);
+  if (frame.src !== trustedFrameHref) return;
 
   const port = event.ports[0];
   const data = event.data as {
@@ -32,9 +52,41 @@ export function handlePanelBridgeMessage(
   }
 
   if (data.type === "tura:open-url" && typeof data.url === "string") {
-    const url = sanitizeHttpUrl(data.url);
-    if (url) {
-      window.open(url, "_blank", "noopener,noreferrer");
+    const raw = stripControlChars(data.url.trim());
+    if (raw && !/^[/\\]{2}/.test(raw)) {
+      try {
+        const panelUrl = new URL(trustedFrameHref);
+        const parsed = new URL(raw, panelUrl);
+        const protocolAllowed =
+          parsed.protocol === "https:" ||
+          (isLocalDevHost(window.location.hostname) &&
+            parsed.protocol === "http:");
+        const allowedOrigins = [
+          window.location.origin,
+          panelUrl.origin,
+          ...extraAllowedOrigins,
+        ];
+        const matchedOrigin = allowedOrigins.find(
+          (origin) => origin && origin === parsed.origin,
+        );
+        if (
+          protocolAllowed &&
+          !parsed.username &&
+          !parsed.password &&
+          matchedOrigin
+        ) {
+          const safePath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+          if (safePath.startsWith("/") && !safePath.startsWith("//")) {
+            window.open(
+              `${matchedOrigin}${safePath}`,
+              "_blank",
+              "noopener,noreferrer",
+            );
+          }
+        }
+      } catch {
+        // 忽略非法 URL
+      }
     }
     port?.close();
     return;
@@ -62,7 +114,7 @@ export function handlePanelBridgeMessage(
   }
 
   // 目标地址由当前 iframe 的可信配置决定，面板消息只能提供表单字段。
-  const url = new URL("actions", panelFrameUrl(contentUrl));
+  const url = new URL("actions", trustedFrameHref);
   void fetch(url, {
     method: "POST",
     body,

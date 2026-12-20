@@ -55,6 +55,7 @@ final class CloudCredentialsResolver
             mode: CloudApiMode::tryFromConfig($config['api_mode'] ?? null) ?? CloudApiMode::Legacy,
             agentAccount: strtolower(trim((string) ($config['account_type'] ?? ''))) === 'agent',
             userPrefix: trim((string) ($config['user_prefix'] ?? '')),
+            allowInsecureHttp: filter_var($config['allow_insecure_http'] ?? false, FILTER_VALIDATE_BOOLEAN),
         );
     }
 

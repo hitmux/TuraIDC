@@ -3,9 +3,8 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/backup.md
-sourceHash: 713539e1204b9ad66f53a059569fe4f46333dcc3dddacb7aa7eb98e44bdbe49e
+sourceHash: 1d27a0580bfd0c0ab74495b4f610d771ac820a2e4713989b2b6c73110869b644
 generated: zh-tw
-translatedAt: 2026-12-19
 ---
 
 <!-- 本檔案由 docs-i18n.mjs trad zh-tw 從 docs/guide/maintain/backup.md 產生，請勿手動編輯。 -->
@@ -36,7 +35,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-`backend/scripts/backup_mysql.sh` 從 `backend/.env` 讀取連線設定。`DB_SOCKET` 有值時優先使用 Unix Socket，否則使用 `DB_HOST` 和 `DB_PORT`。TCP 連線設定了 `MYSQL_ATTR_SSL_CA` 時，使用該 CA 驗證伺服器。憑證透過權限 `600` 的暫存 `defaults-file` 傳遞，備份結束後立即刪除。備份目錄權限為 `700`，備份檔案權限為 `600`。用戶端支援時會停用 GTID 陳述式及欄位統計。匯出先寫入同目錄的暫存檔案，檢查 gzip 完整性後以原子方式發佈 `.sql.gz`，最後清理過期備份。
+`backend/scripts/backup_mysql.sh` 從 `backend/.env` 讀取連線配置。`DB_SOCKET` 有值時優先使用 Unix Socket，否則使用 `DB_HOST` 和 `DB_PORT`。TCP 連線配置了 `MYSQL_ATTR_SSL_CA` 時使用該 CA 驗證服務端；`MYSQL_SSL_VERIFY_SERVER_CERT` 預設為 `true`，僅限隔離自簽名驗收環境可設為 `false`（會輸出告警並僅保持鏈路加密，且不可與 `MYSQL_ATTR_SSL_CA` 同時配置）。憑據通過許可權 `600` 的臨時 `defaults-file` 傳遞，備份結束後立即刪除。備份目錄許可權為 `700`，備份檔案許可權為 `600`。客戶端支援時關閉 GTID 語句和列統計。匯出先寫同目錄臨時檔案，檢查壓縮完整性後再原子釋出 `.sql.gz`，最後清理過期備份。
 
 | 環境變數                | 預設值                          | 說明                                   |
 | ----------------------- | ------------------------------- | -------------------------------------- |

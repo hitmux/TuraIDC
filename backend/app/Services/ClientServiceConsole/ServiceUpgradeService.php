@@ -538,7 +538,7 @@ class ServiceUpgradeService
                 $provisionData['last_upgrade_kind'] = self::ORDER_KIND;
 
                 $locked->forceFill(['provision_data' => $provisionData])->save();
-                $order->forceFill(['status' => OrderStatus::PROCESSING])->save();
+                $currentOrder->forceFill(['status' => OrderStatus::PROCESSING])->save();
 
                 return $provisionData;
             });

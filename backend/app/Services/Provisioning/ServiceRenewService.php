@@ -114,10 +114,12 @@ class ServiceRenewService
             ? $this->couponService->availableCouponsForCheckout((int) $user->id, $effectiveProduct, $resolvedBillingCycle, $selectedAmount, 'renew')
             : [];
         $legacyFloor = $renewConfig['legacy_payment_floor'];
-        if ($legacyFloor) {
-            $availableCoupons = array_values(array_filter($availableCoupons,
-                fn (array $coupon): bool => Money::paysAtLeastHalf($selectedAmount, (float) $coupon['final_amount'])));
-        }
+        $selectedCostAmount = Money::round((float) ($selectedCycleConfig['cost_amount'] ?? 0));
+        $availableCoupons = array_values(array_filter(
+            $availableCoupons,
+            fn (array $coupon): bool => Money::round((float) ($coupon['final_amount'] ?? 0)) >= $selectedCostAmount
+                && (! $legacyFloor || Money::paysAtLeastHalf($selectedAmount, (float) $coupon['final_amount']))
+        ));
         $selectedCoupon = null;
         if ($selectedCycleConfig !== null && $effectiveProduct instanceof Product && $userCouponId > 0) {
             try {
@@ -129,8 +131,12 @@ class ServiceRenewService
                     $selectedAmount,
                     'renew'
                 );
-                if ($legacyFloor && is_array($selectedCoupon) && ! Money::paysAtLeastHalf($selectedAmount, (float) ($selectedCoupon['final_amount'] ?? 0))) {
-                    $selectedCoupon = null;
+                if (is_array($selectedCoupon)) {
+                    $couponFinalAmount = Money::round((float) ($selectedCoupon['final_amount'] ?? 0));
+                    if ($couponFinalAmount < $selectedCostAmount
+                        || ($legacyFloor && ! Money::paysAtLeastHalf($selectedAmount, $couponFinalAmount))) {
+                        $selectedCoupon = null;
+                    }
                 }
             } catch (\Throwable) {
                 $selectedCoupon = null;
@@ -140,6 +146,7 @@ class ServiceRenewService
         $cycles = collect($renewConfig['cycles'])
             ->map(function (array $cycle) use ($effectiveProduct, $user, $userCouponId, $legacyFloor) {
                 $amount = round((float) ($cycle['amount'] ?? 0), 2);
+                $cycleCostAmount = Money::round((float) ($cycle['cost_amount'] ?? 0));
                 $originalAmount = (string) ($cycle['original_amount'] ?? number_format($amount, 2, '.', ''));
                 $discountAmount = '0.00';
                 $finalAmount = number_format($amount, 2, '.', '');
@@ -155,9 +162,13 @@ class ServiceRenewService
                             'renew'
                         );
 
-                        if (is_array($couponPayload) && (! $legacyFloor || Money::paysAtLeastHalf($amount, (float) ($couponPayload['final_amount'] ?? 0)))) {
-                            $discountAmount = (string) ($couponPayload['discount_amount'] ?? '0.00');
-                            $finalAmount = (string) ($couponPayload['final_amount'] ?? $originalAmount);
+                        if (is_array($couponPayload)) {
+                            $couponFinalAmount = Money::round((float) ($couponPayload['final_amount'] ?? 0));
+                            if ($couponFinalAmount >= $cycleCostAmount
+                                && (! $legacyFloor || Money::paysAtLeastHalf($amount, $couponFinalAmount))) {
+                                $discountAmount = (string) ($couponPayload['discount_amount'] ?? '0.00');
+                                $finalAmount = (string) ($couponPayload['final_amount'] ?? $originalAmount);
+                            }
                         }
                     } catch (\Throwable) {
                         // 单个周期不满足优惠条件时保留原价展示
@@ -280,7 +291,8 @@ class ServiceRenewService
                 OrderType::RENEW
             );
             $expectedDiscount = round((float) ($expectedCouponPayload['discount_amount'] ?? 0), 2);
-            $this->assertLegacyPromoPayable($renewConfig, $amount, $amount - $expectedDiscount);
+            $expectedPayable = CheckoutService::payableAmount($amount, $expectedDiscount, (float) ($cycleOption['cost_amount'] ?? 0));
+            $this->assertLegacyPromoPayable($renewConfig, $amount, $expectedPayable);
 
             if ($existingAmount === $amount && $existingDiscount === $expectedDiscount
                 && (int) $existingInvoice->user_coupon_id === $userCouponId
@@ -345,7 +357,8 @@ class ServiceRenewService
                         $amount,
                         OrderType::RENEW
                     )['discount_amount'] ?? 0), 2);
-                    $this->assertLegacyPromoPayable($renewConfig, $amount, $amount - $expectedDiscount);
+                    $expectedPayable = CheckoutService::payableAmount($amount, $expectedDiscount, (float) ($cycleOption['cost_amount'] ?? 0));
+                    $this->assertLegacyPromoPayable($renewConfig, $amount, $expectedPayable);
 
                     if ($existingAmount === $amount && $existingDiscount === $expectedDiscount
                         && (int) $concurrentInvoice->user_coupon_id === $userCouponId
@@ -374,7 +387,7 @@ class ServiceRenewService
                     'renew'
                 );
                 $discountAmount = round((float) ($couponPayload['discount_amount'] ?? 0), 2);
-                $payableAmount = round(max($amount - $discountAmount, 0), 2);
+                $payableAmount = CheckoutService::payableAmount($amount, $discountAmount, (float) ($cycleOption['cost_amount'] ?? 0));
                 $this->assertLegacyPromoPayable($renewConfig, $amount, $payableAmount);
 
                 $created = Invoice::create([
@@ -564,7 +577,12 @@ class ServiceRenewService
 
             if ($existingAmount === $amount && (int) $existingOrder->user_coupon_id === $userCouponId
                 && (int) $existingOrder->product_id === (int) $effectiveProduct->id) {
-                $this->assertLegacyPromoPayable($renewConfig, $amount, (float) $existingOrder->amount);
+                $existingPayable = CheckoutService::payableAmount(
+                    $amount,
+                    round((float) ($existingOrder->discount ?? 0), 2),
+                    (float) ($cycleOption['cost_amount'] ?? 0)
+                );
+                $this->assertLegacyPromoPayable($renewConfig, $amount, min((float) $existingOrder->amount, $existingPayable));
                 $reusedOrder = $existingOrder->loadMissing([
                     'invoice.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
                     'invoice.service',
@@ -626,7 +644,12 @@ class ServiceRenewService
                     $existingAmount = round((float) $concurrentOrder->amount + (float) ($concurrentOrder->discount ?? 0), 2);
                     if ($existingAmount === $amount && (int) $concurrentOrder->user_coupon_id === $userCouponId
                         && (int) $concurrentOrder->product_id === (int) $effectiveProduct->id) {
-                        $this->assertLegacyPromoPayable($renewConfig, $amount, (float) $concurrentOrder->amount);
+                        $existingPayable = CheckoutService::payableAmount(
+                            $amount,
+                            round((float) ($concurrentOrder->discount ?? 0), 2),
+                            (float) ($cycleOption['cost_amount'] ?? 0)
+                        );
+                        $this->assertLegacyPromoPayable($renewConfig, $amount, min((float) $concurrentOrder->amount, $existingPayable));
 
                         return [
                             'order' => $concurrentOrder->loadMissing([
@@ -664,7 +687,7 @@ class ServiceRenewService
                 // 订单金额存「券后应付额」，与新购（CheckoutService）及另一条续费入口保持同一口径。
                 // 支付回调的 assertBusinessPaymentComposition 直接比对 order.amount 与 invoice.amount，
                 // 这里若存毛额，带券续费在回调时必然抛「订单与账单金额不一致」并整笔回滚。
-                $payableAmount = round(max($amount - $discountAmount, 0), 2);
+                $payableAmount = CheckoutService::payableAmount($amount, $discountAmount, (float) ($cycleOption['cost_amount'] ?? 0));
                 $this->assertLegacyPromoPayable($renewConfig, $amount, $payableAmount);
 
                 $createdOrder = Order::query()->create([

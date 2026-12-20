@@ -6,6 +6,7 @@ namespace App\Services\ClientServiceConsole;
 
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
+use App\Constants\OrderType;
 use App\Exceptions\BusinessException;
 use App\Models\Invoice;
 use App\Models\Order;
@@ -36,14 +37,17 @@ final class ServiceChangeRecovery
             }
         });
 
-        return $query->orderBy('id')->limit(100)->get()->flatMap(function (Service $service) use ($orderId): array {
-            $rows = [];
+        $rows = [];
+        $seenOrderIds = [];
+        foreach ($query->orderBy('id')->limit(100)->get() as $service) {
             foreach (self::CHECKPOINTS as $kind => $key) {
                 $checkpoint = data_get($service->provision_data, $key);
                 if (is_array($checkpoint) && (int) ($checkpoint['order_id'] ?? 0) > 0
                     && ($orderId === null || (int) $checkpoint['order_id'] === $orderId)) {
+                    $checkpointOrderId = (int) $checkpoint['order_id'];
+                    $seenOrderIds[$checkpointOrderId] = true;
                     $rows[] = [
-                        (int) $checkpoint['order_id'],
+                        $checkpointOrderId,
                         (int) $service->id,
                         $kind,
                         (int) ($checkpoint['upstream_invoice_id'] ?? 0),
@@ -51,9 +55,45 @@ final class ServiceChangeRecovery
                     ];
                 }
             }
+        }
 
-            return $rows;
-        })->all();
+        // 补充扫描尚未写入检查点即停留在 PAID / PROCESSING 的升降配或流量包变更单
+        $pendingOrders = Order::query()
+            ->select(['id', 'service_id', 'type', 'status', 'config_pricing_snapshot', 'paid_at', 'created_at'])
+            ->where('type', OrderType::UPGRADE)
+            ->whereIn('status', [OrderStatus::PAID, OrderStatus::PROCESSING])
+            ->when($orderId !== null, fn ($q) => $q->whereKey($orderId))
+            ->orderBy('id')
+            ->limit(100)
+            ->get()
+            ->filter(fn (Order $order): bool => ! isset($seenOrderIds[(int) $order->id])
+                && isset(self::CHECKPOINTS[self::kind($order)]));
+
+        if ($pendingOrders->isNotEmpty()) {
+            $paidInvoiceOrderIds = Invoice::query()
+                ->whereIn('order_id', $pendingOrders->pluck('id')->all())
+                ->where('status', InvoiceStatus::PAID)
+                ->pluck('order_id')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
+            $paidInvoiceSet = array_fill_keys($paidInvoiceOrderIds, true);
+
+            foreach ($pendingOrders as $order) {
+                if (! isset($paidInvoiceSet[(int) $order->id])) {
+                    continue;
+                }
+                $startedAt = $order->paid_at ?: $order->created_at;
+                $rows[] = [
+                    (int) $order->id,
+                    (int) $order->service_id,
+                    self::kind($order),
+                    0,
+                    $startedAt instanceof \DateTimeInterface ? $startedAt->format('Y-m-d H:i:s') : (string) $startedAt,
+                ];
+            }
+        }
+
+        return $rows;
     }
 
     public function resolve(int $orderId, string $outcome, string $evidence): void

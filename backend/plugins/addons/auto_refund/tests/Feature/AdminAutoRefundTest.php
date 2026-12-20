@@ -423,6 +423,48 @@ class AdminAutoRefundTest extends TestCase
         $this->assertSame(0, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
     }
 
+    public function test_recover_settlements_rolls_back_settling_when_no_refund_started_and_preserves_upstream_flag(): void
+    {
+        $fixture = $this->makeRefundService($this->user, ['amount' => '100.00']);
+        $application = $this->makePendingApplication($fixture['service']->id, '80.00');
+        $idempotencyKey = sprintf('auto_refund:settle:%d:%s', (int) $application->id, '80.00');
+
+        // 模拟一阶段推进至 STATUS_SETTLING 且上游实例已销毁，但在动账前进程硬中断
+        $application->forceFill([
+            'order_id' => (int) $fixture['order']->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+            'status' => AutoRefundApplication::STATUS_SETTLING,
+            'response_meta' => [
+                'settle_claim' => [
+                    'idempotency_key' => $idempotencyKey,
+                    'operator_id' => 0,
+                    'invoice_id' => (int) $fixture['invoice']->id,
+                    'refund_method' => 'balance',
+                    'amount' => '80.00',
+                    'claimed_at' => now()->subMinutes(5)->toDateTimeString(),
+                    'upstream_terminated' => true,
+                ],
+            ],
+        ])->save();
+
+        // dry-run 报告 no_refund_started 且不改状态
+        $dryRows = app(AutoRefundService::class)->recoverSettlements((int) $application->id, false);
+        $this->assertCount(1, $dryRows);
+        $this->assertSame('no_refund_started', $dryRows[0]['state']);
+        $this->assertSame(AutoRefundApplication::STATUS_SETTLING, (string) $application->fresh()->status);
+
+        // --apply 安全退回 STATUS_PENDING_REVIEW 并保留 settle_claim.upstream_terminated 标记
+        $this->artisan('auto-refund:recover-settlements', [
+            'application_id' => $application->id,
+            '--apply' => true,
+        ])->assertSuccessful();
+
+        $recovered = $application->fresh();
+        $this->assertSame(AutoRefundApplication::STATUS_PENDING_REVIEW, (string) $recovered->status);
+        $this->assertTrue((bool) data_get($recovered->response_meta, 'settle_claim.upstream_terminated'));
+        $this->assertSame('no_refund_started', data_get($recovered->response_meta, 'settle_recovery.state'));
+    }
+
     /**
      * 造一条「上游已受理、等待审核」的台账行（不必真的调上游）。
      */

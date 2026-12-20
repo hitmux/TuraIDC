@@ -474,6 +474,48 @@ class AuthCallbackSeoBoundaryFixTest extends TestCase
         );
         $this->assertSame(401, $replayResp->getStatusCode());
 
+        // 同 nonce 在不同 tid 维度独立隔离
+        $otherTid = $signModern([
+            'tid' => '101',
+            'meta' => ['z' => 1, 'a' => 2],
+            'timestamp' => $fresh['timestamp'],
+            'nonce' => $fresh['nonce'],
+        ]);
+        $this->assertSame(200, $middleware->handle(
+            Request::create('/api/v2/client/tickets/upstream/replies', 'POST', $otherTid),
+            fn () => response('ok')
+        )->getStatusCode());
+
+        // 下游瞬时 5xx 或抛异常时释放 nonce，允许上游在 10 分钟内合法重试
+        $retryable = $signModern([
+            'tid' => '102',
+            'timestamp' => (string) time(),
+            'nonce' => 'n-retry-'.bin2hex(random_bytes(4)),
+        ]);
+        $this->assertSame(503, $middleware->handle(
+            Request::create('/api/v2/client/tickets/upstream/replies', 'POST', $retryable),
+            fn () => response('transient error', 503)
+        )->getStatusCode());
+        try {
+            $middleware->handle(
+                Request::create('/api/v2/client/tickets/upstream/replies', 'POST', $retryable),
+                static function (): never {
+                    throw new \RuntimeException('db lock timeout');
+                }
+            );
+            $this->fail('应向上抛出下游异常');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('db lock timeout', $exception->getMessage());
+        }
+        $this->assertSame(200, $middleware->handle(
+            Request::create('/api/v2/client/tickets/upstream/replies', 'POST', $retryable),
+            fn () => response('ok')
+        )->getStatusCode());
+        $this->assertSame(401, $middleware->handle(
+            Request::create('/api/v2/client/tickets/upstream/replies', 'POST', $retryable),
+            fn () => response('ok')
+        )->getStatusCode());
+
         // 3. 上传节流支持 IPv6 CIDR 白名单
         Setting::setValues('ticket_upstream', [
             'upload_image_enabled' => '1',

@@ -1849,10 +1849,21 @@ final class AutoRefundService
                 return $this->inspectSettlement($application);
             }
 
-            return Cache::lock("lock:auto_refund:app:{$application->id}", 30)->block(5,
-                fn (): array => DB::transaction(function () use ($application): array {
+            return Cache::lock("lock:auto_refund:app:{$application->id}", 30)->block(5, function () use ($application): array {
+                $fresh = AutoRefundApplication::query()->find((int) $application->id);
+                $claimInvoiceId = $fresh instanceof AutoRefundApplication
+                    ? (int) (data_get($fresh->response_meta, 'settle_claim.invoice_id') ?: $fresh->invoice_id)
+                    : 0;
+
+                $run = fn (): array => DB::transaction(function () use ($application, $claimInvoiceId): array {
                     $locked = $this->lockedApplication((int) $application->id);
+                    $lockedInvoiceId = (int) (data_get($locked->response_meta, 'settle_claim.invoice_id') ?: $locked->invoice_id);
                     $result = $this->inspectSettlement($locked, true);
+                    if ($claimInvoiceId > 0 && $lockedInvoiceId !== $claimInvoiceId) {
+                        $result['state'] = 'unconfirmed';
+
+                        return $result;
+                    }
                     if ($result['state'] === 'refund_completed') {
                         $metadata = ['settle_recovery' => $result];
                         if ($this->settings->terminateUpstreamOnSettle()
@@ -1869,7 +1880,7 @@ final class AutoRefundService
                             'operator_id' => $result['operator_id'] ?: null,
                             'response_meta' => $this->mergeMeta($locked, $metadata),
                         ])->save();
-                    } elseif ($result['state'] === 'gateway_failed') {
+                    } elseif (in_array($result['state'], ['gateway_failed', 'no_refund_started'], true)) {
                         $locked->forceFill([
                             'status' => AutoRefundApplication::STATUS_PENDING_REVIEW,
                             'response_meta' => $this->mergeMeta($locked, ['settle_recovery' => $result]),
@@ -1877,8 +1888,14 @@ final class AutoRefundService
                     }
 
                     return $result;
-                })
-            );
+                });
+
+                if ($claimInvoiceId > 0) {
+                    return Cache::lock("lock:refund:invoice:{$claimInvoiceId}", 30)->block(5, $run);
+                }
+
+                return $run();
+            });
         })->all();
     }
 
@@ -1911,12 +1928,21 @@ final class AutoRefundService
             ->where('event_type', FinanceLedgerEventType::INVOICE_REFUND)->get();
         $attempt = null;
         $payment = null;
+        $hasUnattributedInflightAttempt = false;
         foreach (Payment::query()->with('callbacks')->where('invoice_id', $invoiceId)->get() as $candidate) {
             $meta = data_get($candidate->callback_raw, 'original_refund');
-            if (data_get($meta, 'requested_by.trace_id') === $traceId) {
+            if (! is_array($meta)) {
+                continue;
+            }
+            $metaTraceId = data_get($meta, 'requested_by.trace_id');
+            if ($metaTraceId === $traceId) {
                 $payment = $candidate;
                 $attempt = $meta;
                 break;
+            }
+            if (($metaTraceId === null || $metaTraceId === '')
+                && in_array((string) data_get($meta, 'state', ''), ['processing', 'unknown'], true)) {
+                $hasUnattributedInflightAttempt = true;
             }
         }
 
@@ -1935,6 +1961,9 @@ final class AutoRefundService
         } elseif ($refunds->isEmpty() && $cash->isEmpty() && (int) $invoice->status === InvoiceStatus::PAID
             && data_get($attempt, 'state') === 'failed' && data_get($attempt, 'resolution.outcome') === 'failed') {
             $result['state'] = 'gateway_failed';
+        } elseif ($refunds->isEmpty() && $cash->isEmpty() && $attempt === null && ! $hasUnattributedInflightAttempt
+            && in_array((int) $invoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
+            $result['state'] = 'no_refund_started';
         }
 
         return $result;

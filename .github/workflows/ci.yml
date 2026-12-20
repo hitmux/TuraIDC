@@ -98,7 +98,7 @@ jobs:
 
           # 只有全部文件都落在纯文档/模板/编辑器元数据范围内才跳过重型代码 job；
           # 改动 .github/workflows/、.husky/、.commitlintrc.json 等均会触发完整校验。
-          NO_CI_PATTERN='^(docs/|docs-web/|site-web/|\.github/ISSUE_TEMPLATE/|.*\.md$|\.gitattributes$|\.gitignore$|\.editorconfig$|\.coderabbit\.yaml$|edgeone\.json$)'
+          NO_CI_PATTERN='^(docs/|docs-web/|site-web/|\.github/ISSUE_TEMPLATE/|.*\.md$|\.gitattributes$|\.gitignore$|\.editorconfig$|\.coderabbit\.yaml$)'
           if echo "$CHANGED" | grep -Evq "$NO_CI_PATTERN"; then
             echo "检测到代码/构建/CI 配置变更，执行完整 CI"
             echo "code=true" >> "$GITHUB_OUTPUT"

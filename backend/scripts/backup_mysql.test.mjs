@@ -18,15 +18,35 @@ import { gunzipSync } from "node:zlib";
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const backupScript = path.join(scriptDirectory, "backup_mysql.sh");
 
-function createFakeMysqldump(binDir, { shouldFail = false, capturedDefaultsPath, largeHelp = false }) {
+function createFakeMysqldump(
+  binDir,
+  {
+    shouldFail = false,
+    capturedDefaultsPath,
+    capturedArgsPath = "",
+    helpFlavor = "oracle",
+    largeHelp = false,
+  },
+) {
   const dumpPath = path.join(binDir, "mysqldump");
-  const helpNoise = largeHelp ? "seq 1 4000 | sed 's/^/-- option line /'\n" : "";
+  const helpNoise = largeHelp
+    ? "seq 1 4000 | sed 's/^/-- option line /'\n"
+    : "";
+  const sslHelp =
+    helpFlavor === "mariadb"
+      ? '  echo "  --ssl-verify-server-cert"\n  echo "  --skip-ssl-verify-server-cert"'
+      : '  echo "  --ssl-mode=name"';
+  const captureArgs = capturedArgsPath
+    ? `printf '%s\\n' "$@" > "${capturedArgsPath}"`
+    : "";
   const script = `#!/usr/bin/env bash
 set -euo pipefail
 if [ "\${1:-}" = "--no-defaults" ] && [ "\${2:-}" = "--help" ]; then
   echo "  --set-gtid-purged[=name]"
+${sslHelp}
   ${helpNoise}exit 0
 fi
+${captureArgs}
 for arg in "$@"; do
   case "$arg" in
     --defaults-file=*)
@@ -84,15 +104,27 @@ test("backup_mysql.sh preserves quotes/special chars in password and enforces 06
 
     // 校验备份目录与文件权限
     const dirMode = statSync(backupDir).mode & 0o777;
-    assert.equal(dirMode, 0o700, `期望目录权限 0700，实际 ${dirMode.toString(8)}`);
+    assert.equal(
+      dirMode,
+      0o700,
+      `期望目录权限 0700，实际 ${dirMode.toString(8)}`,
+    );
 
     const files = readdirSync(backupDir);
-    assert.equal(files.length, 1, `期望仅 1 个最终备份文件，实际：${files.join(", ")}`);
+    assert.equal(
+      files.length,
+      1,
+      `期望仅 1 个最终备份文件，实际：${files.join(", ")}`,
+    );
     assert.match(files[0], /^turaidc_test_\d{8}_\d{6}\.sql\.gz$/);
 
     const backupFile = path.join(backupDir, files[0]);
     const fileMode = statSync(backupFile).mode & 0o777;
-    assert.equal(fileMode, 0o600, `期望备份文件权限 0600，实际 ${fileMode.toString(8)}`);
+    assert.equal(
+      fileMode,
+      0o600,
+      `期望备份文件权限 0600，实际 ${fileMode.toString(8)}`,
+    );
 
     // 校验解压内容完整
     const sqlText = gunzipSync(readFileSync(backupFile)).toString("utf8");
@@ -111,18 +143,29 @@ test("backup_mysql.sh supplies DB_SOCKET instead of the host and port", () => {
   try {
     const envPath = path.join(workDir, ".env");
     const capturedDefaults = path.join(workDir, "captured-defaults.cnf");
-    const fakeDump = createFakeMysqldump(workDir, { capturedDefaultsPath: capturedDefaults });
-    writeFileSync(envPath, [
-      "DB_HOST=127.0.0.1",
-      "DB_PORT=3307",
-      "DB_DATABASE=turaidc_test",
-      "DB_USERNAME=idc_user",
-      'DB_SOCKET="/tmp/mysql instance/test.sock"',
-    ].join("\n") + "\n", { mode: 0o600 });
+    const fakeDump = createFakeMysqldump(workDir, {
+      capturedDefaultsPath: capturedDefaults,
+    });
+    writeFileSync(
+      envPath,
+      [
+        "DB_HOST=127.0.0.1",
+        "DB_PORT=3307",
+        "DB_DATABASE=turaidc_test",
+        "DB_USERNAME=idc_user",
+        'DB_SOCKET="/tmp/mysql instance/test.sock"',
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
 
     const result = spawnSync("bash", [backupScript], {
       encoding: "utf8",
-      env: { ...process.env, ENV_FILE: envPath, BACKUP_DIR: path.join(workDir, "backups"), MYSQLDUMP_BIN: fakeDump },
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: path.join(workDir, "backups"),
+        MYSQLDUMP_BIN: fakeDump,
+      },
     });
 
     assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -186,7 +229,9 @@ test("backup_mysql.sh leaves no partial .sql.gz or .tmp files when mysqldump fai
 });
 
 test("backup_mysql.sh handles large --help output without SIGPIPE failure", () => {
-  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-sigpipe-"));
+  const workDir = mkdtempSync(
+    path.join(os.tmpdir(), "turaidc-backup-sigpipe-"),
+  );
   try {
     const backupDir = path.join(workDir, "backups");
     const envPath = path.join(workDir, ".env");
@@ -225,7 +270,9 @@ test("backup_mysql.sh handles large --help output without SIGPIPE failure", () =
 });
 
 test("backup_mysql.sh rejects non-numeric DB_PORT, RETENTION_DAYS, and newline control chars", () => {
-  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-validate-"));
+  const workDir = mkdtempSync(
+    path.join(os.tmpdir(), "turaidc-backup-validate-"),
+  );
   try {
     const backupDir = path.join(workDir, "backups");
     const envPath = path.join(workDir, ".env");
@@ -242,7 +289,12 @@ test("backup_mysql.sh rejects non-numeric DB_PORT, RETENTION_DAYS, and newline c
     );
     let res = spawnSync("bash", [backupScript], {
       encoding: "utf8",
-      env: { ...process.env, ENV_FILE: envPath, BACKUP_DIR: backupDir, MYSQLDUMP_BIN: fakeDump },
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: fakeDump,
+      },
     });
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /DB_PORT/);
@@ -274,7 +326,12 @@ test("backup_mysql.sh rejects non-numeric DB_PORT, RETENTION_DAYS, and newline c
     );
     res = spawnSync("bash", [backupScript], {
       encoding: "utf8",
-      env: { ...process.env, ENV_FILE: envPath, BACKUP_DIR: backupDir, MYSQLDUMP_BIN: fakeDump },
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: fakeDump,
+      },
     });
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /非法换行控制字符/);
@@ -284,7 +341,9 @@ test("backup_mysql.sh rejects non-numeric DB_PORT, RETENTION_DAYS, and newline c
 });
 
 test("backup_mysql.sh narrows expired cleanup strictly to current DB_DATABASE prefix", () => {
-  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-cleanup-"));
+  const workDir = mkdtempSync(
+    path.join(os.tmpdir(), "turaidc-backup-cleanup-"),
+  );
   try {
     const backupDir = path.join(workDir, "backups");
     const envPath = path.join(workDir, ".env");
@@ -302,9 +361,116 @@ test("backup_mysql.sh narrows expired cleanup strictly to current DB_DATABASE pr
     );
     const res = spawnSync("bash", [backupScript], {
       encoding: "utf8",
-      env: { ...process.env, ENV_FILE: envPath, BACKUP_DIR: backupDir, MYSQLDUMP_BIN: fakeDump },
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: fakeDump,
+      },
     });
     assert.equal(res.status, 0, res.stderr || res.stdout);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("backup_mysql.sh enforces TLS verification rules for Oracle and MariaDB mysqldump and rejects CA conflict", () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "turaidc-backup-tls-"));
+  try {
+    const backupDir = path.join(workDir, "backups");
+    const envPath = path.join(workDir, ".env");
+    const capturedDefaults = path.join(workDir, "captured-defaults.cnf");
+    const capturedArgs = path.join(workDir, "captured-args.txt");
+
+    // 1. MYSQL_ATTR_SSL_CA + MYSQL_SSL_VERIFY_SERVER_CERT=false 必须报错拒绝
+    const oracleDump = createFakeMysqldump(workDir, {
+      capturedDefaultsPath: capturedDefaults,
+      capturedArgsPath: capturedArgs,
+      helpFlavor: "oracle",
+    });
+    writeFileSync(
+      envPath,
+      "DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=turaidc_tls\nDB_USERNAME=u\nDB_PASSWORD=p\nMYSQL_ATTR_SSL_CA=/etc/ssl/ca.pem\nMYSQL_SSL_VERIFY_SERVER_CERT=false\n",
+      { mode: 0o600 },
+    );
+    let res = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: oracleDump,
+      },
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /冲突/);
+
+    // 2. Oracle mysqldump + MYSQL_SSL_VERIFY_SERVER_CERT=false -> --ssl-mode=REQUIRED 且输出 [WARN]
+    writeFileSync(
+      envPath,
+      "DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=turaidc_tls\nDB_USERNAME=u\nDB_PASSWORD=p\nMYSQL_SSL_VERIFY_SERVER_CERT=false\n",
+      { mode: 0o600 },
+    );
+    res = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: oracleDump,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.match(res.stderr, /\[WARN\]/);
+    assert.match(readFileSync(capturedArgs, "utf8"), /^--ssl-mode=REQUIRED$/m);
+
+    // 3. Oracle mysqldump + MYSQL_ATTR_SSL_CA -> --ssl-mode=VERIFY_IDENTITY
+    writeFileSync(
+      envPath,
+      "DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=turaidc_tls\nDB_USERNAME=u\nDB_PASSWORD=p\nMYSQL_ATTR_SSL_CA=/etc/ssl/ca.pem\n",
+      { mode: 0o600 },
+    );
+    res = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: oracleDump,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.match(
+      readFileSync(capturedArgs, "utf8"),
+      /^--ssl-mode=VERIFY_IDENTITY$/m,
+    );
+
+    // 4. MariaDB mysqldump + MYSQL_SSL_VERIFY_SERVER_CERT=false -> --skip-ssl-verify-server-cert 且输出 [WARN]
+    const mariadbDump = createFakeMysqldump(workDir, {
+      capturedDefaultsPath: capturedDefaults,
+      capturedArgsPath: capturedArgs,
+      helpFlavor: "mariadb",
+    });
+    writeFileSync(
+      envPath,
+      "DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=turaidc_tls\nDB_USERNAME=u\nDB_PASSWORD=p\nMYSQL_SSL_VERIFY_SERVER_CERT=false\n",
+      { mode: 0o600 },
+    );
+    res = spawnSync("bash", [backupScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ENV_FILE: envPath,
+        BACKUP_DIR: backupDir,
+        MYSQLDUMP_BIN: mariadbDump,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.match(res.stderr, /\[WARN\]/);
+    assert.match(
+      readFileSync(capturedArgs, "utf8"),
+      /^--skip-ssl-verify-server-cert$/m,
+    );
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

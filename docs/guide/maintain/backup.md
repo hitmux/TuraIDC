@@ -31,7 +31,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-`backend/scripts/backup_mysql.sh` 从 `backend/.env` 读取连接配置。`DB_SOCKET` 有值时优先使用 Unix Socket，否则使用 `DB_HOST` 和 `DB_PORT`。TCP 连接配置了 `MYSQL_ATTR_SSL_CA` 时使用该 CA 验证服务端。凭据通过权限 `600` 的临时 `defaults-file` 传递，备份结束后立即删除。备份目录权限为 `700`，备份文件权限为 `600`。客户端支持时关闭 GTID 语句和列统计。导出先写同目录临时文件，检查压缩完整性后再原子发布 `.sql.gz`，最后清理过期备份。
+`backend/scripts/backup_mysql.sh` 从 `backend/.env` 读取连接配置。`DB_SOCKET` 有值时优先使用 Unix Socket，否则使用 `DB_HOST` 和 `DB_PORT`。TCP 连接配置了 `MYSQL_ATTR_SSL_CA` 时使用该 CA 验证服务端；`MYSQL_SSL_VERIFY_SERVER_CERT` 默认为 `true`，仅限隔离自签名验收环境可设为 `false`（会输出告警并仅保持链路加密，且不可与 `MYSQL_ATTR_SSL_CA` 同时配置）。凭据通过权限 `600` 的临时 `defaults-file` 传递，备份结束后立即删除。备份目录权限为 `700`，备份文件权限为 `600`。客户端支持时关闭 GTID 语句和列统计。导出先写同目录临时文件，检查压缩完整性后再原子发布 `.sql.gz`，最后清理过期备份。
 
 | 环境变量                | 默认值                          | 说明                                   |
 | ----------------------- | ------------------------------- | -------------------------------------- |

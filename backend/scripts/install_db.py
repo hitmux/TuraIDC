@@ -568,11 +568,6 @@ def main() -> int:
             SCHEMA_EXPORT_SCRIPT,
             f"未找到 {SCHEMA_EXPORT_SCRIPT}，无法确认 schema baseline 更新入口",
         )
-        ensure_file(
-            BACKEND_DIR / "vendor" / "autoload.php",
-            "未检测到 Composer 依赖，请先在 backend 目录执行 composer install",
-        )
-        ensure_command("php", "未检测到 php 命令")
 
         db_connection = read_env_value("DB_CONNECTION", env_path)
         db_host = read_env_value("DB_HOST", env_path) or "127.0.0.1"
@@ -607,6 +602,12 @@ def main() -> int:
             reset=args.reset,
             confirm_production_reset=args.confirm_production_reset,
         )
+        if not args.dry_run:
+            ensure_file(
+                BACKEND_DIR / "vendor" / "autoload.php",
+                "未检测到 Composer 依赖，请先在 backend 目录执行 composer install",
+            )
+            ensure_command("php", "未检测到 php 命令")
         if not app_key_value and env_path != default_env_path:
             fail(f"自定义环境文件 {env_path} 中缺少 APP_KEY，请先生成并写入该文件后再执行")
 

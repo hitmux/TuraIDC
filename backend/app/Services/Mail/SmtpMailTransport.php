@@ -62,6 +62,14 @@ class SmtpMailTransport
         }
 
         $socketHost = $this->resolveSocketHost($host);
+        $configuredEncryption = isset($account['encryption']) ? (string) $account['encryption'] : null;
+        $encryption = $this->resolveEncryption($port, $configuredEncryption);
+        if ($encryption === null && trim((string) $configuredEncryption) === '') {
+            Log::warning('[mail:smtp] SMTP 端口 25 未配置加密方式，认证凭据将以明文传输，建议改用 TLS/SSL 或显式配置 encryption=none', [
+                'host' => $host,
+                'port' => $port,
+            ]);
+        }
         try {
             $mailer = Mail::build(array_replace(config('mail.mailers.smtp'), [
                 'name' => 'smtp',
@@ -69,10 +77,7 @@ class SmtpMailTransport
                 'port' => $port,
                 'username' => $username,
                 'password' => $password,
-                'encryption' => $this->resolveEncryption(
-                    $port,
-                    isset($account['encryption']) ? (string) $account['encryption'] : null
-                ),
+                'encryption' => $encryption,
                 'timeout' => $this->resolveTimeoutSeconds(
                     isset($account['timeout_seconds']) ? (int) $account['timeout_seconds'] : null
                 ),

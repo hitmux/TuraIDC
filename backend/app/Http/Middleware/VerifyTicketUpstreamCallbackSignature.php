@@ -229,10 +229,11 @@ final class VerifyTicketUpstreamCallbackSignature
         }
 
         $nonce = trim((string) $nonceValue);
-        $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', $nonce);
+        $tid = trim((string) ($payload['tid'] ?? ''));
+        $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', $request->path().'|'.$tid.'|'.$nonce);
         if (! Cache::add($nonceKey, 1, 600)) {
             $this->delivery->recordInboundCallbackFailure(
-                (string) $request->input('tid', ''),
+                $tid,
                 'modern_nonce_replayed',
                 '上游工单新版回调检测到重放请求'
             );
@@ -240,7 +241,19 @@ final class VerifyTicketUpstreamCallbackSignature
             return ApiResponseBuilder::error(40100, '上游回调重放请求已被拒绝', null, 401);
         }
 
-        return $next($request);
+        try {
+            $response = $next($request);
+        } catch (\Throwable $exception) {
+            Cache::forget($nonceKey);
+
+            throw $exception;
+        }
+
+        if ($response->getStatusCode() >= 500) {
+            Cache::forget($nonceKey);
+        }
+
+        return $response;
     }
 
     /**

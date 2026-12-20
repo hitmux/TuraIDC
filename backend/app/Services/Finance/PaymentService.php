@@ -2576,9 +2576,11 @@ class PaymentService
     {
         $refundMethod = trim((string) ($payload['refund_method'] ?? 'original'));
         $paymentGateway = $this->detectPrimaryPaymentGateway($order);
-        $this->referralService->assertOrderRewardRefundable(
-            $order, isset($payload['amount']) ? (float) $payload['amount'] : null
-        );
+        $rawAmount = $payload['amount'] ?? null;
+        $requestedAmount = ($rawAmount === null || (is_string($rawAmount) && trim($rawAmount) === ''))
+            ? null
+            : (float) $rawAmount;
+        $this->referralService->assertOrderRewardRefundable($order, $requestedAmount);
 
         return match ($refundMethod) {
             'balance' => $this->refundOrderToBalance($order, $payload, $context, 'balance', '退回余额'),
