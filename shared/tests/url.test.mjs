@@ -44,7 +44,7 @@ assert.equal(
   sanitizeHttpUrl("https://cloud.hitmux.com@evil.example/login"),
   "",
 );
-assert.equal(sanitizeHttpUrl("https://user:pass@example.com/panel"), "");
+assert.equal(sanitizeHttpUrl("https://user:password@example.com/panel"), "");
 assert.equal(sanitizeHttpUrl("javascript:alert(1)"), "");
 assert.equal(sanitizeHttpUrl("  JaVa\tScRiPt:alert(1)"), "");
 assert.equal(sanitizeHttpUrl("data:text/html,<script>alert(1)</script>"), "");
