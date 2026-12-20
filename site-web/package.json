@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@astrojs/sitemap": "3.7.5",
-    "@astrojs/vue": "7.1.6",
+    "@astrojs/vue": "7.1.7",
     "astro": "7.4.12",
     "tdesign-icons-vue-next": "^0.4.4"
   },
