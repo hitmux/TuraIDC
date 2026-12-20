@@ -12,7 +12,7 @@
   "devDependencies": {
     "@nolebase/vitepress-plugin-enhanced-readabilities": "^2.18.2",
     "@nolebase/vitepress-plugin-highlight-targeted-heading": "^2.18.2",
-    "@vue/server-renderer": "3.5.45",
+    "@vue/server-renderer": "3.5.47",
     "vitepress": "^1.6.4",
     "vue": "3.5.45"
   },
@@ -22,7 +22,7 @@
     "@vue/runtime-dom": "3.5.45",
     "@vue/reactivity": "3.5.45",
     "@vue/shared": "3.5.45",
-    "@vue/server-renderer": "3.5.45",
+    "@vue/server-renderer": "3.5.47",
     "@vue/compiler-core": "3.5.45",
     "@vue/compiler-dom": "3.5.45",
     "@vue/compiler-sfc": "3.5.45",
