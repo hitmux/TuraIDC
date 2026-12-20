@@ -260,9 +260,7 @@ test.describe('登录页第三方登录入口', () => {
     expect(page.url()).not.toContain(registerIntent);
 
     const stored = await page.evaluate(() => window.sessionStorage.getItem('turaidc:social-auto-register'));
-    expect(stored).toContain(registerIntent);
-    expect(stored).not.toContain('secret-oauth-code');
-    expect(stored).not.toContain('secret-oauth-state');
+    expect(stored).toBeNull();
 
     await page.getByPlaceholder('请输入手机号或邮箱').fill('social-auto@example.test');
     await page.getByPlaceholder('请输入验证码').fill('123456');

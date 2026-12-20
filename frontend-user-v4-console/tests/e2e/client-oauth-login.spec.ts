@@ -136,7 +136,8 @@ test('回调携带 requires_2fa=true 且 action=login 时进入两步验证步�
 });
 
 test('回调返回 action=register 时使用 register_intent 跳注册页且不在 URL 暴露 PII', async ({ page }) => {
-  await mockClientApi(page);
+  const state = await mockClientApi(page);
+  let registerPayload: Record<string, unknown> | null = null;
   await page.route(
     (url) => url.pathname === '/api/v2/client/auth/social/oauth/exchange',
     (route: Route) =>
@@ -154,6 +155,34 @@ test('回调返回 action=register 时使用 register_intent 跳注册页且不�
         }),
       }),
   );
+  await page.route(
+    (url) => url.pathname.endsWith('/auth/captcha-config'),
+    (route: Route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 0, data: { enabled: false } }),
+      }),
+  );
+  await page.route(
+    (url) => url.pathname.endsWith('/register'),
+    (route: Route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      state.authenticated = true;
+      registerPayload = route.request().postDataJSON() as Record<string, unknown>;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 0,
+          data: {
+            browser_session: { authenticated: true, csrf_token: CSRF_TOKEN },
+            user: { id: 9, nickname: 'Alice', email: 'alice@example.com' },
+          },
+        }),
+      });
+    },
+  );
 
   await page.goto('/login?social_exchange=register-code', { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(/\/client\/register/);
@@ -162,8 +191,19 @@ test('回调返回 action=register 时使用 register_intent 跳注册页且不�
   expect(url.searchParams.has('social_uid')).toBe(false);
   expect(url.searchParams.has('social_nickname')).toBe(false);
   expect(url.searchParams.has('social_email')).toBe(false);
+  expect(url.searchParams.has('register_intent')).toBe(false);
   const stored = await page.evaluate(() => window.sessionStorage.getItem('turaidc:social-auto-register'));
-  expect(stored).toContain('opaque-register-intent-token');
+  expect(stored).toBeNull();
+
+  await page.getByPlaceholder('请输入手机号或邮箱').fill('alice@example.com');
+  await page.getByPlaceholder('请输入验证码').fill('123456');
+  await page.getByPlaceholder('请输入至少 8 位密码').fill('example-password');
+  await page.getByPlaceholder('请再次输入密码').fill('example-password');
+  await page.locator('.client-auth-agree .t-checkbox__input').click();
+  await page.getByRole('button', { name: '注册并进入控制台' }).click();
+
+  await expect.poll(() => registerPayload).not.toBeNull();
+  expect(registerPayload).toMatchObject({ social_register_intent: 'opaque-register-intent-token' });
 });
 
 test('回调携带 social_error 时弹出错误提示并清理地址栏参数', async ({ page }) => {

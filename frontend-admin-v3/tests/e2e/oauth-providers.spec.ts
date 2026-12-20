@@ -100,8 +100,7 @@ test('新增提供商提交 POST 且启用开关走 PUT', async ({ page }) => {
   const switchEl = page.locator('.t-switch').first();
   await switchEl.click();
 
-  expect(state.lastWrite).not.toBeNull();
-  expect(state.lastWrite?.method).toBe('PUT');
+  await expect.poll(() => state.lastWrite?.method).toBe('PUT');
   expect(JSON.stringify(state.lastWrite?.body ?? {})).toContain('"enabled":false');
 
   // 新增
@@ -110,7 +109,7 @@ test('新增提供商提交 POST 且启用开关走 PUT', async ({ page }) => {
   await page.locator('.t-drawer .t-form__item').nth(1).locator('input').first().fill('自建 OIDC');
   await page.locator('.t-drawer').getByRole('button', { name: '保存' }).click();
 
-  expect(state.lastWrite?.method).toBe('POST');
+  await expect.poll(() => state.lastWrite?.method).toBe('POST');
   const body = JSON.stringify(state.lastWrite?.body ?? {});
   expect(body).toContain('my-oidc');
 });

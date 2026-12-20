@@ -4217,11 +4217,13 @@ function formatConfigSubItems(items: Array<Record<string, unknown>> = []) {
     .join(',');
 }
 
+let configSubItemUidSeq = 0;
+
 function createConfigSubItemRow(item: Record<string, unknown> = {}, index = 0): ConfigOptionSubItemFormRow {
   const pricing = toPlainRecord(item.pricing);
   const monthlyPrice = item.monthly_price ?? item.monthly ?? item.month ?? pricing.monthly ?? pricing.month ?? '';
   return {
-    uid: String(item.uid || `config-subitem-${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`),
+    uid: String(item.uid || `config-subitem-${Date.now()}-${index}-${++configSubItemUidSeq}`),
     name: String(item.label || item.option_name || item.name || '').trim(),
     // 传参值取上游真实提交值（value），其次才是 option_name_first。
     // 上游 sub 只有自增 id，option_name_first 在旧数据里等于 id；

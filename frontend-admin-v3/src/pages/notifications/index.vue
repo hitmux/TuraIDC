@@ -916,10 +916,14 @@ function accessTheme(access: string): ThemeType {
 }
 
 function stripHtml(value: string) {
+  if (!value) return '';
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(value, 'text/html');
+    doc.querySelectorAll('script, style').forEach((node) => node.remove());
+    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  }
   return value
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^>]*>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
