@@ -28,7 +28,7 @@ jobs:
 
       # 已钉死 v3.39.7（tags/v3）40 位 Commit SHA，避免浮动标签漂移。
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
 
