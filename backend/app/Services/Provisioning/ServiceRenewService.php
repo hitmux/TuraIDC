@@ -110,8 +110,23 @@ class ServiceRenewService
             $selectedCycleConfig = collect($renewConfig['cycles'])->firstWhere('billing_cycle', $resolvedBillingCycle);
         }
         $selectedAmount = round((float) ($selectedCycleConfig['amount'] ?? $previewAmount), 2);
+        // 本服务已有未付/逾期续费账单时，预览阶段排除该账单自身占用，避免重开续费弹窗看不到已绑定的限次/预留券。
+        $openRenewInvoices = Invoice::query()
+            ->select(['id', 'billing_cycle', 'user_coupon_id'])
+            ->where('user_id', (int) $user->id)
+            ->where('service_id', (int) $service->id)
+            ->where('type', OrderType::RENEW)
+            ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
+            ->orderByDesc('id')
+            ->get();
+        /** @var Invoice|null $reusableOpenInvoice */
+        $reusableOpenInvoice = $openRenewInvoices->first(
+            fn (Invoice $candidate): bool => (string) $candidate->billing_cycle === $resolvedBillingCycle
+        ) ?? $openRenewInvoices->first();
+        $reusableInvoiceId = $reusableOpenInvoice instanceof Invoice ? (int) $reusableOpenInvoice->id : null;
+
         $availableCoupons = $selectedCycleConfig !== null && $effectiveProduct instanceof Product
-            ? $this->couponService->availableCouponsForCheckout((int) $user->id, $effectiveProduct, $resolvedBillingCycle, $selectedAmount, 'renew')
+            ? $this->couponService->availableCouponsForCheckout((int) $user->id, $effectiveProduct, $resolvedBillingCycle, $selectedAmount, 'renew', $reusableInvoiceId)
             : [];
         $legacyFloor = $renewConfig['legacy_payment_floor'];
         $selectedCostAmount = Money::round((float) ($selectedCycleConfig['cost_amount'] ?? 0));
@@ -129,7 +144,8 @@ class ServiceRenewService
                     $effectiveProduct,
                     $resolvedBillingCycle,
                     $selectedAmount,
-                    'renew'
+                    'renew',
+                    $reusableInvoiceId
                 );
                 if (is_array($selectedCoupon)) {
                     $couponFinalAmount = Money::round((float) ($selectedCoupon['final_amount'] ?? 0));
@@ -144,7 +160,7 @@ class ServiceRenewService
         }
 
         $cycles = collect($renewConfig['cycles'])
-            ->map(function (array $cycle) use ($effectiveProduct, $user, $userCouponId, $legacyFloor) {
+            ->map(function (array $cycle) use ($effectiveProduct, $user, $userCouponId, $legacyFloor, $reusableInvoiceId) {
                 $amount = round((float) ($cycle['amount'] ?? 0), 2);
                 $cycleCostAmount = Money::round((float) ($cycle['cost_amount'] ?? 0));
                 $originalAmount = (string) ($cycle['original_amount'] ?? number_format($amount, 2, '.', ''));
@@ -159,7 +175,8 @@ class ServiceRenewService
                             $effectiveProduct,
                             (string) ($cycle['billing_cycle'] ?? ''),
                             $amount,
-                            'renew'
+                            'renew',
+                            $reusableInvoiceId
                         );
 
                         if (is_array($couponPayload)) {

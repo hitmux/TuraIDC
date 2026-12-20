@@ -581,6 +581,8 @@ class DatabaseEngineeringService
             'invoices.product_id->products.id' => $this->countOrphans('invoices', 'product_id', 'products', 'id'),
             'payments.user_id->users.id' => $this->countOrphans('payments', 'user_id', 'users', 'id'),
             'payments.invoice_id->invoices.id' => $this->countOrphans('payments', 'invoice_id', 'invoices', 'id'),
+            'users.customer_group_id->customer_groups.id' => $this->countOrphans('users', 'customer_group_id', 'customer_groups', 'id'),
+            'referral_rewards.invoice_id_duplicate' => $this->countDuplicateNonNullValues('referral_rewards', 'invoice_id'),
         ];
     }
 
@@ -838,6 +840,24 @@ class DatabaseEngineeringService
             ->whereNotNull("{$table}.{$column}")
             ->whereNull("parent.{$parentColumn}")
             ->count();
+    }
+
+    private function countDuplicateNonNullValues(string $table, string $column): int
+    {
+        $this->assertSafeIdentifier($table, 'table');
+        $this->assertSafeIdentifier($column, 'column');
+
+        if (! Schema::hasTable($table) || ! Schema::hasColumn($table, $column)) {
+            return 0;
+        }
+
+        $duplicates = DB::table($table)
+            ->select($column)
+            ->whereNotNull($column)
+            ->groupBy($column)
+            ->havingRaw('COUNT(*) > 1');
+
+        return DB::query()->fromSub($duplicates, 'duplicate_values')->count();
     }
 
     private function countMissingTraceId(string $table): int

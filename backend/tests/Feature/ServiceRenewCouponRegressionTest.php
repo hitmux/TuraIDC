@@ -308,6 +308,35 @@ class ServiceRenewCouponRegressionTest extends TestCase
         $firstInvoice = $renewService->createRenewInvoiceForUser($user, (int) $service->id, 'monthly', (int) $userCoupon->id);
         $this->assertSame('15.00', number_format((float) $firstInvoice->amount, 2, '.', ''));
 
+        // 1.1 重开本服务续费预览弹窗：即使券处于 reserved_until 预留期且 per_user_limit=1，仍应展示并可预览折后价
+        $previewSameService = $renewService->previewForUser($user, (int) $service->id, 'monthly', (int) $userCoupon->id);
+        $this->assertContains(
+            (int) $userCoupon->id,
+            array_map(static fn (array $item): int => (int) ($item['id'] ?? 0), (array) ($previewSameService['available_coupons'] ?? []))
+        );
+        $this->assertSame((int) $userCoupon->id, (int) ($previewSameService['selected_user_coupon_id'] ?? 0));
+        $this->assertSame('5.00', (string) ($previewSameService['selected_coupon']['discount_amount'] ?? ''));
+
+        // 1.2 同一用户的另一台服务打开续费预览弹窗：已被当前服务预占的券仍不可选，保持防双花边界
+        $otherService = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'name' => 'Other Renewable Service',
+            'domain' => 'other-'.$suffix.'.example.com',
+            'billing_cycle' => 'monthly',
+            'amount' => '20.00',
+            'status' => ServiceStatus::ACTIVE,
+            'provision_data' => [],
+            'expires_at' => now()->addMonth(),
+            'auto_renew' => 0,
+        ]);
+        $previewOtherService = $renewService->previewForUser($user, (int) $otherService->id, 'monthly', (int) $userCoupon->id);
+        $this->assertNotContains(
+            (int) $userCoupon->id,
+            array_map(static fn (array $item): int => (int) ($item['id'] ?? 0), (array) ($previewOtherService['available_coupons'] ?? []))
+        );
+        $this->assertSame(0, (int) ($previewOtherService['selected_user_coupon_id'] ?? 0));
+
         // 2. 同周期同券再次请求必须幂等复用，不得触发「已达到使用上限」自锁
         $reusedInvoice = $renewService->createRenewInvoiceForUser($user, (int) $service->id, 'monthly', (int) $userCoupon->id);
         $this->assertSame((int) $firstInvoice->id, (int) $reusedInvoice->id);
