@@ -32,13 +32,8 @@ export function sanitizeHttpUrl(
   raw: unknown,
   options: SanitizeHttpUrlOptions = {},
 ): string {
-  const value = String(raw ?? "").trim();
-  if (!value) {
-    return "";
-  }
-
-  // 剔除控制字符后再做协议与前缀判定，避免通过制表符/换行混淆协议头
-  const compact = stripControlChars(value);
+  // 先剔除控制字符再 trim，防止前置控制字符夹带空格绕过前缀判定
+  const compact = stripControlChars(String(raw ?? "")).trim();
   if (!compact) {
     return "";
   }
@@ -68,7 +63,8 @@ export function sanitizeHttpUrl(
 
 /**
  * 校验并返回安全的站内跳转路径。
- * 对 URI 解码做异常保护，仅放行单斜杠 `/` 开头且非 `//` 或 `/\` 的路径，否则回退到 fallback。
+ * 保留查询串与哈希中的合法转义符，避免对已解码路由参数做二次 decodeURIComponent；
+ * 仅对 `%2F` 开头的历史双编码入参做一次兼容解码，校验路径不含跨源、反斜杠与控制字符，否则回退到 fallback。
  */
 export function resolveSafeInternalPath(raw: unknown, fallback = "/"): string {
   if (typeof raw !== "string") {
@@ -76,21 +72,48 @@ export function resolveSafeInternalPath(raw: unknown, fallback = "/"): string {
   }
 
   const trimmed = raw.trim();
-  if (!trimmed) {
+  if (!trimmed || hasControlChars(trimmed)) {
     return fallback;
   }
 
-  let decoded: string;
+  let candidate = trimmed;
+  if (/^%2f/i.test(trimmed)) {
+    try {
+      candidate = decodeURIComponent(trimmed).trim();
+    } catch {
+      return fallback;
+    }
+  }
+
+  if (
+    !candidate ||
+    hasControlChars(candidate) ||
+    !/^\/(?![/\\])/.test(candidate)
+  ) {
+    return fallback;
+  }
+
   try {
-    decoded = decodeURIComponent(trimmed);
+    const parsed = new URL(candidate, "https://internal.invalid");
+    if (
+      parsed.origin !== "https://internal.invalid" ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return fallback;
+    }
+
+    const decodedPathname = decodeURIComponent(parsed.pathname);
+    if (
+      hasControlChars(decodedPathname) ||
+      /^\/[/\\]/.test(decodedPathname) ||
+      decodedPathname.includes("\\")
+    ) {
+      return fallback;
+    }
+
+    return candidate;
   } catch {
     return fallback;
   }
-
-  const candidate = decoded.trim();
-  if (!candidate || hasControlChars(candidate)) {
-    return fallback;
-  }
-
-  return /^\/(?![/\\])/.test(candidate) ? candidate : fallback;
 }

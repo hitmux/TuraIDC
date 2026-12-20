@@ -11,6 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
@@ -49,9 +50,10 @@ class SyncBlockedIpToEdgeJob implements ShouldQueue
             return;
         }
 
-        $block = SecurityIpBlock::query()->active()->whereKey($this->blockId)
-            ->where('target', $this->target)->where('edge_sync_generation', $this->generation);
-        if (! $block->exists()) {
+        $exists = SecurityIpBlock::query()->active()->whereKey($this->blockId)
+            ->where('target', $this->target)->where('edge_sync_generation', $this->generation)
+            ->exists();
+        if (! $exists) {
             return;
         }
 
@@ -67,9 +69,52 @@ class SyncBlockedIpToEdgeJob implements ShouldQueue
             ...$result,
         ]);
 
-        if ($result['ok']) {
-            $block->update(['edge_synced_at' => now()]);
-        } elseif ($result['attempted']) {
+        // 行锁内按目标更新同步状态；仅当全部启用目标均同步成功时才置位 edge_synced_at。
+        DB::transaction(function () use ($result): void {
+            $locked = SecurityIpBlock::query()
+                ->active()
+                ->whereKey($this->blockId)
+                ->where('target', $this->target)
+                ->where('edge_sync_generation', $this->generation)
+                ->lockForUpdate()
+                ->first();
+            if (! $locked instanceof SecurityIpBlock) {
+                return;
+            }
+
+            $now = now();
+            $states = is_array($locked->edge_sync_status) ? $locked->edge_sync_status : [];
+            if ($states === []) {
+                foreach (['safeline', 'cloudflare'] as $candidateDestination) {
+                    if ((bool) config('security_access.edge_sync.'.$candidateDestination.'.enabled', false)) {
+                        $states[$candidateDestination] = [
+                            'status' => 'pending',
+                            'synced_at' => null,
+                            'message' => null,
+                            'updated_at' => $now->toDateTimeString(),
+                        ];
+                    }
+                }
+            }
+
+            $states[$this->destination] = [
+                'status' => $result['ok'] ? 'synced' : ($result['attempted'] ? 'failed' : 'skipped'),
+                'synced_at' => $result['ok'] ? $now->toDateTimeString() : null,
+                'message' => $result['ok'] ? null : mb_substr($result['message'], 0, 255),
+                'updated_at' => $now->toDateTimeString(),
+            ];
+
+            $allSynced = collect($states)->every(
+                static fn (array $entry): bool => ($entry['status'] ?? null) === 'synced'
+            );
+
+            $locked->forceFill([
+                'edge_sync_status' => $states,
+                'edge_synced_at' => $allSynced ? $now : null,
+            ])->save();
+        });
+
+        if (! $result['ok'] && $result['attempted']) {
             throw new RuntimeException($result['message']);
         }
     }

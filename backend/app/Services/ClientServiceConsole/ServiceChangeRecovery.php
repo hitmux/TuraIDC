@@ -108,9 +108,12 @@ final class ServiceChangeRecovery
         $lock = $kind === 'host_upgrade' ? 'host-upgrade' : 'traffic-package';
         Cache::lock("lock:{$lock}:order:{$orderId}", 300)->block(5, function () use ($candidate, $kind, $key, $outcome, $evidence): void {
             $service = Service::query()->findOrFail($candidate->service_id);
-            $checkpoint = data_get($service->provision_data, $key);
-            if ($checkpoint !== null || $outcome === 'applied') {
-                self::assertCheckpointOwner((array) $service->provision_data, $key, $candidate);
+            $provisionData = (array) $service->provision_data;
+            $checkpoint = data_get($provisionData, $key);
+            if ($checkpoint !== null) {
+                self::assertCheckpointOwner($provisionData, $key, $candidate);
+            } else {
+                self::assertNoForeignCheckpoint($provisionData, $candidate);
             }
             $host = [];
             if ($outcome === 'applied') {
@@ -134,6 +137,9 @@ final class ServiceChangeRecovery
                 $service = Service::query()->lockForUpdate()->findOrFail($order->service_id);
                 throw_if((int) $service->user_id !== (int) $invoice->user_id || data_get($service->provision_data, $key) !== $checkpoint,
                     new BusinessException('实例绑定或检查点已变化'));
+                if ($checkpoint === null) {
+                    self::assertNoForeignCheckpoint((array) $service->provision_data, $order);
+                }
                 $snapshot = (array) $invoice->config_snapshot;
                 if ($outcome === 'retry') {
                     throw_if($checkpoint !== null || data_get($snapshot, 'service_change_recovery.outcome') !== 'not_applied',
@@ -174,10 +180,13 @@ final class ServiceChangeRecovery
                     $data['last_upgrade_order_id'] = (int) $order->id;
                     $data['last_upgrade_order_no'] = (string) $order->order_no;
                     $data['last_upgrade_invoice_id'] = (int) ($checkpoint['upstream_invoice_id'] ?? 0);
+                    $data['last_upgrade_local_invoice_id'] = (int) $invoice->id;
                     $data['last_upgraded_at'] = now()->toDateTimeString();
                     if ($kind === 'host_upgrade') {
-                        $data['last_upgrade_product_id'] = (int) ($checkpoint['target_product_id'] ?? 0);
-                        $data['last_upgrade_billing_cycle'] = (string) ($checkpoint['billing_cycle'] ?? '');
+                        $data['last_upgrade_product_id'] = (int) ($checkpoint['target_product_id']
+                            ?? data_get($order->config_pricing_snapshot, 'meta.product_id', 0));
+                        $data['last_upgrade_billing_cycle'] = (string) ($checkpoint['billing_cycle']
+                            ?? data_get($order->config_pricing_snapshot, 'meta.billing_cycle', (string) ($order->billing_cycle ?? '')));
                     } else {
                         $data['last_upgrade_target_label'] = (string) data_get($order->config_pricing_snapshot, 'meta.target_label', '');
                     }
@@ -192,6 +201,15 @@ final class ServiceChangeRecovery
     {
         throw_if((int) data_get($provisionData, "{$key}.order_id", 0) !== (int) $order->id,
             new BusinessException('未找到此订单的待核对检查点，或状态已变化'));
+    }
+
+    private static function assertNoForeignCheckpoint(array $provisionData, Order $order): void
+    {
+        foreach (self::CHECKPOINTS as $checkpointKey) {
+            $ownerOrderId = (int) data_get($provisionData, "{$checkpointKey}.order_id", 0);
+            throw_if($ownerOrderId > 0 && $ownerOrderId !== (int) $order->id,
+                new BusinessException('当前实例存在其他未核对的服务变更检查点，请先处理'));
+        }
     }
 
     /** 在持有账单行锁时检查退款准入。 */

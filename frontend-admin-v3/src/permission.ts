@@ -134,7 +134,7 @@ router.beforeEach(async (to, from, next) => {
       MessagePlugin.error(toUserMessage(error instanceof Error ? error.message : '', '登录状态已失效，请重新登录'));
       next({
         path: '/admin/login',
-        query: { redirect: encodeURIComponent(to.fullPath) },
+        query: { redirect: to.fullPath },
       });
       NProgress.done();
     }
@@ -145,7 +145,7 @@ router.beforeEach(async (to, from, next) => {
     } else {
       next({
         path: '/admin/login',
-        query: { redirect: encodeURIComponent(to.fullPath) },
+        query: { redirect: to.fullPath },
       });
     }
     NProgress.done();

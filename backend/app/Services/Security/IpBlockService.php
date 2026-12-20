@@ -156,6 +156,25 @@ class IpBlockService
 
         $hash = SecurityIpBlock::buildHash($parsed['match_type'], $parsed['target']);
         $cleanReason = mb_substr(trim($reason), 0, 255);
+        $enabledDestinations = $syncToEdge
+            ? array_values(array_filter(
+                ['safeline', 'cloudflare'],
+                static fn (string $destination): bool => (bool) config('security_access.edge_sync.'.$destination.'.enabled', false)
+            ))
+            : [];
+        $initialEdgeStatus = null;
+        if ($enabledDestinations !== []) {
+            $nowText = now()->toDateTimeString();
+            $initialEdgeStatus = [];
+            foreach ($enabledDestinations as $destination) {
+                $initialEdgeStatus[$destination] = [
+                    'status' => 'pending',
+                    'synced_at' => null,
+                    'message' => null,
+                    'updated_at' => $nowText,
+                ];
+            }
+        }
 
         $block = SecurityIpBlock::query()->updateOrCreate(
             ['target_hash' => $hash],
@@ -167,7 +186,8 @@ class IpBlockService
                 'status' => 1,
                 'expires_at' => $expiresAt,
                 'created_by' => $createdBy,
-                'edge_sync_generation' => $syncToEdge ? (string) Str::uuid() : null,
+                'edge_sync_generation' => $enabledDestinations !== [] ? (string) Str::uuid() : null,
+                'edge_sync_status' => $initialEdgeStatus,
                 'edge_synced_at' => null,
             ]
         );
@@ -179,16 +199,22 @@ class IpBlockService
 
         $this->invalidateDynamicCache();
 
-        if ($syncToEdge) {
-            foreach (['safeline', 'cloudflare'] as $destination) {
-                if ((bool) config('security_access.edge_sync.'.$destination.'.enabled', false)) {
-                    try {
-                        SyncBlockedIpToEdgeJob::dispatch($parsed['target'], $cleanReason, (int) $block->id, $destination, $block->edge_sync_generation)->afterCommit();
-                    } catch (\Throwable $exception) {
-                        Log::warning('[安全封禁] 无法派发边缘同步', [
-                            'block_id' => $block->id, 'destination' => $destination, 'exception' => $exception::class,
-                        ]);
-                    }
+        if ($enabledDestinations !== []) {
+            foreach ($enabledDestinations as $destination) {
+                try {
+                    SyncBlockedIpToEdgeJob::dispatch($parsed['target'], $cleanReason, (int) $block->id, $destination, $block->edge_sync_generation)->afterCommit();
+                } catch (\Throwable $exception) {
+                    Log::warning('[安全封禁] 无法派发边缘同步', [
+                        'block_id' => $block->id, 'destination' => $destination, 'exception' => $exception::class,
+                    ]);
+                    $states = is_array($block->edge_sync_status) ? $block->edge_sync_status : [];
+                    $states[$destination] = [
+                        'status' => 'dispatch_failed',
+                        'synced_at' => null,
+                        'message' => mb_substr($exception->getMessage(), 0, 255),
+                        'updated_at' => now()->toDateTimeString(),
+                    ];
+                    $block->forceFill(['edge_sync_status' => $states, 'edge_synced_at' => null])->save();
                 }
             }
         }

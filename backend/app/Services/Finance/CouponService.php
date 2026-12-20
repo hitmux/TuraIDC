@@ -7,6 +7,7 @@ namespace App\Services\Finance;
 use App\Constants\BillingCycle;
 use App\Constants\CouponStatus;
 use App\Constants\InvoiceStatus;
+use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Constants\ProductType;
 use App\Constants\UserCouponStatus;
@@ -37,6 +38,16 @@ class CouponService
 
     private const USED_INVOICE_STATUSES = [
         InvoiceStatus::PAID,
+    ];
+
+    /**
+     * 非业务消费账单类型：充值、退款红字、扣款、推荐奖励不消耗新用户的首单资格。
+     */
+    private const NON_ORDER_INVOICE_TYPES = [
+        InvoiceType::RECHARGE,
+        InvoiceType::REFUND,
+        InvoiceType::DEDUCTION,
+        InvoiceType::REFERRAL_CREDIT,
     ];
 
     /**
@@ -669,7 +680,7 @@ class CouponService
             ->all();
     }
 
-    public function previewOwnedCoupon(?int $userCouponId, int $userId, Product $product, string $billingCycle, float $amount, string $orderType = 'new'): ?array
+    public function previewOwnedCoupon(?int $userCouponId, int $userId, Product $product, string $billingCycle, float $amount, string $orderType = 'new', ?int $excludeInvoiceId = null): ?array
     {
         if (! $this->hasCouponsTable() || ! $this->hasUserCouponsTable()) {
             return null;
@@ -688,7 +699,7 @@ class CouponService
 
         throw_if(! $userCoupon, new BusinessException('优惠券不存在或已失效'));
 
-        return $this->buildOwnedCouponPayload($userCoupon, $product, $billingCycle, $amount, $userId, $orderType);
+        return $this->buildOwnedCouponPayload($userCoupon, $product, $billingCycle, $amount, $userId, $orderType, $excludeInvoiceId);
     }
 
     public function reserveOwnedCouponForInvoice(?int $userCouponId, int $userId, Product $product, string $billingCycle, float $amount, string $orderType = 'new'): ?array
@@ -1736,7 +1747,7 @@ class CouponService
         ];
     }
 
-    private function buildOwnedCouponPayload(UserCoupon $userCoupon, Product $product, string $billingCycle, float $amount, ?int $userId = null, string $orderType = 'new'): array
+    private function buildOwnedCouponPayload(UserCoupon $userCoupon, Product $product, string $billingCycle, float $amount, ?int $userId = null, string $orderType = 'new', ?int $excludeInvoiceId = null): array
     {
         $coupon = $userCoupon->coupon;
         throw_if(! $coupon instanceof Coupon, new BusinessException('优惠券不存在或已失效'));
@@ -1780,7 +1791,7 @@ class CouponService
         $userUsedCount = 0;
         if ($userId) {
             if ($coupon->first_order_only) {
-                throw_if($this->hasUserPlacedOrder($userId), new BusinessException('该优惠券仅限首单使用'));
+                throw_if($this->hasUserPlacedOrder($userId, $excludeInvoiceId), new BusinessException('该优惠券仅限首单使用'));
             }
 
             if ($coupon->per_user_limit) {
@@ -1788,6 +1799,7 @@ class CouponService
                     ->where('user_id', $userId)
                     ->where('coupon_id', $coupon->id)
                     ->where('status', '!=', InvoiceStatus::CANCELLED)
+                    ->when($excludeInvoiceId !== null && $excludeInvoiceId > 0, fn ($query) => $query->where('id', '!=', $excludeInvoiceId))
                     ->count();
 
                 throw_if($userUsedCount >= (int) $coupon->per_user_limit, new BusinessException('该优惠券已达到使用上限'));
@@ -2233,11 +2245,13 @@ class CouponService
         return round(min($discountAmount, max($amount - 0.01, 0)), 2);
     }
 
-    private function hasUserPlacedOrder(int $userId): bool
+    private function hasUserPlacedOrder(int $userId, ?int $excludeInvoiceId = null): bool
     {
         return Invoice::query()
             ->where('user_id', $userId)
             ->where('status', '!=', InvoiceStatus::CANCELLED)
+            ->whereNotIn('type', self::NON_ORDER_INVOICE_TYPES)
+            ->when($excludeInvoiceId !== null && $excludeInvoiceId > 0, fn ($query) => $query->where('id', '!=', $excludeInvoiceId))
             ->exists();
     }
 
@@ -2254,6 +2268,7 @@ class CouponService
         return Invoice::query()
             ->where('user_id', $userId)
             ->where('status', InvoiceStatus::UNPAID)
+            ->whereNotIn('type', self::NON_ORDER_INVOICE_TYPES)
             ->whereNotNull('coupon_id')
             ->whereExists(function ($query): void {
                 $query->selectRaw('1')

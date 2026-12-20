@@ -541,8 +541,17 @@ final class AutoRefundService
                         $refundMethod = $this->resolveSettleRefundMethod($service, $settleAmount);
                         $settleRemark = $this->buildSettleRemark($application, $remark);
 
-                        $invoiceId = (int) $this->verifiedSettlementInvoice($application, $service)->id;
+                        $invoice = $this->verifiedSettlementInvoice($application, $service);
+                        $invoiceId = (int) $invoice->id;
                         $refundCountBefore = $this->completedRefundCountForInvoice($invoiceId);
+                        $completedRefundBefore = round((float) Refund::query()
+                            ->where('invoice_id', $invoiceId)
+                            ->where('status', Refund::STATUS_COMPLETED)
+                            ->sum('amount'), 2);
+                        $expectedCompletedRefund = $this->expectedCompletedRefundForApplication($application, $invoice, $completedRefundBefore);
+                        if ($completedRefundBefore !== $expectedCompletedRefund) {
+                            throw new BusinessException('账单的累计退款已变化，请重新核对', 42200);
+                        }
                         $preSettlePaymentSnapshot = $this->capturePreSettlePaymentSnapshot($invoiceId);
 
                         // 一阶段原子抢占：在调用外部/财务退款前推进到 STATUS_SETTLING，锁死并发结算入口。
@@ -568,6 +577,7 @@ final class AutoRefundService
                             'settle_remark' => $settleRemark,
                             'invoice_id' => $invoiceId,
                             'refund_count_before' => $refundCountBefore,
+                            'expected_completed_refund_amount' => $expectedCompletedRefund,
                             'payment_snapshot' => $preSettlePaymentSnapshot,
                         ];
                     });
@@ -583,6 +593,7 @@ final class AutoRefundService
                     $settleRemark = (string) $prepared['settle_remark'];
                     $invoiceId = $prepared['invoice_id'];
                     $refundCountBefore = $prepared['refund_count_before'];
+                    $expectedCompletedRefund = (float) $prepared['expected_completed_refund_amount'];
                     $preSettlePaymentSnapshot = $prepared['payment_snapshot'];
 
                     $refundSucceeded = false;
@@ -600,6 +611,7 @@ final class AutoRefundService
                             'operator_name' => $this->adminName($admin),
                             'trace_id' => $idempotencyKey,
                             'expected_refund_invoice_id' => $invoiceId,
+                            'expected_completed_refund_amount' => $expectedCompletedRefund,
                             'idempotency_key' => $idempotencyKey,
                         ]));
                         $refundSucceeded = true;
@@ -1928,7 +1940,7 @@ final class AutoRefundService
             ->where('event_type', FinanceLedgerEventType::INVOICE_REFUND)->get();
         $attempt = null;
         $payment = null;
-        $hasUnattributedInflightAttempt = false;
+        $hasOtherInflightAttempt = false;
         foreach (Payment::query()->with('callbacks')->where('invoice_id', $invoiceId)->get() as $candidate) {
             $meta = data_get($candidate->callback_raw, 'original_refund');
             if (! is_array($meta)) {
@@ -1938,11 +1950,11 @@ final class AutoRefundService
             if ($metaTraceId === $traceId) {
                 $payment = $candidate;
                 $attempt = $meta;
-                break;
+
+                continue;
             }
-            if (($metaTraceId === null || $metaTraceId === '')
-                && in_array((string) data_get($meta, 'state', ''), ['processing', 'unknown'], true)) {
-                $hasUnattributedInflightAttempt = true;
+            if (in_array((string) data_get($meta, 'state', ''), ['processing', 'unknown'], true)) {
+                $hasOtherInflightAttempt = true;
             }
         }
 
@@ -1958,15 +1970,37 @@ final class AutoRefundService
                 $result['state'] = 'refund_completed';
                 $result['refund_id'] = (int) $refund->id;
             }
-        } elseif ($refunds->isEmpty() && $cash->isEmpty() && (int) $invoice->status === InvoiceStatus::PAID
+        } elseif ($refunds->isEmpty() && $cash->isEmpty() && ! $hasOtherInflightAttempt
+            && in_array((int) $invoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)
             && data_get($attempt, 'state') === 'failed' && data_get($attempt, 'resolution.outcome') === 'failed') {
             $result['state'] = 'gateway_failed';
-        } elseif ($refunds->isEmpty() && $cash->isEmpty() && $attempt === null && ! $hasUnattributedInflightAttempt
+        } elseif ($refunds->isEmpty() && $cash->isEmpty() && $attempt === null && ! $hasOtherInflightAttempt
             && in_array((int) $invoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
             $result['state'] = 'no_refund_started';
         }
 
         return $result;
+    }
+
+    /**
+     * 解析申请单创建时的累计已退基线：防止申请待审核期间财务手工部分退款后叠加结算击穿折算上限。
+     */
+    private function expectedCompletedRefundForApplication(AutoRefundApplication $application, Invoice $invoice, float $currentCompletedRefund): float
+    {
+        $snapshotCompleted = data_get($application->policy_snapshot, 'resolved.completed_refund_amount');
+        if ($snapshotCompleted !== null && $snapshotCompleted !== '') {
+            return max(0.0, round((float) $snapshotCompleted, 2));
+        }
+
+        $snapshotBase = data_get($application->policy_snapshot, 'resolved.base_amount');
+        if ($snapshotBase !== null && $snapshotBase !== '') {
+            $paid = (float) $invoice->paid_amount;
+            $grossBase = round($paid > 0 ? $paid : (float) $invoice->amount, 2);
+
+            return max(0.0, round($grossBase - (float) $snapshotBase, 2));
+        }
+
+        return $currentCompletedRefund;
     }
 
     /**

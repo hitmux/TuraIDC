@@ -192,13 +192,29 @@ final class SecurityIpBlockAndEdgeSyncTest extends TestCase
         $safeLine = new SyncBlockedIpToEdgeJob($block->target, '', $block->id, 'safeline', $block->edge_sync_generation);
         $cloudflare = new SyncBlockedIpToEdgeJob($block->target, '', $block->id, 'cloudflare', $block->edge_sync_generation);
         $cloudflare->handle($service);
+        $block->refresh();
+        // 双边缘同时开启时，仅 Cloudflare 成功不得提前置位 edge_synced_at
+        $this->assertNull($block->edge_synced_at);
+        $this->assertSame('synced', data_get($block->edge_sync_status, 'cloudflare.status'));
+        $this->assertSame('pending', data_get($block->edge_sync_status, 'safeline.status'));
+
         try {
             $safeLine->handle($service);
             $this->fail('边缘失败应交给队列重试');
         } catch (\RuntimeException $exception) {
             $this->assertStringContainsString('503', $exception->getMessage());
         }
+        $block->refresh();
+        $this->assertNull($block->edge_synced_at);
+        $this->assertSame('failed', data_get($block->edge_sync_status, 'safeline.status'));
+
         $safeLine->handle($service);
+        $block->refresh();
+        // 双边缘全部同步完成后才置位 edge_synced_at
+        $this->assertNotNull($block->edge_synced_at);
+        $this->assertSame('synced', data_get($block->edge_sync_status, 'safeline.status'));
+        $this->assertSame('synced', data_get($block->edge_sync_status, 'cloudflare.status'));
+
         $block->update(['expires_at' => now()->subSecond()]);
         $cloudflare->handle($service);
         $blocks->blockTarget($block->target);

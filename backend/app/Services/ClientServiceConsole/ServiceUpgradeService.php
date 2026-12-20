@@ -469,27 +469,34 @@ class ServiceUpgradeService
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
             }
             $provisionData = DB::transaction(function () use ($service, $order, $hostDetail, $invoiceId, $productId, $billingCycle): array {
+                // 统一锁序 Order -> Service，防止长耗时上游往返后使用过期内存对象覆盖订单状态。
+                $currentOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
                 $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
                 $provisionData = $this->serviceProvisionData($locked);
-                ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'upgrade_inflight', $order);
+                ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'upgrade_inflight', $currentOrder);
                 if ($hostDetail !== []) {
                     $this->detailService->syncServiceFromRemote($locked, $hostDetail);
                     $locked->refresh();
                     $provisionData = $this->serviceProvisionData($locked);
                 }
+                $localInvoiceId = (int) (Invoice::query()->where('order_id', (int) $currentOrder->id)->value('id') ?? 0);
                 unset($provisionData['upgrade_inflight'], $provisionData['upgrade_error']);
                 $provisionData['last_upgrade_kind'] = self::ORDER_KIND;
-                $provisionData['last_upgrade_order_id'] = (int) $order->id;
+                $provisionData['last_upgrade_order_id'] = (int) $currentOrder->id;
                 $provisionData['last_upgrade_invoice_id'] = $invoiceId;
+                if ($localInvoiceId > 0) {
+                    $provisionData['last_upgrade_local_invoice_id'] = $localInvoiceId;
+                }
                 $provisionData['last_upgrade_product_id'] = $productId;
                 $provisionData['last_upgrade_billing_cycle'] = $billingCycle;
                 $provisionData['last_upgraded_at'] = now()->format('Y-m-d H:i:s');
 
                 $locked->forceFill(['provision_data' => $provisionData])->save();
-                $order->forceFill(['status' => OrderStatus::COMPLETED])->save();
+                $currentOrder->forceFill(['status' => OrderStatus::COMPLETED])->save();
 
                 return $provisionData;
             });
+            $order->refresh();
             $service->refresh();
             $this->serviceBindingWriter()->syncServiceState($service, $service->product, $provisionData);
             $this->serviceBindingWriter()->recordProvisionAttempt(
@@ -644,7 +651,8 @@ class ServiceUpgradeService
             ->with('order')
             ->get();
 
-        $lastCompletedInvoiceId = (int) data_get($this->serviceProvisionData($service), 'last_upgrade_invoice_id', 0);
+        $provisionData = $this->serviceProvisionData($service);
+        $lastCompletedLocalInvoiceId = (int) data_get($provisionData, 'last_upgrade_local_invoice_id', 0);
 
         foreach ($paidInvoices as $paidInvoice) {
             $kind = (string) data_get($paidInvoice->config_pricing_snapshot ?? [], 'meta.kind', '');
@@ -661,7 +669,11 @@ class ServiceUpgradeService
                 throw new BusinessException('当前实例存在已支付待履约的升降级账单，请等待处理完成后再试', 42200);
             }
 
-            if ($lastCompletedInvoiceId > 0 && (int) $paidInvoice->id === $lastCompletedInvoiceId) {
+            // 仅按本地账单 ID 或账单自身履约清除标记放行，避免将本地 invoices.id 与上游 last_upgrade_invoice_id 跨命名空间比对。
+            $snapshot = is_array($paidInvoice->config_snapshot ?? null) ? $paidInvoice->config_snapshot : [];
+            if (($lastCompletedLocalInvoiceId > 0 && (int) $paidInvoice->id === $lastCompletedLocalInvoiceId)
+                || ($snapshot['fulfillment_pending'] ?? null) === false
+                || ! empty($snapshot['fulfillment_cleared_at'])) {
                 continue;
             }
 

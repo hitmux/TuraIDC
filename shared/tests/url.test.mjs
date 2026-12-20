@@ -38,6 +38,14 @@ assert.equal(
   sanitizeHttpUrl("\\\\evil.example/path", { allowRelative: true }),
   "",
 );
+assert.equal(
+  sanitizeHttpUrl("\x01 //evil.example/path", { allowRelative: true }),
+  "",
+);
+assert.equal(
+  sanitizeHttpUrl("\x01 /client/orders", { allowRelative: true }),
+  "/client/orders",
+);
 
 // sanitizeHttpUrl: 拒绝 userinfo 混淆链接、危险协议与控制字符绕过
 assert.equal(
@@ -67,6 +75,25 @@ assert.equal(
   resolveSafeInternalPath("%2Fadmin%2Forders%3Fid%3D9", "/admin"),
   "/admin/orders?id=9",
 );
+// 保留查询串里的编码分隔符、中文编码与裸百分号，不做二次解码
+assert.equal(
+  resolveSafeInternalPath(
+    "/client/tickets?subject=100%25&tag=a%26b&anchor=x%23y",
+    "/client/dashboard",
+  ),
+  "/client/tickets?subject=100%25&tag=a%26b&anchor=x%23y",
+);
+assert.equal(
+  resolveSafeInternalPath("/client/tickets?subject=100%", "/client/dashboard"),
+  "/client/tickets?subject=100%",
+);
+assert.equal(
+  resolveSafeInternalPath(
+    "/client/tickets?q=%E4%B8%AD%E6%96%87",
+    "/client/dashboard",
+  ),
+  "/client/tickets?q=%E4%B8%AD%E6%96%87",
+);
 
 // resolveSafeInternalPath: 拒绝协议相对、反斜杠、外站、控制字符与非法编码
 assert.equal(
@@ -83,6 +110,18 @@ assert.equal(
 );
 assert.equal(
   resolveSafeInternalPath("%2F%5Cevil.example", "/client/dashboard"),
+  "/client/dashboard",
+);
+assert.equal(
+  resolveSafeInternalPath("/%2Fevil.example", "/client/dashboard"),
+  "/client/dashboard",
+);
+assert.equal(
+  resolveSafeInternalPath("/%5Cevil.example", "/client/dashboard"),
+  "/client/dashboard",
+);
+assert.equal(
+  resolveSafeInternalPath("\x01 //evil.example", "/client/dashboard"),
   "/client/dashboard",
 );
 assert.equal(
@@ -153,6 +192,7 @@ try {
   dispatch("https://console.example.com@evil.example/phish");
   dispatch("http://api.example.com/api/v2/client/services/1/panel/download");
   dispatch("//evil.example/phish");
+  dispatch("\x01 //api.example.com/api/v2/client/services/1/panel/download");
   dispatch("javascript:alert(1)");
 
   assert.deepEqual(openedUrls, [
@@ -163,6 +203,53 @@ try {
     },
     {
       url: "https://console.example.com/services/1/vnc#ready",
+      target: "_blank",
+      features: "noopener,noreferrer",
+    },
+  ]);
+
+  // 内网 HTTP 环境下允许同源 http: 链接，同时仍拒绝跨源或控制字符夹带空格的协议相对链接
+  openedUrls.length = 0;
+  globalThis.window.location = {
+    href: "http://192.168.10.20/services/1",
+    origin: "http://192.168.10.20",
+    hostname: "192.168.10.20",
+  };
+  const lanContentUrl =
+    "http://192.168.10.20/api/v2/client/services/1/panel/content";
+  const lanFrame = {
+    contentWindow: frameWindow,
+    src: panelFrameUrl(lanContentUrl),
+  };
+  handlePanelBridgeMessage(
+    {
+      source: frameWindow,
+      origin: "null",
+      ports: [],
+      data: {
+        type: "tura:open-url",
+        url: "http://192.168.10.20/services/1/vnc",
+      },
+    },
+    lanFrame,
+    lanContentUrl,
+  );
+  handlePanelBridgeMessage(
+    {
+      source: frameWindow,
+      origin: "null",
+      ports: [],
+      data: {
+        type: "tura:open-url",
+        url: "\x01 //192.168.10.20/services/1/vnc",
+      },
+    },
+    lanFrame,
+    lanContentUrl,
+  );
+  assert.deepEqual(openedUrls, [
+    {
+      url: "http://192.168.10.20/services/1/vnc",
       target: "_blank",
       features: "noopener,noreferrer",
     },

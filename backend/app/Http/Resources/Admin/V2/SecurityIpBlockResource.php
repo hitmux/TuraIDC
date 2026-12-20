@@ -27,6 +27,7 @@ final class SecurityIpBlockResource extends JsonResource
             'hit_count' => (int) $this->hit_count,
             'last_hit_at' => $this->last_hit_at?->format('Y-m-d H:i:s'),
             'edge_synced_at' => $this->edge_synced_at?->format('Y-m-d H:i:s'),
+            'edge_sync_status' => is_array($this->edge_sync_status) ? $this->edge_sync_status : null,
             'created_by' => $this->created_by !== null ? (int) $this->created_by : null,
             'created_at' => $this->created_at?->format('Y-m-d H:i:s'),
         ];

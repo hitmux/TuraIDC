@@ -6,7 +6,10 @@ namespace Tests\Feature;
 
 require_once __DIR__.'/../Support/InstallsAutoRefundAddon.php';
 
+use App\Constants\InvoiceStatus;
 use App\Models\AdminUser;
+use App\Models\Payment;
+use App\Models\Refund;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\ClientServiceConsole\ServiceSuspensionService;
@@ -463,6 +466,120 @@ class AdminAutoRefundTest extends TestCase
         $this->assertSame(AutoRefundApplication::STATUS_PENDING_REVIEW, (string) $recovered->status);
         $this->assertTrue((bool) data_get($recovered->response_meta, 'settle_claim.upstream_terminated'));
         $this->assertSame('no_refund_started', data_get($recovered->response_meta, 'settle_recovery.state'));
+    }
+
+    public function test_settle_rejects_when_manual_partial_refund_occurred_after_application_snapshot(): void
+    {
+        $fixture = $this->makeRefundService($this->user, ['amount' => '100.00']);
+        $application = $this->makePendingApplication($fixture['service']->id, '80.00');
+        $application->forceFill([
+            'order_id' => (int) $fixture['order']->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+            'policy_snapshot' => [
+                'resolved' => [
+                    'amount' => '80.00',
+                    'base_amount' => '100.00',
+                    'completed_refund_amount' => '0.00',
+                ],
+            ],
+        ])->save();
+
+        // 模拟待审核期间财务在账单页手工先行部分退款 20 元
+        Refund::query()->create([
+            'refund_no' => Refund::generateRefundNo(),
+            'user_id' => (int) $this->user->id,
+            'order_id' => (int) $fixture['order']->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+            'amount' => '20.00',
+            'refund_method' => 'balance',
+            'status' => Refund::STATUS_COMPLETED,
+            'reason' => '财务先行部分退款',
+            'refunded_at' => now(),
+        ]);
+        $fixture['invoice']->forceFill(['status' => InvoiceStatus::PARTIALLY_REFUNDED])->save();
+
+        Sanctum::actingAs($this->makeAdmin([
+            AdminPermissions::INVOICE_LIST,
+            AdminPermissions::INVOICE_MANAGE,
+        ]));
+
+        // 管理员按原估额 80 元结算必须被拦截，避免叠加退满 100 元击穿折算规则
+        $this->postJson('/api/v2/admin/auto-refund/applications/'.$application->id.'/settle', [
+            'amount' => '80.00',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        $this->assertSame(AutoRefundApplication::STATUS_PENDING_REVIEW, (string) $application->fresh()->status);
+        $this->assertSame(1, (int) DB::table('refunds')->where('invoice_id', (int) $fixture['invoice']->id)->count());
+    }
+
+    public function test_recover_settlements_handles_partially_refunded_gateway_failure_and_blocks_on_other_inflight_trace(): void
+    {
+        $fixture = $this->makeRefundService($this->user, ['amount' => '100.00']);
+        $fixture['invoice']->forceFill(['status' => InvoiceStatus::PARTIALLY_REFUNDED])->save();
+        $application = $this->makePendingApplication($fixture['service']->id, '60.00');
+        $idempotencyKey = sprintf('auto_refund:settle:%d:%s', (int) $application->id, '60.00');
+
+        $fixture['payment']->forceFill([
+            'callback_raw' => [
+                'original_refund' => [
+                    'state' => 'failed',
+                    'requested_by' => ['trace_id' => $idempotencyKey],
+                    'resolution' => ['outcome' => 'failed'],
+                ],
+            ],
+        ])->save();
+
+        // 同一账单存在另一笔携带非空 trace_id 的在途原路退款时，必须保持 unconfirmed 不得误回退
+        $otherPayment = Payment::query()->create([
+            'payment_no' => Payment::generatePaymentNo(),
+            'user_id' => (int) $this->user->id,
+            'order_id' => (int) $fixture['order']->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+            'gateway_key' => 'alipay',
+            'amount' => '40.00',
+            'status' => 1,
+            'callback_raw' => [
+                'original_refund' => [
+                    'state' => 'processing',
+                    'requested_by' => ['trace_id' => 'manual-finance-refund-99'],
+                ],
+            ],
+        ]);
+
+        $application->forceFill([
+            'order_id' => (int) $fixture['order']->id,
+            'invoice_id' => (int) $fixture['invoice']->id,
+            'status' => AutoRefundApplication::STATUS_SETTLING,
+            'response_meta' => [
+                'settle_claim' => [
+                    'idempotency_key' => $idempotencyKey,
+                    'operator_id' => 0,
+                    'invoice_id' => (int) $fixture['invoice']->id,
+                    'refund_method' => 'original',
+                    'amount' => '60.00',
+                    'claimed_at' => now()->subMinutes(5)->toDateTimeString(),
+                ],
+            ],
+        ])->save();
+
+        $blockedRows = app(AutoRefundService::class)->recoverSettlements((int) $application->id, false);
+        $this->assertSame('unconfirmed', $blockedRows[0]['state']);
+
+        // 另一笔在途退款落终态后，PARTIALLY_REFUNDED 账单上的 gateway_failed 可安全收口回 PENDING_REVIEW
+        $otherPayment->forceFill([
+            'callback_raw' => [
+                'original_refund' => [
+                    'state' => 'completed',
+                    'requested_by' => ['trace_id' => 'manual-finance-refund-99'],
+                ],
+            ],
+        ])->save();
+
+        $rows = app(AutoRefundService::class)->recoverSettlements((int) $application->id, true);
+        $this->assertSame('gateway_failed', $rows[0]['state']);
+        $this->assertSame(AutoRefundApplication::STATUS_PENDING_REVIEW, (string) $application->fresh()->status);
     }
 
     /**

@@ -20,6 +20,7 @@ use Illuminate\Support\Carbon;
  * @property int $hit_count
  * @property Carbon|null $last_hit_at
  * @property string|null $edge_sync_generation
+ * @property array<string, array<string, mixed>>|null $edge_sync_status
  * @property Carbon|null $edge_synced_at
  * @property int|null $created_by
  */
@@ -53,6 +54,7 @@ class SecurityIpBlock extends Model
         'last_hit_at',
         'edge_synced_at',
         'edge_sync_generation',
+        'edge_sync_status',
         'created_by',
     ];
 
@@ -65,6 +67,7 @@ class SecurityIpBlock extends Model
             'expires_at' => 'datetime',
             'last_hit_at' => 'datetime',
             'edge_synced_at' => 'datetime',
+            'edge_sync_status' => 'array',
         ];
     }
 

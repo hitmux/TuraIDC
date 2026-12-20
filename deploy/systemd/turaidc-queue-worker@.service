@@ -9,11 +9,11 @@ Type=simple
 User=www-data
 Group=www-data
 WorkingDirectory=/opt/turaidc/backend
-ExecStart=/usr/bin/php artisan queue:work --queue=%i --sleep=3 --tries=3 --max-time=3600
+ExecStart=/usr/bin/php artisan queue:work --queue=%i --sleep=3 --tries=3 --timeout=1200 --max-time=3600
 Restart=always
 RestartSec=5
 KillSignal=SIGTERM
-TimeoutStopSec=60
+TimeoutStopSec=1860
 LimitNOFILE=8192
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\InvoiceStatus;
+use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
 use App\Constants\UserCouponStatus;
+use App\Exceptions\BusinessException;
 use App\Models\Coupon;
 use App\Models\Invoice;
 use App\Models\Order;
@@ -159,7 +161,8 @@ class ServiceRenewCouponRegressionTest extends TestCase
                 $this->callback(fn (Product $candidate): bool => (int) $candidate->id === (int) $product->id),
                 'monthly',
                 20.0,
-                'renew'
+                'renew',
+                (int) $invoice->id
             )
             ->willReturn($couponPayload);
         $couponService->expects($this->once())
@@ -239,5 +242,163 @@ class ServiceRenewCouponRegressionTest extends TestCase
             'discount' => '5.00',
             'amount' => '15.00',
         ]);
+    }
+
+    public function test_per_user_limit_renew_coupon_reuses_and_switches_cycles_without_self_lock(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::query()->create([
+            'email' => 'renew-limit-'.$suffix.'@example.com',
+            'password' => 'secret123',
+            'phone' => '138'.str_pad((string) random_int(0, 99999999), 8, '0', STR_PAD_LEFT),
+            'status' => 1,
+        ]);
+
+        $product = Product::query()->create([
+            'name' => 'Renew Limit Product '.$suffix,
+            'product_type' => 'server',
+            'pricing' => ['monthly' => '20.00', 'annually' => '240.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+
+        $service = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'name' => 'Limit Renewable Service',
+            'domain' => 'limit-'.$suffix.'.example.com',
+            'billing_cycle' => 'monthly',
+            'amount' => '20.00',
+            'status' => ServiceStatus::ACTIVE,
+            'provision_data' => [],
+            'expires_at' => now()->addMonth(),
+            'auto_renew' => 0,
+        ]);
+
+        $coupon = Coupon::query()->create([
+            'name' => 'Per User Limit 1 Renew Coupon',
+            'code' => 'LIM1'.strtoupper($suffix),
+            'distribution_type' => 'public',
+            'discount_scope' => 'renew',
+            'discount_type' => 'fixed',
+            'discount_value' => '5.00',
+            'min_amount' => '0.00',
+            'per_user_limit' => 1,
+            'used_count' => 0,
+            'status' => 1,
+            'starts_at' => now()->subHour(),
+            'expires_at' => now()->addDay(),
+        ]);
+
+        $userCoupon = UserCoupon::query()->create([
+            'coupon_id' => (int) $coupon->id,
+            'user_id' => (int) $user->id,
+            'receive_type' => 'claim',
+            'status' => UserCouponStatus::OWNED,
+            'claimed_at' => now()->subHour(),
+        ]);
+
+        $renewService = app(ServiceRenewService::class);
+
+        // 1. 首次创建月付续费单（带 per_user_limit=1 优惠券）
+        $firstInvoice = $renewService->createRenewInvoiceForUser($user, (int) $service->id, 'monthly', (int) $userCoupon->id);
+        $this->assertSame('15.00', number_format((float) $firstInvoice->amount, 2, '.', ''));
+
+        // 2. 同周期同券再次请求必须幂等复用，不得触发「已达到使用上限」自锁
+        $reusedInvoice = $renewService->createRenewInvoiceForUser($user, (int) $service->id, 'monthly', (int) $userCoupon->id);
+        $this->assertSame((int) $firstInvoice->id, (int) $reusedInvoice->id);
+
+        // 3. 改选年付并继续使用同一张优惠券：自动取消旧月付单并释放预占券，成功创建年付单
+        $annuallyInvoice = $renewService->createRenewInvoiceForUser($user, (int) $service->id, 'annually', (int) $userCoupon->id);
+        $this->assertNotSame((int) $firstInvoice->id, (int) $annuallyInvoice->id);
+        $this->assertSame('annually', (string) $annuallyInvoice->billing_cycle);
+        $this->assertSame('5.00', number_format((float) $annuallyInvoice->discount, 2, '.', ''));
+        $this->assertSame('235.00', number_format((float) $annuallyInvoice->amount, 2, '.', ''));
+        $this->assertSame(InvoiceStatus::CANCELLED, (int) $firstInvoice->fresh()->status);
+
+        // 4. createRenewOrderForUser 复用分支与 createRenewInvoiceForUser 口径一致：停用券后拒绝继续复用
+        $coupon->forceFill(['status' => 0])->save();
+        try {
+            $renewService->createRenewOrderForUser($user, (int) $service->id, 'annually', (int) $userCoupon->id);
+            $this->fail('预期已停用优惠券在 createRenewOrderForUser 复用路径被拦截');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('已停用', $exception->getMessage());
+        }
+    }
+
+    public function test_recharge_and_non_order_invoices_do_not_consume_first_order_coupon_eligibility(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::query()->create([
+            'email' => 'first-order-'.$suffix.'@example.com',
+            'password' => 'secret123',
+            'phone' => '139'.str_pad((string) random_int(0, 99999999), 8, '0', STR_PAD_LEFT),
+            'status' => 1,
+        ]);
+
+        $product = Product::query()->create([
+            'name' => 'First Order Product '.$suffix,
+            'product_type' => 'server',
+            'pricing' => ['monthly' => '50.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+
+        // 新用户先创建充值、推荐奖励、退款等非业务消费账单，不应剥夺首单券资格
+        foreach ([InvoiceType::RECHARGE, InvoiceType::REFERRAL_CREDIT, InvoiceType::REFUND, InvoiceType::DEDUCTION] as $idx => $type) {
+            Invoice::query()->create([
+                'invoice_no' => 'NONORD'.$idx.strtoupper($suffix),
+                'user_id' => (int) $user->id,
+                'type' => $type,
+                'amount' => '100.00',
+                'paid_amount' => '100.00',
+                'status' => InvoiceStatus::PAID,
+                'due_date' => now()->addDay(),
+                'paid_at' => now(),
+            ]);
+        }
+
+        $coupon = Coupon::query()->create([
+            'name' => 'First Order Only Coupon',
+            'code' => 'FIRST'.strtoupper($suffix),
+            'distribution_type' => 'public',
+            'discount_scope' => 'first_month',
+            'discount_type' => 'fixed',
+            'discount_value' => '10.00',
+            'min_amount' => '0.00',
+            'first_order_only' => true,
+            'used_count' => 0,
+            'status' => 1,
+            'starts_at' => now()->subHour(),
+            'expires_at' => now()->addDay(),
+        ]);
+
+        $userCoupon = UserCoupon::query()->create([
+            'coupon_id' => (int) $coupon->id,
+            'user_id' => (int) $user->id,
+            'receive_type' => 'claim',
+            'status' => UserCouponStatus::OWNED,
+            'claimed_at' => now()->subHour(),
+        ]);
+
+        $payload = app(CouponService::class)->previewOwnedCoupon(
+            (int) $userCoupon->id,
+            (int) $user->id,
+            $product,
+            'monthly',
+            50.0,
+            'new'
+        );
+
+        $this->assertIsArray($payload);
+        $this->assertSame('10.00', (string) ($payload['discount_amount'] ?? ''));
     }
 }

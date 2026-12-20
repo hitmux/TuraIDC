@@ -52,15 +52,17 @@ export function handlePanelBridgeMessage(
   }
 
   if (data.type === "tura:open-url" && typeof data.url === "string") {
-    const raw = stripControlChars(data.url.trim());
+    // 先剔除控制字符再 trim，防止前置控制字符夹带空格绕过前缀判定
+    const raw = stripControlChars(data.url).trim();
     if (raw && !/^[/\\]{2}/.test(raw)) {
       try {
         const panelUrl = new URL(trustedFrameHref);
         const parsed = new URL(raw, panelUrl);
         const protocolAllowed =
           parsed.protocol === "https:" ||
-          (isLocalDevHost(window.location.hostname) &&
-            parsed.protocol === "http:");
+          (parsed.protocol === "http:" &&
+            (parsed.origin === window.location.origin ||
+              isLocalDevHost(window.location.hostname)));
         const allowedOrigins = [
           window.location.origin,
           panelUrl.origin,

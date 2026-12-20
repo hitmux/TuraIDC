@@ -288,6 +288,7 @@ final class AutoRefundPolicy
             'policy_snapshot' => $this->snapshot($service, $rule, $requirement, $windowHours, $delegates, [
                 'amount' => number_format($amount, 2, '.', ''),
                 'base_amount' => number_format(max(0, $baseAmount - $completedRefundAmount), 2, '.', ''),
+                'completed_refund_amount' => number_format($completedRefundAmount, 2, '.', ''),
                 'used_seconds' => $usedSeconds,
                 'total_seconds' => $totalSeconds,
                 'forced_full' => $forcedFull,

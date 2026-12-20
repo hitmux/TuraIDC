@@ -241,11 +241,31 @@ class CaptchaCapPluginTest extends TestCase
 
     public function test_script_returns_cached_content_without_upstream_call(): void
     {
+        $script = 'cached<script>';
+        $expectedSha384 = base64_encode(hash('sha384', $script, true));
         Cache::put(
             CacheKey::capScript(),
-            'cached<script>',
+            $script,
             now()->addMinutes(10)
         );
+
+        $result = (new CapCaptchaService($expectedSha384))->execute([
+            'action' => 'captcha.script',
+            'payload' => [],
+            'config' => self::CONFIG,
+        ]);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame($script, $result['data']['content']);
+        Http::assertNothingSent();
+    }
+
+    public function test_script_rejects_tampered_upstream_and_does_not_cache(): void
+    {
+        Cache::forget(CacheKey::capScript());
+        Http::fake([
+            'https://cdn.jsdelivr.net/*' => Http::response('console.log("tampered");', 200),
+        ]);
 
         $result = $this->service()->execute([
             'action' => 'captcha.script',
@@ -253,9 +273,29 @@ class CaptchaCapPluginTest extends TestCase
             'config' => self::CONFIG,
         ]);
 
+        $this->assertFalse($result['success']);
+        $this->assertNull(Cache::get(CacheKey::capScript()));
+    }
+
+    public function test_script_purges_tampered_cache_and_verifies_fresh_hash(): void
+    {
+        $validScript = 'window.CapWidget = function () {};';
+        $expectedSha384 = base64_encode(hash('sha384', $validScript, true));
+        Cache::put(CacheKey::capScript(), 'poisoned-script', now()->addMinutes(10));
+        Http::fake([
+            'https://cdn.jsdelivr.net/*' => Http::response($validScript, 200),
+        ]);
+
+        $result = (new CapCaptchaService($expectedSha384))->execute([
+            'action' => 'captcha.script',
+            'payload' => [],
+            'config' => self::CONFIG,
+        ]);
+
         $this->assertTrue($result['success']);
-        $this->assertSame('cached<script>', $result['data']['content']);
-        Http::assertNothingSent();
+        $this->assertSame($validScript, $result['data']['content']);
+        $this->assertSame($validScript, Cache::get(CacheKey::capScript()));
+        Http::assertSentCount(1);
     }
 
     public function test_script_rejects_untrusted_redirect_host(): void

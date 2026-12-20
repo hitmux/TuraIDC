@@ -543,32 +543,39 @@ class ServiceTrafficPackageService
             }
 
             $provisionData = DB::transaction(function () use ($service, $order, $hostDetail, $invoiceId): array {
+                // 统一锁序 Order -> Service，防止长耗时上游往返后使用过期内存对象覆盖订单状态。
+                $currentOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
                 $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
                 $provisionData = $this->serviceProvisionData($locked);
-                ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'traffic_inflight', $order);
+                ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'traffic_inflight', $currentOrder);
                 if ($hostDetail !== []) {
                     $this->detailService->syncServiceFromRemote($locked, $hostDetail);
                     $locked->refresh();
                     $provisionData = $this->serviceProvisionData($locked);
                 }
+                $localInvoiceId = (int) (Invoice::query()->where('order_id', (int) $currentOrder->id)->value('id') ?? 0);
                 unset($provisionData['traffic_inflight'], $provisionData['upgrade_error']);
                 $provisionData['last_upgrade_kind'] = self::TRAFFIC_ORDER_KIND;
-                $provisionData['last_upgrade_order_id'] = (int) $order->id;
-                $provisionData['last_upgrade_order_no'] = (string) $order->order_no;
+                $provisionData['last_upgrade_order_id'] = (int) $currentOrder->id;
+                $provisionData['last_upgrade_order_no'] = (string) $currentOrder->order_no;
                 $provisionData['last_upgrade_invoice_id'] = $invoiceId;
-                $provisionData['last_upgrade_target_label'] = (string) data_get($order->config_pricing_snapshot ?? [], 'meta.target_label', '');
+                if ($localInvoiceId > 0) {
+                    $provisionData['last_upgrade_local_invoice_id'] = $localInvoiceId;
+                }
+                $provisionData['last_upgrade_target_label'] = (string) data_get($currentOrder->config_pricing_snapshot ?? [], 'meta.target_label', '');
                 $provisionData['last_upgraded_at'] = now()->format('Y-m-d H:i:s');
 
                 $locked->forceFill([
                     'provision_data' => $provisionData,
                 ])->save();
 
-                $order->forceFill([
+                $currentOrder->forceFill([
                     'status' => OrderStatus::COMPLETED,
                 ])->save();
 
                 return $provisionData;
             });
+            $order->refresh();
             $service->refresh();
             $this->serviceBindingWriter()->syncServiceState($service, $service->product, $provisionData);
             $this->serviceBindingWriter()->recordProvisionAttempt(
@@ -620,12 +627,13 @@ class ServiceTrafficPackageService
                     'provision_data' => $provisionData,
                 ])->save();
 
-                $order->forceFill([
+                $currentOrder->forceFill([
                     'status' => OrderStatus::PROCESSING,
                 ])->save();
 
                 return $provisionData;
             });
+            $order->refresh();
             $service->refresh();
             $checkpointInvoiceId = max($invoiceId, (int) data_get($provisionData, 'traffic_inflight.upstream_invoice_id', 0));
             $this->serviceBindingWriter()->syncServiceState($service, $service->product, $provisionData);
