@@ -36,6 +36,10 @@ class RegisterRequest extends ClientFormRequest
                 }
             }],
             'referral_code' => 'nullable|string|max:24',
+            'social_register_intent' => ['sometimes', 'required', 'string', 'size:48', 'alpha_num:ascii'],
+            'social_channel' => 'prohibited',
+            'social_code' => 'prohibited',
+            'social_state' => 'prohibited',
         ];
     }
 }

@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
+use App\Services\System\OperationLogService;
 use App\Services\System\RedisStatusService;
 use App\Support\AdminPermissions;
 use Illuminate\Redis\Connections\PhpRedisConnection;
@@ -165,6 +167,56 @@ class V2AdminRedisStatusApiTest extends TestCase
             'expires' => 3,
             'avg_ttl' => 0,
         ]], $status['keyspace']);
+    }
+
+    public function test_flush_cache_checks_actual_database_for_every_protected_connection(): void
+    {
+        if (! extension_loaded('redis')) {
+            $this->markTestSkipped('需要 phpredis 扩展');
+        }
+
+        config(['cache.default' => 'array', 'database.redis.cache.database' => 5]);
+        $cache = \Mockery::mock(PhpRedisConnection::class);
+        $default = \Mockery::mock(PhpRedisConnection::class);
+        $volatile = \Mockery::mock(PhpRedisConnection::class);
+        foreach (['cache' => $cache, 'default' => $default, 'volatile' => $volatile] as $name => $connection) {
+            Redis::shouldReceive('connection')->with($name)->andReturn($connection);
+            $connection->shouldReceive('client')->andReturn(null);
+            $connection->shouldReceive('command')->with('info', ['server'])->andReturn(['run_id' => 'test-instance']);
+        }
+        $cache->shouldReceive('command')->with('client', ['INFO'])->twice()->andReturn('id=1 db=1 age=42');
+        $default->shouldReceive('command')->with('client', ['INFO'])->twice()->andReturn('id=2 db=0 age=42');
+        $volatile->shouldReceive('command')->with('client', ['INFO'])->twice()->andReturn('id=3 db=1 age=42', 'id=3 db=2 age=42');
+        $cache->shouldReceive('command')->with('flushdb')->once()->andReturn(true);
+
+        $service = app(RedisStatusService::class);
+        try {
+            $service->flushCache();
+            $this->fail('配置不同但实际连接共用数据库时必须拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame(40900, $exception->getErrorCode());
+        }
+
+        $this->mock(OperationLogService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('write')->once();
+        });
+        $result = app(RedisStatusService::class)->flushCache(1, '127.0.0.1');
+        $this->assertSame('completed', $result['status']);
+        $this->assertSame(1, $result['detail']['database']);
+    }
+
+    public function test_flush_cache_does_not_fall_back_if_cache_connection_is_unavailable(): void
+    {
+        if (! extension_loaded('redis')) {
+            $this->markTestSkipped('需要 phpredis 扩展');
+        }
+
+        config(['cache.default' => 'array']);
+        Redis::shouldReceive('connection')->with('cache')->once()->andThrow(new \RuntimeException('cache down'));
+        Redis::shouldReceive('connection')->with('default')->never();
+        $this->expectExceptionMessage('未找到可用的 Redis cache 连接');
+
+        app(RedisStatusService::class)->flushCache();
     }
 
     /**

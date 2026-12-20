@@ -26,6 +26,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -108,6 +109,16 @@ def parse_args() -> argparse.Namespace:
         description="初始化当前项目数据库。",
     )
     parser.add_argument(
+        "--env",
+        default=str(ENV_FILE),
+        help=f"后端 .env 文件路径，默认：{ENV_FILE}",
+    )
+    parser.add_argument(
+        "--target-db",
+        default="",
+        help="目标数据库名（默认读取 .env 中的 DB_DATABASE）。",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="只打印将要执行的步骤，不真正写入数据库。",
@@ -116,6 +127,11 @@ def parse_args() -> argparse.Namespace:
         "--reset",
         action="store_true",
         help="先删除并重建目标数据库，再执行初始化。会清空目标库所有数据。",
+    )
+    parser.add_argument(
+        "--confirm-production-reset",
+        default="",
+        help="当 APP_ENV=production 且指定 --reset 时，必须传入真实目标库名进行二次确认。",
     )
     return parser.parse_args()
 
@@ -128,13 +144,18 @@ def fail(message: str) -> None:
     raise InstallDbError(message)
 
 
-def read_env_value(key: str) -> str:
-    if not ENV_FILE.is_file():
-        fail(f"未找到 {ENV_FILE}，请先准备后端 .env 文件")
+def read_env_value(key: str, env_file: Path | None = None) -> str:
+    target_env = env_file or ENV_FILE
+    if not target_env.is_file():
+        fail(f"未找到 {target_env}，请先准备后端 .env 文件")
 
     value = ""
-    for raw_line in ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw_line in target_env.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw_line.lstrip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
         if not line.startswith(f"{key}=") and not line.startswith(f"{key} "):
             continue
         if "=" not in line:
@@ -148,8 +169,24 @@ def read_env_value(key: str) -> str:
     return value
 
 
-def mask_secret(value: str) -> str:
-    return "******" if value else "(空)"
+def guard_reset_allowed(
+    app_env: str,
+    db_database: str,
+    *,
+    reset: bool,
+    confirm_production_reset: str,
+) -> None:
+    if not reset:
+        return
+
+    shell_env = os.environ.get("APP_ENV", "").strip().lower()
+    target_env = app_env.strip().lower()
+    if target_env == "production" or shell_env == "production":
+        if not db_database or confirm_production_reset.strip() != db_database:
+            fail(
+                "生产环境（APP_ENV=production）禁止直接执行 --reset 删库；"
+                "如确需重置，请显式传入 --confirm-production-reset=<目标数据库名>"
+            )
 
 
 def resolve_admin_password(app_env: str) -> str:
@@ -483,12 +520,18 @@ def query_mysql_value(
     return (completed.stdout or "").strip()
 
 
-def run_artisan_php(php_code: str, *, dry_run: bool, admin_password: str) -> None:
+def run_artisan_php(
+    php_code: str,
+    *,
+    dry_run: bool,
+    admin_password: str,
+    base_env: dict[str, str] | None = None,
+) -> None:
     if dry_run:
         log("dry-run: php artisan tinker --execute '<初始化默认管理员代码>'")
         return
 
-    env = os.environ.copy()
+    env = (base_env or os.environ).copy()
     env[ADMIN_PASSWORD_ENV_KEY] = admin_password
 
     run_command(
@@ -498,7 +541,7 @@ def run_artisan_php(php_code: str, *, dry_run: bool, admin_password: str) -> Non
     )
 
 
-def run_default_data_bootstrap(*, dry_run: bool) -> None:
+def run_default_data_bootstrap(*, dry_run: bool, base_env: dict[str, str] | None = None) -> None:
     if dry_run:
         log("dry-run: php artisan tinker --execute '<初始化默认配置和通知模板代码>'")
         return
@@ -506,47 +549,90 @@ def run_default_data_bootstrap(*, dry_run: bool) -> None:
     run_command(
         ["php", "artisan", "tinker", f"--execute={DEFAULT_DATA_BOOTSTRAP_CODE}"],
         cwd=BACKEND_DIR,
+        env=base_env,
     )
 
 
 def main() -> int:
+    global ENV_FILE
     args = parse_args()
 
     try:
-        ensure_file(ENV_FILE, f"未找到 {ENV_FILE}，请先准备后端 .env 文件")
+        default_env_path = (BACKEND_DIR / ".env").resolve()
+        env_path = Path(args.env).expanduser().resolve()
+        ENV_FILE = env_path
+
+        ensure_file(env_path, f"未找到 {env_path}，请先准备后端 .env 文件")
         ensure_file(ARTISAN_FILE, f"未找到 {ARTISAN_FILE}")
         ensure_file(
             SCHEMA_EXPORT_SCRIPT,
             f"未找到 {SCHEMA_EXPORT_SCRIPT}，无法确认 schema baseline 更新入口",
         )
-        ensure_file(
-            BACKEND_DIR / "vendor" / "autoload.php",
-            "未检测到 Composer 依赖，请先在 backend 目录执行 composer install",
-        )
-        ensure_command("php", "未检测到 php 命令")
 
-        db_connection = read_env_value("DB_CONNECTION")
-        db_host = read_env_value("DB_HOST") or "127.0.0.1"
-        db_port = read_env_value("DB_PORT") or "3306"
-        db_database = read_env_value("DB_DATABASE")
-        db_username = read_env_value("DB_USERNAME")
-        db_password = read_env_value("DB_PASSWORD")
-        db_socket = read_env_value("DB_SOCKET")
-        app_key_value = read_env_value("APP_KEY")
-        app_env = read_env_value("APP_ENV") or os.environ.get("APP_ENV", "local")
-        admin_password = resolve_admin_password(app_env)
+        db_connection = read_env_value("DB_CONNECTION", env_path)
+        db_host = read_env_value("DB_HOST", env_path) or "127.0.0.1"
+        db_port = read_env_value("DB_PORT", env_path) or "3306"
+        db_database = args.target_db.strip() or read_env_value("DB_DATABASE", env_path)
+        db_username = read_env_value("DB_USERNAME", env_path)
+        db_password = read_env_value("DB_PASSWORD", env_path)
+        db_socket = read_env_value("DB_SOCKET", env_path)
+        app_key_value = read_env_value("APP_KEY", env_path)
+        app_env = read_env_value("APP_ENV", env_path) or os.environ.get("APP_ENV", "local")
+        effective_app_env = (
+            "production"
+            if app_env.strip().lower() == "production"
+            or os.environ.get("APP_ENV", "").strip().lower() == "production"
+            else app_env
+        )
 
         if not db_connection:
             fail(".env 中缺少 DB_CONNECTION")
         if db_connection != "mysql":
             fail(f"当前脚本仅支持 mysql，实际为：{db_connection}")
         if not db_database:
-            fail(".env 中缺少 DB_DATABASE")
+            fail(".env 中缺少 DB_DATABASE，且未传入 --target-db")
+        if re.fullmatch(r"[A-Za-z0-9_]{1,64}", db_database) is None:
+            fail("目标数据库名须为 1-64 位字母、数字或下划线")
         if not db_username:
             fail(".env 中缺少 DB_USERNAME")
+
+        guard_reset_allowed(
+            effective_app_env,
+            db_database,
+            reset=args.reset,
+            confirm_production_reset=args.confirm_production_reset,
+        )
+        if not args.dry_run:
+            ensure_file(
+                BACKEND_DIR / "vendor" / "autoload.php",
+                "未检测到 Composer 依赖，请先在 backend 目录执行 composer install",
+            )
+            ensure_command("php", "未检测到 php 命令")
+        if not app_key_value and env_path != default_env_path:
+            fail(f"自定义环境文件 {env_path} 中缺少 APP_KEY，请先生成并写入该文件后再执行")
+
+        admin_password = resolve_admin_password(effective_app_env)
         mysql_client_available = shutil.which("mysql") is not None
         if not args.dry_run and not mysql_client_available:
             log("未检测到 mysql 客户端，将使用 PHP PDO 执行数据库创建、表数量检查和 schema baseline 导入")
+
+        artisan_env = os.environ.copy()
+        artisan_env.update(
+            {
+                "APP_ENV": effective_app_env,
+                # Laravel 优先使用 DB_URL，显式屏蔽它以保证迁移与数据库创建使用同一目标。
+                "DB_URL": "",
+                "DB_CONNECTION": db_connection,
+                "DB_HOST": db_host,
+                "DB_PORT": db_port,
+                "DB_DATABASE": db_database,
+                "DB_USERNAME": db_username,
+                "DB_PASSWORD": db_password,
+                "DB_SOCKET": db_socket,
+            }
+        )
+        if app_key_value:
+            artisan_env["APP_KEY"] = app_key_value
 
         mysql_base_args = mysql_args(db_username, db_host, db_port, db_socket)
         escaped_database_name = db_database.replace("`", "``")
@@ -557,8 +643,8 @@ def main() -> int:
 
         log("开始初始化后端数据库")
         log(f"后端目录：{BACKEND_DIR}")
+        log(f"环境配置：{env_path}")
         log(f"数据库连接：{db_username}@{db_host}:{db_port}/{db_database}")
-        log(f"数据库密码：{mask_secret(db_password)}")
         if db_socket:
             log("检测到 DB_SOCKET，将优先使用 Unix Socket 连接")
 
@@ -621,12 +707,19 @@ def main() -> int:
             ) or "0"
 
         if not app_key_value:
+            if int(existing_table_count) > 0:
+                fail("目标数据库已有表，请配置原 APP_KEY 后再安装")
             log("未检测到 APP_KEY，开始生成 Laravel 应用密钥")
             run_command(
                 ["php", "artisan", "key:generate", "--ansi"],
                 cwd=BACKEND_DIR,
+                env=artisan_env,
                 dry_run=args.dry_run,
             )
+            if not args.dry_run:
+                generated_key = read_env_value("APP_KEY", env_path)
+                if generated_key:
+                    artisan_env["APP_KEY"] = generated_key
         else:
             log("已检测到 APP_KEY，跳过密钥生成")
 
@@ -634,6 +727,7 @@ def main() -> int:
         run_command(
             ["php", "artisan", "optimize:clear"],
             cwd=BACKEND_DIR,
+            env=artisan_env,
             dry_run=args.dry_run,
         )
 
@@ -682,14 +776,20 @@ def main() -> int:
         run_command(
             migrate_args,
             cwd=BACKEND_DIR,
+            env=artisan_env,
             dry_run=args.dry_run,
         )
 
         log("初始化默认配置和通知模板")
-        run_default_data_bootstrap(dry_run=args.dry_run)
+        run_default_data_bootstrap(dry_run=args.dry_run, base_env=artisan_env)
 
         log("初始化默认管理员 cerbo")
-        run_artisan_php(ADMIN_BOOTSTRAP_CODE, dry_run=args.dry_run, admin_password=admin_password)
+        run_artisan_php(
+            ADMIN_BOOTSTRAP_CODE,
+            dry_run=args.dry_run,
+            admin_password=admin_password,
+            base_env=artisan_env,
+        )
 
         log("数据库初始化完成")
         return 0

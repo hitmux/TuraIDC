@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Addons\DemoStyle\Logic;
 
+use App\Exceptions\BusinessException;
+
 class DemoStyle
 {
     /**
@@ -12,6 +14,8 @@ class DemoStyle
      */
     public function execute(array $request): array
     {
+        $this->assertNotProduction();
+
         $action = trim((string) ($request['action'] ?? ''));
         $config = is_array($request['config'] ?? null) ? $request['config'] : [];
 
@@ -40,6 +44,8 @@ class DemoStyle
      */
     public function healthCheck(): array
     {
+        $this->assertNotProduction();
+
         return [
             'healthy' => true,
             'message' => 'Demo Style 功能扩展加载正常',
@@ -173,5 +179,12 @@ class DemoStyle
         $accentColor = trim((string) ($config['accent_color'] ?? ''));
 
         return $accentColor !== '' ? $accentColor : '#2563eb';
+    }
+
+    private function assertNotProduction(): void
+    {
+        if (app()->environment('production')) {
+            throw new BusinessException('示例扩展插件禁止在生产环境运行', 42200);
+        }
     }
 }

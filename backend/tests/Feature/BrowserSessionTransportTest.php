@@ -69,8 +69,12 @@ class BrowserSessionTransportTest extends TestCase
             $this->send('GET', $role, '/auth/browser-session', $cookies)->assertJsonPath('data.csrf_token', $response->json('data.csrf_token'));
             $this->send('POST', $role, '/session-test', $cookies)->assertStatus(419);
             $this->send('POST', $role, '/session-test', $cookies, ['HTTP_X_CSRF_TOKEN' => 'wrong'])->assertStatus(419);
-            $this->send('POST', $role, '/session-test', $cookies, ['HTTP_X_CSRF_TOKEN' => $response->json('data.csrf_token')])
-                ->assertOk()->assertJsonPath('id', $user->id);
+            $write = $this->send('POST', $role, '/session-test', $cookies, ['HTTP_X_CSRF_TOKEN' => $response->json('data.csrf_token')]);
+            if ($role === 'client') {
+                $write->assertForbidden();
+            } else {
+                $write->assertOk()->assertJsonPath('id', $user->id);
+            }
             // 同一个旧凭据再次迁移不得再签发第二份 PAT。
             $this->send('POST', $role, '/auth/browser-session', [], ['HTTP_AUTHORIZATION' => 'Bearer '.$old->plainTextToken])->assertStatus(401);
             $this->assertSame(2, $user->tokens()->count());

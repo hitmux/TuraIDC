@@ -11,23 +11,20 @@
  * 真实增长而非重复打包。
  *
  * 用法：
- *   node scripts/check-bundle-budget.mjs            # 校验
- *   node scripts/check-bundle-budget.mjs --report   # 打印当前体积（更新基线用）
+ *   node shared/scripts/check-bundle-budget.mjs            # 校验
+ *   node shared/scripts/check-bundle-budget.mjs --report   # 打印当前体积（更新基线用）
  */
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
- * 每端预算（KB，gzip 前总字节）。余量约 6~8%：超过基本等于「又塞了个大依赖」。
- *
- * 2026-12-05 收紧：完成首屏瘦身后重设基线——admin 848→515KB gzip 首屏、
- * console 679→445KB；这里的 total/js 是 dist 全量（含懒加载 chunk），
- * 阈值按收紧后的实测上调 6~8%。
+ * 每端预算（KB，gzip/brotli 压缩副本文档之前的真实产物总字节）。余量约 8%：
+ * 超过基本等于「又塞了个大依赖」。
  */
 const BUDGETS = {
-  'frontend-user-v3-www': { total: 3100, js: 1330 },
-  'frontend-user-v4-console': { total: 6050, js: 3330 },
-  'frontend-admin-v3': { total: 8260, js: 4850 },
+  'frontend-user-v3-www': { total: 2040, js: 1320 },
+  'frontend-user-v4-console': { total: 4070, js: 3270 },
+  'frontend-admin-v3': { total: 5860, js: 5090 },
 }
 
 // 本脚本位于 shared/scripts/，仓库根在上两级（Windows 下 pathname 形如 /E:/TuraIDC/，去掉前导斜杠）
@@ -38,7 +35,13 @@ function sumDir(dir, filter) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, entry.name)
     if (entry.isDirectory()) total += sumDir(p, filter)
-    else if (!filter || filter(entry.name)) total += statSync(p).size
+    else if (
+      !entry.name.endsWith('.gz') &&
+      !entry.name.endsWith('.br') &&
+      (!filter || filter(entry.name))
+    ) {
+      total += statSync(p).size
+    }
   }
   return total
 }
@@ -77,7 +80,7 @@ for (const [app, budget] of Object.entries(BUDGETS)) {
 if (failed && !report) {
   console.error(
     '\n体积预算失败：确认增长是真实功能所需，而不是重复打包/未摇除的依赖；\n' +
-      '确属需要时更新 scripts/check-bundle-budget.mjs 的 BUDGETS（并在 PR 说明原因）。',
+      '确属需要时更新 shared/scripts/check-bundle-budget.mjs 的 BUDGETS（并在 PR 说明原因）。',
   )
   process.exit(1)
 }

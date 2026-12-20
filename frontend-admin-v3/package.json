@@ -1,6 +1,7 @@
 {
   "name": "turaidc-admin-v3",
   "version": "0.5.0",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite --mode development",
@@ -11,7 +12,7 @@
     "build:type": "vue-tsc --noEmit",
     "preview": "vite preview",
     "lint": "eslint --ext .vue,.js,.jsx,.ts,.tsx ./ --max-warnings 0",
-    "lint:fix": "eslint --ext .vue,.js,jsx,.ts,.tsx ./ --max-warnings 0 --fix",
+    "lint:fix": "eslint --ext .vue,.js,.jsx,.ts,.tsx ./ --max-warnings 0 --fix",
     "stylelint": "stylelint src/**/*.{html,vue,css,sass,less}",
     "stylelint:fix": "stylelint --fix src/**/*.{html,vue,css,sass,less}",
     "test": "pnpm run test:e2e",
@@ -67,7 +68,7 @@
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.67.0",
     "unplugin-vue-components": "^32.1.0",
-    "vite": "^8.3.6",
+    "vite": "^8.3.7",
     "vite-svg-loader": "^5.1.1",
     "vue-tsc": "^3.3.10"
   },

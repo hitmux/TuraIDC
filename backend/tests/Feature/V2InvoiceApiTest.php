@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
+use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
@@ -67,7 +68,7 @@ class V2InvoiceApiTest extends TestCase
         $this->assertLessThan(100 * 1024, strlen((string) $response->getContent()));
     }
 
-    public function test_admin_invoice_list_exposes_balance_paid_invoice_as_refundable(): void
+    public function test_admin_can_refund_a_balance_paid_manual_invoice_in_two_parts(): void
     {
         $suffix = strtoupper(bin2hex(random_bytes(4)));
         $user = User::query()->create([
@@ -79,7 +80,7 @@ class V2InvoiceApiTest extends TestCase
         $invoice = Invoice::query()->create([
             'invoice_no' => 'BALREF'.$suffix,
             'user_id' => (int) $user->id,
-            'type' => 'recharge',
+            'type' => InvoiceType::MANUAL,
             'amount' => '30.00',
             'paid_amount' => '30.00',
             'status' => InvoiceStatus::PAID,
@@ -111,6 +112,7 @@ class V2InvoiceApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('code', 0);
         $this->assertSame(InvoiceStatus::PARTIALLY_REFUNDED, (int) $invoice->refresh()->status);
+        $this->assertSame('10.00', $invoice->refund_amount);
 
         // The second refund must remain available through the partial-refund state.
         $this->postJson($url, [
@@ -121,6 +123,7 @@ class V2InvoiceApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('code', 0);
         $this->assertSame(InvoiceStatus::REFUNDED, (int) $invoice->refresh()->status);
+        $this->assertSame('30.00', $invoice->refund_amount);
     }
 
     public function test_partial_alipay_refund_disables_original_refund_gate_and_accumulates_total(): void

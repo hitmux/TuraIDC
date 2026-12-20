@@ -13,7 +13,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $expires_at
+ */
 class Service extends Model
 {
     use EnsuresTraceId, NormalizesTraceId, SoftDeletes;

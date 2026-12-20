@@ -205,7 +205,7 @@ class InvoiceService
             'order.product:id,product_type,service_type_code,product_group_id,remark,config_options,purchase_requires,custom_display_name',
             'product:id,product_type,service_type_code,product_group_id,remark,config_options,purchase_requires,custom_display_name',
             'service:id,name,status,expires_at',
-            'payments',
+            'payments.callbacks',
             'items',
         ]);
 
@@ -265,7 +265,7 @@ class InvoiceService
             'order.product.productGroup.secondProductGroup.firstProductGroup:id,code,name',
             'product:id,product_type,service_type_code,product_group_id,remark,config_options,purchase_requires',
             'service:id,name,status,expires_at',
-            'payments',
+            'payments.callbacks',
             'items',
         ])->findOrFail($id);
 
@@ -417,7 +417,7 @@ class InvoiceService
             'product.productGroup.secondProductGroup:id,first_product_group_id,name',
             'product.productGroup.secondProductGroup.firstProductGroup:id,code,name',
             'service:id,name,status,expires_at',
-            'payments',
+            'payments.callbacks',
             'items',
         ]);
 
@@ -507,7 +507,7 @@ class InvoiceService
             'order.product.productGroup.secondProductGroup.firstProductGroup:id,code,name',
             'product:id,product_type,service_type_code,product_group_id,remark,config_options,purchase_requires',
             'service:id,name,status,expires_at',
-            'payments',
+            'payments.callbacks',
             'items',
         ]);
 
@@ -1343,14 +1343,16 @@ class InvoiceService
      */
     public function refundByPaymentMethod(Invoice $invoice, array $payload, array $context = []): array
     {
-        $invoice->loadMissing('order');
+        if ($invoice->type === InvoiceType::RECHARGE) {
+            throw_if(($payload['refund_method'] ?? 'original') !== 'original', new BusinessException('充值款只支持原路冲回'));
+            $result = app(PaymentService::class)->refundRechargeByGateway($invoice, $payload, $context);
+        } else {
+            $invoice->loadMissing('order');
 
-        throw_if(
-            ! $invoice->order instanceof Order,
-            new BusinessException('账单未关联订单，暂不支持原路退款')
-        );
+            throw_if(! $invoice->order instanceof Order, new BusinessException('账单未关联订单，暂不支持原路退款'));
 
-        $result = app(PaymentService::class)->refundOrder($invoice->order, $payload, $context);
+            $result = app(PaymentService::class)->refundOrder($invoice->order, $payload, $context);
+        }
 
         if (($result['already_refunded'] ?? false) !== true) {
             $refund = (array) ($result['refund'] ?? []);

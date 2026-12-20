@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue';
+import { computed, onBeforeUnmount, shallowRef } from "vue";
 
-import { solveCapCaptcha } from '../captcha';
+import { destroyCapWorker, solveCapCaptcha } from "../captcha";
 
 /** 状态文案；由适配器注入 i18n 文案，缺省回退中文 */
 export interface CapCaptchaLabels {
@@ -25,86 +25,95 @@ const props = withDefaults(
 );
 
 const DEFAULT_LABELS: Required<CapCaptchaLabels> = {
-  idle: '点击验证',
-  verifying: '验证中',
-  solved: '验证通过',
-  error: '验证失败',
+  idle: "点击验证",
+  verifying: "验证中",
+  solved: "验证通过",
+  error: "验证失败",
 };
 
-const labels = computed<Required<CapCaptchaLabels>>(() => ({ ...DEFAULT_LABELS, ...props.labels }));
+const labels = computed<Required<CapCaptchaLabels>>(() => ({
+  ...DEFAULT_LABELS,
+  ...props.labels,
+}));
 
 const emit = defineEmits<{
   solve: [token: string];
   error: [message: string];
 }>();
 
-type State = 'idle' | 'verifying' | 'solved' | 'error';
-const state = shallowRef<State>('idle');
+type State = "idle" | "verifying" | "solved" | "error";
+const state = shallowRef<State>("idle");
 const progress = shallowRef(0);
-const errorMsg = shallowRef('');
+const errorMsg = shallowRef("");
 
 /** aria-live 播报文本：仅播报开始、完成、失败状态，避免与视觉文案重复朗读 */
 const liveStatusText = computed(() => {
-  if (state.value === 'verifying') {
+  if (state.value === "verifying") {
     return `${labels.value.verifying} ${progress.value}%`;
   }
-  if (state.value === 'solved') {
+  if (state.value === "solved") {
     return labels.value.solved;
   }
-  if (state.value === 'error') {
+  if (state.value === "error") {
     return errorMsg.value || labels.value.error;
   }
-  return '';
+  return "";
 });
 
 async function handleVerify() {
-  if (state.value === 'verifying') {
+  if (state.value === "verifying") {
     return;
   }
 
-  state.value = 'verifying';
+  state.value = "verifying";
   progress.value = 0;
-  errorMsg.value = '';
+  errorMsg.value = "";
 
   try {
     const token = await solveCapCaptcha(props.apiEndpoint, (pct) => {
       progress.value = pct;
     });
-    state.value = 'solved';
-    emit('solve', token);
+    state.value = "solved";
+    emit("solve", token);
   } catch (err) {
-    state.value = 'error';
+    state.value = "error";
     errorMsg.value = err instanceof Error ? err.message : labels.value.error;
-    emit('error', errorMsg.value);
+    emit("error", errorMsg.value);
   }
 }
 
 function handleReset() {
-  state.value = 'idle';
+  state.value = "idle";
   progress.value = 0;
-  errorMsg.value = '';
+  errorMsg.value = "";
 }
 
 function handleBodyClick() {
-  if (state.value === 'idle') {
+  if (state.value === "idle") {
     handleVerify();
-  } else if (state.value === 'error') {
+  } else if (state.value === "error") {
     handleReset();
   }
 }
 
 function handleBodyKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter' && event.key !== ' ') {
+  if (event.key !== "Enter" && event.key !== " ") {
     return;
   }
   event.preventDefault();
   handleBodyClick();
 }
+
+onBeforeUnmount(() => {
+  destroyCapWorker();
+});
 </script>
 
 <template>
   <div class="cap-card" :class="[`cap-${state}`, { 'cap-floating': floating }]">
-    <span class="cap-sr-only" role="status" aria-live="polite">{{ liveStatusText }}</span>
+    <span class="cap-sr-only" role="status" aria-live="polite">{{
+      liveStatusText
+    }}</span>
     <div
       class="cap-body"
       :class="{ 'cap-clickable': state === 'idle' || state === 'error' }"
@@ -115,35 +124,88 @@ function handleBodyKeydown(event: KeyboardEvent) {
       @keydown="handleBodyKeydown"
     >
       <div class="cap-content">
-        <div class="cap-state" :class="{ 'cap-active': state === 'idle' }" :aria-hidden="state !== 'idle'">
+        <div
+          class="cap-state"
+          :class="{ 'cap-active': state === 'idle' }"
+          :aria-hidden="state !== 'idle'"
+        >
           <div class="cap-checkbox" />
           <span class="cap-label">{{ labels.idle }}</span>
         </div>
-        <div class="cap-state" :class="{ 'cap-active': state === 'verifying' }" :aria-hidden="state !== 'verifying'">
+        <div
+          class="cap-state"
+          :class="{ 'cap-active': state === 'verifying' }"
+          :aria-hidden="state !== 'verifying'"
+        >
           <div class="cap-spinner">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-              <circle cx="12" cy="12" r="10" stroke-dasharray="50" stroke-dashoffset="15" />
+            <svg
+              viewBox="0 0 24 24"
+              width="22"
+              height="22"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.5"
+              stroke-linecap="round"
+            >
+              <circle
+                cx="12"
+                cy="12"
+                r="10"
+                stroke-dasharray="50"
+                stroke-dashoffset="15"
+              />
             </svg>
           </div>
-          <span class="cap-label">{{ labels.verifying }} <span class="cap-pct">{{ progress }}%</span></span>
+          <span class="cap-label"
+            >{{ labels.verifying }}
+            <span class="cap-pct">{{ progress }}%</span></span
+          >
         </div>
-        <div class="cap-state" :class="{ 'cap-active': state === 'solved' }" :aria-hidden="state !== 'solved'">
+        <div
+          class="cap-state"
+          :class="{ 'cap-active': state === 'solved' }"
+          :aria-hidden="state !== 'solved'"
+        >
           <div class="cap-icon cap-ok">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <svg
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="3"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
               <polyline points="4 12 9 17 20 6" />
             </svg>
           </div>
           <span class="cap-label">{{ labels.solved }}</span>
         </div>
-        <div class="cap-state" :class="{ 'cap-active': state === 'error' }" :aria-hidden="state !== 'error'">
+        <div
+          class="cap-state"
+          :class="{ 'cap-active': state === 'error' }"
+          :aria-hidden="state !== 'error'"
+        >
           <div class="cap-icon cap-fail">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
               <circle cx="12" cy="12" r="10" />
               <line x1="15" y1="9" x2="9" y2="15" />
               <line x1="9" y1="9" x2="15" y2="15" />
             </svg>
           </div>
-          <span class="cap-label cap-error-text">{{ errorMsg || labels.error }}</span>
+          <span class="cap-label cap-error-text">{{
+            errorMsg || labels.error
+          }}</span>
         </div>
       </div>
     </div>
@@ -208,7 +270,9 @@ function handleBodyKeydown(event: KeyboardEvent) {
   gap: 10px;
   opacity: 0;
   transform: scale(0.92);
-  transition: opacity 0.22s ease, transform 0.22s ease;
+  transition:
+    opacity 0.22s ease,
+    transform 0.22s ease;
   pointer-events: none;
   will-change: transform, opacity;
 }

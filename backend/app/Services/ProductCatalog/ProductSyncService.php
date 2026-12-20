@@ -30,7 +30,6 @@ use App\Support\UpstreamStockCache;
 use App\Support\UpstreamStockValue;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -1266,24 +1265,19 @@ class ProductSyncService
         $supplierProductId = $this->resolveProductUpstreamProductId($product);
         $supplierId = $supplier instanceof Supplier ? (int) $supplier->id : 0;
 
-        $store = Cache::store('redis_volatile');
+        $cache = $this->upstreamStockCache();
 
         if ($supplierId > 0 && $supplierProductId > 0) {
-            $store->put(
-                $this->upstreamStockShortageCacheKey($supplierId, $supplierProductId),
-                true,
-                now()->addSeconds(self::UPSTREAM_STOCK_SHORTAGE_TTL_SECONDS)
-            );
+            $cache->markShortage($supplierId, $supplierProductId, self::UPSTREAM_STOCK_SHORTAGE_TTL_SECONDS);
         }
 
         if ($supplier instanceof Supplier && $supplierProductId > 0) {
             $this->persistSyncedStock($product, $supplier, $supplierProductId, 0, 'stock_shortage');
         }
 
-        $cacheKey = 'site_product_stock:v2:'.$productId;
-        $store->forget($cacheKey);
+        $cache->forgetSiteStock($productId);
 
-        Log::info('[商品库存] 上游拒绝库存不足/已下架，本地快照已归零并写售罄覆盖', [
+        Log::info('[商品库存] 已处理上游库存不足或下架', [
             'product_id' => $productId,
             'supplier_id' => $supplierId,
             'upstream_product_id' => $supplierProductId,
@@ -1299,26 +1293,17 @@ class ProductSyncService
      */
     private function applyUpstreamStockShortageOverrides(int $supplierId, array $supplierProductIds, array $remoteStocks): array
     {
-        $store = Cache::store('redis_volatile');
-
-        foreach ($supplierProductIds as $supplierProductId) {
-            if ($store->get($this->upstreamStockShortageCacheKey($supplierId, $supplierProductId)) !== null) {
-                $remoteStocks[$supplierProductId] = 0;
-            }
+        foreach ($this->upstreamStockCache()->shortageIds($supplierId, $supplierProductIds) as $supplierProductId) {
+            $remoteStocks[$supplierProductId] = 0;
         }
 
         return $remoteStocks;
     }
 
-    private function upstreamStockShortageCacheKey(int $supplierId, int $supplierProductId): string
-    {
-        return 'upstream_stock_shortage:'.$supplierId.':'.$supplierProductId;
-    }
-
     public function siteProductStock(int $productId): ?array
     {
-        $cacheKey = 'site_product_stock:v2:'.$productId;
-        $cached = Cache::store('redis_volatile')->get($cacheKey);
+        $cache = $this->upstreamStockCache();
+        $cached = $cache->readSiteStock($productId);
 
         if ($cached !== null) {
             return $cached === false ? null : $cached;
@@ -1327,7 +1312,7 @@ class ProductSyncService
         $product = $this->findSaleProductForStock($productId);
 
         if (! $product instanceof Product) {
-            Cache::store('redis_volatile')->put($cacheKey, false, now()->addSeconds(10));
+            $cache->writeSiteStock($productId, false);
 
             return null;
         }
@@ -1350,7 +1335,7 @@ class ProductSyncService
 
         // 这里再压一层 60 秒的「成品响应」缓存：商品页会同时请求多个商品的库存，
         // 展示口径不需要秒级新鲜，省掉连带的在途预留聚合查询。
-        Cache::store('redis_volatile')->put($cacheKey, $result, now()->addSeconds(60));
+        $cache->writeSiteStock($productId, $result);
 
         return $result;
     }
@@ -1502,8 +1487,7 @@ class ProductSyncService
                     // 上游没给出这台商品的库存时不会写缓存，高频商品会反复命中此处，
                     // 因此沿用按商品维度的 60 秒节流，避免异常期把日志刷爆。
                     $notFoundThrottleKey = 'stock_log:not_found:'.$productId;
-                    if (! Cache::store('redis_volatile')->has($notFoundThrottleKey)) {
-                        Cache::store('redis_volatile')->put($notFoundThrottleKey, true, now()->addSeconds(60));
+                    if ($this->upstreamStockCache()->shouldLogWarning($notFoundThrottleKey, $strict)) {
                         Log::warning('[商品库存] 未找到对应上游商品库存', [
                             'product_id' => $productId,
                             'supplier_id' => (int) $supplier->id,
@@ -1832,11 +1816,10 @@ class ProductSyncService
     {
         $throttleKey = 'stock_log:detail_fail:'.$supplier->id;
 
-        if (Cache::store('redis_volatile')->has($throttleKey)) {
+        if (! $this->upstreamStockCache()->shouldLogWarning($throttleKey, $strict)) {
             return;
         }
 
-        Cache::store('redis_volatile')->put($throttleKey, true, now()->addSeconds(60));
         Log::warning('[商品库存] 拉取上游明细库存失败', [
             'supplier_id' => $supplier->id,
             'supplier_name' => $supplier->name,

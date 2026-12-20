@@ -4,8 +4,14 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use Closure;
+use Illuminate\Cache\Lock as CacheLock;
+use Illuminate\Container\Attributes\Singleton;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
@@ -27,6 +33,7 @@ use Throwable;
  * 库存查询本身就是批量的（一次 /cart 拿一批），因此按「供应商 + 完整 id 集合」聚合成一个键，
  * 不做部分命中拼装：集合变化即换键，命中率由调用方的分批策略决定（见 STOCK_SYNC_CHUNK_SIZE）。
  */
+#[Singleton]
 final class UpstreamStockCache
 {
     /** 新鲜窗口：与上游库存缓存下限对齐。 */
@@ -58,13 +65,23 @@ final class UpstreamStockCache
     /** 与库存其它缓存同库：可丢、量小、不需要持久化。 */
     private const STORE = 'redis_volatile';
 
+    /** 覆盖批量驱动的多次回退请求，并在进程中断后自动释放。 */
+    private const FETCH_LOCK_TTL_SECONDS = 300;
+
+    /** 提前结束发布窗口，为校验锁和缓存写入保留时间。 */
+    private const FETCH_WRITE_RESERVE_SECONDS = 15;
+
+    private const CACHE_FAILURE_COOLDOWN_SECONDS = 5;
+
+    private int $cacheUnavailableUntil = 0;
+
     /** 命中新鲜缓存 */
     public const SOURCE_FRESH = 'fresh';
 
     /** 命中陈旧缓存（未打上游） */
     public const SOURCE_STALE = 'stale';
 
-    /** 命中陈旧缓存，但原因是上游刚失败处于退避窗口内 */
+    /** 刷新被退避或合并，陈旧值只用于展示 */
     public const SOURCE_BACKOFF = 'backoff';
 
     /** 本次真的打了一次上游并成功 */
@@ -89,18 +106,9 @@ final class UpstreamStockCache
             return ['stocks' => [], 'source' => self::SOURCE_EMPTY, 'error' => null];
         }
 
-        $fresh = $this->store()->get($this->key($supplierId, $ids, 'fresh'));
-        if (is_array($fresh)) {
-            return ['stocks' => $fresh, 'source' => self::SOURCE_FRESH, 'error' => null];
-        }
-
-        // 退避窗口内单独标一个来源：值仍然是陈旧的，但调用方据此知道「现在推刷新也只会立刻失败」。
-        if ($this->store()->has($this->key($supplierId, $ids, 'blocked'))) {
-            return [
-                'stocks' => $this->readStale($supplierId, $ids) ?? [],
-                'source' => self::SOURCE_BACKOFF,
-                'error' => null,
-            ];
+        $available = $this->readFreshOrBackoff($supplierId, $ids);
+        if ($available !== null) {
+            return $available;
         }
 
         $stale = $this->readStale($supplierId, $ids);
@@ -129,49 +137,111 @@ final class UpstreamStockCache
             return ['stocks' => [], 'source' => self::SOURCE_EMPTY, 'error' => null];
         }
 
-        $fresh = $this->store()->get($this->key($supplierId, $ids, 'fresh'));
-        if (! $requireFreshFetch && is_array($fresh)) {
-            return ['stocks' => $fresh, 'source' => self::SOURCE_FRESH, 'error' => null];
+        $available = $this->readFreshOrBackoff($supplierId, $ids, $requireFreshFetch);
+        if ($available !== null) {
+            return $available;
         }
 
-        if ($this->store()->has($this->key($supplierId, $ids, 'blocked'))) {
-            return [
-                'stocks' => $this->readStale($supplierId, $ids) ?? [],
-                'source' => self::SOURCE_BACKOFF,
-                'error' => null,
-            ];
+        if ($requireFreshFetch) {
+            return $this->fetchStocks($supplierId, $ids, $fetch, $this->cacheAvailable());
         }
+
+        $lockKey = $this->key($supplierId, $ids, 'fetch_lock');
+        $publishUntil = hrtime(true) + (self::FETCH_LOCK_TTL_SECONDS - self::FETCH_WRITE_RESERVE_SECONDS) * 1_000_000_000;
+        $lock = $this->withStore($lockKey, static function (Repository $repository) use ($lockKey): ?Lock {
+            $store = $repository->getStore();
+            if (! $store instanceof LockProvider) {
+                return null;
+            }
+
+            $lock = $store->lock($lockKey, self::FETCH_LOCK_TTL_SECONDS);
+
+            return $lock->get() ? $lock : null;
+        });
 
         try {
-            $stocks = $fetch($ids);
-        } catch (Throwable $exception) {
-            $this->store()->put(
-                $this->key($supplierId, $ids, 'blocked'),
+            // 另一请求可能已在第一次读缓存和抢锁之间完成回填。
+            $available = $this->readFreshOrBackoff($supplierId, $ids);
+            if ($available !== null) {
+                return $available;
+            }
+
+            // 后台同步看到 backoff 会跳过写入，避免把陈旧库存当成本轮同步结果。
+            if ($lock === null || ! $this->cacheAvailable()) {
+                return $this->backoffResult($supplierId, $ids);
+            }
+
+            return $this->fetchStocks(
+                $supplierId,
+                $ids,
+                $fetch,
                 true,
-                now()->addSeconds(self::FAILURE_BACKOFF_SECONDS)
+                fn (): bool => hrtime(true) < $publishUntil
+                    && (! $lock instanceof CacheLock
+                        || $this->withStore($lockKey, static fn () => $lock->isOwnedByCurrentProcess()) === true)
+                    && hrtime(true) < $publishUntil
             );
+        } finally {
+            if ($lock !== null) {
+                $this->withStore($lockKey, static fn () => $lock->release());
+            }
+        }
+    }
+
+    /**
+     * @param  array<int, int>  $ids
+     * @param  callable(array<int, int>): array<int, int|null>  $fetch
+     * @param  (Closure(): bool)|null  $canPublish
+     * @return array{stocks: array<int, int|null>, source: string, error: Throwable|null}
+     */
+    private function fetchStocks(
+        int $supplierId,
+        array $ids,
+        callable $fetch,
+        bool $writeCache,
+        ?Closure $canPublish = null,
+    ): array {
+        $blockedKey = $this->key($supplierId, $ids, 'blocked');
+
+        $exception = null;
+        $stocks = [];
+        try {
+            $stocks = $fetch($ids);
+        } catch (Throwable $error) {
+            $exception = $error;
+        }
+
+        if ($canPublish !== null && ! $canPublish()) {
+            return $this->backoffResult($supplierId, $ids);
+        }
+
+        if ($exception !== null) {
+            if ($writeCache) {
+                $this->withStore($blockedKey, static fn (Repository $store) => $store->put(
+                    $blockedKey,
+                    true,
+                    self::FAILURE_BACKOFF_SECONDS
+                ));
+            }
 
             return [
-                'stocks' => $this->readStale($supplierId, $ids) ?? [],
+                'stocks' => $writeCache ? ($this->readStale($supplierId, $ids) ?? []) : [],
                 'source' => self::SOURCE_STALE,
                 'error' => $exception,
             ];
         }
 
-        $this->store()->put(
-            $this->key($supplierId, $ids, 'fresh'),
-            $stocks,
-            now()->addSeconds(self::FRESH_TTL_SECONDS)
-        );
-        $this->store()->put(
-            $this->key($supplierId, $ids, 'stale'),
-            $stocks,
-            now()->addSeconds(self::STALE_TTL_SECONDS)
-        );
-        // 上游恢复后立刻放行下一次真实请求，不必等退避窗口自然过期。
-        $this->store()->forget($this->key($supplierId, $ids, 'blocked'));
-        if (array_filter($stocks, static fn (?int $stock): bool => $stock !== null) !== []) {
-            $this->markSynced($supplierId);
+        if ($writeCache) {
+            $freshKey = $this->key($supplierId, $ids, 'fresh');
+            $this->withStore($freshKey, function (Repository $store) use ($supplierId, $ids, $stocks, $freshKey, $blockedKey): void {
+                $store->put($freshKey, $stocks, self::FRESH_TTL_SECONDS);
+                $store->put($this->key($supplierId, $ids, 'stale'), $stocks, self::STALE_TTL_SECONDS);
+                // 上游恢复后立刻放行下一次真实请求，不必等退避窗口自然过期。
+                $store->forget($blockedKey);
+                if (array_filter($stocks, static fn (?int $stock): bool => $stock !== null) !== []) {
+                    $this->markSynced($supplierId);
+                }
+            });
         }
 
         return ['stocks' => $stocks, 'source' => self::SOURCE_FETCHED, 'error' => null];
@@ -184,11 +254,12 @@ final class UpstreamStockCache
      */
     public function markSynced(int $supplierId): void
     {
-        $this->store()->put(
-            $this->syncedAtKey($supplierId),
+        $key = $this->syncedAtKey($supplierId);
+        $this->withStore($key, static fn (Repository $store) => $store->put(
+            $key,
             now()->getTimestamp(),
-            now()->addSeconds(self::SYNCED_AT_TTL_SECONDS)
-        );
+            self::SYNCED_AT_TTL_SECONDS
+        ));
     }
 
     /**
@@ -196,13 +267,14 @@ final class UpstreamStockCache
      */
     public function refreshRequestDue(int $supplierId): bool
     {
-        $lastSyncedAt = $this->store()->get($this->syncedAtKey($supplierId));
+        $key = $this->syncedAtKey($supplierId);
 
-        if (! is_numeric($lastSyncedAt)) {
-            return true;
-        }
+        return $this->withStore($key, static function (Repository $store) use ($key): bool {
+            $lastSyncedAt = $store->get($key);
 
-        return (now()->getTimestamp() - (int) $lastSyncedAt) >= self::REFRESH_REQUEST_INTERVAL_SECONDS;
+            return ! is_numeric($lastSyncedAt)
+                || (now()->getTimestamp() - (int) $lastSyncedAt) >= self::REFRESH_REQUEST_INTERVAL_SECONDS;
+        }) ?? false;
     }
 
     /**
@@ -213,11 +285,79 @@ final class UpstreamStockCache
      */
     public function claimRefreshRequest(int $supplierId): bool
     {
-        return (bool) $this->store()->add(
-            $this->refreshLockKey($supplierId),
+        $key = $this->refreshLockKey($supplierId);
+
+        return $this->withStore($key, static fn (Repository $store): bool => (bool) $store->add(
+            $key,
             now()->getTimestamp(),
-            now()->addSeconds(self::REFRESH_REQUEST_INTERVAL_SECONDS)
-        );
+            self::REFRESH_REQUEST_INTERVAL_SECONDS
+        )) ?? false;
+    }
+
+    /**
+     * @return array<string, int>|false|null
+     */
+    public function readSiteStock(int $productId): array|false|null
+    {
+        $cached = $this->storeGet($this->siteStockKey($productId));
+
+        return is_array($cached) || $cached === false ? $cached : null;
+    }
+
+    /**
+     * @param  array<string, int>|false  $stock
+     */
+    public function writeSiteStock(int $productId, array|false $stock): void
+    {
+        $key = $this->siteStockKey($productId);
+        $this->withStore($key, static fn (Repository $store) => $store->put($key, $stock, $stock === false ? 10 : 60));
+    }
+
+    public function forgetSiteStock(int $productId): void
+    {
+        $key = $this->siteStockKey($productId);
+        $this->withStore($key, static fn (Repository $store) => $store->forget($key));
+    }
+
+    public function markShortage(int $supplierId, int $supplierProductId, int $ttl): void
+    {
+        $key = $this->shortageKey($supplierId, $supplierProductId);
+        $this->withStore($key, static fn (Repository $store) => $store->put($key, true, $ttl));
+    }
+
+    /**
+     * @param  array<int, int>  $ids
+     * @return list<int>
+     */
+    public function shortageIds(int $supplierId, array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        $keys = [];
+        foreach ($ids as $id) {
+            $keys[$this->shortageKey($supplierId, $id)] = $id;
+        }
+
+        $markers = $this->withStore(
+            'upstream_stock_shortage:'.$supplierId,
+            static fn (Repository $store): iterable => $store->getMultiple(array_keys($keys))
+        ) ?? [];
+
+        $shortages = [];
+        foreach ($markers as $key => $marker) {
+            if ($marker !== null) {
+                $shortages[] = $keys[$key];
+            }
+        }
+
+        return $shortages;
+    }
+
+    public function shouldLogWarning(string $key, bool $strict): bool
+    {
+        return $this->withStore($key, static fn (Repository $store): bool => (bool) $store->add($key, true, 60)) ?? $strict;
     }
 
     private function syncedAtKey(int $supplierId): string
@@ -230,13 +370,57 @@ final class UpstreamStockCache
         return 'upstream_stock:v2:refresh_lock:'.$supplierId;
     }
 
+    private function siteStockKey(int $productId): string
+    {
+        return 'site_product_stock:v2:'.$productId;
+    }
+
+    private function shortageKey(int $supplierId, int $supplierProductId): string
+    {
+        return 'upstream_stock_shortage:'.$supplierId.':'.$supplierProductId;
+    }
+
+    /**
+     * @param  array<int, int>  $ids
+     * @return array{stocks: array<int, int|null>, source: string, error: null}|null
+     */
+    private function readFreshOrBackoff(int $supplierId, array $ids, bool $skipFresh = false): ?array
+    {
+        if (! $skipFresh) {
+            $fresh = $this->storeGet($this->key($supplierId, $ids, 'fresh'));
+            if (is_array($fresh)) {
+                return ['stocks' => $fresh, 'source' => self::SOURCE_FRESH, 'error' => null];
+            }
+        }
+
+        $blockedKey = $this->key($supplierId, $ids, 'blocked');
+        if ($this->withStore($blockedKey, static fn (Repository $store) => $store->has($blockedKey))) {
+            return $this->backoffResult($supplierId, $ids);
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<int, int>  $ids
+     * @return array{stocks: array<int, int|null>, source: string, error: null}
+     */
+    private function backoffResult(int $supplierId, array $ids): array
+    {
+        return [
+            'stocks' => $this->readStale($supplierId, $ids) ?? [],
+            'source' => self::SOURCE_BACKOFF,
+            'error' => null,
+        ];
+    }
+
     /**
      * @param  array<int, int>  $ids
      * @return array<int, int|null>|null
      */
     private function readStale(int $supplierId, array $ids): ?array
     {
-        $stale = $this->store()->get($this->key($supplierId, $ids, 'stale'));
+        $stale = $this->storeGet($this->key($supplierId, $ids, 'stale'));
 
         return is_array($stale) ? $stale : null;
     }
@@ -274,8 +458,38 @@ final class UpstreamStockCache
         return sprintf('upstream_stock:v2:%s:%d:%s', $layer, $supplierId, sha1(implode(',', $ids)));
     }
 
-    private function store(): Repository
+    private function storeGet(string $key): mixed
     {
-        return Cache::store(self::STORE);
+        return $this->withStore($key, static fn (Repository $store) => $store->get($key));
+    }
+
+    private function cacheAvailable(): bool
+    {
+        return hrtime(true) >= $this->cacheUnavailableUntil;
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(Repository): T  $operation
+     * @return T|null
+     */
+    private function withStore(string $key, Closure $operation): mixed
+    {
+        if (! $this->cacheAvailable()) {
+            return null;
+        }
+
+        try {
+            return $operation(Cache::store(self::STORE));
+        } catch (Throwable $exception) {
+            $this->cacheUnavailableUntil = hrtime(true) + self::CACHE_FAILURE_COOLDOWN_SECONDS * 1_000_000_000;
+            Log::warning('[upstream-stock-cache] 缓存操作失败，短暂跳过缓存访问', [
+                'key' => $key,
+                'exception' => $exception::class,
+            ]);
+
+            return null;
+        }
     }
 }

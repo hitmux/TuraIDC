@@ -22,7 +22,6 @@
   <meta name="theme-color" content="#165dff" />
   <meta name="description" content="稳定、安全、高性价比的云服务器与 IDC 服务平台，覆盖香港、美国与国内多地节点，提供云服务器、独立服务器、云电脑与工单支持。" />
   <meta name="keywords" content="云服务器,独立服务器,高防服务器,云电脑,香港服务器,美国服务器,BGP 多线,IDC 服务" />
-  <meta name="msvalidate.01" content="EA1D7C1A527755CFEACE1520F36EC05F" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <!-- 裸壳默认 noindex：SEO 动态渲染会剥掉本行并注入按页面配置的 robots；
        只有未被后端渲染的路径（购买长路径、未知路径）保留 noindex，避免软 404 被收录 -->
@@ -62,13 +61,6 @@
     })()
   </script>
   
-  <!-- 关键第三方域名预连接，减少 DNS + TLS 握手开销 -->
-  <link rel="preconnect" href="//api.geetest.com" crossorigin />
-  <link rel="dns-prefetch" href="//static.geetest.com" />
-  <link rel="dns-prefetch" href="//gcaptcha4.geetest.com" />
-  <link rel="dns-prefetch" href="//qr.alipay.com" />
-  <link rel="dns-prefetch" href="//mclient.alipay.com" />
-
   <!-- 站点配置首帧注入：Vue 挂载、接口返回之前，用上一次访问缓存的站点名 / favicon
        覆盖构建期写死的默认品牌，自建站首屏不会闪出默认品牌。缓存由
        shared/runtime/branding.ts 写入，键名与字段需保持一致。 -->

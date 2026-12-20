@@ -114,10 +114,8 @@ class ServiceDetailResource extends JsonResource
     private function upstream(array $upstream, Request $request): array
     {
         $payload = [
-            'host_id' => (int) ($upstream['host_id'] ?? 0),
             'status' => (string) ($upstream['status'] ?? ''),
             'status_label' => (string) ($upstream['status_label'] ?? ''),
-            'remote_error' => (string) ($upstream['remote_error'] ?? ''),
             'dedicated_ip' => (string) ($upstream['dedicated_ip'] ?? ''),
             'os' => (string) ($upstream['os'] ?? ''),
         ];
@@ -127,6 +125,8 @@ class ServiceDetailResource extends JsonResource
             $payload = [
                 'provider_key' => (string) ($upstream['provider_key'] ?? ''),
                 'supplier_id' => (int) ($upstream['supplier_id'] ?? 0),
+                'host_id' => (int) ($upstream['host_id'] ?? 0),
+                'remote_error' => (string) ($upstream['remote_error'] ?? ''),
                 'upstream_product_id' => (string) ($upstream['upstream_product_id'] ?? ''),
                 ...$payload,
             ];

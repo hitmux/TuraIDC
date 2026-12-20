@@ -11,26 +11,26 @@ titleTemplate: false
 
 ## 1. 阅读顺序
 
-1. 先读仓库根目录的 [AGENTS.md](../AGENTS.md)。
-2. 编辑前读 [工作规则](internal/governance/WORKING_RULES.md) 与 [文档治理](internal/governance/DOCUMENTATION_POLICY.md)。
+1. 先读仓库根目录的 [AGENTS.md](https://github.com/25Cloud/TuraIDC/blob/main/AGENTS.md)。
+2. 编辑前读 [工作规则](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/WORKING_RULES.md) 与 [文档治理](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/DOCUMENTATION_POLICY.md)。
 3. 按任务进入下面的索引，不做全量阅读。
 
-| 任务                         | 入口                                                                                                                              |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| 部署、配置与日常运营         | [使用者文档](guide/index.md)                                                                                                      |
-| 系统边界、目录和运行模型     | [系统架构](develop/architecture.md)                                                                                               |
-| 后端、前端、数据库、视觉约束 | [后端规范](develop/backend.md)、[前端规范](develop/frontend.md)、[数据库快照](develop/database.md)、[视觉规范](develop/design.md) |
-| 从智简魔方财务系统迁移       | [从智简魔方财务系统迁移](guide/migrate/zjmf-finance.md)                                                                           |
-| 接口契约与 API 清单          | [API 文档](develop/api/index.md)                                                                                                  |
-| 本地启动、测试与提交         | [本地启动](develop/local-development.md)、[测试指南](develop/testing.md)、[工程踩坑记录](develop/pitfalls.md)                     |
-| 方案和架构决策               | [设计文档索引](internal/designs/index.md)                                                                                         |
-| 用户价值、范围与验收         | [产品规格索引](internal/product-specs/README.md)                                                                                  |
-| 当前工作、已完成工作、技术债 | [执行计划索引](internal/execution-plans/README.md)                                                                                |
-| 一次性线上修复记录           | [修复记录](internal/fix-records/README.md)                                                                                        |
-| 版本变更记录                 | [变更记录](internal/changelog.md)                                                                                                 |
-| 工作规则与文档治理           | [治理规则](internal/governance/README.md)                                                                                         |
-| 官方文档站维护与发布         | [文档官网维护指南](internal/governance/docs-web-maintenance.md)                                                                   |
-| 文档站翻译与术语             | [多语言维护规则](internal/i18n/README.md)、[术语表](internal/i18n/glossary.md)                                                    |
+| 任务                         | 入口                                                                                                                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 部署、配置与日常运营         | [使用者文档](guide/index.md)                                                                                                                                                       |
+| 系统边界、目录和运行模型     | [系统架构](develop/architecture.md)、[商品分层术语](https://github.com/25Cloud/TuraIDC/blob/main/CONTEXT.md)                                                                       |
+| 后端、前端、数据库、视觉约束 | [后端规范](develop/backend.md)、[前端规范](develop/frontend.md)、[数据库快照](develop/database.md)、[视觉规范](develop/design.md)                                                  |
+| 从智简魔方财务系统迁移       | [从智简魔方财务系统迁移](guide/migrate/zjmf-finance.md)                                                                                                                            |
+| 接口契约与 API 清单          | [API 文档](develop/api/index.md)                                                                                                                                                   |
+| 本地启动、测试与提交         | [本地启动](develop/local-development.md)、[测试指南](develop/testing.md)、[工程踩坑记录](develop/pitfalls.md)                                                                      |
+| 方案和架构决策               | [设计文档索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/designs/index.md)                                                                                        |
+| 用户价值、范围与验收         | [产品规格索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/product-specs/README.md)                                                                                 |
+| 当前工作、已完成工作、技术债 | [执行计划索引](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/execution-plans/README.md)                                                                               |
+| 一次性线上修复记录           | [修复记录](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/fix-records/README.md)                                                                                       |
+| 版本变更记录                 | [变更记录](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/changelog.md)                                                                                                |
+| 工作规则与文档治理           | [治理规则](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/README.md)                                                                                        |
+| 官方文档站维护与发布         | [文档官网维护指南](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/docs-web-maintenance.md)                                                                  |
+| 文档站翻译与术语             | [多语言维护规则](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/i18n/README.md)、[术语表](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/i18n/glossary.md) |
 
 ## 2. 目录边界
 
@@ -55,11 +55,11 @@ docs/
 
 `current` 表示当前可依赖的规则或快照；`active` 表示正在执行；`completed` 表示保留结果；`tech-debt` 表示已知欠账；`needs-review` 表示不能在未对照代码前直接执行；`generated` 表示必须由对应脚本刷新；`archived` 只用于追溯。
 
-[catalog.json](catalog.json) 是机器可读目录。`pnpm run docs:check` 校验目录、链接、计划结构和目录覆盖；`pnpm run docs:freshness` 扫描到期复核项。
+[catalog.json](https://github.com/25Cloud/TuraIDC/blob/main/docs/catalog.json) 是机器可读目录。`pnpm run docs:check` 校验目录、链接、计划结构和目录覆盖；`pnpm run docs:freshness` 扫描到期复核项。
 
 ## 4. 公开站与仓库的边界
 
 - 公开文档站的内容源就是 `docs/`，`docs-web/.vitepress/config.ts` 用 `srcExclude` 把 `internal/**` 排除在站点产物之外；它仍受 `docs:check` 校验。
-- 公开站有四种语言：简体中文（`/`）、English（`/en/`）、繁體中文台灣（`/zh-tw/`）、繁體中文香港（`/zh-hk/`）。译文规则见 [多语言维护规则](internal/i18n/README.md)。
+- 公开站有四种语言：简体中文（`/`）、English（`/en/`）、繁體中文台灣（`/zh-tw/`）、繁體中文香港（`/zh-hk/`）。译文规则见 [多语言维护规则](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/i18n/README.md)。
 - 判断一篇文档放哪里：读者是站长进 `guide/`，读者是开发者进 `develop/`，只有维护者关心进 `internal/`。
 - `guide/` 与 `develop/` 的正文里不要链接 `internal/` 的文档——那会让站点读者点到 404。需要指向治理规则时用 GitHub 上的 URL（译文页由脚本自动改写为 GitHub 链接）。

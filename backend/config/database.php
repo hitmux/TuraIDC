@@ -34,8 +34,8 @@ return [
 
         'options' => [
             'cluster' => env('REDIS_CLUSTER', 'redis'),
-            // Redis 前缀用于队列和 Redis 直接操作，缓存使用 cache.php 的前缀
-            'prefix' => env('REDIS_PREFIX', ''),
+            // Redis 前缀用于队列和 Redis 直接操作，缓存使用 cache.php 的前缀（留空时回退安全默认值）
+            'prefix' => trim((string) env('REDIS_PREFIX', '')) ?: 'turaidc_',
             'persistent' => (bool) env('REDIS_PERSISTENT', false),
         ],
 

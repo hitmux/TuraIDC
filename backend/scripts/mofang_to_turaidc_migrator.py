@@ -2,7 +2,7 @@
 """魔方财务 → 图拉云 turaidc 全量定制迁移器
 
 特性：
-- 流式解析源 MySQL dump（不载入全部，内存友好）
+- 按语句流式解析源 MySQL dump，缓存迁移所需数据
 - 自定义 INSERT 语句解析器（正确处理引号/转义/二进制 hex）
 - 每张核心表配置字段映射器（列名映射 + 值转换）
 - pricing 字段：shd_pricing 多列周期价格 → products.pricing JSON
@@ -22,15 +22,15 @@
 
     # dry-run 全量预演（全部参数手动指定，优先级最高）
     python backend/scripts/mofang_to_turaidc_migrator.py \\
-        --dump e:\\TuraIDC\\25y_2026-08-17_20-39-46_mysql_data_HSoN5.sql \\
-        --host 43.240.220.81 --port 3306 \\
+        --dump /path/to/legacy_dump.sql \\
+        --host 127.0.0.1 --port 3306 \\
         --user turaidc --password <PASSWORD> \\
         --database turaidc --dry-run
 
     # 实际迁移（按白名单表）
     python backend/scripts/mofang_to_turaidc_migrator.py \\
-        --dump e:\\TuraIDC\\25y_2026-08-17_20-39-46_mysql_data_HSoN5.sql \\
-        --host 43.240.220.81 --port 3306 \\
+        --dump /path/to/legacy_dump.sql \\
+        --host 127.0.0.1 --port 3306 \\
         --user turaidc --password <PASSWORD> \\
         --database turaidc \\
         --tables shd_clients,shd_products,shd_orders,shd_invoices,shd_host,shd_ticket
@@ -51,17 +51,19 @@ import os
 import re
 import sys
 from configparser import RawConfigParser
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TextIO
 from zoneinfo import ZoneInfo
 
-import pymysql
-from pymysql.cursors import DictCursor
 from mofang_catalog_history import CATALOG_AUX_TABLES, CatalogHistory
 from mofang_history import ARCHIVE_FIELDS, History, money
+
+if TYPE_CHECKING:
+    import pymysql
 
 logger = logging.getLogger("migrator")
 LEGACY_BILLING_TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -70,308 +72,266 @@ LEGACY_BILLING_TIMEZONE = ZoneInfo("Asia/Shanghai")
 # 一、SQL INSERT 流式解析器
 # =============================================================================
 
-INSERT_RE = re.compile(
-    r"INSERT\s+INTO\s+`([^`]+)`\s*"
-    r"(?:\(([^)]*)\)\s*)?"
-    r"VALUES\s*",
-    re.IGNORECASE,
+_IDENTIFIER = r"(?:`(?:``|[^`])+`|[A-Za-z0-9_$]+)"
+_QUOTED_VALUE = r"""(?:'(?:\\[\s\S]|''|[^'\\])*'|"(?:\\[\s\S]|""|[^"\\])*")"""
+_SQL_BOUNDARY = re.compile(r"""['"`\\;#]|--(?=\s|$)|/\*(?:!|M!)?|(?i:\bINSERT\b)""")
+_CREATE_HEADER = re.compile(rf"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({_IDENTIFIER})\s*\(", re.I)
+_COLUMN_START = re.compile(rf"({_IDENTIFIER})\s+")
+_CREATE_BOUNDARY = re.compile(rf"{_QUOTED_VALUE}|`(?:``|[^`])*`|[(),]")
+_TABLE_CONSTRAINT = re.compile(r"(?:PRIMARY|KEY|UNIQUE|CONSTRAINT|FOREIGN|INDEX|FULLTEXT|SPATIAL|CHECK)\b", re.I)
+_DATA_STATEMENT = re.compile(r"(?:INSERT|REPLACE|LOAD|UPDATE|DELETE|TRUNCATE|MERGE|CALL|WITH)\b", re.I)
+_COMMENT_VERSION = re.compile(r"\s*(?:[0-9]+\s*)?")
+_INSERT_HEADER = re.compile(rf"INSERT\s+INTO\s+({_IDENTIFIER})\s*", re.I)
+_COLUMN_LIST = re.compile(rf"\(\s*({_IDENTIFIER}(?:\s*,\s*{_IDENTIFIER})*)\s*\)\s*")
+_COLUMN_IDENTIFIER = re.compile(_IDENTIFIER)
+_VALUES = re.compile(r"VALUES\b\s*", re.I)
+_VALUE = re.compile(
+    rf"\s*((?:_binary\s*)?{_QUOTED_VALUE}|0x[0-9a-f]+|x'(?:[0-9a-f]{{2}})*'|NULL"
+    r"|[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)\s*([,)])\s*",
+    re.I,
 )
+_SPACE = re.compile(r"\s*")
+_MYSQL_ESCAPES = {
+    "0": "\x00", "b": "\b", "n": "\n", "r": "\r", "t": "\t",
+    "Z": "\x1a", "%": r"\%", "_": r"\_",
+}
 
 
-def _parse_column_list(cols_text: str) -> list[str]:
-    """解析 INSERT 语句中的列名列表，例如 (`a`,`b`,`c`)。"""
-    if not cols_text:
-        return []
-    cols: list[str] = []
-    for part in cols_text.split(","):
-        part = part.strip().strip("`")
-        if part:
-            cols.append(part)
-    return cols
+class SqlDumpError(ValueError):
+    """SQL dump 格式或编码不满足迁移输入要求。"""
 
 
-def _split_top_level(text: str, sep: str = ",") -> list[str]:
-    """按顶层分隔符切分（忽略引号内、转义符后的分隔符）"""
+def _sql_statements(lines: Iterable[str]) -> Iterable[tuple[int, str]]:
+    """仅在引号和注释以外的分号处切分 SQL，保留引号内的原始换行。"""
     parts: list[str] = []
-    buf: list[str] = []
-    in_s = False  # 单引号字符串
-    in_d = False  # 双引号字符串（MySQL ANSI 模式较少，仍兼容）
-    esc = False
-    for ch in text:
-        if esc:
-            buf.append(ch)
-            esc = False
-            continue
-        if ch == "\\":
-            buf.append(ch)
-            esc = True
-            continue
-        if ch == "'" and not in_d:
-            in_s = not in_s
-            buf.append(ch)
-            continue
-        if ch == '"' and not in_s:
-            in_d = not in_d
-            buf.append(ch)
-            continue
-        if ch == sep and not in_s and not in_d:
-            parts.append("".join(buf))
-            buf = []
-            continue
-        buf.append(ch)
-    if buf:
-        parts.append("".join(buf))
-    return parts
+    start_line = 1
+    comment_line = 1
+    quote = ""
+    in_comment = False
+    executable_comment: list[str] | None = None
+
+    def append(part: str, line: int) -> None:
+        nonlocal start_line
+        if not parts:
+            if not part.strip():
+                return
+            start_line = line
+        parts.append(part)
+
+    for line, raw in enumerate(lines, start=1):
+        start = 0
+        cursor = 0
+        while cursor < len(raw):
+            if in_comment:
+                end = raw.find("*/", cursor)
+                if end == -1:
+                    if executable_comment is not None:
+                        executable_comment.append(raw[cursor:])
+                    break
+                if executable_comment is not None:
+                    executable_comment.append(raw[cursor:end])
+                    body = "".join(executable_comment)
+                    if _DATA_STATEMENT.match(body, _COMMENT_VERSION.match(body).end()):
+                        raise SqlDumpError(f"第 {comment_line} 行可执行注释包含不支持的数据语句")
+                    executable_comment = None
+                in_comment = False
+                start = cursor = end + 2
+                continue
+            match = _SQL_BOUNDARY.search(raw, cursor)
+            if match is None:
+                break
+            token = match.group()
+            cursor = match.end()
+            if quote:
+                if token == "\\" and quote != "`":
+                    cursor += 1
+                elif token == quote:
+                    if raw.startswith(quote, cursor):
+                        cursor += 1
+                    else:
+                        quote = ""
+                continue
+            if token in ("'", '"', "`"):
+                quote = token
+            elif token in ("#", "--") or token.startswith("/*"):
+                append(raw[start:match.start()] + " ", line)
+                if token.startswith("/*"):
+                    in_comment = True
+                    comment_line = line
+                    executable_comment = [] if token.endswith("!") else None
+                else:
+                    start = len(raw)
+                    break
+            elif token == ";":
+                append(raw[start:match.start()], line)
+                if parts:
+                    yield start_line, "".join(parts).strip()
+                    parts.clear()
+                start = cursor
+            elif token.upper() == "INSERT" and (parts or raw[start:match.start()].strip()):
+                raise SqlDumpError(f"第 {line} 行 INSERT 前的 SQL 语句缺少结束分号")
+        if not in_comment:
+            append(raw[start:], line)
+
+    if in_comment:
+        raise SqlDumpError(f"第 {comment_line} 行起的 SQL 注释未闭合")
+    if parts:
+        raise SqlDumpError(f"第 {start_line} 行起的 SQL 语句未闭合")
 
 
-def _split_tuples(values_text: str) -> list[str]:
-    """切分 VALUES 段中的多个元组 `(a,b),(c,d),(e,f)` → ['a,b','c,d','e,f']"""
-    tuples: list[str] = []
-    buf: list[str] = []
+def _identifier(raw: str) -> str:
+    return raw[1:-1].replace("``", "`") if raw.startswith("`") else raw
+
+
+def _create_columns(statement: str, cursor: int, location: str) -> list[str]:
+    columns: list[str] = []
     depth = 0
-    in_s = False
-    in_d = False
-    esc = False
-    for ch in values_text:
-        if esc:
-            buf.append(ch)
-            esc = False
-            continue
-        if ch == "\\":
-            buf.append(ch)
-            esc = True
-            continue
-        if ch == "'" and not in_d:
-            in_s = not in_s
-            buf.append(ch)
-            continue
-        if ch == '"' and not in_s:
-            in_d = not in_d
-            buf.append(ch)
-            continue
-        if ch == "(" and not in_s and not in_d:
+    start = cursor
+    for match in _CREATE_BOUNDARY.finditer(statement, cursor):
+        token = match.group()
+        if token == "(":
             depth += 1
-            if depth == 1:
-                # 元组开始，清空缓冲（应该是空或仅空白/逗号）
-                buf = []
-                continue
-        if ch == ")" and not in_s and not in_d:
+        elif token == ")" and depth:
             depth -= 1
-            if depth == 0:
-                tuples.append("".join(buf))
-                buf = []
-                continue
-        buf.append(ch)
-    return tuples
+        elif depth == 0 and token in (",", ")"):
+            definition = statement[start:match.start()].lstrip()
+            if not _TABLE_CONSTRAINT.match(definition):
+                column = _COLUMN_START.match(definition)
+                if column is None:
+                    raise SqlDumpError(f"{location} CREATE TABLE 列定义无效")
+                columns.append(_identifier(column[1]))
+            if token == ")":
+                if not columns or len({name.casefold() for name in columns}) != len(columns):
+                    raise SqlDumpError(f"{location} CREATE TABLE 缺少列定义或列名重复")
+                return columns
+            start = match.end()
+    raise SqlDumpError(f"{location} CREATE TABLE 列定义未闭合")
 
 
 def _parse_sql_value(raw: str) -> Any:
-    """解析单个 SQL 值字面量 → Python 对象
-
-    - NULL → None
-    - 数字 → int/Decimal
-    - 字符串 'xxx' → str（去引号、反转义）
-    - 二进制 _binary 'xxx' 或 0x... → str
-    """
-    s = raw.strip()
-    if s.upper() == "NULL":
+    value = raw
+    if len(value) == 4 and value.upper() == "NULL":
         return None
-    # _binary '...' 处理
-    m = re.match(r"^_binary\s*'(.*)'$", s, re.S)
-    if m:
-        return _unescape_sql_string(m.group(1))
-    # 0xHEX
-    if re.match(r"^0x[0-9a-fA-F]+$", s):
-        return s  # 保留为字符串
-    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
-        return _unescape_sql_string(s[1:-1])
-    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
-        return _unescape_sql_string(s[1:-1])
-    # 数字
-    try:
-        if re.fullmatch(r"[+-]?\d+", s):
-            return int(s)
-        return Decimal(s)
-    except InvalidOperation:
-        return s
-    except ValueError:
-        return s
+    if value[:7].lower() == "_binary":
+        value = value[7:].lstrip()
+    if value[0] in "'\"":
+        quote = value[0]
+        return re.sub(
+            r"\\(.)|" + quote * 2,
+            lambda match: _MYSQL_ESCAPES.get(match[1], match[1]) if match[1] is not None else quote,
+            value[1:-1],
+            flags=re.S,
+        )
+    if value[:2].lower() == "0x":
+        digits = value[2:]
+        return bytes.fromhex("0" * (len(digits) % 2) + digits).decode("utf-8")
+    if value[:2].lower() == "x'":
+        return bytes.fromhex(value[2:-1]).decode("utf-8")
+    if re.fullmatch(r"[+-]?[0-9]+", value):
+        return int(value)
+    return Decimal(value)
 
 
-def _unescape_sql_string(s: str) -> str:
-    """反转义 MySQL 字符串字面量"""
-    out: list[str] = []
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if ch == "\\" and i + 1 < len(s):
-            nxt = s[i + 1]
-            mapping = {
-                "n": "\n",
-                "r": "\r",
-                "t": "\t",
-                "0": "\x00",
-                "\\": "\\",
-                "'": "'",
-                '"': '"',
-                "Z": "\x1a",
-            }
-            out.append(mapping.get(nxt, nxt))
-            i += 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-class InsertBuffer:
-    """跨行的 INSERT 语句累积缓冲"""
-
-    def __init__(self, table: str, columns: list[str]):
-        self.table = table
-        self.columns = columns
-        self.text_parts: list[str] = []
-
-    def append(self, line: str) -> None:
-        self.text_parts.append(line)
-
-    def get_values_text(self) -> str:
-        """获取 VALUES 之后的部分（包含末尾 ; 会被去除）"""
-        full = "".join(self.text_parts)
-        # 定位 VALUES 关键字
-        # 用状态机找 VALUES 的位置（不区分大小写）
-        # 简化：正则匹配
-        m = re.search(r"\bVALUES\s*", full, re.IGNORECASE)
-        if not m:
-            return ""
-        rest = full[m.end():]
-        # 去掉末尾分号
-        rest = rest.rstrip()
-        if rest.endswith(";"):
-            rest = rest[:-1]
-        return rest
-
-    def is_complete(self) -> bool:
-        full = "".join(self.text_parts)
-        # 完整的 INSERT 以分号结尾（且不在字符串内）
-        # 简化判断：最后一个非空白字符是 ;
-        stripped = full.rstrip()
-        return stripped.endswith(";")
+def _parse_rows(statement: str, cursor: int, width: int, location: str) -> list[tuple[Any, ...]]:
+    rows: list[tuple[Any, ...]] = []
+    while True:
+        if not statement.startswith("(", cursor):
+            raise SqlDumpError(f"{location} 第 {len(rows) + 1} 行记录缺少起始括号")
+        row: list[Any] = []
+        cursor = _SPACE.match(statement, cursor + 1).end()
+        while True:
+            field = _VALUE.match(statement, cursor)
+            if field is None:
+                raise SqlDumpError(f"{location} 第 {len(rows) + 1} 行记录存在不支持的值或元组未闭合")
+            try:
+                row.append(_parse_sql_value(field[1]))
+            except UnicodeDecodeError:
+                raise SqlDumpError(f"{location} 第 {len(rows) + 1} 行记录的十六进制值不是 UTF-8") from None
+            except (ValueError, InvalidOperation):
+                raise SqlDumpError(f"{location} 第 {len(rows) + 1} 行记录存在无效数值") from None
+            cursor = field.end()
+            if field[2] == ")":
+                break
+        if len(row) != width:
+            raise SqlDumpError(f"{location} 第 {len(rows) + 1} 行记录的列数为 {len(row)}，预期 {width}")
+        rows.append(tuple(row))
+        if cursor == len(statement):
+            return rows
+        if statement[cursor] != ",":
+            raise SqlDumpError(f"{location} VALUES 元组后存在不支持的内容")
+        cursor = _SPACE.match(statement, cursor + 1).end()
 
 
 class DumpScanner:
-    """流式扫描 dump 文件，按表分组产出 (table, columns, list[tuple])
-
-    支持两种 INSERT 格式：
-    1. 带列名：INSERT INTO `t` (`a`,`b`) VALUES (1,2);
-    2. 不带列名：INSERT INTO `t` VALUES (1,2);
-       此种情况需先扫描 CREATE TABLE 获取列顺序，按位置映射。
-    """
+    """按语句产出 (table, columns, rows)，无显式列名时采用 CREATE TABLE 列序。"""
 
     def __init__(self, dump_path: Path):
         self.dump_path = dump_path
-        # 表名 -> 列名列表（按 CREATE TABLE 中出现顺序）
         self._create_table_columns: dict[str, list[str]] = {}
 
-    def pre_scan_create_tables(self) -> dict[str, list[str]]:
-        """预扫描 dump 文件中的 CREATE TABLE 语句，提取表名和列顺序
+    @contextmanager
+    def open_checked(self) -> Iterator[TextIO]:
+        with self.dump_path.open("r", encoding="utf-8-sig", newline="") as dump:
+            before = os.fstat(dump.fileno())
+            yield dump
+            after = os.fstat(dump.fileno())
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise SqlDumpError("dump 文件在扫描期间发生变化")
 
-        CREATE TABLE 语法示例：
-            CREATE TABLE `tbl` (
-              `id` int(11) NOT NULL AUTO_INCREMENT,
-              `name` varchar(100) DEFAULT NULL,
-              PRIMARY KEY (`id`),
-              KEY `idx_name` (`name`)
-            ) ENGINE=InnoDB ...;
-        """
-        cols_map: dict[str, list[str]] = {}
-        # 正则：匹配 CREATE TABLE 表名
-        create_re = re.compile(r"CREATE TABLE\s+(?:IF NOT EXISTS\s+)?`([^`]+)`\s*\(", re.IGNORECASE)
-        # 列定义正则：行首是 `字段名` 类型
-        col_re = re.compile(r"^\s*`([^`]+)`\s+")
+    def _statements(self, dump: TextIO | None) -> Iterable[tuple[int, str]]:
+        try:
+            if dump is not None:
+                yield from _sql_statements(dump)
+            else:
+                with self.dump_path.open("r", encoding="utf-8-sig", newline="") as file:
+                    yield from _sql_statements(file)
+        except UnicodeDecodeError:
+            raise SqlDumpError("dump 文件不是有效 UTF-8") from None
 
-        with self.dump_path.open("r", encoding="utf-8", errors="replace") as f:
-            in_create = False
-            current_table = ""
-            current_cols: list[str] = []
-            paren_depth = 0
-            for raw in f:
-                line = raw.rstrip("\r\n")
-                if not in_create:
-                    m = create_re.search(line)
-                    if m:
-                        current_table = m.group(1)
-                        current_cols = []
-                        in_create = True
-                        paren_depth = line.count("(") - line.count(")")
-                        # 当行可能已有列定义
-                        # 处理 CREATE TABLE `tbl` ( `id` int ...
-                        after_paren = line[line.find("(", m.end() - 1) + 1:] if "(" in line[m.start():] else ""
-                        if after_paren:
-                            cm = col_re.match(after_paren)
-                            if cm:
-                                current_cols.append(cm.group(1))
-                    continue
-                # 在 CREATE TABLE 内部
-                # 检测结束：括号平衡且包含 ENGINE= 或 ;
-                paren_depth += line.count("(") - line.count(")")
-                # 提取列定义（仅识别行首 `xxx`，不识别 PRIMARY KEY/KEY/CONSTRAINT 等）
-                cm = col_re.match(line)
-                if cm and not any(line.strip().upper().startswith(kw) for kw in
-                                  ("PRIMARY", "KEY ", "KEY`", "UNIQUE", "CONSTRAINT", "FOREIGN", "INDEX", "FULLTEXT", "CHECK")):
-                    current_cols.append(cm.group(1))
-                if paren_depth <= 0 or ";" in line:
-                    if current_table and current_cols:
-                        cols_map[current_table] = current_cols
-                    in_create = False
-                    current_table = ""
-                    current_cols = []
-                    paren_depth = 0
+    def pre_scan_create_tables(self, dump: TextIO | None = None) -> dict[str, list[str]]:
+        columns: dict[str, list[str]] = {}
+        for line, statement in self._statements(dump):
+            if match := _CREATE_HEADER.match(statement):
+                table = _identifier(match[1])
+                location = f"第 {line} 行 {table!r}"
+                names = _create_columns(statement, match.end(), location)
+                if table in columns and columns[table] != names:
+                    raise SqlDumpError(f"{location} 多处 CREATE TABLE 的列定义不一致")
+                columns[table] = names
+        self._create_table_columns = columns
+        return columns
 
-        self._create_table_columns = cols_map
-        return cols_map
-
-    def scan(self) -> Iterable[tuple[str, list[str], list[tuple[Any, ...]]]]:
-        """yield (table_name, columns, rows)"""
-        current_buf: InsertBuffer | None = None
-        with self.dump_path.open("r", encoding="utf-8", errors="replace") as f:
-            for raw in f:
-                line = raw.rstrip("\r\n")
-                if current_buf is not None:
-                    current_buf.append(line)
-                    if current_buf.is_complete():
-                        yield from self._emit(current_buf)
-                        current_buf = None
-                    continue
-                # 尝试匹配 INSERT
-                m = INSERT_RE.search(line)
-                if m:
-                    table = m.group(1)
-                    cols = _parse_column_list(m.group(2) or "")
-                    # 如果 INSERT 没带列名，从 CREATE TABLE 预扫描中获取
-                    if not cols and table in self._create_table_columns:
-                        cols = self._create_table_columns[table]
-                    # 判断这一行是否已经完整
-                    if line.rstrip().endswith(";"):
-                        # 单行 INSERT
-                        buf = InsertBuffer(table, cols)
-                        buf.append(line)
-                        yield from self._emit(buf)
-                    else:
-                        current_buf = InsertBuffer(table, cols)
-                        current_buf.append(line)
-
-    def _emit(self, buf: InsertBuffer) -> Iterable[tuple[str, list[str], list[tuple[Any, ...]]]]:
-        values_text = buf.get_values_text()
-        if not values_text:
-            return
-        tuples = _split_tuples(values_text)
-        rows: list[tuple[Any, ...]] = []
-        for tup in tuples:
-            fields = _split_top_level(tup, ",")
-            row = tuple(_parse_sql_value(f) for f in fields)
-            rows.append(row)
-        yield (buf.table, buf.columns, rows)
+    def scan(self, dump: TextIO | None = None) -> Iterable[tuple[str, list[str], list[tuple[Any, ...]]]]:
+        for line, statement in self._statements(dump):
+            if _DATA_STATEMENT.match(statement) is None:
+                continue
+            header = _INSERT_HEADER.match(statement)
+            if header is None:
+                raise SqlDumpError(f"第 {line} 行不是受支持的 INSERT INTO 语句")
+            table = _identifier(header[1])
+            location = f"第 {line} 行 {table!r}"
+            cursor = header.end()
+            declared_columns = self._create_table_columns.get(table, [])
+            explicit_columns = _COLUMN_LIST.match(statement, cursor)
+            if explicit_columns:
+                columns = [_identifier(col.group()) for col in _COLUMN_IDENTIFIER.finditer(explicit_columns[1])]
+                if len({name.casefold() for name in columns}) != len(columns):
+                    raise SqlDumpError(f"{location} INSERT 列名重复")
+                if declared_columns:
+                    names = {name.casefold(): name for name in declared_columns}
+                    try:
+                        columns = [names[name.casefold()] for name in columns]
+                    except KeyError:
+                        raise SqlDumpError(f"{location} INSERT 列名未在 CREATE TABLE 中定义") from None
+                cursor = explicit_columns.end()
+            else:
+                columns = declared_columns
+            values = _VALUES.match(statement, cursor)
+            if values is None:
+                raise SqlDumpError(f"{location} INSERT 列定义或 VALUES 子句无效")
+            if not columns:
+                raise SqlDumpError(f"{location} INSERT 缺少列顺序，请在 dump 中保留 CREATE TABLE 或显式列名")
+            yield table, columns, _parse_rows(statement, values.end(), len(columns), location)
 
 
 # =============================================================================
@@ -1109,6 +1069,9 @@ class Migrator:
         return self._stats_by_key[key]
 
     def _connect(self) -> pymysql.Connection:
+        import pymysql
+        from pymysql.cursors import DictCursor
+
         return pymysql.connect(
             host=self.cfg.host,
             port=self.cfg.port,
@@ -1134,39 +1097,39 @@ class Migrator:
             logger.error("dump 文件不存在: %s", self.dump_path)
             return 2
 
-        # 先扫描全部 INSERT 语句，按源表分组缓存
-        # 由于同一源表的多条 INSERT 可能分散，先收集
-        source_rows: dict[str, list[tuple[list[str], list[tuple]]]] = {}
-        logger.info("开始流式扫描源 dump ...")
-        scanner = DumpScanner(self.dump_path)
-        # 第 1 遍：预扫描 CREATE TABLE 语句，建立表名→列名列表映射
-        # （mysqldump 默认 INSERT 不带列名，必须按 CREATE TABLE 顺序映射）
-        logger.info("第 1 遍：预扫描 CREATE TABLE 提取列顺序 ...")
-        create_cols = scanner.pre_scan_create_tables()
-        logger.info("预扫描完成，识别 %d 张表的列结构", len(create_cols))
-        # 打印核心表的列数
-        for t in ("shd_clients", "shd_products", "shd_orders", "shd_invoices", "shd_host", "shd_ticket"):
-            if t in create_cols:
-                logger.info("  %s: %d 列", t, len(create_cols[t]))
+        try:
+            source_rows, source_tables = self._read_source_rows()
+        except SqlDumpError as error:
+            logger.error("dump 预检失败: %s", error)
+            return 2
+        except OSError as error:
+            logger.error("无法读取 dump: %s", error.strerror or type(error).__name__)
+            return 2
+        selected = [m for m in self._ordered_mappers
+                    if m.source_table in source_rows
+                    and (self.only_tables is None or m.source_table in self.only_tables)]
+        if not selected:
+            logger.error("dump 预检失败: 没有匹配迁移映射的源记录")
+            return 2
+        if self.only_tables is not None:
+            missing_tables = self.only_tables - {m.source_table for m in selected}
+            if missing_tables:
+                logger.error("dump 预检失败: 白名单表没有可迁移源记录: %s", ", ".join(sorted(missing_tables)))
+                return 2
 
-        # 第 2 遍：流式扫描 INSERT 语句
-        logger.info("第 2 遍：扫描 INSERT 语句 ...")
-        for table, columns, rows in scanner.scan():
-            # 收集映射表或辅助表（如 shd_pricing 用于后处理）
-            if table not in self._source_to_mappers and table not in self.auxiliary_tables:
-                continue
-            source_rows.setdefault(table, []).append((columns, rows))
-
-        logger.info("扫描完成，命中 %d 张源表", len(source_rows))
-        for t, batches in source_rows.items():
-            total = sum(len(r) for _, r in batches)
-            logger.info("  %s: %d 行（%d 批次）", t, total, len(batches))
+        targets = {m.target_table for m in selected}
+        if self.truncate_first:
+            selected_sources = source_tables if self.only_tables is None else source_tables & self.only_tables
+            missing = {m.source_table for m in self._ordered_mappers
+                       if m.target_table in targets and m.source_table not in selected_sources}
+            if "invoices" in targets and "shd_invoice_items" not in source_tables:
+                missing.add("shd_invoice_items")
+            if missing:
+                logger.error("dump 预检失败: 清空目标投影缺少所需源表: %s", ", ".join(sorted(missing)))
+                return 2
 
         self.history = History(source_rows)
         self.catalog = CatalogHistory(source_rows)
-        selected = [m for m in self._ordered_mappers
-                    if m.source_table in source_rows and (not self.only_tables or m.source_table in self.only_tables)]
-        targets = {m.target_table for m in selected}
         try:
             if not self.dry_run:
                 self.conn = self._connect()
@@ -1175,7 +1138,7 @@ class Migrator:
                     # orders、invoices 和 services 的历史外键形成循环。
                     cur.execute("SET FOREIGN_KEY_CHECKS=0")
                 if self.truncate_first:
-                    self._truncate_targets()
+                    self._truncate_targets(targets, source_tables)
             for mapper in selected:
                 self._migrate_table(mapper, source_rows[mapper.source_table])
             if self.conn is not None:
@@ -1206,6 +1169,22 @@ class Migrator:
                 self.conn = None
             self._print_summary()
         return 2 if any(entry.failed or entry.skipped for entry in self.stats) else 0
+
+    def _read_source_rows(self) -> tuple[dict[str, list[tuple[list[str], list[tuple[Any, ...]]]]], set[str]]:
+        source_rows: dict[str, list[tuple[list[str], list[tuple[Any, ...]]]]] = {}
+        scanner = DumpScanner(self.dump_path)
+        with scanner.open_checked() as dump:
+            create_cols = scanner.pre_scan_create_tables(dump)
+            dump.seek(0)
+            logger.info("识别 %d 张表的列结构，开始验证 INSERT 语句", len(create_cols))
+            for table, columns, rows in scanner.scan(dump):
+                if table in self._source_to_mappers or table in self.auxiliary_tables:
+                    source_rows.setdefault(table, []).append((columns, rows))
+
+        logger.info("扫描完成，命中 %d 张源表", len(source_rows))
+        for table, batches in source_rows.items():
+            logger.info("  %s: %d 行（%d 批次）", table, sum(len(rows) for _, rows in batches), len(batches))
+        return source_rows, create_cols.keys() | source_rows.keys()
 
     def _insert_rows(self, table, rows) -> None:
         batch = []
@@ -1263,11 +1242,10 @@ class Migrator:
                 if cursor.fetchone():
                     raise ValueError(f"关联双方客户不一致 {child}.{col} → {parent}")
 
-    def _truncate_targets(self) -> None:
+    def _truncate_targets(self, targets: set[str], source_tables: set[str]) -> None:
         """按显式清空选项替换目标投影，在迁移事务中保留回滚能力。"""
         assert self.conn is not None
-        targets = {m.target_table for m in self._ordered_mappers
-                   if not self.only_tables or m.source_table in self.only_tables}
+        targets = targets.copy()
         if "second_product_groups" in targets:
             targets.add("third_product_groups")
         if "invoices" in targets:
@@ -1290,6 +1268,7 @@ class Migrator:
             evidence = set(ARCHIVE_FIELDS) if "invoices" in targets else set()
             evidence.update(m.source_table for m in self._ordered_mappers
                             if m.target_table in targets & {"products", "first_product_groups", "second_product_groups"})
+            evidence.intersection_update(source_tables)
             if evidence:
                 placeholders = ",".join(["%s"] * len(evidence))
                 cur.execute(f"DELETE FROM mofang_migration_evidence WHERE source_table IN ({placeholders})",
@@ -1517,14 +1496,14 @@ def _load_config_file(config_path: Path) -> dict[str, str]:
 
     示例：
         [db]
-        host = 43.240.220.81
+        host = 127.0.0.1
         port = 3306
         user = turaidc
-        password = xxx
+        password = <PASSWORD>
         database = turaidc
 
         [source]
-        dump = e:\\TuraIDC\\25y_xxx_mysql_data.sql
+        dump = /path/to/legacy_dump.sql
     """
     if not config_path.is_file():
         return {}
@@ -1598,7 +1577,7 @@ def main() -> int:
     p.add_argument("--tables", default="", help="逗号分隔的白名单表名（默认全部）")
     p.add_argument("--batch-size", type=int, default=500)
     p.add_argument("--dry-run", action="store_true", help="仅预演，不写库")
-    p.add_argument("--truncate", action="store_true", help="迁移前清空目标表（危险！仅干净库使用）")
+    p.add_argument("--truncate", action="store_true", help="迁移前清空有源记录的目标投影（危险！仅干净库使用）")
     args = p.parse_args()
 
     # 合并配置：命令行 > 环境变量 > 配置文件
@@ -1655,7 +1634,7 @@ def main() -> int:
             )
 
     # 缺少连接凭据时给出清晰指引（凭据来自命令行/环境变量/配置文件）
-    if not user or not password:
+    if not args.dry_run and (not user or not password):
         logger.error(
             "缺少目标库连接凭据（user/password）。请用 --user/--password 指定，"
             "或设置环境变量 %sUSER / %sPASSWORD，"
@@ -1673,8 +1652,8 @@ def main() -> int:
     cfg = DbConfig(
         host=host,
         port=port,
-        user=user,
-        password=password,
+        user=user or "",
+        password=password or "",
         database=database,
     )
 

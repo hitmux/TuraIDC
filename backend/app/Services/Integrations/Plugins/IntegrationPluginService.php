@@ -55,11 +55,19 @@ class IntegrationPluginService
     public function list(?string $domain = null): array
     {
         $scannedManifests = $this->scanner->scan($domain);
+        $installedMap = $this->installedPluginMap($domain);
+        // 仅隐藏未安装的 demo_* 插件；已在数据库中安装或启用的 demo_* 插件必须保持可见并标高危，
+        // 否则会产生无法在管理端停用/卸载的“幽灵启用插件”。
         $manifests = array_values(array_filter(
             $scannedManifests,
-            fn (PluginManifest $manifest): bool => ! $this->isDemoManifest($manifest),
+            function (PluginManifest $manifest) use ($installedMap): bool {
+                if (! $this->isDemoManifest($manifest)) {
+                    return true;
+                }
+
+                return isset($installedMap[$manifest->domain.':'.$manifest->slug]);
+            },
         ));
-        $installedMap = $this->installedPluginMap($domain);
         $enabledPluginMap = $this->enabledPluginMap($domain);
         $installedPlugins = array_values($installedMap);
         $referenceCountsByPluginId = $this->pluginReferenceCountsByPlugin($installedPlugins);
@@ -586,6 +594,7 @@ class IntegrationPluginService
     ): array {
         $referenceCounts = $this->resolvedPluginReferenceCounts($plugin, $referenceCountsByPluginId);
         $enableDisabledReason = $this->enableDisabledReason($manifest->domain, $plugin, $enabledPlugin);
+        $isDemo = $this->isDemoManifest($manifest);
 
         return [
             'id' => $plugin?->id,
@@ -601,6 +610,9 @@ class IntegrationPluginService
             'base_path' => $manifest->basePath,
             'is_installed' => $plugin instanceof IntegrationPlugin,
             'is_enabled' => $plugin?->isEnabled() ?? false,
+            'is_demo' => $isDemo,
+            'high_risk' => $isDemo,
+            'risk_warning' => $isDemo ? '示例插件存在生产安全风险，严禁在生产环境启用，请尽快停用并卸载' : null,
             'can_enable' => $plugin instanceof IntegrationPlugin && ! $plugin->isEnabled() && $enableDisabledReason === null,
             'enable_disabled_reason' => $enableDisabledReason,
             'status' => (int) ($plugin?->status ?? IntegrationPlugin::STATUS_DISABLED),
@@ -626,6 +638,7 @@ class IntegrationPluginService
     ): array {
         $referenceCounts = $this->resolvedPluginReferenceCounts($plugin, $referenceCountsByPluginId);
         $enableDisabledReason = $this->enableDisabledReason((string) $plugin->domain, $plugin, $enabledPlugin);
+        $isDemo = $this->isDemoRecord($plugin);
 
         return [
             'id' => $plugin->id,
@@ -641,6 +654,9 @@ class IntegrationPluginService
             'base_path' => null,
             'is_installed' => true,
             'is_enabled' => $plugin->isEnabled(),
+            'is_demo' => $isDemo,
+            'high_risk' => $isDemo,
+            'risk_warning' => $isDemo ? '示例插件存在生产安全风险，严禁在生产环境启用，请尽快停用并卸载' : null,
             'can_enable' => ! $plugin->isEnabled() && $enableDisabledReason === null,
             'enable_disabled_reason' => $enableDisabledReason,
             'status' => (int) ($plugin->status ?? IntegrationPlugin::STATUS_DISABLED),
@@ -651,6 +667,18 @@ class IntegrationPluginService
             'latest_runtime_log' => $this->resolvedLatestRuntimeLog($plugin, $latestRuntimeLogsByPluginId),
             'manifest_missing' => true,
         ];
+    }
+
+    private function isDemoRecord(IntegrationPlugin $plugin): bool
+    {
+        foreach ([(string) $plugin->slug, (string) $plugin->plugin_key] as $identifier) {
+            $normalized = strtolower(trim($identifier));
+            if ($normalized === 'demo' || str_starts_with($normalized, 'demo_') || str_starts_with($normalized, 'demo-')) {
+                return true;
+            }
+        }
+
+        return str_starts_with(strtolower(trim((string) $plugin->name)), 'demo ');
     }
 
     private function isDemoManifest(PluginManifest $manifest): bool

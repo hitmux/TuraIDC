@@ -1,6 +1,6 @@
 ---
 source: develop/security.md
-sourceHash: 216d06d27af5a4fa28611f41cdd0d242fc3a0f3ffd367334f6a97a73a8484860
+sourceHash: 48d6ea8e9e480f7d8add3499cd92857798c4f38ad8cc809287f3e3d47b5b10b0
 generated: zh-tw
 ---
 
@@ -19,14 +19,14 @@ generated: zh-tw
 
 安全不是某一层的属性，而是若干**职责不可互相替代**的层叠加的结果。任何“某层已经防了，这层可以松一点”的推理都是错的。
 
-| 层 | 负责 | 实现位置 | 不能替代的 |
-| --- | --- | --- | --- |
-| 入站 WAF | 拦明显攻击载荷、自动化扫描 | `backend/config/waf.php`、`App\Support\Waf\PayloadScanner`、`WebApplicationFirewall` 中间件 | 身份、权限、凭据真伪 |
-| 认证 | 你是谁 | `auth:sanctum`、各协议的令牌/签名服务 | 你能做什么 |
-| 授权 | 你能做什么 | RBAC、scope 校验、Policy | 输入是否合法 |
-| 输入校验 | 参数结构与业务合法性 | `FormRequest` | 输出是否安全 |
-| 输出净化 / 编码 | 渲染时不产生可执行内容 | `RichHtmlSanitizer`、`TextSanitizer`、`htmlspecialchars` | 数据层是否被注入 |
-| 数据访问 | SQL 不被拼接 | Eloquent / 查询构造器参数绑定 | 以上任何一层 |
+| 层              | 负责                       | 实现位置                                                                                    | 不能替代的           |
+| --------------- | -------------------------- | ------------------------------------------------------------------------------------------- | -------------------- |
+| 入站 WAF        | 拦明显攻击载荷、自动化扫描 | `backend/config/waf.php`、`App\Support\Waf\PayloadScanner`、`WebApplicationFirewall` 中间件 | 身份、权限、凭据真伪 |
+| 认证            | 你是谁                     | `auth:sanctum`、各协议的令牌/签名服务                                                       | 你能做什么           |
+| 授权            | 你能做什么                 | RBAC、scope 校验、Policy                                                                    | 输入是否合法         |
+| 输入校验        | 参数结构与业务合法性       | `FormRequest`                                                                               | 输出是否安全         |
+| 输出净化 / 编码 | 渲染时不产生可执行内容     | `RichHtmlSanitizer`、`TextSanitizer`、`htmlspecialchars`                                    | 数据层是否被注入     |
+| 数据访问        | SQL 不被拼接               | Eloquent / 查询构造器参数绑定                                                               | 以上任何一层         |
 
 ---
 
@@ -109,17 +109,20 @@ return preg_replace('/<\/?script\b[^>]*>/iu', '', $value);
 
 ### 三個工具的分工
 
-| 場景 | 用 | 說明 |
-| --- | --- | --- |
-| 需要保留富文本（文章正文等） | `RichHtmlSanitizer::sanitize()` | DOM 白名單三層：標籤、屬性、URL 協議；`iframe/object/embed/script/svg/style/form/base/link/meta` 連內容一起刪；解析失敗整段轉義而非回退原文 |
-| 只要純文本（暱稱、備註、摘要） | `TextSanitizer::clean()` / `nullable()` | 剝掉全部標籤 |
-| 服務端拼 HTML 時插入變數 | `htmlspecialchars($v, ENT_QUOTES, 'UTF-8')` | 輸出編碼，非淨化 |
+| 場景                           | 用                                          | 說明                                                                                                                                        |
+| ------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 需要保留富文本（文章正文等）   | `RichHtmlSanitizer::sanitize()`             | DOM 白名單三層：標籤、屬性、URL 協議；`iframe/object/embed/script/svg/style/form/base/link/meta` 連內容一起刪；解析失敗整段轉義而非回退原文 |
+| 只要純文本（暱稱、備註、摘要） | `TextSanitizer::clean()` / `nullable()`     | 剝掉全部標籤                                                                                                                                |
+| 服務端拼 HTML 時插入變數       | `htmlspecialchars($v, ENT_QUOTES, 'UTF-8')` | 輸出編碼，非淨化                                                                                                                            |
 
 `strip_tags(Str::markdown($content))` 用於**生成純文本摘要**是正當的內容轉換，不屬於本節約束範圍——但它的產物不得再當作“已淨化的 HTML”使用。
 
 ### 模板類欄位的特殊注意
 
-若某處會把管理員撰寫的內容**作為 HTML 原樣輸出**（例如通知模板正文），僅對替換進去的引數值做 `htmlspecialchars` 是不夠的——模板本體同樣是不可信輸入，必須過 `RichHtmlSanitizer`。
+當前後端通過 `App\Support\NotificationTemplateContent::sanitizeForStorage()` 對通知模板入庫內容執行分層治理：**僅將 `subject` 降為純文本，正文 HTML 原樣入庫**：
+
+- **`subject`（郵件主題）**：最終進入郵件頭，沒有任何合法 HTML 用途，因此使用 `TextSanitizer::clean()` 剝離標籤並摺疊空白換行；渲染側 `NotificationService` 也會額外剝離 CRLF 換行注入。
+- **正文（郵件模板 HTML）**：完整郵件模板依賴 `<!doctype>`、`<style>` 及表格排版屬性（`cellpadding`/`cellspacing`/`align`），誤用面向文章正文的 `RichHtmlSanitizer` 會破壞整套郵件排版；同時郵件模板只發送給郵件客戶端（無站內信渠道、管理端無 `v-html` 預覽面），不會在同源瀏覽器執行指令碼，因此保留原樣入庫，嚴禁改回會重組 XSS 載荷的單遍黑名單正則剝離。若未來新增瀏覽器預覽或站內信場景，必須引入保留郵件佈局且淨化 CSS 的郵件專用淨化器。
 
 ---
 
@@ -148,8 +151,8 @@ return preg_replace('/<\/?script\b[^>]*>/iu', '', $value);
 - 全部特有邏輯收斂到 `backend/plugins/{domain}/{slug}/`；
 - **不得註冊系統級路由、排程或全域性中介軟體**；
 - **不得自建鑑權中介軟體繞過統一認證入口**。外掛確需自有協議鑑權時，必須複用平臺的金鑰紀律與比對工具，且不得讓同一憑據在外掛內出現兩套判斷口徑；
-- 所有回撥入口必須驗籤（三個支付閘道器均已實現）；
-- 外掛不需要 SSL 與 CA。這是既定取捨而非疏漏：上游服務商可能只提供純 HTTP 介面，或證書鏈不完整，強制校驗會直接打斷對接。代價是傳輸層可能被中間人窺視或篡改，因此**補償手段必須到位**——請求與回撥兩側都要有 HMAC 簽名（金鑰紀律見第 3 節）、回撥要有時間戳與 nonce 防重放、金額等關鍵欄位以本地記錄為準而不是無條件信任上游報文。**不得**反過來以“反正沒有 TLS”為由放鬆這些校驗。
+- 所有回撥入口必須驗籤（4 個內建支付閘道器 `ali_pay` / `demo_pay` / `epay` / `gorixpay` 均已實現）；
+- 出站請求強制遵守 HTTPS 與 SSRF 邊界：服務端與外掛發起的外部 HTTP 呼叫統一通過 `App\Support\OutboundEndpointPolicy` 校驗（預設要求 `https://`，拒絕內網/迴環/保留網段 IP，通過 `CURLOPT_RESOLVE` 固定解析地址防 DNS rebinding，並停用自動重定向與環境代理）。支付閘道器（含 `epay`）外部介面與回撥地址強制要求 HTTPS；同時**仍必須保留應用層補償校驗**——請求與回撥兩側的 HMAC/RSA 簽名校驗（金鑰紀律見第 3 節）、時間戳與 nonce 防重放、以及金額等關鍵欄位以本地記錄為準，不得因啟用 TLS 就放鬆這些校驗。
 
 ---
 
@@ -201,10 +204,9 @@ done
 
 ## 9. 本規範的實證依據
 
-上述結論來自 2026-08-28 對 `backend/app` 與 `backend/plugins`（7 個外掛域）的一次全量核對，方法為：簽名點逐個追溯金鑰來源與守衛位置、比對方式全量列舉、原始 SQL 與危險函式全倉 grep、XSS 淨化點逐個判斷用途，其中黑名單過濾器的繞過以本地 PHP 實際執行 9 個載荷確認。
+上述結論最早出自 2026-08-28 對 `backend/app` 與 `backend/plugins` 的全量審計，並隨當前 8 個外掛域（含 `social` 域）、`OutboundEndpointPolicy` 出站 SSRF/HTTPS 強校驗、`PluginMarketService` 的 `SLH-DSA-SHA2-128f`（NIST FIPS 205）外掛索引簽名校驗，以及 `NotificationTemplateContent::sanitizeForStorage()` 落地現狀持續同步：
 
-發現並已修復：`zjmf_bridge` 令牌偽造。
-發現待修復：通知模板欄位的黑名單式淨化（第 4 節的反例即取自該處）。
+- 已修復與落地：`zjmf_bridge` 令牌偽造、通知模板從單遍黑名單剝離遷移至 `NotificationTemplateContent::sanitizeForStorage()`（`subject` 純文本淨化 + 郵件 HTML 正文安全保留邊界）、出站端 HTTPS/SSRF 統一收斂、外掛市場索引後量子驗籤（fail-closed）。
 
 ## 關聯文件
 

@@ -1145,6 +1145,11 @@ class ProvisionServiceHostnameTest extends TestCase
 
         $service = new class extends Service
         {
+            public function fresh($with = []): static
+            {
+                return $this;
+            }
+
             public function save(array $options = []): bool
             {
                 $this->syncOriginal();

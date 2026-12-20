@@ -23,6 +23,8 @@ class DatabaseEngineeringCommandTest extends TestCase
         $this->assertArrayHasKey('table_count', $payload);
         $this->assertArrayHasKey('zero_reference_metrics', $payload);
         $this->assertArrayHasKey('orphan_metrics', $payload);
+        $this->assertArrayHasKey('users.customer_group_id->customer_groups.id', $payload['orphan_metrics']);
+        $this->assertArrayHasKey('referral_rewards.invoice_id_duplicate', $payload['orphan_metrics']);
         $this->assertArrayHasKey('trace_id_metrics', $payload);
     }
 

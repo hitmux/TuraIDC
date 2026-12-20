@@ -40,7 +40,7 @@ class User extends Authenticatable
     // $fillable 已显式声明可填充字段，$guarded 无需重复定义
 
     // 从 JSON 序列化中隐藏密码
-    protected $hidden = ['password', 'api_password'];
+    protected $hidden = ['password', 'api_password', 'id_card'];
 
     protected function casts(): array
     {

@@ -61,18 +61,32 @@ abstract class TestCase extends BaseTestCase
 
     /**
      * MySqlSchemaState 加载 schema dump 时通过 Symfony Process 调用 mysql CLI，
-     * 该进程继承当前 PHP 进程的 PATH。开发机（宝塔环境）mysql.exe 位于
-     * D:\BtSoft\mysql\MySQL8.0\bin 且未加入系统 PATH，此处按需补入，避免测试报
-     * 'mysql' is not recognized。仅当目标路径真实存在时才追加，幂等。
+     * 该进程继承当前 PHP 进程的 PATH。优先读取显式环境变量 MYSQL_BIN_DIR，
+     * 若未设置再按当前操作系统探测常见系统安装目录；不硬编码开发者私有盘符路径。
      */
     private function ensureMysqlClientOnPath(): void
     {
-        $candidates = [
-            'D:\\BtSoft\\mysql\\MySQL8.0\\bin',
-            'D:\\phpstudy_pro\\Extensions\\MySQL5.7.26\\bin',
-            '/usr/bin',
-            '/usr/local/mysql/bin',
-        ];
+        $candidates = [];
+        foreach (['TURAIDC_MYSQL_BIN_DIR', 'MYSQL_BIN_DIR'] as $envKey) {
+            $configured = trim((string) getenv($envKey));
+            if ($configured !== '') {
+                $candidates[] = $configured;
+            }
+        }
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            $mysqlHome = trim((string) getenv('MYSQL_HOME'));
+            if ($mysqlHome !== '') {
+                $candidates[] = $mysqlHome.DIRECTORY_SEPARATOR.'bin';
+            }
+        } else {
+            $candidates = array_merge($candidates, [
+                '/usr/bin',
+                '/usr/local/bin',
+                '/usr/local/mysql/bin',
+                '/opt/homebrew/opt/mysql-client/bin',
+            ]);
+        }
 
         $currentPath = (string) getenv('PATH');
 

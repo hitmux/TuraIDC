@@ -59,7 +59,9 @@ class ClientAutoRefundTest extends TestCase
             ->assertJsonPath('data.configured', false)
             // 出站通道没配但商品策略在：页面仍然算「开着」，具体机器由 blocked_reasons 说明
             ->assertJsonPath('data.open', true)
-            ->assertJsonPath('data.table_ready', true);
+            ->assertJsonPath('data.table_ready', true)
+            ->assertJsonPath('data.ticket_ready', false)
+            ->assertJsonMissingPath('data.ticket');
 
         // 未配置时列表接口也不能 500：返回带 upstream_error 的降级结果
         $response = $this->actingAs($this->user, 'sanctum')

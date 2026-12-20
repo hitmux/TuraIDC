@@ -186,11 +186,18 @@ class ServeBackendStackCommand extends Command
         }
 
         if (! (bool) $this->option('without-queue') && ! (bool) $this->option('with-schedule')) {
+            $provisionQueues = trim((string) config('queue.turaidc_provision_queues', 'provision'));
+            $businessQueues = trim((string) config('queue.turaidc_business_queues', 'referral,notification,coupon,default'));
+            $combinedQueues = implode(',', array_values(array_unique(array_filter(
+                array_map('trim', explode(',', $provisionQueues.','.$businessQueues)),
+                static fn (string $queue): bool => $queue !== ''
+            ))));
+
             $this->queueProcess = new Process([
                 ...$phpProcessArgs,
                 $artisan,
                 'queue:work',
-                '--queue='.(string) config('queue.turaidc_business_queues', 'provision,referral,notification,coupon,default'),
+                '--queue='.($combinedQueues !== '' ? $combinedQueues : 'provision,referral,notification,coupon,default'),
                 '--sleep=1',
                 '--tries='.(string) config('queue.turaidc_worker_tries', 3),
                 '--timeout='.max(

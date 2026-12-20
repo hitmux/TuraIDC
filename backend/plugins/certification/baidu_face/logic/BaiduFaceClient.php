@@ -353,7 +353,7 @@ class BaiduFaceClient
     {
         $request = Http::timeout(30)
             ->connectTimeout(10)
-            ->withOptions(array_replace($this->httpOptions(), OutboundEndpointPolicy::httpOptions($endpoint)));
+            ->withOptions(array_replace($this->httpOptions(), OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true)));
 
         return $request;
     }
@@ -435,6 +435,10 @@ class BaiduFaceClient
 
         if (in_array($status, ['success', 'passed', 'pass', '0', 'true'], true)) {
             return true;
+        }
+
+        if ($status !== '') {
+            return false;
         }
 
         // H5 结果详情接口：仅认证完成且通过时才返回 verify_result 明细与证件确认信息，

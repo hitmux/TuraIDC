@@ -72,6 +72,15 @@ class ZjmfFinanceTransportTest extends TestCase
         $this->assertSame('/zjmf_api_login', $transport->captured[0]['uri']);
         $this->assertSame('demo', $transport->captured[0]['payload']['username']);
         $this->assertSame('secret', $transport->captured[0]['payload']['password']);
+
+        $otherEndpoint = (clone $supplier)->forceFill(['api_url' => 'https://zjmf-other.example.test']);
+        $this->assertNotSame($auth->jwtCacheKey($supplier), $auth->jwtCacheKey($otherEndpoint));
+        $this->assertSame('zjmf-plugin-jwt', $auth->login($otherEndpoint));
+        $this->assertCount(2, $transport->captured);
+
+        $auth->forgetIfUnauthorizedResponse($otherEndpoint, 405, [], $jwt);
+        $this->assertNull(Cache::store('array')->get($auth->jwtCacheKey($otherEndpoint)));
+        $this->assertSame($jwt, Cache::store('array')->get($auth->jwtCacheKey($supplier)));
     }
 
     public function test_transport_forgets_zjmf_jwt_cache_on_unauthorized_response(): void

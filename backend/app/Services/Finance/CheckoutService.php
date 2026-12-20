@@ -24,6 +24,7 @@ use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductFullPathResolver;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Support\Money;
 use App\Support\OrderInvoiceNoGenerator;
 use App\Support\StockReservation;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -112,6 +113,8 @@ class CheckoutService
                     $context,
                     $preflight,
                 ) {
+                    // 统一锁序：User -> Supplier -> Product -> Coupon -> UserCoupon，避免与取消/付款链路发生 AB-BA 死锁
+                    $user = User::query()->lockForUpdate()->findOrFail($userId);
                     $supplierId = (int) ($preflight['binding']['supplier_id'] ?? 0);
                     if ($supplierId > 0) {
                         // 同供应商的多个本地商品可能共享同一份上游库存。只在本地预留阶段互斥。
@@ -128,8 +131,6 @@ class CheckoutService
                     throw_if($this->checkoutPricingIdentity($product) !== $preflight['pricing'],
                         new BusinessException('商品价格或选配已更新，请刷新配置后重试'));
                     $product->loadMissing('supplier');
-                    // 锁用户行串行化同一用户的并发下单，确保 first_order_only / per_user_limit 校验原子生效
-                    $user = User::query()->lockForUpdate()->findOrFail($userId);
                     // 上游实时库存校验已移到事务外（见 inspectStockBeforeCheckout）。
                     // 它走 strict 模式：不读缓存、直接打上游面板，并把结果回写 products.stock。
                     // 原来在这里执行 = 持着 products 行锁做一次网络往返（最坏 60 秒），
@@ -213,7 +214,7 @@ class CheckoutService
                         $userCouponId, $userId, $product, $billingCycle, $amount, InvoiceType::NEW_PURCHASE
                     );
                     $discountAmount = (float) ($couponPayload['discount_amount'] ?? 0);
-                    $payableAmount = max($amount - $discountAmount, 0);
+                    $payableAmount = self::payableAmount($amount, $discountAmount, (float) $agentPricing['cost_amount']);
 
                     $this->checkoutSecurityService->assertQuoteToken(
                         $quoteToken, $product->id, $billingCycle, $quantity, $normalizedConfig,
@@ -293,7 +294,7 @@ class CheckoutService
                     );
 
                     return $invoice->load('product');
-                });
+                }, 3);
             });
 
             if ($invoice instanceof Invoice && $invoice->wasRecentlyCreated) {
@@ -325,6 +326,14 @@ class CheckoutService
         }
     }
 
+    public static function payableAmount(float $subtotal, float $discount, float $cost): float
+    {
+        $payable = max(Money::subtract($subtotal, $discount), 0.0);
+        throw_if($payable < Money::round($cost), new BusinessException('当前优惠无法与此商品价格叠加'));
+
+        return $payable;
+    }
+
     /**
      * 取消账单（未支付的用户端取消）
      */
@@ -335,6 +344,7 @@ class CheckoutService
         try {
             $updatedInvoice = Cache::lock($lockKey, 20)->block(5, function () use ($invoice, $context) {
                 return DB::transaction(function () use ($invoice, $context) {
+                    // 统一锁序：Invoice -> Order -> Payment -> User -> Product -> Coupon/UserCoupon
                     $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
 
                     throw_if(
@@ -346,6 +356,10 @@ class CheckoutService
                         $lockedInvoice->requiresPaymentReconciliation(),
                         new BusinessException('历史交易仍在对账，暂不能取消账单')
                     );
+
+                    $linkedOrder = $lockedInvoice->order_id
+                        ? Order::query()->lockForUpdate()->find((int) $lockedInvoice->order_id)
+                        : null;
 
                     $pendingPayments = Payment::query()
                         ->where('invoice_id', $lockedInvoice->id)
@@ -375,18 +389,13 @@ class CheckoutService
 
                     $lockedInvoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
 
-                    $linkedOrder = $lockedInvoice->order_id
-                        ? Order::query()->lockForUpdate()->find((int) $lockedInvoice->order_id)
-                        : null;
                     $wasInFlight = false;
                     if ($linkedOrder instanceof Order && (int) $linkedOrder->status === OrderStatus::PENDING) {
                         $wasInFlight = StockReservation::countsAsOpen($linkedOrder, (int) $lockedInvoice->product_id);
                         $linkedOrder->forceFill(['status' => OrderStatus::CANCELLED])->save();
                     }
 
-                    $this->couponService->releaseInvoiceCoupon($lockedInvoice);
-
-                    // 新购账单取消时按快照精确回补库存（快照缺失时回退历史行为）
+                    // 新购账单取消时按快照精确回补库存（先 Product 后 Coupon/UserCoupon）
                     if (in_array((string) $lockedInvoice->type, [InvoiceType::NEW_PURCHASE, 'normal'], true) && $lockedInvoice->product_id) {
                         $product = Product::query()->lockForUpdate()->find($lockedInvoice->product_id);
                         if ($product instanceof Product) {
@@ -394,8 +403,10 @@ class CheckoutService
                         }
                     }
 
+                    $this->couponService->releaseInvoiceCoupon($lockedInvoice);
+
                     return $lockedInvoice->fresh(['user:id,email,nickname', 'product', 'service']) ?? $lockedInvoice;
-                });
+                }, 3);
             });
         } catch (LockTimeoutException) {
             throw new BusinessException('账单正在处理中，请稍后重试');

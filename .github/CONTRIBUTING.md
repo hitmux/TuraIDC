@@ -7,7 +7,7 @@
 参考 [README.md](../README.md)「快速开始」章节搭建本地开发环境：
 
 - 后端：PHP 8.3+ / MySQL 8 / Redis / Composer
-- 前端：Node.js 20+（npm workspaces 管理三端 + 共享包）
+- 前端：Node.js 22.23.4+（pnpm workspaces 管理三端 + 共享包）
 
 ## 代码规范
 
@@ -20,8 +20,8 @@
   ```
 - 前端使用 ESLint + Prettier，提交前运行：
   ```bash
-  npm run lint:frontends
-  npm run typecheck:frontends
+  pnpm run lint:frontends
+  pnpm run typecheck:frontends
   ```
 - 数据库变更一律新增 `backend/database/migrations/` 增量迁移，禁止修改 `database/schema/mysql-schema.sql` 基线（重大结构变更后重新导出基线）。
 

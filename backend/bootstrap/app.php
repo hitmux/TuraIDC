@@ -11,6 +11,7 @@ use App\Http\Middleware\EnforceAdminIpAllowlist;
 use App\Http\Middleware\EnsureAdminAuthenticated;
 use App\Http\Middleware\EnsureClientAuthenticated;
 use App\Http\Middleware\EnsureZjmfUpstreamAuthenticated;
+use App\Http\Middleware\ForbidAdminImpersonationMutation;
 use App\Http\Middleware\LogOperation;
 use App\Http\Middleware\NormalizeZjmfUpstreamPath;
 use App\Http\Middleware\RecordRequestTiming;
@@ -24,6 +25,7 @@ use App\Http\Middleware\VerifyTicketUpstreamCallbackSignature;
 use App\Http\Middleware\VerifyTicketUpstreamUploadToken;
 use App\Http\Middleware\WebApplicationFirewall;
 use App\Support\ApiResponseBuilder;
+use App\Support\RequestId;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
@@ -64,27 +66,9 @@ return Application::configure(basePath: dirname(__DIR__))
         },
     )
     ->withMiddleware(function (Middleware $middleware) {
-        // 反代信任：四端部署通常位于反向代理之后（宿主机 Nginx / 宝塔 / 内网反代，
-        // 见 docs/guide/deploy/）。此前未配置受信代理，Laravel 忽略
-        // X-Forwarded-For，request()->ip() 取到的是反代网关地址。影响不止审计：
-        // ReferralService 的自荐风控以「注册 IP == 推荐人 last_login_ip」为拒绝条件，
-        // 所有 IP 相同会让每一次推荐绑定都被判定为同 IP 而静默拒绝。
-        // 只信任回环与 RFC1918 私有网段：文档化的部署形态里反代都与应用同机或同
-        // 内网，私有地址已覆盖；万一应用端口直接对外，公网来源的 XFF 也不会
-        // 被采信，避免 IP 伪造。
-        // 注意不要在此处调用 config()/env()：withMiddleware 闭包在配置与环境变量
-        // 加载之前执行，取用会抛 “Class "config" does not exist”。
-        // 不信任 X-Forwarded-Host：对外地址由 PublicUrl 依配置生成，无需依赖该头，
-        // 信任它会引入 Host 头注入面。
+        // 受信代理地址从 trustedproxy 配置读取，默认仅信任本机回环。
+        // 对外地址由 PublicUrl 生成，因此不采信 X-Forwarded-Host。
         $middleware->trustProxies(
-            at: [
-                '127.0.0.1',
-                '::1',
-                '10.0.0.0/8',
-                '172.16.0.0/12',
-                '192.168.0.0/16',
-                'fc00::/7',
-            ],
             headers: Request::HEADER_X_FORWARDED_FOR
                 | Request::HEADER_X_FORWARDED_PORT
                 | Request::HEADER_X_FORWARDED_PROTO,
@@ -137,6 +121,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'admin.ip.allowlist' => EnforceAdminIpAllowlist::class,
             'ensure.admin' => EnsureAdminAuthenticated::class,
             'ensure.client' => EnsureClientAuthenticated::class,
+            'forbid.impersonated.mutation' => ForbidAdminImpersonationMutation::class,
             'api.key' => AuthenticateApiKey::class,
             'zjmf.upstream' => EnsureZjmfUpstreamAuthenticated::class,
             'log.operation' => LogOperation::class,
@@ -256,8 +241,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 return null;
             }
 
-            $requestId = trim((string) ($request->attributes->get('request_id')
-                ?: $request->header('X-Request-Id', '')));
+            $requestId = RequestId::resolve($request);
 
             Log::error('[api] 未处理异常', [
                 'request_id' => $requestId,
@@ -271,7 +255,10 @@ return Application::configure(basePath: dirname(__DIR__))
                 ? "服务器内部错误，请联系管理员并提供请求编号：{$requestId}"
                 : '服务器内部错误，请联系管理员';
 
-            return ApiResponseBuilder::error(50000, $message, null, 500);
+            $response = ApiResponseBuilder::error(50000, $message, null, 500);
+            $response->headers->set('X-Request-Id', $requestId);
+
+            return $response;
         });
 
         // 首次部署时允许执行生成密钥和 Composer 发现命令，其余场景仍强制要求 APP_KEY 已配置。

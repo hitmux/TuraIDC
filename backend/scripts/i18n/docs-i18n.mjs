@@ -28,6 +28,7 @@ import {
   extractCodeFences,
   extractHeadingLevels,
   extractLinkDestinations,
+  GENERATED_PAGES,
   isFile,
   listSourcePages,
   localeTargetPath,
@@ -192,6 +193,18 @@ function generateSiteChrome(locale, convert) {
     "docs-web/.vitepress/theme/data/siteChrome.zh_CN.json",
   );
   const source = JSON.parse(readFileSync(sourcePath, "utf8"));
+  const generatedHrefs = new Set(
+    Array.from(GENERATED_PAGES, (page) => `/${page.replace(/\.md$/, "")}`),
+  );
+  const prefixHref = (href) =>
+    generatedHrefs.has(href) ? href : `/${locale}${href}`;
+  const formatGeneratedLabel = (text, href) => {
+    const converted = convert(text);
+    if (!generatedHrefs.has(href) || converted.includes("（中文）")) {
+      return converted;
+    }
+    return `${converted}（中文）`;
+  };
 
   const convertNode = (node, key) => {
     if (Array.isArray(node)) {
@@ -201,9 +214,28 @@ function generateSiteChrome(locale, convert) {
         typeof node[1] === "string" &&
         node[1].startsWith("/");
       if (isLinkTuple) {
-        return [convert(node[0]), `/${locale}${node[1]}`];
+        return [formatGeneratedLabel(node[0], node[1]), prefixHref(node[1])];
       }
       return node.map((item) => convertNode(item, key));
+    }
+
+    if (
+      node &&
+      typeof node === "object" &&
+      typeof node.text === "string" &&
+      typeof node.href === "string" &&
+      node.href.startsWith("/")
+    ) {
+      return {
+        ...Object.fromEntries(
+          Object.entries(node).map(([childKey, value]) => [
+            childKey,
+            convertNode(value, childKey),
+          ]),
+        ),
+        text: formatGeneratedLabel(node.text, node.href),
+        href: prefixHref(node.href),
+      };
     }
 
     if (node && typeof node === "object") {
@@ -220,7 +252,7 @@ function generateSiteChrome(locale, convert) {
     }
 
     if ((key === "href" || key === "link") && node.startsWith("/")) {
-      return `/${locale}${node}`;
+      return prefixHref(node);
     }
 
     return convert(node);

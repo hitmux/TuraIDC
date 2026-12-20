@@ -7,6 +7,8 @@ namespace App\Services\ProductCatalog;
 use App\Support\CacheKey;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * 商品目录缓存的唯一失效入口。
@@ -64,7 +66,16 @@ final class SiteCatalogCacheInvalidator
      */
     public function currentVersion(): int
     {
-        return max(1, (int) Cache::get(CacheKey::siteCatalogSplitVersion(), 1));
+        try {
+            return max(1, (int) Cache::get(CacheKey::siteCatalogSplitVersion(), 1));
+        } catch (Throwable $exception) {
+            Log::warning('[site-catalog] 读取目录拆分版本号失败，降级使用默认版本 1', [
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+
+            return 1;
+        }
     }
 
     /**
@@ -90,17 +101,58 @@ final class SiteCatalogCacheInvalidator
     {
         DB::afterCommit(function (): void {
             // 必须在 bump 之前：官网商品卡响应缓存是按标签存的独立键，与版本号无关。
-            Cache::tags(['site-products'])->flush();
-            Cache::forget(self::COUPON_GROUP_TREE_CACHE_KEY);
-            Cache::forget(CacheKey::adminCatalogSummary());
-            Cache::forget(CacheKey::siteCatalog());
+            // 非 tag 驱动（file/database）或 Redis 异常时只记录告警，不能阻断后续版本递增与本地缓存清理。
+            try {
+                Cache::tags(['site-products'])->flush();
+            } catch (Throwable $exception) {
+                Log::warning('[site-catalog] 清理商品卡标签缓存失败，已跳过', [
+                    'message' => $exception->getMessage(),
+                    'exception' => $exception::class,
+                ]);
+            }
+
+            foreach ([
+                self::COUPON_GROUP_TREE_CACHE_KEY,
+                CacheKey::adminCatalogSummary(),
+                CacheKey::siteCatalog(),
+            ] as $key) {
+                try {
+                    Cache::forget($key);
+                } catch (Throwable $exception) {
+                    Log::warning('[site-catalog] 清理目录缓存键失败，已跳过', [
+                        'key' => $key,
+                        'message' => $exception->getMessage(),
+                        'exception' => $exception::class,
+                    ]);
+                }
+            }
 
             // ProductDisplayNameResolver 是容器 singleton，其显示名与规格文案缓存是进程内长命的。
             // 不刷的话长驻进程（队列 Worker、Octane）会继续返回旧值。
             app(ProductDisplayNameResolver::class)->flushCaches();
 
             // 放在最后：上面几步读到的都是旧版本下的键，bump 之后新请求一律落到新键。
-            Cache::put(CacheKey::siteCatalogSplitVersion(), $this->currentVersion() + 1, now()->addYear());
+            // 先用 add() 原子初始化 1，再用 increment() 原子自增，避免读改写竞态，
+            // 也避免 Redis INCR 对缺失键从 0 涨到 1 导致首次失效版本号仍等于默认值 1。
+            $versionKey = CacheKey::siteCatalogSplitVersion();
+            try {
+                Cache::add($versionKey, 1, now()->addYear());
+                Cache::increment($versionKey);
+            } catch (Throwable $exception) {
+                Log::warning('[site-catalog] 递增目录拆分版本号失败，尝试兜底回写', [
+                    'message' => $exception->getMessage(),
+                    'exception' => $exception::class,
+                ]);
+
+                try {
+                    Cache::put($versionKey, $this->currentVersion() + 1, now()->addYear());
+                } catch (Throwable $fallbackException) {
+                    Log::warning('[site-catalog] 目录拆分版本号兜底回写失败，已降级放行', [
+                        'message' => $fallbackException->getMessage(),
+                        'exception' => $fallbackException::class,
+                    ]);
+                }
+            }
         });
     }
 }

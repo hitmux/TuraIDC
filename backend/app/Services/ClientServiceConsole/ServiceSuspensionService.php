@@ -145,6 +145,42 @@ class ServiceSuspensionService
     }
 
     /**
+     * 供自动化任务调用的幂等上游暂停：本地已到期置暂停后同步暂停上游实例。
+     *
+     * 未接入可控上游时返回 true；上游失败记录警告日志并返回 false，不阻断自动化主循环。
+     */
+    public function trySuspendUpstream(Service $service, string $reason = '到期自动暂停'): bool
+    {
+        try {
+            if (! $this->transformService->canManageService($service)) {
+                return true;
+            }
+
+            [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            $response = $runtime instanceof ProvidesHostSuspension
+                ? $runtime->suspendHost($supplier, $hostId, $jwt)
+                : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/suspend", [], $jwt);
+            $this->detailService->assertSuccess($response, '暂停实例');
+
+            logger()->info('[服务暂停] 上游实例已同步暂停', [
+                'service_id' => (int) $service->id,
+                'host_id' => $hostId,
+                'reason' => $reason,
+            ]);
+
+            return true;
+        } catch (\Throwable $exception) {
+            logger()->warning('[服务暂停] 上游实例暂停失败', [
+                'service_id' => (int) $service->id,
+                'reason' => $reason,
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
      * 销毁上游实例（到期自动终止等场景），对齐魔方下游 Host::terminate 协议。
      *
      * 语义：

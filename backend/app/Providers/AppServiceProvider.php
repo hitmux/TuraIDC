@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Listeners\HeartbeatTaskTimedOutListener;
+use App\Listeners\VerifyAgentCredentialMigrationKey;
 use App\Models\FirstProductGroup;
 use App\Models\Product;
 use App\Models\ProductDiscountGroup;
@@ -24,6 +25,7 @@ use App\Support\Waf\PayloadScanner;
 use Carbon\CarbonInterface;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Events\MigrationsEnded;
+use Illuminate\Database\Events\MigrationStarted;
 use Illuminate\Http\Request;
 use Illuminate\Queue\Events\JobTimedOut;
 use Illuminate\Support\Facades\Cache;
@@ -101,6 +103,8 @@ class AppServiceProvider extends ServiceProvider
         // 心跳任务超时被杀时，Worker 在 SIGKILL 前同步派发 JobTimedOut；
         // 监听器把运行台账收敛为 retrying/failed，避免队列重试被状态 CAS 永久拒绝。
         Event::listen(JobTimedOut::class, HeartbeatTaskTimedOutListener::class);
+
+        Event::listen(MigrationStarted::class, VerifyAgentCredentialMigrationKey::class);
 
         // DatabaseSchema 把「表/列是否存在」按进程记忆化，**连 false 也缓存**。
         // 迁移刚建出来的表，若在同一进程里此前被判过一次「不存在」，就会一直读到过期的否定结论

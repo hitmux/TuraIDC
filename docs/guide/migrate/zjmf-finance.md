@@ -99,10 +99,11 @@ php artisan app:reorganize-product-groups             # 实际重建
 
 ## 5. Step 3：产品 / 用户 / 订单迁移
 
+先将可信原始 dump 恢复到与目标库隔离的 MySQL 实例，读取源表结果集并核对表、字段和行数。主迁移器需要保留 `shd_` 表名的原始 UTF-8 dump，`normalize_mofang_dump.py` 的输出仅供其他迁移流程使用。
+
 ```bash
-# dump 已用 normalize_mofang_dump.py 规范化后，执行主迁移器
-python3 backend/scripts/mofang_to_turaidc_migrator.py --dry-run   # 预演
-python3 backend/scripts/mofang_to_turaidc_migrator.py --truncate  # 干净库实际迁移
+python3 backend/scripts/mofang_to_turaidc_migrator.py --dump /path/to/shd_dump.sql --dry-run
+python3 backend/scripts/mofang_to_turaidc_migrator.py --dump /path/to/shd_dump.sql --truncate  # 仅在核对后写入干净目标库
 ```
 
 产出：
@@ -350,4 +351,4 @@ for t, exp in expected.items():
 - [裸机源码部署](../deploy/bare-metal.md)
 - [宝塔部署](../deploy/bt-panel.md)
 - [部署与调度指南](../deploy/scheduling.md)
-- [ZJMF 统一迁移方案](../../internal/execution-plans/completed/zjmf-unified-migration.md)
+- [ZJMF 统一迁移方案](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/execution-plans/completed/zjmf-unified-migration.md)

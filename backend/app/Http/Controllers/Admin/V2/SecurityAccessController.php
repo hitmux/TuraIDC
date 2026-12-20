@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin\V2;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Admin\V2\Security\ListEmailBlocksRequest;
+use App\Http\Requests\Admin\V2\Security\ListIpBlocksRequest;
 use App\Http\Requests\Admin\V2\Security\StoreEmailBlockRequest;
 use App\Http\Requests\Admin\V2\Security\StoreIpBlockRequest;
 use App\Http\Requests\Admin\V2\Security\UpdateSecurityPolicyRequest;
+use App\Http\Resources\Admin\V2\SecurityEmailBlockResource;
+use App\Http\Resources\Admin\V2\SecurityIpBlockResource;
 use App\Models\SecurityEmailBlock;
 use App\Models\SecurityIpBlock;
 use App\Services\Security\EdgeWafSyncService;
@@ -18,7 +22,6 @@ use App\Support\ApiResponseBuilder;
 use App\Support\SqlLike;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 
 class SecurityAccessController extends Controller
 {
@@ -73,12 +76,13 @@ class SecurityAccessController extends Controller
         ], '安全准入策略已更新');
     }
 
-    public function emailBlocks(Request $request): JsonResponse
+    public function emailBlocks(ListEmailBlocksRequest $request): JsonResponse
     {
-        $page = max(1, (int) $request->query('page', 1));
-        $pageSize = max(1, min(100, (int) $request->query('page_size', 20)));
-        $keyword = trim((string) $request->query('keyword', ''));
-        $matchType = trim((string) $request->query('match_type', ''));
+        $data = $request->validated();
+        $page = $request->pageNumber();
+        $pageSize = $request->pageSize();
+        $keyword = trim((string) ($data['keyword'] ?? ''));
+        $matchType = trim((string) ($data['match_type'] ?? ''));
 
         $query = SecurityEmailBlock::query()->orderByDesc('id');
 
@@ -96,12 +100,7 @@ class SecurityAccessController extends Controller
 
         $paginator = $query->paginate($pageSize, ['*'], 'page', $page);
 
-        return $this->success([
-            'list' => $paginator->items(),
-            'total' => $paginator->total(),
-            'page' => $paginator->currentPage(),
-            'page_size' => $paginator->perPage(),
-        ]);
+        return $this->paginate($paginator, SecurityEmailBlockResource::class);
     }
 
     public function storeEmailBlock(StoreEmailBlockRequest $request): JsonResponse
@@ -136,7 +135,7 @@ class SecurityAccessController extends Controller
 
         return $this->success([
             'count' => count($blocks),
-            'items' => $blocks,
+            'items' => SecurityEmailBlockResource::collection($blocks)->resolve($request),
             'enforcement' => [
                 'disabled_users' => $disabledUsers,
                 'revoked_tokens' => $revokedTokens,
@@ -154,12 +153,13 @@ class SecurityAccessController extends Controller
         return $this->success(null, '邮箱黑名单条目已停用');
     }
 
-    public function ipBlocks(Request $request): JsonResponse
+    public function ipBlocks(ListIpBlocksRequest $request): JsonResponse
     {
-        $page = max(1, (int) $request->query('page', 1));
-        $pageSize = max(1, min(100, (int) $request->query('page_size', 20)));
-        $keyword = trim((string) $request->query('keyword', ''));
-        $matchType = trim((string) $request->query('match_type', ''));
+        $data = $request->validated();
+        $page = $request->pageNumber();
+        $pageSize = $request->pageSize();
+        $keyword = trim((string) ($data['keyword'] ?? ''));
+        $matchType = trim((string) ($data['match_type'] ?? ''));
 
         $query = SecurityIpBlock::query()->orderByDesc('id');
 
@@ -173,12 +173,7 @@ class SecurityAccessController extends Controller
 
         $paginator = $query->paginate($pageSize, ['*'], 'page', $page);
 
-        return $this->success([
-            'list' => $paginator->items(),
-            'total' => $paginator->total(),
-            'page' => $paginator->currentPage(),
-            'page_size' => $paginator->perPage(),
-        ]);
+        return $this->paginate($paginator, SecurityIpBlockResource::class);
     }
 
     public function storeIpBlock(StoreIpBlockRequest $request): JsonResponse
@@ -198,12 +193,13 @@ class SecurityAccessController extends Controller
                 expiresAt: $expiresAt,
                 createdBy: $adminId,
                 syncToEdge: $syncToEdge,
+                operatorIp: $request->ip(),
             );
         }
 
         return $this->success([
             'count' => count($items),
-            'items' => $items,
+            'items' => SecurityIpBlockResource::collection($items)->resolve($request),
         ], 'IP 黑名单已添加并生效');
     }
 

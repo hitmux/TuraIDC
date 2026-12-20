@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class VerificationService
 {
@@ -87,17 +88,21 @@ class VerificationService
             return Cache::lock('verification:init:user:'.(int) $user->id, 30)->block(5, function () use ($user, $realname, $idcard, $certType): array {
                 $previousCertifyId = '';
                 $chargedAmount = 0.0;
+                $chargeTraceId = (string) Str::uuid();
 
                 // 调用付费外部实名通道前，先在用户行锁下校验认证状态、免费次数与余额并预扣费，
                 // 防止零余额或并发请求绕过收费、消耗外部实名服务配额。
-                DB::transaction(function () use ($user, &$previousCertifyId, &$chargedAmount): void {
+                DB::transaction(function () use ($user, &$previousCertifyId, &$chargedAmount, $chargeTraceId): void {
                     $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
                     if ((int) $lockedUser->is_verified === 1 || (int) $lockedUser->verification_status === 2) {
                         throw new BusinessException('您已完成实名认证', 40000);
                     }
+                    if (! $this->canPersistVerificationHistory()) {
+                        throw new BusinessException('实名认证记录暂不可用，请稍后重试', 50000, 500);
+                    }
 
                     $previousCertifyId = trim((string) ($lockedUser->verification_certify_id ?? ''));
-                    $chargedAmount = $this->chargeVerificationIfNeeded($lockedUser);
+                    $chargedAmount = $this->chargeVerificationIfNeeded($lockedUser, $chargeTraceId);
                 });
 
                 try {
@@ -106,8 +111,16 @@ class VerificationService
 
                     $certifyId = $response->certifyId;
 
-                    DB::transaction(function () use ($user, $realname, $idcard, $certifyId): void {
-                        $updatedUser = $this->persistVerificationState($user, [
+                    DB::transaction(function () use ($user, $realname, $idcard, $certifyId, $previousCertifyId): void {
+                        $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+                        if ((int) $lockedUser->is_verified === 1 || (int) $lockedUser->verification_status === 2) {
+                            throw new BusinessException('您已完成实名认证', 40000);
+                        }
+                        if (trim((string) $lockedUser->verification_certify_id) !== $previousCertifyId) {
+                            throw new BusinessException('认证会话已变更，请刷新页面重试', 40900, 409);
+                        }
+
+                        $updatedUser = $this->persistVerificationState($lockedUser, [
                             'verification_status' => self::RESULT_STATUS_PENDING,
                             // 净化已在方法入口完成，此处与 getCertifyId 同用一份净化值。
                             'real_name' => $realname,
@@ -122,7 +135,7 @@ class VerificationService
                     });
                 } catch (\Throwable $exception) {
                     if ($chargedAmount > 0) {
-                        $this->refundVerificationFee((int) $user->id, $chargedAmount);
+                        $this->refundVerificationFee((int) $user->id, $chargedAmount, $chargeTraceId);
                     }
 
                     throw $exception;
@@ -226,17 +239,19 @@ class VerificationService
 
     public function syncUserStatus(User $user, array $result, ?string $certifyId = null): User
     {
-        $verification = $this->getVerificationSnapshot($user);
-        $updatedUser = $user;
+        return DB::transaction(function () use ($user, $result, $certifyId): User {
+            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+            $verification = $this->getVerificationSnapshot($lockedUser, refresh: false);
+            if ($verification['verification_status'] === 2
+                || $certifyId === null
+                || $certifyId === ''
+                || $certifyId !== $verification['certify_id']) {
+                return $lockedUser;
+            }
 
-        DB::transaction(function () use ($user, $result, $certifyId, $verification, &$updatedUser): void {
             $payload = [
                 'verification_message' => (string) ($result['msg'] ?? ''),
             ];
-
-            if ($certifyId) {
-                $payload['certify_id'] = $certifyId;
-            }
 
             if (($result['status'] ?? null) === self::RESULT_STATUS_SUCCESS) {
                 $payload['verification_status'] = 2;
@@ -257,14 +272,14 @@ class VerificationService
 
             if (! $this->verificationPayloadDiffersFromSnapshot($verification, $payload)) {
                 // 轮询期间状态与消息均未变化：跳过写库，避免每 1 秒一次的无意义 UPDATE 放大。
-                return;
+                return $lockedUser;
             }
 
-            $updatedUser = $this->persistVerificationState($user, $payload);
+            $updatedUser = $this->persistVerificationState($lockedUser, $payload);
             $this->syncHistoryEntry($updatedUser, $certifyId);
-        });
 
-        return $updatedUser->fresh() ?? $updatedUser;
+            return $updatedUser;
+        });
     }
 
     public function restartVerificationSession(User $user): array
@@ -334,7 +349,8 @@ class VerificationService
         }
 
         DB::transaction(function () use ($user, $realName, $idCard, $certifyId, $rejectMessage): void {
-            $this->persistVerificationState($user, [
+            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+            $this->persistVerificationState($lockedUser, [
                 'verification_status' => self::RESULT_STATUS_UNBOUND,
                 'verification_message' => $rejectMessage,
                 'certify_id' => null,
@@ -342,7 +358,7 @@ class VerificationService
             ]);
 
             if (! $this->canPersistVerificationHistory()) {
-                return;
+                throw new BusinessException('实名认证记录暂不可用，请稍后重试', 50000, 500);
             }
 
             try {
@@ -363,6 +379,7 @@ class VerificationService
                     'user_id' => $user->id,
                     'verification_certify_id' => $certifyId,
                 ]);
+                throw new BusinessException('实名认证记录写入失败，请稍后重试', 50000, 500);
             }
         });
 
@@ -449,25 +466,29 @@ class VerificationService
         }
 
         $updatedUser = DB::transaction(function () use ($user, $userPayload, $resolvedRealName, $resolvedIdCard): User {
-            $updated = $this->persistVerificationState($user, $userPayload);
+            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+            $updated = $this->persistVerificationState($lockedUser, $userPayload);
 
-            if ($this->canPersistVerificationHistory()) {
-                try {
-                    VerificationHistory::create([
-                        'user_id' => $updated->id,
-                        'real_name' => $resolvedRealName,
-                        'id_card' => $resolvedIdCard,
-                        'verification_status' => (int) $updated->verification_status,
-                        'verification_message' => (string) $updated->verification_message,
-                        'verification_certify_id' => $updated->verification_certify_id,
-                        'verification_biz_code' => $this->resolvedBizCode(),
-                        'verification_type' => self::VERIFICATION_TYPE_PERSONAL,
-                        'submitted_at' => now(),
-                        'completed_at' => now(),
-                    ]);
-                } catch (\Throwable $exception) {
-                    $this->handleHistoryPersistenceFailure('update-by-admin', $exception, ['user_id' => $updated->id]);
-                }
+            if (! $this->canPersistVerificationHistory()) {
+                throw new BusinessException('实名认证记录暂不可用，请稍后重试', 50000, 500);
+            }
+
+            try {
+                VerificationHistory::create([
+                    'user_id' => $updated->id,
+                    'real_name' => $resolvedRealName,
+                    'id_card' => $resolvedIdCard,
+                    'verification_status' => (int) $updated->verification_status,
+                    'verification_message' => (string) $updated->verification_message,
+                    'verification_certify_id' => $updated->verification_certify_id,
+                    'verification_biz_code' => $this->resolvedBizCode(),
+                    'verification_type' => self::VERIFICATION_TYPE_PERSONAL,
+                    'submitted_at' => now(),
+                    'completed_at' => now(),
+                ]);
+            } catch (\Throwable $exception) {
+                $this->handleHistoryPersistenceFailure('update-by-admin', $exception, ['user_id' => $updated->id]);
+                throw new BusinessException('实名认证记录写入失败，请稍后重试', 50000, 500);
             }
 
             return $updated;
@@ -557,7 +578,7 @@ class VerificationService
     private function createHistoryEntry(User $user, string $certifyId): void
     {
         if (! $this->canPersistVerificationHistory()) {
-            return;
+            throw new BusinessException('实名认证记录暂不可用，请稍后重试', 50000, 500);
         }
 
         try {
@@ -577,13 +598,14 @@ class VerificationService
                 'user_id' => $user->id,
                 'verification_certify_id' => $certifyId,
             ]);
+            throw new BusinessException('实名认证记录写入失败，请稍后重试', 50000, 500);
         }
     }
 
     private function syncHistoryEntry(User $user, ?string $certifyId = null): void
     {
         if (! $this->canPersistVerificationHistory()) {
-            return;
+            throw new BusinessException('实名认证记录暂不可用，请稍后重试', 50000, 500);
         }
 
         try {
@@ -630,6 +652,7 @@ class VerificationService
                 'user_id' => $user->id,
                 'verification_certify_id' => $certifyId ?: (string) $user->verification_certify_id,
             ]);
+            throw new BusinessException('实名认证记录同步失败，请稍后重试', 50000, 500);
         }
     }
 
@@ -642,8 +665,6 @@ class VerificationService
         try {
             return $this->verificationHistoryTableAvailable = Schema::hasTable('verification_histories');
         } catch (\Throwable $exception) {
-            $this->verificationHistoryTableAvailable = false;
-
             Log::warning('[实名认证] verificationHistory-表检查失败', [
                 'error' => $exception->getMessage(),
             ]);
@@ -654,10 +675,6 @@ class VerificationService
 
     private function handleHistoryPersistenceFailure(string $action, \Throwable $exception, array $context = []): void
     {
-        if (str_contains(strtolower($exception->getMessage()), 'verification_histories')) {
-            $this->verificationHistoryTableAvailable = false;
-        }
-
         Log::warning('[实名认证] verificationHistory-'.$action.'-失败', SensitiveDataSanitizer::sanitize(array_merge($context, [
             'error' => $exception->getMessage(),
         ])));
@@ -763,7 +780,7 @@ class VerificationService
      * 实名收费消费点：免费次数内免费，超出后每次认证从账户余额扣取认证费用。
      * 必须在调用付费外部服务商前于用户行锁事务内调用，返回实际扣款金额以便外部失败时补偿退回。
      */
-    private function chargeVerificationIfNeeded(User $user): float
+    private function chargeVerificationIfNeeded(User $user, string $traceId): float
     {
         $feeConfig = $this->safeFeeConfig();
         if (! (bool) ($feeConfig['charge_enabled'] ?? false)) {
@@ -797,9 +814,11 @@ class VerificationService
             'change_amount' => number_format(-$feeAmount, 2, '.', ''),
             'balance_after' => $balanceAfter,
             'source_type' => 'verification',
+            'source_id' => (int) $user->id,
             'origin_type' => 'verification',
+            'origin_id' => (int) $user->id,
+            'trace_id' => $traceId,
             'remark' => '实名认证费用',
-            // 系统按配置自动扣费，标记来源便于对账；认证发起链路暂不携带业务 trace。
             'operator' => 'system',
         ]);
 
@@ -809,14 +828,14 @@ class VerificationService
     /**
      * 外部实名通道初始化或落库失败时，原额退回已预扣的实名认证费用。
      */
-    private function refundVerificationFee(int $userId, float $feeAmount): void
+    private function refundVerificationFee(int $userId, float $feeAmount, string $traceId): void
     {
         $feeAmount = round(max($feeAmount, 0.0), 2);
         if ($feeAmount <= 0) {
             return;
         }
 
-        DB::transaction(function () use ($userId, $feeAmount): void {
+        DB::transaction(function () use ($userId, $feeAmount, $traceId): void {
             $lockedUser = User::query()->lockForUpdate()->findOrFail($userId);
             $accounts = $this->accounts();
             $currentBalance = $accounts->cashBalance($lockedUser, true);
@@ -829,7 +848,10 @@ class VerificationService
                 'change_amount' => number_format($feeAmount, 2, '.', ''),
                 'balance_after' => $balanceAfter,
                 'source_type' => 'verification',
+                'source_id' => $userId,
                 'origin_type' => 'verification_refund',
+                'origin_id' => $userId,
+                'trace_id' => $traceId,
                 'remark' => '实名认证初始化失败退回费用',
                 'operator' => 'system',
             ]);
@@ -838,14 +860,10 @@ class VerificationService
 
     /**
      * 统计用户历史提交实名认证的次数（VerificationHistory 逐次记录）。
-     * 历史表不可用时回退为按用户实名快照估算，避免收费误判。
+     * 实名记录是免费次数的唯一计数依据。
      */
     private function countSubmittedVerifications(User $user): int
     {
-        if (! $this->canPersistVerificationHistory()) {
-            return (int) $user->verification_status > 0 ? 1 : 0;
-        }
-
         return (int) VerificationHistory::query()
             ->where('user_id', (int) $user->id)
             ->count();
@@ -962,9 +980,9 @@ class VerificationService
         return $value === null || $value === '' || $value === '0000-00-00 00:00:00';
     }
 
-    private function getVerificationSnapshot(User $user): array
+    private function getVerificationSnapshot(User $user, bool $refresh = true): array
     {
-        $freshUser = $user->exists ? ($user->fresh() ?? $user) : $user;
+        $freshUser = $refresh && $user->exists ? ($user->fresh() ?? $user) : $user;
 
         $realName = trim((string) $freshUser->real_name);
         $idCard = trim((string) $freshUser->id_card);
@@ -987,9 +1005,8 @@ class VerificationService
         ];
     }
 
-    private function persistVerificationState(User $user, array $payload): User
+    private function persistVerificationState(User $lockedUser, array $payload): User
     {
-        $lockedUser = User::query()->lockForUpdate()->findOrFail($user->id);
         $userPayload = [];
 
         if (array_key_exists('verification_status', $payload)) {

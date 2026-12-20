@@ -25,6 +25,13 @@ class VerifyCallbackSignature
 
     public function handle(Request $request, Closure $next): Response
     {
+        $payload = $request->all();
+        foreach (['certify_id', 'order_no', 'timestamp', 'nonce', 'sign', 'sign_type', 'token'] as $field) {
+            if (isset($payload[$field]) && ! is_scalar($payload[$field])) {
+                return ApiResponseBuilder::error(40001, '签名验证失败', null, 401);
+            }
+        }
+
         try {
             $driver = $this->verificationDriverManager->resolve();
         } catch (BusinessException $exception) {
@@ -40,7 +47,7 @@ class VerifyCallbackSignature
         }
 
         $result = $driver->verifyCallback(new VerificationCallbackRequest(
-            payload: $request->all(),
+            payload: $payload,
             headers: $this->flattenHeaders($request),
             method: $request->method(),
             path: $request->path(),

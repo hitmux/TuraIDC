@@ -16,6 +16,7 @@ use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\User\AdminRoleBridgeService;
 use App\Support\AccountIdentifier;
+use App\Support\AdminPermissions;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\TextSanitizer;
 use Illuminate\Contracts\Cache\LockProvider;
@@ -142,17 +143,6 @@ class AuthService
 
         $user = $this->findClientByAccount($accountType, $normalizedAccount);
 
-        // 防手机号登录绕过：即使以绑定手机号登录，关联邮箱在黑名单中同样彻底封禁。
-        if ($user instanceof User && trim((string) ($user->email ?? '')) !== '') {
-            $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
-        }
-
-        // 旧站迁移账号（密码为 ###+MD5 等非 bcrypt 格式）不再支持直接登录，
-        // 强制用户走“忘记密码”流程重置密码，避免 Hash::check 对非 bcrypt 抛 RuntimeException。
-        if ($user instanceof User && ! $this->isBcryptHash((string) ($user->password ?? ''))) {
-            throw new BusinessException('该账号为旧站迁移账号，请使用忘记密码重置密码', 40100, 422);
-        }
-
         $passwordValid = $user
             ? $this->verifyPassword($password, $user->password ?? '')
             : Hash::check($password, self::PASSWORD_TIMING_GUARD_HASH);
@@ -163,6 +153,11 @@ class AuthService
 
         if (! $passwordValid) {
             throw new BusinessException('账号或密码错误', 40100, 422);
+        }
+
+        // 防手机号登录绕过：验密通过后再校验关联邮箱是否被永久封禁，避免未认证枚举手机号黑名单状态。
+        if (trim((string) ($user->email ?? '')) !== '') {
+            $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
         }
 
         if ($user->status !== 1) {
@@ -386,8 +381,12 @@ class AuthService
             $this->ensureUniqueClientPhone($phone);
 
             $storablePhone = $phone !== null && $phone !== '' ? $phone : null;
+            $social = app(SocialLoginService::class);
+            $intent = isset($data['social_register_intent'])
+                ? $social->consumeRegisterIntent((string) $data['social_register_intent'])
+                : null;
 
-            $user = DB::transaction(function () use ($data, $ip, $email, $storablePhone) {
+            $user = DB::transaction(function () use ($data, $ip, $email, $storablePhone, $social, $intent) {
                 $nickname = TextSanitizer::clean((string) ($data['nickname'] ?? ''));
                 $normalizedNickname = $nickname !== '' ? $nickname : '';
 
@@ -400,6 +399,10 @@ class AuthService
                     'last_login_at' => now(),
                     'last_login_ip' => $ip,
                 ]);
+
+                if ($intent !== null) {
+                    $social->bind($user, $intent['provider'], $intent['channel'], $intent['profile']);
+                }
 
                 $this->referralService->ensureReferralCode($user);
                 $this->referralService->bindReferrer($user, $data['referral_code'] ?? null, [
@@ -777,55 +780,86 @@ class AuthService
 
     public function updateClientPassword(User $user, string $oldPassword, string $newPassword, array $context = []): void
     {
-        DB::transaction(function () use ($user, $oldPassword, $newPassword, $context): void {
-            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
-            $notificationEmail = trim((string) ($lockedUser->email ?? ''));
-            $displayName = (string) $lockedUser->display_name;
-            $alertEnabled = (bool) ($lockedUser->password_change_alert ?? true);
+        $ip = $this->resolveContextIpAddress($context) ?? '';
+        $lockAccount = AccountIdentifier::normalizeAccount((string) ($user->email ?: ($user->phone ?: 'user#'.$user->id)));
 
-            // 非 bcrypt 格式（旧站迁移密码等）一律视为无效，绝不交给 Hash::check，避免 500。
-            if (! $this->isBcryptHash((string) $lockedUser->password)) {
-                throw new BusinessException('原密码错误', 42200, 422);
-            }
+        if ($this->loginRiskControlService->isLoginLocked(
+            $lockAccount,
+            $ip,
+            false,
+            LoginRiskControlService::SCOPE_CLIENT,
+            captchaActive: false
+        )) {
+            throw new BusinessException('尝试次数过多，请稍后再试', 42900, 429);
+        }
 
-            if (! Hash::check($oldPassword, (string) $lockedUser->password)) {
-                throw new BusinessException('原密码错误', 42200, 422);
-            }
+        try {
+            DB::transaction(function () use ($user, $oldPassword, $newPassword, $context): void {
+                $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+                $notificationEmail = trim((string) ($lockedUser->email ?? ''));
+                $displayName = (string) $lockedUser->display_name;
+                $alertEnabled = (bool) ($lockedUser->password_change_alert ?? true);
 
-            $lockedUser->update([
-                'password' => $newPassword,
-            ]);
+                // 非 bcrypt 格式（旧站迁移密码等）一律视为无效，绝不交给 Hash::check，避免 500。
+                if (! $this->isBcryptHash((string) $lockedUser->password)) {
+                    throw new BusinessException('原密码错误', 42200, 422);
+                }
 
-            $lockedUser->tokens()->delete();
+                if (! Hash::check($oldPassword, (string) $lockedUser->password)) {
+                    throw new BusinessException('原密码错误', 42200, 422);
+                }
 
-            app(VerificationCodeService::class)->invalidateLoginCodes(
-                (int) $lockedUser->id,
-                (string) ($lockedUser->email ?? ''),
-                (string) ($lockedUser->phone ?? ''),
-            );
+                $lockedUser->update([
+                    'password' => $newPassword,
+                ]);
 
-            $this->operationLogService->write(
-                userId: (int) $lockedUser->id,
-                userType: 'client',
-                action: 'security.password.update',
-                module: 'auth',
-                targetId: (int) $lockedUser->id,
-                detail: $this->buildClientAuthLogDetail([
-                    'logout_all_tokens' => true,
-                ], $context),
-                ipAddress: $this->resolveContextIpAddress($context),
-            );
+                $lockedUser->tokens()->delete();
 
-            if ($alertEnabled && $notificationEmail !== '') {
-                $this->dispatchPasswordChangedAlert(
-                    email: $notificationEmail,
-                    displayName: $displayName,
-                    changedAt: now()->format('Y-m-d H:i:s'),
-                    ip: (string) ($context['ip_address'] ?? ''),
-                    userAgent: $context['user_agent'] ?? null,
+                app(VerificationCodeService::class)->invalidateLoginCodes(
+                    (int) $lockedUser->id,
+                    (string) ($lockedUser->email ?? ''),
+                    (string) ($lockedUser->phone ?? ''),
+                );
+
+                $this->operationLogService->write(
+                    userId: (int) $lockedUser->id,
+                    userType: 'client',
+                    action: 'security.password.update',
+                    module: 'auth',
+                    targetId: (int) $lockedUser->id,
+                    detail: $this->buildClientAuthLogDetail([
+                        'logout_all_tokens' => true,
+                    ], $context),
+                    ipAddress: $this->resolveContextIpAddress($context),
+                );
+
+                if ($alertEnabled && $notificationEmail !== '') {
+                    $this->dispatchPasswordChangedAlert(
+                        email: $notificationEmail,
+                        displayName: $displayName,
+                        changedAt: now()->format('Y-m-d H:i:s'),
+                        ip: (string) ($context['ip_address'] ?? ''),
+                        userAgent: $context['user_agent'] ?? null,
+                    );
+                }
+            });
+        } catch (BusinessException $exception) {
+            if ($exception->getMessage() === '原密码错误') {
+                $this->loginRiskControlService->recordFailedAttempt(
+                    $lockAccount,
+                    $ip,
+                    LoginRiskControlService::SCOPE_CLIENT
                 );
             }
-        });
+
+            throw $exception;
+        }
+
+        $this->loginRiskControlService->clearSuccessfulLogin(
+            $lockAccount,
+            $ip,
+            LoginRiskControlService::SCOPE_CLIENT
+        );
     }
 
     /**
@@ -941,6 +975,7 @@ class AuthService
         Cache::store('redis_volatile')->put($cacheKey, [
             'user_id' => (int) $user->id,
             'admin_id' => $adminId > 0 ? $adminId : null,
+            'target_password_hash' => hash('sha256', (string) ($user->password ?? '')),
             'issued_ip' => $ipAddress !== '' ? $ipAddress : null,
             'issued_user_agent_hash' => $userAgentHash !== '' ? $userAgentHash : null,
             'issued_at' => now()->format('Y-m-d H:i:s'),
@@ -1095,7 +1130,7 @@ class AuthService
         }
         $cacheKey = $this->buildAdminLoginAsCacheKey($code);
         // 所有兑换使用同一凭证锁，只在 UA 匹配后消费；错误浏览器不能使合法凭证失效。
-        $payload = $store->lock($cacheKey.':exchange', 10)->block(3, function () use ($cache, $cacheKey, $userAgent): array {
+        $payload = $store->lock($cacheKey.':exchange', 10)->block(3, function () use ($cache, $cacheKey, $ip, $userAgent): array {
             $payload = $cache->get($cacheKey);
             if (! is_array($payload)) {
                 throw new BusinessException('代登录凭证已失效，请重新发起', 41000, 410);
@@ -1108,10 +1143,29 @@ class AuthService
                 throw new BusinessException('代登录环境校验失败，请在原浏览器窗口重新发起', 40300, 403);
             }
 
+            $issuedIp = trim((string) ($payload['issued_ip'] ?? ''));
+            $currentIp = trim($ip);
+            if ($issuedIp !== '' && $currentIp !== '' && ! hash_equals($issuedIp, $currentIp)) {
+                throw new BusinessException('代登录 IP 环境校验失败，请在原网络环境重新发起', 40300, 403);
+            }
+
             $cache->forget($cacheKey);
 
             return $payload;
         });
+
+        $adminId = (int) ($payload['admin_id'] ?? 0);
+        if ($adminId > 0) {
+            $admin = AdminUser::query()
+                ->withResolvedPermissionRelations()
+                ->find($adminId);
+
+            if (! $admin instanceof AdminUser
+                || (int) $admin->status !== 1
+                || ! $admin->hasPermission(AdminPermissions::USER_LOGIN_AS)) {
+                throw new BusinessException('签发该代登录凭证的管理员已失效或权限已收回', 40300, 403);
+            }
+        }
 
         $user = User::query()->find((int) ($payload['user_id'] ?? 0));
         if (! $user) {
@@ -1122,7 +1176,8 @@ class AuthService
 
         // 代登录同样要与改密吊销序列化：凭证在改密之前签发、在吊销之后才被交换时，
         // 无锁路径会在「全部 token 已吊销」之后又签出一个 2 小时有效的代登录 token。
-        $token = DB::transaction(function () use ($user) {
+        $issuedTargetPasswordHash = trim((string) ($payload['target_password_hash'] ?? ''));
+        $token = DB::transaction(function () use ($user, $issuedTargetPasswordHash) {
             $lockedUser = User::query()->lockForUpdate()->find((int) $user->id);
 
             if (! $lockedUser instanceof User) {
@@ -1132,9 +1187,14 @@ class AuthService
             // 持锁后复查可用性：改密事务可能同时禁用了账号。
             $this->ensureClientAvailable($lockedUser);
 
+            if ($issuedTargetPasswordHash !== ''
+                && ! hash_equals($issuedTargetPasswordHash, hash('sha256', (string) ($lockedUser->password ?? '')))) {
+                throw new BusinessException('目标账号密码已变更，代登录凭证已失效', 41000, 410);
+            }
+
             $lockedUser->tokens()->where('name', 'admin-login-as')->delete();
 
-            return $lockedUser->createToken('admin-login-as', ['*'], now()->addHours(2));
+            return $lockedUser->createToken('admin-login-as', ['client:impersonated'], now()->addHours(2));
         });
 
         $this->operationLogService->write(

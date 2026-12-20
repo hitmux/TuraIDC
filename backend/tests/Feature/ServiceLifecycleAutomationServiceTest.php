@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
+use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\Service;
 use App\Services\Automation\ServiceLifecycleAutomationService;
+use App\Services\ClientServiceConsole\ServiceSuspensionService;
 use App\Services\Notification\UserNotificationService;
 use App\Services\System\NotificationService;
 use App\Services\System\SettingService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -89,6 +92,31 @@ class ServiceLifecycleAutomationServiceTest extends TestCase
         $this->assertSame(ServiceStatus::SUSPENDED, (int) $service->status);
         $this->assertSame('expired', $service->suspended_reason);
         $this->assertNotEmpty($service->provision_data['expired_suspended_at'] ?? null);
+    }
+
+    public function test_unconfirmed_upstream_suspend_keeps_active_state_and_sends_no_downstream_event(): void
+    {
+        Queue::fake();
+        $service = Service::query()->create([
+            'name' => '上游暂停待核对',
+            'status' => ServiceStatus::ACTIVE,
+            'expires_at' => now()->subDay(),
+            'provision_data' => [],
+        ]);
+        $upstream = $this->createMock(ServiceSuspensionService::class);
+        $upstream->expects($this->once())->method('trySuspendUpstream')->willReturn(false);
+        $this->app->instance(ServiceSuspensionService::class, $upstream);
+
+        $automation = new ServiceLifecycleAutomationService(
+            $this->fakeSettingService(['expire_suspend_enabled' => true, 'expire_suspend_after_days' => 0]),
+            $this->createMock(NotificationService::class),
+            $this->createMock(UserNotificationService::class),
+        );
+
+        $this->assertSame(0, $automation->handle()['suspended']);
+        $this->assertSame(ServiceStatus::ACTIVE, (int) $service->fresh()->status);
+        $this->assertNotEmpty($service->fresh()->provision_data[ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY] ?? null);
+        Queue::assertNotPushed(PushServiceToZjmfDownstreamJob::class);
     }
 
     public function test_it_clears_suspend_reason_when_a_service_is_auto_cancelled(): void

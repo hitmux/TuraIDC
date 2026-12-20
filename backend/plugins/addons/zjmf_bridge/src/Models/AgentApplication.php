@@ -12,7 +12,13 @@ class AgentApplication extends Model
 {
     protected $fillable = [
         'user_id', 'contact_name', 'contact_phone', 'contact_qq', 'company_name',
-        'reason', 'status', 'api_key', 'admin_note',
+        'reason', 'status', 'admin_note',
+    ];
+
+    protected $hidden = [
+        'api_key',
+        'api_key_ciphertext',
+        'api_key_hash',
     ];
 
     protected function casts(): array

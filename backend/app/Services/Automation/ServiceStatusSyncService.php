@@ -834,7 +834,13 @@ class ServiceStatusSyncService
             'internal_ip' => trim((string) ($host['internalip'] ?? $host['privateip'] ?? ($cachedConnection['internal_ip'] ?? ''))),
         ];
 
-        $provisionData = array_merge($currentProvisionData, [
+        $nextName = ServiceHostname::resolveInstanceName($service, $currentProvisionData, $host);
+        $nextDomain = trim((string) ($host['domain'] ?? $service->domain));
+        $nextExpiry = $this->resolveExpiry($host, $service);
+        $nextSuspendedReason = $this->resolveSyncedSuspendedReason($service, $resolvedServiceStatus, $resolvedUpstreamStatus);
+        $nextStatusSyncError = $this->resolveStatusSyncError($runtimeError);
+
+        $businessFields = [
             'upstream_status' => (string) ($host['domainstatus'] ?? ($currentProvisionData['upstream_status'] ?? '')),
             'upstream_product_id' => (int) (($host['product_id'] ?? ($currentProvisionData['upstream_product_id'] ?? 0)) ?: 0),
             'upstream_product_name' => trim((string) ($host['product_name'] ?? ($currentProvisionData['upstream_product_name'] ?? ''))),
@@ -849,21 +855,62 @@ class ServiceStatusSyncService
                 ? (string) ($runtime['des'] ?? '')
                 : ($shouldResetRuntimeSnapshot ? '' : (string) ($currentProvisionData['runtime_description'] ?? '')),
             'connection_cached_hostname' => $mergedConnection['hostname'],
+            'status_sync_error' => $nextStatusSyncError,
+        ];
+
+        $provisionDataDirty = ! is_string($currentProvisionData['connection_secret'] ?? null)
+            || trim((string) $currentProvisionData['connection_secret']) === ''
+            || (string) ($cachedConnection['hostname'] ?? '') !== $mergedConnection['hostname']
+            || (string) ($cachedConnection['username'] ?? '') !== $mergedConnection['username']
+            || (string) ($cachedConnection['password'] ?? '') !== $mergedConnection['password']
+            || (int) ($cachedConnection['port'] ?? 0) !== $mergedConnection['port']
+            || (string) ($cachedConnection['internal_ip'] ?? '') !== $mergedConnection['internal_ip'];
+
+        if (! $provisionDataDirty) {
+            foreach ($businessFields as $key => $nextValue) {
+                $currentValue = $currentProvisionData[$key] ?? null;
+                if ($currentValue !== $nextValue) {
+                    $provisionDataDirty = true;
+                    break;
+                }
+            }
+        }
+
+        $modelDirty = (string) $service->name !== $nextName
+            || (string) $service->domain !== $nextDomain
+            || (int) $service->status !== $resolvedServiceStatus
+            || $service->expires_at?->getTimestamp() !== $nextExpiry?->getTimestamp()
+            || $service->suspended_reason !== $nextSuspendedReason;
+
+        $lastSyncAtRaw = trim((string) ($currentProvisionData['last_status_sync_at'] ?? ($currentProvisionData['last_synced_at'] ?? '')));
+        $heartbeatDue = true;
+        if ($lastSyncAtRaw !== '') {
+            try {
+                $heartbeatDue = Carbon::parse($lastSyncAtRaw)->lte(now()->subHours(6));
+            } catch (\Throwable) {
+                $heartbeatDue = true;
+            }
+        }
+
+        if (! $modelDirty && ! $provisionDataDirty && ! $heartbeatDue) {
+            return;
+        }
+
+        $provisionData = array_merge($currentProvisionData, $businessFields, [
             'connection_secret' => $this->writeCachedConnection($mergedConnection),
             'connection_cached_at' => $now,
             'last_synced_at' => $now,
             'last_status_sync_at' => $now,
             'last_status_sync_attempt_at' => $now,
-            'status_sync_error' => $this->resolveStatusSyncError($runtimeError),
         ]);
 
         $persistedProvisionData = $this->bindingResolver()->sanitizeServiceProvisionData($provisionData);
         $service->forceFill([
-            'name' => ServiceHostname::resolveInstanceName($service, $provisionData, $host),
-            'domain' => trim((string) ($host['domain'] ?? $service->domain)),
+            'name' => $nextName,
+            'domain' => $nextDomain,
             'status' => $resolvedServiceStatus,
-            'expires_at' => $this->resolveExpiry($host, $service),
-            'suspended_reason' => $this->resolveSyncedSuspendedReason($service, $resolvedServiceStatus, $resolvedUpstreamStatus),
+            'expires_at' => $nextExpiry,
+            'suspended_reason' => $nextSuspendedReason,
             'provision_data' => $persistedProvisionData,
         ])->save();
 
@@ -1137,15 +1184,29 @@ class ServiceStatusSyncService
 
     /**
      * 续费保护：本地已开通、未到期且无本地暂停原因，而上游显示暂停时，
-     * 视为续费后上游未解除暂停的过渡态，保留本地已开通状态。
+     * 在最近 24 小时续费过渡窗口内保留本地已开通状态；超出 24 小时窗口后不再长期遮蔽上游暂停态。
      */
     private function shouldPreserveLocalActiveState(Service $service, int $upstreamStatus): bool
     {
-        return (int) $service->status === ServiceStatus::ACTIVE
-            && trim((string) ($service->suspended_reason ?? '')) === ''
-            && $service->expires_at instanceof Carbon
-            && $service->expires_at->isFuture()
-            && $upstreamStatus === ServiceStatus::SUSPENDED;
+        if ((int) $service->status !== ServiceStatus::ACTIVE
+            || trim((string) ($service->suspended_reason ?? '')) !== ''
+            || ! ($service->expires_at instanceof Carbon)
+            || ! $service->expires_at->isFuture()
+            || $upstreamStatus !== ServiceStatus::SUSPENDED) {
+            return false;
+        }
+
+        $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
+        $renewedAtRaw = trim((string) ($provisionData['last_renewed_at'] ?? ''));
+        if ($renewedAtRaw === '') {
+            return false;
+        }
+
+        try {
+            return Carbon::parse($renewedAtRaw)->gt(now()->subHours(24));
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     private function resolveExpiry(array $host, Service $service): ?Carbon

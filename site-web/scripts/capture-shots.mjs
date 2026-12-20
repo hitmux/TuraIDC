@@ -47,10 +47,19 @@ if (!playwrightEntry) {
   process.exit(1);
 }
 
-const { chromium } = await import(pathToFileURL(playwrightEntry).href);
+const SHARP_CANDIDATES = [
+  join(root, "node_modules/sharp"),
+  join(root, "../node_modules/sharp"),
+];
+const sharpEntry = SHARP_CANDIDATES.find((dir) => existsSync(dir));
+if (!sharpEntry) {
+  console.error(
+    "找不到 sharp。请在 site-web 或仓库根目录安装 sharp 后重试（例如 cd site-web && npm install sharp）。",
+  );
+  process.exit(1);
+}
 
-/** 截图里不该出现的浮层：右下角 AI 助手入口会压住报价栏 */
-const HIDE_SELECTORS = [".ai-guide-launcher"];
+const { chromium } = await import(pathToFileURL(playwrightEntry).href);
 
 /**
  * @param {string} name 产物名
@@ -64,20 +73,6 @@ async function capture(browser, name, prepare) {
     timezoneId: "Asia/Shanghai",
   });
   const page = await context.newPage();
-  await page.addInitScript((selectors) => {
-    const inject = () => {
-      const style = document.createElement("style");
-      style.textContent = selectors
-        .map((selector) => `${selector}{display:none!important}`)
-        .join("\n");
-      document.head.append(style);
-    };
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", inject);
-    } else {
-      inject();
-    }
-  }, HIDE_SELECTORS);
 
   await prepare(page);
   await page.waitForTimeout(600);
@@ -91,7 +86,7 @@ async function capture(browser, name, prepare) {
     [
       "-e",
       `const sharp=require(${JSON.stringify(
-        join(root, "node_modules/sharp"),
+        sharpEntry,
       )});sharp(${JSON.stringify(png)}).resize({width:${OUTPUT_WIDTH}}).webp({quality:82}).toFile(${JSON.stringify(
         webp,
       )}).then(()=>console.log("ok"))`,

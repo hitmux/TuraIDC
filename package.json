@@ -14,7 +14,7 @@
     "url": "https://github.com/25Cloud/TuraIDC/issues"
   },
   "engines": {
-    "node": ">=20.19.0"
+    "node": ">=22.23.4"
   },
   "packageManager": "pnpm@11.13.1",
   "keywords": [
@@ -56,7 +56,7 @@
     "typecheck:frontends": "pnpm typecheck:shared && pnpm typecheck:admin-v3 && pnpm typecheck:user-v3-www && pnpm typecheck:user-v4-console",
     "test:shared": "pnpm --filter shared test",
     "test:admin-v3": "pnpm --filter turaidc-admin-v3 test:e2e",
-    "test:frontends": "pnpm test:shared && pnpm test:admin-v3 && pnpm test:e2e:www",
+    "test:frontends": "pnpm test:shared && pnpm test:admin-v3 && pnpm test:e2e:www && pnpm test:e2e:console",
     "test:e2e:console": "pnpm --filter turaidc-user-v4-console test:e2e",
     "test:e2e:www": "pnpm --filter turaidc-user-v3-www test:e2e",
     "format": "prettier --write \"**/*.{js,ts,vue,json,css,scss,md}\"",
@@ -68,51 +68,12 @@
     "test:architecture": "node backend/scripts/check_architecture.test.mjs",
     "check:dist": "node backend/scripts/check_frontend_dist.mjs"
   },
-  "commitlint": {
-    "extends": [
-      "@commitlint/config-conventional"
-    ],
-    "rules": {
-      "type-enum": [
-        2,
-        "always",
-        [
-          "Feat",
-          "Fix",
-          "Refactor",
-          "Chore",
-          "Docs",
-          "Build",
-          "Ci",
-          "Style",
-          "Perf",
-          "Revert",
-          "feat",
-          "fix",
-          "refactor",
-          "chore",
-          "docs",
-          "build",
-          "ci",
-          "style",
-          "perf",
-          "revert"
-        ]
-      ],
-      "type-case": [
-        0
-      ],
-      "header-case": [
-        0
-      ]
-    }
-  },
   "lint-staged": {
     "frontend-*/src/**/*.{js,ts,vue}": [
       "eslint --fix",
       "prettier --write"
     ],
-    "shared/src/**/*.{js,ts,vue}": [
+    "shared/**/*.{js,ts,vue}": [
       "eslint --fix",
       "prettier --write"
     ],
@@ -137,21 +98,5 @@
     "vue": "^3.5.45",
     "vue-eslint-parser": "^10.4.1",
     "vue-tsc": "^2.2.12"
-  },
-  "dependencies": {
-    "pnpm": "^12.18.0",
-    "sharp": "^0.35.5"
-  },
-  "overrides": {
-    "form-data": "4.0.6",
-    "js-yaml": "4.3.0",
-    "tvision-color@1.6.0": {
-      "@babel/runtime-corejs3": "7.29.7"
-    },
-    "follow-redirects": "1.16.2",
-    "source-map-js": "1.2.2",
-    "decode-uri-component": "0.5.1",
-    "brace-expansion@1.1.18": "1.1.21",
-    "@babel/runtime-corejs3": "7.29.7"
   }
 }

@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Addons\AutoRefund\Services;
 
+use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
 use App\Constants\InvoiceType;
 use App\Constants\ServiceStatus;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\Refund;
 use App\Models\Service;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -25,7 +27,7 @@ use TuraIDC\Plugins\Addons\AutoRefund\Models\AutoRefundProductRule;
  * | 上游 `calcRefund()` 用的字段 | 本站来源 | 说明 |
  * | --- | --- | --- |
  * | `regdate`（开通时间） | `services.created_at` | 本站服务实例没有独立开通时间列，创建服务行即开通起点 |
- * | `nextduedate`（到期时间） | `services.expires_at` | 服务表唯一的到期时间真源 |
+ * | `nextduedate`（到期时间） | 首购周期与当前到期时间 | 按首购周期计算上限，当前到期时间只可缩短可退覆盖期 |
  * | `firstpaymentamount`（首付实付） | 首购账单 `invoices.paid_amount` | 优先 `services.order.invoice`（开通那一单），
  *   其次 `services.invoice_id`；`paid_amount` 为 0 时退回 `invoices.amount` |
  *
@@ -161,7 +163,8 @@ final class AutoRefundPolicy
         $invoice = $this->resolveFirstPurchaseInvoice($service);
         if (! $invoice instanceof Invoice) {
             $blocked[] = self::REASON_NO_PAID_INVOICE;
-        } elseif (! in_array((int) $invoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
+        } elseif ($invoice->requiresPaymentReconciliation()
+            || ! in_array((int) $invoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
             $blocked[] = self::REASON_UNPAID;
         }
 
@@ -196,6 +199,10 @@ final class AutoRefundPolicy
 
         // —— 校验 8：首付金额为 0（免费订单） ——
         $baseAmount = $this->baseAmount($invoice);
+        $completedRefundAmount = $invoice instanceof Invoice ? round((float) Refund::query()
+            ->where('invoice_id', (int) $invoice->id)
+            ->where('status', Refund::STATUS_COMPLETED)
+            ->sum('amount'), 2) : 0.0;
         if ($baseAmount <= 0) {
             $blocked[] = self::REASON_FREE_ORDER;
         }
@@ -233,7 +240,8 @@ final class AutoRefundPolicy
             $blocked[] = self::REASON_UPSTREAM_MISSING;
         }
 
-        [$amount, $hint, $usedSeconds, $totalSeconds, $forcedFull] = $this->estimate($service, $baseAmount, $rule, $pending);
+        [$amount, $hint, $usedSeconds, $totalSeconds, $forcedFull] = $this->estimate($service, $invoice, $baseAmount, $rule, $pending);
+        $amount = max(0.0, round($amount - $completedRefundAmount, 2));
 
         // 金额 <= 0 直接拒绝申请（上游同样拒）
         if ($amount <= 0) {
@@ -275,11 +283,12 @@ final class AutoRefundPolicy
             'invoice' => $invoice,
             'used_seconds' => $usedSeconds,
             'total_seconds' => $totalSeconds,
-            'base_amount' => number_format($baseAmount, 2, '.', ''),
+            'base_amount' => number_format(max(0, $baseAmount - $completedRefundAmount), 2, '.', ''),
             'forced_full' => $forcedFull,
             'policy_snapshot' => $this->snapshot($service, $rule, $requirement, $windowHours, $delegates, [
                 'amount' => number_format($amount, 2, '.', ''),
-                'base_amount' => number_format($baseAmount, 2, '.', ''),
+                'base_amount' => number_format(max(0, $baseAmount - $completedRefundAmount), 2, '.', ''),
+                'completed_refund_amount' => number_format($completedRefundAmount, 2, '.', ''),
                 'used_seconds' => $usedSeconds,
                 'total_seconds' => $totalSeconds,
                 'forced_full' => $forcedFull,
@@ -318,15 +327,17 @@ final class AutoRefundPolicy
     {
         $order = $service->order instanceof Order ? $service->order : null;
 
-        if ($order instanceof Order && $order->invoice instanceof Invoice) {
-            return $order->invoice;
-        }
+        $invoice = $order?->invoice ?? $service->invoice;
 
-        return $service->invoice instanceof Invoice ? $service->invoice : null;
+        return $invoice instanceof Invoice
+            && InvoiceType::normalize((string) $invoice->type) === InvoiceType::NEW_PURCHASE
+            && (int) $invoice->user_id === (int) $service->user_id
+            ? $invoice
+            : null;
     }
 
     /**
-     * 首购实付金额：`paid_amount` 为 0 时退回 `amount`（都是账单口径，不含优惠券快照推算）。
+     * 首购实付金额，兼容未填充 paid_amount 的历史已付账单。
      */
     private function baseAmount(?Invoice $invoice): float
     {
@@ -334,27 +345,27 @@ final class AutoRefundPolicy
             return 0.0;
         }
 
-        $paid = (float) ($invoice->paid_amount ?? 0);
-        if ($paid > 0) {
-            return round($paid, 2);
-        }
+        $paid = (float) $invoice->paid_amount;
 
-        return round((float) ($invoice->amount ?? 0), 2);
+        return round($paid > 0 ? $paid : (float) $invoice->amount, 2);
     }
 
     /**
      * @return array{0: float, 1: string, 2: int, 3: int, 4: bool} 金额、提示、已用秒、周期秒、是否强制全额
      */
-    private function estimate(Service $service, float $base, ?AutoRefundProductRule $rule, bool $pending): array
+    private function estimate(Service $service, ?Invoice $invoice, float $base, ?AutoRefundProductRule $rule, bool $pending): array
     {
-        $start = $service->created_at?->toImmutable();
-        $end = $service->expires_at?->toImmutable();
+        $start = $service->created_at;
+        $expiry = $service->expires_at;
+        $cycle = $invoice?->billing_cycle ?: $service->order?->billing_cycle;
+        $originalEnd = $start === null ? null : BillingCycle::advance($start, $cycle);
         $now = CarbonImmutable::now();
 
-        $usedSeconds = $start instanceof CarbonImmutable ? max(0, $now->getTimestamp() - $start->getTimestamp()) : 0;
-        $totalSeconds = ($start instanceof CarbonImmutable && $end instanceof CarbonImmutable)
-            ? $end->getTimestamp() - $start->getTimestamp()
-            : 0;
+        $usedSeconds = $start === null ? 0 : max(0, $now->getTimestamp() - $start->getTimestamp());
+        $totalSeconds = $originalEnd === null ? 0 : $originalEnd->getTimestamp() - $start->getTimestamp();
+        $remainingSeconds = $originalEnd === null || $expiry === null
+            ? 0
+            : max(0, min($originalEnd->getTimestamp(), $expiry->getTimestamp()) - max($start->getTimestamp(), $now->getTimestamp()));
 
         if ($base <= 0) {
             return [0.0, '没有可退的已付金额', $usedSeconds, $totalSeconds, false];
@@ -365,17 +376,21 @@ final class AutoRefundPolicy
             return [$base, '全额（机器尚未开通完成，按首付实付全额退）', $usedSeconds, $totalSeconds, true];
         }
 
-        if ($totalSeconds <= 0) {
+        $ruleKey = $rule?->refundRule() ?? AutoRefundProductRule::RULE_DURATION;
+        if ($ruleKey === AutoRefundProductRule::RULE_FULL && $expiry !== null && $expiry->gt($now)
+            && ($originalEnd === null || $remainingSeconds > 0)) {
+            return [$base, '全额（首购实付 '.number_format($base, 2, '.', '').'）', $usedSeconds, $totalSeconds, false];
+        }
+
+        if ($totalSeconds <= 0 || $expiry === null) {
             // 缺到期时间或周期非正数：算不出「每秒单价」，给 0 让 amount_too_low 挡住，
             // 而不是猜一个全额。
             return [0.0, '服务缺少有效期，无法折算可退金额', $usedSeconds, $totalSeconds, false];
         }
 
-        $ruleKey = $rule?->refundRule() ?? AutoRefundProductRule::RULE_DURATION;
         $perSecond = $base / $totalSeconds;
-
         if ($ruleKey === AutoRefundProductRule::RULE_FULL) {
-            return [$base, '全额（首购实付 '.number_format($base, 2, '.', '').'）', $usedSeconds, $totalSeconds, false];
+            return [0.0, '服务已到期', $usedSeconds, $totalSeconds, false];
         }
 
         if ($ruleKey === AutoRefundProductRule::RULE_MONTH) {
@@ -383,7 +398,7 @@ final class AutoRefundPolicy
             $usedMonths = (int) ceil($usedSeconds / self::SECONDS_PER_MONTH);
             // 算出来可能为负（已用超过周期）：按 0 展示，仍然走 amount_too_low 拒绝，
             // 决策不变，只是不把负数抛给前端。
-            $amount = max(0.0, round($base - $monthPrice * $usedMonths, 2));
+            $amount = max(0.0, round($perSecond * min($remainingSeconds, $totalSeconds - $usedMonths * self::SECONDS_PER_MONTH), 2));
 
             return [
                 $amount,
@@ -394,7 +409,7 @@ final class AutoRefundPolicy
             ];
         }
 
-        $amount = max(0.0, round($base - $perSecond * $usedSeconds, 2));
+        $amount = round($perSecond * $remainingSeconds, 2);
 
         return [
             $amount,
@@ -496,6 +511,8 @@ final class AutoRefundPolicy
 
         return AutoRefundApplication::query()
             ->where('service_id', (int) $service->id)
+            ->when((int) ($context['exclude_application_id'] ?? 0) > 0,
+                fn (Builder $query) => $query->whereKeyNot((int) $context['exclude_application_id']))
             ->whereIn('status', array_merge(
                 AutoRefundApplication::BLOCKING_STATUSES,
                 [AutoRefundApplication::STATUS_CREATED],

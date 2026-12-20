@@ -7,7 +7,9 @@ namespace App\Services\ClientServiceConsole;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\OrderType;
+use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Exceptions\ProvisionRetryNotAllowedException;
 use App\Exceptions\UpstreamStockShortageException;
 use App\Models\Invoice;
 use App\Models\Order;
@@ -94,6 +96,8 @@ class ServiceUpgradeService
             throw new BusinessException('服务关联商品不存在，无法创建升降级账单');
         }
 
+        throw_if((int) $service->status !== ServiceStatus::ACTIVE, new BusinessException('仅已开通状态的实例支持产品升降级', 42200));
+
         $quote = $this->quoteForUser($user, $serviceId, $selection);
         $quotePayload = is_array($quote['quote'] ?? null) ? $quote['quote'] : [];
         if (! array_key_exists('amount_total', $quotePayload) || ! is_numeric($quotePayload['amount_total'])) {
@@ -104,91 +108,135 @@ class ServiceUpgradeService
         // （负金额会被支付链路算成「无需支付」并直接置为已付，等于白送一次降配）
         throw_if($rawAmount < 0, new BusinessException('目标配置低于当前配置，升级不支持退还差价；降级请联系客服处理'));
         $amount = number_format($rawAmount, 2, '.', '');
+        throw_if((float) $amount <= 0, new BusinessException('升降级差价必须至少为 0.01 元'));
         $productId = (int) $quote['product_id'];
         $billingCycle = (string) $quote['billing_cycle'];
         $promoCode = trim((string) ($selection['promo_code'] ?? ''));
 
-        $existingInvoice = Invoice::query()
-            ->where('user_id', (int) $user->id)
-            ->where('service_id', (int) $service->id)
-            ->where('type', OrderType::UPGRADE)
-            ->where('status', InvoiceStatus::UNPAID)
-            ->latest('id')
-            ->first();
+        $invoice = null;
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $result = DB::transaction(function () use ($user, $service, $product, $context, $quote, $quotePayload, $productId, $billingCycle, $promoCode, $amount): array {
+                $lockedService = Service::query()->lockForUpdate()->find((int) $service->id);
+                if (! $lockedService instanceof Service) {
+                    throw new BusinessException('服务不存在，无法创建升降级账单', 40400);
+                }
+                throw_if((int) $lockedService->status !== ServiceStatus::ACTIVE, new BusinessException('仅已开通状态的实例支持产品升降级', 42200));
 
-        if ($existingInvoice instanceof Invoice) {
-            $sameKind = (string) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.kind', '') === self::ORDER_KIND;
-            $sameProduct = (int) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.product_id', 0) === $productId;
-            $sameCycle = (string) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.billing_cycle', '') === $billingCycle;
-            $samePromo = (string) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.promo_code', '') === $promoCode;
-            $sameAmount = round((float) ($existingInvoice->amount ?? 0), 2) === round((float) $amount, 2);
+                $this->assertNoPaidUnfulfilledUpgradeInvoice($lockedService);
 
-            if ($sameKind && $sameProduct && $sameCycle && $samePromo && $sameAmount) {
-                $this->ensureHostUpgradeOrderForInvoice($existingInvoice);
+                $existingInvoice = Invoice::query()
+                    ->where('user_id', (int) $user->id)
+                    ->where('service_id', (int) $lockedService->id)
+                    ->where('type', OrderType::UPGRADE)
+                    ->where('status', InvoiceStatus::UNPAID)
+                    ->lockForUpdate()
+                    ->latest('id')
+                    ->first();
 
-                return $existingInvoice->fresh(['product', 'service', 'order'])
-                    ?? $existingInvoice->loadMissing(['product', 'service', 'order']);
+                if ($existingInvoice instanceof Invoice) {
+                    $sameKind = (string) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.kind', '') === self::ORDER_KIND;
+                    $sameProduct = (int) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.product_id', 0) === $productId;
+                    $sameCycle = (string) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.billing_cycle', '') === $billingCycle;
+                    $samePromo = (string) data_get($existingInvoice->config_pricing_snapshot ?? [], 'meta.promo_code', '') === $promoCode;
+                    $sameAmount = round((float) ($existingInvoice->amount ?? 0), 2) === round((float) $amount, 2);
+
+                    if ($sameKind && $sameProduct && $sameCycle && $samePromo && $sameAmount) {
+                        $existingInvoice->loadMissing('order');
+                        if (! $existingInvoice->order instanceof Order) {
+                            $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product);
+                            $productSpecDisplay = (string) ($existingInvoice->product_spec_snapshot ?: ($displayPayload['product_spec_display'] ?? ''));
+                            $this->createHostUpgradeOrderForInvoice($existingInvoice, $lockedService, $product, $productSpecDisplay);
+                        }
+
+                        return [
+                            'action' => 'ready',
+                            'invoice' => $existingInvoice->fresh(['product', 'service', 'order'])
+                                ?? $existingInvoice->loadMissing(['product', 'service', 'order']),
+                        ];
+                    }
+
+                    return [
+                        'action' => 'cancel',
+                        'invoice_id' => (int) $existingInvoice->id,
+                    ];
+                }
+
+                $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product);
+                $productSpecDisplay = (string) $displayPayload['product_spec_display'];
+
+                $created = Invoice::query()->create([
+                    'invoice_no' => Invoice::generateInvoiceNo(),
+                    'user_id' => (int) $lockedService->user_id,
+                    'product_id' => (int) $product->id,
+                    'product_spec_snapshot' => $productSpecDisplay,
+                    'product_type_snapshot' => (string) $product->product_type,
+                    'service_id' => (int) $lockedService->id,
+                    'type' => OrderType::UPGRADE,
+                    'amount' => $amount,
+                    'discount' => '0.00',
+                    'paid_amount' => '0.00',
+                    'billing_cycle' => $billingCycle,
+                    'quantity' => 1,
+                    'config_snapshot' => [
+                        'upgrade_product_id' => $productId,
+                        'billing_cycle' => $billingCycle,
+                    ],
+                    'config_pricing_snapshot' => [
+                        'base_amount' => '0.00',
+                        'config_amount' => $amount,
+                        'setup_fee' => '0.00',
+                        'items' => [[
+                            'field' => 'upgrade_product_id',
+                            'label' => '升降级商品',
+                            'value_label' => (string) ($quotePayload['name'] ?? $productId),
+                            'amount' => $amount,
+                        ]],
+                        'meta' => [
+                            'kind' => self::ORDER_KIND,
+                            'mode' => 'host_upgrade',
+                            'product_id' => $productId,
+                            'billing_cycle' => $billingCycle,
+                            'promo_code' => $promoCode,
+                            'upstream_host_id' => (int) ($quote['upstream_host_id'] ?? 0),
+                            'quote' => $quotePayload,
+                        ],
+                    ],
+                    'status' => InvoiceStatus::UNPAID,
+                    'due_date' => now()->addDays(7),
+                    'trace_id' => (string) ($context['trace_id'] ?? ''),
+                ]);
+
+                $this->invoiceService->syncProjection($created);
+                $this->createHostUpgradeOrderForInvoice($created, $lockedService, $product, $productSpecDisplay);
+
+                return [
+                    'action' => 'ready',
+                    'invoice' => $created->load(['product', 'service', 'order']),
+                ];
+            });
+
+            if ($result['action'] === 'ready') {
+                $invoice = $result['invoice'];
+                break;
             }
 
-            app(CheckoutService::class)->cancel($existingInvoice, array_merge($context, [
-                'actor_type' => (string) ($context['actor_type'] ?? 'system'),
-                'actor_user_id' => (int) ($context['actor_user_id'] ?? $user->id),
-                'actor_name' => (string) ($context['actor_name'] ?? ($user->email ?? 'system')),
-                'reason' => 'host_upgrade_invoice_replaced',
-            ]));
+            $cancelInvoiceId = (int) $result['invoice_id'];
+            if ($cancelInvoiceId > 0) {
+                $toCancel = Invoice::query()->find($cancelInvoiceId);
+                if ($toCancel instanceof Invoice && (int) $toCancel->status === InvoiceStatus::UNPAID) {
+                    app(CheckoutService::class)->cancel($toCancel, array_merge($context, [
+                        'actor_type' => (string) ($context['actor_type'] ?? 'system'),
+                        'actor_user_id' => (int) ($context['actor_user_id'] ?? $user->id),
+                        'actor_name' => (string) ($context['actor_name'] ?? ($user->email ?? 'system')),
+                        'reason' => 'host_upgrade_invoice_replaced',
+                    ]));
+                }
+            }
         }
 
-        $invoice = DB::transaction(function () use ($service, $product, $context, $quote, $quotePayload, $productId, $billingCycle, $promoCode, $amount) {
-            $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product);
-            $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
-
-            $invoice = Invoice::query()->create([
-                'invoice_no' => Invoice::generateInvoiceNo(),
-                'user_id' => (int) $service->user_id,
-                'product_id' => (int) $product->id,
-                'product_spec_snapshot' => $productSpecDisplay,
-                'product_type_snapshot' => (string) $product->product_type,
-                'service_id' => (int) $service->id,
-                'type' => OrderType::UPGRADE,
-                'amount' => $amount,
-                'discount' => '0.00',
-                'paid_amount' => '0.00',
-                'billing_cycle' => $billingCycle,
-                'quantity' => 1,
-                'config_snapshot' => [
-                    'upgrade_product_id' => $productId,
-                    'billing_cycle' => $billingCycle,
-                ],
-                'config_pricing_snapshot' => [
-                    'base_amount' => '0.00',
-                    'config_amount' => $amount,
-                    'setup_fee' => '0.00',
-                    'items' => [[
-                        'field' => 'upgrade_product_id',
-                        'label' => '升降级商品',
-                        'value_label' => (string) ($quotePayload['name'] ?? $productId),
-                        'amount' => $amount,
-                    ]],
-                    'meta' => [
-                        'kind' => self::ORDER_KIND,
-                        'mode' => 'host_upgrade',
-                        'product_id' => $productId,
-                        'billing_cycle' => $billingCycle,
-                        'promo_code' => $promoCode,
-                        'upstream_host_id' => (int) ($quote['upstream_host_id'] ?? 0),
-                        'quote' => $quotePayload,
-                    ],
-                ],
-                'status' => InvoiceStatus::UNPAID,
-                'due_date' => now()->addDays(7),
-                'trace_id' => (string) ($context['trace_id'] ?? ''),
-            ]);
-
-            $this->invoiceService->syncProjection($invoice);
-            $this->createHostUpgradeOrderForInvoice($invoice, $service, $product, $productSpecDisplay);
-
-            return $invoice->load(['product', 'service', 'order']);
-        });
+        if (! $invoice instanceof Invoice) {
+            throw new BusinessException('升降级账单状态正在变更，请稍后重试', 40900);
+        }
 
         $this->operationLogService->writeServiceConsoleLog($service, 'service.console.host_upgrade.invoice.create', [
             'category' => 'upgrade',
@@ -357,6 +405,9 @@ class ServiceUpgradeService
             return $service->fresh(['product.supplier', 'order']) ?? $service;
         }
 
+        throw_if(! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true),
+            new BusinessException('订单状态已变化，暂不能履约'));
+
         $meta = (array) data_get($order->config_pricing_snapshot ?? [], 'meta', []);
         $productId = (int) ($meta['product_id'] ?? 0);
         $billingCycle = trim((string) ($meta['billing_cycle'] ?? ''));
@@ -366,12 +417,17 @@ class ServiceUpgradeService
         throw_if($billingCycle === '', new BusinessException('升降级订单缺少目标周期', 42200));
 
         $attemptRequestMeta = $this->upgradeAttemptRequestMeta($order, $productId, $billingCycle, $promoCode);
-        [$catalog, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
-        $resolvedHostId = (int) $hostId;
+        $this->assertNoInflightUpgradeAttempt($service);
+
+        $resolvedHostId = 0;
         $invoiceId = 0;
 
         try {
+            [$catalog, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            $resolvedHostId = (int) $hostId;
+
             if (is_callable([$catalog, 'purchaseHostUpgrade'])) {
+                $this->persistUpgradeInflight($service, $order, $productId, $billingCycle);
                 $purchaseResult = $catalog->purchaseHostUpgrade(
                     $supplier,
                     $hostId,
@@ -381,6 +437,9 @@ class ServiceUpgradeService
                     $jwt
                 );
                 $invoiceId = (int) ($purchaseResult['upstream_invoice_id'] ?? 0);
+                if ($invoiceId > 0) {
+                    $this->checkpointUpgradeUpstreamInvoice($service, $order, $invoiceId, $productId, $billingCycle);
+                }
                 $hostDetail = is_array($purchaseResult['host_detail'] ?? null) ? $purchaseResult['host_detail'] : [];
             } else {
                 $previewResponse = $catalog->previewHostUpgrade($supplier, $hostId, $productId, $billingCycle, $jwt);
@@ -391,11 +450,15 @@ class ServiceUpgradeService
                     $this->detailService->assertSuccess($promoResponse, '应用产品升降级优惠码');
                 }
 
+                $this->persistUpgradeInflight($service, $order, $productId, $billingCycle);
+
                 $checkoutResponse = $catalog->checkoutHostUpgrade($supplier, $hostId, $jwt);
                 $this->detailService->assertSuccess($checkoutResponse, '生成产品升降级账单');
                 $checkoutPayload = $this->detailService->extractPayload($checkoutResponse);
                 $invoiceId = (int) ($checkoutPayload['invoiceid'] ?? $checkoutResponse['invoiceid'] ?? 0);
                 throw_if($invoiceId <= 0, new BusinessException('上游未返回产品升降级账单 ID', 42200));
+
+                $this->checkpointUpgradeUpstreamInvoice($service, $order, $invoiceId, $productId, $billingCycle);
 
                 $fundResponse = $catalog->post($supplier, "/v1/invoices/{$invoiceId}/fund", [], $jwt);
                 $this->detailService->assertSuccess($fundResponse, '使用供应商余额支付产品升降级账单');
@@ -405,26 +468,36 @@ class ServiceUpgradeService
                 $detailPayload = $this->detailService->extractPayload($detailResponse);
                 $hostDetail = is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [];
             }
-            if ($hostDetail !== []) {
-                $this->detailService->syncServiceFromRemote($service, $hostDetail);
-                $service->refresh();
-            }
-
-            $provisionData = DB::transaction(function () use ($service, $order, $invoiceId, $productId, $billingCycle): array {
-                $provisionData = $this->serviceProvisionData($service);
+            $provisionData = DB::transaction(function () use ($service, $order, $hostDetail, $invoiceId, $productId, $billingCycle): array {
+                // 统一锁序 Order -> Service，防止长耗时上游往返后使用过期内存对象覆盖订单状态。
+                $currentOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
+                $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+                $provisionData = $this->serviceProvisionData($locked);
+                ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'upgrade_inflight', $currentOrder);
+                if ($hostDetail !== []) {
+                    $this->detailService->syncServiceFromRemote($locked, $hostDetail);
+                    $locked->refresh();
+                    $provisionData = $this->serviceProvisionData($locked);
+                }
+                $localInvoiceId = (int) (Invoice::query()->where('order_id', (int) $currentOrder->id)->value('id') ?? 0);
+                unset($provisionData['upgrade_inflight'], $provisionData['upgrade_error']);
                 $provisionData['last_upgrade_kind'] = self::ORDER_KIND;
-                $provisionData['last_upgrade_order_id'] = (int) $order->id;
+                $provisionData['last_upgrade_order_id'] = (int) $currentOrder->id;
                 $provisionData['last_upgrade_invoice_id'] = $invoiceId;
+                if ($localInvoiceId > 0) {
+                    $provisionData['last_upgrade_local_invoice_id'] = $localInvoiceId;
+                }
                 $provisionData['last_upgrade_product_id'] = $productId;
                 $provisionData['last_upgrade_billing_cycle'] = $billingCycle;
-                $provisionData['upgrade_error'] = null;
                 $provisionData['last_upgraded_at'] = now()->format('Y-m-d H:i:s');
 
-                $service->forceFill(['provision_data' => $provisionData])->save();
-                $order->forceFill(['status' => OrderStatus::COMPLETED])->save();
+                $locked->forceFill(['provision_data' => $provisionData])->save();
+                $currentOrder->forceFill(['status' => OrderStatus::COMPLETED])->save();
 
                 return $provisionData;
             });
+            $order->refresh();
+            $service->refresh();
             $this->serviceBindingWriter()->syncServiceState($service, $service->product, $provisionData);
             $this->serviceBindingWriter()->recordProvisionAttempt(
                 $service,
@@ -461,16 +534,23 @@ class ServiceUpgradeService
             $this->calibrateTargetStockForUpgrade($order, $exception);
 
             $provisionData = DB::transaction(function () use ($service, $order, $exception): array {
-                $provisionData = $this->serviceProvisionData($service);
+                $currentOrder = Order::query()->lockForUpdate()->findOrFail($order->id);
+                if (! in_array((int) $currentOrder->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true)) {
+                    throw $exception;
+                }
+                $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+                $provisionData = $this->serviceProvisionData($locked);
                 $provisionData['upgrade_error'] = $exception instanceof BusinessException ? $exception->getMessage() : '产品升降级失败，请联系管理员处理';
                 $provisionData['last_upgrade_attempt_at'] = now()->format('Y-m-d H:i:s');
                 $provisionData['last_upgrade_kind'] = self::ORDER_KIND;
 
-                $service->forceFill(['provision_data' => $provisionData])->save();
-                $order->forceFill(['status' => OrderStatus::PROCESSING])->save();
+                $locked->forceFill(['provision_data' => $provisionData])->save();
+                $currentOrder->forceFill(['status' => OrderStatus::PROCESSING])->save();
 
                 return $provisionData;
             });
+            $service->refresh();
+            $checkpointInvoiceId = max($invoiceId, (int) data_get($provisionData, 'upgrade_inflight.upstream_invoice_id', 0));
             $this->serviceBindingWriter()->syncServiceState($service, $service->product, $provisionData);
             $this->serviceBindingWriter()->recordProvisionAttempt(
                 $service,
@@ -481,7 +561,7 @@ class ServiceUpgradeService
                 $attemptRequestMeta,
                 $this->filterAttemptMeta([
                     'upstream_host_id' => $resolvedHostId > 0 ? $resolvedHostId : null,
-                    'upstream_invoice_id' => $invoiceId > 0 ? $invoiceId : null,
+                    'upstream_invoice_id' => $checkpointInvoiceId > 0 ? $checkpointInvoiceId : null,
                 ]),
                 self::UPGRADE_ATTEMPT_ACTION
             );
@@ -490,6 +570,7 @@ class ServiceUpgradeService
                 'order_id' => (int) $order->id,
                 'order_no' => (string) $order->order_no,
                 'service_id' => (int) $service->id,
+                'upstream_invoice_id' => $checkpointInvoiceId > 0 ? $checkpointInvoiceId : null,
                 'message' => $exception->getMessage(),
                 'exception' => $exception::class,
             ]);
@@ -559,6 +640,112 @@ class ServiceUpgradeService
             'promo_code' => $promoCode,
             'trace_id' => (string) ($order->trace_id ?? ''),
         ]);
+    }
+
+    private function assertNoPaidUnfulfilledUpgradeInvoice(Service $service): void
+    {
+        $paidInvoices = Invoice::query()
+            ->where('service_id', (int) $service->id)
+            ->where('type', OrderType::UPGRADE)
+            ->where('status', InvoiceStatus::PAID)
+            ->with('order')
+            ->get();
+
+        $provisionData = $this->serviceProvisionData($service);
+        $lastCompletedLocalInvoiceId = (int) data_get($provisionData, 'last_upgrade_local_invoice_id', 0);
+
+        foreach ($paidInvoices as $paidInvoice) {
+            $kind = (string) data_get($paidInvoice->config_pricing_snapshot ?? [], 'meta.kind', '');
+            if ($kind !== '' && $kind !== self::ORDER_KIND) {
+                continue;
+            }
+
+            $order = $paidInvoice->order;
+            if ($order instanceof Order) {
+                if (in_array((int) $order->status, [OrderStatus::COMPLETED, OrderStatus::CANCELLED, OrderStatus::REFUNDED], true)) {
+                    continue;
+                }
+
+                throw new BusinessException('当前实例存在已支付待履约的升降级账单，请等待处理完成后再试', 42200);
+            }
+
+            // 仅按本地账单 ID 或账单自身履约清除标记放行，避免将本地 invoices.id 与上游 last_upgrade_invoice_id 跨命名空间比对。
+            $snapshot = is_array($paidInvoice->config_snapshot ?? null) ? $paidInvoice->config_snapshot : [];
+            if (($lastCompletedLocalInvoiceId > 0 && (int) $paidInvoice->id === $lastCompletedLocalInvoiceId)
+                || ($snapshot['fulfillment_pending'] ?? null) === false
+                || ! empty($snapshot['fulfillment_cleared_at'])) {
+                continue;
+            }
+
+            throw new BusinessException('当前实例存在已支付待履约的升降级账单，请等待处理完成后再试', 42200);
+        }
+    }
+
+    private function assertNoInflightUpgradeAttempt(Service $service): void
+    {
+        $existingInflight = DB::transaction(function () use ($service): ?array {
+            $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+            $provisionData = $this->serviceProvisionData($locked);
+            $inflight = $provisionData['upgrade_inflight'] ?? null;
+
+            return is_array($inflight) && $inflight !== [] ? $inflight : null;
+        });
+
+        if ($existingInflight === null) {
+            return;
+        }
+
+        $inflightOrderId = (int) ($existingInflight['order_id'] ?? 0);
+        $inflightInvoiceId = (int) ($existingInflight['upstream_invoice_id'] ?? 0);
+        $startedAt = trim((string) ($existingInflight['started_at'] ?? ''));
+
+        throw new ProvisionRetryNotAllowedException(sprintf(
+            '该服务存在未完结的升降级上游结算尝试（order_id=%d%s%s），禁止自动重试扣款，请人工核实上游后处理',
+            $inflightOrderId,
+            $inflightInvoiceId > 0 ? ', upstream_invoice_id='.$inflightInvoiceId : '',
+            $startedAt !== '' ? ', started_at='.$startedAt : ''
+        ));
+    }
+
+    private function persistUpgradeInflight(Service $service, Order $order, int $productId, string $billingCycle): void
+    {
+        DB::transaction(function () use ($service, $order, $productId, $billingCycle): void {
+            ServiceChangeRecovery::lockPaidOrderForSubmission($order);
+            $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+            $provisionData = $this->serviceProvisionData($locked);
+            throw_if(! empty($provisionData['upgrade_inflight']) || ! empty($provisionData['traffic_inflight']),
+                new ProvisionRetryNotAllowedException('当前实例已有服务变更待核对'));
+
+            $provisionData['upgrade_inflight'] = [
+                'order_id' => (int) $order->id,
+                'target_product_id' => $productId,
+                'billing_cycle' => $billingCycle,
+                'started_at' => now()->format('Y-m-d H:i:s'),
+                'upstream_invoice_id' => 0,
+            ];
+
+            $locked->forceFill(['provision_data' => $provisionData])->save();
+        });
+    }
+
+    private function checkpointUpgradeUpstreamInvoice(Service $service, Order $order, int $invoiceId, int $productId, string $billingCycle): void
+    {
+        DB::transaction(function () use ($service, $order, $invoiceId, $productId, $billingCycle): void {
+            $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+            $provisionData = $this->serviceProvisionData($locked);
+            ServiceChangeRecovery::assertCheckpointOwner($provisionData, 'upgrade_inflight', $order);
+            $existing = is_array($provisionData['upgrade_inflight'] ?? null) ? $provisionData['upgrade_inflight'] : [];
+            $provisionData['upgrade_inflight'] = array_merge($existing, [
+                'order_id' => (int) $order->id,
+                'target_product_id' => $productId,
+                'billing_cycle' => $billingCycle,
+                'started_at' => (string) ($existing['started_at'] ?? now()->format('Y-m-d H:i:s')),
+                'upstream_invoice_id' => $invoiceId,
+                'invoice_created_at' => now()->format('Y-m-d H:i:s'),
+            ]);
+
+            $locked->forceFill(['provision_data' => $provisionData])->save();
+        });
     }
 
     /**

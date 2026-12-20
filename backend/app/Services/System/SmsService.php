@@ -11,6 +11,7 @@ use App\Services\Sms\Contracts\SmsDriver;
 use App\Services\Sms\Data\SmsMessageRequest;
 use App\Services\Sms\Data\SmsSendRequest;
 use App\Services\Sms\SmsDriverManager;
+use App\Support\SecretLogData;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\SmsTemplateCatalog;
 use Illuminate\Support\Facades\Log;
@@ -72,8 +73,6 @@ class SmsService
             'purpose' => $purpose,
         ];
 
-        // 短信日志含验证码明文，管理端需完整真实审计信息，不做脱敏（项目红线）
-
         // 文案模板优先由短信驱动（插件）提供，系统层仅保留默认回退，避免硬编码特定服务商语法。
         $templateText = $driver instanceof ProvidesVerifyCodeTemplate
             ? trim((string) $driver->verifyCodeTemplate($purpose))
@@ -109,12 +108,14 @@ class SmsService
                 'request_id' => $result->bizId ?? $result->requestId,
                 'sent_at' => now(),
                 'template_code' => $providerTemplateCode !== '' ? $providerTemplateCode : 'aliyun_verify_code',
-                'params_json' => $updatedParams,
+                'params_json' => array_replace($updatedParams, [
+                    'code' => SecretLogData::fingerprint($code, 'verification-code'),
+                ]),
             ]);
         } catch (\Exception $e) {
             $this->updateSmsLog($logContext, [
                 'status' => 'failed',
-                'error_msg' => $e->getMessage(),
+                'error_msg' => MessageLog::redactVerificationText($e->getMessage(), $code),
             ]);
             throw $e;
         }
@@ -179,7 +180,9 @@ class SmsService
         } catch (\Exception $e) {
             $this->updateSmsLog($logContext, [
                 'status' => 'failed',
-                'error_msg' => $e->getMessage(),
+                'error_msg' => MessageLog::isVerificationTemplate($templateCode, $options['origin_type'] ?? null)
+                    ? MessageLog::redactVerificationText($e->getMessage(), (string) ($params['code'] ?? ''))
+                    : $e->getMessage(),
             ]);
             throw $e;
         }
@@ -452,6 +455,13 @@ class SmsService
 
         if ($id <= 0) {
             return;
+        }
+
+        if (is_string($attributes['error_msg'] ?? null)) {
+            $attributes['error_msg'] = SecretLogData::text($attributes['error_msg']);
+        }
+        if (is_array($attributes['params_json'] ?? null)) {
+            $attributes['params_json'] = json_encode(SecretLogData::sanitize($attributes['params_json']), JSON_THROW_ON_ERROR);
         }
 
         try {

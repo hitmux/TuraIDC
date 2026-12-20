@@ -8,6 +8,10 @@ return new class extends Migration
 {
     public function up(): void
     {
+        if (Schema::hasTable('mofang_migration_evidence')) {
+            return;
+        }
+
         Schema::create('mofang_migration_evidence', function (Blueprint $table) {
             $table->string('source_table', 64);
             $table->unsignedBigInteger('source_id');

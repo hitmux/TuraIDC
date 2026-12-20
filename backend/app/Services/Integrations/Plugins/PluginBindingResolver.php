@@ -1026,11 +1026,18 @@ class PluginBindingResolver
         }
     }
 
-    private function nullableString(mixed $value): ?string
+    private function nullableString(mixed $value, ?int $maxLength = null): ?string
     {
         $normalized = trim((string) ($value ?? ''));
+        if ($normalized === '') {
+            return null;
+        }
 
-        return $normalized !== '' ? $normalized : null;
+        if ($maxLength !== null && $maxLength > 0 && mb_strlen($normalized, 'UTF-8') > $maxLength) {
+            return mb_substr($normalized, 0, $maxLength, 'UTF-8');
+        }
+
+        return $normalized;
     }
 
     private function positiveInt(mixed $value): ?int

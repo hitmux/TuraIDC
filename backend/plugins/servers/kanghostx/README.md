@@ -13,21 +13,21 @@
 
 已映射动作：
 
-| 原动作 | 康乐 API `a` | 本插件方法 |
-| --- | --- | --- |
-| 连接测试 | `info` | `login()` / `getUserProfile()` |
-| 开通虚拟主机 | `add_vh` | `provisionOrder()` |
-| 升降级配置 | `add_vh&edit=1` | `changePackage()` 客户端封装 |
-| 查询虚拟主机 | `getVh` | `getHostDetail()` / `syncServiceStatuses()` |
-| 暂停/恢复 | `update_vh` | `powerAction()` / `renewHost()` |
-| 删除 | `del_vh` | 客户端封装 |
-| 重置密码 | `change_password` | `resetPassword()` |
+| 原动作       | 康乐 API `a`      | 本插件方法                                  |
+| ------------ | ----------------- | ------------------------------------------- |
+| 连接测试     | `info`            | `login()` / `getUserProfile()`              |
+| 开通虚拟主机 | `add_vh`          | `provisionOrder()`                          |
+| 升降级配置   | `add_vh&edit=1`   | `changePackage()` 客户端封装                |
+| 查询虚拟主机 | `getVh`           | `getHostDetail()` / `syncServiceStatuses()` |
+| 暂停/恢复    | `update_vh`       | `powerAction()` / `renewHost()`             |
+| 删除         | `del_vh`          | 客户端封装                                  |
+| 重置密码     | `change_password` | `resetPassword()`                           |
 
 ## 配置
 
 在后台供应商中选择插件提供商 `kanghostx` 后填写：
 
-- `api_url`：康乐面板根地址，例如 `http://1.2.3.4:3312`。插件会请求 `/api/index.php`。
+- `api_url`：使用 HTTPS 的康乐面板根地址，例如 `https://panel.example.com:3312`。插件会请求 `/api/index.php`。
 - `api_key`：康乐 `accesshash`，加密保存。
 
 空间、数据库、月流量、域名数、FTP、伪静态、日志、SSI、端口、模块等套餐参数不放在供应商配置里。请在商品目录页先绑定康乐接口提供商，再在“产品配置”中拉取或维护康乐虚拟主机模板字段。

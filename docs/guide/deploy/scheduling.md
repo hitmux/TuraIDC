@@ -148,7 +148,7 @@ CI=true pnpm run build:frontends
 
 产物目录分别是 `frontend-user-v3-www/dist`、`frontend-user-v4-console/dist`、`frontend-admin-v3/dist`，各自指向对应宝塔站点根目录。
 
-VitePress 文档官网不属于上述三端，必须通过 `pnpm run build:docs` 独立构建和发布。内容维护、产物目录与发布检查见[文档官网维护指南](../../internal/governance/docs-web-maintenance.md)。
+VitePress 文档官网不属于上述三端，必须通过 `pnpm run build:docs` 独立构建和发布。内容维护、产物目录与发布检查见[文档官网维护指南](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/docs-web-maintenance.md)。
 
 > **唯一生产配置真源：`backend/.env`**
 >

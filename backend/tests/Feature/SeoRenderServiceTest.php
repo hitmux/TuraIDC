@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ProductType;
+use App\Models\ContentArticle;
 use App\Models\FirstProductGroup;
 use App\Models\Product;
 use App\Models\SecondProductGroup;
@@ -169,6 +170,14 @@ HTML);
         $backup = Product::query()->onSale()->get(['id', 'status']);
         Product::query()->whereIn('id', $backup->pluck('id')->all())->update(['status' => 0]);
 
+        $articleBackup = ContentArticle::query()
+            ->whereIn('content_type', [ContentArticle::TYPE_NOTICE, ContentArticle::TYPE_HELP])
+            ->where('status', ContentArticle::STATUS_PUBLISHED)
+            ->get(['id', 'status']);
+        ContentArticle::query()
+            ->whereIn('id', $articleBackup->pluck('id')->all())
+            ->update(['status' => ContentArticle::STATUS_DRAFT]);
+
         try {
             Cache::flush();
             $xml = $this->app->make(SeoRenderService::class)->sitemap();
@@ -180,6 +189,9 @@ HTML);
             $this->assertStringContainsString('/about', $xml);
         } finally {
             Product::query()->whereIn('id', $backup->pluck('id')->all())->update(['status' => 1]);
+            ContentArticle::query()
+                ->whereIn('id', $articleBackup->pluck('id')->all())
+                ->update(['status' => ContentArticle::STATUS_PUBLISHED]);
             Cache::flush();
         }
     }

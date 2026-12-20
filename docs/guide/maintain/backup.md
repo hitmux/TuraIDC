@@ -31,7 +31,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-`backend/scripts/backup_mysql.sh` 的行为（以源码为准）：执行全程启用 `umask 077`（备份目录 `700`、备份文件 `600`）；通过标准 dotenv 解析（优先复用 Laravel 已安装的 `vlucas/phpdotenv`）从 `backend/.env` 读取 `DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`，完整保留密码中的单双引号与特殊字符；用权限 `600` 的临时 `defaults-extra-file` 传递凭据（密码不出现在进程列表），执行完立即删除；先将 `mysqldump --single-transaction --routines --triggers`（客户端支持时附加 `--set-gtid-purged=OFF`）经 `gzip` 写入同目录临时文件，校验文件非空且 `gzip -t` 通过后再原子重命名为最终 `.sql.gz`（导出失败时由 `trap` 自动清理临时文件，不残留半成品）；最后清理过期文件并打印路径。
+`backend/scripts/backup_mysql.sh` 从 `backend/.env` 读取连接配置。`DB_SOCKET` 有值时优先使用 Unix Socket，否则使用 `DB_HOST` 和 `DB_PORT`。TCP 连接配置了 `MYSQL_ATTR_SSL_CA` 时使用该 CA 验证服务端；`MYSQL_SSL_VERIFY_SERVER_CERT` 默认为 `true`，仅限隔离自签名验收环境可设为 `false`（会输出告警并仅保持链路加密，且不可与 `MYSQL_ATTR_SSL_CA` 同时配置）。凭据通过权限 `600` 的临时 `defaults-file` 传递，备份结束后立即删除。备份目录权限为 `700`，备份文件权限为 `600`。客户端支持时关闭 GTID 语句和列统计。导出先写同目录临时文件，检查压缩完整性后再原子发布 `.sql.gz`，最后清理过期备份。
 
 | 环境变量                | 默认值                          | 说明                                   |
 | ----------------------- | ------------------------------- | -------------------------------------- |

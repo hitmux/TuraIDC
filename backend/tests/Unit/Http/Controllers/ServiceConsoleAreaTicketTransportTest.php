@@ -7,9 +7,9 @@ namespace Tests\Unit\Http\Controllers;
 use App\Http\Controllers\Client\V2\ServiceConsoleAreaController;
 use Illuminate\Http\Request;
 use PHPUnit\Framework\Attributes\Test;
-use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionMethod;
+use Tests\TestCase;
 
 /**
  * 自定义控制台区域票据传输边界。
@@ -61,8 +61,14 @@ class ServiceConsoleAreaTicketTransportTest extends TestCase
     }
 
     #[Test]
-    public function actions_require_same_origin_metadata_when_using_cookie(): void
+    public function cookie_actions_require_an_approved_origin_or_same_origin_fetch_metadata(): void
     {
+        config([
+            'app.admin_url' => 'https://admin.example.com',
+            'app.client_console_url' => 'https://console.example.com:8443/console',
+            'cors.allowed_origins' => ['https://console.example.com:8443', 'https://untrusted.example.com'],
+        ]);
+
         $controller = (new ReflectionClass(ServiceConsoleAreaController::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ServiceConsoleAreaController::class, 'isActionOriginAllowed');
         $method->setAccessible(true);
@@ -74,6 +80,9 @@ class ServiceConsoleAreaTicketTransportTest extends TestCase
             'HTTP_ORIGIN' => 'https://untrusted.example.com',
             'HTTP_SEC_FETCH_SITE' => 'same-site',
         ]);
+        $configuredConsoleOrigin = Request::create('https://api.example.com/api/v2/client/services/1/console-area/actions', 'POST', [], [], [], [
+            'HTTP_ORIGIN' => 'https://console.example.com:8443',
+        ]);
         $browserNoOrigin = Request::create('https://api.example.com/api/v2/client/services/1/console-area/actions', 'POST', [], [], [], [
             'HTTP_SEC_FETCH_SITE' => 'same-origin',
         ]);
@@ -83,6 +92,7 @@ class ServiceConsoleAreaTicketTransportTest extends TestCase
         ]);
 
         $this->assertTrue($method->invoke($controller, $sameOrigin));
+        $this->assertTrue($method->invoke($controller, $configuredConsoleOrigin));
         $this->assertFalse($method->invoke($controller, $siblingOrigin));
         $this->assertTrue($method->invoke($controller, $browserNoOrigin));
         $this->assertFalse($method->invoke($controller, $unknownOrigin));

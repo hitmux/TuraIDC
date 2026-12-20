@@ -179,9 +179,14 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         private readonly ?WebSessionCookieParser $webSessionCookieParser = null,
     ) {
         $defaultConfig = config('idc.hosting_panel_api', []);
+        $sslVerify = $this->normalizeBoolean($defaultConfig['ssl_verify'] ?? true);
+        if (app()->environment('production') && ! $sslVerify) {
+            throw new BusinessException('生产环境禁止关闭上游 TLS 证书校验（ssl_verify=false）', 50000);
+        }
+
         $this->serviceConfig = [
             'user_agent' => (string) ($defaultConfig['user_agent'] ?? 'mozilla/5.0 (compatible; msie 5.01; windows nt 5.0)'),
-            'ssl_verify' => $this->normalizeBoolean($defaultConfig['ssl_verify'] ?? true),
+            'ssl_verify' => $sslVerify,
             'ca_bundle' => (string) ($defaultConfig['ca_bundle'] ?? ''),
             'allowed_hosts' => array_values(array_filter(array_map(
                 static fn (string $item): string => strtolower(trim($item)),
@@ -606,7 +611,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
             if ($response instanceof Response) {
                 $status = $response->status();
                 $body = trim((string) $response->body(), "\xEF\xBB\xBF");
-                $contentType = trim((string) $response->header('Content-Type', ''));
+                $contentType = trim($response->header('Content-Type'));
                 $decoded = json_decode($body, true);
 
                 if (! is_array($decoded)) {
@@ -794,7 +799,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         throw_if(trim($jwt) === '', new BusinessException('上游会话不可用', 50000));
         throw_if(! extension_loaded('curl'), new BusinessException('限时上游请求需要 cURL 扩展', 50000));
 
-        $url = $this->buildUrl(trim((string) $supplier->getAttribute('api_url')), $uri, $query, $deadline);
+        $url = $this->buildUrl($supplier->upstreamBaseUrl(), $uri, $query, $deadline);
         $resolve = $this->curlResolveForUrl($url, $deadline);
         $remaining = $deadline->remainingMilliseconds() / 1000;
         throw_if($remaining <= 0, new BusinessException('上游请求超时', 50000));
@@ -998,11 +1003,18 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
     {
         $requestHeaders = [];
 
+        if ($jwt !== null && strpbrk($jwt, "\r\n") !== false) {
+            throw new BusinessException('上游请求头格式无效', 42200);
+        }
+
         if ($jwt !== null && trim($jwt) !== '' && ! $this->hasAuthorizationHeader($headers)) {
             $requestHeaders[] = 'authorization: JWT '.trim($jwt);
         }
 
         foreach ($headers as $header) {
+            if (! is_string($header) || strpbrk($header, "\r\n") !== false) {
+                throw new BusinessException('上游请求头格式无效', 42200);
+            }
             $header = trim((string) $header);
             if ($header !== '') {
                 $requestHeaders[] = $header;
@@ -1285,7 +1297,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
     /** 附件在登录前准备目标；与普通请求共用域名准入和连接固定。 */
     public function prepareAttachmentRequest(Supplier $supplier): array
     {
-        $url = $this->buildUrl((string) $supplier->getAttribute('api_url'), '/upload_image');
+        $url = $this->buildUrl($supplier->upstreamBaseUrl(), '/upload_image');
         $resolve = $this->curlResolveForUrl($url);
         if (! extension_loaded('curl')) {
             throw new BusinessException('附件安全传输需要 cURL 扩展', 50000);
@@ -1329,29 +1341,23 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
      */
     public function fetchCustomModulePage(Supplier $supplier, int $hostId, string $moduleKey, ?string $jwt = null, string $apiUrl = ''): string
     {
-        // 控制台面板轮询热点（审计 ×80）：内容只在管理员编辑自定义 tab 时变化，
-        // 缓存 15 秒并沿用写请求版本号失效（post 内部 bump 会同时清掉本缓存）。
-        $key = $this->customPageCacheKey($supplier, $hostId, $moduleKey);
+        $response = $this->request(
+            $supplier,
+            'POST',
+            $this->resolveSupplierRootUrl($supplier).'/zjmf_api/provision/custom/content',
+            [
+                'id' => $hostId,
+                'key' => $moduleKey,
+                'api_url' => $apiUrl,
+                'now_jwt' => (string) $jwt,
+            ],
+        );
 
-        return $this->jwtCache()->remember($key, 15, function () use ($supplier, $hostId, $moduleKey, $jwt, $apiUrl) {
-            $response = $this->request(
-                $supplier,
-                'POST',
-                $this->resolveSupplierRootUrl($supplier).'/zjmf_api/provision/custom/content',
-                [
-                    'id' => $hostId,
-                    'key' => $moduleKey,
-                    'api_url' => $apiUrl,
-                    'now_jwt' => (string) $jwt,
-                ],
-            );
+        if ((int) ($response['status'] ?? 0) !== 200) {
+            return '';
+        }
 
-            if ((int) ($response['status'] ?? 0) !== 200) {
-                return '';
-            }
-
-            return trim((string) ($response['data']['html'] ?? ''));
-        });
+        return trim((string) ($response['data']['html'] ?? ''));
     }
 
     public function fetchCustomModulePageWithin(
@@ -1605,18 +1611,30 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
     protected function lookupHostAddresses(string $host): array
     {
         $addresses = [];
+        $allowSyncFallback = ! $this->isProcOpenAvailable();
 
-        try {
-            $addresses = $this->runDnsLookupProcess($host, (int) $this->serviceConfig['dns_resolver_timeout']);
-        } catch (\Throwable $e) {
-            if ($e instanceof ProcessTimedOutException) {
-                $this->safeLog('warning', '[主机面板接口] 异步DNS解析超时', ['host' => $host, 'message' => $e->getMessage()]);
-            } else {
-                $this->safeLog('warning', '[主机面板接口] 异步DNS解析失败', ['host' => $host, 'message' => $e->getMessage()]);
+        if (! $allowSyncFallback) {
+            try {
+                $addresses = $this->runDnsLookupProcess($host, (int) $this->serviceConfig['dns_resolver_timeout']);
+            } catch (ProcessTimedOutException $e) {
+                $this->safeLog('warning', '[主机面板接口] 异步DNS解析超时，拒绝回退同步解析', [
+                    'host' => $host,
+                    'message' => $e->getMessage(),
+                ]);
+
+                throw new BusinessException('供应商接口域名解析超时', 42200);
+            } catch (\Throwable $e) {
+                $message = $e->getMessage();
+                $this->safeLog('warning', '[主机面板接口] 异步DNS解析失败', [
+                    'host' => $host,
+                    'message' => $message,
+                ]);
+
+                throw new BusinessException('无法解析供应商接口域名', 42200);
             }
         }
 
-        if ($addresses === []) {
+        if ($addresses === [] && $allowSyncFallback) {
             $records = @dns_get_record($host, DNS_A + DNS_AAAA);
 
             if (is_array($records)) {
@@ -1629,7 +1647,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
             }
         }
 
-        if ($addresses === []) {
+        if ($addresses === [] && $allowSyncFallback) {
             $fallback = @gethostbynamel($host);
 
             if (is_array($fallback)) {
@@ -1645,6 +1663,20 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         throw_if($addresses === [], new BusinessException('无法解析供应商接口域名', 42200));
 
         return array_values(array_unique($addresses));
+    }
+
+    protected function isProcOpenAvailable(): bool
+    {
+        if (! function_exists('proc_open')) {
+            return false;
+        }
+
+        $disabled = array_map(
+            static fn (string $item): string => strtolower(trim($item)),
+            explode(',', (string) ini_get('disable_functions'))
+        );
+
+        return ! in_array('proc_open', $disabled, true);
     }
 
     private function shouldBypassDnsLookupForLocalTestHost(string $host): bool
@@ -2009,14 +2041,6 @@ PHP;
         }
     }
 
-    private function customPageCacheKey(Supplier $supplier, int $hostId, string $moduleKey): string
-    {
-        $providerKey = trim((string) ($supplier->provider_key ?? '')) ?: ProviderKey::HOSTING_PANEL_API;
-        $generation = (int) $this->jwtCache()->get($this->hostHeaderGenerationKey($supplier), 0);
-
-        return "upstream:{$providerKey}:custom_page:{$supplier->id}:gen{$generation}:{$hostId}:{$moduleKey}";
-    }
-
     private function jwtCacheKey(Supplier $supplier): string
     {
         $providerKey = trim((string) ($supplier->provider_key ?? '')) ?: ProviderKey::HOSTING_PANEL_API;
@@ -2137,12 +2161,9 @@ PHP;
 
     private function isLoginEndpoint(string $uri): bool
     {
-        $uri = strtolower(trim($uri));
+        $path = parse_url(strtolower(trim($uri)), PHP_URL_PATH);
 
-        return $uri === '/v1/login_api'
-            || str_contains($uri, '/v1/login_api?')
-            || $uri === '/zjmf_api_login'
-            || str_contains($uri, '/zjmf_api_login?');
+        return in_array($path, ['/v1/login_api', '/zjmf_api_login'], true);
     }
 
     private function resolveJwtCacheTtlSeconds(string $jwt): int

@@ -47,6 +47,7 @@ export abstract class AxiosTransform {
   requestInterceptors?: (
     _config: AxiosRequestConfig,
     _options: CreateAxiosOptions,
+    _instance?: AxiosInstance,
   ) => AxiosRequestConfig | Promise<AxiosRequestConfig>;
 
   /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Referral;
 
+use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Exceptions\BusinessException;
@@ -11,9 +12,11 @@ use App\Models\AccountTransaction;
 use App\Models\Invoice;
 use App\Models\MemberLevel;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Product;
 use App\Models\ReferralReward;
 use App\Models\ReferralWithdrawal;
+use App\Models\Refund;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\UserAccount;
@@ -32,6 +35,7 @@ use Carbon\CarbonInterface;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -213,99 +217,112 @@ class ReferralService
         $lockKey = "lock:referral:reward:order:{$order->id}";
 
         return Cache::lock($lockKey, 30)->block(5, function () use ($order, $buyer, $referrer, $traceId) {
-            $existing = ReferralReward::query()->where('order_id', $order->id)->first();
-            if ($existing) {
-                return $existing;
-            }
+            try {
+                return DB::transaction(function () use ($order, $buyer, $referrer, $traceId) {
+                    $invoice = Invoice::query()->where('order_id', $order->id)->lockForUpdate()->first();
+                    $lockedOrder = Order::query()->lockForUpdate()->find($order->id);
+                    if (! $lockedOrder
+                        || ($invoice instanceof Invoice && in_array((int) $invoice->status, [InvoiceStatus::PARTIALLY_REFUNDED, InvoiceStatus::REFUNDED], true))
+                        || $lockedOrder->type !== 'new'
+                        || ! in_array((int) $lockedOrder->status, [OrderStatus::PAID, OrderStatus::COMPLETED, OrderStatus::PROCESSING], true)) {
+                        return null;
+                    }
 
-            $orderAmount = round((float) ($order->paid_amount ?: $order->amount), 2);
-            if ($orderAmount <= 0) {
-                return null;
-            }
+                    $existing = ReferralReward::query()->where('order_id', $lockedOrder->id)->lockForUpdate()->first();
+                    if ($existing) {
+                        return $existing;
+                    }
 
-            return DB::transaction(function () use ($order, $buyer, $referrer, $traceId, $orderAmount) {
-                $lockedReferrer = User::query()->lockForUpdate()->findOrFail($referrer->id);
-                $referrerProfile = $this->hasReferralProfilesTable()
-                    ? $this->lockReferralProfile($lockedReferrer->id)
-                    : null;
-                $referrerAccount = $this->lockUserAccount($lockedReferrer->id);
-                $currentSalesAmount = $referrerProfile
-                    ? (float) $referrerProfile->total_sales_amount
-                    : (float) $lockedReferrer->total_sales_amount;
-                $nextSalesAmount = round($currentSalesAmount + $orderAmount, 2);
-                $level = $this->memberLevelService->resolveLevelBySales($nextSalesAmount);
-                $rewardRate = $level
-                    ? round((float) $level->reward_rate, 2)
-                    : $this->rewardRate();
-                $rewardAmount = round($orderAmount * $rewardRate / 100, 2);
+                    $orderAmount = round((float) ($lockedOrder->paid_amount ?: $lockedOrder->amount), 2);
+                    if ($orderAmount <= 0) {
+                        return null;
+                    }
 
-                if ($rewardAmount <= 0) {
-                    return null;
-                }
+                    $lockedReferrer = User::query()->lockForUpdate()->findOrFail($referrer->id);
+                    $referrerProfile = $this->hasReferralProfilesTable()
+                        ? $this->lockReferralProfile($lockedReferrer->id)
+                        : null;
+                    $referrerAccount = $this->lockUserAccount($lockedReferrer->id);
+                    $currentSalesAmount = $referrerProfile
+                        ? (float) $referrerProfile->total_sales_amount
+                        : (float) $lockedReferrer->total_sales_amount;
+                    $nextSalesAmount = round($currentSalesAmount + $orderAmount, 2);
+                    $level = $this->memberLevelService->resolveLevelBySales($nextSalesAmount);
+                    $rewardRate = $level
+                        ? round((float) $level->reward_rate, 2)
+                        : $this->rewardRate();
+                    $rewardAmount = round($orderAmount * $rewardRate / 100, 2);
 
-                if ($referrerProfile) {
-                    $referrerProfile->forceFill([
-                        'total_sales_amount' => $nextSalesAmount,
-                        'member_level_id' => $level?->id,
-                    ])->save();
-                    $this->syncUserFromReferralProfile($lockedReferrer, $referrerProfile);
-                } else {
-                    $lockedReferrer->forceFill([
-                        'total_sales_amount' => number_format($nextSalesAmount, 2, '.', ''),
-                        'member_level_id' => $level?->id,
-                    ])->save();
-                }
+                    if ($rewardAmount <= 0) {
+                        return null;
+                    }
 
-                $referrerAccount = $this->accounts()->updateAccount($referrerAccount, [
-                    'referral_frozen_balance' => round((float) $referrerAccount->referral_frozen_balance + $rewardAmount, 2),
-                ]);
+                    if ($referrerProfile) {
+                        $referrerProfile->forceFill([
+                            'total_sales_amount' => $nextSalesAmount,
+                            'member_level_id' => $level?->id,
+                        ])->save();
+                        $this->syncUserFromReferralProfile($lockedReferrer, $referrerProfile);
+                    } else {
+                        $lockedReferrer->forceFill([
+                            'total_sales_amount' => number_format($nextSalesAmount, 2, '.', ''),
+                            'member_level_id' => $level?->id,
+                        ])->save();
+                    }
 
-                $this->resetUserAggregateRelations($lockedReferrer);
+                    $referrerAccount = $this->accounts()->updateAccount($referrerAccount, [
+                        'referral_frozen_balance' => round((float) $referrerAccount->referral_frozen_balance + $rewardAmount, 2),
+                    ]);
 
-                $this->writeAccountLog(
-                    user: $lockedReferrer,
-                    type: self::ACCOUNT_LOG_TYPE_REWARD_FROZEN,
-                    amount: $rewardAmount,
-                    remark: "推荐奖励冻结，来源订单 {$order->order_no}",
-                    relatedId: $order->id,
-                    relatedType: 'order',
-                    operator: 'system',
-                    traceId: $traceId,
-                    balances: $this->buildReferralBalanceSnapshot($referrerAccount),
-                );
+                    $this->resetUserAggregateRelations($lockedReferrer);
 
-                $this->operationLogService->write(
-                    userId: $lockedReferrer->id,
-                    userType: 'client',
-                    action: 'referral.reward.frozen',
-                    module: 'referral',
-                    targetId: $order->id,
-                    detail: [
+                    $this->writeAccountLog(
+                        user: $lockedReferrer,
+                        type: self::ACCOUNT_LOG_TYPE_REWARD_FROZEN,
+                        amount: $rewardAmount,
+                        remark: "推荐奖励冻结，来源订单 {$lockedOrder->order_no}",
+                        relatedId: $lockedOrder->id,
+                        relatedType: 'order',
+                        operator: 'system',
+                        traceId: $traceId,
+                        balances: $this->buildReferralBalanceSnapshot($referrerAccount),
+                    );
+
+                    $this->operationLogService->write(
+                        userId: $lockedReferrer->id,
+                        userType: 'client',
+                        action: 'referral.reward.frozen',
+                        module: 'referral',
+                        targetId: $lockedOrder->id,
+                        detail: [
+                            'referred_user_id' => $buyer->id,
+                            'order_no' => $lockedOrder->order_no,
+                            'order_amount' => $orderAmount,
+                            'reward_rate' => $rewardRate,
+                            'reward_amount' => $rewardAmount,
+                            'member_level' => $level?->name,
+                        ],
+                    );
+
+                    return ReferralReward::query()->create([
+                        'referrer_user_id' => $lockedReferrer->id,
                         'referred_user_id' => $buyer->id,
-                        'order_no' => $order->order_no,
+                        'order_id' => $lockedOrder->id,
+                        'product_id' => $lockedOrder->product_id,
                         'order_amount' => $orderAmount,
                         'reward_rate' => $rewardRate,
                         'reward_amount' => $rewardAmount,
-                        'member_level' => $level?->name,
-                    ],
-                );
-
-                return ReferralReward::query()->create([
-                    'referrer_user_id' => $lockedReferrer->id,
-                    'referred_user_id' => $buyer->id,
-                    'order_id' => $order->id,
-                    'product_id' => $order->product_id,
-                    'order_amount' => $orderAmount,
-                    'reward_rate' => $rewardRate,
-                    'reward_amount' => $rewardAmount,
-                    'status' => ReferralReward::STATUS_FROZEN,
-                    'available_at' => now()->addDays($this->rewardFreezeDays()),
-                    'operator' => 'system',
-                    'remark' => '下级用户成功购买产品后进入冻结期',
-                    'trace_id' => $traceId,
-                    'rewarded_at' => now(),
-                ]);
-            });
+                        'status' => ReferralReward::STATUS_FROZEN,
+                        'available_at' => now()->addDays($this->rewardFreezeDays()),
+                        'operator' => 'system',
+                        'remark' => '下级用户成功购买产品后进入冻结期',
+                        'trace_id' => $traceId,
+                        'rewarded_at' => now(),
+                    ]);
+                }, 3);
+            } catch (UniqueConstraintViolationException) {
+                return ReferralReward::query()->where('order_id', $order->id)->first();
+            }
         });
     }
 
@@ -342,101 +359,112 @@ class ReferralService
         $lockKey = "lock:referral:reward:invoice:{$invoice->id}";
 
         return Cache::lock($lockKey, 30)->block(5, function () use ($invoice, $buyer, $referrer, $traceId) {
-            $existing = ReferralReward::query()->where('invoice_id', $invoice->id)->first();
-            if ($existing) {
-                return $existing;
-            }
+            try {
+                return DB::transaction(function () use ($invoice, $buyer, $referrer, $traceId) {
+                    $lockedInvoice = Invoice::query()->lockForUpdate()->find($invoice->id);
+                    if (! $lockedInvoice
+                        || ! in_array((string) $lockedInvoice->type, ['normal', 'new'], true)
+                        || (int) $lockedInvoice->status !== InvoiceStatus::PAID) {
+                        return null;
+                    }
 
-            $invoiceAmount = round((float) ($invoice->paid_amount ?: $invoice->amount), 2);
-            if ($invoiceAmount <= 0) {
-                return null;
-            }
+                    $existing = ReferralReward::query()->where('invoice_id', $lockedInvoice->id)->lockForUpdate()->first();
+                    if ($existing) {
+                        return $existing;
+                    }
 
-            return DB::transaction(function () use ($invoice, $buyer, $referrer, $traceId, $invoiceAmount) {
-                $lockedReferrer = User::query()->lockForUpdate()->findOrFail($referrer->id);
-                $referrerProfile = $this->hasReferralProfilesTable()
-                    ? $this->lockReferralProfile($lockedReferrer->id)
-                    : null;
-                $referrerAccount = $this->lockUserAccount($lockedReferrer->id);
-                $currentSalesAmount = $referrerProfile
-                    ? (float) $referrerProfile->total_sales_amount
-                    : (float) $lockedReferrer->total_sales_amount;
-                $nextSalesAmount = round($currentSalesAmount + $invoiceAmount, 2);
-                $level = $this->memberLevelService->resolveLevelBySales($nextSalesAmount);
-                $rewardRate = $level
-                    ? round((float) $level->reward_rate, 2)
-                    : $this->rewardRate();
-                $rewardAmount = round($invoiceAmount * $rewardRate / 100, 2);
+                    $invoiceAmount = round((float) ($lockedInvoice->paid_amount ?: $lockedInvoice->amount), 2);
+                    if ($invoiceAmount <= 0) {
+                        return null;
+                    }
 
-                if ($rewardAmount <= 0) {
-                    return null;
-                }
+                    $lockedReferrer = User::query()->lockForUpdate()->findOrFail($referrer->id);
+                    $referrerProfile = $this->hasReferralProfilesTable()
+                        ? $this->lockReferralProfile($lockedReferrer->id)
+                        : null;
+                    $referrerAccount = $this->lockUserAccount($lockedReferrer->id);
+                    $currentSalesAmount = $referrerProfile
+                        ? (float) $referrerProfile->total_sales_amount
+                        : (float) $lockedReferrer->total_sales_amount;
+                    $nextSalesAmount = round($currentSalesAmount + $invoiceAmount, 2);
+                    $level = $this->memberLevelService->resolveLevelBySales($nextSalesAmount);
+                    $rewardRate = $level
+                        ? round((float) $level->reward_rate, 2)
+                        : $this->rewardRate();
+                    $rewardAmount = round($invoiceAmount * $rewardRate / 100, 2);
 
-                if ($referrerProfile) {
-                    $referrerProfile->forceFill([
-                        'total_sales_amount' => $nextSalesAmount,
-                        'member_level_id' => $level?->id,
-                    ])->save();
-                    $this->syncUserFromReferralProfile($lockedReferrer, $referrerProfile);
-                } else {
-                    $lockedReferrer->forceFill([
-                        'total_sales_amount' => number_format($nextSalesAmount, 2, '.', ''),
-                        'member_level_id' => $level?->id,
-                    ])->save();
-                }
+                    if ($rewardAmount <= 0) {
+                        return null;
+                    }
 
-                $referrerAccount = $this->accounts()->updateAccount($referrerAccount, [
-                    'referral_frozen_balance' => round((float) $referrerAccount->referral_frozen_balance + $rewardAmount, 2),
-                ]);
+                    if ($referrerProfile) {
+                        $referrerProfile->forceFill([
+                            'total_sales_amount' => $nextSalesAmount,
+                            'member_level_id' => $level?->id,
+                        ])->save();
+                        $this->syncUserFromReferralProfile($lockedReferrer, $referrerProfile);
+                    } else {
+                        $lockedReferrer->forceFill([
+                            'total_sales_amount' => number_format($nextSalesAmount, 2, '.', ''),
+                            'member_level_id' => $level?->id,
+                        ])->save();
+                    }
 
-                $this->resetUserAggregateRelations($lockedReferrer);
+                    $referrerAccount = $this->accounts()->updateAccount($referrerAccount, [
+                        'referral_frozen_balance' => round((float) $referrerAccount->referral_frozen_balance + $rewardAmount, 2),
+                    ]);
 
-                $invoiceNo = (string) ($invoice->invoice_no ?? '');
+                    $this->resetUserAggregateRelations($lockedReferrer);
 
-                $this->writeAccountLog(
-                    user: $lockedReferrer,
-                    type: self::ACCOUNT_LOG_TYPE_REWARD_FROZEN,
-                    amount: $rewardAmount,
-                    remark: "推荐奖励冻结，来源账单 {$invoiceNo}",
-                    relatedId: $invoice->id,
-                    relatedType: 'invoice',
-                    operator: 'system',
-                    traceId: $traceId,
-                    balances: $this->buildReferralBalanceSnapshot($referrerAccount),
-                );
+                    $invoiceNo = (string) ($lockedInvoice->invoice_no ?? '');
 
-                $this->operationLogService->write(
-                    userId: $lockedReferrer->id,
-                    userType: 'client',
-                    action: 'referral.reward.frozen',
-                    module: 'referral',
-                    targetId: $invoice->id,
-                    detail: [
+                    $this->writeAccountLog(
+                        user: $lockedReferrer,
+                        type: self::ACCOUNT_LOG_TYPE_REWARD_FROZEN,
+                        amount: $rewardAmount,
+                        remark: "推荐奖励冻结，来源账单 {$invoiceNo}",
+                        relatedId: $lockedInvoice->id,
+                        relatedType: 'invoice',
+                        operator: 'system',
+                        traceId: $traceId,
+                        balances: $this->buildReferralBalanceSnapshot($referrerAccount),
+                    );
+
+                    $this->operationLogService->write(
+                        userId: $lockedReferrer->id,
+                        userType: 'client',
+                        action: 'referral.reward.frozen',
+                        module: 'referral',
+                        targetId: $lockedInvoice->id,
+                        detail: [
+                            'referred_user_id' => $buyer->id,
+                            'invoice_no' => $invoiceNo,
+                            'invoice_amount' => $invoiceAmount,
+                            'reward_rate' => $rewardRate,
+                            'reward_amount' => $rewardAmount,
+                            'member_level' => $level?->name,
+                        ],
+                    );
+
+                    return ReferralReward::query()->create([
+                        'referrer_user_id' => $lockedReferrer->id,
                         'referred_user_id' => $buyer->id,
-                        'invoice_no' => $invoiceNo,
-                        'invoice_amount' => $invoiceAmount,
+                        'invoice_id' => $lockedInvoice->id,
+                        'product_id' => $lockedInvoice->product_id,
+                        'order_amount' => $invoiceAmount,
                         'reward_rate' => $rewardRate,
                         'reward_amount' => $rewardAmount,
-                        'member_level' => $level?->name,
-                    ],
-                );
-
-                return ReferralReward::query()->create([
-                    'referrer_user_id' => $lockedReferrer->id,
-                    'referred_user_id' => $buyer->id,
-                    'invoice_id' => $invoice->id,
-                    'product_id' => $invoice->product_id,
-                    'order_amount' => $invoiceAmount,
-                    'reward_rate' => $rewardRate,
-                    'reward_amount' => $rewardAmount,
-                    'status' => ReferralReward::STATUS_FROZEN,
-                    'available_at' => now()->addDays($this->rewardFreezeDays()),
-                    'operator' => 'system',
-                    'remark' => '下级用户成功购买产品后进入冻结期',
-                    'trace_id' => $traceId,
-                    'rewarded_at' => now(),
-                ]);
-            });
+                        'status' => ReferralReward::STATUS_FROZEN,
+                        'available_at' => now()->addDays($this->rewardFreezeDays()),
+                        'operator' => 'system',
+                        'remark' => '下级用户成功购买产品后进入冻结期',
+                        'trace_id' => $traceId,
+                        'rewarded_at' => now(),
+                    ]);
+                }, 3);
+            } catch (UniqueConstraintViolationException) {
+                return ReferralReward::query()->where('invoice_id', $invoice->id)->first();
+            }
         });
     }
 
@@ -693,17 +721,6 @@ class ReferralService
 
             $this->resetUserAggregateRelations($lockedUser);
 
-            $this->writeAccountLog(
-                user: $lockedUser,
-                type: self::ACCOUNT_LOG_TYPE_WITHDRAW_APPLY,
-                amount: -$amount,
-                remark: '推荐奖励提现申请，金额已转入提现中',
-                relatedType: 'withdrawal',
-                operator: 'client',
-                traceId: $traceId,
-                balances: $this->buildReferralBalanceSnapshot($account),
-            );
-
             $record = ReferralWithdrawal::query()->create([
                 'user_id' => $lockedUser->id,
                 'amount' => $amount,
@@ -715,6 +732,18 @@ class ReferralService
                 'operator' => 'client',
                 'trace_id' => $traceId,
             ]);
+
+            $this->writeAccountLog(
+                user: $lockedUser,
+                type: self::ACCOUNT_LOG_TYPE_WITHDRAW_APPLY,
+                amount: -$amount,
+                remark: '推荐奖励提现申请，金额已转入提现中',
+                relatedId: (int) $record->id,
+                relatedType: 'withdrawal',
+                operator: 'client',
+                traceId: $traceId,
+                balances: $this->buildReferralBalanceSnapshot($account),
+            );
 
             $this->operationLogService->write(
                 userId: $lockedUser->id,
@@ -951,7 +980,7 @@ class ReferralService
         ];
     }
 
-    public function assertOrderRewardRefundable(Order $order): void
+    public function assertOrderRewardRefundable(Order $order, ?float $refundAmount = null): void
     {
         $reward = ReferralReward::query()
             ->where('order_id', $order->id)
@@ -972,7 +1001,12 @@ class ReferralService
             );
         }
 
-        $rewardAmount = round((float) $reward->reward_amount, 2);
+        $rewardAmount = max(0.0, round((float) $reward->reward_amount - $this->alreadyReversedReward($reward), 2));
+        $invoice = $order->invoice;
+        if ($refundAmount !== null && $invoice instanceof Invoice) {
+            [$target] = $this->refundRewardTarget($reward, $invoice, $this->completedRefundTotal($invoice) + $refundAmount);
+            $rewardAmount = max(0.0, round($target - $this->alreadyReversedReward($reward), 2));
+        }
         $availableAmount = round((float) $referrer->referral_available_amount, 2);
 
         if ($availableAmount + 0.00001 < $rewardAmount) {
@@ -1034,14 +1068,13 @@ class ReferralService
             }
 
             $referrerAccount = $this->lockUserAccount((int) $referrer->id);
-            $rewardAmount = round((float) $reward->reward_amount, 2);
+            $rewardAmount = max(0.0, round((float) $reward->reward_amount - $this->alreadyReversedReward($reward), 2));
             $previousStatus = (int) $reward->status;
             $rawAvailableAt = $reward->available_at;
             $availableAt = $rawAvailableAt !== null && $rawAvailableAt !== ''
                 ? Carbon::parse($rawAvailableAt)
                 : null;
             $previousAvailableAt = $availableAt?->toIso8601String();
-            $holdUntil = now()->addHours(24);
 
             if ($previousStatus === ReferralReward::STATUS_FROZEN) {
                 throw_if(
@@ -1052,12 +1085,10 @@ class ReferralService
                     ),
                 );
 
-                if ($availableAt === null || $availableAt->lt($holdUntil)) {
-                    $reward->forceFill([
-                        'available_at' => $holdUntil,
-                        'trace_id' => $traceId ?: $reward->trace_id,
-                    ])->save();
-                }
+                $reward->forceFill([
+                    'available_at' => null,
+                    'trace_id' => $traceId ?: $reward->trace_id,
+                ])->save();
             } else {
                 $availableAmount = round((float) $referrerAccount->referral_available_balance, 2);
                 if ($availableAmount + 0.00001 < $rewardAmount) {
@@ -1076,7 +1107,7 @@ class ReferralService
 
                 $reward->forceFill([
                     'status' => ReferralReward::STATUS_FROZEN,
-                    'available_at' => $holdUntil,
+                    'available_at' => null,
                     'remark' => '订单原路退款处理中，推广奖励暂冻',
                     'trace_id' => $traceId ?: $reward->trace_id,
                 ])->save();
@@ -1124,8 +1155,9 @@ class ReferralService
                 }
 
                 $referrerAccount = $this->lockUserAccount((int) $referrer->id);
-                $rewardAmount = round((float) $reward->reward_amount, 2);
-                $restoreAmount = min($rewardAmount, round((float) $referrerAccount->referral_frozen_balance, 2));
+                $restoreAmount = round((float) ($holdSnapshot['reward_amount'] ?? $reward->reward_amount), 2);
+                throw_if((float) $referrerAccount->referral_frozen_balance + 0.00001 < $restoreAmount,
+                    new BusinessException('待释放的推广冻结余额不足，需人工核对'));
 
                 if ($restoreAmount > 0) {
                     $this->accounts()->updateAccount($referrerAccount, [
@@ -1145,12 +1177,10 @@ class ReferralService
                 return;
             }
 
-            if ($previousAvailableAt !== null) {
-                $reward->forceFill([
-                    'available_at' => $previousAvailableAt,
-                    'trace_id' => $traceId ?: $reward->trace_id,
-                ])->save();
-            }
+            $reward->forceFill([
+                'available_at' => $previousAvailableAt,
+                'trace_id' => $traceId ?: $reward->trace_id,
+            ])->save();
         };
 
         if (DB::transactionLevel() > 0) {
@@ -1160,69 +1190,66 @@ class ReferralService
         }
     }
 
-    public function reverseRewardForRefundedInvoice(Invoice $invoice, ?string $traceId = null): ?ReferralReward
+    public function reverseRewardForRefundedInvoice(Invoice $invoice, float $refundAmount, ?string $traceId = null): ?ReferralReward
     {
-        if ($invoice->order instanceof Order) {
-            $reversed = $this->reverseRewardForRefundedOrder($invoice->order, $traceId);
-            if ($reversed instanceof ReferralReward) {
-                return $reversed;
+        $reverseWork = function () use ($invoice, $refundAmount, $traceId): ?ReferralReward {
+            $reward = ReferralReward::query()->where('invoice_id', $invoice->id)->lockForUpdate()->first();
+            if (! $reward instanceof ReferralReward && (int) $invoice->order_id > 0) {
+                $reward = ReferralReward::query()->where('order_id', $invoice->order_id)->lockForUpdate()->first();
             }
-        }
 
-        $reverseWork = fn (): ?ReferralReward => $this->reverseRewardRecord(
-            orderId: null,
-            invoiceId: (int) $invoice->id,
-            referenceNo: (string) ($invoice->invoice_no ?? $invoice->id),
-            traceId: $traceId,
-        );
+            return $reward instanceof ReferralReward ? $this->reverseRewardRecord($reward, $invoice, $refundAmount, $traceId) : null;
+        };
 
-        if (DB::transactionLevel() > 0) {
-            return $reverseWork();
-        }
-
-        return Cache::lock("lock:referral:reward:reverse:invoice:{$invoice->id}", 30)
-            ->block(5, fn () => DB::transaction($reverseWork));
+        return DB::transactionLevel() > 0 ? $reverseWork() : DB::transaction($reverseWork);
     }
 
-    public function reverseRewardForRefundedOrder(Order $order, ?string $traceId = null): ?ReferralReward
+    private function completedRefundTotal(Invoice $invoice): float
     {
-        $reverseWork = fn (): ?ReferralReward => $this->reverseRewardRecord(
-            orderId: (int) $order->id,
-            invoiceId: null,
-            referenceNo: (string) ($order->order_no ?? $order->id),
-            traceId: $traceId,
-        );
-
-        // 已处于外部退款事务内时直接复用当前事务 + 行锁，保证「余额退款」与「推广奖励追回」原子提交或同时回滚
-        if (DB::transactionLevel() > 0) {
-            return $reverseWork();
-        }
-
-        $lockKey = "lock:referral:reward:reverse:order:{$order->id}";
-
-        return Cache::lock($lockKey, 30)->block(5, fn () => DB::transaction($reverseWork));
+        return round((float) Refund::query()->where('invoice_id', $invoice->id)
+            ->where('status', Refund::STATUS_COMPLETED)->sum('amount'), 2);
     }
 
-    private function reverseRewardRecord(?int $orderId, ?int $invoiceId, string $referenceNo, ?string $traceId = null): ?ReferralReward
+    private function alreadyReversedReward(ReferralReward $reward): float
     {
-        $query = ReferralReward::query()->lockForUpdate();
-        if ($orderId !== null && $orderId > 0) {
-            $query->where('order_id', $orderId);
-        } elseif ($invoiceId !== null && $invoiceId > 0) {
-            $query->where('invoice_id', $invoiceId);
-        } else {
-            return null;
+        return -round((float) AccountTransaction::query()
+            ->where('user_id', $reward->referrer_user_id)
+            ->where('source_type', 'reward')->where('source_id', $reward->id)
+            ->where('event_type', self::ACCOUNT_LOG_TYPE_REWARD_REVERSED)
+            ->where('change_amount', '<', 0)->sum('change_amount'), 2);
+    }
+
+    /** @return array{float, float, bool} */
+    private function refundRewardTarget(ReferralReward $reward, Invoice $invoice, float $cumulativeRefund): array
+    {
+        $paid = round((float) $invoice->paid_amount, 2);
+        if ($paid <= 0) {
+            $paid = round((float) $invoice->amount, 2);
         }
+        $fraction = $paid <= 0 ? 0.0 : min(1.0, max(0.0, round($cumulativeRefund, 2) / $paid));
 
-        $reward = $query->first();
+        return [
+            round((float) $reward->reward_amount * $fraction, 2),
+            round((float) $reward->order_amount * $fraction, 2),
+            $fraction === 1.0,
+        ];
+    }
 
-        if (! $reward || (int) $reward->status === ReferralReward::STATUS_REVERSED) {
-            return $reward;
-        }
-
+    private function reverseRewardRecord(ReferralReward $reward, Invoice $invoice, float $refundAmount, ?string $traceId): ReferralReward
+    {
         if (! in_array((int) $reward->status, [ReferralReward::STATUS_FROZEN, ReferralReward::STATUS_REWARDED], true)) {
             return $reward;
         }
+
+        $totalRefunded = $this->completedRefundTotal($invoice);
+        [$target, $salesTarget, $fullyRefunded] = $this->refundRewardTarget($reward, $invoice, $totalRefunded);
+        [, $previousSalesTarget] = $this->refundRewardTarget($reward, $invoice, $totalRefunded - $refundAmount);
+        $rewardAmount = max(0.0, round($target - $this->alreadyReversedReward($reward), 2));
+        $orderAmount = max(0.0, round($salesTarget - $previousSalesTarget, 2));
+        if ($rewardAmount <= 0 && $orderAmount <= 0 && ! $fullyRefunded) {
+            return $reward;
+        }
+        $referenceNo = (string) $invoice->invoice_no;
 
         $referrer = User::query()
             ->lockForUpdate()
@@ -1239,8 +1266,6 @@ class ReferralService
             ? $this->lockReferralProfile((int) $referrer->id)
             : null;
         $referrerAccount = $this->lockUserAccount((int) $referrer->id);
-        $rewardAmount = round((float) $reward->reward_amount, 2);
-        $orderAmount = round((float) $reward->order_amount, 2);
         $accountType = 'referral_frozen';
 
         if ((int) $reward->status === ReferralReward::STATUS_FROZEN) {
@@ -1292,23 +1317,25 @@ class ReferralService
         $this->resetUserAggregateRelations($referrer);
 
         $reward->forceFill([
-            'status' => ReferralReward::STATUS_REVERSED,
-            'remark' => '订单退款，推广奖励已撤销',
+            'status' => $fullyRefunded ? ReferralReward::STATUS_REVERSED : $reward->status,
+            'remark' => $fullyRefunded ? '订单全额退款，推广奖励已撤销' : '订单部分退款，推广奖励按比例冲减',
             'trace_id' => $traceId ?: $reward->trace_id,
         ])->save();
 
-        $this->writeAccountLog(
-            user: $referrer,
-            type: self::ACCOUNT_LOG_TYPE_REWARD_REVERSED,
-            amount: -$rewardAmount,
-            remark: "订单退款，推广奖励已撤销 #{$referenceNo}",
-            relatedId: (int) $reward->id,
-            relatedType: 'reward',
-            operator: 'system',
-            traceId: $traceId ?: $reward->trace_id,
-            balances: $this->buildReferralBalanceSnapshot($referrerAccount),
-            accountTypeOverride: $accountType,
-        );
+        if ($rewardAmount > 0) {
+            $this->writeAccountLog(
+                user: $referrer,
+                type: self::ACCOUNT_LOG_TYPE_REWARD_REVERSED,
+                amount: -$rewardAmount,
+                remark: "订单退款，推广奖励已撤销 #{$referenceNo}",
+                relatedId: (int) $reward->id,
+                relatedType: 'reward',
+                operator: 'system',
+                traceId: $traceId ?: $reward->trace_id,
+                balances: $this->buildReferralBalanceSnapshot($referrerAccount),
+                accountTypeOverride: $accountType,
+            );
+        }
 
         $this->operationLogService->write(
             userId: $referrer->id,
@@ -1317,8 +1344,8 @@ class ReferralService
             module: 'referral',
             targetId: $reward->id,
             detail: [
-                'order_id' => (int) ($orderId ?? $reward->order_id ?? 0),
-                'invoice_id' => (int) ($invoiceId ?? $reward->invoice_id ?? 0),
+                'order_id' => (int) $invoice->order_id,
+                'invoice_id' => (int) $invoice->id,
                 'order_no' => $referenceNo,
                 'reward_amount' => $rewardAmount,
                 'order_amount' => $orderAmount,
@@ -1364,7 +1391,7 @@ class ReferralService
                     AccountTransaction::query()->create([
                         'user_id' => $user->id,
                         'account_type' => 'cash',
-                        'event_type' => 'referral_withdraw_approved',
+                        'event_type' => FinanceLedgerEventType::REFERRAL_CREDIT_CASH,
                         'change_amount' => $amount,
                         'balance_after' => $account->cash_balance,
                         'source_type' => 'referral_withdrawal',
@@ -1611,8 +1638,20 @@ class ReferralService
         $query->orderBy('id')->chunkById(100, function ($rewards) use (&$releasedCount) {
             foreach ($rewards as $reward) {
                 DB::transaction(function () use ($reward, &$releasedCount) {
-                    $freshReward = ReferralReward::query()->lockForUpdate()->find($reward->id);
-                    if (! $freshReward || $freshReward->status !== ReferralReward::STATUS_FROZEN) {
+                    $freshReward = ReferralReward::query()
+                        ->where('status', ReferralReward::STATUS_FROZEN)
+                        ->where('available_at', '<=', now())
+                        ->lockForUpdate()
+                        ->find($reward->id);
+                    if (! $freshReward instanceof ReferralReward) {
+                        return;
+                    }
+
+                    if ((int) $freshReward->order_id > 0 && Payment::query()
+                        ->where('order_id', $freshReward->order_id)
+                        ->whereIn('callback_raw->original_refund->state', ['processing', 'unknown'])
+                        ->where('callback_raw->original_refund->snapshot->referral_hold->reward_id', (int) $freshReward->id)
+                        ->exists()) {
                         return;
                     }
 
@@ -1622,7 +1661,10 @@ class ReferralService
                     }
 
                     $account = $this->lockUserAccount($user->id);
-                    $amount = round((float) $freshReward->reward_amount, 2);
+                    $amount = max(0.0, round((float) $freshReward->reward_amount - $this->alreadyReversedReward($freshReward), 2));
+                    if ((float) $account->referral_frozen_balance + 0.00001 < $amount) {
+                        return;
+                    }
 
                     $account = $this->accounts()->updateAccount($account, [
                         'referral_frozen_balance' => max(round((float) $account->referral_frozen_balance - $amount, 2), 0),

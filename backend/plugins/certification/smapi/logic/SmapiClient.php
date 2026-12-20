@@ -186,7 +186,7 @@ class SmapiClient
         $url = rtrim($this->resolveEndpoint(), '/').$path;
 
         try {
-            $http = Http::withOptions(array_replace($this->sslOptions(), OutboundEndpointPolicy::httpOptions($url)))
+            $http = Http::withOptions(array_replace($this->sslOptions(), OutboundEndpointPolicy::httpOptions($url, httpsOnly: true)))
                 ->withHeaders([
                     'X-App-Key' => $this->resolveAppKey(),
                     'X-App-Secret' => $this->resolveAppSecret(),

@@ -37,6 +37,18 @@ class SensitiveDataSanitizerTest extends TestCase
         $this->assertStringContainsString('Authorization: "[REDACTED]"', $sanitized);
     }
 
+    public function test_authorization_headers_and_camel_case_credentials_are_fully_redacted(): void
+    {
+        foreach (['Basic', 'JWT', 'Bearer'] as $scheme) {
+            $text = SensitiveDataSanitizer::sanitizeText("Authorization: {$scheme} synthetic-credential\nstatus=ok");
+            $this->assertStringNotContainsString('synthetic-credential', $text);
+            $this->assertStringContainsString('status=ok', $text);
+        }
+
+        $this->assertSame(['apiKey' => '[REDACTED]', 'refreshToken' => '[REDACTED]'],
+            SensitiveDataSanitizer::sanitize(['apiKey' => 'synthetic', 'refreshToken' => 'synthetic']));
+    }
+
     public function test_sanitize_redacts_identity_fields(): void
     {
         $sanitized = SensitiveDataSanitizer::sanitize([

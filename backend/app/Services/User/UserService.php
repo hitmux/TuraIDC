@@ -28,6 +28,7 @@ use App\Models\Ticket;
 use App\Models\User;
 use App\Services\Automation\ServiceStatusSyncService;
 use App\Services\ClientServiceConsole\ClientServiceConsoleService;
+use App\Services\ClientServiceConsole\ServiceChangeRecovery;
 use App\Services\Finance\FinanceLedgerQueryService;
 use App\Services\Finance\InvoiceService;
 use App\Services\Finance\PaymentService;
@@ -40,6 +41,7 @@ use App\Services\System\SettingService;
 use App\Services\User\Concerns\HandlesAdminUserServices;
 use App\Support\AccountIdentifier;
 use App\Support\DatabaseSchema;
+use App\Support\SqlLike;
 use App\Support\TextSanitizer;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -560,7 +562,9 @@ class UserService
         // 账单关联订单时，与 refundOrder() 保持同一推广奖励可退性前置校验与审计留痕；
         // 实际追回动作在 PaymentService 退款事务内原子执行，杜绝跨入口绕过与 TOCTOU。
         if ($invoice->order instanceof Order) {
-            $this->referralService->assertOrderRewardRefundable($invoice->order);
+            $this->referralService->assertOrderRewardRefundable(
+                $invoice->order, isset($data['amount']) ? (float) $data['amount'] : null
+            );
         }
 
         $result = match ($refundMethod) {
@@ -737,7 +741,7 @@ class UserService
         $query = OperationLog::where('user_id', $userId)->where('user_type', 'client');
 
         if (! empty($filters['keyword'])) {
-            $query->where('action', 'like', "%{$filters['keyword']}%");
+            $query->where('action', 'like', SqlLike::contains((string) $filters['keyword']));
         }
 
         // 用范围比较而不是 whereDate()：whereDate 会把列包进 DATE() 函数，
@@ -751,7 +755,7 @@ class UserService
         }
 
         if (! empty($filters['ip_address'])) {
-            $query->where('ip_address', 'like', "%{$filters['ip_address']}%");
+            $query->where('ip_address', 'like', SqlLike::contains((string) $filters['ip_address']));
         }
 
         if (! empty($filters['source'])) {
@@ -977,7 +981,7 @@ class UserService
             ], $context);
         }
 
-        throw_if($gateway !== PaymentGatewayCode::ALIPAY, new BusinessException('当前支付方式不支持原路退款'));
+        throw_if($invoice->type !== InvoiceType::RECHARGE && $gateway !== PaymentGatewayCode::ALIPAY, new BusinessException('当前支付方式不支持原路退款'));
 
         return $this->invoiceService->refundByPaymentMethod($invoice, [
             'amount' => $data['amount'] ?? ($paymentSummary['amount'] ?? null),
@@ -1020,7 +1024,7 @@ class UserService
             $invoice->loadMissing(['payments' => fn ($query) => $query->orderByDesc('id')]);
         }
 
-        $payment = $this->resolvePrimaryInvoicePayment($invoice->payments);
+        $payment = $this->resolvePrimaryInvoicePayment($invoice->payments, $invoice->type === InvoiceType::RECHARGE);
 
         if (! $payment instanceof Payment) {
             return $this->buildBalancePaymentSummary($invoice);
@@ -1088,7 +1092,7 @@ class UserService
         ];
     }
 
-    private function resolvePrimaryInvoicePayment(iterable $payments): ?Payment
+    private function resolvePrimaryInvoicePayment(iterable $payments, bool $recharge = false): ?Payment
     {
         $collection = collect($payments)
             ->filter(fn (Payment $payment) => $payment->isThirdPartyGateway())
@@ -1097,7 +1101,7 @@ class UserService
         // 已转入余额的异常支付（重复支付/超额支付）不作为主支付单：
         // 其金额已退回用户余额，展示与退款决策均不应再按该支付单处理。
         $isRefundablePayment = fn (Payment $payment): bool => in_array((int) $payment->status, [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED], true)
-            && ! (bool) data_get((array) ($payment->callback_raw ?? []), 'credited_to_balance', false);
+            && ($recharge || ! (bool) data_get((array) ($payment->callback_raw ?? []), 'credited_to_balance', false));
 
         return $collection
             ->first(fn (Payment $payment) => $isRefundablePayment($payment)
@@ -1138,7 +1142,14 @@ class UserService
                 && PaymentGatewayCode::normalize((string) ($paymentSummary['gateway_key'] ?? $paymentSummary['gateway'] ?? ''))
                     === PaymentGatewayCode::normalize(PaymentGatewayCode::ALIPAY))) {
             $blockedReason = '该账单已完成退款';
-        } elseif ($service && (int) $service->id > 0 && (int) ($service->status ?? 0) !== 0) {
+        } elseif ($invoice->type === InvoiceType::RECHARGE) {
+            $canOriginal = (int) $invoice->status === InvoiceStatus::PAID
+                && $this->paymentService->gatewaySupportsRefund($paymentGateway)
+                && (int) ($paymentSummary['status'] ?? 0) === PaymentStatus::SUCCESS;
+            $blockedReason = $canOriginal ? '' : '未找到可原路冲回的充值支付';
+            $originalBlockedReason = $blockedReason;
+        } elseif ($service && (int) $service->id > 0 && (int) ($service->status ?? 0) !== 0
+            && (! $invoice->order instanceof Order || ServiceChangeRecovery::confirmedNotApplied($invoice->order, $invoice) !== true)) {
             // 已开通服务需先在服务控制台处理资源再退款
             $blockedReason = '账单已开通服务，请先在服务控制台处理资源后再退款';
         } else {

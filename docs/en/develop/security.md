@@ -1,6 +1,6 @@
 ---
 source: develop/security.md
-sourceHash: 216d06d27af5a4fa28611f41cdd0d242fc3a0f3ffd367334f6a97a73a8484860
+sourceHash: 48d6ea8e9e480f7d8add3499cd92857798c4f38ad8cc809287f3e3d47b5b10b0
 translatedAt: 2026-10-26
 ---
 
@@ -118,7 +118,10 @@ Using `strip_tags(Str::markdown($content))` to **generate a plain-text summary**
 
 ### Special Care for Template-Type Fields
 
-If some code path emits content written by an administrator **verbatim as HTML** (for example a notification template body), applying `htmlspecialchars` only to the parameter values substituted in is not enough — the template body is itself untrusted input and must go through `RichHtmlSanitizer`.
+The backend enforces layered sanitization on notification templates via `App\Support\NotificationTemplateContent::sanitizeForStorage()`: **only `subject` is reduced to plain text, while the email HTML body is stored verbatim**:
+
+- **`subject` (email subject)**: lands in email headers where HTML has no legitimate use, so `TextSanitizer::clean()` strips tags and collapses whitespace/newlines; `NotificationService` also strips CRLF header injection during rendering.
+- **Body (email template HTML)**: full email templates depend on `<!doctype>`, `<style>`, and table layout attributes (`cellpadding`/`cellspacing`/`align`). Running article-oriented `RichHtmlSanitizer` destroys the email layout; at the same time, templates are sent only to mail clients (there is no in-site inbox and no admin `v-html` preview endpoint), so scripts are never executed in a same-origin browser context. Never revert to single-pass blocklist regex stripping that reassembles XSS payloads. If browser preview or in-site messaging is introduced later, add a dedicated email sanitizer that preserves layout while sanitizing CSS.
 
 ---
 
@@ -147,8 +150,8 @@ Plugins are where this repository's security boundary is easiest to bypass (the 
 - All plugin-specific logic converges into `backend/plugins/{domain}/{slug}/`;
 - **No system-level routes, schedules, or global middleware may be registered**;
 - **Do not build your own authentication middleware to bypass the unified authentication entry point.** When a plugin genuinely needs authentication for its own protocol, it must reuse the platform's secret discipline and comparison utilities, and the same credential must not end up with two different judgment rules inside the plugin;
-- Every callback entry point must verify the signature (all three payment gateways already do);
-- Plugins do not need SSL or CA. This is a settled trade-off, not an oversight: an upstream provider may only offer a plain HTTP endpoint, or present an incomplete certificate chain, and mandatory verification would break the integration outright. The cost is that the transport layer may be observed or tampered with by a man in the middle, so **the compensating controls must be in place** — HMAC signing on both the request and the callback side (secret discipline in section 3), a timestamp and nonce on callbacks to prevent replay, and key fields such as amounts taken from local records rather than trusting the upstream payload unconditionally. **Do not** turn around and relax these checks on the grounds that "there is no TLS anyway".
+- Every callback entry point must verify the signature (all four built-in payment gateways `ali_pay` / `demo_pay` / `epay` / `gorixpay` do);
+- Outbound requests enforce HTTPS and SSRF boundaries: external HTTP calls from core services and plugins go through `App\Support\OutboundEndpointPolicy` (requiring `https://` by default, blocking private/loopback/reserved IP ranges, pinning resolved addresses via `CURLOPT_RESOLVE` against DNS rebinding, and disabling redirects and environment proxies). Payment gateways (including `epay`) require HTTPS for external endpoints and callbacks, while **still keeping compensating application-layer controls** — HMAC/RSA signature verification on both request and callback (secret discipline in section 3), timestamps and nonces against replay, and matching key fields such as amounts against local records. **Do not** relax these checks simply because TLS is enabled.
 
 ---
 
@@ -200,10 +203,9 @@ Take care that a test case does not reference "a constant introduced only by the
 
 ## 9. The Evidence Behind These Guidelines
 
-The conclusions above come from a full audit of `backend/app` and `backend/plugins` (7 plugin domains) on 2026-08-28, carried out by tracing the key source and guard location of every signing point one by one, exhaustively enumerating the comparison methods, grepping the whole repository for raw SQL and dangerous functions, and judging the purpose of every XSS sanitization point individually; the bypass of the blocklist filter was confirmed by actually executing the 9 payloads with local PHP.
+The conclusions above originated from the full audit of `backend/app` and `backend/plugins` on 2026-08-28 and are kept aligned with the current codebase covering 8 plugin domains (including `social`), unified outbound HTTPS/SSRF enforcement via `OutboundEndpointPolicy`, fail-closed `SLH-DSA-SHA2-128f` (NIST FIPS 205) plugin market index signature verification in `PluginMarketService`, and `NotificationTemplateContent::sanitizeForStorage()`:
 
-Found and already fixed: `zjmf_bridge` token forgery.
-Found and awaiting a fix: the blocklist-style sanitization of the notification template field (the counterexample in section 4 is taken from there).
+- Resolved and landed: `zjmf_bridge` token forgery fix, replacement of single-pass blocklist notification stripping with `NotificationTemplateContent::sanitizeForStorage()` (`subject` plain-text sanitization plus documented email HTML boundary), outbound HTTPS/SSRF enforcement, and post-quantum plugin index signature verification.
 
 ## Related Documents
 

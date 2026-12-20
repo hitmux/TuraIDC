@@ -6,11 +6,14 @@ namespace Tests\Feature;
 
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
+use App\Jobs\ProcessPaidOrderFulfillmentJob;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\User;
 use App\Services\Finance\PaymentService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 /**
@@ -47,10 +50,45 @@ class ProvisionFulfillmentRefundFlagTest extends TestCase
         app(PaymentService::class)->markOrderFulfillmentRequiresRefund((int) $unpaidOrder->id);
         $this->assertFalse((bool) (($unpaidInvoice->fresh()->config_snapshot ?? [])['requires_refund'] ?? false));
 
-        // 续费订单：有自己的恢复与退款链路，不在此标记
+        // 续费订单：不设置 requires_refund，但标记人工复核与耗尽时间戳以阻断每小时恢复循环
         [$renewOrder, $renewInvoice] = $this->makePaidUnfulfilledStack($user, InvoiceStatus::PAID, 'renew');
         app(PaymentService::class)->markOrderFulfillmentRequiresRefund((int) $renewOrder->id);
-        $this->assertFalse((bool) (($renewInvoice->fresh()->config_snapshot ?? [])['requires_refund'] ?? false));
+        $renewSnapshot = (array) ($renewInvoice->fresh()->config_snapshot ?? []);
+        $this->assertFalse((bool) ($renewSnapshot['requires_refund'] ?? false));
+        $this->assertTrue((bool) ($renewSnapshot['requires_manual_review'] ?? false));
+        $this->assertNotEmpty($renewSnapshot['fulfillment_retry_exhausted_at'] ?? null);
+    }
+
+    public function test_recover_paid_invoice_fulfillments_skips_retry_exhausted_invoices_and_logs_error(): void
+    {
+        Bus::fake([ProcessPaidOrderFulfillmentJob::class]);
+        Log::spy();
+
+        $user = $this->makeUser();
+        [$renewOrder, $renewInvoice] = $this->makePaidUnfulfilledStack($user, InvoiceStatus::PAID, 'renew');
+        $renewInvoice->forceFill([
+            'paid_at' => now()->subHours(2),
+            'config_snapshot' => [
+                'plan' => 'basic',
+                'fulfillment_pending' => true,
+            ],
+        ])->save();
+
+        // 在当前事务内排除测试库历史遗留未履约账单，确保断言聚焦本用例构造的耗尽账单
+        Invoice::query()
+            ->where('status', InvoiceStatus::PAID)
+            ->where('id', '!=', (int) $renewInvoice->id)
+            ->whereNotNull('config_snapshot')
+            ->update(['status' => InvoiceStatus::CANCELLED]);
+
+        $service = app(PaymentService::class);
+        $service->markOrderFulfillmentRequiresRefund((int) $renewOrder->id);
+
+        $summary = $service->recoverPaidInvoiceFulfillments();
+
+        $this->assertSame(0, (int) ($summary['fulfillment_dispatch_requested'] ?? 0));
+        Bus::assertNotDispatched(ProcessPaidOrderFulfillmentJob::class);
+        Log::shouldHaveReceived('error')->atLeast()->once();
     }
 
     public function test_is_idempotent_for_repeated_calls(): void

@@ -15,6 +15,10 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (Schema::hasTable('zjmf_upstream_bindings')) {
+            return;
+        }
+
         Schema::create('zjmf_upstream_bindings', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('user_id')->index();

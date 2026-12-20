@@ -279,4 +279,105 @@ class AdminInvoiceNotificationRegressionTest extends TestCase
             'rule_key' => 'admin:'.(int) $admin->id,
         ]);
     }
+
+    public function test_order_paid_notification_includes_invoice_no_when_bound_to_invoice(): void
+    {
+        DB::beginTransaction();
+
+        try {
+            $suffix = strtoupper(bin2hex(random_bytes(4)));
+
+            $role = Role::query()->create([
+                'name' => 'finance-order-paid-'.$suffix,
+                'label' => 'Finance Order Paid',
+                'permissions' => ['order.list', 'invoice.detail'],
+            ]);
+
+            $admin = AdminUser::query()->create([
+                'username' => 'order-paid-admin-'.$suffix,
+                'password' => 'secret123',
+                'nickname' => 'Order Paid Admin',
+                'email' => 'order-paid-admin-'.$suffix.'@example.com',
+                'role_id' => (int) $role->id,
+                'status' => 1,
+            ]);
+
+            $user = User::query()->create([
+                'email' => 'order-paid-user-'.$suffix.'@example.com',
+                'password' => 'secret123',
+                'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+                'status' => 1,
+                'nickname' => 'Order Paid User',
+                'real_name' => '',
+                'id_card' => '',
+                'verification_status' => 0,
+                'verification_message' => '',
+                'verification_certify_id' => null,
+                'member_level_id' => null,
+                'total_sales_amount' => '0.00',
+                'referrer_user_id' => null,
+                'verified_at' => null,
+            ]);
+            $this->mirrorUserToIdc($user, $suffix);
+
+            $order = Order::query()->create([
+                'order_no' => 'ORDPAIDNOTICE'.$suffix,
+                'user_id' => (int) $user->id,
+                'type' => 'new',
+                'amount' => '88.00',
+                'discount' => '0.00',
+                'paid_amount' => '88.00',
+                'billing_cycle' => 'monthly',
+                'status' => OrderStatus::PAID,
+                'paid_at' => now()->subMinute(),
+                'product_spec_snapshot' => '订单支付通知测试规格',
+            ]);
+
+            $invoice = Invoice::query()->create([
+                'invoice_no' => 'INVPAIDNOTICE'.$suffix,
+                'user_id' => (int) $user->id,
+                'order_id' => (int) $order->id,
+                'type' => 'normal',
+                'amount' => '88.00',
+                'paid_amount' => '88.00',
+                'billing_cycle' => 'monthly',
+                'status' => InvoiceStatus::PAID,
+                'paid_at' => now()->subMinute(),
+                'due_date' => now()->addDay(),
+            ]);
+
+            $payment = Payment::query()->create([
+                'payment_no' => 'PAYORDNOTICE'.$suffix,
+                'user_id' => (int) $user->id,
+                'order_id' => (int) $order->id,
+                'invoice_id' => (int) $invoice->id,
+                'gateway' => 'alipay',
+                'trade_no' => 'TRADEORDNOTICE'.$suffix,
+                'amount' => '88.00',
+                'status' => PaymentStatus::SUCCESS,
+                'paid_at' => now()->subMinute(),
+            ]);
+
+            $capturedPayload = null;
+            $notificationService = $this->createMock(NotificationService::class);
+            $notificationService->method('sendTemplateEmail')
+                ->willReturnCallback(function (string $to, string $templateCode, array $payload) use ($admin, &$capturedPayload): void {
+                    if ($to !== (string) $admin->email || $templateCode !== NotificationService::TEMPLATE_ADMIN_ORDER_PAID) {
+                        return;
+                    }
+
+                    $capturedPayload = $payload;
+                });
+
+            $service = new AdminOrderNotificationService($notificationService);
+            $service->notifyOrderPaid($order);
+
+            $this->assertIsArray($capturedPayload);
+            $this->assertSame((string) $order->order_no, (string) ($capturedPayload['order_no'] ?? ''));
+            $this->assertSame((string) $invoice->invoice_no, (string) ($capturedPayload['invoice_no'] ?? ''));
+            $this->assertSame((string) $payment->trade_no, (string) ($capturedPayload['trade_no'] ?? ''));
+        } finally {
+            DB::rollBack();
+        }
+    }
 }

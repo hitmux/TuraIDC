@@ -14,6 +14,7 @@ use App\Support\CacheKey;
 use App\Support\PublicUrl;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -157,7 +158,7 @@ class ServiceVncService
 
     public function resolveVncToken(string $token): array
     {
-        return $this->loadVncTokenParams($token);
+        return $this->consumeVncRelayToken($token);
     }
 
     /**
@@ -177,14 +178,17 @@ class ServiceVncService
             return $params;
         }
 
-        $service = $this->detailService->findServiceById($serviceId, [
-            'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
-            'product.productGroup.secondProductGroup.firstProductGroup',
-            'product.supplier',
-            'order:id,order_no,status,paid_at,created_at',
-        ]);
+        $service = $this->findServiceForRelayWithReconnect($serviceId);
 
-        if ($service === null) {
+        if ($service === null || ! $this->transformService->canExecuteConsoleActions($service)) {
+            return $params;
+        }
+
+        if (! $this->acquireVncRefreshCooldown($serviceId)) {
+            $this->safeLog('warning', '[VNC] relay 刷新上游链接触发冷却限流，沿用现有参数', [
+                'service_id' => $serviceId,
+            ]);
+
             return $params;
         }
 
@@ -407,6 +411,77 @@ class ServiceVncService
         // WebSocket relay 只能消费短 TTL 的 relay token；公开启动 token 必须先
         // 经 HTTP 兑换并在兑换时消费，避免把 URL bearer 直接当作上游连接凭据。
         return $params;
+    }
+
+    private function consumeVncRelayToken(string $token): array
+    {
+        $cacheKey = CacheKey::vncToken($token);
+        $store = Cache::store('redis_volatile')->getStore();
+        if (! $store instanceof LockProvider) {
+            throw new BusinessException('VNC 临时缓存不支持并发消费锁', 50000);
+        }
+
+        $lock = $store->lock('vnc:relay:consume:'.$token, 5);
+
+        /**
+         * 用同一 Redis 锁将 relay token 的读取、校验与删除合并为单次临界区，
+         * 确保一个 relay token 只能建立一次上游 WebSocket 会话。
+         *
+         * @var mixed $params
+         */
+        $params = $lock->block(2, function () use ($cacheKey) {
+            $params = Cache::store('redis_volatile')->get($cacheKey);
+
+            if (! is_array($params) || empty($params) || ($params['token_scope'] ?? '') !== 'relay') {
+                throw new BusinessException('VNC 链接已过期或无效，请重新获取', 40400, 404);
+            }
+
+            Cache::store('redis_volatile')->forget($cacheKey);
+
+            return $params;
+        });
+
+        if (! is_array($params)) {
+            throw new BusinessException('VNC 链接已过期或无效，请重新获取', 40400, 404);
+        }
+
+        return $params;
+    }
+
+    private function findServiceForRelayWithReconnect(int $serviceId): ?Service
+    {
+        $relations = [
+            'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
+            'product.productGroup.secondProductGroup.firstProductGroup',
+            'product.supplier',
+            'order:id,order_no,status,paid_at,created_at',
+        ];
+
+        try {
+            return $this->detailService->findServiceById($serviceId, $relations);
+        } catch (\Throwable) {
+            try {
+                DB::reconnect();
+
+                return $this->detailService->findServiceById($serviceId, $relations);
+            } catch (\Throwable $reconnectException) {
+                $this->safeLog('warning', '[VNC] 常驻进程重连数据库读取服务失败', [
+                    'service_id' => $serviceId,
+                    'message' => $reconnectException->getMessage(),
+                ]);
+
+                return null;
+            }
+        }
+    }
+
+    private function acquireVncRefreshCooldown(int $serviceId): bool
+    {
+        try {
+            return (bool) Cache::store('redis_volatile')->add('vnc:refresh:cooldown:'.$serviceId, time(), 5);
+        } catch (\Throwable) {
+            return true;
+        }
     }
 
     // VNC URL 解析辅助方法

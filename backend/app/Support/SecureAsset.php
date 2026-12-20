@@ -76,14 +76,18 @@ class SecureAsset
         return File::exists(self::absolutePath($path));
     }
 
-    public static function temporaryUrl(string $path, int $minutes = 10): string
+    public static function temporaryUrl(string $path, int $minutes = 10, ?int $ticketReplyId = null): string
     {
         $normalized = self::normalizePath($path);
 
+        $parameters = ['path' => $normalized];
+        if ($ticketReplyId !== null) {
+            $parameters['ticket_reply_id'] = $ticketReplyId;
+        }
         $relativeUrl = URL::temporarySignedRoute(
             'secure-assets.show',
             now()->addMinutes(max($minutes, 1)),
-            ['path' => $normalized],
+            $parameters,
             absolute: false
         );
 

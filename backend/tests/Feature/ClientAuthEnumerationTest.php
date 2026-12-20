@@ -30,7 +30,7 @@ class ClientAuthEnumerationTest extends TestCase
         $user = $this->createClientUser();
 
         $this->app->make(VerificationCodeService::class)
-            ->storeEmailCode('guest', $user->email, '654321');
+            ->storeEmailCode('guest', $user->email, '654321', purpose: 'login');
 
         $this->postJson('/api/v2/client/auth/login-by-code', [
             'account' => $user->email,
@@ -46,7 +46,7 @@ class ClientAuthEnumerationTest extends TestCase
         $user = $this->createClientUser();
 
         $this->app->make(VerificationCodeService::class)
-            ->storeEmailCode('guest', $user->email, '654321');
+            ->storeEmailCode('guest', $user->email, '654321', purpose: 'login');
 
         $this->postJson('/api/v2/client/auth/login-by-code', [
             'account' => $user->email,
@@ -74,7 +74,7 @@ class ClientAuthEnumerationTest extends TestCase
         $user = $this->createClientUser();
 
         $this->app->make(VerificationCodeService::class)
-            ->storeEmailCode('guest', $user->email, '654321');
+            ->storeEmailCode('guest', $user->email, '654321', purpose: 'reset_password');
 
         $this->postJson('/api/v2/client/auth/reset-password', [
             'account' => $user->email,

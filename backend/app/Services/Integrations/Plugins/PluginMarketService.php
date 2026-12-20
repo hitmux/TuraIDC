@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Integrations\Plugins;
 
 use App\Exceptions\BusinessException;
+use App\Support\OutboundEndpointPolicy;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
 use Illuminate\Http\Client\Response;
@@ -35,6 +36,12 @@ class PluginMarketService
 
     /** 插件包解压后总大小上限（zip 炸弹防护）。 */
     private const MAX_EXTRACTED_BYTES = 100 * 1024 * 1024;
+
+    /** 单包最多允许的文件/目录条目数。 */
+    private const MAX_ARCHIVE_FILES = 2000;
+
+    /** 流式解压每次读取字节数。 */
+    private const STREAM_CHUNK_BYTES = 65536;
 
     /** 每一跳重定向都必须重新通过可信源校验。 */
     private const MAX_REDIRECTS = 3;
@@ -360,27 +367,155 @@ class PluginMarketService
         }
 
         try {
-            $totalBytes = 0;
-            for ($i = 0; $i < $zip->numFiles; $i++) {
-                $name = (string) $zip->getNameIndex($i);
-                $normalized = str_replace('\\', '/', $name);
-                if (str_starts_with($normalized, '/') || preg_match('/(^|\/)\.\.(\/|$)/', $normalized) === 1) {
-                    throw new BusinessException("插件包含非法路径：{$name}", 42200);
+            try {
+                if ($zip->numFiles > self::MAX_ARCHIVE_FILES) {
+                    throw new BusinessException('插件包文件数量超过 2000 个上限', 42200);
                 }
 
-                $stat = $zip->statIndex($i);
-                $totalBytes += (int) ($stat['size'] ?? 0);
-            }
+                $this->ensureDirectory($destDir);
+                $destRealPath = realpath($destDir);
+                if ($destRealPath === false) {
+                    throw new BusinessException('插件解压目录不可访问', 42200);
+                }
 
-            if ($totalBytes > self::MAX_EXTRACTED_BYTES) {
-                throw new BusinessException('插件包解压后体积超过 100MB 上限', 42200);
-            }
+                $totalBytes = 0;
 
-            $this->ensureDirectory($destDir);
-            $zip->extractTo($destDir);
-        } finally {
-            $zip->close();
+                for ($i = 0; $i < $zip->numFiles; $i++) {
+                    $name = (string) $zip->getNameIndex($i);
+                    $normalized = str_replace('\\', '/', $name);
+
+                    if (
+                        $normalized === ''
+                        || str_contains($name, "\0")
+                        || str_starts_with($normalized, '/')
+                        || preg_match('/^[A-Za-z]:/', $normalized) === 1
+                        || preg_match('/(^|\/)\.\.(\/|$)/', $normalized) === 1
+                    ) {
+                        throw new BusinessException("插件包含非法路径：{$name}", 42200);
+                    }
+
+                    // 显式拒绝 Unix 符号链接条目（zip external attributes S_IFLNK = 0120000）
+                    $opsys = 0;
+                    $attr = 0;
+                    if (
+                        $zip->getExternalAttributesIndex($i, $opsys, $attr)
+                        && $opsys === ZipArchive::OPSYS_UNIX
+                        && ((($attr >> 16) & 0170000) === 0120000)
+                    ) {
+                        throw new BusinessException("插件包禁止包含符号链接：{$name}", 42200);
+                    }
+
+                    $relative = trim($normalized, '/');
+                    if ($relative === '' || $relative === '.') {
+                        continue;
+                    }
+
+                    $segments = array_values(array_filter(
+                        explode('/', $relative),
+                        static fn (string $segment): bool => $segment !== '' && $segment !== '.',
+                    ));
+                    if ($segments === []) {
+                        continue;
+                    }
+
+                    if (str_ends_with($normalized, '/')) {
+                        $this->ensureSafeRelativeDirectory($destRealPath, $segments, $name);
+
+                        continue;
+                    }
+
+                    $fileName = array_pop($segments);
+                    $parentDir = $this->ensureSafeRelativeDirectory($destRealPath, $segments, $name);
+                    $targetPath = $parentDir.DIRECTORY_SEPARATOR.$fileName;
+
+                    if (file_exists($targetPath) || is_link($targetPath)) {
+                        if (is_link($targetPath) || is_dir($targetPath)) {
+                            throw new BusinessException("插件包含非法文件目标：{$name}", 42200);
+                        }
+                    }
+
+                    $stream = $zip->getStream($name);
+                    if (! is_resource($stream)) {
+                        throw new BusinessException("插件包读取失败：{$name}", 42200);
+                    }
+
+                    $out = @fopen($targetPath, 'wb');
+                    if (! is_resource($out)) {
+                        fclose($stream);
+                        throw new BusinessException("插件包写入失败：{$name}", 42200);
+                    }
+
+                    try {
+                        while (! feof($stream)) {
+                            $chunk = fread($stream, self::STREAM_CHUNK_BYTES);
+                            if ($chunk === false) {
+                                throw new BusinessException("插件包读取失败：{$name}", 42200);
+                            }
+
+                            if ($chunk === '') {
+                                continue;
+                            }
+
+                            $totalBytes += strlen($chunk);
+                            if ($totalBytes > self::MAX_EXTRACTED_BYTES) {
+                                throw new BusinessException('插件包解压后体积超过 100MB 上限', 42200);
+                            }
+
+                            if (fwrite($out, $chunk) !== strlen($chunk)) {
+                                throw new BusinessException("插件包写入失败：{$name}", 42200);
+                            }
+                        }
+                    } finally {
+                        fclose($stream);
+                        fclose($out);
+                    }
+                }
+            } finally {
+                $zip->close();
+            }
+        } catch (\Throwable $exception) {
+            $this->removeDirectory($destDir);
+
+            throw $exception;
         }
+    }
+
+    /**
+     * 逐段创建解压子目录并确认没有任何路径段为符号链接或越出解包根目录。
+     *
+     * @param  list<string>  $segments
+     */
+    private function ensureSafeRelativeDirectory(string $destRealPath, array $segments, string $entryName): string
+    {
+        $current = $destRealPath;
+
+        foreach ($segments as $segment) {
+            if ($segment === '..' || str_contains($segment, "\0")) {
+                throw new BusinessException("插件包含非法路径：{$entryName}", 42200);
+            }
+
+            $current .= DIRECTORY_SEPARATOR.$segment;
+            if (is_link($current)) {
+                throw new BusinessException("插件包含符号链接目录：{$entryName}", 42200);
+            }
+
+            if (! is_dir($current)) {
+                if (file_exists($current)) {
+                    throw new BusinessException("插件目录路径冲突：{$entryName}", 42200);
+                }
+
+                if (! @mkdir($current, 0755) && ! is_dir($current)) {
+                    throw new BusinessException("无法创建插件目录：{$current}", 50000);
+                }
+            }
+
+            $resolved = realpath($current);
+            if ($resolved === false || ! str_starts_with($resolved, $destRealPath.DIRECTORY_SEPARATOR)) {
+                throw new BusinessException("插件包含非法目录越界：{$entryName}", 42200);
+            }
+        }
+
+        return $current;
     }
 
     /**
@@ -392,15 +527,19 @@ class PluginMarketService
         $expected = str_contains($repo, '/') ? substr($repo, (int) strrpos($repo, '/') + 1) : $repo;
         $expected .= '-'.$sha;
 
+        $topDirs = [];
         $top = new RecursiveDirectoryIterator($extractDir, RecursiveDirectoryIterator::SKIP_DOTS);
         foreach ($top as $item) {
             /** @var SplFileInfo $item */
-            if (! $item->isDir()) {
-                continue;
+            if (! $item->isDir() || $item->isLink()) {
+                throw new BusinessException("插件包与审核锁定的 commit（{$sha}）不一致，已拒绝安装：{$slug}", 42200);
             }
-            if ($item->getFilename() === $expected) {
-                return;
-            }
+
+            $topDirs[] = $item->getFilename();
+        }
+
+        if ($topDirs === [$expected]) {
+            return;
         }
 
         throw new BusinessException("插件包与审核锁定的 commit（{$sha}）不一致，已拒绝安装：{$slug}", 42200);
@@ -708,7 +847,8 @@ class PluginMarketService
         for ($redirects = 0; ; $redirects++) {
             $this->assertTrustedUrl($currentUrl, $what);
             $response = Http::timeout($timeout)
-                ->withOptions(['allow_redirects' => false])
+                ->connectTimeout(10)
+                ->withOptions(OutboundEndpointPolicy::httpOptions($currentUrl, httpsOnly: true))
                 ->get($currentUrl);
 
             if (! $response->redirect()) {

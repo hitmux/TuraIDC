@@ -145,7 +145,7 @@ class ClientProfileRegressionTest extends TestCase
             'alipay_account' => '',
         ]);
 
-        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, $phone, '123456');
+        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, $phone, '123456', purpose: 'alipay_account');
 
         Sanctum::actingAs($user);
 
@@ -189,7 +189,7 @@ class ClientProfileRegressionTest extends TestCase
             'alipay_account' => '',
         ]);
 
-        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, $phone, '123456');
+        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, $phone, '123456', purpose: 'alipay_account');
 
         Sanctum::actingAs($user);
 

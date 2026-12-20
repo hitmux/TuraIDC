@@ -7,6 +7,8 @@ namespace App\Services\Integrations\Plugins;
 use App\Constants\PaymentGatewayCode;
 use App\Models\Setting;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -43,7 +45,10 @@ class PluginDataBackfillService
             throw new RuntimeException('Backfill has unresolved provider/gateway/driver keys; run dry-run with --json for details.');
         }
 
-        return DB::transaction(fn (): array => $this->run(true, $resolvedBatchId, $chunkSize), 3);
+        return Cache::lock('plugin-data-backfill', 600)->block(
+            10,
+            fn (): array => DB::transaction(fn (): array => $this->run(true, $resolvedBatchId, $chunkSize), 3)
+        );
     }
 
     /**
@@ -52,18 +57,18 @@ class PluginDataBackfillService
     private function run(bool $execute, string $batchId, int $chunkSize): array
     {
         $chunkSize = max(1, $chunkSize);
-        $plugins = $this->loadPlugins();
+        $plugins = $this->loadPlugins($chunkSize);
         $report = $this->baseReport($execute ? 'execute' : 'dry_run', $batchId, $chunkSize);
 
         $this->backfillGlobalBindings($plugins, $report, $execute, $batchId);
-        $supplierBindings = $this->backfillSupplierBindings($plugins, $report, $execute, $batchId);
-        $productBindings = $this->backfillProductBindings($plugins, $supplierBindings, $report, $execute, $batchId);
-        $serviceBindings = $this->backfillServiceBindings($plugins, $supplierBindings, $productBindings, $report, $execute, $batchId);
-        $this->backfillServiceSnapshotsAndAttempts($serviceBindings, $report, $execute, $batchId);
-        $paymentContext = $this->backfillPayments($plugins, $report, $execute);
-        $this->backfillPaymentCallbacks($paymentContext, $report, $execute);
-        $this->backfillGatewayLogs($plugins, $paymentContext, $report, $execute);
-        $this->backfillNotificationLogs($plugins, $report, $execute);
+        $supplierBindings = $this->backfillSupplierBindings($plugins, $report, $execute, $batchId, $chunkSize);
+        $productBindings = $this->backfillProductBindings($plugins, $supplierBindings, $report, $execute, $batchId, $chunkSize);
+        $serviceBindings = $this->backfillServiceBindings($plugins, $supplierBindings, $productBindings, $report, $execute, $batchId, $chunkSize);
+        $this->backfillServiceSnapshotsAndAttempts($serviceBindings, $report, $execute, $batchId, $chunkSize);
+        $paymentContext = $this->backfillPayments($plugins, $report, $execute, $chunkSize);
+        $this->backfillPaymentCallbacks($paymentContext, $report, $execute, $chunkSize);
+        $this->backfillGatewayLogs($plugins, $paymentContext, $report, $execute, $chunkSize);
+        $this->backfillNotificationLogs($plugins, $report, $execute, $chunkSize);
 
         return $this->finalizeReport($report);
     }
@@ -71,30 +76,35 @@ class PluginDataBackfillService
     /**
      * @return array<string, array<string, mixed>>
      */
-    private function loadPlugins(): array
+    private function loadPlugins(int $chunkSize = 500): array
     {
         $plugins = [];
 
-        foreach (DB::table('integration_plugins')->orderBy('id')->get() as $plugin) {
-            $domain = trim((string) $plugin->domain);
-            $pluginKey = trim((string) $plugin->plugin_key);
-            $slug = trim((string) $plugin->slug);
-            $payload = [
-                'id' => (int) $plugin->id,
-                'domain' => $domain,
-                'slug' => $slug,
-                'plugin_key' => $pluginKey,
-                'status' => (int) $plugin->status,
-                'name' => (string) $plugin->name,
-            ];
+        DB::table('integration_plugins')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $rows) use (&$plugins): void {
+                foreach ($rows as $plugin) {
+                    $domain = trim((string) $plugin->domain);
+                    $pluginKey = trim((string) $plugin->plugin_key);
+                    $slug = trim((string) $plugin->slug);
+                    $payload = [
+                        'id' => (int) $plugin->id,
+                        'domain' => $domain,
+                        'slug' => $slug,
+                        'plugin_key' => $pluginKey,
+                        'status' => (int) $plugin->status,
+                        'name' => (string) $plugin->name,
+                    ];
 
-            if ($pluginKey !== '') {
-                $plugins["{$domain}:{$pluginKey}"] = $payload;
-            }
-            if ($slug !== '') {
-                $plugins["{$domain}:{$slug}"] = $payload;
-            }
-        }
+                    if ($pluginKey !== '') {
+                        $plugins["{$domain}:{$pluginKey}"] = $payload;
+                    }
+                    if ($slug !== '') {
+                        $plugins["{$domain}:{$slug}"] = $payload;
+                    }
+                }
+            },
+        );
 
         return $plugins;
     }
@@ -223,9 +233,9 @@ class PluginDataBackfillService
      * @param  array<string, array<string, mixed>>  $plugins
      * @return array<string, array<string, mixed>>
      */
-    private function backfillSupplierBindings(array $plugins, array &$report, bool $execute, string $batchId): array
+    private function backfillSupplierBindings(array $plugins, array &$report, bool $execute, string $batchId, int $chunkSize = 500): array
     {
-        $map = $this->loadSupplierBindingMap();
+        $map = $this->loadSupplierBindingMap($chunkSize);
         foreach ($map as $row) {
             $this->increment($report, 'supplier_plugin_bindings', 'total');
             $this->increment($report, 'supplier_plugin_bindings', 'success');
@@ -244,9 +254,10 @@ class PluginDataBackfillService
         array $supplierBindings,
         array &$report,
         bool $execute,
-        string $batchId
+        string $batchId,
+        int $chunkSize = 500,
     ): array {
-        $map = $this->loadProductBindingMap();
+        $map = $this->loadProductBindingMap($chunkSize);
         foreach ($map as $row) {
             $this->increment($report, 'product_upstream_bindings', 'total');
             $this->increment($report, 'product_upstream_bindings', 'success');
@@ -267,9 +278,10 @@ class PluginDataBackfillService
         array $productBindings,
         array &$report,
         bool $execute,
-        string $batchId
+        string $batchId,
+        int $chunkSize = 500,
     ): array {
-        $map = $this->loadServiceBindingMap();
+        $map = $this->loadServiceBindingMap($chunkSize);
         foreach ($map as $row) {
             $this->increment($report, 'service_upstream_bindings', 'total');
             $this->increment($report, 'service_upstream_bindings', 'success');
@@ -285,146 +297,164 @@ class PluginDataBackfillService
         array $serviceBindings,
         array &$report,
         bool $execute,
-        string $batchId
+        string $batchId,
+        int $chunkSize = 500,
     ): void {
-        $runtimeRows = [];
-        $connectionRows = [];
-        $attemptRows = [];
+        DB::table('services')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $services) use ($serviceBindings, &$report, $execute, $batchId): void {
+                $runtimeRows = [];
+                $connectionRows = [];
+                $attemptRows = [];
 
-        foreach (DB::table('services')->orderBy('id')->get() as $service) {
-            $binding = $serviceBindings[(int) $service->id] ?? null;
-            if ($binding === null) {
-                continue;
-            }
+                foreach ($services as $service) {
+                    $binding = $serviceBindings[(int) $service->id] ?? null;
+                    if ($binding === null) {
+                        continue;
+                    }
 
-            $provisionData = $this->decodeJson($service->provision_data ?? null);
-            $runtimeRows[] = [
-                'service_id' => (int) $service->id,
-                'service_upstream_binding_id' => $binding['id'],
-                'plugin_id' => (int) $binding['plugin_id'],
-                'provider_key' => (string) $binding['provider_key'],
-                'status_key' => $this->nullableString($provisionData['runtime_status'] ?? ($provisionData['upstream_status'] ?? null), 60),
-                'status_text' => $this->nullableString($provisionData['runtime_description'] ?? null, 120),
-                'resource_json' => $this->encodeJson($this->serviceResourcePayload($provisionData)),
-                'metrics_json' => $this->encodeJson($this->serviceMetricsPayload($provisionData)),
-                'snapshot_json' => $this->encodeJson($this->serviceRuntimeSnapshotPayload($provisionData, (string) $binding['provider_key'])),
-                'synced_at' => $this->dateOrNull($provisionData['last_synced_at'] ?? null),
-                'backfill_batch_id' => $batchId,
-            ];
-            $this->increment($report, 'service_runtime_snapshots', 'total');
-            $this->increment($report, 'service_runtime_snapshots', 'success');
+                    $provisionData = $this->decodeJson($service->provision_data ?? null);
+                    $runtimeRows[] = [
+                        'service_id' => (int) $service->id,
+                        'service_upstream_binding_id' => $binding['id'],
+                        'plugin_id' => (int) $binding['plugin_id'],
+                        'provider_key' => (string) $binding['provider_key'],
+                        'status_key' => $this->nullableString($provisionData['runtime_status'] ?? ($provisionData['upstream_status'] ?? null), 60),
+                        'status_text' => $this->nullableString($provisionData['runtime_description'] ?? null, 120),
+                        'resource_json' => $this->encodeJson($this->serviceResourcePayload($provisionData)),
+                        'metrics_json' => $this->encodeJson($this->serviceMetricsPayload($provisionData)),
+                        'snapshot_json' => $this->encodeJson($this->serviceRuntimeSnapshotPayload($provisionData, (string) $binding['provider_key'])),
+                        'synced_at' => $this->dateOrNull($provisionData['last_synced_at'] ?? null),
+                        'backfill_batch_id' => $batchId,
+                    ];
+                    $this->increment($report, 'service_runtime_snapshots', 'total');
+                    $this->increment($report, 'service_runtime_snapshots', 'success');
 
-            $connection = $this->serviceConnectionPayload($service, $provisionData);
-            $connectionRows[] = [
-                'service_id' => (int) $service->id,
-                'service_upstream_binding_id' => $binding['id'],
-                'plugin_id' => (int) $binding['plugin_id'],
-                'provider_key' => (string) $binding['provider_key'],
-                'connection_type' => 'default',
-                'hostname' => $this->nullableString($connection['hostname'] ?? null, 255),
-                'ip_address' => $this->nullableString($connection['ip_address'] ?? null, 120),
-                'port' => $connection['port'] ?? null,
-                'connection_json' => $this->encodeJson($connection),
-                'secret_json' => $this->encryptSecrets([
-                    'connection_secret' => $provisionData['connection_secret'] ?? null,
-                    'password' => $provisionData['password'] ?? null,
-                ]),
-                'has_secret_json' => $this->encodeJson($this->hasSecretMap([
-                    'connection_secret' => $provisionData['connection_secret'] ?? null,
-                    'password' => $provisionData['password'] ?? null,
-                ])),
-                'checked_at' => $this->dateOrNull($provisionData['nat_remote_checked_at'] ?? ($provisionData['last_synced_at'] ?? null)),
-                'backfill_batch_id' => $batchId,
-            ];
-            $this->increment($report, 'service_connection_snapshots', 'total');
-            $this->increment($report, 'service_connection_snapshots', 'success');
+                    $connection = $this->serviceConnectionPayload($service, $provisionData);
+                    $connectionRows[] = [
+                        'service_id' => (int) $service->id,
+                        'service_upstream_binding_id' => $binding['id'],
+                        'plugin_id' => (int) $binding['plugin_id'],
+                        'provider_key' => (string) $binding['provider_key'],
+                        'connection_type' => 'default',
+                        'hostname' => $this->nullableString($connection['hostname'] ?? null, 255),
+                        'ip_address' => $this->nullableString($connection['ip_address'] ?? null, 120),
+                        'port' => $connection['port'] ?? null,
+                        'connection_json' => $this->encodeJson($connection),
+                        'secret_json' => $this->encryptSecrets([
+                            'connection_secret' => $provisionData['connection_secret'] ?? null,
+                            'password' => $provisionData['password'] ?? null,
+                        ]),
+                        'has_secret_json' => $this->encodeJson($this->hasSecretMap([
+                            'connection_secret' => $provisionData['connection_secret'] ?? null,
+                            'password' => $provisionData['password'] ?? null,
+                        ])),
+                        'checked_at' => $this->dateOrNull($provisionData['nat_remote_checked_at'] ?? ($provisionData['last_synced_at'] ?? null)),
+                        'backfill_batch_id' => $batchId,
+                    ];
+                    $this->increment($report, 'service_connection_snapshots', 'total');
+                    $this->increment($report, 'service_connection_snapshots', 'success');
 
-            foreach ($this->serviceAttemptPayloads($service, $provisionData, $binding, $batchId) as $attempt) {
-                $attemptRows[] = $attempt;
-                $this->increment($report, 'service_provision_attempts', 'total');
-                $this->increment($report, 'service_provision_attempts', 'success');
-            }
-        }
+                    foreach ($this->serviceAttemptPayloads($service, $provisionData, $binding, $batchId) as $attempt) {
+                        $attemptRows[] = $attempt;
+                        $this->increment($report, 'service_provision_attempts', 'total');
+                        $this->increment($report, 'service_provision_attempts', 'success');
+                    }
+                }
 
-        if (! $execute) {
-            return;
-        }
+                if (! $execute) {
+                    return;
+                }
 
-        foreach ($runtimeRows as $row) {
-            $this->updateOrInsertWithTimestamps('service_runtime_snapshots', ['service_id' => $row['service_id']], $row);
-        }
+                foreach ($runtimeRows as $row) {
+                    $this->updateOrInsertWithTimestamps('service_runtime_snapshots', ['service_id' => $row['service_id']], $row);
+                }
 
-        foreach ($connectionRows as $row) {
-            $this->updateOrInsertWithTimestamps(
-                'service_connection_snapshots',
-                ['service_id' => $row['service_id'], 'connection_type' => $row['connection_type']],
-                $row
-            );
-        }
+                foreach ($connectionRows as $row) {
+                    $this->updateOrInsertWithTimestamps(
+                        'service_connection_snapshots',
+                        ['service_id' => $row['service_id'], 'connection_type' => $row['connection_type']],
+                        $row
+                    );
+                }
 
-        DB::table('service_provision_attempts')->where('backfill_batch_id', $batchId)->delete();
-        foreach ($attemptRows as $row) {
-            DB::table('service_provision_attempts')->insert(array_merge($row, [
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]));
-        }
+                foreach ($attemptRows as $row) {
+                    // 一条源历史记录只导入一次，保持首次导入批次以供追踪。
+                    $alreadyImported = DB::table('service_provision_attempts')
+                        ->where('service_id', $row['service_id'])
+                        ->where('action', $row['action'])
+                        ->whereNotNull('backfill_batch_id')
+                        ->exists();
+                    if (! $alreadyImported) {
+                        DB::table('service_provision_attempts')->insert(array_merge($row, [
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]));
+                    }
+                }
+            },
+        );
     }
 
     /**
      * @param  array<string, array<string, mixed>>  $plugins
      * @return array<int, array<string, mixed>>
      */
-    private function backfillPayments(array $plugins, array &$report, bool $execute): array
+    private function backfillPayments(array $plugins, array &$report, bool $execute, int $chunkSize = 500): array
     {
         $context = [];
         $gatewaySourceColumn = $this->paymentGatewaySourceColumn();
 
-        foreach (DB::table('payments')->orderBy('id')->get() as $payment) {
-            $this->increment($report, 'payments', 'total');
-            $gatewayKey = $this->normalizeGatewayKey((string) ($payment->{$gatewaySourceColumn} ?? ''));
-            if ($gatewayKey === '') {
-                $this->increment($report, 'payments', 'failed');
-                $this->addUnknown($report, 'gateways', 'payments.'.$gatewaySourceColumn, '', (int) $payment->id, 'blank_gateway');
+        DB::table('payments')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $payments) use ($plugins, &$report, $execute, &$context, $gatewaySourceColumn): void {
+                foreach ($payments as $payment) {
+                    $this->increment($report, 'payments', 'total');
+                    $gatewayKey = $this->normalizeGatewayKey((string) ($payment->{$gatewaySourceColumn} ?? ''));
+                    if ($gatewayKey === '') {
+                        $this->increment($report, 'payments', 'failed');
+                        $this->addUnknown($report, 'gateways', 'payments.'.$gatewaySourceColumn, '', (int) $payment->id, 'blank_gateway');
 
-                continue;
-            }
+                        continue;
+                    }
 
-            $plugin = $this->paymentPluginForGateway($plugins, $gatewayKey);
-            if ($plugin === null && ! $this->isNonThirdPartyGateway($gatewayKey)) {
-                $this->increment($report, 'payments', 'failed');
-                $this->addUnknown($report, 'gateways', 'payments.'.$gatewaySourceColumn, $gatewayKey, (int) $payment->id);
+                    $plugin = $this->paymentPluginForGateway($plugins, $gatewayKey);
+                    if ($plugin === null && ! $this->isNonThirdPartyGateway($gatewayKey)) {
+                        $this->increment($report, 'payments', 'failed');
+                        $this->addUnknown($report, 'gateways', 'payments.'.$gatewaySourceColumn, $gatewayKey, (int) $payment->id);
 
-                continue;
-            }
+                        continue;
+                    }
 
-            $pluginId = $plugin['id'] ?? null;
-            $context[(int) $payment->id] = [
-                'payment_no' => (string) $payment->payment_no,
-                'trade_no' => (string) ($payment->trade_no ?? ''),
-                'invoice_id' => $payment->invoice_id === null ? null : (int) $payment->invoice_id,
-                'plugin_id' => $pluginId,
-                'gateway_key' => $gatewayKey,
-                'trace_id' => $this->nullableString($payment->trace_id ?? null, 64),
-            ];
+                    $pluginId = $plugin['id'] ?? null;
+                    $context[(int) $payment->id] = [
+                        'payment_no' => (string) $payment->payment_no,
+                        'trade_no' => (string) ($payment->trade_no ?? ''),
+                        'invoice_id' => $payment->invoice_id === null ? null : (int) $payment->invoice_id,
+                        'plugin_id' => $pluginId,
+                        'gateway_key' => $gatewayKey,
+                        'trace_id' => $this->nullableString($payment->trace_id ?? null, 64),
+                    ];
 
-            if ($pluginId === null) {
-                $this->increment($report, 'payments', 'skipped');
-                $this->addWarning($report, 'non_third_party_payment_preserved', [
-                    'payment_id' => (int) $payment->id,
-                    'gateway_key' => $gatewayKey,
-                ]);
-            } else {
-                $this->increment($report, 'payments', 'success');
-            }
+                    if ($pluginId === null) {
+                        $this->increment($report, 'payments', 'skipped');
+                        $this->addWarning($report, 'non_third_party_payment_preserved', [
+                            'payment_id' => (int) $payment->id,
+                            'gateway_key' => $gatewayKey,
+                        ]);
+                    } else {
+                        $this->increment($report, 'payments', 'success');
+                    }
 
-            if ($execute) {
-                DB::table('payments')->where('id', (int) $payment->id)->update([
-                    'plugin_id' => $pluginId,
-                    'gateway_key' => $gatewayKey,
-                ]);
-            }
-        }
+                    if ($execute) {
+                        DB::table('payments')->where('id', (int) $payment->id)->update([
+                            'plugin_id' => $pluginId,
+                            'gateway_key' => $gatewayKey,
+                        ]);
+                    }
+                }
+            },
+        );
 
         return $context;
     }
@@ -441,33 +471,38 @@ class PluginDataBackfillService
     /**
      * @param  array<int, array<string, mixed>>  $paymentContext
      */
-    private function backfillPaymentCallbacks(array $paymentContext, array &$report, bool $execute): void
+    private function backfillPaymentCallbacks(array $paymentContext, array &$report, bool $execute, int $chunkSize = 500): void
     {
-        foreach (DB::table('payment_callbacks')->orderBy('id')->get() as $callback) {
-            $this->increment($report, 'payment_callbacks', 'total');
-            $payment = $paymentContext[(int) $callback->payment_id] ?? null;
-            if ($payment === null) {
-                $this->increment($report, 'payment_callbacks', 'failed');
-                $this->addUnknown($report, 'gateways', 'payment_callbacks.payment_id', (string) $callback->payment_id, (int) $callback->id, 'missing_payment');
+        DB::table('payment_callbacks')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $callbacks) use ($paymentContext, &$report, $execute): void {
+                foreach ($callbacks as $callback) {
+                    $this->increment($report, 'payment_callbacks', 'total');
+                    $payment = $paymentContext[(int) $callback->payment_id] ?? null;
+                    if ($payment === null) {
+                        $this->increment($report, 'payment_callbacks', 'failed');
+                        $this->addUnknown($report, 'gateways', 'payment_callbacks.payment_id', (string) $callback->payment_id, (int) $callback->id, 'missing_payment');
 
-                continue;
-            }
+                        continue;
+                    }
 
-            $this->increment($report, 'payment_callbacks', 'success');
-            if ($execute) {
-                DB::table('payment_callbacks')->where('id', (int) $callback->id)->update([
-                    'plugin_id' => $payment['plugin_id'],
-                    'gateway_key' => $payment['gateway_key'],
-                ]);
-            }
-        }
+                    $this->increment($report, 'payment_callbacks', 'success');
+                    if ($execute) {
+                        DB::table('payment_callbacks')->where('id', (int) $callback->id)->update([
+                            'plugin_id' => $payment['plugin_id'],
+                            'gateway_key' => $payment['gateway_key'],
+                        ]);
+                    }
+                }
+            },
+        );
     }
 
     /**
      * @param  array<string, array<string, mixed>>  $plugins
      * @param  array<int, array<string, mixed>>  $paymentContext
      */
-    private function backfillGatewayLogs(array $plugins, array $paymentContext, array &$report, bool $execute): void
+    private function backfillGatewayLogs(array $plugins, array $paymentContext, array &$report, bool $execute, int $chunkSize = 500): void
     {
         $paymentByPaymentNo = [];
         $paymentByTradeNo = [];
@@ -484,36 +519,41 @@ class PluginDataBackfillService
             }
         }
 
-        foreach (DB::table('gateway_logs')->orderBy('id')->get() as $log) {
-            $this->increment($report, 'gateway_logs', 'total');
-            $gatewayKey = $this->normalizeGatewayKey((string) $log->gateway);
-            $plugin = $this->paymentPluginForGateway($plugins, $gatewayKey);
-            if ($gatewayKey === '' || ($plugin === null && ! $this->isNonThirdPartyGateway($gatewayKey))) {
-                $this->increment($report, 'gateway_logs', 'failed');
-                $this->addUnknown($report, 'gateways', 'gateway_logs.gateway', (string) $log->gateway, (int) $log->id);
+        DB::table('gateway_logs')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $logs) use ($plugins, $paymentByTradeNo, $paymentByPaymentNo, $paymentByInvoiceId, &$report, $execute): void {
+                foreach ($logs as $log) {
+                    $this->increment($report, 'gateway_logs', 'total');
+                    $gatewayKey = $this->normalizeGatewayKey((string) $log->gateway);
+                    $plugin = $this->paymentPluginForGateway($plugins, $gatewayKey);
+                    if ($gatewayKey === '' || ($plugin === null && ! $this->isNonThirdPartyGateway($gatewayKey))) {
+                        $this->increment($report, 'gateway_logs', 'failed');
+                        $this->addUnknown($report, 'gateways', 'gateway_logs.gateway', (string) $log->gateway, (int) $log->id);
 
-                continue;
-            }
+                        continue;
+                    }
 
-            $matchedPayment = $paymentByTradeNo[(string) ($log->trade_no ?? '')]
-                ?? $paymentByPaymentNo[(string) ($log->out_trade_no ?? '')]
-                ?? ($log->invoice_id !== null ? ($paymentByInvoiceId[(int) $log->invoice_id] ?? null) : null);
+                    $matchedPayment = $paymentByTradeNo[(string) ($log->trade_no ?? '')]
+                        ?? $paymentByPaymentNo[(string) ($log->out_trade_no ?? '')]
+                        ?? ($log->invoice_id !== null ? ($paymentByInvoiceId[(int) $log->invoice_id] ?? null) : null);
 
-            $this->increment($report, 'gateway_logs', 'success');
-            if ($execute) {
-                DB::table('gateway_logs')->where('id', (int) $log->id)->update([
-                    'plugin_id' => $plugin['id'] ?? null,
-                    'gateway_key' => $gatewayKey,
-                    'trace_id' => $matchedPayment['trace_id'] ?? null,
-                ]);
-            }
-        }
+                    $this->increment($report, 'gateway_logs', 'success');
+                    if ($execute) {
+                        DB::table('gateway_logs')->where('id', (int) $log->id)->update([
+                            'plugin_id' => $plugin['id'] ?? null,
+                            'gateway_key' => $gatewayKey,
+                            'trace_id' => $matchedPayment['trace_id'] ?? null,
+                        ]);
+                    }
+                }
+            },
+        );
     }
 
     /**
      * @param  array<string, array<string, mixed>>  $plugins
      */
-    private function backfillNotificationLogs(array $plugins, array &$report, bool $execute): void
+    private function backfillNotificationLogs(array $plugins, array &$report, bool $execute, int $chunkSize = 500): void
     {
         $mail = $this->driverContext($plugins, PluginDomain::MAIL, 'notification', 'mail_driver');
         $sms = $this->driverContext($plugins, PluginDomain::SMS, 'notification', 'sms_driver', 'sms_provider');
@@ -522,31 +562,36 @@ class PluginDataBackfillService
             return;
         }
 
-        foreach (DB::table('message_logs')->orderBy('id')->get() as $row) {
-            $this->increment($report, 'message_logs', 'total');
-            $channel = trim((string) $row->channel);
-            $context = match ($channel) {
-                'email' => $mail,
-                'sms' => $sms,
-                default => null,
-            };
+        DB::table('message_logs')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $rows) use ($mail, $sms, &$report, $execute): void {
+                foreach ($rows as $row) {
+                    $this->increment($report, 'message_logs', 'total');
+                    $channel = trim((string) $row->channel);
+                    $context = match ($channel) {
+                        'email' => $mail,
+                        'sms' => $sms,
+                        default => null,
+                    };
 
-            if ($context === null) {
-                $this->increment($report, 'message_logs', 'failed');
-                $this->addUnknown($report, 'drivers', 'message_logs.channel', $channel, (int) $row->id);
+                    if ($context === null) {
+                        $this->increment($report, 'message_logs', 'failed');
+                        $this->addUnknown($report, 'drivers', 'message_logs.channel', $channel, (int) $row->id);
 
-                continue;
-            }
+                        continue;
+                    }
 
-            $this->increment($report, 'message_logs', 'success');
-            if ($execute) {
-                DB::table('message_logs')->where('id', (int) $row->id)->update([
-                    'plugin_id' => $context['plugin_id'],
-                    'driver_key' => $context['driver_key'],
-                    'trace_id' => $this->historicalTraceId('message_logs', (int) $row->id),
-                ]);
-            }
-        }
+                    $this->increment($report, 'message_logs', 'success');
+                    if ($execute) {
+                        DB::table('message_logs')->where('id', (int) $row->id)->update([
+                            'plugin_id' => $context['plugin_id'],
+                            'driver_key' => $context['driver_key'],
+                            'trace_id' => $this->historicalTraceId('message_logs', (int) $row->id),
+                        ]);
+                    }
+                }
+            },
+        );
     }
 
     /**
@@ -760,17 +805,22 @@ class PluginDataBackfillService
     /**
      * @return array<string, array<string, mixed>>
      */
-    private function loadSupplierBindingMap(): array
+    private function loadSupplierBindingMap(int $chunkSize = 500): array
     {
         $map = [];
-        foreach (DB::table('supplier_plugin_bindings')->get() as $row) {
-            $map[$this->supplierBindingMapKey((int) $row->supplier_id, (string) $row->provider_key)] = [
-                'id' => (int) $row->id,
-                'supplier_id' => (int) $row->supplier_id,
-                'plugin_id' => (int) $row->plugin_id,
-                'provider_key' => (string) $row->provider_key,
-            ];
-        }
+        DB::table('supplier_plugin_bindings')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $rows) use (&$map): void {
+                foreach ($rows as $row) {
+                    $map[$this->supplierBindingMapKey((int) $row->supplier_id, (string) $row->provider_key)] = [
+                        'id' => (int) $row->id,
+                        'supplier_id' => (int) $row->supplier_id,
+                        'plugin_id' => (int) $row->plugin_id,
+                        'provider_key' => (string) $row->provider_key,
+                    ];
+                }
+            },
+        );
 
         return $map;
     }
@@ -778,19 +828,24 @@ class PluginDataBackfillService
     /**
      * @return array<int, array<string, mixed>>
      */
-    private function loadProductBindingMap(): array
+    private function loadProductBindingMap(int $chunkSize = 500): array
     {
         $map = [];
-        foreach (DB::table('product_upstream_bindings')->get() as $row) {
-            $map[(int) $row->product_id] = [
-                'id' => (int) $row->id,
-                'product_id' => (int) $row->product_id,
-                'supplier_plugin_binding_id' => (int) $row->supplier_plugin_binding_id,
-                'plugin_id' => (int) $row->plugin_id,
-                'provider_key' => (string) $row->provider_key,
-                'upstream_product_id' => (string) $row->upstream_product_id,
-            ];
-        }
+        DB::table('product_upstream_bindings')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $rows) use (&$map): void {
+                foreach ($rows as $row) {
+                    $map[(int) $row->product_id] = [
+                        'id' => (int) $row->id,
+                        'product_id' => (int) $row->product_id,
+                        'supplier_plugin_binding_id' => (int) $row->supplier_plugin_binding_id,
+                        'plugin_id' => (int) $row->plugin_id,
+                        'provider_key' => (string) $row->provider_key,
+                        'upstream_product_id' => (string) $row->upstream_product_id,
+                    ];
+                }
+            },
+        );
 
         return $map;
     }
@@ -798,17 +853,22 @@ class PluginDataBackfillService
     /**
      * @return array<int, array<string, mixed>>
      */
-    private function loadServiceBindingMap(): array
+    private function loadServiceBindingMap(int $chunkSize = 500): array
     {
         $map = [];
-        foreach (DB::table('service_upstream_bindings')->get() as $row) {
-            $map[(int) $row->service_id] = [
-                'id' => (int) $row->id,
-                'service_id' => (int) $row->service_id,
-                'plugin_id' => (int) $row->plugin_id,
-                'provider_key' => (string) $row->provider_key,
-            ];
-        }
+        DB::table('service_upstream_bindings')->orderBy('id')->chunkById(
+            max(1, $chunkSize),
+            function (Collection $rows) use (&$map): void {
+                foreach ($rows as $row) {
+                    $map[(int) $row->service_id] = [
+                        'id' => (int) $row->id,
+                        'service_id' => (int) $row->service_id,
+                        'plugin_id' => (int) $row->plugin_id,
+                        'provider_key' => (string) $row->provider_key,
+                    ];
+                }
+            },
+        );
 
         return $map;
     }

@@ -10,6 +10,10 @@ return new class extends Migration
 {
     public function up(): void
     {
+        if (! Schema::hasTable('agent_groups') || Schema::hasColumn('agent_groups', 'default_discount_rate')) {
+            return;
+        }
+
         Schema::table('agent_groups', function (Blueprint $table): void {
             // 代理组全局默认折扣率：折扣矩阵未覆盖（商品未挂折扣组或矩阵无记录）时兜底生效；
             // NULL 表示不启用全局折扣，保持仅按矩阵生效的既有行为。

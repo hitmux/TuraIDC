@@ -109,4 +109,36 @@ class AgentDiscountServiceTest extends TestCase
         $this->assertContains('max:100', $rules['discounts.*.discount_rate']);
         $this->assertContains('min:0', $rules['discounts.*.discount_rate']);
     }
+
+    public function test代理默认折扣回退保留商品组成本并受最低折扣率与成本地板约束(): void
+    {
+        $group = (new AgentGroup)->forceFill([
+            'id' => 7,
+            'name' => '渠道一',
+            'status' => 1,
+            'default_discount_rate' => '60.00',
+        ]);
+        $group->setRelation('discounts', collect());
+
+        $discountGroup = (new ProductDiscountGroup)->forceFill([
+            'id' => 9,
+            'min_discount_rate' => '80.00',
+            'cost_rate' => '75.00',
+            'status' => 1,
+        ]);
+        $product = (new Product)->forceFill(['product_discount_group_id' => 9]);
+        $product->setRelation('productDiscountGroup', $discountGroup);
+
+        $user = (new User)->forceFill(['agent_group_id' => 7]);
+        $user->setRelation('agentGroup', $group);
+
+        $pricing = (new AgentDiscountService)->apply($product, $user, 100.0);
+
+        $this->assertSame('default', $pricing['discount_source']);
+        $this->assertSame(75.0, $pricing['cost_rate']);
+        $this->assertSame(75.0, $pricing['cost_amount']);
+        $this->assertSame(9, $pricing['product_discount_group_id']);
+        $this->assertSame(80.0, $pricing['discount_rate']);
+        $this->assertSame(80.0, $pricing['discounted_amount']);
+    }
 }

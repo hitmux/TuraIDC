@@ -6,8 +6,10 @@ namespace App\Console\Commands;
 
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
+use App\Models\Order;
 use App\Models\Service;
 use App\Services\Automation\ServiceStatusSyncService;
+use App\Services\Provisioning\ProvisionService;
 use App\Services\Supplier\AdminSupplierBalanceNotifier;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -75,6 +77,7 @@ class ReconcilePendingServicesCommand extends Command
 
         $orphans = [];
         $needsUpstreamVerdict = [];
+        $unboundPendingOrders = [];
 
         foreach ($services as $service) {
             $orderStatus = (int) ($orderStatuses[$service->order_id] ?? -1);
@@ -90,17 +93,22 @@ class ReconcilePendingServicesCommand extends Command
             }
 
             if (in_array($orderStatus, [OrderStatus::PAID, OrderStatus::PROCESSING], true)) {
-                $needsUpstreamVerdict[] = $service;
+                if ($bound) {
+                    $needsUpstreamVerdict[] = $service;
+                } else {
+                    $unboundPendingOrders[] = $service;
+                }
             }
         }
 
         $this->line(sprintf(
-            'PENDING 总数 %d：已终结订单（取消/退款）孤儿 %d 条；需回查上游 %d 条（付费 %d / 开通中 %d）',
+            'PENDING 总数 %d：已终结订单（取消/退款）孤儿 %d 条；带绑定需回查上游 %d 条（付费 %d / 开通中 %d）；无绑定待排查 %d 条',
             $services->count(),
             count($orphans),
             count($needsUpstreamVerdict),
             count(array_filter($needsUpstreamVerdict, fn (Service $s) => (int) $orderStatuses[$s->order_id] === OrderStatus::PAID)),
             count(array_filter($needsUpstreamVerdict, fn (Service $s) => (int) $orderStatuses[$s->order_id] === OrderStatus::PROCESSING)),
+            count($unboundPendingOrders),
         ));
 
         if ($orphans !== []) {
@@ -111,8 +119,15 @@ class ReconcilePendingServicesCommand extends Command
         }
 
         if ($needsUpstreamVerdict !== []) {
-            $this->line('-- 需回查上游清单 --');
+            $this->line('-- 带上游绑定需回查上游清单 --');
             foreach ($needsUpstreamVerdict as $service) {
+                $this->line('  svc='.$service->id.' order='.$service->order_id.'/'.$orderStatuses[$service->order_id]);
+            }
+        }
+
+        if ($unboundPendingOrders !== []) {
+            $this->line('-- 无上游绑定付费/开通中清单（需人工或 retry-failed 排查） --');
+            foreach ($unboundPendingOrders as $service) {
                 $this->line('  svc='.$service->id.' order='.$service->order_id.'/'.$orderStatuses[$service->order_id]);
             }
         }
@@ -126,21 +141,66 @@ class ReconcilePendingServicesCommand extends Command
         }
 
         if ($orphans !== []) {
-            $orphanIds = array_map(fn (Service $s) => (int) $s->id, $orphans);
-            Service::query()->whereIn('id', $orphanIds)->update([
-                'status' => ServiceStatus::CANCELLED,
-                'updated_at' => now(),
-            ]);
-            Log::info('[服务对账] 已取消订单的孤儿 PENDING 服务批量置为 CANCELLED', [
-                'service_ids' => $orphanIds,
-            ]);
-            $this->info('孤儿服务已置 CANCELLED：'.count($orphanIds));
+            $updatedOrphans = 0;
+            foreach ($orphans as $candidate) {
+                $lock = ProvisionService::orderProvisionLock((int) $candidate->order_id);
+                if (! $lock->get()) {
+                    continue;
+                }
+
+                try {
+                    $updatedOrphans += DB::transaction(function () use ($candidate): int {
+                        $order = Order::query()->lockForUpdate()->find($candidate->order_id);
+                        $service = Service::query()->lockForUpdate()->find($candidate->id);
+                        if (! $service instanceof Service || ! $order instanceof Order
+                            || (int) $service->order_id !== (int) $order->id || (int) $service->status !== ServiceStatus::PENDING
+                            || ! in_array((int) $order->status, [OrderStatus::REFUNDED, OrderStatus::CANCELLED], true)
+                            || $service->upstreamBinding()->whereNotNull('upstream_service_id')->where('upstream_service_id', '<>', '')->exists() || $this->provisionDataHasUpstreamCheckpoint($service)) {
+                            return 0;
+                        }
+                        $service->forceFill(['status' => ServiceStatus::CANCELLED])->save();
+
+                        return 1;
+                    });
+                } finally {
+                    $lock->release();
+                }
+            }
+            $this->info('孤儿服务已置 CANCELLED：'.$updatedOrphans);
         }
 
         $manualCount = count($needsUpstreamVerdict);
 
         if ($manualCount > 0) {
-            $summary = $statusSyncService->syncServices(new EloquentCollection($needsUpstreamVerdict));
+            $summary = ['scanned' => 0, 'synced' => 0, 'failed' => 0, 'skipped' => 0];
+            foreach ($needsUpstreamVerdict as $candidate) {
+                $lock = ProvisionService::orderProvisionLock((int) $candidate->order_id);
+                if (! $lock->get()) {
+                    $summary['skipped']++;
+
+                    continue;
+                }
+
+                try {
+                    $fresh = $candidate->fresh(['order', 'product.supplier']);
+                    $order = $fresh?->order;
+                    if (! $fresh instanceof Service || (int) $fresh->status !== ServiceStatus::PENDING
+                        || ! $order instanceof Order
+                        || (int) $fresh->order_id !== (int) $candidate->order_id
+                        || ! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING], true)) {
+                        $summary['skipped']++;
+
+                        continue;
+                    }
+
+                    $result = $statusSyncService->syncServices(new EloquentCollection([$fresh]));
+                    foreach ($summary as $key => $value) {
+                        $summary[$key] = $value + (int) ($result[$key] ?? 0);
+                    }
+                } finally {
+                    $lock->release();
+                }
+            }
             Log::info('[服务对账] 带上游绑定的付费/开通中服务已回查上游', $summary);
             $this->line(sprintf(
                 '上游回查完成：scanned=%d synced=%d failed=%d skipped=%d',
@@ -156,7 +216,7 @@ class ReconcilePendingServicesCommand extends Command
                 $notifier->notifyServiceReconcile([
                     'orphan_count' => count($orphans),
                     'manual_count' => $manualCount,
-                    'failed_count' => (int) ($summary['failed'] ?? 0),
+                    'failed_count' => $summary['failed'],
                 ]);
             } catch (\Throwable $exception) {
                 Log::warning('[服务对账] 管理员提醒发送失败', ['message' => $exception->getMessage()]);
@@ -173,6 +233,8 @@ class ReconcilePendingServicesCommand extends Command
 
         return (int) ($data['upstream_invoice_id'] ?? 0) > 0
             || (int) ($data['upstream_host_id'] ?? 0) > 0
-            || (int) ($data['upstream_service_id'] ?? 0) > 0;
+            || (int) ($data['upstream_service_id'] ?? 0) > 0
+            || ! empty($data['upstream_provision_submit'])
+            || ! empty($data['upstream_provision_uncertain_at']);
     }
 }

@@ -13,6 +13,7 @@ import {
 import { toUserMessage } from "@/utils/userMessage";
 import {
   clientSessionHeaders,
+  getClientSessionIdentity,
   observeClientSession,
   removeClientSession,
 } from "@/app/runtime/session";
@@ -30,6 +31,7 @@ interface ClientRuntimeRequestConfig extends InternalAxiosRequestConfig {
   silent?: boolean;
   __safeRequest?: boolean;
   __safeRequestKey?: string;
+  __safeRequestScope?: string;
   __safeRetryCount?: number;
   __skipSafeDedupe?: boolean;
 }
@@ -154,6 +156,7 @@ request.interceptors.request.use(
     }
 
     if (canDedupeSafeRequest(runtimeConfig, safeRequest)) {
+      runtimeConfig.__safeRequestScope = getClientSessionIdentity() || "anon";
       runtimeConfig.__safeRequestKey = buildSafeRequestKey(
         runtimeConfig as any,
       );
@@ -186,12 +189,14 @@ request.interceptors.response.use(
         return Promise.reject(new Error(msg));
       }
 
-      if (!captchaRequired && !runtimeConfig?.silentError) {
+      const shownByInterceptor =
+        !captchaRequired && !runtimeConfig?.silentError;
+      if (shownByInterceptor) {
         showError(msg);
       }
 
       const err = new Error(msg) as RuntimeHandledError;
-      err.__handled = captchaRequired;
+      err.__handled = shownByInterceptor || captchaRequired;
       err.response = { ...response, data: res };
       err.config = response.config;
       return Promise.reject(err);

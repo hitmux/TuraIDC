@@ -153,6 +153,32 @@ class ReferralRewardLifecycleRegressionTest extends TestCase
         ]);
     }
 
+    public function test_partial_refunds_reverse_only_the_cumulative_reward_difference(): void
+    {
+        $this->ensureReferralSupportTables();
+        ['referrer' => $referrer, 'order' => $order, 'reward' => $reward] = $this->createPaidReferralOrderContext(bin2hex(random_bytes(4)));
+        $amount = (float) $reward->reward_amount;
+        $payments = app(PaymentService::class);
+        $payments->refundOrder($order, ['refund_method' => 'balance', 'amount' => '25.00']);
+
+        $this->assertSame(ReferralReward::STATUS_FROZEN, (int) $reward->fresh()->status);
+        $this->assertSame('75.00', $referrer->fresh()->total_sales_amount);
+        $firstReversal = round($amount * 0.25, 2);
+        $this->assertSame(number_format($amount - $firstReversal, 2, '.', ''), $referrer->fresh()->referral_frozen_amount);
+
+        $reward->forceFill(['available_at' => now()->subMinute()])->save();
+        app(ReferralService::class)->releaseMaturedRewards($referrer);
+        $this->assertSame(number_format($amount - $firstReversal, 2, '.', ''), $referrer->fresh()->referral_available_amount);
+
+        $payments->refundOrder($order, ['refund_method' => 'balance', 'amount' => '25.00']);
+        $this->assertSame('50.00', $referrer->fresh()->total_sales_amount);
+        $this->assertSame(number_format($amount - round($amount * 0.50, 2), 2, '.', ''), $referrer->fresh()->referral_available_amount);
+
+        $payments->refundOrder($order, ['refund_method' => 'balance']);
+        $this->assertSame('0.00', $referrer->fresh()->referral_available_amount);
+        $this->assertSame(ReferralReward::STATUS_REVERSED, (int) $reward->fresh()->status);
+    }
+
     public function test_refund_is_blocked_when_released_referral_reward_is_no_longer_available(): void
     {
         $this->ensureReferralSupportTables();

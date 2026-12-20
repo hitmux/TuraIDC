@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Resources\Client\V2;
 
 use App\Http\Resources\Admin\V2\AdminInvoiceSummaryResource;
+use App\Support\ClientPricingData;
 use Illuminate\Http\Request;
 
 class ClientInvoiceDetailResource extends AdminInvoiceSummaryResource
@@ -46,10 +47,10 @@ class ClientInvoiceDetailResource extends AdminInvoiceSummaryResource
             'order' => $this->order($invoice['order'] ?? null),
             'product' => $this->productWithOptions($invoice['product'] ?? null),
             'service' => $this->service($invoice['service'] ?? null),
-            'scene' => $this->stripSensitiveKeys((array) ($invoice['scene'] ?? [])),
+            'scene' => $this->stripSensitiveKeys(ClientPricingData::snapshot((array) ($invoice['scene'] ?? []))),
             'configuration' => [
-                'config_snapshot' => $this->stripSensitiveKeys((array) ($invoice['config_snapshot'] ?? [])),
-                'config_pricing_snapshot' => $this->stripSensitiveKeys((array) ($invoice['config_pricing_snapshot'] ?? [])),
+                'config_snapshot' => $this->stripSensitiveKeys(ClientPricingData::snapshot((array) ($invoice['config_snapshot'] ?? []))),
+                'config_pricing_snapshot' => $this->stripSensitiveKeys(ClientPricingData::snapshot((array) ($invoice['config_pricing_snapshot'] ?? []))),
                 'coupon' => is_array($invoice['coupon'] ?? null) ? $this->stripSensitiveKeys($invoice['coupon']) : null,
                 'coupon_code' => (string) ($invoice['coupon_code'] ?? ''),
             ],
@@ -78,7 +79,7 @@ class ClientInvoiceDetailResource extends AdminInvoiceSummaryResource
 
     protected function isSensitiveKey(string $key): bool
     {
-        return parent::isSensitiveKey($key) || str_contains($key, 'trade_no');
+        return parent::isSensitiveKey($key) || ! ClientPricingData::allowsSnapshotKey($key) || str_contains($key, 'trade_no');
     }
 
     private function productWithOptions(mixed $product): ?array

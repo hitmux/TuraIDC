@@ -3,7 +3,7 @@ status: current
 updated: 2026-09-13
 owner: backend-platform
 source: develop/testing.md
-sourceHash: 4225a6536c4412e75233e5e273c2d72355eff341535e5dcf545f97f3fd765105
+sourceHash: 026b47b89483b614e0d67775940f80b369e8bb4b20838e96fbe19749d4a52563
 translatedAt: 2026-12-13
 ---
 

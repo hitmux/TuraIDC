@@ -1425,9 +1425,8 @@ function handleUserMenuCommand(command) {
       .then(() => {
         window.location.reload();
       })
-      .catch(async () => {
-        const { ElMessage } = await import("element-plus");
-        ElMessage.error("退出失败，请重试");
+      .catch(() => {
+        ElMessage.error(t("layout.user.signOutFailed"));
       });
   } else {
     window.location.href = command;

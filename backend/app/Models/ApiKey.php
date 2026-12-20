@@ -8,6 +8,9 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * @property-read User|null $user
+ */
 class ApiKey extends Model
 {
     use SoftDeletes;
@@ -23,6 +26,8 @@ class ApiKey extends Model
         'api_access_version', 'user_id', 'name', 'key_prefix', 'secret_hash', 'secret_last4',
         'scopes', 'expires_at', 'ip_allowlist', 'status', 'last_used_at',
     ];
+
+    protected $hidden = ['secret_hash'];
 
     protected $casts = [
         'scopes' => 'array',

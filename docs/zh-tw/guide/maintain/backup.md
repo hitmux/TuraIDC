@@ -3,7 +3,7 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/backup.md
-sourceHash: 886beec7ca200c2b2f0d9816d79c9c9e6942c1a222e9f9e071ad8b276173df79
+sourceHash: 1d27a0580bfd0c0ab74495b4f610d771ac820a2e4713989b2b6c73110869b644
 generated: zh-tw
 ---
 
@@ -35,7 +35,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-`backend/scripts/backup_mysql.sh` 的行為（以原始碼為準）：執行全程啟用 `umask 077`（備份目錄 `700`、備份檔案 `600`）；通過標準 dotenv 解析（優先複用 Laravel 已安裝的 `vlucas/phpdotenv`）從 `backend/.env` 讀取 `DB_HOST`、`DB_PORT`、`DB_DATABASE`、`DB_USERNAME`、`DB_PASSWORD`，完整保留密碼中的單雙引號與特殊字元；用許可權 `600` 的臨時 `defaults-extra-file` 傳遞憑據（密碼不出現在程序列表），執行完立即刪除；先將 `mysqldump --single-transaction --routines --triggers`（客戶端支援時附加 `--set-gtid-purged=OFF`）經 `gzip` 寫入同目錄臨時檔案，校驗檔案非空且 `gzip -t` 通過後再原子重新命名為最終 `.sql.gz`（匯出失敗時由 `trap` 自動清理臨時檔案，不殘留半成品）；最後清理過期檔案並列印路徑。
+`backend/scripts/backup_mysql.sh` 從 `backend/.env` 讀取連線配置。`DB_SOCKET` 有值時優先使用 Unix Socket，否則使用 `DB_HOST` 和 `DB_PORT`。TCP 連線配置了 `MYSQL_ATTR_SSL_CA` 時使用該 CA 驗證服務端；`MYSQL_SSL_VERIFY_SERVER_CERT` 預設為 `true`，僅限隔離自簽名驗收環境可設為 `false`（會輸出告警並僅保持鏈路加密，且不可與 `MYSQL_ATTR_SSL_CA` 同時配置）。憑據通過許可權 `600` 的臨時 `defaults-file` 傳遞，備份結束後立即刪除。備份目錄許可權為 `700`，備份檔案許可權為 `600`。客戶端支援時關閉 GTID 語句和列統計。匯出先寫同目錄臨時檔案，檢查壓縮完整性後再原子釋出 `.sql.gz`，最後清理過期備份。
 
 | 環境變數                | 預設值                          | 說明                                   |
 | ----------------------- | ------------------------------- | -------------------------------------- |

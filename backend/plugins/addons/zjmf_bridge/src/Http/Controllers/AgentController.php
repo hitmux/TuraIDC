@@ -15,16 +15,18 @@ class AgentController extends Controller
 
     public function store(Request $request): JsonResponse
     {
-        $approved = $this->credentials->apply($request->user());
+        $result = $this->credentials->applyWithSecret($request->user());
+        $data = $result['secret'] !== null ? ['secret' => $result['secret']] : null;
 
-        return $this->success(null, $approved ? 'API 凭据已生成' : 'API 申请已提交，请等待管理员审核');
+        return $this->success($data, $result['approved'] ? 'API 凭据已生成' : 'API 申请已提交，请等待管理员审核');
     }
 
     public function rotate(Request $request): JsonResponse
     {
-        $this->credentials->apply($request->user(), true);
+        $result = $this->credentials->applyWithSecret($request->user(), true);
+        $data = $result['secret'] !== null ? ['secret' => $result['secret']] : null;
 
-        return $this->success(null, 'API 凭据已生成');
+        return $this->success($data, 'API 凭据已生成');
     }
 
     public function info(Request $request): JsonResponse

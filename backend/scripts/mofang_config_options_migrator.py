@@ -224,28 +224,27 @@ def main() -> int:
         return 1
 
     scanner = _import_scanner()(dump_path)
-    scanner.pre_scan_create_tables()
 
     links: list[dict[str, Any]] = []
     options_by_id: dict[int, dict[str, Any]] = {}
     subs_by_option: dict[int, list[dict[str, Any]]] = {}
 
-    for table, columns, rows in scanner.scan():
-        if not columns:
-            logger.warning("[skip] 表 %s 无列信息", table)
-            continue
-        for row in rows:
-            d = _row_to_dict(columns, row)
-            if table.endswith("product_config_links"):
-                links.append(d)
-            elif table.endswith("product_config_options_sub"):
-                owner = _to_int(_opt(d, "pid", "config_id", "gid"))
-                if owner > 0:
-                    subs_by_option.setdefault(owner, []).append(d)
-            elif table.endswith("product_config_options"):
-                oid = _to_int(_opt(d, "id"))
-                if oid > 0:
-                    options_by_id[oid] = d
+    with scanner.open_checked() as dump:
+        scanner.pre_scan_create_tables(dump)
+        dump.seek(0)
+        for table, columns, rows in scanner.scan(dump):
+            for row in rows:
+                d = _row_to_dict(columns, row)
+                if table.endswith("product_config_links"):
+                    links.append(d)
+                elif table.endswith("product_config_options_sub"):
+                    owner = _to_int(_opt(d, "pid", "config_id", "gid"))
+                    if owner > 0:
+                        subs_by_option.setdefault(owner, []).append(d)
+                elif table.endswith("product_config_options"):
+                    oid = _to_int(_opt(d, "id"))
+                    if oid > 0:
+                        options_by_id[oid] = d
 
     logger.info(
         "解析完成：links=%d options=%d subs=%d",

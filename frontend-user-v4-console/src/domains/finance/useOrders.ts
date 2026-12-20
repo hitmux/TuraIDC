@@ -4,7 +4,7 @@ import { onMounted, reactive, ref, shallowRef } from 'vue';
 
 import clientApi from '@/api/client';
 import { t } from '@/locales';
-import type { ClientFinanceListParams, OrderListSummary, OrderRecord } from '@/types/client';
+import type { ClientFinanceListParams, OrderRecord } from '@/types/client';
 import { formatMoney } from '@/utils/format';
 
 import { resolveQuickDateRange } from './dateFilters';
@@ -28,12 +28,10 @@ export function orderProductDisplay(row: Pick<OrderRecord, 'product_full_path' |
 
 export function useOrderList(options: { pageSize?: number } = {}) {
   const loading = ref(false);
-  const summaryLoading = ref(false);
   const canceling = ref(false);
   const list = shallowRef<OrderRecord[]>([]);
   const listError = ref('');
   const total = ref(0);
-  const summary = shallowRef<OrderListSummary>({});
   const filters = reactive({
     page: 1,
     page_size: Number(options.pageSize || 10),
@@ -59,18 +57,6 @@ export function useOrderList(options: { pageSize?: number } = {}) {
     return params;
   }
 
-  async function loadSummary() {
-    summaryLoading.value = true;
-    try {
-      const res = await clientApi.orderSummary();
-      summary.value = res.data || {};
-    } catch {
-      summary.value = {};
-    } finally {
-      summaryLoading.value = false;
-    }
-  }
-
   async function loadList() {
     loading.value = true;
     try {
@@ -90,7 +76,7 @@ export function useOrderList(options: { pageSize?: number } = {}) {
   }
 
   async function loadData() {
-    await Promise.allSettled([loadSummary(), loadList()]);
+    await loadList();
   }
 
   function handleSearch() {
@@ -151,16 +137,13 @@ export function useOrderList(options: { pageSize?: number } = {}) {
 
   return {
     loading,
-    summaryLoading,
     canceling,
     list,
     listError,
     total,
-    summary,
     filters,
     loadList,
     loadData,
-    loadSummary,
     handleSearch,
     handlePageSizeChange,
     applyQuickFilter,

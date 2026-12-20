@@ -310,7 +310,7 @@ class AlipayCertifyClient
         $params['sign'] = $this->sign($params);
 
         $url = $this->gateway().'?charset='.self::CHARSET;
-        $outboundOptions = OutboundEndpointPolicy::httpOptions($url);
+        $outboundOptions = OutboundEndpointPolicy::httpOptions($url, httpsOnly: true);
 
         try {
             // charset 同时放进查询串：支付宝网关否则按 GBK 解码 POST body，含中文时验签必然不一致

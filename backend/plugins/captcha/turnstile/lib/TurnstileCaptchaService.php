@@ -6,6 +6,7 @@ namespace TuraIDC\Plugins\Captcha\Turnstile\Lib;
 
 use App\Services\Integrations\Plugins\PluginConfigRepository;
 use App\Services\Integrations\Plugins\PluginDomain;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -72,8 +73,11 @@ class TurnstileCaptchaService
         }
 
         try {
+            $timeout = $this->requestTimeout($config);
             $response = Http::asForm()
-                ->timeout($this->requestTimeout($config))
+                ->timeout($timeout)
+                ->connectTimeout(min($timeout, 10))
+                ->withOptions(OutboundEndpointPolicy::httpOptions(self::VERIFY_ENDPOINT, httpsOnly: true))
                 ->post(self::VERIFY_ENDPOINT, [
                     'secret' => $this->secretKey($config),
                     'response' => 'turaidc-health-check-invalid-token',
@@ -249,8 +253,11 @@ class TurnstileCaptchaService
         }
 
         try {
+            $timeout = $this->requestTimeout($config);
             $response = Http::asForm()
-                ->timeout($this->requestTimeout($config))
+                ->timeout($timeout)
+                ->connectTimeout(min($timeout, 10))
+                ->withOptions(OutboundEndpointPolicy::httpOptions(self::VERIFY_ENDPOINT, httpsOnly: true))
                 ->post(self::VERIFY_ENDPOINT, $requestPayload);
 
             if (! $response->successful()) {

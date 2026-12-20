@@ -77,6 +77,24 @@ class OpenApiWriteEndpointsTest extends TestCase
         $this->assertSame('99.00', (string) $invoice->amount);
     }
 
+    public function test_renew_requires_both_write_scopes_before_creating_an_invoice(): void
+    {
+        $stack = $this->makeDemoServiceStack();
+        $user = $stack['user'];
+        $user->forceFill(['balance' => '200.00'])->save();
+        $before = Invoice::query()->where('user_id', $user->id)->count();
+
+        foreach ([['services' => 'write', 'orders' => 'read'], ['services' => 'read', 'orders' => 'write']] as $scopes) {
+            [, $plain] = $this->createKey($user, $scopes);
+            $this->withToken($plain)
+                ->postJson("/api/v2/open/services/{$stack['service']->id}/renew", ['billing_cycle' => 'monthly'])
+                ->assertForbidden();
+        }
+
+        $this->assertSame($before, Invoice::query()->where('user_id', $user->id)->count());
+        $this->assertSame('200.00', (string) $user->fresh()->balance);
+    }
+
     public function test_open_api_write_is_independent_from_account_policy(): void
     {
         Setting::setValues('account', [

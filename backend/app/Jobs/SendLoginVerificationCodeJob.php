@@ -15,6 +15,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class SendLoginVerificationCodeJob implements ShouldQueue
@@ -22,7 +23,16 @@ class SendLoginVerificationCodeJob implements ShouldQueue
     use Dispatchable;
     use Queueable;
 
-    public function __construct(public string $channel, public string $account, public int|string $ownerId) {}
+    public int $tries = 2;
+
+    public int $timeout = 30;
+
+    public function __construct(
+        public string $channel,
+        public string $account,
+        public int|string $ownerId,
+        public string $purpose = 'login',
+    ) {}
 
     public function handle(AuthService $auth, VerificationCodeService $codes, NotificationService $notifications, SmsService $sms): void
     {
@@ -39,17 +49,21 @@ class SendLoginVerificationCodeJob implements ShouldQueue
         if (trim((string) ($user->email ?? '')) !== '' && $emailPolicy->isBanned((string) $user->email)) {
             return;
         }
+        $purpose = VerificationCodeService::normalizePurpose($this->purpose);
+        if ($purpose === 'default') {
+            $purpose = 'login';
+        }
         $passwordHash = (string) $user->password;
         $code = (string) random_int(100000, 999999);
         try {
             if ($this->channel === 'sms') {
-                $sms->sendVerifyCode($this->account, $code, ['purpose' => 'login']);
+                $sms->sendVerifyCode($this->account, $code, ['purpose' => $purpose]);
             } else {
                 $notifications->sendEmailCode($this->account, $code);
             }
             // 外部发送不持有数据库锁；写码前与改密共用用户锁，防止发送期间
             // 已经吊销的旧凭据在改密提交后重新变成有效验证码。
-            DB::transaction(function () use ($user, $passwordHash, $code, $codes): void {
+            DB::transaction(function () use ($user, $passwordHash, $code, $codes, $purpose): void {
                 $current = User::query()->lockForUpdate()->find((int) $user->id);
                 $contact = $this->channel === 'sms' ? 'phone' : 'email';
                 if (! $current || (int) $current->status !== 1
@@ -58,13 +72,17 @@ class SendLoginVerificationCodeJob implements ShouldQueue
                     return;
                 }
                 if ($this->channel === 'sms') {
-                    $codes->storePhoneCode($this->ownerId, $this->account, $code);
+                    $codes->storePhoneCode($this->ownerId, $this->account, $code, purpose: $purpose);
                 } else {
-                    $codes->storeEmailCode($this->ownerId, $this->account, $code);
+                    $codes->storeEmailCode($this->ownerId, $this->account, $code, purpose: $purpose);
                 }
             });
         } catch (Throwable $exception) {
-            report($exception);
+            Log::warning('登录验证码发送或保存失败', [
+                'channel' => $this->channel,
+                'purpose' => $purpose,
+                'exception' => $exception::class,
+            ]);
         }
     }
 }

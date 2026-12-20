@@ -74,7 +74,7 @@ class IntegrationDtoTest extends TestCase
         $this->assertSame('100001', $this->invokePrivate($client, 'resolveVerifyTemplateCode', [['purpose' => 'unknown']]));
     }
 
-    public function test_aliyun_sign_name_accepts_dynamic_options(): void
+    public function test_aliyun_sign_name_requires_explicit_config_without_hardcoded_company_default(): void
     {
         $this->loadPluginFile('sms/aliyun/lib/AliyunSmsClient.php');
 
@@ -83,9 +83,18 @@ class IntegrationDtoTest extends TestCase
             $this->invokePrivate(new AliyunSmsClient(['sign_name' => '运营商新签名']), 'resolveSignName', [[]])
         );
         $this->assertSame(
-            '恒创联众',
+            '',
             $this->invokePrivate(new AliyunSmsClient(['sign_name' => '']), 'resolveSignName', [[]])
         );
+
+        $result = (new AliyunSmsClient([
+            'access_key' => 'test-ak',
+            'secret_key' => 'test-sk',
+            'sign_name' => '',
+        ]))->sendVerifyCode('13800138000', '123456');
+
+        $this->assertFalse($result['success']);
+        $this->assertSame('短信接口配置不完整：请填写短信签名', $result['message'] ?? null);
     }
 
     public function test_aliyun_sign_name_parser_reads_nested_provider_response(): void
@@ -134,7 +143,7 @@ class IntegrationDtoTest extends TestCase
             );
         }
 
-        $source = (string) file_get_contents(base_path('plugins/sms/aliyun/lib/AliyunSmsClient.php'));
+        $source = (string) file_get_contents(dirname(__DIR__, 2).'/plugins/sms/aliyun/lib/AliyunSmsClient.php');
         $this->assertStringContainsString('CURLOPT_SSL_VERIFYPEER, true', $source);
         $this->assertStringNotContainsString('CURLOPT_CAINFO', $source);
 

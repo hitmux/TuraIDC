@@ -14,11 +14,35 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::table('users', function (Blueprint $table) {
-            $table->boolean('api_open')->default(false)->after('agent_group_id');
-            $table->string('api_username', 64)->nullable()->unique()->after('api_open');
-            $table->string('api_password', 255)->nullable()->after('api_username');
-        });
+        if (! Schema::hasTable('users')) {
+            return;
+        }
+
+        if (! Schema::hasColumn('users', 'api_open')) {
+            Schema::table('users', function (Blueprint $table): void {
+                $table->boolean('api_open')->default(false)->after('agent_group_id');
+            });
+        }
+
+        if (! Schema::hasColumn('users', 'api_username')) {
+            Schema::table('users', function (Blueprint $table): void {
+                $table->string('api_username', 64)->nullable()->after('api_open');
+            });
+        }
+
+        if (Schema::hasColumn('users', 'api_username')
+            && ! Schema::hasIndex('users', 'users_api_username_unique')
+            && ! Schema::hasIndex('users', ['api_username'], 'unique')) {
+            Schema::table('users', function (Blueprint $table): void {
+                $table->unique('api_username', 'users_api_username_unique');
+            });
+        }
+
+        if (! Schema::hasColumn('users', 'api_password')) {
+            Schema::table('users', function (Blueprint $table): void {
+                $table->string('api_password', 255)->nullable()->after('api_username');
+            });
+        }
     }
 
     public function down(): void

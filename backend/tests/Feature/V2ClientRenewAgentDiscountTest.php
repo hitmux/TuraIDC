@@ -4,15 +4,21 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\CouponStatus;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
+use App\Constants\UserCouponStatus;
+use App\Exceptions\BusinessException;
 use App\Models\AgentGroup;
+use App\Models\Coupon;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\ProductDiscountGroup;
 use App\Models\Service;
 use App\Models\User;
+use App\Models\UserCoupon;
 use App\Services\Automation\AutoRenewService;
 use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
@@ -185,6 +191,100 @@ class V2ClientRenewAgentDiscountTest extends TestCase
 
         $this->assertSame('99.00', (string) $previewCycle['amount']);
         $this->assertSame(100.0, (float) $previewCycle['agent_discount_rate']);
+    }
+
+    public function test续费预览与建单链路拦截跌破成本价的优惠叠加(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $discountGroup = ProductDiscountGroup::query()->create([
+            'name' => 'Renew Cost Floor '.$suffix,
+            'code' => 'rcf-'.$suffix,
+            'status' => 1,
+            'cost_rate' => '70.00',
+            'min_discount_rate' => '0.00',
+        ]);
+        $agentGroup = AgentGroup::query()->create([
+            'name' => 'Renew Cost Agent '.$suffix,
+            'code' => 'rca-'.$suffix,
+            'status' => 1,
+            'default_discount_rate' => 85.0,
+        ]);
+        $user = User::query()->create([
+            'email' => "renew-cost-{$suffix}@example.test",
+            'password' => 'Temp@123456',
+            'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+            'status' => 1,
+            'agent_group_id' => (int) $agentGroup->id,
+        ]);
+        $product = Product::query()->create([
+            'name' => 'Renew Cost Product '.$suffix,
+            'product_type' => 'server',
+            'product_discount_group_id' => (int) $discountGroup->id,
+            'pricing' => ['monthly' => '100.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+        $service = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'name' => 'Renew Cost Service '.$suffix,
+            'domain' => $suffix.'.example.test',
+            'billing_cycle' => 'monthly',
+            'amount' => '100.00',
+            'status' => ServiceStatus::ACTIVE,
+            'locked_pricing' => [],
+            'provision_data' => [],
+            'expires_at' => now()->addMonth(),
+            'auto_renew' => 0,
+        ]);
+        $coupon = Coupon::query()->create([
+            'name' => 'Renew Floor Coupon '.$suffix,
+            'code' => 'RFC'.strtoupper($suffix),
+            'status' => CouponStatus::ACTIVE,
+            'distribution_type' => 'public',
+            'discount_scope' => 'renew',
+            'discount_type' => 'fixed',
+            'discount_value' => '20.00',
+            'min_amount' => '0.00',
+            'starts_at' => now()->subHour(),
+            'expires_at' => now()->addDay(),
+        ]);
+        $userCoupon = UserCoupon::query()->create([
+            'coupon_id' => (int) $coupon->id,
+            'user_id' => (int) $user->id,
+            'receive_type' => 'claim',
+            'status' => UserCouponStatus::OWNED,
+            'claimed_at' => now(),
+        ]);
+
+        // 原价 100，85 折后 85，成本 70；叠加 20 元固额券后 65 < 70 必须全部拦截
+        $renewService = app(ServiceRenewService::class);
+        $preview = $renewService->previewForUser($user, (int) $service->id, 'monthly', (int) $userCoupon->id);
+        $previewCycle = collect($preview['cycles'])->firstWhere('billing_cycle', 'monthly');
+        $this->assertNull($preview['selected_coupon']);
+        $this->assertSame([], $preview['available_coupons']);
+        $this->assertSame('85.00', (string) $previewCycle['amount']);
+        $this->assertSame('0.00', (string) $previewCycle['discount_amount']);
+
+        foreach ([
+            fn () => $renewService->createRenewInvoiceForUser($user, (int) $service->id, 'monthly', (int) $userCoupon->id, ['trace_id' => 'cost-inv-'.$suffix]),
+            fn () => $renewService->createRenewOrderForUser($user, (int) $service->id, 'monthly', (int) $userCoupon->id, ['trace_id' => 'cost-ord-'.$suffix]),
+        ] as $operation) {
+            try {
+                $operation();
+                $this->fail('跌破成本底线的续费优惠叠加应被拦截');
+            } catch (BusinessException $exception) {
+                $this->assertSame('当前优惠无法与此商品价格叠加', $exception->getMessage());
+            }
+        }
+
+        $this->assertSame(UserCouponStatus::OWNED, (int) $userCoupon->fresh()->status);
+        $this->assertSame(0, Invoice::query()->where('user_id', (int) $user->id)->count());
+        $this->assertSame(0, Order::query()->where('user_id', (int) $user->id)->count());
     }
 
     /**

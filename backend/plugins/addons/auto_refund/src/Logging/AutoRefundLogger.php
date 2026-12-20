@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Addons\AutoRefund\Logging;
 
+use App\Support\SecretLogData;
 use Throwable;
 
 /**
@@ -33,9 +34,14 @@ final class AutoRefundLogger
      */
     public function redactRequest(array $payload): array
     {
+        $sanitized = SecretLogData::sanitize($payload);
+        if (! is_array($sanitized)) {
+            return [];
+        }
+
         $redacted = [];
 
-        foreach ($payload as $key => $value) {
+        foreach ($sanitized as $key => $value) {
             $normalizedKey = strtolower((string) $key);
 
             if ($this->isSecretKey($normalizedKey)) {
@@ -44,9 +50,13 @@ final class AutoRefundLogger
                 continue;
             }
 
-            $redacted[$key] = is_scalar($value) || $value === null
-                ? $value
-                : $this->truncate((string) json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            if (is_string($value)) {
+                $redacted[$key] = $this->truncate($value);
+            } elseif (is_scalar($value) || $value === null) {
+                $redacted[$key] = $value;
+            } else {
+                $redacted[$key] = $this->truncate((string) json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            }
         }
 
         return $redacted;
@@ -62,8 +72,8 @@ final class AutoRefundLogger
     {
         $summary = [
             'code' => $decoded['code'] ?? null,
-            'msg' => $this->truncate((string) ($decoded['msg'] ?? $decoded['message'] ?? '')),
-            'trace_id' => isset($decoded['trace_id']) ? (string) $decoded['trace_id'] : null,
+            'msg' => $this->truncate(SecretLogData::text((string) ($decoded['msg'] ?? $decoded['message'] ?? ''))),
+            'trace_id' => isset($decoded['trace_id']) ? SecretLogData::text((string) $decoded['trace_id']) : null,
         ];
 
         // data 只统计规模：上游主机列表可能很长，也可能带客户侧字段，不整段落盘。
@@ -118,19 +128,24 @@ final class AutoRefundLogger
      */
     private function withoutSecrets(array $context): array
     {
-        foreach ($context as $key => $value) {
+        $sanitized = SecretLogData::sanitize($context);
+        if (! is_array($sanitized)) {
+            return [];
+        }
+
+        foreach ($sanitized as $key => $value) {
             if ($this->isSecretKey(strtolower((string) $key))) {
-                $context[$key] = '***';
+                $sanitized[$key] = '***';
 
                 continue;
             }
 
             if (is_array($value)) {
-                $context[$key] = $this->withoutSecrets($value);
+                $sanitized[$key] = $this->withoutSecrets($value);
             }
         }
 
-        return $context;
+        return $sanitized;
     }
 
     private function isSecretKey(string $key): bool

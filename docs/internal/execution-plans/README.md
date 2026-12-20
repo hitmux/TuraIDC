@@ -28,7 +28,6 @@
 | [代理折扣实施计划](active/2026-08-20-agent-discount.md)                                                                | active | 代理折扣体系落地：AgentDiscountService 与三张配置表、新购续费计价与三端展示。                      |
 | [管理端与用户端体验整改](active/admin-console-and-user-experience-batch-2026-10-15.md)                                 | active | 补齐管理端可点击链接、登录验证码首屏、实例台预加载与遮罩、实例详情信息架构、上游跳转与语言自适应。 |
 | [管理端设置信息架构与字段排版整改](active/admin-settings-ux-audit-2026-10-26.md)                                       | active | 设置页分组重组、死 tab 清理、命名自解释、字段「标签/说明/控件」三行排版与保存位置统一。            |
-| [AI 助手与 AI 导购](active/ai-assistant-2026-10-26.md)                                                                 | active | 模型接入与工具调用、写操作确认协议、全局浮窗与控制台独立页。                                       |
 | [系统性能与重复实现治理](active/system-performance-and-reuse-2026-12-13.md)                                            | active | 多端与后端性能基线、重复实现调用链审计、按行为契约分批优化与复测。                                 |
 | [后端专家团审查修复计划](active/backend-expert-review-remediation-2026-08-13.md)                                       | active | 6 功能域 × 5 视角专家团审查结论的分批修复计划，P0 资金与账号安全优先。                             |
 | [绑定表写入放大治理](active/binding-table-write-amplification-2026-09-16.md)                                           | active | 绑定表与快照表的无变化重写治理：改为变更感知写入，收敛生产 binlog 写入放大。                       |
@@ -55,15 +54,22 @@
 | 计划                                                                                                   | 状态      | 简介                                                                                                         |
 | ------------------------------------------------------------------------------------------------------ | --------- | ------------------------------------------------------------------------------------------------------------ |
 | [三端质量深化批次](completed/frontend-quality-round2-2026-12-04.md)                                    | completed | admin/console 走查修复、无障碍两轮审计归零、字包按需与静态缓存优化、构建模块统一、备份可恢复演练与保留策略。 |
+| [管理端对照魔方财务的能力补齐](completed/admin-capability-gap-2026-12-09.md)                           | completed | 管理端 4 类高频运维能力对齐魔方财务并补齐入口。                                                              |
 | [管理员代登录可靠性修复](completed/admin-impersonation-reliability-fix-2026-08-01.md)                  | completed | 管理端代登录弹窗可靠性、消息交接与 E2E 契约修复。                                                            |
+| [自助退款原路退款与上游状态同步](completed/auto-refund-original-and-upstream-sync-2026-12-11.md)       | completed | 自助退款原路退回流程与上游状态对齐。                                                                         |
 | [官网体验收口、术语统一与双许可落地](completed/brand-terms-skeleton-license-2026-10-20.md)             | completed | 同步信息 42200 解耦、商品/实例术语统一、官网骨架、侧栏动画、图标库收口、CLA 与双许可。                       |
+| [客户分组折扣](completed/customer-group-discount-2026-12-12.md)                                        | completed | 客户分组折扣配置与管理端页面对齐。                                                                           |
 | [文档路径英文化迁移](completed/documentation-path-migration-2026-08-20.md)                             | completed | 将 `docs/` 下中文目录和文件名迁移为英文路径，并同步 VitePress URL 与全仓引用。                               |
 | [易支付网关标识统一为 epay](completed/epay-gateway-identifier-rename-2026-09-13.md)                    | completed | 易支付插件包/命名空间/网关编码全量改名 epay，存量落库值迁移与回调别名兼容。                                  |
+| [财务支付通道对账与退款回执](completed/finance-channel-reconciliation-2026-12-11.md)                   | completed | 财务支付渠道对账单与退款回执口径收口。                                                                       |
 | [财务账务一致性与回归修复](completed/financial-ledger-consistency-regression-fix-2026-08-04.md)        | completed | 账务金额、收入统计、单据投影与管理端财务回归修复。                                                           |
 | [本地 IDC 异构数据映射迁移](completed/local-idc-heterogeneous-data-migration-20260722.md)              | completed | 异构数据中转恢复、受控 DML 导入与结构与数据验收。                                                            |
+| [商品目录定价与批量对接](completed/product-catalog-pricing-and-batch-connect-2026-12-12.md)            | completed | 商品目录多周期定价与批量上游对接收口。                                                                       |
 | [商品分类结构修复](completed/product-category-structure-fix-2026-08-01.md)                             | completed | 恢复三层商品分类实体表、重建外键并修复异常商品归属。                                                         |
 | [生产备份本地恢复修复](completed/production-backup-local-restore-20260726.md)                          | completed | 生产备份已映射并完整恢复到本地 `idc`。                                                                       |
 | [官网 SEO 可抓取性修复](completed/seo-crawlability-fix-2026-10-22.md)                                  | completed | 官网 SEO 链路修复：nginx 补齐 SEO 转发、源码部署前端壳走 file://、商品详情页纳入 sitemap。                   |
+| [SEO 正文快照治理](completed/seo-content-snapshot-2026-12-11.md)                                       | completed | 官网公开页 SEO 正文快照与动态组装规则收敛。                                                                  |
+| [服务列表多 IP 展示与复制](completed/service-list-multi-ip-2026-12-12.md)                              | completed | 服务列表与详情支持多 IP 展示与一键复制。                                                                     |
 | [TuraIDC 开放接口上游驱动插件](completed/tura-open-api-driver-2026-09-12.md)                           | completed | tura_open_api 插件打通纯自有协议无限级转售链：目录/开通/续费/状态同步/余额。                                 |
 | [上游绑定切换提速与状态同步降级](completed/upstream-binding-switch-and-sync-degradation-2026-10-21.md) | completed | 切换上游绑定改为本地写立即返回、回源提速、电源状态失败降级为仅同步实例详情。                                 |
 | [上游开通去重与管理端一键开通](completed/upstream-provision-dedup-2026-10-27.md)                       | completed | 上游开通失败不再自动重试、按主机名回查复用，管理端一键开通取代手填上游实例 ID。                              |
@@ -77,6 +83,12 @@
 | -------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------ |
 | [日志归档系统可靠性重构方案](tech-debt/log-archive-reliability-refactor-2026-08-01.md) | tech-debt | 日志真源收敛、两阶段归档、冷热检索与上线验收；不在当前迭代排期，保留决策依据。 |
 | [上游目录库存字段不可信](tech-debt/upstream-catalog-stock-unreliable-2026-08-26.md)    | tech-debt | 上游目录接口库存字段不可信的实测记录；属开源初始提交遗留，只记录未修复。       |
+
+## 已归档（archived/）
+
+| 计划                                                     | 状态     | 简介                                                   |
+| -------------------------------------------------------- | -------- | ------------------------------------------------------ |
+| [AI 助手与 AI 导购](archived/ai-assistant-2026-10-26.md) | archived | 功能已下线移除，保留早期模型接入与确认协议决策供追溯。 |
 
 ## 模板
 

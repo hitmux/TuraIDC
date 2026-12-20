@@ -2,7 +2,7 @@
 
 TuraIDC 实现了魔方财务的上游服务商协议：魔方财务在「上游」里把 TuraIDC 配置为 API 类型上游，其客户购买/续费/控制 TuraIDC 侧产品时由本协议承载。路由定义见 `backend/routes/v2-zjmf-upstream.php`，实现位于 `backend/app/Http/Controllers/ZjmfUpstream/` 与 `backend/app/Services/ZjmfUpstream/`。
 
-启用或升级 Bridge 附加插件时，在部署维护窗口执行该插件的受控迁移：`php artisan migrate --force --path=plugins/addons/zjmf_bridge/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php`。插件不自行注册系统迁移，生产需显式执行；未升级时凭据生成拒绝服务，不回退明文。迁移会把旧 Bridge 明文 key 转为密文和 verifier 并清空明文字段；按行加锁，缺少 APP_KEY 时中断，恢复正确密钥后可重跑，不自动批准旧授权。维护前备份数据库与对应 APP_KEY；迁移完成并盘点旧授权后，再开放管理员审批。核心用户审批字段与工单回执由普通 `php artisan migrate --force` 升级。
+启用或升级 Bridge 附加插件前，需先执行标准核心迁移（`php artisan migrate --force`，其中 `2026_11_17_000001_protect_agent_api_credentials` 已归入核心迁移）；未升级时凭据生成拒绝服务，不回退明文。迁移会把旧 Bridge 明文 key 转为密文和 verifier 并清空明文字段；按行加锁，缺少 APP_KEY 时中断，恢复正确密钥后可重跑，不自动批准旧授权。维护前备份数据库与对应 APP_KEY；迁移完成并盘点旧授权后，再开放管理员审批。核心用户审批字段与工单回执同样由 `php artisan migrate --force` 升级。
 
 ## 下游侧配置（魔方财务管理端）
 

@@ -3,7 +3,7 @@ status: current
 updated: 2026-10-16
 owner: ops
 source: guide/maintain/backup.md
-sourceHash: 886beec7ca200c2b2f0d9816d79c9c9e6942c1a222e9f9e071ad8b276173df79
+sourceHash: 1d27a0580bfd0c0ab74495b4f610d771ac820a2e4713989b2b6c73110869b644
 translatedAt: 2026-10-26
 ---
 
@@ -34,7 +34,7 @@ cd /www/wwwroot/你的项目/backend
 bash scripts/backup_mysql.sh
 ```
 
-Behavior of `backend/scripts/backup_mysql.sh` (the source is authoritative): it enables `umask 077` throughout execution (`700` for the backup directory, `600` for backup files); it reads `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` from `backend/.env` using standard dotenv parsing (preferring Laravel's installed `vlucas/phpdotenv`), preserving single/double quotes and special characters in passwords; it passes credentials through a `600`-permission temporary `defaults-extra-file` (so the password never appears in the process list) and deletes it immediately after execution; it streams `mysqldump --single-transaction --routines --triggers` (adding `--set-gtid-purged=OFF` when supported by the client) through `gzip` into a same-directory temporary file, verifies that the file is non-empty and passes `gzip -t`, and atomically renames it to the final `.sql.gz` (on failure, `trap` deletes the temporary file so no partial archive is left behind); finally it cleans up expired files and prints the path.
+`backend/scripts/backup_mysql.sh` reads connection settings from `backend/.env`. It uses the Unix socket when `DB_SOCKET` is set and otherwise uses `DB_HOST` and `DB_PORT`. For TCP, it verifies the server against `MYSQL_ATTR_SSL_CA` when configured; `MYSQL_SSL_VERIFY_SERVER_CERT` defaults to `true` and may only be set to `false` in isolated self-signed acceptance environments (emits a warning, keeps TLS transport encryption enabled, and cannot be combined with `MYSQL_ATTR_SSL_CA`). Credentials are passed through a temporary `defaults-file` with mode `600`, which is removed when the backup ends. The backup directory uses mode `700`, and archives use mode `600`. The script disables GTID statements and column statistics when supported. It writes to a temporary file in the backup directory, checks gzip integrity, atomically publishes the `.sql.gz` archive, and then removes expired backups.
 
 | Environment variable    | Default value                   | Description                                     |
 | ----------------------- | ------------------------------- | ----------------------------------------------- |

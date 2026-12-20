@@ -10,6 +10,8 @@ class FinanceLedgerEventType
 
     public const RECHARGE = 'recharge';
 
+    public const RECHARGE_REFUND = 'recharge_refund';
+
     public const MANUAL_RECHARGE = 'manual_recharge';
 
     public const MANUAL_DEDUCTION = 'manual_deduction';
@@ -61,6 +63,7 @@ class FinanceLedgerEventType
             self::INVOICE_PAYMENT => '账单支付',
             self::INVOICE_REFUND => '账单退款',
             self::RECHARGE => '充值到账',
+            self::RECHARGE_REFUND => '充值原路冲回',
             self::MANUAL_RECHARGE => '手动充值',
             self::MANUAL_DEDUCTION => '手动扣款',
             self::REFERRAL_CREDIT_CASH => '奖励转余额',
@@ -84,7 +87,7 @@ class FinanceLedgerEventType
     {
         return match (self::normalize($eventType)) {
             self::INVOICE_PAYMENT, self::INVOICE_REFUND => self::CATEGORY_INVOICE,
-            self::RECHARGE, self::MANUAL_RECHARGE, self::MANUAL_DEDUCTION, self::SYSTEM_ADJUSTMENT, self::VERIFICATION_FEE => self::CATEGORY_BALANCE,
+            self::RECHARGE, self::RECHARGE_REFUND, self::MANUAL_RECHARGE, self::MANUAL_DEDUCTION, self::SYSTEM_ADJUSTMENT, self::VERIFICATION_FEE => self::CATEGORY_BALANCE,
             self::REFERRAL_CREDIT_CASH => self::CATEGORY_REWARD,
             default => self::CATEGORY_ADJUSTMENT,
         };
@@ -96,6 +99,7 @@ class FinanceLedgerEventType
             self::INVOICE_PAYMENT,
             self::INVOICE_REFUND,
             self::RECHARGE,
+            self::RECHARGE_REFUND,
             self::MANUAL_RECHARGE,
             self::MANUAL_DEDUCTION,
             self::REFERRAL_CREDIT_CASH,

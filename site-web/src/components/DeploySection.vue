@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ArrowRightIcon } from "tdesign-icons-vue-next";
 
-import { DEPLOY_HREFS, DEPLOY_ICONS } from "../data/site";
+import { DEPLOY_ICONS, deployHrefs } from "../data/site";
 import { useSite } from "../i18n/context";
 import { ICONS } from "../icons";
 
-const { messages } = useSite();
+const { messages, locale } = useSite();
 const section = messages.deploy;
+const itemHrefs = deployHrefs(locale.code);
 </script>
 
 <template>
@@ -40,7 +41,7 @@ const section = messages.deploy;
           <p>{{ path.desc }}</p>
           <a
             class="path-link"
-            :href="DEPLOY_HREFS[index]"
+            :href="itemHrefs[index]"
             target="_blank"
             rel="noopener noreferrer"
           >

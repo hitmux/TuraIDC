@@ -1263,11 +1263,13 @@ trait HandlesAdminUserServices
             new BusinessException(sprintf('该服务已绑定上游实例 #%d，无需重复开通；如需同步状态请刷新实例状态', $boundHostId))
         );
 
+        $hasSubmitMarker = ! empty($currentProvisionData['upstream_provision_submit'])
+            || (int) ($currentProvisionData['upstream_invoice_id'] ?? 0) > 0;
         $uncertainAt = trim((string) ($currentProvisionData['upstream_provision_uncertain_at'] ?? ''));
         $force = filter_var($data['force'] ?? false, FILTER_VALIDATE_BOOL);
         $remark = TextSanitizer::clean((string) ($data['remark'] ?? ''), true);
 
-        // 上一轮结果未确认时，默认拦住；force=1 表示管理员已去上游核实过「没有生成订单」。
+        // 上一轮结果未确认时，默认拦住；force=1 表示管理员已去上游核实过「没有生成订单」（含 zjmf_finance_api 人工解锁路径）。
         throw_if(
             $uncertainAt !== '' && ! $force && ! $canReconcile,
             new BusinessException(sprintf(
@@ -1276,7 +1278,7 @@ trait HandlesAdminUserServices
             ))
         );
 
-        if ($uncertainAt !== '' && ! $canReconcile) {
+        if ($force && ($uncertainAt !== '' || $hasSubmitMarker)) {
             $service = $this->provisionService->clearUpstreamProvisionUncertainty(
                 $service,
                 $remark !== '' ? $remark : '管理员确认上游无对应订单'

@@ -547,7 +547,7 @@ const CHROME: Record<LocaleId, ChromeCopy> = {
     navHome: "Home",
     navGuide: "For operators",
     navDevelop: "For developers",
-    navApi: "API reference",
+    navApi: "API reference (Chinese)",
     siteTitle: "TuraIDC Docs",
     outlineLabel: "On this page",
     prev: "Previous",
@@ -566,7 +566,7 @@ const CHROME: Record<LocaleId, ChromeCopy> = {
     navHome: "文件首頁",
     navGuide: "我是使用者",
     navDevelop: "我是開發者",
-    navApi: "API 參考",
+    navApi: "API 參考（中文）",
     siteTitle: "TuraIDC文件中心",
     outlineLabel: "本頁內容",
     prev: "上一篇",
@@ -585,7 +585,7 @@ const CHROME: Record<LocaleId, ChromeCopy> = {
     navHome: "文件首頁",
     navGuide: "我是用戶",
     navDevelop: "我是開發者",
-    navApi: "API 參考",
+    navApi: "API 參考（中文）",
     siteTitle: "TuraIDC文件中心",
     outlineLabel: "本頁內容",
     prev: "上一篇",
@@ -615,7 +615,8 @@ function themeConfigFor(locale: LocaleId) {
       { text: chrome.navDevelop, link: `${prefix}/develop/` },
       {
         text: chrome.navApi,
-        link: `${prefix}/develop/api/backend-api-catalog`,
+        // 生成物仅提供中文页，非中文站直接跳中文原文避免 404
+        link: "/develop/api/backend-api-catalog",
       },
     ],
     sidebar: {
@@ -669,27 +670,33 @@ for (const locale of LOCALES) {
  */
 function alternateLinks(relativePath: string) {
   const withoutLocale = relativePath.replace(/^(?:en|zh-tw|zh-hk)\//, "");
+  const isChineseOnly = Object.hasOwn(GENERATED_PAGES, withoutLocale);
   const canonical = withoutLocale
-    .replace(/(^|\/)index\.md$/, "$1")
+    .replace(/(^|\/)(?:README|index)\.md$/, "$1")
     .replace(/\.md$/, "");
+  const origin = "https://docs.turaidc.com";
+  const locales = isChineseOnly ? [LOCALES[0]] : LOCALES;
 
-  return LOCALES.flatMap((locale) => {
-    const base = locale.dir ? `/${locale.dir}` : "";
-    const href = canonical ? `${base}/${canonical}` : `${base || ""}/`;
+  return locales
+    .flatMap((locale) => {
+      const base = locale.dir ? `/${locale.dir}` : "";
+      const pathPart = canonical ? `${base}/${canonical}` : `${base || ""}/`;
+      const href = `${origin}${pathPart}`;
 
-    return [
-      ["link", { rel: "alternate", hreflang: locale.htmlLang, href }],
-    ] as const;
-  }).concat([
-    [
-      "link",
-      {
-        rel: "alternate",
-        hreflang: "x-default",
-        href: canonical ? `/${canonical}` : "/",
-      },
-    ],
-  ]);
+      return [
+        ["link", { rel: "alternate", hreflang: locale.htmlLang, href }],
+      ] as const;
+    })
+    .concat([
+      [
+        "link",
+        {
+          rel: "alternate",
+          hreflang: "x-default",
+          href: `${origin}${canonical ? `/${canonical}` : "/"}`,
+        },
+      ],
+    ]);
 }
 
 export default defineConfig({
@@ -726,7 +733,6 @@ export default defineConfig({
   },
   cleanUrls: true,
   lastUpdated: true,
-  ignoreDeadLinks: true,
   // 本地搜索索引由 VitePress 在构建期读**顶层** themeConfig.search 决定是否生成；
   // 各语言的搜索按钮文案在 locales[*].themeConfig.search 里覆盖。把 search 只写在
   // 语言级配置里，索引会静默不生成（构建成功但站内搜不到东西）。

@@ -98,6 +98,38 @@ class FinanceLedgerControllerTest extends TestCase
             ->assertJsonPath('data.manual_adjust_out', '8.00');
     }
 
+    public function test_balance_ledger_includes_verification_and_summarizes_signed_adjustments(): void
+    {
+        $user = $this->createClientUser('ledger-direction-'.bin2hex(random_bytes(4)), ['balance' => '24.00']);
+
+        foreach ([
+            ['recharge', '20.00'],
+            ['manual_recharge', '10.00'],
+            ['system_adjustment', '3.00'],
+            ['system_adjustment', '-2.00'],
+            ['verification_fee', '-7.00'],
+        ] as [$eventType, $amount]) {
+            AccountTransaction::query()->create([
+                'user_id' => $user->id,
+                'account_type' => 'cash',
+                'event_type' => $eventType,
+                'change_amount' => $amount,
+                'balance_after' => '24.00',
+            ]);
+        }
+
+        Sanctum::actingAs($user);
+        $this->getJson('/api/v2/client/finance/ledger?tab=balance&event_type=verification_fee')
+            ->assertOk()
+            ->assertJsonPath('data.total', 1)
+            ->assertJsonPath('data.list.0.event_type', 'verification_fee');
+        $this->getJson('/api/v2/client/finance/ledger/summary')
+            ->assertOk()
+            ->assertJsonPath('data.recharge_in', '30.00')
+            ->assertJsonPath('data.manual_adjust_out', '2.00')
+            ->assertJsonPath('data.total_out', '9.00');
+    }
+
     public function test_client_finance_ledger_batches_payment_invoice_context_queries(): void
     {
         $suffix = strtoupper(bin2hex(random_bytes(4)));

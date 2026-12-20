@@ -45,6 +45,17 @@ class AdminUserLoginAsPermissionTest extends TestCase
         }
     }
 
+    public function test_impersonation_can_read_and_logout_but_cannot_write_or_issue_tickets(): void
+    {
+        $user = User::factory()->create(['status' => 1]);
+        $token = $user->createToken('admin-login-as', ['client:impersonated'])->plainTextToken;
+        $this->withToken($token)->getJson('/api/v2/client/auth/info')->assertOk();
+        $this->withToken($token)->postJson('/api/v2/client/api-keys', [])->assertForbidden();
+        $this->withToken($token)->postJson('/api/v2/client/services/1/console/tickets', [])->assertForbidden();
+        $this->withToken($token)->getJson('/api/v2/client/services/1/vnc')->assertForbidden();
+        $this->withToken($token)->postJson('/api/v2/client/auth/logout')->assertOk();
+    }
+
     public function test_user_manage_permission_is_not_enough_for_login_as(): void
     {
         $suffix = bin2hex(random_bytes(4));

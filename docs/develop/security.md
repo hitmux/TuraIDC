@@ -12,14 +12,14 @@
 
 安全不是某一层的属性，而是若干**职责不可互相替代**的层叠加的结果。任何“某层已经防了，这层可以松一点”的推理都是错的。
 
-| 层 | 负责 | 实现位置 | 不能替代的 |
-| --- | --- | --- | --- |
-| 入站 WAF | 拦明显攻击载荷、自动化扫描 | `backend/config/waf.php`、`App\Support\Waf\PayloadScanner`、`WebApplicationFirewall` 中间件 | 身份、权限、凭据真伪 |
-| 认证 | 你是谁 | `auth:sanctum`、各协议的令牌/签名服务 | 你能做什么 |
-| 授权 | 你能做什么 | RBAC、scope 校验、Policy | 输入是否合法 |
-| 输入校验 | 参数结构与业务合法性 | `FormRequest` | 输出是否安全 |
-| 输出净化 / 编码 | 渲染时不产生可执行内容 | `RichHtmlSanitizer`、`TextSanitizer`、`htmlspecialchars` | 数据层是否被注入 |
-| 数据访问 | SQL 不被拼接 | Eloquent / 查询构造器参数绑定 | 以上任何一层 |
+| 层              | 负责                       | 实现位置                                                                                    | 不能替代的           |
+| --------------- | -------------------------- | ------------------------------------------------------------------------------------------- | -------------------- |
+| 入站 WAF        | 拦明显攻击载荷、自动化扫描 | `backend/config/waf.php`、`App\Support\Waf\PayloadScanner`、`WebApplicationFirewall` 中间件 | 身份、权限、凭据真伪 |
+| 认证            | 你是谁                     | `auth:sanctum`、各协议的令牌/签名服务                                                       | 你能做什么           |
+| 授权            | 你能做什么                 | RBAC、scope 校验、Policy                                                                    | 输入是否合法         |
+| 输入校验        | 参数结构与业务合法性       | `FormRequest`                                                                               | 输出是否安全         |
+| 输出净化 / 编码 | 渲染时不产生可执行内容     | `RichHtmlSanitizer`、`TextSanitizer`、`htmlspecialchars`                                    | 数据层是否被注入     |
+| 数据访问        | SQL 不被拼接               | Eloquent / 查询构造器参数绑定                                                               | 以上任何一层         |
 
 ---
 
@@ -102,17 +102,20 @@ return preg_replace('/<\/?script\b[^>]*>/iu', '', $value);
 
 ### 三个工具的分工
 
-| 场景 | 用 | 说明 |
-| --- | --- | --- |
-| 需要保留富文本（文章正文等） | `RichHtmlSanitizer::sanitize()` | DOM 白名单三层：标签、属性、URL 协议；`iframe/object/embed/script/svg/style/form/base/link/meta` 连内容一起删；解析失败整段转义而非回退原文 |
-| 只要纯文本（昵称、备注、摘要） | `TextSanitizer::clean()` / `nullable()` | 剥掉全部标签 |
-| 服务端拼 HTML 时插入变量 | `htmlspecialchars($v, ENT_QUOTES, 'UTF-8')` | 输出编码，非净化 |
+| 场景                           | 用                                          | 说明                                                                                                                                        |
+| ------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 需要保留富文本（文章正文等）   | `RichHtmlSanitizer::sanitize()`             | DOM 白名单三层：标签、属性、URL 协议；`iframe/object/embed/script/svg/style/form/base/link/meta` 连内容一起删；解析失败整段转义而非回退原文 |
+| 只要纯文本（昵称、备注、摘要） | `TextSanitizer::clean()` / `nullable()`     | 剥掉全部标签                                                                                                                                |
+| 服务端拼 HTML 时插入变量       | `htmlspecialchars($v, ENT_QUOTES, 'UTF-8')` | 输出编码，非净化                                                                                                                            |
 
 `strip_tags(Str::markdown($content))` 用于**生成纯文本摘要**是正当的内容转换，不属于本节约束范围——但它的产物不得再当作“已净化的 HTML”使用。
 
 ### 模板类字段的特殊注意
 
-若某处会把管理员撰写的内容**作为 HTML 原样输出**（例如通知模板正文），仅对替换进去的参数值做 `htmlspecialchars` 是不够的——模板本体同样是不可信输入，必须过 `RichHtmlSanitizer`。
+当前后端通过 `App\Support\NotificationTemplateContent::sanitizeForStorage()` 对通知模板入库内容执行分层治理：**仅将 `subject` 降为纯文本，正文 HTML 原样入库**：
+
+- **`subject`（邮件主题）**：最终进入邮件头，没有任何合法 HTML 用途，因此使用 `TextSanitizer::clean()` 剥离标签并折叠空白换行；渲染侧 `NotificationService` 也会额外剥离 CRLF 换行注入。
+- **正文（邮件模板 HTML）**：完整邮件模板依赖 `<!doctype>`、`<style>` 及表格排版属性（`cellpadding`/`cellspacing`/`align`），误用面向文章正文的 `RichHtmlSanitizer` 会破坏整套邮件排版；同时邮件模板只发送给邮件客户端（无站内信渠道、管理端无 `v-html` 预览面），不会在同源浏览器执行脚本，因此保留原样入库，严禁改回会重组 XSS 载荷的单遍黑名单正则剥离。若未来新增浏览器预览或站内信场景，必须引入保留邮件布局且净化 CSS 的邮件专用净化器。
 
 ---
 
@@ -141,8 +144,8 @@ return preg_replace('/<\/?script\b[^>]*>/iu', '', $value);
 - 全部特有逻辑收敛到 `backend/plugins/{domain}/{slug}/`；
 - **不得注册系统级路由、调度或全局中间件**；
 - **不得自建鉴权中间件绕过统一认证入口**。插件确需自有协议鉴权时，必须复用平台的密钥纪律与比对工具，且不得让同一凭据在插件内出现两套判断口径；
-- 所有回调入口必须验签（三个支付网关均已实现）；
-- 插件不需要 SSL 与 CA。这是既定取舍而非疏漏：上游服务商可能只提供纯 HTTP 接口，或证书链不完整，强制校验会直接打断对接。代价是传输层可能被中间人窥视或篡改，因此**补偿手段必须到位**——请求与回调两侧都要有 HMAC 签名（密钥纪律见第 3 节）、回调要有时间戳与 nonce 防重放、金额等关键字段以本地记录为准而不是无条件信任上游报文。**不得**反过来以“反正没有 TLS”为由放松这些校验。
+- 所有回调入口必须验签（4 个内置支付网关 `ali_pay` / `demo_pay` / `epay` / `gorixpay` 均已实现）；
+- 出站请求强制遵守 HTTPS 与 SSRF 边界：服务端与插件发起的外部 HTTP 调用统一通过 `App\Support\OutboundEndpointPolicy` 校验（默认要求 `https://`，拒绝内网/回环/保留网段 IP，通过 `CURLOPT_RESOLVE` 固定解析地址防 DNS rebinding，并禁用自动重定向与环境代理）。支付网关（含 `epay`）外部接口与回调地址强制要求 HTTPS；同时**仍必须保留应用层补偿校验**——请求与回调两侧的 HMAC/RSA 签名校验（密钥纪律见第 3 节）、时间戳与 nonce 防重放、以及金额等关键字段以本地记录为准，不得因启用 TLS 就放松这些校验。
 
 ---
 
@@ -194,10 +197,9 @@ done
 
 ## 9. 本规范的实证依据
 
-上述结论来自 2026-08-28 对 `backend/app` 与 `backend/plugins`（7 个插件域）的一次全量核对，方法为：签名点逐个追溯密钥来源与守卫位置、比对方式全量枚举、原始 SQL 与危险函数全仓 grep、XSS 净化点逐个判断用途，其中黑名单过滤器的绕过以本地 PHP 实际执行 9 个载荷确认。
+上述结论最早出自 2026-08-28 对 `backend/app` 与 `backend/plugins` 的全量审计，并随当前 8 个插件域（含 `social` 域）、`OutboundEndpointPolicy` 出站 SSRF/HTTPS 强校验、`PluginMarketService` 的 `SLH-DSA-SHA2-128f`（NIST FIPS 205）插件索引签名校验，以及 `NotificationTemplateContent::sanitizeForStorage()` 落地现状持续同步：
 
-发现并已修复：`zjmf_bridge` 令牌伪造。
-发现待修复：通知模板字段的黑名单式净化（第 4 节的反例即取自该处）。
+- 已修复与落地：`zjmf_bridge` 令牌伪造、通知模板从单遍黑名单剥离迁移至 `NotificationTemplateContent::sanitizeForStorage()`（`subject` 纯文本净化 + 邮件 HTML 正文安全保留边界）、出站端 HTTPS/SSRF 统一收敛、插件市场索引后量子验签（fail-closed）。
 
 ## 关联文档
 
@@ -205,4 +207,4 @@ done
 - [插件开发](plugins/index.md)：插件目录、扩展点与第 7 节约束的落地位置。
 - [API 格式规范](api/format.md)：响应、鉴权与校验的统一口径。
 - [测试指南](testing.md)：第 8 节反向验证所依赖的测试环境与命令。
-- [工作规则](../internal/governance/WORKING_RULES.md)：跨领域的强制规则与验证提交要求。
+- [工作规则](https://github.com/25Cloud/TuraIDC/blob/main/docs/internal/governance/WORKING_RULES.md)：跨领域的强制规则与验证提交要求。

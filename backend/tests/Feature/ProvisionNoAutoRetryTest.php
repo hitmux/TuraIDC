@@ -84,7 +84,22 @@ class ProvisionNoAutoRetryTest extends TestCase
             'upstream_provision_uncertain_reason' => '结算成功但未返回账单号',
         ]);
 
-        $cleared = app(ProvisionService::class)->clearUpstreamProvisionUncertainty($service, '管理员确认上游无订单');
+        $provision = app(ProvisionService::class);
+        $lock = ProvisionService::orderProvisionLock((int) $order->id);
+        $this->assertTrue($lock->get());
+        try {
+            try {
+                $provision->clearUpstreamProvisionUncertainty($service, '管理员确认上游无订单');
+                $this->fail('开通正在处理时不能清除检查点');
+            } catch (ProvisionRetryNotAllowedException $exception) {
+                $this->assertStringContainsString('开通正在处理', $exception->getMessage());
+            }
+            $this->assertSame(778899, data_get($service->fresh()->provision_data, 'upstream_invoice_id'));
+        } finally {
+            $lock->release();
+        }
+
+        $cleared = $provision->clearUpstreamProvisionUncertainty($service, '管理员确认上游无订单');
         $provisionData = (array) ($cleared->fresh()?->provision_data ?? []);
 
         $this->assertArrayNotHasKey('upstream_provision_uncertain_at', $provisionData);

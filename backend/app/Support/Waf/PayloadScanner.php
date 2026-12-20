@@ -40,6 +40,8 @@ class PayloadScanner
 
     private const DEFAULT_MAX_DEPTH = 12;
 
+    private const MAX_JSON_BYTES = 8 * 1024 * 1024;
+
     /**
      * 排除已单列（cookie/user-agent）及无注入面的常规标准浏览器请求头，
      * 保留 host、referer、origin、x-forwarded-for、authorization、content-type 及所有自定义头。
@@ -132,16 +134,23 @@ class PayloadScanner
     /** targets() 摊平过程中是否遇到超过深度上限的输入。 */
     private bool $depthExceeded = false;
 
+    private int $remainingKeys = KeySanitizer::MAX_INPUT_KEYS;
+
     /**
      * 检查请求，返回命中的规则；未命中返回 null。
      *
-     * @return array{group: string, name: string}|null
+     * @return array{group: string, name: string, id?: ?string, category?: ?string, severity?: ?string}|null
      */
     public function inspect(Request $request): ?array
     {
         $this->depthExceeded = false;
+        $this->remainingKeys = KeySanitizer::MAX_INPUT_KEYS;
 
         $targets = $this->targets($request);
+
+        if ($targets === null) {
+            return ['group' => 'limit', 'name' => '请求数据超限'];
+        }
 
         // 深度超限发生在摊平时，与具体部位无关，统一在扫描前拦截。
         if ($this->depthExceeded) {
@@ -181,18 +190,25 @@ class PayloadScanner
      * header 是独立检测维度：攻击载荷可藏在 X-Forwarded-For、Referer 或任意
      * 自定义头里进入日志与下游解析；cookie 与 UA 单列，不重复进 header。
      *
-     * @return array<string, string>
+     * @return array<string, string>|null
      */
-    private function targets(Request $request): array
+    private function targets(Request $request): ?array
     {
-        return [
+        $body = $this->bodyInputForScan($request, $overLimit);
+        if ($overLimit) {
+            return null;
+        }
+
+        $targets = [
             'path' => rawurldecode($request->getPathInfo()),
             'query' => $this->flatten($request->query()),
-            'body' => $this->flatten($this->bodyInput($request)),
+            'body' => $this->flatten($body),
             'cookie' => $this->flatten($request->cookies->all()),
             'header' => $this->flatten($this->headerInput($request)),
             'ua' => (string) $request->userAgent(),
         ];
+
+        return $this->remainingKeys < 0 ? null : $targets;
     }
 
     /**
@@ -212,15 +228,28 @@ class PayloadScanner
      *
      * @return array<array-key, mixed>
      */
-    private function bodyInput(Request $request): array
+    public function bodyInputForScan(Request $request, ?bool &$overLimit = null): array
     {
-        // JSON 请求体也要检测：现代前端大多以 application/json 提交。
-        // json()->all() 在报文非法时返回空数组，无需再做类型判断。
-        if ($request->isJson()) {
-            return $request->json()->all();
+        $overLimit = false;
+        $post = $request->request->all();
+        $type = strtolower((string) $request->header('Content-Type', ''));
+        if (! $request->isJson() && ($post !== [] || str_starts_with($type, 'multipart/'))) {
+            return $post;
         }
 
-        return $request->post();
+        $content = $request->getContent();
+        $leading = substr(ltrim($content), 0, 1);
+        if (! $request->isJson() && ! in_array($leading, ['{', '['], true)) {
+            return $post;
+        }
+
+        if (strlen($content) > self::MAX_JSON_BYTES) {
+            $overLimit = true;
+
+            return [];
+        }
+
+        return $request->json()->all();
     }
 
     /**
@@ -254,6 +283,10 @@ class PayloadScanner
      */
     private function walk(array $input, array &$parts, string $prefix = '', int $depth = 0): void
     {
+        $this->remainingKeys -= count($input);
+        if ($this->remainingKeys < 0) {
+            return;
+        }
         if ($depth > $this->maxDepth) {
             $this->depthExceeded = true;
 
@@ -265,6 +298,9 @@ class PayloadScanner
 
             if (is_array($value)) {
                 $this->walk($value, $parts, $name, $depth + 1);
+                if ($this->remainingKeys < 0 || $this->depthExceeded) {
+                    return;
+                }
 
                 continue;
             }

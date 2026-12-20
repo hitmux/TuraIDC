@@ -15,6 +15,7 @@ use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\Automation\ServiceLifecycleAutomationService;
 use App\Services\ClientServiceConsole\ServiceSuspensionService;
 use App\Services\Finance\AgentDiscountService;
 use App\Services\Finance\CheckoutService;
@@ -109,14 +110,31 @@ class ServiceRenewService
             $selectedCycleConfig = collect($renewConfig['cycles'])->firstWhere('billing_cycle', $resolvedBillingCycle);
         }
         $selectedAmount = round((float) ($selectedCycleConfig['amount'] ?? $previewAmount), 2);
+        // 本服务已有未付/逾期续费账单时，预览阶段排除该账单自身占用，避免重开续费弹窗看不到已绑定的限次/预留券。
+        $openRenewInvoices = Invoice::query()
+            ->select(['id', 'billing_cycle', 'user_coupon_id'])
+            ->where('user_id', (int) $user->id)
+            ->where('service_id', (int) $service->id)
+            ->where('type', OrderType::RENEW)
+            ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
+            ->orderByDesc('id')
+            ->get();
+        /** @var Invoice|null $reusableOpenInvoice */
+        $reusableOpenInvoice = $openRenewInvoices->first(
+            fn (Invoice $candidate): bool => (string) $candidate->billing_cycle === $resolvedBillingCycle
+        ) ?? $openRenewInvoices->first();
+        $reusableInvoiceId = $reusableOpenInvoice instanceof Invoice ? (int) $reusableOpenInvoice->id : null;
+
         $availableCoupons = $selectedCycleConfig !== null && $effectiveProduct instanceof Product
-            ? $this->couponService->availableCouponsForCheckout((int) $user->id, $effectiveProduct, $resolvedBillingCycle, $selectedAmount, 'renew')
+            ? $this->couponService->availableCouponsForCheckout((int) $user->id, $effectiveProduct, $resolvedBillingCycle, $selectedAmount, 'renew', $reusableInvoiceId)
             : [];
         $legacyFloor = $renewConfig['legacy_payment_floor'];
-        if ($legacyFloor) {
-            $availableCoupons = array_values(array_filter($availableCoupons,
-                fn (array $coupon): bool => Money::paysAtLeastHalf($selectedAmount, (float) $coupon['final_amount'])));
-        }
+        $selectedCostAmount = Money::round((float) ($selectedCycleConfig['cost_amount'] ?? 0));
+        $availableCoupons = array_values(array_filter(
+            $availableCoupons,
+            fn (array $coupon): bool => Money::round((float) ($coupon['final_amount'] ?? 0)) >= $selectedCostAmount
+                && (! $legacyFloor || Money::paysAtLeastHalf($selectedAmount, (float) $coupon['final_amount']))
+        ));
         $selectedCoupon = null;
         if ($selectedCycleConfig !== null && $effectiveProduct instanceof Product && $userCouponId > 0) {
             try {
@@ -126,10 +144,15 @@ class ServiceRenewService
                     $effectiveProduct,
                     $resolvedBillingCycle,
                     $selectedAmount,
-                    'renew'
+                    'renew',
+                    $reusableInvoiceId
                 );
-                if ($legacyFloor && is_array($selectedCoupon) && ! Money::paysAtLeastHalf($selectedAmount, (float) ($selectedCoupon['final_amount'] ?? 0))) {
-                    $selectedCoupon = null;
+                if (is_array($selectedCoupon)) {
+                    $couponFinalAmount = Money::round((float) ($selectedCoupon['final_amount'] ?? 0));
+                    if ($couponFinalAmount < $selectedCostAmount
+                        || ($legacyFloor && ! Money::paysAtLeastHalf($selectedAmount, $couponFinalAmount))) {
+                        $selectedCoupon = null;
+                    }
                 }
             } catch (\Throwable) {
                 $selectedCoupon = null;
@@ -137,8 +160,9 @@ class ServiceRenewService
         }
 
         $cycles = collect($renewConfig['cycles'])
-            ->map(function (array $cycle) use ($effectiveProduct, $user, $userCouponId, $legacyFloor) {
+            ->map(function (array $cycle) use ($effectiveProduct, $user, $userCouponId, $legacyFloor, $reusableInvoiceId) {
                 $amount = round((float) ($cycle['amount'] ?? 0), 2);
+                $cycleCostAmount = Money::round((float) ($cycle['cost_amount'] ?? 0));
                 $originalAmount = (string) ($cycle['original_amount'] ?? number_format($amount, 2, '.', ''));
                 $discountAmount = '0.00';
                 $finalAmount = number_format($amount, 2, '.', '');
@@ -151,12 +175,17 @@ class ServiceRenewService
                             $effectiveProduct,
                             (string) ($cycle['billing_cycle'] ?? ''),
                             $amount,
-                            'renew'
+                            'renew',
+                            $reusableInvoiceId
                         );
 
-                        if (is_array($couponPayload) && (! $legacyFloor || Money::paysAtLeastHalf($amount, (float) ($couponPayload['final_amount'] ?? 0)))) {
-                            $discountAmount = (string) ($couponPayload['discount_amount'] ?? '0.00');
-                            $finalAmount = (string) ($couponPayload['final_amount'] ?? $originalAmount);
+                        if (is_array($couponPayload)) {
+                            $couponFinalAmount = Money::round((float) ($couponPayload['final_amount'] ?? 0));
+                            if ($couponFinalAmount >= $cycleCostAmount
+                                && (! $legacyFloor || Money::paysAtLeastHalf($amount, $couponFinalAmount))) {
+                                $discountAmount = (string) ($couponPayload['discount_amount'] ?? '0.00');
+                                $finalAmount = (string) ($couponPayload['final_amount'] ?? $originalAmount);
+                            }
                         }
                     } catch (\Throwable) {
                         // 单个周期不满足优惠条件时保留原价展示
@@ -256,14 +285,19 @@ class ServiceRenewService
         // 同一续费窗口内已履约（含自动续费先扣款）时拦截再建单，避免同周期双扣。
         $this->assertNoFulfilledRenewForCycle($service, $cycle);
 
-        $existingInvoice = Invoice::query()
+        $openInvoices = Invoice::query()
             ->where('user_id', $user->id)
             ->where('service_id', $service->id)
             ->where('type', OrderType::RENEW)
-            ->where('billing_cycle', $cycle)
             ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
-            ->latest('id')
-            ->first();
+            ->orderByDesc('id')
+            ->get();
+
+        /** @var Invoice|null $existingInvoice */
+        $existingInvoice = $openInvoices->first(fn (Invoice $candidate): bool => (string) $candidate->billing_cycle === $cycle);
+
+        /** @var list<Invoice> $invoicesToCancel */
+        $invoicesToCancel = [];
 
         if ($existingInvoice instanceof Invoice) {
             $existingAmount = round((float) $existingInvoice->amount + (float) ($existingInvoice->discount ?? 0), 2);
@@ -274,14 +308,29 @@ class ServiceRenewService
                 $effectiveProduct,
                 $cycle,
                 $amount,
-                OrderType::RENEW
+                OrderType::RENEW,
+                (int) $existingInvoice->id
             );
             $expectedDiscount = round((float) ($expectedCouponPayload['discount_amount'] ?? 0), 2);
-            $this->assertLegacyPromoPayable($renewConfig, $amount, $amount - $expectedDiscount);
+            $expectedPayable = CheckoutService::payableAmount($amount, $expectedDiscount, (float) ($cycleOption['cost_amount'] ?? 0));
+            $this->assertLegacyPromoPayable($renewConfig, $amount, $expectedPayable);
 
             if ($existingAmount === $amount && $existingDiscount === $expectedDiscount
                 && (int) $existingInvoice->user_coupon_id === $userCouponId
                 && (int) $existingInvoice->product_id === (int) $effectiveProduct->id) {
+                $staleOtherInvoices = $openInvoices
+                    ->filter(fn (Invoice $candidate): bool => (int) $candidate->id !== (int) $existingInvoice->id)
+                    ->values()
+                    ->all();
+                foreach ($staleOtherInvoices as $staleInvoice) {
+                    $this->cancelReplacedInvoice($staleInvoice, array_merge($context, [
+                        'actor_type' => 'system',
+                        'actor_user_id' => (int) $user->id,
+                        'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
+                        'reason' => 'renew_invoice_replaced',
+                    ]));
+                }
+
                 $existingInvoice->loadMissing(['product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires', 'service']);
                 $this->operationLogService->writeServiceConsoleLog($service, 'service.console.renew.invoice.create', [
                     'category' => 'renew',
@@ -297,150 +346,208 @@ class ServiceRenewService
                 return $existingInvoice;
             }
 
-            // 参数不一致的未付账单：交给下方建单事务在服务行锁内统一取消再重建，
-            // 避免「事务外 cancel」与「建单」之间存在并发竞态窗口。
+            // 参数不一致的未付账单（含同实例其他周期的未付单）：必须在持服务行锁事务外取消，避免阻塞锁并释放预占优惠券。
+            $invoicesToCancel = $openInvoices->values()->all();
+        } elseif ($openInvoices->isNotEmpty()) {
+            // 跨周期切换：先取消旧周期未付续费账单，释放其预占优惠券并避免同实例并存多周期未付单。
+            $invoicesToCancel = $openInvoices->values()->all();
         }
 
         $sourceProvisionData = $this->serviceProvisionData($service);
+        $invoice = null;
 
-        $invoice = DB::transaction(function () use ($user, $service, $cycle, $amount, $renewConfig, $cycleOption, $effectiveProduct, $userCouponId, $context, $sourceProvisionData) {
-            // 锁服务行串行化并发续费建单：把「复用检查」与「建单」收敛到同一事务/锁内，
-            // 杜绝检查-新建窗口内的 TOCTOU 双账单（手动续费/支付回调/履约重试路径无缓存锁保护）。
-            Service::query()->lockForUpdate()->findOrFail($service->id);
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            if ($invoicesToCancel !== []) {
+                foreach ($invoicesToCancel as $candidateToCancel) {
+                    $this->cancelReplacedInvoice($candidateToCancel, array_merge($context, [
+                        'actor_type' => 'system',
+                        'actor_user_id' => (int) $user->id,
+                        'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
+                        'reason' => 'renew_invoice_replaced',
+                    ]));
+                }
+                $invoicesToCancel = [];
+            }
 
-            // 锁内重查可复用未付账单：并发请求在服务行锁释放后能看到前一请求已创建的账单并复用。
-            $concurrentInvoice = Invoice::query()
-                ->where('user_id', $user->id)
-                ->where('service_id', $service->id)
-                ->where('type', OrderType::RENEW)
-                ->where('billing_cycle', $cycle)
-                ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
-                ->latest('id')
-                ->first();
+            $txResult = DB::transaction(function () use ($user, $service, $cycle, $amount, $renewConfig, $cycleOption, $effectiveProduct, $userCouponId, $context, $sourceProvisionData): array {
+                // 锁服务行串行化并发续费建单：把「复用检查」与「建单」收敛到同一事务/锁内，
+                // 杜绝检查-新建窗口内的 TOCTOU 双账单（手动续费/支付回调/履约重试路径无缓存锁保护）。
+                $lockedService = Service::query()->lockForUpdate()->findOrFail($service->id);
+                $this->assertRenewStillAvailable($user, $lockedService, $cycle);
 
-            if ($concurrentInvoice instanceof Invoice) {
-                $existingAmount = round((float) $concurrentInvoice->amount + (float) ($concurrentInvoice->discount ?? 0), 2);
-                $existingDiscount = round((float) ($concurrentInvoice->discount ?? 0), 2);
-                $expectedDiscount = round((float) ($this->couponService->previewOwnedCoupon(
+                // 锁内重查可复用未付账单：并发请求在服务行锁释放后能看到前一请求已创建的账单并复用。
+                $concurrentOpenInvoices = Invoice::query()
+                    ->where('user_id', $user->id)
+                    ->where('service_id', $service->id)
+                    ->where('type', OrderType::RENEW)
+                    ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
+                    ->orderByDesc('id')
+                    ->get();
+
+                /** @var Invoice|null $concurrentInvoice */
+                $concurrentInvoice = $concurrentOpenInvoices->first(fn (Invoice $candidate): bool => (string) $candidate->billing_cycle === $cycle);
+
+                if ($concurrentInvoice instanceof Invoice) {
+                    $existingAmount = round((float) $concurrentInvoice->amount + (float) ($concurrentInvoice->discount ?? 0), 2);
+                    $existingDiscount = round((float) ($concurrentInvoice->discount ?? 0), 2);
+                    $expectedDiscount = round((float) ($this->couponService->previewOwnedCoupon(
+                        $userCouponId > 0 ? $userCouponId : null,
+                        (int) $user->id,
+                        $effectiveProduct,
+                        $cycle,
+                        $amount,
+                        OrderType::RENEW,
+                        (int) $concurrentInvoice->id
+                    )['discount_amount'] ?? 0), 2);
+                    $expectedPayable = CheckoutService::payableAmount($amount, $expectedDiscount, (float) ($cycleOption['cost_amount'] ?? 0));
+                    $this->assertLegacyPromoPayable($renewConfig, $amount, $expectedPayable);
+
+                    if ($existingAmount === $amount && $existingDiscount === $expectedDiscount
+                        && (int) $concurrentInvoice->user_coupon_id === $userCouponId
+                        && (int) $concurrentInvoice->product_id === (int) $effectiveProduct->id) {
+                        $extraInvoices = $concurrentOpenInvoices
+                            ->filter(fn (Invoice $candidate): bool => (int) $candidate->id !== (int) $concurrentInvoice->id)
+                            ->values()
+                            ->all();
+                        if ($extraInvoices !== []) {
+                            return [
+                                'invoice' => null,
+                                'cancel' => $extraInvoices,
+                            ];
+                        }
+
+                        return [
+                            'invoice' => $concurrentInvoice->load(['product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires', 'service']),
+                            'cancel' => [],
+                        ];
+                    }
+
+                    // 释放 Service 行锁后在事务外取消冲突未付账单，消除持行锁等待 Redis 锁及锁序反转隐患。
+                    return [
+                        'invoice' => null,
+                        'cancel' => $concurrentOpenInvoices->values()->all(),
+                    ];
+                }
+
+                if ($concurrentOpenInvoices->isNotEmpty()) {
+                    return [
+                        'invoice' => null,
+                        'cancel' => $concurrentOpenInvoices->values()->all(),
+                    ];
+                }
+
+                $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($effectiveProduct);
+                $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
+                $couponPayload = $this->couponService->reserveOwnedCouponForInvoice(
                     $userCouponId > 0 ? $userCouponId : null,
                     (int) $user->id,
                     $effectiveProduct,
                     $cycle,
                     $amount,
-                    OrderType::RENEW
-                )['discount_amount'] ?? 0), 2);
-                $this->assertLegacyPromoPayable($renewConfig, $amount, $amount - $expectedDiscount);
+                    'renew'
+                );
+                $discountAmount = round((float) ($couponPayload['discount_amount'] ?? 0), 2);
+                $payableAmount = CheckoutService::payableAmount($amount, $discountAmount, (float) ($cycleOption['cost_amount'] ?? 0));
+                $this->assertLegacyPromoPayable($renewConfig, $amount, $payableAmount);
 
-                if ($existingAmount === $amount && $existingDiscount === $expectedDiscount
-                    && (int) $concurrentInvoice->user_coupon_id === $userCouponId
-                    && (int) $concurrentInvoice->product_id === (int) $effectiveProduct->id) {
-                    return $concurrentInvoice->load(['product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires', 'service']);
-                }
+                $created = Invoice::create([
+                    'invoice_no' => Invoice::generateInvoiceNo(),
+                    'user_id' => $user->id,
+                    'product_id' => $effectiveProduct->id,
+                    'product_spec_snapshot' => $productSpecDisplay,
+                    'product_type_snapshot' => (string) $effectiveProduct->product_type,
+                    'service_id' => $service->id,
+                    'type' => OrderType::RENEW,
+                    'amount' => $payableAmount,
+                    'discount' => $discountAmount,
+                    'paid_amount' => 0,
+                    'coupon_id' => $couponPayload['coupon_id'] ?? null,
+                    'user_coupon_id' => $couponPayload['user_coupon_id'] ?? null,
+                    'coupon_code' => $couponPayload['code'] ?? null,
+                    'billing_cycle' => $cycle,
+                    'config_snapshot' => array_filter([
+                        'renew_service_id' => (int) $service->id,
+                        'renew_service_name' => (string) $service->name,
+                        'source_type' => (string) (($sourceProvisionData['source_type'] ?? '') ?: 'manual'),
+                        'created_by' => (string) ($context['source'] ?? $context['operator'] ?? ''),
+                        'auto_renew' => ! empty($context['auto_renew']) ? 1 : null,
+                        'auto_renew_trace_id' => ! empty($context['auto_renew']) ? (string) ($context['trace_id'] ?? '') : null,
+                        'upstream_host_id' => $renewConfig['host_id'],
+                        'supports_upstream' => $renewConfig['supports_upstream'],
+                        'local_renew_amount' => number_format($amount, 2, '.', ''),
+                        'legacy_renew_promo_base' => $renewConfig['legacy_payment_floor'] ? number_format($amount, 2, '.', '') : null,
+                        'original_renew_amount' => (string) ($cycleOption['original_amount'] ?? number_format($amount, 2, '.', '')),
+                        'agent_group_id' => $cycleOption['agent_group_id'] ?? null,
+                        'agent_group_name' => $cycleOption['agent_group_name'] ?? null,
+                        'customer_group_id' => $cycleOption['customer_group_id'] ?? null,
+                        'customer_group_name' => $cycleOption['customer_group_name'] ?? null,
+                        'discount_kind' => $cycleOption['discount_kind'] ?? null,
+                        'product_discount_group_id' => $cycleOption['product_discount_group_id'] ?? null,
+                        'agent_discount_rate' => $cycleOption['agent_discount_rate'] ?? 100,
+                        'agent_discount_amount' => (string) ($cycleOption['agent_discount_amount'] ?? '0.00'),
+                        'cost_rate' => $cycleOption['cost_rate'] ?? 0,
+                        'cost_amount' => (string) ($cycleOption['cost_amount'] ?? '0.00'),
+                        'upstream_amount' => (string) ($cycleOption['upstream_amount'] ?? ''),
+                        'discount_amount' => number_format($discountAmount, 2, '.', ''),
+                    ], fn ($value) => ! in_array($value, ['', null], true)),
+                    'coupon_snapshot' => $couponPayload,
+                    'status' => InvoiceStatus::UNPAID,
+                    'due_date' => now()->addDays(7),
+                    'trace_id' => (string) ($context['trace_id'] ?? ''),
+                ]);
 
-                // 同周期未付账单参数不一致：在服务行锁内取消后重建，避免残留同周期未付账单。
-                app(CheckoutService::class)->cancel($concurrentInvoice, array_merge($context, [
-                    'actor_type' => 'system',
-                    'actor_user_id' => (int) $user->id,
-                    'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
-                    'reason' => 'renew_invoice_replaced',
-                ]));
+                $this->invoiceService->syncProjection($created);
+
+                // 创建 shadow Order：续费需要同时产生订单，包含机器配置信息
+                $orderNo = OrderInvoiceNoGenerator::deriveOrderNoFromInvoiceNo((string) $created->invoice_no)
+                    ?? Order::generateOrderNo();
+
+                $order = Order::query()->create([
+                    'order_no' => $orderNo,
+                    'projection_type' => Order::PROJECTION_TYPE_PROVISIONING,
+                    'user_id' => $user->id,
+                    'product_id' => $effectiveProduct->id,
+                    'product_spec_snapshot' => $productSpecDisplay,
+                    'product_type_snapshot' => (string) $effectiveProduct->product_type,
+                    'service_id' => $service->id,
+                    'type' => OrderType::RENEW,
+                    'coupon_id' => $couponPayload['coupon_id'] ?? null,
+                    'user_coupon_id' => $couponPayload['user_coupon_id'] ?? null,
+                    'coupon_code' => $couponPayload['code'] ?? null,
+                    'amount' => $payableAmount,
+                    'discount' => $discountAmount,
+                    'paid_amount' => 0,
+                    'billing_cycle' => $cycle,
+                    'quantity' => 1,
+                    'config_snapshot' => $created->config_snapshot,
+                    'config_pricing_snapshot' => $created->config_pricing_snapshot,
+                    'coupon_snapshot' => $couponPayload,
+                    'status' => OrderStatus::PENDING,
+                    'trace_id' => (string) ($context['trace_id'] ?? ''),
+                ]);
+
+                // 双向绑定
+                $created->forceFill(['order_id' => $order->id])->save();
+
+                return [
+                    'invoice' => $created->load(['product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires', 'service']),
+                    'cancel' => [],
+                ];
+            });
+
+            if ($txResult['cancel'] !== []) {
+                $invoicesToCancel = $txResult['cancel'];
+
+                continue;
             }
 
-            $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($effectiveProduct);
-            $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
-            $couponPayload = $this->couponService->reserveOwnedCouponForInvoice(
-                $userCouponId > 0 ? $userCouponId : null,
-                (int) $user->id,
-                $effectiveProduct,
-                $cycle,
-                $amount,
-                'renew'
-            );
-            $discountAmount = round((float) ($couponPayload['discount_amount'] ?? 0), 2);
-            $payableAmount = round(max($amount - $discountAmount, 0), 2);
-            $this->assertLegacyPromoPayable($renewConfig, $amount, $payableAmount);
+            $invoice = $txResult['invoice'];
+            break;
+        }
 
-            $invoice = Invoice::create([
-                'invoice_no' => Invoice::generateInvoiceNo(),
-                'user_id' => $user->id,
-                'product_id' => $effectiveProduct->id,
-                'product_spec_snapshot' => $productSpecDisplay,
-                'product_type_snapshot' => (string) $effectiveProduct->product_type,
-                'service_id' => $service->id,
-                'type' => OrderType::RENEW,
-                'amount' => $payableAmount,
-                'discount' => $discountAmount,
-                'paid_amount' => 0,
-                'coupon_id' => $couponPayload['coupon_id'] ?? null,
-                'user_coupon_id' => $couponPayload['user_coupon_id'] ?? null,
-                'coupon_code' => $couponPayload['code'] ?? null,
-                'billing_cycle' => $cycle,
-                'config_snapshot' => array_filter([
-                    'renew_service_id' => (int) $service->id,
-                    'renew_service_name' => (string) $service->name,
-                    'source_type' => (string) (($sourceProvisionData['source_type'] ?? '') ?: 'manual'),
-                    'created_by' => (string) ($context['source'] ?? $context['operator'] ?? ''),
-                    'auto_renew' => ! empty($context['auto_renew']) ? 1 : null,
-                    'auto_renew_trace_id' => ! empty($context['auto_renew']) ? (string) ($context['trace_id'] ?? '') : null,
-                    'upstream_host_id' => $renewConfig['host_id'],
-                    'supports_upstream' => $renewConfig['supports_upstream'],
-                    'local_renew_amount' => number_format($amount, 2, '.', ''),
-                    'legacy_renew_promo_base' => $renewConfig['legacy_payment_floor'] ? number_format($amount, 2, '.', '') : null,
-                    'original_renew_amount' => (string) ($cycleOption['original_amount'] ?? number_format($amount, 2, '.', '')),
-                    'agent_group_id' => $cycleOption['agent_group_id'] ?? null,
-                    'agent_group_name' => $cycleOption['agent_group_name'] ?? null,
-                    'customer_group_id' => $cycleOption['customer_group_id'] ?? null,
-                    'customer_group_name' => $cycleOption['customer_group_name'] ?? null,
-                    'discount_kind' => $cycleOption['discount_kind'] ?? null,
-                    'product_discount_group_id' => $cycleOption['product_discount_group_id'] ?? null,
-                    'agent_discount_rate' => $cycleOption['agent_discount_rate'] ?? 100,
-                    'agent_discount_amount' => (string) ($cycleOption['agent_discount_amount'] ?? '0.00'),
-                    'cost_rate' => $cycleOption['cost_rate'] ?? 0,
-                    'cost_amount' => (string) ($cycleOption['cost_amount'] ?? '0.00'),
-                    'upstream_amount' => (string) ($cycleOption['upstream_amount'] ?? ''),
-                    'discount_amount' => number_format($discountAmount, 2, '.', ''),
-                ], fn ($value) => ! in_array($value, ['', null], true)),
-                'coupon_snapshot' => $couponPayload,
-                'status' => InvoiceStatus::UNPAID,
-                'due_date' => now()->addDays(7),
-                'trace_id' => (string) ($context['trace_id'] ?? ''),
-            ]);
-
-            $this->invoiceService->syncProjection($invoice);
-
-            // 创建 shadow Order：续费需要同时产生订单，包含机器配置信息
-            $orderNo = OrderInvoiceNoGenerator::deriveOrderNoFromInvoiceNo((string) $invoice->invoice_no)
-                ?? Order::generateOrderNo();
-
-            $order = Order::query()->create([
-                'order_no' => $orderNo,
-                'projection_type' => Order::PROJECTION_TYPE_PROVISIONING,
-                'user_id' => $user->id,
-                'product_id' => $effectiveProduct->id,
-                'product_spec_snapshot' => $productSpecDisplay,
-                'product_type_snapshot' => (string) $effectiveProduct->product_type,
-                'service_id' => $service->id,
-                'type' => OrderType::RENEW,
-                'coupon_id' => $couponPayload['coupon_id'] ?? null,
-                'user_coupon_id' => $couponPayload['user_coupon_id'] ?? null,
-                'coupon_code' => $couponPayload['code'] ?? null,
-                'amount' => $payableAmount,
-                'discount' => $discountAmount,
-                'paid_amount' => 0,
-                'billing_cycle' => $cycle,
-                'quantity' => 1,
-                'config_snapshot' => $invoice->config_snapshot,
-                'config_pricing_snapshot' => $invoice->config_pricing_snapshot,
-                'coupon_snapshot' => $couponPayload,
-                'status' => OrderStatus::PENDING,
-                'trace_id' => (string) ($context['trace_id'] ?? ''),
-            ]);
-
-            // 双向绑定
-            $invoice->forceFill(['order_id' => $order->id])->save();
-
-            return $invoice->load(['product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires', 'service']);
-        });
+        if (! $invoice instanceof Invoice) {
+            throw new BusinessException('续费账单更新过于频繁，请稍后重试');
+        }
         $discountAmount = round((float) ($invoice->discount ?? 0), 2);
         $payableAmount = round((float) $invoice->amount, 2);
 
@@ -513,22 +620,62 @@ class ServiceRenewService
         // 同一续费窗口内已履约（含自动续费先扣款）时拦截再建单，避免同周期双扣。
         $this->assertNoFulfilledRenewForCycle($service, $cycle);
 
-        // 复用未付续费订单：金额与商品一致时直接支付既有订单，避免每次调度堆叠未付账单
-        $existingOrder = Order::query()
+        // 复用未付续费订单：金额、优惠与商品一致时直接支付既有订单，避免每次调度堆叠未付账单；
+        // 跨周期切换或参数不一致时先取消旧未付单以释放预占优惠券。
+        $openInvoices = Invoice::query()
+            ->with('order')
             ->where('user_id', $user->id)
             ->where('service_id', $service->id)
             ->where('type', OrderType::RENEW)
-            ->where('billing_cycle', $cycle)
-            ->whereHas('invoice', fn ($query) => $query->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE]))
-            ->latest('id')
-            ->first();
+            ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
+            ->orderByDesc('id')
+            ->get();
 
-        if ($existingOrder instanceof Order) {
+        /** @var Invoice|null $existingInvoice */
+        $existingInvoice = $openInvoices->first(
+            fn (Invoice $candidate): bool => (string) $candidate->billing_cycle === $cycle && $candidate->order instanceof Order
+        );
+        $existingOrder = $existingInvoice?->order;
+
+        /** @var list<Invoice> $invoicesToCancel */
+        $invoicesToCancel = [];
+
+        if ($existingInvoice instanceof Invoice && $existingOrder instanceof Order) {
             $existingAmount = round((float) $existingOrder->amount + (float) ($existingOrder->discount ?? 0), 2);
+            $existingDiscount = round((float) ($existingOrder->discount ?? 0), 2);
+            $expectedCouponPayload = $this->couponService->previewOwnedCoupon(
+                $userCouponId > 0 ? $userCouponId : null,
+                (int) $user->id,
+                $effectiveProduct,
+                $cycle,
+                $amount,
+                OrderType::RENEW,
+                (int) $existingInvoice->id
+            );
+            $expectedDiscount = round((float) ($expectedCouponPayload['discount_amount'] ?? 0), 2);
+            $expectedPayable = CheckoutService::payableAmount(
+                $amount,
+                $expectedDiscount,
+                (float) ($cycleOption['cost_amount'] ?? 0)
+            );
+            $this->assertLegacyPromoPayable($renewConfig, $amount, min((float) $existingOrder->amount, $expectedPayable));
 
-            if ($existingAmount === $amount && (int) $existingOrder->user_coupon_id === $userCouponId
+            if ($existingAmount === $amount && $existingDiscount === $expectedDiscount
+                && (int) $existingOrder->user_coupon_id === $userCouponId
                 && (int) $existingOrder->product_id === (int) $effectiveProduct->id) {
-                $this->assertLegacyPromoPayable($renewConfig, $amount, (float) $existingOrder->amount);
+                $staleOtherInvoices = $openInvoices
+                    ->filter(fn (Invoice $candidate): bool => (int) $candidate->id !== (int) $existingInvoice->id)
+                    ->values()
+                    ->all();
+                foreach ($staleOtherInvoices as $staleInvoice) {
+                    $this->cancelReplacedInvoice($staleInvoice, array_merge($context, [
+                        'actor_type' => 'system',
+                        'actor_user_id' => (int) $user->id,
+                        'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
+                        'reason' => 'renew_order_replaced',
+                    ]));
+                }
+
                 $reusedOrder = $existingOrder->loadMissing([
                     'invoice.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
                     'invoice.service',
@@ -540,7 +687,7 @@ class ServiceRenewService
                     'summary' => '获取待支付续费订单',
                     'billing_cycle' => $cycle,
                     'billing_cycle_label' => $this->resolveBillingCycleLabel($cycle),
-                    'amount' => number_format($amount, 2, '.', ''),
+                    'amount' => number_format(max($amount - $expectedDiscount, 0), 2, '.', ''),
                     'order_id' => (int) $reusedOrder->id,
                     'order_no' => (string) $reusedOrder->order_no,
                     'invoice_id' => (int) ($reusedInvoice?->id ?? 0),
@@ -551,136 +698,202 @@ class ServiceRenewService
                 return $reusedOrder;
             }
 
-            // 参数不一致的未付订单：交给下方建单事务在服务行锁内统一取消再重建，
-            // 避免「事务外 cancel」与「建单」之间存在并发竞态窗口。
+            $invoicesToCancel = $openInvoices->values()->all();
+        } elseif ($openInvoices->isNotEmpty()) {
+            $invoicesToCancel = $openInvoices->values()->all();
         }
 
         $sourceProvisionData = $this->serviceProvisionData($service);
+        $order = null;
 
-        $order = DB::transaction(function () use ($user, $service, $cycle, $amount, $renewConfig, $cycleOption, $effectiveProduct, $userCouponId, $context, $sourceProvisionData) {
-            // 锁服务行串行化并发续费建单：把「复用检查」与「建单」收敛到同一事务/锁内，
-            // 杜绝检查-新建窗口内的 TOCTOU 双订单（手动续费/支付回调/履约重试路径无缓存锁保护）。
-            Service::query()->lockForUpdate()->findOrFail($service->id);
-
-            // 锁内重查可复用未付订单：并发请求在服务行锁释放后能看到前一请求已创建的订单并复用。
-            $concurrentOrder = Order::query()
-                ->where('user_id', $user->id)
-                ->where('service_id', $service->id)
-                ->where('type', OrderType::RENEW)
-                ->where('billing_cycle', $cycle)
-                ->whereHas('invoice', fn ($query) => $query->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE]))
-                ->latest('id')
-                ->first();
-
-            if ($concurrentOrder instanceof Order) {
-                $existingAmount = round((float) $concurrentOrder->amount + (float) ($concurrentOrder->discount ?? 0), 2);
-                if ($existingAmount === $amount && (int) $concurrentOrder->user_coupon_id === $userCouponId
-                    && (int) $concurrentOrder->product_id === (int) $effectiveProduct->id) {
-                    $this->assertLegacyPromoPayable($renewConfig, $amount, (float) $concurrentOrder->amount);
-
-                    return $concurrentOrder->loadMissing([
-                        'invoice.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
-                        'invoice.service',
-                    ]);
-                }
-
-                // 同周期未付订单参数不一致：在服务行锁内取消其账单后重建，避免残留同周期未付订单。
-                if ($concurrentOrder->invoice instanceof Invoice) {
-                    app(CheckoutService::class)->cancel($concurrentOrder->invoice, array_merge($context, [
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            if ($invoicesToCancel !== []) {
+                foreach ($invoicesToCancel as $candidateToCancel) {
+                    $this->cancelReplacedInvoice($candidateToCancel, array_merge($context, [
                         'actor_type' => 'system',
                         'actor_user_id' => (int) $user->id,
                         'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
                         'reason' => 'renew_order_replaced',
                     ]));
                 }
+                $invoicesToCancel = [];
             }
 
-            // Lock the account only after any existing replacement order has been
-            // cancelled. CheckoutService::cancel() locks invoice -> order, while balance
-            // payment uses invoice -> order -> user; taking user before cancel would deadlock
-            // against a concurrent payment. The status check still precedes all new
-            // coupon/order/invoice mutations, and the outer transaction rolls back a
-            // cancellation if the account is disabled.
-            $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
-            throw_if((int) $lockedUser->status !== 1, new BusinessException('账号已停用，无法续费'));
-            $user = $lockedUser;
+            $txResult = DB::transaction(function () use ($user, $service, $cycle, $amount, $renewConfig, $cycleOption, $effectiveProduct, $userCouponId, $context, $sourceProvisionData): array {
+                // 锁服务行串行化并发续费建单：把「复用检查」与「建单」收敛到同一事务/锁内，
+                // 杜绝检查-新建窗口内的 TOCTOU 双订单（手动续费/支付回调/履约重试路径无缓存锁保护）。
+                $lockedService = Service::query()->lockForUpdate()->findOrFail($service->id);
+                $this->assertRenewStillAvailable($user, $lockedService, $cycle);
 
-            $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($effectiveProduct);
-            $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
-            $couponPayload = $this->couponService->reserveOwnedCouponForOrder(
-                $userCouponId > 0 ? $userCouponId : null,
-                (int) $user->id,
-                $effectiveProduct,
-                $cycle,
-                $amount,
-                OrderType::RENEW
-            );
-            $discountAmount = round((float) ($couponPayload['discount_amount'] ?? 0), 2);
-            // 订单金额存「券后应付额」，与新购（CheckoutService）及另一条续费入口保持同一口径。
-            // 支付回调的 assertBusinessPaymentComposition 直接比对 order.amount 与 invoice.amount，
-            // 这里若存毛额，带券续费在回调时必然抛「订单与账单金额不一致」并整笔回滚。
-            $payableAmount = round(max($amount - $discountAmount, 0), 2);
-            $this->assertLegacyPromoPayable($renewConfig, $amount, $payableAmount);
+                // 锁内重查可复用未付订单：并发请求在服务行锁释放后能看到前一请求已创建的订单并复用。
+                $concurrentOpenInvoices = Invoice::query()
+                    ->with('order')
+                    ->where('user_id', $user->id)
+                    ->where('service_id', $service->id)
+                    ->where('type', OrderType::RENEW)
+                    ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
+                    ->orderByDesc('id')
+                    ->get();
 
-            $order = Order::query()->create([
-                'order_no' => Order::generateOrderNo(),
-                'projection_type' => Order::PROJECTION_TYPE_PROVISIONING,
-                'user_id' => (int) $user->id,
-                'product_id' => (int) $effectiveProduct->id,
-                'product_spec_snapshot' => $productSpecDisplay,
-                'product_type_snapshot' => (string) $effectiveProduct->product_type,
-                'service_id' => (int) $service->id,
-                'type' => OrderType::RENEW,
-                'coupon_id' => $couponPayload['coupon_id'] ?? null,
-                'user_coupon_id' => $couponPayload['user_coupon_id'] ?? null,
-                'coupon_code' => $couponPayload['code'] ?? null,
-                'amount' => $payableAmount,
-                'discount' => $discountAmount,
-                'paid_amount' => 0,
-                'billing_cycle' => $cycle,
-                'quantity' => 1,
-                'config_snapshot' => array_filter([
-                    'renew_service_id' => (int) $service->id,
-                    'renew_service_name' => (string) $service->name,
-                    'source_type' => (string) (($sourceProvisionData['source_type'] ?? '') ?: 'manual'),
-                    'created_by' => (string) ($context['source'] ?? $context['operator'] ?? ''),
-                    'auto_renew' => ! empty($context['auto_renew']) ? 1 : null,
-                    'auto_renew_trace_id' => ! empty($context['auto_renew']) ? (string) ($context['trace_id'] ?? '') : null,
-                    'upstream_host_id' => $renewConfig['host_id'],
-                    'supports_upstream' => $renewConfig['supports_upstream'],
-                    'local_renew_amount' => number_format($amount, 2, '.', ''),
-                    'legacy_renew_promo_base' => $renewConfig['legacy_payment_floor'] ? number_format($amount, 2, '.', '') : null,
-                    'original_renew_amount' => (string) ($cycleOption['original_amount'] ?? number_format($amount, 2, '.', '')),
-                    'agent_group_id' => $cycleOption['agent_group_id'] ?? null,
-                    'agent_group_name' => $cycleOption['agent_group_name'] ?? null,
-                    'customer_group_id' => $cycleOption['customer_group_id'] ?? null,
-                    'customer_group_name' => $cycleOption['customer_group_name'] ?? null,
-                    'discount_kind' => $cycleOption['discount_kind'] ?? null,
-                    'product_discount_group_id' => $cycleOption['product_discount_group_id'] ?? null,
-                    'agent_discount_rate' => $cycleOption['agent_discount_rate'] ?? 100,
-                    'agent_discount_amount' => (string) ($cycleOption['agent_discount_amount'] ?? '0.00'),
-                    'cost_rate' => $cycleOption['cost_rate'] ?? 0,
-                    'cost_amount' => (string) ($cycleOption['cost_amount'] ?? '0.00'),
-                    'upstream_amount' => (string) ($cycleOption['upstream_amount'] ?? ''),
-                    'discount_amount' => number_format($discountAmount, 2, '.', ''),
-                ], fn ($value) => ! in_array($value, ['', null], true)),
-                'coupon_snapshot' => $couponPayload,
-                'status' => OrderStatus::PENDING,
-                'trace_id' => (string) ($context['trace_id'] ?? ''),
-            ]);
+                /** @var Invoice|null $concurrentInvoice */
+                $concurrentInvoice = $concurrentOpenInvoices->first(
+                    fn (Invoice $candidate): bool => (string) $candidate->billing_cycle === $cycle && $candidate->order instanceof Order
+                );
+                $concurrentOrder = $concurrentInvoice?->order;
 
-            // order.amount 已是券后应付额，显式传入避免 createFromOrder 再减一次券。
-            $invoice = $this->invoiceService->createFromOrder($order, $payableAmount);
-            throw_if(
-                ! empty($context['auto_renew']) && round((float) ($invoice->amount ?? 0), 2) <= 0,
-                new BusinessException('自动续费金额异常，已拦截本次续费')
-            );
+                if ($concurrentInvoice instanceof Invoice && $concurrentOrder instanceof Order) {
+                    $existingAmount = round((float) $concurrentOrder->amount + (float) ($concurrentOrder->discount ?? 0), 2);
+                    $existingDiscount = round((float) ($concurrentOrder->discount ?? 0), 2);
+                    $expectedDiscount = round((float) ($this->couponService->previewOwnedCoupon(
+                        $userCouponId > 0 ? $userCouponId : null,
+                        (int) $user->id,
+                        $effectiveProduct,
+                        $cycle,
+                        $amount,
+                        OrderType::RENEW,
+                        (int) $concurrentInvoice->id
+                    )['discount_amount'] ?? 0), 2);
+                    $expectedPayable = CheckoutService::payableAmount(
+                        $amount,
+                        $expectedDiscount,
+                        (float) ($cycleOption['cost_amount'] ?? 0)
+                    );
+                    $this->assertLegacyPromoPayable($renewConfig, $amount, min((float) $concurrentOrder->amount, $expectedPayable));
 
-            return $order->setRelation('invoice', $invoice)->load([
-                'invoice.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
-                'invoice.service',
-            ]);
-        });
+                    if ($existingAmount === $amount && $existingDiscount === $expectedDiscount
+                        && (int) $concurrentOrder->user_coupon_id === $userCouponId
+                        && (int) $concurrentOrder->product_id === (int) $effectiveProduct->id) {
+                        $extraInvoices = $concurrentOpenInvoices
+                            ->filter(fn (Invoice $candidate): bool => (int) $candidate->id !== (int) $concurrentInvoice->id)
+                            ->values()
+                            ->all();
+                        if ($extraInvoices !== []) {
+                            return [
+                                'order' => null,
+                                'cancel' => $extraInvoices,
+                            ];
+                        }
+
+                        return [
+                            'order' => $concurrentOrder->loadMissing([
+                                'invoice.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
+                                'invoice.service',
+                            ]),
+                            'cancel' => [],
+                        ];
+                    }
+
+                    // 释放 Service 行锁后在事务外取消冲突账单，消除持行锁阻塞 CheckoutService::cancel 的锁嵌套风险。
+                    return [
+                        'order' => null,
+                        'cancel' => $concurrentOpenInvoices->values()->all(),
+                    ];
+                }
+
+                if ($concurrentOpenInvoices->isNotEmpty()) {
+                    return [
+                        'order' => null,
+                        'cancel' => $concurrentOpenInvoices->values()->all(),
+                    ];
+                }
+
+                $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
+                throw_if((int) $lockedUser->status !== 1, new BusinessException('账号已停用，无法续费'));
+                $user = $lockedUser;
+
+                $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($effectiveProduct);
+                $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
+                $couponPayload = $this->couponService->reserveOwnedCouponForOrder(
+                    $userCouponId > 0 ? $userCouponId : null,
+                    (int) $user->id,
+                    $effectiveProduct,
+                    $cycle,
+                    $amount,
+                    OrderType::RENEW
+                );
+                $discountAmount = round((float) ($couponPayload['discount_amount'] ?? 0), 2);
+                // 订单金额存「券后应付额」，与新购（CheckoutService）及另一条续费入口保持同一口径。
+                // 支付回调的 assertBusinessPaymentComposition 直接比对 order.amount 与 invoice.amount，
+                // 这里若存毛额，带券续费在回调时必然抛「订单与账单金额不一致」并整笔回滚。
+                $payableAmount = CheckoutService::payableAmount($amount, $discountAmount, (float) ($cycleOption['cost_amount'] ?? 0));
+                $this->assertLegacyPromoPayable($renewConfig, $amount, $payableAmount);
+
+                $createdOrder = Order::query()->create([
+                    'order_no' => Order::generateOrderNo(),
+                    'projection_type' => Order::PROJECTION_TYPE_PROVISIONING,
+                    'user_id' => (int) $user->id,
+                    'product_id' => (int) $effectiveProduct->id,
+                    'product_spec_snapshot' => $productSpecDisplay,
+                    'product_type_snapshot' => (string) $effectiveProduct->product_type,
+                    'service_id' => (int) $service->id,
+                    'type' => OrderType::RENEW,
+                    'coupon_id' => $couponPayload['coupon_id'] ?? null,
+                    'user_coupon_id' => $couponPayload['user_coupon_id'] ?? null,
+                    'coupon_code' => $couponPayload['code'] ?? null,
+                    'amount' => $payableAmount,
+                    'discount' => $discountAmount,
+                    'paid_amount' => 0,
+                    'billing_cycle' => $cycle,
+                    'quantity' => 1,
+                    'config_snapshot' => array_filter([
+                        'renew_service_id' => (int) $service->id,
+                        'renew_service_name' => (string) $service->name,
+                        'source_type' => (string) (($sourceProvisionData['source_type'] ?? '') ?: 'manual'),
+                        'created_by' => (string) ($context['source'] ?? $context['operator'] ?? ''),
+                        'auto_renew' => ! empty($context['auto_renew']) ? 1 : null,
+                        'auto_renew_trace_id' => ! empty($context['auto_renew']) ? (string) ($context['trace_id'] ?? '') : null,
+                        'upstream_host_id' => $renewConfig['host_id'],
+                        'supports_upstream' => $renewConfig['supports_upstream'],
+                        'local_renew_amount' => number_format($amount, 2, '.', ''),
+                        'legacy_renew_promo_base' => $renewConfig['legacy_payment_floor'] ? number_format($amount, 2, '.', '') : null,
+                        'original_renew_amount' => (string) ($cycleOption['original_amount'] ?? number_format($amount, 2, '.', '')),
+                        'agent_group_id' => $cycleOption['agent_group_id'] ?? null,
+                        'agent_group_name' => $cycleOption['agent_group_name'] ?? null,
+                        'customer_group_id' => $cycleOption['customer_group_id'] ?? null,
+                        'customer_group_name' => $cycleOption['customer_group_name'] ?? null,
+                        'discount_kind' => $cycleOption['discount_kind'] ?? null,
+                        'product_discount_group_id' => $cycleOption['product_discount_group_id'] ?? null,
+                        'agent_discount_rate' => $cycleOption['agent_discount_rate'] ?? 100,
+                        'agent_discount_amount' => (string) ($cycleOption['agent_discount_amount'] ?? '0.00'),
+                        'cost_rate' => $cycleOption['cost_rate'] ?? 0,
+                        'cost_amount' => (string) ($cycleOption['cost_amount'] ?? '0.00'),
+                        'upstream_amount' => (string) ($cycleOption['upstream_amount'] ?? ''),
+                        'discount_amount' => number_format($discountAmount, 2, '.', ''),
+                    ], fn ($value) => ! in_array($value, ['', null], true)),
+                    'coupon_snapshot' => $couponPayload,
+                    'status' => OrderStatus::PENDING,
+                    'trace_id' => (string) ($context['trace_id'] ?? ''),
+                ]);
+
+                // order.amount 已是券后应付额，显式传入避免 createFromOrder 再减一次券。
+                $invoice = $this->invoiceService->createFromOrder($createdOrder, $payableAmount);
+                throw_if(
+                    ! empty($context['auto_renew']) && round((float) ($invoice->amount ?? 0), 2) <= 0,
+                    new BusinessException('自动续费金额异常，已拦截本次续费')
+                );
+
+                return [
+                    'order' => $createdOrder->setRelation('invoice', $invoice)->load([
+                        'invoice.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
+                        'invoice.service',
+                    ]),
+                    'cancel' => [],
+                ];
+            });
+
+            if ($txResult['cancel'] !== []) {
+                $invoicesToCancel = $txResult['cancel'];
+
+                continue;
+            }
+
+            $order = $txResult['order'];
+            break;
+        }
+
+        if (! $order instanceof Order) {
+            throw new BusinessException('续费订单更新过于频繁，请稍后重试');
+        }
 
         $invoice = $order->invoice;
         $discountAmount = round((float) ($invoice?->discount ?? $order->discount ?? 0), 2);
@@ -702,6 +915,24 @@ class ServiceRenewService
         ], $context);
 
         return $order;
+    }
+
+    private function cancelReplacedInvoice(Invoice $invoice, array $context): void
+    {
+        try {
+            app(CheckoutService::class)->cancel($invoice, $context);
+        } catch (BusinessException $exception) {
+            $current = Invoice::query()->findOrFail($invoice->id);
+            if (in_array((int) $current->status, [InvoiceStatus::CANCELLED, InvoiceStatus::REFUNDED], true)) {
+                return;
+            }
+
+            if ((int) $current->status === InvoiceStatus::PAID) {
+                throw new BusinessException('已有续费账单完成支付，请刷新实例状态后重试');
+            }
+
+            throw $exception;
+        }
     }
 
     /**
@@ -1305,9 +1536,7 @@ class ServiceRenewService
         );
 
         // 续费后自动解除上游暂停：本地状态已恢复 ACTIVE，上游若仍暂停则主动 unsuspend
-        if (in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true)) {
-            $this->suspensionService()->tryUnsuspendUpstream($updatedService, true);
-        }
+        $this->unsuspendUpstreamAfterRenew($updatedService, $previousStatus);
 
         return $updatedService;
     }
@@ -1593,11 +1822,25 @@ class ServiceRenewService
         );
 
         // 续费后自动解除上游暂停：本地状态已恢复 ACTIVE，上游若仍暂停则主动 unsuspend
-        if (in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true)) {
-            $this->suspensionService()->tryUnsuspendUpstream($updatedService, true);
-        }
+        $this->unsuspendUpstreamAfterRenew($updatedService, $previousStatus);
 
         return $updatedService;
+    }
+
+    private function unsuspendUpstreamAfterRenew(Service $updatedService, int $previousStatus): void
+    {
+        $pendingSuspend = data_get($updatedService->provision_data, ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY);
+        if ((in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true) || $pendingSuspend !== null)
+            && $this->suspensionService()->tryUnsuspendUpstream($updatedService, true) && $pendingSuspend !== null) {
+            DB::transaction(function () use ($updatedService, $pendingSuspend): void {
+                $current = Service::query()->lockForUpdate()->findOrFail($updatedService->id);
+                $data = (array) $current->provision_data;
+                if (($data[ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY] ?? null) === $pendingSuspend) {
+                    unset($data[ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY]);
+                    $current->forceFill(['provision_data' => $data])->save();
+                }
+            });
+        }
     }
 
     private function isRenewOrderAlreadyCompleted(Order $order, Service $service): bool
@@ -1726,7 +1969,6 @@ class ServiceRenewService
         // 本地估算（支付时间 + 周期）只在真正缺口（到期时间缺失或已过期）时用来补齐。
         // 拿本地估算覆盖上游口径会凭空多给或少给周期——上游给多久就生效多久。
         $expiresAtCoveredByUpstream = (string) ($provisionData['last_renew_source'] ?? '') === 'upstream'
-            && $service->expires_at instanceof Carbon
             && $service->expires_at->isFuture();
 
         // 履约已确认成功：到期时间没跟上是漂移，补齐后放行，避免用户被永久拦死
@@ -1763,16 +2005,7 @@ class ServiceRenewService
 
     private function findBlockingPaidRenewInvoice(User $user, Service $service, string $cycle): ?Invoice
     {
-        // 防双扣拦截不区分券选择：带券 A 的已付账单对换券 B / 去券请求同样生效，
-        // 否则换券请求会绕过同周期防重造成并存扣款。
-        $latestPaidInvoice = Invoice::query()
-            ->where('user_id', $user->id)
-            ->where('service_id', $service->id)
-            ->where('type', OrderType::RENEW)
-            ->where('billing_cycle', $cycle)
-            ->where('status', InvoiceStatus::PAID)
-            ->latest('id')
-            ->first();
+        $latestPaidInvoice = $this->latestPaidRenewInvoice($user, $service, $cycle);
 
         if (! $latestPaidInvoice instanceof Invoice) {
             return null;
@@ -1789,6 +2022,28 @@ class ServiceRenewService
         return $this->isRenewInvoiceFulfilled($latestPaidInvoice, $service)
             ? null
             : $latestPaidInvoice;
+    }
+
+    private function latestPaidRenewInvoice(User $user, Service $service, string $cycle): ?Invoice
+    {
+        // 防双扣拦截不区分券选择：带券 A 的已付账单对换券 B / 去券请求同样生效，
+        // 否则换券请求会绕过同周期防重造成并存扣款。
+        return Invoice::query()
+            ->where('user_id', $user->id)
+            ->where('service_id', $service->id)
+            ->where('type', OrderType::RENEW)
+            ->where('billing_cycle', $cycle)
+            ->where('status', InvoiceStatus::PAID)
+            ->latest('id')
+            ->first();
+    }
+
+    private function assertRenewStillAvailable(User $user, Service $service, string $cycle): void
+    {
+        $latest = $this->latestPaidRenewInvoice($user, $service, $cycle);
+        throw_if($latest instanceof Invoice && ! $this->isRenewInvoiceFulfilled($latest, $service),
+            new BusinessException('已有续费账单完成支付，请刷新实例状态后重试'));
+        $this->assertNoFulfilledRenewForCycle($service, $cycle);
     }
 
     /**

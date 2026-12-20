@@ -162,6 +162,9 @@ async function buildCouponProductTree(): Promise<{ tree?: ProductTreeNode[] }> {
   // 单例缓存：同一次页面生命周期内复用结果，避免并发重复请求
   if (cachedTreePromise) return cachedTreePromise;
   cachedTreePromise = buildCouponProductTreeInternal();
+  cachedTreePromise.catch(() => {
+    cachedTreePromise = null;
+  });
   return cachedTreePromise;
 }
 

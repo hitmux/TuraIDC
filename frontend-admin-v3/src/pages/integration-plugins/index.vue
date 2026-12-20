@@ -1668,6 +1668,7 @@ async function confirmSmtpAccount() {
     port: Number(smtpAccountForm.port || 465),
     username: smtpAccountForm.username.trim(),
     password: editingSmtpAccountIndex.value >= 0 && !smtpAccountPasswordEdited.value ? '' : smtpAccountForm.password,
+    password_edited: smtpAccountPasswordEdited.value,
     from_name: smtpAccountForm.from_name.trim(),
     encryption: smtpAccountForm.encryption,
     enabled: smtpAccountForm.enabled,

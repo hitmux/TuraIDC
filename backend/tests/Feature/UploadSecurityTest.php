@@ -225,7 +225,7 @@ class UploadSecurityTest extends TestCase
         // 只有显式兼容开关和来源白名单同时开启时，旧上游无凭证上传才可用。
         config()->set('ticket_upstream.upload_token_required', false);
         config()->set('ticket_upstream.upload_legacy_anonymous_enabled', true);
-        config()->set('ticket_upstream.upload_allowed_ips', '127.0.0.1/32');
+        Setting::setValues('ticket_upstream', ['allowed_ips' => '127.0.0.1/32']);
 
         $response = $this->post('/upload_image', [
             'file' => UploadedFile::fake()->image('logo.png', 16, 16)->size(8),
@@ -258,10 +258,25 @@ class UploadSecurityTest extends TestCase
 
     public function test_legacy_anonymous_upload_requires_a_well_formed_source_allowlist(): void
     {
+        Setting::setValues('ticket_upstream', ['allowed_ips' => '127.0.0.1/invalid']);
         config([
             'ticket_upstream.upload_token_required' => false,
             'ticket_upstream.upload_legacy_anonymous_enabled' => true,
             'ticket_upstream.upload_allowed_ips' => '127.0.0.1/invalid',
+        ]);
+
+        $this->post('/upload_image', [
+            'file' => UploadedFile::fake()->image('blocked.png'),
+        ])->assertOk()->assertJsonPath('status', 400);
+    }
+
+    public function test_clearing_saved_upload_allowlist_overrides_environment_default(): void
+    {
+        Setting::setValues('ticket_upstream', ['allowed_ips' => '']);
+        config([
+            'ticket_upstream.upload_token_required' => false,
+            'ticket_upstream.upload_legacy_anonymous_enabled' => true,
+            'ticket_upstream.upload_allowed_ips' => '127.0.0.1/32',
         ]);
 
         $this->post('/upload_image', [

@@ -15,7 +15,7 @@ use App\Exceptions\BusinessException;
 final class OutboundEndpointPolicy
 {
     /** HTTP 插件使用相同准入及 cURL 连接固定，不跟随跳转或环境代理。 */
-    public static function httpOptions(string $url, bool $httpsOnly = false): array
+    public static function httpOptions(string $url, bool $httpsOnly = true): array
     {
         if (! extension_loaded('curl')) {
             throw new BusinessException('安全外部请求需要 cURL 扩展', 50000);

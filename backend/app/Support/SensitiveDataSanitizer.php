@@ -24,6 +24,10 @@ final class SensitiveDataSanitizer
         'otp',
         'authorization',
         'cookie',
+        'set_cookie',
+        'secret',
+        'jwt',
+        'ticket',
         'email',
         'to_email',
         'mail',
@@ -207,9 +211,15 @@ final class SensitiveDataSanitizer
 
     public static function sanitizeText(string $text): string
     {
+        $decoded = json_decode($text, true);
+        if (is_array($decoded)) {
+            return (string) json_encode(self::sanitize($decoded), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        }
+
         $sanitized = $text;
 
-        $sanitized = preg_replace('/(authorization\s*[=:]\s*)(Bearer\s+)?(["\']?)[A-Za-z0-9._~+\/=-]+(["\']?)/iu', '$1"'.self::REDACTED.'"', $sanitized) ?? $sanitized;
+        $sanitized = preg_replace_callback('/(["\']?authorization["\']?\s*[=:]\s*)(?:"(?:\\\\.|[^"\\\\])*"|\'[^\']*\'|[^\r\n,;}&\]]+)/iu',
+            static fn (array $match): string => $match[1].'"'.self::REDACTED.'"', $sanitized) ?? $sanitized;
         $sanitized = preg_replace('/Bearer\s+[A-Za-z0-9._~+\/=-]+/iu', 'Bearer "'.self::REDACTED.'"', $sanitized) ?? $sanitized;
 
         foreach (self::TEXT_SENSITIVE_FIELDS as $field) {
@@ -235,7 +245,7 @@ final class SensitiveDataSanitizer
 
     private static function isSensitiveField(string $field): bool
     {
-        $normalized = strtolower(trim($field));
+        $normalized = strtolower((string) preg_replace('/([a-z0-9])([A-Z])/', '$1_$2', str_replace('-', '_', trim($field))));
         if ($normalized === '') {
             return false;
         }

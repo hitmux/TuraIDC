@@ -24,7 +24,7 @@ export default defineConfig({
   reporter: [['list']],
   timeout: 120_000,
   use: {
-    channel: 'chrome',
+    channel: process.env.PW_E2E_CHANNEL || undefined,
     locale: 'zh-CN',
     viewport: { width: 1440, height: 900 },
     baseURL: 'http://127.0.0.1:4190',

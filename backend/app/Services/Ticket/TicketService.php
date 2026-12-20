@@ -13,6 +13,8 @@ use App\Models\Product;
 use App\Models\Service;
 use App\Models\Ticket;
 use App\Models\TicketReply;
+use App\Models\TicketReplyDelivery;
+use App\Models\TicketUpstreamBinding;
 use App\Services\ClientServiceConsole\ServiceTransformService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Notification\UserNotificationService;
@@ -26,6 +28,7 @@ use App\Support\ServiceHostname;
 use App\Support\SqlLike;
 use App\Support\TextSanitizer;
 use App\Support\UploadedImage;
+use Carbon\CarbonInterface;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
@@ -254,21 +257,15 @@ class TicketService
         $this->closeTicketAndReplaceAttachments($ticket, self::CLOSE_REASON_ADMIN);
     }
 
-    public function autoClose(Ticket $ticket): void
+    public function autoClose(Ticket $ticket, CarbonInterface $cutoff): bool
     {
-        if ((int) $ticket->status === self::STATUS_CLOSED) {
-            return;
+        if (! $this->closeTicketAndReplaceAttachments($ticket, self::CLOSE_REASON_AUTO, $cutoff)) {
+            return false;
         }
 
-        // 仅在本次真正执行关闭时才通知：并发被抢先关闭/员工已关闭时，closeTicketAndReplaceAttachments
-        // 行锁内重读发现已关闭会跳过，若仍无条件通知会重复发信或发出误导的"已自动关闭"文案。
-        $closed = $this->closeTicketAndReplaceAttachments($ticket, self::CLOSE_REASON_AUTO);
-        if (! $closed) {
-            return;
-        }
-
-        // 自动关闭后通知客户（模板 100025 接线），附件已软删保留可重开追溯。
         $this->notifyClientOfAutoClose($ticket);
+
+        return true;
     }
 
     /**
@@ -298,9 +295,7 @@ class TicketService
                 ->each(function (TicketReply $reply): void {
                     $attachments = collect($reply->attachments ?? [])
                         ->map(function ($attachment) {
-                            if (is_array($attachment)) {
-                                $attachment['deleted'] = false;
-                            }
+                            $attachment['deleted'] = false;
 
                             return $attachment;
                         })
@@ -333,19 +328,36 @@ class TicketService
      */
     public function recallReply(Ticket $ticket, int $replyId, int $operatorId, bool $isStaff = false): void
     {
-        $reply = TicketReply::where('ticket_id', $ticket->id)->findOrFail($replyId);
+        DB::transaction(function () use ($ticket, $replyId, $operatorId, $isStaff): void {
+            $reply = TicketReply::query()->where('ticket_id', $ticket->id)->lockForUpdate()->findOrFail($replyId);
 
-        throw_if((int) $reply->user_id !== $operatorId || (int) $reply->is_staff !== ($isStaff ? 1 : 0), new BusinessException('只能撤回自己发送的消息'));
-        throw_if($reply->recalled_at !== null, new BusinessException('该消息已撤回'));
+            throw_if((int) $reply->user_id !== $operatorId || (int) $reply->is_staff !== ($isStaff ? 1 : 0), new BusinessException('只能撤回自己发送的消息'));
+            throw_if($reply->recalled_at !== null, new BusinessException('该消息已撤回'));
 
-        $createdAt = $reply->created_at instanceof Carbon ? $reply->created_at : Carbon::parse((string) $reply->created_at);
-        throw_if($createdAt->diffInSeconds(now()) > 120, new BusinessException('超过两分钟，无法撤回'));
+            $createdAt = $reply->created_at instanceof Carbon ? $reply->created_at : Carbon::parse((string) $reply->created_at);
+            throw_if($createdAt->diffInSeconds(now()) > 120, new BusinessException('超过两分钟，无法撤回'));
 
-        $reply->update([
-            'recalled_at' => now(),
-            'content' => '',
-            'attachments' => [],
-        ]);
+            $firstReplyId = $ticket->replies()->oldest('id')->value('id');
+            if ((int) $firstReplyId === $replyId) {
+                $binding = $ticket->upstreamBinding()->lockForUpdate()->first();
+                if ($binding instanceof TicketUpstreamBinding && $binding->upstream_ticket_id === null) {
+                    throw_if($binding->status === 'sending', new BusinessException('工单正在向上游投递，请稍后重试撤回'));
+                    if (in_array($binding->status, ['pending', 'failed'], true)) {
+                        $binding->update(['status' => 'cancelled']);
+                    }
+                }
+            }
+
+            $delivery = $reply->delivery()->lockForUpdate()->first();
+            if ($delivery instanceof TicketReplyDelivery && $delivery->direction === TicketDeliveryService::DIRECTION_OUTBOUND) {
+                throw_if($delivery->status === 'sending', new BusinessException('消息正在向上游投递，请稍后重试撤回'));
+                if (in_array($delivery->status, ['pending', 'failed'], true)) {
+                    $delivery->update(['status' => 'cancelled']);
+                }
+            }
+
+            $reply->update(['recalled_at' => now(), 'content' => '', 'attachments' => []]);
+        });
     }
 
     /**
@@ -387,7 +399,7 @@ class TicketService
         }
 
         if (! empty($filters['keyword'])) {
-            $query->where('subject', 'like', "%{$filters['keyword']}%");
+            $query->where('subject', 'like', SqlLike::contains((string) $filters['keyword']));
         }
 
         return $query->orderByDesc('updated_at')->paginate($perPage);
@@ -434,10 +446,12 @@ class TicketService
         }
 
         if (! empty($filters['keyword'])) {
-            $kw = $filters['keyword'];
+            $kw = trim((string) $filters['keyword']);
             $query->where(function ($q) use ($kw) {
-                $q->where('subject', 'like', SqlLike::contains($kw))
-                    ->orWhere('id', $kw);
+                $q->where('subject', 'like', SqlLike::contains($kw));
+                if (ctype_digit($kw) && strlen($kw) <= 19 && (strlen($kw) < 19 || strcmp($kw, '9223372036854775807') <= 0)) {
+                    $q->orWhere('id', $kw);
+                }
             });
         }
 
@@ -1011,6 +1025,8 @@ class TicketService
 
     public function uploadImage(int $actorId, string $actorType, UploadedFile $file): array
     {
+        throw_if(! UploadedImage::hasSafeDimensions($file), new BusinessException('图片尺寸无效或超过上限', 42200, 422));
+
         // 落盘到 storage/app/private/tickets/，不在 Web 根下，只能通过 SecureAsset 签名短链读取。
         // 历史文件仍在 public/uploads/tickets/ 下，读取端（normalizeAttachmentPath / SecureAsset）保留兼容。
         $directoryPath = 'private/tickets/temp';
@@ -1050,14 +1066,19 @@ class TicketService
         throw_if($content === '' && $attachments === [], new BusinessException('内容或图片至少填写一项'));
     }
 
-    private function closeTicketAndReplaceAttachments(Ticket $ticket, string $reason = 'admin'): bool
+    private function closeTicketAndReplaceAttachments(Ticket $ticket, string $reason = 'admin', ?CarbonInterface $cutoff = null): bool
     {
         $closed = false;
 
-        DB::transaction(function () use ($ticket, $reason, &$closed) {
+        DB::transaction(function () use ($ticket, $reason, $cutoff, &$closed) {
             // 行锁内重读：关闭与回复并发时先到先得，已被关闭则直接结束，避免重复清理。
             $lockedTicket = Ticket::query()->lockForUpdate()->findOrFail($ticket->id);
             if ((int) $lockedTicket->status === self::STATUS_CLOSED) {
+                return;
+            }
+
+            if ($cutoff !== null && ((int) $lockedTicket->status !== self::STATUS_STAFF_REPLY
+                || $lockedTicket->updated_at === null || $lockedTicket->updated_at->gt($cutoff))) {
                 return;
             }
 
@@ -1072,10 +1093,6 @@ class TicketService
             foreach ($replies as $reply) {
                 $attachments = collect($reply->attachments ?? [])
                     ->map(function ($attachment) {
-                        if (! is_array($attachment)) {
-                            return $attachment;
-                        }
-
                         $path = trim((string) ($attachment['path'] ?? ''));
                         if ($path !== '' && empty($attachment['deleted'])) {
                             $attachment['deleted'] = true;
@@ -1189,11 +1206,6 @@ class TicketService
         ];
     }
 
-    private function buildSecureAssetUrl(string $path): string
-    {
-        return SecureAsset::temporaryUrl($path, 10);
-    }
-
     private function resolveServiceDisplayName(Service $service): string
     {
         $serviceName = trim((string) $service->name);
@@ -1288,9 +1300,6 @@ class TicketService
         $isRecalled = $reply->recalled_at !== null;
 
         $attachments = $isRecalled ? [] : collect($reply->attachments ?? [])->map(function ($item) use ($reply) {
-            if (! is_array($item)) {
-                return null;
-            }
             if (! empty($item['deleted'])) {
                 $publicId = trim((string) ($item['path'] ?? '')) !== ''
                     ? $this->uploadedAssetReferenceService->publicId((string) $item['path'])
@@ -1308,7 +1317,7 @@ class TicketService
             try {
                 $attachment = $this->buildStoredAttachmentMeta($item['path'] ?? '', $item['name'] ?? null, $item['mime_type'] ?? null);
 
-                return $this->serializeAttachmentForClient($attachment);
+                return $this->serializeAttachmentForClient($attachment, ticketReplyId: (int) $reply->id);
             } catch (\Throwable $exception) {
                 Log::warning('工单回复附件序列化失败', [
                     'reply_id' => $reply->id,
@@ -1358,7 +1367,7 @@ class TicketService
         ];
     }
 
-    private function serializeAttachmentForClient(array $attachment, ?string $referenceToken = null): array
+    private function serializeAttachmentForClient(array $attachment, ?string $referenceToken = null, ?int $ticketReplyId = null): array
     {
         $path = (string) ($attachment['path'] ?? '');
         $publicId = $this->uploadedAssetReferenceService->publicId($path);
@@ -1367,7 +1376,7 @@ class TicketService
             'id' => $publicId,
             'name' => $attachment['name'] ?? '图片',
             'path' => $referenceToken ?? $publicId,
-            'url' => $this->buildSecureAssetUrl($path),
+            'url' => SecureAsset::temporaryUrl($path, 10, $ticketReplyId),
             'size' => (int) ($attachment['size'] ?? 0),
             'mime_type' => (string) ($attachment['mime_type'] ?? ''),
             'type' => (string) ($attachment['type'] ?? 'image'),

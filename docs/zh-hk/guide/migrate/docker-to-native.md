@@ -1,6 +1,6 @@
 ---
 source: guide/migrate/docker-to-native.md
-sourceHash: 9fbaa8b11f94e6e40c1ab74a4f94af60d90b392b237777a8d13e83764d94032e
+sourceHash: ae2571108fc8881f3b959283a502991395d4308b7e4757b022bd132d1402c348
 generated: zh-hk
 ---
 
@@ -136,7 +136,7 @@ pnpm run build:frontends
 
 ## 4. 啟動原生服務、切流與驗收
 
-1. **配置原生 Nginx 與安全頭**：參考 `deploy/nginx/backend-api.conf.example`、`deploy/nginx/frontend-csp.conf` 與 [四端 Nginx 偽靜態配置](../maintain/nginx-rules.md)，將四端分別指向 `backend/public` 與三端 `dist/`，並執行 `nginx -t && systemctl reload nginx`。
+1. **配置原生 Nginx 與安全頭**：參考 `deploy/nginx/backend-api.conf.example`、`deploy/nginx/frontend-csp-{www,console,admin}.conf` 與 [四端 Nginx 偽靜態配置](../maintain/nginx-rules.md)，將四端分別指向 `backend/public` 與三端 `dist/`，並執行 `nginx -t && systemctl reload nginx`。
 2. **啟動調度、獨立存活探針與 VNC Relay**：
    - 配置 `/etc/cron.d/turaidc`（每分鐘 `schedule:run`）
    - 按 [裸機源碼部署 - 獨立調度存活探針](../deploy/bare-metal.md) 啟用 `turaidc-scheduler-liveness.timer` 並設置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true`

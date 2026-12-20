@@ -1,6 +1,6 @@
 ---
 source: develop/mysql-compatibility.md
-sourceHash: ca23de043a3bf90dd64da344c2ae8fcadad9de96b6102ca18d2079a614689692
+sourceHash: 5510b51b5de876b0e528b96a3cf8608405ed06b4748a01c8d11a70f4a702d005
 translatedAt: 2026-10-26
 ---
 
@@ -10,7 +10,7 @@ This document is the source of truth for compatibility of database and SQL chang
 
 ## 1. Why Dual-Version Compatibility Is Mandatory
 
-- The minimum supported MySQL version is **5.7.8**, 8.0+ is recommended, and 5.7 is a compatibility-support tier (5.7 is EOL). A significant share of existing users still run on 5.7.
+- The minimum supported MySQL version is **5.7.8** (**5.7.9+ / 5.7.44** or **8.0.x** is recommended), and 5.7 is a compatibility-support tier (5.7 is EOL). A significant share of existing users still run on 5.7.
 - Legacy sites migrated from ZJMF Finance commonly run 5.7 in their existing environments. The migration toolchain depends on a stable table structure.
 - Code validated only on 8.0 often does not "degrade" on 5.7 but **raises a SQL syntax error outright**, and usually only on specific pages, which makes it extremely hard to diagnose in production.
 
@@ -44,8 +44,8 @@ Therefore:
 
 ### 2.3 Minimum Version Constraints
 
-- The `json` column type and unique indexes on virtual generated columns are supported only **from 5.7.8**, which is where the 5.7.8 minimum comes from. The baseline contains 58 `json` columns, so the baseline cannot drop to 5.6.
-- Index key length: on 5.7 without `innodb_large_prefix` enabled (the default varies by minor version), a single-column index longer than 191 characters under `utf8mb4` may fail. Keep new indexed columns within `varchar(191)` where possible, and use prefix indexes or hash columns for longer fields.
+- The `json` column type and unique indexes on virtual generated columns are supported **from 5.7.8**; `innodb_default_row_format=DYNAMIC` and `innodb_large_prefix=ON` became defaults **from 5.7.9**. The baseline contains 58 `json` columns, so the baseline cannot drop to 5.6.
+- Row format and index key length: both new and existing business tables standardize on `ROW_FORMAT=DYNAMIC` (3072-byte single-column index limit under `utf8mb4`). On 5.7 environments upgraded from older installs that still use `COMPACT`/`REDUNDANT` or lack `innodb_large_prefix`, a single-column index longer than 191 characters may fail with `1071 Specified key was too long`. Keep new indexed columns within `varchar(191)` where possible, use prefix indexes or hash columns for longer fields, and ensure table row format is `DYNAMIC`.
 
 ## 3. Additions Only, Never Deletions (Iron Rule)
 

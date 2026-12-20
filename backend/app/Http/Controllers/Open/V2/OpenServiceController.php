@@ -10,12 +10,13 @@ use App\Models\ApiKey;
 use App\Models\Invoice;
 use App\Models\Service;
 use App\Services\Client\V2\ClientActionV2Service;
-use App\Services\ClientServiceConsole\ServiceDetailService;
+use App\Services\ClientServiceConsole\ClientServiceConsoleService;
 use App\Services\ClientServiceConsole\ServicePowerService;
 use App\Services\ClientServiceConsole\ServiceTrafficPackageService;
 use App\Services\ClientServiceConsole\ServiceUpgradeService;
 use App\Services\Finance\PaymentService;
 use App\Services\Provisioning\ServiceRenewService;
+use App\Support\ClientPricingData;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -28,7 +29,7 @@ class OpenServiceController extends Controller
     private const LIST_MAX_PAGE_SIZE = 200;
 
     public function __construct(
-        private readonly ServiceDetailService $detail,
+        private readonly ClientServiceConsoleService $detail,
         private readonly ServicePowerService $power,
         private readonly ServiceRenewService $renew,
         private readonly PaymentService $payments,
@@ -58,7 +59,7 @@ class OpenServiceController extends Controller
         $user = $request->attributes->get('api_key_user');
         $detail = $this->detail->getDetailForUser($user, $service);
 
-        return $this->success($detail);
+        return $this->success($this->detail->sanitizeClientDetail($detail));
     }
 
     public function renewPreview(Request $request, int $service): JsonResponse
@@ -66,7 +67,7 @@ class OpenServiceController extends Controller
         $user = $request->attributes->get('api_key_user');
         $cycle = $request->query('billing_cycle') !== null ? (string) $request->query('billing_cycle') : null;
 
-        return $this->success($this->renew->previewForUser($user, $service, $cycle, 0));
+        return $this->success(ClientPricingData::renewal($this->renew->previewForUser($user, $service, $cycle, 0)));
     }
 
     public function reinstallOptions(Request $request, int $service): JsonResponse
@@ -83,7 +84,7 @@ class OpenServiceController extends Controller
         $action = (string) $request->validate(['action' => ['required', 'in:on,off,reboot,hard_off,hard_reboot']])['action'];
         $result = $this->power->powerActionForUser($user, $service, $action, $this->context($request));
 
-        return $this->success($result, '操作已提交');
+        return $this->success($this->publicActionResult($result), '操作已提交');
     }
 
     public function renew(Request $request, int $service): JsonResponse
@@ -112,7 +113,7 @@ class OpenServiceController extends Controller
         $data = $request->validate(['os_id' => ['required', 'string', 'max:50']]);
         $result = $this->power->reinstallForUser($user, $service, $data, $this->context($request));
 
-        return $this->success($result, '重装已提交');
+        return $this->success($this->publicActionResult($result), '重装已提交');
     }
 
     /**
@@ -144,7 +145,7 @@ class OpenServiceController extends Controller
     {
         $user = $request->attributes->get('api_key_user');
 
-        return $this->success($this->upgrades->previewForUser($user, $service));
+        return $this->success(ClientPricingData::serviceQuote($this->upgrades->previewForUser($user, $service)));
     }
 
     /**
@@ -158,7 +159,7 @@ class OpenServiceController extends Controller
         $user = $request->attributes->get('api_key_user');
         $data = $request->validate($this->upgradeSelectionRules());
 
-        return $this->success($this->upgrades->quoteForUser($user, $service, $data));
+        return $this->success(ClientPricingData::serviceQuote($this->upgrades->quoteForUser($user, $service, $data)));
     }
 
     /**
@@ -285,6 +286,15 @@ class OpenServiceController extends Controller
             'page' => $page,
             'page_size' => $pageSize,
         ];
+    }
+
+    private function publicActionResult(array $result): array
+    {
+        if (is_array($result['detail'] ?? null)) {
+            $result['detail'] = $this->detail->sanitizeClientDetail($result['detail']);
+        }
+
+        return $result;
     }
 
     private function present(Service $service): array

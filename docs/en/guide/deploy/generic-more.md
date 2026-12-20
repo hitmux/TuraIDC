@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: eadf0697d35b8a7c2da644418b4d31b6212507588cbbe27f8c18e86bec8dd130
+sourceHash: adee8ee3b427cbc020ee41ef428828f85c308e3fc2595f267532133eeddf53ad
 translatedAt: 2026-11-28
 ---
 
@@ -10,18 +10,19 @@ translatedAt: 2026-11-28
 
 Because the frontends serve static HTML, the CSP has to be applied by Nginx as an intermediary.
 
-The default file is `deploy/nginx/frontend-csp.conf`; copy it into the matching `server {}` block. The directives mean:
+Include one snippet in each site’s `server {}` block. Use `deploy/nginx/frontend-csp-www.conf` for the website, `frontend-csp-console.conf` for the console, and `frontend-csp-admin.conf` for the admin frontend.
 
-| Directive                    | Description                                                                                                                                                     |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `script-src 'unsafe-inline'` | Inline scripts on the official website, console, and admin panel; no nonce is available for static hosting. Can be dropped once scripts are moved to `/assets`. |
-| `script-src 'unsafe-eval'`   | The three frontends use vue-i18n to compile language packs at runtime. Can be dropped with precompiled packs.                                                   |
-| GeeTest domains              | Login CAPTCHA; `gt4.js` loads the verification library through a script tag, so allowing only `static` blocks initialization.                                   |
-| `https://res.25y.cn`         | External SDK for the CAPTCHA adapter script (Corptcha), determined by the plugin's `script_url` setting.                                                        |
-| `https://tdesign.gtimg.com`  | SVG sprite used by TDesign `t-icon` with `loadDefaultIcons` enabled.                                                                                            |
-| `style-src 'unsafe-inline'`  | TDesign / Element Plus inject styles at runtime; the first-paint splash and CAPTCHA styles are inline as well.                                                  |
-| `frame-src ... alipays:`     | The console's top-up page uses a hidden iframe to open the Alipay app.                                                                                          |
-| `frame-ancestors 'self'`     | Only same-origin embedding is allowed (panels on the same domain, such as `dash.example.com`).                                                                  |
+| Directive                        | Description                                                                                                                                                     |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `script-src 'unsafe-inline'`     | Inline scripts on the official website, console, and admin panel; no nonce is available for static hosting. Can be dropped once scripts are moved to `/assets`. |
+| `script-src 'unsafe-eval'`       | The three frontends use vue-i18n to compile language packs at runtime. Can be dropped with precompiled packs.                                                   |
+| GeeTest domains                  | Login CAPTCHA; `gt4.js` loads the verification library through a script tag, so allowing only `static` blocks initialization.                                   |
+| Cross-origin CAPTCHA scripts     | If a CAPTCHA plugin loads scripts from a cross-origin API or Cloudflare Turnstile, add the actual script origin to that site’s `script-src`.                    |
+| `connect-src 'self' https: wss:` | Covers API requests and console VNC `/ws/vnc` WebSocket connections (the marketing website only keeps `https:`).                                                |
+| Bundled icons and fonts          | TDesign `t-icon` sprites and fonts are bundled locally into `/assets`, so `tdesign.gtimg.com` does not need to be allowed.                                      |
+| `style-src 'unsafe-inline'`      | TDesign / Element Plus inject styles at runtime; the first-paint splash and CAPTCHA styles are inline as well.                                                  |
+| `frame-src ... alipays:`         | The console's top-up page uses a hidden iframe to open the Alipay app.                                                                                          |
+| `frame-ancestors 'self'`         | Only same-origin embedding is allowed (panels on the same domain, such as `dash.example.com`).                                                                  |
 
 > [!WARNING] Warning: about Nginx
 > Under Nginx, `add_header` is not inherited.

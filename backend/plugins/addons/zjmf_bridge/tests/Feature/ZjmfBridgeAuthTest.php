@@ -207,17 +207,25 @@ class ZjmfBridgeAuthTest extends TestCase
     {
         $user = $this->createClientUser();
         Sanctum::actingAs($user);
-        $this->postJson('/api/v2/client/agent/apply')->assertOk();
-        $first = $this->getJson('/api/v2/client/agent/info')->assertOk();
-        $key = $first->json('data.secret');
+        $apply = $this->postJson('/api/v2/client/agent/apply')->assertOk();
+        $key = (string) $apply->json('data.secret');
         $this->assertNotEmpty($key);
+        $first = $this->getJson('/api/v2/client/agent/info')
+            ->assertOk()
+            ->assertJsonMissingPath('data.secret')
+            ->assertJsonPath('data.has_secret', true);
+        $this->assertNotEmpty($first->json('data.secret_preview'));
+        $this->assertStringNotContainsString($key, (string) $first->json('data.secret_preview'));
         $stored = DB::table('agent_applications')->where('user_id', $user->id)->first();
         $this->assertNull($stored->api_key);
         $this->assertStringNotContainsString($key, $stored->api_key_ciphertext);
         $login = $this->postJson('/zjmf/v1/zjmf_api_login', ['api_key' => $key])->assertOk()->assertJsonPath('status', 200);
         $jwt = $login->json('jwt');
         $this->assertNotEmpty($jwt);
-        $this->postJson('/api/v2/client/agent/rotate')->assertOk();
+        $rotated = $this->postJson('/api/v2/client/agent/rotate')->assertOk();
+        $rotatedKey = (string) $rotated->json('data.secret');
+        $this->assertNotEmpty($rotatedKey);
+        $this->assertNotSame($key, $rotatedKey);
         $this->withHeaders(['Authorization' => 'JWT '.$jwt])->getJson('/zjmf/v1/user')->assertUnauthorized();
         $this->postJson('/zjmf/v1/zjmf_api_login', ['api_key' => $key])->assertJsonPath('status', 400);
     }
@@ -228,7 +236,7 @@ class ZjmfBridgeAuthTest extends TestCase
         $user->forceFill(['api_access_status' => 'none', 'api_access_version' => 0])->save();
         $key = bin2hex(random_bytes(32));
         $id = DB::table('agent_applications')->insertGetId(['user_id' => $user->id, 'status' => 'approved', 'api_key' => $key]);
-        $migration = require dirname(__DIR__, 2).'/database/migrations/2026_11_17_000001_protect_agent_api_credentials.php';
+        $migration = require base_path('database/migrations/2026_11_17_000001_protect_agent_api_credentials.php');
         $applicationKey = config('app.key');
         config(['app.key' => '']);
         Crypt::clearResolvedInstance('encrypter');

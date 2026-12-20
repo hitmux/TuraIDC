@@ -124,10 +124,14 @@ class ServiceConsolePayloadSnapshotTest extends TestCase
         $this->assertSame((int) $fixture['service']->id, (int) $publicPayload['service_id']);
         $this->assertSame('/ws/vnc', $publicPayload['relay_path']);
 
-        $relayParams = $vncService->resolveVncToken((string) $publicPayload['token']);
-        // relay 建连载荷不落明文 VNC 密码（第四轮安全加固），密码仅经 vnc_credentials 返回。
-        $this->assertArrayNotHasKey('password', $relayParams);
+        $previewParams = $vncService->previewVncToken((string) $publicPayload['token']);
+        $this->assertArrayNotHasKey('password', $previewParams);
         $this->assertTrue(Cache::store('redis_volatile')->has(CacheKey::vncToken((string) $publicPayload['token'])));
+
+        $relayParams = $vncService->resolveVncToken((string) $publicPayload['token']);
+        // relay 建连载荷不落明文 VNC 密码（第四轮安全加固），密码仅经 vnc_credentials 返回，且 resolve 后原子消费。
+        $this->assertArrayNotHasKey('password', $relayParams);
+        $this->assertFalse(Cache::store('redis_volatile')->has(CacheKey::vncToken((string) $publicPayload['token'])));
     }
 
     #[Test]

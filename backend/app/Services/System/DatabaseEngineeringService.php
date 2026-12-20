@@ -581,6 +581,8 @@ class DatabaseEngineeringService
             'invoices.product_id->products.id' => $this->countOrphans('invoices', 'product_id', 'products', 'id'),
             'payments.user_id->users.id' => $this->countOrphans('payments', 'user_id', 'users', 'id'),
             'payments.invoice_id->invoices.id' => $this->countOrphans('payments', 'invoice_id', 'invoices', 'id'),
+            'users.customer_group_id->customer_groups.id' => $this->countOrphans('users', 'customer_group_id', 'customer_groups', 'id'),
+            'referral_rewards.invoice_id_duplicate' => $this->countDuplicateNonNullValues('referral_rewards', 'invoice_id'),
         ];
     }
 
@@ -693,17 +695,23 @@ class DatabaseEngineeringService
             return 0;
         }
 
-        $ids = DB::table($table)
+        $affected = 0;
+
+        DB::table($table)
             ->leftJoin($parentTable.' as parent', "{$table}.{$column}", '=', "parent.{$parentColumn}")
             ->whereNotNull("{$table}.{$column}")
             ->whereNull("parent.{$parentColumn}")
-            ->pluck("{$table}.{$primaryColumn}");
+            ->select("{$table}.{$primaryColumn} as chunk_primary_id")
+            ->chunkById(500, function ($rows) use ($table, $primaryColumn, &$affected): void {
+                $batchIds = $rows->pluck('chunk_primary_id')->all();
+                if ($batchIds === []) {
+                    return;
+                }
 
-        if ($ids->isEmpty()) {
-            return 0;
-        }
+                $affected += DB::table($table)->whereIn($primaryColumn, $batchIds)->delete();
+            }, "{$table}.{$primaryColumn}", 'chunk_primary_id');
 
-        return DB::table($table)->whereIn($primaryColumn, $ids->all())->delete();
+        return $affected;
     }
 
     private function clearOrphansToNull(string $table, string $column, string $parentTable, string $parentColumn): int
@@ -717,17 +725,23 @@ class DatabaseEngineeringService
             return 0;
         }
 
-        $ids = DB::table($table)
+        $affected = 0;
+
+        DB::table($table)
             ->leftJoin($parentTable.' as parent', "{$table}.{$column}", '=', "parent.{$parentColumn}")
             ->whereNotNull("{$table}.{$column}")
             ->whereNull("parent.{$parentColumn}")
-            ->pluck("{$table}.id");
+            ->select("{$table}.id as chunk_primary_id")
+            ->chunkById(500, function ($rows) use ($table, $column, &$affected): void {
+                $batchIds = $rows->pluck('chunk_primary_id')->all();
+                if ($batchIds === []) {
+                    return;
+                }
 
-        if ($ids->isEmpty()) {
-            return 0;
-        }
+                $affected += DB::table($table)->whereIn('id', $batchIds)->update([$column => null]);
+            }, "{$table}.id", 'chunk_primary_id');
 
-        return DB::table($table)->whereIn('id', $ids->all())->update([$column => null]);
+        return $affected;
     }
 
     private function countEquals(string $table, string $column, int $value): int
@@ -826,6 +840,24 @@ class DatabaseEngineeringService
             ->whereNotNull("{$table}.{$column}")
             ->whereNull("parent.{$parentColumn}")
             ->count();
+    }
+
+    private function countDuplicateNonNullValues(string $table, string $column): int
+    {
+        $this->assertSafeIdentifier($table, 'table');
+        $this->assertSafeIdentifier($column, 'column');
+
+        if (! Schema::hasTable($table) || ! Schema::hasColumn($table, $column)) {
+            return 0;
+        }
+
+        $duplicates = DB::table($table)
+            ->select($column)
+            ->whereNotNull($column)
+            ->groupBy($column)
+            ->havingRaw('COUNT(*) > 1');
+
+        return DB::query()->fromSub($duplicates, 'duplicate_values')->count();
     }
 
     private function countMissingTraceId(string $table): int

@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace App\Services\System;
 
 use App\Exceptions\BusinessException;
+use App\Support\PrivateFileWriter;
+use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use PDO;
 use RuntimeException;
 use Throwable;
 
@@ -210,47 +214,68 @@ class DatabaseStatusService
         $database = (string) ($config['database'] ?? '');
         $host = (string) ($config['host'] ?? '127.0.0.1');
         $port = (int) ($config['port'] ?? 3306);
+        $socket = (string) ($config['unix_socket'] ?? '');
+        $sslCa = $socket === '' ? (string) ($config['options'][PDO::MYSQL_ATTR_SSL_CA] ?? '') : '';
         $username = (string) ($config['username'] ?? '');
         $password = (string) ($config['password'] ?? '');
 
-        if ($database === '' || $username === '') {
+        if ($database === '' || str_starts_with($database, '-') || $username === '') {
             throw new RuntimeException('数据库连接配置不完整，无法导出备份');
         }
 
         $directory = $this->backupDirectory();
-        File::ensureDirectoryExists($directory, 0750);
+        File::ensureDirectoryExists($directory, 0700);
+        @chmod($directory, 0700);
 
         $filename = sprintf('backup_%s_%s.sql', date('YmdHis'), Str::lower(Str::random(6)));
         $absolutePath = $directory.DIRECTORY_SEPARATOR.$filename;
         $mysqldump = $this->resolveMysqldumpBinary();
+        $defaultsFile = $this->writeTemporaryMysqlDefaultsFile($directory, $host, $port, $socket, $sslCa, $username, $password);
+        $temporaryPath = dirname($defaultsFile).DIRECTORY_SEPARATOR.'.'.$filename.'.part';
 
         $command = [
             $mysqldump,
-            '--host='.$host,
-            '--port='.(string) $port,
-            '--user='.$username,
+            '--defaults-file='.$defaultsFile,
             '--single-transaction',
             '--routines',
             '--triggers',
             '--events',
             '--default-character-set=utf8mb4',
-            '--result-file='.$absolutePath,
-            $database,
+            '--result-file='.$temporaryPath,
         ];
 
-        $result = Process::timeout(600)
-            ->env([
-                'MYSQL_PWD' => $password,
-            ])
-            ->run($command);
-
-        if (! $result->successful() || ! File::exists($absolutePath) || File::size($absolutePath) <= 0) {
-            if (File::exists($absolutePath)) {
-                File::delete($absolutePath);
+        try {
+            PrivateFileWriter::write($temporaryPath, '');
+            // MySQL 即使用 --defaults-file 仍会读登录路径。
+            $environment = ['MYSQL_TEST_LOGIN_FILE' => $defaultsFile.'.no-login'];
+            $help = Process::timeout(10)->env($environment)->run([$mysqldump, '--no-defaults', '--help'])->output();
+            if (str_contains($help, '--set-gtid-purged')) {
+                $command[] = '--set-gtid-purged=OFF';
             }
+            if (str_contains($help, '--column-statistics')) {
+                $command[] = '--column-statistics=0';
+            }
+            if ($sslCa !== '') {
+                $command[] = str_contains($help, '--ssl-mode') ? '--ssl-mode=VERIFY_IDENTITY' : '--ssl-verify-server-cert';
+            }
+            $command[] = $database;
+            $result = Process::timeout(600)->env($environment)->run($command);
 
-            $error = trim($result->errorOutput() ?: $result->output());
-            throw new RuntimeException($error !== '' ? $error : '导出数据库备份失败');
+            if (! $result->successful() || File::size($temporaryPath) <= 0) {
+                $rawError = trim($result->errorOutput() ?: $result->output());
+                Log::error('[database] 导出数据库备份失败', [
+                    'database' => $database,
+                    'exit_code' => $result->exitCode(),
+                    'error' => SensitiveDataSanitizer::sanitizeText($rawError),
+                ]);
+
+                throw new RuntimeException('导出数据库备份失败，请检查服务器日志与 mysqldump 配置');
+            }
+            if (! rename($temporaryPath, $absolutePath)) {
+                throw new RuntimeException('无法发布数据库备份文件');
+            }
+        } finally {
+            File::delete([$defaultsFile, $temporaryPath]);
         }
 
         $this->pruneOldBackups($directory);
@@ -354,6 +379,50 @@ class DatabaseStatusService
         }
 
         throw new RuntimeException('未找到 mysqldump，请配置 MYSQLDUMP_PATH 或安装 MySQL 客户端');
+    }
+
+    private function writeTemporaryMysqlDefaultsFile(
+        string $directory,
+        string $host,
+        int $port,
+        string $socket,
+        string $sslCa,
+        string $username,
+        string $password,
+    ): string {
+        $directory = realpath($directory);
+        if ($directory === false) {
+            throw new RuntimeException('无法定位数据库备份目录');
+        }
+        $path = $directory.DIRECTORY_SEPARATOR.'.mysqldump_'.Str::lower(Str::random(16)).'.cnf';
+        $connectionOptions = $socket !== ''
+            ? ['protocol=socket', 'socket='.$this->escapeMysqlDefaultsValue($socket)]
+            : ['host='.$this->escapeMysqlDefaultsValue($host), 'port='.(string) max(1, min(65535, $port))];
+        if ($sslCa !== '') {
+            $connectionOptions[] = 'ssl-ca='.$this->escapeMysqlDefaultsValue($sslCa);
+        }
+        $content = implode("\n", [
+            '[client]',
+            ...$connectionOptions,
+            'user='.$this->escapeMysqlDefaultsValue($username),
+            'password='.$this->escapeMysqlDefaultsValue($password),
+            '',
+        ]);
+
+        PrivateFileWriter::write($path, $content);
+
+        return $path;
+    }
+
+    private function escapeMysqlDefaultsValue(string $value): string
+    {
+        if (preg_match('/[\r\n\0]/', $value) === 1) {
+            throw new RuntimeException('数据库备份配置存在非法控制字符');
+        }
+
+        $escaped = str_replace(['\\', '"'], ['\\\\', '\\"'], $value);
+
+        return '"'.$escaped.'"';
     }
 
     private function pruneOldBackups(string $directory): void

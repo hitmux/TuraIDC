@@ -275,6 +275,17 @@ function validateLocalLink(sourceFile, destination, lineNumber) {
   if (decodedTarget.startsWith("/docs/")) {
     targetPath = path.resolve(root, decodedTarget.slice(1));
   } else if (decodedTarget.startsWith("/")) {
+    if (
+      isWithin(docsRoot, sourceFile) &&
+      /^(?:(?:en|zh-tw|zh-hk)\/)?(?:guide|develop)\//.test(
+        toDocsPath(sourceFile),
+      ) &&
+      /^\/(?:(?:en|zh-tw|zh-hk)\/)?internal(?:\/|$)/.test(decodedTarget)
+    ) {
+      errors.push(
+        `${toRepoPath(sourceFile)}:${lineNumber} public doc link must not target internal/: ${destination} (use GitHub URL)`,
+      );
+    }
     return;
   } else if (
     path.win32.isAbsolute(decodedTarget) ||
@@ -295,6 +306,25 @@ function validateLocalLink(sourceFile, destination, lineNumber) {
       `${toRepoPath(sourceFile)}:${lineNumber} local link escapes the repository: ${destination}`,
     );
     return;
+  }
+
+  if (isWithin(docsRoot, sourceFile)) {
+    const sourceDocsRel = toDocsPath(sourceFile);
+    if (/^(?:(?:en|zh-tw|zh-hk)\/)?(?:guide|develop)\//.test(sourceDocsRel)) {
+      if (!isWithin(docsRoot, targetPath)) {
+        errors.push(
+          `${toRepoPath(sourceFile)}:${lineNumber} public doc relative link escapes docs/: ${destination} (use GitHub URL)`,
+        );
+        return;
+      }
+      const targetDocsRel = toDocsPath(targetPath);
+      if (/^(?:(?:en|zh-tw|zh-hk)\/)?internal\//.test(targetDocsRel)) {
+        errors.push(
+          `${toRepoPath(sourceFile)}:${lineNumber} public doc relative link must not target internal/: ${destination} (use GitHub URL)`,
+        );
+        return;
+      }
+    }
   }
 
   if (!existsSync(targetPath)) {
@@ -440,6 +470,12 @@ function checkExecPlanRecords() {
         if (frontMatter.updated && !isValidDate(frontMatter.updated)) {
           errors.push(`${displayPath} updated must use YYYY-MM-DD`);
         }
+
+        if (folder === "active" && frontMatter.status === "completed") {
+          errors.push(
+            `${displayPath} has status completed inside active/; move it to docs/internal/execution-plans/completed/`,
+          );
+        }
       }
 
       const prose = maskNonProse(source);
@@ -583,6 +619,16 @@ function checkCatalog(markdownFiles) {
 
     if (
       targetPath &&
+      toDocsPath(targetPath).startsWith("internal/execution-plans/active/") &&
+      record.status === "completed"
+    ) {
+      errors.push(
+        `${recordLabel} has status completed inside internal/execution-plans/active/: ${record.path}`,
+      );
+    }
+
+    if (
+      targetPath &&
       typeof record.status === "string" &&
       catalogStatuses.has(record.status)
     ) {
@@ -642,7 +688,10 @@ function checkCatalogFreshness(records) {
 
     if (!isValidDate(reviewBy)) {
       freshnessFindings.push(`${label} review_by must use YYYY-MM-DD`);
-    } else if (reviewBy < today) {
+    } else if (
+      statusesRequiringReviewBy.has(record.status) &&
+      reviewBy < today
+    ) {
       freshnessFindings.push(`${label} review_by expired on ${reviewBy}`);
     }
   }
@@ -799,6 +848,8 @@ if (!isDirectory(docsRoot)) {
   const markdownFiles = walkMarkdown(docsRoot);
   const navigationFiles = [
     path.join(root, "AGENTS.md"),
+    path.join(root, "README.md"),
+    path.join(root, "SECURITY.md"),
     ...markdownFiles,
   ].filter(isFile);
   checkMarkdownLinks(navigationFiles);

@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\OpenApi\ApiKeyService;
 use App\Services\OpenApi\ApiKeyUsageLogService;
 use App\Services\OpenApi\OpenApiConfig;
+use App\Services\Security\EmailPolicyService;
 use Closure;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
@@ -32,7 +33,7 @@ class AuthenticateApiKey
     /**
      * 中间件参数为所需 scope，如 `api.key:services,write`；不传则仅认证不校验业务域。
      */
-    public function handle(Request $request, Closure $next, string $domain = '', string $level = 'read'): Response
+    public function handle(Request $request, Closure $next, string $domain = '', string $level = 'read', string $additionalDomain = ''): Response
     {
         $startedAt = microtime(true);
         $ip = (string) $request->ip();
@@ -49,13 +50,21 @@ class AuthenticateApiKey
             if ($domain !== '' && $level !== '') {
                 $this->keys->assertScope($key, $domain, $level);
             }
+            if ($additionalDomain !== '') {
+                $this->keys->assertScope($key, $additionalDomain, $level);
+            }
             $this->keys->assertIpAllowed($key, $ip);
 
             $user = $key->relationLoaded('user')
                 ? $key->getRelation('user')
                 : User::query()->find((int) $key->user_id);
-            if (! $user instanceof User || (int) $user->status !== 1) {
+            if (! $user instanceof User || (int) $user->status !== 1 || $user->trashed()) {
                 throw new BusinessException('密钥所属账号不可用', 40300, 403);
+            }
+
+            $userEmail = trim((string) ($user->email ?? ''));
+            if ($userEmail !== '' && app(EmailPolicyService::class)->isBanned($userEmail)) {
+                throw new BusinessException('该邮箱已被永久封禁，无法访问', EmailPolicyService::BANNED_ERROR_CODE, 403);
             }
 
             $apiKey = $key;

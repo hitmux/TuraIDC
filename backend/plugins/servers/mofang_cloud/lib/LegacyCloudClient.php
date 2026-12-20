@@ -11,6 +11,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 /**
  * 魔方云老版本接口（legacy `/v1`）客户端。
@@ -220,7 +221,18 @@ final class LegacyCloudClient implements CloudApiClient
      */
     private function http(): PendingRequest
     {
-        return Http::acceptJson()->setHandler(new CurlHandler)->withOptions(OutboundEndpointPolicy::httpOptions($this->credentials->baseUrl));
+        $httpsOnly = ! $this->credentials->allowInsecureHttp;
+        if (! $httpsOnly && str_starts_with(strtolower($this->credentials->baseUrl), 'http://')) {
+            Log::warning('[mofang_cloud] 供应商已显式启用明文 HTTP 出站，凭据存在窃听风险，建议尽快切换 HTTPS', [
+                'supplier_id' => $this->credentials->supplierId,
+                'mode' => CloudApiMode::Legacy->value,
+            ]);
+        }
+
+        return Http::acceptJson()
+            ->connectTimeout(10)
+            ->setHandler(new CurlHandler)
+            ->withOptions(OutboundEndpointPolicy::httpOptions($this->credentials->baseUrl, httpsOnly: $httpsOnly));
     }
 
     /**

@@ -216,7 +216,7 @@ class ServiceConsoleAreaController extends Controller
                 "font-src 'self'",
                 "connect-src 'self'",
                 "media-src 'self'",
-                "form-action 'self'",
+                "form-action 'none'",
                 "frame-src 'none'",
                 "object-src 'none'",
                 'frame-ancestors '.implode(' ', array_unique($ancestors)),
@@ -245,7 +245,7 @@ class ServiceConsoleAreaController extends Controller
     }
 
     /**
-     * 防止同站兄弟子域利用自动附带的面板 Cookie 跨源提交供应商动作。
+     * 面板动作来自独立页面或受信的管理端、控制台父页面。
      * 无 Origin 时仅允许可信浏览器发送的 same-origin Fetch Metadata。
      * 显式 Bearer 是可独立授权的非浏览器调用方式，不依赖 Cookie。
      */
@@ -257,7 +257,30 @@ class ServiceConsoleAreaController extends Controller
 
         $origin = trim((string) $request->headers->get('Origin', ''));
         if ($origin !== '') {
-            return hash_equals($request->getSchemeAndHttpHost(), $origin);
+            if (hash_equals($request->getSchemeAndHttpHost(), $origin)) {
+                return true;
+            }
+
+            if (! in_array($origin, (array) config('cors.allowed_origins', []), true)) {
+                return false;
+            }
+
+            foreach (['app.admin_url', 'app.client_console_url'] as $key) {
+                $configured = parse_url((string) config($key, ''));
+                if (! isset($configured['scheme'], $configured['host'])) {
+                    continue;
+                }
+
+                $scheme = strtolower($configured['scheme']);
+                $port = $configured['port'] ?? null;
+                $defaultPort = $scheme === 'https' ? 443 : 80;
+                $suffix = $port !== null && $port !== $defaultPort ? ':'.$port : '';
+                if ($origin === $scheme.'://'.strtolower($configured['host']).$suffix) {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         return strtolower(trim((string) $request->headers->get('Sec-Fetch-Site', ''))) === 'same-origin';

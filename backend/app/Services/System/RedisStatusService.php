@@ -53,6 +53,11 @@ class RedisStatusService
             throw new BusinessException('PHP redis 扩展未安装，无法清理缓存', 50000, 500);
         }
 
+        $cacheConfig = config('database.redis.cache');
+        if (! is_array($cacheConfig)) {
+            throw new BusinessException('未配置独立的 Redis cache 连接，拒绝清理缓存', 50000, 500);
+        }
+
         $lock = Cache::lock(self::FLUSH_LOCK_KEY, self::FLUSH_LOCK_SECONDS);
 
         if (! $lock->get()) {
@@ -60,10 +65,35 @@ class RedisStatusService
         }
 
         try {
-            $connection = $this->connection('cache') ?? $this->connection('default');
+            $connection = $this->connection('cache');
 
             if ($connection === null) {
-                throw new BusinessException('未找到可用的 Redis 连接', 50000, 500);
+                throw new BusinessException('未找到可用的 Redis cache 连接，无法清理缓存', 50000, 500);
+            }
+
+            [$server, $cacheDatabase] = $this->liveDatabase($connection);
+            $protected = ['default', 'volatile'];
+            foreach ((array) config('cache.stores', []) as $store) {
+                if (($store['driver'] ?? null) === 'redis') {
+                    $protected[] = $store['lock_connection'] ?? $store['connection'] ?? 'default';
+                }
+            }
+            foreach ((array) config('queue.connections', []) as $queue) {
+                if (($queue['driver'] ?? null) === 'redis') {
+                    $protected[] = $queue['connection'] ?? 'default';
+                }
+            }
+            $sessionStore = (string) config('session.store', 'redis');
+            if (config('session.driver') === 'redis') {
+                $protected[] = config('session.connection') ?? 'default';
+            } elseif (config('cache.stores.'.$sessionStore.'.driver') === 'redis') {
+                $protected[] = config('cache.stores.'.$sessionStore.'.connection', 'default');
+            }
+            foreach (array_unique($protected) as $name) {
+                $other = $this->connection($name);
+                if ($other === null || $this->liveDatabase($other) === [$server, $cacheDatabase]) {
+                    throw new BusinessException('Redis cache 与 '.$name.' 未确认隔离，拒绝清理缓存', 40900, 409);
+                }
             }
 
             $cleared = (bool) $connection->command('flushdb');
@@ -77,7 +107,7 @@ class RedisStatusService
                 targetId: null,
                 detail: [
                     'status' => $cleared ? 'completed' : 'failed',
-                    'database' => $this->databaseIndex(),
+                    'database' => $cacheDatabase,
                 ],
                 ipAddress: $ipAddress,
             );
@@ -88,7 +118,7 @@ class RedisStatusService
                 'message' => $message,
                 'detail' => [
                     'cleared' => $cleared,
-                    'database' => $this->databaseIndex(),
+                    'database' => $cacheDatabase,
                 ],
             ];
         } catch (BusinessException $exception) {
@@ -96,8 +126,31 @@ class RedisStatusService
         } catch (Throwable $exception) {
             throw new BusinessException('缓存清理失败：'.$exception->getMessage(), 50000, 500);
         } finally {
-            $lock->release();
+            try {
+                $lock->release();
+            } catch (Throwable) {
+                // 锁释放异常不覆盖主流程结果
+            }
         }
+    }
+
+    /** @return array{string, int} */
+    private function liveDatabase(Connection $connection): array
+    {
+        $client = $connection->client();
+        $db = $client instanceof \Redis ? $client->getDBNum() : null;
+        if (! is_int($db)) {
+            $identity = $connection->command('client', ['INFO']);
+            $db = is_string($identity) && preg_match('/(?:^|\s)db=(\d+)(?:\s|$)/', $identity, $match) === 1
+                ? (int) $match[1]
+                : null;
+        }
+        $server = (string) ($this->info($connection, 'server')['run_id'] ?? '');
+        if ($server === '' || $db === null) {
+            throw new BusinessException('无法核验 Redis 实际连接和数据库索引，拒绝清理缓存', 40900, 409);
+        }
+
+        return [$server, $db];
     }
 
     /**
@@ -294,11 +347,6 @@ class RedisStatusService
         $value = config('database.redis.'.$name.'.database', 0);
 
         return is_numeric($value) ? (int) $value : 0;
-    }
-
-    private function databaseIndex(): int
-    {
-        return $this->connectionDatabaseIndex('cache') ?: $this->connectionDatabaseIndex('default');
     }
 
     private function extensionLoaded(): bool

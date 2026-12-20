@@ -10,6 +10,7 @@ use App\Services\Admin\Rbac\BuiltinAdminRoleService;
 use App\Support\EnvironmentRequirements;
 use App\Support\PrivateFileWriter;
 use Database\Seeders\SettingsSeeder;
+use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -44,9 +45,9 @@ class InstallService
 
     /** 生成 .env 时需要替换的键（保持 .env.example 其余行原样） */
     private const REPLACEABLE_KEYS = [
-        'APP_NAME', 'APP_ENV', 'APP_DEBUG', 'APP_URL',
+        'APP_NAME', 'APP_ENV', 'APP_DEBUG', 'APP_URL', 'APP_KEY', 'APP_PREVIOUS_KEYS',
         'FRONTEND_URL', 'CLIENT_CONSOLE_URL', 'ADMIN_URL',
-        'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD',
+        'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD', 'DB_URL', 'DB_SOCKET',
         'REDIS_HOST', 'REDIS_PORT', 'REDIS_PASSWORD',
         'TICKET_UPSTREAM_CALLBACK_SECRET',
         'SEO_SITE_URL', 'SEO_FRONTEND_SHELL_URL',
@@ -288,13 +289,6 @@ class InstallService
      */
     private function performInstall(array $payload, callable $logger): array
     {
-        // 写 .env 并让当前进程立即使用新配置（后续 migrate / 种子都依赖）。
-        $logger('生成 .env 配置文件');
-        $this->writeEnvironmentFile($payload);
-        $this->refreshRuntimeConfig($payload);
-        $appKey = $this->ensureAppKey();
-        $this->refreshRuntimeConfig($payload, $appKey);
-
         // 数据库：确保库存在。
         $logger('连接数据库并确认目标库');
         $database = (string) $payload['db_database'];
@@ -329,6 +323,13 @@ class InstallService
         $statement = $dbPdo->prepare('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?');
         $statement->execute([$database]);
         $tableCount = (int) $statement->fetchColumn();
+
+        // 在初始化空库时生成密钥。已有库必须继续使用现有密钥和轮换历史。
+        $appKey = $this->resolveAppKey($tableCount);
+        $logger('生成 .env 配置文件');
+        $this->writeEnvironmentFile($payload, $appKey);
+        $this->refreshRuntimeConfig($payload, $appKey);
+
         if ($tableCount === 0) {
             $logger('导入数据库结构（schema baseline）');
             $sql = file_get_contents($this->schemaPath());
@@ -453,11 +454,12 @@ class InstallService
                 throw new InstallException($label.'不能为空');
             }
         }
+        $normalized['db_host'] = $this->normalizeDatabaseHost($normalized['db_host']);
 
         // 数据库名会进入 DSN 拼接（;dbname=）与 CREATE DATABASE 标识符，
         // 限定为 MySQL 标识符字符集，防止 `;` 等注入额外 DSN 参数。
-        if (preg_match('/\A[a-zA-Z0-9_]+\z/', (string) $normalized['db_database']) !== 1) {
-            throw new InstallException('数据库名只能包含字母、数字与下划线');
+        if (preg_match('/\A[a-zA-Z0-9_]{1,64}\z/', $normalized['db_database']) !== 1) {
+            throw new InstallException('数据库名须为 1-64 位字母、数字或下划线');
         }
 
         $username = (string) $normalized['admin_username'];
@@ -483,7 +485,7 @@ class InstallService
      *
      * @param  array<string, mixed>  $payload
      */
-    private function writeEnvironmentFile(array $payload): void
+    private function writeEnvironmentFile(array $payload, string $appKey): void
     {
         $templatePath = base_path(self::ENV_TEMPLATE);
         $template = file_get_contents($templatePath);
@@ -496,6 +498,8 @@ class InstallService
             'APP_ENV' => 'production',
             'APP_DEBUG' => 'false',
             'APP_URL' => (string) $payload['app_url'],
+            'APP_KEY' => $appKey,
+            'APP_PREVIOUS_KEYS' => implode(',', config('app.previous_keys', [])),
             'FRONTEND_URL' => (string) $payload['frontend_url'],
             'CLIENT_CONSOLE_URL' => (string) $payload['client_console_url'],
             'ADMIN_URL' => (string) $payload['admin_url'],
@@ -504,6 +508,8 @@ class InstallService
             'DB_DATABASE' => (string) $payload['db_database'],
             'DB_USERNAME' => (string) $payload['db_username'],
             'DB_PASSWORD' => (string) $payload['db_password'],
+            'DB_URL' => '',
+            'DB_SOCKET' => '',
             'REDIS_HOST' => (string) $payload['redis_host'],
             'REDIS_PORT' => (string) $payload['redis_port'],
             'REDIS_PASSWORD' => (string) $payload['redis_password'],
@@ -627,32 +633,17 @@ class InstallService
         return $value;
     }
 
-    /**
-     * 生成 APP_KEY 并写回 .env；返回生成值。
-     */
-    private function ensureAppKey(): string
+    private function resolveAppKey(int $tableCount): string
     {
-        $envPath = base_path('.env');
-        $content = (string) file_get_contents($envPath);
-
-        $currentKey = '';
-        if (preg_match('/^APP_KEY=(.*)$/m', $content, $matches) === 1) {
-            $currentKey = trim(trim($matches[1]), '"\'');
+        $key = (string) config('app.key', '');
+        $cipher = (string) config('app.cipher');
+        if ($key === '' && $tableCount === 0) {
+            return 'base64:'.base64_encode(Encrypter::generateKey($cipher));
         }
 
-        if (str_starts_with($currentKey, 'base64:')) {
-            return $currentKey;
-        }
-
-        $key = 'base64:'.base64_encode(random_bytes(32));
-        $updated = preg_match('/^APP_KEY=.*$/m', $content) === 1
-            ? preg_replace('/^APP_KEY=.*$/m', 'APP_KEY='.$key, $content)
-            : $content.PHP_EOL.'APP_KEY='.$key.PHP_EOL;
-
-        try {
-            PrivateFileWriter::write($envPath, (string) $updated);
-        } catch (RuntimeException $exception) {
-            throw new InstallException('写入私有 APP_KEY 失败');
+        $decoded = str_starts_with($key, 'base64:') ? base64_decode(substr($key, 7), true) : $key;
+        if ($decoded === false || ! Encrypter::supported($decoded, $cipher)) {
+            throw new InstallException('请配置有效的现有 APP_KEY 后再安装');
         }
 
         return $key;
@@ -663,8 +654,10 @@ class InstallService
      *
      * @param  array<string, mixed>  $payload
      */
-    private function refreshRuntimeConfig(array $payload, ?string $appKey = null): void
+    private function refreshRuntimeConfig(array $payload, string $appKey): void
     {
+        config()->set('database.connections.mysql.url', null);
+        config()->set('database.connections.mysql.unix_socket', '');
         config()->set('database.connections.mysql.host', (string) $payload['db_host']);
         config()->set('database.connections.mysql.port', (int) $payload['db_port']);
         config()->set('database.connections.mysql.database', (string) $payload['db_database']);
@@ -679,9 +672,7 @@ class InstallService
             config()->set('database.redis.'.$connection.'.password', $redisPassword);
         }
 
-        if ($appKey !== null && $appKey !== '') {
-            config()->set('app.key', $appKey);
-        }
+        config()->set('app.key', $appKey);
 
         DB::purge('mysql');
     }
@@ -746,7 +737,14 @@ class InstallService
             'version' => (string) config('app.version', ''),
         ], JSON_UNESCAPED_UNICODE);
 
-        if (file_put_contents($this->lockPath(), (string) $payload.PHP_EOL) === false) {
+        try {
+            $lockPath = $this->lockPath();
+            $directory = realpath(dirname($lockPath));
+            if ($directory === false) {
+                throw new RuntimeException('无法定位安装锁目录');
+            }
+            PrivateFileWriter::write($directory.DIRECTORY_SEPARATOR.basename($lockPath), (string) $payload.PHP_EOL);
+        } catch (RuntimeException) {
             throw new InstallException('写入安装锁失败：'.$this->lockPath());
         }
     }
@@ -833,11 +831,25 @@ class InstallService
         return null;
     }
 
+    private function normalizeDatabaseHost(string $host): string
+    {
+        $host = trim($host) ?: '127.0.0.1';
+        $ip = str_starts_with($host, '[') && str_ends_with($host, ']') ? substr($host, 1, -1) : $host;
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            return $ip;
+        }
+        if (preg_match('/\A[a-zA-Z0-9_.-]+\z/', $host) !== 1) {
+            throw new InstallException('数据库主机须为主机名或 IP 地址');
+        }
+
+        return $host;
+    }
+
     private function makePdo(string $host, int $port, string $database, string $username, string $password): PDO
     {
         $dsn = sprintf(
             'mysql:host=%s;port=%d%s;charset=utf8mb4',
-            $host,
+            $this->normalizeDatabaseHost($host),
             $port,
             $database !== '' ? ';dbname='.$database : ''
         );

@@ -12,8 +12,11 @@ use App\Models\Ticket;
 use App\Models\User;
 use App\Support\AdminPrivacy;
 use App\Support\Money;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class DashboardService
 {
@@ -37,9 +40,9 @@ class DashboardService
 
     public function stats(): array
     {
-        return Cache::remember(
+        return $this->rememberCache(
             self::OVERVIEW_STATS_CACHE_KEY,
-            now()->addSeconds(self::OVERVIEW_STATS_CACHE_TTL_SECONDS),
+            self::OVERVIEW_STATS_CACHE_TTL_SECONDS,
             fn () => $this->buildOverviewStats()
         );
     }
@@ -48,9 +51,9 @@ class DashboardService
     {
         $privacy = AdminPrivacy::current();
 
-        return Cache::remember(
+        return $this->rememberCache(
             self::OVERVIEW_RECENT_INVOICES_CACHE_KEY.':raw:'.($privacy->allowsRaw() ? '1' : '0'),
-            now()->addSeconds(self::OVERVIEW_RECENT_INVOICES_CACHE_TTL_SECONDS),
+            self::OVERVIEW_RECENT_INVOICES_CACHE_TTL_SECONDS,
             fn () => $this->buildRecentInvoices()
         );
     }
@@ -152,9 +155,9 @@ class DashboardService
 
     public function monthlyRevenue(): array
     {
-        return Cache::remember(
+        return $this->rememberCache(
             'dashboard:overview:monthly_revenue',
-            now()->addSeconds(self::OVERVIEW_STATS_CACHE_TTL_SECONDS),
+            self::OVERVIEW_STATS_CACHE_TTL_SECONDS,
             fn () => $this->buildMonthlyRevenue()
         );
     }
@@ -253,5 +256,43 @@ class DashboardService
                 InvoiceType::REFERRAL_CREDIT,
             ]);
         });
+    }
+
+    /**
+     * 仪表盘读缓存降级包装：Redis 失联或抖动时降级直查数据库，避免管理端首页 500。
+     *
+     * @param  Closure(): array<mixed>  $resolver
+     * @return array<mixed>
+     */
+    private function rememberCache(string $key, int $ttlSeconds, Closure $resolver): array
+    {
+        try {
+            $cached = Cache::get($key);
+            if (is_array($cached)) {
+                return $cached;
+            }
+        } catch (Throwable $exception) {
+            Log::warning('[dashboard] 读取仪表盘缓存失败，已降级直查数据库', [
+                'key' => $key,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+
+            return $resolver();
+        }
+
+        $value = $resolver();
+
+        try {
+            Cache::put($key, $value, now()->addSeconds($ttlSeconds));
+        } catch (Throwable $exception) {
+            Log::warning('[dashboard] 回填仪表盘缓存失败，已返回实时统计', [
+                'key' => $key,
+                'message' => $exception->getMessage(),
+                'exception' => $exception::class,
+            ]);
+        }
+
+        return $value;
     }
 }

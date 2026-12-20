@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { LogoGithubIcon } from "tdesign-icons-vue-next";
 
-import { FOOTER_HREFS, LINKS } from "../data/site";
+import { LINKS, footerHref, docsUrl } from "../data/site";
 import { useSite } from "../i18n/context";
 
 const { messages, locale } = useSite();
 const footer = messages.footer;
+const licensingHref = docsUrl(locale.code, "/guide/licensing");
 </script>
 
 <template>
@@ -43,7 +44,7 @@ const footer = messages.footer;
         <h2>{{ group.title }}</h2>
         <ul>
           <li v-for="link in group.links" :key="link.kind">
-            <a :href="FOOTER_HREFS[link.kind]">{{ link.text }}</a>
+            <a :href="footerHref(locale.code, link.kind)">{{ link.text }}</a>
           </li>
         </ul>
       </nav>
@@ -56,7 +57,7 @@ const footer = messages.footer;
       </p>
       <p class="copy">
         {{ footer.copyright }} ·
-        <a :href="LINKS.licensing">{{ messages.actions.licensing }}</a>
+        <a :href="licensingHref">{{ messages.actions.licensing }}</a>
         ·
         <a :href="locale.path">{{ locale.label }}</a>
       </p>

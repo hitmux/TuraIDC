@@ -3,7 +3,7 @@ import { DEFAULT_LOCALE, applyDocumentLang } from '@turaidc/shared/locale';
 import { createApp } from 'vue';
 
 import App from './App.vue';
-import { initAdminSessionActivityTracking, initAdminSessionCrossTabGuard } from './app/runtime/session';
+import { initAdminSessionActivityTracking } from './app/runtime/session';
 import { siteApi } from './api/site';
 import router from './router';
 import { getSettingStore, store } from './store';
@@ -39,7 +39,6 @@ async function bootstrap() {
   const app = createApp(App);
 
   initAdminSessionActivityTracking();
-  initAdminSessionCrossTabGuard();
 
   app.use(store);
   app.use(router);

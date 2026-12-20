@@ -164,7 +164,8 @@ class Stay33SmsClient
         foreach ($this->endpoints() as $endpoint) {
             try {
                 $response = $this->http()
-                    ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
+                    ->connectTimeout(10)
+                    ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true))
                     ->acceptJson()
                     ->timeout($this->timeout())
                     ->post($endpoint, $params);

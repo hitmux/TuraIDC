@@ -90,6 +90,7 @@ export interface SocialProvider {
 export interface SocialCallbackResult {
   bound: boolean;
   auto_register: boolean;
+  register_intent?: string | null;
   channel: string;
   nickname: string;
   avatar: string;

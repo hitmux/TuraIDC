@@ -39,6 +39,12 @@ class V2AdminServiceListApiTest extends TestCase
 
         Sanctum::actingAs($this->createAdmin([AdminPermissions::PRODUCT_LIST]));
 
+        $this->getJson('/api/v2/admin/services?page=1&page_size=20')
+            ->assertForbidden()
+            ->assertJsonPath('code', 40300);
+
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::SERVICE_VIEW]));
+
         $this->getJson('/api/v2/admin/services?per_page=20')
             ->assertUnprocessable()
             ->assertJsonPath('code', 42200)

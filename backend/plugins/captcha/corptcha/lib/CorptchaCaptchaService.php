@@ -83,9 +83,11 @@ class CorptchaCaptchaService
         $purpose = $this->purpose($config);
 
         try {
+            $timeout = $this->requestTimeout($config);
             $response = Http::asJson()
-                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint))
-                ->timeout($this->requestTimeout($config))
+                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true))
+                ->timeout($timeout)
+                ->connectTimeout(min($timeout, 10))
                 ->withToken($this->secret($config))
                 ->post($endpoint, [
                     'token' => $token,
@@ -187,7 +189,7 @@ class CorptchaCaptchaService
     {
         $baseUrl = trim((string) ($config['api_base_url'] ?? ''));
 
-        return rtrim($this->isHttpUrl($baseUrl) ? $baseUrl : self::DEFAULT_API_BASE_URL, '/').'/v1/verify';
+        return rtrim($baseUrl !== '' ? $baseUrl : self::DEFAULT_API_BASE_URL, '/').'/v1/verify';
     }
 
     /**
@@ -197,7 +199,7 @@ class CorptchaCaptchaService
     {
         $sdkUrl = trim((string) ($config['sdk_url'] ?? ''));
 
-        return $this->isHttpUrl($sdkUrl) ? $sdkUrl : self::DEFAULT_SDK_URL;
+        return $this->isHttpsUrl($sdkUrl) ? $sdkUrl : self::DEFAULT_SDK_URL;
     }
 
     /**
@@ -240,15 +242,15 @@ class CorptchaCaptchaService
         return max(1, min(30, $seconds));
     }
 
-    private function isHttpUrl(string $url): bool
+    private function isHttpsUrl(string $url): bool
     {
         if ($url === '') {
             return false;
         }
 
-        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
 
-        return in_array($scheme, ['http', 'https'], true);
+        return $scheme === 'https';
     }
 
     /**

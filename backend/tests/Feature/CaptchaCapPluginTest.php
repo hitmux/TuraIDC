@@ -62,6 +62,20 @@ class CaptchaCapPluginTest extends TestCase
         });
     }
 
+    public function test_verify_rejects_a_string_false_result(): void
+    {
+        Http::fake(['captcha.example.test/*' => Http::response(['success' => 'false'])]);
+
+        $result = $this->service()->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['token' => 'cap-token'],
+            'config' => self::CONFIG,
+        ]);
+
+        $this->assertFalse($result['success']);
+        $this->assertFalse($result['data']['verified']);
+    }
+
     public function test_verify_rejects_private_endpoint_before_sending_secret(): void
     {
         Http::fake();
@@ -78,7 +92,7 @@ class CaptchaCapPluginTest extends TestCase
     public function test_verify_pins_public_endpoint_and_disables_proxy_and_redirects(): void
     {
         Http::fake(function (Request $request, array $options) {
-            $this->assertSame(['captcha.example.test:80:8.8.8.8'], $options['curl'][CURLOPT_RESOLVE]);
+            $this->assertSame(['captcha.example.test:443:8.8.8.8'], $options['curl'][CURLOPT_RESOLVE]);
             $this->assertSame('', $options['proxy']);
             $this->assertFalse($options['allow_redirects']);
 
@@ -88,9 +102,23 @@ class CaptchaCapPluginTest extends TestCase
         $result = $this->service()->execute([
             'action' => 'captcha.verify',
             'payload' => ['token' => 'cap-token'],
-            'config' => array_replace(self::CONFIG, ['server_address' => 'http://captcha.example.test']),
+            'config' => array_replace(self::CONFIG, ['server_address' => 'https://captcha.example.test']),
         ]);
         $this->assertTrue($result['success']);
+    }
+
+    public function test_verify_rejects_plaintext_http_endpoint_before_sending_secret(): void
+    {
+        Http::fake();
+
+        $result = $this->service()->execute([
+            'action' => 'captcha.verify',
+            'payload' => ['token' => 'cap-token'],
+            'config' => array_replace(self::CONFIG, ['server_address' => 'http://captcha.example.test']),
+        ]);
+
+        $this->assertFalse($result['success']);
+        Http::assertNothingSent();
     }
 
     public function test_verify_rejects_when_upstream_returns_non_2xx(): void
@@ -213,11 +241,31 @@ class CaptchaCapPluginTest extends TestCase
 
     public function test_script_returns_cached_content_without_upstream_call(): void
     {
+        $script = 'cached<script>';
+        $expectedSha384 = base64_encode(hash('sha384', $script, true));
         Cache::put(
             CacheKey::capScript(),
-            'cached<script>',
+            $script,
             now()->addMinutes(10)
         );
+
+        $result = (new CapCaptchaService($expectedSha384))->execute([
+            'action' => 'captcha.script',
+            'payload' => [],
+            'config' => self::CONFIG,
+        ]);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame($script, $result['data']['content']);
+        Http::assertNothingSent();
+    }
+
+    public function test_script_rejects_tampered_upstream_and_does_not_cache(): void
+    {
+        Cache::forget(CacheKey::capScript());
+        Http::fake([
+            'https://cdn.jsdelivr.net/*' => Http::response('console.log("tampered");', 200),
+        ]);
 
         $result = $this->service()->execute([
             'action' => 'captcha.script',
@@ -225,9 +273,46 @@ class CaptchaCapPluginTest extends TestCase
             'config' => self::CONFIG,
         ]);
 
+        $this->assertFalse($result['success']);
+        $this->assertNull(Cache::get(CacheKey::capScript()));
+    }
+
+    public function test_script_purges_tampered_cache_and_verifies_fresh_hash(): void
+    {
+        $validScript = 'window.CapWidget = function () {};';
+        $expectedSha384 = base64_encode(hash('sha384', $validScript, true));
+        Cache::put(CacheKey::capScript(), 'poisoned-script', now()->addMinutes(10));
+        Http::fake([
+            'https://cdn.jsdelivr.net/*' => Http::response($validScript, 200),
+        ]);
+
+        $result = (new CapCaptchaService($expectedSha384))->execute([
+            'action' => 'captcha.script',
+            'payload' => [],
+            'config' => self::CONFIG,
+        ]);
+
         $this->assertTrue($result['success']);
-        $this->assertSame('cached<script>', $result['data']['content']);
-        Http::assertNothingSent();
+        $this->assertSame($validScript, $result['data']['content']);
+        $this->assertSame($validScript, Cache::get(CacheKey::capScript()));
+        Http::assertSentCount(1);
+    }
+
+    public function test_script_rejects_untrusted_redirect_host(): void
+    {
+        Cache::forget(CacheKey::capScript());
+        Http::fake([
+            'https://cdn.jsdelivr.net/*' => Http::response('', 302, ['Location' => 'https://evil.example.test/cap.js']),
+        ]);
+
+        $result = $this->service()->execute([
+            'action' => 'captcha.script',
+            'payload' => [],
+            'config' => self::CONFIG,
+        ]);
+
+        $this->assertFalse($result['success']);
+        Http::assertSentCount(1);
     }
 
     public function test_execute_rejects_unknown_action(): void
