@@ -972,6 +972,10 @@ class V2ProductApiTest extends TestCase
             'configuration',
             'purchase_requirements',
             'provisioning',
+            'pay_type',
+            'referral_reward_rate',
+            // 试用（trial_enabled/days/price/once_per_user）
+            'trial',
             'upstream_binding',
             // 代理折扣组归属面板
             'product_discount_group',
@@ -1019,6 +1023,8 @@ class V2ProductApiTest extends TestCase
             'setup_fee',
             'stock',
             'auto_setup',
+            // 试用（卡片/列表角标）
+            'trial',
             // 站点规格亮点与代理折扣展示字段
             'spec_highlights',
             'spec_highlight_text',
@@ -1081,6 +1087,9 @@ class V2ProductApiTest extends TestCase
             'setup_fee',
             'stock',
             'auto_setup',
+            'allow_qty',
+            // 试用（详情页周期与文案）
+            'trial',
             // 站点规格亮点与代理折扣展示字段
             'has_agent_discount',
             'agent_discount_kind',

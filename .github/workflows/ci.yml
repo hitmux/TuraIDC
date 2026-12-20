@@ -698,11 +698,19 @@ jobs:
         run: npm run verify
 
   native-deploy-acceptance:
-    name: Native deploy acceptance (Debian 13)
+    name: Native deploy acceptance (${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: CentOS Stream 10
+            image: quay.io/centos/centos:stream10
+          - label: Debian 13
+            image: debian:trixie
     services:
       mysql:
         image: mysql:8.0@sha256:62fb722c78b24245ddff1796a0fcee4a49cc5b87e0aaaf20c92d1da9e0a2497b
@@ -717,17 +725,18 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Run Debian 13 native deployment integration verification
-        # 注：离线环境未探测容器镜像 digest，上线 CI 前建议联网通过 skopeo/docker inspect 补充真实 @sha256 digest 钉死 debian:trixie
+      - name: Run ${{ matrix.label }} native deployment integration verification
+        # 注：离线环境未探测容器镜像 digest，上线 CI 前建议联网通过 skopeo/docker inspect 补充真实 @sha256 digest 钉死基础镜像
         env:
           MYSQL_NETWORK: ${{ job.services.mysql.network }}
+          TARGET_IMAGE: ${{ matrix.image }}
         run: |
           docker run --rm --network "${MYSQL_NETWORK:?}" \
             -v "${GITHUB_WORKSPACE}:/src:ro" \
             -e MYSQL_HOST=mysql \
             -e MYSQL_PORT=3306 \
             -e MYSQL_ROOT_PASSWORD=root \
-            debian:trixie \
+            "${TARGET_IMAGE}" \
             bash /src/deploy/ci/verify-native-deploy.sh
 
   docs:

@@ -141,6 +141,7 @@ class RangeOptionOverflowGuardTest extends TestCase
         $item = [
             'name' => '系统盘',
             'field' => 'system_disk_size',
+            'option_type' => 15,
             'qty_minimum' => 120,
             'qty_maximum' => 1024,
             'qty_stage' => 1,
@@ -150,11 +151,12 @@ class RangeOptionOverflowGuardTest extends TestCase
             ],
         ];
 
+        // 阶梯型（option_type 15）：131 落在 131~1024 档，按「区间内数量」
+        // （131 - 131 + 1 = 1 个台阶）计费，与上游魔方 quantityStagePrice 一致。
         foreach ([121, 125, 130, 131] as $value) {
             $result = $probe->probeRangeOption($item, 'monthly', ['system_disk_size' => $value], 'system_disk_size');
 
-            // 数量型配置项按「数量 × 单价」计费：空隙值按下一档起售量 131 计价（131 × 0.80 = 104.8），与 131 连续单调
-            $this->assertSame(104.8, $result['amount'], "取值 {$value} 应按下一档起售量 131 计价");
+            $this->assertSame(0.8, $result['amount'], "取值 {$value} 应按下一档计 1 个台阶");
             $this->assertSame($value, $result['selected_value']);
         }
 

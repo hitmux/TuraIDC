@@ -11,6 +11,7 @@ import {
   validateCorsResponse,
   validateNginxPhpFpmSockets,
   validateProductionEnv,
+  validateSelinuxReadiness,
 } from "./production_preflight.mjs";
 
 function validProductionEnv() {
@@ -294,6 +295,112 @@ test("extracts and validates Nginx PHP-FPM unix sockets", () => {
   assert.equal(missingResult.failures.length, 1);
   assert.match(missingResult.failures[0].message, /php8\.3-fpm\.sock/);
   assert.match(missingResult.failures[0].message, /php8\.4-fpm\.sock/);
+
+  // CentOS Stream 10 默认 PHP-FPM socket
+  const centosOk = validateNginxPhpFpmSockets("/etc/nginx/conf.d/turaidc-api.conf", {
+    readText: () => "fastcgi_pass unix:/run/php-fpm/www.sock;",
+    isSocket: (p) => p === "/run/php-fpm/www.sock",
+    discoverSockets: () => ["/run/php-fpm/www.sock"],
+  });
+  assert.deepEqual(centosOk.failures, []);
+
+  // Remi SCL 多版本并行 PHP 8.4 socket
+  const remiOk = validateNginxPhpFpmSockets("/etc/nginx/conf.d/turaidc-api.conf", {
+    readText: () => "fastcgi_pass unix:/var/opt/remi/php84/run/php-fpm/www.sock;",
+    isSocket: (p) => p === "/var/opt/remi/php84/run/php-fpm/www.sock",
+    discoverSockets: () => ["/var/opt/remi/php84/run/php-fpm/www.sock"],
+  });
+  assert.deepEqual(remiOk.failures, []);
+
+  // 缺失时提示包含 CentOS / Remi 路径口径
+  const emptyDiscovery = validateNginxPhpFpmSockets("/etc/nginx/conf.d/turaidc-api.conf", {
+    readText: () => "fastcgi_pass unix:/run/php-fpm/www.sock;",
+    isSocket: () => false,
+    discoverSockets: () => [],
+  });
+  assert.equal(emptyDiscovery.failures.length, 1);
+  assert.match(emptyDiscovery.failures[0].message, /\/run\/php-fpm/);
+  assert.match(emptyDiscovery.failures[0].message, /\/var\/opt\/remi\/php\*\/run\/php-fpm/);
+});
+
+test("validates SELinux readiness only when enforcing", () => {
+  // Disabled / Permissive / 非 Linux 环境直接跳过
+  const disabledResult = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => false,
+    readBoolean: () => {
+      throw new Error("should not be called");
+    },
+    readContext: () => {
+      throw new Error("should not be called");
+    },
+  });
+  assert.equal(disabledResult.enforcing, false);
+  assert.deepEqual(disabledResult.failures, []);
+  assert.deepEqual(disabledResult.warnings, []);
+
+  // Enforcing 且全部满足
+  const passResult = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    pathExists: () => true,
+  });
+  assert.equal(passResult.enforcing, true);
+  assert.deepEqual(passResult.failures, []);
+  assert.deepEqual(passResult.warnings, []);
+
+  // Enforcing 且布尔值关闭 + 目录上下文缺失
+  const failResult = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: (name) => name === "httpd_can_network_connect",
+    readContext: (dir) =>
+      dir.endsWith("/storage")
+        ? "system_u:object_r:httpd_sys_content_t:s0"
+        : "system_u:object_r:httpd_sys_rw_content_t:s0",
+    pathExists: () => true,
+  });
+  assert.equal(failResult.enforcing, true);
+  assert.equal(failResult.failures.length, 2);
+  assert.equal(failResult.failures[0].check, "SELINUX_BOOL:httpd_can_network_connect_db");
+  assert.match(failResult.failures[0].message, /setsebool -P httpd_can_network_connect_db 1/);
+  assert.equal(failResult.failures[1].check, "SELINUX_CONTEXT:storage");
+  assert.match(failResult.failures[1].message, /semanage fcontext/);
+  assert.match(failResult.failures[1].message, /restorecon -Rv/);
+
+  // 命令缺失或无权读取时优雅降级为 warning，不崩溃
+  const unavailableResult = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: () => null,
+    readContext: () => null,
+    pathExists: () => true,
+  });
+  assert.equal(unavailableResult.enforcing, true);
+  assert.deepEqual(unavailableResult.failures, []);
+  assert.equal(unavailableResult.warnings.length, 6);
+
+  // 可写目录缺失时输出 warning 而非静默跳过
+  const missingDirResult = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    pathExists: (dir) => !dir.endsWith("/public/uploads"),
+  });
+  assert.equal(missingDirResult.enforcing, true);
+  assert.deepEqual(missingDirResult.failures, []);
+  assert.equal(missingDirResult.warnings.length, 1);
+  assert.match(missingDirResult.warnings[0], /public\/uploads/);
+
+  // 既有 failure 又有 warning 时两者同时返回
+  const mixedResult = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: (name) => name === "httpd_can_network_connect",
+    readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    pathExists: (dir) => !dir.endsWith("/public/media"),
+  });
+  assert.equal(mixedResult.enforcing, true);
+  assert.equal(mixedResult.failures.length, 1);
+  assert.equal(mixedResult.warnings.length, 1);
+  assert.match(mixedResult.warnings[0], /public\/media/);
 });
 
 test("validates exact credentialed CORS preflight headers", () => {

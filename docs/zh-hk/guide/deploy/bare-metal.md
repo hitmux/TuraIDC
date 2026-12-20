@@ -1,25 +1,26 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 1cc88fffc6e1804fa5a31dc8d8b100a2652825d96c1e09260519a0c6c9757d91
+sourceHash: 13a651e9f4a856ba8a7fbbec544f40fbbcdacfb3166d0413d54398afc5002570
 generated: zh-hk
 ---
 
 <!-- 本檔案由 docs-i18n.mjs trad zh-hk 從 docs/guide/deploy/bare-metal.md 產生，請勿手動編輯。 -->
 # 裸機源碼部署
 
-面向不使用面板的伺服器：以系統原生服務從源碼部署 TuraIDC 的完整流程。
+面向不使用面板的伺服器：以系統原生服務從源碼部署 TuraIDC 的完整流程。默認基線為 **CentOS Stream 10 + SELinux（Enforcing）**，末尾附 **Debian 13 對照差異表**。
 
-## 1. 前置環境
+## 1. 前置環境與入口拓撲
 
-| 軟件                  | 來源             | 説明                                                  |
-| --------------------- | ---------------- | ----------------------------------------------------- |
-| nginx                 | 發行版倉庫       | 1.26+                                                 |
-| PHP 8.4-FPM + CLI     | 發行版倉庫       | Debian 13 自帶 8.4；無需第三方源。                    |
-| MySQL 8.4 LTS         | MySQL 官方源     | 官方源已支持 trixie；trixie 無 8.0 官包，安裝 8.4 LTS |
-| Redis                 | 發行版倉庫       | 8.x，僅監聽 127.0.0.1，默認無密碼即可                 |
-| Composer              | 發行版倉庫       | 2.8+                                                  |
-| python3               | 系統自帶         | `install_db.py` 依賴                                  |
-| Node.js 20.19+ / pnpm | **僅構建機需要** | 見第 6 節。小記憶體伺服器不建議構建前端                 |
+| 軟件                  | CentOS Stream 10（主基線） | 説明                                                                      |
+| --------------------- | -------------------------- | ------------------------------------------------------------------------- |
+| nginx                 | AppStream / 發行版倉庫     | 1.26+                                                                     |
+| PHP 8.4-FPM + CLI     | Remi 10（`php:remi-8.4`）  | 需安裝 EPEL 10 與 Remi 10；多版本並行可選 Remi SCL（`php84`）             |
+| MySQL 8.4 LTS       | AppStream (`mysql-server`) | 自帶 MySQL 8.4 LTS，兼容 MySQL 5.7.44 與 8.x                              |
+| Valkey（Redis 兼容）  | AppStream / EPEL           | 僅監聽 `127.0.0.1:6379`，生產務必設置強密碼；服務名 `valkey`             |
+| Composer              | EPEL / 官方安裝器          | 2.8+                                                                      |
+| python3               | 系統自帶                   | `install_db.py` 依賴                                                      |
+| policycoreutils       | 系統自帶 / 倉庫            | SELinux 工具（`semanage`、`restorecon`、`setsebool`、`ausearch`）         |
+| Node.js 20.19+ / pnpm | **僅構建機需要**           | 見第 5 節。小記憶體伺服器不建議構建前端                                     |
 
 記憶體：最低建議 2G；
 
@@ -27,6 +28,21 @@ generated: zh-hk
 > 若要在伺服器上構建前端，須另加 swap
 >
 > LXC/VE 類容器通常被禁止使用 `swap`，建議改為本機構建並上傳 dist。
+
+### 推薦生產入口拓撲
+
+```text
+Cloudflare (CF)
+  -> Edge Nginx (+ Coraza OWASP CRS v4) :443
+  -> SafeLine WAF (127.0.0.1:10080~10083)
+  -> Internal Nginx (127.0.0.1:8080~8083)
+  -> PHP-FPM (/run/php-fpm/www.sock) / dist / VNC Relay (127.0.0.1:8100)
+```
+
+邊緣防護模板位於 `deploy/security/`（`nginx-turaidc-edge.conf.example`、`nginx-turaidc-edge-real-ip.conf.example`、`safeline-turaidc-policy.example.yaml`、`coraza-crs-v4-turaidc-exclusions.conf`）。邊緣 Nginx 直面 Cloudflare 並通過單值頭 `CF-Connecting-IP` 清洗真實訪客 IP；SafeLine 僅監聽本機迴環並信任 `127.0.0.1` 的 `X-Real-IP`；內部 Nginx 僅監聽本機迴環且不直接暴露公網。
+
+> [!IMPORTANT] SafeLine 容器網絡模式前提
+> 僅當 `safeline-tengine` 使用 `network_mode: host` 時，才可直接使用 `listen: 127.0.0.1:10080~10083`、`upstreams: http://127.0.0.1:8080~8083` 與 `trusted_proxies: ["127.0.0.1"]`。若使用默認 Docker bridge 網絡，必須將 `trusted_proxies` 設為實際網橋網關 IP，`upstreams` 指向宿主機網橋 IP，並在 `firewalld` 中僅放行該網橋接口訪問 `8080~8083`。
 
 ### 域名解析
 
@@ -36,34 +52,73 @@ generated: zh-hk
 
 | 記錄類型 | 主機記錄 | 記錄值            |
 | -------- | -------- | ----------------- |
-| A        | api      | `<服务器公网 IP>` |
-| A        | www      | `<服务器公网 IP>` |
-| A        | console  | `<服务器公网 IP>` |
-| A        | admin    | `<服务器公网 IP>` |
+| A        | api      | `<伺服器公網 IP>` |
+| A        | www      | `<伺服器公網 IP>` |
+| A        | console  | `<伺服器公網 IP>` |
+| A        | admin    | `<伺服器公網 IP>` |
 
-- 生產環境建議 HTTPS：解析生效後申請證書，公開地址改為 `https://` 並設 `SESSION_SECURE_COOKIE=true`。
+- 生產環境建議 HTTPS：解析生效後申請證書（建議 Cloudflare Origin Certificate），公開地址改為 `https://` 並設 `SESSION_SECURE_COOKIE=true`。
 - 配置完成後等待 TTL 生效，使用 `dig` / `ping` 確認域已指向伺服器。
 
-## 2. 安裝系統依賴
+## 2. 安裝系統依賴（CentOS Stream 10）
 
 ```bash
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
-apt-get install -y wget gnupg ca-certificates curl lsb-release
-apt-get install -y nginx redis-server composer \
-  php8.4-fpm php8.4-cli php8.4-mysql php8.4-gd php8.4-zip php8.4-intl \
-  php8.4-bcmath php8.4-mbstring php8.4-curl php8.4-xml php8.4-redis
+dnf -y install --allowerasing dnf-plugins-core \
+  ca-certificates curl jq openssl python3 tar gzip policycoreutils-python-utils \
+  setools-console firewalld nginx valkey
 
-# MySQL 官方 APT 源（非交互模式使用默认选择：mysql-8.4-lts）
-wget -q https://dev.mysql.com/get/mysql-apt-config_0.8.36-1_all.deb -O /tmp/mysql-apt-config.deb
-apt-get install -y /tmp/mysql-apt-config.deb
-apt-get update -y
-apt-get install -y mysql-server
+# 啟用 CRB 並安裝 EPEL 10（CentOS Stream 10 下 Remi 依賴 CRB 與 EPEL）
+dnf -y config-manager --set-enabled crb
+dnf -y install epel-release || \
+  dnf -y install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm"
+
+# 安裝 Remi 10 倉庫並啟用 PHP 8.4 模塊流
+dnf -y install https://rpms.remirepo.net/enterprise/remi-release-10.rpm
+dnf -y module reset php
+dnf -y module enable php:remi-8.4
+dnf -y install php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
+  php-bcmath php-mbstring php-curl php-xml php-opcache php-pecl-redis6
+
+# MySQL 8.4 LTS（CentOS Stream 10 原生 AppStream 自帶 MySQL 8.4 LTS）
+dnf -y install mysql-server
+
+# Composer（若倉庫未提供最新版，先做 SHA-384 校驗再用官方安裝器安裝）
+if ! command -v composer >/dev/null 2>&1; then
+  EXPECTED_SIG="$(curl -fsSL https://composer.github.io/installer.sig | tr -d '[:space:]')"
+  curl -fsSL https://getcomposer.org/installer -o /tmp/composer-setup.php
+  ACTUAL_SIG="$(/usr/bin/php -r 'echo hash_file("sha384", $argv[1]);' /tmp/composer-setup.php)"
+  if [ -n "$EXPECTED_SIG" ] && [ "$EXPECTED_SIG" = "$ACTUAL_SIG" ]; then
+    /usr/bin/php /tmp/composer-setup.php --install-dir=/usr/local/bin --filename=composer
+  else
+    echo "Composer installer SHA-384 verification failed" >&2
+    rm -f /tmp/composer-setup.php
+    exit 1
+  fi
+  rm -f /tmp/composer-setup.php
+fi
+
+systemctl enable --now mysqld valkey php-fpm nginx firewalld
 ```
 
 説明：
 
 - 確認存在 PHP 擴展：`php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo"`。`putenv`/`proc_open`/`symlink` 默認可用。
+- 若使用 **Remi SCL 多版本並行安裝**（未啟用模塊流），PHP 位於 `/usr/bin/php84`，PHP-FPM socket 位於 `/var/opt/remi/php84/run/php-fpm/www.sock`，請同步調整 Nginx `fastcgi_pass`、cron 與 systemd `ExecStart=`。
+- 編輯 `/etc/php-fpm.d/www.conf`，確認運行用戶與 socket 如下，並註釋掉 `listen.acl_users` 避免覆蓋屬主：
+
+```ini
+user = nginx
+group = nginx
+listen = /run/php-fpm/www.sock
+listen.owner = nginx
+listen.group = nginx
+listen.mode = 0660
+;listen.acl_users =
+```
+
+```bash
+systemctl restart php-fpm
+```
 
 ### 時區對齊
 
@@ -71,20 +126,23 @@ apt-get install -y mysql-server
 
 ```bash
 timedatectl set-timezone Asia/Shanghai
-echo -e "[mysqld]\ndefault-time-zone=+08:00" > /etc/mysql/mysql.conf.d/99-turaidc-timezone.cnf
-systemctl restart mysql
+cat > /etc/my.cnf.d/99-turaidc-timezone.cnf <<'CNF'
+[mysqld]
+default-time-zone=+08:00
+CNF
+systemctl restart mysqld
 ```
 
 ## 3. 上傳代碼
 
 ```bash
-# 构建机（有 Node/pnpm 环境）打包：
+# 構建機（有 Node/pnpm 環境）打包：
 git archive --format=tar -o code.tar HEAD
 tar -rf code.tar frontend-admin-v3/dist frontend-user-v3-www/dist frontend-user-v4-console/dist
-# 上传。scp 在部分环境下会静默失败，用 ssh 管道传输并 md5 校验更可靠：
-cat code.tar | ssh root@<服务器> 'cat > /tmp/turaidc-code.tar && md5sum /tmp/turaidc-code.tar'
+# 上傳。scp 在部分環境下會靜默失敗，用 ssh 管道傳輸並 md5 校驗更可靠：
+cat code.tar | ssh root@<server> 'cat > /tmp/turaidc-code.tar && md5sum /tmp/turaidc-code.tar'
 
-# 服务器：解压到统一部署目录
+# 伺服器：解壓到統一部署目錄
 mkdir -p /opt/turaidc
 tar -xf /tmp/turaidc-code.tar -C /opt/turaidc
 ```
@@ -93,12 +151,12 @@ tar -xf /tmp/turaidc-code.tar -C /opt/turaidc
 
 ### 4.1 建庫授權
 
-Debian 的 MySQL root 登錄下直接執行：
+查看 MySQL 首次啟動生成的臨時 root 密碼（`grep 'temporary password' /var/log/mysqld.log`），修改 root 密碼後建庫授權：
 
 ```sql
-CREATE DATABASE IF NOT EXISTS idc CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS 'idc'@'127.0.0.1' IDENTIFIED BY '<强密码>';
-GRANT ALL PRIVILEGES ON idc.* TO 'idc'@'127.0.0.1';
+CREATE DATABASE IF NOT EXISTS turaidc CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'turaidc'@'127.0.0.1' IDENTIFIED BY '<strong-password>';
+GRANT ALL PRIVILEGES ON turaidc.* TO 'turaidc'@'127.0.0.1';
 FLUSH PRIVILEGES;
 ```
 
@@ -107,7 +165,7 @@ FLUSH PRIVILEGES;
 將 `backend/.env.example` **修改為 `.env`**，並編輯 `.env` 內容：
 ::: code-group
 
-```bash [应用配置]
+```bash [應用配置]
 APP_ENV=production
 APP_DEBUG=false
 ```
@@ -119,30 +177,40 @@ CLIENT_CONSOLE_URL=https://console.example.com
 ADMIN_URL=https://admin.example.com
 ```
 
-```bash [数据库配置]
+```bash [數據庫配置]
 DB_CONNECTION=mysql
 DB_HOST=127.0.0.1
-DB_DATABASE=finance
-DB_USERNAME=finance
-DB_PASSWORD=你的强密码
+DB_DATABASE=turaidc
+DB_USERNAME=turaidc
+DB_PASSWORD=<your-strong-password>
 ```
 
 ```bash [Redis配置]
 CACHE_STORE=redis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
-REDIS_PASSWORD=
+REDIS_PASSWORD=<your-valkey-strong-password>
+```
+
+```bash [會話與隊列（預檢強校驗）]
+CLIENT_SESSION_COOKIE_DOMAIN=.example.com
+SESSION_DOMAIN=.example.com
+SESSION_DRIVER=file
+QUEUE_CONNECTION=database
+SESSION_SECURE_COOKIE=true
+SESSION_HTTP_ONLY=true
+SESSION_SAME_SITE=lax
 ```
 
 :::
-然後修改權限
+然後修改權限：
 
 ```bash
-chown www-data:www-data .env && chmod 600 .env
+chown nginx:nginx .env && chmod 600 .env
 ```
 
 > [!IMPORTANT] 注意
-> `地址分配` 建議填入不同的域名，該內容將用於構建前端
+> `地址分配` 建議填入不同的域名，該內容將用於構建前端；跨子域部署下 `production_preflight.mjs` 強校驗 `CLIENT_SESSION_COOKIE_DOMAIN`（格式如 `.example.com`）、`SESSION_DOMAIN`（必須與之完全一致）、`SESSION_DRIVER=file`、`QUEUE_CONNECTION=database`、`SESSION_SECURE_COOKIE=true`、`SESSION_HTTP_ONLY=true` 與 `SESSION_SAME_SITE=lax`。
 >
 > `APP_KEY` 留空，`install_db.py` 檢測為空時自動生成並寫回。
 >
@@ -153,7 +221,7 @@ chown www-data:www-data .env && chmod 600 .env
 ```bash
 cd /opt/turaidc/backend
 COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
-# 关键：先预建 Laravel 运行目录，再初始化（否则 optimize:clear 报 View path not found）
+# 關鍵：先預建 Laravel 運行目錄，再初始化（否則 optimize:clear 報 View path not found）
 mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views \
          storage/logs storage/app/public bootstrap/cache public/uploads public/media
 
@@ -164,7 +232,7 @@ python3 scripts/install_db.py
 
 ```bash
 cd /opt/turaidc/backend
-chown -R www-data:www-data storage bootstrap/cache public/uploads public/media
+chown -R nginx:nginx storage bootstrap/cache public/uploads public/media
 chmod -R 775 storage bootstrap/cache public/uploads public/media
 ```
 
@@ -194,37 +262,51 @@ pnpm run build:frontends
 - 構建腳本從 **環境變量** 讀取公開地址，其次才是 `backend/.env`，因此無需改動構建機上的 `backend/.env`。
 - 構建產物在三個前端目錄各自的 `dist/`。
 
-構建完成後把三個 `dist` 追加進第 4 節的上傳包（`tar -rf`），或單獨打包上傳，解壓後落在 `/opt/turaidc/<前端目录>/dist`。
+構建完成後把三個 `dist` 追加進第 3 節的上傳包（`tar -rf`），或單獨打包上傳，解壓後落在 `/opt/turaidc/<前端目錄>/dist`。
 
-## 6. Nginx 反代
+## 6. Nginx 配置（`/etc/nginx/conf.d/`）
 
-配置文件放 `/etc/nginx/sites-available/`，軟鏈到 `sites-enabled`，並移除發行版默認站點：
+CentOS Stream 10 / RHEL 默認從 `/etc/nginx/conf.d/*.conf` 加載站點，且主配置 `/etc/nginx/nginx.conf` 自帶一個默認 `server { listen 80; ... }` 塊，必須先註釋或移除該默認 `server` 塊並移走 `/etc/nginx/conf.d/php-fpm.conf`（防止與自定義規則衝突）：
 
 ```bash
-for h in api www console admin; do
-  ln -sf /etc/nginx/sites-available/$h.tura.cloud.conf /etc/nginx/sites-enabled/
-done
-rm -f /etc/nginx/sites-enabled/default
+rm -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/php-fpm.conf
+mkdir -p /etc/nginx/turaidc
+cp /opt/turaidc/deploy/security/nginx-turaidc-edge-real-ip.conf.example /etc/nginx/turaidc/edge-real-ip.conf
+cp /opt/turaidc/deploy/nginx/frontend-csp-www.conf /etc/nginx/turaidc/frontend-csp-www.conf
+cp /opt/turaidc/deploy/nginx/frontend-csp-console.conf /etc/nginx/turaidc/frontend-csp-console.conf
+cp /opt/turaidc/deploy/nginx/frontend-csp-admin.conf /etc/nginx/turaidc/frontend-csp-admin.conf
 nginx -t && systemctl reload nginx
 ```
 
+內部站點監聽本機迴環 `127.0.0.1:8080~8083`（前置為 `邊緣 Nginx + Coraza CRS v4 (:443) -> SafeLine (127.0.0.1:10080~10083)`）：
+
 ::: code-group
 
-```nginx [API 站点]
+```nginx [內部 API 站點]
+map $http_x_forwarded_proto $turaidc_forwarded_proto {
+    default $http_x_forwarded_proto;
+    "" $scheme;
+}
+
 server {
-    listen 80;
+    listen 127.0.0.1:8080;
     server_name api.example.com;
     root /opt/turaidc/backend/public;
-    index index.php index.html;
+    index index.php;
     client_max_body_size 100m;
 
-    # VNC WebSocket 仅由 API 站点转发到内部 Relay
+    # 信任本機 SafeLine (network_mode: host) 傳入的真實訪客 IP；bridge 模式請改為網橋網關 IP
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    # VNC WebSocket 僅由 API 站點轉發到內部 Relay
     location ^~ /ws/vnc {
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
         proxy_set_header Upgrade           $http_upgrade;
         proxy_set_header Connection        "upgrade";
         proxy_buffering off;
@@ -237,9 +319,12 @@ server {
         try_files $uri $uri/ /index.php?$query_string;
     }
 
-    location ~ \.php$ {
-        include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:/run/php/php8.4-fpm.sock;
+    location ~ ^/index\.php(/|$) {
+        fastcgi_pass unix:/run/php-fpm/www.sock;
+        fastcgi_split_path_info ^(.+\.php)(/.*)$;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTP_PROXY "";
     }
 
     location ~ /\.(?!well-known) {
@@ -248,76 +333,96 @@ server {
 }
 ```
 
-```nginx [首页]
+```nginx [內部官網站點]
 server {
-    listen 80;
-    server_name www.tura.cloud;
+    listen 127.0.0.1:8081;
+    server_name www.example.com;
     root /opt/turaidc/frontend-user-v3-www/dist;
     index index.html;
 
+    # 信任本機 SafeLine (network_mode: host) 傳入的真實訪客 IP；bridge 模式請改為網橋網關 IP
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    include /etc/nginx/turaidc/frontend-csp-www.conf;
+
     location = / {
-        proxy_pass http://127.0.0.1/seo/www;
+        proxy_pass http://127.0.0.1:8080/seo/www;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Content-Security-Policy;
     }
 
     location ~ ^/(robots\.txt|sitemap\.xml)$ {
-        proxy_pass http://127.0.0.1;
+        proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
     }
 
-    location ~ ^/(cloud-server|hong-kong-server|us-server|high-defense-server|cloud-pc|about|terms|privacy|products)$ {
-        proxy_pass http://127.0.0.1/seo/www$request_uri;
+    # 兩段 /products/{id} 與四段 /products/{typeSlug}/{二級}/{三級}/{商品} SEO 預渲染
+    # 完整規則參考倉庫 deploy/nginx/idc.25y.cn.rewrite.conf
+    location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
+        proxy_pass http://127.0.0.1:8080/seo/www$request_uri;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Content-Security-Policy;
     }
 
-    location ~ ^/(notices|help)(/[0-9]+)?$ {
-        proxy_pass http://127.0.0.1/seo/www$request_uri;
+    location ~ ^/(notices|help)(/[0-9]+)?/?$ {
+        proxy_pass http://127.0.0.1:8080/seo/www$request_uri;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Content-Security-Policy;
     }
 
-    location ~ ^/products/[0-9]+$ {
-        proxy_pass http://127.0.0.1/seo/www$request_uri;
-        proxy_set_header Host              api.example.com;
-        proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    # 其余单段路径转发后端渲染：已登记路径返回可索引的完整 HTML，
-    # 未登记路径返回品牌 404 壳 + HTTP 404，避免爬虫把 SPA 裸壳 200 当可索引页面。
-    # 前提：官网自己的单段路由须先在后端 SeoRenderService::resolvePage() 登记。
     location ~ ^/[^./]+/?$ {
-        proxy_pass http://127.0.0.1/seo/www$request_uri;
+        proxy_pass http://127.0.0.1:8080/seo/www$request_uri;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Content-Security-Policy;
     }
 
     location / {
         try_files $uri $uri/ /index.html;
+        # location 記憶體在 add_header 會阻斷 server 級 add_header 繼承，必須在此重新引入 CSP 片段
+        include /etc/nginx/turaidc/frontend-csp-www.conf;
+        add_header X-Robots-Tag "noindex, follow" always;
     }
 }
 ```
 
-```nginx [控制台/后台管理]
+```nginx [內部控制台/管理端]
 server {
-    listen 80;
-    server_name console.tura.cloud;   # admin 站点同理，替换 server_name 与 root
+    listen 127.0.0.1:8082;
+    server_name console.example.com;   # admin 站點同理：listen 127.0.0.1:8083 與對應 root/CSP
     root /opt/turaidc/frontend-user-v4-console/dist;
     index index.html;
+
+    # 信任本機 SafeLine (network_mode: host) 傳入的真實訪客 IP；bridge 模式請改為網橋網關 IP
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    include /etc/nginx/turaidc/frontend-csp-console.conf;
 
     location / {
         try_files $uri $uri/ /index.html;
@@ -328,90 +433,180 @@ server {
 :::
 
 > [!WARNING] 注意
-> 純 HTTP 內部轉發不存在強制 HTTPS 301 攔截問題；若日後啟用 HTTPS，需遵守寶塔指南 3.1 節的説明。
-> 生產站點請按倉庫模板 `deploy/nginx/backend-api.conf.example`（默認使用 `/run/php/php8.4-fpm.sock`，為 `/media/`、`/uploads/` 啟用 `X-Content-Type-Options: nosniff` 並禁止上傳目錄執行 PHP）與 `deploy/nginx/frontend-csp-{www,console,admin}.conf` 補齊安全響應頭，並使用 `node backend/scripts/production_preflight.mjs --env backend/.env --nginx-conf <API站点配置>` 校驗生產配置與實際 PHP-FPM socket。
+> 生產站點請按倉庫模板 `deploy/nginx/backend-api.conf.example`（默認使用 `/run/php-fpm/www.sock`，為 `/media/`、`/uploads/` 啟用 `X-Content-Type-Options: nosniff` 並禁止上傳目錄執行 PHP）與 `deploy/nginx/frontend-csp-{www,console,admin}.conf` 補齊安全響應頭；邊緣層使用 `deploy/security/nginx-turaidc-edge.conf.example` 並將流量轉發至本機 SafeLine（`127.0.0.1:10080~10083`）。四段商品地址 SEO 重寫規則參考 `deploy/nginx/idc.25y.cn.rewrite.conf`。
 
-## 7. 調度與守護進程
+## 7. SELinux（Enforcing）與 firewalld 配置
 
-### 7.1 每分鐘調度（cron）
+CentOS Stream 10 生產環境**必須保持 SELinux Enforcing**（嚴禁 `setenforce 0` 或修改為 `disabled` 規避權限問題）。
+
+### 7.1 文件上下文與布爾值
+
+```bash
+# 確認當前處於 Enforcing 模式
+getenforce
+
+# 允許 Nginx / PHP-FPM 發起出站網絡連接（反代、上游 API、Turnstile、SMTP）與連接 MySQL / Valkey
+setsebool -P httpd_can_network_connect 1
+setsebool -P httpd_can_network_connect_db 1
+
+# 按「先寬後窄」註冊規則：先將整個應用根目錄標為只讀上下文
+semanage fcontext -a -t httpd_sys_content_t "/opt/turaidc(/.*)?"
+
+# 再為 Laravel 運行期與上傳目錄覆蓋為可寫上下文
+for dir in \
+  /opt/turaidc/backend/storage \
+  /opt/turaidc/backend/bootstrap/cache \
+  /opt/turaidc/backend/public/uploads \
+  /opt/turaidc/backend/public/media; do
+  semanage fcontext -a -t httpd_sys_rw_content_t "${dir}(/.*)?"
+done
+
+# 統一恢復一次，避免後置寬規則覆蓋可寫目錄標籤
+restorecon -Rv /opt/turaidc
+```
+
+### 7.2 端口標籤註冊（http_port_t）
+
+將內部 Nginx 端口（`8080` 已默認或按需確認、`8081`、`8082`、`8083`）、VNC Relay（`8100`）與本機 SafeLine 迴環端口（`10080~10083`）註冊為 `http_port_t`：
+
+```bash
+for port in 8081 8082 8083 8100 10080 10081 10082 10083; do
+  semanage port -a -t http_port_t -p tcp "$port" 2>/dev/null || \
+    semanage port -m -t http_port_t -p tcp "$port"
+done
+semanage port -l | grep http_port_t
+```
+
+### 7.3 firewalld 僅放行 Cloudflare 回源網段
+
+邊緣 Nginx 直面 Cloudflare 並讀取 `CF-Connecting-IP`，必須限制公網僅 Cloudflare 官方網段可訪問 `443/tcp`（或同時啟用 CF Authenticated Origin Pulls mTLS）：
+
+```bash
+# 先下載 Cloudflare 官方網段到臨時文件並校驗非空，避免拉取失敗或丟棄無末尾換行的最後一行導致斷網
+CF_V4_FILE="$(mktemp)"
+CF_V6_FILE="$(mktemp)"
+trap 'rm -f "$CF_V4_FILE" "$CF_V6_FILE"' EXIT
+
+curl -fsSL https://www.cloudflare.com/ips-v4 -o "$CF_V4_FILE"
+curl -fsSL https://www.cloudflare.com/ips-v6 -o "$CF_V6_FILE"
+
+[ -s "$CF_V4_FILE" ] && [ "$(grep -cE '^[0-9./]+$' "$CF_V4_FILE")" -ge 10 ] || { echo "Failed to fetch valid Cloudflare IPv4 CIDRs" >&2; exit 1; }
+[ -s "$CF_V6_FILE" ] && [ "$(grep -cE '^[0-9a-fA-F:./]+$' "$CF_V6_FILE")" -ge 5 ] || { echo "Failed to fetch valid Cloudflare IPv6 CIDRs" >&2; exit 1; }
+
+firewall-cmd --permanent --new-ipset=cloudflare_v4 --type=hash:net --option=family=inet 2>/dev/null || true
+firewall-cmd --permanent --new-ipset=cloudflare_v6 --type=hash:net --option=family=inet6 2>/dev/null || true
+
+# 使用 || [ -n "$cidr" ] 防止文件末尾缺少換行符時丟棄最後一行 CIDR
+while IFS= read -r cidr || [ -n "$cidr" ]; do
+  cidr="${cidr%$'\r'}"
+  [ -n "$cidr" ] && firewall-cmd --permanent --ipset=cloudflare_v4 --add-entry="$cidr"
+done < "$CF_V4_FILE"
+while IFS= read -r cidr || [ -n "$cidr" ]; do
+  cidr="${cidr%$'\r'}"
+  [ -n "$cidr" ] && firewall-cmd --permanent --ipset=cloudflare_v6 --add-entry="$cidr"
+done < "$CF_V6_FILE"
+
+firewall-cmd --permanent --add-rich-rule='rule source ipset=cloudflare_v4 port port=443 protocol=tcp accept'
+firewall-cmd --permanent --add-rich-rule='rule source ipset=cloudflare_v6 port port=443 protocol=tcp accept'
+
+# 確認 Cloudflare 白名單規則寫入完成後，再移除默認開放的 http/https 並重載
+firewall-cmd --permanent --remove-service=http || true
+firewall-cmd --permanent --remove-service=https || true
+firewall-cmd --reload
+```
+
+### 7.4 AVC 拒絕排障
+
+遇到 502 / Permission denied / Socket connect 失敗時，先查 SELinux 審計日誌：
+
+```bash
+ausearch -m avc -ts recent
+# 如需查看人類可讀原因與最小策略建議（不要盲目生成寬泛模塊）
+ausearch -m avc -ts recent | audit2why
+```
+
+## 8. 調度與守護進程
+
+### 8.1 每分鐘調度（cron）
 
 `/etc/cron.d/turaidc`（文件名不能含點號，屬主 root，權限 644）：
 
 ```txt
-* * * * * www-data cd /opt/turaidc/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
+* * * * * nginx cd /opt/turaidc/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
 ```
 
-### 7.2 獨立調度存活探針（檢測 cron / schedule:run 整體停跑）
+### 8.2 獨立調度存活探針（檢測 cron / schedule:run 整體停跑）
 
-`scheduler:liveness` 默認掛在 `schedule:run` 內部；一旦 cron 配置損壞、PATH 缺失或調度主進程整體停跑，內置探針也會一併失效。生產環境必須通過**獨立於 `schedule:run` 的觸發路徑**運行存活探針（推薦直接複製倉庫 `deploy/systemd/turaidc-scheduler-liveness.service` 與 `deploy/systemd/turaidc-scheduler-liveness.timer`，避免與 cron 同源單點故障），並在 `backend/.env` 設置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳過內置重複執行：
-
-`/etc/systemd/system/turaidc-scheduler-liveness.service`：
-
-```ini
-[Unit]
-Description=TuraIDC Scheduler Liveness Probe
-After=network.target
-
-[Service]
-Type=oneshot
-User=www-data
-WorkingDirectory=/opt/turaidc/backend
-ExecStart=/usr/bin/php artisan scheduler:liveness --max-age=180
-```
-
-`/etc/systemd/system/turaidc-scheduler-liveness.timer`：
-
-```ini
-[Unit]
-Description=Run TuraIDC Scheduler Liveness Probe every 2 minutes
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=2min
-AccuracySec=15s
-
-[Install]
-WantedBy=timers.target
-```
+`scheduler:liveness` 默認掛在 `schedule:run` 內部；一旦 cron 配置損壞、PATH 缺失或調度主進程整體停跑，內置探針也會一併失效。生產環境必須通過**獨立於 `schedule:run` 的觸發路徑**運行存活探針（直接複製倉庫 `deploy/systemd/turaidc-scheduler-liveness.service`、`deploy/systemd/turaidc-scheduler-liveness.timer`、`deploy/systemd/turaidc-vnc-relay.service` 與 `deploy/systemd/turaidc-queue-worker@.service`，默認用戶已為 `nginx`），並在 `backend/.env` 設置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳過內置重複執行：
 
 ```bash
+install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.service /etc/systemd/system/
+install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.timer /etc/systemd/system/
+install -m 644 /opt/turaidc/deploy/systemd/turaidc-vnc-relay.service /etc/systemd/system/
+install -m 644 /opt/turaidc/deploy/systemd/turaidc-queue-worker@.service /etc/systemd/system/
+install -m 644 /opt/turaidc/deploy/logrotate/turaidc /etc/logrotate.d/turaidc
+
 systemctl daemon-reload
-systemctl enable --now turaidc-scheduler-liveness.timer
+systemctl enable --now turaidc-scheduler-liveness.timer turaidc-vnc-relay.service
 systemctl status turaidc-scheduler-liveness.timer
 ```
 
 告警判定標準：
 
 - 命令返回非零退出碼（`1`）即判定心跳停滯，systemd 單元進入 failed 狀態（可接 `OnFailure=` 告警單元或監控採集）；
-- 同時向日志目錄寫入結構化錯誤日誌 `[调度] 心跳停滞告警`（默認按日輪轉位於 `backend/storage/logs/laravel-YYYY-MM-DD.log`，單文件通道為 `laravel.log`，含 `source: scheduler:liveness`、`latest_heartbeat`、`max_age_seconds`）；
+- 同時向日誌目錄寫入結構化錯誤日誌 `[调度] 心跳停滞告警`（默認按日輪轉位於 `backend/storage/logs/laravel-YYYY-MM-DD.log`，單文件通道為 `laravel.log`，含 `source: scheduler:liveness`、`latest_heartbeat`、`max_age_seconds`）；
 - 建議疊加外部 HTTP 監控輪詢 `/api/ready`，確認 HTTP 返回 `200`、`data.status === "ready"` 且 `data.checks.scheduler === true`（及 `data.checks.scheduler_liveness === true`）。
 
-### 7.3 VNC Relay 常駐
+### 8.3 VNC Relay 常駐
 
-轉到 [進階操作 - systemd 常駐](generic-more.md#_2-systemd-常駐-裸機)
+參考 [進階操作 - systemd 常駐](generic-more.md#_2-systemd-常駐-裸機)（CentOS Stream 10 下將示例中的 `www-data` 替換為 `nginx`）。
 
-## 8. 部署驗證
+## 9. 部署驗證
 
 ```bash
-curl -s -H "Host: api.example.com" http://127.0.0.1/api/health   # {"status":"alive"}
-curl -s -H "Host: api.example.com" http://127.0.0.1/api/ready    # status: ready
+# 運行環境、.env、Nginx PHP-FPM socket 與 SELinux Enforcing 自動只讀預檢
+node /opt/turaidc/backend/scripts/production_preflight.mjs \
+  --env /opt/turaidc/backend/.env \
+  --nginx-conf /etc/nginx/conf.d/turaidc-api.conf
+
+curl -s -H "Host: api.example.com" http://127.0.0.1:8080/api/health   # {"status":"alive"}
+curl -s -H "Host: api.example.com" http://127.0.0.1:8080/api/ready    # status: ready
 ```
 
-## 9. 升級
+## 10. 升級
 
 ```bash
-# 构建机：新提交重新打包（含重新构建的 dist），上传并解压覆盖 /opt/turaidc
-# 服务器：
+# 構建機：新提交重新打包（含重新構建的 dist），上傳並解壓覆蓋 /opt/turaidc
+# 伺服器：
 cd /opt/turaidc/backend
 COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader
 php artisan migrate --force
-chown -R www-data:www-data storage bootstrap/cache
+chown -R nginx:nginx storage bootstrap/cache public/uploads public/media
+restorecon -Rv storage bootstrap/cache public/uploads public/media
 php artisan optimize:clear && php artisan config:cache && php artisan route:cache
-systemctl restart php8.4-fpm
-systemctl status turaidc-vnc-relay   # relay 由 systemd 自动守护，一般无需处理
+systemctl restart php-fpm
+systemctl status turaidc-vnc-relay   # relay 由 systemd 自動守護，一般無需處理
 ```
 
 升級前先備份數據庫；回滾見[部署與調度指南](scheduling.md)。
+
+## 11. Debian 13 對照差異
+
+CI 同時在 **CentOS Stream 10** 與 **Debian 13（trixie）** 執行 `deploy/ci/verify-native-deploy.sh` 原生部署集成驗收。如使用 Debian 13，按以下對照調整即可：
+
+| 項目              | CentOS Stream 10（主基線）                              | Debian 13（trixie）                                        |
+| ----------------- | ------------------------------------------------------- | ---------------------------------------------------------- |
+| 包管理器 / PHP    | `dnf` + EPEL 10 + Remi 10（`php:remi-8.4`）             | `apt-get`（系統自帶 PHP 8.4）                              |
+| Redis 兼容服務    | `valkey`（`valkey-server` / `valkey-cli`）              | `redis-server`（`redis-cli`）                              |
+| MySQL 服務名      | `mysqld`（AppStream `mysql-server`，自帶 MySQL 8.4 LTS） | `mysql`（MySQL 8.4 LTS 官方 APT 源）                       |
+| 運行用戶/屬組     | `nginx:nginx`                                           | `www-data:www-data`                                        |
+| PHP-FPM socket    | `/run/php-fpm/www.sock`（Remi SCL 為 `/var/opt/remi/php84/run/php-fpm/www.sock`） | `/run/php/php8.4-fpm.sock`                                 |
+| PHP-FPM 服務名    | `php-fpm`                                               | `php8.4-fpm`                                               |
+| Nginx 站點目錄    | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 默認塊）  | `/etc/nginx/sites-available/` 軟鏈至 `sites-enabled/`      |
+| Nginx 片段目錄    | `/etc/nginx/turaidc/`                                   | `/etc/nginx/snippets/`                                     |
+| systemd / logrotate | 直接使用倉庫默認 `User=nginx` / `su nginx nginx`      | 替換為 `User=www-data` / `su www-data www-data`            |
+| 強制訪問控制      | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`） | 默認 AppArmor（通常無需上述 SELinux 命令）                 |
+| 防火牆            | `firewalld`（ipset 僅放行 Cloudflare 回源段）           | `nftables` / `ufw`（僅放行 Cloudflare 回源段）             |
 
 ## 關聯文檔
 

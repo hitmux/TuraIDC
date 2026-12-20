@@ -45,7 +45,14 @@
       "couponUsed": "Coupon applied -¥{amount}",
       "cloudProductTitle": "Cloud product details",
       "cloudProductDescription": "Cloud product details and live pricing",
-      "windowTitle": "{title} - Cloud product"
+      "windowTitle": "{title} - Cloud product",
+      "trialRequired": "Trial requires: {items}",
+      "trialConditionRealname": "real-name verification",
+      "trialConditionPhone": "phone binding",
+      "trialConditionEmail": "email on file",
+      "trialConditionWechat": "WeChat binding",
+      "configNeedsDependency": "Select \"{label}\" first to enable this option",
+      "configDependencyUnmet": "Only available when \"{label}\" is {values}"
     },
     "osPicker": {
       "version": "Version",
@@ -193,7 +200,9 @@
       "priceNoDiscount": "No discount applied",
       "groupPath": "Group",
       "customerDiscount": "Customer discount ({name})",
-      "customerDiscountPercent": "Customer discount ({name}) {percent}"
+      "customerDiscountPercent": "Customer discount ({name}) {percent}",
+      "customerDiscountPlain": "Customer discount",
+      "agentDiscountPlain": "Agent discount"
     },
     "cpuBadge": {
       "coreShort": "Core",
@@ -225,7 +234,10 @@
     },
     "price": {
       "cycleMonthly": "month",
-      "cycleFrom": "from"
+      "cycleFrom": "from",
+      "trialBadge": "{days}-day trial",
+      "trialBadgeDay": "Trial {days} days",
+      "trialBadgeHour": "Trial {days} h"
     },
     "unnamedSpec": "Unconfigured plan #{id}",
     "machineSpec": {

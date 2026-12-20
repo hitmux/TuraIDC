@@ -472,6 +472,12 @@
       "review_by": "2027-03-18"
     },
     {
+      "path": "internal/execution-plans/active/payment-method-rebrand-2026-12-14.md",
+      "status": "active",
+      "summary": "支付方式展示改造第一期：payment_methods 展示目录、管理端配置抽屉、插件去渠道名与账单展示名收口。",
+      "review_by": "2027-01-14"
+    },
+    {
       "path": "internal/execution-plans/active/pr3-checkout-nat-regressions-2026-11-21.md",
       "status": "active",
       "summary": "修复有效规格范围校验及 NAT 探测预算与去重。",
@@ -578,6 +584,18 @@
       "status": "active",
       "summary": "同步并验证控制台、开通主机名、计费、商品配置和 E2E 修复。",
       "review_by": "2027-03-18"
+    },
+    {
+      "path": "internal/execution-plans/active/upstream-sync-and-centos10-waf-2026-12-20.md",
+      "status": "active",
+      "summary": "同步上游 cd660fc1 -> e3682b67、安全适配收敛、WAF 入口链路反转（CF -> Nginx+Coraza -> SafeLine -> 内部 Nginx）与 CentOS Stream 10 + SELinux 主兼容。",
+      "review_by": "2027-01-20"
+    },
+    {
+      "path": "internal/execution-plans/active/www-experience-fixes-2026-12-16.md",
+      "status": "active",
+      "summary": "www 内容页与选购页体验修复：宽屏容器与发布时间口径、阅读数去重、侧栏骨架按真实数量、卡片切换不重渲侧栏。",
+      "review_by": "2026-12-27"
     },
     {
       "path": "internal/execution-plans/active/zjmf-upstream-integration-2026-09-15.md",

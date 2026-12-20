@@ -24,9 +24,12 @@ use App\Http\Controllers\Admin\V2\InvoiceController;
 use App\Http\Controllers\Admin\V2\LogController;
 use App\Http\Controllers\Admin\V2\MediaFileController;
 use App\Http\Controllers\Admin\V2\MemberLevelController;
+use App\Http\Controllers\Admin\V2\OAuthProviderController;
 use App\Http\Controllers\Admin\V2\OpenApiAdminController;
 use App\Http\Controllers\Admin\V2\OrderController;
+use App\Http\Controllers\Admin\V2\PasskeyController;
 use App\Http\Controllers\Admin\V2\PaymentChannelController;
+use App\Http\Controllers\Admin\V2\PaymentMethodController;
 use App\Http\Controllers\Admin\V2\PaymentReconciliationController;
 use App\Http\Controllers\Admin\V2\ProductController;
 use App\Http\Controllers\Admin\V2\ProductDescriptionController;
@@ -49,6 +52,7 @@ use App\Http\Controllers\Admin\V2\SupplierController;
 use App\Http\Controllers\Admin\V2\TicketController;
 use App\Http\Controllers\Admin\V2\TicketDeliveryController;
 use App\Http\Controllers\Admin\V2\TicketPreReplyController;
+use App\Http\Controllers\Admin\V2\TwoFactorController;
 use App\Http\Controllers\Admin\V2\UserController;
 use App\Http\Controllers\Admin\V2\UserServiceController;
 use App\Http\Controllers\Admin\V2\VerificationController;
@@ -60,11 +64,40 @@ Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,
 Route::get('/auth/browser-session', [BrowserSessionController::class, 'show'])->middleware('throttle:60,1,admin-browser-session');
 Route::post('/auth/browser-session', [BrowserSessionController::class, 'migrate'])->middleware(['auth:sanctum', 'ensure.admin', 'throttle:10,1,admin-browser-migrate']);
 
+// 两步验证登录第二步：免鉴权（此时还没有正式 token），challenge_token 一次性。
+// 命名限流器 admin-auth-2fa（5/分钟/IP）在 AppServiceProvider 注册。
+Route::post('/login/2fa', [TwoFactorController::class, 'verifyLogin'])
+    ->middleware('throttle:admin-auth-2fa');
+
+// Passkey（WebAuthn）无密码登录：全部免鉴权（此时还没有 token），
+// challenge 一次性 + 限流；断言通过即签发会话（Passkey 是强因子，不叠加 TOTP）。
+Route::prefix('auth/passkey')->middleware('throttle:admin-auth-2fa')->group(function (): void {
+    Route::post('/login/options', [PasskeyController::class, 'loginOptions']);
+    Route::post('/login', [PasskeyController::class, 'login']);
+});
+
 Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::get('/auth/info', [AuthController::class, 'info']);
     Route::put('/auth/profile', [AuthController::class, 'updateProfile']);
     Route::put('/auth/password', [AuthController::class, 'updatePassword'])->middleware('throttle:5,1,admin-auth-password-update');
     Route::post('/auth/logout', [AuthController::class, 'logout']);
+
+    // 个人安全设置：两步验证自助管理（不限权限，任何管理员都能管自己的账号）
+    Route::prefix('auth/2fa')->group(function (): void {
+        Route::get('/status', [TwoFactorController::class, 'status']);
+        Route::post('/setup', [TwoFactorController::class, 'setup']);
+        Route::post('/enable', [TwoFactorController::class, 'enable']);
+        Route::post('/disable', [TwoFactorController::class, 'disable']);
+        Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate']);
+    });
+
+    // 个人安全设置：Passkey 自助管理（添加 / 列表 / 删除，不限权限）
+    Route::prefix('auth/passkey')->group(function (): void {
+        Route::get('/', [PasskeyController::class, 'index']);
+        Route::post('/register/options', [PasskeyController::class, 'registerOptions']);
+        Route::post('/register', [PasskeyController::class, 'register']);
+        Route::delete('/{credential}', [PasskeyController::class, 'destroy'])->whereNumber('credential');
+    });
 
     Route::middleware(['permission:'.AdminPermissions::DASHBOARD_VIEW])->group(function (): void {
         Route::get('/dashboard/stats', [DashboardController::class, 'stats']);
@@ -362,6 +395,8 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::post('/products/traffic-package-pulls', [ProductController::class, 'pullTrafficPackageCatalog']);
         // 一键拉取已改异步：提交只拿 task_id，进度与结果由这条查询，避免上游慢把请求挂死
         Route::get('/products/traffic-package-pulls/{task}', [ProductController::class, 'trafficPackagePullStatus']);
+        // 商品目录树的「同步上游」：按范围（商品 / 三级分组 / 二级分组）同步价格、配置与描述
+        Route::post('/products/catalog-sync', [ProductController::class, 'catalogSync']);
         Route::post('/products/description/sync-batch', [ProductDescriptionSyncController::class, 'syncBatch']);
         Route::post('/products/description/auto-sync', [ProductDescriptionSyncController::class, 'autoSync']);
         Route::get('/products/description/sync-settings', [ProductDescriptionSyncController::class, 'settings']);
@@ -461,9 +496,14 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::middleware(['permission:'.AdminPermissions::INTEGRATION_PLUGIN_VIEW])->group(function (): void {
         Route::get('/integration-plugins', [IntegrationPluginController::class, 'index']);
         Route::get('/integration-plugins/{plugin}', [IntegrationPluginController::class, 'show']);
+
+        // 第三方登录提供商列表：回显要包含客户端凭据的「是否存在」，与插件列表同读权限
+        Route::get('/oauth-providers', [OAuthProviderController::class, 'index']);
         Route::get('/integration-plugins/{plugin}/schema', [IntegrationPluginController::class, 'schema']);
         // 渠道列表只读时不含密钥明文，与插件详情同权限即可
         Route::get('/integration-plugins/{plugin}/channels', [PaymentChannelController::class, 'index']);
+        // 支付方式展示目录（用户端看到的「支付宝」「微信」）只读
+        Route::get('/payment-methods', [PaymentMethodController::class, 'index']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::INTEGRATION_PLUGIN_MANAGE])->group(function (): void {
@@ -477,6 +517,17 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::post('/integration-plugins/{plugin}/channels', [PaymentChannelController::class, 'store']);
         Route::post('/integration-plugins/{plugin}/channels/backfills', [PaymentChannelController::class, 'backfill']);
         Route::delete('/integration-plugins/{plugin}/channels/{channel}', [PaymentChannelController::class, 'destroy']);
+
+        // 支付方式展示目录：改的是用户端收银台看到的文案与图标，属插件管理权限
+        Route::post('/payment-methods', [PaymentMethodController::class, 'store']);
+        Route::post('/payment-methods/defaults', [PaymentMethodController::class, 'initDefaults']);
+        Route::put('/payment-methods/{paymentMethod}', [PaymentMethodController::class, 'update']);
+        Route::delete('/payment-methods/{paymentMethod}', [PaymentMethodController::class, 'destroy']);
+
+        // 第三方登录提供商配置：改的是用户端登录方式与客户端凭据，与插件同级
+        Route::post('/oauth-providers', [OAuthProviderController::class, 'store']);
+        Route::put('/oauth-providers/{provider}', [OAuthProviderController::class, 'update']);
+        Route::delete('/oauth-providers/{provider}', [OAuthProviderController::class, 'destroy']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::INTEGRATION_PLUGIN_TEST])->group(function (): void {
@@ -576,6 +627,9 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::delete('/staff/{staff}', [StaffController::class, 'destroy']);
         Route::patch('/staff/{staff}/status', [StaffController::class, 'updateStatus']);
         Route::post('/staff/{staff}/password-resets', [StaffController::class, 'resetPassword']);
+        // 超管重置某个管理员的两步验证：手机丢失且恢复码也用完时的唯一自救通道。
+        // 必须挂在 staff.manage 下（与改密同级），并且控制器里强制写审计日志。
+        Route::delete('/staff/{staff}/2fa', [TwoFactorController::class, 'resetStaff']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::PERMISSION_LIST])->group(function (): void {

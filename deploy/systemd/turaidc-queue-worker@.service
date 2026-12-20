@@ -1,14 +1,16 @@
 [Unit]
 Description=TuraIDC Laravel Queue Worker (%i)
-After=network-online.target mariadb.service mysql.service redis-server.service
+After=network-online.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
+# 默认对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 www-data。
+User=nginx
+Group=nginx
 WorkingDirectory=/opt/turaidc/backend
+# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.4 模块流），请改为 /usr/bin/php84。
 ExecStart=/usr/bin/php artisan queue:work --queue=%i --sleep=3 --tries=3 --timeout=1200 --max-time=3600
 Restart=always
 RestartSec=5

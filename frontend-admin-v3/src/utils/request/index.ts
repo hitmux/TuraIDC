@@ -97,8 +97,11 @@ const transform: AxiosTransform = {
     }
 
     const message = toUserMessage(data.message, t('common.requestFailedWithCode', { code }));
-    // 登录接口自身的失败（用户名或密码错误）不需要清 token 或跳转，避免重复导航
-    if (code === 40100 && !/\/(?:auth\/)?login$/.test(String(res.config?.url ?? ''))) {
+    // 登录接口自身的失败（用户名或密码错误 / 2FA 或 Passkey 验证失败）不需要清会话或跳转，避免重复导航
+    if (
+      code === 40100 &&
+      !/\/(?:(?:auth\/)?login|login\/2fa|auth\/passkey\/login)$/.test(String(res.config?.url ?? ''))
+    ) {
       redirectLogin();
     }
     const apiError = new Error(message) as Error & {
@@ -205,7 +208,10 @@ const transform: AxiosTransform = {
   // 响应错误处理
   responseInterceptorsCatch: (error: any, instance: AxiosInstance) => {
     const { config } = error;
-    if (error.response?.status === 401 && !/\/(?:auth\/)?login$/.test(String(config?.url || ''))) {
+    if (
+      error.response?.status === 401 &&
+      !/\/(?:(?:auth\/)?login|login\/2fa|auth\/passkey\/login)$/.test(String(config?.url || ''))
+    ) {
       redirectLogin();
     }
     const responseMessage = error?.response?.data?.message;

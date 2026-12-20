@@ -78,6 +78,145 @@
                     />
                   </t-select>
                 </t-form-item>
+                <t-form-item :label="$t('products.edit.stockLabel')" name="stock">
+                  <t-input-number v-model="form.stock" :min="-1" style="width: 100%" />
+                  <span class="product-edit-field-hint">{{ $t('products.edit.stockHint') }}</span>
+                </t-form-item>
+                <t-form-item :label="$t('products.edit.allowQtyLabel')" name="allow_qty">
+                  <div class="product-edit-switch-line">
+                    <t-switch v-model="form.allow_qty" :custom-value="[1, 0]" />
+                    <span class="product-edit-field-hint">{{ $t('products.edit.allowQtyHint') }}</span>
+                  </div>
+                </t-form-item>
+                <t-form-item :label="$t('products.edit.sortOrderLabel')" name="sort_order">
+                  <t-input-number v-model="form.sort_order" :min="0" :max="999999" style="width: 100%" />
+                </t-form-item>
+              </div>
+
+              <!-- 试用：前台购买页会多出「试用 N 天」的周期按钮，卡片也会显示试用价 -->
+              <div class="product-edit-trial-block">
+                <div class="product-edit-trial-head">
+                  <strong>{{ $t('products.edit.trialTitle') }}</strong>
+                  <t-switch v-model="form.trial_enabled" :custom-value="[1, 0]" />
+                </div>
+                <p class="product-edit-trial-hint">{{ $t('products.edit.trialHint') }}</p>
+                <div v-if="form.trial_enabled" class="product-edit-grid">
+                  <t-form-item :label="$t('products.edit.trialDays')" name="trial_days">
+                    <t-input-number v-model="form.trial_days" :min="1" :max="365" style="width: 100%" />
+                  </t-form-item>
+                  <t-form-item :label="$t('products.edit.trialPrice')" name="trial_price">
+                    <t-input-number v-model="form.trial_price" :min="0" style="width: 100%" />
+                  </t-form-item>
+                  <t-form-item :label="$t('products.edit.trialUnit')" name="trial_cycle_type">
+                    <t-select v-model="form.trial_cycle_type">
+                      <t-option :label="$t('products.edit.trialUnitDay')" value="day" />
+                      <t-option :label="$t('products.edit.trialUnitHour')" value="hour" />
+                    </t-select>
+                  </t-form-item>
+                  <t-form-item :label="$t('products.edit.trialMaxPerUser')" name="trial_max_per_user">
+                    <t-input-number v-model="form.trial_max_per_user" :min="-1" :max="1000" style="width: 100%" />
+                    <span class="product-edit-field-hint">{{ $t('products.edit.trialMaxPerUserHint') }}</span>
+                  </t-form-item>
+                  <t-form-item :label="$t('products.edit.trialNumRule')" name="trial_num_rule">
+                    <t-switch v-model="form.trial_num_rule" :custom-value="[1, 0]" />
+                    <span class="product-edit-field-hint">{{ $t('products.edit.trialNumRuleHint') }}</span>
+                  </t-form-item>
+                  <t-form-item :label="$t('products.edit.trialConditions')" name="trial_conditions">
+                    <t-checkbox-group v-model="form.trial_conditions" class="product-edit-trial-conditions">
+                      <t-checkbox value="realname" :label="$t('products.edit.trialConditionRealname')" />
+                      <t-checkbox value="phone" :label="$t('products.edit.trialConditionPhone')" />
+                      <t-checkbox value="email" :label="$t('products.edit.trialConditionEmail')" />
+                      <t-checkbox value="wechat" :label="$t('products.edit.trialConditionWechat')" />
+                    </t-checkbox-group>
+                  </t-form-item>
+                </div>
+              </div>
+
+              <!-- 付款类型（对齐魔方 pay_type）：决定购买页的周期按钮形态 -->
+              <div class="product-edit-constraints-block">
+                <div class="product-edit-trial-head">
+                  <strong>{{ $t('products.edit.payTypeTitle') }}</strong>
+                </div>
+                <p class="product-edit-trial-hint">{{ $t('products.edit.payTypeHint') }}</p>
+                <t-form-item :label="$t('products.edit.payTypeLabel')" name="pay_type">
+                  <t-select v-model="form.pay_type">
+                    <t-option :label="$t('products.edit.payTypeRecurring')" value="recurring" />
+                    <t-option :label="$t('products.edit.payTypeFree')" value="free" />
+                    <t-option :label="$t('products.edit.payTypeOnetime')" value="onetime" />
+                  </t-select>
+                </t-form-item>
+                <t-form-item :label="$t('products.edit.referralRateLabel')" name="referral_reward_rate">
+                  <t-input-number
+                    v-model="form.referral_reward_rate"
+                    :min="0"
+                    :max="100"
+                    :decimal-places="2"
+                    :placeholder="$t('products.edit.referralRatePlaceholder')"
+                    style="width: 100%"
+                  />
+                  <span class="product-edit-field-hint">{{ $t('products.edit.referralRateHint') }}</span>
+                </t-form-item>
+                <p v-if="form.pay_type === 'free'" class="product-edit-trial-hint">
+                  {{ $t('products.edit.payTypeFreeHint') }}
+                </p>
+                <p v-else-if="form.pay_type === 'onetime'" class="product-edit-trial-hint">
+                  {{ $t('products.edit.payTypeOnetimeHint') }}
+                </p>
+              </div>
+
+              <!-- 购买约束：单账户限购 / 开通密码规则 / 主机名允许字符（对齐魔方商品编辑） -->
+              <div class="product-edit-constraints-block">
+                <div class="product-edit-trial-head">
+                  <strong>{{ $t('products.edit.purchaseConstraintsTitle') }}</strong>
+                </div>
+                <p class="product-edit-trial-hint">{{ $t('products.edit.purchaseConstraintsHint') }}</p>
+                <div class="product-edit-grid">
+                  <t-form-item :label="$t('products.edit.maxPerUser')" name="max_per_user">
+                    <t-input-number v-model="form.max_per_user" :min="0" :max="10000" style="width: 100%" />
+                    <span class="product-edit-field-hint">{{ $t('products.edit.maxPerUserHint') }}</span>
+                  </t-form-item>
+                  <t-form-item
+                    v-if="form.max_per_user > 0"
+                    :label="$t('products.edit.maxPerUserRule')"
+                    name="max_per_user_rule"
+                  >
+                    <t-select v-model="form.max_per_user_rule">
+                      <t-option :label="$t('products.edit.maxPerUserRuleActive')" value="active" />
+                      <t-option :label="$t('products.edit.maxPerUserRuleAny')" value="any" />
+                    </t-select>
+                  </t-form-item>
+                </div>
+
+                <div class="product-edit-trial-head">
+                  <strong>{{ $t('products.edit.passwordRuleTitle') }}</strong>
+                  <t-switch v-model="form.password_rule_enabled" :custom-value="[1, 0]" />
+                </div>
+                <p class="product-edit-trial-hint">{{ $t('products.edit.passwordRuleHint') }}</p>
+                <div v-if="form.password_rule_enabled" class="product-edit-grid">
+                  <t-form-item :label="$t('products.edit.passwordRuleLength')" name="password_rule_length">
+                    <t-input-number v-model="form.password_rule_length" :min="6" :max="20" style="width: 100%" />
+                  </t-form-item>
+                  <t-form-item :label="$t('products.edit.passwordRuleCharsets')" name="password_rule_charsets">
+                    <t-checkbox-group v-model="form.password_rule_charsets">
+                      <t-checkbox value="uppercase" :label="$t('products.edit.charsetUppercase')" />
+                      <t-checkbox value="lowercase" :label="$t('products.edit.charsetLowercase')" />
+                      <t-checkbox value="digits" :label="$t('products.edit.charsetDigits')" />
+                      <t-checkbox value="special" :label="$t('products.edit.charsetSpecial')" />
+                    </t-checkbox-group>
+                  </t-form-item>
+                </div>
+
+                <div class="product-edit-trial-head">
+                  <strong>{{ $t('products.edit.hostnameCharsetTitle') }}</strong>
+                </div>
+                <p class="product-edit-trial-hint">{{ $t('products.edit.hostnameCharsetHint') }}</p>
+                <t-form-item :label="$t('products.edit.passwordRuleCharsets')" name="hostname_charsets">
+                  <t-checkbox-group v-model="form.hostname_charsets">
+                    <t-checkbox value="uppercase" :label="$t('products.edit.charsetUppercase')" />
+                    <t-checkbox value="lowercase" :label="$t('products.edit.charsetLowercase')" />
+                    <t-checkbox value="digits" :label="$t('products.edit.charsetDigits')" />
+                  </t-checkbox-group>
+                </t-form-item>
               </div>
             </section>
 
@@ -155,6 +294,53 @@
                 <t-form-item :label="$t('products.catalog.annualPrice')" name="annually_price">
                   <t-input-number v-model="form.annually_price" :min="0" style="width: 100%" />
                 </t-form-item>
+                <t-form-item :label="$t('products.edit.setupFee')" name="setup_fee">
+                  <t-input-number v-model="form.setup_fee" :min="0" style="width: 100%" />
+                  <span class="product-edit-field-hint">{{ $t('products.edit.setupFeeHint') }}</span>
+                </t-form-item>
+              </div>
+
+              <!-- 每周期独立初装费（对齐魔方定价表「每周期两个数：初装费 + 价格」）：
+                   留空的周期回落上方全局初装费 -->
+              <div class="product-edit-constraints-block">
+                <div class="product-edit-trial-head">
+                  <strong>{{ $t('products.edit.setupFeesTitle') }}</strong>
+                </div>
+                <p class="product-edit-trial-hint">{{ $t('products.edit.setupFeesHint') }}</p>
+                <div class="product-edit-grid">
+                  <t-form-item :label="$t('products.catalog.monthlyPrice')" name="setup_fees.monthly">
+                    <t-input-number
+                      v-model="form.setup_fees.monthly"
+                      :min="0"
+                      style="width: 100%"
+                      :placeholder="$t('products.edit.setupFeeInherit')"
+                    />
+                  </t-form-item>
+                  <t-form-item :label="$t('products.catalog.quarterlyPrice')" name="setup_fees.quarterly">
+                    <t-input-number
+                      v-model="form.setup_fees.quarterly"
+                      :min="0"
+                      style="width: 100%"
+                      :placeholder="$t('products.edit.setupFeeInherit')"
+                    />
+                  </t-form-item>
+                  <t-form-item :label="$t('products.catalog.semiannualPrice')" name="setup_fees.semiannually">
+                    <t-input-number
+                      v-model="form.setup_fees.semiannually"
+                      :min="0"
+                      style="width: 100%"
+                      :placeholder="$t('products.edit.setupFeeInherit')"
+                    />
+                  </t-form-item>
+                  <t-form-item :label="$t('products.catalog.annualPrice')" name="setup_fees.annually">
+                    <t-input-number
+                      v-model="form.setup_fees.annually"
+                      :min="0"
+                      style="width: 100%"
+                      :placeholder="$t('products.edit.setupFeeInherit')"
+                    />
+                  </t-form-item>
+                </div>
               </div>
             </section>
 
@@ -420,6 +606,8 @@
             <span>{{ $t('products.catalog.subItemName') }}</span>
             <span>{{ $t('products.catalog.subItemParamValue') }}</span>
             <span>{{ $t('products.catalog.subItemMonthlyPrice') }}</span>
+            <span>{{ $t('products.catalog.subItemSetupFee') }}</span>
+            <span>{{ $t('products.catalog.subItemCoefficient') }}</span>
             <span>{{ $t('products.catalog.subItemSort') }}</span>
             <span>{{ $t('products.catalog.subItemOperation') }}</span>
           </div>
@@ -427,6 +615,8 @@
             <t-input v-model="row.name" :placeholder="$t('products.catalog.subItemNamePlaceholder')" />
             <t-input v-model="row.value" :placeholder="$t('products.catalog.subItemValuePlaceholder')" />
             <t-input v-model="row.monthly_price" placeholder="0.00" />
+            <t-input v-model="row.setup_fee" placeholder="0.00" />
+            <t-input v-model="row.coefficient" placeholder="1" />
             <t-input-number v-model="row.sort_order" :min="0" theme="column" />
             <t-button
               shape="square"
@@ -521,9 +711,29 @@
             <t-space>
               <t-checkbox v-model="configOptionForm.required">{{ $t('products.catalog.required') }}</t-checkbox>
               <t-checkbox v-model="configOptionForm.hidden">{{ $t('products.catalog.hidden') }}</t-checkbox>
+              <t-checkbox v-model="configOptionForm.discount_exempt">
+                {{ $t('products.catalog.discountExempt') }}
+              </t-checkbox>
             </t-space>
           </t-form-item>
         </div>
+        <!-- 配置项联动（对齐魔方商品编辑的「配置项联动」）：
+             依赖字段取值落在允许列表内时本项才可选；两个输入都空 = 无联动 -->
+        <div class="config-option-linkage-row">
+          <t-form-item :label="$t('products.catalog.linkageField')" name="depends_on_field">
+            <t-input
+              v-model="configOptionForm.depends_on_field"
+              :placeholder="$t('products.catalog.linkageFieldPlaceholder')"
+            />
+          </t-form-item>
+          <t-form-item :label="$t('products.catalog.linkageValues')" name="depends_on_values_text">
+            <t-input
+              v-model="configOptionForm.depends_on_values_text"
+              :placeholder="$t('products.catalog.linkageValuesPlaceholder')"
+            />
+          </t-form-item>
+        </div>
+        <p class="config-option-linkage-hint">{{ $t('products.catalog.linkageHint') }}</p>
       </t-form>
     </t-dialog>
 
@@ -559,6 +769,7 @@ import { productApi } from '@/api/product';
 import type { SupplierRecord } from '@/api/supplier';
 import { supplierApi } from '@/api/supplier';
 import { t } from '@/locales';
+import { useListInvalidation } from '@/store';
 import type { DescriptionSyncResult } from '@/utils/descriptionSyncResult';
 import { describeDescriptionSyncResult } from '@/utils/descriptionSyncResult';
 
@@ -619,6 +830,7 @@ const sections = [
 ];
 
 // --- Form ---
+const listInvalidation = useListInvalidation();
 const formRef = ref();
 const submitting = ref(false);
 const form = reactive({
@@ -637,7 +849,39 @@ const form = reactive({
   config_options: [] as ConfigOptionRecord[],
   product_discount_group_id: null as number | null,
   description: '',
+  stock: -1,
+  allow_qty: 0,
+  pay_type: 'recurring' as 'recurring' | 'free' | 'onetime' | 'day' | 'hour',
+  // 商品级推介佣金率（百分比）：空 = 跟随会员等级/全局费率
+  referral_reward_rate: '' as string | number,
+  setup_fee: 0,
+  // 每周期独立初装费（对齐魔方定价表）：未配置的周期回落全局 setup_fee
+  setup_fees: { monthly: '', quarterly: '', semiannually: '', annually: '' } as Record<string, string | number>,
+  sort_order: 0,
+  trial_enabled: 0,
+  trial_days: 7,
+  trial_price: 0,
+  trial_once_per_user: 1,
+  trial_cycle_type: 'day' as 'day' | 'hour',
+  trial_max_per_user: 1,
+  trial_num_rule: 0,
+  trial_conditions: [] as string[],
+  // 购买约束（对齐魔方 clientscount / password_rule_* / host_rule_*）：
+  // max_per_user=0 表示不限；密码规则与主机名字符集用「启用开关 + 字符类数组」。
+  max_per_user: 0,
+  max_per_user_rule: 'active' as 'active' | 'any',
+  password_rule_enabled: 0,
+  password_rule_length: 13,
+  password_rule_charsets: ['uppercase', 'lowercase', 'digits'] as string[],
+  hostname_charsets: ['digits'] as string[],
 });
+
+/**
+ * 编辑页加载详情时快照的 purchase_requires（require_verification / require_phone /
+ * provision_hostname 等不在表单里的旧键）。保存时原样带回，配合后端的
+ * normalizePurchaseRequires 实现「未编辑的键不丢」。
+ */
+let loadedPurchaseRequires: Record<string, unknown> = {};
 
 // --- Discount groups ---
 const discountGroupLoading = ref(false);
@@ -797,6 +1041,10 @@ interface ConfigOptionSubItemFormRow {
   name: string;
   value: string;
   monthly_price: string;
+  // 子项初装费（对齐魔方子项 setup_fee）：一次性费用，汇总进设置费
+  setup_fee: string;
+  // 子项系数（对齐魔方子项 coefficient）：作用于子项周期价，默认 1
+  coefficient: string;
   sort_order: number;
 }
 
@@ -824,6 +1072,11 @@ const configOptionForm = reactive({
   advanced: true,
   required: true,
   hidden: false,
+  // 配置项级 is_discount（对齐魔方）：true = 该项金额不参与折扣
+  discount_exempt: false,
+  // 配置项联动（对齐魔方）：依赖字段 + 允许值（逗号分隔）
+  depends_on_field: '',
+  depends_on_values_text: '',
   sort_order: 0,
   // 加价设置：默认 inherit（跟随上游价），与后端 resolveConfigOptionMarkup 口径一致
   markup_enabled: false,
@@ -895,6 +1148,65 @@ async function loadProductDetail() {
       config_options: normalizeConfigOptions(detail.config_options),
       product_discount_group_id: resolveDiscountGroupId(detail),
       description: String(detail.description ?? ''),
+      // 库存 / 设置费 / 排序 / 试用：这几项在详情里可能缺省，
+      // 缺省时沿用「不限库存 / 0 设置费 / 排序 0 / 不试用」的既有语义
+      stock: Number(detail.stock ?? -1),
+      // 归一层把 provisioning 平铺到顶层（stock/auto_setup/allow_qty 都是平铺键）
+      allow_qty: Number((detail.allow_qty ?? toPlainRecord(detail.provisioning).allow_qty) ? 1 : 0),
+      // 商品级推介佣金率：null/未配置 = 跟随会员等级（输入框留空）
+      referral_reward_rate:
+        detail.referral_reward_rate === null || detail.referral_reward_rate === undefined
+          ? ''
+          : Number(detail.referral_reward_rate),
+      pay_type: (['recurring', 'free', 'onetime', 'day', 'hour'] as const).includes(
+        String(detail.pay_type) as 'recurring',
+      )
+        ? (String(detail.pay_type) as 'recurring')
+        : 'recurring',
+      setup_fee: Number(detail.setup_fee ?? 0),
+      setup_fees: {
+        monthly: String(toPlainRecord(detail.setup_fees).monthly ?? ''),
+        quarterly: String(toPlainRecord(detail.setup_fees).quarterly ?? ''),
+        semiannually: String(toPlainRecord(detail.setup_fees).semiannually ?? ''),
+        annually: String(toPlainRecord(detail.setup_fees).annually ?? ''),
+      },
+      sort_order: Number(detail.sort_order ?? 0),
+      trial_enabled: Number(toPlainRecord(detail.trial).enabled ? 1 : 0),
+      trial_days: Number(toPlainRecord(detail.trial).days ?? 7) || 7,
+      trial_price: Number(toPlainRecord(detail.trial).price ?? 0),
+      trial_once_per_user: Number(toPlainRecord(detail.trial).once_per_user === false ? 0 : 1),
+      trial_cycle_type: String(toPlainRecord(detail.trial).cycle_type || 'day') === 'hour' ? 'hour' : 'day',
+      trial_max_per_user: Number(toPlainRecord(detail.trial).max_per_user ?? 1),
+      trial_num_rule: Number(toPlainRecord(detail.trial).num_rule ? 1 : 0),
+      trial_conditions: Array.isArray(toPlainRecord(detail.trial).conditions)
+        ? (toPlainRecord(detail.trial).conditions as string[])
+        : [],
+    });
+    // 购买约束：require_verification / require_phone / provision_hostname 这几个
+    // 旧键不进表单，但保存时要原样带回（后端对 purchase_requires 是整体覆盖，
+    // 丢了就会把已有约束清掉），先存快照。
+    loadedPurchaseRequires = toPlainRecord(detail.purchase_requires ?? detail.purchase_requirements);
+    const passwordRule = toPlainRecord(loadedPurchaseRequires.provision_credential_rule);
+    const hostnameCharset = toPlainRecord(loadedPurchaseRequires.provision_hostname_charset);
+    Object.assign(form, {
+      max_per_user: Number(loadedPurchaseRequires.max_per_user ?? 0),
+      max_per_user_rule: String(loadedPurchaseRequires.max_per_user_rule || 'active') === 'any' ? 'any' : 'active',
+      password_rule_enabled: Object.keys(passwordRule).length > 0 ? 1 : 0,
+      password_rule_length: Number(passwordRule.length ?? 13) || 13,
+      // 商品从未配置过规则时保留表单默认字符集（大写+小写+数字 / 数字），
+      // 否则第一次打开开关就会因「至少选一」被拦，保存不出去。
+      password_rule_charsets: (() => {
+        const saved = (['uppercase', 'lowercase', 'digits', 'special'] as const).filter((key) =>
+          Boolean(passwordRule[key]),
+        );
+
+        return saved.length > 0 ? saved : (['uppercase', 'lowercase', 'digits'] as string[]);
+      })(),
+      hostname_charsets: (() => {
+        const saved = (['uppercase', 'lowercase', 'digits'] as const).filter((key) => Boolean(hostnameCharset[key]));
+
+        return saved.length > 0 ? saved : (['digits'] as string[]);
+      })(),
     });
     // 记住库里的价格：同步到其他周期只按这份价格换算，表单里的未保存改动要先保存
     snapshotLoadedPricing();
@@ -1208,9 +1520,35 @@ function normalizeConfigOptions(value: unknown): ConfigOptionRecord[] {
       markup: item.markup ? normalizeMarkup(item.markup) : null,
       required: Boolean(item.required ?? true),
       hidden: Boolean(item.hidden ?? false),
+      discount_exempt: Boolean(item.discount_exempt ?? false),
+      // 配置项联动条件：结构不完整时置 null（无联动）
+      depends_on: normalizeDependsOn(item.depends_on),
       sort_order: Number(item.sort_order || index + 1),
     };
   });
+}
+
+/**
+ * 配置项联动条件归一（对齐魔方商品编辑的「配置项联动」）：
+ * {field, values[]} 完整才返回对象，否则 null（无联动）。
+ */
+function normalizeDependsOn(raw: unknown): { field: string; values: string[] } | null {
+  const record = toPlainRecord(raw);
+  const field = String(record.field || '').trim();
+  const values = Array.isArray(record.values)
+    ? (record.values as unknown[]).map((value) => String(value).trim()).filter((value) => value !== '')
+    : [];
+  return field && values.length ? { field, values } : null;
+}
+
+/** 从弹窗两个输入组装联动条件；任一为空返回 null */
+function buildDependsOnPayload(): { field: string; values: string[] } | null {
+  const field = configOptionForm.depends_on_field.trim();
+  const values = configOptionForm.depends_on_values_text
+    .split(/[,，\s]+/)
+    .map((value) => value.trim())
+    .filter((value) => value !== '');
+  return field && values.length ? { field, values } : null;
 }
 
 function serializeConfigOptions(options: ConfigOptionRecord[]) {
@@ -1234,6 +1572,8 @@ function serializeConfigOptions(options: ConfigOptionRecord[]) {
       parameter: String(item.parameter || '').trim(),
       required: mode === 'text' ? false : Boolean(item.required),
       hidden: Boolean(item.hidden),
+      // 配置项级 is_discount（对齐魔方）：true = 该项金额不参与折扣
+      discount_exempt: Boolean(item.discount_exempt),
       sort_order: Number(item.sort_order || index + 1),
     };
     // 未启用加价时不写入 markup 键，避免污染商品配置；提示项永不参与计价
@@ -1291,6 +1631,8 @@ function resetConfigOptionForm() {
     advanced: true,
     required: true,
     hidden: false,
+    depends_on_field: '',
+    depends_on_values_text: '',
     sort_order: form.config_options.length + 1,
     markup_enabled: false,
     markup_mode: 'inherit',
@@ -1313,6 +1655,8 @@ function createConfigSubItemRow(item: Record<string, unknown> = {}, index = 0): 
     value: String(item.value ?? item.option_name_first ?? '').trim(),
     monthly_price:
       monthlyPrice === '' || monthlyPrice === undefined || monthlyPrice === null ? '0.00' : String(monthlyPrice),
+    setup_fee: item.setup_fee ? String(item.setup_fee) : '',
+    coefficient: item.coefficient ? String(item.coefficient) : '',
     sort_order: Number(item.sort_order || index + 1),
   };
 }
@@ -1361,6 +1705,11 @@ function openConfigOptionDialog(row?: ConfigOptionRecord, index = -1) {
       advanced: Boolean(row.advanced ?? true),
       required: Boolean(row.required ?? true),
       hidden: Boolean(row.hidden ?? false),
+      discount_exempt: Boolean(row.discount_exempt ?? false),
+      depends_on_field: String(toPlainRecord(row.depends_on).field || '').trim(),
+      depends_on_values_text: Array.isArray(toPlainRecord(row.depends_on).values)
+        ? (toPlainRecord(row.depends_on).values as unknown[]).map((value) => String(value)).join(',')
+        : '',
       sort_order: Number(row.sort_order || index + 1),
       markup_enabled: markup.enabled,
       markup_mode: markup.mode,
@@ -1562,6 +1911,10 @@ function submitConfigOption() {
     advanced: Boolean(configOptionForm.advanced),
     required: mode === 'text' ? false : Boolean(configOptionForm.required),
     hidden: Boolean(configOptionForm.hidden),
+    // 配置项级 is_discount（对齐魔方）：弹窗里勾选的豁免标记要带回行数据
+    discount_exempt: Boolean(configOptionForm.discount_exempt),
+    // 配置项联动：两个输入都有值才写键（空 = 无联动）
+    ...(buildDependsOnPayload() ? { depends_on: buildDependsOnPayload() } : {}),
     sort_order: Number(configOptionForm.sort_order || form.config_options.length + 1),
   };
   if (configOptionEditingIndex.value >= 0) {
@@ -1627,6 +1980,17 @@ async function submit() {
     MessagePlugin.warning(t('products.edit.cyclePriceRequired'));
     return;
   }
+  // 购买约束的前端校验：字符集「至少选一」与魔方 password_rule_* / host_rule_* 同口径
+  if (Number(form.password_rule_enabled) === 1 && form.password_rule_charsets.length === 0) {
+    activeSection.value = 'basic';
+    MessagePlugin.warning(t('products.edit.passwordCharsetRequired'));
+    return;
+  }
+  if (form.hostname_charsets.length === 0) {
+    activeSection.value = 'basic';
+    MessagePlugin.warning(t('products.edit.hostnameCharsetRequired'));
+    return;
+  }
   submitting.value = true;
   try {
     const group = findProductGroupByKey(categoryOptions.value, form.selected_product_group_key);
@@ -1659,6 +2023,24 @@ async function submit() {
       product_discount_group_id: form.product_discount_group_id || null,
       // 留空提交空串，后端落库为 null 并回落到按规格自动生成
       description: form.description,
+      // 后端对这几列是「无条件写默认值」，编辑页必须原样回传，
+      // 否则保存一次就把库存/设置费/排序/试用全部重置
+      stock: Number(form.stock),
+      allow_qty: Number(form.allow_qty),
+      setup_fee: Number(form.setup_fee),
+      setup_fees: buildSetupFeesPayload(),
+      pay_type: form.pay_type,
+      referral_reward_rate: String(form.referral_reward_rate).trim() === '' ? null : Number(form.referral_reward_rate),
+      sort_order: Number(form.sort_order),
+      trial_enabled: Number(form.trial_enabled),
+      trial_days: Number(form.trial_days),
+      trial_price: Number(form.trial_price),
+      trial_once_per_user: Number(form.trial_once_per_user),
+      trial_cycle_type: form.trial_cycle_type,
+      trial_max_per_user: Number(form.trial_max_per_user),
+      trial_num_rule: Number(form.trial_num_rule),
+      trial_conditions: form.trial_conditions,
+      purchase_requires: buildPurchaseRequiresPayload(),
     };
     if (isEdit.value) {
       await productApi.update(productId.value, payload);
@@ -1667,12 +2049,70 @@ async function submit() {
       await productApi.create(payload);
       MessagePlugin.success(t('products.edit.created'));
     }
+    // 目录列表与编辑页自身都被 keep-alive 缓存：登记脏标记，
+    // 返回列表时重拉；再次进入同一编辑路径时重新加载详情
+    listInvalidation.invalidate('AdminProducts');
+    listInvalidation.invalidate('AdminProductEdit');
     goBack();
   } catch (error) {
     MessagePlugin.error(errorMessage(error, t('products.catalog.saveProductFailed')));
   } finally {
     submitting.value = false;
   }
+}
+
+/**
+ * 组装 purchase_requires：新键取表单，不在表单里的旧键从加载快照原样带回。
+ * password_rule_enabled 关闭或字符集为空时不提交 provision_credential_rule（后端不写键，
+ * 开通时走系统默认口令）；主机名字符集同理。
+ */
+/**
+ * 组装每周期独立初装费：填了值才提交该周期键；全空返回 undefined
+ * （后端不写键，所有周期回落全局 setup_fee）。
+ */
+function buildSetupFeesPayload(): Record<string, string> | undefined {
+  const fees: Record<string, string> = {};
+  for (const cycle of ['monthly', 'quarterly', 'semiannually', 'annually'] as const) {
+    const raw = String(form.setup_fees[cycle] ?? '').trim();
+    if (raw !== '' && Number(raw) >= 0) {
+      fees[cycle] = Number(raw).toFixed(2);
+    }
+  }
+
+  return Object.keys(fees).length > 0 ? fees : undefined;
+}
+
+function buildPurchaseRequiresPayload(): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    ...loadedPurchaseRequires,
+    max_per_user: Number(form.max_per_user) || 0,
+    max_per_user_rule: Number(form.max_per_user) > 0 ? form.max_per_user_rule : 'active',
+  };
+
+  if (Number(form.password_rule_enabled) === 1 && form.password_rule_charsets.length > 0) {
+    payload.provision_credential_rule = {
+      enabled: true,
+      length: Number(form.password_rule_length) || 13,
+      uppercase: form.password_rule_charsets.includes('uppercase'),
+      lowercase: form.password_rule_charsets.includes('lowercase'),
+      digits: form.password_rule_charsets.includes('digits'),
+      special: form.password_rule_charsets.includes('special'),
+    };
+  } else {
+    delete payload.provision_credential_rule;
+  }
+
+  if (form.hostname_charsets.length > 0) {
+    payload.provision_hostname_charset = {
+      uppercase: form.hostname_charsets.includes('uppercase'),
+      lowercase: form.hostname_charsets.includes('lowercase'),
+      digits: form.hostname_charsets.includes('digits'),
+    };
+  } else {
+    delete payload.provision_hostname_charset;
+  }
+
+  return payload;
 }
 
 function resolveDiscountGroupId(source: ProductRecord | null) {
@@ -1707,6 +2147,45 @@ function goBack() {
 }
 </script>
 <style lang="less" scoped>
+.product-edit-field-hint {
+  display: block;
+  margin-top: 2px;
+  color: var(--td-text-color-placeholder);
+  font-size: 12px;
+}
+
+.product-edit-trial-block,
+.product-edit-constraints-block {
+  margin-top: var(--td-comp-margin-l);
+  padding-top: var(--td-comp-margin-l);
+  border-top: 1px dashed var(--td-component-stroke);
+}
+
+.product-edit-trial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--td-comp-margin-s);
+  margin-bottom: 4px;
+
+  strong {
+    font-size: 14px;
+    font-weight: 600;
+  }
+}
+
+.product-edit-trial-conditions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.product-edit-trial-hint {
+  margin: 0 0 var(--td-comp-margin-m);
+  color: var(--td-text-color-placeholder);
+  font-size: 12px;
+}
+
 .product-edit-page {
   display: flex;
   flex-direction: column;
@@ -2112,7 +2591,7 @@ function goBack() {
 
 .config-subitem-grid {
   display: grid;
-  grid-template-columns: 1.2fr 0.8fr 0.8fr 80px 40px;
+  grid-template-columns: 1fr 0.65fr 0.6fr 0.6fr 0.42fr 56px 32px;
   gap: 8px;
   align-items: center;
   margin-bottom: 8px;
@@ -2123,6 +2602,18 @@ function goBack() {
     padding-bottom: 4px;
     border-bottom: 1px solid var(--td-component-border);
   }
+}
+
+.config-option-linkage-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.config-option-linkage-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
 }
 
 .config-option-footer-row {

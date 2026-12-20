@@ -244,7 +244,25 @@ export function useWebsiteProductConfigurator(productDetail) {
       unit: String(item.unit || item.suffix_text || "").trim(),
       options,
       subOptions,
+      // 配置项联动（对齐魔方商品编辑的「配置项联动」）：
+      // {field, values[]} = 仅当依赖项取值为 values 内时本项可选；null = 无联动
+      dependsOn: normalizeDependsOn(item.depends_on),
     };
+  }
+
+  /**
+   * 联动条件归一：结构不完整一律 null（无联动）。
+   * 与后端 SiteProductDetailResource::trimConfigDependsOn 同口径。
+   */
+  function normalizeDependsOn(raw) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    const field = String(raw.field || "").trim();
+    const values = Array.isArray(raw.values)
+      ? raw.values.map((value) => String(value).trim()).filter(Boolean)
+      : [];
+    return field && values.length ? { field, values } : null;
   }
 
   // field 是上游传参键，会被复用到与规格无关的项上：虚拟主机与 CDN 的全部
@@ -648,7 +666,13 @@ export function useWebsiteProductConfigurator(productDetail) {
     resetConfigForm();
 
     if (pricingEntries.value.length) {
-      selectedCycleRef.value = pricingEntries.value[0].cycle;
+      // 默认不激活试用：试用是「先体验」入口而非默认购买选项，默认选中它会让
+      // 合计区显示试用价、客户顺手点购买就下了试用单。选第一个常规周期
+      // （月付等）；仅当商品只有试用周期时才回落到试用。
+      const regularEntry = pricingEntries.value.find(
+        (item) => item.cycle !== "ontrial",
+      );
+      selectedCycleRef.value = (regularEntry || pricingEntries.value[0]).cycle;
     }
 
     allParsedConfigs.value.forEach((cfg) => {

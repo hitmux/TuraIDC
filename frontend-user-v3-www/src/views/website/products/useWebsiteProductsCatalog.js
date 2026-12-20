@@ -1,6 +1,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import siteApi, { getCachedCatalog, invalidateCatalogCache } from "@/api/site";
+import {
+  peekCatalogGroups,
+  peekCatalogTypes,
+  setCatalogChildren,
+  setCatalogGroups,
+  setCatalogTypes,
+} from "./sharedCatalogCache";
 import { getPendingWebsiteCouponId } from "@/utils/websiteCoupon";
 import {
   buildWebsiteProductPath,
@@ -598,6 +605,8 @@ export function useWebsiteProductsCatalog({
 
     const children = data.children || [];
     childGroups.value = children;
+    // 同步给配置页侧栏：进配置页时首帧就有三级分组，不用再拉一次
+    setCatalogChildren(Number(activeGroupId.value) || 0, children);
 
     const map = {};
     (data.items_by_group || []).forEach((item) => {
@@ -856,9 +865,58 @@ export function useWebsiteProductsCatalog({
     }
   }
 
+  /**
+   * 分组写进共享缓存时按两个 key 各存一份。
+   *
+   * 选购页手里的一级分类标识是「商品种类 value」（如 light-cloud），
+   * 而配置页从商品数据拿到的是后端分组 code（如 type_xo7hkf）——同一个类型
+   * 的两种写法。只按 value 存，配置页按 code 取就永远未命中，进配置页会白拉
+   * 一次分组列表；两个 key 都写，配置页首帧直接命中。
+   */
+  function cacheGroupsForType(typeValue, groups) {
+    setCatalogGroups(typeValue, groups);
+
+    const backendCode = String(
+      groups?.[0]?.first_product_group_code || "",
+    ).trim();
+    if (backendCode && backendCode !== String(typeValue ?? "")) {
+      setCatalogGroups(backendCode, groups);
+    }
+  }
+
   async function initWithAggregatedApi() {
     const routePayload = readWebsiteProductRouteParams(route);
     const hasRouteTarget = hasWebsiteProductRouteParams(routePayload);
+
+    // 首帧复用共享缓存：从配置页返回时本组件是重新挂载的，此前一边发请求一边
+    // 空着侧栏与卡片（用户看到的「返回又闪白」）。命中缓存就先画出来，
+    // 请求照发，数据回来后覆盖。
+    if (!productTypes.value.length) {
+      const cachedTypes = peekCatalogTypes();
+      if (cachedTypes) {
+        productTypes.value = cachedTypes;
+        const cachedTypeValue = hasRouteTarget
+          ? resolveWebsiteProductTypeBySegment(
+              cachedTypes,
+              routePayload.typeSlug,
+            )?.value ||
+            cachedTypes[0]?.value ||
+            ""
+          : cachedTypes[0]?.value || "";
+
+        if (cachedTypeValue && !rootGroups.value.length) {
+          const cachedGroups = peekCatalogGroups(cachedTypeValue);
+          if (cachedGroups) {
+            activeTypeValue.value = cachedTypeValue;
+            rootGroupsByType.set(cachedTypeValue, cachedGroups);
+            rootGroups.value = filterGroupsByType(
+              cachedGroups,
+              cachedTypeValue,
+            );
+          }
+        }
+      }
+    }
 
     try {
       // 深链（URL 带类型/分组/产品）时按目标类型请求初始化数据：
@@ -875,6 +933,10 @@ export function useWebsiteProductsCatalog({
       if (!productTypes.value.length) {
         return false;
       }
+
+      // 把目录写进模块级共享缓存：卡片式点进配置页时，配置页首帧直接复用
+      // 这份数据画侧栏，不再重打 product-types / product-groups / children。
+      setCatalogTypes(productTypes.value);
 
       if (hasRouteTarget) {
         // 先用 productsInit 响应的 root_groups 填充本地状态，让 applyRouteSelection
@@ -893,7 +955,12 @@ export function useWebsiteProductsCatalog({
             nextTypeValue,
           );
           rootGroupsByType.set(nextTypeValue, groups);
-          rootGroups.value = groups;
+          // 上游没带当前类型的分组时保留本地已有值：首帧从共享缓存画好的
+          // 侧栏不能被一次空的响应清掉，等 loadRootGroups 拉到再覆盖。
+          if (groups.length || !rootGroups.value.length) {
+            rootGroups.value = groups;
+          }
+          cacheGroupsForType(nextTypeValue, groups);
         }
 
         const linked = await applyRouteSelection();
@@ -910,6 +977,7 @@ export function useWebsiteProductsCatalog({
         firstTypeValue,
       );
       rootGroupsByType.set(firstTypeValue, rootGroups.value);
+      cacheGroupsForType(firstTypeValue, rootGroups.value);
 
       if (rootGroups.value.length) {
         activeGroupId.value = rootGroups.value[0].id;

@@ -70,6 +70,48 @@
         </div>
       </t-card>
 
+      <!-- 社交账号绑定：配置驱动的第三方登录（oauth_providers 表）。
+           绑定走整页授权跳转，回来由 redirect_to 落回本页。 -->
+      <t-card
+        v-if="activeTab === 'security'"
+        class="profile-card"
+        :bordered="false"
+        :title="t('profile.socialBindings')"
+      >
+        <div class="social-binding-list">
+          <div v-for="row in socialBindingRows" :key="row.key" class="security-item">
+            <div>
+              <div class="security-item__head">
+                <strong>{{ row.label }}</strong>
+                <t-tag :theme="row.bound ? 'success' : 'default'" variant="light">
+                  {{ row.bound ? t('profile.socialBound') : t('profile.socialNotBound') }}
+                </t-tag>
+              </div>
+              <p>{{ row.bound ? t('profile.socialBoundDesc') : t('profile.socialBindDesc') }}</p>
+            </div>
+            <t-popconfirm
+              v-if="row.bound"
+              :content="t('profile.socialUnbindConfirm')"
+              @confirm="unbindSocial(row.channel)"
+            >
+              <t-button variant="outline" theme="danger">{{ t('profile.socialUnbind') }}</t-button>
+            </t-popconfirm>
+            <t-button
+              v-else
+              theme="primary"
+              variant="outline"
+              :loading="socialBindingLoading === row.channel"
+              @click="bindSocial(row.channel)"
+            >
+              {{ t('profile.socialBind') }}
+            </t-button>
+          </div>
+          <p v-if="socialBindingRows.length === 0" class="social-binding-empty">
+            {{ t('profile.socialEmpty') }}
+          </p>
+        </div>
+      </t-card>
+
       <t-card v-else-if="activeTab === 'notification'" class="profile-card" :bordered="false">
         <template #actions
           ><t-tag variant="light">{{ $t('profile.enabledTag') }} {{ enabledNotificationCount }}</t-tag></template
@@ -231,15 +273,24 @@
         }}</t-button>
       </template>
     </t-dialog>
+
+    <!-- 两步验证管理：安全页的「管理」入口与登录页共用同一套 2FA 接口 -->
+    <two-factor-setup-dialog v-model:visible="twoFactorDialogVisible" @changed="loadTwoFactorStatus" />
   </section>
 </template>
 <script setup lang="ts">
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { CopyIcon } from 'tdesign-icons-vue-next';
-import { computed, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { MessagePlugin } from 'tdesign-vue-next';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
+import type { OAuthProviderSummary } from '@/api/auth';
+import { clientAuthApi } from '@/api/auth';
+import TwoFactorSetupDialog from '@/components/auth/TwoFactorSetupDialog.vue';
 import { useProfile } from '@/domains/account/useProfile';
 import { t } from '@/locales';
+import { toUserMessage } from '@/utils/userMessage';
 
 // 三个路由共用本组件，按路由决定展示哪个分区
 const SECTION_BY_ROUTE: Record<string, 'profile' | 'security' | 'notification'> = {
@@ -262,6 +313,8 @@ const {
   passwordDialogVisible,
   phoneDialogVisible,
   emailDialogVisible,
+  twoFactorDialogVisible,
+  loadTwoFactorStatus,
   passwordMode,
   profileForm,
   agentGroup,
@@ -295,6 +348,7 @@ const {
 } = useProfile();
 
 const route = useRoute();
+const router = useRouter();
 
 // 三个路由复用同一组件实例，路由变化时同步当前分区
 watch(
@@ -311,6 +365,95 @@ watch(
 const pageTitle = computed(() =>
   SECTION_TITLE_KEYS[activeTab.value] ? t(SECTION_TITLE_KEYS[activeTab.value]) : t('profile.tabs.settings'),
 );
+
+// ── 社交账号绑定（配置驱动的第三方登录）──
+const socialBindingRows = ref<Array<{ key: string; channel: string; label: string; bound: boolean }>>([]);
+const socialBindingLoading = ref('');
+
+async function loadSocialBindingRows() {
+  let boundChannels = new Set<string>();
+  try {
+    const bindingsResponse = await clientAuthApi.socialBindings();
+    boundChannels = new Set((bindingsResponse.data?.bindings ?? []).map((b) => String(b.channel)));
+  } catch {
+    // 绑定接口失败按「全部未绑」处理，按钮仍可发起绑定
+  }
+
+  let providers: OAuthProviderSummary[] = [];
+  try {
+    const providersResponse = await clientAuthApi.oauthProviders();
+    providers = providersResponse.data?.list ?? [];
+  } catch {
+    // 同上：配置接口失败时不展示任何第三方入口
+  }
+
+  socialBindingRows.value = providers.map((provider) => ({
+    key: provider.code,
+    channel: provider.code,
+    label: provider.name,
+    bound: boundChannels.has(provider.code),
+  }));
+}
+
+/**
+ * 发起绑定：整页跳转到服务商授权页，redirect_to 指回本页。
+ * 授权完成后后端只发一个一次性 exchange code，回原页面消费。
+ */
+async function bindSocial(provider: string) {
+  socialBindingLoading.value = provider;
+  try {
+    const response = await clientAuthApi.oauthStart(provider, 'bind', route.path);
+    const safeUrl = sanitizeHttpUrl(response.data?.url ?? '');
+    if (!safeUrl) {
+      MessagePlugin.error(t('clientAuth.social.startFailed'));
+      return;
+    }
+    window.location.href = safeUrl;
+  } catch (error) {
+    MessagePlugin.error(toUserMessage(error, t('clientAuth.social.startFailed')));
+  } finally {
+    socialBindingLoading.value = '';
+  }
+}
+
+async function handleOAuthBindExchange(exchangeCode: string) {
+  try {
+    const response = await clientAuthApi.oauthExchange(exchangeCode);
+    if (response.data?.action === 'bound') {
+      MessagePlugin.success(t('clientAuth.social.bindSuccess'));
+      await loadSocialBindingRows();
+      return;
+    }
+    MessagePlugin.error(t('clientAuth.social.callbackFailed'));
+  } catch (error) {
+    MessagePlugin.error(toUserMessage(error, t('clientAuth.social.callbackFailed')));
+  } finally {
+    const query = { ...route.query };
+    delete query.social_exchange;
+    delete query.social_error;
+    void router.replace({ path: route.path, query });
+  }
+}
+
+async function unbindSocial(channel: string) {
+  await clientAuthApi.socialUnbind(channel);
+  await loadSocialBindingRows();
+}
+
+onMounted(() => {
+  void loadSocialBindingRows();
+
+  const exchangeCode = typeof route.query.social_exchange === 'string' ? route.query.social_exchange : '';
+  const socialError = typeof route.query.social_error === 'string' ? route.query.social_error : '';
+  if (exchangeCode) {
+    void handleOAuthBindExchange(exchangeCode);
+  } else if (socialError) {
+    MessagePlugin.error(t('clientAuth.social.callbackFailed'));
+    const query = { ...route.query };
+    delete query.social_error;
+    void router.replace({ path: route.path, query });
+  }
+});
 </script>
 <style scoped lang="less">
 .profile-page {

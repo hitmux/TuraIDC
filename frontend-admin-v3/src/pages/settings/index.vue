@@ -635,6 +635,7 @@ import MediaThumb from '@/components/media-thumb/index.vue';
 import SecretInput from '@/components/secret-input/index.vue';
 import { AdminPermissions } from '@/constants/permissions';
 import { t } from '@/locales';
+import { useUserStore } from '@/store';
 import { hasAdminPermission } from '@/utils/permission';
 import { errorMessage } from '@/utils/userMessage';
 
@@ -1018,6 +1019,24 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             wide: true,
             placeholder: LEGAL_CONTENT_PLACEHOLDER,
             help: t('settings.index.legalContentHint'),
+          },
+        ],
+      },
+      {
+        key: 'analytics',
+        title: t('settings.index.sectionAnalytics'),
+        description: t('settings.index.sectionAnalyticsDesc'),
+        fields: [
+          {
+            key: 'analytics_head_code',
+            label: t('settings.index.analyticsCode'),
+            type: 'textarea',
+            default: '',
+            maxlength: 20000,
+            rows: 12,
+            wide: true,
+            placeholder: t('settings.index.analyticsCodePlaceholder'),
+            help: t('settings.index.analyticsCodeHint'),
           },
         ],
       },
@@ -1657,10 +1676,14 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
   },
 };
 
+const userStore = useUserStore();
+const isSuperAdmin = computed(() => (userStore.userInfo?.permissions || []).includes(AdminPermissions.ALL));
 const pageConfig = computed<SettingsConfig | null>(() =>
   activeTab.value === 'site_hero' ? null : configs[activeTab.value],
 );
-const sections = computed(() => pageConfig.value?.sections || []);
+const sections = computed(() =>
+  (pageConfig.value?.sections || []).filter((section) => section.key !== 'analytics' || isSuperAdmin.value),
+);
 const allFields = computed(() => sections.value.flatMap((section) => section.fields));
 const activeGroups = computed(() =>
   Array.from(new Set(allFields.value.map((field) => field.group || pageConfig.value?.group || 'system'))),
@@ -1737,8 +1760,11 @@ function resetFormDefaults() {
   });
 }
 
+let settingsLoadSeq = 0;
+
 async function loadSettings() {
   if (!pageConfig.value) return;
+  const seq = ++settingsLoadSeq;
   settingsLoading.value = true;
   resetFormDefaults();
   try {
@@ -1750,14 +1776,18 @@ async function loadSettings() {
         ]),
       ),
     );
+    if (seq !== settingsLoadSeq) return;
     allFields.value.forEach((field) => {
       const group = field.group || pageConfig.value?.group || 'system';
       form[field.key] = parseFieldValue(field, maps[group]?.[field.key]);
     });
   } catch (error) {
+    if (seq !== settingsLoadSeq) return;
     MessagePlugin.error(errorMessage(error, t('settings.index.loadFailed')));
   } finally {
-    settingsLoading.value = false;
+    if (seq === settingsLoadSeq) {
+      settingsLoading.value = false;
+    }
   }
 }
 
@@ -2369,6 +2399,12 @@ watch(
     refreshCurrentTab();
   },
 );
+
+watch(isSuperAdmin, (val, prev) => {
+  if (val && !prev && activeTab.value === 'site_basic') {
+    void loadSettings();
+  }
+});
 
 onMounted(() => {
   refreshCurrentTab();

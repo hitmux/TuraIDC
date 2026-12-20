@@ -9,6 +9,7 @@ use App\Services\Finance\AgentDiscountService;
 use App\Services\Finance\CheckoutSecurityService;
 use App\Services\Finance\CheckoutService;
 use App\Services\Finance\CouponService;
+use App\Support\Money;
 use Illuminate\Database\Eloquent\Builder;
 
 class SiteProductQuoteService
@@ -46,9 +47,22 @@ class SiteProductQuoteService
         // 访客询价也应用客户组折扣（未登录 → 默认客户组）：
         // 商品卡对访客展示的就是这个折扣价，询价数字必须与卡片一致，否则是虚假标价。
         // 没配默认客户组时 apply() 返回原价，行为与从前完全相同。
+        // 与 CheckoutService 同口径：配置项级 discount_exempt 豁免部分不进折扣基数，打折后原样叠加。
         $originalAmount = (float) ($quote['total_amount'] ?? 0);
-        $pricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, null, $originalAmount);
-        $subtotalAmount = (float) $pricing['discounted_amount'];
+        $exemptConfigAmount = (float) ($quote['discount_exempt_config_amount'] ?? 0);
+        $discountBaseAmount = array_key_exists('discountable_config_amount', $quote)
+            ? Money::add(
+                (float) ($quote['base_amount'] ?? 0),
+                (float) ($quote['discountable_config_amount'] ?? 0),
+                (float) ($quote['setup_fee'] ?? 0),
+            )
+            : $originalAmount;
+        $pricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, null, $discountBaseAmount);
+        $discountableSubtotal = (float) $pricing['discounted_amount'];
+        $subtotalAmount = Money::add($discountableSubtotal, $exemptConfigAmount);
+        $effectiveCostAmount = $exemptConfigAmount > 0
+            ? Money::add((string) $pricing['cost_amount'], (string) $exemptConfigAmount)
+            : (float) $pricing['cost_amount'];
 
         $coupon = $userId > 0
             ? $this->couponService->previewOwnedCoupon(
@@ -56,7 +70,7 @@ class SiteProductQuoteService
                 $userId,
                 $product,
                 $billingCycle,
-                $subtotalAmount,
+                $discountableSubtotal,
                 'new'
             )
             : null;
@@ -65,7 +79,7 @@ class SiteProductQuoteService
                 $userId,
                 $product,
                 $billingCycle,
-                $subtotalAmount,
+                $discountableSubtotal,
                 'new'
             )
             : [];
@@ -76,6 +90,7 @@ class SiteProductQuoteService
         $quote['agent_discount_rate'] = number_format((float) $pricing['discount_rate'], 2, '.', '');
         $quote['agent_discount_amount'] = number_format((float) $pricing['discount_amount'], 2, '.', '');
         $quote['agent_amount'] = number_format($subtotalAmount, 2, '.', '');
+        $quote['cost_amount'] = number_format($effectiveCostAmount, 2, '.', '');
         $quote['agent_group_id'] = $pricing['agent_group_id'];
         $quote['agent_group_name'] = $pricing['agent_group_name'];
         $quote['customer_group_id'] = $pricing['customer_group_id'] ?? null;
@@ -84,12 +99,12 @@ class SiteProductQuoteService
         $quote['cost_rate'] = number_format((float) $pricing['cost_rate'], 2, '.', '');
         $quote['subtotal_amount'] = number_format($subtotalAmount, 2, '.', '');
         $quote['discount_amount'] = number_format($discountAmount, 2, '.', '');
-        $quote['total_amount'] = number_format(CheckoutService::payableAmount($subtotalAmount, $discountAmount, (float) $pricing['cost_amount']), 2, '.', '');
+        $quote['total_amount'] = number_format(CheckoutService::payableAmount($subtotalAmount, $discountAmount, $effectiveCostAmount), 2, '.', '');
         $quote['coupon'] = $coupon;
         $quote['user_coupon_id'] = (int) ($coupon['user_coupon_id'] ?? 0);
         $quote['available_coupons'] = array_values(array_filter(
             $availableCoupons,
-            static fn (array $coupon): bool => (float) $coupon['final_amount'] >= (float) $pricing['cost_amount']
+            static fn (array $coupon): bool => Money::add((float) $coupon['final_amount'], $exemptConfigAmount) >= Money::round($effectiveCostAmount)
         ));
 
         $securityPayload = $this->checkoutSecurityService->issueQuoteToken(
@@ -114,8 +129,20 @@ class SiteProductQuoteService
         $normalizedConfig = $this->checkoutService->normalizeConfig($product, (array) ($validated['config'] ?? []));
         $quote = $this->checkoutService->quote($product, $billingCycle, $normalizedConfig, $quantity);
         $originalAmount = (float) ($quote['total_amount'] ?? 0);
-        $pricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $originalAmount);
-        $agentAmount = (float) $pricing['discounted_amount'];
+        $exemptConfigAmount = (float) ($quote['discount_exempt_config_amount'] ?? 0);
+        $discountBaseAmount = array_key_exists('discountable_config_amount', $quote)
+            ? Money::add(
+                (float) ($quote['base_amount'] ?? 0),
+                (float) ($quote['discountable_config_amount'] ?? 0),
+                (float) ($quote['setup_fee'] ?? 0),
+            )
+            : $originalAmount;
+        $pricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $discountBaseAmount);
+        $discountableSubtotal = (float) $pricing['discounted_amount'];
+        $agentAmount = Money::add($discountableSubtotal, $exemptConfigAmount);
+        $effectiveCostAmount = $exemptConfigAmount > 0
+            ? Money::add((string) $pricing['cost_amount'], (string) $exemptConfigAmount)
+            : (float) $pricing['cost_amount'];
         $userId = (int) ($user?->id ?? ($requestContext['user_id'] ?? 0));
         $coupon = $userId > 0
             ? $this->couponService->previewOwnedCoupon(
@@ -123,7 +150,7 @@ class SiteProductQuoteService
                 $userId,
                 $product,
                 $billingCycle,
-                $agentAmount,
+                $discountableSubtotal,
                 'new'
             )
             : null;
@@ -133,7 +160,7 @@ class SiteProductQuoteService
         $quote['agent_discount_rate'] = number_format((float) $pricing['discount_rate'], 2, '.', '');
         $quote['agent_discount_amount'] = number_format((float) $pricing['discount_amount'], 2, '.', '');
         $quote['agent_amount'] = number_format($agentAmount, 2, '.', '');
-        $quote['cost_amount'] = number_format((float) $pricing['cost_amount'], 2, '.', '');
+        $quote['cost_amount'] = number_format($effectiveCostAmount, 2, '.', '');
         $quote['agent_group_id'] = $pricing['agent_group_id'];
         $quote['agent_group_name'] = $pricing['agent_group_name'];
         $quote['customer_group_id'] = $pricing['customer_group_id'] ?? null;
@@ -142,16 +169,16 @@ class SiteProductQuoteService
         $quote['cost_rate'] = number_format((float) $pricing['cost_rate'], 2, '.', '');
         $quote['subtotal_amount'] = number_format($agentAmount, 2, '.', '');
         $quote['discount_amount'] = number_format($discountAmount, 2, '.', '');
-        $quote['total_amount'] = number_format(CheckoutService::payableAmount($agentAmount, $discountAmount, (float) $pricing['cost_amount']), 2, '.', '');
+        $quote['total_amount'] = number_format(CheckoutService::payableAmount($agentAmount, $discountAmount, $effectiveCostAmount), 2, '.', '');
         $quote['coupon'] = $coupon;
         $quote['user_coupon_id'] = (int) ($coupon['user_coupon_id'] ?? 0);
 
         $availableCoupons = $userId > 0
-            ? $this->couponService->availableCouponsForCheckout($userId, $product, $billingCycle, $agentAmount, 'new')
+            ? $this->couponService->availableCouponsForCheckout($userId, $product, $billingCycle, $discountableSubtotal, 'new')
             : [];
         $quote['available_coupons'] = array_values(array_filter(
             $availableCoupons,
-            static fn (array $coupon): bool => (float) $coupon['final_amount'] >= (float) $pricing['cost_amount']
+            static fn (array $coupon): bool => Money::add((float) $coupon['final_amount'], $exemptConfigAmount) >= Money::round($effectiveCostAmount)
         ));
 
         return array_merge($quote, $this->checkoutSecurityService->issueQuoteToken(
@@ -191,9 +218,25 @@ class SiteProductQuoteService
                 'product_type',
                 'pricing',
                 'setup_fee',
+                'setup_fees',
                 'config_options',
                 'purchase_requires',
                 'product_discount_group_id',
+                // 试用与付款类型必须在列里：报价链路要读 trialPrice()/
+                // trialCycleType()/hasTrial()，漏列会静默读到 0 ——
+                // 正是「选中试用后合计显示 ¥0.00」的成因（生产实测 2630）。
+                ...Product::optionalSelectColumns([
+                    'pay_type',
+                    'allow_qty',
+                    'trial_enabled',
+                    'trial_days',
+                    'trial_price',
+                    'trial_once_per_user',
+                    'trial_cycle_type',
+                    'trial_max_per_user',
+                    'trial_num_rule',
+                    'trial_conditions',
+                ]),
             ])
             ->whereKey($productId)
             ->first();

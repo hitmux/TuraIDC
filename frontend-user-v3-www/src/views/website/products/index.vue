@@ -156,13 +156,18 @@
         />
 
         <div
-          v-if="selectedProduct && productIntroText"
+          v-if="selectedProduct && (productDescriptionHtml || productIntroText)"
           class="product-intro-card"
         >
           <div class="config-block-title">
             {{ $t("product.list.productIntro") }}
           </div>
-          <p>{{ productIntroText }}</p>
+          <!-- 与卡片上看到的描述同源同貌：同一份 description_html，同一个渲染组件 -->
+          <ProductDescriptionBlock
+            v-if="productDescriptionHtml"
+            :html="productDescriptionHtml"
+          />
+          <p v-else>{{ productIntroText }}</p>
         </div>
 
         <!-- 列表式内联配置区：商品详情未到位时先给配置区骨架，避免右侧空白 -->
@@ -413,6 +418,7 @@
                     v-if="isRangeConfig(cfg)"
                     v-model="configForm[cfg.key + '_num']"
                     :label="cfg.label"
+                    :unit="cfg.unit"
                     :min="cfg.min ?? 1"
                     :max="cfg.max ?? 9999"
                   />
@@ -453,6 +459,7 @@
                       v-if="cfg.isNumber"
                       v-model="configForm[cfg.key + '_num']"
                       :label="cfg.label"
+                      :unit="cfg.unit"
                       :min="cfg.min ?? 1"
                       :max="cfg.max ?? 9999"
                     />
@@ -695,17 +702,19 @@
                   >
                   <span class="machine-spec-cell machine-spec-cell--price">
                     <template v-if="row.agentDiscount">
-                      <span class="agent-price-original"
-                        >¥{{ row.agentOriginalPrice }}</span
-                      >
-                      <em
-                        v-if="row.agentDiscountPercent"
-                        class="discount-tag"
-                        >{{ row.agentDiscountPercent }}</em
-                      >
                       <span class="agent-price-current"
                         >¥{{ row.agentPrice }}</span
                       >
+                      <span class="agent-price-meta">
+                        <em
+                          v-if="row.agentDiscountPercent"
+                          class="discount-tag"
+                          >{{ row.agentDiscountPercent }}</em
+                        >
+                        <span class="agent-price-original"
+                          >¥{{ row.agentOriginalPrice }}</span
+                        >
+                      </span>
                     </template>
                     <template v-else>{{ row.basePriceText }}</template>
                   </span>
@@ -805,6 +814,7 @@
                     v-if="cfg.isNumber"
                     v-model="configForm[cfg.key + '_num']"
                     :label="cfg.label"
+                    :unit="cfg.unit"
                     :min="cfg.min ?? 1"
                     :max="cfg.max ?? 9999"
                   />
@@ -835,6 +845,7 @@
                     v-if="cfg.isNumber"
                     v-model="configForm[cfg.key + '_num']"
                     :label="cfg.label"
+                    :unit="cfg.unit"
                     :min="cfg.min ?? 1"
                     :max="cfg.max ?? 9999"
                   />
@@ -868,6 +879,7 @@
                   v-if="cfg.isNumber"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
                 />
@@ -904,6 +916,7 @@
                   v-if="isMobile && isRangeConfig(cfg)"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
                 />
@@ -942,6 +955,7 @@
                   v-else-if="cfg.isNumber"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
                 />
@@ -978,6 +992,7 @@
                   v-if="isMobile && isRangeConfig(cfg)"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
                 />
@@ -1016,6 +1031,7 @@
                   v-else-if="cfg.isNumber"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
                 />
@@ -1451,7 +1467,11 @@
       @confirm="mobileIntroDrawer = false"
     >
       <div class="mobile-intro-sheet-body">
-        <p>{{ productIntroText }}</p>
+        <ProductDescriptionBlock
+          v-if="productDescriptionHtml"
+          :html="productDescriptionHtml"
+        />
+        <p v-else>{{ productIntroText }}</p>
       </div>
     </MobileSheet>
 
@@ -1476,38 +1496,11 @@
           >
         </el-alert>
 
-        <div class="mobile-cost-table-card">
-          <div class="mobile-cost-table-head">
-            <span>{{ $t("product.list.costDetailsLabel") }}</span>
-            <strong>{{
-              $t("product.list.costRowsCount", { count: mobileCostRows.length })
-            }}</strong>
-          </div>
-          <div class="mobile-cost-table">
-            <div class="mobile-cost-table-header">
-              <span>{{ $t("product.list.configName") }}</span>
-              <span>{{ $t("product.list.configDetail") }}</span>
-              <span>{{
-                hasAgentDiscount || appliedCoupon
-                  ? $t("product.list.priceDiscounted")
-                  : $t("product.list.priceNoDiscount")
-              }}</span>
-            </div>
-            <div
-              class="mobile-cost-table-row"
-              v-for="row in mobileCostRows"
-              :key="row.key"
-            >
-              <span class="mobile-cost-table-name">{{ row.label }}</span>
-              <span class="mobile-cost-table-detail">{{ row.detail }}</span>
-              <span class="mobile-cost-table-amount">¥{{ row.amount }}</span>
-            </div>
-            <div class="mobile-cost-table-total">
-              <span>{{ $t("product.list.grandTotalLabel") }}</span>
-              <strong>¥{{ totalPrice }}</strong>
-            </div>
-          </div>
-        </div>
+        <ProductCostTable
+          :rows="mobileCostRows"
+          :total="totalPrice"
+          :discounted="hasAgentDiscount || Boolean(appliedCoupon)"
+        />
       </div>
     </MobileSheet>
 
@@ -1733,15 +1726,17 @@
               class="mobile-product-sheet-price"
             >
               <template v-if="p?.has_agent_discount">
-                <span class="agent-price-original"
-                  >¥{{ formatMoneyText(p.primary_price) }}</span
-                >
-                <em v-if="p?.agent_discount_percent" class="discount-tag">{{
-                  p.agent_discount_percent
-                }}</em>
                 <span class="agent-price-current"
                   >¥{{ p.agent_primary_price }}</span
                 >
+                <span class="agent-price-meta">
+                  <em v-if="p?.agent_discount_percent" class="discount-tag">{{
+                    p.agent_discount_percent
+                  }}</em>
+                  <span class="agent-price-original"
+                    >¥{{ formatMoneyText(p.primary_price) }}</span
+                  >
+                </span>
               </template>
               <template v-else>{{ formatProductListPrice(p) }}</template>
             </span>
@@ -1792,6 +1787,7 @@ import {
 } from "@element-plus/icons-vue";
 import { useWebsiteProductsPage } from "@/domains/products/useWebsiteProductsPage";
 import { resolveCpuBrandBadge } from "@/domains/products/cpuBrandBadge";
+import { sanitizeRenderedHtml } from "@turaidc/shared/content";
 import MobileOsPicker from "@/components/MobileOsPicker.vue";
 import MobileOptionPicker from "@/components/MobileOptionPicker.vue";
 import MobileRangePicker from "@/components/MobileRangePicker.vue";
@@ -1807,6 +1803,8 @@ import { buildTypeIconMap } from "@/utils/productGroupIcon";
 import ProductCatalogNav from "./ProductCatalogNav.vue";
 import ProductCatalogSkeleton from "./ProductCatalogSkeleton.vue";
 import ProductConfigSkeleton from "./ProductConfigSkeleton.vue";
+import ProductCostTable from "./ProductCostTable.vue";
+import ProductDescriptionBlock from "./ProductDescriptionBlock.vue";
 import { useCatalogNavVisibility } from "./useCatalogNavVisibility";
 import {
   DISPLAY_MODE_CARD,
@@ -2251,7 +2249,8 @@ const mobileCostRows = computed(() => {
   if (selectedProduct.value) {
     rows.push({
       key: "product",
-      label: t("product.list.configName"),
+      // 首行是商品本身：列头已经写了「配置名称」，这里再写一次「配置名称」等于重名
+      label: t("layout.nav.products"),
       detail:
         selectedProductSummaryName.value ||
         resolveProductDisplayName(selectedProduct.value),
@@ -2312,6 +2311,23 @@ const productIntroText = computed(() => {
     .filter(Boolean)
     .join("\n");
 });
+
+/**
+ * 商品描述富文本：与卡片上看到的是同一份 `description_html`。
+ * 列表式过去把这段描述换成了「分组 slogan / 配置项拼句」，同一商品在卡片式和
+ * 列表式下读到的描述不一样；现在两种形态共用 ProductDescriptionBlock 渲染，
+ * 只有商品没有描述时才回落到 productIntroText 的兜底文案。
+ */
+const productDescriptionHtml = computed(() =>
+  sanitizeRenderedHtml(
+    String(
+      selectedProduct.value?.description_html ||
+        selectedProduct.value?.description ||
+        "",
+    ).trim(),
+  ),
+);
+
 const soldOut = computed(
   () =>
     resolvedStock.value !== null &&

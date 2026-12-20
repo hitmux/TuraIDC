@@ -8,6 +8,8 @@
 
 ## 进行中（active/）
 
+- [上游同步（cd660fc1 → e3682b67）、WAF 链路反转与 CentOS Stream 10 主兼容](active/upstream-sync-and-centos10-waf-2026-12-20.md)：合入上游 v0.5.2/v0.5.3/e3682b67 与安全收敛、反转同机 WAF 链路（CF → Nginx+Coraza → SafeLine → 内部 Nginx）、主支持 CentOS Stream 10 + SELinux 与双发行版 CI 验收。
+
 - [生产迁移部署与安全加固执行计划（ZJMF → TuraIDC）](active/production-migration-and-security-hardening-2026-12-05.md)：旧站魔方财务迁服、CF+SafeLine+Nginx/Coraza CRS v4 入口编排、邮箱白名单/黑名单彻底禁封与高性能危险 IP 拦截。
 
 - [魔方旧站迁移修复与验收](active/mofang-migration-remediation.md)：账务和目录对账、履约、调度、最终水位与恢复。
@@ -25,6 +27,7 @@
 | 计划                                                                                                                   | 状态   | 简介                                                                                               |
 | ---------------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------- |
 | [备案号字段补全与页脚合规链接](active/compliance-filing-links-2026-11-27.md)                                           | active | 公安备案号字段、ICP 与公安备案号官方查询链接及自定义覆盖。                                         |
+| [www 内容页与选购页体验修复](active/www-experience-fixes-2026-12-16.md)                                                | active | 内容页宽屏容器与发布时间口径、阅读数去重、侧栏骨架按真实数量、卡片切换不重渲侧栏。                 |
 | [代理折扣实施计划](active/2026-08-20-agent-discount.md)                                                                | active | 代理折扣体系落地：AgentDiscountService 与三张配置表、新购续费计价与三端展示。                      |
 | [管理端与用户端体验整改](active/admin-console-and-user-experience-batch-2026-10-15.md)                                 | active | 补齐管理端可点击链接、登录验证码首屏、实例台预加载与遮罩、实例详情信息架构、上游跳转与语言自适应。 |
 | [管理端设置信息架构与字段排版整改](active/admin-settings-ux-audit-2026-10-26.md)                                       | active | 设置页分组重组、死 tab 清理、命名自解释、字段「标签/说明/控件」三行排版与保存位置统一。            |
@@ -39,6 +42,7 @@
 | [专家团审查修复计划](active/expert-review-remediation-2026-08-12.md)                                                   | active | 换绑安全、密码策略、履约锁、升级锁、共享状态常量、回调 URL 与文档索引修复。                        |
 | [日志归档系统可靠性重构方案](active/log-archive-reliability-refactor-2026-08-01.md)                                    | active | 日志写入、检索、归档、存储、运维与恢复实施计划。                                                   |
 | [开放 API（Open API v2）实施计划](active/open-api-2026-08-24.md)                                                       | active | API Key 认证、open 网关中间件、Open 控制器与三端配置管理界面。                                     |
+| [支付方式展示改造（用户端不再泄漏渠道名）](active/payment-method-rebrand-2026-12-14.md)                                | active | 支付方式展示目录表、管理端配置抽屉、插件去渠道名与账单展示名收口；自定义 slug 生效留第二期。       |
 | [定时任务体系重构方案](active/scheduler-refactor-2026-08-09.md)                                                        | active | ZJMF 定时任务机制与 TuraIDC 心跳、队列、台账、Hook 和人工重跑能力的差距及分阶段重构计划。          |
 | [调度、VNC 与插件链路审查修复](active/scheduler-vnc-provisioning-renewal-review-2026-08-13.md)                         | active | 定时任务、VNC、上游开通、续费与插件链路的专项审查与修复，P0 资金与并发安全优先。                   |
 | [项目官网首页（site-web）](active/site-web-landing-2026-10-24.md)                                                      | active | 单页产品首页落地：骨架、九段内容、产物自检与 EdgeOne Pages 上线。                                  |

@@ -2,6 +2,7 @@ export * from "./routeLoading";
 export * from "./lazyRouteView";
 export * from "./session";
 export * from "./branding";
+export * from "./analytics";
 export * from "./networkHints";
 export * from "./polling";
 export * from "./http/core";

@@ -30,6 +30,7 @@ use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
+use App\Support\ProductAutoSetup;
 use App\Support\ProductConfigOptionPresenter;
 use App\Support\ProductProvisionHostname;
 use App\Support\SensitiveDataSanitizer;
@@ -721,6 +722,12 @@ class ProvisionService
             ),
             'status' => ServiceStatus::PENDING,
             'auto_renew' => 0,
+            // 试用：服务一创建就带到期时间。自动开通成功后会由 resolveServiceExpiry 覆写
+            // （上游给了 nextduedate 就以上游为准）；而待人工开通（markPending）不会走那段，
+            // 没有这一行的话试用服务 expires_at 恒为 null，到期巡检永远不会暂停它。
+            'expires_at' => (string) $order->billing_cycle === BillingCycle::ON_TRIAL && $order->product instanceof Product
+                ? $order->product->trialExpiry()
+                : null,
             'provision_data' => [
                 'requested_config' => $this->sanitizeRequestedConfig(
                     array_merge((array) ($order->config_snapshot ?? []), [
@@ -764,7 +771,7 @@ class ProvisionService
     {
         $this->ensureProductBinding($product);
 
-        return (int) $product->auto_setup === 1
+        return ProductAutoSetup::autoProvisionsAfterPayment((int) $product->auto_setup)
             && $this->resolveProductSupplierId($product) > 0
             && $this->resolveUpstreamProductId($product) > 0
             && $this->providerResolver->resolveForProduct($product)->supports(ProvidesProvisioning::class);
@@ -1065,7 +1072,9 @@ class ProvisionService
         $password = trim((string) ($configSnapshot['password'] ?? ''));
 
         if ($password === '') {
-            $password = $this->generateProvisionPassword();
+            $password = $this->generateProvisionPassword(
+                $product instanceof Product ? $product : null,
+            );
         }
 
         $configOptionMap = $this->buildUpstreamConfigOptionMap($product, $configSnapshot);
@@ -1342,6 +1351,16 @@ class ProvisionService
             return Carbon::createFromTimestamp((int) $nextDueDate, config('app.timezone'));
         }
 
+        // 试用：上游没给 nextduedate 时按本地配置的天数算，上游给了就以上游为准
+        // （上游试用时长可能与本地展示不同，实例真实到期时间以别处上游为准）。
+        if ((string) $order->billing_cycle === BillingCycle::ON_TRIAL) {
+            $trialExpiry = $order->product instanceof Product
+                ? $order->product->trialExpiry()
+                : null;
+
+            return $trialExpiry instanceof Carbon ? $trialExpiry : now()->addDay();
+        }
+
         return BillingCycle::advance(now(), (string) $order->billing_cycle);
     }
 
@@ -1364,16 +1383,63 @@ class ProvisionService
         $service->forceFill(['domain' => $hostname !== '' ? $hostname : $service->domain])->save();
     }
 
-    private function generateProvisionPassword(): string
+    /**
+     * 开通口令生成。
+     *
+     * 商品配置了 provision_credential_rule（对齐魔方 password_rule_*：长度 6-20 +
+     * 大写/小写/数字/特殊字符至少选一）时按规则生成，并保证每个选中的
+     * 字符类至少出现一次（魔方同语义）；未配置走系统默认口令。
+     */
+    private function generateProvisionPassword(?Product $product = null): string
     {
-        $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-        $password = '';
+        $rule = is_array($product->purchase_requires ?? null)
+            ? ($product->purchase_requires['provision_credential_rule'] ?? null)
+            : null;
 
-        for ($i = 0; $i < 13; $i++) {
-            $password .= $chars[random_int(0, strlen($chars) - 1)];
+        if (! is_array($rule)) {
+            $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            $password = '';
+
+            for ($i = 0; $i < 13; $i++) {
+                $password .= $chars[random_int(0, strlen($chars) - 1)];
+            }
+
+            return substr($password.'Aa1', 0, 16);
         }
 
-        return substr($password.'Aa1', 0, 16);
+        // 特殊字符用安全子集：避开引号/反斜杠等容易被上游面板转义坑掉的字符
+        $pools = [
+            'uppercase' => 'ABCDEFGHJKLMNPQRSTUVWXYZ',
+            'lowercase' => 'abcdefghijkmnopqrstuvwxyz',
+            'digits' => '23456789',
+            'special' => '!@#$%^&*()-_=+',
+        ];
+
+        $enabledPools = [];
+        foreach ($pools as $key => $pool) {
+            if (! empty($rule[$key])) {
+                $enabledPools[] = $pool;
+            }
+        }
+
+        $allChars = implode('', $enabledPools);
+        $length = max(6, min(20, (int) ($rule['length'] ?? 13)));
+
+        $password = '';
+        // 先保证每个选中字符类至少出现一次（魔方 password_rule 至少选一的含义）
+        foreach ($enabledPools as $pool) {
+            $password .= $pool[random_int(0, strlen($pool) - 1)];
+        }
+
+        while (strlen($password) < $length) {
+            $password .= $allChars[random_int(0, strlen($allChars) - 1)];
+        }
+
+        // 其余部分洗牌，避免「第一段永远是每类一个字符」的固定结构
+        $chars = str_split($password);
+        shuffle($chars);
+
+        return implode('', $chars);
     }
 
     private function encryptConnectionCache(array $connection): string
@@ -1391,11 +1457,32 @@ class ProvisionService
     {
         $configSnapshot = (array) ($order->config_snapshot ?? []);
         $hostnameConfig = $this->settingService->getProvisionHostnameConfig();
+        // 商品级字符集约束（对齐魔方 host_rule_upper/lower/num）：主机名随机部分
+        // 只能由允许的字符构成，系统池与上游池统一在此收口。
+        $productRequires = is_array($order->product->purchase_requires ?? null)
+            ? $order->product->purchase_requires
+            : [];
+        $hostnameCharset = is_array($productRequires['provision_hostname_charset'] ?? null)
+            ? $productRequires['provision_hostname_charset']
+            : [];
+        if ($hostnameCharset !== []) {
+            $filteredSystemPool = ProductProvisionHostname::filterPoolByCharset(
+                (string) ($hostnameConfig['pool'] ?? ProductProvisionHostname::DEFAULT_POOL),
+                $hostnameCharset
+            );
+            $hostnameConfig['pool'] = $filteredSystemPool;
+        }
         $productHostnameRule = ProductProvisionHostname::fromPurchaseRequires(
-            is_array($order->product?->purchase_requires ?? null) ? $order->product->purchase_requires : []
+            is_array($order->product->purchase_requires ?? null) ? $order->product->purchase_requires : []
         );
         $unifyPrefix = (bool) ($hostnameConfig['unify_prefix'] ?? false);
         $upstreamHostnameRule = $unifyPrefix ? [] : $this->resolveUpstreamProvisionHostnameRule($order);
+        if ($hostnameCharset !== [] && isset($upstreamHostnameRule['pool'])) {
+            $upstreamHostnameRule['pool'] = ProductProvisionHostname::filterPoolByCharset(
+                (string) $upstreamHostnameRule['pool'],
+                $hostnameCharset
+            );
+        }
         $snapshotHostname = $this->settingService->normalizeHostname((string) ($configSnapshot['hostname'] ?? ''));
         $hostnameMode = (string) ($productHostnameRule['mode'] ?? ProductProvisionHostname::MODE_SYSTEM);
         $enforceSystemRule = $unifyPrefix || (bool) ($hostnameConfig['enforce'] ?? false);

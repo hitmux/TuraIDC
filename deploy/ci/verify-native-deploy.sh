@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ============================================================================
-# TuraIDC Debian 13 原生部署集成验收脚本
+# TuraIDC 原生部署集成验收脚本（CentOS Stream 10 主兼容 + Debian 13 双发行版）
 #
-# 目标：替代已移除的 Docker 镜像验收门禁，在干净 Debian 13（trixie）环境中按
-# 裸机部署指南实际安装并启动 Nginx、PHP 8.4-FPM、Redis、调度、独立存活探针与
-# VNC Relay，端到端验收：
-#   1. PHP 8.4 运行环境自检（app:doctor）与权限隔离（www-data 非 root 运行、.env 0600）
+# 目标：按 /etc/os-release 自动适配发行版，在干净 CentOS Stream 10（主）与
+# Debian 13（trixie）环境中实际安装并启动 Nginx、PHP 8.4-FPM、Valkey/Redis、
+# 调度、独立存活探针与 VNC Relay，端到端验收：
+#   1. PHP 8.4 运行环境自检（app:doctor）与权限隔离（nginx/www-data 非 root 运行、.env 0600）
 #   2. 生产安全预检（production_preflight.mjs --env --nginx-conf）
 #   3. systemd 单元静态与路径校验（systemd-analyze verify）
 #   4. 真实 HTTPS 反代（backend-api.conf.example + frontend-csp-www.conf）、安全响应头、
@@ -23,6 +23,7 @@ MYSQL_HOST="${MYSQL_HOST:-127.0.0.1}"
 MYSQL_PORT="${MYSQL_PORT:-3306}"
 MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-root}"
 SKIP_APT_INSTALL="${SKIP_APT_INSTALL:-0}"
+SKIP_PKG_INSTALL="${SKIP_PKG_INSTALL:-$SKIP_APT_INSTALL}"
 
 API_DOMAIN="api.turaidc-verify.com"
 WWW_DOMAIN="www.turaidc-verify.com"
@@ -37,6 +38,53 @@ DB_USER="turaidc_app"
 DB_PASS_RAW=$'Tura\'Acc"2026\\$#987!'
 REDIS_PASS="RedisNativeVerify2026!#987"
 
+# 识别发行版家族
+DISTRO_ID=""
+DISTRO_ID_LIKE=""
+if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    DISTRO_ID="${ID:-}"
+    DISTRO_ID_LIKE="${ID_LIKE:-}"
+fi
+
+case " ${DISTRO_ID} ${DISTRO_ID_LIKE} " in
+    *" centos "*|*" rhel "*|*" almalinux "*|*" rocky "*|*" fedora "*)
+        DISTRO_FAMILY="rhel"
+        DISTRO_LABEL="CentOS Stream 10"
+        WEB_USER="nginx"
+        WEB_GROUP="nginx"
+        PHP_FPM_RUN_DIR="/run/php-fpm"
+        PHP_FPM_SOCK="/run/php-fpm/www.sock"
+        PHP_FPM_LOG="/var/log/php-fpm/error.log"
+        PHP_FPM_BIN="/usr/sbin/php-fpm"
+        NGINX_SNIPPET_DIR="/etc/nginx/turaidc"
+        NGINX_API_CONF="/etc/nginx/conf.d/turaidc-api.conf"
+        NGINX_WWW_CONF="/etc/nginx/conf.d/turaidc-www.conf"
+        NGINX_PREFLIGHT_CONF="/etc/nginx/conf.d/turaidc-api.conf"
+        MYSQL_CNF_DIR="/etc/my.cnf.d"
+        ;;
+    *" debian "*|*" ubuntu "*)
+        DISTRO_FAMILY="debian"
+        DISTRO_LABEL="Debian 13"
+        WEB_USER="www-data"
+        WEB_GROUP="www-data"
+        PHP_FPM_RUN_DIR="/run/php"
+        PHP_FPM_SOCK="/run/php/php8.4-fpm.sock"
+        PHP_FPM_LOG="/var/log/php8.4-fpm.log"
+        PHP_FPM_BIN="/usr/sbin/php-fpm8.4"
+        NGINX_SNIPPET_DIR="/etc/nginx/snippets"
+        NGINX_API_CONF="/etc/nginx/sites-available/turaidc-api.conf"
+        NGINX_WWW_CONF="/etc/nginx/sites-available/turaidc-www.conf"
+        NGINX_PREFLIGHT_CONF="/etc/nginx/sites-enabled/turaidc-api.conf"
+        MYSQL_CNF_DIR="/etc/mysql/conf.d"
+        ;;
+    *)
+        echo "[FAIL] 不支持的发行版：ID=${DISTRO_ID}, ID_LIKE=${DISTRO_ID_LIKE}" >&2
+        exit 1
+        ;;
+esac
+
 VNC_PID=""
 TMP_ROOT="$(mktemp -d)"
 BACKUP_VERIFY_DIR=""
@@ -44,9 +92,9 @@ BACKUP_VERIFY_DIR=""
 cleanup() {
     local status=$?
     if [ "$status" -ne 0 ]; then
-        echo "=== [FAIL] 原生部署验收失败，输出诊断日志 ===" >&2
+        echo "=== [FAIL] ${DISTRO_LABEL} 原生部署验收失败，输出诊断日志 ===" >&2
         tail -n 50 /var/log/nginx/error.log 2>/dev/null >&2 || true
-        tail -n 50 /var/log/php8.4-fpm.log 2>/dev/null >&2 || true
+        tail -n 50 "$PHP_FPM_LOG" 2>/dev/null >&2 || true
         tail -n 50 "$DEPLOY_DIR/backend/storage/logs/"*.log 2>/dev/null >&2 || true
     fi
     if [ -n "$VNC_PID" ] && kill -0 "$VNC_PID" 2>/dev/null; then
@@ -60,24 +108,81 @@ cleanup() {
 trap cleanup EXIT
 
 log() {
-    echo "[ACCEPTANCE] $*"
+    echo "[ACCEPTANCE][${DISTRO_LABEL}] $*"
 }
 
 fail() {
-    echo "[FAIL] $*" >&2
+    echo "[FAIL][${DISTRO_LABEL}] $*" >&2
     exit 1
 }
 
-if [ "$SKIP_APT_INSTALL" != "1" ]; then
-    log "1. 安装 Debian 13 原生运行依赖（Nginx + PHP 8.4-FPM + Redis + MySQL Client + systemd + Node.js）"
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends \
-        ca-certificates curl jq openssl python3 procps iproute2 \
-        nginx redis-server composer default-mysql-client systemd nodejs \
-        php8.4-fpm php8.4-cli php8.4-mysql php8.4-gd php8.4-zip php8.4-intl \
-        php8.4-bcmath php8.4-mbstring php8.4-curl php8.4-xml php8.4-redis
+if [ "$SKIP_PKG_INSTALL" != "1" ]; then
+    if [ "$DISTRO_FAMILY" = "rhel" ]; then
+        log "1. 安装 CentOS Stream 10 原生运行依赖（CRB + EPEL 10 + Remi PHP 8.4 + Nginx + Valkey + MySQL Client + Node.js）"
+        dnf -y -q install --allowerasing \
+            dnf-plugins-core \
+            ca-certificates curl jq openssl python3 procps-ng iproute findutils \
+            tar gzip sed shadow-utils systemd nodejs nginx
+        dnf -y -q config-manager --set-enabled crb || dnf -y -q config-manager setopt crb.enabled=1
+        dnf -y -q install epel-release || \
+            dnf -y -q install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm"
+        if ! rpm -q remi-release >/dev/null 2>&1; then
+            dnf -y -q install "https://rpms.remirepo.net/enterprise/remi-release-10.rpm"
+        fi
+        dnf -y -q module reset php || true
+        dnf -y -q module enable php:remi-8.4
+        dnf -y -q install \
+            php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
+            php-bcmath php-mbstring php-curl php-xml php-opcache
+        # Remi 10 PHP 8.4 的 Redis 扩展包名兼容
+        dnf -y -q install php-pecl-redis6 || dnf -y -q install php-pecl-redis5 || dnf -y -q install php-redis
+        # Valkey 优先（CentOS Stream 10 默认），回退 Redis
+        dnf -y -q install valkey || dnf -y -q install redis
+        # MySQL 客户端兼容（优先 MySQL 官方/AppStream 客户端，回退 MariaDB）
+        dnf -y -q install mysql || dnf -y -q install mariadb
+        if ! command -v composer >/dev/null 2>&1; then
+            if ! dnf -y -q install composer; then
+                EXPECTED_CHECKSUM="$(curl -fsSL https://composer.github.io/installer.sig | tr -d '[:space:]')"
+                curl -fsSL https://getcomposer.org/installer -o "$TMP_ROOT/composer-setup.php"
+                ACTUAL_CHECKSUM="$(/usr/bin/php -r 'echo hash_file("sha384", $argv[1]);' "$TMP_ROOT/composer-setup.php")"
+                [ -n "$EXPECTED_CHECKSUM" ] && [ "$EXPECTED_CHECKSUM" = "$ACTUAL_CHECKSUM" ] || fail "Composer 安装器 SHA-384 校验失败"
+                /usr/bin/php "$TMP_ROOT/composer-setup.php" --install-dir=/usr/local/bin --filename=composer
+                rm -f "$TMP_ROOT/composer-setup.php"
+            fi
+        fi
+        # 确认 /usr/bin/php 为 8.4
+        /usr/bin/php -v | head -n 1
+        /usr/bin/php -r 'exit(version_compare(PHP_VERSION, "8.4.0", ">=") ? 0 : 1);' || fail "CentOS Stream 10 /usr/bin/php 版本低于 8.4"
+    else
+        log "1. 安装 Debian 13 原生运行依赖（Nginx + PHP 8.4-FPM + Redis + MySQL Client + systemd + Node.js）"
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends \
+            ca-certificates curl jq openssl python3 procps iproute2 \
+            nginx redis-server composer default-mysql-client systemd nodejs \
+            php8.4-fpm php8.4-cli php8.4-mysql php8.4-gd php8.4-zip php8.4-intl \
+            php8.4-bcmath php8.4-mbstring php8.4-curl php8.4-xml php8.4-redis
+    fi
 fi
+
+# 兼容 valkey-server / redis-server 与 valkey-cli / redis-cli
+CACHE_SERVER_BIN=""
+for candidate in valkey-server redis-server; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        CACHE_SERVER_BIN="$candidate"
+        break
+    fi
+done
+[ -n "$CACHE_SERVER_BIN" ] || fail "未找到 valkey-server 或 redis-server"
+
+CACHE_CLI_BIN=""
+for candidate in valkey-cli redis-cli; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        CACHE_CLI_BIN="$candidate"
+        break
+    fi
+done
+[ -n "$CACHE_CLI_BIN" ] || fail "未找到 valkey-cli 或 redis-cli"
 
 log "2. 复制源码到标准原生目录 $DEPLOY_DIR"
 rm -rf "$DEPLOY_DIR"
@@ -120,25 +225,24 @@ log "3. 安装后端生产依赖并准备客户端 TLS 兼容配置"
 cd "$DEPLOY_DIR/backend"
 COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist --no-progress --no-scripts
 
-# Debian 13 的 default-mysql-client 为 MariaDB 客户端（默认严格校验证书链），
-# 面对 CI MySQL 8.0 自动签发的自签 TLS 证书需关闭服务端证书链校验但保留 TLS 通道。
+# MariaDB 客户端（如 Debian 13 default-mysql-client 或 RHEL mariadb）面对 CI MySQL 8.0 自签证书需关闭链校验但保留 TLS 通道。
 if mysql --help 2>&1 | grep -q -- '--skip-ssl-verify-server-cert'; then
-    mkdir -p /etc/mysql/conf.d
-    cat > /etc/mysql/conf.d/99-ci-local.cnf <<'CNF'
+    mkdir -p "$MYSQL_CNF_DIR"
+    cat > "${MYSQL_CNF_DIR}/99-ci-local.cnf" <<'CNF'
 [client]
 skip-ssl-verify-server-cert
 CNF
 fi
 
-log "4. 启动本机 Redis（带强密码）、初始化 MySQL 账号与 .env 并执行 app:doctor"
-redis-server --daemonize yes --bind 127.0.0.1 --port 6379 --requirepass "$REDIS_PASS" --save ""
+log "4. 启动本机 ${CACHE_SERVER_BIN}（带强密码）、初始化 MySQL 账号与 .env 并执行 app:doctor"
+"$CACHE_SERVER_BIN" --daemonize yes --bind 127.0.0.1 --port 6379 --requirepass "$REDIS_PASS" --save ""
 for _ in $(seq 1 20); do
-    if REDISCLI_AUTH="$REDIS_PASS" redis-cli -h 127.0.0.1 -p 6379 ping | grep -q PONG; then
+    if VALKEYCLI_AUTH="$REDIS_PASS" REDISCLI_AUTH="$REDIS_PASS" "$CACHE_CLI_BIN" -h 127.0.0.1 -p 6379 ping | grep -q PONG; then
         break
     fi
     sleep 0.5
 done
-REDISCLI_AUTH="$REDIS_PASS" redis-cli -h 127.0.0.1 -p 6379 ping | grep -q PONG || fail "Redis 启动失败"
+VALKEYCLI_AUTH="$REDIS_PASS" REDISCLI_AUTH="$REDIS_PASS" "$CACHE_CLI_BIN" -h 127.0.0.1 -p 6379 ping | grep -q PONG || fail "${CACHE_SERVER_BIN} 启动失败"
 
 # 用 SQL 字符串与 dotenv 规则分别转义含特殊字符的数据库密码
 DB_PASS_SQL="$(python3 -c 'import sys; s=sys.argv[1]; print(s.replace("\\", "\\\\").replace("\x27", "\\\x27"))' "$DB_PASS_RAW")"
@@ -189,9 +293,9 @@ REDIS_PASSWORD="${REDIS_PASS}"
 TURAIDC_EXTERNAL_LIVENESS_LOOP=true
 EOF
 
-chown www-data:www-data "$DEPLOY_DIR/backend/.env"
+chown "${WEB_USER}:${WEB_GROUP}" "$DEPLOY_DIR/backend/.env"
 chmod 600 "$DEPLOY_DIR/backend/.env"
-chown -R www-data:www-data \
+chown -R "${WEB_USER}:${WEB_GROUP}" \
     "$DEPLOY_DIR/backend/storage" \
     "$DEPLOY_DIR/backend/bootstrap/cache" \
     "$DEPLOY_DIR/backend/public/uploads" \
@@ -204,25 +308,52 @@ chmod -R 775 \
     "$DEPLOY_DIR/backend/public/media"
 
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h"$MYSQL_HOST" -P"$MYSQL_PORT" -uroot "$DB_NAME" < "$DEPLOY_DIR/backend/database/schema/mysql-schema.sql"
-su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan package:discover --ansi && /usr/bin/php artisan app:doctor"
-su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan migrate --force"
-su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
+su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan package:discover --ansi && /usr/bin/php artisan app:doctor"
+su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan migrate --force"
+su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
 
-log "5. 启动 PHP 8.4-FPM 并校验权限隔离与 Unix socket"
-mkdir -p /run/php
-chown www-data:www-data /run/php
-/usr/sbin/php-fpm8.4 -t
-/usr/sbin/php-fpm8.4
+log "5. 启动 PHP 8.4-FPM 并校验权限隔离与 Unix socket (${PHP_FPM_SOCK})"
+mkdir -p "$PHP_FPM_RUN_DIR"
+chown "${WEB_USER}:${WEB_GROUP}" "$PHP_FPM_RUN_DIR"
+
+if [ "$DISTRO_FAMILY" = "rhel" ]; then
+    mkdir -p /var/log/php-fpm /var/lib/php/session /var/lib/php/wsdlcache /var/lib/php/opcache
+    chown -R "${WEB_USER}:${WEB_GROUP}" /var/log/php-fpm /var/lib/php/session /var/lib/php/wsdlcache /var/lib/php/opcache
+    if [ -f /etc/php-fpm.d/www.conf ]; then
+        python3 - <<'PY'
+import pathlib, re
+p = pathlib.Path("/etc/php-fpm.d/www.conf")
+text = p.read_text(encoding="utf-8")
+def set_kv(src, key, val):
+    pat = re.compile(rf"^[;\s]*{re.escape(key)}\s*=.*$", re.M)
+    if pat.search(src):
+        return pat.sub(f"{key} = {val}", src, count=1)
+    return src + f"\n{key} = {val}\n"
+text = set_kv(text, "user", "nginx")
+text = set_kv(text, "group", "nginx")
+text = set_kv(text, "listen", "/run/php-fpm/www.sock")
+text = set_kv(text, "listen.owner", "nginx")
+text = set_kv(text, "listen.group", "nginx")
+text = set_kv(text, "listen.mode", "0660")
+# 禁用 listen.acl_users，确保 socket 属主严格遵循 listen.owner/listen.group
+text = re.sub(r"^\s*listen\.acl_users\s*=.*$", ";listen.acl_users =", text, flags=re.M)
+p.write_text(text, encoding="utf-8")
+PY
+    fi
+fi
+
+"$PHP_FPM_BIN" -t
+"$PHP_FPM_BIN" -D
 for _ in $(seq 1 20); do
-    [ -S /run/php/php8.4-fpm.sock ] && break
+    [ -S "$PHP_FPM_SOCK" ] && break
     sleep 0.25
 done
-[ -S /run/php/php8.4-fpm.sock ] || fail "PHP 8.4-FPM socket 未就绪"
-test "$(stat -c '%U' /run/php/php8.4-fpm.sock)" = "www-data" || fail "PHP-FPM socket 属主非 www-data"
-ps -eo user,comm | awk '$2 ~ /^php-fpm/ && $1 == "www-data" {found=1} END {exit !found}' || fail "未检测到 www-data 运行的 php-fpm worker"
+[ -S "$PHP_FPM_SOCK" ] || fail "PHP 8.4-FPM socket 未就绪：${PHP_FPM_SOCK}"
+test "$(stat -c '%U' "$PHP_FPM_SOCK")" = "$WEB_USER" || fail "PHP-FPM socket 属主非 ${WEB_USER}"
+ps -eo user,comm | awk -v u="$WEB_USER" '$2 ~ /^php-fpm/ && $1 == u {found=1} END {exit !found}' || fail "未检测到 ${WEB_USER} 运行的 php-fpm worker"
 
 log "6. 配置真实 Nginx 模板（backend-api.conf.example + frontend-csp-www.conf）与自签 TLS"
-mkdir -p /etc/nginx/ssl /etc/nginx/snippets
+mkdir -p /etc/nginx/ssl "$NGINX_SNIPPET_DIR"
 openssl req -x509 -nodes -days 30 -newkey rsa:2048 \
     -keyout "/etc/nginx/ssl/${API_DOMAIN}.key" \
     -out "/etc/nginx/ssl/${API_DOMAIN}.pem" \
@@ -232,15 +363,56 @@ openssl req -x509 -nodes -days 30 -newkey rsa:2048 \
     -out "/etc/nginx/ssl/${WWW_DOMAIN}.pem" \
     -subj "/CN=${WWW_DOMAIN}" >/dev/null 2>&1
 
-sed \
-    -e "s/api\.example\.com/${API_DOMAIN}/g" \
-    "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" \
-    > /etc/nginx/sites-available/turaidc-api.conf
+if [ "$DISTRO_FAMILY" = "rhel" ]; then
+    # 隔离 CentOS 默认 nginx.conf 中的 server 块，保留干净的 http {} 并引入 conf.d/*.conf
+    cat > /etc/nginx/nginx.conf <<'NGINX_MAIN'
+user nginx;
+worker_processes auto;
+error_log /var/log/nginx/error.log notice;
+pid /run/nginx.pid;
 
-cp "$DEPLOY_DIR/deploy/nginx/frontend-csp-www.conf" /etc/nginx/snippets/turaidc-www-csp.conf
-[ -s /etc/nginx/snippets/turaidc-www-csp.conf ] || fail "官网 CSP 响应头片段为空"
+include /usr/share/nginx/modules/*.conf;
 
-cat > /etc/nginx/sites-available/turaidc-www.conf <<EOF
+events {
+    worker_connections 1024;
+}
+
+http {
+    log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"';
+
+    access_log  /var/log/nginx/access.log  main;
+
+    sendfile            on;
+    tcp_nopush          on;
+    keepalive_timeout   65;
+    types_hash_max_size 4096;
+
+    include             /etc/nginx/mime.types;
+    default_type        application/octet-stream;
+
+    include /etc/nginx/conf.d/*.conf;
+}
+NGINX_MAIN
+    rm -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/php-fpm.conf
+    sed \
+        -e "s/api\.example\.com/${API_DOMAIN}/g" \
+        "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" \
+        > "$NGINX_API_CONF"
+else
+    # Debian 13：将默认 CentOS socket 路径适配为 /run/php/php8.4-fpm.sock
+    sed \
+        -e "s/api\.example\.com/${API_DOMAIN}/g" \
+        -e "s|unix:/run/php-fpm/www\.sock|unix:${PHP_FPM_SOCK}|g" \
+        "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" \
+        > "$NGINX_API_CONF"
+fi
+
+cp "$DEPLOY_DIR/deploy/nginx/frontend-csp-www.conf" "${NGINX_SNIPPET_DIR}/turaidc-www-csp.conf"
+[ -s "${NGINX_SNIPPET_DIR}/turaidc-www-csp.conf" ] || fail "官网 CSP 响应头片段为空"
+
+cat > "$NGINX_WWW_CONF" <<EOF
 server {
     listen 443 ssl;
     http2 on;
@@ -252,7 +424,7 @@ server {
     root ${DEPLOY_DIR}/frontend-user-v3-www/dist;
     index index.html;
 
-    include /etc/nginx/snippets/turaidc-www-csp.conf;
+    include ${NGINX_SNIPPET_DIR}/turaidc-www-csp.conf;
 
     location = /about {
         proxy_pass https://127.0.0.1:443/seo/www\$request_uri;
@@ -284,35 +456,52 @@ server {
 }
 EOF
 
-rm -f /etc/nginx/sites-enabled/default
-ln -sf /etc/nginx/sites-available/turaidc-api.conf /etc/nginx/sites-enabled/turaidc-api.conf
-ln -sf /etc/nginx/sites-available/turaidc-www.conf /etc/nginx/sites-enabled/turaidc-www.conf
+if [ "$DISTRO_FAMILY" = "debian" ]; then
+    rm -f /etc/nginx/sites-enabled/default
+    ln -sf "$NGINX_API_CONF" /etc/nginx/sites-enabled/turaidc-api.conf
+    ln -sf "$NGINX_WWW_CONF" /etc/nginx/sites-enabled/turaidc-www.conf
+fi
 
 nginx -t
 nginx
-ps -eo user,comm | awk '$2 == "nginx" && $1 == "www-data" {found=1} END {exit !found}' || fail "未检测到 www-data 运行的 nginx worker"
+ps -eo user,comm | awk -v u="$WEB_USER" '$2 == "nginx" && $1 == u {found=1} END {exit !found}' || fail "未检测到 ${WEB_USER} 运行的 nginx worker"
 
 log "7. 校验生产安全预检（.env + 真实 Nginx PHP-FPM socket）与 systemd 单元"
 test "$(stat -c '%a' "$DEPLOY_DIR/backend/.env")" = "600" || fail ".env 权限非 600"
-test "$(stat -c '%U' "$DEPLOY_DIR/backend/.env")" = "www-data" || fail ".env 属主非 www-data"
+test "$(stat -c '%U' "$DEPLOY_DIR/backend/.env")" = "$WEB_USER" || fail ".env 属主非 ${WEB_USER}"
 
 node "$DEPLOY_DIR/backend/scripts/production_preflight.mjs" \
     --env "$DEPLOY_DIR/backend/.env" \
-    --nginx-conf /etc/nginx/sites-enabled/turaidc-api.conf
+    --nginx-conf "$NGINX_PREFLIGHT_CONF"
 
 cp "$DEPLOY_DIR/deploy/systemd/"*.service "$DEPLOY_DIR/deploy/systemd/"*.timer /etc/systemd/system/
-systemd-analyze verify \
-    /etc/systemd/system/turaidc-scheduler-liveness.service \
-    /etc/systemd/system/turaidc-scheduler-liveness.timer \
-    /etc/systemd/system/turaidc-vnc-relay.service \
-    /etc/systemd/system/turaidc-queue-worker@default.service
+if [ "$DISTRO_FAMILY" = "debian" ]; then
+    # Debian 13 验收机将默认 nginx 用户适配为 www-data
+    sed -i -e 's/^User=nginx$/User=www-data/' -e 's/^Group=nginx$/Group=www-data/' \
+        /etc/systemd/system/turaidc-*.service
+fi
+if command -v systemd-analyze >/dev/null 2>&1; then
+    systemd-analyze verify \
+        /etc/systemd/system/turaidc-scheduler-liveness.service \
+        /etc/systemd/system/turaidc-scheduler-liveness.timer \
+        /etc/systemd/system/turaidc-vnc-relay.service \
+        /etc/systemd/system/turaidc-queue-worker@default.service
+else
+    log "容器内未提供 systemd-analyze，跳过单元 verify（仅保留静态文件复制检查）"
+fi
+
+if command -v getenforce >/dev/null 2>&1; then
+    log "当前容器 SELinux 状态：$(getenforce || true)（生产主机需启用 Enforcing 并按 bare-metal.md 配置）"
+else
+    log "容器未安装 SELinux 工具（生产 CentOS Stream 10 主机需启用 Enforcing 并按 bare-metal.md 配置）"
+fi
 
 log "8. 校验独立调度存活探针（停滞告警 -> schedule:run -> 探针通过）"
-if su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan scheduler:liveness --max-age=180"; then
+if su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan scheduler:liveness --max-age=180"; then
     fail "无心跳记录时 scheduler:liveness 应当返回非零退出码"
 fi
-su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan schedule:run"
-su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan scheduler:liveness --max-age=180"
+su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan schedule:run"
+su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan scheduler:liveness --max-age=180"
 
 log "9. 验收 HTTPS API、就绪契约、CORS 预检、安全响应头与上传隔离"
 api_curl() {
@@ -400,8 +589,8 @@ grep -iq '^content-security-policy:' "$WWW_HEADERS" || fail "官网缺少 Conten
 grep -iq '^x-frame-options:[[:space:]]*SAMEORIGIN' "$WWW_HEADERS" || fail "官网缺少 X-Frame-Options 响应头"
 grep -iq '^x-content-type-options:[[:space:]]*nosniff' "$WWW_HEADERS" || fail "官网缺少 X-Content-Type-Options 响应头"
 
-log "10. 启动 VNC Relay（www-data）并验收经由 Nginx /ws/vnc 的 WebSocket 代理与 Origin 鉴权"
-su -s /bin/bash www-data -c "cd '$DEPLOY_DIR/backend' && exec /usr/bin/php artisan vnc:relay --host=127.0.0.1 --port=8100" >"$TMP_ROOT/vnc-relay.log" 2>&1 &
+log "10. 启动 VNC Relay（${WEB_USER}）并验收经由 Nginx /ws/vnc 的 WebSocket 代理与 Origin 鉴权"
+su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && exec /usr/bin/php artisan vnc:relay --host=127.0.0.1 --port=8100" >"$TMP_ROOT/vnc-relay.log" 2>&1 &
 VNC_PID=$!
 for _ in $(seq 1 30); do
     if ss -tln | grep -q '127\.0\.0\.1:8100'; then
@@ -436,9 +625,9 @@ grep -q "VNC 中转连接上游失败" "$WS_INVALID_TOKEN_BODY" || fail "/ws/vnc
 
 log "11. 验收真实 MySQL 备份（含引号与特殊字符密码 + 0700/0600 权限）及隔离库恢复一致性"
 BACKUP_VERIFY_DIR="$(mktemp -d /tmp/turaidc-backup-verify.XXXXXX)"
-chown www-data:www-data "$BACKUP_VERIFY_DIR"
+chown "${WEB_USER}:${WEB_GROUP}" "$BACKUP_VERIFY_DIR"
 
-su -s /bin/bash www-data -c "BACKUP_DIR='$BACKUP_VERIFY_DIR' bash '$DEPLOY_DIR/backend/scripts/backup_mysql.sh'"
+su -s /bin/bash "$WEB_USER" -c "BACKUP_DIR='$BACKUP_VERIFY_DIR' bash '$DEPLOY_DIR/backend/scripts/backup_mysql.sh'"
 
 test "$(stat -c '%a' "$BACKUP_VERIFY_DIR")" = "700" || fail "备份目录权限非 700"
 BACKUP_GZ="$(find "$BACKUP_VERIFY_DIR" -maxdepth 1 -name "${DB_NAME}_*.sql.gz" -type f)"
@@ -463,4 +652,4 @@ SRC_TICKS="$(MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h"$MYSQL_HOST" -P"$MYSQL_PO
 DST_TICKS="$(MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h"$MYSQL_HOST" -P"$MYSQL_PORT" -uroot -N -e "SELECT COUNT(*) FROM \`${RESTORE_DB_NAME}\`.schedule_ticks;")"
 [ "$SRC_TICKS" -ge 1 ] && [ "$SRC_TICKS" = "$DST_TICKS" ] || fail "恢复库 schedule_ticks 行数不一致：源=${SRC_TICKS}，恢复=${DST_TICKS}"
 
-log "全部 Debian 13 原生部署集成验收项通过（表数=${DST_TABLES}，迁移数=${DST_MIGRATIONS}，心跳记录=${DST_TICKS}）"
+log "全部 ${DISTRO_LABEL} 原生部署集成验收项通过（表数=${DST_TABLES}，迁移数=${DST_MIGRATIONS}，心跳记录=${DST_TICKS}）"

@@ -7,6 +7,7 @@ namespace App\Services\ProductCatalog;
 use App\Models\Product;
 use App\Models\Setting;
 use App\Services\ProductCatalog\Concerns\HandlesProductCatalogHelpers;
+use App\Support\ProductConfigOptionPresenter;
 use Illuminate\Support\Str;
 
 /**
@@ -528,7 +529,7 @@ class ProductSpecHighlightService
 
         $minimum = $option['qty_minimum'] ?? null;
         if (is_numeric($minimum) && (float) $minimum > 0) {
-            $unit = trim((string) ($option['suffix_text'] ?? $option['unit'] ?? ''));
+            $unit = ProductConfigOptionPresenter::resolveUnit($option);
 
             return $this->normalizeNumeric((string) $minimum).($unit !== '' ? $unit : '');
         }

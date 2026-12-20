@@ -1,19 +1,52 @@
 # ============================================================================
 # SafeLine（雷池 WAF）面向 TuraIDC 的策略模板（借鉴 /opt/idc 生产经验）
 #
+# 目标拓扑：
+#   Cloudflare (CF) -> 宿主机边缘 Nginx (+ Coraza CRS v4) :443
+#   -> 本机 SafeLine (雷池 WAF，仅绑定回环 127.0.0.1:10080~10083)
+#   -> 本机内部 Nginx (127.0.0.1:8080~8083) -> PHP-FPM / dist
+#
 # 核心原则：
-#   1. 客户端真实 IP 从 Cloudflare 的 CF-Connecting-IP 还原（仅信任 CF 回源段）；
-#   2. 仅对高频/高置信攻击实施 IP 组永久/长时封禁，不把账号/邮箱原文放进网关键；
-#   3. JSON API 不做无差别 HTML 质询，正常人机验证交给 TuraIDC 内置 Turnstile。
+#   1. 边缘 Nginx 已校验 Cloudflare 来源并清洗代理头，SafeLine 仅信任 127.0.0.1 的 X-Real-IP；
+#   2. 容器网络前提：仅当 safeline-tengine 使用 `network_mode: host` 时，才可直接使用
+#      listen: 127.0.0.1:10080~10083、upstreams: http://127.0.0.1:8080~8083 与 trusted_proxies: ["127.0.0.1"]；
+#      若使用默认 Docker bridge 网络，必须将 trusted_proxies 改为实际网桥网关 IP，
+#      upstreams 指向宿主机网桥 IP（并仅放行该网桥接口访问 8080~8083），切勿对全网放行；
+#   3. 仅对高频/高置信攻击实施 IP 组永久/长时封禁，不把账号/邮箱原文放进网关键；
+#   4. JSON API 不做无差别 HTML 质询，正常人机验证交给 TuraIDC 内置 Turnstile；
+#   5. api 站点需为 /ws/vnc 开启 WebSocket 透传并将读写超时对齐到 3600s。
 # ============================================================================
 
 schema: safeline-ce-9.4
 target: api.example.com
 
+# 以下 listen / upstreams / trusted_proxies 仅适用于 safeline-tengine 使用 network_mode: host 的场景；
+# 若使用默认 Docker bridge 网络，请替换为实际网桥网关 IP 与宿主机网桥 IP，并限制防火墙仅放行该网桥访问 8080~8083。
+listen:
+  api: 127.0.0.1:10080
+  www: 127.0.0.1:10081
+  console: 127.0.0.1:10082
+  admin: 127.0.0.1:10083
+
+upstreams:
+  api: http://127.0.0.1:8080
+  www: http://127.0.0.1:8081
+  console: http://127.0.0.1:8082
+  admin: http://127.0.0.1:8083
+
 real_ip:
   source: header
-  header_name: CF-Connecting-IP
-  trusted_proxies: cloudflare_ip_ranges
+  header_name: X-Real-IP
+  trusted_proxies:
+    - "127.0.0.1"
+
+# WebSocket 透传配置（API 站点 /ws/vnc -> 内部 Nginx 127.0.0.1:8080 -> vnc:relay 127.0.0.1:8100）
+websocket_routes:
+  - site: api
+    path: /ws/vnc
+    websocket_passthrough: true
+    read_timeout_seconds: 3600
+    send_timeout_seconds: 3600
 
 persistent_block:
   ip_group_name: turaidc-persistent-block
@@ -30,7 +63,7 @@ auto_ban:
     malicious_upload: 1
   ban_minutes: 1440
 
-# 仅针对认证与发码 JSON API 做 IP 维度的硬限流（超限直接阻断返回 429/403，不返回 HTML 质询页）
+# 仅针对认证、2FA、OAuth、Passkey 与发码 JSON API 做 IP 维度的硬限流（超限直接阻断返回 429/403，不返回 HTML 质询页）
 site_rate_limits:
   - name: turaidc-client-login-ip
     path: /api/v2/client/login
@@ -38,6 +71,12 @@ site_rate_limits:
     count: 15
     action: deny
     block_minutes: 10
+  - name: turaidc-client-login-2fa-ip
+    path: /api/v2/client/login/2fa
+    period_seconds: 60
+    count: 10
+    action: deny
+    block_minutes: 15
   - name: turaidc-client-register-ip
     path: /api/v2/client/register
     period_seconds: 60
@@ -56,16 +95,76 @@ site_rate_limits:
     count: 6
     action: deny
     block_minutes: 15
+  - name: turaidc-client-login-by-code-ip
+    path: /api/v2/client/auth/login-by-code
+    period_seconds: 60
+    count: 10
+    action: deny
+    block_minutes: 15
+  - name: turaidc-client-login-as-exchange-ip
+    path: /api/v2/client/auth/login-as/exchange
+    period_seconds: 60
+    count: 15
+    action: deny
+    block_minutes: 10
   - name: turaidc-client-reset-password-ip
     path: /api/v2/client/auth/reset-password
     period_seconds: 60
     count: 6
     action: deny
     block_minutes: 15
+  - name: turaidc-client-2fa-recover-email-ip
+    path: /api/v2/client/auth/2fa/recover/email
+    period_seconds: 60
+    count: 6
+    action: deny
+    block_minutes: 15
+  - name: turaidc-client-2fa-recover-email-verify-ip
+    path: /api/v2/client/auth/2fa/recover/email/verify
+    period_seconds: 60
+    count: 10
+    action: deny
+    block_minutes: 15
+  - name: turaidc-client-2fa-recover-phone-ip
+    path: /api/v2/client/auth/2fa/recover/phone
+    period_seconds: 60
+    count: 6
+    action: deny
+    block_minutes: 15
+  - name: turaidc-client-2fa-recover-phone-verify-ip
+    path: /api/v2/client/auth/2fa/recover/phone/verify
+    period_seconds: 60
+    count: 10
+    action: deny
+    block_minutes: 15
+  - name: turaidc-client-oauth-exchange-ip
+    path: /api/v2/client/auth/social/oauth/exchange
+    period_seconds: 60
+    count: 20
+    action: deny
+    block_minutes: 10
   - name: turaidc-admin-login-ip
     path: /api/v2/admin/login
     period_seconds: 60
     count: 8
+    action: deny
+    block_minutes: 15
+  - name: turaidc-admin-login-2fa-ip
+    path: /api/v2/admin/login/2fa
+    period_seconds: 60
+    count: 8
+    action: deny
+    block_minutes: 15
+  - name: turaidc-admin-passkey-login-options-ip
+    path: /api/v2/admin/auth/passkey/login/options
+    period_seconds: 60
+    count: 10
+    action: deny
+    block_minutes: 15
+  - name: turaidc-admin-passkey-login-ip
+    path: /api/v2/admin/auth/passkey/login
+    period_seconds: 60
+    count: 10
     action: deny
     block_minutes: 15
 
@@ -76,6 +175,8 @@ exempt_paths:
   - /api/v2/client/verification/callback
   - /api/v2/zjmf/
   - /api/ticket_reply/sync
+  - /api/v2/client/tickets/upstream/replies
+  - /api/host/sync
 
 # 账号与邮箱维度（后缀白名单、Canonical 邮箱黑名单、全渠道封禁）由 TuraIDC 应用层负责
 deferred_dimensions:

@@ -7,6 +7,7 @@ namespace App\Services\ZjmfUpstream;
 use App\Constants\BillingCycle;
 use App\Models\Product;
 use App\Models\ThirdProductGroup;
+use App\Support\ProductConfigOptionPresenter;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 
@@ -108,6 +109,14 @@ class ProductService
                         'type' => $this->mapType((string) $product->product_type),
                         'name' => $this->productName($product),
                         'description' => (string) ($product->remark ?? ''),
+                        // 试用（对齐魔方财务 api/product/proList 的 catalog 口径）：
+                        // 下游据此在导入商品时带上「试用 N 天」入口与试用价
+                        'ontrial' => $product->hasTrial() ? 1 : 0,
+                        'ontrial_cycle' => (int) ($product->trial_days ?? 0),
+                        'ontrial_cycle_type' => $product->trialCycleType(),
+                        'ontrial_price' => number_format($product->trialPrice(), 2, '.', ''),
+                        'ontrial_max_per_user' => $product->trialMaxPerUser(),
+                        'ontrial_conditions' => $product->trialConditions(),
                     ])
                     ->values()
                     ->all(),
@@ -247,7 +256,9 @@ class ProductService
             'msg' => '请求成功',
             'data' => [
                 'product' => [
-                    'ontrial' => 0,
+                    // 下游（魔方财务）据此显示「试用」入口：1=可试用。
+                    // 具体时长与每人限制在 pay_type（pay_ontrial_cycle / num）里下发。
+                    'ontrial' => $product->hasTrial() ? 1 : 0,
                     'qty' => 0,
                 ],
             ],
@@ -415,7 +426,17 @@ class ProductService
 
         return [
             'pay_type' => $payType,
-            'pay_ontrial_status' => 0,
+            // 试用：下游（魔方财务）读这几个键决定「试用 N 天」入口。
+            // 我们本地用 trial_* 列表达，这里合成魔方口径（时长按天、每人限一次）。
+            'pay_ontrial_status' => $product->hasTrial() ? 1 : 0,
+            'pay_ontrial_cycle' => (int) ($product->trial_days ?? 0),
+            // 与本地 trial_cycle_type 同口径（day / hour），下游按此算 nextduedate
+            'pay_ontrial_cycle_type' => $product->trialCycleType(),
+            // 每人最多试用台数（-1 不限，0 不允许），与魔方 pay_ontrial_num 同语义
+            'pay_ontrial_num' => $product->trialMaxPerUser(),
+            'pay_ontrial_num_rule' => $product->trialCountsActiveOnly() ? 1 : 0,
+            // 试用资格：email / phone / wechat / realname（下游据此做下单校验）
+            'pay_ontrial_condition' => $product->trialConditions(),
             'clientscount_rule' => 0,
         ];
     }
@@ -621,12 +642,17 @@ class ProductService
                 'option_name' => (string) ($item['option_name'] ?? $item['name'] ?? '配置项 #'.$optionId),
                 'option_type' => $this->mapConfigOptionType($item),
                 'qty_minimum' => (int) ($item['qty_minimum'] ?? 0),
-                'qty_maximum' => 0,
+                // 下游魔方购物车对数量型回传值做 qty_maximum 收口（ConfigOptions::filterConfigOptions
+                // 的 min/max 钳制），传 0 会把客户选的数量钳成 0；必须透传真实上限。
+                // 数量型 option_type 也带 qty_maximum，单选型为 0 属正常（无钳制语义）。
+                'qty_maximum' => (int) ($item['qty_maximum'] ?? 0),
                 'order' => $sortOrder++,
                 'hidden' => 0,
                 'is_rebate' => 1,
                 'qty_stage' => max((int) ($item['qty_stage'] ?? 1), 1),
-                'unit' => '',
+                // 下游模板按 {$option.unit} 渲染数量单位；空串等于让下游购买页
+                // 也没有单位（与官网同一问题）。缺失时按 option_type 取魔方默认。
+                'unit' => ProductConfigOptionPresenter::resolveUnit($item),
                 'senior' => 0,
                 'auto' => 1,
                 'upgrade' => 1,

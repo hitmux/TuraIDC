@@ -183,6 +183,11 @@
   padding: 12px 16px 14px;
 }
 
+/*
+ * 描述本体的排版在 ProductDescriptionBlock 里（卡片、列表式商品介绍、
+ * 移动端商品介绍抽屉共用一份）。这里只留卡片自己的空态文案样式，
+ * 不再写第二套 ul/li 规则 —— 两处各写一次就会长出两套外貌。
+ */
 .product-card-desc {
   margin: 0;
   font-size: 12.5px;
@@ -190,64 +195,6 @@
   color: $text-color-secondary;
   word-break: break-word;
   /* 不再限高截断：卡片描述必须和点进配置页看到的完整描述一致 */
-
-  /* 自动生成的规格列表 / 上游卡片列表：一行一项，两列会挤到看不清 */
-  :deep(ul) {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 6px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  :deep(li) {
-    min-width: 0;
-    padding: 5px 8px;
-    border: 1px solid $divider-color;
-    border-radius: 4px;
-    background: $bg-color-soft;
-    color: $text-color-secondary;
-    font-size: 12px;
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-
-  /* v-html 渲染的是商家填写的富文本片段，scoped 选择器打不到内部节点 */
-  :deep(ol) {
-    margin: 0;
-    padding-left: 16px;
-  }
-
-  :deep(p) {
-    margin: 0 0 4px;
-  }
-
-  :deep(h1),
-  :deep(h2),
-  :deep(h3),
-  :deep(h4) {
-    margin: 0 0 4px;
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  :deep(table) {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
-  :deep(td),
-  :deep(th) {
-    padding: 2px 4px;
-    border: 1px solid $divider-color;
-  }
-
-  :deep(img) {
-    max-width: 100%;
-    height: auto;
-  }
 }
 
 .product-card-desc--empty {
@@ -266,6 +213,24 @@
   background: linear-gradient(180deg, #fff 0%, $bg-color-soft 100%);
 }
 
+/* 价格 + 试用角标的纵向容器：角标独占一行贴在价格下方，
+   不再与购买按钮抢同一行（手机端 390px 下三者横排过挤）。 */
+.product-card-pricing {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* 试用角标：价格下方一行小字，不参与价格 baseline 单行布局 */
+.product-card-trial {
+  display: block;
+  color: $color-accent-orange;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
 .product-card-price {
   display: inline-flex;
   align-items: baseline;
@@ -275,6 +240,24 @@
   color: $color-accent-orange;
   font-weight: 700;
   white-space: nowrap;
+
+  /* 两行式只在折扣分支生效：stack 纵向排「折后价 / meta 小字」两行，
+     其余分支（¥ 金额 /周期）仍走容器本身的单行 baseline。 */
+  .agent-price-stack {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .agent-price-main {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 1px;
+    min-width: 0;
+  }
 
   .price-symbol {
     flex-shrink: 0;
@@ -304,6 +287,31 @@
     font-size: 12px;
     font-weight: 400;
     text-decoration: line-through;
+  }
+
+  .agent-price-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    color: $text-color-placeholder;
+    font-size: 12px;
+    font-weight: 400;
+
+    .discount-tag {
+      flex-shrink: 0;
+      padding: 0 4px;
+      color: #fff;
+      background: $color-danger;
+      border-radius: 3px;
+      font-size: 12px;
+    }
+
+    .agent-price-original {
+      color: $text-color-placeholder;
+      font-size: 12px;
+      text-decoration: line-through;
+    }
   }
 
   .discount-tag {

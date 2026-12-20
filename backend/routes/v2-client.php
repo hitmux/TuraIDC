@@ -13,6 +13,7 @@ use App\Http\Controllers\Client\V2\InvoiceController;
 use App\Http\Controllers\Client\V2\InvoiceWorkflowController;
 use App\Http\Controllers\Client\V2\LedgerController;
 use App\Http\Controllers\Client\V2\NotificationController;
+use App\Http\Controllers\Client\V2\OAuthController;
 use App\Http\Controllers\Client\V2\OrderController;
 use App\Http\Controllers\Client\V2\PaymentCallbackController;
 use App\Http\Controllers\Client\V2\PaymentController;
@@ -25,6 +26,7 @@ use App\Http\Controllers\Client\V2\SocialAuthController;
 use App\Http\Controllers\Client\V2\TicketController;
 use App\Http\Controllers\Client\V2\TicketUpstreamCallbackController;
 use App\Http\Controllers\Client\V2\TicketWorkflowController;
+use App\Http\Controllers\Client\V2\TwoFactorController;
 use App\Http\Controllers\Client\V2\UpstreamApiController;
 use App\Http\Controllers\Client\V2\VerificationController;
 use Illuminate\Support\Facades\Route;
@@ -40,6 +42,23 @@ Route::post('/auth/phone-code', [AuthController::class, 'sendPhoneCode'])->middl
 Route::post('/auth/email-code', [AuthController::class, 'sendEmailCode'])->middleware('throttle:3,1,client-auth-email-code');
 Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:5,1,client-auth-reset-password');
 Route::post('/auth/login-by-code', [AuthController::class, 'loginByCode'])->middleware('throttle:5,1,client-auth-login-by-code');
+// 两步验证登录第二步：密码/验证码/第三方登录通过后换正式 token 的最后一跳。
+// 免鉴权（此时还没有正式 token），challenge_token 一次性 + 绑定 UA；
+// 命名限流器 client-auth-2fa（5/分钟/IP）在 AppServiceProvider 注册。
+Route::post('/login/2fa', [TwoFactorController::class, 'verifyLogin'])
+    ->middleware('throttle:client-auth-2fa');
+
+// 两步验证自助恢复（邮箱/手机验证码找回）：同样在未登录态。三道闸与登录
+// 第二步同口径：挑战一次性 + UA 绑定 + 与账号绑定邮箱/手机比对。发码与
+// 验证分开限流，防止对同一邮箱/手机的短信轰炸。
+Route::post('/auth/2fa/recover/email', [TwoFactorController::class, 'sendEmailRecoveryCode'])
+    ->middleware('throttle:3,1,client-2fa-recover');
+Route::post('/auth/2fa/recover/email/verify', [TwoFactorController::class, 'verifyEmailRecovery'])
+    ->middleware('throttle:10,1,client-2fa-recover');
+Route::post('/auth/2fa/recover/phone', [TwoFactorController::class, 'sendPhoneRecoveryCode'])
+    ->middleware('throttle:3,1,client-2fa-recover');
+Route::post('/auth/2fa/recover/phone/verify', [TwoFactorController::class, 'verifyPhoneRecovery'])
+    ->middleware('throttle:10,1,client-2fa-recover');
 Route::match(['GET', 'POST'], '/verification/callback', [VerificationController::class, 'callback'])->middleware(['throttle:30,1,client-verification-callback', 'verify.callback']);
 Route::get('/verification/scan', [VerificationController::class, 'scan'])->middleware('throttle:30,1,client-verification-scan');
 // 支付回调为未认证入口：限流放在验签之前，避免高频请求打穿验签与 DB 写入。
@@ -70,6 +89,18 @@ Route::post('/auth/social/{channel}/redirect', [SocialAuthController::class, 're
 Route::post('/auth/social/{channel}/callback', [SocialAuthController::class, 'callback'])
     ->middleware('throttle:20,1,client-social-callback');
 
+// 配置驱动的第三方登录（oauth_providers 表）。providers 公开给登录页；
+// start/callback/exchange 三段式：授权跳转由服务商整页重定向，回调只发
+// 一次性 exchange code，正式 token 由前端用 XHR 换，避免 token 进 URL。
+Route::get('/auth/social/oauth/providers', [OAuthController::class, 'providers'])
+    ->middleware('throttle:60,1,client-social-providers');
+Route::post('/auth/social/oauth/{provider}/start', [OAuthController::class, 'start'])
+    ->middleware('throttle:20,1,client-social-redirect');
+Route::get('/auth/social/oauth/callback', [OAuthController::class, 'callback'])
+    ->middleware('throttle:20,1,client-social-callback');
+Route::post('/auth/social/oauth/exchange', [OAuthController::class, 'exchange'])
+    ->middleware('throttle:20,1,client-social-callback');
+
 Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::get('/auth/info', [AuthController::class, 'info']);
     Route::post('/auth/logout', [AuthController::class, 'logout']);
@@ -85,13 +116,22 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::get('/api-access', [ApiAccessController::class, 'show']);
     Route::post('/api-access', [ApiAccessController::class, 'store'])->middleware('throttle:10,1,api-access-apply');
 
-    // 第三方账号绑定：必须已登录，绑定意图写进一次性 state（含 user_id），
+    // 两步验证自助管理（登录态内）：state 之外全部要 step-up（密码 + 验证码/恢复码），且禁止代登录会话变更
+    Route::prefix('auth/2fa')->group(function (): void {
+        Route::get('/status', [TwoFactorController::class, 'status']);
+        Route::post('/setup', [TwoFactorController::class, 'setup'])->middleware('forbid.impersonated.mutation');
+        Route::post('/enable', [TwoFactorController::class, 'enable'])->middleware('forbid.impersonated.mutation');
+        Route::post('/disable', [TwoFactorController::class, 'disable'])->middleware('forbid.impersonated.mutation');
+        Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate'])->middleware('forbid.impersonated.mutation');
+    });
+
+    // 第三方账号绑定：必须已登录且禁止代登录会话变更，绑定意图写进一次性 state（含 user_id），
     // 回调时核对 intent 与 user_id，避免把别人的第三方身份绑到自己账上。
     Route::get('/auth/social/bindings', [SocialAuthController::class, 'bindings']);
     Route::post('/auth/social/{channel}/bind', [SocialAuthController::class, 'bind'])
-        ->middleware('throttle:20,1,client-social-bind');
+        ->middleware(['forbid.impersonated.mutation', 'throttle:20,1,client-social-bind']);
     Route::delete('/auth/social/{channel}/binding', [SocialAuthController::class, 'unbind'])
-        ->middleware('throttle:20,1,client-social-unbind');
+        ->middleware(['forbid.impersonated.mutation', 'throttle:20,1,client-social-unbind']);
     Route::get('/api-keys', [ApiKeyController::class, 'index']);
     Route::post('/api-keys', [ApiKeyController::class, 'store'])->middleware('throttle:10,1,client-api-key-store');
     Route::put('/api-keys/{id}', [ApiKeyController::class, 'update']);

@@ -51,6 +51,7 @@ class ClientTenantIdorMatrixTest extends TestCase
     private const AUDITED_PUBLIC_OR_TICKET_CLIENT_URIS = [
         'api/v2/client/auth/social/{channel}/redirect',
         'api/v2/client/auth/social/{channel}/callback',
+        'api/v2/client/auth/social/oauth/{provider}/start',
         'api/v2/client/payment/notify/{gateway}',
         'api/v2/client/services/{service}/console-area/content',
         'api/v2/client/services/{service}/console-area/asset',

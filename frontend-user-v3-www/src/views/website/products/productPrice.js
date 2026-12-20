@@ -72,6 +72,15 @@ export function resolveCardPrice(product) {
   const parts = formatProductListPriceParts(product);
   const agentPrice = Number(product?.agent_primary_price || 0);
 
+  // 试用：后端已经给了 trial 块，卡片在这里一次性取出「试用价 + 天数」，
+  // 不在模板里拼字符串（列表式与卡片式共用同一个口径）
+  const trialEnabled = Boolean(product?.trial?.enabled);
+  const trialDays = Number(product?.trial?.days || 0);
+  // 时长单位：魔方按小时卖试用（如「6 小时 ¥0.50」），写死「天」会让客户
+  // 以为能试用 6 天。单位由后端 trial.cycle_type 下发。
+  const trialIsHour =
+    String(product?.trial?.cycle_type || "").toLowerCase() === "hour";
+
   return {
     hasAgentPrice: Boolean(product?.has_agent_discount) && agentPrice > 0,
     agentPrice,
@@ -81,5 +90,15 @@ export function resolveCardPrice(product) {
     listAmount: parts?.amount || "",
     listCycle: parts?.cycle || "",
     listPrice: parts ? `¥${parts.amount}/${parts.cycle}` : "",
+    trialEnabled: trialEnabled && trialDays > 0,
+    trialDays,
+    // 折后试用价：与主周期同一套用户层级折扣。优先用后端下发的
+    // discounted_price（与配置页 quote 口径一致）；旧缓存/旧响应回落原价。
+    trialAmount: formatMoneyText(
+      product?.trial?.discounted_price || product?.trial?.price,
+    ),
+    trialText: trialIsHour
+      ? t("product.price.trialBadgeHour", { days: trialDays })
+      : t("product.price.trialBadgeDay", { days: trialDays }),
   };
 }

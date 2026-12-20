@@ -3,9 +3,12 @@
 namespace App\Services\System;
 
 use App\Exceptions\BusinessException;
+use App\Http\Requests\Admin\V2\Setting\UpdateSettingsRequest;
+use App\Models\AdminUser;
 use App\Models\Setting;
 use App\Models\SystemSetting;
 use App\Models\ThirdProductGroup;
+use App\Support\AdminPermissions;
 use App\Support\AutomationScheduleExpression;
 use App\Support\ContentPublishedCacheVersion;
 use App\Support\EmailCanonicalizer;
@@ -310,21 +313,113 @@ class SettingService
             ->values();
     }
 
-    public function saveGroupSettings(string $group, array $settings): void
+    /**
+     * 保存分组设置；若包含原始脚本片段键（如 analytics_head_code），当传入操作者上下文时强制校验仅超级管理员可修改，
+     * 并在值发生变更时写入操作审计日志（仅记录摘要哈希与长度，不落原始脚本原文）。
+     *
+     * @param  array<string, mixed>  $settings
+     * @param  array{operator?: mixed, ip_address?: string, trace_id?: string}|null  $auditContext
+     */
+    public function saveGroupSettings(string $group, array $settings, ?array $auditContext = null): void
     {
-        if ($this->isPluginOwnedSettingGroup($group)) {
+        $normalizedGroup = strtolower(trim($group));
+        if ($normalizedGroup === '' || $group !== $normalizedGroup) {
+            throw ValidationException::withMessages(['group' => '配置分组仅允许规范小写且不能包含前后空白']);
+        }
+
+        if ($this->isPluginOwnedSettingGroup($normalizedGroup)) {
             return;
         }
 
-        $prepared = $this->prepareSettingsForSave($group, $settings);
-        if (trim($group) === 'notification') {
-            $templateSettingKeys = $this->notificationTemplateSettingKeys($group, $prepared);
-            $prepared = app(NotificationTemplateService::class)->extractTemplateSettings($prepared);
-            $this->deleteStoredSettings($group, array_values(array_diff($templateSettingKeys, array_map('strval', array_keys($prepared)))));
+        $normalizedSettings = [];
+        foreach ($settings as $rawKey => $value) {
+            $keyStr = (string) $rawKey;
+            $normalizedKey = strtolower(trim($keyStr));
+
+            if ($normalizedKey === '' || $keyStr !== $normalizedKey) {
+                throw ValidationException::withMessages(['settings.'.$keyStr => '配置键名仅允许规范小写且不能包含前后空白']);
+            }
+
+            if (array_key_exists($normalizedKey, $normalizedSettings)) {
+                throw ValidationException::withMessages(['settings.'.$keyStr => '配置键名存在大小写或空白重复']);
+            }
+
+            $normalizedSettings[$normalizedKey] = $value;
         }
 
-        $isBasicGroup = trim($group) === 'basic';
-        Setting::setValues($group, $this->filterPluginSettings($group, $prepared));
+        $rawCodeKeys = array_values(array_intersect(
+            UpdateSettingsRequest::RAW_CODE_KEYS,
+            array_keys($normalizedSettings)
+        ));
+
+        /** @var array<string, string> $previousRawCodeValues */
+        $previousRawCodeValues = [];
+
+        if ($rawCodeKeys !== []) {
+            if ($normalizedGroup !== 'basic') {
+                throw ValidationException::withMessages(['settings.analytics_head_code' => '统计代码仅允许在基础设置分组中配置']);
+            }
+
+            $operator = $auditContext['operator'] ?? null;
+            if ($auditContext !== null) {
+                if (! $operator instanceof AdminUser
+                    || ! in_array(AdminPermissions::ALL, $operator->resolvedPermissions(), true)) {
+                    throw new BusinessException('仅超级管理员可修改统计代码配置', 40300, 403);
+                }
+            }
+
+            foreach ($rawCodeKeys as $codeKey) {
+                $previousRawCodeValues[$codeKey] = (string) Setting::getValue($normalizedGroup, $codeKey, '');
+            }
+        }
+
+        $prepared = $this->prepareSettingsForSave($normalizedGroup, $normalizedSettings);
+        if ($normalizedGroup === 'notification') {
+            $templateSettingKeys = $this->notificationTemplateSettingKeys($normalizedGroup, $prepared);
+            $prepared = app(NotificationTemplateService::class)->extractTemplateSettings($prepared);
+            $this->deleteStoredSettings($normalizedGroup, array_values(array_diff($templateSettingKeys, array_map('strval', array_keys($prepared)))));
+        }
+
+        $isBasicGroup = $normalizedGroup === 'basic';
+        Setting::setValues($normalizedGroup, $this->filterPluginSettings($normalizedGroup, $prepared));
+
+        if ($rawCodeKeys !== []) {
+            $operator = $auditContext['operator'] ?? null;
+            $operatorId = $operator instanceof AdminUser ? (int) $operator->id : null;
+            $operatorName = $operator instanceof AdminUser
+                ? (string) ($operator->username ?? $operator->nickname ?? '')
+                : '';
+            $ipAddress = trim((string) ($auditContext['ip_address'] ?? ''));
+            $traceId = trim((string) ($auditContext['trace_id'] ?? ''));
+
+            foreach ($rawCodeKeys as $codeKey) {
+                $previousValue = $previousRawCodeValues[$codeKey];
+                $newValue = (string) ($prepared[$codeKey] ?? '');
+                if ($previousValue === $newValue) {
+                    continue;
+                }
+
+                app(OperationLogService::class)->write(
+                    userId: $operatorId,
+                    userType: $operatorId !== null ? 'admin' : 'system',
+                    action: 'settings.raw_code.update',
+                    module: 'settings',
+                    targetId: 0,
+                    detail: [
+                        'group' => $normalizedGroup,
+                        'key' => $codeKey,
+                        'operator_name' => $operatorName,
+                        'previous_length' => strlen($previousValue),
+                        'previous_sha256' => $previousValue !== '' ? hash('sha256', $previousValue) : '',
+                        'new_length' => strlen($newValue),
+                        'new_sha256' => $newValue !== '' ? hash('sha256', $newValue) : '',
+                        'cleared' => trim($newValue) === '',
+                        'trace_id' => $traceId,
+                    ],
+                    ipAddress: $ipAddress !== '' ? $ipAddress : null,
+                );
+            }
+        }
 
         // 基础设置（站点名/logo 等）直接进入 SEO 渲染结果：bump 内容版本让
         // seo:www:page:* 与 sitemap 缓存立即失效，改名/换 logo 不用等 TTL 过期。

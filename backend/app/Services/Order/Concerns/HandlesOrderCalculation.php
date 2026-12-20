@@ -13,6 +13,7 @@ use App\Services\Upstream\Contracts\ProvidesUpstreamQuoting;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\Money;
 use App\Support\ProductConfigOptionPresenter;
+use App\Support\ProductPayType;
 use Illuminate\Support\Str;
 
 trait HandlesOrderCalculation
@@ -21,6 +22,14 @@ trait HandlesOrderCalculation
 
     /** 范围选择类型（ip_num / memory / bw / cpu / disk）—— 支持 min/max 区间 */
     private const RANGE_TYPES = [4, 7, 9, 11, 14, 15, 16, 17, 18, 19];
+
+    /**
+     * 阶梯型数量配置项（对齐魔方 judgeQuantityStage）。
+     *
+     * 这几种类型的 sub 是价格台阶：选中值落在某台阶内时，按「区间内数量」
+     * （数量 - 区间起点 + 1）计费，而不是按全量数量。
+     */
+    private const STAGE_PRICED_TYPES = [15, 16, 17, 18, 19];
 
     /** OS 选择类型 —— 不参与数值计算 */
     private const OS_TYPES = [5];
@@ -50,32 +59,81 @@ trait HandlesOrderCalculation
     public function quote(Product $product, string $billingCycle, array $config = [], int $quantity = 1): array
     {
         $config = $this->normalizeConfig($product, $config);
-        $baseAmount = (float) $product->getPriceByBillingCycle($billingCycle);
+        // 配置项联动：依赖条件不满足的组合直接拒绝（静默丢弃会让买家
+        // 以为选上了、实际按没选计价）。
+        $this->assertConfigDependencies($product, $config);
+        $baseAmount = $this->resolveBaseAmountForCycle($product, $billingCycle);
         $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle);
 
         return $this->composeQuote($product, $billingCycle, $config, $quantity, $baseAmount, $upstreamQuote);
     }
 
+    private function resolveBaseAmountForCycle(Product $product, string $billingCycle): float
+    {
+        if ($billingCycle === BillingCycle::ON_TRIAL) {
+            return $product->trialPrice();
+        }
+
+        if ($billingCycle === BillingCycle::FREE && $product->payType() === ProductPayType::FREE) {
+            return 0.0;
+        }
+
+        return (float) $product->getPriceByBillingCycle($billingCycle);
+    }
+
     private function composeQuote(Product $product, string $billingCycle, array $config, int $quantity, float $baseAmount, ?array $upstreamQuote): array
     {
+        // 非免费商品严禁通过伪造 billing_cycle=free 绕过计费直接获得 0 元报价。
+        throw_if(
+            $billingCycle === BillingCycle::FREE && $product->payType() !== ProductPayType::FREE,
+            new BusinessException('无效的计费周期')
+        );
+
+        // 未开放试用的商品严禁通过 billing_cycle=ontrial 获取 0 元试用报价。
+        throw_if(
+            $billingCycle === BillingCycle::ON_TRIAL && ! $product->hasTrial(),
+            new BusinessException('该商品未开放试用')
+        );
+
+        // 试用周期：金额取商品的试用价（默认 0），且不叠加配置项价格与设置费——
+        // 试用是「先体验 N 天」的统一套餐，配置项只用于校验与库存占用，不计价。
+        // 免费领取（pay_type=free 的 free 周期）同口径：0 元、不计配置项与设置费。
+        $isTrial = $billingCycle === BillingCycle::ON_TRIAL;
+        $isFreeClaim = $billingCycle === BillingCycle::FREE && $product->payType() === ProductPayType::FREE;
+        $isZeroCycle = $isTrial || $isFreeClaim;
         $quantity = max($quantity, 1);
 
         $quote = $this->buildQuoteBreakdown($product, $billingCycle, $config);
+        $exemptConfigAmount = (float) ($quote['discount_exempt_amount'] ?? 0);
         if ($upstreamQuote !== null) {
             $quote['config_amount'] = (float) ($upstreamQuote['config_amount'] ?? 0);
             $quote['items'] = $this->mapUpstreamQuoteItems((array) ($upstreamQuote['items'] ?? []));
+            // 上游报价不拆分配置项折扣豁免，整单参与折扣基数，避免 discountable_config_amount 为负。
+            $exemptConfigAmount = 0.0;
+        }
+
+        if ($isZeroCycle) {
+            $quote['config_amount'] = 0.0;
+            $quote['items'] = [];
+            $exemptConfigAmount = 0.0;
         }
 
         // 弹性商品（虚拟主机这类）上游没有基础月价，价格全在配置项里：
         // 此时 baseAmount 为 0 是正常状态，不能当成「无效的计费周期」拒掉，
         // 否则这类商品在站点上根本下不了单。真正无效的只有
-        // 「基础价与配置项都没有价格」这一种。
+        // 「基础价与配置项都没有价格」这一种。试用价可以是 0（免费试用），
+        // 所以试用周期不受这条限制——是否有试点由 CheckoutService 校验。
         throw_if(
-            $baseAmount <= 0 && (float) ($quote['config_amount'] ?? 0) <= 0,
+            ! $isZeroCycle && $baseAmount <= 0 && (float) ($quote['config_amount'] ?? 0) <= 0,
             new BusinessException('无效的计费周期')
         );
 
-        $setupFee = (float) $product->setup_fee;
+        // 每周期独立初装费（对齐魔方定价表）：按当前计费周期取；
+        // 叠加配置项子项初装费合计（对齐魔方子项 setup_fee）。
+        $configSetupFee = $isZeroCycle ? 0.0 : (float) ($quote['config_setup_fee'] ?? 0);
+        $setupFee = $isZeroCycle
+            ? 0.0
+            : round($product->getSetupFeeByBillingCycle($billingCycle) + $configSetupFee, 2);
         $unitTotalAmount = Money::add($baseAmount, $quote['config_amount'] ?? 0, $setupFee);
         $scaledBaseAmount = Money::multiply($baseAmount, $quantity);
         $scaledConfigAmount = Money::multiply($quote['config_amount'] ?? 0, $quantity);
@@ -101,6 +159,13 @@ trait HandlesOrderCalculation
             'unit_total_amount' => $this->formatAmount($unitTotalAmount),
             'base_amount' => $this->formatAmount($scaledBaseAmount),
             'config_amount' => $this->formatAmount($scaledConfigAmount),
+            // 折扣基数拆分（配置项级 is_discount）：豁免部分不打折，结算时原样叠加
+            'discountable_config_amount' => $this->formatAmount(
+                Money::subtract($scaledConfigAmount, Money::multiply($exemptConfigAmount, $quantity)),
+            ),
+            'discount_exempt_config_amount' => $this->formatAmount(
+                Money::multiply($exemptConfigAmount, $quantity),
+            ),
             'setup_fee' => $this->formatAmount($scaledSetupFee),
             'total_amount' => $this->formatAmount($totalAmount),
             'items' => $scaledItems,
@@ -111,19 +176,37 @@ trait HandlesOrderCalculation
     {
         $config = $this->normalizeConfig($product, $config);
 
-        return $this->composeConfigPricingSnapshot($product, $billingCycle, $config, $quantity,
-            $this->resolveUpstreamConfigQuote($product, $config, $billingCycle));
+        return $this->composeConfigPricingSnapshot(
+            $product,
+            $billingCycle,
+            $config,
+            $quantity,
+            $this->resolveUpstreamConfigQuote($product, $config, $billingCycle)
+        );
     }
 
     private function composeConfigPricingSnapshot(Product $product, string $billingCycle, array $config, int $quantity, ?array $upstreamQuote): array
     {
-        $baseAmount = (float) $product->getPriceByBillingCycle($billingCycle);
+        // 与 quote() 同一口径：试用与免费领取只收周期基础价、不计配置项价格与设置费
+        $isTrial = $billingCycle === BillingCycle::ON_TRIAL;
+        $isFreeClaim = $billingCycle === BillingCycle::FREE && $product->payType() === ProductPayType::FREE;
+        $isZeroCycle = $isTrial || $isFreeClaim;
+        $baseAmount = $this->resolveBaseAmountForCycle($product, $billingCycle);
         $quote = $this->buildConfigPricingBreakdown($product, $billingCycle, $config);
         if ($upstreamQuote !== null) {
             $quote['config_amount'] = (float) ($upstreamQuote['config_amount'] ?? 0);
             $quote['items'] = $this->mapUpstreamQuoteItems((array) ($upstreamQuote['items'] ?? []));
         }
-        $setupFee = (float) $product->setup_fee;
+        if ($isZeroCycle) {
+            $quote['config_amount'] = 0.0;
+            $quote['items'] = [];
+        }
+        $configSetupFee = $isZeroCycle
+            ? 0.0
+            : (float) ($quote['config_setup_fee'] ?? 0);
+        $setupFee = $isZeroCycle
+            ? 0.0
+            : round($product->getSetupFeeByBillingCycle($billingCycle) + $configSetupFee, 2);
         $quantity = max($quantity, 1);
         $unitTotalAmount = Money::add($baseAmount, $quote['config_amount'] ?? 0, $setupFee);
         $scaledItems = collect($quote['items'])
@@ -181,6 +264,76 @@ trait HandlesOrderCalculation
         ksort($normalized);
 
         return $normalized;
+    }
+
+    /**
+     * 配置项联动校验（对齐魔方商品编辑的「配置项联动」）。
+     *
+     * 规则模型：配置项的 depends_on = {field, values[]} 表示「仅当依赖项
+     * field 的取值落在 values 内时该配置项才可选」。依赖项自身未提交时
+     * 视为条件不满足（不选 A 就不能选依赖 A 的 B）。
+     *
+     * 不满足时抛 BusinessException 而不是静默丢弃：静默丢弃会让买家以为
+     * 选上了，实际按没选计价，属于账单口径错误。
+     *
+     * @param  array<string, mixed>  $config  已 normalize 的配置
+     *
+     * @throws BusinessException
+     */
+    public function assertConfigDependencies(Product $product, array $config): void
+    {
+        foreach ($this->chargeableConfigOptions($product) as $item) {
+            $field = $this->parseField($item);
+            if ($field === '' || ! array_key_exists($field, $config)) {
+                continue;
+            }
+
+            $dependsOn = $item['depends_on'] ?? null;
+            if (! is_array($dependsOn)) {
+                continue;
+            }
+
+            $depField = trim((string) ($dependsOn['field'] ?? ''));
+            $allowed = array_values(array_filter(
+                array_map(static fn (mixed $value): string => trim((string) $value), (array) ($dependsOn['values'] ?? [])),
+                static fn (string $value): bool => $value !== ''
+            ));
+
+            if ($depField === '' || $allowed === []) {
+                continue;
+            }
+
+            $depValue = $config[$depField] ?? null;
+            $depValue = is_scalar($depValue) ? trim((string) $depValue) : '';
+
+            if ($depValue !== '' && in_array($depValue, $allowed, true)) {
+                continue;
+            }
+
+            $label = $this->resolveConfigLabel($item, $field);
+            $depLabel = $this->resolveConfigLabelByField($product, $depField) ?? $depField;
+            $allowedText = implode(' / ', $allowed);
+
+            throw new BusinessException(
+                $depValue === ''
+                    ? "配置项「{$label}」需要先选择「{$depLabel}」"
+                    : "配置项「{$label}」仅在「{$depLabel}」为 {$allowedText} 时可选"
+            );
+        }
+    }
+
+    /**
+     * 按表单键找配置项展示名（联动报错文案用）。
+     */
+    private function resolveConfigLabelByField(Product $product, string $field): ?string
+    {
+        foreach ($this->chargeableConfigOptions($product) as $item) {
+            if ($this->parseField($item) === $field) {
+                return $this->resolveConfigLabel($item, $field);
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -298,6 +451,7 @@ trait HandlesOrderCalculation
     private function buildConfigPricingBreakdown(Product $product, string $billingCycle, array $config): array
     {
         $extraAmount = 0.0;
+        $configSetupFee = 0.0;
         $items = [];
 
         foreach ($this->chargeableConfigOptions($product) as $item) {
@@ -313,9 +467,13 @@ trait HandlesOrderCalculation
             $amount = 0.0;
 
             if (! in_array($type, self::OS_TYPES, true) && $field !== 'os') {
-                $amount = $isRange
-                    ? (float) ($this->calculateRangeOptionExtraDetail($item, $billingCycle, $config, $field)['amount'] ?? 0)
-                    : $this->findSelectedOptionPrice($item, $selectedValue, $billingCycle);
+                if ($isRange) {
+                    $amount = (float) ($this->calculateRangeOptionExtraDetail($item, $billingCycle, $config, $field)['amount'] ?? 0);
+                } else {
+                    $subExtra = $this->findSelectedOptionExtra($item, $selectedValue, $billingCycle);
+                    $amount = (float) $subExtra['amount'];
+                    $configSetupFee += (float) $subExtra['setup_fee'];
+                }
             }
 
             $extraAmount += $amount;
@@ -343,6 +501,7 @@ trait HandlesOrderCalculation
 
         return [
             'config_amount' => round($extraAmount, 2),
+            'config_setup_fee' => round($configSetupFee, 2),
             'items' => $items,
         ];
     }
@@ -652,6 +811,21 @@ trait HandlesOrderCalculation
     }
 
     /**
+     * 数量型配置项是否按阶梯计费。
+     *
+     * 对齐上游魔方的 judgeQuantityStage()：只有 15~19 是阶梯型（按「区间内
+     * 数量」累加），其余数量型（4/7/9/11/14，如「每月流量」）是非阶梯型，
+     * 按「单价 × 数量」收费。两者价差很大：10G 流量在非阶梯档是 10 × 0.10，
+     * 而阶梯档只算区间内数量。
+     *
+     * @param  array<string, mixed>  $option
+     */
+    private function isStagePricedRangeOption(array $option): bool
+    {
+        return in_array((int) ($option['option_type'] ?? -1), self::STAGE_PRICED_TYPES, true);
+    }
+
+    /**
      * 配置项是否应对本次报价生效：未隐藏，且本次提交确实选中了该字段。
      *
      * 隐藏项与未选中项都不应产生加价，否则会出现「用户没选却付费」。
@@ -702,10 +876,16 @@ trait HandlesOrderCalculation
             return 0;
         }
 
-        // qty_minimum 是「起售量」（最少买多少），不是「基础价已包含的量」：
-        // 选 10G 就按 10 × 单价收费。以前把它当基准量、只对超出部分计费，
-        // 10G 只收 1 个步长（0.10），比上游魔方少收 0.90。
-        return (int) ceil($value / $rangeStep);
+        // 与 calculateRangeChargeSteps 同口径（魔方 quantityStagePrice）：阶梯型
+        // 按区间内数量计费。非阶梯数量型的「单价 × 数量」由调用方按 option_type
+        // 走 resolveMarkupChargeQuantity 的分支，不在这里处理。
+        $rangeMin = (int) ($option['qty_minimum'] ?? 0);
+
+        if ($rangeMin <= 0) {
+            return (int) ceil($value / $rangeStep);
+        }
+
+        return (int) floor(max($value - $rangeMin, 0) / $rangeStep) + 1;
     }
 
     /**
@@ -802,6 +982,12 @@ trait HandlesOrderCalculation
     private function buildQuoteBreakdown(Product $product, string $billingCycle, array $config): array
     {
         $extraAmount = 0.0;
+        // 配置项级「不参与折扣」（对齐魔方 is_discount）：勾选的配置项金额
+        // 不进入折扣基数，结算时原样叠加。
+        $exemptAmount = 0.0;
+        // 子项初装费合计（对齐魔方子项 setup_fee）：汇总后并入设置费，
+        // 不参与折扣基数。
+        $configSetupFee = 0.0;
         $items = [];
 
         foreach ($this->chargeableConfigOptions($product) as $item) {
@@ -819,15 +1005,21 @@ trait HandlesOrderCalculation
             // 支持 option_mode='range' 作为范围型判断（自定义配置项格式）
             $isRange = in_array($type, self::RANGE_TYPES, true)
                 || trim((string) ($item['option_mode'] ?? '')) === 'range';
+            $discountExempt = (bool) ($item['discount_exempt'] ?? false);
 
             if ($isRange) {
                 $detail = $this->calculateRangeOptionExtraDetail($item, $billingCycle, $config, $field);
                 if ($detail['amount'] > 0) {
-                    $extraAmount += $detail['amount'];
+                    if ($discountExempt) {
+                        $exemptAmount += $detail['amount'];
+                    } else {
+                        $extraAmount += $detail['amount'];
+                    }
                     $items[] = [
                         'field' => $field,
                         'label' => $this->resolveConfigLabel($item, $field),
                         'amount' => $this->formatAmount($detail['amount']),
+                        'discount_exempt' => $discountExempt,
                     ];
                 }
 
@@ -839,19 +1031,31 @@ trait HandlesOrderCalculation
                 continue;
             }
 
-            $amount = $this->findSelectedOptionPrice($item, (string) $selected, $billingCycle);
+            $subExtra = $this->findSelectedOptionExtra($item, (string) $selected, $billingCycle);
+            $amount = (float) $subExtra['amount'];
+            // 子项初装费（对齐魔方子项 setup_fee）：一次性费用，汇总进设置费，
+            // 不参与折扣基数与配置项金额。
+            $configSetupFee += (float) $subExtra['setup_fee'];
+
             if ($amount > 0) {
-                $extraAmount += $amount;
+                if ($discountExempt) {
+                    $exemptAmount += $amount;
+                } else {
+                    $extraAmount += $amount;
+                }
                 $items[] = [
                     'field' => $field,
                     'label' => $this->resolveConfigLabel($item, $field),
                     'amount' => $this->formatAmount($amount),
+                    'discount_exempt' => $discountExempt,
                 ];
             }
         }
 
         return [
-            'config_amount' => round($extraAmount, 2),
+            'config_amount' => round($extraAmount + $exemptAmount, 2),
+            'discount_exempt_amount' => round($exemptAmount, 2),
+            'config_setup_fee' => round($configSetupFee, 2),
             'items' => $items,
         ];
     }
@@ -906,7 +1110,14 @@ trait HandlesOrderCalculation
                 && ($openEnded || $value <= $subMax);
 
             $pricing = $this->normalizePricing($sub['pricing'] ?? []);
-            $stepPrice = $this->resolvePricingAmount($pricing, $billingCycle);
+            // 子项系数（对齐魔方子项 coefficient）：作用于档位步价。
+            // 范围型档位的初装费不参与计价（数量型的「每档一次初装费」语义
+            // 容易与「每档增量」混淆，等产品确认后再开）。
+            $stepPrice = round(
+                $this->resolvePricingAmount($pricing, $billingCycle)
+                * $this->normalizeCoefficient($sub['coefficient'] ?? 1),
+                2
+            );
 
             if ($stepPrice <= 0) {
                 // 零价档位只在该值确实落在它覆盖区间内时才算兜底命中；
@@ -925,7 +1136,13 @@ trait HandlesOrderCalculation
                 continue;
             }
 
-            $steps = $this->calculateRangeChargeSteps($value, $subMin, $rangeStep);
+            $steps = $this->isStagePricedRangeOption($item)
+                ? $this->calculateRangeChargeSteps($value, $subMin, $rangeStep)
+                // 非阶梯数量型（流量、IP 数这类）：按「数量 / 步长」计费，不减区间起点。
+                // 上游魔方对 judgeQuantityStage 为 false 的类型走 Cart.php 的
+                // `单价 × qty`：流量 step=1，10G 就是 10 步（1.00）；
+                // 数据盘 step=10，90GB 就是 ceil(90/10)=9 步（27.00）。
+                : (int) ceil($value / $rangeStep);
 
             return [
                 'amount' => Money::multiply($stepPrice, $steps),
@@ -949,7 +1166,15 @@ trait HandlesOrderCalculation
             $tier = $this->resolveGapFallbackTier($pricedTiers, $value);
 
             if ($tier !== null) {
-                $steps = $this->calculateRangeChargeSteps(max($value, $tier['min']), $tier['min'], $rangeStep);
+                // 两种「没被档位覆盖」的情形：
+                // 1) 值落在两档之间（往下取到的是下一档的起点，如 121 取到 131）：
+                //    用户只是滑到了空隙里，按下一档的最小一步兜底，收 0.8；
+                // 2) 值超出所有档位但仍在声明范围内（往下取到的是最后一档的起点，
+                //    如 150 取到 1）：按该档单价 × 数量，收 150 × 1.0。
+                // 不能统一成「1 步」——那会让 150G 的数据盘只收 1 档的钱。
+                $steps = $tier['min'] > $value
+                    ? 1
+                    : $this->calculateRangeChargeSteps($value, $tier['min'], $rangeStep);
 
                 return [
                     'amount' => Money::multiply($tier['price'], $steps),
@@ -1005,23 +1230,62 @@ trait HandlesOrderCalculation
 
     private function findSelectedOptionPrice(array $item, string $selected, string $billingCycle): float
     {
+        return (float) $this->findSelectedOptionExtra($item, $selected, $billingCycle)['amount'];
+    }
+
+    /**
+     * 选中子项的计价明细（对齐魔方子项初装费与系数，同时保留可见子项白名单校验）：
+     *   - amount：子项周期价（已乘子项系数）；
+     *   - setup_fee：子项一次性初装费（不乘系数，按子项原值）。
+     *
+     * 系数（sub.coefficient，默认 1）作用于子项周期价——上游用它表达
+     * 「同档价格不同倍率」（如高防版带宽单价 ×1.5）；初装费是明确的固定
+     * 一次性费用，不参与倍率，避免商家填的元被系数意外放大。
+     *
+     * @return array{amount: float, setup_fee: float}
+     */
+    private function findSelectedOptionExtra(array $item, string $selected, string $billingCycle): array
+    {
         $matchedSub = $this->matchVisibleSubOption($item, trim($selected));
         if ($matchedSub === null) {
             if ($this->hasDefinedSubOptions($item)) {
                 throw $this->invalidSelectOption($item, $this->parseField($item));
             }
 
-            return 0;
+            return ['amount' => 0.0, 'setup_fee' => 0.0];
         }
 
+        $coefficient = $this->normalizeCoefficient($matchedSub['coefficient'] ?? 1);
+        $setupFee = round(max((float) ($matchedSub['setup_fee'] ?? 0), 0), 2);
         $pricing = $this->normalizePricing($matchedSub['pricing'] ?? []);
         $amount = $this->resolvePricingAmount($pricing, $billingCycle);
 
         if ($amount > 0) {
-            return $amount;
+            return [
+                'amount' => round($amount * $coefficient, 2),
+                'setup_fee' => $setupFee,
+            ];
         }
 
-        return round((float) ($pricing[$billingCycle.'_fee'] ?? 0), 2);
+        return [
+            'amount' => round((float) ($pricing[$billingCycle.'_fee'] ?? 0) * $coefficient, 2),
+            'setup_fee' => $setupFee,
+        ];
+    }
+
+    /**
+     * 子项系数归一：缺失或非正数一律按 1（不额外加价也不清零），
+     * 最多保留 4 位小数。
+     */
+    private function normalizeCoefficient(mixed $value): float
+    {
+        if (! is_numeric($value)) {
+            return 1.0;
+        }
+
+        $coefficient = round((float) $value, 4);
+
+        return $coefficient > 0 ? $coefficient : 1.0;
     }
 
     private function parseField(array $item): string
@@ -1251,11 +1515,15 @@ trait HandlesOrderCalculation
             return 0;
         }
 
-        // 与 resolveRangeStepsForPricing 同口径，也对齐上游魔方 Cart.php：
-        // 数量型配置项一律「数量 × 单价」，qty_minimum 只表示起售量。
-        // 区间覆盖（哪些值落在哪个档位）由调用方的 $covered 判断负责，
-        // 不在这里用 $subMin 做减法，否则 10G 选 10G 会被算成 1 个步长。
-        return (int) ceil($value / $rangeStep);
+        if ($subMin <= 0) {
+            return (int) ceil($value / $rangeStep);
+        }
+
+        // 与上游魔方 common.php::quantityStagePrice 一致：阶梯型按「区间内数量」计费，
+        // 数量 = 选中值 - 区间起点 + 1（131G 落在 131~1024 档就是 1 个台阶，收 0.8）。
+        // 注意：这只适用于阶梯型；非阶梯数量型（如流量）走「单价 × 数量」，
+        // 由调用方按 option_type 分流，不能共用这一条公式。
+        return (int) floor(max($value - $subMin, 0) / $rangeStep) + 1;
     }
 
     private function resolveConfigLabel(array $item, string $field): string

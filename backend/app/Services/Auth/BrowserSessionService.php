@@ -7,6 +7,7 @@ namespace App\Services\Auth;
 use App\Models\AdminUser;
 use App\Models\User;
 use DateTimeInterface;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Laravel\Sanctum\PersonalAccessToken;
@@ -142,5 +143,66 @@ final class BrowserSessionService
         $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
 
         return $scheme.'://'.strtolower($parts['host']).':'.$port;
+    }
+
+    /**
+     * 为新登录出口（2FA 第二步、Passkey、OAuth exchange）统一补齐浏览器 HttpOnly Cookie 会话：
+     * - 仅当请求携带 `X-Browser-Session: v1` 且 Origin 受信任时生效；
+     * - 剥离响应体中的明文 token，写入加密 HttpOnly Cookie 与 `browser_session.csrf_token`；
+     * - 非浏览器 API 客户端不受影响，继续返回明文 token。
+     */
+    public function attachLoginResponse(
+        Request $request,
+        JsonResponse $response,
+        string $role,
+        string $tokenField = 'token',
+    ): JsonResponse {
+        if (! $this->isBrowser($request) || ! $this->trustedOrigin($request)) {
+            return $response;
+        }
+
+        $payload = $response->getData(true);
+        if (! is_array($payload) || ($payload['code'] ?? null) !== 0) {
+            return $response;
+        }
+
+        $token = $payload['data'][$tokenField] ?? null;
+        if (! is_string($token) || $token === '') {
+            return $response;
+        }
+
+        if ($tokenField === 'login_token') {
+            $payload['data']['login_token'] = null;
+        } else {
+            unset($payload['data'][$tokenField]);
+        }
+
+        $payload['data']['browser_session'] = [
+            'authenticated' => true,
+            'csrf_token' => $this->csrfToken($role, $token),
+        ];
+
+        $response->setData($payload);
+        $response->headers->setCookie($this->cookie($request, $role, $token));
+        $response->headers->set('Cache-Control', 'no-store, private');
+
+        return $response;
+    }
+
+    /**
+     * 在主动吊销全部会话的接口（如关闭 2FA）上同步清理浏览器 HttpOnly Cookie。
+     */
+    public function clearCookieOnResponse(Request $request, JsonResponse $response, string $role): JsonResponse
+    {
+        if (! $this->isBrowser($request) || ! $this->trustedOrigin($request)) {
+            return $response;
+        }
+
+        $payload = $response->getData(true);
+        if (is_array($payload) && ($payload['code'] ?? null) === 0) {
+            $response->headers->setCookie($this->cookie($request, $role, null));
+        }
+
+        return $response;
     }
 }

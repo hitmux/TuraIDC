@@ -6,16 +6,19 @@ namespace App\Services\Site;
 
 use App\Models\ContentArticle;
 use App\Models\Product;
+use App\Models\Setting;
 use App\Services\Content\ContentArticleService;
 use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 use App\Support\BrandThemeTokens;
 use App\Support\ContentPublishedCacheVersion;
 use App\Support\RichHtmlSanitizer;
+use App\Support\Seo\ProductCanonicalPath;
 use App\Support\Seo\SeoLandingPages;
 use App\Support\SiteConfigPayload;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
@@ -149,6 +152,8 @@ class SeoRenderService
 
         return match ($first) {
             '' => count($segments) === 0 ? $this->homePage() : null,
+            // 商品地址支持 /products、兼容两段 /products/{id} 与规范四段
+            // /products/{typeSlug}/{groupId}/{childGroupId}/{productId}
             'products' => $this->productsPage($segments),
             // 解决方案与 products/about 同级：支持 /solutions 概览及 /solutions/{key} 行业详情
             'solutions' => $this->solutionsPage($segments),
@@ -193,6 +198,10 @@ class SeoRenderService
         ];
     }
 
+    /**
+     * @param  array<int, string>  $segments
+     * @return array<string, mixed>|null null 表示这条路径不是可渲染页面（由上游落 404）
+     */
     private function productsPage(array $segments): ?array
     {
         $segmentCount = count($segments);
@@ -225,10 +234,14 @@ class SeoRenderService
                 return null;
             }
 
+            // 两段 /products/{id} 兼容入口的 canonical 指向规范地址（若具备完整层级则为四段）
+            $canonicalPath = $this->productCanonicalPaths([$productId])[$productId]
+                ?? "/products/{$productId}";
+
             return $this->buildProductDetailPage(
                 $product,
                 $productId,
-                "/products/{$productId}",
+                $canonicalPath,
                 "product:{$productId}"
             );
         }
@@ -327,6 +340,50 @@ class SeoRenderService
     }
 
     /**
+     * 商品的规范地址：/products/{类型 slug}/{二级 ID}/{三级 ID}/{商品 ID}。
+     *
+     * 与前端 utils/productRoute.js 的 buildWebsiteProductPath 同一口径：类型段优先 slug、
+     * 缺失回落 code；分组层级缺失时退回更短的地址（存量数据可能缺层）。
+     * sitemap、canonical、正文内链全部以这里为唯一出口。
+     *
+     * @param  array<int, int|string>  $productIds
+     * @return array<int, string> 商品 ID => 路径
+     */
+    private function productCanonicalPaths(array $productIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $productIds), static fn (int $id): bool => $id > 0)));
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $rows = DB::table('products as p')
+            ->leftJoin('third_product_groups as t', 't.id', '=', 'p.product_group_id')
+            ->leftJoin('second_product_groups as s', 's.id', '=', 't.second_product_group_id')
+            ->leftJoin('first_product_groups as f', 'f.id', '=', 's.first_product_group_id')
+            ->whereIn('p.id', $ids)
+            ->get(['p.id', 't.id as third_id', 's.id as second_id', 'f.slug as first_slug', 'f.code as first_code']);
+
+        $paths = [];
+
+        foreach ($rows as $row) {
+            $paths[(int) $row->id] = $this->buildProductCanonicalPath(
+                (int) $row->id,
+                (string) ($row->first_slug ?: $row->first_code ?: ''),
+                (int) ($row->second_id ?? 0),
+                (int) ($row->third_id ?? 0),
+            );
+        }
+
+        return $paths;
+    }
+
+    private function buildProductCanonicalPath(int $productId, string $typeSegment, int $secondId, int $thirdId): string
+    {
+        return ProductCanonicalPath::of($productId, $typeSegment, $secondId, $thirdId);
+    }
+
+    /**
      * 目录页可链接的在售商品。
      *
      * 用户在 /products 上看到的是带名称与价格的商品卡片，而渲染快照此前只有分组名与数量，
@@ -336,11 +393,11 @@ class SeoRenderService
      * ProductDisplayNameResolver 结合规格生成），而 765 个在售商品的自定义显示名全都有值。
      * 逐个走完整显示名解析代价过高，这里只做链接清单，故直接取该列，空值跳过。
      *
-     * @return array<int, array{id: int, name: string, price: string}>
+     * @return array<int, array{id: int, name: string, price: string, path: string}>
      */
     private function catalogProductLinks(int $limit = 120): array
     {
-        return Product::query()
+        $links = Product::query()
             ->onSale()
             ->whereNotNull('custom_display_name')
             ->where('custom_display_name', '<>', '')
@@ -368,6 +425,15 @@ class SeoRenderService
             ->filter(fn (array $item): bool => $item['name'] !== '')
             ->values()
             ->all();
+
+        // 内链要指向规范地址：目录页给出的 /products/{id} 会让爬虫多走一跳，且那条地址
+        // 的 canonical 本来也指向四段地址，等于自己给自己制造重复入口。
+        $paths = $this->productCanonicalPaths(array_column($links, 'id'));
+        foreach ($links as $index => $item) {
+            $links[$index]['path'] = $paths[$item['id']] ?? "/products/{$item['id']}";
+        }
+
+        return $links;
     }
 
     private function landingPage(string $slug): ?array
@@ -718,6 +784,35 @@ HTML;
             );
         }
 
+        // 站长在后台配置的统计代码：完整 <script>…</script> 片段原样插入官网 head。
+        // 这是「入库即净化」不变量的显式例外——写入端严格限制为仅超级管理员可修改
+        // 且强制写操作审计日志，该键不走 strip_tags（UpdateSettingsRequest::RAW_CODE_KEYS），
+        // 仅允许在官网公开面（SeoRenderService 与 frontend-user-v3-www）注入。
+        // basic 组保存时 bump 内容版本，页面缓存立即失效，改代码不用等 TTL。
+        $analyticsCode = trim((string) Setting::getValue('basic', 'analytics_head_code', ''));
+        if ($analyticsCode !== '') {
+            // meta 标记是「已注入」约定：SPA 兜底路径的运行时通道（shared/runtime/analytics.ts）
+            // 看到它就跳过，保证统计只挂一次。
+            $analyticsBlock = '<meta name="site-analytics" content="1">'."\n".$analyticsCode;
+
+            $shell = preg_replace_callback(
+                '/<script type="module"/i',
+                static fn (array $matches): string => $analyticsBlock."\n".$matches[0],
+                $shell,
+                1
+            );
+
+            if (! str_contains($shell, 'site-analytics')) {
+                // 与 bootstrap 同构：shell 里没有 module script（回退模板）时挂到 head 末尾
+                $shell = preg_replace_callback(
+                    '/<\/head>/i',
+                    static fn (array $matches): string => $analyticsBlock."\n</head>",
+                    $shell,
+                    1
+                );
+            }
+        }
+
         // 在 <div id="app"> 内填充正文快照；Vue 挂载时自动替换
         $shell = preg_replace_callback(
             '/(<div\s+id="app"[^>]*>)(\s*)(<\/div>)/i',
@@ -964,7 +1059,8 @@ HTML;
                     continue;
                 }
                 $price = (string) ($item['price'] ?? '');
-                $html .= '<li><a href="/products/'.$productId.'">'.e($productName).'</a>'
+                $href = (string) ($item['path'] ?? '');
+                $html .= '<li><a href="'.e($href !== '' ? $href : "/products/{$productId}").'">'.e($productName).'</a>'
                     .($price !== '' ? '：'.e($price).' 元起' : '').'</li>';
             }
             $html .= '</ul></section>';
@@ -1178,6 +1274,10 @@ HTML;
         // 同分类其他配置：天然的内链与「相似商品」语义，直接把同组商品串起来
         $siblings = $data['siblings'] ?? [];
         if (is_array($siblings) && count($siblings) > 1) {
+            // 内链同样用规范地址（四段），别让爬虫在 /products/{id} 与四段之间来回跳
+            $siblingPaths = $this->productCanonicalPaths(
+                array_map(static fn (array $item): int => (int) ($item['id'] ?? 0), array_filter($siblings, 'is_array'))
+            );
             $html .= '<section><h2>同分类其他配置</h2><ul>';
             foreach (array_slice($siblings, 0, 20) as $sibling) {
                 if (! is_array($sibling)) {
@@ -1195,7 +1295,8 @@ HTML;
                 if ($siblingId === (int) ($data['id'] ?? 0)) {
                     continue;
                 }
-                $html .= '<li><a href="/products/'.$siblingId.'">'.e($siblingName).'</a></li>';
+                $siblingHref = $siblingPaths[$siblingId] ?? "/products/{$siblingId}";
+                $html .= '<li><a href="'.e($siblingHref).'">'.e($siblingName).'</a></li>';
             }
             $html .= '</ul></section>';
         }
@@ -1493,9 +1594,13 @@ HTML;
         // 商品详情页才是 IDC 这类站点的真正获客落地页：只列 /products 浏览页等于
         // 把最值钱的长尾词全部排除在索引之外，因此按在售状态逐个列出。
         $products = $this->onSaleProducts();
+        $productPaths = $this->productCanonicalPaths($products->pluck('id')->all());
         foreach ($products as $product) {
+            $productId = (int) $product->id;
             $urls[] = [
-                'loc' => $siteUrl.'/products/'.(int) $product->id,
+                // 规范地址（四段）才是可索引入口：两段 /products/{id} 的 canonical
+                // 指向四段，把它写进 sitemap 等于让爬虫多跳一次到另一个地址。
+                'loc' => $siteUrl.($productPaths[$productId] ?? "/products/{$productId}"),
                 'lastmod' => optional($product->updated_at)?->toDateString() ?: $now,
                 'changefreq' => 'weekly',
                 'priority' => '0.8',

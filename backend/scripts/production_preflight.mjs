@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -451,9 +452,42 @@ function defaultIsUnixSocket(socketPath) {
 }
 
 function defaultDiscoverPhpFpmSockets() {
-  const dirs = ["/run/php", "/var/run/php"];
+  const fpmDirs = ["/run/php-fpm", "/var/run/php-fpm"];
+  const remiBase = "/var/opt/remi";
+  if (existsSync(remiBase)) {
+    try {
+      for (const entry of readdirSync(remiBase)) {
+        if (/^php\d+$/i.test(entry)) {
+          fpmDirs.push(path.join(remiBase, entry, "run", "php-fpm"));
+        }
+      }
+    } catch {
+      // 无权限读取 Remi 目录时跳过提示发现
+    }
+  }
+
+  const debianDirs = ["/run/php", "/var/run/php"];
   const found = new Set();
-  for (const dir of dirs) {
+
+  for (const dir of fpmDirs) {
+    if (!existsSync(dir)) {
+      continue;
+    }
+    try {
+      for (const entry of readdirSync(dir)) {
+        if (/\.sock$/i.test(entry)) {
+          const full = path.join(dir, entry);
+          if (defaultIsUnixSocket(full)) {
+            found.add(full);
+          }
+        }
+      }
+    } catch {
+      // 无权限读取目录时跳过提示发现
+    }
+  }
+
+  for (const dir of debianDirs) {
     if (!existsSync(dir)) {
       continue;
     }
@@ -470,6 +504,7 @@ function defaultDiscoverPhpFpmSockets() {
       // 无权限读取目录时跳过提示发现
     }
   }
+
   return [...found].sort();
 }
 
@@ -511,7 +546,7 @@ export function validateNginxPhpFpmSockets(
       const hint =
         detected.length > 0
           ? `（当前系统检测到：${detected.join("、")}）`
-          : "（当前未在 /run/php 检测到运行中的 PHP-FPM socket）";
+          : "（当前未在 /run/php-fpm、/var/opt/remi/php*/run/php-fpm 或 /run/php 检测到运行中的 PHP-FPM socket）";
       addFailure(
         failures,
         `NGINX_PHP_FPM:${socketPath}`,
@@ -521,6 +556,148 @@ export function validateNginxPhpFpmSockets(
   }
 
   return { sockets, failures };
+}
+
+const SELINUX_REQUIRED_BOOLEANS = [
+  "httpd_can_network_connect",
+  "httpd_can_network_connect_db",
+];
+
+const SELINUX_WRITABLE_RELATIVE_DIRS = [
+  "storage",
+  "bootstrap/cache",
+  "public/uploads",
+  "public/media",
+];
+
+function defaultIsSelinuxEnforcing() {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  try {
+    return readFileSync("/sys/fs/selinux/enforce", "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
+function defaultReadSelinuxBoolean(name) {
+  const sysfsPath = path.join("/sys/fs/selinux/booleans", name);
+  if (existsSync(sysfsPath)) {
+    try {
+      const raw = readFileSync(sysfsPath, "utf8").trim();
+      const firstToken = raw.split(/\s+/)[0];
+      if (firstToken === "1") {
+        return true;
+      }
+      if (firstToken === "0") {
+        return false;
+      }
+    } catch {
+      // 回退到 getsebool 命令
+    }
+  }
+
+  try {
+    const out = execFileSync("getsebool", [name], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (/-->\s*on\b/i.test(out)) {
+      return true;
+    }
+    if (/-->\s*off\b/i.test(out)) {
+      return false;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultReadSelinuxContext(targetPath) {
+  try {
+    const out = execFileSync("stat", ["-c", "%C", targetPath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (out && out !== "?") {
+      return out;
+    }
+  } catch {
+    // 回退到 ls -Zd
+  }
+
+  try {
+    const out = execFileSync("ls", ["-Zd", targetPath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return out ? out.split(/\s+/)[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 只读检查 CentOS Stream 10 / RHEL 的 SELinux Enforcing 就绪状态。
+ * 仅在检测到 SELinux Enforcing 时运行；命令或 sysfs 不可用时优雅记录 warning 不崩溃。
+ */
+export function validateSelinuxReadiness(
+  backendRoot,
+  {
+    isEnforcing = defaultIsSelinuxEnforcing,
+    readBoolean = defaultReadSelinuxBoolean,
+    readContext = defaultReadSelinuxContext,
+    pathExists = existsSync,
+  } = {},
+) {
+  const failures = [];
+  const warnings = [];
+
+  if (!isEnforcing()) {
+    return { enforcing: false, failures, warnings };
+  }
+
+  for (const name of SELINUX_REQUIRED_BOOLEANS) {
+    const value = readBoolean(name);
+    if (value === null) {
+      warnings.push(
+        `无法自动读取 SELinux 布尔值 ${name}（请手动执行 getsebool ${name} 确认其为 on）。`,
+      );
+    } else if (value !== true) {
+      addFailure(
+        failures,
+        `SELINUX_BOOL:${name}`,
+        `SELinux Enforcing 下 ${name} 未开启，将导致 Nginx/PHP-FPM 无法连接上游/MySQL/Redis；请执行：sudo setsebool -P ${name} 1`,
+      );
+    }
+  }
+
+  const resolvedRoot = path.resolve(backendRoot);
+  for (const relDir of SELINUX_WRITABLE_RELATIVE_DIRS) {
+    const absDir = path.join(resolvedRoot, relDir);
+    if (!pathExists(absDir)) {
+      warnings.push(
+        `可写目录不存在，跳过 SELinux 上下文检查：${absDir}。`,
+      );
+      continue;
+    }
+    const context = readContext(absDir);
+    if (context === null) {
+      warnings.push(
+        `无法自动读取目录 ${absDir} 的 SELinux 上下文（请手动执行 ls -Zd '${absDir}' 确认包含 httpd_sys_rw_content_t）。`,
+      );
+    } else if (!context.includes("httpd_sys_rw_content_t")) {
+      addFailure(
+        failures,
+        `SELINUX_CONTEXT:${relDir}`,
+        `目录 ${absDir} 当前 SELinux 上下文为 ${context}，缺少 httpd_sys_rw_content_t；请执行：sudo semanage fcontext -a -t httpd_sys_rw_content_t '${absDir}(/.*)?' && sudo restorecon -Rv '${absDir}'`,
+      );
+    }
+  }
+
+  return { enforcing: true, failures, warnings };
 }
 
 function readHeader(headers, name) {
@@ -902,6 +1079,36 @@ async function main() {
       results.push({ check: "production-env", ok: true });
     } else {
       results.push(...failures.map((failure) => ({ ...failure, ok: false })));
+    }
+
+    const selinuxCheck = validateSelinuxReadiness(
+      path.dirname(path.resolve(options.envPath)),
+    );
+    if (selinuxCheck.enforcing) {
+      if (selinuxCheck.failures.length === 0) {
+        results.push({
+          check: "selinux-readiness",
+          ok: true,
+          warnings: selinuxCheck.warnings,
+        });
+      } else {
+        results.push(
+          ...selinuxCheck.failures.map((failure) => ({ ...failure, ok: false })),
+        );
+        if (selinuxCheck.warnings.length > 0) {
+          results.push({
+            check: "selinux-readiness",
+            ok: false,
+            message: `SELinux 就绪检查存在 ${selinuxCheck.failures.length} 项失败，另有 ${selinuxCheck.warnings.length} 条告警。`,
+            warnings: selinuxCheck.warnings,
+          });
+        }
+      }
+      for (const warning of selinuxCheck.warnings) {
+        if (!options.json) {
+          console.warn(`[WARN] selinux-readiness: ${warning}`);
+        }
+      }
     }
   }
 

@@ -394,6 +394,8 @@ function normalizeV2ProductDetail(response: V2ProductDetailResponse): ProductRec
     primary_price: primaryPricePayload,
     primary_cycle: primaryPricePayload.cycle,
     setup_fee: String(pricing.setup_fee || '0.00'),
+    // 每周期独立初装费（AdminProductDetailResource.setup_fees）：编辑页据此回填
+    setup_fees: toRecord(product.setup_fees),
     // 控制台模板的真源是 configuration.console_template（AdminProductDetailResource），
     // 详情顶层没有这个键。缺了这行，编辑页回填恒为 compute。
     console_template: String(configuration.console_template || 'compute'),
@@ -403,8 +405,24 @@ function normalizeV2ProductDetail(response: V2ProductDetailResponse): ProductRec
       require_verification: Boolean(purchaseRequirements.require_verification),
       require_phone: Boolean(purchaseRequirements.require_phone),
       provision_hostname: provisionHostname,
+      // 购买约束三键（限购/密码规则/主机名字符集）：归一层必须原样透传，
+      // 否则编辑页读不到、保存时整体覆盖还会把已有配置清掉。
+      max_per_user: Number(purchaseRequirements.max_per_user ?? 0),
+      max_per_user_rule: String(purchaseRequirements.max_per_user_rule || 'active'),
+      ...(purchaseRequirements.provision_credential_rule !== undefined
+        ? { provision_credential_rule: purchaseRequirements.provision_credential_rule }
+        : {}),
+      ...(purchaseRequirements.provision_hostname_charset !== undefined
+        ? { provision_hostname_charset: purchaseRequirements.provision_hostname_charset }
+        : {}),
     },
     stock: (provisioning.stock as number | string) ?? -1,
+    allow_qty: Boolean(provisioning.allow_qty),
+    pay_type: String(product.pay_type || 'recurring'),
+    referral_reward_rate:
+      product.referral_reward_rate === null || product.referral_reward_rate === undefined
+        ? null
+        : Number(product.referral_reward_rate),
     status: (lifecycle.status as number | string) ?? 0,
     is_deleted: String(lifecycle.lifecycle_status || 'active') === 'deleted',
     lifecycle_status: String(lifecycle.lifecycle_status || 'active'),
@@ -422,6 +440,8 @@ function normalizeV2ProductDetail(response: V2ProductDetailResponse): ProductRec
         cost_rate?: number | string;
       } | null) || null,
     product_discount_group_id: (product.product_discount_group_id as number | string | null) ?? null,
+    // 试用块（AdminProductDetailResource.trial）：编辑页据此回填开关/天数/试用价
+    trial: toRecord(product.trial),
     orders_count: (statistics.orders_count as number | string) ?? 0,
     services_count: (statistics.services_count as number | string) ?? 0,
     active_services_count: (statistics.active_services_count as number | string) ?? 0,
@@ -592,6 +612,17 @@ export const productApi = {
   syncDescriptionBatch: (data: Record<string, unknown>) =>
     request.post({
       url: '/v2/admin/products/description/sync-batch',
+      data,
+      timeout: UPSTREAM_SYNC_TIMEOUT,
+    }),
+  /**
+   * 商品目录树的「同步上游」：按范围（商品 / 三级分组 / 二级分组）一次性同步
+   * 描述 / 价格 / 配置。涉及回源拉上游目录，用上游同步的超时且不开自动重试
+   * （与描述同步同一口径，重试会重复触发上游拉取）。
+   */
+  catalogSync: (data: Record<string, unknown>) =>
+    request.post({
+      url: '/v2/admin/products/catalog-sync',
       data,
       timeout: UPSTREAM_SYNC_TIMEOUT,
     }),

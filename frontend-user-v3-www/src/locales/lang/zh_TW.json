@@ -45,7 +45,14 @@
       "couponUsed": "已用券 -¥{amount}",
       "cloudProductTitle": "雲商品詳情",
       "cloudProductDescription": "雲商品詳情與即時購買報價",
-      "windowTitle": "{title} - 雲商品"
+      "windowTitle": "{title} - 雲商品",
+      "trialRequired": "試用需要：{items}",
+      "trialConditionRealname": "實名認證",
+      "trialConditionPhone": "手機驗證",
+      "trialConditionEmail": "郵箱驗證",
+      "trialConditionWechat": "微信綁定",
+      "configNeedsDependency": "需先選擇「{label}」後可選",
+      "configDependencyUnmet": "僅在「{label}」為 {values} 時可選"
     },
     "osPicker": {
       "version": "版本",
@@ -193,7 +200,9 @@
       "priceNoDiscount": "折後價無折扣",
       "groupPath": "分組",
       "customerDiscount": "客戶折扣（{name}）",
-      "customerDiscountPercent": "客戶折扣（{name}）{percent}"
+      "customerDiscountPercent": "客戶折扣（{name}）{percent}",
+      "customerDiscountPlain": "客戶折扣",
+      "agentDiscountPlain": "代理折扣"
     },
     "cpuBadge": {
       "coreShort": "酷",
@@ -225,7 +234,10 @@
     },
     "price": {
       "cycleMonthly": "月",
-      "cycleFrom": "起"
+      "cycleFrom": "起",
+      "trialBadge": "試用 {days} 天",
+      "trialBadgeDay": "試用 {days} 天",
+      "trialBadgeHour": "試用 {days} 小時"
     },
     "unnamedSpec": "未配置規格 #{id}",
     "machineSpec": {

@@ -3534,9 +3534,9 @@ class PaymentService
                     );
                 }
 
-                $scope = (array) ($payload['scope'] ?? ['order', 'payment']);
-
-                if ($isFullyRefunded && $order && in_array('order', $scope, true)) {
+                // 全额退款时强制同步关联订单状态并回补库存，不依赖外部 payload.scope 是否包含 'order'，
+                // 避免仅传 scope=['payment'] 时留下「账单已全退、订单仍 PAID、库存未回补」的脏状态。
+                if ($isFullyRefunded && $order instanceof Order) {
                     $wasInFlight = StockReservation::countsAsOpen($order, (int) $order->product_id);
                     $order->forceFill([
                         'status' => OrderStatus::REFUNDED,
@@ -4462,17 +4462,14 @@ class PaymentService
     private function closeOtherPendingPaymentsForOrder(Order $order, int $excludePaymentId, string $reason): void
     {
         $invoice = $order->invoice;
-        $invoiceId = $invoice instanceof Invoice ? (int) $invoice->id : 0;
+        if ($invoice instanceof Invoice) {
+            // 订单已通过余额结清：关闭兄弟待支付单时不得退回已计入账单实付的组合支付预留余额
+            $this->closeOtherPendingPayments($invoice, $excludePaymentId, $reason, restoreReservedBalance: false);
+        }
 
         $query = Payment::query()
             ->where('status', PaymentStatus::PENDING)
-            ->where(function ($query) use ($order, $invoiceId) {
-                $query->where('order_id', $order->id);
-
-                if ($invoiceId > 0) {
-                    $query->orWhere('invoice_id', $invoiceId);
-                }
-            });
+            ->where('order_id', $order->id);
 
         if ($excludePaymentId > 0) {
             $query->where('id', '!=', $excludePaymentId);
@@ -4481,13 +4478,6 @@ class PaymentService
         $pendingPayments = $query->lockForUpdate()->get();
 
         foreach ($pendingPayments as $pendingPayment) {
-            if ($this->restoreReservedMixBalance($pendingPayment, [
-                'closed_reason' => $reason,
-                'trace_id' => (string) ($pendingPayment->trace_id ?? ''),
-            ])) {
-                continue;
-            }
-
             $callbackRaw = (array) ($pendingPayment->callback_raw ?? []);
             $callbackRaw['closed_reason'] = $reason;
 

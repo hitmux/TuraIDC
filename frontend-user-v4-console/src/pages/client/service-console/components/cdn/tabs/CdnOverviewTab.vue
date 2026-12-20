@@ -49,6 +49,54 @@
       </div>
     </t-card>
 
+    <!-- 面板登录信息：上游（智简魔方）把 CDN 面板地址与账号散落在 host_data 与自定义
+         区域 HTML 里，后端 PanelAccessExtractor 已归一化成 detail.panel，这里直接
+         展示。LeCDN 的「登录面板」是终端用户自己的 SSO 一次性链接，面板地址可能带
+         时效，所以补一条「新标签页打开」的提示。 -->
+    <t-card
+      v-if="hasPanelAccess"
+      class="console-panel console-panel-wide"
+      :title="$t('serviceConsole.cdn.panelLogin')"
+      :bordered="false"
+    >
+      <template #actions>
+        <t-tag v-if="panelTypeName" variant="light" theme="primary">{{ panelTypeName }}</t-tag>
+      </template>
+      <div class="detail-grid detail-grid--stack">
+        <info-cell :label="$t('serviceConsole.cdn.panelUrl')" :value="panelUrlText" copyable @copy="copyText" />
+        <!-- CDN 面板登录（LeCDN / cdnfly）走的是 SSO 一次性链接，而 host_data 里同时
+             混着主机 root 凭据，直接摊开会把服务器密码当面板账号展示。所以 CDN 只给
+             入口，账号密码仅在明确标注为面板凭据时才展示。 -->
+        <info-cell
+          v-if="showPanelCredential"
+          :label="$t('serviceConsole.cdn.panelAccount')"
+          :value="panelUsernameText"
+          copyable
+          @copy="copyText"
+        />
+        <info-cell
+          v-if="showPanelCredential"
+          :label="$t('serviceConsole.cdn.panelPassword')"
+          :value="panelPasswordText"
+          copyable
+          warning
+          @copy="copyText"
+        />
+      </div>
+      <t-button
+        v-if="panelUrlText !== '--'"
+        class="cdn-panel-enter"
+        theme="primary"
+        variant="outline"
+        @click="openPanelUrl"
+      >
+        {{ $t('serviceConsole.cdn.panelEnter') }}
+      </t-button>
+      <p v-if="panelUrlText !== '--'" class="cdn-panel-hint">
+        {{ $t('serviceConsole.cdn.panelUrlHint') }}
+      </p>
+    </t-card>
+
     <t-card class="console-panel" :title="$t('serviceConsole.accelerationProtection')" :bordered="false">
       <div class="detail-grid detail-grid--stack">
         <info-cell :label="$t('serviceConsole.areaLabel.acceleration')" :value="regionText" strong />
@@ -134,6 +182,38 @@ const {
 
 const specs = computed(() => (Array.isArray(detail.value.specs) ? detail.value.specs : []));
 
+const panel = computed(() => detail.value.panel || null);
+
+const panelUrlText = computed(() => String(panel.value?.panel_url || '').trim() || '--');
+const panelUsernameText = computed(() => String(panel.value?.panel_username || '').trim() || '--');
+const panelPasswordText = computed(() => String(panel.value?.panel_password || '').trim() || '--');
+
+const hasPanelAccess = computed(
+  () => panelUrlText.value !== '--' || panelUsernameText.value !== '--' || panelPasswordText.value !== '--',
+);
+
+/** 面板类型展示名（cdn / panel 等，来自 PanelAccessExtractor 的归一化结果） */
+const panelTypeName = computed(() => String(panel.value?.panel_type || '').trim());
+
+/**
+ * 是否展示面板账号密码。
+ *
+ * CDN 的面板既可能给 SSO 链接（LeCDN 的 jwt_login、cdnfly 的登录跳转），也可能在
+ * host_data 里塞主机 root 凭据；后者不是面板账号，展示出来等于把服务器密码摆到
+ * 控制台首页。所以判定为 CDN 面板时只保留「进入面板」入口。
+ */
+const showPanelCredential = computed(() => panelTypeName.value !== 'cdn');
+
+/**
+ * 打开上游面板。用 noopener/noreferrer 隔离：LeCDN 的 SSO 链接把 token 放在
+ * query 里，不能通过 referrer 泄漏给第三方。
+ */
+function openPanelUrl(): void {
+  const url = panelUrlText.value;
+  if (url === '--') return;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 /** 试用机（上游下发 ontrial）不支持续费，隐藏续费入口 */
 const isTrialMachine = computed(
   () =>
@@ -194,3 +274,15 @@ const displaySpecs = computed<OverviewSpec[]>(() =>
     .slice(0, 12),
 );
 </script>
+<style scoped lang="less">
+.cdn-panel-enter {
+  margin-top: var(--td-comp-margin-s);
+}
+
+.cdn-panel-hint {
+  margin: var(--td-comp-margin-s) 0 0;
+  color: var(--td-text-color-placeholder);
+  font: var(--td-font-body-small);
+  line-height: 1.6;
+}
+</style>

@@ -77,7 +77,11 @@ class SettingController extends Controller
     public function update(UpdateSettingsRequest $request): JsonResponse
     {
         $group = $request->group();
-        $this->settings->saveGroupSettings($group, $request->settings());
+        $this->settings->saveGroupSettings($group, $request->settings(), [
+            'operator' => $request->user(),
+            'ip_address' => (string) $request->ip(),
+            'trace_id' => (string) $request->header('X-Request-Id', ''),
+        ]);
 
         return $this->success(AdminActionResultResource::make([
             'id' => 'settings',

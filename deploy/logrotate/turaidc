@@ -20,5 +20,6 @@
     compress
     delaycompress
     copytruncate
-    su www-data www-data
+    # 默认对齐 CentOS Stream 10 / RHEL；Debian 13 / Ubuntu 请改为 su www-data www-data。
+    su nginx nginx
 }

@@ -1013,11 +1013,13 @@ class PluginsAiAuditRemediationTest extends TestCase
 
         $edgeNginx = (string) file_get_contents(base_path('../deploy/security/nginx-turaidc-edge.conf.example'));
         $trustedProxies = (string) file_get_contents(base_path('../deploy/security/nginx-turaidc-edge-real-ip.conf.example'));
-        $this->assertSame(4, substr_count($edgeNginx, 'include /etc/nginx/snippets/turaidc-edge-real-ip.conf;'));
-        $this->assertStringContainsString('set_real_ip_from 198.51.100.10;', $trustedProxies);
+        $this->assertSame(4, substr_count($edgeNginx, 'include /etc/nginx/turaidc/edge-real-ip.conf;'));
+        $this->assertStringNotContainsString('set_real_ip_from 198.51.100.10;', $trustedProxies);
         $this->assertStringContainsString('set_real_ip_from 173.245.48.0/20;', $trustedProxies);
         $this->assertStringContainsString('set_real_ip_from 2606:4700::/32;', $trustedProxies);
-        $this->assertStringContainsString('real_ip_recursive on;', $trustedProxies);
+        $this->assertStringContainsString('real_ip_header CF-Connecting-IP;', $trustedProxies);
+        $this->assertStringContainsString('real_ip_recursive off;', $trustedProxies);
+        $this->assertStringContainsString('proxy_pass http://127.0.0.1:10080;', $edgeNginx);
         $this->assertStringContainsString('client_max_body_size 100m;', $edgeNginx);
         $this->assertStringContainsString('add_header Content-Security-Policy $turaidc_api_fallback_csp always;', $edgeNginx);
         $this->assertStringContainsString('proxy_set_header X-Forwarded-For   $remote_addr;', $edgeNginx);

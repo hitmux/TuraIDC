@@ -1,0 +1,415 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Auth\OAuth;
+
+use App\Exceptions\BusinessException;
+use App\Models\OAuthProvider;
+use App\Models\User;
+use App\Services\Auth\AuthService;
+use App\Services\Auth\SocialLoginService;
+use App\Services\Security\EmailPolicyService;
+use App\Services\System\OperationLogService;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Laravel\Sanctum\PersonalAccessToken;
+
+/**
+ * 第三方登录编排（配置驱动的通用 OAuth）。
+ *
+ * 分工：
+ * - 本服务负责「状态机」：发起授权、回调校验、身份落库、登录意图分流；
+ * - OAuthDriverInterface 负责「协议细节」；
+ * - SocialLoginService 负责「绑定关系」（已有实现，直接复用，避免第二套真源）；
+ * - AuthService::issueClientSession 负责「签发 token」，两步验证、禁用拦截与邮箱黑名单由它内部兜底。
+ *
+ * 关键安全约束：
+ * 1. state 一次性消费（SocialLoginService::consumeState 原子锁 + pull）；
+ * 2. PKCE verifier 只存在服务端缓存里，不经过浏览器；
+ * 3. 回调后不直接把 token 塞进 URL，而是换一个 30 秒的一次性 exchange code，
+ *    由前端用 XHR 换正式 token（URL 会进浏览器历史与 Referer）；
+ * 4. 自动注册严格走 EmailPolicyService 准入（邮箱黑名单 / 后缀白名单 / Gmail 同源去重）。
+ */
+class OAuthLoginService
+{
+    private const PKCE_CACHE_PREFIX = 'oauth:pkce:';
+
+    private const EXCHANGE_CACHE_PREFIX = 'oauth:exchange:';
+
+    private const EXCHANGE_TTL_SECONDS = 30;
+
+    public function __construct(
+        private readonly SocialLoginService $socialLoginService,
+        private readonly AuthService $authService,
+        private readonly OAuthDriverFactory $driverFactory,
+        private readonly ?EmailPolicyService $emailPolicyService = null,
+        private readonly ?OperationLogService $operationLogService = null,
+    ) {}
+
+    /**
+     * 发起授权：返回前端该跳去的地址。
+     *
+     * @param  array{intent: string, user_id?: int|null, redirect_to?: string, browser_nonce?: string}  $context
+     * @return array{url: string, state: string}
+     */
+    public function start(string $providerCode, array $context, string $callbackUrl): array
+    {
+        $provider = $this->resolveEnabledProvider($providerCode);
+        $driver = $this->driverFactory->make($provider);
+
+        // intent 是契约里的必填项，由调用方（控制器）固定传入
+        $intent = (string) $context['intent'];
+
+        // GitHub 不支持 PKCE，此时 verifier 留空，驱动自行忽略
+        $codeVerifier = Str::random(64);
+        $browserNonce = trim((string) ($context['browser_nonce'] ?? ''));
+
+        $state = $this->socialLoginService->issueState($provider->code, $provider->code, [
+            'intent' => $intent,
+            'user_id' => $context['user_id'] ?? null,
+        ]);
+
+        Cache::put(
+            self::PKCE_CACHE_PREFIX.sha1($state),
+            [
+                'code_verifier' => $codeVerifier,
+                'redirect_to' => (string) ($context['redirect_to'] ?? ''),
+                'browser_nonce_hash' => $browserNonce !== '' ? hash('sha256', $browserNonce) : '',
+            ],
+            600
+        );
+
+        return [
+            'url' => $driver->authorizationUrl($provider, $callbackUrl, $state, $codeVerifier),
+            'state' => $state,
+        ];
+    }
+
+    /**
+     * 处理回调：换令牌、取资料、决定 登录/注册/绑定，最后发一次性 exchange code。
+     *
+     * redirect_to 只在绑定流程出现（回调 302 落回发起页），登录流程固定回登录页。
+     *
+     * @return array{action: string, code: string, token?: string, requires_2fa?: bool, challenge_token?: string, register_intent?: string, redirect_to?: string}
+     */
+    public function handleCallback(
+        string $code,
+        string $state,
+        string $ip,
+        ?string $userAgent,
+        ?string $browserNonce = null,
+    ): array {
+        $statePayload = $this->socialLoginService->consumeState($state);
+        $provider = $this->resolveEnabledProvider($statePayload['provider']);
+
+        $pkce = Cache::pull(self::PKCE_CACHE_PREFIX.sha1($state));
+        $codeVerifier = is_array($pkce) ? (string) ($pkce['code_verifier'] ?? '') : '';
+        $redirectTo = is_array($pkce) ? (string) ($pkce['redirect_to'] ?? '') : '';
+        $expectedNonceHash = is_array($pkce) ? (string) ($pkce['browser_nonce_hash'] ?? '') : '';
+
+        if ($expectedNonceHash !== '') {
+            $actualNonce = trim((string) $browserNonce);
+            if ($actualNonce === '' || ! hash_equals($expectedNonceHash, hash('sha256', $actualNonce))) {
+                throw new BusinessException('第三方登录安全校验失败，请重新发起', 42200, 422);
+            }
+        }
+
+        $driver = $this->driverFactory->make($provider);
+        $token = $driver->exchangeCode($provider, $code, $this->callbackUrl(), $codeVerifier);
+        $profile = $driver->fetchProfile($provider, $token);
+        $emailVerified = ($profile['email_verified'] ?? false) === true;
+
+        $intent = $statePayload['intent'];
+
+        // 绑定意图：把当前登录账号与该第三方身份关联，不签发新 token
+        if ($intent === 'bind') {
+            $userId = (int) ($statePayload['user_id'] ?? 0);
+            $user = $userId > 0 ? User::query()->find($userId) : null;
+
+            if (! $user instanceof User) {
+                throw new BusinessException('绑定第三方账号需要先登录', 40100, 401);
+            }
+
+            if ((int) $user->status !== 1 || $user->trashed()) {
+                throw new BusinessException('账号已被禁用', 40300, 403);
+            }
+
+            if (trim((string) ($user->email ?? '')) !== '') {
+                $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
+            }
+
+            $this->socialLoginService->bind($user, $provider->code, $provider->code, [
+                'social_uid' => $profile['uid'],
+                'nickname' => $profile['nickname'],
+                'email' => $profile['email'],
+                'avatar' => $profile['avatar'],
+            ]);
+
+            $result = [
+                'action' => 'bound',
+                'code' => $this->issueExchangeCode(['action' => 'bound', 'user_id' => (int) $user->id]),
+            ];
+            if ($redirectTo !== '') {
+                $result['redirect_to'] = $redirectTo;
+            }
+
+            return $result;
+        }
+
+        if ($profile['email'] !== '') {
+            $this->emailPolicy()->assertNotBanned($profile['email'], $ip);
+        }
+
+        // 登录意图：先看这个第三方身份有没有绑过本地账号
+        $boundUser = $this->socialLoginService->findBoundUser($provider->code, $provider->code, $profile['uid']);
+
+        if (! $boundUser instanceof User) {
+            // 没绑过：查本地是否有同邮箱账号
+            $existingByEmail = $profile['email'] !== ''
+                ? User::query()->where('email', $profile['email'])->first()
+                : null;
+
+            if ($existingByEmail instanceof User) {
+                // 仅当上游明确验证该邮箱（email_verified === true）时才允许自动关联本地账号，阻断 Pre-Account Takeover
+                if (! $emailVerified) {
+                    throw new BusinessException(
+                        '该第三方账号邮箱尚未验证，无法自动关联已有本地账号，请先本地登录后前往个人中心绑定',
+                        42200,
+                        422
+                    );
+                }
+
+                $boundUser = $existingByEmail;
+
+                if ((int) $boundUser->status !== 1 || $boundUser->trashed()) {
+                    throw new BusinessException('账号已被禁用', 40300, 403);
+                }
+
+                if (trim((string) ($boundUser->email ?? '')) !== '') {
+                    $this->emailPolicy()->assertNotBanned((string) $boundUser->email, $ip);
+                }
+
+                $this->socialLoginService->bind($boundUser, $provider->code, $provider->code, [
+                    'social_uid' => $profile['uid'],
+                    'nickname' => $profile['nickname'],
+                    'email' => $profile['email'],
+                    'avatar' => $profile['avatar'],
+                ]);
+            } elseif (! $provider->auto_register) {
+                // 不允许自动注册：复用 SocialLoginService 的一次性 register_intent 令牌，
+                // 不把第三方 PII 放进 URL query，前端通过 savePendingSocialRegister(payload.register_intent) 衔接注册页
+                $registerIntent = $this->socialLoginService->issueRegisterIntent(
+                    $provider->code,
+                    $provider->code,
+                    [
+                        'social_uid' => $profile['uid'],
+                        'nickname' => $profile['nickname'],
+                        'email' => $profile['email'],
+                        'avatar' => $profile['avatar'],
+                    ]
+                );
+
+                return [
+                    'action' => 'register',
+                    'code' => $this->issueExchangeCode([
+                        'action' => 'register',
+                        'provider' => $provider->code,
+                        'register_intent' => $registerIntent,
+                    ]),
+                    'register_intent' => $registerIntent,
+                ];
+            } else {
+                if (! $emailVerified) {
+                    throw new BusinessException('第三方账号邮箱尚未验证，无法自动注册，请改用邮箱注册后绑定', 42200, 422);
+                }
+
+                $boundUser = $this->registerFromProfile($provider, $profile, $ip);
+            }
+        }
+
+        // 统一走既有会话签发：禁用拦截、邮箱黑名单与两步验证都在这里强制收口
+        $session = $this->authService->issueClientSession($boundUser, $ip, $userAgent);
+        $requiresTwoFactor = ! empty($session['requires_2fa']);
+        $action = $requiresTwoFactor ? 'requires_2fa' : 'login';
+
+        $this->operationLogs()->write(
+            userId: (int) $boundUser->id,
+            userType: 'client',
+            action: 'client.oauth.login',
+            module: 'auth',
+            targetId: (int) $boundUser->id,
+            detail: [
+                'provider' => $provider->code,
+                'driver' => $provider->driver,
+                'requires_2fa' => $requiresTwoFactor,
+            ],
+            ipAddress: $ip !== '' ? $ip : null,
+        );
+
+        $exchangePayload = [
+            'action' => $action,
+            'user_id' => (int) $boundUser->id,
+            'token' => (string) ($session['token'] ?? ''),
+            // 与密码登录同构的会话载荷：前端 applySessionPayload 直接消费，
+            // 不需要为了拿用户资料再多打一次 /auth/info
+            'user' => $session['user'] ?? null,
+            'requires_2fa' => $requiresTwoFactor,
+            'challenge_token' => (string) ($session['challenge_token'] ?? ''),
+        ];
+
+        if ($requiresTwoFactor) {
+            $exchangePayload['methods'] = (array) ($session['methods'] ?? []);
+            $exchangePayload['expires_at'] = (string) ($session['expires_at'] ?? '');
+            $exchangePayload['expires_in'] = (int) ($session['expires_in'] ?? 0);
+        }
+
+        return [
+            'action' => $action,
+            'code' => $this->issueExchangeCode($exchangePayload),
+            'requires_2fa' => $requiresTwoFactor,
+            'challenge_token' => (string) ($session['challenge_token'] ?? ''),
+        ];
+    }
+
+    /**
+     * 用一次性 exchange code 换正式结果（前端 XHR 调用，避免 token 出现在 URL）。
+     *
+     * @return array<string, mixed>
+     */
+    public function exchange(string $code, string $ip = ''): array
+    {
+        $key = self::EXCHANGE_CACHE_PREFIX.sha1(trim($code));
+        $payload = Cache::lock($key.':consume', 10)->get(static fn () => Cache::pull($key));
+
+        if (! is_array($payload)) {
+            throw new BusinessException('登录凭据已失效，请重新发起第三方登录', 42200, 422);
+        }
+
+        // 防窗口期绕过：callback 到 exchange 的 30 秒内若账号被禁用或邮箱被拉黑，立即拒绝并吊销新签 token
+        if (in_array((string) ($payload['action'] ?? ''), ['login', 'requires_2fa'], true)) {
+            $userId = (int) ($payload['user_id'] ?? 0);
+            $user = $userId > 0 ? User::query()->find($userId) : null;
+            $issuedToken = (string) ($payload['token'] ?? '');
+
+            if (! $user instanceof User || (int) $user->status !== 1 || $user->trashed()) {
+                $this->revokeIssuedToken($issuedToken);
+
+                throw new BusinessException('账号已被禁用', 40300, 403);
+            }
+
+            if (trim((string) ($user->email ?? '')) !== '') {
+                try {
+                    $this->emailPolicy()->assertNotBanned((string) $user->email, $ip !== '' ? $ip : null);
+                } catch (BusinessException $exception) {
+                    $this->revokeIssuedToken($issuedToken);
+
+                    throw $exception;
+                }
+            }
+        }
+
+        return $payload;
+    }
+
+    /**
+     * 回调地址固定由后端生成：redirect_uri 必须在服务商后台登记过，
+     * 拼错一个斜杠就会 invalid_request，所以只允许一个来源。
+     */
+    public function callbackUrl(): string
+    {
+        return rtrim((string) config('idc.public_api_url', config('app.url')), '/')
+            .'/api/v2/client/auth/social/oauth/callback';
+    }
+
+    /**
+     * @param  array{uid: string, nickname: string, email: string, avatar: string}  $profile
+     */
+    private function registerFromProfile(OAuthProvider $provider, array $profile, string $ip): User
+    {
+        if ($profile['email'] === '') {
+            throw new BusinessException('第三方账号未提供邮箱，无法自动注册，请改用邮箱注册后绑定', 42200, 422);
+        }
+
+        $gmailLock = $this->emailPolicy()->assertNewEmailAllowed($profile['email'], $ip, null, acquireLock: true);
+
+        try {
+            $this->authService->ensureUniqueClientEmail($profile['email']);
+
+            return DB::transaction(function () use ($provider, $profile, $ip): User {
+                $user = User::query()->create([
+                    'email' => $profile['email'],
+                    // 第三方登录不设可用密码：随机 32 字节，等价于「只能用第三方登录」
+                    'password' => Str::random(32),
+                    'nickname' => $profile['nickname'] !== '' ? $profile['nickname'] : $profile['email'],
+                    'status' => 1,
+                    'last_login_at' => now(),
+                    'last_login_ip' => $ip,
+                ]);
+
+                $this->socialLoginService->bind($user, $provider->code, $provider->code, [
+                    'social_uid' => $profile['uid'],
+                    'nickname' => $profile['nickname'],
+                    'email' => $profile['email'],
+                    'avatar' => $profile['avatar'],
+                ]);
+
+                return $user;
+            });
+        } finally {
+            $gmailLock?->release();
+        }
+    }
+
+    private function resolveEnabledProvider(string $code): OAuthProvider
+    {
+        $code = trim($code);
+
+        $provider = $code !== ''
+            ? OAuthProvider::query()->enabled()->where('code', $code)->first()
+            : null;
+
+        // 未启用或没配齐凭据都不该被用户端触发：给同一条提示，不泄漏配置细节
+        if (! $provider instanceof OAuthProvider || ! $provider->isConfigured()) {
+            throw new BusinessException('该第三方登录方式暂不可用', 42200, 422);
+        }
+
+        return $provider;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function issueExchangeCode(array $payload): string
+    {
+        $code = Str::random(48);
+
+        Cache::put(self::EXCHANGE_CACHE_PREFIX.sha1($code), $payload, self::EXCHANGE_TTL_SECONDS);
+
+        return $code;
+    }
+
+    private function revokeIssuedToken(string $plainTextToken): void
+    {
+        if ($plainTextToken === '') {
+            return;
+        }
+
+        try {
+            PersonalAccessToken::findToken($plainTextToken)?->delete();
+        } catch (\Throwable) {
+            // 忽略清理异常
+        }
+    }
+
+    private function emailPolicy(): EmailPolicyService
+    {
+        return $this->emailPolicyService ?? app(EmailPolicyService::class);
+    }
+
+    private function operationLogs(): OperationLogService
+    {
+        return $this->operationLogService ?? app(OperationLogService::class);
+    }
+}

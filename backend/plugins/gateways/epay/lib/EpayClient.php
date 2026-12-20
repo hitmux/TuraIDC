@@ -151,6 +151,12 @@ class EpayClient
     }
 
     /**
+     * 只报告「本渠道支持哪些上游支付类型」，不拼渠道名。
+     *
+     * 用户端展示名与图标由支付方式展示目录（`payment_methods`）决定，
+     * 这里拼「易支付 - 微信」会直接把服务商名字泄漏给用户。
+     * `upstream_label` 保留给管理端与日志，用户端不渲染。
+     *
      * @return array<int, array<string, string>>
      */
     public function paymentOptions(): array
@@ -158,10 +164,11 @@ class EpayClient
         return collect($this->paymentTypes)
             ->map(fn (string $paymentType): array => [
                 'key' => PaymentGatewayCode::EPAY,
-                'name' => '易支付 - '.self::PAYMENT_TYPE_LABELS[$paymentType],
+                'name' => '',
                 'label' => self::PAYMENT_TYPE_LABELS[$paymentType],
                 'option_key' => PaymentGatewayCode::EPAY.':'.$paymentType,
                 'payment_type' => $paymentType,
+                'upstream_label' => self::PAYMENT_TYPE_LABELS[$paymentType],
             ])
             ->values()
             ->all();
@@ -347,19 +354,37 @@ class EpayClient
 
         $result = $this->request($this->endpoint('api/pay/refund'), $payload);
 
+        // 对齐 GorixPayClient::refundV2：响应验签失败或核心单号不匹配时立即中断，
+        // 交由 PaymentService::submitOriginalRefund 置为 unknown 等待人工核对，严禁未验签载荷进入 completeOriginalRefund。
+        if (! $this->verifyV2Response($result)) {
+            $this->recordFailure('refund', 'V2 退款响应验签失败，退款结果待对账', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('易支付退款响应验签失败，请核对退款结果');
+        }
+
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
             $errorMsg = SecretLogData::text(trim((string) ($result['msg'] ?? '')));
             $this->recordFailure('refund', $errorMsg !== '' ? $errorMsg : '退款失败', $request->outTradeNo, $payload, $result);
             throw new BusinessException('易支付退款失败：'.($errorMsg !== '' ? $errorMsg : '请稍后重试'));
         }
 
-        $verified = $this->verifyV2Response($result);
-        if (! $verified) {
-            Log::warning('[易支付] V2 退款响应验签失败，退款结果待对账', SecretLogData::sanitize([
-                'out_trade_no' => $request->outTradeNo,
-                'out_refund_no' => $outRefundNo,
-                'response' => $result,
-            ]));
+        if (isset($result['pid']) && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
+            $this->recordFailure('refund', 'V2 退款响应商户号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('易支付退款响应商户号不匹配，请核对退款结果');
+        }
+
+        if (isset($result['out_trade_no'])
+            && trim((string) $result['out_trade_no']) !== ''
+            && trim((string) $result['out_trade_no']) !== $request->outTradeNo) {
+            $this->recordFailure('refund', 'V2 退款响应订单号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('易支付退款响应订单号不匹配，请核对退款结果');
+        }
+
+        if ($outRefundNo !== ''
+            && isset($result['out_refund_no'])
+            && trim((string) $result['out_refund_no']) !== ''
+            && trim((string) $result['out_refund_no']) !== $outRefundNo) {
+            $this->recordFailure('refund', 'V2 退款响应退款单号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('易支付退款响应退款单号不匹配，请核对退款结果');
         }
 
         $this->recordSuccess('refund', $request->outTradeNo, $payload, $result);
@@ -368,7 +393,7 @@ class EpayClient
 
         return [
             // V2 的 status 语义由平台定义：成功受理即认为已发起，钱到账与否交给 refundquery。
-            'confirmed' => $verified && in_array($status, ['1', '2', 'success', 'SUCCESS'], true),
+            'confirmed' => in_array($status, ['1', '2', 'success', 'SUCCESS'], true),
             'payload' => [
                 'trade_no' => (string) ($result['trade_no'] ?? $request->tradeNo ?? ''),
                 'out_trade_no' => $request->outTradeNo,
@@ -377,7 +402,7 @@ class EpayClient
                 'out_request_no' => $outRefundNo,
                 'fund_change' => '',
                 'gmt_refund_pay' => '',
-                'verified' => $verified,
+                'verified' => true,
                 'raw' => $result,
             ],
         ];
@@ -406,9 +431,27 @@ class EpayClient
 
         $result = $this->request($this->endpoint('api/pay/refundquery'), $payload);
 
+        if (! $this->verifyV2Response($result)) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应验签失败', $outRefundNo, $payload, $result);
+            throw new BusinessException('易支付退款查询响应验签失败，请核对退款结果');
+        }
+
         if (! $this->isRefundSuccessCode($result['code'] ?? null)) {
             $this->recordFailure('refund_query', (string) ($result['msg'] ?? '退款查询失败'), $outRefundNo, $payload, $result);
             throw new BusinessException('易支付退款查询失败，请稍后重试');
+        }
+
+        if (isset($result['pid']) && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应商户号不匹配', $outRefundNo, $payload, $result);
+            throw new BusinessException('易支付退款查询响应商户号不匹配，请核对退款结果');
+        }
+
+        if ($outRefundNo !== ''
+            && isset($result['out_refund_no'])
+            && trim((string) $result['out_refund_no']) !== ''
+            && trim((string) $result['out_refund_no']) !== $outRefundNo) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应退款单号不匹配', $outRefundNo, $payload, $result);
+            throw new BusinessException('易支付退款查询响应退款单号不匹配，请核对退款结果');
         }
 
         return [
@@ -418,7 +461,7 @@ class EpayClient
             'out_trade_no' => (string) ($result['out_trade_no'] ?? ''),
             'money' => number_format((float) ($result['money'] ?? 0), 2, '.', ''),
             'status' => (string) ($result['status'] ?? ''),
-            'verified' => $this->verifyV2Response($result),
+            'verified' => true,
             'raw' => $result,
         ];
     }
@@ -497,7 +540,20 @@ class EpayClient
             return $this->merchantKey !== '' && hash_equals(strtolower($sign), $this->sign($payload, self::SIGN_TYPE_MD5));
         }
 
+        // V2 RSA 回调若携带 timestamp 则强校验新鲜度（±300s），防重放；未携带时兼容历史易支付兼容端
+        if (array_key_exists('timestamp', $payload)
+            && trim((string) $payload['timestamp']) !== ''
+            && ! $this->isFreshTimestamp($payload['timestamp'])) {
+            return false;
+        }
+
         return $this->platformPublicKey !== '' && $this->verifyRsaSignature($payload, $sign);
+    }
+
+    private function isFreshTimestamp(mixed $timestamp): bool
+    {
+        return (is_int($timestamp) || (is_string($timestamp) && ctype_digit($timestamp)))
+            && abs(time() - (int) $timestamp) <= 300;
     }
 
     private function configString(string $key, string $default = ''): string
