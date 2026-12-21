@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: fbc69e2e3799d99ba5cdf1ac60969f356be93acd7d58ff297a7d9ed5ab56a56d
+sourceHash: 5f04ff452ac264b9732b5dbc82dc36097ae55df646bb87d4f85a1b7fee13c24f
 translatedAt: 2026-12-20
 ---
 

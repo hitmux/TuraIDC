@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: fbc69e2e3799d99ba5cdf1ac60969f356be93acd7d58ff297a7d9ed5ab56a56d
+sourceHash: 5f04ff452ac264b9732b5dbc82dc36097ae55df646bb87d4f85a1b7fee13c24f
 generated: zh-hk
 ---
 
@@ -577,6 +577,7 @@ firewall-cmd --reload
 ```
 
 > [!WARNING] SafeLine 管理端口與 Docker 繞過 `firewalld` 風險
+>
 > - SafeLine 管理控制台端口 `9443` **嚴禁對公網放行**，請僅監聽本機迴環或限制在內網管理網段並通過 SSH 隧道訪問。
 > - Docker 默認的 `-p host:container` 端口映射會直接寫入 `iptables`/`nftables` PREROUTING 規則並繞過 `firewalld`；因此務必讓 SafeLine `safeline-tengine` 使用 `network_mode: host` 且僅監聽 `127.0.0.1:10080~10083`。
 
