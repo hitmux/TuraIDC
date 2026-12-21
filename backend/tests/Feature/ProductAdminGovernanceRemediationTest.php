@@ -238,16 +238,18 @@ class ProductAdminGovernanceRemediationTest extends TestCase
     private function createProductGroupHierarchy(): ThirdProductGroup
     {
         $suffix = bin2hex(random_bytes(4));
-        $firstGroup = FirstProductGroup::query()->create([
-            'code' => 'vps',
-            'name' => 'VPS Gov '.$suffix,
-            'slug' => 'vps-gov-'.$suffix,
-            'description' => 'VPS Gov',
-            'sort_order' => 1,
-            'is_visible' => 1,
-            'is_system' => 0,
-            'product_type' => 'vps',
-        ]);
+        $firstGroup = FirstProductGroup::query()->firstOrCreate(
+            ['code' => 'vps'],
+            [
+                'name' => 'VPS Gov '.$suffix,
+                'slug' => 'vps-gov-'.$suffix,
+                'description' => 'VPS Gov',
+                'sort_order' => 1,
+                'is_visible' => 1,
+                'is_system' => 0,
+                'product_type' => 'vps',
+            ],
+        );
         $secondGroup = SecondProductGroup::query()->create([
             'first_product_group_id' => (int) $firstGroup->id,
             'name' => 'Gov Second '.$suffix,

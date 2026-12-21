@@ -554,7 +554,7 @@ class SiteProductReadServiceTest extends TestCase
                     'product' => 501,
                     'billing_cycle' => 'monthly',
                     'config' => ['region' => 'cn-hk'],
-                    'quantity' => 2,
+                    'quantity' => 1,
                     'user_coupon_id' => 9,
                 ],
                 $this->callback(fn (array $context) => (int) ($context['user_id'] ?? 0) === 0)
@@ -579,7 +579,7 @@ class SiteProductReadServiceTest extends TestCase
         $this->postJson('/api/v2/site/products/501/quote', [
             'billing_cycle' => 'monthly',
             'config' => ['region' => 'cn-hk'],
-            'quantity' => 2,
+            'quantity' => 1,
             'user_coupon_id' => 9,
         ])
             ->assertOk()
@@ -616,7 +616,7 @@ class SiteProductReadServiceTest extends TestCase
                     'product' => 501,
                     'billing_cycle' => 'monthly',
                     'config' => ['region' => 'cn-hk'],
-                    'quantity' => 2,
+                    'quantity' => 1,
                     'user_coupon_id' => 9,
                 ],
                 $this->callback(fn (array $context) => (int) ($context['user_id'] ?? 0) === (int) $user->id)
@@ -633,7 +633,7 @@ class SiteProductReadServiceTest extends TestCase
         ])->postJson('/api/v2/site/products/501/quote', [
             'billing_cycle' => 'monthly',
             'config' => ['region' => 'cn-hk'],
-            'quantity' => 2,
+            'quantity' => 1,
             'user_coupon_id' => 9,
         ])
             ->assertOk()

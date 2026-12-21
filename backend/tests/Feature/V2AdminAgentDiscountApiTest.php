@@ -32,6 +32,11 @@ class V2AdminAgentDiscountApiTest extends TestCase
 
     public function test_agent_discount_lists_return_groups_and_matrix_with_list_permission(): void
     {
+        // 在事务内清理同库其他无事务测试可能遗留的折扣组数据，确保列表首项断言隔离
+        AgentGroupDiscount::query()->delete();
+        ProductDiscountGroup::query()->delete();
+        AgentGroup::query()->delete();
+
         $agentGroup = AgentGroup::query()->create([
             'name' => '代理组 A', 'code' => 'agent_a', 'status' => 1, 'sort_order' => 1,
         ]);

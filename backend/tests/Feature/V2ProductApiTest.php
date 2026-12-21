@@ -525,7 +525,7 @@ class V2ProductApiTest extends TestCase
             ->with(
                 501,
                 $this->callback(fn (array $payload): bool => ($payload['billing_cycle'] ?? null) === 'monthly'
-                    && (int) ($payload['quantity'] ?? 0) === 2),
+                    && (int) ($payload['quantity'] ?? 0) === 1),
                 $this->callback(fn (array $context): bool => (int) ($context['user_id'] ?? -1) === 0)
             )
             ->willReturn([
@@ -537,7 +537,7 @@ class V2ProductApiTest extends TestCase
                 'subtotal_amount' => '216.00',
                 'discount_amount' => '16.00',
                 'total_amount' => '200.00',
-                'quantity' => 2,
+                'quantity' => 1,
                 'coupon' => [
                     'user_coupon_id' => 9,
                     'coupon_id' => 3,
@@ -616,7 +616,7 @@ class V2ProductApiTest extends TestCase
 
         $this->postJson('/api/v2/site/products/501/quote', [
             'billing_cycle' => 'monthly',
-            'quantity' => 2,
+            'quantity' => 1,
             'per_page' => 20,
         ])
             ->assertUnprocessable()
@@ -625,7 +625,7 @@ class V2ProductApiTest extends TestCase
 
         $this->postJson('/api/v2/site/products/501/quote', [
             'billing_cycle' => 'monthly',
-            'quantity' => 2,
+            'quantity' => 1,
             'page_size' => 20,
         ])
             ->assertUnprocessable()
@@ -634,7 +634,7 @@ class V2ProductApiTest extends TestCase
 
         $this->postJson('/api/v2/site/products/501/quote', [
             'billing_cycle' => 'monthly',
-            'quantity' => 2,
+            'quantity' => 1,
             'pageSize' => 20,
         ])
             ->assertUnprocessable()
@@ -644,7 +644,7 @@ class V2ProductApiTest extends TestCase
         $quoteResponse = $this->postJson('/api/v2/site/products/501/quote', [
             'billing_cycle' => 'monthly',
             'config' => [],
-            'quantity' => 2,
+            'quantity' => 1,
             'user_coupon_id' => 9,
         ])
             ->assertOk()

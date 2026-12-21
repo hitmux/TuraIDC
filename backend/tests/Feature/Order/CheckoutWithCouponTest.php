@@ -19,11 +19,14 @@ use App\Services\Finance\AgentDiscountService;
 use App\Services\Finance\CheckoutService;
 use App\Services\Finance\CouponService;
 use App\Services\Site\SiteProductQuoteService;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 class CheckoutWithCouponTest extends TestCase
 {
+    use DatabaseTransactions;
+
     public function test_quote_and_checkout_enforce_cost_after_the_coupon_and_preserve_coupon_and_stock(): void
     {
         $suffix = bin2hex(random_bytes(5));
