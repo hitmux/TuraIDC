@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 13a651e9f4a856ba8a7fbbec544f40fbbcdacfb3166d0413d54398afc5002570
+sourceHash: fbc69e2e3799d99ba5cdf1ac60969f356be93acd7d58ff297a7d9ed5ab56a56d
 translatedAt: 2026-12-20
 ---
 
@@ -159,7 +159,21 @@ GRANT ALL PRIVILEGES ON turaidc.* TO 'turaidc'@'127.0.0.1';
 FLUSH PRIVILEGES;
 ```
 
-### 4.2 Configure .env
+### 4.2 Configure Valkey Password and .env
+
+Before putting `REDIS_PASSWORD` into `.env`, configure local Valkey (or Redis on Debian) to bind loopback only and enforce a strong password; otherwise connections fail with `ERR AUTH called without any password configured`:
+
+```bash
+# CentOS Stream 10: /etc/valkey/valkey.conf (Debian 13: /etc/redis/redis.conf)
+# Bind loopback only and set a strong password (replace <your-valkey-strong-password>):
+grep -qE '^bind ' /etc/valkey/valkey.conf \
+  && sed -i 's/^bind .*/bind 127.0.0.1 -::1/' /etc/valkey/valkey.conf \
+  || echo 'bind 127.0.0.1 -::1' >> /etc/valkey/valkey.conf
+grep -qE '^requirepass ' /etc/valkey/valkey.conf \
+  && sed -i 's/^requirepass .*/requirepass <your-valkey-strong-password>/' /etc/valkey/valkey.conf \
+  || echo 'requirepass <your-valkey-strong-password>' >> /etc/valkey/valkey.conf
+systemctl restart valkey
+```
 
 **Rename** `backend/.env.example` to `.env`, then edit its contents:
 ::: code-group
@@ -282,9 +296,21 @@ Internal sites listen on loopback `127.0.0.1:8080~8083` behind `edge Nginx + Cor
 ::: code-group
 
 ```nginx [Internal API site]
+# The maps below belong in the global http {} block: declare them once across all site configs.
+# For the complete production template, use deploy/nginx/backend-api.conf.example.
+map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_backend_api_fallback_xfo {
+    default $upstream_http_x_frame_options;
+    "|" "SAMEORIGIN";
+}
+
 map $http_x_forwarded_proto $turaidc_forwarded_proto {
     default $http_x_forwarded_proto;
     "" $scheme;
+}
+
+map $turaidc_forwarded_proto $turaidc_fastcgi_https {
+    default "";
+    https "on";
 }
 
 server {
@@ -298,6 +324,8 @@ server {
     set_real_ip_from 127.0.0.1;
     real_ip_header X-Real-IP;
     real_ip_recursive off;
+
+    add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;
 
     # VNC WebSocket is forwarded only by the API site to the internal Relay
     location ^~ /ws/vnc {
@@ -314,6 +342,25 @@ server {
         proxy_pass http://127.0.0.1:8100;
     }
 
+    # Static media and uploads: block dotfiles and script execution, sandbox against same-origin HTML/SVG XSS
+    location ^~ /media/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        try_files $uri =404;
+    }
+
+    location ^~ /uploads/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        try_files $uri =404;
+    }
+
     location / {
         try_files $uri $uri/ /index.php?$query_string;
     }
@@ -322,8 +369,17 @@ server {
         fastcgi_pass unix:/run/php-fpm/www.sock;
         fastcgi_split_path_info ^(.+\.php)(/.*)$;
         include fastcgi_params;
+        # After realip runs, $remote_addr holds the client IP and $realip_remote_addr is the loopback proxy (127.0.0.1).
+        # Override these params so Laravel TRUSTED_PROXIES=127.0.0.1,::1 and $request->isSecure() work correctly.
+        fastcgi_param REMOTE_ADDR $realip_remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $turaidc_forwarded_proto;
+        fastcgi_param HTTP_X_FORWARDED_PORT 443;
+        fastcgi_param HTTPS $turaidc_fastcgi_https if_not_empty;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         fastcgi_param HTTP_PROXY "";
+        # Hide PHP's X-Frame-Options so the server-level map emits it exactly once
+        fastcgi_hide_header X-Frame-Options;
     }
 
     location ~ /\.(?!well-known) {
@@ -466,12 +522,12 @@ restorecon -Rv /opt/turaidc
 
 ### 7.2 Register Port Labels (`http_port_t`)
 
-Register internal Nginx ports (`8080` if needed, `8081`, `8082`, `8083`), VNC Relay (`8100`), and local SafeLine loopback ports (`10080~10083`) as `http_port_t`:
+Register internal Nginx ports (`8080`, `8081`, `8082`, `8083`), VNC Relay (`8100`), and local SafeLine loopback ports (`10080~10083`) as `http_port_t`. On CentOS Stream 10, port `8080` defaults to `http_cache_port_t`, so try `-m` (modify) before `-a` (add):
 
 ```bash
-for port in 8081 8082 8083 8100 10080 10081 10082 10083; do
-  semanage port -a -t http_port_t -p tcp "$port" 2>/dev/null || \
-    semanage port -m -t http_port_t -p tcp "$port"
+for port in 8080 8081 8082 8083 8100 10080 10081 10082 10083; do
+  semanage port -m -t http_port_t -p tcp "$port" 2>/dev/null || \
+    semanage port -a -t http_port_t -p tcp "$port"
 done
 semanage port -l | grep http_port_t
 ```
@@ -495,14 +551,19 @@ curl -fsSL https://www.cloudflare.com/ips-v6 -o "$CF_V6_FILE"
 firewall-cmd --permanent --new-ipset=cloudflare_v4 --type=hash:net --option=family=inet 2>/dev/null || true
 firewall-cmd --permanent --new-ipset=cloudflare_v6 --type=hash:net --option=family=inet6 2>/dev/null || true
 
-# Use || [ -n "$cidr" ] so the last CIDR line is never dropped if no trailing newline is present
+# Use || [ -n "$cidr" ] so the last CIDR line is never dropped if no trailing newline is present;
+# use if/fi so blank lines never abort scripts running under set -e.
 while IFS= read -r cidr || [ -n "$cidr" ]; do
   cidr="${cidr%$'\r'}"
-  [ -n "$cidr" ] && firewall-cmd --permanent --ipset=cloudflare_v4 --add-entry="$cidr"
+  if [ -n "$cidr" ]; then
+    firewall-cmd --permanent --ipset=cloudflare_v4 --add-entry="$cidr"
+  fi
 done < "$CF_V4_FILE"
 while IFS= read -r cidr || [ -n "$cidr" ]; do
   cidr="${cidr%$'\r'}"
-  [ -n "$cidr" ] && firewall-cmd --permanent --ipset=cloudflare_v6 --add-entry="$cidr"
+  if [ -n "$cidr" ]; then
+    firewall-cmd --permanent --ipset=cloudflare_v6 --add-entry="$cidr"
+  fi
 done < "$CF_V6_FILE"
 
 firewall-cmd --permanent --add-rich-rule='rule source ipset=cloudflare_v4 port port=443 protocol=tcp accept'
@@ -513,6 +574,11 @@ firewall-cmd --permanent --remove-service=http || true
 firewall-cmd --permanent --remove-service=https || true
 firewall-cmd --reload
 ```
+
+> [!WARNING] SafeLine Management Port and Docker `firewalld` Bypass
+>
+> - **Never expose SafeLine admin port `9443` publicly**; bind it to loopback or restrict it to a private LAN / SSH tunnel.
+> - Docker's default `-p host:container` publishing writes `iptables`/`nftables` PREROUTING rules that bypass `firewalld`. Always run `safeline-tengine` with `network_mode: host` bound strictly to `127.0.0.1:10080~10083`.
 
 ### 7.4 Troubleshooting AVC Denials
 
@@ -546,8 +612,14 @@ install -m 644 /opt/turaidc/deploy/systemd/turaidc-queue-worker@.service /etc/sy
 install -m 644 /opt/turaidc/deploy/logrotate/turaidc /etc/logrotate.d/turaidc
 
 systemctl daemon-reload
-systemctl enable --now turaidc-scheduler-liveness.timer turaidc-vnc-relay.service
+systemctl enable --now \
+  turaidc-scheduler-liveness.timer \
+  turaidc-vnc-relay.service \
+  turaidc-queue-worker@default.service
 systemctl status turaidc-scheduler-liveness.timer
+# Note: the %i instance name of turaidc-queue-worker@.service maps to Laravel `--queue=%i` (queue name, not worker count).
+# Additional queues in this repository include provision, automation, notification, coupon, and referral;
+# enable them as needed (for example: systemctl enable --now turaidc-queue-worker@provision.service).
 ```
 
 Alerting criteria:
@@ -558,7 +630,7 @@ Alerting criteria:
 
 ### 8.3 Resident VNC Relay
 
-See [Advanced Operations - systemd](generic-more.md#_2-systemd-常驻-裸机) (on CentOS Stream 10, replace `www-data` in the example with `nginx`).
+See [Advanced Operations - systemd](generic-more.md#_2-systemd-bare-metal) (on CentOS Stream 10, replace `www-data` in the example with `nginx`).
 
 ## 9. Deployment Verification
 

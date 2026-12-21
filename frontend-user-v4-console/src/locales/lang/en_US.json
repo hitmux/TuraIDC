@@ -1467,7 +1467,9 @@
       "startFailed": "Could not start third-party sign-in. Please try again later.",
       "callbackFailed": "Third-party sign-in failed. Please try again.",
       "notBound": "This third-party account is not linked to your site account yet. Please sign in with your password and link it in your profile.",
-      "bindSuccess": "Third-party account linked."
+      "bindSuccess": "Third-party account linked.",
+      "unbindSuccess": "Third-party account unlinked.",
+      "unbindFailed": "Failed to unlink account. Please try again."
     },
     "register": {
       "agreePrefix": "I have read and agree to the",
@@ -1507,7 +1509,10 @@
       "success": "Registration successful",
       "codeRequired": "Enter the verification code",
       "confirmPasswordRequired": "Enter the password again",
-      "failed": "Sign-up failed"
+      "failed": "Sign-up failed",
+      "socialSessionExpired": "Your third-party sign-in session expired. Please restart authorization to link it, or continue with standard sign-up.",
+      "socialBindingHint": "Your authorized third-party account will be linked automatically after sign-up.",
+      "cancelSocialBinding": "Switch to standard sign-up"
     },
     "forgotPassword": {
       "captchaRequired": "Please Complete the CAPTCHA First",

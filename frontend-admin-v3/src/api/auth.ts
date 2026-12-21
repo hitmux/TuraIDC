@@ -128,12 +128,12 @@ export interface AdminPasskeyCredential {
 export interface AdminPasskeyPublicKeyOptions {
   publicKey: Record<string, unknown>;
   challenge_token: string;
-  user_id?: number;
 }
 
 export const adminPasskeyApi = {
   list: () => request.get({ url: '/v2/admin/auth/passkey' }),
-  registerOptions: () => request.post({ url: '/v2/admin/auth/passkey/register/options' }),
+  registerOptions: (data: AdminTwoFactorStepUpPayload) =>
+    request.post({ url: '/v2/admin/auth/passkey/register/options', data }),
   register: (data: {
     challenge_token: string;
     client_data_json: string;
@@ -141,7 +141,8 @@ export const adminPasskeyApi = {
     label?: string;
     transports?: string[];
   }) => request.post({ url: '/v2/admin/auth/passkey/register', data }),
-  remove: (credentialId: number) => request.delete({ url: `/v2/admin/auth/passkey/${credentialId}` }),
+  remove: (credentialId: number, data: AdminTwoFactorStepUpPayload) =>
+    request.delete({ url: `/v2/admin/auth/passkey/${credentialId}`, data }),
   loginOptions: (username: string) =>
     request.post({
       url: '/v2/admin/auth/passkey/login/options',
@@ -150,7 +151,6 @@ export const adminPasskeyApi = {
     }),
   login: (data: {
     challenge_token: string;
-    user_id: number;
     credential_id: string;
     client_data_json: string;
     authenticator_data: string;

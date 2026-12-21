@@ -8,8 +8,11 @@ use App\Contracts\Integrations\Social\SocialLoginProvider;
 use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Models\UserSocialBinding;
+use App\Models\UserTwoFactor;
 use App\Services\Auth\SocialLoginPluginResolver;
 use App\Services\Auth\SocialLoginService;
+use App\Services\Auth\TwoFactor\TotpService;
+use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Auth\VerificationCodeService;
 use App\Services\Integrations\Plugins\PluginDomain;
 use App\Services\Integrations\Plugins\PluginFileLoader;
@@ -17,6 +20,7 @@ use App\Services\Integrations\Plugins\PluginScanner;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Laravel\Sanctum\Sanctum;
 use Mockery;
 use Tests\TestCase;
 
@@ -328,6 +332,55 @@ class SocialLoginTest extends TestCase
 
         // 同一站点可启用多个渠道，social 不应被当成「单启用域」。
         $this->assertFalse(PluginDomain::requiresSingleEnabledPlugin(PluginDomain::SOCIAL));
+    }
+
+    public function test_social_callback_two_factor_challenge_disables_self_recovery_and_unbind_accepts_explicit_provider(): void
+    {
+        $user = $this->createClientUser();
+        $service = app(SocialLoginService::class);
+        $socialUid = 'social-2fa-'.bin2hex(random_bytes(4));
+        $service->bind($user, self::PROVIDER, 'qq', ['social_uid' => $socialUid, 'nickname' => '社交用户']);
+
+        // 显式传 provider 解绑配置驱动 OAuth 绑定
+        $service->bind($user, 'github-custom', 'github-custom', ['social_uid' => 'gh-uid-1', 'nickname' => 'GH']);
+        Sanctum::actingAs($user);
+        $this->deleteJson('/api/v2/client/auth/social/github-custom/binding?provider=github-custom')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+        $this->assertNull($service->findBoundUser('github-custom', 'github-custom', 'gh-uid-1'));
+
+        if (Schema::hasTable('user_two_factors') && Schema::hasTable('user_two_factor_recovery_codes')) {
+            $twoFactor = app(TwoFactorService::class);
+            $totp = app(TotpService::class);
+            $setup = $twoFactor->setup(UserTwoFactor::TYPE_CLIENT, (int) $user->id, (string) $user->email, 'TuraIDC', '127.0.0.1');
+            $twoFactor->enable(
+                UserTwoFactor::TYPE_CLIENT,
+                (int) $user->id,
+                $setup['setup_token'],
+                $totp->codeForTimestamp($setup['secret'], time()),
+                '127.0.0.1',
+            );
+
+            $provider = Mockery::mock(SocialLoginProvider::class);
+            $provider->shouldReceive('isEnabled')->andReturn(true);
+            $provider->shouldReceive('autoRegisterEnabled')->andReturn(false);
+            $provider->shouldReceive('key')->andReturn(self::PROVIDER);
+            $provider->shouldReceive('fetchUser')->once()->with('qq', 'social-2fa-code')->andReturn([
+                'social_uid' => $socialUid,
+                'nickname' => '社交用户',
+                'avatar' => '',
+            ]);
+            $this->mock(SocialLoginPluginResolver::class)->shouldReceive('resolve')->andReturn($provider);
+
+            $this->postJson('/api/v2/client/auth/social/qq/callback', [
+                'code' => 'social-2fa-code',
+                'state' => $service->issueState(self::PROVIDER, 'qq', ['intent' => 'login']),
+            ])
+                ->assertOk()
+                ->assertJsonPath('data.requires_2fa', true)
+                ->assertJsonPath('data.login_method', 'social')
+                ->assertJsonPath('data.can_self_recover', false);
+        }
     }
 
     private function createClientUser(): User

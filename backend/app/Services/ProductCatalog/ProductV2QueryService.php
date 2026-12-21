@@ -198,6 +198,11 @@ class ProductV2QueryService
                 'trial_max_per_user',
                 'trial_num_rule',
                 'trial_conditions',
+                // 扩展销售与定价配置列：按周期初装费、多件开关、付款类型、商品级推介佣金率
+                'setup_fees',
+                'allow_qty',
+                'pay_type',
+                'referral_reward_rate',
             ]),
             'created_at',
             'updated_at',
@@ -233,6 +238,11 @@ class ProductV2QueryService
                 'trial_max_per_user',
                 'trial_num_rule',
                 'trial_conditions',
+                // 扩展销售与定价配置列：按周期初装费、多件开关、付款类型、商品级推介佣金率
+                'setup_fees',
+                'allow_qty',
+                'pay_type',
+                'referral_reward_rate',
             ]),
             'pricing',
             'setup_fee',

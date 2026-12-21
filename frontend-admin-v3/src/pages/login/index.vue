@@ -298,7 +298,6 @@ async function handlePasskeyLogin() {
     const options = (await adminPasskeyApi.loginOptions(username)) as {
       publicKey: Parameters<typeof prepareRequestOptions>[0];
       challenge_token: string;
-      user_id: number;
     };
     const assertion = (await navigator.credentials.get({
       publicKey: prepareRequestOptions(options.publicKey),
@@ -308,7 +307,6 @@ async function handlePasskeyLogin() {
     const response = assertion.response as AuthenticatorAssertionResponse;
     await userStore.loginWithPasskey({
       challenge_token: options.challenge_token,
-      user_id: options.user_id,
       credential_id: bufferToBase64Url(assertion.rawId),
       client_data_json: bufferToBase64Url(response.clientDataJSON),
       authenticator_data: bufferToBase64Url(response.authenticatorData),

@@ -8,6 +8,7 @@ import {
   normalizePublicOrigin,
   normalizePublicUrl,
   parseEnv,
+  parseHttpPortTOutput,
   validateCorsResponse,
   validateNginxPhpFpmSockets,
   validateProductionEnv,
@@ -343,13 +344,15 @@ test("validates SELinux readiness only when enforcing", () => {
     isEnforcing: () => true,
     readBoolean: () => true,
     readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    semanagePortOutput:
+      "http_port_t                    tcp      80, 81, 443, 8080-8083, 8100, 10080-10083\n",
     pathExists: () => true,
   });
   assert.equal(passResult.enforcing, true);
   assert.deepEqual(passResult.failures, []);
   assert.deepEqual(passResult.warnings, []);
 
-  // Enforcing 且布尔值关闭 + 目录上下文缺失
+  // Enforcing 且布尔值关闭 + 目录上下文缺失 + http_port_t 缺失端口
   const failResult = validateSelinuxReadiness("/opt/turaidc/backend", {
     isEnforcing: () => true,
     readBoolean: (name) => name === "httpd_can_network_connect",
@@ -357,32 +360,60 @@ test("validates SELinux readiness only when enforcing", () => {
       dir.endsWith("/storage")
         ? "system_u:object_r:httpd_sys_content_t:s0"
         : "system_u:object_r:httpd_sys_rw_content_t:s0",
+    semanagePortOutput:
+      "http_cache_port_t              tcp      8080, 8118\nhttp_port_t                    tcp      80, 443, 8081-8083, 8100, 10080-10081, 10083\n",
     pathExists: () => true,
   });
   assert.equal(failResult.enforcing, true);
-  assert.equal(failResult.failures.length, 2);
+  assert.equal(failResult.failures.length, 4);
   assert.equal(failResult.failures[0].check, "SELINUX_BOOL:httpd_can_network_connect_db");
   assert.match(failResult.failures[0].message, /setsebool -P httpd_can_network_connect_db 1/);
   assert.equal(failResult.failures[1].check, "SELINUX_CONTEXT:storage");
   assert.match(failResult.failures[1].message, /semanage fcontext/);
   assert.match(failResult.failures[1].message, /restorecon -Rv/);
+  assert.equal(failResult.failures[2].check, "SELINUX_PORT:8080");
+  assert.match(failResult.failures[2].message, /semanage port/);
+  assert.equal(failResult.failures[3].check, "SELINUX_PORT:10082");
+  assert.match(failResult.failures[3].message, /semanage port/);
+
+  // 注入 selinuxPorts 数组/集合并通过校验
+  const portsArrayResult = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    selinuxPorts: [8080, 8081, 8082, 8083, 8100, 10080, 10081, 10082, 10083],
+    pathExists: () => true,
+  });
+  assert.deepEqual(portsArrayResult.failures, []);
+  assert.deepEqual(portsArrayResult.warnings, []);
+
+  // parseHttpPortTOutput 支持单端口与区间解析且忽略其他类型
+  const parsedPorts = parseHttpPortTOutput(
+    "http_cache_port_t tcp 8080, 8118\nhttp_port_t tcp 80, 443, 8081-8083\n",
+  );
+  assert.equal(parsedPorts.has(8080), false);
+  assert.equal(parsedPorts.has(8081), true);
+  assert.equal(parsedPorts.has(8082), true);
+  assert.equal(parsedPorts.has(8083), true);
 
   // 命令缺失或无权读取时优雅降级为 warning，不崩溃
   const unavailableResult = validateSelinuxReadiness("/opt/turaidc/backend", {
     isEnforcing: () => true,
     readBoolean: () => null,
     readContext: () => null,
+    readHttpPorts: () => null,
     pathExists: () => true,
   });
   assert.equal(unavailableResult.enforcing, true);
   assert.deepEqual(unavailableResult.failures, []);
-  assert.equal(unavailableResult.warnings.length, 6);
+  assert.equal(unavailableResult.warnings.length, 7);
 
   // 可写目录缺失时输出 warning 而非静默跳过
   const missingDirResult = validateSelinuxReadiness("/opt/turaidc/backend", {
     isEnforcing: () => true,
     readBoolean: () => true,
     readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    selinuxPorts: [8080, 8081, 8082, 8083, 8100, 10080, 10081, 10082, 10083],
     pathExists: (dir) => !dir.endsWith("/public/uploads"),
   });
   assert.equal(missingDirResult.enforcing, true);
@@ -395,6 +426,7 @@ test("validates SELinux readiness only when enforcing", () => {
     isEnforcing: () => true,
     readBoolean: (name) => name === "httpd_can_network_connect",
     readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    selinuxPorts: [8080, 8081, 8082, 8083, 8100, 10080, 10081, 10082, 10083],
     pathExists: (dir) => !dir.endsWith("/public/media"),
   });
   assert.equal(mixedResult.enforcing, true);

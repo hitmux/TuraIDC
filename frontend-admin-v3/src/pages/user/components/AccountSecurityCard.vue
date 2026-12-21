@@ -25,7 +25,7 @@
           <div class="security-section__name">{{ $t('user.security.passkeyTitle') }}</div>
           <p class="security-section__desc">{{ $t('user.security.passkeyDesc') }}</p>
         </div>
-        <t-button theme="primary" :loading="registering" :disabled="!supported" @click="handleAddPasskey">
+        <t-button theme="primary" :loading="registering" :disabled="!supported" @click="openAddPasskeyDialog">
           {{ $t('user.security.addPasskey') }}
         </t-button>
       </div>
@@ -45,11 +45,15 @@
                 </template>
               </div>
             </div>
-            <t-popconfirm :content="$t('user.security.deleteConfirm')" @confirm="handleDeletePasskey(item)">
-              <t-button variant="text" theme="danger" size="small" :loading="deletingId === item.id">
-                {{ $t('user.security.delete') }}
-              </t-button>
-            </t-popconfirm>
+            <t-button
+              variant="text"
+              theme="danger"
+              size="small"
+              :loading="deletingId === item.id"
+              @click="openDeletePasskeyDialog(item)"
+            >
+              {{ $t('user.security.delete') }}
+            </t-button>
           </div>
         </div>
         <div v-else class="passkey-empty">{{ $t('user.security.passkeyEmpty') }}</div>
@@ -57,15 +61,45 @@
     </div>
 
     <two-factor-dialog v-model:visible="twoFactorVisible" @closed="loadTwoFactorStatus" />
+
+    <!-- Passkey 添加/删除二次验证弹窗：密码必填，已开 2FA 时同时校验验证码或恢复码 -->
+    <t-dialog
+      v-model:visible="stepUpVisible"
+      :header="stepUpAction === 'delete' ? $t('user.security.stepUpDeleteTitle') : $t('user.security.stepUpAddTitle')"
+      width="min(460px, calc(100vw - 2rem))"
+      :confirm-btn="{
+        content: $t('user.security.stepUpConfirm'),
+        theme: stepUpAction === 'delete' ? 'danger' : 'primary',
+        loading: stepUpSubmitting,
+      }"
+      :close-on-overlay-click="false"
+      @confirm="submitPasskeyStepUp"
+      @closed="resetStepUpDialog"
+    >
+      <p class="passkey-stepup-hint">
+        {{ stepUpAction === 'delete' ? $t('user.security.deleteConfirm') : $t('user.security.stepUpAddHint') }}
+      </p>
+      <step-up-fields v-if="twoFactorEnabled" v-model="passkeyStepUp" :show-toggle="true" />
+      <t-form-item v-else :label="t('twoFactor.passwordLabel')">
+        <t-input
+          v-model="passkeyStepUp.password"
+          type="password"
+          autocomplete="current-password"
+          :placeholder="t('twoFactor.passwordPlaceholder')"
+          @enter="submitPasskeyStepUp"
+        />
+      </t-form-item>
+    </t-dialog>
   </t-card>
 </template>
 <script setup lang="ts">
 import { MessagePlugin } from 'tdesign-vue-next';
 import { onMounted, ref } from 'vue';
 
-import type { AdminPasskeyCredential } from '@/api/auth';
+import type { AdminPasskeyCredential, AdminTwoFactorStepUpPayload, TwoFactorStepUpValue } from '@/api/auth';
 import { adminPasskeyApi, adminTwoFactorApi } from '@/api/auth';
 import TwoFactorDialog from '@/components/auth/TwoFactorDialog.vue';
+import StepUpFields from '@/components/auth/TwoFactorStepUpFields.vue';
 import { t } from '@/locales';
 import { errorMessage } from '@/utils/userMessage';
 import {
@@ -94,10 +128,86 @@ const deletingId = ref<number | null>(null);
 const supported = isWebAuthnSupported();
 const platformAvailable = ref(false);
 
+const stepUpVisible = ref(false);
+const stepUpAction = ref<'add' | 'delete'>('add');
+const stepUpSubmitting = ref(false);
+const pendingDeleteItem = ref<AdminPasskeyCredential | null>(null);
+const createEmptyStepUp = (): TwoFactorStepUpValue => ({
+  password: '',
+  code: '',
+  recoveryCode: '',
+  useRecoveryCode: false,
+});
+const passkeyStepUp = ref<TwoFactorStepUpValue>(createEmptyStepUp());
+
 function formatTime(value: string | null): string {
   if (!value) return '-';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function resetStepUpDialog() {
+  passkeyStepUp.value = createEmptyStepUp();
+  pendingDeleteItem.value = null;
+  stepUpSubmitting.value = false;
+}
+
+function openAddPasskeyDialog() {
+  if (!supported) return;
+  resetStepUpDialog();
+  stepUpAction.value = 'add';
+  stepUpVisible.value = true;
+}
+
+function openDeletePasskeyDialog(item: AdminPasskeyCredential) {
+  resetStepUpDialog();
+  stepUpAction.value = 'delete';
+  pendingDeleteItem.value = item;
+  stepUpVisible.value = true;
+}
+
+function buildStepUpPayload(): AdminTwoFactorStepUpPayload | null {
+  const password = passkeyStepUp.value.password.trim();
+  if (!password) {
+    MessagePlugin.warning(t('twoFactor.passwordRequired'));
+    return null;
+  }
+
+  if (!twoFactorEnabled.value) {
+    return { password };
+  }
+
+  if (passkeyStepUp.value.useRecoveryCode) {
+    const recoveryCode = passkeyStepUp.value.recoveryCode.trim();
+    if (!recoveryCode) {
+      MessagePlugin.warning(t('twoFactor.recoveryRequired'));
+      return null;
+    }
+    return { password, recovery_code: recoveryCode };
+  }
+
+  const code = passkeyStepUp.value.code.trim();
+  if (!/^\d{6}$/.test(code)) {
+    MessagePlugin.warning(t('twoFactor.codeRequired'));
+    return null;
+  }
+
+  return { password, code };
+}
+
+async function submitPasskeyStepUp() {
+  if (stepUpSubmitting.value) return;
+  const payload = buildStepUpPayload();
+  if (!payload) return;
+
+  if (stepUpAction.value === 'delete') {
+    const target = pendingDeleteItem.value;
+    if (!target) return;
+    await executeDeletePasskey(target, payload);
+    return;
+  }
+
+  await executeAddPasskey(payload);
 }
 
 async function loadTwoFactorStatus() {
@@ -124,12 +234,16 @@ async function loadPasskeys() {
   }
 }
 
-async function handleAddPasskey() {
+async function executeAddPasskey(stepUpPayload: AdminTwoFactorStepUpPayload) {
   if (!supported) return;
 
+  stepUpSubmitting.value = true;
   registering.value = true;
   try {
-    const options = (await adminPasskeyApi.registerOptions()) as RegisterOptionsResponse;
+    const options = (await adminPasskeyApi.registerOptions(stepUpPayload)) as RegisterOptionsResponse;
+    stepUpVisible.value = false;
+    resetStepUpDialog();
+
     const credential = (await navigator.credentials.create({
       publicKey: prepareCreationOptions(options.publicKey),
     })) as PublicKeyCredential | null;
@@ -154,19 +268,24 @@ async function handleAddPasskey() {
   } catch (error) {
     MessagePlugin.error(errorMessage(error, t('user.security.addFailed')));
   } finally {
+    stepUpSubmitting.value = false;
     registering.value = false;
   }
 }
 
-async function handleDeletePasskey(item: AdminPasskeyCredential) {
+async function executeDeletePasskey(item: AdminPasskeyCredential, stepUpPayload: AdminTwoFactorStepUpPayload) {
+  stepUpSubmitting.value = true;
   deletingId.value = item.id;
   try {
-    await adminPasskeyApi.remove(item.id);
+    await adminPasskeyApi.remove(item.id, stepUpPayload);
+    stepUpVisible.value = false;
+    resetStepUpDialog();
     MessagePlugin.success(t('user.security.deleteSuccess'));
     await loadPasskeys();
   } catch (error) {
     MessagePlugin.error(errorMessage(error, t('user.security.deleteFailed')));
   } finally {
+    stepUpSubmitting.value = false;
     deletingId.value = null;
   }
 }
@@ -181,9 +300,16 @@ onMounted(() => {
   }
 });
 </script>
-<style scoped lang="scss">
+<style scoped lang="less">
 .account-security-card {
   margin-top: 16px;
+}
+
+.passkey-stepup-hint {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--td-text-color-secondary);
 }
 
 .security-section__head {

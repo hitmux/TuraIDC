@@ -414,8 +414,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       mysql:
-        # 建议联网后通过 docker buildx imagetools inspect / skopeo 补全真实 @sha256 digest 钉死版本
-        image: mysql:5.7.44
+        image: mysql:5.7.44@sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb
         env:
           MYSQL_DATABASE: idc_test
           MYSQL_ROOT_PASSWORD: root
@@ -702,15 +701,15 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
           - label: CentOS Stream 10
-            image: quay.io/centos/centos:stream10
+            image: quay.io/centos/centos:stream10@sha256:cd6f26541b81c79888f35ef10f0df31add383717774d84f3b73cec3d742f1a01
           - label: Debian 13
-            image: debian:trixie
+            image: debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
     services:
       mysql:
         image: mysql:8.0@sha256:62fb722c78b24245ddff1796a0fcee4a49cc5b87e0aaaf20c92d1da9e0a2497b
@@ -726,7 +725,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Run ${{ matrix.label }} native deployment integration verification
-        # 注：离线环境未探测容器镜像 digest，上线 CI 前建议联网通过 skopeo/docker inspect 补充真实 @sha256 digest 钉死基础镜像
         env:
           MYSQL_NETWORK: ${{ job.services.mysql.network }}
           TARGET_IMAGE: ${{ matrix.image }}

@@ -422,27 +422,56 @@ const sendingCode = ref(false);
 const countdown = ref(0);
 let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
+interface TwoFactorChallengePayload {
+  requires_2fa?: boolean;
+  challenge_token?: string;
+  methods?: string[];
+  login_method?: 'password' | 'code' | 'social';
+  can_self_recover?: boolean;
+}
+
+function showUnhandledError(error: unknown, fallback: string) {
+  const runtimeError = asRuntimeLoginError(error);
+  if (!runtimeError.__handled) {
+    MessagePlugin.error(toUserMessage(runtimeError.message, fallback));
+  }
+}
+
 // --- 两步验证第二步 ---
 // challengeToken 只放内存：它是能直接换 token 的一次性凭证，落 localStorage 等于
 // 把「密码已通过」的状态泄露给任何同源脚本。
 const twoFactorChallenge = ref('');
 const twoFactorUseRecovery = ref(false);
 const twoFactorLoading = ref(false);
+const twoFactorCanSelfRecover = ref(false);
 const twoFactorForm = reactive({ code: '', recoveryCode: '' });
 
 // 后端 LoginChallengeService::METHODS 目前仅下发 ['totp', 'recovery']；
-// 若挑战响应显式包含 'phone' / 'email'，则严格按真实列表过滤恢复入口，避免硬编码假设已绑定手机。
+// 自助恢复仅在密码登录触发 2FA 时允许（can_self_recover === true），验证码/第三方登录一律隐藏。
+// 若挑战响应显式包含 'phone' / 'email'，则进一步按真实列表过滤恢复入口。
 const twoFactorMethods = ref<string[]>([]);
 const hasExplicitRecoveryMethods = computed(
   () => twoFactorMethods.value.includes('phone') || twoFactorMethods.value.includes('email'),
 );
-const canRecoverByPhone = computed(() => !hasExplicitRecoveryMethods.value || twoFactorMethods.value.includes('phone'));
-const canRecoverByEmail = computed(() => !hasExplicitRecoveryMethods.value || twoFactorMethods.value.includes('email'));
+const canRecoverByPhone = computed(
+  () =>
+    twoFactorCanSelfRecover.value && (!hasExplicitRecoveryMethods.value || twoFactorMethods.value.includes('phone')),
+);
+const canRecoverByEmail = computed(
+  () =>
+    twoFactorCanSelfRecover.value && (!hasExplicitRecoveryMethods.value || twoFactorMethods.value.includes('email')),
+);
 
 /** 密码 / 验证码 / 第三方登录拿到挑战后统一进入这一步 */
-function enterTwoFactorStep(challengeToken: string, methods?: string[]) {
+function enterTwoFactorStep(
+  challengeToken: string,
+  methods?: string[],
+  options?: { loginMethod?: string; canSelfRecover?: boolean },
+) {
   twoFactorChallenge.value = challengeToken;
   twoFactorMethods.value = Array.isArray(methods) ? methods.map((m) => String(m)) : [];
+  twoFactorCanSelfRecover.value =
+    options?.canSelfRecover === true || (options?.canSelfRecover === undefined && options?.loginMethod === 'password');
   twoFactorUseRecovery.value = false;
   twoFactorForm.code = '';
   twoFactorForm.recoveryCode = '';
@@ -452,6 +481,7 @@ function enterTwoFactorStep(challengeToken: string, methods?: string[]) {
 function backToLoginForm() {
   twoFactorChallenge.value = '';
   twoFactorMethods.value = [];
+  twoFactorCanSelfRecover.value = false;
   twoFactorUseRecovery.value = false;
   twoFactorForm.code = '';
   twoFactorForm.recoveryCode = '';
@@ -512,14 +542,20 @@ const recoveryForm = reactive({ account: '', code: '' });
 
 let recoveryTimer: ReturnType<typeof setInterval> | null = null;
 
+function clearRecoveryTimer() {
+  if (recoveryTimer) {
+    clearInterval(recoveryTimer);
+    recoveryTimer = null;
+  }
+}
+
 function startRecoveryCountdown() {
+  clearRecoveryTimer();
   recoveryCountdown.value = 60;
-  recoveryTimer && clearInterval(recoveryTimer);
   recoveryTimer = setInterval(() => {
     recoveryCountdown.value -= 1;
-    if (recoveryCountdown.value <= 0 && recoveryTimer) {
-      clearInterval(recoveryTimer);
-      recoveryTimer = null;
+    if (recoveryCountdown.value <= 0) {
+      clearRecoveryTimer();
     }
   }, 1000);
 }
@@ -531,6 +567,7 @@ function backToTwoFactorStep() {
 }
 
 async function sendRecoveryCode() {
+  if (!twoFactorCanSelfRecover.value) return;
   const account = recoveryForm.account.trim();
   if (!account) {
     MessagePlugin.warning(
@@ -549,13 +586,14 @@ async function sendRecoveryCode() {
     MessagePlugin.success(t('twoFactor.recoveryCodeSent'));
     startRecoveryCountdown();
   } catch (error: unknown) {
-    MessagePlugin.error(toUserMessage(error, t('twoFactor.recoverySendFailed')));
+    showUnhandledError(error, t('twoFactor.recoverySendFailed'));
   } finally {
     recoverySending.value = false;
   }
 }
 
 async function submitRecovery() {
+  if (!twoFactorCanSelfRecover.value) return;
   if (!recoveryForm.account.trim()) {
     MessagePlugin.warning(
       recoveryMode.value === 'phone' ? t('twoFactor.recoveryPhoneRequired') : t('twoFactor.recoveryEmailRequired'),
@@ -587,7 +625,7 @@ async function submitRecovery() {
     backToLoginForm();
     recoveryMode.value = '';
   } catch (error: unknown) {
-    MessagePlugin.error(toUserMessage(error, t('twoFactor.recoveryFailed')));
+    showUnhandledError(error, t('twoFactor.recoveryFailed'));
   } finally {
     recoverySubmitting.value = false;
   }
@@ -642,9 +680,12 @@ async function performLogin(captcha: unknown = null) {
     password: form.password,
     ...(captcha ? { captcha } : {}),
   });
-  const payload = response.data as { requires_2fa?: boolean; challenge_token?: string; methods?: string[] } | undefined;
+  const payload = response.data as TwoFactorChallengePayload | undefined;
   if (payload?.requires_2fa) {
-    enterTwoFactorStep(String(payload.challenge_token || ''), payload.methods);
+    enterTwoFactorStep(String(payload.challenge_token || ''), payload.methods, {
+      loginMethod: payload.login_method,
+      canSelfRecover: payload.can_self_recover,
+    });
     return true;
   }
 
@@ -830,11 +871,13 @@ async function runCodeLogin() {
       account: normalizeAccountValue(codeForm.account),
       code: codeForm.code,
     });
-    const payload = response.data as
-      { requires_2fa?: boolean; challenge_token?: string; methods?: string[] } | undefined;
+    const payload = response.data as TwoFactorChallengePayload | undefined;
     // 验证码登录同样要过第二因素：验证码只证明持有联系方式，不等于本人
     if (payload?.requires_2fa) {
-      enterTwoFactorStep(String(payload.challenge_token || ''), payload.methods);
+      enterTwoFactorStep(String(payload.challenge_token || ''), payload.methods, {
+        loginMethod: payload.login_method,
+        canSelfRecover: payload.can_self_recover,
+      });
       return;
     }
 
@@ -921,7 +964,7 @@ async function handleSocialLogin(item: SocialProvider) {
 
     window.location.href = safeUrl;
   } catch (error) {
-    MessagePlugin.error(toUserMessage(error, t('clientAuth.social.startFailed')));
+    showUnhandledError(error, t('clientAuth.social.startFailed'));
     socialLoadingChannel.value = '';
   }
 }
@@ -930,7 +973,7 @@ async function handleSocialLogin(item: SocialProvider) {
  * 发起配置驱动的第三方登录。
  *
  * 与插件式共用同一套按钮 UI，只是取跳转地址的接口不同；回调回来的
- * social_exchange 参数由 handleSocialExchange 消费。
+ * social_exchange 参数由 handleOAuthExchange 消费。
  */
 async function startOAuthLogin(provider: string) {
   socialLoadingChannel.value = `oauth:${provider}`;
@@ -947,7 +990,7 @@ async function startOAuthLogin(provider: string) {
 
     window.location.href = safeUrl;
   } catch (error) {
-    MessagePlugin.error(toUserMessage(error, t('clientAuth.social.startFailed')));
+    showUnhandledError(error, t('clientAuth.social.startFailed'));
     socialLoadingChannel.value = '';
   }
 }
@@ -967,7 +1010,10 @@ async function handleOAuthExchange(exchangeCode: string) {
     const payload = response.data;
 
     if (payload?.requires_2fa === true || payload?.action === 'requires_2fa') {
-      enterTwoFactorStep(String(payload.challenge_token || ''), payload.methods);
+      enterTwoFactorStep(String(payload.challenge_token || ''), payload.methods, {
+        loginMethod: payload.login_method,
+        canSelfRecover: payload.can_self_recover,
+      });
       return;
     }
 
@@ -979,7 +1025,7 @@ async function handleOAuthExchange(exchangeCode: string) {
     }
 
     if (payload?.action === 'register') {
-      // 将一次性注册意向暂存于 sessionStorage，不在 URL query 透传用户 PII
+      // 将一次性注册意向暂存于内存（socialRegisterSession），不在 URL query 透传用户 PII
       const registerIntent = typeof payload.register_intent === 'string' ? payload.register_intent : '';
       if (!registerIntent || !savePendingSocialRegister(registerIntent)) {
         MessagePlugin.error(t('clientAuth.social.callbackFailed'));
@@ -988,7 +1034,7 @@ async function handleOAuthExchange(exchangeCode: string) {
       navigated = true;
       await router.replace({
         path: '/client/register',
-        query: authEntryQuery(route.query),
+        query: { ...authEntryQuery(route.query), social: '1' },
       });
       return;
     }
@@ -1000,7 +1046,7 @@ async function handleOAuthExchange(exchangeCode: string) {
 
     MessagePlugin.warning(t('clientAuth.social.notBound'));
   } catch (error) {
-    MessagePlugin.error(toUserMessage(error, t('clientAuth.social.callbackFailed')));
+    showUnhandledError(error, t('clientAuth.social.callbackFailed'));
   } finally {
     socialLoadingChannel.value = '';
     // 一次性 code 消费即失效，仅在仍停留在登录页时清地址栏，避免与成功跳转产生导航竞争
@@ -1032,7 +1078,10 @@ async function handleSocialCallback(channel: string, code: string, state: string
     // 已启用两步验证：第三方身份已核对通过（bound=true），但尚未建立会话，
     // 必须留在本页完成第二因素；这一步不能当成「未绑定」处理。
     if (payload?.requires_2fa) {
-      enterTwoFactorStep(String(payload.challenge_token || ''), payload.methods);
+      enterTwoFactorStep(String(payload.challenge_token || ''), payload.methods, {
+        loginMethod: payload.login_method,
+        canSelfRecover: payload.can_self_recover,
+      });
       return;
     }
 
@@ -1043,7 +1092,7 @@ async function handleSocialCallback(channel: string, code: string, state: string
       return;
     }
 
-    // 将一次性注册意向暂存于 sessionStorage，授权凭据不进入注册流程。
+    // 将一次性注册意向暂存于内存（socialRegisterSession），授权凭据不进入注册流程。
     if (payload?.auto_register && payload.register_intent) {
       if (!savePendingSocialRegister(payload.register_intent)) {
         MessagePlugin.error(t('clientAuth.social.callbackFailed'));
@@ -1052,14 +1101,14 @@ async function handleSocialCallback(channel: string, code: string, state: string
       navigated = true;
       await router.replace({
         path: '/client/register',
-        query: authEntryQuery(route.query),
+        query: { ...authEntryQuery(route.query), social: '1' },
       });
       return;
     }
 
     MessagePlugin.warning(t('clientAuth.social.notBound'));
   } catch (error) {
-    MessagePlugin.error(toUserMessage(error, t('clientAuth.social.callbackFailed')));
+    showUnhandledError(error, t('clientAuth.social.callbackFailed'));
   } finally {
     socialLoadingChannel.value = '';
     // 回调用过一次就作废，仅在仍停留登录页时清掉地址栏参数，避免与成功跳转产生导航竞争
@@ -1116,6 +1165,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearTimer();
+  clearRecoveryTimer();
 });
 </script>
 <style scoped lang="less">

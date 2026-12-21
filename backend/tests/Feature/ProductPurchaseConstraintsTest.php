@@ -4,16 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
 use App\Constants\InvoiceType;
+use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Http\Resources\Site\V2\SiteProductDetailResource;
 use App\Models\Invoice;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\User;
 use App\Services\Finance\CheckoutService;
+use App\Services\Provisioning\ProvisionService;
 use App\Support\ProductProvisionHostname;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -273,6 +277,141 @@ class ProductPurchaseConstraintsTest extends TestCase
         $this->assertSame(50.0, (float) $quote['config_amount']);
     }
 
+    public function test_quote_excludes_discount_exempt_config_setup_fee_from_discount_base_and_uses_decimal_multiply(): void
+    {
+        $product = $this->makeProduct([]);
+        $product->forceFill([
+            'pricing' => ['monthly' => '100.00'],
+            'setup_fee' => '10.00',
+            'config_options' => [
+                [
+                    'id' => 1,
+                    'field' => 'cpu',
+                    'name' => 'CPU',
+                    'option_type' => 1,
+                    'option_mode' => 'select',
+                    'submit_field' => 'cpu',
+                    'discount_exempt' => false,
+                    'sub' => [
+                        ['id' => 11, 'option_name_first' => '4', 'option_name' => '4 核', 'hidden' => 0, 'pricing' => ['monthly' => '30.00'], 'setup_fee' => '5.00'],
+                    ],
+                ],
+                [
+                    'id' => 2,
+                    'field' => 'ip',
+                    'name' => '独立 IP',
+                    'option_type' => 1,
+                    'option_mode' => 'select',
+                    'submit_field' => 'ip',
+                    'discount_exempt' => true,
+                    'sub' => [
+                        ['id' => 21, 'option_name_first' => '1', 'option_name' => '1 个', 'hidden' => 0, 'pricing' => ['monthly' => '20.00'], 'setup_fee' => '8.00'],
+                    ],
+                ],
+            ],
+        ])->save();
+
+        $checkout = app(CheckoutService::class);
+        $quote = $checkout->quote($product, 'monthly', ['cpu' => '11', 'ip' => '21'], 1);
+
+        // base=100, discountable_config=30, exempt_config=20
+        // product_setup=10, discountable_config_setup=5, exempt_config_setup=8 -> total setup=23
+        // 可打折基数 = 100 + 30 + 10 + 5 = 145.00；折扣豁免 = 20 + 8 = 28.00；合计 = 173.00
+        $this->assertSame('23.00', $quote['setup_fee']);
+        $this->assertSame('15.00', $quote['discountable_setup_fee']);
+        $this->assertSame('8.00', $quote['discount_exempt_setup_fee']);
+        $this->assertSame('145.00', $quote['discount_base_amount']);
+        $this->assertSame('28.00', $quote['discount_exempt_amount']);
+        $this->assertSame('173.00', $quote['total_amount']);
+
+        // 快照乘法精度校验（如 19.99 * 3 = 59.97，不出现浮点误差）
+        $product->forceFill([
+            'pricing' => ['monthly' => '19.99'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+        ])->save();
+        $snapshot = $checkout->buildConfigPricingSnapshot($product->fresh(), 'monthly', [], 3);
+        $this->assertSame('59.97', $snapshot['total_amount']);
+    }
+
+    public function test_pending_paid_order_is_not_double_counted_against_max_per_user_and_trial_quota(): void
+    {
+        $user = $this->makeUser();
+        $product = $this->makeProduct([
+            'max_per_user' => 2,
+            'max_per_user_rule' => 'active',
+        ]);
+        $product->forceFill([
+            'trial_enabled' => 1,
+            'trial_days' => 7,
+            'trial_price' => '0.00',
+            'trial_max_per_user' => 2,
+            'trial_num_rule' => 0,
+        ])->save();
+
+        // 构造一笔已支付新购订单与账单，调用 ProvisionService::createLocalService 创建 PENDING 服务
+        $order = Order::query()->create([
+            'order_no' => 'ORDPENDING'.strtoupper(bin2hex(random_bytes(4))),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'product_spec_snapshot' => 'Pending Quota Test',
+            'product_type_snapshot' => (string) $product->product_type,
+            'type' => 'new',
+            'amount' => '0.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => BillingCycle::ON_TRIAL,
+            'quantity' => 1,
+            'config_snapshot' => [],
+            'config_pricing_snapshot' => [],
+            'status' => OrderStatus::PAID,
+            'paid_at' => now(),
+        ]);
+        $invoice = Invoice::query()->create([
+            'invoice_no' => Invoice::generateInvoiceNo(),
+            'user_id' => (int) $user->id,
+            'order_id' => (int) $order->id,
+            'product_id' => (int) $product->id,
+            'type' => InvoiceType::NEW_PURCHASE,
+            'amount' => '0.00',
+            'discount' => '0.00',
+            'billing_cycle' => BillingCycle::ON_TRIAL,
+            'quantity' => 1,
+            'status' => InvoiceStatus::PAID,
+            'service_id' => null,
+        ]);
+        $this->invoiceIds[] = (int) $invoice->id;
+
+        $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
+        $createLocalService->setAccessible(true);
+        /** @var Service $service */
+        $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
+        $this->serviceIds[] = (int) $service->id;
+
+        // 1. createLocalService 必须立即回写 invoice.service_id，不等到 ACTIVE
+        $this->assertSame((int) $service->id, (int) $invoice->fresh()->service_id);
+
+        // 2. max_per_user=2 时，已存在 1 笔已付待开通（PENDING）订单，仍允许买第 2 台（不被双重计成 2 台）
+        $checkout = app(CheckoutService::class);
+        $assertPurchase = new \ReflectionMethod(CheckoutService::class, 'assertPurchaseRequires');
+        $assertPurchase->setAccessible(true);
+        $assertPurchase->invoke($checkout, $product, (int) $user->id, 1);
+
+        $assertTrial = new \ReflectionMethod(CheckoutService::class, 'assertTrialQualification');
+        $assertTrial->setAccessible(true);
+        $assertTrial->invoke($checkout, $product->fresh(), $user, 1);
+
+        // 3. 即使历史脏数据 invoice.service_id 仍为 NULL（但 services.order_id 已落盘），双保险去重也不得双重计数
+        $invoice->forceFill(['service_id' => null])->saveQuietly();
+        $assertPurchase->invoke($checkout, $product, (int) $user->id, 1);
+        $assertTrial->invoke($checkout, $product->fresh(), $user, 1);
+
+        // 清理 shadow order
+        DB::table('orders')->where('id', (int) $order->id)->delete();
+
+        $this->assertTrue(true);
+    }
+
     private function makeUser(): User
     {
         $user = User::query()->create([
@@ -381,8 +520,43 @@ class ProductPayTypeFreeTest extends TestCase
         $this->assertSame('204.00', $onetimeEntries[0]['total_amount']);
 
         // 非免费商品严禁通过伪造 free 周期绕过计费获得 0 元报价
-        $this->expectException(BusinessException::class);
-        $this->expectExceptionMessage('无效的计费周期');
-        $checkout->quote($product->fresh(), 'free', [], 1);
+        try {
+            $checkout->quote($product->fresh(), 'free', [], 1);
+            $this->fail('onetime 商品不得接受 free 周期');
+        } catch (BusinessException $exception) {
+            $this->assertSame('所选计费周期与该商品付费类型不匹配', $exception->getMessage());
+        }
+
+        // onetime 商品严禁接受 monthly / ontrial
+        foreach (['monthly', 'ontrial'] as $invalidCycle) {
+            try {
+                $checkout->quote($product->fresh(), $invalidCycle, [], 1);
+                $this->fail("onetime 商品不得接受 {$invalidCycle} 周期");
+            } catch (BusinessException $exception) {
+                $this->assertSame('所选计费周期与该商品付费类型不匹配', $exception->getMessage());
+            }
+        }
+
+        // free 商品严禁接受 monthly / one_time / ontrial
+        $product->forceFill(['pay_type' => 'free'])->save();
+        foreach (['monthly', 'one_time', 'ontrial'] as $invalidCycle) {
+            try {
+                $checkout->quote($product->fresh(), $invalidCycle, [], 1);
+                $this->fail("free 商品不得接受 {$invalidCycle} 周期");
+            } catch (BusinessException $exception) {
+                $this->assertSame('所选计费周期与该商品付费类型不匹配', $exception->getMessage());
+            }
+        }
+
+        // recurring 周期商品严禁接受 one_time 或 free
+        $product->forceFill(['pay_type' => 'recurring'])->save();
+        foreach (['one_time', 'free'] as $invalidCycle) {
+            try {
+                $checkout->quote($product->fresh(), $invalidCycle, [], 1);
+                $this->fail("recurring 商品不得接受 {$invalidCycle} 周期");
+            } catch (BusinessException $exception) {
+                $this->assertSame('所选计费周期与该商品付费类型不匹配', $exception->getMessage());
+            }
+        }
     }
 }

@@ -7,10 +7,14 @@ namespace App\Services\Admin\Rbac;
 use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
+use App\Models\UserTwoFactor;
+use App\Models\UserTwoFactorRecoveryCode;
+use App\Models\WebAuthnCredential;
 use App\Services\Auth\LoginRiskControlService;
 use App\Services\System\OperationLogService;
 use App\Services\User\AdminRoleBridgeService;
 use App\Support\AdminPermissions;
+use App\Support\DatabaseSchema;
 use App\Support\SqlLike;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
@@ -317,6 +321,24 @@ class AdminStaffService
             ];
             $lockedStaff->tokens()->delete();
             $lockedStaff->roles()->detach();
+
+            $staffId = (int) $lockedStaff->id;
+            if (DatabaseSchema::hasTable('user_two_factor_recovery_codes')) {
+                UserTwoFactorRecoveryCode::query()
+                    ->forIdentity(UserTwoFactor::TYPE_ADMIN, $staffId)
+                    ->delete();
+            }
+            if (DatabaseSchema::hasTable('user_two_factors')) {
+                UserTwoFactor::query()
+                    ->forIdentity(UserTwoFactor::TYPE_ADMIN, $staffId)
+                    ->delete();
+            }
+            if (DatabaseSchema::hasTable('webauthn_credentials')) {
+                WebAuthnCredential::query()
+                    ->forIdentity(UserTwoFactor::TYPE_ADMIN, $staffId)
+                    ->delete();
+            }
+
             $lockedStaff->delete();
 
             return [$lockedStaff, $detail];
@@ -383,9 +405,9 @@ class AdminStaffService
     }
 
     /**
-     * 非超级管理员不得修改或停用/启用权限超出自身范围的员工（尤其是超级管理员）。
+     * 非超级管理员不得管理权限高于或超出自身范围的员工（尤其是超级管理员）。
      */
-    private function ensureManageableStaff(AdminUser $staff, AdminUser $operator, string $message): void
+    public function ensureManageableStaff(AdminUser $staff, AdminUser $operator, string $message): void
     {
         $operatorPermissions = $operator->resolvedPermissions();
         if (in_array(AdminPermissions::ALL, $operatorPermissions, true)) {

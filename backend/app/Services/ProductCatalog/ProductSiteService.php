@@ -310,13 +310,23 @@ class ProductSiteService
                     'service_type_code',
                     'cpu_model',
                     'cpu_turbo',
+                    'setup_fees',
+                    'allow_qty',
+                    'pay_type',
+                    'referral_reward_rate',
+                    // 描述真源是 description；remark 只是 varchar(255) 的历史上游描述回退。
+                    'description',
+                    // 试用：卡片/详情/后台列表共用同一份口径
+                    'trial_enabled',
+                    'trial_days',
+                    'trial_price',
+                    'trial_once_per_user',
+                    'trial_cycle_type',
+                    'trial_max_per_user',
+                    'trial_num_rule',
+                    'trial_conditions',
                 ]),
                 'remark',
-                // 描述真源是 description；remark 只是 varchar(255) 的历史上游描述回退。
-                // 这里漏选过一次（同 ProductGroupV2QueryService::paginateSiteProducts
-                // 与 ProductV2QueryService::siteProductListColumns 的那两处），
-                // 表现是卡片描述被截断成半句并带出 remark 里的旧行。
-                'description',
                 'purchase_requires',
                 'config_options',
                 'pricing',
@@ -324,15 +334,6 @@ class ProductSiteService
                 'stock',
                 'auto_setup',
                 'sort_order',
-                // 试用：卡片/详情/后台列表共用同一份口径
-                'trial_enabled',
-                'trial_days',
-                'trial_price',
-                'trial_once_per_user',
-                'trial_cycle_type',
-                'trial_max_per_user',
-                'trial_num_rule',
-                'trial_conditions',
             ])
             ->orderBy('sort_order')
             ->orderByDesc('id')
@@ -440,10 +441,21 @@ class ProductSiteService
                     'service_type_code',
                     'cpu_model',
                     'cpu_turbo',
+                    'description',
+                    'setup_fees',
+                    'allow_qty',
+                    'pay_type',
+                    'referral_reward_rate',
+                    'trial_enabled',
+                    'trial_days',
+                    'trial_price',
+                    'trial_once_per_user',
+                    'trial_cycle_type',
+                    'trial_max_per_user',
+                    'trial_num_rule',
+                    'trial_conditions',
                 ]),
                 'remark',
-                // 与列表/卡片同源：漏选 description 会让详情侧描述退化成 remark 回退。
-                'description',
                 'pricing',
                 'setup_fee',
                 'config_options',
@@ -579,7 +591,7 @@ class ProductSiteService
             'type_label' => ProductType::businessLabelOf($productType),
             ...$hierarchyFields,
             'pricing' => $pricing,
-            'pricing_entries' => $this->buildPricingEntries($pricing, number_format((float) ($product->setup_fee ?? 0), 2, '.', '')),
+            'pricing_entries' => $this->buildPricingEntries($pricing, number_format((float) ($product->setup_fee ?? 0), 2, '.', ''), $product),
             'primary_cycle' => $primaryCycle,
             'primary_price' => $primaryPrice,
             'setup_fee' => number_format((float) ($product->setup_fee ?? 0), 2, '.', ''),
@@ -654,7 +666,7 @@ class ProductSiteService
             'type_label' => ProductType::businessLabelOf($productType),
             ...$hierarchyFields,
             'pricing' => $pricing,
-            'pricing_entries' => $this->buildPricingEntries($pricing, $setupFee),
+            'pricing_entries' => $this->buildPricingEntries($pricing, $setupFee, $product),
             'primary_cycle' => $primaryCycle,
             'primary_price' => $primaryPrice,
             'setup_fee' => $setupFee,
@@ -869,18 +881,21 @@ class ProductSiteService
             ->all();
     }
 
-    private function buildPricingEntries(array $pricing, string $setupFee): array
+    private function buildPricingEntries(array $pricing, string $setupFee, ?Product $product = null): array
     {
         return collect($pricing)
-            ->map(function ($amount, $cycle) use ($setupFee) {
+            ->map(function ($amount, $cycle) use ($setupFee, $product) {
                 $normalizedAmount = $this->formatAmount((float) $amount);
+                $entrySetupFee = $product instanceof Product
+                    ? $this->formatAmount($product->getSetupFeeByBillingCycle((string) $cycle))
+                    : $setupFee;
 
                 return [
                     'cycle' => (string) $cycle,
                     'label' => BillingCycle::label((string) $cycle, (string) $cycle),
                     'amount' => $normalizedAmount,
-                    'setup_fee' => $setupFee,
-                    'total_amount' => $this->formatAmount((float) $normalizedAmount + (float) $setupFee),
+                    'setup_fee' => $entrySetupFee,
+                    'total_amount' => $this->formatAmount((float) $normalizedAmount + (float) $entrySetupFee),
                 ];
             })
             ->values()

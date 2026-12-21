@@ -36,6 +36,8 @@ class OAuthLoginService
 {
     private const PKCE_CACHE_PREFIX = 'oauth:pkce:';
 
+    private const PKCE_STORE = 'redis_volatile';
+
     private const EXCHANGE_CACHE_PREFIX = 'oauth:exchange:';
 
     private const EXCHANGE_TTL_SECONDS = 30;
@@ -71,7 +73,7 @@ class OAuthLoginService
             'user_id' => $context['user_id'] ?? null,
         ]);
 
-        Cache::put(
+        Cache::store(self::PKCE_STORE)->put(
             self::PKCE_CACHE_PREFIX.sha1($state),
             [
                 'code_verifier' => $codeVerifier,
@@ -104,10 +106,19 @@ class OAuthLoginService
         $statePayload = $this->socialLoginService->consumeState($state);
         $provider = $this->resolveEnabledProvider($statePayload['provider']);
 
-        $pkce = Cache::pull(self::PKCE_CACHE_PREFIX.sha1($state));
-        $codeVerifier = is_array($pkce) ? (string) ($pkce['code_verifier'] ?? '') : '';
-        $redirectTo = is_array($pkce) ? (string) ($pkce['redirect_to'] ?? '') : '';
-        $expectedNonceHash = is_array($pkce) ? (string) ($pkce['browser_nonce_hash'] ?? '') : '';
+        $pkce = Cache::store(self::PKCE_STORE)->pull(self::PKCE_CACHE_PREFIX.sha1($state));
+        if (! is_array($pkce)) {
+            // fail-closed：PKCE / browser_nonce 上下文丢失时绝不静默跳过安全校验
+            throw new BusinessException('第三方登录安全校验已过期，请重新发起', 42200, 422);
+        }
+
+        $codeVerifier = trim((string) ($pkce['code_verifier'] ?? ''));
+        if ($codeVerifier === '') {
+            throw new BusinessException('第三方登录安全校验失败，请重新发起', 42200, 422);
+        }
+
+        $redirectTo = (string) ($pkce['redirect_to'] ?? '');
+        $expectedNonceHash = (string) ($pkce['browser_nonce_hash'] ?? '');
 
         if ($expectedNonceHash !== '') {
             $actualNonce = trim((string) $browserNonce);
@@ -164,6 +175,7 @@ class OAuthLoginService
 
         // 登录意图：先看这个第三方身份有没有绑过本地账号
         $boundUser = $this->socialLoginService->findBoundUser($provider->code, $provider->code, $profile['uid']);
+        $pendingSocialBind = null;
 
         if (! $boundUser instanceof User) {
             // 没绑过：查本地是否有同邮箱账号
@@ -191,12 +203,18 @@ class OAuthLoginService
                     $this->emailPolicy()->assertNotBanned((string) $boundUser->email, $ip);
                 }
 
-                $this->socialLoginService->bind($boundUser, $provider->code, $provider->code, [
-                    'social_uid' => $profile['uid'],
-                    'nickname' => $profile['nickname'],
-                    'email' => $profile['email'],
-                    'avatar' => $profile['avatar'],
-                ]);
+                // 若目标账号开启了两步验证，不能在 2FA 校验通过前提前写入绑定表；
+                // 交由 AuthService::issueClientSession / verifyTwoFactorLogin 在签发正式会话时原子落库绑定。
+                $pendingSocialBind = [
+                    'provider' => $provider->code,
+                    'channel' => $provider->code,
+                    'profile' => [
+                        'social_uid' => $profile['uid'],
+                        'nickname' => $profile['nickname'],
+                        'email' => $profile['email'],
+                        'avatar' => $profile['avatar'],
+                    ],
+                ];
             } elseif (! $provider->auto_register) {
                 // 不允许自动注册：复用 SocialLoginService 的一次性 register_intent 令牌，
                 // 不把第三方 PII 放进 URL query，前端通过 savePendingSocialRegister(payload.register_intent) 衔接注册页
@@ -230,7 +248,7 @@ class OAuthLoginService
         }
 
         // 统一走既有会话签发：禁用拦截、邮箱黑名单与两步验证都在这里强制收口
-        $session = $this->authService->issueClientSession($boundUser, $ip, $userAgent);
+        $session = $this->authService->issueClientSession($boundUser, $ip, $userAgent, $pendingSocialBind);
         $requiresTwoFactor = ! empty($session['requires_2fa']);
         $action = $requiresTwoFactor ? 'requires_2fa' : 'login';
 
@@ -263,14 +281,23 @@ class OAuthLoginService
             $exchangePayload['methods'] = (array) ($session['methods'] ?? []);
             $exchangePayload['expires_at'] = (string) ($session['expires_at'] ?? '');
             $exchangePayload['expires_in'] = (int) ($session['expires_in'] ?? 0);
+            $exchangePayload['login_method'] = (string) ($session['login_method'] ?? 'social');
+            $exchangePayload['can_self_recover'] = (bool) ($session['can_self_recover'] ?? false);
         }
 
-        return [
+        $result = [
             'action' => $action,
             'code' => $this->issueExchangeCode($exchangePayload),
             'requires_2fa' => $requiresTwoFactor,
             'challenge_token' => (string) ($session['challenge_token'] ?? ''),
         ];
+
+        if ($requiresTwoFactor) {
+            $result['login_method'] = (string) ($session['login_method'] ?? 'social');
+            $result['can_self_recover'] = (bool) ($session['can_self_recover'] ?? false);
+        }
+
+        return $result;
     }
 
     /**

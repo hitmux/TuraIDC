@@ -1,28 +1,26 @@
 <template>
   <section class="oauth-providers-page">
-    <t-card class="oauth-providers-page__head" :bordered="false">
-      <div class="oauth-providers-head">
-        <div>
-          <h3>{{ t('oauthProviders.title') }}</h3>
-          <p>{{ t('oauthProviders.intro') }}</p>
-        </div>
-        <div class="oauth-providers-head__actions">
+    <t-card :bordered="false" class="oauth-providers-page__table">
+      <div class="oauth-providers-toolbar">
+        <t-alert theme="info" class="oauth-providers-callback">
+          <template #message>
+            {{ t('oauthProviders.callbackLabel') }}
+            <code class="oauth-providers-callback__url">{{ callbackUrl }}</code>
+          </template>
+        </t-alert>
+        <div class="oauth-providers-toolbar__actions">
           <t-button variant="outline" @click="loadRows">{{ t('oauthProviders.refresh') }}</t-button>
-          <t-button theme="primary" @click="openCreate">{{ t('oauthProviders.create') }}</t-button>
+          <t-button v-if="canManage" theme="primary" @click="openCreate">{{ t('oauthProviders.create') }}</t-button>
         </div>
       </div>
-      <t-alert theme="info" class="oauth-providers-callback">
-        <template #message>
-          {{ t('oauthProviders.callbackLabel') }}
-          <code class="oauth-providers-callback__url">{{ callbackUrl }}</code>
-        </template>
-      </t-alert>
-    </t-card>
 
-    <t-card :bordered="false" class="oauth-providers-page__table">
       <t-table row-key="id" :data="rows" :columns="columns" :loading="loading" :hover="true">
         <template #enabled="{ row }">
-          <t-switch :value="row.enabled" @change="(value: unknown) => toggleEnabled(row, value === true)" />
+          <t-switch
+            :value="row.enabled"
+            :disabled="!canManage || togglingId === row.id"
+            @change="(value: unknown) => toggleEnabled(row, value === true)"
+          />
         </template>
         <template #secret="{ row }">
           <t-tag :theme="row.has_client_secret ? 'success' : 'warning'" variant="light">
@@ -30,12 +28,15 @@
           </t-tag>
         </template>
         <template #actions="{ row }">
-          <t-button variant="text" theme="primary" @click="openEdit(row)">
-            {{ t('oauthProviders.edit') }}
-          </t-button>
-          <t-popconfirm :content="t('oauthProviders.deleteConfirm')" @confirm="removeRow(row)">
-            <t-button variant="text" theme="danger">{{ t('oauthProviders.delete') }}</t-button>
-          </t-popconfirm>
+          <template v-if="canManage">
+            <t-button variant="text" theme="primary" @click="openEdit(row)">
+              {{ t('oauthProviders.edit') }}
+            </t-button>
+            <t-popconfirm :content="t('oauthProviders.deleteConfirm')" @confirm="removeRow(row)">
+              <t-button variant="text" theme="danger">{{ t('oauthProviders.delete') }}</t-button>
+            </t-popconfirm>
+          </template>
+          <span v-else class="oauth-providers-readonly">-</span>
         </template>
       </t-table>
     </t-card>
@@ -106,12 +107,21 @@ import { computed, onMounted, ref } from 'vue';
 
 import type { OAuthProviderRecord } from '@/api/admin/oauth';
 import { oauthProvidersApi } from '@/api/admin/oauth';
+import { AdminPermissions, hasPermissionInList } from '@/constants/permissions';
 import { t } from '@/locales';
+import { useUserStore } from '@/store';
+import { errorMessage } from '@/utils/userMessage';
+
+const userStore = useUserStore();
+const canManage = computed(() =>
+  hasPermissionInList(userStore.userInfo?.permissions, AdminPermissions.INTEGRATION_PLUGIN_MANAGE),
+);
 
 const rows = ref<OAuthProviderRecord[]>([]);
 const callbackUrl = ref('');
 const loading = ref(false);
 const saving = ref(false);
+const togglingId = ref<number | null>(null);
 const drawerVisible = ref(false);
 const editing = ref<OAuthProviderRecord | null>(null);
 
@@ -128,6 +138,7 @@ const emptyForm = () => ({
   issuer: '',
   auto_register: true,
   sort_order: 0,
+  icon: '',
 });
 
 const form = ref(emptyForm());
@@ -147,18 +158,22 @@ async function loadRows() {
     const response = await oauthProvidersApi.list();
     rows.value = response.list ?? [];
     callbackUrl.value = response.callback_url ?? '';
+  } catch (error) {
+    MessagePlugin.error(errorMessage(error, t('oauthProviders.loadFailed')));
   } finally {
     loading.value = false;
   }
 }
 
 function openCreate() {
+  if (!canManage.value) return;
   editing.value = null;
   form.value = emptyForm();
   drawerVisible.value = true;
 }
 
 function openEdit(row: OAuthProviderRecord) {
+  if (!canManage.value) return;
   editing.value = row;
   form.value = {
     code: row.code,
@@ -174,50 +189,72 @@ function openEdit(row: OAuthProviderRecord) {
     issuer: row.issuer,
     auto_register: row.auto_register,
     sort_order: row.sort_order,
+    icon: row.icon ?? '',
   };
   drawerVisible.value = true;
 }
 
 async function submitForm() {
-  if (saving.value) return;
+  if (!canManage.value || saving.value) return;
   saving.value = true;
 
   try {
-    await oauthProvidersApi.save({ ...form.value, enabled: editing.value?.enabled ?? true }, editing.value?.id ?? null);
+    await oauthProvidersApi.save(
+      { ...form.value, icon: form.value.icon ?? '', enabled: editing.value?.enabled ?? true },
+      editing.value?.id ?? null,
+    );
     MessagePlugin.success(t('oauthProviders.saved'));
     drawerVisible.value = false;
     await loadRows();
+  } catch (error) {
+    MessagePlugin.error(errorMessage(error, t('oauthProviders.saveFailed')));
   } finally {
     saving.value = false;
   }
 }
 
 async function toggleEnabled(row: OAuthProviderRecord, value: boolean) {
-  await oauthProvidersApi.save(
-    {
-      code: row.code,
-      name: row.name,
-      driver: row.driver,
-      client_id: row.client_id,
-      auth_url: row.auth_url,
-      token_url: row.token_url,
-      userinfo_url: row.userinfo_url,
-      scopes: row.scopes,
-      issuer: row.issuer,
-      auto_register: row.auto_register,
-      sort_order: row.sort_order,
-      enabled: value,
-    },
-    row.id,
-  );
+  if (!canManage.value || togglingId.value !== null) return;
+  const previous = row.enabled;
+  togglingId.value = row.id;
   row.enabled = value;
-  MessagePlugin.success(t('oauthProviders.saved'));
+  try {
+    await oauthProvidersApi.save(
+      {
+        code: row.code,
+        name: row.name,
+        driver: row.driver,
+        client_id: row.client_id,
+        auth_url: row.auth_url,
+        token_url: row.token_url,
+        userinfo_url: row.userinfo_url,
+        scopes: row.scopes,
+        issuer: row.issuer,
+        auto_register: row.auto_register,
+        sort_order: row.sort_order,
+        icon: row.icon ?? '',
+        enabled: value,
+      },
+      row.id,
+    );
+    MessagePlugin.success(t('oauthProviders.saved'));
+  } catch (error) {
+    row.enabled = previous;
+    MessagePlugin.error(errorMessage(error, t('oauthProviders.saveFailed')));
+  } finally {
+    togglingId.value = null;
+  }
 }
 
 async function removeRow(row: OAuthProviderRecord) {
-  await oauthProvidersApi.remove(row.id);
-  MessagePlugin.success(t('oauthProviders.deleted'));
-  await loadRows();
+  if (!canManage.value) return;
+  try {
+    await oauthProvidersApi.remove(row.id);
+    MessagePlugin.success(t('oauthProviders.deleted'));
+    await loadRows();
+  } catch (error) {
+    MessagePlugin.error(errorMessage(error, t('oauthProviders.deleteFailed')));
+  }
 }
 
 onMounted(() => {
@@ -229,22 +266,12 @@ onMounted(() => {
   padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
 }
 
-.oauth-providers-head {
+.oauth-providers-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--td-comp-margin-l);
-
-  h3 {
-    margin: 0 0 var(--td-comp-margin-xs);
-    font: var(--td-font-title-medium);
-  }
-
-  p {
-    margin: 0;
-    color: var(--td-text-color-secondary);
-    font: var(--td-font-body-small);
-  }
+  margin-bottom: var(--td-comp-margin-l);
 
   &__actions {
     display: flex;
@@ -254,7 +281,8 @@ onMounted(() => {
 }
 
 .oauth-providers-callback {
-  margin-top: var(--td-comp-margin-l);
+  flex: 1;
+  min-width: 0;
 
   &__url {
     margin-left: var(--td-comp-margin-s);
@@ -266,13 +294,7 @@ onMounted(() => {
   }
 }
 
-.oauth-providers-page__table {
-  margin-top: var(--td-comp-margin-l);
-}
-
-.social-binding-empty {
-  margin: 0;
+.oauth-providers-readonly {
   color: var(--td-text-color-placeholder);
-  font: var(--td-font-body-small);
 }
 </style>

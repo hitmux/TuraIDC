@@ -55,8 +55,9 @@ owner: platform-security
 ## 进度
 
 - [x] 创建 `sync/upstream-2026-12-20` 并启动 `git merge --no-ff --no-commit upstream/main`（`cd660fc1 -> e3682b67`）。
-- [ ] 并行解决 5 条工作流冲突（1A 认证/安全/统计、1B 财务/目录/插件/迁移、1C 前端/i18n/E2E、1D 部署/WAF/CentOS、1E 文档与执行计划）。
-- [ ] 统筹者运行全量门禁、文档校验、后端测试与前端构建验收。
+- [x] 并行解决 5 条工作流冲突（1A 认证/安全/统计、1B 财务/目录/插件/迁移、1C 前端/i18n/E2E、1D 部署/WAF/CentOS、1E 文档与执行计划）。
+- [x] 统筹者运行全量门禁、文档校验、后端测试与前端构建验收（首轮 24 项 CI 全绿）。
+- [x] 全面 Review 问题修复（Lane 4：倒置 WAF `fastcgi_param` 与 `isSecure()` 修复、Coraza 规则补全与 `SecRuleEngine` 去覆写、SELinux `8080`/Valkey 密码/队列服务启用/firewalld 循环与 Docker 风险说明、CI 镜像 digest 钉死与 `dnf` 合并提速、`production_preflight.mjs` `http_port_t` 校验、`idc.25y.cn.rewrite.conf` 脱敏及过时文档清理）。
 - [ ] 生产目标机执行 CentOS Stream 10 + SELinux Enforcing 实机验证与上线演练。
 
 ## 决策日志

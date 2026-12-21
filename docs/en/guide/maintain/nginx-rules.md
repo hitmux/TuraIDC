@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/nginx-rules.md
-sourceHash: f31b2207537ca090e93bc67dfd962c1c390d04df7a63a25512391dcbdf88f585
+sourceHash: 19ad675cac6ffba5f6da9e5ce59e23290952db4a2512f738c783a02f1a3aab6f
 translatedAt: 2026-10-26
 ---
 
@@ -17,7 +17,7 @@ The four sites are deployed independently, and browsers connect to the API direc
 
 ## 1. BaoTa Panel Settings
 
-Create the four sites first and set the root directory of each as shown in the table above. Select PHP 8.3 for the API site; keep the three frontend sites as static sites. HTTPS certificates, the 80-to-443 redirect, and domains are configured on the BaoTa "SSL" page; `listen`, `server_name`, `root`, `ssl_certificate`, and PHP-FPM configuration must not be entered in the rewrite box.
+Create the four sites first and set the root directory of each as shown in the table above. Select PHP 8.4 for the API site; keep the three frontend sites as static sites. HTTPS certificates, the 80-to-443 redirect, and domains are configured on the BaoTa "SSL" page; `listen`, `server_name`, `root`, `ssl_certificate`, and PHP-FPM configuration must not be entered in the rewrite box.
 
 In a plain HTTP environment, disable BaoTa forced HTTPS and set `SESSION_SECURE_COOKIE=false`; in an HTTPS environment, make all four sites use HTTPS. In either environment, the four public addresses must use the same protocol.
 
@@ -62,8 +62,8 @@ location ~ ^/(notices|help)(/[0-9]+)?/?$ {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 产品详情（/products/123；多段购买页路径保持 SPA 静态回退）
-location ~ ^/products/[0-9]+/?$ {
+# 产品详情：两段 /products/{id}（旧链接兼容）与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
+location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
     proxy_pass http://127.0.0.1/seo/www$request_uri;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;

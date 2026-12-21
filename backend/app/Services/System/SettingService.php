@@ -314,7 +314,7 @@ class SettingService
     }
 
     /**
-     * 保存分组设置；若包含原始脚本片段键（如 analytics_head_code），当传入操作者上下文时强制校验仅超级管理员可修改，
+     * 保存分组设置；若包含原始脚本片段键（如 analytics_head_code），强制要求携带超级管理员操作者上下文（fail-closed），
      * 并在值发生变更时写入操作审计日志（仅记录摘要哈希与长度，不落原始脚本原文）。
      *
      * @param  array<string, mixed>  $settings
@@ -360,12 +360,11 @@ class SettingService
                 throw ValidationException::withMessages(['settings.analytics_head_code' => '统计代码仅允许在基础设置分组中配置']);
             }
 
-            $operator = $auditContext['operator'] ?? null;
-            if ($auditContext !== null) {
-                if (! $operator instanceof AdminUser
-                    || ! in_array(AdminPermissions::ALL, $operator->resolvedPermissions(), true)) {
-                    throw new BusinessException('仅超级管理员可修改统计代码配置', 40300, 403);
-                }
+            // fail-closed：未传入操作者上下文或非超级管理员一律拒绝写入原始脚本配置
+            $operator = is_array($auditContext) ? ($auditContext['operator'] ?? null) : null;
+            if (! $operator instanceof AdminUser
+                || ! in_array(AdminPermissions::ALL, $operator->resolvedPermissions(), true)) {
+                throw new BusinessException('仅超级管理员可修改统计代码配置', 40300, 403);
             }
 
             foreach ($rawCodeKeys as $codeKey) {

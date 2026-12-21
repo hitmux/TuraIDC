@@ -9,6 +9,7 @@ use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
 use App\Services\Upstream\Drivers\HostingPanelApi\HostingPanelApiTransport;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfAuthManager;
 use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfCatalogService;
@@ -141,6 +142,32 @@ class ZjmfCatalogServiceSortTest extends TestCase
         $this->assertSame(['/zjmf_api_login', '/cart/all', '/cart/prolist', '/cart/all'], $inner->captured);
     }
 
+    /** 排序接口抛出的异常含敏感凭据时，写入警告日志前必须经 SecretLogData::text 脱敏 */
+    public function test_sort_endpoint_exception_log_sanitizes_secret_values(): void
+    {
+        $capturedMessages = [];
+        Log::shouldReceive('warning')
+            ->once()
+            ->withArgs(function (string $message, array $context) use (&$capturedMessages): bool {
+                $capturedMessages[] = (string) ($context['message'] ?? '');
+
+                return str_contains($message, '读取上游商品排序失败');
+            });
+
+        $inner = new ZjmfCatalogProbeTransport(
+            $this->cartAllPayload(),
+            null,
+            true,
+            'upstream failed Authorization: Bearer secret-jwt-token-xyz&api_key=supersecretvalue',
+        );
+
+        $this->makeService($inner)->getProductCatalog($this->makeSupplier(906));
+
+        $this->assertCount(1, $capturedMessages);
+        $this->assertStringNotContainsString('secret-jwt-token-xyz', $capturedMessages[0]);
+        $this->assertStringNotContainsString('supersecretvalue', $capturedMessages[0]);
+    }
+
     private function makeSupplier(int $supplierId = 901): Supplier
     {
         return (new Supplier)->forceFill([
@@ -271,6 +298,7 @@ final class ZjmfCatalogProbeTransport extends HostingPanelApiTransport
         public array $cartAllResponse = [],
         public ?array $prolistResponse = null,
         public bool $prolistThrows = false,
+        public string $prolistExceptionMessage = '上游 /cart/prolist 不可用',
     ) {
         parent::__construct();
     }
@@ -296,7 +324,7 @@ final class ZjmfCatalogProbeTransport extends HostingPanelApiTransport
 
         if ($uri === '/cart/prolist') {
             if ($this->prolistThrows) {
-                throw new \RuntimeException('上游 /cart/prolist 不可用');
+                throw new \RuntimeException($this->prolistExceptionMessage);
             }
 
             return $this->prolistResponse ?? ['status' => 400, 'msg' => 'NOT FOUND'];

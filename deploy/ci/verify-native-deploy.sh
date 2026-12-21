@@ -88,6 +88,8 @@ esac
 VNC_PID=""
 TMP_ROOT="$(mktemp -d)"
 BACKUP_VERIFY_DIR=""
+PROXY_PROBE_DIR=""
+NGINX_LOOPBACK_CONF=""
 
 cleanup() {
     local status=$?
@@ -99,6 +101,12 @@ cleanup() {
     fi
     if [ -n "$VNC_PID" ] && kill -0 "$VNC_PID" 2>/dev/null; then
         kill "$VNC_PID" 2>/dev/null || true
+    fi
+    if [ -n "$NGINX_LOOPBACK_CONF" ] && [ -e "$NGINX_LOOPBACK_CONF" ]; then
+        rm -f "$NGINX_LOOPBACK_CONF"
+    fi
+    if [ -n "$PROXY_PROBE_DIR" ] && [ -d "$PROXY_PROBE_DIR" ]; then
+        rm -rf "$PROXY_PROBE_DIR"
     fi
     rm -rf "$TMP_ROOT"
     if [ -n "$BACKUP_VERIFY_DIR" ] && [ -d "$BACKUP_VERIFY_DIR" ]; then
@@ -119,29 +127,30 @@ fail() {
 if [ "$SKIP_PKG_INSTALL" != "1" ]; then
     if [ "$DISTRO_FAMILY" = "rhel" ]; then
         log "1. 安装 CentOS Stream 10 原生运行依赖（CRB + EPEL 10 + Remi PHP 8.4 + Nginx + Valkey + MySQL Client + Node.js）"
-        dnf -y -q install --allowerasing \
+        DNF_OPTS=(--setopt=install_weak_deps=False --setopt=fastestmirror=True)
+        dnf -y -q "${DNF_OPTS[@]}" install --allowerasing \
             dnf-plugins-core \
             ca-certificates curl jq openssl python3 procps-ng iproute findutils \
-            tar gzip sed shadow-utils systemd nodejs nginx
+            tar gzip sed shadow-utils systemd nodejs nginx \
+            https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm \
+            https://rpms.remirepo.net/enterprise/remi-release-10.rpm
         dnf -y -q config-manager --set-enabled crb || dnf -y -q config-manager setopt crb.enabled=1
-        dnf -y -q install epel-release || \
-            dnf -y -q install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm"
-        if ! rpm -q remi-release >/dev/null 2>&1; then
-            dnf -y -q install "https://rpms.remirepo.net/enterprise/remi-release-10.rpm"
-        fi
         dnf -y -q module reset php || true
         dnf -y -q module enable php:remi-8.4
-        dnf -y -q install \
+        # 合并 PHP 8.4 + 缓存 + MySQL 客户端为单次事务，减少 dnf 元数据刷新开销
+        if ! dnf -y -q "${DNF_OPTS[@]}" install \
             php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-            php-bcmath php-mbstring php-curl php-xml php-opcache
-        # Remi 10 PHP 8.4 的 Redis 扩展包名兼容
-        dnf -y -q install php-pecl-redis6 || dnf -y -q install php-pecl-redis5 || dnf -y -q install php-redis
-        # Valkey 优先（CentOS Stream 10 默认），回退 Redis
-        dnf -y -q install valkey || dnf -y -q install redis
-        # MySQL 客户端兼容（优先 MySQL 官方/AppStream 客户端，回退 MariaDB）
-        dnf -y -q install mysql || dnf -y -q install mariadb
+            php-bcmath php-mbstring php-curl php-xml php-opcache \
+            php-pecl-redis6 valkey mysql; then
+            dnf -y -q "${DNF_OPTS[@]}" install \
+                php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
+                php-bcmath php-mbstring php-curl php-xml php-opcache
+            dnf -y -q "${DNF_OPTS[@]}" install php-pecl-redis6 || dnf -y -q "${DNF_OPTS[@]}" install php-pecl-redis5 || dnf -y -q "${DNF_OPTS[@]}" install php-redis
+            dnf -y -q "${DNF_OPTS[@]}" install valkey || dnf -y -q "${DNF_OPTS[@]}" install redis
+            dnf -y -q "${DNF_OPTS[@]}" install mysql || dnf -y -q "${DNF_OPTS[@]}" install mariadb
+        fi
         if ! command -v composer >/dev/null 2>&1; then
-            if ! dnf -y -q install composer; then
+            if ! dnf -y -q "${DNF_OPTS[@]}" install composer; then
                 EXPECTED_CHECKSUM="$(curl -fsSL https://composer.github.io/installer.sig | tr -d '[:space:]')"
                 curl -fsSL https://getcomposer.org/installer -o "$TMP_ROOT/composer-setup.php"
                 ACTUAL_CHECKSUM="$(/usr/bin/php -r 'echo hash_file("sha384", $argv[1]);' "$TMP_ROOT/composer-setup.php")"
@@ -517,8 +526,93 @@ HEALTH_CODE="$(api_curl -D "$HEALTH_HEADERS" -o "$HEALTH_BODY" -w '%{http_code}'
 [ "$HEALTH_CODE" = "200" ] || fail "/api/health 返回 HTTP ${HEALTH_CODE}"
 jq -e '.code == 0 and .data.status == "alive"' "$HEALTH_BODY" >/dev/null || fail "/api/health 响应不符合契约"
 grep -iq '^x-content-type-options:[[:space:]]*nosniff' "$HEALTH_HEADERS" || fail "API 缺少 X-Content-Type-Options: nosniff"
+XFO_COUNT="$(grep -ic '^x-frame-options:' "$HEALTH_HEADERS" || true)"
+[ "$XFO_COUNT" = "1" ] || fail "API X-Frame-Options 响应头数量异常（预期 1，实际 ${XFO_COUNT}）"
 grep -iq '^x-frame-options:[[:space:]]*SAMEORIGIN' "$HEALTH_HEADERS" || fail "API 缺少 X-Frame-Options: SAMEORIGIN"
 grep -iq '^referrer-policy:[[:space:]]*strict-origin-when-cross-origin' "$HEALTH_HEADERS" || fail "API 缺少 Referrer-Policy"
+
+# 倒置 WAF 回环反代（realip + 纯 HTTP 127.0.0.1:8080）冒烟校验：
+# 验证直接引用 backend-api.conf.example 的 fastcgi_param 覆写后，
+# PHP/Laravel 观测到 REMOTE_ADDR=127.0.0.1、$request->ip()=198.51.100.10、$request->isSecure()=true。
+PROXY_PROBE_DIR="$(mktemp -d)"
+chmod 755 "$PROXY_PROBE_DIR"
+cat > "$PROXY_PROBE_DIR/proxy_probe.php" <<'PHP'
+<?php
+$deployDir = (string) ($_SERVER['TURAID_DEPLOY_DIR'] ?? '/opt/turaidc');
+require rtrim($deployDir, '/') . '/backend/vendor/autoload.php';
+$request = \Illuminate\Http\Request::createFromGlobals();
+$request::setTrustedProxies(
+    ['127.0.0.1', '::1'],
+    \Symfony\Component\HttpFoundation\Request::HEADER_X_FORWARDED_FOR
+        | \Symfony\Component\HttpFoundation\Request::HEADER_X_FORWARDED_PORT
+        | \Symfony\Component\HttpFoundation\Request::HEADER_X_FORWARDED_PROTO
+);
+header('Content-Type: application/json');
+echo json_encode([
+    'remote_addr' => $_SERVER['REMOTE_ADDR'] ?? null,
+    'https' => $_SERVER['HTTPS'] ?? null,
+    'forwarded_for' => $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null,
+    'forwarded_proto' => $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? null,
+    'forwarded_port' => $_SERVER['HTTP_X_FORWARDED_PORT'] ?? null,
+    'client_ip' => $request->ip(),
+    'is_secure' => $request->isSecure(),
+]);
+PHP
+chmod 644 "$PROXY_PROBE_DIR/proxy_probe.php"
+
+if [ "$DISTRO_FAMILY" = "rhel" ]; then
+    NGINX_LOOPBACK_CONF="/etc/nginx/conf.d/turaidc-api-loopback-verify.conf"
+else
+    NGINX_LOOPBACK_CONF="/etc/nginx/sites-enabled/turaidc-api-loopback-verify.conf"
+fi
+
+BACKEND_FASTCGI_PARAMS="$(grep -E '^[[:space:]]*fastcgi_param[[:space:]]+' "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" | grep -vE 'SCRIPT_FILENAME|PATH_INFO')"
+cat > "$NGINX_LOOPBACK_CONF" <<EOF
+server {
+    listen 127.0.0.1:8080;
+    server_name ${API_DOMAIN};
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    location = /__turaidc_proxy_probe {
+        fastcgi_pass unix:${PHP_FPM_SOCK};
+        include fastcgi_params;
+${BACKEND_FASTCGI_PARAMS}
+        fastcgi_param TURAID_DEPLOY_DIR ${DEPLOY_DIR};
+        fastcgi_param SCRIPT_FILENAME ${PROXY_PROBE_DIR}/proxy_probe.php;
+    }
+}
+EOF
+
+nginx -t
+nginx -s reload
+for _ in $(seq 1 20); do
+    if ss -tln | grep -q '127\.0\.0\.1:8080'; then
+        break
+    fi
+    sleep 0.25
+done
+ss -tln | grep -q '127\.0\.0\.1:8080' || fail "Nginx 回环验收端口 127.0.0.1:8080 未监听"
+PROXY_PROBE_BODY="$TMP_ROOT/proxy_probe.body"
+PROXY_PROBE_CODE="$(curl -s -o "$PROXY_PROBE_BODY" -w '%{http_code}' \
+    -H "Host: ${API_DOMAIN}" \
+    -H "X-Real-IP: 198.51.100.10" \
+    -H "X-Forwarded-For: 203.0.113.99" \
+    -H "X-Forwarded-Proto: https" \
+    "http://127.0.0.1:8080/__turaidc_proxy_probe")"
+[ "$PROXY_PROBE_CODE" = "200" ] || { cat "$PROXY_PROBE_BODY" >&2; fail "回环反代探针返回 HTTP ${PROXY_PROBE_CODE}"; }
+jq -e '.remote_addr == "127.0.0.1" and .client_ip == "198.51.100.10" and .is_secure == true' "$PROXY_PROBE_BODY" >/dev/null || {
+    cat "$PROXY_PROBE_BODY" >&2
+    fail "倒置 WAF 回环反代 TrustProxies / isSecure() 校验失败"
+}
+rm -f "$NGINX_LOOPBACK_CONF"
+NGINX_LOOPBACK_CONF=""
+rm -rf "$PROXY_PROBE_DIR"
+PROXY_PROBE_DIR=""
+nginx -t
+nginx -s reload
+log "倒置 WAF 回环反代冒烟校验通过（REMOTE_ADDR=127.0.0.1, ip=198.51.100.10, isSecure=true）"
 
 READY_BODY="$TMP_ROOT/ready.body"
 READY_CODE="$(api_curl -o "$READY_BODY" -w '%{http_code}' "https://${API_DOMAIN}/api/ready")"

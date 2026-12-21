@@ -508,12 +508,16 @@ class EpayClient
             return false;
         }
 
-        $sign = trim((string) ($payload['sign'] ?? ''));
-        if ($sign === '') {
+        if (! $this->isFreshTimestamp($payload['timestamp'] ?? null)) {
             return false;
         }
 
-        return $this->verifyRsaSignature($payload, $sign);
+        $sign = $payload['sign'] ?? null;
+        if (! is_string($sign) || trim($sign) === '') {
+            return false;
+        }
+
+        return $this->verifyRsaSignature($payload, trim($sign));
     }
 
     /**

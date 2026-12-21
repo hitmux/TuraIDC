@@ -157,7 +157,7 @@ import { useRouter } from 'vue-router';
 import type { AdminTwoFactorSetupPayload, AdminTwoFactorStatusPayload, TwoFactorStepUpValue } from '@/api/auth';
 import { adminTwoFactorApi } from '@/api/auth';
 import { t } from '@/locales';
-import { useUserStore } from '@/store';
+import { getPermissionStore, getTabsRouterStore, useUserStore } from '@/store';
 import { copyText } from '@/utils/format';
 import { errorMessage as resolveErrorMessage } from '@/utils/userMessage';
 
@@ -274,6 +274,8 @@ async function submitDisable() {
     // 却在点任何东西时被踢出去——这里直接把人送回登录页。
     visible.value = false;
     await userStore.logout();
+    getTabsRouterStore().removeTabRouterList();
+    await getPermissionStore().restoreRoutes();
     await router.push('/admin/login');
   } catch (error) {
     MessagePlugin.error(resolveErrorMessage(error, t('twoFactor.disableFailed')));

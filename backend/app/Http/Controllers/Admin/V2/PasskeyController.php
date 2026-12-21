@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin\V2;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Auth\V2\Passkey\PasskeyDestroyRequest;
 use App\Http\Requests\Auth\V2\Passkey\PasskeyLoginOptionsRequest;
 use App\Http\Requests\Auth\V2\Passkey\PasskeyLoginRequest;
 use App\Http\Requests\Auth\V2\Passkey\PasskeyRegisterOptionsRequest;
@@ -14,6 +15,7 @@ use App\Models\AdminUser;
 use App\Models\UserTwoFactor;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
+use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Auth\WebAuthn\WebAuthnService;
 use App\Support\OptionalFeature;
 use Illuminate\Http\JsonResponse;
@@ -36,6 +38,7 @@ final class PasskeyController extends Controller
         private readonly WebAuthnService $webAuthn,
         private readonly AuthService $authService,
         private readonly BrowserSessionService $browserSessions,
+        private readonly TwoFactorService $twoFactorService,
     ) {}
 
     /** 当前管理员的 Passkey 列表 */
@@ -48,10 +51,20 @@ final class PasskeyController extends Controller
         ]);
     }
 
-    /** 添加 Passkey 第一步：下发注册挑战 */
+    /** 添加 Passkey 第一步：完成 step-up 后下发注册挑战 */
     public function registerOptions(PasskeyRegisterOptionsRequest $request): JsonResponse
     {
         $admin = $this->currentAdmin($request);
+
+        $this->twoFactorService->verifyStepUp(
+            userType: UserTwoFactor::TYPE_ADMIN,
+            userId: (int) $admin->id,
+            password: $request->password(),
+            code: $request->code(),
+            recoveryCode: $request->recoveryCode(),
+            ip: (string) $request->ip(),
+            requireSecondFactorOnlyWhenEnabled: true,
+        );
 
         return $this->success(
             $this->webAuthn->createRegistrationOptions(
@@ -60,11 +73,12 @@ final class PasskeyController extends Controller
                 (string) $admin->username,
                 (string) ($admin->nickname ?? ''),
                 $request->userAgent(),
+                stepUpVerified: true,
             )
         );
     }
 
-    /** 添加 Passkey 第二步：校验 attestation 并落库 */
+    /** 添加 Passkey 第二步：校验 step-up 标记与 attestation 并落库 */
     public function register(PasskeyRegisterRequest $request): JsonResponse
     {
         $admin = $this->currentAdmin($request);
@@ -81,6 +95,7 @@ final class PasskeyController extends Controller
                 'transports' => (array) ($validated['transports'] ?? []),
             ],
             $request->userAgent(),
+            requireStepUp: true,
         );
 
         return $this->success([
@@ -92,10 +107,20 @@ final class PasskeyController extends Controller
         ], 'Passkey 已添加');
     }
 
-    /** 删除自己的某个 Passkey */
-    public function destroy(Request $request, int $credential): JsonResponse
+    /** 删除自己的某个 Passkey（需完成 step-up 校验） */
+    public function destroy(PasskeyDestroyRequest $request, int $credential): JsonResponse
     {
         $admin = $this->currentAdmin($request);
+
+        $this->twoFactorService->verifyStepUp(
+            userType: UserTwoFactor::TYPE_ADMIN,
+            userId: (int) $admin->id,
+            password: $request->password(),
+            code: $request->code(),
+            recoveryCode: $request->recoveryCode(),
+            ip: (string) $request->ip(),
+            requireSecondFactorOnlyWhenEnabled: true,
+        );
 
         $this->webAuthn->deleteCredential(UserTwoFactor::TYPE_ADMIN, (int) $admin->id, $credential);
 

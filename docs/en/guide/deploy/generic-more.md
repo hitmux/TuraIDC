@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: adee8ee3b427cbc020ee41ef428828f85c308e3fc2595f267532133eeddf53ad
+sourceHash: 826f7add68ba62f1648e260e9fcb0d5c3fb9e290da4edd58f76815a2dd5a28a5
 translatedAt: 2026-11-28
 ---
 
@@ -42,10 +42,10 @@ For the complete rewrite rules see [Nginx rewrite rules for the four sites](../m
 
 ### 1 Two Native Deployment Forms
 
-| Deployment form | Forwarding rules                                                                                                     | Frontend shell address                                        |
-| --------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| BaoTa           | [BaoTa deployment](bt-panel.md#_3-1-site-rewrite-rules)                                                              | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` |
-| Bare metal      | [Bare-metal deployment](bare-metal.md#_7-2-www-tura-cloud-official-site-static-fallback-seo-dynamic-rendering-proxy) | Same as BaoTa; note the forced HTTPS redirect on the API site |
+| Deployment form | Forwarding rules                                                               | Frontend shell address                                        |
+| --------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| BaoTa           | [BaoTa deployment](bt-panel.md#_3-1-site-rewrite-rules)                        | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` |
+| Bare metal      | [Bare-metal deployment](bare-metal.md#_6-nginx-configuration-etc-nginx-conf-d) | Same as BaoTa; note the forced HTTPS redirect on the API site |
 
 ### 2 Environment Variables
 

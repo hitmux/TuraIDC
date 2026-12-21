@@ -5422,7 +5422,11 @@
       "addSuccess": "Passkey added",
       "addFailed": "Failed to add Passkey",
       "deleteSuccess": "Passkey deleted",
-      "deleteFailed": "Failed to delete Passkey"
+      "deleteFailed": "Failed to delete Passkey",
+      "stepUpAddTitle": "Verify Identity to Add Passkey",
+      "stepUpDeleteTitle": "Verify Identity to Delete Passkey",
+      "stepUpAddHint": "Please verify your current identity before adding a new Passkey.",
+      "stepUpConfirm": "Verify and Continue"
     }
   },
   "recordDetail": {
@@ -6086,6 +6090,9 @@
     "fieldScopes": "Scopes",
     "fieldIssuer": "Issuer (OIDC discovery)",
     "fieldAutoRegister": "Allow auto register",
-    "fieldSortOrder": "Sort order"
+    "fieldSortOrder": "Sort order",
+    "loadFailed": "Failed to load OAuth providers",
+    "saveFailed": "Failed to save OAuth provider",
+    "deleteFailed": "Failed to delete OAuth provider"
   }
 }

@@ -38,11 +38,24 @@ const PROVIDERS = [
   },
 ];
 
+interface MockOptions {
+  permissions?: string[];
+  failPut?: boolean;
+}
+
 async function mockAdminApi(
   page: Page,
+  options: MockOptions = {},
 ): Promise<{ lastWrite: { method: string; path: string; body: Record<string, unknown> | null } | null }> {
   const state: { lastWrite: { method: string; path: string; body: Record<string, unknown> | null } | null } = {
     lastWrite: null,
+  };
+  const adminInfo = {
+    admin: {
+      ...ADMIN_INFO.admin,
+      permissions: options.permissions ?? ADMIN_INFO.admin.permissions,
+    },
+    features: {},
   };
 
   await page.route(adminApiExceptBrowserSession, async (route: Route) => {
@@ -51,10 +64,15 @@ async function mockAdminApi(
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 
-    if (pathname.endsWith('/auth/info')) return ok(ADMIN_INFO);
+    if (pathname.endsWith('/auth/info')) return ok(adminInfo);
 
     if (pathname.endsWith('/oauth-providers')) {
-      if (method === 'GET') return ok({ list: PROVIDERS, callback_url: PROVIDERS[0].callback_url });
+      if (method === 'GET') {
+        return ok({
+          list: PROVIDERS.map((item) => ({ ...item })),
+          callback_url: PROVIDERS[0].callback_url,
+        });
+      }
       if (method === 'POST') {
         state.lastWrite = { method, path: pathname, body: route.request().postDataJSON() as Record<string, unknown> };
         return ok({ id: 2 });
@@ -63,6 +81,13 @@ async function mockAdminApi(
 
     if (pathname.includes('/oauth-providers/')) {
       state.lastWrite = { method, path: pathname, body: route.request().postDataJSON() as Record<string, unknown> };
+      if (method === 'PUT' && options.failPut) {
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 50000, message: '保存失败，上游异常' }),
+        });
+      }
       return ok({ id: Number(pathname.split('/').pop()) });
     }
 
@@ -76,12 +101,13 @@ async function seedAdminSession(page: Page): Promise<void> {
   await mockAdminBrowserSession(page);
 }
 
-test('第三方登录配置页渲染列表且密钥不回显', async ({ page }) => {
+test('第三方登录配置页渲染列表且密钥不回显（无头部说明卡片）', async ({ page }) => {
   await seedAdminSession(page);
   await mockAdminApi(page);
 
   await page.goto('/admin/oauth-providers', { waitUntil: 'domcontentloaded' });
 
+  await expect(page.locator('.oauth-providers-page__head')).toHaveCount(0);
   await expect(page.locator('tr', { hasText: 'github' }).first()).toBeVisible();
   // 密钥列只有状态标签，绝不出现明文
   await expect(page.getByText('已配置')).toBeVisible();
@@ -89,19 +115,24 @@ test('第三方登录配置页渲染列表且密钥不回显', async ({ page }) 
   await expect(page.locator('code').first()).toContainText('/auth/social/oauth/callback');
 });
 
-test('新增提供商提交 POST 且启用开关走 PUT', async ({ page }) => {
+test('新增提供商提交 POST 且编辑与启用开关均保留 icon', async ({ page }) => {
   const state = await mockAdminApi(page);
   await seedAdminSession(page);
 
   await page.goto('/admin/oauth-providers', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('tr', { hasText: 'github' }).first()).toBeVisible();
 
-  // 启停开关落库
+  // 启停开关落库且保留 icon
   const switchEl = page.locator('.t-switch').first();
   await switchEl.click();
 
   await expect.poll(() => state.lastWrite?.method).toBe('PUT');
-  expect(JSON.stringify(state.lastWrite?.body ?? {})).toContain('"enabled":false');
+  expect(state.lastWrite?.body).toMatchObject({ enabled: false, icon: 'github' });
+
+  // 编辑保存同样保留 icon
+  await page.getByRole('button', { name: '编辑' }).first().click();
+  await page.locator('.t-drawer').getByRole('button', { name: '保存' }).click();
+  await expect.poll(() => state.lastWrite?.body?.icon).toBe('github');
 
   // 新增
   await page.getByRole('button', { name: '新增提供商' }).click();
@@ -112,4 +143,32 @@ test('新增提供商提交 POST 且启用开关走 PUT', async ({ page }) => {
   await expect.poll(() => state.lastWrite?.method).toBe('POST');
   const body = JSON.stringify(state.lastWrite?.body ?? {});
   expect(body).toContain('my-oidc');
+});
+
+test('无 integration_plugin.manage 权限时隐藏写操作并禁用开关', async ({ page }) => {
+  await mockAdminApi(page, { permissions: ['integration_plugin.view'] });
+  await seedAdminSession(page);
+
+  await page.goto('/admin/oauth-providers', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('tr', { hasText: 'github' }).first()).toBeVisible();
+
+  await expect(page.getByRole('button', { name: '新增提供商' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '编辑' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '删除' })).toHaveCount(0);
+  await expect(page.locator('.t-switch').first()).toHaveClass(/t-is-disabled/);
+});
+
+test('切换启停接口报错时提示错误并回滚开关状态', async ({ page }) => {
+  await mockAdminApi(page, { failPut: true });
+  await seedAdminSession(page);
+
+  await page.goto('/admin/oauth-providers', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('tr', { hasText: 'github' }).first()).toBeVisible();
+
+  const switchEl = page.locator('.t-switch').first();
+  await expect(switchEl).toHaveClass(/t-is-checked/);
+  await switchEl.click();
+
+  await expect(page.getByText('保存失败，上游异常')).toBeVisible();
+  await expect(switchEl).toHaveClass(/t-is-checked/);
 });

@@ -13,13 +13,14 @@ use App\Http\Requests\Client\V2\TwoFactor\VerifyLoginRequest;
 use App\Http\Resources\Admin\V2\AdminAuthSessionResource;
 use App\Models\AdminUser;
 use App\Models\UserTwoFactor;
+use App\Services\Admin\Rbac\AdminStaffService;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\System\OperationLogService;
-use App\Support\AdminPermissions;
 use App\Support\OptionalFeature;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /**
  * 管理端两步验证接口。
@@ -38,6 +39,7 @@ class TwoFactorController extends Controller
         private readonly AuthService $authService,
         private readonly OperationLogService $operationLogService,
         private readonly BrowserSessionService $browserSessions,
+        private readonly AdminStaffService $adminStaffService,
     ) {}
 
     public function status(Request $request)
@@ -134,29 +136,62 @@ class TwoFactorController extends Controller
     }
 
     /**
-     * 超管重置指定管理员的两步验证（权限 staff.manage）。
+     * 重置指定管理员的两步验证（权限 staff.manage）。
      *
-     * 重置后立刻吊销该管理员的全部 token：否则「被盗号 → 管理员重置 2FA」
-     * 这条处置链只挡住新登录，已经签发的会话仍然有效，等于没处置。
-     * 审计必须落库：这是「绕过第二因素」的通道，事后必须能查到是谁、对谁、什么时候做的。
+     * 权限层级边界与员工管理一致：
+     * - 不允许通过此接口重置自己的两步验证（防止绕过个人安全设置的 step-up）；
+     * - 超级管理员可重置任意其他管理员；
+     * - 非超级管理员仅可重置权限为自身子集的员工，绝不可重置超管或权限超出自身的管理员。
+     *
+     * 重置后在同一行锁事务内吊销目标管理员的全部 token，并强制写入审计日志。
      */
     public function resetStaff(Request $request, AdminUser $staff)
     {
         /** @var AdminUser $operator */
         $operator = $request->user();
         $staffId = (int) $staff->id;
+        $operatorId = (int) $operator->id;
 
-        // 普通子管理员即使拥有 staff.manage 也不得重置超级管理员的两步验证，与改密越权边界一致
-        if (in_array(AdminPermissions::ALL, $staff->resolvedPermissions(), true)
-            && ! in_array(AdminPermissions::ALL, $operator->resolvedPermissions(), true)) {
-            throw new BusinessException('只有超级管理员可以重置超级管理员的两步验证', 40300, 403);
+        if ($staffId === $operatorId) {
+            throw new BusinessException('不能通过员工管理接口重置自己的两步验证，请前往个人安全设置操作', 40300, 403);
         }
 
-        $this->twoFactorService->resetFor(UserTwoFactor::TYPE_ADMIN, $staffId);
-        $this->twoFactorService->revokeTokens(UserTwoFactor::TYPE_ADMIN, $staffId);
+        $this->adminStaffService->ensureManageableStaff(
+            $staff,
+            $operator,
+            '无权重置权限高于或超出自身范围的管理员的两步验证'
+        );
+
+        DB::transaction(function () use ($staffId, $operatorId): void {
+            $admins = AdminUser::query()
+                ->whereIn('id', [$staffId, $operatorId])
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            $lockedStaff = $admins->find($staffId);
+            $lockedOperator = $admins->find($operatorId);
+
+            if (! $lockedStaff instanceof AdminUser) {
+                throw new BusinessException('目标管理员不存在', 40400, 404);
+            }
+
+            if (! $lockedOperator instanceof AdminUser || (int) $lockedOperator->status !== 1) {
+                throw new BusinessException('操作管理员已停用', 40300, 403);
+            }
+
+            $this->adminStaffService->ensureManageableStaff(
+                $lockedStaff,
+                $lockedOperator,
+                '无权重置权限高于或超出自身范围的管理员的两步验证'
+            );
+
+            $this->twoFactorService->resetFor(UserTwoFactor::TYPE_ADMIN, $staffId);
+            $lockedStaff->tokens()->delete();
+        });
 
         $this->operationLogService->write(
-            userId: (int) $operator->id,
+            userId: $operatorId,
             userType: 'admin',
             action: 'admin.staff.two_factor.reset',
             module: 'auth',

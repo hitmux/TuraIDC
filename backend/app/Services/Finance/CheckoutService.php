@@ -28,6 +28,7 @@ use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductFullPathResolver;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Support\DatabaseSchema;
 use App\Support\Money;
 use App\Support\OrderInvoiceNoGenerator;
 use App\Support\ProductPayType;
@@ -77,16 +78,10 @@ class CheckoutService
 
         throw_if($productId <= 0, new BusinessException('商品信息错误'));
         throw_if($billingCycle === '', new BusinessException('计费周期不能为空'));
-
-        // 多件购买的商品级预检（事务外，与 inspectStockBeforeCheckout 同层）：
-        // 未开启 allow_qty 的商品在这里就拦下，不带着非法 quantity 打上游库存。
-        $precheckProduct = Product::query()->find($productId);
-        throw_if(
-            $quantity > 1
-                && $precheckProduct instanceof Product
-                && ! (bool) $precheckProduct->allow_qty,
-            new BusinessException('该商品不支持一次购买多件，请分次下单')
-        );
+        // 当前履约链路按单笔订单开通单台实例并锁定单台续费基价；
+        // 在按 quantity 拆台履约落地前，无论商品是否标记 allow_qty，一律拒绝 quantity > 1，
+        // 避免收 N 倍款、扣 N 份库存却只开通 1 台且将 N 倍总价锁为单台续费原价。
+        throw_if($quantity > 1, new BusinessException('当前暂不支持单笔订单多件开通，请分单下单', 42200, 422));
         throw_if($quoteToken === '', new BusinessException('报价凭证已失效，请刷新配置后重试'));
         throw_if($idempotencyKey === '', new BusinessException('请求缺少幂等标识，请刷新页面后重试'));
 
@@ -138,12 +133,7 @@ class CheckoutService
                     }
                     $product = Product::query()->lockForUpdate()->findOrFail($productId);
                     throw_if($product->status !== 1, new BusinessException('产品已下架'));
-                    // 多件购买的商品级开关（对齐魔方 allow_qty）：计价/库存/账单的
-                    // quantity 缩放链路本来就在，这里只做商品级闸门。
-                    throw_if(
-                        $quantity > 1 && ! (bool) $product->allow_qty,
-                        new BusinessException('该商品不支持一次购买多件，请分次下单')
-                    );
+                    $this->assertBillingCycleAllowedForProduct($product, $billingCycle);
                     throw_if(
                         $this->checkoutBindingIdentity(StockReservation::lockUpstreamBinding($product), lock: true) !== $preflight['binding'],
                         new BusinessException('商品的上游绑定已变更，请稍后重试', 50301, 503)
@@ -199,17 +189,21 @@ class CheckoutService
                     }
 
                     $quote = $preflight['quote'];
-                    // 配置项级 is_discount：豁免的配置项金额不进折扣基数与优惠券抵扣基数，
+                    // 配置项级 is_discount：豁免的配置项金额与豁免配置项初装费不进折扣基数与优惠券抵扣基数，
                     // 代理/客户组折扣与优惠券均只作用于非豁免部分，且豁免金额纳入成本底价保护。
                     $originalAmount = (float) ($quote['total_amount'] ?? 0);
-                    $exemptConfigAmount = (float) ($quote['discount_exempt_config_amount'] ?? 0);
-                    $discountBaseAmount = array_key_exists('discountable_config_amount', $quote)
-                        ? Money::add(
-                            (float) ($quote['discountable_config_amount'] ?? 0),
-                            (float) ($quote['base_amount'] ?? 0),
-                            (float) ($quote['setup_fee'] ?? 0),
-                        )
-                        : $originalAmount;
+                    $exemptConfigAmount = array_key_exists('discount_exempt_amount', $quote)
+                        ? (float) ($quote['discount_exempt_amount'] ?? 0)
+                        : (float) ($quote['discount_exempt_config_amount'] ?? 0);
+                    $discountBaseAmount = array_key_exists('discount_base_amount', $quote)
+                        ? (float) ($quote['discount_base_amount'] ?? 0)
+                        : (array_key_exists('discountable_config_amount', $quote)
+                            ? Money::add(
+                                (float) ($quote['discountable_config_amount'] ?? 0),
+                                (float) ($quote['base_amount'] ?? 0),
+                                (float) ($quote['setup_fee'] ?? 0),
+                            )
+                            : $originalAmount);
                     $agentPricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $discountBaseAmount);
                     $discountableSubtotal = (float) $agentPricing['discounted_amount'];
                     $amount = Money::add($discountableSubtotal, $exemptConfigAmount);
@@ -630,6 +624,7 @@ class CheckoutService
         }
 
         // 同一次上游选配报价用于应收计算与账单明细。
+        $this->assertBillingCycleAllowedForProduct($product, $billingCycle);
         $pricing = $this->checkoutPricingIdentity($product);
         $config = $this->normalizeConfig($product, $rawConfig);
         $this->assertConfigDependencies($product, $config);
@@ -721,14 +716,34 @@ class CheckoutService
             // 同步计入未取消/未退款的试用账单（UNPAID/OVERDUE/PAID），封堵：
             // 1) 连续创建多张未付试用单绕过上限；
             // 2) 0 元免费试用账单已置 PAID 但异步开通尚未落盘 Service 或 Service 尚在 PENDING 窗口内重复下单。
-            // 仅计入尚未关联到已统计 Service 的账单（service_id IS NULL，或在仅统计已开通模式下关联服务处于 PENDING），避免重复计数。
+            // 仅计入尚未关联到已统计 Service 的账单（service_id IS NULL 且未通过 order_id/invoice_id 落盘对应已统计 Service，
+            // 或在仅统计已开通模式下关联服务处于 PENDING），杜绝已付待开通订单被 Service 与 Invoice 双重计数。
+            $hasServiceDeletedAt = DatabaseSchema::hasColumn('services', 'deleted_at');
+            $hasServiceInvoiceId = DatabaseSchema::hasColumn('services', 'invoice_id');
             $openTrialInvoiceQty = (int) Invoice::query()
                 ->where('user_id', (int) $user->id)
                 ->where('product_id', (int) $product->id)
                 ->where('billing_cycle', BillingCycle::ON_TRIAL)
                 ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE, InvoiceStatus::PAID])
-                ->where(function ($builder) use ($countedStatuses): void {
-                    $builder->whereNull('service_id');
+                ->where(function ($builder) use ($countedStatuses, $hasServiceDeletedAt, $hasServiceInvoiceId): void {
+                    $builder->where(function ($unlinked) use ($countedStatuses, $hasServiceDeletedAt, $hasServiceInvoiceId): void {
+                        $unlinked->whereNull('service_id')
+                            ->whereNotExists(function ($sub) use ($countedStatuses, $hasServiceDeletedAt, $hasServiceInvoiceId): void {
+                                $sub->selectRaw('1')
+                                    ->from('services')
+                                    ->where(function ($match) use ($hasServiceInvoiceId): void {
+                                        $match->where(function ($byOrder): void {
+                                            $byOrder->whereNotNull('invoices.order_id')
+                                                ->whereColumn('services.order_id', 'invoices.order_id');
+                                        });
+                                        if ($hasServiceInvoiceId) {
+                                            $match->orWhereColumn('services.invoice_id', 'invoices.id');
+                                        }
+                                    })
+                                    ->when($hasServiceDeletedAt, static fn ($q) => $q->whereNull('services.deleted_at'))
+                                    ->when($countedStatuses !== null, static fn ($q) => $q->where('services.status', '!=', ServiceStatus::PENDING));
+                            });
+                    });
 
                     if ($countedStatuses !== null) {
                         $builder->orWhereHas('service', static function ($serviceBuilder): void {
@@ -835,13 +850,30 @@ class CheckoutService
             }
 
             // 同步计入未取消/未退款且尚未落盘 Service 的新购账单数量，防止在未付/待开通窗口
-            // 通过连续下单或单次多件购买（quantity > 1）绕过 max_per_user 上限。
+            // 通过连续下单或单次多件购买（quantity > 1）绕过 max_per_user 上限；
+            // 同时按 order_id / invoice_id 去重，杜绝已付待开通（PENDING）订单被 Service 与 Invoice 双重计数。
+            $hasServiceDeletedAt = DatabaseSchema::hasColumn('services', 'deleted_at');
+            $hasServiceInvoiceId = DatabaseSchema::hasColumn('services', 'invoice_id');
             $pendingQty = (int) Invoice::query()
                 ->where('user_id', $userId)
                 ->where('product_id', $product->id)
                 ->whereIn('type', [InvoiceType::NEW_PURCHASE, 'normal'])
                 ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE, InvoiceStatus::PAID])
                 ->whereNull('service_id')
+                ->whereNotExists(function ($sub) use ($hasServiceDeletedAt, $hasServiceInvoiceId): void {
+                    $sub->selectRaw('1')
+                        ->from('services')
+                        ->where(function ($match) use ($hasServiceInvoiceId): void {
+                            $match->where(function ($byOrder): void {
+                                $byOrder->whereNotNull('invoices.order_id')
+                                    ->whereColumn('services.order_id', 'invoices.order_id');
+                            });
+                            if ($hasServiceInvoiceId) {
+                                $match->orWhereColumn('services.invoice_id', 'invoices.id');
+                            }
+                        })
+                        ->when($hasServiceDeletedAt, static fn ($q) => $q->whereNull('services.deleted_at'));
+                })
                 ->sum('quantity');
 
             $requestedQty = max($quantity, 1);

@@ -447,13 +447,13 @@ class Product extends Model
         // casts decimal:2 → 已是 float|null；直连 DB 的字符串形态也按数值处理
         /** @var float|string|null $raw */
         $raw = $this->referral_reward_rate ?? null;
-        if ($raw === null) {
+        if ($raw === null || $raw === '' || ! is_numeric($raw)) {
             return null;
         }
 
         $rate = round((float) $raw, 2);
 
-        return $rate > 0 ? $rate : null;
+        return $rate > 0 && $rate <= 100.0 ? $rate : null;
     }
 
     /**

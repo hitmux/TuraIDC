@@ -166,7 +166,7 @@ function notifyResult(response: CatalogSyncResponse) {
   }
 }
 </script>
-<style scoped lang="scss">
+<style scoped lang="less">
 .catalog-sync-target {
   margin: 0 0 4px;
   color: var(--td-text-color-primary);

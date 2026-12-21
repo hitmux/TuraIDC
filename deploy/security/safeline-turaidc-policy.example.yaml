@@ -137,6 +137,20 @@ site_rate_limits:
     count: 10
     action: deny
     block_minutes: 15
+  # OAuth 授权发起（真实路由含 {provider}：/api/v2/client/auth/social/oauth/{provider}/start，可在 SafeLine 配置正则/前缀匹配）
+  - name: turaidc-client-oauth-start-ip
+    path: /api/v2/client/auth/social/oauth/
+    path_regex: ^/api/v2/client/auth/social/oauth/[^/]+/start/?$
+    period_seconds: 60
+    count: 20
+    action: deny
+    block_minutes: 10
+  - name: turaidc-client-oauth-callback-ip
+    path: /api/v2/client/auth/social/oauth/callback
+    period_seconds: 60
+    count: 20
+    action: deny
+    block_minutes: 10
   - name: turaidc-client-oauth-exchange-ip
     path: /api/v2/client/auth/social/oauth/exchange
     period_seconds: 60

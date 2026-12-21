@@ -11,11 +11,14 @@ use App\Models\Role;
 use App\Models\SecurityEmailBlock;
 use App\Models\User;
 use App\Models\UserSocialBinding;
+use App\Models\UserTwoFactor;
 use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\OAuth\GenericOAuth2Driver;
 use App\Services\Auth\OAuth\GithubDriver;
 use App\Services\Auth\OAuth\OAuthLoginService;
 use App\Services\Auth\OAuth\OidcDriver;
+use App\Services\Auth\TwoFactor\TotpService;
+use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Security\EmailPolicyService;
 use App\Support\AdminPermissions;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -49,6 +52,7 @@ class OAuthSecurityHardeningTest extends TestCase
         }
 
         Cache::flush();
+        Cache::store('redis_volatile')->flush();
         config([
             'app.url' => 'https://api.example.test',
             'app.client_console_url' => 'https://console.example.test',
@@ -435,6 +439,142 @@ class OAuthSecurityHardeningTest extends TestCase
             ->postJson('/api/v2/client/auth/2fa/setup')
             ->assertStatus(403)
             ->assertJsonPath('code', 40300);
+    }
+
+    public function test_oauth_provider_update_preserves_icon_when_omitted(): void
+    {
+        $admin = $this->createAdmin([
+            AdminPermissions::INTEGRATION_PLUGIN_VIEW,
+            AdminPermissions::INTEGRATION_PLUGIN_MANAGE,
+        ]);
+        Sanctum::actingAs($admin);
+
+        $code = 'oidc-icon-'.bin2hex(random_bytes(4));
+        $created = $this->postJson('/api/v2/admin/oauth-providers', [
+            'code' => $code,
+            'name' => 'OIDC Icon Test',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-icon',
+            'client_secret' => 'csecret-icon',
+            'issuer' => 'https://idp.example.test',
+            'icon' => 'github',
+        ])->assertOk();
+
+        $providerId = (int) $created->json('data.id');
+        $this->assertSame('github', (string) OAuthProvider::query()->findOrFail($providerId)->icon);
+
+        // 更新时省略 icon 字段：必须保留原值而不是清空
+        $this->putJson('/api/v2/admin/oauth-providers/'.$providerId, [
+            'code' => $code,
+            'name' => 'OIDC Icon Updated',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-icon',
+            'issuer' => 'https://idp.example.test',
+        ])->assertOk();
+
+        $this->assertSame('github', (string) OAuthProvider::query()->findOrFail($providerId)->icon);
+    }
+
+    public function test_oauth_pkce_missing_fails_closed_and_same_email_defers_binding_until_2fa_passes(): void
+    {
+        $provider = OAuthProvider::query()->create([
+            'code' => 'oidc-2fa-'.bin2hex(random_bytes(3)),
+            'name' => 'OIDC 2FA',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-2fa',
+            'client_secret_cipher' => 'csecret-2fa',
+            'auth_url' => 'https://idp.example.test/authorize',
+            'token_url' => 'https://idp.example.test/token',
+            'userinfo_url' => 'https://idp.example.test/userinfo',
+            'auto_register' => true,
+        ]);
+
+        $user = $this->createClientUser('oauth-2fa-'.bin2hex(random_bytes(3)).'@example.test');
+        $oauthService = app(OAuthLoginService::class);
+
+        // 1. PKCE 上下文缺失（例如 redis_volatile 驱逐）必须 fail-closed 拒绝，绝不跳过 nonce/PKCE
+        $startedFailClosed = $oauthService->start($provider->code, [
+            'intent' => 'login',
+            'browser_nonce' => 'nonce-123',
+        ], $oauthService->callbackUrl());
+        Cache::store('redis_volatile')->forget('oauth:pkce:'.sha1((string) $startedFailClosed['state']));
+
+        try {
+            $oauthService->handleCallback('code-x', (string) $startedFailClosed['state'], '127.0.0.1', 'TestUA', 'nonce-123');
+            $this->fail('缺失 PKCE 缓存时必须 fail-closed 拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+        }
+
+        // 2. 开启 2FA 的用户走同邮箱 OAuth 登录：2FA 通过前不得提前落库绑定，且返回 can_self_recover=false
+        if (Schema::hasTable('user_two_factors') && Schema::hasTable('user_two_factor_recovery_codes')) {
+            $twoFactor = app(TwoFactorService::class);
+            $totp = app(TotpService::class);
+            $setup = $twoFactor->setup(UserTwoFactor::TYPE_CLIENT, (int) $user->id, (string) $user->email, 'TuraIDC', '127.0.0.1');
+            $twoFactor->enable(
+                UserTwoFactor::TYPE_CLIENT,
+                (int) $user->id,
+                $setup['setup_token'],
+                $totp->codeForTimestamp($setup['secret'], time()),
+                '127.0.0.1',
+            );
+
+            Http::fake([
+                'https://idp.example.test/token' => Http::response(['access_token' => 'fake-access-token'], 200),
+                'https://idp.example.test/userinfo' => Http::response([
+                    'sub' => 'sub-2fa-defer-1',
+                    'name' => 'Deferred Bind',
+                    'email' => $user->email,
+                    'email_verified' => true,
+                ], 200),
+            ]);
+
+            $started = $oauthService->start($provider->code, ['intent' => 'login'], $oauthService->callbackUrl());
+            $cb = $oauthService->handleCallback('code-2fa', (string) $started['state'], '127.0.0.1', 'TestUA');
+            $this->assertTrue((bool) ($cb['requires_2fa'] ?? false));
+            $this->assertSame('social', $cb['login_method'] ?? null);
+            $this->assertFalse((bool) ($cb['can_self_recover'] ?? true));
+
+            // 2FA 尚未完成，绑定表不得提前写入
+            $this->assertFalse(
+                UserSocialBinding::query()->where('user_id', (int) $user->id)->where('provider', $provider->code)->exists()
+            );
+
+            $exchanged = $this->postJson('/api/v2/client/auth/social/oauth/exchange', [
+                'code' => (string) $cb['code'],
+            ])
+                ->assertOk()
+                ->assertJsonPath('data.requires_2fa', true)
+                ->assertJsonPath('data.login_method', 'social')
+                ->assertJsonPath('data.can_self_recover', false)
+                ->json('data');
+
+            // 通过 2FA 后，自动绑定才原子落库
+            $this->withHeaders(['User-Agent' => 'TestUA'])
+                ->postJson('/api/v2/client/login/2fa', [
+                    'challenge_token' => (string) $exchanged['challenge_token'],
+                    'code' => $totp->codeForTimestamp($setup['secret'], time()),
+                ])
+                ->assertOk()
+                ->assertJsonPath('data.user.id', (int) $user->id);
+
+            $this->assertTrue(
+                UserSocialBinding::query()->where('user_id', (int) $user->id)->where('provider', $provider->code)->exists()
+            );
+
+            // 3. 验证 SocialAuthController::unbind 可解绑配置驱动的 oauth_providers 绑定
+            Sanctum::actingAs($user);
+            $this->deleteJson('/api/v2/client/auth/social/'.$provider->code.'/binding')
+                ->assertOk()
+                ->assertJsonPath('code', 0);
+
+            $this->assertFalse(
+                UserSocialBinding::query()->where('user_id', (int) $user->id)->where('provider', $provider->code)->exists()
+            );
+        }
     }
 
     private function createClientUser(string $email, int $status = 1): User

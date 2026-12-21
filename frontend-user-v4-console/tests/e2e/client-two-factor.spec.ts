@@ -83,10 +83,13 @@ async function mockClientApi(page: Page, options: MockOptions): Promise<SessionS
 
     if (url.pathname.endsWith('/client/login') || url.pathname.endsWith('/auth/login-by-code')) {
       if (options.requireTwoFactor) {
+        const isPasswordLogin = url.pathname.endsWith('/client/login');
         return respond({
           requires_2fa: true,
           challenge_token: CHALLENGE,
           methods: ['totp', 'recovery'],
+          login_method: isPasswordLogin ? 'password' : 'code',
+          can_self_recover: isPasswordLogin,
           expires_at: new Date(Date.now() + 300_000).toISOString(),
           expires_in: 300,
         });
@@ -151,8 +154,10 @@ test('验证码登录同样被两步验证拦住', async ({ page }) => {
   await page.getByPlaceholder('请输入验证码').fill('123456');
   await page.getByRole('button', { name: '登录', exact: true }).click();
 
-  // 发码登录通过后同样进入 2FA 步骤，且尚未建立会话
+  // 发码登录通过后同样进入 2FA 步骤，且尚未建立会话，并且不得展示自助恢复入口
   await expect(page.getByRole('button', { name: '验证并登录' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '用绑定邮箱找回' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '用绑定手机找回' })).toHaveCount(0);
   expect(session.authenticated).toBe(false);
   expect(await hasPlaintextToken(page)).toBe(false);
 });

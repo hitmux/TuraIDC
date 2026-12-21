@@ -100,7 +100,7 @@ const transform: AxiosTransform = {
     // 登录接口自身的失败（用户名或密码错误 / 2FA 或 Passkey 验证失败）不需要清会话或跳转，避免重复导航
     if (
       code === 40100 &&
-      !/\/(?:(?:auth\/)?login|login\/2fa|auth\/passkey\/login)$/.test(String(res.config?.url ?? ''))
+      !/\/(?:(?:auth\/)?login|login\/2fa|auth\/passkey\/login(?:\/options)?)$/.test(String(res.config?.url ?? ''))
     ) {
       redirectLogin();
     }
@@ -210,7 +210,7 @@ const transform: AxiosTransform = {
     const { config } = error;
     if (
       error.response?.status === 401 &&
-      !/\/(?:(?:auth\/)?login|login\/2fa|auth\/passkey\/login)$/.test(String(config?.url || ''))
+      !/\/(?:(?:auth\/)?login|login\/2fa|auth\/passkey\/login(?:\/options)?)$/.test(String(config?.url || ''))
     ) {
       redirectLogin();
     }

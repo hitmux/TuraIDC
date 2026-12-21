@@ -87,16 +87,16 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::get('/status', [TwoFactorController::class, 'status']);
         Route::post('/setup', [TwoFactorController::class, 'setup']);
         Route::post('/enable', [TwoFactorController::class, 'enable']);
-        Route::post('/disable', [TwoFactorController::class, 'disable']);
-        Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate']);
+        Route::post('/disable', [TwoFactorController::class, 'disable'])->middleware('throttle:5,1,admin-auth-2fa-disable');
+        Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate'])->middleware('throttle:5,1,admin-auth-2fa-recovery-codes');
     });
 
-    // 个人安全设置：Passkey 自助管理（添加 / 列表 / 删除，不限权限）
+    // 个人安全设置：Passkey 自助管理（添加 / 列表 / 删除，不限权限；注册与删除需 step-up + 独立限流）
     Route::prefix('auth/passkey')->group(function (): void {
         Route::get('/', [PasskeyController::class, 'index']);
-        Route::post('/register/options', [PasskeyController::class, 'registerOptions']);
-        Route::post('/register', [PasskeyController::class, 'register']);
-        Route::delete('/{credential}', [PasskeyController::class, 'destroy'])->whereNumber('credential');
+        Route::post('/register/options', [PasskeyController::class, 'registerOptions'])->middleware('throttle:10,1,admin-auth-passkey-register-options');
+        Route::post('/register', [PasskeyController::class, 'register'])->middleware('throttle:10,1,admin-auth-passkey-register');
+        Route::delete('/{credential}', [PasskeyController::class, 'destroy'])->whereNumber('credential')->middleware('throttle:10,1,admin-auth-passkey-destroy');
     });
 
     Route::middleware(['permission:'.AdminPermissions::DASHBOARD_VIEW])->group(function (): void {

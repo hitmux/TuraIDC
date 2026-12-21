@@ -137,7 +137,13 @@ class OAuthProviderController extends Controller
         $provider->issuer = trim((string) ($data['issuer'] ?? ''));
         $provider->auto_register = (bool) ($data['auto_register'] ?? true);
         $provider->sort_order = (int) ($data['sort_order'] ?? 0);
-        $provider->icon = trim((string) ($data['icon'] ?? ''));
+
+        // 编辑时未显式传 icon 字段则保留原值，避免局部更新误清图标；新建未传则置空串
+        if (array_key_exists('icon', $data)) {
+            $provider->icon = trim((string) ($data['icon'] ?? ''));
+        } elseif (! $provider->exists) {
+            $provider->icon = '';
+        }
 
         // 空白密钥表示「保持原值」，避免编辑其它字段时把密钥清空
         if ($secret !== '') {

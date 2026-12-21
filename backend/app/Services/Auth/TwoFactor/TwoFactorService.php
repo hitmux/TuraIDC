@@ -11,6 +11,7 @@ use App\Models\UserTwoFactor;
 use App\Models\UserTwoFactorRecoveryCode;
 use App\Services\Auth\Contracts\TwoFactorAuthenticator;
 use App\Services\Auth\LoginRiskControlService;
+use App\Support\AccountIdentifier;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -218,7 +219,7 @@ class TwoFactorService implements TwoFactorAuthenticator
     ): void {
         $record = $this->requireEnabled($userType, $userId);
 
-        $this->assertPassword($userType, $userId, $password);
+        $this->assertPassword($userType, $userId, $password, $ip);
         $this->assertSecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
 
         DB::transaction(function () use ($userType, $userId): void {
@@ -244,7 +245,7 @@ class TwoFactorService implements TwoFactorAuthenticator
     ): array {
         $record = $this->requireEnabled($userType, $userId);
 
-        $this->assertPassword($userType, $userId, $password);
+        $this->assertPassword($userType, $userId, $password, $ip);
         $this->assertSecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
 
         $codes = $this->totpService->generateRecoveryCodes(UserTwoFactor::RECOVERY_CODE_COUNT);
@@ -269,6 +270,37 @@ class TwoFactorService implements TwoFactorAuthenticator
         });
 
         return $codes;
+    }
+
+    /**
+     * 敏感安全操作的通用 step-up 校验（例如 Passkey 注册/删除）：
+     * 必须校验当前账号密码（带风控防爆破）；当账号已开启两步验证时，额外要求校验 TOTP 或恢复码。
+     */
+    public function verifyStepUp(
+        string $userType,
+        int $userId,
+        string $password,
+        ?string $code = null,
+        ?string $recoveryCode = null,
+        ?string $ip = null,
+        bool $requireSecondFactorOnlyWhenEnabled = false,
+    ): void {
+        $this->assertPassword($userType, $userId, $password, $ip);
+
+        $record = $this->findRecord($userType, $userId);
+        if ($record === null || ! $record->isEnabled()) {
+            if ($requireSecondFactorOnlyWhenEnabled) {
+                return;
+            }
+
+            throw new BusinessException('当前账号未开启两步验证', 42200, 422);
+        }
+
+        if (trim((string) $code) === '' && trim((string) $recoveryCode) === '') {
+            throw new BusinessException('当前账号已开启两步验证，请输入验证码或恢复码', 42200, 422);
+        }
+
+        $this->assertSecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
     }
 
     /**
@@ -463,19 +495,30 @@ class TwoFactorService implements TwoFactorAuthenticator
         int $userId,
         ?string $ip,
     ): void {
-        $attempts = (int) $record->failed_attempts + 1;
-        $payload = ['failed_attempts' => $attempts];
+        DB::transaction(function () use ($record): void {
+            $locked = UserTwoFactor::query()
+                ->whereKey($record->id)
+                ->lockForUpdate()
+                ->first();
 
-        if ($attempts >= UserTwoFactor::MAX_FAILED_ATTEMPTS) {
-            // 锁定时把计数归零：locked_until 过期后用户应重新拥有完整的一轮尝试机会，
-            // 否则第 6 次失败会立刻再次锁定，等于永久锁死。
-            $payload = [
-                'failed_attempts' => 0,
-                'locked_until' => now()->addMinutes(UserTwoFactor::LOCK_MINUTES),
-            ];
-        }
+            if (! $locked instanceof UserTwoFactor) {
+                return;
+            }
 
-        $record->update($payload);
+            $attempts = (int) $locked->failed_attempts + 1;
+            $payload = ['failed_attempts' => $attempts];
+
+            if ($attempts >= UserTwoFactor::MAX_FAILED_ATTEMPTS) {
+                // 锁定时把计数归零：locked_until 过期后用户应重新拥有完整的一轮尝试机会，
+                // 否则第 6 次失败会立刻再次锁定，等于永久锁死。
+                $payload = [
+                    'failed_attempts' => 0,
+                    'locked_until' => now()->addMinutes(UserTwoFactor::LOCK_MINUTES),
+                ];
+            }
+
+            $locked->update($payload);
+        });
 
         $this->loginRiskControlService->recordFailedAttempt(
             $this->riskAccountKey($userType, $userId),
@@ -509,6 +552,7 @@ class TwoFactorService implements TwoFactorAuthenticator
     /**
      * 账号+IP 维度的分布式爆破防护。账号维度交给 DB 锁定（跨进程可靠），
      * 这里只按「账号+IP」计数，避免攻击者用一个 IP 反复试同一账号。
+     * 两步验证端点不走人机验证，必须显式传 captchaActive: false，避免启用人机插件后风控失效。
      */
     private function assertNotRiskLocked(string $userType, int $userId, ?string $ip): void
     {
@@ -517,6 +561,7 @@ class TwoFactorService implements TwoFactorAuthenticator
             $ip,
             false,
             $this->riskScope($userType),
+            captchaActive: false,
         )) {
             throw new BusinessException('验证尝试过于频繁，请稍后再试', 42900, 429);
         }
@@ -534,7 +579,7 @@ class TwoFactorService implements TwoFactorAuthenticator
         return $userType.':'.$userId;
     }
 
-    private function assertPassword(string $userType, int $userId, string $password): void
+    private function assertPassword(string $userType, int $userId, string $password, ?string $ip = null): void
     {
         if (trim($password) === '') {
             throw new BusinessException('请输入登录密码', 42200, 422);
@@ -545,12 +590,50 @@ class TwoFactorService implements TwoFactorAuthenticator
             throw new BusinessException('账号不存在', 40400, 404);
         }
 
+        $passwordScope = $userType === UserTwoFactor::TYPE_ADMIN
+            ? LoginRiskControlService::SCOPE_ADMIN
+            : LoginRiskControlService::SCOPE_CLIENT;
+        $passwordAccountKey = $this->passwordRiskAccountKey($identity);
+
+        if ($this->loginRiskControlService->isLoginLocked(
+            $passwordAccountKey,
+            $ip,
+            false,
+            $passwordScope,
+            captchaActive: false,
+        )) {
+            throw new BusinessException('尝试次数过多，请稍后再试', 42900, 429);
+        }
+
         $stored = (string) $identity->password;
 
         // 非 bcrypt（旧站迁移密码等）一律视为密码错误，绝不交给 Hash::check 抛 500
         if (! $this->isBcryptHash($stored) || ! Hash::check($password, $stored)) {
+            $this->loginRiskControlService->recordFailedAttempt(
+                $passwordAccountKey,
+                $ip,
+                $passwordScope,
+            );
+
             throw new BusinessException('登录密码错误', 42200, 422);
         }
+
+        $this->loginRiskControlService->clearSuccessfulLogin(
+            $passwordAccountKey,
+            $ip,
+            $passwordScope,
+        );
+    }
+
+    private function passwordRiskAccountKey(User|AdminUser $identity): string
+    {
+        if ($identity instanceof AdminUser) {
+            return trim((string) $identity->username);
+        }
+
+        return AccountIdentifier::normalizeAccount(
+            (string) ($identity->email ?: ($identity->phone ?: 'user#'.$identity->id))
+        );
     }
 
     private function isBcryptHash(string $stored): bool

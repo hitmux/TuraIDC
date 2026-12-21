@@ -5422,7 +5422,11 @@
       "addSuccess": "Passkey 已新增",
       "addFailed": "新增 Passkey 失敗",
       "deleteSuccess": "Passkey 已刪除",
-      "deleteFailed": "刪除 Passkey 失敗"
+      "deleteFailed": "刪除 Passkey 失敗",
+      "stepUpAddTitle": "驗證身分以新增 Passkey",
+      "stepUpDeleteTitle": "驗證身分以刪除 Passkey",
+      "stepUpAddHint": "新增 Passkey 前請先驗證目前登入身分。",
+      "stepUpConfirm": "驗證並繼續"
     }
   },
   "recordDetail": {
@@ -6086,6 +6090,9 @@
     "fieldScopes": "授權範圍（scopes）",
     "fieldIssuer": "Issuer（OIDC 自動發現）",
     "fieldAutoRegister": "允許自動註冊",
-    "fieldSortOrder": "排序"
+    "fieldSortOrder": "排序",
+    "loadFailed": "載入第三方登入設定失敗",
+    "saveFailed": "儲存第三方登入設定失敗",
+    "deleteFailed": "刪除第三方登入設定失敗"
   }
 }

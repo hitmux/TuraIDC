@@ -11,7 +11,7 @@
 
 ## 1. 宝塔面板设置
 
-先创建四个站点并按上表设置根目录。API 站点选择 PHP 8.3；三个前端站点保持静态站点。HTTPS 证书、80 到 443 跳转和域名由宝塔“SSL”页面配置，不能在伪静态框中填写 `listen`、`server_name`、`root`、`ssl_certificate` 或 PHP-FPM 配置。
+先创建四个站点并按上表设置根目录。API 站点选择 PHP 8.4；三个前端站点保持静态站点。HTTPS 证书、80 到 443 跳转和域名由宝塔“SSL”页面配置，不能在伪静态框中填写 `listen`、`server_name`、`root`、`ssl_certificate` 或 PHP-FPM 配置。
 
 纯 HTTP 环境关闭宝塔强制 HTTPS，并将 `SESSION_SECURE_COOKIE=false`；HTTPS 环境则让四个站点都使用 HTTPS。无论哪种环境，四个公开地址必须统一协议。
 
@@ -56,8 +56,8 @@ location ~ ^/(notices|help)(/[0-9]+)?/?$ {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 产品详情（/products/123；多段购买页路径保持 SPA 静态回退）
-location ~ ^/products/[0-9]+/?$ {
+# 产品详情：两段 /products/{id}（旧链接兼容）与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
+location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
     proxy_pass http://127.0.0.1/seo/www$request_uri;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;

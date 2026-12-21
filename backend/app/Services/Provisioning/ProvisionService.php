@@ -706,44 +706,60 @@ class ProvisionService
             is_array($order->config_pricing_snapshot ?? null) ? $order->config_pricing_snapshot : []
         );
 
-        $service = Service::create([
-            'user_id' => $order->user_id,
-            'product_id' => (int) ($order->product?->id ?? $order->product_id),
-            'order_id' => $order->id,
-            'name' => $instanceName !== '' ? $instanceName : '未命名服务',
-            'domain' => $hostname,
-            'billing_cycle' => (string) $order->billing_cycle,
-            'amount' => $renewBaseAmount,
-            // 开通时快照标准续费周期价格，默认按购买时价格续费。
-            'locked_pricing' => Service::buildDefaultRenewPricing(
-                is_array($order->product?->pricing ?? null) ? $order->product->pricing : [],
-                (string) $order->billing_cycle,
-                $renewBaseAmount
-            ),
-            'status' => ServiceStatus::PENDING,
-            'auto_renew' => 0,
-            // 试用：服务一创建就带到期时间。自动开通成功后会由 resolveServiceExpiry 覆写
-            // （上游给了 nextduedate 就以上游为准）；而待人工开通（markPending）不会走那段，
-            // 没有这一行的话试用服务 expires_at 恒为 null，到期巡检永远不会暂停它。
-            'expires_at' => (string) $order->billing_cycle === BillingCycle::ON_TRIAL && $order->product instanceof Product
-                ? $order->product->trialExpiry()
-                : null,
-            'provision_data' => [
-                'requested_config' => $this->sanitizeRequestedConfig(
-                    array_merge((array) ($order->config_snapshot ?? []), [
-                        'hostname' => $hostname,
-                    ])
+        return DB::transaction(function () use ($order, $hostname, $instanceName, $renewBaseAmount): Service {
+            $service = Service::create([
+                'user_id' => $order->user_id,
+                'product_id' => (int) ($order->product?->id ?? $order->product_id),
+                'order_id' => $order->id,
+                'name' => $instanceName !== '' ? $instanceName : '未命名服务',
+                'domain' => $hostname,
+                'billing_cycle' => (string) $order->billing_cycle,
+                'amount' => $renewBaseAmount,
+                // 开通时快照标准续费周期价格，默认按购买时价格续费。
+                'locked_pricing' => Service::buildDefaultRenewPricing(
+                    is_array($order->product?->pricing ?? null) ? $order->product->pricing : [],
+                    (string) $order->billing_cycle,
+                    $renewBaseAmount
                 ),
-                'created_from_order' => $order->order_no,
-            ],
-        ]);
+                'status' => ServiceStatus::PENDING,
+                'auto_renew' => 0,
+                // 试用：服务一创建就带到期时间。自动开通成功后会由 resolveServiceExpiry 覆写
+                // （上游给了 nextduedate 就以上游为准）；而待人工开通（markPending）不会走那段，
+                // 没有这一行的话试用服务 expires_at 恒为 null，到期巡检永远不会暂停它。
+                'expires_at' => (string) $order->billing_cycle === BillingCycle::ON_TRIAL && $order->product instanceof Product
+                    ? $order->product->trialExpiry()
+                    : null,
+                'provision_data' => [
+                    'requested_config' => $this->sanitizeRequestedConfig(
+                        array_merge((array) ($order->config_snapshot ?? []), [
+                            'hostname' => $hostname,
+                        ])
+                    ),
+                    'created_from_order' => $order->order_no,
+                ],
+            ]);
 
-        $order->forceFill([
-            'service_id' => $service->id,
-            'service_snapshot' => $this->buildServiceSnapshot($service),
-        ])->save();
+            $order->forceFill([
+                'service_id' => $service->id,
+                'service_snapshot' => $this->buildServiceSnapshot($service),
+            ])->save();
 
-        return $service;
+            // 事务内同步回写关联账单的 service_id（幂等不覆写已有绑定），
+            // 避免 PENDING 阶段账单保持 service_id IS NULL，导致限购与试用名额把同一笔已付待开通订单计两次。
+            if ($order::class === Order::class && (int) $order->id > 0) {
+                $invoice = Invoice::query()
+                    ->where('order_id', (int) $order->id)
+                    ->lockForUpdate()
+                    ->first();
+                if ($invoice instanceof Invoice
+                    && (int) $invoice->user_id === (int) $order->user_id
+                    && (int) ($invoice->service_id ?? 0) === 0) {
+                    $invoice->forceFill(['service_id' => $service->id])->saveQuietly();
+                }
+            }
+
+            return $service;
+        });
     }
 
     private function isAdminManualOrder(Order $order): bool
@@ -1396,7 +1412,7 @@ class ProvisionService
             ? ($product->purchase_requires['provision_credential_rule'] ?? null)
             : null;
 
-        if (! is_array($rule)) {
+        if (! is_array($rule) || (array_key_exists('enabled', $rule) && ! filter_var($rule['enabled'], FILTER_VALIDATE_BOOL))) {
             $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
             $password = '';
 

@@ -570,6 +570,53 @@ const SELINUX_WRITABLE_RELATIVE_DIRS = [
   "public/media",
 ];
 
+const SELINUX_REQUIRED_HTTP_PORTS = [
+  8080, 8081, 8082, 8083, 8100, 10080, 10081, 10082, 10083,
+];
+
+/**
+ * 解析 `semanage port -l` 输出中 http_port_t (tcp) 的端口集合（兼容单端口与端口区间如 8080-8083）。
+ */
+export function parseHttpPortTOutput(output) {
+  const ports = new Set();
+  for (const rawLine of String(output ?? "").split(/\r?\n/)) {
+    const match = /^\s*http_port_t\s+tcp\s+(.+)$/i.exec(rawLine);
+    if (!match?.[1]) {
+      continue;
+    }
+    for (const token of match[1].split(",")) {
+      const part = token.trim();
+      const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+      if (rangeMatch) {
+        const start = Number(rangeMatch[1]);
+        const end = Number(rangeMatch[2]);
+        if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start <= 1024) {
+          for (let port = start; port <= end; port += 1) {
+            ports.add(port);
+          }
+        }
+        continue;
+      }
+      if (/^\d+$/.test(part)) {
+        ports.add(Number(part));
+      }
+    }
+  }
+  return ports;
+}
+
+function defaultReadSelinuxHttpPorts() {
+  try {
+    const out = execFileSync("semanage", ["port", "-l"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parseHttpPortTOutput(out);
+  } catch {
+    return null;
+  }
+}
+
 function defaultIsSelinuxEnforcing() {
   if (process.platform !== "linux") {
     return false;
@@ -649,6 +696,10 @@ export function validateSelinuxReadiness(
     isEnforcing = defaultIsSelinuxEnforcing,
     readBoolean = defaultReadSelinuxBoolean,
     readContext = defaultReadSelinuxContext,
+    readHttpPorts = defaultReadSelinuxHttpPorts,
+    semanagePortOutput,
+    selinuxPorts,
+    requiredPorts = SELINUX_REQUIRED_HTTP_PORTS,
     pathExists = existsSync,
   } = {},
 ) {
@@ -693,6 +744,30 @@ export function validateSelinuxReadiness(
         failures,
         `SELINUX_CONTEXT:${relDir}`,
         `目录 ${absDir} 当前 SELinux 上下文为 ${context}，缺少 httpd_sys_rw_content_t；请执行：sudo semanage fcontext -a -t httpd_sys_rw_content_t '${absDir}(/.*)?' && sudo restorecon -Rv '${absDir}'`,
+      );
+    }
+  }
+
+  let httpPorts;
+  if (semanagePortOutput !== undefined) {
+    httpPorts = parseHttpPortTOutput(semanagePortOutput);
+  } else if (selinuxPorts !== undefined) {
+    httpPorts = new Set([...selinuxPorts].map(Number).filter(Number.isInteger));
+  } else {
+    httpPorts = readHttpPorts();
+  }
+
+  if (httpPorts === null) {
+    warnings.push(
+      `无法自动读取 SELinux http_port_t 端口列表（请手动执行 semanage port -l | grep http_port_t 确认包含 ${requiredPorts.join("、")}）。`,
+    );
+  } else {
+    const missingPorts = requiredPorts.filter((port) => !httpPorts.has(Number(port)));
+    for (const port of missingPorts) {
+      addFailure(
+        failures,
+        `SELINUX_PORT:${port}`,
+        `SELinux Enforcing 下 TCP 端口 ${port} 未加入 http_port_t，将导致 Nginx/SafeLine 绑定或反代失败；请执行：sudo semanage port -m -t http_port_t -p tcp ${port} 2>/dev/null || sudo semanage port -a -t http_port_t -p tcp ${port}`,
       );
     }
   }

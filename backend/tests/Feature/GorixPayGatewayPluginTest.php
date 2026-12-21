@@ -267,6 +267,144 @@ class GorixPayGatewayPluginTest extends TestCase
         $client->refundQuery('REFUND006');
     }
 
+    public function test_v2_refund_and_query_validate_timestamp_pid_and_order_identifiers(): void
+    {
+        $this->loadPlugin();
+        $keys = $this->rsaKeyPair();
+        $signBody = function (array $body) use ($keys): array {
+            $body['sign'] = $this->rsaSign($this->canonicalString($body), $keys['private_key']);
+
+            return $body;
+        };
+
+        $validRefund = $signBody([
+            'code' => 0,
+            'pid' => '10001',
+            'refund_no' => 'RF-PLAT-1',
+            'out_refund_no' => 'REFUND007',
+            'trade_no' => 'GX007',
+            'out_trade_no' => 'ORDER007',
+            'money' => '19.99',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ]);
+        $staleRefund = $signBody([
+            'code' => 0,
+            'pid' => '10001',
+            'refund_no' => 'RF-PLAT-1',
+            'out_refund_no' => 'REFUND007',
+            'out_trade_no' => 'ORDER007',
+            'money' => '19.99',
+            'status' => '1',
+            'timestamp' => (string) (time() - 301),
+            'sign_type' => 'RSA',
+        ]);
+        $wrongPidRefund = $signBody([
+            'code' => 0,
+            'pid' => '99999',
+            'refund_no' => 'RF-PLAT-1',
+            'out_refund_no' => 'REFUND007',
+            'out_trade_no' => 'ORDER007',
+            'money' => '19.99',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ]);
+        $wrongOrderRefund = $signBody([
+            'code' => 0,
+            'pid' => '10001',
+            'refund_no' => 'RF-PLAT-1',
+            'out_refund_no' => 'REFUND007',
+            'out_trade_no' => 'ORDER-OTHER',
+            'money' => '19.99',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ]);
+        $wrongRefundNoRefund = $signBody([
+            'code' => 0,
+            'pid' => '10001',
+            'refund_no' => 'RF-PLAT-1',
+            'out_refund_no' => 'REFUND-OTHER',
+            'out_trade_no' => 'ORDER007',
+            'money' => '19.99',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ]);
+        $wrongPidQuery = $signBody([
+            'code' => 0,
+            'pid' => '99999',
+            'refund_no' => 'RF-PLAT-1',
+            'out_refund_no' => 'REFUND007',
+            'out_trade_no' => 'ORDER007',
+            'money' => '19.99',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ]);
+        $wrongRefundNoQuery = $signBody([
+            'code' => 0,
+            'pid' => '10001',
+            'refund_no' => 'RF-PLAT-1',
+            'out_refund_no' => 'REFUND-OTHER',
+            'out_trade_no' => 'ORDER007',
+            'money' => '19.99',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ]);
+        $staleQuery = $signBody([
+            'code' => 0,
+            'pid' => '10001',
+            'refund_no' => 'RF-PLAT-1',
+            'out_refund_no' => 'REFUND007',
+            'out_trade_no' => 'ORDER007',
+            'money' => '19.99',
+            'status' => '1',
+            'timestamp' => (string) (time() - 301),
+            'sign_type' => 'RSA',
+        ]);
+
+        Http::fakeSequence()
+            ->push($validRefund)
+            ->push($staleRefund)
+            ->push($wrongPidRefund)
+            ->push($wrongOrderRefund)
+            ->push($wrongRefundNoRefund)
+            ->push($wrongPidQuery)
+            ->push($wrongRefundNoQuery)
+            ->push($staleQuery);
+
+        $client = new GorixPayClient($this->config([
+            'merchant_private_key' => $keys['private_key'],
+            'platform_public_key' => $keys['public_key'],
+        ]));
+        $req = new PaymentRefundRequest('ORDER007', 19.99, tradeNo: 'GX007', outRequestNo: 'REFUND007');
+
+        $ok = $client->refund($req);
+        $this->assertSame('RF-PLAT-1', $ok['refund_no']);
+
+        foreach (['验签失败', '商户号不匹配', '订单号不匹配', '退款单号不匹配'] as $expected) {
+            try {
+                $client->refund($req);
+                $this->fail("V2 退款响应异常未被拦截: {$expected}");
+            } catch (BusinessException $exception) {
+                $this->assertStringContainsString($expected, $exception->getMessage());
+            }
+        }
+
+        foreach (['商户号不匹配', '退款单号不匹配', '验签失败'] as $expected) {
+            try {
+                $client->refundQuery('REFUND007');
+                $this->fail("V2 退款查询响应异常未被拦截: {$expected}");
+            } catch (BusinessException $exception) {
+                $this->assertStringContainsString($expected, $exception->getMessage());
+            }
+        }
+    }
+
     public function test_epay_plugin_carries_security_notice_and_drops_gorixpay_copy(): void
     {
         $manifest = app(PluginScanner::class)->requireManifest('payment', 'epay');

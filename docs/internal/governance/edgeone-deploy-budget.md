@@ -10,7 +10,7 @@
 | 官网 `www.turaidc.com`    | `site-web/edgeone.json` | `site-web/dist`            | 同上               |
 | 演示站 `demo.turaidc.com` | `demo/edgeone.json`     | `demo/dist`                | 同上               |
 
-规则：**平时提交只推 `main`，不构建；打版本 tag 时由 CI（`.github/workflows/edgeone-release.yml`）把 tag 指向的提交同步到 `release` 分支，三个项目各构建一次。** 一个版本 3 次构建，而不是一整天几十次。
+规则：**平时提交只推 `main`，不构建；原自动同步 `release` 分支的 `.github/workflows/edgeone-release.yml` 工作流已移除，发版时请按需要手动将 tag 指向的提交同步到 `release` 分支，让三个项目各构建一次。** 一个版本 3 次构建，而不是一整天几十次。
 
 这样做的直接原因：三个项目此前监听同一个默认分支，**每一次 push 都各自全量构建一次**，粗算一次 push 约 4 分钟部署时长，连续推 6 个提交就是 24 分钟，足以把配额打光（v0.5.1 → v0.5.2 期间就被打光过一次）。
 
@@ -22,18 +22,18 @@
 2. 若面板提供「仅生产分支自动部署 / 关闭预览部署」，一并关掉预览分支的自动构建——预览构建同样吃配额；
 3. 确认项目根目录没设错（官网项目根目录应为 `site-web/`，否则会去读仓库根那份 `edgeone.json` 而实际构建文档站，见 [官网维护指南](site-web-maintenance.md) 第 2 节）。
 
-`release` 分支由 CI 维护，**不要手动在它上面提交**：它是 tag 的快照，`workflow_dispatch` 手动跑一次本 workflow 就会重新对齐到最新 `main`。
+`release` 分支用于记录已发布 tag 的快照，**不要在它上面直接开发**：如需更新静态部署，请手动同步目标 tag 提交。
 
 ## 发版流程（与 release 流程合一）
 
 ```bash
-# 1. 打 tag（触发 edgeone-release workflow → 推 release 分支 → 三项目构建）
+# 1. 打 tag（原 edgeone-release workflow 已移除，需手动同步 release 分支触发三项目构建）
 git tag -a v0.5.3 -m "v0.5.3 ..." && git push origin v0.5.3
 # 2. 官网 release 快照（tag 后抓取 GitHub 数据并提交）
 node site-web/scripts/fetch-github.mjs && git add site-web/src/data/github.json && git commit -m "Chore: 官网同步 v0.5.3 发布数据" && git push
 ```
 
-注意顺序：`fetch-github.mjs` 的提交发生在 tag 之后，**不会**进入 `release` 分支；它只影响下次发版时的官网内容——这是有意的，避免「发版后又推一次 main 触发构建」。若必须让官网快照立刻上线，跑一次 `workflow_dispatch` 把 `release` 对齐到最新 `main`（会再花 3 次构建）。
+注意顺序：`fetch-github.mjs` 的提交发生在 tag 之后，**不会**自动进入 `release` 分支；它只影响下次发版时的官网内容——这是有意的，避免「发版后又推一次 main 触发构建」。若必须让官网快照立刻上线，手动将 `release` 对齐到最新 `main`（会再花 3 次构建）。
 
 ## 实测成本（本地，依赖已装）
 

@@ -225,10 +225,13 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(5)->by('admin-2fa:'.$request->ip());
         });
 
-        // 两步验证自助恢复：发码 3/分钟/IP（短信轰炸防护），验证 10/分钟/IP
-        // （用户手误有富余，又远低于爆破 6 位码所需的速率）。
-        RateLimiter::for('client-2fa-recover', function (Request $request) {
-            return Limit::perMinute(10)->by('2fa-recover:'.$request->ip());
+        // 两步验证自助恢复：发码 3/分钟/IP（防邮件/短信轰炸），校验 10/分钟/IP（独立分桶，避免互相挤占）。
+        RateLimiter::for('client-2fa-recover-send', function (Request $request) {
+            return Limit::perMinute(3)->by('2fa-recover-send:'.$request->ip());
+        });
+
+        RateLimiter::for('client-2fa-recover-verify', function (Request $request) {
+            return Limit::perMinute(10)->by('2fa-recover-verify:'.$request->ip());
         });
     }
 

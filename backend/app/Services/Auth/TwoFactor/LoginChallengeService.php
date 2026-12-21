@@ -38,6 +38,7 @@ class LoginChallengeService
     /**
      * 签发挑战。
      *
+     * @param  array{provider: string, channel: string, profile: array<string, mixed>}|null  $pendingSocialBind
      * @return array{challenge_token: string, methods: list<string>, expires_at: string, expires_in: int}
      */
     public function issue(
@@ -46,20 +47,30 @@ class LoginChallengeService
         string $loginMethod,
         string $ip = '',
         ?string $userAgent = null,
+        ?string $passwordDigest = null,
+        ?array $pendingSocialBind = null,
     ): array {
         $token = Str::random(64);
         $userAgentHash = $this->hashUserAgent($userAgent);
+        $normalizedPasswordDigest = trim((string) ($passwordDigest ?? ''));
 
-        Cache::store(self::STORE)->put($this->cacheKey($token), [
+        $payload = [
             'user_type' => $userType,
             'user_id' => $userId,
             'login_method' => in_array($loginMethod, self::LOGIN_METHODS, true) ? $loginMethod : 'password',
             'ip' => $ip !== '' ? $ip : null,
             'ua_hash' => $userAgentHash !== '' ? $userAgentHash : null,
+            'password_digest' => $normalizedPasswordDigest !== '' ? $normalizedPasswordDigest : null,
             'created_at' => now()->format('Y-m-d H:i:s'),
             // 显式记截止时间：缓存 TTL 与响应里给前端的 expires_at 必须同源，避免两处各算一遍
             'expires_at' => now()->addSeconds(self::TTL_SECONDS)->format('Y-m-d H:i:s'),
-        ], now()->addSeconds(self::TTL_SECONDS));
+        ];
+
+        if ($pendingSocialBind !== null) {
+            $payload['pending_social_bind'] = $pendingSocialBind;
+        }
+
+        Cache::store(self::STORE)->put($this->cacheKey($token), $payload, now()->addSeconds(self::TTL_SECONDS));
 
         return [
             'challenge_token' => $token,
@@ -76,7 +87,7 @@ class LoginChallengeService
      * 不必回到第一步重输密码；校验通过后调用方必须调 forget() 作废挑战，
      * 此后重放一律失败。
      *
-     * @return array{user_type: string, user_id: int, login_method: string, ip: ?string, created_at: string}|null
+     * @return array{user_type: string, user_id: int, login_method: string, ip: ?string, password_digest: ?string, pending_social_bind: ?array<string, mixed>, created_at: string}|null
      */
     public function resolve(string $token, string $userType, ?string $userAgent = null): ?array
     {
@@ -111,11 +122,19 @@ class LoginChallengeService
             }
         }
 
+        $passwordDigest = isset($payload['password_digest']) && is_string($payload['password_digest'])
+            ? trim($payload['password_digest'])
+            : '';
+
         return [
             'user_type' => $userType,
             'user_id' => $userId,
             'login_method' => (string) ($payload['login_method'] ?? 'password'),
             'ip' => isset($payload['ip']) ? (string) $payload['ip'] : null,
+            'password_digest' => $passwordDigest !== '' ? $passwordDigest : null,
+            'pending_social_bind' => is_array($payload['pending_social_bind'] ?? null)
+                ? $payload['pending_social_bind']
+                : null,
             'created_at' => (string) ($payload['created_at'] ?? ''),
         ];
     }
@@ -158,10 +177,15 @@ class LoginChallengeService
             }
         }
 
+        $passwordDigest = isset($payload['password_digest']) && is_string($payload['password_digest'])
+            ? trim($payload['password_digest'])
+            : '';
+
         return [
             'user_type' => $userType,
             'user_id' => $userId,
             'login_method' => (string) ($payload['login_method'] ?? 'password'),
+            'password_digest' => $passwordDigest !== '' ? $passwordDigest : null,
         ];
     }
 

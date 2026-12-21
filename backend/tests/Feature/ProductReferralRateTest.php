@@ -48,6 +48,21 @@ class ProductReferralRateTest extends TestCase
         $product = $this->makeProduct('12.50');
 
         $this->assertSame(12.5, $product->referralRewardRate());
+
+        $boundary = $this->makeProduct('100.00');
+        $this->assertSame(100.0, $boundary->referralRewardRate());
+    }
+
+    public function test_product_rate_rejects_values_above_100_or_negative(): void
+    {
+        $overLimit = new Product(['referral_reward_rate' => '100.01']);
+        $this->assertNull($overLimit->referralRewardRate());
+
+        $wayOver = new Product(['referral_reward_rate' => '150.00']);
+        $this->assertNull($wayOver->referralRewardRate());
+
+        $negative = new Product(['referral_reward_rate' => '-5.00']);
+        $this->assertNull($negative->referralRewardRate());
     }
 
     private function makeProduct(?string $rate): Product

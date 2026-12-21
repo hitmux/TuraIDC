@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
 use App\Models\Setting;
 use App\Services\Site\SeoRenderService;
+use App\Services\System\SettingService;
 use App\Support\AdminPermissions;
 use App\Support\ContentPublishedCacheVersion;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -28,14 +32,9 @@ use Tests\TestCase;
  */
 class SiteAnalyticsTest extends TestCase
 {
-    private string $originalValue = '';
-
-    private bool $originalExists = false;
+    use DatabaseTransactions;
 
     private string $shellPath = '';
-
-    /** @var list<array{admin: int, role: int}> */
-    private array $createdAdmins = [];
 
     protected function setUp(): void
     {
@@ -56,13 +55,7 @@ class SiteAnalyticsTest extends TestCase
 </html>
 HTML);
         config(['idc.seo.frontend_shell_url' => 'file://'.$this->shellPath]);
-
-        $row = DB::table('settings')
-            ->where('group_key', 'basic')
-            ->where('item_key', 'analytics_head_code')
-            ->first(['item_value']);
-        $this->originalExists = $row !== null;
-        $this->originalValue = (string) ($row?->item_value ?? '');
+        Cache::flush();
     }
 
     protected function tearDown(): void
@@ -71,19 +64,8 @@ HTML);
             @unlink($this->shellPath);
         }
 
-        $query = DB::table('settings')
-            ->where('group_key', 'basic')
-            ->where('item_key', 'analytics_head_code');
-        $this->originalExists
-            ? $query->update(['item_value' => $this->originalValue])
-            : $query->delete();
-
-        foreach ($this->createdAdmins as $created) {
-            DB::table('admin_users')->where('id', $created['admin'])->delete();
-            DB::table('roles')->where('id', $created['role'])->delete();
-        }
-
         parent::tearDown();
+        Cache::flush();
     }
 
     public function test_analytics_head_code_is_stored_raw_by_super_admin_and_audited(): void
@@ -241,6 +223,23 @@ HTML);
         $this->assertStringNotContainsString('site-analytics', $html);
     }
 
+    public function test_setting_service_fails_closed_when_audit_context_is_missing_for_analytics_head_code(): void
+    {
+        $original = '<script>window.__KEEP__=1;</script>';
+        Setting::setValue('basic', 'analytics_head_code', $original);
+
+        try {
+            app(SettingService::class)->saveGroupSettings('basic', [
+                'analytics_head_code' => '<script>alert(9)</script>',
+            ], null);
+            $this->fail('未传入超级管理员审计上下文时必须拒绝写入 analytics_head_code');
+        } catch (BusinessException $exception) {
+            $this->assertSame(40300, $exception->getErrorCode());
+        }
+
+        $this->assertSame($original, (string) Setting::getValue('basic', 'analytics_head_code'));
+    }
+
     private function createAdmin(array $permissions): AdminUser
     {
         $suffix = bin2hex(random_bytes(4));
@@ -250,7 +249,7 @@ HTML);
             'permissions' => $permissions,
         ]);
 
-        $admin = AdminUser::query()->create([
+        return AdminUser::query()->create([
             'username' => 'site-analytics-'.$suffix,
             'password' => 'Temp@123456',
             'role_id' => (int) $role->id,
@@ -258,9 +257,5 @@ HTML);
             'email' => 'site-analytics-'.$suffix.'@example.com',
             'status' => 1,
         ]);
-
-        $this->createdAdmins[] = ['admin' => (int) $admin->id, 'role' => (int) $role->id];
-
-        return $admin;
     }
 }

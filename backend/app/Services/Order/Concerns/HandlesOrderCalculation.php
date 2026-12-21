@@ -81,19 +81,50 @@ trait HandlesOrderCalculation
         return (float) $product->getPriceByBillingCycle($billingCycle);
     }
 
+    /**
+     * 按商品付费类型（pay_type）对计费周期做严格白名单收口：
+     *   - free：仅允许 free；
+     *   - onetime：仅允许 one_time；
+     *   - recurring 及其他默认类型：仅允许 RENEWABLE 周期，以及商品开启试用时的 ontrial；
+     *     严禁周期商品接受 one_time 或 free。
+     */
+    private function assertBillingCycleAllowedForProduct(Product $product, string $billingCycle): void
+    {
+        $payType = $product->payType();
+
+        if ($payType === ProductPayType::FREE) {
+            throw_if(
+                $billingCycle !== BillingCycle::FREE,
+                new BusinessException('所选计费周期与该商品付费类型不匹配')
+            );
+
+            return;
+        }
+
+        if ($payType === ProductPayType::ONETIME) {
+            throw_if(
+                $billingCycle !== BillingCycle::ONE_TIME,
+                new BusinessException('所选计费周期与该商品付费类型不匹配')
+            );
+
+            return;
+        }
+
+        if ($billingCycle === BillingCycle::ON_TRIAL) {
+            throw_unless($product->hasTrial(), new BusinessException('该商品未开放试用'));
+
+            return;
+        }
+
+        throw_if(
+            ! in_array($billingCycle, BillingCycle::RENEWABLE, true),
+            new BusinessException('所选计费周期与该商品付费类型不匹配')
+        );
+    }
+
     private function composeQuote(Product $product, string $billingCycle, array $config, int $quantity, float $baseAmount, ?array $upstreamQuote): array
     {
-        // 非免费商品严禁通过伪造 billing_cycle=free 绕过计费直接获得 0 元报价。
-        throw_if(
-            $billingCycle === BillingCycle::FREE && $product->payType() !== ProductPayType::FREE,
-            new BusinessException('无效的计费周期')
-        );
-
-        // 未开放试用的商品严禁通过 billing_cycle=ontrial 获取 0 元试用报价。
-        throw_if(
-            $billingCycle === BillingCycle::ON_TRIAL && ! $product->hasTrial(),
-            new BusinessException('该商品未开放试用')
-        );
+        $this->assertBillingCycleAllowedForProduct($product, $billingCycle);
 
         // 试用周期：金额取商品的试用价（默认 0），且不叠加配置项价格与设置费——
         // 试用是「先体验 N 天」的统一套餐，配置项只用于校验与库存占用，不计价。
@@ -105,17 +136,20 @@ trait HandlesOrderCalculation
 
         $quote = $this->buildQuoteBreakdown($product, $billingCycle, $config);
         $exemptConfigAmount = (float) ($quote['discount_exempt_amount'] ?? 0);
+        $exemptConfigSetupFee = (float) ($quote['discount_exempt_config_setup_fee'] ?? 0);
         if ($upstreamQuote !== null) {
             $quote['config_amount'] = (float) ($upstreamQuote['config_amount'] ?? 0);
             $quote['items'] = $this->mapUpstreamQuoteItems((array) ($upstreamQuote['items'] ?? []));
             // 上游报价不拆分配置项折扣豁免，整单参与折扣基数，避免 discountable_config_amount 为负。
             $exemptConfigAmount = 0.0;
+            $exemptConfigSetupFee = 0.0;
         }
 
         if ($isZeroCycle) {
             $quote['config_amount'] = 0.0;
             $quote['items'] = [];
             $exemptConfigAmount = 0.0;
+            $exemptConfigSetupFee = 0.0;
         }
 
         // 弹性商品（虚拟主机这类）上游没有基础月价，价格全在配置项里：
@@ -133,12 +167,18 @@ trait HandlesOrderCalculation
         $configSetupFee = $isZeroCycle ? 0.0 : (float) ($quote['config_setup_fee'] ?? 0);
         $setupFee = $isZeroCycle
             ? 0.0
-            : round($product->getSetupFeeByBillingCycle($billingCycle) + $configSetupFee, 2);
+            : Money::add($product->getSetupFeeByBillingCycle($billingCycle), $configSetupFee);
         $unitTotalAmount = Money::add($baseAmount, $quote['config_amount'] ?? 0, $setupFee);
         $scaledBaseAmount = Money::multiply($baseAmount, $quantity);
         $scaledConfigAmount = Money::multiply($quote['config_amount'] ?? 0, $quantity);
         $scaledSetupFee = Money::multiply($setupFee, $quantity);
         $totalAmount = Money::multiply($unitTotalAmount, $quantity);
+        $scaledExemptConfigAmount = Money::multiply($exemptConfigAmount, $quantity);
+        $scaledExemptConfigSetupFee = Money::multiply($exemptConfigSetupFee, $quantity);
+        $scaledDiscountableConfigAmount = Money::subtract($scaledConfigAmount, $scaledExemptConfigAmount);
+        $scaledDiscountableSetupFee = Money::subtract($scaledSetupFee, $scaledExemptConfigSetupFee);
+        $scaledDiscountExemptAmount = Money::add($scaledExemptConfigAmount, $scaledExemptConfigSetupFee);
+        $scaledDiscountBaseAmount = Money::add($scaledBaseAmount, $scaledDiscountableConfigAmount, $scaledDiscountableSetupFee);
         $scaledItems = collect($quote['items'])
             ->map(function (array $item) use ($quantity) {
                 return [
@@ -159,13 +199,13 @@ trait HandlesOrderCalculation
             'unit_total_amount' => $this->formatAmount($unitTotalAmount),
             'base_amount' => $this->formatAmount($scaledBaseAmount),
             'config_amount' => $this->formatAmount($scaledConfigAmount),
-            // 折扣基数拆分（配置项级 is_discount）：豁免部分不打折，结算时原样叠加
-            'discountable_config_amount' => $this->formatAmount(
-                Money::subtract($scaledConfigAmount, Money::multiply($exemptConfigAmount, $quantity)),
-            ),
-            'discount_exempt_config_amount' => $this->formatAmount(
-                Money::multiply($exemptConfigAmount, $quantity),
-            ),
+            // 折扣基数拆分（配置项级 is_discount）：豁免的配置项金额及其子项初装费均不进折扣基数，结算时原样叠加
+            'discountable_config_amount' => $this->formatAmount($scaledDiscountableConfigAmount),
+            'discount_exempt_config_amount' => $this->formatAmount($scaledExemptConfigAmount),
+            'discountable_setup_fee' => $this->formatAmount($scaledDiscountableSetupFee),
+            'discount_exempt_setup_fee' => $this->formatAmount($scaledExemptConfigSetupFee),
+            'discount_base_amount' => $this->formatAmount($scaledDiscountBaseAmount),
+            'discount_exempt_amount' => $this->formatAmount($scaledDiscountExemptAmount),
             'setup_fee' => $this->formatAmount($scaledSetupFee),
             'total_amount' => $this->formatAmount($totalAmount),
             'items' => $scaledItems,
@@ -206,7 +246,7 @@ trait HandlesOrderCalculation
             : (float) ($quote['config_setup_fee'] ?? 0);
         $setupFee = $isZeroCycle
             ? 0.0
-            : round($product->getSetupFeeByBillingCycle($billingCycle) + $configSetupFee, 2);
+            : Money::add($product->getSetupFeeByBillingCycle($billingCycle), $configSetupFee);
         $quantity = max($quantity, 1);
         $unitTotalAmount = Money::add($baseAmount, $quote['config_amount'] ?? 0, $setupFee);
         $scaledItems = collect($quote['items'])
@@ -228,7 +268,7 @@ trait HandlesOrderCalculation
             'base_amount' => $this->formatAmount(Money::multiply($baseAmount, $quantity)),
             'config_amount' => $this->formatAmount(Money::multiply($quote['config_amount'] ?? 0, $quantity)),
             'setup_fee' => $this->formatAmount(Money::multiply($setupFee, $quantity)),
-            'total_amount' => $this->formatAmount($unitTotalAmount * $quantity),
+            'total_amount' => $this->formatAmount(Money::multiply($unitTotalAmount, $quantity)),
             'items' => $scaledItems,
         ];
     }
@@ -982,12 +1022,13 @@ trait HandlesOrderCalculation
     private function buildQuoteBreakdown(Product $product, string $billingCycle, array $config): array
     {
         $extraAmount = 0.0;
-        // 配置项级「不参与折扣」（对齐魔方 is_discount）：勾选的配置项金额
+        // 配置项级「不参与折扣」（对齐魔方 is_discount）：勾选的配置项金额与对应子项初装费
         // 不进入折扣基数，结算时原样叠加。
         $exemptAmount = 0.0;
         // 子项初装费合计（对齐魔方子项 setup_fee）：汇总后并入设置费，
-        // 不参与折扣基数。
+        // 所属配置项开启 discount_exempt 时同步归入折扣豁免初装费。
         $configSetupFee = 0.0;
+        $exemptConfigSetupFee = 0.0;
         $items = [];
 
         foreach ($this->chargeableConfigOptions($product) as $item) {
@@ -1033,9 +1074,13 @@ trait HandlesOrderCalculation
 
             $subExtra = $this->findSelectedOptionExtra($item, (string) $selected, $billingCycle);
             $amount = (float) $subExtra['amount'];
-            // 子项初装费（对齐魔方子项 setup_fee）：一次性费用，汇总进设置费，
-            // 不参与折扣基数与配置项金额。
-            $configSetupFee += (float) $subExtra['setup_fee'];
+            $subSetupFee = (float) $subExtra['setup_fee'];
+            // 子项初装费（对齐魔方子项 setup_fee）：一次性费用，汇总进设置费；
+            // 若配置项标记 discount_exempt，则其子项初装费同样豁免折扣，不混入可打折基数。
+            $configSetupFee = Money::add($configSetupFee, $subSetupFee);
+            if ($discountExempt && $subSetupFee > 0) {
+                $exemptConfigSetupFee = Money::add($exemptConfigSetupFee, $subSetupFee);
+            }
 
             if ($amount > 0) {
                 if ($discountExempt) {
@@ -1056,6 +1101,7 @@ trait HandlesOrderCalculation
             'config_amount' => round($extraAmount + $exemptAmount, 2),
             'discount_exempt_amount' => round($exemptAmount, 2),
             'config_setup_fee' => round($configSetupFee, 2),
+            'discount_exempt_config_setup_fee' => round($exemptConfigSetupFee, 2),
             'items' => $items,
         ];
     }

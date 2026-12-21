@@ -557,6 +557,7 @@ class EpayGatewayPluginTest extends TestCase
                 'out_trade_no' => 'PAY202607020001',
                 'money' => '5.00',
                 'status' => '1',
+                'timestamp' => (string) time(),
                 'sign_type' => 'RSA',
             ], $keys['private_key']));
         });
@@ -607,6 +608,7 @@ class EpayGatewayPluginTest extends TestCase
                 'out_trade_no' => 'PAY202607020001',
                 'money' => '12.30',
                 'status' => '1',
+                'timestamp' => (string) time(),
                 'sign_type' => 'RSA',
             ], $keys['private_key']));
         });
@@ -653,6 +655,7 @@ class EpayGatewayPluginTest extends TestCase
                 'out_trade_no' => 'PAY1',
                 'money' => '1.00',
                 'status' => '1',
+                'timestamp' => (string) time(),
                 'sign_type' => 'RSA',
             ], $keys['private_key']));
         });
@@ -703,6 +706,7 @@ class EpayGatewayPluginTest extends TestCase
                 'out_trade_no' => 'PAY-OTHER',
                 'money' => '1.00',
                 'status' => '1',
+                'timestamp' => (string) time(),
                 'sign_type' => 'RSA',
             ], $keys['private_key']))
             // 3. refundQuery 缺少签名
@@ -713,7 +717,29 @@ class EpayGatewayPluginTest extends TestCase
                 'out_refund_no' => 'RF1',
                 'money' => '1.00',
                 'status' => '1',
-            ]);
+            ])
+            // 4. refund 签名有效但时间戳过期（超过 ±300s 窗口）
+            ->push($this->signRsaPayload([
+                'code' => 0,
+                'pid' => 'merchant-10001',
+                'refund_no' => 'R1',
+                'out_refund_no' => 'RF1',
+                'out_trade_no' => 'PAY1',
+                'money' => '1.00',
+                'status' => '1',
+                'timestamp' => (string) (time() - 301),
+                'sign_type' => 'RSA',
+            ], $keys['private_key']))
+            // 5. refundQuery 签名有效但缺少 timestamp
+            ->push($this->signRsaPayload([
+                'code' => 0,
+                'pid' => 'merchant-10001',
+                'refund_no' => 'R1',
+                'out_refund_no' => 'RF1',
+                'money' => '1.00',
+                'status' => '1',
+                'sign_type' => 'RSA',
+            ], $keys['private_key']));
 
         $client = new EpayClient([
             'enabled' => true,
@@ -749,6 +775,20 @@ class EpayGatewayPluginTest extends TestCase
         try {
             $client->refundQuery('RF1');
             $this->fail('未验签的 V2 退款查询响应不得返回成功');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $client->refund($refundRequest);
+            $this->fail('时间戳过期的 V2 退款响应不得返回成功');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $client->refundQuery('RF1');
+            $this->fail('缺少时间戳的 V2 退款查询响应不得返回成功');
         } catch (BusinessException $exception) {
             $this->assertStringContainsString('验签失败', $exception->getMessage());
         }

@@ -9,6 +9,7 @@ use App\Models\AdminUser;
 use App\Models\User;
 use App\Models\UserTwoFactor;
 use App\Models\WebAuthnCredential;
+use App\Support\AccountIdentifier;
 use App\Support\SecretLogData;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -53,6 +54,7 @@ class WebAuthnService
         string $username,
         string $displayName = '',
         ?string $userAgent = null,
+        bool $stepUpVerified = false,
     ): array {
         $this->assertCredentialQuota($userType, $userId);
 
@@ -87,6 +89,7 @@ class WebAuthnService
                 userId: $userId,
                 rpId: $rpId,
                 userAgent: $userAgent,
+                stepUpVerified: $stepUpVerified,
             ),
         ];
     }
@@ -101,6 +104,7 @@ class WebAuthnService
         int $userId,
         array $payload,
         ?string $userAgent = null,
+        bool $requireStepUp = false,
     ): WebAuthnCredential {
         $rpId = $this->resolveRpId($userType);
         $consumed = $this->consumeChallenge(
@@ -111,12 +115,19 @@ class WebAuthnService
             expectedRpId: $rpId,
             userAgent: $userAgent,
         );
+        if ($requireStepUp && ! $consumed['step_up_verified']) {
+            throw new BusinessException('请先完成安全身份验证后再添加 Passkey', 40300, 403);
+        }
+
         $challenge = $consumed['challenge'];
+        $clientDataJson = $this->decodeBase64Url((string) ($payload['client_data_json'] ?? ''));
+        $this->assertTrustedClientDataOrigin($userType, $clientDataJson);
+
         $webAuthn = $this->makeWebAuthn($rpId);
 
         try {
             $data = $webAuthn->processCreate(
-                $this->decodeBase64Url((string) ($payload['client_data_json'] ?? '')),
+                $clientDataJson,
                 $this->decodeBase64Url((string) ($payload['attestation_object'] ?? '')),
                 $challenge,
                 true,
@@ -259,11 +270,14 @@ class WebAuthnService
             throw new BusinessException('Passkey 校验失败', 42200, 422);
         }
 
+        $clientDataJson = $this->decodeBase64Url((string) ($payload['client_data_json'] ?? ''));
+        $this->assertTrustedClientDataOrigin($userType, $clientDataJson);
+
         $webAuthn = $this->makeWebAuthn($rpId);
 
         try {
             $webAuthn->processGet(
-                $this->decodeBase64Url((string) ($payload['client_data_json'] ?? '')),
+                $clientDataJson,
                 $this->decodeBase64Url((string) ($payload['authenticator_data'] ?? '')),
                 $this->decodeBase64Url((string) ($payload['signature'] ?? '')),
                 (string) $credential->public_key,
@@ -338,7 +352,7 @@ class WebAuthnService
     }
 
     /**
-     * 登录名解析：管理员按 username，客户按 username 或邮箱。
+     * 登录名解析：管理员按 username，客户按邮箱或手机号。
      */
     private function findAuthUser(string $userType, string $identifier): AdminUser|User|null
     {
@@ -352,10 +366,40 @@ class WebAuthnService
             return AdminUser::query()->where('username', $identifier)->first();
         }
 
-        return User::query()
-            ->where('username', $identifier)
-            ->orWhere('email', $identifier)
-            ->first();
+        $accountType = AccountIdentifier::detectType($identifier);
+        if ($accountType === 'email') {
+            return User::query()->where('email', AccountIdentifier::normalizeEmail($identifier))->first();
+        }
+
+        if ($accountType === 'phone') {
+            $matches = User::query()
+                ->where('phone', AccountIdentifier::normalizePhone($identifier))
+                ->limit(2)
+                ->get();
+
+            return $matches->count() === 1 ? $matches->first() : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * 在交由 lbuchs/WebAuthn 校验前，严格校验 clientDataJSON.origin 精确命中受信任来源白名单，
+     * 避免依赖第三方库未锚定点号边界的正则匹配导致同后缀/子域名绕过。
+     */
+    private function assertTrustedClientDataOrigin(string $userType, string $clientDataJson): void
+    {
+        $clientData = json_decode($clientDataJson, true);
+        if (! is_array($clientData) || ! is_string($clientData['origin'] ?? null)) {
+            throw new BusinessException('Passkey 来源校验失败，请重试', 42200, 422);
+        }
+
+        $normalizedOrigin = $this->normalizeOrigin($clientData['origin']);
+        $trustedOrigins = $this->trustedOriginsFor($userType);
+
+        if ($normalizedOrigin === '' || ! in_array($normalizedOrigin, $trustedOrigins, true)) {
+            throw new BusinessException('Passkey 请求来源不受信任', 42200, 422);
+        }
     }
 
     private function makeWebAuthn(string $rpId): WebAuthn
@@ -484,6 +528,7 @@ class WebAuthnService
         int $userId,
         string $rpId,
         ?string $userAgent,
+        bool $stepUpVerified = false,
     ): string {
         $token = Str::random(48);
         $uaHash = $this->hashUserAgent($userAgent);
@@ -497,6 +542,7 @@ class WebAuthnService
                 'user_id' => $userId,
                 'rp_id' => $rpId,
                 'ua_hash' => $uaHash !== '' ? $uaHash : null,
+                'step_up_verified' => $stepUpVerified,
             ],
             self::CHALLENGE_TTL_SECONDS,
         );
@@ -507,7 +553,7 @@ class WebAuthnService
     /**
      * 原子取出即删：一次挑战只能验证一次，并核对 purpose / user_type / user_id / rp_id / UA 绑定。
      *
-     * @return array{challenge: string, user_id: int}
+     * @return array{challenge: string, user_id: int, step_up_verified: bool}
      */
     private function consumeChallenge(
         string $token,
@@ -556,6 +602,7 @@ class WebAuthnService
         return [
             'challenge' => $binary,
             'user_id' => $cachedUserId,
+            'step_up_verified' => (bool) ($cached['step_up_verified'] ?? false),
         ];
     }
 

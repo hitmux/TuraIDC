@@ -6,10 +6,15 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Models\UserTwoFactor;
+use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
+use App\Services\Auth\GeeTestService;
+use App\Services\Auth\TwoFactor\LoginChallengeService;
 use App\Services\Auth\TwoFactor\TotpService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Auth\VerificationCodeService;
+use App\Services\System\NotificationService;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
@@ -28,6 +33,8 @@ use Tests\TestCase;
  */
 class ClientTwoFactorLoginTest extends TestCase
 {
+    use DatabaseTransactions;
+
     private const PASSWORD = 'Temp@123456';
 
     private TotpService $totp;
@@ -72,7 +79,9 @@ class ClientTwoFactorLoginTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.requires_2fa', true)
             ->assertJsonPath('data.token', '')
-            ->assertJsonPath('data.methods', ['totp', 'recovery']);
+            ->assertJsonPath('data.methods', ['totp', 'recovery'])
+            ->assertJsonPath('data.login_method', 'password')
+            ->assertJsonPath('data.can_self_recover', true);
 
         $challenge = (string) $response->json('data.challenge_token');
         $this->assertNotSame('', $challenge);
@@ -310,9 +319,179 @@ class ClientTwoFactorLoginTest extends TestCase
         ])
             ->assertOk()
             ->assertJsonPath('data.requires_2fa', true)
-            ->assertJsonPath('data.token', '');
+            ->assertJsonPath('data.token', '')
+            ->assertJsonPath('data.login_method', 'code')
+            ->assertJsonPath('data.can_self_recover', false);
 
         $this->assertSame(0, DB::table('personal_access_tokens')->where('tokenable_id', $user->id)->count());
+    }
+
+    public function test_self_recovery_rejects_code_and_social_challenges_and_password_reset_cooldown(): void
+    {
+        $capturedCode = '';
+        $notificationMock = $this->mock(NotificationService::class);
+        $notificationMock->shouldReceive('sendEmailCode')
+            ->once()
+            ->andReturnUsing(function (string $email, string $code) use (&$capturedCode): void {
+                $capturedCode = $code;
+            });
+
+        $user = $this->createClient();
+        $this->enableTwoFactor($user);
+        $user->createToken('existing-device');
+
+        // 1. 验证码登录触发的挑战不得走邮箱/手机自助恢复（阻断单因素清空 2FA）
+        app(VerificationCodeService::class)->storeEmailCode('guest', (string) $user->email, '123456', 10, 'login');
+        $codeChallenge = (string) $this->postJson('/api/v2/client/auth/login-by-code', [
+            'account' => $user->email,
+            'code' => '123456',
+        ])->json('data.challenge_token');
+
+        $this->postJson('/api/v2/client/auth/2fa/recover/email', [
+            'challenge_token' => $codeChallenge,
+            'email' => $user->email,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        $this->postJson('/api/v2/client/auth/2fa/recover/phone', [
+            'challenge_token' => $codeChallenge,
+            'phone' => $user->phone,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        // 2. 社交登录触发的挑战同样拒绝自助恢复
+        $socialChallenge = app(LoginChallengeService::class)->issue(
+            UserTwoFactor::TYPE_CLIENT,
+            (int) $user->id,
+            'social',
+            '127.0.0.1',
+            null,
+            hash('sha256', (string) $user->password),
+        )['challenge_token'];
+
+        $this->postJson('/api/v2/client/auth/2fa/recover/email', [
+            'challenge_token' => $socialChallenge,
+            'email' => $user->email,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        // 3. 刚重置过密码（24 小时冷却期内），即便密码登录触发的挑战也拒绝自助清空 2FA
+        $newPassword = 'ResetPass@123';
+        app(AuthService::class)->resetClientPassword($user, $newPassword);
+        $user->refresh();
+
+        $postResetChallenge = (string) $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.2'])
+            ->postJson('/api/v2/client/login', [
+                'account' => $user->email,
+                'password' => $newPassword,
+            ])->json('data.challenge_token');
+
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.2'])
+            ->postJson('/api/v2/client/auth/2fa/recover/email', [
+                'challenge_token' => $postResetChallenge,
+                'email' => $user->email,
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        // 清除冷却标记后，正常密码登录触发的挑战可以通过邮箱验证码完成恢复并吊销所有 token
+        Cache::store('redis_volatile')->forget(AuthService::passwordResetCooldownKey((int) $user->id));
+        $user->createToken('before-recovery-token');
+
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.3'])
+            ->postJson('/api/v2/client/auth/2fa/recover/email', [
+                'challenge_token' => $postResetChallenge,
+                'email' => $user->email,
+            ])
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        $this->assertMatchesRegularExpression('/^\d{6}$/', $capturedCode);
+
+        // 紧接着同一目标再次发码应被 MessageRateLimitService 拦截（1 分钟 1 条）
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.3'])
+            ->postJson('/api/v2/client/auth/2fa/recover/email', [
+                'challenge_token' => $postResetChallenge,
+                'email' => $user->email,
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.3'])
+            ->postJson('/api/v2/client/auth/2fa/recover/email/verify', [
+                'challenge_token' => $postResetChallenge,
+                'email' => $user->email,
+                'code' => $capturedCode,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.recovered', true);
+
+        $this->assertFalse(
+            UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $user->id)->exists()
+        );
+        $this->assertSame(0, DB::table('personal_access_tokens')->where('tokenable_id', $user->id)->count());
+    }
+
+    public function test_password_change_invalidates_inflight_client_two_factor_challenge(): void
+    {
+        $user = $this->createClient();
+        $secret = $this->enableTwoFactor($user);
+        $challenge = $this->requestChallenge($user);
+
+        // 在途期间修改密码
+        $user->update(['password' => 'UpdatedPass@123']);
+
+        $this->postJson('/api/v2/client/login/2fa', [
+            'challenge_token' => $challenge,
+            'code' => $this->totp->codeForTimestamp($secret, time()),
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        // 挑战已作废，再次尝试返回 410
+        RateLimiter::clear('client-2fa:127.0.0.1');
+        $this->postJson('/api/v2/client/login/2fa', [
+            'challenge_token' => $challenge,
+            'code' => $this->totp->codeForTimestamp($secret, time()),
+        ])
+            ->assertStatus(410)
+            ->assertJsonPath('code', 41000);
+    }
+
+    public function test_client_disable_and_recovery_codes_enforce_password_risk_lockout_and_captcha_independent_2fa_lock(): void
+    {
+        // 即便人机验证插件处于启用态，2FA 与密码二次确认风控也绝不失效（captchaActive: false）
+        $geeTestMock = $this->mock(GeeTestService::class);
+        $geeTestMock->shouldReceive('isEnabled')->andReturn(true);
+
+        $user = $this->createClient();
+        $secret = $this->enableTwoFactor($user);
+        Sanctum::actingAs($user);
+        $code = $this->totp->codeForTimestamp($secret, time());
+
+        for ($i = 0; $i < 5; $i++) {
+            $this->postJson('/api/v2/client/auth/2fa/disable', [
+                'password' => 'wrong-pass-'.$i,
+                'code' => $code,
+            ])->assertStatus(422);
+        }
+
+        // 第 6 次命中限流/风控 429
+        $this->postJson('/api/v2/client/auth/2fa/disable', [
+            'password' => self::PASSWORD,
+            'code' => $code,
+        ])->assertStatus(429);
+
+        // 换到 recovery-codes 端点，密码风控锁同样生效
+        $this->postJson('/api/v2/client/auth/2fa/recovery-codes', [
+            'password' => self::PASSWORD,
+            'code' => $code,
+        ])
+            ->assertStatus(429)
+            ->assertJsonPath('code', 42900);
     }
 
     public function test_disable_requires_password_step_up_and_revokes_every_token(): void

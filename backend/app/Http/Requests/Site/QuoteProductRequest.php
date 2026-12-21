@@ -26,7 +26,7 @@ class QuoteProductRequest extends FormRequest
                     $fail('配置项值长度不能超过128个字符');
                 }
             }],
-            'quantity' => ['nullable', 'integer', 'min:1', 'max:10'],
+            'quantity' => ['nullable', 'integer', 'min:1', 'max:1'],
             'user_coupon_id' => ['nullable', 'integer', 'min:1'],
         ];
     }

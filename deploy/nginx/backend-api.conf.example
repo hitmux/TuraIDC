@@ -14,7 +14,7 @@
 # ============================================================================
 
 map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_backend_api_fallback_xfo {
-    default "";
+    default $upstream_http_x_frame_options;
     "|" "SAMEORIGIN";
 }
 
@@ -23,6 +23,12 @@ map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $tur
 map $http_x_forwarded_proto $turaidc_forwarded_proto {
     default $http_x_forwarded_proto;
     "" $scheme;
+}
+
+# 根据已归一化的协议映射 FastCGI HTTPS 标志（兼容倒置 WAF 回环 HTTP 与直连 TLS 两种模式）。
+map $turaidc_forwarded_proto $turaidc_fastcgi_https {
+    default "";
+    https "on";
 }
 
 server {
@@ -130,9 +136,20 @@ server {
         fastcgi_pass unix:/run/php-fpm/www.sock;
         fastcgi_split_path_info ^(.+\.php)(/.*)$;
         include fastcgi_params;
+        # 内部 Nginx 启用 realip 后，$remote_addr 已还原为公网客户端 IP，
+        # $realip_remote_addr 才是真正的回环代理地址（127.0.0.1）；
+        # 显式覆写以下参数，确保 Laravel TRUSTED_PROXIES=127.0.0.1,::1 既能信任代理、
+        # 正确解析客户端 IP，又能让 $request->isSecure() 准确识别 HTTPS。
+        fastcgi_param REMOTE_ADDR $realip_remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $turaidc_forwarded_proto;
+        fastcgi_param HTTP_X_FORWARDED_PORT 443;
+        fastcgi_param HTTPS $turaidc_fastcgi_https if_not_empty;
         fastcgi_param SCRIPT_FILENAME  $document_root$fastcgi_script_name;
         fastcgi_param PATH_INFO        $fastcgi_path_info;
         fastcgi_param HTTP_PROXY       "";
+        # 隐藏 PHP 侧 X-Frame-Options，统一由 server 级 map 单次输出，避免重复下发
+        fastcgi_hide_header X-Frame-Options;
         fastcgi_buffer_size 32k;
         fastcgi_buffers 16 16k;
         fastcgi_busy_buffers_size 64k;

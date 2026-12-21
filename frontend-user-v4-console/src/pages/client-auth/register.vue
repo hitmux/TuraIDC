@@ -9,6 +9,21 @@
     :hero-title="$t('clientAuth.register.heroTitle')"
     :hero-description="$t('clientAuth.register.heroDescription')"
   >
+    <t-alert
+      v-if="socialSessionExpired"
+      theme="warning"
+      class="client-auth-social-alert"
+      :message="$t('clientAuth.register.socialSessionExpired')"
+    />
+    <t-alert v-else-if="hasSocialRegister" theme="info" class="client-auth-social-alert">
+      <template #message>
+        <span>{{ $t('clientAuth.register.socialBindingHint') }}</span>
+        <t-link theme="primary" class="client-auth-social-alert__action" @click="switchToNormalRegister">
+          {{ $t('clientAuth.register.cancelSocialBinding') }}
+        </t-link>
+      </template>
+    </t-alert>
+
     <t-form ref="formRef" class="client-auth-form" :data="form" :rules="rules" label-width="0" @submit="handleRegister">
       <t-form-item name="account">
         <div class="client-auth-field">
@@ -255,6 +270,22 @@ const redirectPath = computed(() => resolveSafeInternalPath(route.query.redirect
  */
 const siteBranding = useSiteBrandingStore();
 const agreedError = ref('');
+const hasSocialRegister = ref(false);
+const socialSessionExpired = ref(false);
+
+function clearSocialQuery() {
+  if (route.query.social === undefined) return;
+  const query = { ...route.query };
+  delete query.social;
+  void router.replace({ path: route.path, query });
+}
+
+function switchToNormalRegister() {
+  clearPendingSocialRegister();
+  hasSocialRegister.value = false;
+  socialSessionExpired.value = false;
+  clearSocialQuery();
+}
 
 const officialBase = computed(() => sanitizeHttpUrl(siteBranding.frontendUrl).replace(/\/+$/, ''));
 
@@ -474,8 +505,16 @@ async function runRegister() {
 }
 
 onMounted(() => {
-  // 清理过期或残缺的第三方注册暂存凭据
-  void readPendingSocialRegister();
+  // 清理过期或残缺的第三方注册暂存凭据；带 ?social=1 但内存已无意向时提示用户重新发起授权
+  const pendingSocial = readPendingSocialRegister();
+  if (pendingSocial) {
+    hasSocialRegister.value = true;
+    socialSessionExpired.value = false;
+  } else if (route.query.social === '1') {
+    hasSocialRegister.value = false;
+    socialSessionExpired.value = true;
+    clearSocialQuery();
+  }
 
   // inline 形态：页面加载即渲染验证组件，用户可提前完成挑战并保留已验证状态
   if (renderMode.value === 'inline') {
@@ -485,10 +524,20 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearTimer();
+  // 离开注册页立即清理内存中的第三方注册意向，防止 10 分钟内串绑
+  clearPendingSocialRegister();
 });
 </script>
 <style scoped lang="less">
 @import './shared-auth.less';
+
+.client-auth-social-alert {
+  margin-bottom: 1rem;
+
+  &__action {
+    margin-left: 0.5rem;
+  }
+}
 
 .client-auth-agree {
   align-items: flex-start;

@@ -35,7 +35,8 @@ interface MockOptions {
   passkeys?: PasskeyItem[];
   twoFactorEnabled?: boolean;
   authenticated?: boolean;
-  onDelete?: (id: number) => void;
+  onDelete?: (id: number, body: Record<string, unknown> | null) => void;
+  onRegisterOptions?: (body: Record<string, unknown> | null) => void;
   onRegister?: (body: Record<string, unknown>) => void;
 }
 
@@ -86,6 +87,7 @@ async function mockAdmin(page: Page, options: MockOptions = {}) {
     }
 
     if (url.pathname.endsWith('/auth/passkey/register/options')) {
+      options.onRegisterOptions?.(route.request().postDataJSON() as Record<string, unknown> | null);
       return respond({
         publicKey: {
           challenge: 'Y2hhbGxlbmdlLWJ5dGVz',
@@ -117,7 +119,7 @@ async function mockAdmin(page: Page, options: MockOptions = {}) {
 
     if (url.pathname.includes('/auth/passkey/') && method === 'DELETE') {
       const id = Number(url.pathname.split('/').pop());
-      options.onDelete?.(id);
+      options.onDelete?.(id, route.request().postDataJSON() as Record<string, unknown> | null);
       const index = passkeys.findIndex((item) => item.id === id);
       if (index >= 0) passkeys.splice(index, 1);
       return respond(null);
@@ -133,7 +135,6 @@ async function mockAdmin(page: Page, options: MockOptions = {}) {
           userVerification: 'required',
         },
         challenge_token: 'login-challenge-token',
-        user_id: 1,
       });
     }
 
@@ -174,25 +175,37 @@ test.describe('管理端 Passkey', () => {
     await expect(card.getByRole('button', { name: '添加 Passkey' })).toBeVisible();
   });
 
-  test('删除 Passkey 调 DELETE 接口并刷新列表', async ({ page }) => {
-    const deleted: number[] = [];
-    await mockAdmin(page, { onDelete: (id) => deleted.push(id) });
+  test('删除 Passkey 经过二次验证弹窗并调 DELETE 接口刷新列表', async ({ page }) => {
+    const deleted: Array<{ id: number; body: Record<string, unknown> | null }> = [];
+    await mockAdmin(page, {
+      twoFactorEnabled: true,
+      onDelete: (id, body) => deleted.push({ id, body }),
+    });
     await page.goto('/user/index', { waitUntil: 'domcontentloaded' });
 
     const card = page.locator('.account-security-card');
     await expect(card.getByText('MacBook 触控 ID')).toBeVisible();
     await card.getByRole('button', { name: '删除' }).click();
 
-    // popconfirm 的确认按钮（TDesign 弹层渲染在 body，文案「确定」）
-    await page.getByRole('button', { name: '确定', exact: true }).last().click();
+    const dialog = page.locator('.t-dialog').filter({ hasText: '验证身份以删除 Passkey' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByPlaceholder('请输入当前登录密码').fill('admin-pass-123');
+    await dialog.getByPlaceholder('请输入验证器 App 上的 6 位验证码').fill('654321');
+    await dialog.getByRole('button', { name: '验证并继续' }).click();
 
     await expect(card.getByText('还没有绑定 Passkey。')).toBeVisible();
-    expect(deleted).toEqual([7]);
+    expect(deleted).toEqual([{ id: 7, body: { password: 'admin-pass-123', code: '654321' } }]);
   });
 
-  test('添加 Passkey：注册挑战 → credentials.create → 回传 base64url attestation', async ({ page }) => {
+  test('添加 Passkey：二次验证 → 注册挑战 → credentials.create → 回传 base64url attestation', async ({ page }) => {
+    const registerOptionsCalls: Array<Record<string, unknown> | null> = [];
     const registered: Record<string, unknown>[] = [];
-    await mockAdmin(page, { passkeys: [], onRegister: (body) => registered.push(body) });
+    await mockAdmin(page, {
+      passkeys: [],
+      twoFactorEnabled: false,
+      onRegisterOptions: (body) => registerOptionsCalls.push(body),
+      onRegister: (body) => registered.push(body),
+    });
 
     // stub 一个认证器：navigator.credentials.create 返回固定的大端序字节，
     // 验证前端把 ArrayBuffer 正确编码成 base64url 再提交。
@@ -223,6 +236,14 @@ test.describe('管理端 Passkey', () => {
 
     await page.goto('/user/index', { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: '添加 Passkey' }).click();
+
+    const dialog = page.locator('.t-dialog').filter({ hasText: '验证身份以添加 Passkey' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByPlaceholder('请输入当前登录密码').fill('admin-pass-123');
+    await dialog.getByRole('button', { name: '验证并继续' }).click();
+
+    await expect.poll(() => registerOptionsCalls.length).toBe(1);
+    expect(registerOptionsCalls[0]).toEqual({ password: 'admin-pass-123' });
 
     await expect.poll(() => registered.length).toBe(1);
     const body = registered[0];

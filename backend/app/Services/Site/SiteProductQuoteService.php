@@ -49,14 +49,18 @@ class SiteProductQuoteService
         // 没配默认客户组时 apply() 返回原价，行为与从前完全相同。
         // 与 CheckoutService 同口径：配置项级 discount_exempt 豁免部分不进折扣基数，打折后原样叠加。
         $originalAmount = (float) ($quote['total_amount'] ?? 0);
-        $exemptConfigAmount = (float) ($quote['discount_exempt_config_amount'] ?? 0);
-        $discountBaseAmount = array_key_exists('discountable_config_amount', $quote)
-            ? Money::add(
-                (float) ($quote['base_amount'] ?? 0),
-                (float) ($quote['discountable_config_amount'] ?? 0),
-                (float) ($quote['setup_fee'] ?? 0),
-            )
-            : $originalAmount;
+        $exemptConfigAmount = array_key_exists('discount_exempt_amount', $quote)
+            ? (float) ($quote['discount_exempt_amount'] ?? 0)
+            : (float) ($quote['discount_exempt_config_amount'] ?? 0);
+        $discountBaseAmount = array_key_exists('discount_base_amount', $quote)
+            ? (float) ($quote['discount_base_amount'] ?? 0)
+            : (array_key_exists('discountable_config_amount', $quote)
+                ? Money::add(
+                    (float) ($quote['base_amount'] ?? 0),
+                    (float) ($quote['discountable_config_amount'] ?? 0),
+                    (float) ($quote['setup_fee'] ?? 0),
+                )
+                : $originalAmount);
         $pricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, null, $discountBaseAmount);
         $discountableSubtotal = (float) $pricing['discounted_amount'];
         $subtotalAmount = Money::add($discountableSubtotal, $exemptConfigAmount);
@@ -129,14 +133,18 @@ class SiteProductQuoteService
         $normalizedConfig = $this->checkoutService->normalizeConfig($product, (array) ($validated['config'] ?? []));
         $quote = $this->checkoutService->quote($product, $billingCycle, $normalizedConfig, $quantity);
         $originalAmount = (float) ($quote['total_amount'] ?? 0);
-        $exemptConfigAmount = (float) ($quote['discount_exempt_config_amount'] ?? 0);
-        $discountBaseAmount = array_key_exists('discountable_config_amount', $quote)
-            ? Money::add(
-                (float) ($quote['base_amount'] ?? 0),
-                (float) ($quote['discountable_config_amount'] ?? 0),
-                (float) ($quote['setup_fee'] ?? 0),
-            )
-            : $originalAmount;
+        $exemptConfigAmount = array_key_exists('discount_exempt_amount', $quote)
+            ? (float) ($quote['discount_exempt_amount'] ?? 0)
+            : (float) ($quote['discount_exempt_config_amount'] ?? 0);
+        $discountBaseAmount = array_key_exists('discount_base_amount', $quote)
+            ? (float) ($quote['discount_base_amount'] ?? 0)
+            : (array_key_exists('discountable_config_amount', $quote)
+                ? Money::add(
+                    (float) ($quote['base_amount'] ?? 0),
+                    (float) ($quote['discountable_config_amount'] ?? 0),
+                    (float) ($quote['setup_fee'] ?? 0),
+                )
+                : $originalAmount);
         $pricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $discountBaseAmount);
         $discountableSubtotal = (float) $pricing['discounted_amount'];
         $agentAmount = Money::add($discountableSubtotal, $exemptConfigAmount);

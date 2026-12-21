@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: adee8ee3b427cbc020ee41ef428828f85c308e3fc2595f267532133eeddf53ad
+sourceHash: 826f7add68ba62f1648e260e9fcb0d5c3fb9e290da4edd58f76815a2dd5a28a5
 generated: zh-hk
 ---
 
@@ -46,7 +46,7 @@ generated: zh-hk
 | 部署形態 | 轉發規則                                                                     | 前端 shell 地址                                               | 備註                           |
 | -------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------ |
 | 寶塔     | [寶塔部署](bt-panel.md#_3-1-站點偽靜態)                                      | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` | 面板託管站點                   |
-| 裸機部署 | [裸機部署](bare-metal.md#_7-2-www-tura-cloud-官網-靜態回退-seo-動態渲染轉發) | 同寶塔                                                        | 注意 API 站點強制 HTTPS 的跳轉 |
+| 裸機部署 | [裸機部署](bare-metal.md#_6-nginx-配置-etc-nginx-conf-d) | 同寶塔                                                        | 注意 API 站點強制 HTTPS 的跳轉 |
 
 ### 2 環境變量
 

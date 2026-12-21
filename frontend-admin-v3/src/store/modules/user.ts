@@ -66,7 +66,6 @@ export const useUserStore = defineStore('user', {
     /** Passkey 无密码登录：断言通过后与密码直登同构地落地 Cookie 会话 */
     async loginWithPasskey(data: {
       challenge_token: string;
-      user_id: number;
       credential_id: string;
       client_data_json: string;
       authenticator_data: string;

@@ -153,7 +153,21 @@ GRANT ALL PRIVILEGES ON turaidc.* TO 'turaidc'@'127.0.0.1';
 FLUSH PRIVILEGES;
 ```
 
-### 4.2 配置 .env
+### 4.2 配置 Valkey 密码与 .env
+
+在 `.env` 填入 `REDIS_PASSWORD` 之前，必须先为本机 Valkey（或 Debian 下的 Redis）配置监听回环与强密码，否则连接会报 `ERR AUTH called without any password configured`：
+
+```bash
+# CentOS Stream 10：/etc/valkey/valkey.conf（Debian 13 为 /etc/redis/redis.conf）
+# 确认仅监听回环并启用强密码（请将 <your-valkey-strong-password> 替换为随机强密码）：
+grep -qE '^bind ' /etc/valkey/valkey.conf \
+  && sed -i 's/^bind .*/bind 127.0.0.1 -::1/' /etc/valkey/valkey.conf \
+  || echo 'bind 127.0.0.1 -::1' >> /etc/valkey/valkey.conf
+grep -qE '^requirepass ' /etc/valkey/valkey.conf \
+  && sed -i 's/^requirepass .*/requirepass <your-valkey-strong-password>/' /etc/valkey/valkey.conf \
+  || echo 'requirepass <your-valkey-strong-password>' >> /etc/valkey/valkey.conf
+systemctl restart valkey
+```
 
 将 `backend/.env.example` **修改为 `.env`**，并编辑 `.env` 内容：
 ::: code-group
@@ -276,9 +290,21 @@ nginx -t && systemctl reload nginx
 ::: code-group
 
 ```nginx [内部 API 站点]
+# 以下三个 map 位于 http {} 顶层作用域：多站点共用时全局仅声明一次，切勿在多个 .conf 中重复声明。
+# 完整生产配置请直接参考仓库 deploy/nginx/backend-api.conf.example。
+map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_backend_api_fallback_xfo {
+    default $upstream_http_x_frame_options;
+    "|" "SAMEORIGIN";
+}
+
 map $http_x_forwarded_proto $turaidc_forwarded_proto {
     default $http_x_forwarded_proto;
     "" $scheme;
+}
+
+map $turaidc_forwarded_proto $turaidc_fastcgi_https {
+    default "";
+    https "on";
 }
 
 server {
@@ -292,6 +318,8 @@ server {
     set_real_ip_from 127.0.0.1;
     real_ip_header X-Real-IP;
     real_ip_recursive off;
+
+    add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;
 
     # VNC WebSocket 仅由 API 站点转发到内部 Relay
     location ^~ /ws/vnc {
@@ -308,6 +336,25 @@ server {
         proxy_pass http://127.0.0.1:8100;
     }
 
+    # 静态媒体与上传目录：禁止隐藏文件与脚本执行，沙箱防同源 HTML/SVG XSS 且不回退 PHP-FPM
+    location ^~ /media/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        try_files $uri =404;
+    }
+
+    location ^~ /uploads/ {
+        location ~ /\. { deny all; }
+        location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        try_files $uri =404;
+    }
+
     location / {
         try_files $uri $uri/ /index.php?$query_string;
     }
@@ -316,8 +363,17 @@ server {
         fastcgi_pass unix:/run/php-fpm/www.sock;
         fastcgi_split_path_info ^(.+\.php)(/.*)$;
         include fastcgi_params;
+        # realip 生效后 $remote_addr 为公网客户端 IP，$realip_remote_addr 才是回环代理地址（127.0.0.1）；
+        # 覆写以下参数以保证 Laravel TRUSTED_PROXIES=127.0.0.1,::1 与 $request->isSecure() 正常工作。
+        fastcgi_param REMOTE_ADDR $realip_remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $turaidc_forwarded_proto;
+        fastcgi_param HTTP_X_FORWARDED_PORT 443;
+        fastcgi_param HTTPS $turaidc_fastcgi_https if_not_empty;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         fastcgi_param HTTP_PROXY "";
+        # 隐藏 PHP 侧 X-Frame-Options，由 server 级 map 单次输出，避免重复头
+        fastcgi_hide_header X-Frame-Options;
     }
 
     location ~ /\.(?!well-known) {
@@ -460,12 +516,12 @@ restorecon -Rv /opt/turaidc
 
 ### 7.2 端口标签注册（http_port_t）
 
-将内部 Nginx 端口（`8080` 已默认或按需确认、`8081`、`8082`、`8083`）、VNC Relay（`8100`）与本机 SafeLine 回环端口（`10080~10083`）注册为 `http_port_t`：
+将内部 Nginx 端口（`8080`、`8081`、`8082`、`8083`）、VNC Relay（`8100`）与本机 SafeLine 回环端口（`10080~10083`）注册为 `http_port_t`。注意 CentOS Stream 10 默认将 `8080` 归类为 `http_cache_port_t`，必须先尝试 `-m` 修改、失败后再 `-a` 新增：
 
 ```bash
-for port in 8081 8082 8083 8100 10080 10081 10082 10083; do
-  semanage port -a -t http_port_t -p tcp "$port" 2>/dev/null || \
-    semanage port -m -t http_port_t -p tcp "$port"
+for port in 8080 8081 8082 8083 8100 10080 10081 10082 10083; do
+  semanage port -m -t http_port_t -p tcp "$port" 2>/dev/null || \
+    semanage port -a -t http_port_t -p tcp "$port"
 done
 semanage port -l | grep http_port_t
 ```
@@ -489,14 +545,19 @@ curl -fsSL https://www.cloudflare.com/ips-v6 -o "$CF_V6_FILE"
 firewall-cmd --permanent --new-ipset=cloudflare_v4 --type=hash:net --option=family=inet 2>/dev/null || true
 firewall-cmd --permanent --new-ipset=cloudflare_v6 --type=hash:net --option=family=inet6 2>/dev/null || true
 
-# 使用 || [ -n "$cidr" ] 防止文件末尾缺少换行符时丢弃最后一行 CIDR
+# 使用 || [ -n "$cidr" ] 防止文件末尾缺少换行符时丢弃最后一行 CIDR；
+# 使用 if/fi 防止 set -e 下遇空行时 `[ -n "$cidr" ] && ...` 返回非零导致脚本中止。
 while IFS= read -r cidr || [ -n "$cidr" ]; do
   cidr="${cidr%$'\r'}"
-  [ -n "$cidr" ] && firewall-cmd --permanent --ipset=cloudflare_v4 --add-entry="$cidr"
+  if [ -n "$cidr" ]; then
+    firewall-cmd --permanent --ipset=cloudflare_v4 --add-entry="$cidr"
+  fi
 done < "$CF_V4_FILE"
 while IFS= read -r cidr || [ -n "$cidr" ]; do
   cidr="${cidr%$'\r'}"
-  [ -n "$cidr" ] && firewall-cmd --permanent --ipset=cloudflare_v6 --add-entry="$cidr"
+  if [ -n "$cidr" ]; then
+    firewall-cmd --permanent --ipset=cloudflare_v6 --add-entry="$cidr"
+  fi
 done < "$CF_V6_FILE"
 
 firewall-cmd --permanent --add-rich-rule='rule source ipset=cloudflare_v4 port port=443 protocol=tcp accept'
@@ -507,6 +568,11 @@ firewall-cmd --permanent --remove-service=http || true
 firewall-cmd --permanent --remove-service=https || true
 firewall-cmd --reload
 ```
+
+> [!WARNING] SafeLine 管理端口与 Docker 绕过 `firewalld` 风险
+>
+> - SafeLine 管理控制台端口 `9443` **严禁对公网放行**，请仅监听本机回环或限制在内网管理网段并通过 SSH 隧道访问。
+> - Docker 默认的 `-p host:container` 端口映射会直接写入 `iptables`/`nftables` PREROUTING 规则并绕过 `firewalld`；因此务必让 SafeLine `safeline-tengine` 使用 `network_mode: host` 且仅监听 `127.0.0.1:10080~10083`。
 
 ### 7.4 AVC 拒绝排障
 
@@ -540,8 +606,14 @@ install -m 644 /opt/turaidc/deploy/systemd/turaidc-queue-worker@.service /etc/sy
 install -m 644 /opt/turaidc/deploy/logrotate/turaidc /etc/logrotate.d/turaidc
 
 systemctl daemon-reload
-systemctl enable --now turaidc-scheduler-liveness.timer turaidc-vnc-relay.service
+systemctl enable --now \
+  turaidc-scheduler-liveness.timer \
+  turaidc-vnc-relay.service \
+  turaidc-queue-worker@default.service
 systemctl status turaidc-scheduler-liveness.timer
+# 注：turaidc-queue-worker@.service 的实例名对应 Laravel `--queue=%i`（队列名，非进程序号）；
+# 仓库实际使用的队列还包括 provision、automation、notification、coupon、referral，
+# 请按业务需要一并启用（例如：systemctl enable --now turaidc-queue-worker@provision.service）。
 ```
 
 告警判定标准：

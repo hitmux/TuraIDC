@@ -48,17 +48,16 @@ Route::post('/auth/login-by-code', [AuthController::class, 'loginByCode'])->midd
 Route::post('/login/2fa', [TwoFactorController::class, 'verifyLogin'])
     ->middleware('throttle:client-auth-2fa');
 
-// 两步验证自助恢复（邮箱/手机验证码找回）：同样在未登录态。三道闸与登录
-// 第二步同口径：挑战一次性 + UA 绑定 + 与账号绑定邮箱/手机比对。发码与
-// 验证分开限流，防止对同一邮箱/手机的短信轰炸。
+// 两步验证自助恢复（邮箱/手机验证码找回）：同样在未登录态。发码与校验使用
+// 独立命名限流器（client-2fa-recover-send / client-2fa-recover-verify），避免共用限流桶。
 Route::post('/auth/2fa/recover/email', [TwoFactorController::class, 'sendEmailRecoveryCode'])
-    ->middleware('throttle:3,1,client-2fa-recover');
+    ->middleware('throttle:client-2fa-recover-send');
 Route::post('/auth/2fa/recover/email/verify', [TwoFactorController::class, 'verifyEmailRecovery'])
-    ->middleware('throttle:10,1,client-2fa-recover');
+    ->middleware('throttle:client-2fa-recover-verify');
 Route::post('/auth/2fa/recover/phone', [TwoFactorController::class, 'sendPhoneRecoveryCode'])
-    ->middleware('throttle:3,1,client-2fa-recover');
+    ->middleware('throttle:client-2fa-recover-send');
 Route::post('/auth/2fa/recover/phone/verify', [TwoFactorController::class, 'verifyPhoneRecovery'])
-    ->middleware('throttle:10,1,client-2fa-recover');
+    ->middleware('throttle:client-2fa-recover-verify');
 Route::match(['GET', 'POST'], '/verification/callback', [VerificationController::class, 'callback'])->middleware(['throttle:30,1,client-verification-callback', 'verify.callback']);
 Route::get('/verification/scan', [VerificationController::class, 'scan'])->middleware('throttle:30,1,client-verification-scan');
 // 支付回调为未认证入口：限流放在验签之前，避免高频请求打穿验签与 DB 写入。
@@ -121,8 +120,8 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
         Route::get('/status', [TwoFactorController::class, 'status']);
         Route::post('/setup', [TwoFactorController::class, 'setup'])->middleware('forbid.impersonated.mutation');
         Route::post('/enable', [TwoFactorController::class, 'enable'])->middleware('forbid.impersonated.mutation');
-        Route::post('/disable', [TwoFactorController::class, 'disable'])->middleware('forbid.impersonated.mutation');
-        Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate'])->middleware('forbid.impersonated.mutation');
+        Route::post('/disable', [TwoFactorController::class, 'disable'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-2fa-disable']);
+        Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-2fa-recovery-codes']);
     });
 
     // 第三方账号绑定：必须已登录且禁止代登录会话变更，绑定意图写进一次性 state（含 user_id），

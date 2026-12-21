@@ -76,8 +76,10 @@ export const clientAuthApi = {
     postEnvelope<SocialCallbackResult>(`/v2/client/auth/social/${channel}/callback`, data),
   socialBind: (channel: string, data: { code: string; state: string }) =>
     postEnvelope<{ channel: string; nickname: string }>(`/v2/client/auth/social/${channel}/bind`, data),
-  socialUnbind: (channel: string) =>
-    request.delete(`/v2/client/auth/social/${channel}/binding`) as Promise<ApiEnvelope<null>>,
+  socialUnbind: (channel: string, provider?: string) =>
+    request.delete(`/v2/client/auth/social/${encodeURIComponent(channel)}/binding`, {
+      params: provider ? { provider } : undefined,
+    }) as Promise<ApiEnvelope<null>>,
   socialBindings: () => getEnvelope<{ bindings: SocialBinding[] }>('/v2/client/auth/social/bindings'),
 
   // 配置驱动的第三方登录（oauth_providers 表）：providers 给登录页按钮，
@@ -199,6 +201,8 @@ export interface OAuthExchangeResult {
   requires_2fa?: boolean;
   challenge_token?: string;
   methods?: string[];
+  login_method?: 'password' | 'code' | 'social';
+  can_self_recover?: boolean;
   expires_at?: string;
   expires_in?: number;
   register_intent?: string;
@@ -224,6 +228,8 @@ export interface SocialCallbackResult {
   requires_2fa?: boolean;
   challenge_token?: string;
   methods?: string[];
+  login_method?: 'password' | 'code' | 'social';
+  can_self_recover?: boolean;
   expires_at?: string;
   user?: ClientUserInfo;
 }

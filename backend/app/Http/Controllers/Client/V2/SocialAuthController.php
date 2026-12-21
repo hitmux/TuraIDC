@@ -8,6 +8,7 @@ use App\Contracts\Integrations\Social\SocialLoginProvider;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Models\UserSocialBinding;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\SocialLoginPluginResolver;
 use App\Services\Auth\SocialLoginService;
@@ -177,6 +178,8 @@ class SocialAuthController extends Controller
                 'methods' => (array) ($result['methods'] ?? []),
                 'expires_at' => (string) ($result['expires_at'] ?? ''),
                 'expires_in' => (int) ($result['expires_in'] ?? 0),
+                'login_method' => (string) ($result['login_method'] ?? 'social'),
+                'can_self_recover' => (bool) ($result['can_self_recover'] ?? false),
             ], '需要两步验证');
         }
 
@@ -229,17 +232,42 @@ class SocialAuthController extends Controller
 
     /**
      * 已登录用户：解绑。
+     *
+     * 兼容插件驱动（如 rainbow）与配置驱动（oauth_providers，provider === channel）：
+     * - 显式传入 provider（query 或 body）时直接按 (provider, channel) 解绑；
+     * - 未传 provider 时，优先匹配当前用户的 (provider = channel, channel = channel) 绑定记录，
+     *   未命中再回退到当前聚合登录插件或默认 provider。
      */
     public function unbind(Request $request, string $channel): JsonResponse
     {
-        $provider = $this->optionalProvider();
         $user = $this->requireUser($request);
+        $data = $request->validate([
+            'provider' => ['nullable', 'string', 'max:64'],
+        ]);
 
-        $this->socialLoginService->unbind(
-            $user,
-            $provider instanceof SocialLoginProvider ? $provider->key() : SocialLoginPluginResolver::DEFAULT_PROVIDER,
-            strtolower(trim($channel))
-        );
+        $normalizedChannel = strtolower(trim($channel));
+        $requestedProvider = strtolower(trim((string) ($data['provider'] ?? '')));
+
+        if ($requestedProvider !== '') {
+            $resolvedProvider = $requestedProvider;
+        } else {
+            $hasOAuthBinding = UserSocialBinding::query()
+                ->where('user_id', (int) $user->id)
+                ->where('provider', $normalizedChannel)
+                ->where('channel', $normalizedChannel)
+                ->exists();
+
+            if ($hasOAuthBinding) {
+                $resolvedProvider = $normalizedChannel;
+            } else {
+                $provider = $this->optionalProvider();
+                $resolvedProvider = $provider instanceof SocialLoginProvider
+                    ? $provider->key()
+                    : SocialLoginPluginResolver::DEFAULT_PROVIDER;
+            }
+        }
+
+        $this->socialLoginService->unbind($user, $resolvedProvider, $normalizedChannel);
 
         return $this->success(null, '已解绑');
     }

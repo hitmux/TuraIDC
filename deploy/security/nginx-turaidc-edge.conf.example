@@ -48,11 +48,11 @@ map $upstream_http_content_security_policy $turaidc_api_fallback_csp {
     "" "default-src 'none'; frame-ancestors 'none'; sandbox";
 }
 map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_edge_api_fallback_xfo {
-    default "";
+    default $upstream_http_x_frame_options;
     "|" "SAMEORIGIN";
 }
 map $upstream_http_x_frame_options $turaidc_edge_frontend_fallback_xfo {
-    default "";
+    default $upstream_http_x_frame_options;
     "" "SAMEORIGIN";
 }
 
@@ -87,6 +87,7 @@ server {
     if ($http_proxy != "") { return 400; }
     proxy_hide_header Strict-Transport-Security;
     proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header X-Frame-Options;
     proxy_hide_header Referrer-Policy;
     proxy_hide_header Permissions-Policy;
     add_header Strict-Transport-Security $turaidc_edge_hsts always;
@@ -121,8 +122,8 @@ server {
         proxy_pass http://127.0.0.1:10080;
     }
 
-    # 认证、2FA 校验/恢复校验、OAuth exchange 与管理员 Passkey 登录 Nginx 层二次兜底限流（不影响正常 JSON 响应）
-    location ~ ^/api/v2/(?:client/(?:login(?:/2fa)?|register|auth/(?:login-by-code|reset-password|login-as/exchange|2fa/recover/(?:email|phone)/verify|social/oauth/exchange))|admin/(?:login(?:/2fa)?|auth/passkey/login(?:/options)?))/?$ {
+    # 认证、2FA 校验/恢复校验、OAuth start/callback/exchange 与管理员 Passkey 登录 Nginx 层二次兜底限流（不影响正常 JSON 响应）
+    location ~ ^/api/v2/(?:client/(?:login(?:/2fa)?|register|auth/(?:login-by-code|reset-password|login-as/exchange|2fa/recover/(?:email|phone)/verify|social/oauth/(?:[^/]+/start|callback|exchange)))|admin/(?:login(?:/2fa)?|auth/passkey/login(?:/options)?))/?$ {
         # limit_req zone=tura_auth burst=5 nodelay;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
@@ -195,6 +196,7 @@ server {
     if ($http_proxy != "") { return 400; }
     proxy_hide_header Strict-Transport-Security;
     proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header X-Frame-Options;
     proxy_hide_header Referrer-Policy;
     proxy_hide_header Permissions-Policy;
     add_header Strict-Transport-Security $turaidc_edge_hsts always;
@@ -240,6 +242,7 @@ server {
     if ($http_proxy != "") { return 400; }
     proxy_hide_header Strict-Transport-Security;
     proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header X-Frame-Options;
     proxy_hide_header Referrer-Policy;
     proxy_hide_header Permissions-Policy;
     add_header Strict-Transport-Security $turaidc_edge_hsts always;
@@ -285,6 +288,7 @@ server {
     if ($http_proxy != "") { return 400; }
     proxy_hide_header Strict-Transport-Security;
     proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header X-Frame-Options;
     proxy_hide_header Referrer-Policy;
     proxy_hide_header Permissions-Policy;
     add_header Strict-Transport-Security $turaidc_edge_hsts always;

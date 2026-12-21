@@ -46,7 +46,7 @@ owner: platform-security
 ### Phase 1：生产宿主机并行拉起原生 TuraIDC 基础栈（不停旧站）
 
 1. 宿主机防火墙仅允许 Cloudflare 回源 IP 访问 80/443（或启用 Authenticated Origin Pulls mTLS），防止绕过 CF 伪造 `CF-Connecting-IP`。
-2. 保持旧站容器（`18080/18081` + 宿主机 MariaDB）不受影响；在独立目录（如 `/opt/turaidc`）按 [裸机源码部署](../../../guide/deploy/bare-metal.md) 部署原生 PHP-FPM + Nginx + 独立 MySQL 8.0 + Redis 7（应用后端仅监听 Unix socket / `127.0.0.1`，不直接暴露公网）。
+2. 保持旧站容器（`18080/18081` + 宿主机 MariaDB）不受影响；在独立目录（如 `/opt/turaidc`）按 [裸机源码部署](../../../guide/deploy/bare-metal.md) 部署原生栈（主基线：CentOS Stream 10 + SELinux Enforcing + Remi PHP 8.4-FPM + Nginx + Valkey；数据库兼容基线对齐 MySQL 5.7.44 与 8.x，应用后端仅监听 Unix socket / `127.0.0.1`，不直接暴露公网）。
 3. 显式生成并离线备份 `APP_KEY`（后续切库/重建严禁换钥）；配置 `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`（统一 HTTPS）、`CLIENT_SESSION_COOKIE_DOMAIN`、`SESSION_SECURE_COOKIE=true`、`SEO_SITE_URL`、`REDIS_PASSWORD` 与 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true`。
 4. 执行 `php artisan app:doctor`、`node backend/scripts/production_preflight.mjs --env backend/.env`、部署 `deploy/nginx/backend-api.conf.example` 与三端 CSP 片段（`deploy/nginx/frontend-csp-{www,console,admin}.conf`）、`pnpm run build:frontends`，并携带 API `Host` 头验证 `/api/health` 与 `/api/ready`；配置每分钟 `schedule:run`、独立 `turaidc-scheduler-liveness.timer` 与 `turaidc-vnc-relay.service`。
 

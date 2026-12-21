@@ -7,13 +7,16 @@ namespace App\Services\Auth\TwoFactor;
 use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Models\UserTwoFactor;
+use App\Services\Auth\AuthService;
 use App\Services\Auth\LoginRiskControlService;
+use App\Services\Auth\MessageRateLimitService;
 use App\Services\Auth\VerificationCodeService;
 use App\Services\Security\EmailPolicyService;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SmsService;
 use App\Support\SecretLogData;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -46,17 +49,20 @@ class TwoFactorRecoveryService
         private readonly SmsService $smsService,
         private readonly OperationLogService $operationLogService,
         private readonly ?EmailPolicyService $emailPolicyService = null,
+        private readonly ?MessageRateLimitService $messageRateLimitService = null,
     ) {}
 
     public function sendEmailRecoveryCode(string $challengeToken, string $email, string $ip, ?string $userAgent): void
     {
-        $user = $this->resolveChallengeUser($challengeToken, $ip, $userAgent);
+        ['user' => $user] = $this->resolveChallengeContext($challengeToken, $ip, $userAgent);
         $bound = $this->boundEmail($user);
 
         if (! hash_equals($bound, strtolower(trim($email)))) {
             // 不泄漏「账号是否绑定了某个邮箱」：统一提示，攻击者无法探测绑定关系
             throw new BusinessException('该邮箱与本账号绑定信息不一致', 42200, 422);
         }
+
+        $this->assertMessageRateLimitPassed('email', $bound, $ip);
 
         $code = (string) random_int(self::CODE_LENGTH_MIN, self::CODE_LENGTH_MAX);
 
@@ -71,6 +77,7 @@ class TwoFactorRecoveryService
             throw new BusinessException('邮件服务暂不可用，请稍后重试', 42200, 422);
         }
 
+        $this->messageRateLimit()->hit('email', $bound, $ip);
         $this->codeService->storeEmailCode((int) $user->id, $bound, $code, purpose: self::CODE_PURPOSE);
     }
 
@@ -82,7 +89,7 @@ class TwoFactorRecoveryService
         ?string $userAgent,
     ): void {
         $this->loginChallengeService->withChallengeLock($challengeToken, function () use ($challengeToken, $email, $code, $ip, $userAgent): void {
-            $user = $this->resolveChallengeUser($challengeToken, $ip, $userAgent);
+            ['user' => $user, 'password_digest' => $passwordDigest] = $this->resolveChallengeContext($challengeToken, $ip, $userAgent);
             $bound = $this->boundEmail($user);
 
             if (! hash_equals($bound, strtolower(trim($email)))) {
@@ -93,18 +100,20 @@ class TwoFactorRecoveryService
                 throw new BusinessException('邮箱验证码错误或已过期', 42200, 422);
             }
 
-            $this->resetTwoFactor($user, 'email', $challengeToken, $ip);
+            $this->resetTwoFactor($user, 'email', $challengeToken, $ip, $passwordDigest);
         });
     }
 
     public function sendPhoneRecoveryCode(string $challengeToken, string $phone, string $ip, ?string $userAgent): void
     {
-        $user = $this->resolveChallengeUser($challengeToken, $ip, $userAgent);
+        ['user' => $user] = $this->resolveChallengeContext($challengeToken, $ip, $userAgent);
         $bound = $this->boundPhone($user);
 
         if (! hash_equals($bound, trim($phone))) {
             throw new BusinessException('该手机号与本账号绑定信息不一致', 42200, 422);
         }
+
+        $this->assertMessageRateLimitPassed('sms', $bound, $ip);
 
         $code = (string) random_int(self::CODE_LENGTH_MIN, self::CODE_LENGTH_MAX);
 
@@ -119,6 +128,7 @@ class TwoFactorRecoveryService
             throw new BusinessException('短信服务暂不可用，请稍后重试', 42200, 422);
         }
 
+        $this->messageRateLimit()->hit('sms', $bound, $ip);
         $this->codeService->storePhoneCode((int) $user->id, $bound, $code, purpose: self::CODE_PURPOSE);
     }
 
@@ -130,7 +140,7 @@ class TwoFactorRecoveryService
         ?string $userAgent,
     ): void {
         $this->loginChallengeService->withChallengeLock($challengeToken, function () use ($challengeToken, $phone, $code, $ip, $userAgent): void {
-            $user = $this->resolveChallengeUser($challengeToken, $ip, $userAgent);
+            ['user' => $user, 'password_digest' => $passwordDigest] = $this->resolveChallengeContext($challengeToken, $ip, $userAgent);
             $bound = $this->boundPhone($user);
 
             if (! hash_equals($bound, trim($phone))) {
@@ -141,48 +151,91 @@ class TwoFactorRecoveryService
                 throw new BusinessException('短信验证码错误或已过期', 42200, 422);
             }
 
-            $this->resetTwoFactor($user, 'phone', $challengeToken, $ip);
+            $this->resetTwoFactor($user, 'phone', $challengeToken, $ip, $passwordDigest);
         });
     }
 
     /**
-     * 恢复的最后一步：重置 2FA、吊销全部会话、作废挑战、审计并通知本人。
+     * 恢复的最后一步：在同一行锁事务内复核账号/密码摘要/冷却期，并原子完成重置 2FA 与吊销全部会话，
+     * 随后作废挑战、清理风控并写入审计。
      *
      * 吊销全部 token 是刻意的：能通过恢复流程说明验证器已不可用，原有会话
      * 一并失效，用户重新用密码登录——这与管理员重置的行为保持一致。
      */
-    private function resetTwoFactor(User $user, string $channel, string $challengeToken, string $ip): void
-    {
-        $this->twoFactorService->resetFor(UserTwoFactor::TYPE_CLIENT, (int) $user->id);
-        $this->twoFactorService->revokeTokens(UserTwoFactor::TYPE_CLIENT, (int) $user->id);
+    private function resetTwoFactor(
+        User $user,
+        string $channel,
+        string $challengeToken,
+        string $ip,
+        string $issuedPasswordDigest = '',
+    ): void {
+        $userId = (int) $user->id;
+
+        DB::transaction(function () use ($userId, $challengeToken, $ip, $issuedPasswordDigest): void {
+            $lockedUser = User::query()->lockForUpdate()->find($userId);
+
+            if (! $lockedUser instanceof User || (int) $lockedUser->status !== 1 || $lockedUser->trashed()) {
+                throw new BusinessException('账号不存在或已被禁用', 40300, 403);
+            }
+
+            if (trim((string) ($lockedUser->email ?? '')) !== '') {
+                ($this->emailPolicyService ?? app(EmailPolicyService::class))->assertNotBanned((string) $lockedUser->email, $ip);
+            }
+
+            if ($issuedPasswordDigest !== ''
+                && ! hash_equals($issuedPasswordDigest, hash('sha256', (string) $lockedUser->password))) {
+                $this->loginChallengeService->forget($challengeToken);
+
+                throw new BusinessException('登录验证已失效，请重新登录', 42200, 422);
+            }
+
+            if (AuthService::hasPasswordResetCooldown($userId)) {
+                throw new BusinessException('密码刚重置不久，暂不可通过邮箱/短信自助关闭两步验证，请联系客服或使用恢复码', 42200, 422);
+            }
+
+            $this->twoFactorService->resetFor(UserTwoFactor::TYPE_CLIENT, $userId);
+            $lockedUser->tokens()->delete();
+        });
+
         $this->loginChallengeService->forget($challengeToken);
         // 恢复成功等同一次成功登录：清掉该账号的 2FA 风控失败计数（必须指定 2FA 作用域）。
         $this->loginRiskControlService->clearSuccessfulLogin(
-            UserTwoFactor::TYPE_CLIENT.':'.$user->id,
+            UserTwoFactor::TYPE_CLIENT.':'.$userId,
             $ip,
             LoginRiskControlService::SCOPE_CLIENT_TWO_FACTOR,
         );
 
         $this->operationLogService->write(
-            userId: (int) $user->id,
+            userId: $userId,
             userType: 'client',
             action: 'client.two_factor.recover',
             module: 'auth',
-            targetId: (int) $user->id,
+            targetId: $userId,
             detail: ['channel' => $channel, 'ip' => $ip],
             ipAddress: $ip,
         );
     }
 
     /**
-     * 从挑战解出待恢复的客户端账号。挑战过期/UA 不匹配/账号禁用/邮箱封禁一律拒绝。
+     * 从挑战解出待恢复的客户端账号与密码摘要。
+     *
+     * 强安全约束：
+     * - 仅允许密码登录触发的挑战进入邮箱/短信自助恢复，阻断「验证码登录 + 邮箱/短信恢复」单因素清空 2FA；
+     * - 密码刚重置（24 小时冷却期内）拒绝通过邮箱/短信自助清空 2FA，阻断「邮箱找回密码 → 密码登录 → 邮箱清空 2FA」单因素绕过；
+     * - 改密后在途挑战立即作废。
+     *
+     * @return array{user: User, password_digest: string}
      */
-    private function resolveChallengeUser(string $challengeToken, string $ip, ?string $userAgent): User
+    private function resolveChallengeContext(string $challengeToken, string $ip, ?string $userAgent): array
     {
         $challenge = $this->loginChallengeService->peek($challengeToken, UserTwoFactor::TYPE_CLIENT, $userAgent);
 
         if ($challenge === null) {
             throw new BusinessException('两步验证挑战已过期，请重新登录', 41000, 410);
+        }
+
+        if (($challenge['login_method'] ?? '') !== 'password') {
+            throw new BusinessException('仅支持密码登录触发的两步验证自助恢复', 42200, 422);
         }
 
         $user = User::query()->find((int) $challenge['user_id']);
@@ -195,7 +248,36 @@ class TwoFactorRecoveryService
             ($this->emailPolicyService ?? app(EmailPolicyService::class))->assertNotBanned((string) $user->email, $ip);
         }
 
-        return $user;
+        $issuedPasswordDigest = trim((string) ($challenge['password_digest'] ?? ''));
+        if ($issuedPasswordDigest !== ''
+            && ! hash_equals($issuedPasswordDigest, hash('sha256', (string) $user->password))) {
+            $this->loginChallengeService->forget($challengeToken);
+
+            throw new BusinessException('登录验证已失效，请重新登录', 42200, 422);
+        }
+
+        if (AuthService::hasPasswordResetCooldown((int) $user->id)) {
+            throw new BusinessException('密码刚重置不久，暂不可通过邮箱/短信自助关闭两步验证，请联系客服或使用恢复码', 42200, 422);
+        }
+
+        return [
+            'user' => $user,
+            'password_digest' => $issuedPasswordDigest,
+        ];
+    }
+
+    private function assertMessageRateLimitPassed(string $channel, string $target, string $ip): void
+    {
+        $result = $this->messageRateLimit()->check($channel, $target, $ip);
+
+        if (! ($result['ok'] ?? false)) {
+            throw new BusinessException((string) ($result['message'] ?? '发送过于频繁，请稍后重试'), 42200, 422);
+        }
+    }
+
+    private function messageRateLimit(): MessageRateLimitService
+    {
+        return $this->messageRateLimitService ?? app(MessageRateLimitService::class);
     }
 
     private function boundEmail(User $user): string

@@ -1467,7 +1467,9 @@
       "startFailed": "无法发起第三方登录，请稍后重试",
       "callbackFailed": "第三方登录失败，请重试",
       "notBound": "该第三方账号尚未绑定本站账号，请先用密码登录后在个人中心绑定",
-      "bindSuccess": "第三方账号绑定成功。"
+      "bindSuccess": "第三方账号绑定成功。",
+      "unbindSuccess": "第三方账号已解绑。",
+      "unbindFailed": "解绑失败，请稍后重试"
     },
     "register": {
       "agreePrefix": "我已阅读并同意",
@@ -1507,7 +1509,10 @@
       "success": "注册成功",
       "codeRequired": "请输入验证码",
       "confirmPasswordRequired": "请再次输入密码",
-      "failed": "注册失败"
+      "failed": "注册失败",
+      "socialSessionExpired": "第三方登录会话已失效，请重新发起第三方登录绑定，或直接完成普通注册。",
+      "socialBindingHint": "完成注册后将自动绑定刚才授权的第三方账号。",
+      "cancelSocialBinding": "改用普通注册"
     },
     "forgotPassword": {
       "captchaRequired": "请先完成人机验证",

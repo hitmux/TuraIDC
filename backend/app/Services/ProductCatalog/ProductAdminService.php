@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\ProductCatalog;
 
+use App\Constants\BillingCycle;
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
@@ -73,6 +74,10 @@ class ProductAdminService
                         'product_discount_group_id',
                         'description_sync_enabled',
                         'description_synced_at',
+                        'setup_fee',
+                        'setup_fees',
+                        'pay_type',
+                        'referral_reward_rate',
                     ]),
                     'updated_at',
                     // 试用：卡片/详情/后台列表共用同一份口径
@@ -1744,8 +1749,20 @@ class ProductAdminService
         $targetHierarchy = $this->resolveTargetHierarchy($data);
         $productTypeCode = (string) $targetHierarchy['service_type_code'];
 
-        $pricing = $this->normalizePricing($data['pricing'] ?? []);
-        throw_if($pricing === [], new BusinessException('请至少配置一个计费周期价格'));
+        $payType = ProductPayType::normalize($data['pay_type'] ?? null);
+        $rawPricing = is_array($data['pricing'] ?? null) ? $data['pricing'] : [];
+        $pricing = $this->normalizePricing($rawPricing);
+
+        if ($payType === ProductPayType::ONETIME) {
+            $rawOneTime = $rawPricing[BillingCycle::ONE_TIME] ?? null;
+            throw_if(
+                $rawOneTime === null || $rawOneTime === '' || ! is_numeric($rawOneTime) || (float) $rawOneTime < 0,
+                new BusinessException('一次性买断商品请配置有效的一次性价格')
+            );
+            $pricing[BillingCycle::ONE_TIME] = number_format((float) $rawOneTime, 2, '.', '');
+        } elseif ($payType !== ProductPayType::FREE) {
+            throw_if($pricing === [], new BusinessException('请至少配置一个计费周期价格'));
+        }
 
         $upstreamBinding = is_array($data['upstream_binding'] ?? null) ? $data['upstream_binding'] : [];
         $supplierId = $this->normalizeNullableInt($upstreamBinding['supplier_id'] ?? null);
@@ -1829,7 +1846,7 @@ class ProductAdminService
                 // 允许一次购买多件（对齐魔方 allow_qty）：默认关闭
                 'allow_qty' => (bool) ($data['allow_qty'] ?? false),
                 // 付款类型：normalize 未知名回落 recurring
-                'pay_type' => ProductPayType::normalize($data['pay_type'] ?? null),
+                'pay_type' => $payType,
                 // 商品级推介佣金率：null = 跟随等级；>0 覆盖（0/负值归一为 null）
                 'referral_reward_rate' => $this->normalizeReferralRewardRate($data['referral_reward_rate'] ?? null),
                 'status' => (int) (($data['status'] ?? 1) ? 1 : 0),
@@ -2110,10 +2127,17 @@ class ProductAdminService
      * 商品级密码规则规范化：长度 6-20（魔方 password_rule_len_num 口径），
      * 大写/小写/数字/特殊字符至少选一类。开关关闭或未选字符集返回 null
      * （不写键），开通时走系统默认口令。
+     *
+     * 落库保留 enabled => true：再次编辑商品回填旧 purchase_requires 时不会因为缺 enabled
+     * 而被静默抹除；同时兼容历史已落库但未写 enabled 键的数据（只要未显式关闭且至少启用一类字符集即保留）。
      */
     private function normalizeProvisionPasswordRule(mixed $rule): ?array
     {
-        if (! is_array($rule) || empty($rule['enabled'])) {
+        if (! is_array($rule) || $rule === []) {
+            return null;
+        }
+
+        if (array_key_exists('enabled', $rule) && ! filter_var($rule['enabled'], FILTER_VALIDATE_BOOL)) {
             return null;
         }
 
@@ -2133,7 +2157,10 @@ class ProductAdminService
             return null;
         }
 
-        return ['length' => $length] + $charset;
+        return [
+            'enabled' => true,
+            'length' => $length,
+        ] + $charset;
     }
 
     /**

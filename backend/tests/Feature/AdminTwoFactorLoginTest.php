@@ -7,10 +7,14 @@ namespace Tests\Feature;
 use App\Models\AdminUser;
 use App\Models\Role;
 use App\Models\UserTwoFactor;
+use App\Models\UserTwoFactorRecoveryCode;
+use App\Models\WebAuthnCredential;
+use App\Services\Admin\Rbac\AdminStaffService;
 use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\TwoFactor\TotpService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Support\AdminPermissions;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
@@ -28,6 +32,8 @@ use Tests\TestCase;
  */
 class AdminTwoFactorLoginTest extends TestCase
 {
+    use DatabaseTransactions;
+
     private const PASSWORD = 'Temp@123456';
 
     private TotpService $totp;
@@ -285,6 +291,142 @@ class AdminTwoFactorLoginTest extends TestCase
             ->assertJsonPath('code', 0);
 
         $this->assertCouldNotLoginAfterDisable($admin);
+    }
+
+    public function test_sub_admin_cannot_reset_higher_or_peer_staff_or_self_two_factor_but_can_reset_subordinate(): void
+    {
+        $subAdmin = $this->createAdmin([AdminPermissions::STAFF_MANAGE, AdminPermissions::USER_LIST]);
+        $higherNonSuperAdmin = $this->createAdmin([AdminPermissions::STAFF_MANAGE, AdminPermissions::FINANCE_REPORT]);
+        $subordinate = $this->createAdmin([AdminPermissions::USER_LIST]);
+
+        $this->enableTwoFactor($subAdmin);
+        $this->enableTwoFactor($higherNonSuperAdmin);
+        $this->enableTwoFactor($subordinate);
+
+        Sanctum::actingAs($subAdmin);
+
+        // 不能用员工重置接口重置自己（防绕过 step-up）
+        $this->deleteJson('/api/v2/admin/staff/'.$subAdmin->id.'/2fa')
+            ->assertStatus(403)
+            ->assertJsonPath('code', 40300);
+
+        // 不能重置拥有超出自身权限的非超管管理员
+        $this->deleteJson('/api/v2/admin/staff/'.$higherNonSuperAdmin->id.'/2fa')
+            ->assertStatus(403)
+            ->assertJsonPath('code', 40300);
+
+        $this->assertTrue(
+            UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $subAdmin->id)->exists()
+        );
+        $this->assertTrue(
+            UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $higherNonSuperAdmin->id)->exists()
+        );
+
+        // 可以重置权限为自身子集的低权员工
+        $this->deleteJson('/api/v2/admin/staff/'.$subordinate->id.'/2fa')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        $this->assertFalse(
+            UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $subordinate->id)->exists()
+        );
+    }
+
+    public function test_password_change_invalidates_inflight_admin_two_factor_challenge(): void
+    {
+        $admin = $this->createAdmin([AdminPermissions::ALL]);
+        $secret = $this->enableTwoFactor($admin);
+
+        $challenge = (string) $this->postJson('/api/v2/admin/login', [
+            'username' => $admin->username,
+            'password' => self::PASSWORD,
+        ])->json('data.challenge_token');
+
+        // 挑战在途期间管理员修改了密码
+        $admin->update(['password' => 'ChangedPass@123']);
+
+        $this->postJson('/api/v2/admin/login/2fa', [
+            'challenge_token' => $challenge,
+            'code' => $this->totp->codeForTimestamp($secret, time()),
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        // 挑战已被作废，再次提交应 410
+        RateLimiter::clear('admin-2fa:127.0.0.1');
+        $this->postJson('/api/v2/admin/login/2fa', [
+            'challenge_token' => $challenge,
+            'code' => $this->totp->codeForTimestamp($secret, time()),
+        ])
+            ->assertStatus(410)
+            ->assertJsonPath('code', 41000);
+    }
+
+    public function test_admin_disable_and_recovery_codes_enforce_password_risk_lockout_and_throttle(): void
+    {
+        $admin = $this->createAdmin([AdminPermissions::ALL]);
+        $secret = $this->enableTwoFactor($admin);
+        Sanctum::actingAs($admin);
+
+        $code = $this->totp->codeForTimestamp($secret, time());
+
+        // 连续 5 次密码错误触发风控锁（同时路由层 throttle:5,1 在第 6 次也会拦截）
+        for ($i = 0; $i < 5; $i++) {
+            $this->postJson('/api/v2/admin/auth/2fa/disable', [
+                'password' => 'wrong-password-'.$i,
+                'code' => $code,
+            ])->assertStatus(422);
+        }
+
+        // 第 6 次即便用正确密码也因路由限流或密码风控锁定返回 429
+        $this->postJson('/api/v2/admin/auth/2fa/disable', [
+            'password' => self::PASSWORD,
+            'code' => $code,
+        ])->assertStatus(429);
+
+        // 更换端点到 recovery-codes（新路由桶），仍会被密码风控锁定返回 429
+        $this->postJson('/api/v2/admin/auth/2fa/recovery-codes', [
+            'password' => self::PASSWORD,
+            'code' => $code,
+        ])
+            ->assertStatus(429)
+            ->assertJsonPath('code', 42900);
+    }
+
+    public function test_hard_deleting_disabled_staff_cleans_up_two_factor_and_passkey_records(): void
+    {
+        $operator = $this->createAdmin([AdminPermissions::ALL]);
+        $target = $this->createAdmin([AdminPermissions::STAFF_LIST]);
+        $this->enableTwoFactor($target);
+
+        if (Schema::hasTable('webauthn_credentials')) {
+            WebAuthnCredential::query()->create([
+                'user_type' => UserTwoFactor::TYPE_ADMIN,
+                'user_id' => (int) $target->id,
+                'credential_id' => 'staff-delete-cred',
+                'credential_hash' => hash('sha256', 'staff-delete-cred'),
+                'public_key' => "-----BEGIN PUBLIC KEY-----\nZmFrZQ==\n-----END PUBLIC KEY-----\n",
+                'sign_count' => 0,
+                'label' => 'Staff Key',
+                'transports' => ['internal'],
+            ]);
+        }
+
+        $target->update(['status' => 0]);
+
+        app(AdminStaffService::class)->deleteDisabled($target, $operator, '127.0.0.1');
+
+        $this->assertFalse(
+            UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $target->id)->exists()
+        );
+        $this->assertFalse(
+            UserTwoFactorRecoveryCode::query()->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $target->id)->exists()
+        );
+        if (Schema::hasTable('webauthn_credentials')) {
+            $this->assertFalse(
+                WebAuthnCredential::query()->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $target->id)->exists()
+            );
+        }
     }
 
     private function assertCouldNotLoginAfterDisable(AdminUser $admin): void

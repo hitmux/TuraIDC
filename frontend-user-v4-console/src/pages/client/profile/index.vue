@@ -89,18 +89,16 @@
               </div>
               <p>{{ row.bound ? t('profile.socialBoundDesc') : t('profile.socialBindDesc') }}</p>
             </div>
-            <t-popconfirm
-              v-if="row.bound"
-              :content="t('profile.socialUnbindConfirm')"
-              @confirm="unbindSocial(row.channel)"
-            >
-              <t-button variant="outline" theme="danger">{{ t('profile.socialUnbind') }}</t-button>
+            <t-popconfirm v-if="row.bound" :content="t('profile.socialUnbindConfirm')" @confirm="unbindSocial(row)">
+              <t-button variant="outline" theme="danger" :loading="socialBindingLoading === row.key">{{
+                t('profile.socialUnbind')
+              }}</t-button>
             </t-popconfirm>
             <t-button
               v-else
               theme="primary"
               variant="outline"
-              :loading="socialBindingLoading === row.channel"
+              :loading="socialBindingLoading === row.key"
               @click="bindSocial(row.channel)"
             >
               {{ t('profile.socialBind') }}
@@ -367,14 +365,31 @@ const pageTitle = computed(() =>
 );
 
 // ── 社交账号绑定（配置驱动的第三方登录）──
-const socialBindingRows = ref<Array<{ key: string; channel: string; label: string; bound: boolean }>>([]);
+interface SocialBindingRow {
+  key: string;
+  provider: string;
+  channel: string;
+  label: string;
+  bound: boolean;
+}
+
+const socialBindingRows = ref<SocialBindingRow[]>([]);
 const socialBindingLoading = ref('');
 
+function showUnhandledError(error: unknown, fallback: string) {
+  const runtimeError = error as { __handled?: boolean; message?: unknown } | null;
+  if (!runtimeError?.__handled) {
+    MessagePlugin.error(toUserMessage(runtimeError?.message, fallback));
+  }
+}
+
 async function loadSocialBindingRows() {
-  let boundChannels = new Set<string>();
+  let boundKeys = new Set<string>();
   try {
     const bindingsResponse = await clientAuthApi.socialBindings();
-    boundChannels = new Set((bindingsResponse.data?.bindings ?? []).map((b) => String(b.channel)));
+    boundKeys = new Set(
+      (bindingsResponse.data?.bindings ?? []).map((b) => `${String(b.provider)}:${String(b.channel)}`),
+    );
   } catch {
     // 绑定接口失败按「全部未绑」处理，按钮仍可发起绑定
   }
@@ -387,12 +402,16 @@ async function loadSocialBindingRows() {
     // 同上：配置接口失败时不展示任何第三方入口
   }
 
-  socialBindingRows.value = providers.map((provider) => ({
-    key: provider.code,
-    channel: provider.code,
-    label: provider.name,
-    bound: boundChannels.has(provider.code),
-  }));
+  socialBindingRows.value = providers.map((provider) => {
+    const key = `${provider.code}:${provider.code}`;
+    return {
+      key,
+      provider: provider.code,
+      channel: provider.code,
+      label: provider.name,
+      bound: boundKeys.has(key),
+    };
+  });
 }
 
 /**
@@ -400,7 +419,7 @@ async function loadSocialBindingRows() {
  * 授权完成后后端只发一个一次性 exchange code，回原页面消费。
  */
 async function bindSocial(provider: string) {
-  socialBindingLoading.value = provider;
+  socialBindingLoading.value = `${provider}:${provider}`;
   try {
     const response = await clientAuthApi.oauthStart(provider, 'bind', route.path);
     const safeUrl = sanitizeHttpUrl(response.data?.url ?? '');
@@ -410,7 +429,7 @@ async function bindSocial(provider: string) {
     }
     window.location.href = safeUrl;
   } catch (error) {
-    MessagePlugin.error(toUserMessage(error, t('clientAuth.social.startFailed')));
+    showUnhandledError(error, t('clientAuth.social.startFailed'));
   } finally {
     socialBindingLoading.value = '';
   }
@@ -426,7 +445,7 @@ async function handleOAuthBindExchange(exchangeCode: string) {
     }
     MessagePlugin.error(t('clientAuth.social.callbackFailed'));
   } catch (error) {
-    MessagePlugin.error(toUserMessage(error, t('clientAuth.social.callbackFailed')));
+    showUnhandledError(error, t('clientAuth.social.callbackFailed'));
   } finally {
     const query = { ...route.query };
     delete query.social_exchange;
@@ -435,9 +454,17 @@ async function handleOAuthBindExchange(exchangeCode: string) {
   }
 }
 
-async function unbindSocial(channel: string) {
-  await clientAuthApi.socialUnbind(channel);
-  await loadSocialBindingRows();
+async function unbindSocial(row: SocialBindingRow) {
+  socialBindingLoading.value = row.key;
+  try {
+    await clientAuthApi.socialUnbind(row.channel, row.provider);
+    MessagePlugin.success(t('clientAuth.social.unbindSuccess'));
+    await loadSocialBindingRows();
+  } catch (error) {
+    showUnhandledError(error, t('clientAuth.social.unbindFailed'));
+  } finally {
+    socialBindingLoading.value = '';
+  }
 }
 
 onMounted(() => {

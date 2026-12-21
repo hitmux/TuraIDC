@@ -5,6 +5,7 @@ namespace App\Http\Requests\Admin\V2\Product;
 use App\Http\Requests\Admin\V2\Common\AdminFormRequest;
 use App\Models\Product;
 use App\Models\ThirdProductGroup;
+use App\Support\ProductPayType;
 use Illuminate\Validation\Rule;
 
 class StoreProductRequest extends AdminFormRequest
@@ -28,11 +29,18 @@ class StoreProductRequest extends AdminFormRequest
             // 描述是富文本片段，落库前由 ProductDescriptionService 过白名单消毒。
             // 这里只限长度：HTML 体积本身没有业务上限，text 列上限 65535 字节。
             'description' => ['nullable', 'string', 'max:60000'],
-            'pricing' => ['required', 'array'],
+            'pricing' => [
+                Rule::requiredIf(fn (): bool => trim((string) ($this->input('pay_type') ?? '')) !== ProductPayType::FREE),
+                'nullable',
+                'array',
+            ],
             'pricing.monthly' => ['nullable', 'numeric', 'min:0'],
             'pricing.quarterly' => ['nullable', 'numeric', 'min:0'],
             'pricing.semiannually' => ['nullable', 'numeric', 'min:0'],
             'pricing.annually' => ['nullable', 'numeric', 'min:0'],
+            'pricing.biennially' => ['nullable', 'numeric', 'min:0'],
+            'pricing.triennially' => ['nullable', 'numeric', 'min:0'],
+            'pricing.one_time' => ['nullable', 'numeric', 'min:0'],
             'setup_fee' => ['nullable', 'numeric', 'min:0'],
             // 每周期独立初装费（对齐魔方定价表）：键 = BillingCycle 值
             'setup_fees' => ['nullable', 'array'],
@@ -42,6 +50,7 @@ class StoreProductRequest extends AdminFormRequest
             'setup_fees.annually' => ['nullable', 'numeric', 'min:0'],
             'setup_fees.biennially' => ['nullable', 'numeric', 'min:0'],
             'setup_fees.triennially' => ['nullable', 'numeric', 'min:0'],
+            'setup_fees.one_time' => ['nullable', 'numeric', 'min:0'],
             'config_options' => ['nullable', 'array'],
             'purchase_requires' => ['nullable', 'array'],
             'purchase_requires.require_verification' => ['nullable', 'boolean'],
@@ -70,8 +79,8 @@ class StoreProductRequest extends AdminFormRequest
             'purchase_requires.provision_hostname_charset.digits' => ['nullable', 'boolean'],
             'stock' => ['nullable', 'integer', 'min:-1'],
             'allow_qty' => ['nullable', 'boolean'],
-            // 付款类型（对齐魔方 pay_type）：free=免费领取 onetime=一次性买断
-            'pay_type' => ['nullable', 'string', 'max:20'],
+            // 付款类型（对齐魔方 pay_type）：recurring=周期订阅 free=免费领取 onetime=一次性买断
+            'pay_type' => ['nullable', 'string', Rule::in(ProductPayType::purchasableTypes())],
             // 商品级推介佣金率（百分比，0-100；留空 = 跟随会员等级/全局费率）
             'referral_reward_rate' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'status' => ['nullable', 'in:0,1'],
@@ -120,6 +129,11 @@ class StoreProductRequest extends AdminFormRequest
             'pricing.quarterly.numeric' => '季付价格必须是数字',
             'pricing.semiannually.numeric' => '半年付价格必须是数字',
             'pricing.annually.numeric' => '年付价格必须是数字',
+            'pricing.one_time.numeric' => '一次性买断价格必须是数字',
+            'pricing.one_time.min' => '一次性买断价格不能为负数',
+            'pay_type.in' => '付款类型仅支持周期订阅（recurring）、免费领取（free）或一次性买断（onetime）',
+            'referral_reward_rate.min' => '推介佣金率不能为负数',
+            'referral_reward_rate.max' => '推介佣金率不能超过 100%',
             'console_template.in' => '用户控制台模板不在允许范围内',
             'product_discount_group_id.exists' => '所选商品折扣分组不存在',
             'upstream_binding.supplier_id.exists' => '所选供应商不存在',

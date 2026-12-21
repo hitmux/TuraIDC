@@ -136,7 +136,6 @@ class SiteProductCardResource extends JsonResource
      */
     private function pricingEntries(array $pricing, Product $product): array
     {
-        $setupFee = number_format((float) ($product->setup_fee ?? 0), 2, '.', '');
         $entries = [];
 
         foreach (self::BILLING_CYCLES as $cycle => $label) {
@@ -145,12 +144,14 @@ class SiteProductCardResource extends JsonResource
             }
 
             $amount = $pricing[$cycle];
+            // 每周期独立初装费：优先取 setup_fees[$cycle]，未配置回落全局 setup_fee
+            $entrySetupFee = number_format($product->getSetupFeeByBillingCycle($cycle), 2, '.', '');
             $entries[] = [
                 'cycle' => $cycle,
                 'label' => $label,
                 'amount' => $amount,
-                'setup_fee' => $setupFee,
-                'total_amount' => number_format((float) $amount + (float) $setupFee, 2, '.', ''),
+                'setup_fee' => $entrySetupFee,
+                'total_amount' => Money::format(Money::add($amount, $entrySetupFee)),
             ];
         }
 

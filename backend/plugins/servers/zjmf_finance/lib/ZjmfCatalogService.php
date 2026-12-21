@@ -7,6 +7,7 @@ namespace TuraIDC\Plugins\Servers\ZjmfFinance\Lib;
 use App\Exceptions\BusinessException;
 use App\Models\Supplier;
 use App\Support\ProductConfigOptionPresenter;
+use App\Support\SecretLogData;
 use App\Support\UpstreamStockValue;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -170,7 +171,7 @@ final class ZjmfCatalogService
         } catch (\Throwable $exception) {
             Log::warning('[ZJMF 财务接口] 读取上游商品排序失败，左栏按上游返回的原序展示', [
                 'supplier_id' => (int) $supplier->id,
-                'message' => $exception->getMessage(),
+                'message' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return $this->emptySortMap();
@@ -539,7 +540,7 @@ final class ZjmfCatalogService
             } catch (\Throwable $exception) {
                 Log::warning('[ZJMF 财务接口] 批量试用并发拉取失败，回退串行', [
                     'supplier_id' => $supplier->id,
-                    'message' => $exception->getMessage(),
+                    'message' => SecretLogData::text($exception->getMessage()),
                 ]);
 
                 $responses = [];
@@ -570,7 +571,7 @@ final class ZjmfCatalogService
                     Log::warning('[ZJMF 财务接口] 单个商品试用补充失败', [
                         'supplier_id' => $supplier->id,
                         'product_id' => $productId,
-                        'message' => $exception->getMessage(),
+                        'message' => SecretLogData::text($exception->getMessage()),
                     ]);
                 }
             }
@@ -698,7 +699,7 @@ final class ZjmfCatalogService
         } catch (\Throwable $exception) {
             Log::warning('[ZJMF 财务接口] 批量价格并发拉取失败，回退串行', [
                 'supplier_id' => $supplier->id,
-                'message' => $exception->getMessage(),
+                'message' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return [];
@@ -734,7 +735,7 @@ final class ZjmfCatalogService
             Log::warning('[ZJMF 财务接口] 单个商品价格补充失败', [
                 'supplier_id' => $supplier->id,
                 'product_id' => $productId,
-                'message' => $exception->getMessage(),
+                'message' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return [];
@@ -913,7 +914,7 @@ final class ZjmfCatalogService
             Log::warning('[ZJMF 财务接口] 补齐未解析商品库存失败，保持原回退行为', [
                 'supplier_id' => (int) $supplier->id,
                 'product_ids' => $missingIds,
-                'message' => $exception->getMessage(),
+                'message' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return $results;

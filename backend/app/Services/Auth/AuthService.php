@@ -38,6 +38,11 @@ class AuthService
 
     private const ADMIN_LOGIN_FAILED_WINDOW_SECONDS = 1800;
 
+    /** 密码重置后的 2FA 自助恢复冷却期（24 小时），阻断单因素「重置密码 → 自助关闭 2FA」链 */
+    public const PASSWORD_RESET_COOLDOWN_PREFIX = '2fa:pwd_reset_cooldown:';
+
+    public const PASSWORD_RESET_COOLDOWN_SECONDS = 86400;
+
     private const PASSWORD_TIMING_GUARD_HASH = '$2y$10$9i4SuhzLa07GghDFTutcTeB5w1sRFYJhPguXpXxeSElBVdggfyff2';
 
     private const CLIENT_LOGIN_COLUMNS = [
@@ -74,15 +79,18 @@ class AuthService
      */
     public function clientLogin(string $account, string $password, string $ip, ?string $userAgent = null): array
     {
+        $passwordDigest = null;
         ['user' => $user, 'login_at' => $loginAt, 'result' => $token] = $this->authenticateClientPassword(
             $account,
             $password,
             $ip,
             $userAgent,
-            function (User $lockedUser): ?string {
+            function (User $lockedUser) use (&$passwordDigest): ?string {
                 // 两步验证：密码（含持锁复验）已全部通过，但不签发正式 token，
                 // 只签发 5 分钟挑战，交给 verifyTwoFactorLogin 完成第二步。
                 if ($this->twoFactorAuthenticator->enabledFor(UserTwoFactor::TYPE_CLIENT, (int) $lockedUser->id)) {
+                    $passwordDigest = hash('sha256', (string) $lockedUser->password);
+
                     return null;
                 }
 
@@ -91,7 +99,7 @@ class AuthService
         );
 
         if ($token === null) {
-            return $this->issueClientTwoFactorChallenge((int) $user->id, 'password', $ip, $userAgent);
+            return $this->issueClientTwoFactorChallenge((int) $user->id, 'password', $ip, $userAgent, $passwordDigest);
         }
 
         return [
@@ -238,7 +246,8 @@ class AuthService
         }
 
         $loginAt = now();
-        $token = DB::transaction(function () use ($user, $expectedPasswordHash): ?string {
+        $passwordDigest = null;
+        $token = DB::transaction(function () use ($user, $expectedPasswordHash, &$passwordDigest): ?string {
             $lockedUser = User::query()->lockForUpdate()->find((int) $user->id);
 
             if (! $lockedUser instanceof User || (int) $lockedUser->status !== 1) {
@@ -258,6 +267,8 @@ class AuthService
             // 两步验证：验证码通道同样受 2FA 约束——拿到短信/邮箱验证码只证明
             // 「持有该账号的联系方式」，并不等价于本人；正式 token 仍要过第二因素。
             if ($this->twoFactorAuthenticator->enabledFor(UserTwoFactor::TYPE_CLIENT, (int) $lockedUser->id)) {
+                $passwordDigest = hash('sha256', (string) $lockedUser->password);
+
                 return null;
             }
 
@@ -265,7 +276,7 @@ class AuthService
         });
 
         if ($token === null) {
-            return $this->issueClientTwoFactorChallenge((int) $user->id, 'code', $ip, $userAgent);
+            return $this->issueClientTwoFactorChallenge((int) $user->id, 'code', $ip, $userAgent, $passwordDigest);
         }
 
         return $this->finalizeClientLogin($user, $ip, $userAgent, $token, $loginAt);
@@ -285,10 +296,15 @@ class AuthService
      * 返回「已签发会话」或「两步验证挑战」两种载荷之一：
      * 调用方必须先判 `requires_2fa`，不能假定 `token` 一定可用。
      *
+     * @param  array{provider: string, channel: string, profile: array<string, mixed>}|null  $pendingSocialBind
      * @return array<string, mixed>
      */
-    public function issueClientSession(User $user, string $ip, ?string $userAgent = null): array
-    {
+    public function issueClientSession(
+        User $user,
+        string $ip,
+        ?string $userAgent = null,
+        ?array $pendingSocialBind = null,
+    ): array {
         if (trim((string) ($user->email ?? '')) !== '') {
             $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
         }
@@ -298,7 +314,8 @@ class AuthService
         }
 
         $loginAt = now();
-        $token = DB::transaction(function () use ($user, $ip): ?string {
+        $passwordDigest = null;
+        $token = DB::transaction(function () use ($user, $ip, $pendingSocialBind, &$passwordDigest): ?string {
             $lockedUser = User::query()->lockForUpdate()->find((int) $user->id);
 
             if (! $lockedUser instanceof User || (int) $lockedUser->status !== 1 || $lockedUser->trashed()) {
@@ -310,14 +327,32 @@ class AuthService
             }
 
             if ($this->twoFactorAuthenticator->enabledFor(UserTwoFactor::TYPE_CLIENT, (int) $lockedUser->id)) {
+                $passwordDigest = hash('sha256', (string) $lockedUser->password);
+
                 return null;
+            }
+
+            if ($pendingSocialBind !== null) {
+                app(SocialLoginService::class)->bind(
+                    $lockedUser,
+                    (string) $pendingSocialBind['provider'],
+                    (string) $pendingSocialBind['channel'],
+                    (array) $pendingSocialBind['profile'],
+                );
             }
 
             return $lockedUser->createToken('client-token')->plainTextToken;
         });
 
         if ($token === null) {
-            return $this->issueClientTwoFactorChallenge((int) $user->id, 'social', $ip, $userAgent);
+            return $this->issueClientTwoFactorChallenge(
+                (int) $user->id,
+                'social',
+                $ip,
+                $userAgent,
+                $passwordDigest,
+                $pendingSocialBind,
+            );
         }
 
         return $this->finalizeClientLogin($user, $ip, $userAgent, $token, $loginAt);
@@ -405,20 +440,30 @@ class AuthService
      * 响应与成功登录保持同构（token 字段留空），前端凭 requires_2fa 进入第二步；
      * user_id 只存在于挑战的缓存值里，接口不接受任何请求体传入的账号标识。
      *
+     * @param  array{provider: string, channel: string, profile: array<string, mixed>}|null  $pendingSocialBind
      * @return array<string, mixed>
      */
-    private function issueClientTwoFactorChallenge(int $userId, string $loginMethod, string $ip, ?string $userAgent): array
-    {
+    private function issueClientTwoFactorChallenge(
+        int $userId,
+        string $loginMethod,
+        string $ip,
+        ?string $userAgent,
+        ?string $passwordDigest = null,
+        ?array $pendingSocialBind = null,
+    ): array {
         return $this->twoFactorChallengePayload(
             UserTwoFactor::TYPE_CLIENT,
             $userId,
             $loginMethod,
             $ip,
             $userAgent,
+            $passwordDigest,
+            $pendingSocialBind,
         );
     }
 
     /**
+     * @param  array{provider: string, channel: string, profile: array<string, mixed>}|null  $pendingSocialBind
      * @return array<string, mixed>
      */
     private function twoFactorChallengePayload(
@@ -427,10 +472,23 @@ class AuthService
         string $loginMethod,
         string $ip,
         ?string $userAgent,
+        ?string $passwordDigest = null,
+        ?array $pendingSocialBind = null,
     ): array {
-        $challenge = $this->loginChallengeService->issue($userType, $userId, $loginMethod, $ip, $userAgent);
+        $normalizedLoginMethod = in_array($loginMethod, ['password', 'code', 'social', 'register'], true)
+            ? $loginMethod
+            : 'password';
+        $challenge = $this->loginChallengeService->issue(
+            $userType,
+            $userId,
+            $normalizedLoginMethod,
+            $ip,
+            $userAgent,
+            $passwordDigest,
+            $pendingSocialBind,
+        );
 
-        return [
+        $payload = [
             'requires_2fa' => true,
             'token' => '',
             'methods' => $challenge['methods'],
@@ -438,6 +496,13 @@ class AuthService
             'expires_at' => $challenge['expires_at'],
             'expires_in' => $challenge['expires_in'],
         ];
+
+        if ($userType === UserTwoFactor::TYPE_CLIENT) {
+            $payload['login_method'] = $normalizedLoginMethod;
+            $payload['can_self_recover'] = $normalizedLoginMethod === 'password';
+        }
+
+        return $payload;
     }
 
     /**
@@ -660,6 +725,30 @@ class AuthService
                 (string) ($lockedUser->phone ?? ''),
             );
         });
+
+        $this->markPasswordResetCooldown((int) $user->id, 'reset_password');
+    }
+
+    public static function passwordResetCooldownKey(int $userId): string
+    {
+        return self::PASSWORD_RESET_COOLDOWN_PREFIX.$userId;
+    }
+
+    public static function hasPasswordResetCooldown(int $userId): bool
+    {
+        return $userId > 0 && Cache::store('redis_volatile')->has(self::passwordResetCooldownKey($userId));
+    }
+
+    private function markPasswordResetCooldown(int $userId, string $channel): void
+    {
+        Cache::store('redis_volatile')->put(
+            self::passwordResetCooldownKey($userId),
+            [
+                'channel' => $channel,
+                'reset_at' => now()->format('Y-m-d H:i:s'),
+            ],
+            now()->addSeconds(self::PASSWORD_RESET_COOLDOWN_SECONDS),
+        );
     }
 
     public function updateClientProfile(User $user, array $data, array $context = []): User
@@ -989,7 +1078,7 @@ class AuthService
         // 与 resetPassword / updateOwnPassword 保持同一行锁序列：持锁后复验密码与启用态再签发令牌，
         // 避免并发改密/停用吊销令牌后，登录事务仍落出旧凭据的新会话。
         try {
-            [$lockedAdmin, $token] = DB::transaction(function () use ($admin, $password, $ip): array {
+            [$lockedAdmin, $token, $passwordDigest] = DB::transaction(function () use ($admin, $password, $ip): array {
                 $lockedAdmin = AdminUser::query()
                     ->with('role')
                     ->lockForUpdate()
@@ -1009,7 +1098,7 @@ class AuthService
                 // 挑战阶段不写 last_login、不写 admin.login 日志——那都是「真正登进来」的语义，
                 // 第二步失败时不能留下「登录成功」的痕迹。
                 if ($this->twoFactorAuthenticator->enabledFor(UserTwoFactor::TYPE_ADMIN, (int) $lockedAdmin->id)) {
-                    return [$lockedAdmin, null];
+                    return [$lockedAdmin, null, hash('sha256', (string) $lockedAdmin->password)];
                 }
 
                 $lockedAdmin->update([
@@ -1021,7 +1110,7 @@ class AuthService
 
                 $token = $lockedAdmin->createToken('admin-token')->plainTextToken;
 
-                return [$lockedAdmin, $token];
+                return [$lockedAdmin, $token, null];
             });
         } catch (BusinessException $exception) {
             if ($exception->getErrorCode() === 40100) {
@@ -1040,6 +1129,7 @@ class AuthService
                 'password',
                 $ip,
                 $userAgent,
+                $passwordDigest,
             );
         }
 
@@ -1151,13 +1241,28 @@ class AuthService
             }
 
             $userId = (int) $challenge['user_id'];
+            $issuedPasswordDigest = trim((string) ($challenge['password_digest'] ?? ''));
+
+            // 若在 2FA 挑战签发后账号发生了改密/重置密码，立即作废在途挑战，阻断旧凭据继续换取正式会话
+            if ($issuedPasswordDigest !== '') {
+                $currentPassword = $userType === UserTwoFactor::TYPE_ADMIN
+                    ? AdminUser::query()->whereKey($userId)->value('password')
+                    : User::query()->whereKey($userId)->value('password');
+
+                if (! is_string($currentPassword)
+                    || ! hash_equals($issuedPasswordDigest, hash('sha256', $currentPassword))) {
+                    $this->loginChallengeService->forget($challengeToken);
+
+                    throw new BusinessException('登录验证已失效，请重新登录', 42200, 422);
+                }
+            }
 
             if (! $this->twoFactorAuthenticator->verifyForLogin($userType, $userId, $code, $recoveryCode, $ip)) {
                 throw new BusinessException('验证码错误或已过期', 42200, 422);
             }
 
             if ($userType === UserTwoFactor::TYPE_ADMIN) {
-                [$lockedAdmin, $token] = DB::transaction(function () use ($userId, $ip): array {
+                [$lockedAdmin, $token] = DB::transaction(function () use ($userId, $ip, $issuedPasswordDigest, $challengeToken): array {
                     $lockedAdmin = AdminUser::query()
                         ->with('role')
                         ->lockForUpdate()
@@ -1169,6 +1274,13 @@ class AuthService
 
                     if ((int) $lockedAdmin->status !== 1) {
                         throw new BusinessException('账号已被禁用', 40300, 403);
+                    }
+
+                    if ($issuedPasswordDigest !== ''
+                        && ! hash_equals($issuedPasswordDigest, hash('sha256', (string) $lockedAdmin->password))) {
+                        $this->loginChallengeService->forget($challengeToken);
+
+                        throw new BusinessException('登录验证已失效，请重新登录', 42200, 422);
                     }
 
                     if (! $this->twoFactorAuthenticator->enabledFor(UserTwoFactor::TYPE_ADMIN, $userId)) {
@@ -1192,7 +1304,11 @@ class AuthService
 
             // 客户端签发同样要与「改密即吊销 / 邮箱封禁 / 停用」串行：持锁复验可用性与邮箱黑名单后再 createToken，
             // 否则两步验证的第二步会绕过 clientLogin 里的行锁与风控窗口。
-            $result = DB::transaction(function () use ($userId, $ip, $userAgent): array {
+            $pendingSocialBind = is_array($challenge['pending_social_bind'] ?? null)
+                ? $challenge['pending_social_bind']
+                : null;
+
+            $result = DB::transaction(function () use ($userId, $ip, $userAgent, $issuedPasswordDigest, $challengeToken, $pendingSocialBind): array {
                 $lockedUser = User::query()->lockForUpdate()->find($userId);
 
                 if (! $lockedUser instanceof User) {
@@ -1203,6 +1319,13 @@ class AuthService
                     throw new BusinessException('账号已被禁用', 40300, 403);
                 }
 
+                if ($issuedPasswordDigest !== ''
+                    && ! hash_equals($issuedPasswordDigest, hash('sha256', (string) $lockedUser->password))) {
+                    $this->loginChallengeService->forget($challengeToken);
+
+                    throw new BusinessException('登录验证已失效，请重新登录', 42200, 422);
+                }
+
                 if (trim((string) ($lockedUser->email ?? '')) !== '') {
                     $this->emailPolicy()->assertNotBanned((string) $lockedUser->email, $ip);
                 }
@@ -1210,6 +1333,15 @@ class AuthService
                 if (! $this->twoFactorAuthenticator->enabledFor(UserTwoFactor::TYPE_CLIENT, $userId)) {
                     // 验证期间 2FA 被关闭（另一会话完成了解绑）：不再补发正式 token
                     throw new BusinessException('该账号已关闭两步验证，请重新登录', 42200, 422);
+                }
+
+                if ($pendingSocialBind !== null) {
+                    app(SocialLoginService::class)->bind(
+                        $lockedUser,
+                        (string) $pendingSocialBind['provider'],
+                        (string) $pendingSocialBind['channel'],
+                        (array) $pendingSocialBind['profile'],
+                    );
                 }
 
                 return $this->issueClientSessionToken($lockedUser, $ip, $userAgent);

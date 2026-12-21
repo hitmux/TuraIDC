@@ -30,10 +30,27 @@ const OAUTH_SESSION = {
   challenge_token: '',
 };
 
-async function mockClientApi(
-  page: Page,
-): Promise<{ lastStart: string | null; lastExchange: string | null; authenticated: boolean }> {
-  const state = { lastStart: null as string | null, lastExchange: null as string | null, authenticated: false };
+async function mockClientApi(page: Page): Promise<{
+  lastStart: string | null;
+  lastStartBody: Record<string, unknown> | null;
+  lastExchange: string | null;
+  authenticated: boolean;
+}> {
+  const state = {
+    lastStart: null as string | null,
+    lastStartBody: null as Record<string, unknown> | null,
+    lastExchange: null as string | null,
+    authenticated: false,
+  };
+
+  // 拦截外部授权域名，避免测试依赖外网
+  await page.route('https://github.com/**', (route: Route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<html><body>oauth-redirect-stub</body></html>',
+    }),
+  );
 
   await page.route(
     (url) => url.pathname === '/api/v2/client/auth/browser-session',
@@ -57,6 +74,7 @@ async function mockClientApi(
 
     if (pathname.includes('/auth/social/oauth/') && pathname.endsWith('/start')) {
       state.lastStart = pathname;
+      state.lastStartBody = route.request().postDataJSON() as Record<string, unknown> | null;
       return ok({ url: 'https://github.com/login/oauth/authorize?state=mock-state' });
     }
 
@@ -77,23 +95,21 @@ async function mockClientApi(
 }
 
 test('登录页显示配置驱动的第三方按钮并发起授权', async ({ page }) => {
-  await mockClientApi(page);
+  const state = await mockClientApi(page);
 
   await page.goto('/login', { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1200);
-
-  // 两个来源的按钮都在：插件式与配置驱动
   await expect(page.locator('.social-login__list')).toBeVisible();
   await expect(page.getByLabel(/GitHub/).first()).toBeVisible();
 
-  // 点击配置驱动的按钮 → start 接口被调用
+  // 点击配置驱动的按钮 → start 接口被调用并跳转到受拦截的 stub URL
   await page
     .getByLabel(/自建 OIDC/)
     .first()
     .click();
-  await page.waitForTimeout(800);
 
-  // 直接跳走（mock 的授权地址），不校验落地页
+  await expect.poll(() => state.lastStart).toBe('/api/v2/client/auth/social/oauth/my-oidc/start');
+  expect(state.lastStartBody).toMatchObject({ intent: 'login' });
+  await expect(page).toHaveURL(/^https:\/\/github\.com\/login\/oauth\/authorize\?state=mock-state/);
 });
 
 test('回调携带 social_exchange 时用 XHR 换 Cookie 会话并进入控制台', async ({ page }) => {
@@ -110,7 +126,7 @@ test('回调携带 social_exchange 时用 XHR 换 Cookie 会话并进入控制�
   expect(await page.evaluate(() => window.localStorage.getItem('client_token'))).toBeNull();
 });
 
-test('回调携带 requires_2fa=true 且 action=login 时进入两步验证步骤', async ({ page }) => {
+test('回调携带 requires_2fa=true 且 action=login 时进入两步验证步骤且不显示自助恢复', async ({ page }) => {
   await mockClientApi(page);
   await page.route(
     (url) => url.pathname === '/api/v2/client/auth/social/oauth/exchange',
@@ -125,6 +141,8 @@ test('回调携带 requires_2fa=true 且 action=login 时进入两步验证步�
             requires_2fa: true,
             challenge_token: 'fake-placeholder-challenge',
             methods: ['totp', 'recovery'],
+            login_method: 'social',
+            can_self_recover: false,
           },
         }),
       }),
@@ -133,6 +151,8 @@ test('回调携带 requires_2fa=true 且 action=login 时进入两步验证步�
   await page.goto('/login?social_exchange=two-factor-code', { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(/\/client\/login/);
   await expect(page.getByPlaceholder('请输入 6 位验证码')).toBeVisible();
+  await expect(page.getByRole('button', { name: '用绑定邮箱找回' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '用绑定手机找回' })).toHaveCount(0);
 });
 
 test('回调返回 action=register 时使用 register_intent 跳注册页且不在 URL 暴露 PII', async ({ page }) => {
@@ -212,4 +232,84 @@ test('回调携带 social_error 时弹出错误提示并清理地址栏参数', 
   await page.goto('/login?social_error=access_denied', { waitUntil: 'domcontentloaded' });
   await expect(page.getByText('第三方登录失败，请重试')).toBeVisible();
   await expect(page).toHaveURL(/\/client\/login$/);
+});
+
+test('带 ?social=1 但内存无注册意向时提示会话已失效并清理参数', async ({ page }) => {
+  await mockClientApi(page);
+  await page.route(
+    (url) => url.pathname.endsWith('/auth/captcha-config'),
+    (route: Route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 0, data: { enabled: false } }),
+      }),
+  );
+
+  await page.goto('/client/register?social=1', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText('第三方登录会话已失效，请重新发起第三方登录绑定，或直接完成普通注册。')).toBeVisible();
+  await expect(page).toHaveURL(/\/client\/register$/);
+});
+
+test('账户安全页社交绑定按 (provider, channel) 匹配且解绑传递 provider 参数', async ({ page }) => {
+  const unbindRequests: Array<{ pathname: string; provider: string | null }> = [];
+  let bindings = [{ provider: 'github', channel: 'github', nickname: 'octocat', avatar: '', bound_at: '' }];
+
+  await page.route(
+    (url) => url.pathname === '/api/v2/client/auth/browser-session',
+    (route: Route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 0, data: { authenticated: true, csrf_token: CSRF_TOKEN } }),
+      }),
+  );
+
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    const ok = (data: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+    if (url.pathname.endsWith('/auth/info')) {
+      return ok({ id: 9, nickname: 'OAuth 用户', email: 'oauth@example.com' });
+    }
+    if (url.pathname.endsWith('/auth/2fa/status')) {
+      return ok({
+        enabled: false,
+        pending_setup: false,
+        enabled_at: null,
+        last_used_at: null,
+        recovery_codes_remaining: 0,
+        locked_until: null,
+      });
+    }
+    if (url.pathname.endsWith('/auth/social/oauth/providers')) {
+      return ok(OAUTH_PROVIDERS);
+    }
+    if (url.pathname.endsWith('/auth/social/bindings')) {
+      return ok({ bindings });
+    }
+    if (url.pathname.includes('/auth/social/') && url.pathname.endsWith('/binding') && method === 'DELETE') {
+      unbindRequests.push({ pathname: url.pathname, provider: url.searchParams.get('provider') });
+      bindings = [];
+      return ok(null);
+    }
+    return ok({});
+  });
+
+  await page.goto('/client/security', { waitUntil: 'domcontentloaded' });
+  const githubRow = page.locator('.security-item').filter({ hasText: 'GitHub' }).first();
+  await expect(githubRow.getByText('已绑定')).toBeVisible();
+
+  await githubRow.getByRole('button', { name: '解绑' }).click();
+  await page.getByRole('button', { name: '确定', exact: true }).last().click();
+
+  await expect.poll(() => unbindRequests.length).toBe(1);
+  expect(unbindRequests[0]).toEqual({
+    pathname: '/api/v2/client/auth/social/github/binding',
+    provider: 'github',
+  });
+  await expect(page.getByText('第三方账号已解绑。')).toBeVisible();
+  await expect(githubRow.getByText('未绑定')).toBeVisible();
 });

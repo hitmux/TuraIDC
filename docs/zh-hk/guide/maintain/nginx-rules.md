@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/nginx-rules.md
-sourceHash: f31b2207537ca090e93bc67dfd962c1c390d04df7a63a25512391dcbdf88f585
+sourceHash: 19ad675cac6ffba5f6da9e5ce59e23290952db4a2512f738c783a02f1a3aab6f
 generated: zh-hk
 ---
 
@@ -18,7 +18,7 @@ generated: zh-hk
 
 ## 1. 寶塔面板設置
 
-先創建四個站點並按上表設置根目錄。API 站點選擇 PHP 8.3；三個前端站點保持靜態站點。HTTPS 證書、80 到 443 跳轉和域名由寶塔“SSL”頁面配置，不能在偽靜態框中填寫 `listen`、`server_name`、`root`、`ssl_certificate` 或 PHP-FPM 配置。
+先創建四個站點並按上表設置根目錄。API 站點選擇 PHP 8.4；三個前端站點保持靜態站點。HTTPS 證書、80 到 443 跳轉和域名由寶塔“SSL”頁面配置，不能在偽靜態框中填寫 `listen`、`server_name`、`root`、`ssl_certificate` 或 PHP-FPM 配置。
 
 純 HTTP 環境關閉寶塔強制 HTTPS，並將 `SESSION_SECURE_COOKIE=false`；HTTPS 環境則讓四個站點都使用 HTTPS。無論哪種環境，四個公開地址必須統一協議。
 
@@ -63,8 +63,8 @@ location ~ ^/(notices|help)(/[0-9]+)?/?$ {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 产品详情（/products/123；多段购买页路径保持 SPA 静态回退）
-location ~ ^/products/[0-9]+/?$ {
+# 产品详情：两段 /products/{id}（旧链接兼容）与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
+location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
     proxy_pass http://127.0.0.1/seo/www$request_uri;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
