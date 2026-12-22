@@ -1251,9 +1251,10 @@ class InvoiceService
         $sendEmail = (bool) ($payload['send_email'] ?? false);
         $remark = trim((string) ($payload['remark'] ?? ''));
         $syncBusinessFlow = (bool) ($payload['sync_business_flow'] ?? false);
+        $recordFulfillmentPending = (bool) ($payload['record_fulfillment_pending'] ?? false);
         $traceId = trim((string) ($context['trace_id'] ?? ''));
 
-        $updatedInvoice = DB::transaction(function () use ($invoice, $paidAt, $requestedAmount, $traceId, $paymentGateway, $tradeNo, $remark, $context, $syncBusinessFlow): Invoice {
+        $updatedInvoice = DB::transaction(function () use ($invoice, $paidAt, $requestedAmount, $traceId, $paymentGateway, $tradeNo, $remark, $context, $syncBusinessFlow, $recordFulfillmentPending): Invoice {
             $lockedInvoice = Invoice::query()
                 ->lockForUpdate()
                 ->with('order')
@@ -1323,7 +1324,7 @@ class InvoiceService
                 'paid_at' => $paidAt,
             ])->save();
 
-            if ($syncBusinessFlow) {
+            if ($syncBusinessFlow || $recordFulfillmentPending) {
                 app(PaymentService::class)->recordInvoiceFulfillment($lockedInvoice);
             }
 

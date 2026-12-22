@@ -75,6 +75,9 @@
                 </span>
               </span>
             </template>
+            <template v-else-if="card.price.isFree">
+              <strong class="price-amount">{{ card.price.listCycle }}</strong>
+            </template>
             <template v-else-if="card.price.listAmount">
               <span class="price-symbol">¥</span>
               <strong class="price-amount">{{ card.price.listAmount }}</strong>

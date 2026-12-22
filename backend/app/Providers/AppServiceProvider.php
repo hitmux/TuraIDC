@@ -225,6 +225,11 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(5)->by('admin-2fa:'.$request->ip());
         });
 
+        // 管理端 Passkey 无密码登录独立分桶（15/分钟/IP），避免与 admin-auth-2fa 互挤。
+        RateLimiter::for('admin-auth-passkey', function (Request $request) {
+            return Limit::perMinute(15)->by('admin-passkey:'.$request->ip());
+        });
+
         // 两步验证自助恢复：发码 3/分钟/IP（防邮件/短信轰炸），校验 10/分钟/IP（独立分桶，避免互相挤占）。
         RateLimiter::for('client-2fa-recover-send', function (Request $request) {
             return Limit::perMinute(3)->by('2fa-recover-send:'.$request->ip());

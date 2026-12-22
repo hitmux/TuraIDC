@@ -13,6 +13,7 @@ use App\Http\Resources\Site\V2\SiteProductDetailResource;
 use App\Models\AdminUser;
 use App\Models\FirstProductGroup;
 use App\Models\Invoice;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\Role;
 use App\Models\SecondProductGroup;
@@ -22,8 +23,10 @@ use App\Models\User;
 use App\Services\Finance\CheckoutSecurityService;
 use App\Services\Finance\CheckoutService;
 use App\Services\Provisioning\ProvisionService;
+use App\Services\Provisioning\ServiceRenewService;
 use App\Services\ZjmfUpstream\ProductService as UpstreamProductService;
 use App\Support\AdminPermissions;
+use App\Support\ProductPayType;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -385,6 +388,434 @@ class V2ProductTrialTest extends TestCase
         $this->assertSame('day', (string) ($payType['pay_ontrial_cycle_type'] ?? ''));
         $this->assertSame(1, (int) ($payType['pay_ontrial_num'] ?? 0));
         $this->assertSame([], (array) ($payType['pay_ontrial_condition'] ?? []));
+    }
+
+    public function test_trial_order_with_paid_config_options_locks_recurring_price_without_setup_fee(): void
+    {
+        $user = $this->createUser();
+        $product = $this->createProduct(trial: true);
+        $product->forceFill([
+            'pricing' => ['monthly' => '19.00', 'annually' => '190.00'],
+            'setup_fee' => '8.00',
+            'config_options' => [
+                [
+                    'id' => 1,
+                    'field' => 'cpu',
+                    'name' => 'CPU',
+                    'option_type' => 1,
+                    'option_mode' => 'select',
+                    'submit_field' => 'cpu',
+                    'sub' => [
+                        [
+                            'id' => 12,
+                            'option_name_first' => '4',
+                            'option_name' => '4 核',
+                            'hidden' => 0,
+                            'pricing' => ['monthly' => '10.00', 'annually' => '100.00'],
+                            'setup_fee' => '5.00',
+                        ],
+                    ],
+                ],
+            ],
+        ])->save();
+
+        $order = Order::query()->create([
+            'order_no' => 'ORDTRIALCFG'.strtoupper(bin2hex(random_bytes(4))),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'product_spec_snapshot' => 'Trial Config Product',
+            'product_type_snapshot' => (string) $product->product_type,
+            'type' => 'new',
+            'amount' => '0.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => BillingCycle::ON_TRIAL,
+            'quantity' => 1,
+            'config_snapshot' => ['cpu' => '12'],
+            'config_pricing_snapshot' => [],
+            'status' => OrderStatus::PAID,
+            'paid_at' => now(),
+        ]);
+
+        $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
+        $createLocalService->setAccessible(true);
+        /** @var Service $service */
+        $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
+
+        $this->assertTrue((bool) ($service->locked_pricing['monthly']['enabled'] ?? false));
+        // 19.00 基础价 + 10.00 配置加价 = 29.00（不含商品初装费 8.00 与子项初装费 5.00）
+        $this->assertSame('29.00', $service->locked_pricing['monthly']['base_amount']);
+        $this->assertSame('290.00', $service->locked_pricing['annually']['base_amount']);
+
+        $preview = app(ServiceRenewService::class)->previewForUser($user, (int) $service->id);
+        $cycles = collect($preview['cycles'] ?? [])->keyBy('billing_cycle');
+        $this->assertSame('29.00', $cycles['monthly']['original_amount'] ?? null);
+        $this->assertSame('290.00', $cycles['annually']['original_amount'] ?? null);
+    }
+
+    public function test_elastic_zero_base_product_trial_locks_config_pricing_and_can_renew(): void
+    {
+        $user = $this->createUser();
+        $product = $this->createProduct(trial: true);
+        $product->forceFill([
+            'pricing' => ['monthly' => '0.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [
+                [
+                    'id' => 1,
+                    'field' => 'bw',
+                    'name' => '带宽',
+                    'option_type' => 11,
+                    'option_mode' => 'range',
+                    'submit_field' => 'bw',
+                    'qty_minimum' => 10,
+                    'qty_maximum' => 100,
+                    'qty_stage' => 1,
+                    'sub' => [
+                        [
+                            'id' => 21,
+                            'qty_minimum' => 10,
+                            'qty_maximum' => 100,
+                            'hidden' => 0,
+                            'pricing' => ['monthly' => '2.00'],
+                        ],
+                    ],
+                ],
+            ],
+        ])->save();
+
+        $order = Order::query()->create([
+            'order_no' => 'ORDTRIALEL'.strtoupper(bin2hex(random_bytes(4))),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'product_spec_snapshot' => 'Elastic Trial Product',
+            'product_type_snapshot' => (string) $product->product_type,
+            'type' => 'new',
+            'amount' => '0.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => BillingCycle::ON_TRIAL,
+            'quantity' => 1,
+            'config_snapshot' => ['bw' => 10],
+            'config_pricing_snapshot' => [],
+            'status' => OrderStatus::PAID,
+            'paid_at' => now(),
+        ]);
+
+        $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
+        $createLocalService->setAccessible(true);
+        /** @var Service $service */
+        $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
+
+        $this->assertTrue((bool) ($service->locked_pricing['monthly']['enabled'] ?? false));
+        $this->assertSame('20.00', $service->locked_pricing['monthly']['base_amount']);
+
+        $preview = app(ServiceRenewService::class)->previewForUser($user, (int) $service->id);
+        $monthly = collect($preview['cycles'] ?? [])->firstWhere('billing_cycle', BillingCycle::MONTHLY);
+        $this->assertNotNull($monthly);
+        $this->assertSame('20.00', $monthly['original_amount']);
+    }
+
+    public function test_free_and_onetime_services_cannot_list_cycles_or_renew(): void
+    {
+        $user = $this->createUser();
+        $renewService = app(ServiceRenewService::class);
+
+        $freeProduct = $this->createProduct();
+        $freeProduct->forceFill([
+            'pay_type' => ProductPayType::FREE,
+            'pricing' => ['monthly' => '19.00'],
+        ])->save();
+        $freeService = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $freeProduct->id,
+            'name' => '免费服务',
+            'billing_cycle' => BillingCycle::FREE,
+            'amount' => 0,
+            'status' => 1,
+            'auto_renew' => 0,
+        ]);
+
+        $onetimeProduct = $this->createProduct();
+        $onetimeProduct->forceFill([
+            'pay_type' => ProductPayType::ONETIME,
+            'pricing' => ['monthly' => '19.00', 'one_time' => '199.00'],
+        ])->save();
+        $onetimeService = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $onetimeProduct->id,
+            'name' => '一次性服务',
+            'billing_cycle' => BillingCycle::ONE_TIME,
+            'amount' => 199,
+            'status' => 1,
+            'auto_renew' => 0,
+        ]);
+
+        foreach ([$freeService, $onetimeService] as $service) {
+            $preview = $renewService->previewForUser($user, (int) $service->id);
+            $this->assertSame([], $preview['cycles']);
+
+            try {
+                $renewService->createRenewInvoiceForUser($user, (int) $service->id, BillingCycle::MONTHLY);
+                $this->fail('免费或一次性服务不得创建续费账单');
+            } catch (BusinessException $exception) {
+                $this->assertSame('免费或一次性商品不支持续费', $exception->getMessage());
+            }
+
+            try {
+                $renewService->createRenewOrderForUser($user, (int) $service->id, BillingCycle::MONTHLY);
+                $this->fail('免费或一次性服务不得创建续费订单');
+            } catch (BusinessException $exception) {
+                $this->assertSame('免费或一次性商品不支持续费', $exception->getMessage());
+            }
+        }
+    }
+
+    public function test_upstream_export_carries_paid_trial_price_zero_ontrialfee_setup_fees_and_explicit_pay_type(): void
+    {
+        $product = $this->createProduct(trial: true);
+        $product->forceFill([
+            'pay_type' => ProductPayType::ONETIME,
+            'pricing' => ['monthly' => '19.00', 'one_time' => '199.00'],
+            'setup_fee' => '8.00',
+            'setup_fees' => ['monthly' => '2.00', 'one_time' => '12.00'],
+            'trial_price' => '50.00',
+        ])->save();
+
+        $config = app(UpstreamProductService::class)->config((int) $product->id);
+        $pricing = (array) ($config['data']['product_pricings'][0] ?? []);
+        $payType = json_decode((string) $config['data']['products']['pay_type'], true);
+
+        $this->assertSame(50.0, (float) ($pricing['ontrial'] ?? -1));
+        $this->assertSame(0, (int) ($pricing['ontrialfee'] ?? -1));
+        $this->assertSame(2.0, (float) ($pricing['msetupfee'] ?? -1));
+        $this->assertSame(12.0, (float) ($pricing['osetupfee'] ?? -1));
+        $this->assertSame(8.0, (float) ($pricing['qsetupfee'] ?? -1));
+        $this->assertSame('onetime', (string) ($payType['pay_type'] ?? ''));
+
+        $product->forceFill(['pay_type' => ProductPayType::FREE])->save();
+        $freeConfig = app(UpstreamProductService::class)->config((int) $product->id);
+        $freePayType = json_decode((string) $freeConfig['data']['products']['pay_type'], true);
+        $this->assertSame('free', (string) ($freePayType['pay_type'] ?? ''));
+    }
+
+    public function test_trial_days_max_scales_by_trial_cycle_type(): void
+    {
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::PRODUCT_MANAGE]));
+        $product = $this->createProduct();
+
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '小时试用上限通过',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['monthly' => '19.00'],
+            'trial_enabled' => true,
+            'trial_cycle_type' => 'hour',
+            'trial_days' => 8760,
+        ])->assertOk();
+
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '小时试用超限',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['monthly' => '19.00'],
+            'trial_enabled' => true,
+            'trial_cycle_type' => 'hour',
+            'trial_days' => 8761,
+        ])->assertUnprocessable()
+            ->assertJsonStructure(['data' => ['errors' => ['trial_days']]]);
+
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '按天试用超限',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['monthly' => '19.00'],
+            'trial_enabled' => true,
+            'trial_cycle_type' => 'day',
+            'trial_days' => 366,
+        ])->assertUnprocessable()
+            ->assertJsonStructure(['data' => ['errors' => ['trial_days']]]);
+    }
+
+    public function test_trial_build_locked_pricing_does_not_deadlock_when_all_quotes_fail(): void
+    {
+        $user = $this->createUser();
+        $product = $this->createProduct(trial: true);
+        $product->forceFill([
+            'pricing' => ['monthly' => '0.00'],
+            'config_options' => [],
+        ])->save();
+
+        $order = Order::query()->create([
+            'order_no' => 'ORDTRIALFAIL'.strtoupper(bin2hex(random_bytes(4))),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'product_spec_snapshot' => 'Elastic Fail Trial',
+            'product_type_snapshot' => (string) $product->product_type,
+            'type' => 'new',
+            'amount' => '0.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => BillingCycle::ON_TRIAL,
+            'quantity' => 1,
+            'config_snapshot' => [],
+            'config_pricing_snapshot' => [],
+            'status' => OrderStatus::PAID,
+            'paid_at' => now(),
+        ]);
+
+        $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
+        $createLocalService->setAccessible(true);
+        /** @var Service $service */
+        $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
+
+        $this->assertSame([], $service->locked_pricing);
+
+        // 商品补配正价后，服务仍可正常获取续费周期，不会被全 enabled=false 快照死锁
+        $product->forceFill(['pricing' => ['monthly' => '29.00']])->save();
+        $preview = app(ServiceRenewService::class)->previewForUser($user, (int) $service->id);
+        $monthly = collect($preview['cycles'] ?? [])->firstWhere('billing_cycle', BillingCycle::MONTHLY);
+        $this->assertNotNull($monthly);
+        $this->assertSame('29.00', $monthly['original_amount']);
+    }
+
+    public function test_trial_build_locked_pricing_only_locks_declared_cycles(): void
+    {
+        $user = $this->createUser();
+        $product = $this->createProduct(trial: true);
+        $product->forceFill([
+            'pricing' => ['monthly' => '19.00'],
+            'config_options' => [
+                [
+                    'id' => 1,
+                    'field' => 'cpu',
+                    'name' => 'CPU',
+                    'option_type' => 1,
+                    'option_mode' => 'select',
+                    'submit_field' => 'cpu',
+                    'sub' => [
+                        [
+                            'id' => 12,
+                            'option_name_first' => '4',
+                            'option_name' => '4 核',
+                            'hidden' => 0,
+                            'pricing' => [
+                                'monthly' => '10.00',
+                                'quarterly' => '30.00',
+                                'semiannually' => '60.00',
+                                'annually' => '100.00',
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ])->save();
+
+        $order = Order::query()->create([
+            'order_no' => 'ORDTRIALDEC'.strtoupper(bin2hex(random_bytes(4))),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'product_spec_snapshot' => 'Monthly Only Trial',
+            'product_type_snapshot' => (string) $product->product_type,
+            'type' => 'new',
+            'amount' => '0.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => BillingCycle::ON_TRIAL,
+            'quantity' => 1,
+            'config_snapshot' => ['cpu' => '12'],
+            'config_pricing_snapshot' => [],
+            'status' => OrderStatus::PAID,
+            'paid_at' => now(),
+        ]);
+
+        $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
+        $createLocalService->setAccessible(true);
+        /** @var Service $service */
+        $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
+
+        $this->assertTrue((bool) ($service->locked_pricing['monthly']['enabled'] ?? false));
+        $this->assertSame('29.00', $service->locked_pricing['monthly']['base_amount']);
+        foreach ([BillingCycle::QUARTERLY, BillingCycle::SEMIANNUALLY, BillingCycle::ANNUALLY] as $undeclaredCycle) {
+            $this->assertFalse((bool) ($service->locked_pricing[$undeclaredCycle]['enabled'] ?? true));
+            $this->assertNull($service->locked_pricing[$undeclaredCycle]['base_amount'] ?? null);
+        }
+    }
+
+    public function test_free_and_onetime_services_reject_enable_auto_renew_but_allow_disable(): void
+    {
+        $user = $this->createUser();
+        $renewService = app(ServiceRenewService::class);
+
+        $freeProduct = $this->createProduct();
+        $freeProduct->forceFill([
+            'pay_type' => ProductPayType::FREE,
+            'pricing' => ['monthly' => '19.00'],
+        ])->save();
+        $freeService = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $freeProduct->id,
+            'name' => '免费服务自动续费校验',
+            'billing_cycle' => BillingCycle::FREE,
+            'amount' => 0,
+            'status' => 1,
+            'auto_renew' => 1,
+        ]);
+
+        $onetimeProduct = $this->createProduct();
+        $onetimeProduct->forceFill([
+            'pay_type' => ProductPayType::ONETIME,
+            'pricing' => ['one_time' => '199.00'],
+        ])->save();
+        $onetimeService = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $onetimeProduct->id,
+            'name' => '一次性服务自动续费校验',
+            'billing_cycle' => BillingCycle::ONE_TIME,
+            'amount' => 199,
+            'status' => 1,
+            'auto_renew' => 1,
+        ]);
+
+        foreach ([$freeService, $onetimeService] as $service) {
+            try {
+                $renewService->updateAutoRenewForUser($user, (int) $service->id, 1);
+                $this->fail('免费或一次性服务不得开启自动续费');
+            } catch (BusinessException $exception) {
+                $this->assertSame('免费或一次性商品不支持自动续费', $exception->getMessage());
+            }
+
+            $result = $renewService->updateAutoRenewForUser($user, (int) $service->id, 0);
+            $this->assertSame(0, $result['auto_renew']);
+            $this->assertSame(0, (int) $service->fresh()->auto_renew);
+        }
+    }
+
+    public function test_update_product_request_cross_validates_partial_trial_updates(): void
+    {
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::PRODUCT_MANAGE]));
+        $product = $this->createProduct(trial: true);
+        $product->forceFill([
+            'trial_cycle_type' => 'hour',
+            'trial_days' => 720,
+        ])->save();
+
+        // hour 720 商品仅改 trial_days=500（不传 trial_cycle_type）：应沿用 hour 上限并通过
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '局部更新小时时长',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['monthly' => '19.00'],
+            'trial_days' => 500,
+        ])->assertOk();
+        $this->assertSame(500, (int) $product->fresh()->trial_days);
+        $this->assertSame('hour', $product->fresh()->trialCycleType());
+
+        // hour 720 商品仅改 trial_cycle_type='day'（不传 trial_days）：交叉校验应 422 拦截
+        $product->forceFill(['trial_days' => 720, 'trial_cycle_type' => 'hour'])->save();
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '局部切换按天超限',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['monthly' => '19.00'],
+            'trial_cycle_type' => 'day',
+        ])->assertUnprocessable()
+            ->assertJsonStructure(['data' => ['errors' => ['trial_days']]]);
     }
 
     private function createAdmin(array $permissions): AdminUser

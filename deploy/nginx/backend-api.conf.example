@@ -18,17 +18,22 @@ map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $tur
     "|" "SAMEORIGIN";
 }
 
-# 后置模式透传前置边缘 Nginx / SafeLine 写入的 X-Forwarded-Proto；
-# 无前置代理的直连暴露模式请在公网入口强制设为 https 或 $scheme，避免客户端伪造协议头。
-map $http_x_forwarded_proto $turaidc_forwarded_proto {
-    default $http_x_forwarded_proto;
-    "" $scheme;
+# 上游已显式设置安全头时保留原值（如 /install 与 ServiceConsoleAreaController 的 no-referrer），
+# 避免与 fastcgi_hide_header 冲突或覆盖控制器定制值。变量名以 $turaidc_backend_api_ 前缀隔离，
+# 避免与 nginx-turaidc-edge.conf.example 中的全局 map 变量冲突。
+map $upstream_http_x_content_type_options $turaidc_backend_api_xcto {
+    default $upstream_http_x_content_type_options;
+    "" "nosniff";
 }
 
-# 根据已归一化的协议映射 FastCGI HTTPS 标志（兼容倒置 WAF 回环 HTTP 与直连 TLS 两种模式）。
-map $turaidc_forwarded_proto $turaidc_fastcgi_https {
-    default "";
-    https "on";
+map $upstream_http_referrer_policy $turaidc_backend_api_referrer_policy {
+    default $upstream_http_referrer_policy;
+    "" "strict-origin-when-cross-origin";
+}
+
+map $upstream_http_permissions_policy $turaidc_backend_api_permissions_policy {
+    default $upstream_http_permissions_policy;
+    "" "camera=(), microphone=(), geolocation=()";
 }
 
 server {
@@ -40,11 +45,21 @@ server {
 }
 
 server {
-    # 默认独立暴露模式（无前置边缘 Nginx 时使用）。
-    # 若位于本机「边缘 Nginx (+ Coraza CRS v4) -> SafeLine (127.0.0.1:10080)」之后：
-    # 请注释下方 listen 443 / http2 / ssl_* 行，改为 `listen 127.0.0.1:8080;`（仅本机回环），
-    # 移除上方 listen 80 强制跳转 server 块，并取消下方 real_ip 三行注释（假设 SafeLine 使用 network_mode: host；
-    # 若 SafeLine 使用 Docker bridge 网络，请将 127.0.0.1 替换为实际网桥网关 IP）：
+    # 默认独立 TLS 模式（无前置边缘 Nginx 时直接终结 TLS，使用 $scheme / $https，不采信不可信 X-Forwarded-Proto）。
+    # 若位于本机「边缘 Nginx (+ Coraza CRS v4) -> SafeLine (127.0.0.1:10080)」之后（倒置 WAF 回环模式）：
+    #   1. 移除上方 listen 80 强制跳转 server 块；
+    #   2. 注释下方 listen 443 / http2 / ssl_* 行，改为 `listen 127.0.0.1:8080;`（仅本机回环）；
+    #   3. 在下方 `/ws/vnc` 将 `proxy_set_header X-Forwarded-Proto $scheme;` 改为 `proxy_set_header X-Forwarded-Proto https;`；
+    #   4. 在下方 `~ ^/index\.php(/|$)` 将协议/HTTPS 三项改为：
+    #        fastcgi_param HTTP_X_FORWARDED_PROTO https;
+    #        fastcgi_param HTTP_X_FORWARDED_PORT 443;
+    #        fastcgi_param HTTPS on;
+    #   5. 取消下方 real_ip 三行注释：
+    #      - SafeLine 使用 network_mode: host 时，直接填 127.0.0.1；
+    #      - SafeLine 使用 Docker bridge 网络时，严格区分两跳源 IP（切勿填反）：
+    #          a) 网桥网关 IP：填入 SafeLine 自身 trusted_proxies；
+    #          b) SafeLine 容器固定 IP / 网桥子网 CIDR：填入下方 set_real_ip_from，
+    #             并同步填入 Laravel .env 的 TRUSTED_PROXIES 与 SECURITY_IP_ALLOWLIST。
     # set_real_ip_from 127.0.0.1;
     # real_ip_header X-Real-IP;
     # real_ip_recursive off;
@@ -68,10 +83,10 @@ server {
     # 基础安全头（不在后端站点覆盖 JSON 404 的 error_page）
     if ($http_proxy != "") { return 400; }
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Content-Type-Options $turaidc_backend_api_xcto always;
     add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Referrer-Policy $turaidc_backend_api_referrer_policy always;
+    add_header Permissions-Policy $turaidc_backend_api_permissions_policy always;
 
     # 压缩：API JSON 列表响应体积较大，避免依赖上游反代默认压缩
     gzip              on;
@@ -91,7 +106,8 @@ server {
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        # 默认独立 TLS 模式使用 $scheme；倒置 WAF 回环模式请改为：proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header CF-Connecting-IP  "";
         proxy_set_header True-Client-IP    "";
         proxy_set_header Client-IP         "";
@@ -136,20 +152,26 @@ server {
         fastcgi_pass unix:/run/php-fpm/www.sock;
         fastcgi_split_path_info ^(.+\.php)(/.*)$;
         include fastcgi_params;
-        # 内部 Nginx 启用 realip 后，$remote_addr 已还原为公网客户端 IP，
-        # $realip_remote_addr 才是真正的回环代理地址（127.0.0.1）；
-        # 显式覆写以下参数，确保 Laravel TRUSTED_PROXIES=127.0.0.1,::1 既能信任代理、
-        # 正确解析客户端 IP，又能让 $request->isSecure() 准确识别 HTTPS。
+        # 未启用 realip 时 $realip_remote_addr 等于 $remote_addr；启用 realip 后 $remote_addr 已还原为
+        # 公网客户端 IP，$realip_remote_addr 才是真正的回环/网桥代理地址。
+        # 默认独立 TLS 模式直接使用 $scheme / $server_port / $https，不采信客户端伪造的 X-Forwarded-Proto；
+        # 倒置 WAF 回环模式（前置边缘 Nginx 与 SafeLine 已终结 TLS）请将下方三行改为：
+        #   fastcgi_param HTTP_X_FORWARDED_PROTO https;
+        #   fastcgi_param HTTP_X_FORWARDED_PORT 443;
+        #   fastcgi_param HTTPS on;
         fastcgi_param REMOTE_ADDR $realip_remote_addr;
         fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
-        fastcgi_param HTTP_X_FORWARDED_PROTO $turaidc_forwarded_proto;
-        fastcgi_param HTTP_X_FORWARDED_PORT 443;
-        fastcgi_param HTTPS $turaidc_fastcgi_https if_not_empty;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_PORT $server_port;
+        fastcgi_param HTTPS $https if_not_empty;
         fastcgi_param SCRIPT_FILENAME  $document_root$fastcgi_script_name;
         fastcgi_param PATH_INFO        $fastcgi_path_info;
         fastcgi_param HTTP_PROXY       "";
-        # 隐藏 PHP 侧 X-Frame-Options，统一由 server 级 map 单次输出，避免重复下发
+        # 隐藏 PHP 侧安全头，统一由 server 级上游值优先 map 单次输出，避免重复下发并保留 no-referrer 等定制头
         fastcgi_hide_header X-Frame-Options;
+        fastcgi_hide_header X-Content-Type-Options;
+        fastcgi_hide_header Referrer-Policy;
+        fastcgi_hide_header Permissions-Policy;
         fastcgi_buffer_size 32k;
         fastcgi_buffers 16 16k;
         fastcgi_busy_buffers_size 64k;

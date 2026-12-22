@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Admin\V2;
 
+use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\V2\OAuth\SaveOAuthProviderRequest;
 use App\Models\OAuthProvider;
+use App\Models\UserSocialBinding;
 use App\Services\System\OperationLogService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -55,6 +57,11 @@ class OAuthProviderController extends Controller
         $secret = (string) ($data['client_secret'] ?? '');
 
         $provider = DB::transaction(function () use ($data, $secret): OAuthProvider {
+            $code = strtolower(trim((string) $data['code']));
+            if (UserSocialBinding::query()->where('provider', $code)->exists()) {
+                throw new BusinessException('该提供商编码存在历史绑定记录，请更换编码或先清理绑定后再创建', 42200, 422);
+            }
+
             $provider = new OAuthProvider;
             $this->fill($provider, $data, $secret);
             $provider->save();
@@ -81,9 +88,26 @@ class OAuthProviderController extends Controller
         $secret = (string) ($data['client_secret'] ?? '');
 
         DB::transaction(function () use ($provider, $data, $secret): void {
-            $this->fill($provider, $data, $secret);
-            $provider->save();
+            $locked = OAuthProvider::query()->lockForUpdate()->findOrFail((int) $provider->id);
+            $requestedCode = strtolower(trim((string) $data['code']));
+
+            if ($requestedCode !== (string) $locked->code) {
+                throw new BusinessException('禁止修改既有第三方登录提供商的标识（code）', 42200, 422);
+            }
+
+            $driverChanged = (string) $data['driver'] !== (string) $locked->driver;
+            $identityChanged = $this->upstreamIdentityChanged($locked, $data);
+
+            if (($driverChanged || $identityChanged)
+                && UserSocialBinding::query()->where('provider', $locked->code)->exists()) {
+                throw new BusinessException('该提供商存在历史用户绑定，禁止修改协议驱动或上游身份主体（issuer / auth_url / token_url / userinfo_url），以防跨 IdP 身份碰撞', 42200, 422);
+            }
+
+            $this->fill($locked, $data, $secret);
+            $locked->save();
         });
+
+        $provider->refresh();
 
         $this->operationLogService->write(
             userId: (int) ($request->user()->id ?? 0),
@@ -103,9 +127,16 @@ class OAuthProviderController extends Controller
         $code = $provider->code;
         $id = (int) $provider->id;
 
-        // 只删配置，不动 user_social_bindings：历史绑定要留着，重新建同 code 的
-        // 配置后用户还能直接登录回来。
-        $provider->delete();
+        // 存在历史绑定时禁止直接删除，防止新建同 code 的提供商静默继承旧用户绑定造成跨 IdP 接管；
+        // 如需下线请先停用，或清理对应 user_social_bindings 记录后再删除。
+        DB::transaction(function () use ($id): void {
+            $locked = OAuthProvider::query()->lockForUpdate()->findOrFail($id);
+            if (UserSocialBinding::query()->where('provider', $locked->code)->exists()) {
+                throw new BusinessException('该提供商仍存在用户绑定记录，请先停用或清理绑定后再删除', 42200, 422);
+            }
+
+            $locked->delete();
+        });
 
         $this->operationLogService->write(
             userId: (int) ($request->user()->id ?? 0),
@@ -118,6 +149,58 @@ class OAuthProviderController extends Controller
         );
 
         return $this->success(null, '第三方登录配置已删除');
+    }
+
+    /**
+     * 判断上游身份主体（issuer / auth_url / token_url / userinfo_url）是否发生变化。
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function upstreamIdentityChanged(OAuthProvider $provider, array $data): bool
+    {
+        foreach (['issuer', 'auth_url', 'token_url', 'userinfo_url'] as $field) {
+            $oldValue = $this->normalizeEndpointIdentity((string) $provider->{$field});
+            $newValue = $this->normalizeEndpointIdentity((string) ($data[$field] ?? ''));
+            if ($oldValue !== $newValue) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 规范化上游身份端点：小写 scheme 与 host、去除默认端口（https:443 / http:80）、去除路径末尾斜杠。
+     */
+    private function normalizeEndpointIdentity(string $url): string
+    {
+        $trimmed = trim($url);
+        if ($trimmed === '') {
+            return '';
+        }
+
+        $parts = parse_url($trimmed);
+        if (! is_array($parts)) {
+            return rtrim(strtolower($trimmed), '/');
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $path = rtrim((string) ($parts['path'] ?? ''), '/');
+
+        if ($scheme === '' || $host === '') {
+            return rtrim(strtolower($trimmed), '/');
+        }
+
+        $port = isset($parts['port']) ? (int) $parts['port'] : null;
+        $defaultPort = match ($scheme) {
+            'https' => 443,
+            'http' => 80,
+            default => null,
+        };
+        $portPart = ($port !== null && $port !== $defaultPort) ? ':'.$port : '';
+
+        return $scheme.'://'.$host.$portPart.$path;
     }
 
     /**

@@ -8,13 +8,21 @@
 #
 # 核心原则：
 #   1. 边缘 Nginx 已校验 Cloudflare 来源并清洗代理头，SafeLine 仅信任 127.0.0.1 的 X-Real-IP；
-#   2. 容器网络前提：仅当 safeline-tengine 使用 `network_mode: host` 时，才可直接使用
-#      listen: 127.0.0.1:10080~10083、upstreams: http://127.0.0.1:8080~8083 与 trusted_proxies: ["127.0.0.1"]；
-#      若使用默认 Docker bridge 网络，必须将 trusted_proxies 改为实际网桥网关 IP，
-#      upstreams 指向宿主机网桥 IP（并仅放行该网桥接口访问 8080~8083），切勿对全网放行；
-#   3. 仅对高频/高置信攻击实施 IP 组永久/长时封禁，不把账号/邮箱原文放进网关键；
-#   4. JSON API 不做无差别 HTML 质询，正常人机验证交给 TuraIDC 内置 Turnstile；
-#   5. api 站点需为 /ws/vnc 开启 WebSocket 透传并将读写超时对齐到 3600s。
+#   2. 容器网络与两跳源 IP 要求（host vs bridge 严格区分，切勿填反）：
+#      - `network_mode: host`：
+#        * 第一跳（边缘 Nginx -> SafeLine）：源 IP 为 127.0.0.1，直接填入 SafeLine `trusted_proxies: ["127.0.0.1"]`；
+#        * 第二跳（SafeLine -> 内部 Nginx）：源 IP 为 127.0.0.1，填入内部 Nginx `set_real_ip_from 127.0.0.1;`
+#          并保持 Laravel `.env` 中 `TRUSTED_PROXIES=127.0.0.1,::1`（启用 `SECURITY_IP_ALLOWLIST` 时同步检查）。
+#      - 默认 Docker `bridge` 网络：
+#        * 第一跳（边缘 Nginx -> SafeLine）：源 IP 为「网桥网关 IP」，填入 SafeLine `trusted_proxies`；
+#        * 第二跳（SafeLine -> 内部 Nginx）：源 IP 为「SafeLine 容器固定 IP 或网桥子网 CIDR」，
+#          必须同步填入内部 Nginx `set_real_ip_from`、Laravel `.env` 的 `TRUSTED_PROXIES` 与 `SECURITY_IP_ALLOWLIST`，
+#          并将 `upstreams` 指向宿主机网桥 IP（firewalld 仅放行该网桥接口访问 8080~8083，切勿对全网放行）；
+#   3. HTTP 回源协议保留：以下 `upstreams` 使用明文 HTTP 回源，SafeLine 侧须保留/固定 `X-Forwarded-Proto: https`，
+#      同时内部 API Nginx（倒置 WAF 回环模式）应显式固定 `fastcgi_param HTTP_X_FORWARDED_PROTO https;` 与 `fastcgi_param HTTPS on;`；
+#   4. 仅对高频/高置信攻击实施 IP 组永久/长时封禁，不把账号/邮箱原文放进网关键；
+#   5. JSON API 不做无差别 HTML 质询，正常人机验证交给 TuraIDC 内置 Turnstile；
+#   6. api 站点需为 /ws/vnc 开启 WebSocket 透传并将读写超时对齐到 3600s。
 # ============================================================================
 
 schema: safeline-ce-9.4
@@ -137,6 +145,24 @@ site_rate_limits:
     count: 10
     action: deny
     block_minutes: 15
+  # 第三方社交聚合登录跳转与回调（真实路由含 {channel}：/api/v2/client/auth/social/{channel}/(redirect|callback)）
+  - name: turaidc-client-social-redirect-ip
+    path: /api/v2/client/auth/social/
+    path_regex: ^/api/v2/client/auth/social/[^/]+/redirect/?$
+    period_seconds: 60
+    count: 20
+    action: deny
+    block_minutes: 10
+  # 注意：`[^/]+` 亦会匹配 `/oauth/callback`；若 SafeLine 使用 RE2（不支持负向前瞻），
+  # 建议与 `turaidc-client-oauth-callback-ip` 保持同阈值；若支持 PCRE，可改为：
+  # ^/api/v2/client/auth/social/(?!oauth/)[^/]+/callback/?$
+  - name: turaidc-client-social-callback-ip
+    path: /api/v2/client/auth/social/
+    path_regex: ^/api/v2/client/auth/social/[^/]+/callback/?$
+    period_seconds: 60
+    count: 20
+    action: deny
+    block_minutes: 10
   # OAuth 授权发起（真实路由含 {provider}：/api/v2/client/auth/social/oauth/{provider}/start，可在 SafeLine 配置正则/前缀匹配）
   - name: turaidc-client-oauth-start-ip
     path: /api/v2/client/auth/social/oauth/

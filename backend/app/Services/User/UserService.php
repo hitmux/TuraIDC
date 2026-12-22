@@ -981,7 +981,11 @@ class UserService
             ], $context);
         }
 
-        throw_if($invoice->type !== InvoiceType::RECHARGE && $gateway !== PaymentGatewayCode::ALIPAY, new BusinessException('当前支付方式不支持原路退款'));
+        $normalizedGateway = PaymentGatewayCode::normalize($gateway);
+        throw_if(
+            $invoice->type !== InvoiceType::RECHARGE && ! $this->paymentService->gatewaySupportsRefund($normalizedGateway),
+            new BusinessException('当前支付方式不支持原路退款')
+        );
 
         return $this->invoiceService->refundByPaymentMethod($invoice, [
             'amount' => $data['amount'] ?? ($paymentSummary['amount'] ?? null),
@@ -994,6 +998,7 @@ class UserService
         return match ($gateway) {
             PaymentGatewayCode::ALIPAY => PaymentGatewayCode::label(PaymentGatewayCode::ALIPAY),
             PaymentGatewayCode::EPAY => PaymentGatewayCode::label(PaymentGatewayCode::EPAY),
+            PaymentGatewayCode::GORIXPAY => PaymentGatewayCode::label(PaymentGatewayCode::GORIXPAY),
             'wechat' => '微信支付',
             'balance' => '余额支付',
             'bank_transfer' => '银行转账',
@@ -1127,6 +1132,8 @@ class UserService
     private function resolveInvoiceRefundActions(Invoice $invoice, ?array $paymentSummary): array
     {
         $paymentGateway = PaymentGatewayCode::normalize((string) ($paymentSummary['gateway_key'] ?? $paymentSummary['gateway'] ?? ''));
+        $normalizedInvoiceType = InvoiceType::normalize((string) ($invoice->type ?? ''));
+        $supportsOriginalRefund = $this->paymentService->gatewaySupportsRefund($paymentGateway);
         $service = $invoice->service;
         $blockedReason = '';
         $originalBlockedReason = '';
@@ -1135,13 +1142,17 @@ class UserService
 
         if (! in_array((int) $invoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
             $blockedReason = '仅已支付账单支持退款';
+        } elseif (in_array($normalizedInvoiceType, [InvoiceType::REFUND, InvoiceType::DEDUCTION, InvoiceType::REFERRAL_CREDIT], true)) {
+            $blockedReason = '该类型账单不支持退款';
+        } elseif (round((float) ($invoice->paid_amount ?? 0), 2) <= 0) {
+            $blockedReason = '0 元账单不支持退款';
         } elseif (($paymentSummary['status'] ?? null) === PaymentStatus::REFUNDED
             && ! ((int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED
-                && $paymentGateway === PaymentGatewayCode::normalize(PaymentGatewayCode::ALIPAY))) {
+                && $supportsOriginalRefund)) {
             $blockedReason = '该账单已完成退款';
         } elseif ($invoice->type === InvoiceType::RECHARGE) {
             $canOriginal = (int) $invoice->status === InvoiceStatus::PAID
-                && $this->paymentService->gatewaySupportsRefund($paymentGateway)
+                && $supportsOriginalRefund
                 && (int) ($paymentSummary['status'] ?? 0) === PaymentStatus::SUCCESS;
             $blockedReason = $canOriginal ? '' : '未找到可原路冲回的充值支付';
             $originalBlockedReason = $blockedReason;
@@ -1149,7 +1160,7 @@ class UserService
             && (! $invoice->order instanceof Order || ServiceChangeRecovery::confirmedNotApplied($invoice->order, $invoice) !== true)) {
             // 已开通服务需先在服务控制台处理资源再退款
             $blockedReason = '账单已开通服务，请先在服务控制台处理资源后再退款';
-        } elseif (! is_array($paymentSummary)) {
+        } elseif (! is_array($paymentSummary) || $paymentGateway === PaymentGatewayCode::BALANCE) {
             // 余额支付 / 内部账务结算的账单没有第三方支付单：余额扣款走
             // account_transactions，不产生 payments 记录。这类账单原路退款
             // 无从下手（没有网关交易号），但「退回余额」完全可行——
@@ -1161,9 +1172,9 @@ class UserService
             $originalBlockedReason = '该账单以余额支付，没有第三方交易可原路退回，请使用「退回余额」';
         } else {
             $canBalance = true;
-            $canOriginal = in_array($paymentGateway, [PaymentGatewayCode::ALIPAY, PaymentGatewayCode::BALANCE], true);
+            $canOriginal = $supportsOriginalRefund;
 
-            // 混付账单：余额部分无法走支付宝原路退款，全额会超过支付宝该笔交易实收金额，
+            // 混付账单：余额部分无法走第三方网关原路退款，全额会超过该笔交易实收金额，
             // 仅允许「退回余额」，禁止原路退款并给出明确原因。
             $primaryPaymentAmount = round((float) ($paymentSummary['amount'] ?? 0), 2);
             $invoicePaidAmount = round((float) ($invoice->paid_amount ?? $invoice->amount ?? 0), 2);
@@ -1171,9 +1182,8 @@ class UserService
                 && $invoicePaidAmount - $primaryPaymentAmount > 0.0001;
 
             if ((int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED
-                && $paymentGateway === PaymentGatewayCode::normalize(PaymentGatewayCode::ALIPAY)) {
-                // 支付宝当前只支持按该笔交易一次性全额原路退款；部分退款已落地后，
-                // 继续走原路会在 PaymentService 内被拒绝，因此这里提前关闭该入口。
+                && $supportsOriginalRefund) {
+                // 网关部分退款已落地后，继续走原路会在 PaymentService 内被拒绝，因此这里提前关闭该入口。
                 $canOriginal = false;
                 $originalBlockedReason = '部分退款账单不能再次原路退款，请使用「退回余额」';
             } elseif ($involvesBalance) {

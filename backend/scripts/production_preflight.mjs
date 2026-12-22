@@ -687,6 +687,127 @@ function defaultReadSelinuxContext(targetPath) {
 }
 
 /**
+ * 从 Nginx 配置文件提取生效的非标准 listen TCP 端口（忽略注释、unix socket 与 80/443）。
+ */
+export function extractNginxListenPorts(nginxConfText) {
+  const ports = new Set();
+  for (const rawLine of String(nginxConfText ?? "").split(/\r?\n/)) {
+    const uncommented = rawLine.replace(/#.*$/, "");
+    for (const match of uncommented.matchAll(/\blisten\s+([^;\s]+)/gi)) {
+      const target = match[1]?.trim() ?? "";
+      if (!target || target.toLowerCase().startsWith("unix:")) {
+        continue;
+      }
+
+      let portStr = "";
+      const bracketIpv6 = /^\[[^\]]+\]:(\d+)$/.exec(target);
+      if (bracketIpv6) {
+        portStr = bracketIpv6[1];
+      } else if (/^\d+$/.test(target)) {
+        portStr = target;
+      } else {
+        const hostPort = /:(\d+)$/.exec(target);
+        if (hostPort) {
+          portStr = hostPort[1];
+        }
+      }
+
+      if (!portStr) {
+        continue;
+      }
+
+      const port = Number(portStr);
+      if (
+        Number.isInteger(port) &&
+        port >= 1 &&
+        port <= 65535 &&
+        port !== 80 &&
+        port !== 443
+      ) {
+        ports.add(port);
+      }
+    }
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+/**
+ * 解析 `--selinux-ports=8080,8081,...` 逗号分隔端口列表并校验合法 TCP 端口范围。
+ */
+export function parseSelinuxPortsArg(rawValue) {
+  const tokens = String(rawValue ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    throw new Error("--selinux-ports 不能为空，请提供逗号分隔的 TCP 端口号。");
+  }
+
+  const ports = new Set();
+  for (const token of tokens) {
+    if (!/^\d+$/.test(token)) {
+      throw new Error(`--selinux-ports 包含无效端口：${token}`);
+    }
+    const port = Number(token);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`--selinux-ports 端口超出范围（1-65535）：${token}`);
+    }
+    ports.add(port);
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+/**
+ * 依据显式 `--selinux-ports` 与 `--nginx-conf` 解析需要强校验的 SELinux 非标 http_port_t 端口集合。
+ * 未显式传参且仅监听 80/443（或未提供 nginx 配置）时，不硬失败 9 个倒置 WAF 端口，仅给出 warning。
+ */
+export function resolveSelinuxRequiredPorts(
+  { selinuxPorts = null, nginxConfPaths = [] } = {},
+  { readText = (filePath) => readFileSync(filePath, "utf8") } = {},
+) {
+  if (Array.isArray(selinuxPorts) && selinuxPorts.length > 0) {
+    return { requiredPorts: selinuxPorts, skipPortWarning: null };
+  }
+
+  if (!Array.isArray(nginxConfPaths) || nginxConfPaths.length === 0) {
+    return {
+      requiredPorts: [],
+      skipPortWarning:
+        "未提供 --nginx-conf 或 --selinux-ports，已跳过 SELinux http_port_t 非标端口强校验；如使用倒置 WAF / VNC 中继等非标端口，请手动传入 --selinux-ports=8080,8081,...。",
+    };
+  }
+
+  const discovered = new Set();
+  let readableCount = 0;
+  for (const confPath of nginxConfPaths) {
+    try {
+      const content = readText(path.resolve(confPath));
+      readableCount += 1;
+      for (const port of extractNginxListenPorts(content)) {
+        discovered.add(port);
+      }
+    } catch {
+      // 配置文件读取失败已由 validateNginxPhpFpmSockets 报告，这里不重复硬失败 9 个默认端口
+    }
+  }
+
+  if (discovered.size > 0) {
+    return {
+      requiredPorts: [...discovered].sort((a, b) => a - b),
+      skipPortWarning: null,
+    };
+  }
+
+  return {
+    requiredPorts: [],
+    skipPortWarning:
+      readableCount > 0
+        ? "未从 --nginx-conf 解析到非标准 listen 端口（仅 80/443），已跳过 SELinux 非标 http_port_t 端口强校验；如前置了 SafeLine 或启用了 VNC 中继，请显式传入 --selinux-ports=...。"
+        : "未能从 --nginx-conf 解析 listen 端口，已跳过 SELinux 非标 http_port_t 端口强校验。",
+  };
+}
+
+/**
  * 只读检查 CentOS Stream 10 / RHEL 的 SELinux Enforcing 就绪状态。
  * 仅在检测到 SELinux Enforcing 时运行；命令或 sysfs 不可用时优雅记录 warning 不崩溃。
  */
@@ -700,6 +821,7 @@ export function validateSelinuxReadiness(
     semanagePortOutput,
     selinuxPorts,
     requiredPorts = SELINUX_REQUIRED_HTTP_PORTS,
+    skipPortWarning = null,
     pathExists = existsSync,
   } = {},
 ) {
@@ -743,9 +865,16 @@ export function validateSelinuxReadiness(
       addFailure(
         failures,
         `SELINUX_CONTEXT:${relDir}`,
-        `目录 ${absDir} 当前 SELinux 上下文为 ${context}，缺少 httpd_sys_rw_content_t；请执行：sudo semanage fcontext -a -t httpd_sys_rw_content_t '${absDir}(/.*)?' && sudo restorecon -Rv '${absDir}'`,
+        `目录 ${absDir} 当前 SELinux 上下文为 ${context}，缺少 httpd_sys_rw_content_t；请执行：(sudo semanage fcontext -m -t httpd_sys_rw_content_t '${absDir}(/.*)?' 2>/dev/null || sudo semanage fcontext -a -t httpd_sys_rw_content_t '${absDir}(/.*)?') && sudo restorecon -Rv '${absDir}'`,
       );
     }
+  }
+
+  if (requiredPorts.length === 0) {
+    if (skipPortWarning) {
+      warnings.push(skipPortWarning);
+    }
+    return { enforcing: true, failures, warnings };
   }
 
   let httpPorts;
@@ -1035,10 +1164,11 @@ export async function runNetworkChecks(publicUrls, minimumCertificateDays = 14) 
   );
 }
 
-function parseArguments(argv) {
+export function parseArguments(argv) {
   const options = {
     envPath: "",
     nginxConfPaths: [],
+    selinuxPorts: null,
     json: false,
     minimumCertificateDays: 14,
     network: false,
@@ -1060,6 +1190,13 @@ function parseArguments(argv) {
       index += 1;
     } else if (argument.startsWith("--nginx-conf=")) {
       options.nginxConfPaths.push(argument.slice("--nginx-conf=".length));
+    } else if (argument === "--selinux-ports") {
+      options.selinuxPorts = parseSelinuxPortsArg(argv[index + 1] ?? "");
+      index += 1;
+    } else if (argument.startsWith("--selinux-ports=")) {
+      options.selinuxPorts = parseSelinuxPortsArg(
+        argument.slice("--selinux-ports=".length),
+      );
     } else if (argument.startsWith("--min-cert-days=")) {
       options.minimumCertificateDays = Number(
         argument.slice("--min-cert-days=".length),
@@ -1156,8 +1293,13 @@ async function main() {
       results.push(...failures.map((failure) => ({ ...failure, ok: false })));
     }
 
+    const { requiredPorts, skipPortWarning } = resolveSelinuxRequiredPorts({
+      selinuxPorts: options.selinuxPorts,
+      nginxConfPaths: options.nginxConfPaths,
+    });
     const selinuxCheck = validateSelinuxReadiness(
       path.dirname(path.resolve(options.envPath)),
+      { requiredPorts, skipPortWarning },
     );
     if (selinuxCheck.enforcing) {
       if (selinuxCheck.failures.length === 0) {

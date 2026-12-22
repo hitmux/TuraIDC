@@ -177,7 +177,7 @@ class WebAuthnService
                 'credential_hash' => $hash,
                 'public_key' => (string) $data->credentialPublicKey,
                 'sign_count' => max((int) $data->signatureCounter, 0),
-                'aaguid' => Str::substr((string) $data->AAGUID, 0, 64) ?: null,
+                'aaguid' => $this->normalizeAaguid($data->AAGUID ?? null),
                 'label' => Str::substr(trim((string) ($payload['label'] ?? '')), 0, 100),
                 'transports' => $transports,
             ]);
@@ -261,47 +261,55 @@ class WebAuthnService
         $challenge = $consumed['challenge'];
         $resolvedUserId = $consumed['user_id'];
 
-        $credential = WebAuthnCredential::query()
-            ->forIdentity($userType, $resolvedUserId)
-            ->where('credential_hash', hash('sha256', trim((string) ($payload['credential_id'] ?? ''))))
-            ->first();
-
-        if (! $credential instanceof WebAuthnCredential) {
-            throw new BusinessException('Passkey 校验失败', 42200, 422);
-        }
-
         $clientDataJson = $this->decodeBase64Url((string) ($payload['client_data_json'] ?? ''));
         $this->assertTrustedClientDataOrigin($userType, $clientDataJson);
 
-        $webAuthn = $this->makeWebAuthn($rpId);
+        // 在事务内以行锁串行化读取凭证、验签与 sign_count 单调递增回写，防并发重放与计数器回退
+        return DB::transaction(function () use ($userType, $resolvedUserId, $payload, $clientDataJson, $challenge, $rpId): WebAuthnCredential {
+            $credential = WebAuthnCredential::query()
+                ->forIdentity($userType, $resolvedUserId)
+                ->where('credential_hash', hash('sha256', trim((string) ($payload['credential_id'] ?? ''))))
+                ->lockForUpdate()
+                ->first();
 
-        try {
-            $webAuthn->processGet(
-                $clientDataJson,
-                $this->decodeBase64Url((string) ($payload['authenticator_data'] ?? '')),
-                $this->decodeBase64Url((string) ($payload['signature'] ?? '')),
-                (string) $credential->public_key,
-                $challenge,
-                (int) $credential->sign_count,
-                true,
-                true,
-            );
-        } catch (\Throwable $exception) {
-            Log::warning('Passkey 登录校验失败', SecretLogData::sanitize([
-                'user_type' => $userType,
-                'user_id' => $resolvedUserId,
-                'exception' => $exception,
-            ]));
+            if (! $credential instanceof WebAuthnCredential) {
+                throw new BusinessException('Passkey 校验失败', 42200, 422);
+            }
 
-            throw new BusinessException('Passkey 校验失败，请重试', 42200, 422);
-        }
+            $webAuthn = $this->makeWebAuthn($rpId);
+            $currentSignCount = max((int) $credential->sign_count, 0);
 
-        $credential->forceFill([
-            'sign_count' => max((int) $webAuthn->getSignatureCounter(), 0),
-            'last_used_at' => now(),
-        ])->save();
+            try {
+                $webAuthn->processGet(
+                    $clientDataJson,
+                    $this->decodeBase64Url((string) ($payload['authenticator_data'] ?? '')),
+                    $this->decodeBase64Url((string) ($payload['signature'] ?? '')),
+                    (string) $credential->public_key,
+                    $challenge,
+                    $currentSignCount,
+                    true,
+                    true,
+                );
+            } catch (\Throwable $exception) {
+                Log::warning('Passkey 登录校验失败', SecretLogData::sanitize([
+                    'user_type' => $userType,
+                    'user_id' => $resolvedUserId,
+                    'exception' => $exception,
+                ]));
 
-        return $credential;
+                throw new BusinessException('Passkey 校验失败，请重试', 42200, 422);
+            }
+
+            $newSignCount = max((int) $webAuthn->getSignatureCounter(), 0);
+            $updates = ['last_used_at' => now()];
+            if ($newSignCount > $currentSignCount) {
+                $updates['sign_count'] = $newSignCount;
+            }
+
+            $credential->forceFill($updates)->save();
+
+            return $credential;
+        });
     }
 
     /**
@@ -616,6 +624,42 @@ class WebAuthnService
     private function challengeCacheKey(string $token): string
     {
         return 'webauthn:challenge:'.hash('sha256', $token);
+    }
+
+    private function normalizeAaguid(mixed $raw): ?string
+    {
+        $value = $raw instanceof ByteBuffer
+            ? $raw->getBinaryString()
+            : (is_string($raw) ? $raw : '');
+
+        if ($value === '') {
+            return null;
+        }
+
+        // WebAuthn 标准 AAGUID 为 16 字节二进制，需转换为小写 UUID 文本以兼容 MySQL utf8mb4 strict 模式
+        if (strlen($value) === 16) {
+            if ($value === str_repeat("\x00", 16)) {
+                return null;
+            }
+
+            $hex = bin2hex($value);
+
+            return sprintf(
+                '%s-%s-%s-%s-%s',
+                substr($hex, 0, 8),
+                substr($hex, 8, 4),
+                substr($hex, 12, 4),
+                substr($hex, 16, 4),
+                substr($hex, 20, 12),
+            );
+        }
+
+        $trimmed = trim($value);
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $trimmed) === 1) {
+            return strtolower($trimmed);
+        }
+
+        return null;
     }
 
     private function encodeBase64Url(string $binary): string

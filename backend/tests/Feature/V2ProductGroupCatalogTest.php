@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ProductType;
+use App\Http\Resources\Site\V2\SiteProductCardResource;
 use App\Models\AdminUser;
 use App\Models\FirstProductGroup;
 use App\Models\Product;
@@ -215,6 +216,29 @@ class V2ProductGroupCatalogTest extends TestCase
 
         $this->assertSame($this->siteProductWhitelist(), array_keys($thirdProductsResponse->json('data.list.0')));
         $this->assertNoSensitiveKeys($thirdProductsResponse->json());
+
+        // 卡片资源对 onetime / free 的主价、周期与 allow_qty=false 统一收口
+        $thirdProduct->forceFill([
+            'allow_qty' => 1,
+            'pay_type' => 'onetime',
+            'pricing' => ['one_time' => '199.00', 'monthly' => '19.00'],
+            'setup_fee' => '10.00',
+        ])->save();
+        $onetimeCard = (new SiteProductCardResource($thirdProduct->fresh()))->resolve();
+        $this->assertSame('onetime', $onetimeCard['pay_type']);
+        $this->assertSame('one_time', $onetimeCard['primary_cycle']);
+        $this->assertSame('199.00', $onetimeCard['primary_price']);
+        $this->assertSame(['one_time' => '199.00'], $onetimeCard['pricing']);
+        $this->assertSame('209.00', $onetimeCard['pricing_entries'][0]['total_amount']);
+        $this->assertFalse($onetimeCard['allow_qty']);
+
+        $thirdProduct->forceFill(['pay_type' => 'free'])->save();
+        $freeCard = (new SiteProductCardResource($thirdProduct->fresh()))->resolve();
+        $this->assertSame('free', $freeCard['pay_type']);
+        $this->assertSame('free', $freeCard['primary_cycle']);
+        $this->assertSame('0.00', $freeCard['primary_price']);
+        $this->assertSame(['free' => '0.00'], $freeCard['pricing']);
+        $this->assertFalse($freeCard['allow_qty']);
 
         // 目录聚合接口：一次请求返回 children + 指定三级分组的商品，
         // 前端不再按子分组数量逐个拉商品列表
@@ -569,6 +593,7 @@ class V2ProductGroupCatalogTest extends TestCase
             'group_path_text',
             'product_type_label',
             'service_type_code',
+            'pay_type',
             'pricing',
             'pricing_entries',
             'primary_cycle',

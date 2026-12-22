@@ -3,12 +3,16 @@ import test from "node:test";
 
 import {
   extractFastcgiSockets,
+  extractNginxListenPorts,
   isReadyPayload,
   loadNetworkOrigins,
   normalizePublicOrigin,
   normalizePublicUrl,
+  parseArguments,
   parseEnv,
   parseHttpPortTOutput,
+  parseSelinuxPortsArg,
+  resolveSelinuxRequiredPorts,
   validateCorsResponse,
   validateNginxPhpFpmSockets,
   validateProductionEnv,
@@ -369,7 +373,8 @@ test("validates SELinux readiness only when enforcing", () => {
   assert.equal(failResult.failures[0].check, "SELINUX_BOOL:httpd_can_network_connect_db");
   assert.match(failResult.failures[0].message, /setsebool -P httpd_can_network_connect_db 1/);
   assert.equal(failResult.failures[1].check, "SELINUX_CONTEXT:storage");
-  assert.match(failResult.failures[1].message, /semanage fcontext/);
+  assert.match(failResult.failures[1].message, /semanage fcontext -m -t httpd_sys_rw_content_t/);
+  assert.match(failResult.failures[1].message, /\|\| sudo semanage fcontext -a -t httpd_sys_rw_content_t/);
   assert.match(failResult.failures[1].message, /restorecon -Rv/);
   assert.equal(failResult.failures[2].check, "SELINUX_PORT:8080");
   assert.match(failResult.failures[2].message, /semanage port/);
@@ -433,6 +438,123 @@ test("validates SELinux readiness only when enforcing", () => {
   assert.equal(mixedResult.failures.length, 1);
   assert.equal(mixedResult.warnings.length, 1);
   assert.match(mixedResult.warnings[0], /public\/media/);
+});
+
+test("resolves SELinux ports from --nginx-conf and --selinux-ports across deployment modes", () => {
+  // 1. 解析 listen 指令（忽略注释、unix socket 与 80/443）
+  const mixedConf = [
+    "# listen 127.0.0.1:9999;",
+    "server {",
+    "    listen 80;",
+    "    listen 443 ssl;",
+    "    listen [::]:443 ssl;",
+    "    listen 127.0.0.1:8080;",
+    "    listen [::1]:8081; listen *:10080;",
+    "    listen unix:/run/nginx.sock;",
+    "}",
+  ].join("\n");
+  assert.deepEqual(extractNginxListenPorts(mixedConf), [8080, 8081, 10080]);
+
+  // 2. 独立 :443 模式：不硬失败 9 个倒置 WAF 端口，仅给出 warning
+  const standaloneConf = "server { listen 80; listen 443 ssl; listen [::]:443 ssl; }";
+  const standaloneResolved = resolveSelinuxRequiredPorts(
+    { nginxConfPaths: ["/etc/nginx/conf.d/turaidc-api.conf"] },
+    { readText: () => standaloneConf },
+  );
+  assert.deepEqual(standaloneResolved.requiredPorts, []);
+  assert.match(standaloneResolved.skipPortWarning, /80\/443/);
+
+  const standaloneCheck = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    readHttpPorts: () => {
+      throw new Error("should not query ports when none required");
+    },
+    requiredPorts: standaloneResolved.requiredPorts,
+    skipPortWarning: standaloneResolved.skipPortWarning,
+    pathExists: () => true,
+  });
+  assert.deepEqual(standaloneCheck.failures, []);
+  assert.equal(standaloneCheck.warnings.length, 1);
+  assert.match(standaloneCheck.warnings[0], /--selinux-ports/);
+
+  // 3. 倒置 WAF 回环配置：仅校验从配置文件解析到的实际非标端口
+  const loopbackConf = [
+    "server { listen 127.0.0.1:8080; }",
+    "server { listen 127.0.0.1:8081; }",
+  ].join("\n");
+  const loopbackResolved = resolveSelinuxRequiredPorts(
+    { nginxConfPaths: ["/etc/nginx/conf.d/turaidc-loopback.conf"] },
+    { readText: () => loopbackConf },
+  );
+  assert.deepEqual(loopbackResolved.requiredPorts, [8080, 8081]);
+  assert.equal(loopbackResolved.skipPortWarning, null);
+
+  const loopbackCheck = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    semanagePortOutput: "http_port_t tcp 80, 443, 8080\n",
+    requiredPorts: loopbackResolved.requiredPorts,
+    skipPortWarning: loopbackResolved.skipPortWarning,
+    pathExists: () => true,
+  });
+  assert.equal(loopbackCheck.failures.length, 1);
+  assert.equal(loopbackCheck.failures[0].check, "SELINUX_PORT:8081");
+
+  // 4. 显式 --selinux-ports 覆盖配置解析并校验证件参数合法性
+  assert.deepEqual(parseSelinuxPortsArg("10080, 8080, 8080"), [8080, 10080]);
+  assert.throws(() => parseSelinuxPortsArg(""));
+  assert.throws(() => parseSelinuxPortsArg("abc"));
+  assert.throws(() => parseSelinuxPortsArg("70000"));
+
+  const parsedCli = parseArguments([
+    "--env=/opt/turaidc/backend/.env",
+    "--selinux-ports=8080,8100,10080",
+  ]);
+  assert.deepEqual(parsedCli.selinuxPorts, [8080, 8100, 10080]);
+
+  const explicitResolved = resolveSelinuxRequiredPorts(
+    {
+      selinuxPorts: parsedCli.selinuxPorts,
+      nginxConfPaths: ["/etc/nginx/conf.d/standalone.conf"],
+    },
+    { readText: () => standaloneConf },
+  );
+  assert.deepEqual(explicitResolved.requiredPorts, [8080, 8100, 10080]);
+
+  const explicitCheck = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    semanagePortOutput: "http_port_t tcp 80, 443, 8080, 8100\n",
+    requiredPorts: explicitResolved.requiredPorts,
+    skipPortWarning: explicitResolved.skipPortWarning,
+    pathExists: () => true,
+  });
+  assert.equal(explicitCheck.failures.length, 1);
+  assert.equal(explicitCheck.failures[0].check, "SELINUX_PORT:10080");
+
+  // 5. 既未传 --nginx-conf 也未传 --selinux-ports：跳过硬校验并提示手动传 --selinux-ports
+  const noPortArgsResolved = resolveSelinuxRequiredPorts({});
+  assert.deepEqual(noPortArgsResolved.requiredPorts, []);
+  assert.match(noPortArgsResolved.skipPortWarning, /--selinux-ports/);
+
+  const noPortArgsCheck = validateSelinuxReadiness("/opt/turaidc/backend", {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => "system_u:object_r:httpd_sys_rw_content_t:s0",
+    readHttpPorts: () => {
+      throw new Error("should not query ports when no args given");
+    },
+    requiredPorts: noPortArgsResolved.requiredPorts,
+    skipPortWarning: noPortArgsResolved.skipPortWarning,
+    pathExists: () => true,
+  });
+  assert.deepEqual(noPortArgsCheck.failures, []);
+  assert.equal(noPortArgsCheck.warnings.length, 1);
+  assert.match(noPortArgsCheck.warnings[0], /--selinux-ports/);
 });
 
 test("validates exact credentialed CORS preflight headers", () => {

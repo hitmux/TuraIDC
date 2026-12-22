@@ -20,7 +20,11 @@ final class SensitiveDataSanitizer
         'code',
         'verify_code',
         'sms_code',
+        'recovery_code',
+        'old_code',
         'exchange_code',
+        'social_register_intent',
+        'analytics_head_code',
         'otp',
         'authorization',
         'cookie',
@@ -113,6 +117,9 @@ final class SensitiveDataSanitizer
         'token',
         'access_token',
         'verify_token',
+        'recovery_code',
+        'social_register_intent',
+        'analytics_head_code',
         'authorization',
         'cookie',
         'email',
@@ -223,7 +230,10 @@ final class SensitiveDataSanitizer
         $sanitized = preg_replace('/Bearer\s+[A-Za-z0-9._~+\/=-]+/iu', 'Bearer "'.self::REDACTED.'"', $sanitized) ?? $sanitized;
 
         foreach (self::TEXT_SENSITIVE_FIELDS as $field) {
-            $quotedField = preg_quote($field, '/');
+            $quotedField = implode('[-_]?', array_map(
+                static fn (string $part): string => preg_quote($part, '/'),
+                explode('_', $field)
+            ));
 
             $patterns = [
                 '/("'.$quotedField.'"\s*:\s*)"([^"]*)"/iu',

@@ -54,11 +54,16 @@ class PanelAccessExtractorTest extends TestCase
     public function from_label_value_rows_ignores_non_url_address_rows(): void
     {
         $panel = PanelAccessExtractor::fromLabelValueRows([
-            // 面板地址写的不是 URL（例如上游只给了主机名）时不能当链接下发
+            // 面板地址写的不是 URL（例如上游只给了主机名）或协议相对地址 //evil 时不能当链接下发
             ['name' => '面板地址', 'value' => 'hkcn2.example'],
         ]);
 
         $this->assertSame('', $panel['panel_url']);
+
+        $protocolRelative = PanelAccessExtractor::fromLabelValueRows([
+            ['name' => '面板地址', 'value' => '//evil.example.com/panel'],
+        ]);
+        $this->assertSame('', $protocolRelative['panel_url']);
     }
 
     #[Test]

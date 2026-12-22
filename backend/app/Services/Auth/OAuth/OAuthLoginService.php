@@ -9,8 +9,10 @@ use App\Models\OAuthProvider;
 use App\Models\User;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\SocialLoginService;
+use App\Services\Referral\ReferralService;
 use App\Services\Security\EmailPolicyService;
 use App\Services\System\OperationLogService;
+use App\Support\TextSanitizer;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -215,9 +217,10 @@ class OAuthLoginService
                         'avatar' => $profile['avatar'],
                     ],
                 ];
-            } elseif (! $provider->auto_register) {
-                // 不允许自动注册：复用 SocialLoginService 的一次性 register_intent 令牌，
-                // 不把第三方 PII 放进 URL query，前端通过 savePendingSocialRegister(payload.register_intent) 衔接注册页
+            } elseif (! $provider->auto_register || ! $emailVerified) {
+                // 无现有绑定且无同邮箱本地账号：未开启自动注册或邮箱尚未验证时，
+                // 统一复用 SocialLoginService 的一次性 register_intent 令牌衔接注册页，
+                // 不把第三方 PII 放进 URL query。
                 $registerIntent = $this->socialLoginService->issueRegisterIntent(
                     $provider->code,
                     $provider->code,
@@ -239,10 +242,6 @@ class OAuthLoginService
                     'register_intent' => $registerIntent,
                 ];
             } else {
-                if (! $emailVerified) {
-                    throw new BusinessException('第三方账号邮箱尚未验证，无法自动注册，请改用邮箱注册后绑定', 42200, 422);
-                }
-
                 $boundUser = $this->registerFromProfile($provider, $profile, $ip);
             }
         }
@@ -365,15 +364,31 @@ class OAuthLoginService
             $this->authService->ensureUniqueClientEmail($profile['email']);
 
             return DB::transaction(function () use ($provider, $profile, $ip): User {
+                $rawNickname = $profile['nickname'] !== '' ? $profile['nickname'] : $profile['email'];
+                $nickname = Str::substr(TextSanitizer::clean($rawNickname), 0, 50);
+                if ($nickname === '') {
+                    $nickname = Str::substr(TextSanitizer::clean($profile['email']), 0, 50);
+                }
+
                 $user = User::query()->create([
                     'email' => $profile['email'],
-                    // 第三方登录不设可用密码：随机 32 字节，等价于「只能用第三方登录」
+                    // 第三方登录不设可用密码：先以随机串占位，随后绕过 hashed cast 写入不可用非 bcrypt 标记
                     'password' => Str::random(32),
-                    'nickname' => $profile['nickname'] !== '' ? $profile['nickname'] : $profile['email'],
+                    'nickname' => $nickname,
                     'status' => 1,
+                    'login_email_alert' => 1,
                     'last_login_at' => now(),
                     'last_login_ip' => $ip,
                 ]);
+
+                // 绕过 User 的 'password' => 'hashed' cast，写入不可用非 bcrypt 标记，
+                // 使 SocialLoginService::hasPasswordLogin() 准确返回 false
+                DB::table('users')
+                    ->where('id', (int) $user->id)
+                    ->update(['password' => '!oauth_unusable:'.bin2hex(random_bytes(16))]);
+                $user->refresh();
+
+                app(ReferralService::class)->ensureReferralCode($user);
 
                 $this->socialLoginService->bind($user, $provider->code, $provider->code, [
                     'social_uid' => $profile['uid'],

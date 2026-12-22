@@ -70,8 +70,8 @@ Route::post('/login/2fa', [TwoFactorController::class, 'verifyLogin'])
     ->middleware('throttle:admin-auth-2fa');
 
 // Passkey（WebAuthn）无密码登录：全部免鉴权（此时还没有 token），
-// challenge 一次性 + 限流；断言通过即签发会话（Passkey 是强因子，不叠加 TOTP）。
-Route::prefix('auth/passkey')->middleware('throttle:admin-auth-2fa')->group(function (): void {
+// challenge 一次性 + 独立限流器 admin-auth-passkey（15/分钟/IP），避免与 admin-auth-2fa 互挤。
+Route::prefix('auth/passkey')->middleware('throttle:admin-auth-passkey')->group(function (): void {
     Route::post('/login/options', [PasskeyController::class, 'loginOptions']);
     Route::post('/login', [PasskeyController::class, 'login']);
 });
@@ -85,8 +85,8 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     // 个人安全设置：两步验证自助管理（不限权限，任何管理员都能管自己的账号）
     Route::prefix('auth/2fa')->group(function (): void {
         Route::get('/status', [TwoFactorController::class, 'status']);
-        Route::post('/setup', [TwoFactorController::class, 'setup']);
-        Route::post('/enable', [TwoFactorController::class, 'enable']);
+        Route::post('/setup', [TwoFactorController::class, 'setup'])->middleware('throttle:5,1,admin-auth-2fa-setup');
+        Route::post('/enable', [TwoFactorController::class, 'enable'])->middleware('throttle:10,1,admin-auth-2fa-enable');
         Route::post('/disable', [TwoFactorController::class, 'disable'])->middleware('throttle:5,1,admin-auth-2fa-disable');
         Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate'])->middleware('throttle:5,1,admin-auth-2fa-recovery-codes');
     });
@@ -630,6 +630,7 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         // 超管重置某个管理员的两步验证：手机丢失且恢复码也用完时的唯一自救通道。
         // 必须挂在 staff.manage 下（与改密同级），并且控制器里强制写审计日志。
         Route::delete('/staff/{staff}/2fa', [TwoFactorController::class, 'resetStaff']);
+        Route::delete('/staff/{staff}/passkeys', [PasskeyController::class, 'revokeStaff']);
     });
 
     Route::middleware(['permission:'.AdminPermissions::PERMISSION_LIST])->group(function (): void {

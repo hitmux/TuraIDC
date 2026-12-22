@@ -11,6 +11,7 @@ use App\Models\Product;
 use App\Models\SecondProductGroup;
 use App\Models\ThirdProductGroup;
 use App\Services\Site\SeoRenderService;
+use App\Services\Site\SiteProductReadService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -81,8 +82,24 @@ HTML);
 
     public function test_sitemap_contains_on_sale_product_detail_pages(): void
     {
+        $hierarchy = $this->createVisibleGroupHierarchy();
         $product = Product::query()->create([
             'name' => 'SEO Sitemap Product',
+            'product_type' => 'vps',
+            'product_group_id' => (int) $hierarchy['third']->id,
+            'service_type_code' => $hierarchy['service_type_code'],
+            'pricing' => ['monthly' => '20.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => 1,
+            'status' => 1,
+            'sort_order' => 0,
+            'provision_module' => null,
+            'auto_setup' => 0,
+        ]);
+        $orphanProduct = Product::query()->create([
+            'name' => 'SEO Sitemap Orphan Product',
             'product_type' => 'vps',
             'pricing' => ['monthly' => '20.00'],
             'setup_fee' => '0.00',
@@ -99,11 +116,19 @@ HTML);
             Cache::flush();
             $xml = $this->app->make(SeoRenderService::class)->sitemap();
 
+            $expectedPath = '/products/'.$hierarchy['type_segment'].'/'.$hierarchy['second']->id.'/'.$hierarchy['third']->id.'/'.$product->id;
             // 商品详情页必须进 sitemap：它才是 IDC 真正的获客落地页
-            $this->assertStringContainsString('/products/'.(int) $product->id, $xml);
+            $this->assertStringContainsString($expectedPath, $xml);
+            // 缺失可见分组路径的孤儿商品不得进 sitemap
+            $this->assertStringNotContainsString('/products/'.(int) $orphanProduct->id, $xml);
+            // 补充 /open-source 与全部 /solutions/{key}
+            $this->assertStringContainsString('/open-source</loc>', $xml);
+            $this->assertStringContainsString('/solutions/ecommerce</loc>', $xml);
+            $this->assertStringContainsString('/solutions/government</loc>', $xml);
         } finally {
             // 必须清理：留下的在售商品会抬高后续用例里的目录 lastmod
-            Product::query()->whereKey($product->id)->forceDelete();
+            Product::query()->whereKey([$product->id, $orphanProduct->id])->forceDelete();
+            $this->cleanupVisibleGroupHierarchy($hierarchy);
             Cache::flush();
         }
     }
@@ -116,11 +141,14 @@ HTML);
      */
     public function test_sitemap_lastmod_is_not_faked_as_today(): void
     {
+        $hierarchy = $this->createVisibleGroupHierarchy();
         // 造一个更新于过去的商品；此时首页/products 的 lastmod 不应等于今天
         $past = now()->subDays(30)->startOfDay();
         $product = Product::query()->create([
             'name' => 'SEO Sitemap Lastmod Product',
             'product_type' => 'vps',
+            'product_group_id' => (int) $hierarchy['third']->id,
+            'service_type_code' => $hierarchy['service_type_code'],
             'pricing' => ['monthly' => '30.00'],
             'setup_fee' => '0.00',
             'config_options' => [],
@@ -137,10 +165,12 @@ HTML);
             Cache::flush();
             $xml = $this->app->make(SeoRenderService::class)->sitemap();
 
-            // 真实上限：库里所有在售商品 updated_at 的最大日期（测试库里可能有其它用例留下的商品，
+            // 真实上限：库里所有可见在售商品 updated_at 的最大日期（测试库里可能有其它用例留下的商品，
             // 所以断言「等于真实上限」而不是「不等于今天」）
             $expected = Product::query()
                 ->onSale()
+                ->whereNotNull('product_group_id')
+                ->withVisibleProductGroupPath(ProductType::visibleValues())
                 ->max('updated_at');
 
             $expectedDate = $expected !== null ? Carbon::parse((string) $expected)->toDateString() : null;
@@ -154,12 +184,14 @@ HTML);
             }
 
             // 商品详情页的 lastmod 必须等于它的真实 updated_at
+            $expectedPath = '/products/'.$hierarchy['type_segment'].'/'.$hierarchy['second']->id.'/'.$hierarchy['third']->id.'/'.$product->id;
             $this->assertSame(
                 $past->toDateString(),
-                $this->sitemapLastmodOf($xml, '/products/'.(int) $product->id)
+                $this->sitemapLastmodOf($xml, $expectedPath)
             );
         } finally {
             Product::query()->whereKey($product->id)->forceDelete();
+            $this->cleanupVisibleGroupHierarchy($hierarchy);
             Cache::flush();
         }
     }
@@ -459,10 +491,13 @@ HTML);
      */
     public function test_products_page_links_to_on_sale_products(): void
     {
+        $hierarchy = $this->createVisibleGroupHierarchy();
         $product = Product::query()->create([
             'name' => 'SEO Catalog Link Product',
             'custom_display_name' => '香港 CN2 测试配置',
             'product_type' => 'vps',
+            'product_group_id' => (int) $hierarchy['third']->id,
+            'service_type_code' => $hierarchy['service_type_code'],
             'pricing' => ['monthly' => '66.00'],
             'setup_fee' => '0.00',
             'config_options' => [],
@@ -476,14 +511,125 @@ HTML);
 
         try {
             $html = $this->app->make(SeoRenderService::class)->render('products')['html'];
+            $expectedHref = '/products/'.$hierarchy['type_segment'].'/'.$hierarchy['second']->id.'/'.$hierarchy['third']->id.'/'.$product->id;
 
             $this->assertStringContainsString('在售配置', $html);
-            $this->assertStringContainsString('href="/products/'.(int) $product->id.'"', $html);
+            $this->assertStringContainsString('href="'.$expectedHref.'"', $html);
             $this->assertStringContainsString('香港 CN2 测试配置', $html);
             // 有价格时一并输出，用户看到的卡片信息与快照一致
             $this->assertStringContainsString('66.00', $html);
         } finally {
             $product->forceDelete();
+            $this->cleanupVisibleGroupHierarchy($hierarchy);
+        }
+    }
+
+    public function test_product_detail_supports_case_insensitive_slug_and_four_segment_fallback(): void
+    {
+        $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productDetail')
+            ->with(9991)
+            ->andReturn([
+                'id' => 9991,
+                'name' => 'Fallback Product',
+                'combined_display_name' => 'Fallback Product',
+                'first_product_group_slug' => 'vps',
+                'first_product_group_code' => 'vps',
+                'second_product_group_id' => 101,
+                'third_product_group_id' => 0,
+                'primary_price' => '19.00',
+                'primary_cycle' => '月',
+                'group' => ['name' => '测试分类', 'full_name' => '云服务器 / 测试分类'],
+            ]);
+        $readService->shouldReceive('productDetail')
+            ->with(9992)
+            ->andReturn([
+                'id' => 9992,
+                'name' => 'Full Path Product',
+                'combined_display_name' => 'Full Path Product',
+                'first_product_group_slug' => 'vps',
+                'first_product_group_code' => 'vps',
+                'second_product_group_id' => 101,
+                'third_product_group_id' => 202,
+                'primary_price' => '29.00',
+                'primary_cycle' => '月',
+                'group' => ['name' => '测试子分类', 'full_name' => '云服务器 / 测试子分类'],
+            ]);
+
+        $service = $this->app->make(SeoRenderService::class);
+
+        $fallback = $service->render('products/VPS/101/9991');
+        $this->assertSame(200, $fallback['status']);
+        $this->assertStringContainsString('/products/vps/101/9991', $fallback['html']);
+        $this->assertStringContainsString('Fallback Product', $fallback['html']);
+
+        $full = $service->render('products/VPS/101/202/9992');
+        $this->assertSame(200, $full['status']);
+        $this->assertStringContainsString('/products/vps/101/202/9992', $full['html']);
+        $this->assertStringContainsString('Full Path Product', $full['html']);
+    }
+
+    /**
+     * @return array{first: FirstProductGroup, second: SecondProductGroup, third: ThirdProductGroup, created_first: bool, service_type_code: string, type_segment: string}
+     */
+    private function createVisibleGroupHierarchy(): array
+    {
+        $first = FirstProductGroup::query()->where('code', 'vps')->first();
+        $createdFirst = false;
+
+        if ($first === null) {
+            $first = FirstProductGroup::query()->create([
+                'code' => 'vps',
+                'product_type' => ProductType::normalizeBusinessValueFromMenuCode('vps'),
+                'name' => ProductType::labelOf('vps'),
+                'slug' => 'vps',
+                'description' => '',
+                'sort_order' => 0,
+                'is_visible' => 1,
+                'is_system' => 1,
+            ]);
+            $createdFirst = true;
+        }
+
+        $suffix = bin2hex(random_bytes(4));
+        $second = SecondProductGroup::query()->create([
+            'first_product_group_id' => (int) $first->id,
+            'name' => 'SEO 可见分类',
+            'slug' => 'seo-visible-cat-'.$suffix,
+            'description' => '',
+            'banner_image' => null,
+            'sort_order' => 0,
+            'is_visible' => 1,
+        ]);
+        $third = ThirdProductGroup::query()->create([
+            'second_product_group_id' => (int) $second->id,
+            'name' => 'SEO 可见子分类',
+            'slug' => 'seo-visible-sub-'.$suffix,
+            'description' => '',
+            'sort_order' => 0,
+            'is_visible' => 1,
+        ]);
+
+        return [
+            'first' => $first,
+            'second' => $second,
+            'third' => $third,
+            'created_first' => $createdFirst,
+            'service_type_code' => ProductType::businessValueForFirstGroup($first, $first->product_type),
+            'type_segment' => trim((string) ($first->slug ?: $first->code)),
+        ];
+    }
+
+    /**
+     * @param  array{first: FirstProductGroup, second: SecondProductGroup, third: ThirdProductGroup, created_first: bool, service_type_code: string, type_segment: string}  $hierarchy
+     */
+    private function cleanupVisibleGroupHierarchy(array $hierarchy): void
+    {
+        $hierarchy['third']->delete();
+        $hierarchy['second']->delete();
+
+        if ($hierarchy['created_first']) {
+            $hierarchy['first']->delete();
         }
     }
 

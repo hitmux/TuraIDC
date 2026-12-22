@@ -405,6 +405,48 @@ class GorixPayGatewayPluginTest extends TestCase
         }
     }
 
+    public function test_v1_refund_validates_pid_and_out_trade_no_without_undefined_variable(): void
+    {
+        $this->loadPlugin();
+
+        Http::fakeSequence()
+            ->push([
+                'code' => 0,
+                'pid' => '10001',
+                'out_trade_no' => 'ORDER-V1-001',
+                'trade_no' => 'GX-V1-001',
+                'msg' => 'ok',
+            ])
+            ->push([
+                'code' => 0,
+                'pid' => '99999',
+                'out_trade_no' => 'ORDER-V1-001',
+                'msg' => 'ok',
+            ])
+            ->push([
+                'code' => 0,
+                'pid' => '10001',
+                'out_trade_no' => 'ORDER-OTHER',
+                'msg' => 'ok',
+            ]);
+
+        $client = new GorixPayClient($this->config(['version' => 'V1']));
+        $request = new PaymentRefundRequest('ORDER-V1-001', 12.50, tradeNo: 'GX-V1-001');
+
+        $ok = $client->refund($request);
+        $this->assertSame('ORDER-V1-001', $ok['out_trade_no']);
+        $this->assertSame('12.50', $ok['refund_fee']);
+
+        foreach (['商户号不匹配', '订单号不匹配'] as $expected) {
+            try {
+                $client->refund($request);
+                $this->fail("V1 退款响应异常未被拦截: {$expected}");
+            } catch (BusinessException $exception) {
+                $this->assertStringContainsString($expected, $exception->getMessage());
+            }
+        }
+    }
+
     public function test_epay_plugin_carries_security_notice_and_drops_gorixpay_copy(): void
     {
         $manifest = app(PluginScanner::class)->requireManifest('payment', 'epay');

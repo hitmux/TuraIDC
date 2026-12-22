@@ -172,6 +172,61 @@ class V2AdminOrderCreateApiTest extends TestCase
         $invoice = Invoice::query()->findOrFail((int) $response->json('data.invoice.id'));
         $this->assertSame(InvoiceStatus::PAID, (int) $invoice->status);
         $this->assertNotNull($invoice->paid_at);
+        $this->assertTrue((bool) ($invoice->config_snapshot['fulfillment_pending'] ?? false));
+
+        // 同 quote_token 幂等重试：直接返回已结算结果，不触发 422
+        $retry = $this->postJson('/api/v2/admin/orders', [
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'billing_cycle' => 'monthly',
+            'config' => [],
+            'quote_token' => (string) $quote->json('data.quote_token'),
+            'settle' => 'paid',
+            'remark' => '线下已收款',
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.settled', true)
+            ->assertJsonPath('data.invoice.id', (int) $invoice->id);
+
+        $this->assertSame(InvoiceStatus::PAID, (int) $retry->json('data.invoice.status'));
+    }
+
+    public function test_store_with_settle_paid_handles_zero_amount_order(): void
+    {
+        $user = $this->createUser();
+        $product = $this->createProduct();
+        $product->forceFill([
+            'pay_type' => 'free',
+            'pricing' => ['monthly' => '0.00'],
+        ])->save();
+
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::ORDER_MANAGE]));
+
+        $quote = $this->postJson('/api/v2/admin/orders/quote', [
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'billing_cycle' => 'free',
+            'config' => [],
+        ])->assertOk();
+
+        $response = $this->postJson('/api/v2/admin/orders', [
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'billing_cycle' => 'free',
+            'config' => [],
+            'quote_token' => (string) $quote->json('data.quote_token'),
+            'settle' => 'paid',
+            'remark' => '免费领取',
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.settled', true)
+            ->assertJsonPath('data.invoice.status', InvoiceStatus::PAID);
+
+        $invoice = Invoice::query()->findOrFail((int) $response->json('data.invoice.id'));
+        $this->assertSame(InvoiceStatus::PAID, (int) $invoice->status);
+        $this->assertNotNull($invoice->paid_at);
     }
 
     private function createUser(): User

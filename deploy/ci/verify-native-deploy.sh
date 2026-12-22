@@ -151,10 +151,11 @@ if [ "$SKIP_PKG_INSTALL" != "1" ]; then
         fi
         if ! command -v composer >/dev/null 2>&1; then
             if ! dnf -y -q "${DNF_OPTS[@]}" install composer; then
-                EXPECTED_CHECKSUM="$(curl -fsSL https://composer.github.io/installer.sig | tr -d '[:space:]')"
-                curl -fsSL https://getcomposer.org/installer -o "$TMP_ROOT/composer-setup.php"
+                EXPECTED_CHECKSUM="$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 https://composer.github.io/installer.sig | tr -d '[:space:]')"
+                [[ "$EXPECTED_CHECKSUM" =~ ^[0-9a-fA-F]{96}$ ]] || fail "Composer 安装器 SHA-384 校验和格式无效"
+                curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 https://getcomposer.org/installer -o "$TMP_ROOT/composer-setup.php"
                 ACTUAL_CHECKSUM="$(/usr/bin/php -r 'echo hash_file("sha384", $argv[1]);' "$TMP_ROOT/composer-setup.php")"
-                [ -n "$EXPECTED_CHECKSUM" ] && [ "$EXPECTED_CHECKSUM" = "$ACTUAL_CHECKSUM" ] || fail "Composer 安装器 SHA-384 校验失败"
+                [ "${EXPECTED_CHECKSUM,,}" = "$ACTUAL_CHECKSUM" ] || fail "Composer 安装器 SHA-384 校验失败"
                 /usr/bin/php "$TMP_ROOT/composer-setup.php" --install-dir=/usr/local/bin --filename=composer
                 rm -f "$TMP_ROOT/composer-setup.php"
             fi
@@ -436,7 +437,8 @@ server {
     include ${NGINX_SNIPPET_DIR}/turaidc-www-csp.conf;
 
     location = /about {
-        proxy_pass https://127.0.0.1:443/seo/www\$request_uri;
+        limit_except GET HEAD { deny all; }
+        proxy_pass https://127.0.0.1:443/seo/www/about;
         proxy_ssl_server_name on;
         proxy_ssl_name ${API_DOMAIN};
         proxy_ssl_verify off;
@@ -449,6 +451,7 @@ server {
     }
 
     location ~ ^/(robots\.txt|sitemap\.xml)$ {
+        limit_except GET HEAD { deny all; }
         proxy_pass https://127.0.0.1:443;
         proxy_ssl_server_name on;
         proxy_ssl_name ${API_DOMAIN};
@@ -566,7 +569,9 @@ else
     NGINX_LOOPBACK_CONF="/etc/nginx/sites-enabled/turaidc-api-loopback-verify.conf"
 fi
 
-BACKEND_FASTCGI_PARAMS="$(grep -E '^[[:space:]]*fastcgi_param[[:space:]]+' "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" | grep -vE 'SCRIPT_FILENAME|PATH_INFO')"
+# 复用模板中的通用 fastcgi_param（如 REMOTE_ADDR / HTTP_X_FORWARDED_FOR / HTTP_PROXY），
+# 并按 backend-api.conf.example 倒置 WAF 回环模式注释段显式固定协议/端口/HTTPS。
+BACKEND_FASTCGI_PARAMS="$(grep -E '^[[:space:]]*fastcgi_param[[:space:]]+' "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" | grep -vE 'SCRIPT_FILENAME|PATH_INFO|HTTP_X_FORWARDED_PROTO|HTTP_X_FORWARDED_PORT|HTTPS[[:space:]]')"
 cat > "$NGINX_LOOPBACK_CONF" <<EOF
 server {
     listen 127.0.0.1:8080;
@@ -579,6 +584,9 @@ server {
         fastcgi_pass unix:${PHP_FPM_SOCK};
         include fastcgi_params;
 ${BACKEND_FASTCGI_PARAMS}
+        fastcgi_param HTTP_X_FORWARDED_PROTO https;
+        fastcgi_param HTTP_X_FORWARDED_PORT 443;
+        fastcgi_param HTTPS on;
         fastcgi_param TURAID_DEPLOY_DIR ${DEPLOY_DIR};
         fastcgi_param SCRIPT_FILENAME ${PROXY_PROBE_DIR}/proxy_probe.php;
     }

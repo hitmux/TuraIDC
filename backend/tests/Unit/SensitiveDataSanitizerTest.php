@@ -65,4 +65,33 @@ class SensitiveDataSanitizerTest extends TestCase
         $this->assertSame('[REDACTED]', $sanitized['account'] ?? null);
         $this->assertSame('[REDACTED]', $sanitized['nested']['ip_address'] ?? null);
     }
+
+    public function test_sanitize_redacts_two_factor_oauth_intent_and_analytics_code(): void
+    {
+        $sanitized = SensitiveDataSanitizer::sanitize([
+            'recovery_code' => 'ABCDE12345',
+            'old_code' => '654321',
+            'social_register_intent' => 'intent-secret-48',
+            'analytics_head_code' => '<script>window.__PRIVATE__=1;</script>',
+        ]);
+
+        $this->assertSame('[REDACTED]', $sanitized['recovery_code'] ?? null);
+        $this->assertSame('[REDACTED]', $sanitized['old_code'] ?? null);
+        $this->assertSame('[REDACTED]', $sanitized['social_register_intent'] ?? null);
+        $this->assertSame('[REDACTED]', $sanitized['analytics_head_code'] ?? null);
+
+        $text = SensitiveDataSanitizer::sanitizeText(
+            'recovery_code=ABCDE12345&social_register_intent=intent-secret-48&analytics_head_code=head-secret-1 '
+            .'recoveryCode=XYZ98765&socialRegisterIntent=camel-intent-99&analyticsHeadCode=camel-head-2 '
+            .'recovery-code: KEBAB54321 status=ok'
+        );
+        $this->assertStringNotContainsString('ABCDE12345', $text);
+        $this->assertStringNotContainsString('intent-secret-48', $text);
+        $this->assertStringNotContainsString('head-secret-1', $text);
+        $this->assertStringNotContainsString('XYZ98765', $text);
+        $this->assertStringNotContainsString('camel-intent-99', $text);
+        $this->assertStringNotContainsString('camel-head-2', $text);
+        $this->assertStringNotContainsString('KEBAB54321', $text);
+        $this->assertStringContainsString('status=ok', $text);
+    }
 }

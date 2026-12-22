@@ -22,17 +22,21 @@ use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
 use App\Services\Integrations\Support\ProviderErrorMapper;
+use App\Services\Order\OrderService;
 use App\Services\ProductCatalog\ProductSyncService;
 use App\Services\Supplier\SupplierBalanceService;
 use App\Services\System\SettingService;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
+use App\Services\Upstream\Contracts\ProvidesUpstreamQuoting;
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
+use App\Support\Money;
 use App\Support\ProductAutoSetup;
 use App\Support\ProductConfigOptionPresenter;
 use App\Support\ProductProvisionHostname;
+use App\Support\SecretLogData;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\ServiceHostname;
 use Carbon\Carbon;
@@ -706,7 +710,18 @@ class ProvisionService
             is_array($order->config_pricing_snapshot ?? null) ? $order->config_pricing_snapshot : []
         );
 
-        return DB::transaction(function () use ($order, $hostname, $instanceName, $renewBaseAmount): Service {
+        // 开通时快照标准续费周期价格，默认按购买时价格续费。
+        // 试用单实付额不包含配置项周期加价，且弹性商品基础价可能为 0，
+        // 必须按订单配置快照重算各可续周期的「基础价 + 配置项周期加价」（不含一次性初装费）。
+        $lockedPricing = (string) $order->billing_cycle === BillingCycle::ON_TRIAL && $order->product instanceof Product
+            ? $this->buildTrialLockedPricing($order->product, (array) ($order->config_snapshot ?? []))
+            : Service::buildDefaultRenewPricing(
+                is_array($order->product?->pricing ?? null) ? $order->product->pricing : [],
+                (string) $order->billing_cycle,
+                $renewBaseAmount
+            );
+
+        return DB::transaction(function () use ($order, $hostname, $instanceName, $renewBaseAmount, $lockedPricing): Service {
             $service = Service::create([
                 'user_id' => $order->user_id,
                 'product_id' => (int) ($order->product?->id ?? $order->product_id),
@@ -715,12 +730,7 @@ class ProvisionService
                 'domain' => $hostname,
                 'billing_cycle' => (string) $order->billing_cycle,
                 'amount' => $renewBaseAmount,
-                // 开通时快照标准续费周期价格，默认按购买时价格续费。
-                'locked_pricing' => Service::buildDefaultRenewPricing(
-                    is_array($order->product?->pricing ?? null) ? $order->product->pricing : [],
-                    (string) $order->billing_cycle,
-                    $renewBaseAmount
-                ),
+                'locked_pricing' => $lockedPricing,
                 'status' => ServiceStatus::PENDING,
                 'auto_renew' => 0,
                 // 试用：服务一创建就带到期时间。自动开通成功后会由 resolveServiceExpiry 覆写
@@ -767,6 +777,153 @@ class ProvisionService
         $snapshot = (array) $order->config_snapshot;
 
         return filter_var($snapshot['admin_manual'] ?? false, FILTER_VALIDATE_BOOL);
+    }
+
+    /**
+     * 为试用单计算转正续费锁价快照：按每个可续周期复用下单计价逻辑（不含一次性初装费）。
+     *
+     * @param  array<string, mixed>  $configSnapshot
+     * @return array<string, array{enabled: bool, base_amount: string|null, manual_amount: null}>
+     */
+    private function buildTrialLockedPricing(Product $product, array $configSnapshot): array
+    {
+        $rawPricing = is_array($product->pricing ?? null) ? $product->pricing : [];
+        $declaredCycles = [];
+        foreach (BillingCycle::RENEWABLE as $cycle) {
+            if (array_key_exists($cycle, $rawPricing) && is_numeric($rawPricing[$cycle]) && (float) $rawPricing[$cycle] >= 0) {
+                $declaredCycles[] = $cycle;
+            }
+        }
+
+        // 若商品已显式声明至少一个非负可续周期，仅遍历已声明周期，避免对仅配 monthly 的
+        // 上游实时报价商品同步发出多次无意义 HTTP 请求；否则（弹性商品）遍历全部非负可续周期。
+        $targetCycles = $declaredCycles !== []
+            ? $declaredCycles
+            : array_values(array_filter(
+                BillingCycle::RENEWABLE,
+                static fn (string $cycle): bool => ! (array_key_exists($cycle, $rawPricing) && is_numeric($rawPricing[$cycle]) && (float) $rawPricing[$cycle] < 0)
+            ));
+
+        $this->ensureProductBinding($product);
+        $supportsUpstreamQuoting = false;
+        if ($configSnapshot !== [] && $this->resolveProductSupplierId($product) > 0 && $this->resolveUpstreamProductId($product) > 0) {
+            try {
+                $supportsUpstreamQuoting = $this->providerResolver
+                    ->resolveForProduct($product)
+                    ->supports(ProvidesUpstreamQuoting::class);
+            } catch (\Throwable) {
+                $supportsUpstreamQuoting = false;
+            }
+        }
+        $hasUnpricedSelectedOption = $supportsUpstreamQuoting
+            && $this->hasSelectedOptionWithoutFixedMarkup($product, $configSnapshot);
+
+        $orderService = app(OrderService::class);
+        $computedCyclePricing = [];
+
+        foreach ($targetCycles as $cycle) {
+            try {
+                $quote = $orderService->quote($product, $cycle, $configSnapshot, 1);
+            } catch (BusinessException) {
+                continue;
+            } catch (\Throwable $exception) {
+                Log::warning('[开通] 试用服务计算续费锁价失败，跳过该周期', SecretLogData::sanitize([
+                    'product_id' => (int) $product->id,
+                    'billing_cycle' => $cycle,
+                    'message' => SecretLogData::text($exception->getMessage()),
+                ]));
+
+                continue;
+            }
+
+            $cycleBase = max((float) ($quote['unit_base_amount'] ?? 0), 0.0);
+            $cycleConfig = max((float) ($quote['unit_config_amount'] ?? 0), 0.0);
+            $quoteSource = (string) ($quote['config_quote_source'] ?? 'local');
+
+            // 上游实时报价失败且配置加价为 0 时，若存在未配置 fixed/both 固定单价的可选配置项，
+            // 跳过固化以免把漏算配置加价的偏低 base + 0 永久锁死。
+            if ($supportsUpstreamQuoting
+                && $quoteSource === 'upstream_fallback'
+                && $cycleConfig <= 0.0
+                && $hasUnpricedSelectedOption) {
+                Log::warning('[开通] 试用服务上游实时报价回退兜底且配置加价为 0，跳过固化该周期', SecretLogData::sanitize([
+                    'product_id' => (int) $product->id,
+                    'billing_cycle' => $cycle,
+                ]));
+
+                continue;
+            }
+
+            $recurringAmount = Money::round(Money::add($cycleBase, $cycleConfig));
+
+            if ($recurringAmount > 0) {
+                $computedCyclePricing[$cycle] = number_format($recurringAmount, 2, '.', '');
+            }
+        }
+
+        if ($computedCyclePricing === []) {
+            // 若商品本身也没有任何正价可续周期，避免写入全部 enabled=false 的死锁快照。
+            if (Service::extractSupportedRenewPricing($rawPricing) === []) {
+                return [];
+            }
+
+            return Service::buildDefaultRenewPricing($rawPricing, BillingCycle::ON_TRIAL, null);
+        }
+
+        return Service::buildDefaultRenewPricing($computedCyclePricing, BillingCycle::ON_TRIAL, null);
+    }
+
+    /**
+     * 判断试用配置快照中是否选中了未设置 fixed/both 固定单价的可计费配置项。
+     *
+     * @param  array<string, mixed>  $configSnapshot
+     */
+    private function hasSelectedOptionWithoutFixedMarkup(Product $product, array $configSnapshot): bool
+    {
+        foreach (ProductConfigOptionPresenter::present((array) ($product->config_options ?? [])) as $option) {
+            if ((int) ($option['hidden'] ?? 0) === 1 || ($option['hidden'] ?? false) === true) {
+                continue;
+            }
+
+            if (trim((string) ($option['option_mode'] ?? '')) === 'text') {
+                continue;
+            }
+
+            $type = (int) ($option['option_type'] ?? -1);
+            $field = trim((string) ($option['form_key'] ?? ''));
+            if ($field === '') {
+                $field = trim((string) ($option['field'] ?? ''));
+            }
+            if ($field === '' && isset(self::TYPE_FIELD_MAP[$type])) {
+                $field = self::TYPE_FIELD_MAP[$type];
+            }
+            if ($field === '' || in_array($type, self::OS_TYPES, true) || $field === 'os') {
+                continue;
+            }
+
+            $matched = array_key_exists($field, $configSnapshot);
+            if (! $matched) {
+                $rawField = trim((string) ($option['field'] ?? ''));
+                $submitField = trim((string) ($option['submit_field'] ?? ''));
+                $matched = ($rawField !== '' && array_key_exists($rawField, $configSnapshot))
+                    || ($submitField !== '' && array_key_exists($submitField, $configSnapshot));
+            }
+            if (! $matched) {
+                continue;
+            }
+
+            $markup = is_array($option['markup'] ?? null) ? $option['markup'] : [];
+            $markupEnabled = (bool) ($markup['enabled'] ?? false);
+            $markupMode = (string) ($markup['mode'] ?? 'inherit');
+            $markupUnitPrice = round((float) ($markup['unit_price'] ?? 0), 2);
+            $hasFixedMarkup = $markupEnabled && in_array($markupMode, ['fixed', 'both'], true) && $markupUnitPrice > 0;
+
+            if (! $hasFixedMarkup) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function markPending(Order $order, Service $service, ?string $reason = null): void

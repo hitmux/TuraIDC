@@ -237,7 +237,9 @@
       "cycleFrom": "起",
       "trialBadge": "試用 {days} 天",
       "trialBadgeDay": "試用 {days} 天",
-      "trialBadgeHour": "試用 {days} 小時"
+      "trialBadgeHour": "試用 {days} 小時",
+      "freeLabel": "免費領取",
+      "cycleOneTime": "一次性"
     },
     "unnamedSpec": "未配置規格 #{id}",
     "machineSpec": {

@@ -31,10 +31,6 @@ return new class extends Migration
 
     public function down(): void
     {
-        if (Schema::hasColumn('products', 'setup_fees')) {
-            Schema::table('products', function (Blueprint $table): void {
-                $table->dropColumn('setup_fees');
-            });
-        }
+        // 只新增不删列：禁止在回滚中删除既有列。
     }
 };

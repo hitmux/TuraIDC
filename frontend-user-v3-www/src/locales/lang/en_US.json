@@ -237,7 +237,9 @@
       "cycleFrom": "from",
       "trialBadge": "{days}-day trial",
       "trialBadgeDay": "Trial {days} days",
-      "trialBadgeHour": "Trial {days} h"
+      "trialBadgeHour": "Trial {days} h",
+      "freeLabel": "Free",
+      "cycleOneTime": "one-time"
     },
     "unnamedSpec": "Unconfigured plan #{id}",
     "machineSpec": {

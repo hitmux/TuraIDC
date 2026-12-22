@@ -559,6 +559,91 @@ class ClientTwoFactorLoginTest extends TestCase
             ->assertJsonMissingPath('data.secret');
     }
 
+    public function test_enable_blocks_totp_replay_within_window_and_records_consumed_step(): void
+    {
+        $user = $this->createClient();
+        Sanctum::actingAs($user);
+
+        $setup = (array) $this->postJson('/api/v2/client/auth/2fa/setup')
+            ->assertOk()
+            ->json('data');
+
+        $secret = (string) $setup['secret'];
+        $setupToken = (string) $setup['setup_token'];
+        $code = $this->totp->codeForTimestamp($secret, time());
+        $matchedStep = $this->totp->verifyCodeStep($secret, $code);
+        $this->assertNotNull($matchedStep);
+
+        // 1. 预置同时间步已消费标记：enable() 必须拦截重放且保持未启用
+        $replayKey = sprintf('2fa:totp:used:%s:%d:%d', UserTwoFactor::TYPE_CLIENT, (int) $user->id, $matchedStep);
+        Cache::store('redis_volatile')->add($replayKey, 1, 90);
+
+        $this->postJson('/api/v2/client/auth/2fa/enable', [
+            'setup_token' => $setupToken,
+            'code' => $code,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '验证码已被使用，请等待下一个验证码后再试');
+
+        $record = UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $user->id)->firstOrFail();
+        $this->assertNull($record->enabled_at);
+
+        // 2. 移除标记后启用成功，并写入同时间步防重放标记阻断后续 login/2fa 重放
+        Cache::store('redis_volatile')->forget($replayKey);
+
+        $this->postJson('/api/v2/client/auth/2fa/enable', [
+            'setup_token' => $setupToken,
+            'code' => $code,
+        ])->assertOk();
+
+        $this->assertTrue(Cache::store('redis_volatile')->has($replayKey));
+
+        $challenge = $this->requestChallenge($user);
+        $this->postJson('/api/v2/client/login/2fa', [
+            'challenge_token' => $challenge,
+            'code' => $code,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+    }
+
+    public function test_failed_recovery_code_and_analytics_requests_do_not_log_raw_secrets(): void
+    {
+        $rawRecoveryCode = 'SECRETRECV';
+        $rawAnalyticsSnippet = '<script>window.__PRIVATE_ANALYTICS_TOKEN__="do-not-log";</script>';
+
+        $this->postJson('/api/v2/client/login/2fa', [
+            'challenge_token' => 'missing-challenge-for-log-test',
+            'recovery_code' => $rawRecoveryCode,
+        ])->assertStatus(410);
+
+        $this->postJson('/api/v2/admin/settings', [
+            'group' => 'basic',
+            'settings' => [
+                'analytics_head_code' => $rawAnalyticsSnippet,
+            ],
+        ])->assertUnauthorized();
+
+        $recentOpLogs = DB::table('operation_logs')
+            ->orderByDesc('id')
+            ->limit(10)
+            ->pluck('context')
+            ->implode("\n");
+        $this->assertStringNotContainsString($rawRecoveryCode, $recentOpLogs);
+        $this->assertStringNotContainsString('__PRIVATE_ANALYTICS_TOKEN__', $recentOpLogs);
+
+        if (Schema::hasTable('activity_logs')) {
+            $recentActivityLogs = DB::table('activity_logs')
+                ->orderByDesc('id')
+                ->limit(10)
+                ->pluck('context')
+                ->implode("\n");
+            $this->assertStringNotContainsString($rawRecoveryCode, $recentActivityLogs);
+            $this->assertStringNotContainsString('__PRIVATE_ANALYTICS_TOKEN__', $recentActivityLogs);
+        }
+    }
+
     private function createClient(): User
     {
         return User::query()->create([
@@ -608,7 +693,8 @@ class ClientTwoFactorLoginTest extends TestCase
             UserTwoFactor::TYPE_CLIENT,
             (int) $user->id,
             $setup['setup_token'],
-            $this->totp->codeForTimestamp($setup['secret'], time()),
+            // 使用前一个有效时间步（window=1）完成绑定，避免enable防重放消耗掉当前时间步影响后续断言
+            $this->totp->codeForTimestamp($setup['secret'], time() - 30),
             '127.0.0.1',
         );
 

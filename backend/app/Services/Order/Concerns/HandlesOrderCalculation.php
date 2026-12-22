@@ -63,9 +63,10 @@ trait HandlesOrderCalculation
         // 以为选上了、实际按没选计价）。
         $this->assertConfigDependencies($product, $config);
         $baseAmount = $this->resolveBaseAmountForCycle($product, $billingCycle);
-        $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle);
+        $upstreamQuoteFailed = false;
+        $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle, $upstreamQuoteFailed);
 
-        return $this->composeQuote($product, $billingCycle, $config, $quantity, $baseAmount, $upstreamQuote);
+        return $this->composeQuote($product, $billingCycle, $config, $quantity, $baseAmount, $upstreamQuote, $upstreamQuoteFailed);
     }
 
     private function resolveBaseAmountForCycle(Product $product, string $billingCycle): float
@@ -122,7 +123,7 @@ trait HandlesOrderCalculation
         );
     }
 
-    private function composeQuote(Product $product, string $billingCycle, array $config, int $quantity, float $baseAmount, ?array $upstreamQuote): array
+    private function composeQuote(Product $product, string $billingCycle, array $config, int $quantity, float $baseAmount, ?array $upstreamQuote, bool $upstreamQuoteFailed = false): array
     {
         $this->assertBillingCycleAllowedForProduct($product, $billingCycle);
 
@@ -189,6 +190,10 @@ trait HandlesOrderCalculation
             ->values()
             ->all();
 
+        $configQuoteSource = $upstreamQuote !== null
+            ? (string) ($upstreamQuote['config_quote_source'] ?? 'upstream')
+            : ($upstreamQuoteFailed ? 'upstream_fallback' : 'local');
+
         return [
             'product_id' => (int) $product->id,
             'billing_cycle' => $billingCycle,
@@ -208,6 +213,7 @@ trait HandlesOrderCalculation
             'discount_exempt_amount' => $this->formatAmount($scaledDiscountExemptAmount),
             'setup_fee' => $this->formatAmount($scaledSetupFee),
             'total_amount' => $this->formatAmount($totalAmount),
+            'config_quote_source' => $configQuoteSource,
             'items' => $scaledItems,
         ];
     }
@@ -554,7 +560,7 @@ trait HandlesOrderCalculation
      * 这里只覆盖 config_amount 与 items，base 仍用商家在 product.pricing 设的转售价，
      * 既保留商家加价、又让加价项显示真实价格。按 quantity=1 取单价，交给上层按数量缩放。
      */
-    private function resolveUpstreamConfigQuote(Product $product, array $config, string $billingCycle): ?array
+    private function resolveUpstreamConfigQuote(Product $product, array $config, string $billingCycle, bool &$upstreamQuoteFailed = false): ?array
     {
         if ($config === []) {
             return null;
@@ -593,6 +599,8 @@ trait HandlesOrderCalculation
         try {
             $supplier = $bindings->supplierWithRuntimeCredentials($rawSupplier);
         } catch (\Throwable $exception) {
+            $upstreamQuoteFailed = true;
+
             return $this->buildFallbackConfigQuote($product, $config, $billingCycle);
         }
 
@@ -619,6 +627,8 @@ trait HandlesOrderCalculation
         }
 
         // 上游异常/空返回：若后台为配置项设了固定定价则用后台定价兜底，避免前台显示 0 元
+        $upstreamQuoteFailed = true;
+
         return $this->buildFallbackConfigQuote($product, $config, $billingCycle);
     }
 
@@ -759,6 +769,8 @@ trait HandlesOrderCalculation
             $data['config_amount'] = Money::round(max((float) ($data['config_amount'] ?? 0), 0));
         }
 
+        $data['config_quote_source'] = 'upstream';
+
         return $data;
     }
 
@@ -828,10 +840,14 @@ trait HandlesOrderCalculation
             return 1;
         }
 
-        return $this->resolveRangeStepsForPricing(
-            $this->resolveSelectedConfigValue($config, $field, $option),
-            $option
-        );
+        $value = $this->resolveSelectedConfigValue($config, $field, $option);
+        if (! $this->isStagePricedRangeOption($option)) {
+            $step = max((int) ($option['qty_stage'] ?? 1), 1);
+
+            return $value > 0 ? (int) ceil($value / $step) : 0;
+        }
+
+        return $this->resolveRangeStepsForPricing($value, $option);
     }
 
     /**
@@ -987,6 +1003,7 @@ trait HandlesOrderCalculation
         return [
             'config_amount' => round($configAmount, 2),
             'items' => $items,
+            'config_quote_source' => 'upstream_fallback',
         ];
     }
 
@@ -1217,10 +1234,13 @@ trait HandlesOrderCalculation
                 //    用户只是滑到了空隙里，按下一档的最小一步兜底，收 0.8；
                 // 2) 值超出所有档位但仍在声明范围内（往下取到的是最后一档的起点，
                 //    如 150 取到 1）：按该档单价 × 数量，收 150 × 1.0。
-                // 不能统一成「1 步」——那会让 150G 的数据盘只收 1 档的钱。
+                // 不能统一成「1 步」——那会让 150G 的数据盘只收 1 档的钱；
+                // 非阶梯型同样按「数量 / 步长」计费，不减末档起点。
                 $steps = $tier['min'] > $value
                     ? 1
-                    : $this->calculateRangeChargeSteps($value, $tier['min'], $rangeStep);
+                    : ($this->isStagePricedRangeOption($item)
+                        ? $this->calculateRangeChargeSteps($value, $tier['min'], $rangeStep)
+                        : (int) ceil($value / $rangeStep));
 
                 return [
                     'amount' => Money::multiply($tier['price'], $steps),

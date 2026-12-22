@@ -112,6 +112,10 @@ class ClientInvoicePaymentWorkflowService
         $invoice = $this->cancelExpiredInvoice($user, $invoiceId, $expiredContext);
         $this->checkoutSecurity->assertInvoicePaymentSessionToken($paymentSessionToken, $invoice, (int) $user->id);
 
+        if ($this->gatewayOption(PaymentGatewayCode::ALIPAY, '') === null) {
+            throw new BusinessException('当前没有可用支付方式，请联系管理员开启支付渠道');
+        }
+
         $result = $this->payments->payByBalanceAndAlipay($invoice, $user, $balanceAmount, $operationContext);
         $invoice->refresh()->load($this->invoiceRelations());
         $payment = $this->findInvoicePayment(
@@ -152,6 +156,7 @@ class ClientInvoicePaymentWorkflowService
             throw new BusinessException('当前没有可用支付方式，请联系管理员开启支付渠道');
         }
 
+        $paymentType = trim((string) ($selectedOption['payment_type'] ?? $paymentType));
         $gatewayContext = $paymentType !== '' ? ['payment_type' => $paymentType] : [];
         $result = $this->payments->payByGateway(
             $invoice,

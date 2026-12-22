@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: 5bd8584173292c69ace5e4fcde23230b3d21ffec87c852fea22c98e4b56eab64
+sourceHash: 255d2129c47578fbedf893d3ae49a0d8ce31a82950d6b1f2424718f542d2e415
 translatedAt: 2026-11-28
 ---
 
@@ -29,7 +29,7 @@ Include one snippet in each site’s `server {}` block. Use `deploy/nginx/fronte
 >
 > Any `add_header` inside a `location` block (for example `Cache-Control` for static assets) stops the `index.html` on that path from using the policy, so the CSP must be repeated inside that `location` block.
 >
-> Save it as `snippets/frontend-csp-<app>.conf` and load it with `include` to avoid mistakes.
+> On CentOS Stream 10, save it as `/etc/nginx/turaidc/frontend-csp-<app>.conf` (on Debian 13 / Ubuntu, `/etc/nginx/snippets/frontend-csp-<app>.conf`) and load it with `include` to avoid mistakes.
 
 > [!TIP] Self-check
 > Run `curl -sI https://console.example.com/ | grep -i content-security-policy` to confirm the response header is present;
@@ -101,20 +101,40 @@ You can also use `php artisan app:serve --with-schedule` to host multiple servic
 
 ### 2. systemd (bare metal)
 
+The unit below matches `deploy/systemd/turaidc-vnc-relay.service` (defaulting to `nginx:nginx` for CentOS Stream 10 / RHEL; change to `www-data` on Debian 13 / Ubuntu).
+
 `/etc/systemd/system/turaidc-vnc-relay.service`:
 
 ```ini
 [Unit]
 Description=TuraIDC VNC Relay (php artisan vnc:relay)
-After=network.target
+After=network.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
-User=www-data
+# Defaults to CentOS Stream 10 / RHEL; change to www-data on Debian 13 / Ubuntu.
+User=nginx
+Group=nginx
 WorkingDirectory=/opt/turaidc/backend
-ExecStart=/usr/bin/php artisan vnc:relay
+# For Remi SCL side-by-side installs (non php:remi-8.4 module stream), change to /usr/bin/php84.
+ExecStart=/usr/bin/php artisan vnc:relay --host=127.0.0.1
 Restart=always
 RestartSec=3
+LimitNOFILE=8192
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/turaidc/backend/storage
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

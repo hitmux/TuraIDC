@@ -7,11 +7,16 @@ use App\Models\Product;
 use App\Models\ThirdProductGroup;
 use App\Support\ProductPayType;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class StoreProductRequest extends AdminFormRequest
 {
     public function rules(): array
     {
+        $trialDaysMax = $this->resolveEffectiveTrialCycleType() === 'hour'
+            ? 8760
+            : 365;
+
         return [
             'name' => ['nullable', 'string', 'max:255'],
             'display_name' => ['nullable', 'string', 'max:255'],
@@ -87,7 +92,7 @@ class StoreProductRequest extends AdminFormRequest
             // 试用：开关 + 天数 + 试用价 + 每人限一次。
             // 天数为 0 时后端视为不提供试用（Product::hasTrial 要求两者同时成立）。
             'trial_enabled' => ['nullable', 'boolean'],
-            'trial_days' => ['nullable', 'integer', 'min:0', 'max:365'],
+            'trial_days' => ['nullable', 'integer', 'min:0', 'max:'.$trialDaysMax],
             'trial_price' => ['nullable', 'numeric', 'min:0'],
             'trial_once_per_user' => ['nullable', 'boolean'],
             // 试用资格（对齐魔方 pay_ontrial_condition / num / num_rule / cycle_type）
@@ -105,6 +110,56 @@ class StoreProductRequest extends AdminFormRequest
             'upstream_binding.upstream_product_id' => ['nullable'],
             ...$this->allPaginationRules(),
         ];
+    }
+
+    /**
+     * 交叉校验试用时长与单位：局部更新仅修改 trial_cycle_type='day' 时，
+     * 需回退读取既有商品的 trial_days，防止小时制数值被原样留成超限天数。
+     *
+     * @return array<int, callable>
+     */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator): void {
+                if ($validator->errors()->has('trial_days') || $validator->errors()->has('trial_cycle_type')) {
+                    return;
+                }
+
+                if ($this->resolveEffectiveTrialCycleType() !== 'day') {
+                    return;
+                }
+
+                $routeProduct = $this->route('product');
+                $rawTrialDays = $this->input('trial_days');
+                if ($this->has('trial_days') && $rawTrialDays !== null && $rawTrialDays !== '') {
+                    $effectiveTrialDays = is_numeric($rawTrialDays) ? (int) $rawTrialDays : 0;
+                } elseif ($routeProduct instanceof Product) {
+                    $effectiveTrialDays = (int) ($routeProduct->trial_days ?? 0);
+                } else {
+                    $effectiveTrialDays = 0;
+                }
+
+                if ($effectiveTrialDays > 365) {
+                    $validator->errors()->add('trial_days', '按天试用的时长不能超过 365 天');
+                }
+            },
+        ];
+    }
+
+    private function resolveEffectiveTrialCycleType(): string
+    {
+        $rawCycleType = $this->input('trial_cycle_type');
+        if ($this->has('trial_cycle_type') && $rawCycleType !== null && trim((string) $rawCycleType) !== '') {
+            return strtolower(trim((string) $rawCycleType));
+        }
+
+        $routeProduct = $this->route('product');
+        if ($routeProduct instanceof Product) {
+            return $routeProduct->trialCycleType();
+        }
+
+        return 'day';
     }
 
     /**

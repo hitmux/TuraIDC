@@ -83,16 +83,10 @@
           @copy="copyText"
         />
       </div>
-      <t-button
-        v-if="panelUrlText !== '--'"
-        class="cdn-panel-enter"
-        theme="primary"
-        variant="outline"
-        @click="openPanelUrl"
-      >
+      <t-button v-if="safePanelUrl" class="cdn-panel-enter" theme="primary" variant="outline" @click="openPanelUrl">
         {{ $t('serviceConsole.cdn.panelEnter') }}
       </t-button>
-      <p v-if="panelUrlText !== '--'" class="cdn-panel-hint">
+      <p v-if="safePanelUrl" class="cdn-panel-hint">
         {{ $t('serviceConsole.cdn.panelUrlHint') }}
       </p>
     </t-card>
@@ -160,6 +154,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { computed } from 'vue';
 
 import { t } from '@/locales';
@@ -185,6 +180,7 @@ const specs = computed(() => (Array.isArray(detail.value.specs) ? detail.value.s
 const panel = computed(() => detail.value.panel || null);
 
 const panelUrlText = computed(() => String(panel.value?.panel_url || '').trim() || '--');
+const safePanelUrl = computed(() => sanitizeHttpUrl(panel.value?.panel_url));
 const panelUsernameText = computed(() => String(panel.value?.panel_username || '').trim() || '--');
 const panelPasswordText = computed(() => String(panel.value?.panel_password || '').trim() || '--');
 
@@ -209,9 +205,8 @@ const showPanelCredential = computed(() => panelTypeName.value !== 'cdn');
  * query 里，不能通过 referrer 泄漏给第三方。
  */
 function openPanelUrl(): void {
-  const url = panelUrlText.value;
-  if (url === '--') return;
-  window.open(url, '_blank', 'noopener,noreferrer');
+  if (!safePanelUrl.value) return;
+  window.open(safePanelUrl.value, '_blank', 'noopener,noreferrer');
 }
 
 /** 试用机（上游下发 ontrial）不支持续费，隐藏续费入口 */

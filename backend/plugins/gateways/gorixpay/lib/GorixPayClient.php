@@ -371,21 +371,14 @@ class GorixPayClient
 
         if (array_key_exists('pid', $result) && $result['pid'] !== null && $result['pid'] !== ''
             && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
-            $this->recordFailure('refund', 'V2 退款响应商户号不匹配', $request->outTradeNo, $payload, $result);
+            $this->recordFailure('refund', 'V1 退款响应商户号不匹配', $request->outTradeNo, $payload, $result);
             throw new BusinessException('GorixPay 退款响应商户号不匹配，请核对退款结果');
         }
 
         if (array_key_exists('out_trade_no', $result) && $result['out_trade_no'] !== null && $result['out_trade_no'] !== ''
             && (! is_scalar($result['out_trade_no']) || trim((string) $result['out_trade_no']) !== $request->outTradeNo)) {
-            $this->recordFailure('refund', 'V2 退款响应订单号不匹配', $request->outTradeNo, $payload, $result);
+            $this->recordFailure('refund', 'V1 退款响应订单号不匹配', $request->outTradeNo, $payload, $result);
             throw new BusinessException('GorixPay 退款响应订单号不匹配，请核对退款结果');
-        }
-
-        if ($outRefundNo !== ''
-            && array_key_exists('out_refund_no', $result) && $result['out_refund_no'] !== null && $result['out_refund_no'] !== ''
-            && (! is_scalar($result['out_refund_no']) || trim((string) $result['out_refund_no']) !== $outRefundNo)) {
-            $this->recordFailure('refund', 'V2 退款响应退款单号不匹配', $request->outTradeNo, $payload, $result);
-            throw new BusinessException('GorixPay 退款响应退款单号不匹配，请核对退款结果');
         }
 
         $this->recordSuccess('refund', $request->outTradeNo, $payload, $result);

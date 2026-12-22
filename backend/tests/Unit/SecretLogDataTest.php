@@ -158,4 +158,25 @@ final class SecretLogDataTest extends TestCase
         config(['logging.fingerprint_key' => str_repeat('b', 32), 'logging.fingerprint_key_id' => 'two']);
         $this->assertNotSame($before, SecretLogData::fingerprint('secret', 'test'));
     }
+
+    public function test_recovery_code_and_social_register_intent_are_fingerprinted(): void
+    {
+        config(['logging.fingerprint_key' => str_repeat('s', 32), 'logging.fingerprint_key_id' => 'test-rc']);
+        $recovery = 'REC-SECRET-999';
+        $intent = 'INTENT-SECRET-888';
+
+        $structured = SecretLogData::sanitize([
+            'recovery_code' => $recovery,
+            'recoveryCode' => $recovery,
+            'social_register_intent' => $intent,
+            'social-register-intent' => $intent,
+        ]);
+        $encoded = (string) json_encode($structured);
+        $this->assertStringNotContainsString($recovery, $encoded);
+        $this->assertStringNotContainsString($intent, $encoded);
+
+        $text = SecretLogData::text("recovery_code={$recovery}&social_register_intent={$intent}");
+        $this->assertStringNotContainsString($recovery, $text);
+        $this->assertStringNotContainsString($intent, $text);
+    }
 }

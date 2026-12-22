@@ -102,7 +102,12 @@
                 <p class="product-edit-trial-hint">{{ $t('products.edit.trialHint') }}</p>
                 <div v-if="form.trial_enabled" class="product-edit-grid">
                   <t-form-item :label="$t('products.edit.trialDays')" name="trial_days">
-                    <t-input-number v-model="form.trial_days" :min="1" :max="365" style="width: 100%" />
+                    <t-input-number
+                      v-model="form.trial_days"
+                      :min="1"
+                      :max="form.trial_cycle_type === 'hour' ? 8760 : 365"
+                      style="width: 100%"
+                    />
                   </t-form-item>
                   <t-form-item :label="$t('products.edit.trialPrice')" name="trial_price">
                     <t-input-number v-model="form.trial_price" :min="0" style="width: 100%" />
@@ -294,6 +299,13 @@
                 <t-form-item :label="$t('products.catalog.annualPrice')" name="annually_price">
                   <t-input-number v-model="form.annually_price" :min="0" style="width: 100%" />
                 </t-form-item>
+                <t-form-item
+                  v-if="form.pay_type === 'onetime'"
+                  :label="$t('products.catalog.oneTimePrice')"
+                  name="one_time_price"
+                >
+                  <t-input-number v-model="form.one_time_price" :min="0" style="width: 100%" />
+                </t-form-item>
                 <t-form-item :label="$t('products.edit.setupFee')" name="setup_fee">
                   <t-input-number v-model="form.setup_fee" :min="0" style="width: 100%" />
                   <span class="product-edit-field-hint">{{ $t('products.edit.setupFeeHint') }}</span>
@@ -335,6 +347,18 @@
                   <t-form-item :label="$t('products.catalog.annualPrice')" name="setup_fees.annually">
                     <t-input-number
                       v-model="form.setup_fees.annually"
+                      :min="0"
+                      style="width: 100%"
+                      :placeholder="$t('products.edit.setupFeeInherit')"
+                    />
+                  </t-form-item>
+                  <t-form-item
+                    v-if="form.pay_type === 'onetime'"
+                    :label="$t('products.catalog.oneTimePrice')"
+                    name="setup_fees.one_time"
+                  >
+                    <t-input-number
+                      v-model="form.setup_fees.one_time"
                       :min="0"
                       style="width: 100%"
                       :placeholder="$t('products.edit.setupFeeInherit')"
@@ -755,7 +779,7 @@
 import { ChevronLeftIcon, DeleteIcon } from 'tdesign-icons-vue-next';
 import type { FormRules, SelectValue } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { adminApi } from '@/api/admin';
@@ -841,6 +865,7 @@ const form = reactive({
   quarterly_price: 0,
   semiannually_price: 0,
   annually_price: 0,
+  one_time_price: 0,
   auto_setup: 1,
   status: 1,
   supplier_id: '' as number | string,
@@ -856,7 +881,10 @@ const form = reactive({
   referral_reward_rate: '' as string | number,
   setup_fee: 0,
   // 每周期独立初装费（对齐魔方定价表）：未配置的周期回落全局 setup_fee
-  setup_fees: { monthly: '', quarterly: '', semiannually: '', annually: '' } as Record<string, string | number>,
+  setup_fees: { monthly: '', quarterly: '', semiannually: '', annually: '', one_time: '' } as Record<
+    string,
+    string | number
+  >,
   sort_order: 0,
   trial_enabled: 0,
   trial_days: 7,
@@ -875,6 +903,16 @@ const form = reactive({
   password_rule_charsets: ['uppercase', 'lowercase', 'digits'] as string[],
   hostname_charsets: ['digits'] as string[],
 });
+
+// 切换试用单位到「天」时自动把超过 365 的值钳制回合法上限
+watch(
+  () => form.trial_cycle_type,
+  (nextCycleType) => {
+    if (nextCycleType === 'day' && Number(form.trial_days) > 365) {
+      form.trial_days = 365;
+    }
+  },
+);
 
 /**
  * 编辑页加载详情时快照的 purchase_requires（require_verification / require_phone /
@@ -1140,6 +1178,7 @@ async function loadProductDetail() {
       quarterly_price: pricingValue(detail, 'quarterly'),
       semiannually_price: pricingValue(detail, 'semiannually'),
       annually_price: pricingValue(detail, 'annually'),
+      one_time_price: pricingValue(detail, 'one_time'),
       auto_setup: Number(detail.auto_setup ?? 1),
       status: Number(detail.status ?? 1),
       supplier_id: upstreamBinding.supplier_id || '',
@@ -1169,6 +1208,7 @@ async function loadProductDetail() {
         quarterly: String(toPlainRecord(detail.setup_fees).quarterly ?? ''),
         semiannually: String(toPlainRecord(detail.setup_fees).semiannually ?? ''),
         annually: String(toPlainRecord(detail.setup_fees).annually ?? ''),
+        one_time: String(toPlainRecord(detail.setup_fees).one_time ?? ''),
       },
       sort_order: Number(detail.sort_order ?? 0),
       trial_enabled: Number(toPlainRecord(detail.trial).enabled ? 1 : 0),
@@ -1395,6 +1435,17 @@ function roundPrice(value: number) {
 }
 
 function hasPositivePrice() {
+  if (form.pay_type === 'free') {
+    return true;
+  }
+  if (form.pay_type === 'onetime') {
+    const raw = form.one_time_price as unknown;
+    if (raw === '' || raw === null || raw === undefined) {
+      return false;
+    }
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0;
+  }
   return [form.monthly_price, form.quarterly_price, form.semiannually_price, form.annually_price].some(
     (value) => Number(value || 0) > 0,
   );
@@ -1631,6 +1682,7 @@ function resetConfigOptionForm() {
     advanced: true,
     required: true,
     hidden: false,
+    discount_exempt: false,
     depends_on_field: '',
     depends_on_values_text: '',
     sort_order: form.config_options.length + 1,
@@ -1816,6 +1868,8 @@ function buildConfigSubItemsFromRows() {
       value: row.value.trim(),
       sort_order: Number(row.sort_order || index + 1),
       monthly_price: String(row.monthly_price ?? '').trim(),
+      setup_fee: String(row.setup_fee ?? '').trim(),
+      coefficient: String(row.coefficient ?? '').trim(),
     }))
     .filter((row) => row.name || row.value);
 
@@ -1825,16 +1879,46 @@ function buildConfigSubItemsFromRows() {
   }
 
   return rows.map((row, index) => {
-    const monthlyAmount = Number(row.monthly_price || 0);
+    let monthlyAmount = 0;
+    if (row.monthly_price !== '') {
+      monthlyAmount = Number(row.monthly_price);
+      if (!Number.isFinite(monthlyAmount) || monthlyAmount < 0) {
+        throw new Error(t('products.catalog.configMonthlyPriceInvalid'));
+      }
+    }
+    let setupFeeAmount = 0;
+    if (row.setup_fee !== '') {
+      setupFeeAmount = Number(row.setup_fee);
+      if (!Number.isFinite(setupFeeAmount) || setupFeeAmount < 0) {
+        throw new Error(t('products.catalog.configSetupFeeInvalid'));
+      }
+    }
+    let coefficientAmount: number | null = null;
+    if (row.coefficient !== '') {
+      const parsedCoefficient = Number(row.coefficient);
+      if (!Number.isFinite(parsedCoefficient) || parsedCoefficient <= 0) {
+        throw new Error(t('products.catalog.configCoefficientInvalid'));
+      }
+      // 最多保留 4 位小数以对齐后端 round(..., 4)；避免极小正数舍入为 0
+      const roundedCoefficient = Number(parsedCoefficient.toFixed(4));
+      if (roundedCoefficient <= 0) {
+        throw new Error(t('products.catalog.configCoefficientInvalid'));
+      }
+      coefficientAmount = roundedCoefficient;
+    }
+    const monthlyText = monthlyAmount.toFixed(2);
+    const setupFeeText = setupFeeAmount.toFixed(2);
     return {
       id: row.value || index,
       value: row.value,
       label: row.name,
       option_name: row.name,
       option_name_first: row.value,
-      monthly: Number.isFinite(monthlyAmount) ? monthlyAmount.toFixed(2) : '0.00',
-      monthly_price: Number.isFinite(monthlyAmount) ? monthlyAmount.toFixed(2) : '0.00',
-      pricing: { monthly: Number.isFinite(monthlyAmount) ? monthlyAmount.toFixed(2) : '0.00' },
+      monthly: monthlyText,
+      monthly_price: monthlyText,
+      pricing: { monthly: monthlyText },
+      setup_fee: setupFeeText,
+      ...(coefficientAmount !== null ? { coefficient: coefficientAmount } : {}),
       sort_order: row.sort_order || index + 1,
       hidden: 0,
     };
@@ -1993,6 +2077,22 @@ async function submit() {
     MessagePlugin.warning(t('products.edit.hostnameCharsetRequired'));
     return;
   }
+  const isTrialEnabled = Number(form.trial_enabled) === 1;
+  const maxTrialDays = form.trial_cycle_type === 'hour' ? 8760 : 365;
+  const rawTrialDays = Number(form.trial_days);
+  if (isTrialEnabled && (!Number.isFinite(rawTrialDays) || rawTrialDays < 1 || rawTrialDays > maxTrialDays)) {
+    activeSection.value = 'basic';
+    MessagePlugin.warning(
+      t('products.edit.trialDaysOutOfRange', {
+        max: maxTrialDays,
+        unit: form.trial_cycle_type === 'hour' ? t('products.edit.trialUnitHour') : t('products.edit.trialUnitDay'),
+      }),
+    );
+    return;
+  }
+  const trialDaysPayload = isTrialEnabled
+    ? rawTrialDays
+    : Math.min(Math.max(Number.isFinite(rawTrialDays) ? rawTrialDays : 0, 0), maxTrialDays);
   submitting.value = true;
   try {
     const group = findProductGroupByKey(categoryOptions.value, form.selected_product_group_key);
@@ -2013,6 +2113,7 @@ async function submit() {
         quarterly: form.quarterly_price,
         semiannually: form.semiannually_price,
         annually: form.annually_price,
+        ...(form.pay_type === 'onetime' ? { one_time: Number(form.one_time_price ?? 0) } : {}),
       },
       auto_setup: form.auto_setup,
       status: form.status,
@@ -2035,7 +2136,7 @@ async function submit() {
       referral_reward_rate: String(form.referral_reward_rate).trim() === '' ? null : Number(form.referral_reward_rate),
       sort_order: Number(form.sort_order),
       trial_enabled: Number(form.trial_enabled),
-      trial_days: Number(form.trial_days),
+      trial_days: trialDaysPayload,
       trial_price: Number(form.trial_price),
       trial_once_per_user: Number(form.trial_once_per_user),
       trial_cycle_type: form.trial_cycle_type,
@@ -2069,19 +2170,23 @@ async function submit() {
  * 开通时走系统默认口令）；主机名字符集同理。
  */
 /**
- * 组装每周期独立初装费：填了值才提交该周期键；全空返回 undefined
- * （后端不写键，所有周期回落全局 setup_fee）。
+ * 组装每周期独立初装费：填了值才提交该周期键；全空返回 null，
+ * 确保后端清空已配置的独立初装费并让所有周期回落全局 setup_fee。
  */
-function buildSetupFeesPayload(): Record<string, string> | undefined {
+function buildSetupFeesPayload(): Record<string, string> | null {
   const fees: Record<string, string> = {};
-  for (const cycle of ['monthly', 'quarterly', 'semiannually', 'annually'] as const) {
+  const cycles =
+    form.pay_type === 'onetime'
+      ? (['monthly', 'quarterly', 'semiannually', 'annually', 'one_time'] as const)
+      : (['monthly', 'quarterly', 'semiannually', 'annually'] as const);
+  for (const cycle of cycles) {
     const raw = String(form.setup_fees[cycle] ?? '').trim();
-    if (raw !== '' && Number(raw) >= 0) {
+    if (raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0) {
       fees[cycle] = Number(raw).toFixed(2);
     }
   }
 
-  return Object.keys(fees).length > 0 ? fees : undefined;
+  return Object.keys(fees).length > 0 ? fees : null;
 }
 
 function buildPurchaseRequiresPayload(): Record<string, unknown> {

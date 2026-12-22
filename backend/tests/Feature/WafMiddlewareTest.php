@@ -243,6 +243,13 @@ final class WafMiddlewareTest extends TestCase
         $response = $this->getJson('/api/health?q='.urlencode('union select 1 from information_schema.tables'));
 
         $response->assertStatus(200);
+
+        // 主机状态上游同步推送同样在豁免名单内，避免带类 SQL 字符的同步报文被 WAF 误拦
+        self::assertContains('api/host/sync', (array) config('waf.except', []));
+        $syncResponse = $this->postJson('/api/host/sync', [
+            'remark' => 'union select 1 from information_schema.tables',
+        ]);
+        self::assertNotSame(40009, $syncResponse->json('code'), 'api/host/sync 应豁免 WAF 载荷扫描');
     }
 
     public function test_hit_is_logged_with_rule_metadata_but_without_payload(): void

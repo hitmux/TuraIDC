@@ -148,6 +148,8 @@ return [
         // 工单上游同步回调：内容为用户在客商系统里写的任意文本，且原文参与
         // legacy MD5 签名；VerifyTicketUpstreamCallbackSignature 已把门。
         'api/ticket_reply/sync',
+        // 主机状态上游同步推送：报文由魔方财务上游生成且受 HMAC 签名校验保护。
+        'api/host/sync',
         // zjmf 上游协议路径：报文由上游系统生成且整体参与 HMAC 签名。
         'api/v2/zjmf/*',
         // open API 无回调路由，保留此前预留；健康检查供探针使用，报文固定。

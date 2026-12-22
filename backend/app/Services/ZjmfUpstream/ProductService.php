@@ -8,6 +8,7 @@ use App\Constants\BillingCycle;
 use App\Models\Product;
 use App\Models\ThirdProductGroup;
 use App\Support\ProductConfigOptionPresenter;
+use App\Support\ProductPayType;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 
@@ -370,7 +371,6 @@ class ProductService
     private function toPricing(Product $product): array
     {
         $pricing = (array) $product->pricing;
-        $setupFee = round((float) $product->setup_fee, 2);
 
         $row = [
             'code' => self::CURRENCY,
@@ -380,8 +380,15 @@ class ProductService
         ];
 
         foreach (self::PRICING_SETUP_MAP as $cycle => $setupColumn) {
+            if ($cycle === 'ontrial') {
+                $row['ontrial'] = $product->hasTrial() ? round($product->trialPrice(), 2) : -1;
+                $row['ontrialfee'] = 0;
+
+                continue;
+            }
+
             $row[$cycle] = $this->priceForCycle($pricing, $cycle);
-            $row[$setupColumn] = $setupFee;
+            $row[$setupColumn] = round($product->getSetupFeeByBillingCycle(BillingCycle::normalize($cycle)), 2);
         }
 
         return $row;
@@ -410,19 +417,32 @@ class ProductService
      */
     private function payType(Product $product): array
     {
-        $configured = [];
-        foreach ((array) $product->pricing as $cycle => $amount) {
-            $normalized = BillingCycle::normalize((string) $cycle);
-            if ($normalized !== '' && is_numeric($amount) && (float) $amount >= 0) {
-                $configured[$normalized] = true;
-            }
-        }
+        $rawPayType = trim((string) ($product->pay_type ?? ''));
+        $normalizedPayType = $product->payType();
 
-        $payType = match (true) {
-            isset($configured[BillingCycle::FREE]) || $configured === [] => 'free',
-            count($configured) === 1 && isset($configured[BillingCycle::ONE_TIME]) => 'onetime',
-            default => 'recurring',
-        };
+        // 优先使用商品显式声明的 pay_type，避免残留周期价把 free/onetime 误导出为 recurring；
+        // 仅当历史数据未填写 pay_type 时才按 pricing 回推兼容。
+        if ($normalizedPayType === ProductPayType::FREE) {
+            $payType = 'free';
+        } elseif ($normalizedPayType === ProductPayType::ONETIME) {
+            $payType = 'onetime';
+        } elseif ($rawPayType !== '' && $normalizedPayType === ProductPayType::RECURRING) {
+            $payType = 'recurring';
+        } else {
+            $configured = [];
+            foreach ((array) $product->pricing as $cycle => $amount) {
+                $normalized = BillingCycle::normalize((string) $cycle);
+                if ($normalized !== '' && is_numeric($amount) && (float) $amount >= 0) {
+                    $configured[$normalized] = true;
+                }
+            }
+
+            $payType = match (true) {
+                isset($configured[BillingCycle::FREE]) || $configured === [] => 'free',
+                count($configured) === 1 && isset($configured[BillingCycle::ONE_TIME]) => 'onetime',
+                default => 'recurring',
+            };
+        }
 
         return [
             'pay_type' => $payType,

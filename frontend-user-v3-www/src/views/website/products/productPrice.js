@@ -17,9 +17,53 @@ export function formatMoneyText(value) {
  * 列表式仍用拼好的整串。两处同源，避免金额口径分叉。
  */
 export function formatProductListPriceParts(product) {
+  const payType = String(product?.pay_type || "")
+    .trim()
+    .toLowerCase();
   const pricingEntries = Array.isArray(product?.pricing_entries)
     ? product.pricing_entries
     : [];
+
+  // 免费领取：返回明确免费展示结构，避免落入「价格面议」
+  const freeEntry = pricingEntries.find((item) => item?.cycle === "free");
+  if (payType === "free" || freeEntry || product?.primary_cycle === "free") {
+    return {
+      amount: "0.00",
+      cycle: t("product.price.freeLabel"),
+      isFree: true,
+    };
+  }
+
+  const pricing =
+    product?.pricing && typeof product.pricing === "object"
+      ? product.pricing
+      : {};
+
+  // 一次性买断：优先取 pricing_entries 的 one_time，其次 pricing.one_time 或 primary_price
+  const oneTimeEntry = pricingEntries.find(
+    (item) => item?.cycle === "one_time",
+  );
+  if (
+    payType === "onetime" ||
+    oneTimeEntry ||
+    product?.primary_cycle === "one_time"
+  ) {
+    const rawAmount =
+      oneTimeEntry?.amount ??
+      pricing.one_time ??
+      (product?.primary_cycle === "one_time" ? product?.primary_price : "");
+    if (rawAmount !== "" && rawAmount !== null && rawAmount !== undefined) {
+      const amount = Number(rawAmount);
+      if (Number.isFinite(amount) && amount >= 0) {
+        return {
+          amount: formatMoneyText(amount),
+          cycle: t("product.price.cycleOneTime"),
+          isOneTime: true,
+        };
+      }
+    }
+  }
+
   const monthlyEntry = pricingEntries.find(
     (item) => item?.cycle === "monthly" && Number(item?.amount || 0) > 0,
   );
@@ -34,10 +78,6 @@ export function formatProductListPriceParts(product) {
     };
   }
 
-  const pricing =
-    product?.pricing && typeof product.pricing === "object"
-      ? product.pricing
-      : {};
   const monthlyAmount = Number(pricing.monthly || 0);
   if (monthlyAmount > 0) {
     return {
@@ -61,8 +101,11 @@ export function formatProductListPriceParts(product) {
 
 export function formatProductListPrice(product) {
   const parts = formatProductListPriceParts(product);
+  if (!parts) {
+    return "";
+  }
 
-  return parts ? `¥${parts.amount}/${parts.cycle}` : "";
+  return parts.isFree ? parts.cycle : `¥${parts.amount}/${parts.cycle}`;
 }
 
 /**
@@ -87,9 +130,15 @@ export function resolveCardPrice(product) {
     agentAmount: formatMoneyText(product?.agent_primary_price),
     agentOriginal: formatMoneyText(product?.primary_price),
     agentPercent: String(product?.agent_discount_percent || ""),
+    isFree: Boolean(parts?.isFree),
+    isOneTime: Boolean(parts?.isOneTime),
     listAmount: parts?.amount || "",
     listCycle: parts?.cycle || "",
-    listPrice: parts ? `¥${parts.amount}/${parts.cycle}` : "",
+    listPrice: parts
+      ? parts.isFree
+        ? parts.cycle
+        : `¥${parts.amount}/${parts.cycle}`
+      : "",
     trialEnabled: trialEnabled && trialDays > 0,
     trialDays,
     // 折后试用价：与主周期同一套用户层级折扣。优先用后端下发的

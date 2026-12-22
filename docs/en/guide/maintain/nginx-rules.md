@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/nginx-rules.md
-sourceHash: 19ad675cac6ffba5f6da9e5ce59e23290952db4a2512f738c783a02f1a3aab6f
+sourceHash: 20a2c970a1f32a3b7e5c6ea14e4351fea677a6be37b047ef4228f3035c1cb7f5
 translatedAt: 2026-10-26
 ---
 
@@ -26,58 +26,81 @@ In a plain HTTP environment, disable BaoTa forced HTTPS and set `SESSION_SECURE_
 The public paths of the official website (home page, products, landing pages, notices/help and their details) are rendered as complete HTML by the API site (Laravel) reading the database dynamically; all other paths keep the SPA static fallback. Complete rewrite rules:
 
 ```nginx
-# SEO 动态渲染：公开路径转发到 API 站点（Laravel 读库渲染 title/meta/正文，
-# 站名与 Logo 实时取自数据库）。将 api.example.com 换成实际 API 域名。
+# SEO dynamic rendering: forward public paths to the API site (Laravel renders title/meta/body from DB).
+# Replace api.example.com with the actual API domain.
+# Restrict SEO locations to GET/HEAD and rewrite normalized `$uri` (`rewrite ... break`) instead of
+# concatenating raw `$request_uri` or appending untrusted client X-Forwarded-For values.
 location = / {
+    limit_except GET HEAD { deny all; }
     proxy_pass http://127.0.0.1/seo/www;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 location ~ ^/(robots\.txt|sitemap\.xml)$ {
+    limit_except GET HEAD { deny all; }
     proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 落地页 / 关于 / 条款 / 隐私 / 产品列表（单段路径，含尾斜杠变体）
+# Landing pages / about / terms / privacy / product list (single-segment paths, including trailing slashes)
 location ~ ^/(cloud-server|hong-kong-server|us-server|high-defense-server|cloud-pc|about|terms|privacy|products)/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 公告/帮助列表与详情（/notices、/notices/123、/help、/help/123，含尾斜杠）
+# Solution detail pages (/solutions/{key})
+location ~ ^/solutions/[a-z0-9-]+/?$ {
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
+    proxy_set_header Host              api.example.com;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+# Notice/help lists and details (/notices, /notices/123, /help, /help/123, with optional trailing slash)
 location ~ ^/(notices|help)(/[0-9]+)?/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 产品详情：两段 /products/{id}（旧链接兼容）与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
+# Product details: two-segment /products/{id} (legacy) and four-segment /products/{typeSlug}/{level2}/{level3}/{product}
 location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 其余单段路径（无扩展名）转发后端：未登记的路径由 SEO 渲染返回品牌 404 壳 +
-# HTTP 404 状态码，避免爬虫把 SPA 裸壳 200 当可索引页面。静态资源与多段路径不受影响。
+# Remaining single-segment paths (no extension): unregistered paths return a branded 404 shell +
+# HTTP 404 so crawlers do not index the bare SPA shell as 200; static assets and multi-segment paths are unaffected.
 location ~ ^/[^./]+/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
@@ -86,7 +109,7 @@ location / {
 }
 ```
 
-> Internal forwarding goes to `127.0.0.1:80` (HTTP). If forced HTTPS redirect is enabled on the API site, it intercepts this forwarding; allow requests originating from `127.0.0.1` or switch to the `https://api.example.com` form instead. The backend already trusts loopback/private network proxies (`bootstrap/app.php`), so `X-Forwarded-Proto` passes https through correctly.
+> Internal forwarding goes to `127.0.0.1:80` (HTTP). If forced HTTPS redirect is enabled on the API site, it intercepts this forwarding; allow requests originating from `127.0.0.1` or switch to the `https://api.example.com` form instead. By default the backend trusts only loopback proxies via `TRUSTED_PROXIES=127.0.0.1,::1` (`backend/config/trustedproxy.php`), not all private subnets, so `X-Forwarded-Proto` passes `https` through safely under that default.
 
 ## 3. User Console: console
 
@@ -115,7 +138,7 @@ location ^~ /ws/vnc {
     proxy_http_version 1.1;
     proxy_set_header Host              $host;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header Upgrade           $http_upgrade;
     proxy_set_header Connection        "upgrade";

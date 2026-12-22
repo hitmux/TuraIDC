@@ -6,6 +6,8 @@ namespace Tests\Feature;
 
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
+use App\Http\Requests\Open\V2\OpenQuoteRequest;
+use App\Http\Resources\Site\V2\SiteProductDetailResource;
 use App\Models\AdminUser;
 use App\Models\FirstProductGroup;
 use App\Models\IntegrationPlugin;
@@ -24,6 +26,7 @@ use App\Services\Site\SiteProductReadService;
 use App\Support\AdminPermissions;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Validator;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -422,11 +425,52 @@ class V2ProductApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('code', 0)
             ->assertJsonPath('data.product.id', $visibleProduct->id)
-            ->assertJsonPath('data.product.product_type', 'cloud_server');
+            ->assertJsonPath('data.product.product_type', 'cloud_server')
+            ->assertJsonPath('data.product.pay_type', 'recurring')
+            ->assertJsonPath('data.product.allow_qty', false);
 
         $this->assertSame($this->siteProductDetailWhitelist(), array_keys($response->json('data.product')));
         $this->assertNoSensitiveKeys($response->json());
         $this->assertLessThan(100 * 1024, strlen((string) $response->getContent()));
+
+        // 验证站点详情资源对 onetime / free 的 pay_type、pricing、primary_price 与 allow_qty=false 统一收口
+        $visibleProduct->forceFill([
+            'allow_qty' => 1,
+            'pay_type' => 'onetime',
+            'pricing' => ['one_time' => '199.00', 'monthly' => '19.00'],
+            'setup_fee' => '10.00',
+        ])->save();
+        $onetimeDetail = (new SiteProductDetailResource($visibleProduct->fresh()))->resolve();
+        $this->assertSame('onetime', $onetimeDetail['pay_type']);
+        $this->assertSame('one_time', $onetimeDetail['primary_cycle']);
+        $this->assertSame('199.00', $onetimeDetail['primary_price']);
+        $this->assertSame(['one_time' => '199.00'], $onetimeDetail['pricing']);
+        $this->assertFalse($onetimeDetail['allow_qty']);
+
+        $visibleProduct->forceFill([
+            'pay_type' => 'onetime',
+            'pricing' => ['one_time' => '-1'],
+            'setup_fee' => '10.00',
+        ])->save();
+        $negativeOnetimeDetail = (new SiteProductDetailResource($visibleProduct->fresh()))->resolve();
+        $negativeEntry = collect($negativeOnetimeDetail['pricing_entries'])->firstWhere('cycle', 'one_time');
+        $this->assertNotNull($negativeEntry);
+        $this->assertSame('0.00', $negativeEntry['amount']);
+        $this->assertSame('10.00', $negativeEntry['setup_fee']);
+        $this->assertSame('10.00', $negativeEntry['total_amount']);
+
+        $visibleProduct->forceFill(['pay_type' => 'free'])->save();
+        $freeDetail = (new SiteProductDetailResource($visibleProduct->fresh()))->resolve();
+        $this->assertSame('free', $freeDetail['pay_type']);
+        $this->assertSame('free', $freeDetail['primary_cycle']);
+        $this->assertSame('0.00', $freeDetail['primary_price']);
+        $this->assertSame(['free' => '0.00'], $freeDetail['pricing']);
+        $this->assertFalse($freeDetail['allow_qty']);
+
+        // Open API 报价数量上限收口为 1
+        $rules = (new OpenQuoteRequest)->rules();
+        $this->assertTrue(Validator::make(['billing_cycle' => 'monthly', 'quantity' => 1], $rules)->passes());
+        $this->assertTrue(Validator::make(['billing_cycle' => 'monthly', 'quantity' => 2], $rules)->fails());
     }
 
     public function test_site_purchase_context_stays_small_and_does_not_embed_catalog(): void
@@ -1080,6 +1124,7 @@ class V2ProductApiTest extends TestCase
             'group_path_text',
             'product_type_label',
             'service_type_code',
+            'pay_type',
             'pricing',
             'pricing_entries',
             'primary_cycle',

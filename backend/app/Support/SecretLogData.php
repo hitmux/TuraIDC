@@ -7,7 +7,7 @@ namespace App\Support;
 /** 日志与支付审计镜像只保留秘密指纹，业务字段原样保留。 */
 final class SecretLogData
 {
-    private const FIELD = '(?:key|secret|password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|api[-_]?key|client[-_]?secret|private[-_]?key|merchant[-_]?key|secret[-_]?key|authorization|cookie|sign|signature)';
+    private const FIELD = '(?:key|secret|password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|api[-_]?key|client[-_]?secret|private[-_]?key|merchant[-_]?key|secret[-_]?key|recovery[-_]?code|social[-_]?register[-_]?intent|authorization|cookie|sign|signature)';
 
     private const MARKER = '\[SECRET:(?:fingerprint-unavailable|hmac-sha256-v1:[a-zA-Z0-9._-]{1,32}:[a-f0-9]{16})\]';
 

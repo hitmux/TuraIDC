@@ -62,6 +62,7 @@ map $upstream_http_x_frame_options $turaidc_edge_frontend_fallback_xfo {
 # ----------------------------------------------------------------------------
 server {
     listen 443 ssl;
+    # 双栈源站（IPv4 + IPv6）请同步增加：listen [::]:443 ssl;
     http2 on;
     server_name api.example.com;
     server_tokens off;
@@ -122,8 +123,8 @@ server {
         proxy_pass http://127.0.0.1:10080;
     }
 
-    # 认证、2FA 校验/恢复校验、OAuth start/callback/exchange 与管理员 Passkey 登录 Nginx 层二次兜底限流（不影响正常 JSON 响应）
-    location ~ ^/api/v2/(?:client/(?:login(?:/2fa)?|register|auth/(?:login-by-code|reset-password|login-as/exchange|2fa/recover/(?:email|phone)/verify|social/oauth/(?:[^/]+/start|callback|exchange)))|admin/(?:login(?:/2fa)?|auth/passkey/login(?:/options)?))/?$ {
+    # 认证、2FA 校验/恢复校验、第三方社交 redirect/callback、OAuth start/callback/exchange 与管理员 Passkey 登录 Nginx 层二次兜底限流（不影响正常 JSON 响应）
+    location ~ ^/api/v2/(?:client/(?:login(?:/2fa)?|register|auth/(?:login-by-code|reset-password|login-as/exchange|2fa/recover/(?:email|phone)/verify|social/(?:oauth/(?:[^/]+/start|callback|exchange)|[^/]+/(?:redirect|callback))))|admin/(?:login(?:/2fa)?|auth/passkey/login(?:/options)?))/?$ {
         # limit_req zone=tura_auth burst=5 nodelay;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
@@ -161,6 +162,8 @@ server {
 
     location / {
         proxy_http_version 1.1;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
@@ -182,6 +185,7 @@ server {
 # ----------------------------------------------------------------------------
 server {
     listen 443 ssl;
+    # 双栈源站（IPv4 + IPv6）请同步增加：listen [::]:443 ssl;
     http2 on;
     server_name www.example.com;
     server_tokens off;
@@ -228,6 +232,7 @@ server {
 # ----------------------------------------------------------------------------
 server {
     listen 443 ssl;
+    # 双栈源站（IPv4 + IPv6）请同步增加：listen [::]:443 ssl;
     http2 on;
     server_name console.example.com;
     server_tokens off;
@@ -274,6 +279,7 @@ server {
 # ----------------------------------------------------------------------------
 server {
     listen 443 ssl;
+    # 双栈源站（IPv4 + IPv6）请同步增加：listen [::]:443 ssl;
     http2 on;
     server_name admin.example.com;
     server_tokens off;

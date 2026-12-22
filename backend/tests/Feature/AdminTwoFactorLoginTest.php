@@ -461,7 +461,7 @@ class AdminTwoFactorLoginTest extends TestCase
             UserTwoFactor::TYPE_ADMIN,
             (int) $admin->id,
             $setup['setup_token'],
-            $this->totp->codeForTimestamp($setup['secret'], time()),
+            $this->totp->codeForTimestamp($setup['secret'], time() - 30),
             '127.0.0.1',
         );
 

@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
+use lbuchs\WebAuthn\Binary\ByteBuffer;
 use Tests\TestCase;
 
 /**
@@ -462,6 +463,212 @@ class AdminPasskeyTest extends TestCase
             'action' => 'admin.login',
             'user_id' => (int) $activeAdmin->id,
         ]);
+    }
+
+    public function test_register_normalizes_binary_aaguid_to_lowercase_uuid(): void
+    {
+        config([
+            'app.url' => 'https://api.example.com',
+            'app.admin_url' => 'https://admin.example.com',
+        ]);
+
+        $admin = $this->createAdmin();
+        Sanctum::actingAs($admin);
+
+        $options = $this->withHeader('Origin', 'https://admin.example.com')
+            ->postJson('/api/v2/admin/auth/passkey/register/options', ['password' => self::PASSWORD])
+            ->assertOk()
+            ->json('data');
+
+        $challenge = (string) ($options['publicKey']['challenge'] ?? '');
+        $challengeToken = (string) ($options['challenge_token'] ?? '');
+        $aaguidBinary = (string) hex2bin('fbfc3007154e4ecc8c0b6e020557d7bd');
+
+        $clientDataJson = (string) json_encode([
+            'type' => 'webauthn.create',
+            'challenge' => $challenge,
+            'origin' => 'https://admin.example.com',
+        ]);
+        $attestationObject = $this->buildNoneAttestationObject('admin.example.com', $aaguidBinary, 'binary-aaguid-cred-1');
+
+        $this->withHeader('Origin', 'https://admin.example.com')
+            ->postJson('/api/v2/admin/auth/passkey/register', [
+                'challenge_token' => $challengeToken,
+                'client_data_json' => $this->base64UrlEncode($clientDataJson),
+                'attestation_object' => $this->base64UrlEncode($attestationObject),
+                'label' => 'Binary AAGUID Device',
+            ])
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        $credential = WebAuthnCredential::query()
+            ->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $admin->id)
+            ->firstOrFail();
+        $this->assertSame('fbfc3007-154e-4ecc-8c0b-6e020557d7bd', $credential->aaguid);
+
+        // 同时验证全零、ByteBuffer、大写 UUID 与非法二进制的规范化口径
+        $normalizer = new \ReflectionMethod(WebAuthnService::class, 'normalizeAaguid');
+        $normalizer->setAccessible(true);
+        $service = app(WebAuthnService::class);
+
+        $this->assertNull($normalizer->invoke($service, str_repeat("\x00", 16)));
+        $this->assertSame(
+            'fbfc3007-154e-4ecc-8c0b-6e020557d7bd',
+            $normalizer->invoke($service, new ByteBuffer($aaguidBinary)),
+        );
+        $this->assertSame(
+            'fbfc3007-154e-4ecc-8c0b-6e020557d7bd',
+            $normalizer->invoke($service, 'FBFC3007-154E-4ECC-8C0B-6E020557D7BD'),
+        );
+        $this->assertNull($normalizer->invoke($service, "\xff\xfe\xfd"));
+    }
+
+    public function test_reset_password_revokes_passkeys_and_staff_revoke_passkeys_enforces_rbac_and_self_guard(): void
+    {
+        $superAdmin = $this->createAdmin();
+        $subRole = Role::query()->create([
+            'name' => 'passkey-staff-mgr-'.bin2hex(random_bytes(4)),
+            'label' => 'Staff Manager',
+            'permissions' => [AdminPermissions::STAFF_MANAGE],
+        ]);
+        $subAdmin = AdminUser::query()->create([
+            'username' => 'passkey-sub-'.bin2hex(random_bytes(4)),
+            'password' => self::PASSWORD,
+            'nickname' => 'Sub Admin',
+            'email' => 'passkey-sub-'.bin2hex(random_bytes(4)).'@example.com',
+            'role_id' => (int) $subRole->id,
+            'status' => 1,
+        ]);
+        $targetAdmin = AdminUser::query()->create([
+            'username' => 'passkey-target-'.bin2hex(random_bytes(4)),
+            'password' => self::PASSWORD,
+            'nickname' => 'Target Admin',
+            'email' => 'passkey-target-'.bin2hex(random_bytes(4)).'@example.com',
+            'role_id' => (int) $subRole->id,
+            'status' => 1,
+        ]);
+
+        // 1. resetPassword 联动吊销目标管理员全部 Passkey 并记录 passkeys_revoked
+        $this->bindPasskey($targetAdmin, 'cmVzZXQtcHdkLWNyZWQ');
+        Sanctum::actingAs($superAdmin);
+        $this->postJson('/api/v2/admin/staff/'.$targetAdmin->id.'/password-resets', [
+            'password' => 'NewTemp@123456',
+            'password_confirmation' => 'NewTemp@123456',
+        ])->assertOk();
+
+        $this->assertFalse(
+            WebAuthnCredential::query()
+                ->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $targetAdmin->id)
+                ->exists()
+        );
+        $resetLog = DB::table('operation_logs')
+            ->where('action', 'admin.staff.password_reset')
+            ->where('subject_id', (int) $targetAdmin->id)
+            ->orderByDesc('id')
+            ->first();
+        $this->assertNotNull($resetLog);
+        $resetDetail = json_decode((string) ($resetLog->context ?? '{}'), true);
+        $this->assertSame(1, $resetDetail['passkeys_revoked'] ?? null);
+
+        // 2. DELETE /staff/{staff}/passkeys：禁止自撤销
+        $this->deleteJson('/api/v2/admin/staff/'.$superAdmin->id.'/passkeys')
+            ->assertStatus(403)
+            ->assertJsonPath('code', 40300);
+
+        // 3. 非超管不得撤销超管的 Passkey
+        $this->bindPasskey($superAdmin, 'c3VwZXItY3JlZC1rZWVw');
+        Sanctum::actingAs($subAdmin);
+        $this->deleteJson('/api/v2/admin/staff/'.$superAdmin->id.'/passkeys')
+            ->assertStatus(403)
+            ->assertJsonPath('code', 40300);
+        $this->assertTrue(
+            WebAuthnCredential::query()
+                ->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $superAdmin->id)
+                ->exists()
+        );
+
+        // 4. 超管撤销目标员工 Passkey 并吊销其全部 token + 写审计日志
+        $this->bindPasskey($targetAdmin, 'cmV2b2tlLXRhcmdldC1jcmVk');
+        $targetAdmin->createToken('target-session');
+        Sanctum::actingAs($superAdmin);
+        $this->deleteJson('/api/v2/admin/staff/'.$targetAdmin->id.'/passkeys')
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.passkeys_revoked', 1);
+
+        $this->assertFalse(
+            WebAuthnCredential::query()
+                ->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $targetAdmin->id)
+                ->exists()
+        );
+        $this->assertSame(
+            0,
+            DB::table('personal_access_tokens')
+                ->where('tokenable_type', AdminUser::class)
+                ->where('tokenable_id', (int) $targetAdmin->id)
+                ->count()
+        );
+        $revokeLog = DB::table('operation_logs')
+            ->where('action', 'admin.staff.passkeys_revoked')
+            ->where('subject_id', (int) $targetAdmin->id)
+            ->orderByDesc('id')
+            ->first();
+        $this->assertNotNull($revokeLog);
+        $revokeDetail = json_decode((string) ($revokeLog->context ?? '{}'), true);
+        $this->assertTrue((bool) ($revokeDetail['two_factor_skipped'] ?? false));
+        $this->assertTrue((bool) ($revokeDetail['tokens_revoked'] ?? false));
+        $this->assertSame(1, $revokeDetail['passkeys_revoked'] ?? null);
+    }
+
+    private function buildNoneAttestationObject(string $rpId, string $aaguidBinary, string $credentialId): string
+    {
+        $key = openssl_pkey_new([
+            'curve_name' => 'prime256v1',
+            'private_key_type' => OPENSSL_KEYTYPE_EC,
+        ]);
+        $details = openssl_pkey_get_details($key);
+        $x = str_pad((string) ($details['ec']['x'] ?? ''), 32, "\x00", STR_PAD_LEFT);
+        $y = str_pad((string) ($details['ec']['y'] ?? ''), 32, "\x00", STR_PAD_LEFT);
+
+        // COSE_Key (ES256 / P-256): {1: 2, 3: -7, -1: 1, -2: x, -3: y}
+        $coseKey = "\xa5"
+            ."\x01\x02"
+            ."\x03\x26"
+            ."\x20\x01"
+            ."\x21\x58\x20".$x
+            ."\x22\x58\x20".$y;
+
+        $authData = hash('sha256', $rpId, true)
+            .chr(0x45) // UP | UV | AT
+            .pack('N', 1)
+            .$aaguidBinary
+            .pack('n', strlen($credentialId))
+            .$credentialId
+            .$coseKey;
+
+        // CBOR map: {"fmt": "none", "attStmt": {}, "authData": bstr}
+        return "\xa3"
+            ."\x63fmt\x64none"
+            ."\x67attStmt\xa0"
+            ."\x68authData".$this->cborBytes($authData);
+    }
+
+    private function cborBytes(string $bytes): string
+    {
+        $length = strlen($bytes);
+        if ($length < 24) {
+            return chr(0x40 | $length).$bytes;
+        }
+        if ($length < 256) {
+            return "\x58".chr($length).$bytes;
+        }
+
+        return "\x59".pack('n', $length).$bytes;
+    }
+
+    private function base64UrlEncode(string $binary): string
+    {
+        return rtrim(strtr(base64_encode($binary), '+/', '-_'), '=');
     }
 
     private function bindPasskey(AdminUser $admin, string $credentialId): WebAuthnCredential

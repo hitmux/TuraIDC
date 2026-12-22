@@ -1136,7 +1136,7 @@ final class PanelAccessExtractor
             return false;
         }
 
-        return (bool) preg_match('#^(https?://|//)#i', $value);
+        return (bool) preg_match('#^https?://#i', $value);
     }
 
     private static function normalizeText(mixed $value): string

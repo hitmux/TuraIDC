@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Site;
 
+use App\Constants\ProductType;
 use App\Models\ContentArticle;
 use App\Models\Product;
 use App\Models\Setting;
@@ -246,6 +247,50 @@ class SeoRenderService
             );
         }
 
+        // 支持缺失三级分组时的 4 段回退路径 /products/{typeSlug}/{groupId}/{productId}
+        if ($segmentCount === 4) {
+            $typeSlug = trim((string) $segments[1]);
+            if ($typeSlug === ''
+                || preg_match('/^[A-Za-z0-9_-]+$/', $typeSlug) !== 1
+                || ! ctype_digit($segments[2])
+                || ! ctype_digit($segments[3])) {
+                return null;
+            }
+
+            $groupId = (int) $segments[2];
+            $productId = (int) $segments[3];
+            if ($groupId <= 0 || $productId <= 0) {
+                return null;
+            }
+
+            $product = $this->siteProductReadService->productDetail($productId);
+            if ($product === null) {
+                return null;
+            }
+
+            $expectedTypeSlug = trim((string) ($product['first_product_group_slug'] ?? $product['group']['first_product_group_slug'] ?? ''));
+            $expectedTypeCode = trim((string) ($product['first_product_group_code'] ?? $product['group']['first_product_group_code'] ?? ''));
+            $expectedGroupId = (int) ($product['second_product_group_id'] ?? $product['group']['second_product_group_id'] ?? 0);
+            $expectedChildGroupId = (int) ($product['third_product_group_id'] ?? $product['group']['third_product_group_id'] ?? 0);
+
+            $normalizedInputSlug = strtolower($typeSlug);
+            $slugMatched = ($expectedTypeSlug !== '' && $normalizedInputSlug === strtolower($expectedTypeSlug))
+                || ($expectedTypeCode !== '' && $normalizedInputSlug === strtolower($expectedTypeCode));
+            if (! $slugMatched || $expectedGroupId !== $groupId) {
+                return null;
+            }
+
+            $canonicalTypeSlug = $expectedTypeSlug !== '' ? $expectedTypeSlug : $expectedTypeCode;
+            $canonicalPath = $this->buildProductCanonicalPath($productId, $canonicalTypeSlug, $expectedGroupId, $expectedChildGroupId);
+
+            return $this->buildProductDetailPage(
+                $product,
+                $productId,
+                $canonicalPath,
+                "product:{$productId}:{$canonicalTypeSlug}:{$expectedGroupId}:{$expectedChildGroupId}"
+            );
+        }
+
         // 支持前端 4 段商品路径 /products/{typeSlug}/{groupId}/{childGroupId}/{productId}
         if ($segmentCount === 5) {
             $typeSlug = trim((string) $segments[1]);
@@ -274,8 +319,9 @@ class SeoRenderService
             $expectedGroupId = (int) ($product['second_product_group_id'] ?? $product['group']['second_product_group_id'] ?? 0);
             $expectedChildGroupId = (int) ($product['third_product_group_id'] ?? $product['group']['third_product_group_id'] ?? 0);
 
-            $slugMatched = ($expectedTypeSlug !== '' && $typeSlug === $expectedTypeSlug)
-                || ($expectedTypeCode !== '' && $typeSlug === $expectedTypeCode);
+            $normalizedInputSlug = strtolower($typeSlug);
+            $slugMatched = ($expectedTypeSlug !== '' && $normalizedInputSlug === strtolower($expectedTypeSlug))
+                || ($expectedTypeCode !== '' && $normalizedInputSlug === strtolower($expectedTypeCode));
             if (! $slugMatched || $expectedGroupId !== $groupId || $expectedChildGroupId !== $childGroupId) {
                 return null;
             }
@@ -397,8 +443,15 @@ class SeoRenderService
      */
     private function catalogProductLinks(int $limit = 120): array
     {
+        $visibleProductTypes = ProductType::visibleValues();
+        if ($visibleProductTypes === []) {
+            return [];
+        }
+
         $links = Product::query()
             ->onSale()
+            ->whereNotNull('product_group_id')
+            ->withVisibleProductGroupPath($visibleProductTypes)
             ->whereNotNull('custom_display_name')
             ->where('custom_display_name', '<>', '')
             ->orderBy('sort_order')
@@ -1577,6 +1630,10 @@ HTML;
         $urls[] = $this->sitemapEntry($siteUrl.'/', 'daily', '1.0', $homeLastmod);
         $urls[] = $this->sitemapEntry($siteUrl.'/products', 'weekly', '0.9', $catalogLastmod);
         $urls[] = ['loc' => $siteUrl.'/solutions', 'changefreq' => 'monthly', 'priority' => '0.7'];
+        foreach (array_keys($this->industrySolutionsCatalog()) as $solutionKey) {
+            $urls[] = ['loc' => $siteUrl.'/solutions/'.$solutionKey, 'changefreq' => 'monthly', 'priority' => '0.6'];
+        }
+        $urls[] = ['loc' => $siteUrl.'/open-source', 'changefreq' => 'monthly', 'priority' => '0.5'];
         $urls[] = ['loc' => $siteUrl.'/about', 'changefreq' => 'monthly', 'priority' => '0.6'];
         $urls[] = ['loc' => $siteUrl.'/terms', 'changefreq' => 'yearly', 'priority' => '0.3'];
         $urls[] = ['loc' => $siteUrl.'/privacy', 'changefreq' => 'yearly', 'priority' => '0.3'];
@@ -1656,8 +1713,15 @@ HTML;
      */
     private function onSaleProducts()
     {
+        $visibleProductTypes = ProductType::visibleValues();
+        if ($visibleProductTypes === []) {
+            return collect();
+        }
+
         return Product::query()
             ->onSale()
+            ->whereNotNull('product_group_id')
+            ->withVisibleProductGroupPath($visibleProductTypes)
             ->get(['id', 'updated_at'])
             ->sortByDesc('id')
             ->values();

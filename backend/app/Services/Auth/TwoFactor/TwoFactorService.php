@@ -12,6 +12,8 @@ use App\Models\UserTwoFactorRecoveryCode;
 use App\Services\Auth\Contracts\TwoFactorAuthenticator;
 use App\Services\Auth\LoginRiskControlService;
 use App\Support\AccountIdentifier;
+use App\Support\DatabaseSchema;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -69,12 +71,22 @@ class TwoFactorService implements TwoFactorAuthenticator
      */
     public function enabledFor(string $userType, int $userId): bool
     {
+        if (! DatabaseSchema::hasTable('user_two_factors')) {
+            // 表还没迁移完（滚动发布窗口）时不能把所有人挡在门外：
+            // 仅在确认缺表时视为「未启用」，其余异常一律 fail-closed 向上抛出。
+            return false;
+        }
+
         try {
             return $this->findRecord($userType, $userId)?->isEnabled() ?? false;
-        } catch (\Throwable) {
-            // 表还没迁移完（滚动发布窗口）时不能把所有人挡在门外：
-            // 读不到绑定记录一律视为「未启用」，与功能上线前的行为一致。
-            return false;
+        } catch (QueryException $exception) {
+            $sqlState = (string) ($exception->errorInfo[0] ?? $exception->getCode());
+            $driverCode = (int) ($exception->errorInfo[1] ?? 0);
+            if ($sqlState === '42S02' || $driverCode === 1146) {
+                return false;
+            }
+
+            throw $exception;
         }
     }
 
@@ -184,19 +196,42 @@ class TwoFactorService implements TwoFactorAuthenticator
         }
 
         $this->assertNotLocked($record, $userType, $userId);
+        $this->assertNotRiskLocked($userType, $userId, $ip);
 
-        if (! $this->totpService->verifyCode((string) $record->secret_cipher, $code)) {
+        $matchedStep = $this->totpService->verifyCodeStep((string) $record->secret_cipher, $code);
+        if ($matchedStep === null) {
             $this->recordFailure($record, $userType, $userId, $ip);
 
             throw new BusinessException('验证码错误，请输入验证器 App 上当前显示的 6 位数字', 42200, 422);
         }
 
-        $record->update([
-            'enabled_at' => now(),
-            'failed_attempts' => 0,
-            'locked_until' => null,
-            'last_used_at' => now(),
-        ]);
+        // 与 verifySecondFactor() 保持同一防重放口径：同一时间步的 TOTP 码 90 秒内仅允许消费一次
+        $replayKey = sprintf('2fa:totp:used:%s:%d:%d', $userType, $userId, $matchedStep);
+        if (! Cache::store(self::STORE)->add($replayKey, 1, 90)) {
+            $this->recordFailure($record, $userType, $userId, $ip);
+
+            throw new BusinessException('验证码已被使用，请等待下一个验证码后再试', 42200, 422);
+        }
+
+        DB::transaction(function () use ($record): void {
+            $locked = UserTwoFactor::query()
+                ->whereKey($record->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $locked instanceof UserTwoFactor
+                || $locked->enabled_at !== null
+                || ! hash_equals((string) $locked->secret_cipher, (string) $record->secret_cipher)) {
+                throw new BusinessException('绑定会话已过期，请重新开始绑定', 41000, 410);
+            }
+
+            $locked->update([
+                'enabled_at' => now(),
+                'failed_attempts' => 0,
+                'locked_until' => null,
+                'last_used_at' => now(),
+            ]);
+        });
 
         // 成功即作废绑定会话：同一个 setup_token 不能再次启用
         Cache::store(self::STORE)->forget($this->setupCacheKey($setupToken));

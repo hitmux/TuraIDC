@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 5f04ff452ac264b9732b5dbc82dc36097ae55df646bb87d4f85a1b7fee13c24f
+sourceHash: 8daacad28fc3300d2cb152df3e9af663c636873e6a9ea4e67480b8b6215ab6d6
 translatedAt: 2026-12-20
 ---
 
@@ -10,16 +10,16 @@ For servers that do not use a control panel: a complete walkthrough of deploying
 
 ## 1. Prerequisites and Ingress Topology
 
-| Software              | CentOS Stream 10 (Primary) | Notes                                                                               |
-| --------------------- | -------------------------- | ----------------------------------------------------------------------------------- |
-| nginx                 | AppStream / distro repo    | 1.26+                                                                               |
-| PHP 8.4-FPM + CLI     | Remi 10 (`php:remi-8.4`)   | Requires EPEL 10 and Remi 10; Remi SCL (`php84`) is available for side-by-side runs |
-| MySQL 8.4 LTS         | AppStream (`mysql-server`) | Ships MySQL 8.4 LTS; compatible with both MySQL 5.7.44 and 8.x                      |
-| Valkey (Redis compat) | AppStream / EPEL           | Bind `127.0.0.1:6379` only and set a strong password; service name is `valkey`      |
-| Composer              | EPEL / official installer  | 2.8+                                                                                |
-| python3               | System built-in            | Required by `install_db.py`                                                         |
-| policycoreutils       | System / repo              | SELinux tools (`semanage`, `restorecon`, `setsebool`, `ausearch`)                   |
-| Node.js 20.19+ / pnpm | **Build machine only**     | See section 5. Building frontends on small-memory servers is not recommended        |
+| Software              | CentOS Stream 10 (Primary) | Notes                                                                                                                                                                    |
+| --------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| nginx                 | AppStream / distro repo    | 1.26+                                                                                                                                                                    |
+| PHP 8.4-FPM + CLI     | Remi 10 (`php:remi-8.4`)   | Requires EPEL 10 and Remi 10; Remi SCL (`php84`) is available for side-by-side runs                                                                                      |
+| MySQL 8.4 LTS         | AppStream (`mysql-server`) | Ships MySQL 8.4 LTS; compatible with both MySQL 5.7.44 and 8.x                                                                                                           |
+| Valkey (Redis compat) | AppStream / EPEL           | Bind `127.0.0.1:6379` only and set a strong password; service name is `valkey`                                                                                           |
+| Composer              | EPEL / official installer  | 2.8+                                                                                                                                                                     |
+| python3               | System built-in            | Required by `install_db.py`                                                                                                                                              |
+| policycoreutils       | System / repo              | SELinux tools (`semanage`, `restorecon`, `setsebool`, `ausearch`)                                                                                                        |
+| Node.js 20.19+ / pnpm | AppStream (`nodejs`)       | Server needs `nodejs` to run `production_preflight.mjs`; `pnpm` and frontend builds are **build machine only** (see section 5; small servers should not build frontends) |
 
 Memory: 2G minimum recommended.
 
@@ -41,7 +41,10 @@ Cloudflare (CF)
 Edge protection templates live in `deploy/security/` (`nginx-turaidc-edge.conf.example`, `nginx-turaidc-edge-real-ip.conf.example`, `safeline-turaidc-policy.example.yaml`, `coraza-crs-v4-turaidc-exclusions.conf`). Edge Nginx faces Cloudflare directly and extracts the real client IP from the single-value `CF-Connecting-IP` header; SafeLine binds to loopback only and trusts `X-Real-IP` from `127.0.0.1`; internal Nginx listens on loopback only and is never exposed directly to the public internet.
 
 > [!IMPORTANT] SafeLine Container Network Mode Prerequisite
-> Using `listen: 127.0.0.1:10080~10083`, `upstreams: http://127.0.0.1:8080~8083`, and `trusted_proxies: ["127.0.0.1"]` requires `safeline-tengine` to run with `network_mode: host`. If SafeLine uses the default Docker bridge network, set `trusted_proxies` to the actual bridge gateway IP, point `upstreams` to the host bridge IP, and restrict `firewalld` so only that bridge interface can reach ports `8080~8083`.
+> Using `listen: 127.0.0.1:10080~10083`, `upstreams: http://127.0.0.1:8080~8083`, and `trusted_proxies: ["127.0.0.1"]` requires `safeline-tengine` to run with `network_mode: host`. If SafeLine uses the default Docker `bridge` network, keep the two hop source IPs strictly separate (never swap them):
+>
+> - **Hop 1 (Edge Nginx -> SafeLine)**: source IP is the **bridge gateway IP** — put it in SafeLine's `trusted_proxies`;
+> - **Hop 2 (SafeLine -> Internal Nginx)**: source IP is the **SafeLine container fixed IP / bridge subnet CIDR** — put it in internal Nginx `set_real_ip_from` **and sync it into** Laravel `.env` `TRUSTED_PROXIES` and `SECURITY_IP_ALLOWLIST`; point `upstreams` to the host bridge IP and restrict `firewalld` so only that bridge interface can reach ports `8080~8083`.
 
 ### DNS Resolution
 
@@ -63,7 +66,7 @@ Edge protection templates live in `deploy/security/` (`nginx-turaidc-edge.conf.e
 
 ```bash
 dnf -y install --allowerasing dnf-plugins-core \
-  ca-certificates curl jq openssl python3 tar gzip policycoreutils-python-utils \
+  ca-certificates curl jq openssl python3 nodejs tar gzip policycoreutils-python-utils \
   setools-console firewalld nginx valkey
 
 # Enable CRB and install EPEL 10 (required by Remi on CentOS Stream 10)
@@ -116,6 +119,8 @@ listen.mode = 0660
 ```
 
 ```bash
+mkdir -p /var/log/php-fpm /var/lib/php/session /var/lib/php/wsdlcache /var/lib/php/opcache
+chown -R nginx:nginx /var/log/php-fpm /var/lib/php/session /var/lib/php/wsdlcache /var/lib/php/opcache
 systemctl restart php-fpm
 ```
 
@@ -165,13 +170,26 @@ Before putting `REDIS_PASSWORD` into `.env`, configure local Valkey (or Redis on
 
 ```bash
 # CentOS Stream 10: /etc/valkey/valkey.conf (Debian 13: /etc/redis/redis.conf)
-# Bind loopback only and set a strong password (replace <your-valkey-strong-password>):
-grep -qE '^bind ' /etc/valkey/valkey.conf \
-  && sed -i 's/^bind .*/bind 127.0.0.1 -::1/' /etc/valkey/valkey.conf \
-  || echo 'bind 127.0.0.1 -::1' >> /etc/valkey/valkey.conf
-grep -qE '^requirepass ' /etc/valkey/valkey.conf \
-  && sed -i 's/^requirepass .*/requirepass <your-valkey-strong-password>/' /etc/valkey/valkey.conf \
-  || echo 'requirepass <your-valkey-strong-password>' >> /etc/valkey/valkey.conf
+# Update bind and requirepass safely with python3 (require non-empty single line and escape quotes/backslashes) so special characters never corrupt the config.
+# Replace <your-valkey-strong-password> with a strong random password:
+VALKEY_PASS='<your-valkey-strong-password>' python3 - <<'PY'
+import os, pathlib, re
+p = pathlib.Path("/etc/valkey/valkey.conf")
+text = p.read_text(encoding="utf-8")
+def set_directive(src, key, value):
+    line = f"{key} {value}"
+    pat = re.compile(rf"^{re.escape(key)}\s+.*$", re.M)
+    if pat.search(src):
+        return pat.sub(lambda _: line, src, count=1)
+    return src.rstrip() + f"\n{line}\n"
+text = set_directive(text, "bind", "127.0.0.1 -::1")
+pw = os.environ["VALKEY_PASS"]
+if not pw or "\n" in pw or "\r" in pw:
+    raise SystemExit("VALKEY_PASS must be a non-empty single-line string")
+quoted_pw = '"' + pw.replace("\\", "\\\\").replace('"', '\\"') + '"'
+text = set_directive(text, "requirepass", quoted_pw)
+p.write_text(text, encoding="utf-8")
+PY
 systemctl restart valkey
 ```
 
@@ -228,6 +246,8 @@ chown nginx:nginx .env && chmod 600 .env
 > Leave `APP_KEY` empty; `install_db.py` generates and writes it back when it detects an empty value.
 >
 > `INSTALL_ADMIN_PASSWORD` is a temporary password for the initial administrator `cerbo` and only applies on first initialization.
+>
+> Set `LOG_CHANNEL=daily` and `LOG_DAILY_DAYS=14` in `.env` (do not install `/etc/logrotate.d/turaidc` by default under CentOS Stream 10 SELinux Enforcing; see section 8.2).
 
 ### 4.3 Install Dependencies and Initialize
 
@@ -238,7 +258,7 @@ COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-
 mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views \
          storage/logs storage/app/public bootstrap/cache public/uploads public/media
 
-python3 scripts/install_db.py
+INSTALL_ADMIN_PASSWORD='<12-plus-char-strong-password>' python3 scripts/install_db.py
 ```
 
 ### 4.4 Permissions
@@ -252,10 +272,8 @@ chmod -R 775 storage bootstrap/cache public/uploads public/media
 ### 4.5 Production Caches
 
 ```bash
-cd /opt/turaidc/backend
-php artisan optimize:clear
-php artisan config:cache
-php artisan route:cache
+# Complete step 4.4 chown first (and run restorecon after section 7.1 when SELinux rules are applied), then invoke artisan as nginx
+su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
 ```
 
 ## 5. Frontend Build and Artifacts
@@ -296,21 +314,26 @@ Internal sites listen on loopback `127.0.0.1:8080~8083` behind `edge Nginx + Cor
 ::: code-group
 
 ```nginx [Internal API site]
-# The maps below belong in the global http {} block: declare them once across all site configs.
+# The four maps below belong in the global http {} block: declare them once across all site configs.
 # For the complete production template, use deploy/nginx/backend-api.conf.example.
 map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_backend_api_fallback_xfo {
     default $upstream_http_x_frame_options;
     "|" "SAMEORIGIN";
 }
 
-map $http_x_forwarded_proto $turaidc_forwarded_proto {
-    default $http_x_forwarded_proto;
-    "" $scheme;
+map $upstream_http_x_content_type_options $turaidc_backend_api_xcto {
+    default $upstream_http_x_content_type_options;
+    "" "nosniff";
 }
 
-map $turaidc_forwarded_proto $turaidc_fastcgi_https {
-    default "";
-    https "on";
+map $upstream_http_referrer_policy $turaidc_backend_api_referrer_policy {
+    default $upstream_http_referrer_policy;
+    "" "strict-origin-when-cross-origin";
+}
+
+map $upstream_http_permissions_policy $turaidc_backend_api_permissions_policy {
+    default $upstream_http_permissions_policy;
+    "" "camera=(), microphone=(), geolocation=()";
 }
 
 server {
@@ -320,12 +343,18 @@ server {
     index index.php;
     client_max_body_size 100m;
 
-    # Trust real client IP from local SafeLine (network_mode: host); use the bridge gateway IP for bridge mode
+    # Use 127.0.0.1 when SafeLine runs with network_mode: host.
+    # For Docker bridge mode, keep the two hop source IPs strictly separate:
+    #   - bridge gateway IP -> SafeLine trusted_proxies;
+    #   - SafeLine container fixed IP / bridge subnet CIDR -> set_real_ip_from here + Laravel TRUSTED_PROXIES + SECURITY_IP_ALLOWLIST.
     set_real_ip_from 127.0.0.1;
     real_ip_header X-Real-IP;
     real_ip_recursive off;
 
+    add_header X-Content-Type-Options $turaidc_backend_api_xcto always;
     add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;
+    add_header Referrer-Policy $turaidc_backend_api_referrer_policy always;
+    add_header Permissions-Policy $turaidc_backend_api_permissions_policy always;
 
     # VNC WebSocket is forwarded only by the API site to the internal Relay
     location ^~ /ws/vnc {
@@ -333,7 +362,7 @@ server {
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade           $http_upgrade;
         proxy_set_header Connection        "upgrade";
         proxy_buffering off;
@@ -369,17 +398,25 @@ server {
         fastcgi_pass unix:/run/php-fpm/www.sock;
         fastcgi_split_path_info ^(.+\.php)(/.*)$;
         include fastcgi_params;
-        # After realip runs, $remote_addr holds the client IP and $realip_remote_addr is the loopback proxy (127.0.0.1).
-        # Override these params so Laravel TRUSTED_PROXIES=127.0.0.1,::1 and $request->isSecure() work correctly.
+        # After realip runs, $remote_addr holds the client IP and $realip_remote_addr is the loopback/bridge proxy.
+        # In inverted WAF loopback mode, edge Nginx and SafeLine already terminate TLS, so pin HTTPS and proto explicitly.
         fastcgi_param REMOTE_ADDR $realip_remote_addr;
         fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
-        fastcgi_param HTTP_X_FORWARDED_PROTO $turaidc_forwarded_proto;
+        fastcgi_param HTTP_X_FORWARDED_PROTO https;
         fastcgi_param HTTP_X_FORWARDED_PORT 443;
-        fastcgi_param HTTPS $turaidc_fastcgi_https if_not_empty;
+        fastcgi_param HTTPS on;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         fastcgi_param HTTP_PROXY "";
-        # Hide PHP's X-Frame-Options so the server-level map emits it exactly once
+        # Hide PHP security headers so the server-level upstream-priority maps emit them once (preserving no-referrer overrides)
         fastcgi_hide_header X-Frame-Options;
+        fastcgi_hide_header X-Content-Type-Options;
+        fastcgi_hide_header Referrer-Policy;
+        fastcgi_hide_header Permissions-Policy;
+    }
+
+    # Block direct execution of any .php file outside the front controller
+    location ~ \.php$ {
+        return 404;
     }
 
     location ~ /\.(?!well-known) {
@@ -395,7 +432,7 @@ server {
     root /opt/turaidc/frontend-user-v3-www/dist;
     index index.html;
 
-    # Trust real client IP from local SafeLine (network_mode: host); use the bridge gateway IP for bridge mode
+    # Use 127.0.0.1 for SafeLine network_mode: host; use the SafeLine container fixed IP / bridge subnet CIDR for bridge mode
     set_real_ip_from 127.0.0.1;
     real_ip_header X-Real-IP;
     real_ip_recursive off;
@@ -403,54 +440,76 @@ server {
     include /etc/nginx/turaidc/frontend-csp-www.conf;
 
     location = / {
+        limit_except GET HEAD { deny all; }
         proxy_pass http://127.0.0.1:8080/seo/www;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_set_header X-Forwarded-Proto https;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
         proxy_hide_header Content-Security-Policy;
     }
 
     location ~ ^/(robots\.txt|sitemap\.xml)$ {
+        limit_except GET HEAD { deny all; }
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_set_header X-Forwarded-Proto https;
     }
 
     # Two-segment /products/{id} and four-segment /products/{typeSlug}/{level2}/{level3}/{product} SEO prerender
     # Full reference rules live in deploy/nginx/idc.25y.cn.rewrite.conf
     location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
-        proxy_pass http://127.0.0.1:8080/seo/www$request_uri;
+        limit_except GET HEAD { deny all; }
+        rewrite ^/(.*)$ /seo/www/$1 break;
+        proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Content-Security-Policy;
+    }
+
+    # Solution detail pages (/solutions/{key})
+    location ~ ^/solutions/[a-z0-9-]+/?$ {
+        limit_except GET HEAD { deny all; }
+        rewrite ^/(.*)$ /seo/www/$1 break;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host              api.example.com;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
         proxy_hide_header Content-Security-Policy;
     }
 
     location ~ ^/(notices|help)(/[0-9]+)?/?$ {
-        proxy_pass http://127.0.0.1:8080/seo/www$request_uri;
+        limit_except GET HEAD { deny all; }
+        rewrite ^/(.*)$ /seo/www/$1 break;
+        proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_set_header X-Forwarded-Proto https;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
         proxy_hide_header Content-Security-Policy;
     }
 
     location ~ ^/[^./]+/?$ {
-        proxy_pass http://127.0.0.1:8080/seo/www$request_uri;
+        limit_except GET HEAD { deny all; }
+        rewrite ^/(.*)$ /seo/www/$1 break;
+        proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host              api.example.com;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
-        proxy_set_header X-Forwarded-Proto $turaidc_forwarded_proto;
+        proxy_set_header X-Forwarded-Proto https;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
         proxy_hide_header Content-Security-Policy;
@@ -472,7 +531,7 @@ server {
     root /opt/turaidc/frontend-user-v4-console/dist;
     index index.html;
 
-    # Trust real client IP from local SafeLine (network_mode: host); use the bridge gateway IP for bridge mode
+    # Use 127.0.0.1 for SafeLine network_mode: host; use the SafeLine container fixed IP / bridge subnet CIDR for bridge mode
     set_real_ip_from 127.0.0.1;
     real_ip_header X-Real-IP;
     real_ip_recursive off;
@@ -504,8 +563,9 @@ getenforce
 setsebool -P httpd_can_network_connect 1
 setsebool -P httpd_can_network_connect_db 1
 
-# Apply broad-to-narrow fcontext rules: label the application root read-only first
-semanage fcontext -a -t httpd_sys_content_t "/opt/turaidc(/.*)?"
+# Apply broad-to-narrow fcontext rules idempotently: label the application root read-only first (-m updates existing rules)
+semanage fcontext -m -t httpd_sys_content_t "/opt/turaidc(/.*)?" 2>/dev/null || \
+  semanage fcontext -a -t httpd_sys_content_t "/opt/turaidc(/.*)?"
 
 # Then override writable Laravel runtime and upload directories
 for dir in \
@@ -513,7 +573,8 @@ for dir in \
   /opt/turaidc/backend/bootstrap/cache \
   /opt/turaidc/backend/public/uploads \
   /opt/turaidc/backend/public/media; do
-  semanage fcontext -a -t httpd_sys_rw_content_t "${dir}(/.*)?"
+  semanage fcontext -m -t httpd_sys_rw_content_t "${dir}(/.*)?" 2>/dev/null || \
+    semanage fcontext -a -t httpd_sys_rw_content_t "${dir}(/.*)?"
 done
 
 # Restore contexts once at the end so broad rules never overwrite writable labels
@@ -566,13 +627,13 @@ while IFS= read -r cidr || [ -n "$cidr" ]; do
   fi
 done < "$CF_V6_FILE"
 
-firewall-cmd --permanent --add-rich-rule='rule source ipset=cloudflare_v4 port port=443 protocol=tcp accept'
-firewall-cmd --permanent --add-rich-rule='rule source ipset=cloudflare_v6 port port=443 protocol=tcp accept'
-
-# Remove default open http/https services only after the Cloudflare allowlist rules are in place
-firewall-cmd --permanent --remove-service=http || true
-firewall-cmd --permanent --remove-service=https || true
-firewall-cmd --reload
+# Specify family="ipv4" / family="ipv6" explicitly and chain with && so default open http/https
+# services are removed and firewalld reloads only after both Cloudflare allowlist rules succeed.
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source ipset=cloudflare_v4 port port=443 protocol=tcp accept' && \
+  firewall-cmd --permanent --add-rich-rule='rule family="ipv6" source ipset=cloudflare_v6 port port=443 protocol=tcp accept' && \
+  { firewall-cmd --permanent --remove-service=http 2>/dev/null || true; } && \
+  { firewall-cmd --permanent --remove-service=https 2>/dev/null || true; } && \
+  firewall-cmd --reload
 ```
 
 > [!WARNING] SafeLine Management Port and Docker `firewalld` Bypass
@@ -609,18 +670,34 @@ install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.service /e
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.timer /etc/systemd/system/
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-vnc-relay.service /etc/systemd/system/
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-queue-worker@.service /etc/systemd/system/
-install -m 644 /opt/turaidc/deploy/logrotate/turaidc /etc/logrotate.d/turaidc
 
 systemctl daemon-reload
+# By default cron schedule:run drives built-in queue:drain; do not start external workers without the mutual-exclusion flag!
 systemctl enable --now \
   turaidc-scheduler-liveness.timer \
-  turaidc-vnc-relay.service \
-  turaidc-queue-worker@default.service
+  turaidc-vnc-relay.service
 systemctl status turaidc-scheduler-liveness.timer
-# Note: the %i instance name of turaidc-queue-worker@.service maps to Laravel `--queue=%i` (queue name, not worker count).
-# Additional queues in this repository include provision, automation, notification, coupon, and referral;
-# enable them as needed (for example: systemctl enable --now turaidc-queue-worker@provision.service).
+
+# [Optional, mutually exclusive with queue:drain] To switch to external systemd workers:
+#   1. Set TURAIDC_EXTERNAL_QUEUE_WORKER=true in backend/.env first;
+#   2. Enable all required queues (default, provision, referral, notification, coupon,
+#      automation, automation-fast, automation-heavy; for long-running queues such as
+#      automation-heavy, use systemctl edit to raise --timeout=3600 and TimeoutStopSec=3660):
+# systemctl enable --now \
+#   turaidc-queue-worker@default.service \
+#   turaidc-queue-worker@provision.service \
+#   turaidc-queue-worker@referral.service \
+#   turaidc-queue-worker@notification.service \
+#   turaidc-queue-worker@coupon.service \
+#   turaidc-queue-worker@automation.service \
+#   turaidc-queue-worker@automation-fast.service \
+#   turaidc-queue-worker@automation-heavy.service
 ```
+
+> [!IMPORTANT] Log Rotation and Queue Mutual Exclusion
+>
+> - **Log rotation**: under SELinux Enforcing, `logrotate_t` accessing `httpd_sys_rw_content_t` triggers AVC denials, so **do not** install `/etc/logrotate.d/turaidc` by default. Set `LOG_CHANNEL=daily` and `LOG_DAILY_DAYS=14` in `backend/.env` instead (`deploy/logrotate/turaidc` is only a fallback for non-SELinux hosts).
+> - **Queue mutual exclusion**: set `TURAIDC_EXTERNAL_QUEUE_WORKER=true` in `backend/.env` before enabling `turaidc-queue-worker@.service`, and run `su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"` after upgrades to reload workers gracefully.
 
 Alerting criteria:
 
@@ -651,10 +728,12 @@ curl -s -H "Host: api.example.com" http://127.0.0.1:8080/api/ready    # status: 
 # On the server:
 cd /opt/turaidc/backend
 COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader
-php artisan migrate --force
 chown -R nginx:nginx storage bootstrap/cache public/uploads public/media
 restorecon -Rv storage bootstrap/cache public/uploads public/media
-php artisan optimize:clear && php artisan config:cache && php artisan route:cache
+su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan migrate --force"
+su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
+# If external systemd queue workers are enabled (TURAIDC_EXTERNAL_QUEUE_WORKER=true), restart them gracefully:
+# su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"
 systemctl restart php-fpm
 systemctl status turaidc-vnc-relay   # relay is supervised by systemd; usually no action needed
 ```

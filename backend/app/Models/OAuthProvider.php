@@ -102,14 +102,15 @@ class OAuthProvider extends Model
      */
     public function isConfigured(): bool
     {
-        if (trim($this->client_id) === '' || trim((string) $this->client_secret_cipher) === '') {
+        if (trim((string) $this->client_id) === '' || trim((string) $this->client_secret_cipher) === '') {
             return false;
         }
 
         return match ($this->driver) {
             self::DRIVER_GITHUB => true,
-            self::DRIVER_OIDC => trim($this->auth_url) !== '' || trim($this->issuer) !== '',
-            default => trim($this->auth_url) !== '' && trim($this->token_url) !== '' && trim($this->userinfo_url) !== '',
+            self::DRIVER_OIDC => trim((string) $this->issuer) !== ''
+                || (trim((string) $this->auth_url) !== '' && trim((string) $this->token_url) !== '' && trim((string) $this->userinfo_url) !== ''),
+            default => trim((string) $this->auth_url) !== '' && trim((string) $this->token_url) !== '' && trim((string) $this->userinfo_url) !== '',
         };
     }
 }

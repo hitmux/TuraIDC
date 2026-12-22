@@ -252,8 +252,11 @@ class Service extends Model
             $current = is_array($lockedPricing[$cycle] ?? null) ? $lockedPricing[$cycle] : [];
             $defaultBaseAmount = self::normalizeRenewPricingAmount($defaultConfig[$cycle]['base_amount'] ?? null);
             $storedBaseAmount = self::normalizeRenewPricingAmount($current['base_amount'] ?? null);
-            // 基础快照价始终优先采用当前服务订单金额折算结果，兼容早期错误写入的旧快照。
-            $baseAmount = $defaultBaseAmount ?? $storedBaseAmount;
+            // 试用服务开通时 locked_pricing 已写入「基础价 + 配置项周期加价」快照，
+            // 优先保留快照基价以免被裸商品定价覆盖；其余周期维持原口径兼容早期旧快照。
+            $baseAmount = (string) $this->billing_cycle === BillingCycle::ON_TRIAL
+                ? ($storedBaseAmount ?? $defaultBaseAmount)
+                : ($defaultBaseAmount ?? $storedBaseAmount);
             $manualAmount = self::normalizeRenewPricingAmount($current['manual_amount'] ?? null);
             if ($manualAmount !== null && $manualAmount <= 0) {
                 $manualAmount = null;

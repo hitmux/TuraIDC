@@ -40,6 +40,7 @@ use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
 use App\Support\DatabaseSchema;
 use App\Support\Money;
 use App\Support\OrderInvoiceNoGenerator;
+use App\Support\ProductPayType;
 use App\Support\SensitiveDataSanitizer;
 use Carbon\Carbon;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -235,11 +236,14 @@ class ServiceRenewService
         // 已取消的服务不可续费：避免创建并支付续费账单后状态仍保持取消（收了钱不交付）。
         throw_if((int) $service->status === ServiceStatus::CANCELLED, new BusinessException('服务已取消，无法续费'));
 
+        $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
+        $effectiveProductModel = $effectiveProduct instanceof Product ? $effectiveProduct : null;
+        throw_if($this->isNonRenewableService($service, $effectiveProductModel), new BusinessException('免费或一次性商品不支持续费'));
+
         $renewConfig = $this->buildRenewConfig($user, $service);
         throw_if($renewConfig['upstream_cycles_unavailable'], new BusinessException('暂时无法确认上游续费周期，请稍后重试', 50300, 503));
         $cycle = trim($billingCycle);
         $cycleOption = collect($renewConfig['cycles'])->firstWhere('billing_cycle', $cycle);
-        $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
 
         throw_if(! is_array($cycleOption), new BusinessException('当前服务不支持所选续费周期'));
         throw_if(! $effectiveProduct instanceof Product, new BusinessException('服务关联商品不存在，无法创建续费账单'));
@@ -580,11 +584,14 @@ class ServiceRenewService
         // 已取消的服务不可续费（与 createRenewInvoiceForUser 同一守卫）：避免收了钱不交付。
         throw_if((int) $service->status === ServiceStatus::CANCELLED, new BusinessException('服务已取消，无法续费'));
 
+        $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
+        $effectiveProductModel = $effectiveProduct instanceof Product ? $effectiveProduct : null;
+        throw_if($this->isNonRenewableService($service, $effectiveProductModel), new BusinessException('免费或一次性商品不支持续费'));
+
         $renewConfig = $this->buildRenewConfig($user, $service);
         throw_if($renewConfig['upstream_cycles_unavailable'], new BusinessException('暂时无法确认上游续费周期，请稍后重试', 50300, 503));
         $cycle = trim($billingCycle);
         $cycleOption = collect($renewConfig['cycles'])->firstWhere('billing_cycle', $cycle);
-        $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
 
         throw_if(! is_array($cycleOption), new BusinessException('当前服务不支持所选续费周期'));
         throw_if(! $effectiveProduct instanceof Product, new BusinessException('服务关联商品不存在，无法创建续费订单'));
@@ -953,8 +960,15 @@ class ServiceRenewService
     {
         $service = $this->findUserService($user, $serviceId);
         $service = $this->healServiceProductMapping($service);
-        $effectiveProduct = $this->resolveEffectiveProduct($service);
+        $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
+        $effectiveProductModel = $effectiveProduct instanceof Product ? $effectiveProduct : null;
         $enabled = $autoRenew === 1 ? 1 : 0;
+
+        // 免费或一次性商品仅允许关闭（兼容历史脏数据），禁止开启自动续费。
+        throw_if(
+            $enabled === 1 && $this->isNonRenewableService($service, $effectiveProductModel),
+            new BusinessException('免费或一次性商品不支持自动续费')
+        );
 
         $provisionData = $this->serviceProvisionData($service);
         $provisionData['initiative_renew'] = $enabled;
@@ -963,7 +977,7 @@ class ServiceRenewService
             'auto_renew' => $enabled,
             'provision_data' => $provisionData,
         ])->save();
-        $this->serviceBindingWriter()->syncServiceState($service, $effectiveProduct, $provisionData);
+        $this->serviceBindingWriter()->syncServiceState($service, $effectiveProductModel, $provisionData);
 
         $this->operationLogService->writeServiceConsoleLog($service, 'service.console.renew.auto_update', [
             'category' => 'renew',
@@ -1555,16 +1569,71 @@ class ServiceRenewService
         return $this->finalizeRenewSuccess($service, $order, $provisionData, $nextExpiresAt);
     }
 
+    private function isNonRenewableService(Service $service, ?Product $effectiveProduct): bool
+    {
+        $normalizedCycle = BillingCycle::normalize((string) $service->billing_cycle);
+        if (in_array($normalizedCycle, [BillingCycle::FREE, BillingCycle::ONE_TIME], true)) {
+            return true;
+        }
+
+        return $effectiveProduct instanceof Product
+            && in_array($effectiveProduct->payType(), [ProductPayType::FREE, ProductPayType::ONETIME], true);
+    }
+
+    /**
+     * 判断锁价快照中是否至少存在一个有效正价周期（base_amount > 0 或 manual_amount > 0）。
+     *
+     * @param  array<string, mixed>  $lockedPricing
+     */
+    private function hasValidLockedPricingCycle(array $lockedPricing): bool
+    {
+        foreach (Service::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $_label) {
+            $entry = $lockedPricing[$cycle] ?? null;
+            if (! is_array($entry)) {
+                continue;
+            }
+
+            $baseAmount = is_numeric($entry['base_amount'] ?? null) ? (float) $entry['base_amount'] : 0.0;
+            $manualAmount = is_numeric($entry['manual_amount'] ?? null) ? (float) $entry['manual_amount'] : 0.0;
+            if ($baseAmount > 0 || $manualAmount > 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function buildRenewConfig(User $user, Service $service): array
     {
         $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
+        $effectiveProductModel = $effectiveProduct instanceof Product ? $effectiveProduct : null;
+        $hostId = $this->resolveUpstreamHostId($service);
+
+        if ($this->isNonRenewableService($service, $effectiveProductModel)) {
+            return [
+                'cycles' => [],
+                'default_cycle' => '',
+                'supports_upstream' => false,
+                'upstream_cycles_unavailable' => false,
+                'legacy_payment_floor' => false,
+                'host_id' => $hostId,
+            ];
+        }
+
         $cycles = [];
         $defaultCycle = trim((string) $service->billing_cycle);
-        $hostId = $this->resolveUpstreamHostId($service);
         $supportsUpstream = $this->supportsUpstreamRenew($service, $effectiveProduct);
-        $localPricing = Service::extractSupportedRenewPricing(
-            is_array($effectiveProduct?->pricing ?? null) ? $effectiveProduct->pricing : []
-        );
+        // 试用单开通时已把「基础价 + 配置项加价」写入 locked_pricing；
+        // 若仍把裸商品定价作为 fallback 传给 getRenewPricingCycle，会被 Service::resolveRenewPricingConfig 覆盖回裸基础价。
+        // 仅当 locked_pricing 至少存在一个正价周期时才视作有效锁价，避免空/全失效快照屏蔽商品定价。
+        $hasTrialLockedPricing = (string) $service->billing_cycle === BillingCycle::ON_TRIAL
+            && is_array($service->locked_pricing ?? null)
+            && $this->hasValidLockedPricingCycle($service->locked_pricing);
+        $localPricing = $hasTrialLockedPricing
+            ? []
+            : Service::extractSupportedRenewPricing(
+                is_array($effectiveProduct?->pricing ?? null) ? $effectiveProduct->pricing : []
+            );
 
         foreach (Service::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
             $cycleConfig = $service->getRenewPricingCycle($cycle, $localPricing);

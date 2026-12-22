@@ -4,10 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\FinanceLedgerEventType;
+use App\Constants\InvoiceType;
+use App\Constants\PaymentGatewayCode;
+use App\Constants\PaymentStatus;
+use App\Contracts\Integrations\Payments\PaymentGatewayInterface;
+use App\Models\AccountTransaction;
 use App\Models\Invoice;
+use App\Models\Payment;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\User;
+use App\Services\Finance\PaymentService;
+use App\Services\Integrations\Payments\PaymentGatewayManager;
+use App\Services\Integrations\Payments\PaymentGatewayRegistry;
 use App\Services\User\UserService;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -27,6 +37,12 @@ class BalancePaidInvoiceRefundTest extends TestCase
     private array $createdInvoiceIds = [];
 
     /** @var list<int> */
+    private array $createdPaymentIds = [];
+
+    /** @var list<int> */
+    private array $createdTransactionIds = [];
+
+    /** @var list<int> */
     private array $createdUserIds = [];
 
     /** @var list<int> */
@@ -37,7 +53,13 @@ class BalancePaidInvoiceRefundTest extends TestCase
 
     protected function tearDown(): void
     {
-        // 按外键依赖逆序清理：invoices.service_id → services.user_id/product_id → users
+        // 按外键依赖逆序清理：account_transactions / payments / invoices → services → users
+        if ($this->createdTransactionIds !== []) {
+            DB::table('account_transactions')->whereIn('id', $this->createdTransactionIds)->delete();
+        }
+        if ($this->createdPaymentIds !== []) {
+            DB::table('payments')->whereIn('id', $this->createdPaymentIds)->delete();
+        }
         if ($this->createdInvoiceIds !== []) {
             DB::table('invoices')->whereIn('id', $this->createdInvoiceIds)->delete();
         }
@@ -89,6 +111,91 @@ class BalancePaidInvoiceRefundTest extends TestCase
 
         $this->assertFalse($actions['can_balance']);
         $this->assertStringContainsString('服务控制台', $actions['blocked_reason']);
+    }
+
+    public function test_balance_ledger_invoice_only_allows_balance_refund(): void
+    {
+        $user = $this->makeUser();
+        $invoice = $this->makeInvoice($user, ['service_id' => null]);
+
+        $tx = AccountTransaction::query()->create([
+            'user_id' => (int) $user->id,
+            'account_type' => 'cash',
+            'event_type' => FinanceLedgerEventType::INVOICE_PAYMENT,
+            'source_type' => 'invoice',
+            'source_id' => (int) $invoice->id,
+            'change_amount' => '-20.00',
+            'balance_after' => '10.00',
+            'remark' => '余额支付测试',
+        ]);
+        $this->createdTransactionIds[] = (int) $tx->id;
+
+        $actions = $this->resolveRefundActions($invoice);
+
+        $this->assertTrue($actions['can_balance']);
+        $this->assertFalse($actions['can_original']);
+        $this->assertStringContainsString('退回余额', $actions['original_blocked_reason']);
+    }
+
+    public function test_zero_amount_and_non_refundable_invoice_types_are_blocked(): void
+    {
+        $user = $this->makeUser();
+
+        $zeroInvoice = $this->makeInvoice($user, [
+            'amount' => '0.00',
+            'paid_amount' => '0.00',
+        ]);
+        $zeroActions = $this->resolveRefundActions($zeroInvoice);
+        $this->assertFalse($zeroActions['can_balance']);
+        $this->assertFalse($zeroActions['can_original']);
+        $this->assertStringContainsString('0 元账单', $zeroActions['blocked_reason']);
+
+        foreach ([InvoiceType::REFUND, InvoiceType::DEDUCTION, InvoiceType::REFERRAL_CREDIT] as $type) {
+            $invoice = $this->makeInvoice($user, ['type' => $type]);
+            $actions = $this->resolveRefundActions($invoice);
+            $this->assertFalse($actions['can_balance']);
+            $this->assertFalse($actions['can_original']);
+            $this->assertStringContainsString('不支持退款', $actions['blocked_reason']);
+        }
+    }
+
+    public function test_epay_and_gorixpay_order_invoices_allow_original_refund(): void
+    {
+        $registry = new PaymentGatewayRegistry;
+        foreach ([PaymentGatewayCode::EPAY, PaymentGatewayCode::GORIXPAY] as $gatewayKey) {
+            $gateway = $this->createMock(PaymentGatewayInterface::class);
+            $gateway->method('key')->willReturn($gatewayKey);
+            $gateway->method('supportsRefund')->willReturn(true);
+            $registry->register($gateway);
+        }
+        $this->app->instance(PaymentGatewayRegistry::class, $registry);
+        $this->app->forgetInstance(PaymentGatewayManager::class);
+        $this->app->forgetInstance(PaymentService::class);
+        $this->app->forgetInstance(UserService::class);
+
+        $user = $this->makeUser();
+
+        foreach ([PaymentGatewayCode::EPAY, PaymentGatewayCode::GORIXPAY] as $gateway) {
+            $invoice = $this->makeInvoice($user, ['service_id' => null]);
+            $payment = Payment::query()->create([
+                'payment_no' => Payment::generatePaymentNo(),
+                'user_id' => (int) $user->id,
+                'invoice_id' => (int) $invoice->id,
+                'gateway' => $gateway,
+                'gateway_key' => $gateway,
+                'trade_no' => 'TRD'.strtoupper(bin2hex(random_bytes(4))),
+                'amount' => '20.00',
+                'status' => PaymentStatus::SUCCESS,
+                'paid_at' => now(),
+                'callback_raw' => [],
+            ]);
+            $this->createdPaymentIds[] = (int) $payment->id;
+
+            $actions = $this->resolveRefundActions($invoice->fresh(['service', 'order', 'payments']));
+            $this->assertTrue($actions['can_balance']);
+            $this->assertTrue($actions['can_original'], "{$gateway} 订单账单应允许原路退款");
+            $this->assertSame('', $actions['blocked_reason']);
+        }
     }
 
     private function resolveRefundActions(Invoice $invoice): array

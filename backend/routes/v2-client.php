@@ -118,8 +118,8 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     // 两步验证自助管理（登录态内）：state 之外全部要 step-up（密码 + 验证码/恢复码），且禁止代登录会话变更
     Route::prefix('auth/2fa')->group(function (): void {
         Route::get('/status', [TwoFactorController::class, 'status']);
-        Route::post('/setup', [TwoFactorController::class, 'setup'])->middleware('forbid.impersonated.mutation');
-        Route::post('/enable', [TwoFactorController::class, 'enable'])->middleware('forbid.impersonated.mutation');
+        Route::post('/setup', [TwoFactorController::class, 'setup'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-2fa-setup']);
+        Route::post('/enable', [TwoFactorController::class, 'enable'])->middleware(['forbid.impersonated.mutation', 'throttle:10,1,client-auth-2fa-enable']);
         Route::post('/disable', [TwoFactorController::class, 'disable'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-2fa-disable']);
         Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-2fa-recovery-codes']);
     });

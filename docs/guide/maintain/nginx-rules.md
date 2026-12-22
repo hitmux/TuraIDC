@@ -22,56 +22,79 @@
 ```nginx
 # SEO 动态渲染：公开路径转发到 API 站点（Laravel 读库渲染 title/meta/正文，
 # 站名与 Logo 实时取自数据库）。将 api.example.com 换成实际 API 域名。
+# 所有 SEO 转发 location 限定 GET/HEAD，并使用已归一化的 `$uri`（rewrite ... break），
+# 避免直接拼接未归一化的 `$request_uri` 或透传客户端伪造的 X-Forwarded-For。
 location = / {
+    limit_except GET HEAD { deny all; }
     proxy_pass http://127.0.0.1/seo/www;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 location ~ ^/(robots\.txt|sitemap\.xml)$ {
+    limit_except GET HEAD { deny all; }
     proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 # 落地页 / 关于 / 条款 / 隐私 / 产品列表（单段路径，含尾斜杠变体）
 location ~ ^/(cloud-server|hong-kong-server|us-server|high-defense-server|cloud-pc|about|terms|privacy|products)/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+# 解决方案详情（/solutions/{key}）
+location ~ ^/solutions/[a-z0-9-]+/?$ {
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
+    proxy_set_header Host              api.example.com;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 # 公告/帮助列表与详情（/notices、/notices/123、/help、/help/123，含尾斜杠）
 location ~ ^/(notices|help)(/[0-9]+)?/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 # 产品详情：两段 /products/{id}（旧链接兼容）与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
 location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 # 其余单段路径（无扩展名）转发后端：未登记的路径由 SEO 渲染返回品牌 404 壳 +
 # HTTP 404 状态码，避免爬虫把 SPA 裸壳 200 当可索引页面。静态资源与多段路径不受影响。
 location ~ ^/[^./]+/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
@@ -80,7 +103,7 @@ location / {
 }
 ```
 
-> 内部转发走 `127.0.0.1:80`（HTTP）。若 API 站点开启强制 HTTPS 跳转会拦截该转发，需对 `127.0.0.1` 来源放行或改用 `https://api.example.com` 形式；后端已信任回环/私有网段代理（`bootstrap/app.php`），`X-Forwarded-Proto` 可正确传递 https。
+> 内部转发走 `127.0.0.1:80`（HTTP）。若 API 站点开启强制 HTTPS 跳转会拦截该转发，需对 `127.0.0.1` 来源放行或改用 `https://api.example.com` 形式；后端默认仅信任回环代理 `TRUSTED_PROXIES=127.0.0.1,::1`（`backend/config/trustedproxy.php`），切勿默认信任全部私有网段，`X-Forwarded-Proto` 可在此前提下正确传递 `https`。
 
 ## 3. 用户控制台：console
 
@@ -109,7 +132,7 @@ location ^~ /ws/vnc {
     proxy_http_version 1.1;
     proxy_set_header Host              $host;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header Upgrade           $http_upgrade;
     proxy_set_header Connection        "upgrade";

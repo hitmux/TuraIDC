@@ -384,7 +384,8 @@ async function handleTwoFactorSubmit() {
     MessagePlugin.success(t('login.loginSuccess'));
     goAfterLogin();
   } catch (error) {
-    const code = (error as { code?: unknown } | null)?.code;
+    const err = error as { code?: unknown; response?: { data?: { code?: unknown } } } | null;
+    const code = Number(err?.response?.data?.code ?? err?.code ?? 0);
     // 挑战过期/已用：退回第一步重新登录，而不是让用户对着一个失效的验证框反复输码
     if (code === 41000) {
       backToPassword();

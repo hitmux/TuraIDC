@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Services\Auth\TwoFactor\LoginChallengeService;
+use App\Services\Auth\TwoFactor\TwoFactorService;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
@@ -41,6 +45,7 @@ class TwoFactorChallengeGuardTest extends TestCase
             'POST api/v2/client/auth/2fa/recovery-codes',
             'GET api/v2/admin/auth/2fa/status',
             'DELETE api/v2/admin/staff/{staff}/2fa',
+            'DELETE api/v2/admin/staff/{staff}/passkeys',
         ] as $expected) {
             $this->assertContains($expected, $routes, "缺少路由：{$expected}");
         }
@@ -97,5 +102,28 @@ class TwoFactorChallengeGuardTest extends TestCase
     {
         $this->postJson('/api/v2/client/login/2fa', [])
             ->assertStatus(422);
+    }
+
+    public function test_enabled_for_rethrows_non_missing_table_database_errors(): void
+    {
+        $armed = true;
+        Event::listen(QueryExecuted::class, static function (QueryExecuted $query) use (&$armed): void {
+            if (! $armed || ! str_contains($query->sql, 'user_two_factors')) {
+                return;
+            }
+
+            $armed = false;
+            $pdoException = new \PDOException('MySQL server has gone away');
+            $pdoException->errorInfo = ['HY000', 2006, 'MySQL server has gone away'];
+
+            throw new QueryException('mysql', $query->sql, $query->bindings, $pdoException);
+        });
+
+        try {
+            $this->expectException(QueryException::class);
+            app(TwoFactorService::class)->enabledFor('client', 1);
+        } finally {
+            $armed = false;
+        }
     }
 }

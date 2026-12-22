@@ -580,7 +580,7 @@
   transition: all $motion-fast ease;
   white-space: normal;
 
-  &:hover {
+  &:not(:disabled):hover {
     border-color: $color-primary;
     color: $color-primary;
   }
@@ -590,6 +590,42 @@
     color: $color-primary;
     font-weight: 600;
   }
+  &.is-disabled {
+    opacity: 0.45;
+    background: #f7f8fa;
+    border-color: #e5e6eb;
+    color: #86909c;
+    cursor: not-allowed;
+  }
+}
+
+.mobile-picker-trigger.is-disabled,
+.mobile-config-select-row.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cfg-disabled-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #86909c;
+  line-height: 1.5;
+}
+
+.cycle-trial-hint {
+  margin: 6px 0 0;
+  color: $warning-color;
+  font-size: 12px;
+}
+
+.allocation-footer-cycle {
+  font-size: 12px;
+  color: #86909c;
+}
+
+.spec-ctrl {
+  flex: 1;
+  min-width: 0;
 }
 
 /* 计费周期按钮 */

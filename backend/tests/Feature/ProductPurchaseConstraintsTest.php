@@ -412,6 +412,56 @@ class ProductPurchaseConstraintsTest extends TestCase
         $this->assertTrue(true);
     }
 
+    public function test_markup_charge_quantity_distinguishes_non_stage_and_stage_range_options(): void
+    {
+        $checkout = app(CheckoutService::class);
+        $method = new \ReflectionMethod(CheckoutService::class, 'applyMarkupToAmount');
+        $method->setAccessible(true);
+
+        $markup = [
+            'enabled' => true,
+            'mode' => 'fixed',
+            'unit_price' => 2.0,
+            'multiplier' => 1.0,
+            'extra_amount' => 0.0,
+        ];
+
+        $nonStageOption = [
+            'option_type' => 11,
+            'option_mode' => 'range',
+            'qty_minimum' => 10,
+            'qty_stage' => 1,
+        ];
+        $this->assertSame(20.0, $method->invoke($checkout, 0.0, $markup, ['bw' => 10], 'bw', $nonStageOption, 'monthly'));
+        $this->assertSame(40.0, $method->invoke($checkout, 0.0, $markup, ['bw' => 20], 'bw', $nonStageOption, 'monthly'));
+
+        $stageOption = [
+            'option_type' => 17,
+            'option_mode' => 'range',
+            'qty_minimum' => 10,
+            'qty_stage' => 1,
+        ];
+        $this->assertSame(2.0, $method->invoke($checkout, 0.0, $markup, ['mem' => 10], 'mem', $stageOption, 'monthly'));
+        $this->assertSame(22.0, $method->invoke($checkout, 0.0, $markup, ['mem' => 20], 'mem', $stageOption, 'monthly'));
+
+        // 非阶梯超末档兜底分支同样按 quantity / step 计费
+        $detailMethod = new \ReflectionMethod(CheckoutService::class, 'calculateRangeOptionExtraDetail');
+        $detailMethod->setAccessible(true);
+        $nonStageGapOption = [
+            'option_type' => 11,
+            'option_mode' => 'range',
+            'qty_minimum' => 10,
+            'qty_maximum' => 100,
+            'qty_stage' => 1,
+            'sub' => [
+                ['qty_minimum' => 10, 'qty_maximum' => 20, 'hidden' => 0, 'pricing' => ['monthly' => '2.00']],
+            ],
+        ];
+        $detail = $detailMethod->invoke($checkout, $nonStageGapOption, 'monthly', ['bw' => 30], 'bw');
+        $this->assertSame(60.0, (float) $detail['amount']);
+        $this->assertSame(30, (int) $detail['steps']);
+    }
+
     private function makeUser(): User
     {
         $user = User::query()->create([

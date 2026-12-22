@@ -518,7 +518,8 @@ class OAuthSecurityHardeningTest extends TestCase
                 UserTwoFactor::TYPE_CLIENT,
                 (int) $user->id,
                 $setup['setup_token'],
-                $totp->codeForTimestamp($setup['secret'], time()),
+                // 使用前一个有效时间步（window=1）完成绑定，避免防重放拦截紧随其后的登录校验
+                $totp->codeForTimestamp($setup['secret'], time() - 30),
                 '127.0.0.1',
             );
 
@@ -575,6 +576,264 @@ class OAuthSecurityHardeningTest extends TestCase
                 UserSocialBinding::query()->where('user_id', (int) $user->id)->where('provider', $provider->code)->exists()
             );
         }
+    }
+
+    public function test_oauth_auto_register_unusable_password_sanitized_nickname_alerts_and_referral(): void
+    {
+        $provider = OAuthProvider::query()->create([
+            'code' => 'oidc-autoreg-'.bin2hex(random_bytes(3)),
+            'name' => 'OIDC AutoReg',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-reg',
+            'client_secret_cipher' => 'csecret-reg',
+            'auth_url' => 'https://idp.example.test/authorize',
+            'token_url' => 'https://idp.example.test/token',
+            'userinfo_url' => 'https://idp.example.test/userinfo',
+            'auto_register' => true,
+        ]);
+
+        $newVerifiedEmail = 'autoreg-verified-'.bin2hex(random_bytes(3)).'@example.test';
+        $newUnverifiedEmail = 'autoreg-unverified-'.bin2hex(random_bytes(3)).'@example.test';
+        $dirtyNickname = '<b>'.str_repeat('A', 65).'</b><script>alert(1)</script>';
+
+        Http::fake([
+            'https://idp.example.test/token' => Http::response(['access_token' => 'fake-access-token'], 200),
+            'https://idp.example.test/userinfo' => Http::sequence()
+                ->push(['sub' => 'sub-unv-new-1', 'name' => 'Unverified New', 'email' => $newUnverifiedEmail, 'email_verified' => false], 200)
+                ->push(['sub' => 'sub-ver-new-1', 'name' => $dirtyNickname, 'email' => $newVerifiedEmail, 'email_verified' => true], 200),
+        ]);
+
+        $oauthService = app(OAuthLoginService::class);
+
+        // 1. auto_register=true 但无本地匹配账号且邮箱未验证：统一走 register_intent，不自动建号
+        $stateUnv = (string) $oauthService->start($provider->code, ['intent' => 'login'], $oauthService->callbackUrl())['state'];
+        $resUnv = $oauthService->handleCallback('c-unv-new', $stateUnv, '127.0.0.1', 'TestUA');
+        $this->assertSame('register', $resUnv['action']);
+        $this->assertSame(48, strlen((string) ($resUnv['register_intent'] ?? '')));
+        $this->assertFalse(User::query()->where('email', $newUnverifiedEmail)->exists());
+
+        // 2. auto_register=true 且邮箱已验证：不可用非 bcrypt 密码、昵称清洗截断、开启登录告警、生成推介码
+        $stateVer = (string) $oauthService->start($provider->code, ['intent' => 'login'], $oauthService->callbackUrl())['state'];
+        $resVer = $oauthService->handleCallback('c-ver-new', $stateVer, '127.0.0.1', 'TestUA');
+        $this->assertSame('login', $resVer['action']);
+
+        $createdUser = User::query()->where('email', $newVerifiedEmail)->firstOrFail();
+        $rawPassword = (string) DB::table('users')->where('id', (int) $createdUser->id)->value('password');
+        $this->assertStringStartsWith('!oauth_unusable:', $rawPassword);
+        $this->assertTrue((bool) $createdUser->login_email_alert);
+        $this->assertStringNotContainsString('<script>', (string) $createdUser->nickname);
+        $this->assertStringNotContainsString('<b>', (string) $createdUser->nickname);
+        $this->assertLessThanOrEqual(50, mb_strlen((string) $createdUser->nickname));
+        $this->assertNotSame('', trim((string) ($createdUser->referral_code ?? '')));
+
+        // 不可用标记密码应阻止解绑唯一第三方账号
+        Sanctum::actingAs($createdUser);
+        $this->deleteJson('/api/v2/client/auth/social/'.$provider->code.'/binding')
+            ->assertStatus(422)
+            ->assertJsonPath('message', '请先设置登录密码，否则解绑后将无法登录');
+    }
+
+    public function test_oauth_provider_update_delete_guards_and_oidc_is_configured(): void
+    {
+        // 1. OIDC isConfigured(): 只有 issuer 或同时配置三端点才算完整
+        $onlyAuthUrl = new OAuthProvider([
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'client_id' => 'cid',
+            'client_secret_cipher' => 'secret',
+            'issuer' => '',
+            'auth_url' => 'https://idp.example.test/authorize',
+        ]);
+        $this->assertFalse($onlyAuthUrl->isConfigured());
+
+        $onlyIssuer = new OAuthProvider([
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'client_id' => 'cid',
+            'client_secret_cipher' => 'secret',
+            'issuer' => 'https://idp.example.test',
+        ]);
+        $this->assertTrue($onlyIssuer->isConfigured());
+
+        $allThreeUrls = new OAuthProvider([
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'client_id' => 'cid',
+            'client_secret_cipher' => 'secret',
+            'issuer' => '',
+            'auth_url' => 'https://idp.example.test/authorize',
+            'token_url' => 'https://idp.example.test/token',
+            'userinfo_url' => 'https://idp.example.test/userinfo',
+        ]);
+        $this->assertTrue($allThreeUrls->isConfigured());
+
+        // 2. 管理端更新/删除防跨 IdP 碰撞保护
+        $admin = $this->createAdmin([AdminPermissions::INTEGRATION_PLUGIN_MANAGE]);
+        Sanctum::actingAs($admin);
+
+        $code = 'oidc-guard-'.bin2hex(random_bytes(3));
+        $provider = OAuthProvider::query()->create([
+            'code' => $code,
+            'name' => 'OIDC Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-guard',
+            'client_secret_cipher' => 'secret-guard',
+            'issuer' => 'https://idp-a.example.test',
+            'userinfo_url' => 'https://idp-a.example.test/userinfo',
+        ]);
+
+        // 禁止修改 code（即便暂无绑定）
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            'code' => $code.'-renamed',
+            'name' => 'OIDC Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-guard',
+            'issuer' => 'https://idp-a.example.test',
+            'userinfo_url' => 'https://idp-a.example.test/userinfo',
+        ])->assertStatus(422);
+
+        // 写入一条历史绑定后，禁止变更 driver / issuer / userinfo_url host / 删除提供商
+        $user = $this->createClientUser('oauth-guard-'.bin2hex(random_bytes(3)).'@example.test');
+        UserSocialBinding::query()->create([
+            'user_id' => (int) $user->id,
+            'provider' => $code,
+            'channel' => $code,
+            'social_uid' => 'bound-uid-1',
+            'nickname' => 'Bound',
+        ]);
+
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            'code' => $code,
+            'name' => 'OIDC Guard',
+            'driver' => OAuthProvider::DRIVER_OAUTH2,
+            'enabled' => true,
+            'client_id' => 'cid-guard',
+            'issuer' => 'https://idp-a.example.test',
+            'userinfo_url' => 'https://idp-a.example.test/userinfo',
+        ])->assertStatus(422);
+
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            'code' => $code,
+            'name' => 'OIDC Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-guard',
+            'issuer' => 'https://idp-b.example.test',
+            'userinfo_url' => 'https://idp-a.example.test/userinfo',
+        ])->assertStatus(422);
+
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            'code' => $code,
+            'name' => 'OIDC Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-guard',
+            'issuer' => 'https://idp-a.example.test',
+            'userinfo_url' => 'https://idp-b.example.test/userinfo',
+        ])->assertStatus(422);
+
+        $this->deleteJson('/api/v2/admin/oauth-providers/'.$provider->id)
+            ->assertStatus(422);
+        $this->assertTrue(OAuthProvider::query()->whereKey($provider->id)->exists());
+
+        // 清理绑定后允许删除
+        UserSocialBinding::query()->where('provider', $code)->delete();
+        $this->deleteJson('/api/v2/admin/oauth-providers/'.$provider->id)
+            ->assertOk();
+        $this->assertFalse(OAuthProvider::query()->whereKey($provider->id)->exists());
+    }
+
+    public function test_oauth_provider_blocks_endpoint_mutation_and_reused_code_with_bindings(): void
+    {
+        $admin = $this->createAdmin([AdminPermissions::INTEGRATION_PLUGIN_MANAGE]);
+        Sanctum::actingAs($admin);
+
+        $code = 'oidc-ep-'.bin2hex(random_bytes(3));
+        $provider = OAuthProvider::query()->create([
+            'code' => $code,
+            'name' => 'OIDC Endpoint Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-ep',
+            'client_secret_cipher' => 'secret-ep',
+            'issuer' => 'https://idp-ep.example.test/tenant-a',
+            'auth_url' => 'https://idp-ep.example.test/tenant-a/authorize',
+            'token_url' => 'https://idp-ep.example.test/tenant-a/token',
+            'userinfo_url' => 'https://idp-ep.example.test/tenant-a/userinfo',
+        ]);
+
+        $user = $this->createClientUser('oauth-ep-'.bin2hex(random_bytes(3)).'@example.test');
+        UserSocialBinding::query()->create([
+            'user_id' => (int) $user->id,
+            'provider' => $code,
+            'channel' => $code,
+            'social_uid' => 'bound-ep-uid-1',
+            'nickname' => 'Bound EP',
+        ]);
+
+        $basePayload = [
+            'code' => $code,
+            'name' => 'OIDC Endpoint Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-ep',
+            'issuer' => 'https://idp-ep.example.test/tenant-a',
+            'auth_url' => 'https://idp-ep.example.test/tenant-a/authorize',
+            'token_url' => 'https://idp-ep.example.test/tenant-a/token',
+            'userinfo_url' => 'https://idp-ep.example.test/tenant-a/userinfo',
+        ];
+
+        // 仅变更 auth_url / token_url / 同域不同 path 均须返回 422
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            ...$basePayload,
+            'auth_url' => 'https://idp-ep.example.test/tenant-b/authorize',
+        ])->assertStatus(422);
+
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            ...$basePayload,
+            'token_url' => 'https://idp-ep.example.test/tenant-b/token',
+        ])->assertStatus(422);
+
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            ...$basePayload,
+            'userinfo_url' => 'https://idp-ep.example.test/tenant-b/userinfo',
+        ])->assertStatus(422);
+
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            ...$basePayload,
+            'issuer' => 'https://idp-ep.example.test/tenant-b',
+        ])->assertStatus(422);
+
+        // 规范化等价写法（大写 scheme/host、默认 443 端口、末尾斜杠）应放行
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            ...$basePayload,
+            'issuer' => 'HTTPS://IDP-EP.EXAMPLE.TEST:443/tenant-a/',
+            'auth_url' => 'HTTPS://IDP-EP.EXAMPLE.TEST:443/tenant-a/authorize/',
+            'token_url' => 'HTTPS://IDP-EP.EXAMPLE.TEST:443/tenant-a/token/',
+            'userinfo_url' => 'HTTPS://IDP-EP.EXAMPLE.TEST:443/tenant-a/userinfo/',
+        ])->assertOk();
+
+        // 新建时复用存在历史绑定的 code 必须被 422 拦截
+        $orphanCode = 'oidc-orphan-'.bin2hex(random_bytes(3));
+        UserSocialBinding::query()->create([
+            'user_id' => (int) $user->id,
+            'provider' => $orphanCode,
+            'channel' => $orphanCode,
+            'social_uid' => 'bound-orphan-uid-1',
+            'nickname' => 'Bound Orphan',
+        ]);
+
+        $this->postJson('/api/v2/admin/oauth-providers', [
+            'code' => $orphanCode,
+            'name' => 'Reused Orphan Code',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-orphan',
+            'client_secret' => 'secret-orphan',
+            'issuer' => 'https://idp-orphan.example.test',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('message', '该提供商编码存在历史绑定记录，请更换编码或先清理绑定后再创建');
     }
 
     private function createClientUser(string $email, int $status = 1): User

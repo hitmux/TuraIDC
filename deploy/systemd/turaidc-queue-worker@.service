@@ -1,3 +1,29 @@
+# ============================================================================
+# TuraIDC 外部常驻队列 Worker（按队列名实例化的 systemd 模板）
+#
+# 互斥前提：启用本单元前，必须在 backend/.env 中设置：
+#   TURAIDC_EXTERNAL_QUEUE_WORKER=true
+# 它与默认由 cron / schedule:run 驱动的 `queue:drain` 互斥，严禁双开！
+#
+# 全部必需队列清单（对齐 backend/config/queue.php）：
+#   - default
+#   - provision
+#   - referral
+#   - notification
+#   - coupon
+#   - automation
+#   - automation-fast
+#   - automation-heavy
+#
+# 默认 --timeout=1200 / TimeoutStopSec=1860 用于保护轻量队列避免被长任务卡住。
+# 如为长任务队列（如 automation-heavy、provision，需对齐 QueueDrainService::workerTimeout()=3600s
+# 且小于 database.retry_after=3900s）单独调大超时，请使用 drop-in 覆写：
+#   systemctl edit turaidc-queue-worker@automation-heavy.service
+#   [Service]
+#   ExecStart=
+#   ExecStart=/usr/bin/php artisan queue:work --queue=%i --sleep=3 --tries=3 --timeout=3600 --max-time=3600
+#   TimeoutStopSec=3660
+# ============================================================================
 [Unit]
 Description=TuraIDC Laravel Queue Worker (%i)
 After=network-online.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service

@@ -13,6 +13,7 @@ use App\Http\Requests\Auth\V2\Passkey\PasskeyRegisterRequest;
 use App\Http\Resources\Admin\V2\AdminAuthSessionResource;
 use App\Models\AdminUser;
 use App\Models\UserTwoFactor;
+use App\Services\Admin\Rbac\AdminStaffService;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
@@ -39,6 +40,7 @@ final class PasskeyController extends Controller
         private readonly AuthService $authService,
         private readonly BrowserSessionService $browserSessions,
         private readonly TwoFactorService $twoFactorService,
+        private readonly AdminStaffService $adminStaffService,
     ) {}
 
     /** 当前管理员的 Passkey 列表 */
@@ -161,6 +163,20 @@ final class PasskeyController extends Controller
         ], '登录成功');
 
         return $this->browserSessions->attachLoginResponse($request, $response, 'admin');
+    }
+
+    /** 管理员撤销指定员工的全部 Passkey（权限 staff.manage） */
+    public function revokeStaff(Request $request, AdminUser $staff): JsonResponse
+    {
+        $revokedCount = $this->adminStaffService->revokeStaffPasskeys(
+            $staff,
+            $this->currentAdmin($request),
+            (string) $request->ip(),
+        );
+
+        return $this->success([
+            'passkeys_revoked' => $revokedCount,
+        ], '已撤销该管理员的全部 Passkey，其登录状态已全部失效');
     }
 
     private function currentAdmin(Request $request): AdminUser

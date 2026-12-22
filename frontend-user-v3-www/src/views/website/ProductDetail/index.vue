@@ -508,11 +508,14 @@
                         :unit="cfg.unit"
                         :min="cfg.min ?? 1"
                         :max="cfg.max ?? 9999"
+                        :disabled="isConfigDisabled(cfg)"
                       />
                       <button
                         v-else-if="cfg.options.length > 1"
                         type="button"
                         class="mobile-config-select-row"
+                        :class="{ 'is-disabled': isConfigDisabled(cfg) }"
+                        :disabled="isConfigDisabled(cfg)"
                         @click="openMobileConfigPicker(cfg)"
                       >
                         <span class="mobile-config-select-label">{{
@@ -553,6 +556,7 @@
                           <button
                             type="button"
                             class="opt-btn active"
+                            :class="{ 'is-disabled': isConfigDisabled(cfg) }"
                             aria-pressed="true"
                             disabled
                           >
@@ -560,6 +564,9 @@
                           </button>
                         </div>
                       </div>
+                      <p class="cfg-disabled-hint" v-if="isConfigDisabled(cfg)">
+                        {{ configDisabledReason(cfg) }}
+                      </p>
                     </template>
                     <div class="spec-row" v-else>
                       <div class="spec-label">{{ cfg.label }}</div>
@@ -570,6 +577,7 @@
                               v-model="configForm[cfg.key + '_num']"
                               :min="cfg.min ?? 1"
                               :max="cfg.max ?? undefined"
+                              :disabled="isConfigDisabled(cfg)"
                               controls-position="right"
                               :aria-label="cfg.label"
                               @change="fetchQuote"
@@ -603,12 +611,6 @@
                             {{ opt.label }}
                           </button>
                         </div>
-                        <p
-                          class="cfg-disabled-hint"
-                          v-if="isConfigDisabled(cfg)"
-                        >
-                          {{ configDisabledReason(cfg) }}
-                        </p>
                         <!--
                           单选项：只有一个可选值，直接渲染主题色选中态，
                           与多选项同一套 .opt-btn/.active 视觉，且不可取消。
@@ -620,12 +622,19 @@
                           <button
                             type="button"
                             class="opt-btn active"
+                            :class="{ 'is-disabled': isConfigDisabled(cfg) }"
                             aria-pressed="true"
                             disabled
                           >
                             {{ cfg.options[0].label }}
                           </button>
                         </div>
+                        <p
+                          class="cfg-disabled-hint"
+                          v-if="isConfigDisabled(cfg)"
+                        >
+                          {{ configDisabledReason(cfg) }}
+                        </p>
                       </div>
                     </div>
                   </template>
@@ -924,6 +933,19 @@
                     $t("product.detail.totalCost")
                   }}</span>
                   <div class="cost-price-wrap">
+                    <span
+                      v-if="!quoteLoading && isTrialCycle"
+                      class="cost-cycle"
+                      >{{
+                        trialIsHour
+                          ? $t("product.price.trialBadgeHour", {
+                              days: trialCycleDays,
+                            })
+                          : $t("product.price.trialBadgeDay", {
+                              days: trialCycleDays,
+                            })
+                      }}</span
+                    >
                     <template v-if="quoteLoading">
                       <span class="cost-currency">¥</span>
                       <span class="cost-amount cost-amount--loading">{{
@@ -942,19 +964,6 @@
                           >¥{{ agentOriginalAmount }}</span
                         >
                       </span>
-                    </template>
-                    <template v-else-if="isTrialCycle">
-                      <span class="cost-cycle">{{
-                        trialIsHour
-                          ? $t("product.price.trialBadgeHour", {
-                              days: trialCycleDays,
-                            })
-                          : $t("product.price.trialBadgeDay", {
-                              days: trialCycleDays,
-                            })
-                      }}</span>
-                      <span class="cost-currency">¥</span>
-                      <span class="cost-amount">{{ totalAmount }}</span>
                     </template>
                     <template v-else>
                       <span class="cost-currency">¥</span>
@@ -988,6 +997,19 @@
                   {{ $t("product.detail.totalCost") }}
                 </div>
                 <div class="allocation-footer-price">
+                  <span
+                    v-if="!quoteLoading && isTrialCycle"
+                    class="allocation-footer-cycle"
+                    >{{
+                      trialIsHour
+                        ? $t("product.price.trialBadgeHour", {
+                            days: trialCycleDays,
+                          })
+                        : $t("product.price.trialBadgeDay", {
+                            days: trialCycleDays,
+                          })
+                    }}</span
+                  >
                   <template v-if="quoteLoading">
                     <span class="allocation-footer-symbol">¥</span>
                     <span class="allocation-footer-num">…</span>
@@ -1003,19 +1025,6 @@
                         >¥{{ agentOriginalAmount }}</span
                       >
                     </span>
-                  </template>
-                  <template v-else-if="isTrialCycle">
-                    <span class="allocation-footer-cycle">{{
-                      trialIsHour
-                        ? $t("product.price.trialBadgeHour", {
-                            days: trialCycleDays,
-                          })
-                        : $t("product.price.trialBadgeDay", {
-                            days: trialCycleDays,
-                          })
-                    }}</span>
-                    <span class="allocation-footer-symbol">¥</span>
-                    <span class="allocation-footer-num">{{ totalAmount }}</span>
                   </template>
                   <template v-else>
                     <span class="allocation-footer-symbol">¥</span>
@@ -1694,7 +1703,7 @@ function selectedConfigLabel(cfg) {
  * 点击不改变选中值，也不重新报价；界面上按主题色选中态展示，不可取消。
  */
 function selectConfigOption(cfg, option) {
-  if (!cfg || (cfg.options?.length || 0) < 2) {
+  if (!cfg || (cfg.options?.length || 0) < 2 || isConfigDisabled(cfg)) {
     return;
   }
 
@@ -1703,7 +1712,7 @@ function selectConfigOption(cfg, option) {
 }
 
 function openMobileConfigPicker(cfg) {
-  if (!cfg?.options?.length) return;
+  if (!cfg?.options?.length || isConfigDisabled(cfg)) return;
   mobileConfigPicker.value = cfg;
   mobileConfigPickerVisible.value = true;
 }
@@ -1738,37 +1747,11 @@ const configGroups = computed(() =>
   ].filter((group) => group.configs.length > 0),
 );
 
-// 配置项联动禁用态（对齐魔方商品编辑的「配置项联动」）：
-// dependsOn 不满足时该配置项置灰不可选，并显示依赖提示。
-// 后端下单同样会校验（assertConfigDependencies），此处只是提前引导。
-const configDisabledReason = (cfg) => {
-  const dependsOn = cfg?.dependsOn;
-  if (!dependsOn || !dependsOn.field || !Array.isArray(dependsOn.values)) {
-    return "";
-  }
-
-  const current = configForm[dependsOn.field];
-  const currentValue =
-    current === null || current === undefined ? "" : String(current);
-
-  if (currentValue !== "" && dependsOn.values.includes(currentValue)) {
-    return "";
-  }
-
-  const depCfg = (configurator.allParsedConfigs?.value || []).find(
-    (item) => item.key === dependsOn.field,
-  );
-  const depLabel = depCfg?.label || dependsOn.field;
-
-  return currentValue === ""
-    ? t("product.detail.configNeedsDependency", { label: depLabel })
-    : t("product.detail.configDependencyUnmet", {
-        label: depLabel,
-        values: dependsOn.values.join(" / "),
-      });
-};
-
-const isConfigDisabled = (cfg) => configDisabledReason(cfg) !== "";
+// 配置项联动禁用态统一复用共享层（useWebsiteProductConfigurator）的固定点收敛结果，
+// 与列表式配置页保持同一口径；后端下单同样校验（assertConfigDependencies）。
+const isConfigDependencyMet = (cfg) => configurator.isConfigDependencyMet(cfg);
+const configDisabledReason = (cfg) => configurator.configDisabledReason(cfg);
+const isConfigDisabled = (cfg) => !isConfigDependencyMet(cfg);
 
 // 购买须知：仅展示，不参与选配与计价
 const noticeConfigs = computed(() => configurator.noticeConfigs.value || []);
@@ -2512,9 +2495,60 @@ function initDefaults() {
   fetchQuote();
 }
 
+function decodeHtmlEntities(text) {
+  const namedEntities = {
+    "&nbsp;": " ",
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&apos;": "'",
+  };
+  return text.replace(
+    /&(?:nbsp|amp|lt|gt|quot|apos|#39|#(\d+)|#x([0-9a-fA-F]+));/g,
+    (match, decCode, hexCode) => {
+      if (decCode) {
+        const codePoint = Number.parseInt(decCode, 10);
+        return Number.isFinite(codePoint) &&
+          codePoint >= 0 &&
+          codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : match;
+      }
+      if (hexCode) {
+        const codePoint = Number.parseInt(hexCode, 16);
+        return Number.isFinite(codePoint) &&
+          codePoint >= 0 &&
+          codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : match;
+      }
+      return namedEntities[match] ?? match;
+    },
+  );
+}
+
 function plainTextSummary(value, maxLength = 160) {
-  return String(value || "")
-    .replace(/<[^>]+>/g, " ")
+  const raw = String(value || "");
+  if (!raw.trim()) {
+    return "";
+  }
+
+  let text;
+  if (typeof DOMParser !== "undefined") {
+    const spaced = raw.replace(
+      /(?:<br\s*\/?>|<\/(?:p|div|li|h[1-6]|tr|td|th)>)/gi,
+      "$& ",
+    );
+    const doc = new DOMParser().parseFromString(spaced, "text/html");
+    text = doc.body?.textContent || "";
+  } else {
+    text = decodeHtmlEntities(raw.replace(/<[^>]+>/g, " "));
+  }
+
+  return text
+    .replace(/\u00a0/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLength);
@@ -2525,12 +2559,21 @@ function syncProductMeta(nextProduct) {
   const title =
     resolveProductDisplayName(nextProduct) ||
     t("product.detail.cloudProductTitle");
-  const description = plainTextSummary(
-    nextProduct.description ||
-      nextProduct.group?.slogan ||
-      nextProduct.group?.parent_slogan ||
-      t("product.detail.cloudProductDescription"),
-  );
+  const descriptionCandidates = [
+    nextProduct.description_html,
+    nextProduct.description,
+    nextProduct.group?.slogan,
+    nextProduct.group?.parent_slogan,
+    t("product.detail.cloudProductDescription"),
+  ];
+  let description = "";
+  for (const candidate of descriptionCandidates) {
+    const summary = plainTextSummary(candidate);
+    if (summary !== "") {
+      description = summary;
+      break;
+    }
+  }
   // canonical 基址用配置的公开站点域名，与后端 SEO 渲染的 canonical 同源，
   // 避免双域名部署下 SSR 与客户端各写一个不同域名的 canonical
   const canonical =
@@ -2596,7 +2639,7 @@ async function loadProduct() {
     const canonicalPath = resolveCanonicalProductPath(nextProduct);
     if (canonicalPath && !router.currentRoute.value.params?.productId) {
       stashLegacyProductHandoff(pid, nextProduct);
-      await router.replace(canonicalPath);
+      await router.replace({ path: canonicalPath, query: route.query });
       return;
     }
 
@@ -3126,6 +3169,11 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: #86909c;
   line-height: 1.5;
+}
+
+.mobile-config-select-row.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* ===== 规格行（间距与列表式配置区对齐）===== */

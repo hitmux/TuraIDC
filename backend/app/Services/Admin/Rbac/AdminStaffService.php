@@ -231,15 +231,91 @@ class AdminStaffService
     {
         $this->ensureSuperAdmin($operator, '只有超级管理员可以重置员工密码');
 
-        DB::transaction(function () use ($staff, $password): void {
+        $revokedCount = DB::transaction(function () use ($staff, $password): int {
             $lockedStaff = AdminUser::query()->lockForUpdate()->findOrFail((int) $staff->id);
             $lockedStaff->update(['password' => $password]);
             $lockedStaff->tokens()->delete();
+
+            // 重置密码时同步吊销全部 Passkey，防止旧设备继续无密码登录
+            if (DatabaseSchema::hasTable('webauthn_credentials')) {
+                return (int) WebAuthnCredential::query()
+                    ->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $lockedStaff->id)
+                    ->delete();
+            }
+
+            return 0;
         });
 
         $this->writeLog($operator, 'admin.staff.password_reset', $staff, [
             'username' => (string) $staff->username,
+            'passkeys_revoked' => $revokedCount,
         ], $ipAddress);
+    }
+
+    /**
+     * 管理员撤销指定员工的全部 Passkey 并吊销其全部会话。
+     */
+    public function revokeStaffPasskeys(AdminUser $staff, AdminUser $operator, ?string $ipAddress = null): int
+    {
+        $staffId = (int) $staff->id;
+        $operatorId = (int) $operator->id;
+
+        if ($staffId === $operatorId) {
+            throw new BusinessException('不能通过员工管理接口撤销自己的 Passkey，请前往个人安全设置操作', 40300, 403);
+        }
+
+        $this->ensureManageableStaff(
+            $staff,
+            $operator,
+            '无权撤销权限高于或超出自身范围的管理员的 Passkey'
+        );
+
+        $revokedCount = DB::transaction(function () use ($staffId, $operatorId): int {
+            $admins = AdminUser::query()
+                ->whereIn('id', [$staffId, $operatorId])
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            $lockedStaff = $admins->find($staffId);
+            $lockedOperator = $admins->find($operatorId);
+
+            if (! $lockedStaff instanceof AdminUser) {
+                throw new BusinessException('目标管理员不存在', 40400, 404);
+            }
+
+            if (! $lockedOperator instanceof AdminUser || (int) $lockedOperator->status !== 1) {
+                throw new BusinessException('操作管理员已停用', 40300, 403);
+            }
+
+            $this->ensureManageableStaff(
+                $lockedStaff,
+                $lockedOperator,
+                '无权撤销权限高于或超出自身范围的管理员的 Passkey'
+            );
+
+            $count = 0;
+            if (DatabaseSchema::hasTable('webauthn_credentials')) {
+                $count = (int) WebAuthnCredential::query()
+                    ->forIdentity(UserTwoFactor::TYPE_ADMIN, $staffId)
+                    ->delete();
+            }
+
+            $lockedStaff->tokens()->delete();
+
+            return $count;
+        });
+
+        $this->writeLog($operator, 'admin.staff.passkeys_revoked', $staff, [
+            'staff_id' => $staffId,
+            'staff_username' => (string) $staff->username,
+            // 显式标注这次处置跳过了 2FA 校验，便于事后审计对账
+            'two_factor_skipped' => true,
+            'tokens_revoked' => true,
+            'passkeys_revoked' => $revokedCount,
+        ], $ipAddress);
+
+        return $revokedCount;
     }
 
     public function updateOwnPassword(AdminUser $staff, string $currentPassword, string $password, ?string $ipAddress = null): void
