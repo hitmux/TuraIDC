@@ -5580,13 +5580,6 @@ parameters:
 			count: 2
 			path: app/Services/Provisioning/ProvisionService.php
 
-
-		-
-			message: '#^Constant App\\Services\\Provisioning\\ProvisionService\:\:OS_TYPES is unused\.$#'
-			identifier: classConstant.unused
-			count: 1
-			path: app/Services/Provisioning/ProvisionService.php
-
 		-
 			message: '#^Method App\\Services\\Provisioning\\ProvisionService\:\:ensureLocalService\(\) should return App\\Models\\Service but returns Illuminate\\Database\\Eloquent\\Model\.$#'
 			identifier: return.type
