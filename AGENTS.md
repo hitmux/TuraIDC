@@ -90,16 +90,6 @@
 
 - 记忆只承载跨会话经验和偏好，产品与工程约定以 `docs/` 为真源。需要时按具体路径、报错或功能检索已有记忆，并在任务结束记录可复用事实。
 
-## CodeGraph
-
-Prefer CodeGraph for codebase navigation, symbol lookup,
-call-chain analysis, dependency tracing, and impact analysis.
-
-Use `codegraph_explore` before broad repository searches
-when investigating code structure or cross-file relationships.
-
-Verify critical findings against the actual source code.
-
 ## 事实优先级
 
 发生冲突时，以运行代码和测试、实库 `information_schema`、自动生成文档、当前设计或规格、参考资料的顺序裁决，并回写过期文档。工作区和文档的改动范围仍以用户当前指令为准。
