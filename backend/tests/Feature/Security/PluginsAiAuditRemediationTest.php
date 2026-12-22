@@ -1002,12 +1002,24 @@ class PluginsAiAuditRemediationTest extends TestCase
         $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'location ~ /\. { deny all; }'));
         $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }'));
         $this->assertGreaterThanOrEqual(2, substr_count($backendNginx, 'try_files $uri =404;'));
-        $this->assertGreaterThanOrEqual(3, substr_count($backendNginx, 'add_header X-Content-Type-Options "nosniff" always;'));
+        $this->assertSame(2, substr_count($backendNginx, 'add_header X-Content-Type-Options "nosniff" always;'));
+        $this->assertStringContainsString('map $upstream_http_x_content_type_options $turaidc_backend_api_xcto', $backendNginx);
+        $this->assertStringContainsString('"" "nosniff";', $backendNginx);
+        $this->assertStringContainsString('add_header X-Content-Type-Options $turaidc_backend_api_xcto always;', $backendNginx);
+        $this->assertStringContainsString('fastcgi_hide_header X-Content-Type-Options;', $backendNginx);
         $this->assertSame(2, substr_count($backendNginx, 'add_header X-Frame-Options "SAMEORIGIN" always;'));
         $this->assertStringContainsString('map "$upstream_http_content_security_policy|$upstream_http_x_frame_options" $turaidc_backend_api_fallback_xfo', $backendNginx);
         $this->assertStringContainsString('"|" "SAMEORIGIN";', $backendNginx);
         $this->assertStringContainsString('add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;', $backendNginx);
-        $this->assertGreaterThanOrEqual(3, substr_count($backendNginx, 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;'));
+        $this->assertStringContainsString('fastcgi_hide_header X-Frame-Options;', $backendNginx);
+        $this->assertSame(2, substr_count($backendNginx, 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;'));
+        $this->assertStringContainsString('map $upstream_http_referrer_policy $turaidc_backend_api_referrer_policy', $backendNginx);
+        $this->assertStringContainsString('"" "strict-origin-when-cross-origin";', $backendNginx);
+        $this->assertStringContainsString('add_header Referrer-Policy $turaidc_backend_api_referrer_policy always;', $backendNginx);
+        $this->assertStringContainsString('fastcgi_hide_header Referrer-Policy;', $backendNginx);
+        $this->assertStringContainsString('map $upstream_http_permissions_policy $turaidc_backend_api_permissions_policy', $backendNginx);
+        $this->assertStringContainsString('add_header Permissions-Policy $turaidc_backend_api_permissions_policy always;', $backendNginx);
+        $this->assertStringContainsString('fastcgi_hide_header Permissions-Policy;', $backendNginx);
         $this->assertStringContainsString('fastcgi_param HTTP_PROXY       "";', $backendNginx);
         $this->assertStringContainsString('location ~ /\.(?!well-known).* {', $backendNginx);
 
