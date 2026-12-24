@@ -38,6 +38,9 @@
     "@vue/compiler-core": "3.5.45",
     "@vue/compiler-dom": "3.5.45",
     "@vue/compiler-sfc": "3.5.45",
-    "@vue/compiler-ssr": "3.5.45"
+    "@vue/compiler-ssr": "3.5.45",
+    "css-select": "7.0.0",
+    "css-what": "8.1.0",
+    "domutils": "4.1.2"
   }
 }

@@ -611,14 +611,19 @@ final class ZjmfCatalogService
         $cycleType = $cycleType === 'hour' ? 'hour' : 'day';
         $maxPerUser = (int) ($payType['pay_ontrial_num'] ?? 1);
         $numRule = (int) ($payType['pay_ontrial_num_rule'] ?? 0) === 1 ? 1 : 0;
-        // 保留上游下发的全部非空小写条件名，由 CheckoutService 统一执行 fail-closed 资格校验
-        $conditions = array_values(array_unique(array_filter(
+        // 保留上游下发的全部非空小写条件名（已知项保持规范顺序），由 CheckoutService 统一执行 fail-closed 资格校验
+        $normalizedConditions = array_values(array_unique(array_filter(
             array_map(
                 static fn (mixed $item): string => mb_substr(strtolower(trim((string) $item)), 0, 64),
                 (array) ($payType['pay_ontrial_condition'] ?? [])
             ),
             static fn (string $item): bool => $item !== ''
         )));
+        $knownConditions = ['email', 'phone', 'wechat', 'realname'];
+        $conditions = array_merge(
+            array_intersect($knownConditions, $normalizedConditions),
+            array_diff($normalizedConditions, $knownConditions)
+        );
 
         $enabled = $status && $cycle > 0 && $maxPerUser !== 0;
 

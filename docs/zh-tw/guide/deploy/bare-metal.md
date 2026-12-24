@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 02a1980585b1168ff5f6db90ded8a6f72e1b4179d62abfadee132448ee3e4698
+sourceHash: 0f8b8698bd41d78e60846c810b1cf2a8e4ac57068cb95c525f7e65fbd8d36798
 generated: zh-tw
 ---
 
@@ -754,19 +754,19 @@ systemctl status turaidc-vnc-relay   # relay 由 systemd 自动守护，一般�
 
 CI 同時在 **CentOS Stream 10** 與 **Debian 13（trixie）** 執行 `deploy/ci/verify-native-deploy.sh` 原生部署整合驗收。如使用 Debian 13，按以下對照調整即可：
 
-| 專案                | CentOS Stream 10（主基線）                                                        | Debian 13（trixie）                                   |
-| ------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| 包管理器 / PHP      | `dnf` + EPEL 10 + Remi 10（`php:remi-8.4`）                                       | `apt-get`（系統自帶 PHP 8.4）                         |
-| Redis 相容服務      | `valkey`（`valkey-server` / `valkey-cli`）                                        | `redis-server`（`redis-cli`）                         |
-| MySQL 服務名        | `mysqld`（AppStream `mysql-server`，自帶 MySQL 8.4 LTS）                          | `mysql`（MySQL 8.4 LTS 官方 APT 源）                  |
-| 執行使用者/屬組       | `nginx:nginx`                                                                     | `www-data:www-data`                                   |
-| PHP-FPM socket      | `/run/php-fpm/www.sock`（Remi SCL 為 `/var/opt/remi/php84/run/php-fpm/www.sock`） | `/run/php/php8.4-fpm.sock`                            |
-| PHP-FPM 服務名      | `php-fpm`                                                                         | `php8.4-fpm`                                          |
-| Nginx 站點目錄      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 預設塊）                            | `/etc/nginx/sites-available/` 軟鏈至 `sites-enabled/` |
-| Nginx 片段目錄      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                |
+| 專案                | CentOS Stream 10（主基線）                                                        | Debian 13（trixie）                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 包管理器 / PHP      | `dnf` + EPEL 10 + Remi 10（`php:remi-8.4`）                                       | `apt-get`（系統自帶 PHP 8.4）                                                                                                         |
+| Redis 相容服務      | `valkey`（`valkey-server` / `valkey-cli`）                                        | `redis-server`（`redis-cli`）                                                                                                         |
+| MySQL 服務名        | `mysqld`（AppStream `mysql-server`，自帶 MySQL 8.4 LTS）                          | `mysql`（MySQL 8.4 LTS 官方 APT 源）                                                                                                  |
+| 執行使用者/屬組       | `nginx:nginx`                                                                     | `www-data:www-data`                                                                                                                   |
+| PHP-FPM socket      | `/run/php-fpm/www.sock`（Remi SCL 為 `/var/opt/remi/php84/run/php-fpm/www.sock`） | `/run/php/php8.4-fpm.sock`                                                                                                            |
+| PHP-FPM 服務名      | `php-fpm`                                                                         | `php8.4-fpm`                                                                                                                          |
+| Nginx 站點目錄      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 預設塊）                            | `/etc/nginx/sites-available/` 軟鏈至 `sites-enabled/`                                                                                 |
+| Nginx 片段目錄      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                                                                                                |
 | systemd / logrotate | 直接使用倉庫預設 `User=nginx` / `su nginx nginx`                                  | 推薦通過 drop-in（`turaidc-*.service.d/debian.conf`）覆蓋 `User=www-data` / `Group=www-data`；logrotate 替換為 `su www-data www-data` |
-| 強制訪問控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 預設 AppArmor（通常無需上述 SELinux 命令）            |
-| 防火牆              | `firewalld`（ipset 僅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（僅放行 Cloudflare 回源段）        |
+| 強制訪問控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 預設 AppArmor（通常無需上述 SELinux 命令）                                                                                            |
+| 防火牆              | `firewalld`（ipset 僅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（僅放行 Cloudflare 回源段）                                                                                        |
 
 ## 關聯文件
 
