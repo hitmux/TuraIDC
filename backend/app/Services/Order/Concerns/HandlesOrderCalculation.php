@@ -153,6 +153,9 @@ trait HandlesOrderCalculation
             $exemptConfigSetupFee = 0.0;
         }
 
+        // 负基础价（如 -1 表示该周期禁用）对任意周期一律硬拦截，防止正价配置项抵扣负基础价后放行下单。
+        throw_if($baseAmount < 0, new BusinessException('无效的计费周期'));
+
         // 弹性商品（虚拟主机这类）上游没有基础月价，价格全在配置项里：
         // 此时 baseAmount 为 0 是正常状态，不能当成「无效的计费周期」拒掉，
         // 否则这类商品在站点上根本下不了单。真正无效的只有
@@ -238,6 +241,7 @@ trait HandlesOrderCalculation
         $isFreeClaim = $billingCycle === BillingCycle::FREE && $product->payType() === ProductPayType::FREE;
         $isZeroCycle = $isTrial || $isFreeClaim;
         $baseAmount = $this->resolveBaseAmountForCycle($product, $billingCycle);
+        throw_if($baseAmount < 0, new BusinessException('无效的计费周期'));
         $quote = $this->buildConfigPricingBreakdown($product, $billingCycle, $config);
         if ($upstreamQuote !== null) {
             $quote['config_amount'] = (float) ($upstreamQuote['config_amount'] ?? 0);
@@ -1264,7 +1268,7 @@ trait HandlesOrderCalculation
 
     /**
      * 档位空隙的兜底档位：优先最近的「起点高于该值」的档位，
-     * 找不到时退回起点最低的档位（按阶梯价继续往上算）。
+     * 找不到时退回起点最高的档位（即最后一档，按该档单价继续往上算）。
      *
      * 例：系统盘 120G 免费、131~1024 每 G 0.8 元时，121~130 取 131 那一档，
      * 按下一档起售量 131 计价（104.8 元），与 131 的价格连续且单调。
@@ -1286,7 +1290,7 @@ trait HandlesOrderCalculation
                 continue;
             }
 
-            if ($preceding === null || $tier['min'] < $preceding['min']) {
+            if ($preceding === null || $tier['min'] > $preceding['min']) {
                 $preceding = $tier;
             }
         }

@@ -764,13 +764,13 @@ class CheckoutService
         }
 
         $missing = [];
-        foreach ($product->trialConditions() as $condition) {
+        foreach ($product->rawTrialConditions() as $condition) {
             $satisfied = match ($condition) {
                 'realname' => $user->hasCompletedVerification(),
                 'email' => trim((string) ($user->email ?? '')) !== '',
                 'phone' => trim((string) ($user->phone ?? '')) !== '',
                 'wechat' => $this->hasWechatBinding((int) $user->id),
-                default => true,
+                default => false,
             };
 
             if (! $satisfied) {
@@ -779,7 +779,7 @@ class CheckoutService
                     'email' => '邮箱验证',
                     'phone' => '手机验证',
                     'wechat' => '微信绑定',
-                    default => (string) $condition,
+                    default => '暂不支持的试用资格条件（'.$condition.'）',
                 };
             }
         }

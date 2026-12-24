@@ -9,6 +9,7 @@ import {
   setCatalogTypes,
 } from "./sharedCatalogCache";
 import { getPendingWebsiteCouponId } from "@/utils/websiteCoupon";
+import { updatePageMeta } from "@/utils/pageMeta";
 import {
   buildWebsiteProductPath,
   buildWebsiteProductRouteQuery,
@@ -170,6 +171,34 @@ export function useWebsiteProductsCatalog({
 
   function shouldSyncRoute(options = {}) {
     return options.syncRoute !== false;
+  }
+
+  /**
+   * 仅在 4 段路径（/products/:typeSlug/:groupId/:thirdId）且当前二级分组无三级分类、
+   * thirdId 命中真实商品 ID 时放开 index,follow；三级分组目录态维持 noindex,nofollow，
+   * 不修改 routes.ts 中 WwwProductsChild 的默认 noindex,nofollow 策略。
+   */
+  function syncCatalogRobotsMeta(overrideIsDirectFallback) {
+    const routePayload = readWebsiteProductRouteParams(route);
+    if (
+      routePayload.depth !== 3 ||
+      routePayload.thirdId <= 0 ||
+      routePayload.productId > 0
+    ) {
+      return;
+    }
+
+    const isDirectProduct =
+      typeof overrideIsDirectFallback === "boolean"
+        ? overrideIsDirectFallback
+        : childGroups.value.length === 0 &&
+          visibleProducts.value.some(
+            (item) => Number(item?.id) === routePayload.thirdId,
+          );
+
+    updatePageMeta({
+      robots: isDirectProduct ? "index,follow" : "noindex,nofollow",
+    });
   }
 
   function withSuspendedRouteSync(task) {
@@ -689,6 +718,7 @@ export function useWebsiteProductsCatalog({
         return;
       }
 
+      syncCatalogRobotsMeta(false);
       syncDefaultProduct(products, {
         ...options,
         ambiguousId: 0,
@@ -706,6 +736,13 @@ export function useWebsiteProductsCatalog({
         ),
       });
       const products = rootKey ? map[rootKey] || [] : [];
+      const routePayload = readWebsiteProductRouteParams(route);
+      const isDirectProductFallback =
+        routePayload.depth === 3 &&
+        routePayload.thirdId > 0 &&
+        routePayload.productId === 0 &&
+        products.some((item) => Number(item?.id) === routePayload.thirdId);
+      syncCatalogRobotsMeta(isDirectProductFallback);
       syncDefaultProduct(products, {
         ...options,
         ambiguousId: 0,
@@ -841,6 +878,9 @@ export function useWebsiteProductsCatalog({
       }
     });
 
+    if (!cardProductRedirectPending) {
+      syncCatalogRobotsMeta();
+    }
     await syncSelectionRoute();
 
     return true;

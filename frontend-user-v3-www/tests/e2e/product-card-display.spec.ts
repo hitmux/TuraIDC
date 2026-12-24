@@ -1307,4 +1307,93 @@ test.describe("选购页统一路由与展示方式", () => {
       page.locator(".product-card").first().locator(".product-card-type"),
     ).toHaveText("NAT服务器");
   });
+
+  test("4 段无三级分类商品 URL 动态切换 robots 为 index,follow，三级分类目录维持 noindex,nofollow（P1-11）", async ({
+    page,
+  }) => {
+    const directProduct = {
+      ...PRODUCTS[0],
+      third_product_group_id: null,
+      third_product_group_name: null,
+      effective_product_group_id: GROUP_ID,
+      effective_product_group_level: 2,
+    };
+
+    // 用例 1：三级分类目录页维持 noindex,nofollow
+    await mockSiteApi(page, "card");
+    await page.goto(childPath);
+    await expect(page.locator(".product-card").first()).toBeVisible();
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      "noindex,nofollow",
+    );
+
+    // 用例 2：二级分组无三级分类且 thirdId 命中真实商品 ID（列表式直达 4 段商品 URL）时放开 index,follow
+    await page.unroute("**/api/v2/site/**");
+    await page.route("**/api/v2/site/**", async (route) => {
+      const url = new URL(route.request().url());
+      const pathname = url.pathname.replace(/^\/api/, "");
+      const respond = (data: unknown) =>
+        route.fulfill({
+          contentType: "application/json; charset=utf-8",
+          body: JSON.stringify({ code: 0, message: "操作成功", data }),
+        });
+
+      if (pathname === "/v2/site/config") {
+        return respond({ site_name: "测试站点", product_display_mode: "list" });
+      }
+      if (pathname === "/v2/site/product-types") {
+        return respond({ list: [TYPE_PAYLOAD] });
+      }
+      if (pathname === "/v2/site/product-purchase-context") {
+        return respond({
+          types: [TYPE_PAYLOAD],
+          root_groups: [{ ...ROOT_GROUP_PAYLOAD, children_count: 0, direct_product_count: 1 }],
+          root_groups_total: 1,
+          root_groups_page: 1,
+        });
+      }
+      if (pathname === "/v2/site/product-groups") {
+        return respond({
+          list: [{ ...ROOT_GROUP_PAYLOAD, children_count: 0, direct_product_count: 1 }],
+          total: 1,
+        });
+      }
+      if (pathname === `/v2/site/product-groups/${GROUP_ID}/catalog`) {
+        return respond({
+          effective_product_group_id: GROUP_ID,
+          effective_product_group_level: 2,
+          children: [],
+          items_by_group: [
+            {
+              effective_product_group_id: GROUP_ID,
+              effective_product_group_level: 2,
+              products: [directProduct],
+            },
+          ],
+        });
+      }
+      if (pathname === `/v2/site/products/${directProduct.id}`) {
+        return respond({ product: directProduct });
+      }
+      if (pathname === `/v2/site/products/${directProduct.id}/stock`) {
+        return respond({ stock: -1 });
+      }
+      if (pathname === `/v2/site/products/${directProduct.id}/quote`) {
+        return respond({
+          base_amount: "3.00",
+          setup_fee: "0.00",
+          config_amount: "0.00",
+        });
+      }
+      return respond({ list: [] });
+    });
+
+    await page.goto(`/products/${TYPE_SLUG}/${GROUP_ID}/${directProduct.id}`);
+    await expect(page.locator(".product-intro-card, .config-area").first()).toBeVisible();
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      "index,follow",
+    );
+  });
 });

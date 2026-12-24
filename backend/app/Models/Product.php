@@ -566,6 +566,24 @@ class Product extends Model
     }
 
     /**
+     * 原始试用资格列表：仅做小写和去空归一，保留未知项供下单校验 fail-closed 拦截。
+     *
+     * @return list<string>
+     */
+    public function rawTrialConditions(): array
+    {
+        $conditions = (array) ($this->trial_conditions ?? []);
+
+        return array_values(array_unique(array_filter(
+            array_map(
+                static fn ($item): string => strtolower(trim((string) $item)),
+                $conditions
+            ),
+            static fn (string $item): bool => $item !== ''
+        )));
+    }
+
+    /**
      * 试用价（试用周期的应付金额），未配置试用返回 0。
      */
     public function trialPrice(): float

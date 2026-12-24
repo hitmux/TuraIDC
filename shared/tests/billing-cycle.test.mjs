@@ -18,6 +18,9 @@ assert.equal(normalizeBillingCycle(' onetime '), 'one_time')
 assert.equal(normalizeBillingCycle('one-time'), 'one_time')
 // biannually 是早期前端把 semiannually 拼错留下的脏数据
 assert.equal(normalizeBillingCycle('biannually'), 'semiannually')
+assert.equal(normalizeBillingCycle('on_trial'), 'ontrial')
+assert.equal(normalizeBillingCycle('trial'), 'ontrial')
+assert.equal(normalizeBillingCycle(' ON_TRIAL '), 'ontrial')
 assert.equal(normalizeBillingCycle(null), '')
 
 // ── 标签：收敛前 yearly/onetime/free 会在部分页面直接显示英文原文 ──
@@ -27,6 +30,8 @@ assert.equal(billingCycleLabel('yearly'), '年付')
 assert.equal(billingCycleLabel('onetime'), '一次性')
 assert.equal(billingCycleLabel('free'), '免费')
 assert.equal(billingCycleLabel('biannually'), '半年付')
+assert.equal(billingCycleLabel('on_trial'), '试用')
+assert.equal(billingCycleLabel('trial'), '试用')
 
 // 未知值：给了兜底用兜底，没给则回退到归一后的原值，不返回空
 assert.equal(billingCycleLabel('weird_cycle', '--'), '--')

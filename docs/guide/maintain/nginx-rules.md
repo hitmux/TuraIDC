@@ -75,8 +75,8 @@ location ~ ^/(notices|help)(/[0-9]+)?/?$ {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 产品详情：两段 /products/{id}（旧链接兼容）与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
-location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
+# 产品详情：两段 /products/{id}（旧链接兼容）、三段与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
+location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+(/[0-9]+)?)/?$ {
     limit_except GET HEAD { deny all; }
     rewrite ^/(.*)$ /seo/www/$1 break;
     proxy_pass http://127.0.0.1;

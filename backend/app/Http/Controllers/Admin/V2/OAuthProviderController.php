@@ -170,7 +170,8 @@ class OAuthProviderController extends Controller
     }
 
     /**
-     * 规范化上游身份端点：小写 scheme 与 host、去除默认端口（https:443 / http:80）、去除路径末尾斜杠。
+     * 规范化上游身份端点：小写 scheme 与 host、去除默认端口（https:443 / http:80）、
+     * 去除路径末尾斜杠，并保留排序后的 query 参数（防止同域同路径下变更租户/应用参数绕过绑定锁定）。
      */
     private function normalizeEndpointIdentity(string $url): string
     {
@@ -199,8 +200,34 @@ class OAuthProviderController extends Controller
             default => null,
         };
         $portPart = ($port !== null && $port !== $defaultPort) ? ':'.$port : '';
+        $queryPart = '';
+        if (isset($parts['query']) && $parts['query'] !== '') {
+            $queryParams = [];
+            parse_str($parts['query'], $queryParams);
+            $queryParams = $this->sortQueryParamsRecursively($queryParams);
+            $sortedQuery = http_build_query($queryParams, '', '&', PHP_QUERY_RFC3986);
+            if ($sortedQuery !== '') {
+                $queryPart = '?'.$sortedQuery;
+            }
+        }
 
-        return $scheme.'://'.$host.$portPart.$path;
+        return $scheme.'://'.$host.$portPart.$path.$queryPart;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $params
+     * @return array<int|string, mixed>
+     */
+    private function sortQueryParamsRecursively(array $params): array
+    {
+        foreach ($params as $key => $value) {
+            if (is_array($value)) {
+                $params[$key] = $this->sortQueryParamsRecursively($value);
+            }
+        }
+        ksort($params);
+
+        return $params;
     }
 
     /**

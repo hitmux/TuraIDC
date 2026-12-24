@@ -135,8 +135,8 @@ class AdminPasskeyTest extends TestCase
 
         // challenge 一次性：把缓存里的值取走后重放，第二次必须过期
         $key = 'webauthn:challenge:'.hash('sha256', $token);
-        $this->assertNotNull(Cache::get($key));
-        Cache::forget($key);
+        $this->assertNotNull(Cache::store('redis_volatile')->get($key));
+        Cache::store('redis_volatile')->forget($key);
 
         $this->postJson('/api/v2/admin/auth/passkey/register', [
             'challenge_token' => $token,
@@ -343,7 +343,7 @@ class AdminPasskeyTest extends TestCase
                     'client_data_json' => $clientDataJson,
                     'attestation_object' => 'AAAA',
                 ])
-                ->assertStatus(422)
+                ->assertStatus(403)
                 ->assertJsonPath('message', 'Passkey 请求来源不受信任');
 
             $loginOptions = $this->withServerVariables(['REMOTE_ADDR' => $remoteIp])
@@ -367,7 +367,7 @@ class AdminPasskeyTest extends TestCase
                     'authenticator_data' => 'AAAA',
                     'signature' => 'AAAA',
                 ])
-                ->assertStatus(422)
+                ->assertStatus(403)
                 ->assertJsonPath('message', 'Passkey 请求来源不受信任');
         }
 

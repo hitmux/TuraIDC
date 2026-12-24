@@ -208,6 +208,7 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::post('/users', [UserController::class, 'store']);
         Route::put('/users/{user}', [UserController::class, 'update']);
         Route::put('/users/{user}/api-access', [ApiAccessController::class, 'update']);
+        Route::delete('/users/{user}/2fa', [TwoFactorController::class, 'resetUser'])->middleware('throttle:10,1,admin-user-2fa-reset');
         Route::delete('/users/{user}', [UserController::class, 'destroy']);
         Route::patch('/users/{user}/status', [UserController::class, 'updateStatus']);
         Route::post('/users/{user}/services', [UserServiceController::class, 'store']);

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use App\Casts\LegacyEncrypted;
+use App\Casts\StrictEncrypted;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
@@ -69,7 +69,7 @@ class OAuthProvider extends Model
     protected function casts(): array
     {
         return [
-            'client_secret_cipher' => LegacyEncrypted::class,
+            'client_secret_cipher' => StrictEncrypted::class,
             'enabled' => 'boolean',
             'auto_register' => 'boolean',
             'sort_order' => 'integer',

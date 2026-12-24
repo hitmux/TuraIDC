@@ -429,6 +429,50 @@ class AdminTwoFactorLoginTest extends TestCase
         }
     }
 
+    public function test_admin_first_step_two_factor_challenge_preserves_failure_count_until_second_step_succeeds(): void
+    {
+        $admin = $this->createAdmin([AdminPermissions::ALL]);
+        $secret = $this->enableTwoFactor($admin);
+        $failureKey = 'admin-login-fail:account:'.sha1(mb_strtolower((string) $admin->username));
+        $adminIp = '10.20.30.41';
+
+        for ($i = 0; $i < 4; $i++) {
+            RateLimiter::clear('v2-admin-login:'.$adminIp);
+            $this->withServerVariables(['REMOTE_ADDR' => $adminIp])
+                ->postJson('/api/v2/admin/login', [
+                    'username' => $admin->username,
+                    'password' => 'WrongAdminPass@'.$i,
+                ])
+                ->assertStatus(401);
+        }
+
+        $this->assertSame(4, (int) Cache::store('redis_volatile')->get($failureKey, 0));
+
+        // 第一步密码正确进入 2FA 挑战阶段：不得清空管理员失败计数
+        RateLimiter::clear('v2-admin-login:'.$adminIp);
+        $challenge = (string) $this->withServerVariables(['REMOTE_ADDR' => $adminIp])
+            ->postJson('/api/v2/admin/login', [
+                'username' => $admin->username,
+                'password' => self::PASSWORD,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.requires_2fa', true)
+            ->json('data.challenge_token');
+
+        $this->assertSame(4, (int) Cache::store('redis_volatile')->get($failureKey, 0));
+
+        // 第二步 2FA 校验通过后，失败计数才清零
+        RateLimiter::clear('admin-2fa:'.$adminIp);
+        $this->withServerVariables(['REMOTE_ADDR' => $adminIp])
+            ->postJson('/api/v2/admin/login/2fa', [
+                'challenge_token' => $challenge,
+                'code' => $this->totp->codeForTimestamp($secret, time()),
+            ])
+            ->assertOk();
+
+        $this->assertSame(0, (int) Cache::store('redis_volatile')->get($failureKey, 0));
+    }
+
     private function assertCouldNotLoginAfterDisable(AdminUser $admin): void
     {
         $this->assertSame(

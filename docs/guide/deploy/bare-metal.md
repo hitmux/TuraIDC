@@ -98,7 +98,7 @@ systemctl enable --now mysqld valkey php-fpm nginx firewalld
 
 说明：
 
-- 确认存在 PHP 扩展：`php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo"`。`putenv`/`proc_open`/`symlink` 默认可用。
+- 确认存在 PHP 扩展：`php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo|sodium"`。`putenv`/`proc_open`/`symlink` 默认可用。
 - 若使用 **Remi SCL 多版本并行安装**（未启用模块流），PHP 位于 `/usr/bin/php84`，PHP-FPM socket 位于 `/var/opt/remi/php84/run/php-fpm/www.sock`，请同步调整 Nginx `fastcgi_pass`、cron 与 systemd `ExecStart=`。
 - 编辑 `/etc/php-fpm.d/www.conf`，确认运行用户与 socket 如下，并注释掉 `listen.acl_users` 避免覆盖属主：
 
@@ -215,6 +215,10 @@ CACHE_STORE=redis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_PASSWORD=<your-valkey-strong-password>
+REDIS_DB=0
+REDIS_CACHE_DB=1
+REDIS_VOLATILE_DB=2
+REDIS_CACHE_CONNECTION=cache
 ```
 
 ```bash [会话与队列（预检强校验）]
@@ -242,6 +246,8 @@ chown nginx:nginx .env && chmod 600 .env
 > `INSTALL_ADMIN_PASSWORD` 是首次初始化管理员 `cerbo` 的临时密码，仅首次生效。
 >
 > 建议在 `.env` 中设置 `LOG_CHANNEL=daily` 与 `LOG_DAILY_DAYS=14`（CentOS Stream 10 SELinux Enforcing 下不建议默认安装 `/etc/logrotate.d/turaidc`，详见第 8.2 节）。
+>
+> Redis/Valkey 建议按用途隔离：安全状态、限流与会话/锁等关键键使用 `noeviction` 策略实例，业务缓存使用 `volatile-lfu` 策略实例（单实例部署时至少通过 `REDIS_DB=0`、`REDIS_CACHE_DB=1`、`REDIS_VOLATILE_DB=2` 逻辑隔离 DB）。
 
 ### 4.3 安装依赖并初始化
 
@@ -454,9 +460,9 @@ server {
         proxy_set_header X-Forwarded-Proto https;
     }
 
-    # 两段 /products/{id} 与四段 /products/{typeSlug}/{二级}/{三级}/{商品} SEO 预渲染
+    # 两段 /products/{id}、三段与四段 /products/{typeSlug}/{二级}/{三级}/{商品} SEO 预渲染
     # 完整规则参考仓库 deploy/nginx/idc.25y.cn.rewrite.conf
-    location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
+    location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+(/[0-9]+)?)/?$ {
         limit_except GET HEAD { deny all; }
         rewrite ^/(.*)$ /seo/www/$1 break;
         proxy_pass http://127.0.0.1:8080;
@@ -574,6 +580,9 @@ done
 # 统一恢复一次，避免后置宽规则覆盖可写目录标签
 restorecon -Rv /opt/turaidc
 ```
+
+> [!NOTE] EL10 SELinux Enforcing 下的插件部署
+> `backend/plugins/` 默认保持只读 `httpd_sys_content_t` 上下文，生产环境推荐通过离线打包或 CI 发布插件（上传后执行 `restorecon -Rv /opt/turaidc/backend/plugins`），不要为了在线上传插件放宽目录写权限或关闭 SELinux。
 
 ### 7.2 端口标签注册（http_port_t）
 
@@ -727,7 +736,7 @@ restorecon -Rv storage bootstrap/cache public/uploads public/media
 su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan migrate --force"
 su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
 # 若启用了外部 systemd 队列 worker（TURAIDC_EXTERNAL_QUEUE_WORKER=true），升级后平滑重启：
-# su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"
+su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"
 systemctl restart php-fpm
 systemctl status turaidc-vnc-relay   # relay 由 systemd 自动守护，一般无需处理
 ```
@@ -738,19 +747,19 @@ systemctl status turaidc-vnc-relay   # relay 由 systemd 自动守护，一般�
 
 CI 同时在 **CentOS Stream 10** 与 **Debian 13（trixie）** 执行 `deploy/ci/verify-native-deploy.sh` 原生部署集成验收。如使用 Debian 13，按以下对照调整即可：
 
-| 项目                | CentOS Stream 10（主基线）                                                        | Debian 13（trixie）                                   |
-| ------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| 包管理器 / PHP      | `dnf` + EPEL 10 + Remi 10（`php:remi-8.4`）                                       | `apt-get`（系统自带 PHP 8.4）                         |
-| Redis 兼容服务      | `valkey`（`valkey-server` / `valkey-cli`）                                        | `redis-server`（`redis-cli`）                         |
-| MySQL 服务名        | `mysqld`（AppStream `mysql-server`，自带 MySQL 8.4 LTS）                          | `mysql`（MySQL 8.4 LTS 官方 APT 源）                  |
-| 运行用户/属组       | `nginx:nginx`                                                                     | `www-data:www-data`                                   |
-| PHP-FPM socket      | `/run/php-fpm/www.sock`（Remi SCL 为 `/var/opt/remi/php84/run/php-fpm/www.sock`） | `/run/php/php8.4-fpm.sock`                            |
-| PHP-FPM 服务名      | `php-fpm`                                                                         | `php8.4-fpm`                                          |
-| Nginx 站点目录      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 默认块）                            | `/etc/nginx/sites-available/` 软链至 `sites-enabled/` |
-| Nginx 片段目录      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                |
-| systemd / logrotate | 直接使用仓库默认 `User=nginx` / `su nginx nginx`                                  | 替换为 `User=www-data` / `su www-data www-data`       |
-| 强制访问控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 默认 AppArmor（通常无需上述 SELinux 命令）            |
-| 防火墙              | `firewalld`（ipset 仅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（仅放行 Cloudflare 回源段）        |
+| 项目                | CentOS Stream 10（主基线）                                                        | Debian 13（trixie）                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 包管理器 / PHP      | `dnf` + EPEL 10 + Remi 10（`php:remi-8.4`）                                       | `apt-get`（系统自带 PHP 8.4）                                                                                                         |
+| Redis 兼容服务      | `valkey`（`valkey-server` / `valkey-cli`）                                        | `redis-server`（`redis-cli`）                                                                                                         |
+| MySQL 服务名        | `mysqld`（AppStream `mysql-server`，自带 MySQL 8.4 LTS）                          | `mysql`（MySQL 8.4 LTS 官方 APT 源）                                                                                                  |
+| 运行用户/属组       | `nginx:nginx`                                                                     | `www-data:www-data`                                                                                                                   |
+| PHP-FPM socket      | `/run/php-fpm/www.sock`（Remi SCL 为 `/var/opt/remi/php84/run/php-fpm/www.sock`） | `/run/php/php8.4-fpm.sock`                                                                                                            |
+| PHP-FPM 服务名      | `php-fpm`                                                                         | `php8.4-fpm`                                                                                                                          |
+| Nginx 站点目录      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 默认块）                            | `/etc/nginx/sites-available/` 软链至 `sites-enabled/`                                                                                 |
+| Nginx 片段目录      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                                                                                                |
+| systemd / logrotate | 直接使用仓库默认 `User=nginx` / `su nginx nginx`                                  | 推荐通过 drop-in（`turaidc-*.service.d/debian.conf`）覆盖 `User=www-data` / `Group=www-data`；logrotate 替换为 `su www-data www-data` |
+| 强制访问控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 默认 AppArmor（通常无需上述 SELinux 命令）                                                                                            |
+| 防火墙              | `firewalld`（ipset 仅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（仅放行 Cloudflare 回源段）                                                                                        |
 
 ## 关联文档
 

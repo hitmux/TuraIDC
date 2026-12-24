@@ -69,6 +69,14 @@ class TwoFactorService implements TwoFactorAuthenticator
     /**
      * 该身份是否已启用两步验证（登录链路据此决定是否签发正式 token）。
      */
+    public function isEnabled(string $userType, int $userId): bool
+    {
+        return $this->enabledFor($userType, $userId);
+    }
+
+    /**
+     * 该身份是否已启用两步验证（登录链路据此决定是否签发正式 token）。
+     */
     public function enabledFor(string $userType, int $userId): bool
     {
         if (! DatabaseSchema::hasTable('user_two_factors')) {
@@ -104,6 +112,13 @@ class TwoFactorService implements TwoFactorAuthenticator
         string $issuer,
         ?string $ip = null,
     ): array {
+        if ($userType === UserTwoFactor::TYPE_CLIENT) {
+            $user = User::query()->find($userId);
+            if (! $user instanceof User || ! $this->isUsablePasswordHash((string) ($user->password ?? ''))) {
+                throw new BusinessException('请先设置登录密码后再开启两步验证', 42200, 422);
+            }
+        }
+
         $existing = $this->findRecord($userType, $userId);
         if ($existing?->isEnabled()) {
             throw new BusinessException('两步验证已开启，如需更换验证器请先关闭两步验证', 42200, 422);
@@ -330,6 +345,25 @@ class TwoFactorService implements TwoFactorAuthenticator
 
             throw new BusinessException('当前账号未开启两步验证', 42200, 422);
         }
+
+        if (trim((string) $code) === '' && trim((string) $recoveryCode) === '') {
+            throw new BusinessException('当前账号已开启两步验证，请输入验证码或恢复码', 42200, 422);
+        }
+
+        $this->assertSecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
+    }
+
+    /**
+     * 仅校验第二因子（TOTP 或恢复码），供已通过其他主因子校验或无可用密码账号的敏感变更使用。
+     */
+    public function verifySecondFactorStepUp(
+        string $userType,
+        int $userId,
+        ?string $code = null,
+        ?string $recoveryCode = null,
+        ?string $ip = null,
+    ): void {
+        $record = $this->requireEnabled($userType, $userId);
 
         if (trim((string) $code) === '' && trim((string) $recoveryCode) === '') {
             throw new BusinessException('当前账号已开启两步验证，请输入验证码或恢复码', 42200, 422);
@@ -642,8 +676,8 @@ class TwoFactorService implements TwoFactorAuthenticator
 
         $stored = (string) $identity->password;
 
-        // 非 bcrypt（旧站迁移密码等）一律视为密码错误，绝不交给 Hash::check 抛 500
-        if (! $this->isBcryptHash($stored) || ! Hash::check($password, $stored)) {
+        // 非可用密码哈希（旧站迁移密码或纯 OAuth 占位等）一律视为密码错误，绝不交给 Hash::check 抛 500
+        if (! $this->isUsablePasswordHash($stored) || ! Hash::check($password, $stored)) {
             $this->loginRiskControlService->recordFailedAttempt(
                 $passwordAccountKey,
                 $ip,
@@ -669,6 +703,11 @@ class TwoFactorService implements TwoFactorAuthenticator
         return AccountIdentifier::normalizeAccount(
             (string) ($identity->email ?: ($identity->phone ?: 'user#'.$identity->id))
         );
+    }
+
+    private function isUsablePasswordHash(string $stored): bool
+    {
+        return $this->isBcryptHash($stored) || str_starts_with($stored, '$argon2');
     }
 
     private function isBcryptHash(string $stored): bool

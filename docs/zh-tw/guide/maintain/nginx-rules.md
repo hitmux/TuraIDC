@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/nginx-rules.md
-sourceHash: 20a2c970a1f32a3b7e5c6ea14e4351fea677a6be37b047ef4228f3035c1cb7f5
+sourceHash: 679986bd1debd88ea15b004576faa349f9a08fc665bbaf039d2c0fafe76a20a5
 generated: zh-tw
 ---
 
@@ -82,8 +82,8 @@ location ~ ^/(notices|help)(/[0-9]+)?/?$ {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# 产品详情：两段 /products/{id}（旧链接兼容）与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
-location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
+# 产品详情：两段 /products/{id}（旧链接兼容）、三段与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
+location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+(/[0-9]+)?)/?$ {
     limit_except GET HEAD { deny all; }
     rewrite ^/(.*)$ /seo/www/$1 break;
     proxy_pass http://127.0.0.1;

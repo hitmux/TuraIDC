@@ -52,7 +52,7 @@ class SeoRenderService
      */
     public function render(string $path): array
     {
-        $page = $this->resolvePage($path);
+        $page = $this->resolvePageWithNegativeCache($path);
 
         if ($page === null) {
             return ['html' => $this->renderNotFoundShell(), 'status' => 404];
@@ -96,6 +96,33 @@ class SeoRenderService
             .'  <meta name="robots" content="noindex,nofollow" />';
 
         return $this->assembleDocument($this->fetchShellTemplate(), $head, '');
+    }
+
+    /**
+     * 对确定性 404（resolvePage 返回 null）做 45 秒短 TTL 负缓存，
+     * 使用显式哨兵值区分未命中与 404；异常不落缓存，命中哨兵时返回 null。
+     *
+     * @return array<string, mixed>|null
+     */
+    private function resolvePageWithNegativeCache(string $path): ?array
+    {
+        $notFoundCacheKey = self::PAGE_CACHE_PREFIX.'not_found:'.sha1(trim($path, '/'))
+            .':v'.ContentPublishedCacheVersion::current()
+            .':c'.app(SiteCatalogCacheInvalidator::class)->currentVersion();
+
+        $cachedSentinel = Cache::get($notFoundCacheKey);
+        if (is_array($cachedSentinel) && ($cachedSentinel['__not_found__'] ?? false) === true) {
+            return null;
+        }
+
+        $page = $this->resolvePage($path);
+        if ($page === null) {
+            Cache::put($notFoundCacheKey, ['__not_found__' => true], now()->addSeconds(45));
+
+            return null;
+        }
+
+        return $page;
     }
 
     /**
@@ -775,10 +802,10 @@ HTML;
     private function assembleDocument(string $shell, string $headBlock, string $bodyBlock): string
     {
         // 移除 shell 中原有的 title / 动态 meta / canonical / twitter 卡片，避免与注入的 head 冲突
-        $shell = preg_replace('/<title>.*?<\/title>/is', '', $shell);
-        $shell = preg_replace('/\s*<meta\s+name="(?:description|keywords|author|robots|twitter:[^"]*)"[^>]*\/?>\s*/i', '', $shell);
-        $shell = preg_replace('/\s*<meta\s+property="(?:og|twitter):[^"]*"[^>]*\/?>\s*/i', '', $shell);
-        $shell = preg_replace('/\s*<link\s+rel="canonical"[^>]*\/?>\s*/i', '', $shell);
+        $shell = preg_replace('/<title>.*?<\/title>/is', '', $shell) ?? $shell;
+        $shell = preg_replace('/\s*<meta\s+name="(?:description|keywords|author|robots|twitter:[^"]*)"[^>]*\/?>\s*/i', '', $shell) ?? $shell;
+        $shell = preg_replace('/\s*<meta\s+property="(?:og|twitter):[^"]*"[^>]*\/?>\s*/i', '', $shell) ?? $shell;
+        $shell = preg_replace('/\s*<link\s+rel="canonical"[^>]*\/?>\s*/i', '', $shell) ?? $shell;
 
         // 在 </head> 前注入动态 head 块（使用回调避免 head 内容中的 $ 被替换解析）
         $shell = preg_replace_callback(
@@ -900,7 +927,7 @@ HTML;
         }
 
         // 说明骨架用途的注释（含「初始加载骨架」「与首页真实结构同形」等描述）
-        $html = preg_replace('/<!--(?:(?!-->)[\s\S])*?骨架(?:(?!-->)[\s\S])*?-->/u', '', $html);
+        $html = preg_replace('/<!--(?:(?!-->)[\s\S])*?骨架(?:(?!-->)[\s\S])*?-->/u', '', $html) ?? $html;
 
         return (string) $html;
     }

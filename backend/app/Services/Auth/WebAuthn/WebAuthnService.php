@@ -11,6 +11,7 @@ use App\Models\UserTwoFactor;
 use App\Models\WebAuthnCredential;
 use App\Support\AccountIdentifier;
 use App\Support\SecretLogData;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -36,6 +37,9 @@ class WebAuthnService
 {
     /** challenge 缓存时长（秒） */
     private const CHALLENGE_TTL_SECONDS = 300;
+
+    /** 与 2FA / OAuth PKCE 保持一致，落到 redis_volatile 防止业务缓存清理误伤 */
+    private const CHALLENGE_STORE = 'redis_volatile';
 
     /** Passkey 允许的 attestation 传输格式：我们不做 attestation 白名单校验 */
     private const ATTESTATION_FORMATS = ['none', 'android-key', 'android-safetynet', 'apple', 'fido-u2f', 'packed', 'tpm'];
@@ -406,7 +410,7 @@ class WebAuthnService
         $trustedOrigins = $this->trustedOriginsFor($userType);
 
         if ($normalizedOrigin === '' || ! in_array($normalizedOrigin, $trustedOrigins, true)) {
-            throw new BusinessException('Passkey 请求来源不受信任', 42200, 422);
+            throw new BusinessException('Passkey 请求来源不受信任', 40300, 403);
         }
     }
 
@@ -541,7 +545,7 @@ class WebAuthnService
         $token = Str::random(48);
         $uaHash = $this->hashUserAgent($userAgent);
 
-        Cache::put(
+        Cache::store(self::CHALLENGE_STORE)->put(
             $this->challengeCacheKey($token),
             [
                 'challenge' => base64_encode($challenge->getBinaryString()),
@@ -578,7 +582,12 @@ class WebAuthnService
         }
 
         $key = $this->challengeCacheKey($token);
-        $cached = Cache::lock($key.':consume', 10)->get(static fn () => Cache::pull($key));
+        $cache = Cache::store(self::CHALLENGE_STORE);
+        $store = $cache->getStore();
+        if (! $store instanceof LockProvider) {
+            throw new BusinessException('验证会话并发锁不可用，请稍后重试', 50000, 500);
+        }
+        $cached = $store->lock($key.':consume', 10)->get(static fn () => $cache->pull($key));
 
         if (! is_array($cached) || ! is_string($cached['challenge'] ?? null)) {
             throw new BusinessException('验证会话已过期，请重试', 41000, 410);

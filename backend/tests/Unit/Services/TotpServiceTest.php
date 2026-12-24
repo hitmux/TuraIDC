@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\Services;
 
 use App\Services\Auth\TwoFactor\TotpService;
+use Illuminate\Support\Facades\Crypt;
 use Tests\TestCase;
 
 /**
@@ -146,5 +147,15 @@ class TotpServiceTest extends TestCase
         $this->assertSame('', $this->service->base32Decode(''));
         // 含非法字符（0/1/8/9）的输入解码为空串，而不是猜一个结果
         $this->assertSame('', $this->service->base32Decode('0189'));
+    }
+
+    public function test_ciphertext_secret_is_rejected_without_stripping_non_base32_characters(): void
+    {
+        $ciphertext = Crypt::encryptString('JBSWY3DPEHPK3PXP');
+        $this->assertStringStartsWith('eyJpdiI6', $ciphertext);
+
+        $this->assertSame('', $this->service->base32Decode($ciphertext));
+        $this->assertFalse($this->service->verifyCode($ciphertext, '123456'));
+        $this->assertNull($this->service->verifyCodeStep($ciphertext, '123456'));
     }
 }

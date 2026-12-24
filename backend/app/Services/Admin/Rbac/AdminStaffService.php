@@ -186,6 +186,13 @@ class AdminStaffService
                 $lockedStaff->tokens()->delete();
             }
 
+            // 账号停用时同步清理 Passkey，防止已停用或后续重新启用前残留旧设备凭据。
+            if ($targetStatus === 0 && DatabaseSchema::hasTable('webauthn_credentials')) {
+                WebAuthnCredential::query()
+                    ->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $lockedStaff->id)
+                    ->delete();
+            }
+
             return $lockedStaff->fresh(['role']) ?? $lockedStaff;
         });
 
@@ -215,6 +222,12 @@ class AdminStaffService
             }
             $lockedStaff->update(['status' => $targetStatus]);
             $lockedStaff->tokens()->delete();
+
+            if ($targetStatus === 0 && DatabaseSchema::hasTable('webauthn_credentials')) {
+                WebAuthnCredential::query()
+                    ->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $lockedStaff->id)
+                    ->delete();
+            }
 
             return $lockedStaff->fresh(['role']) ?? $lockedStaff;
         });

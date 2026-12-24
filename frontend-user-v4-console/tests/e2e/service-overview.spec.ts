@@ -238,3 +238,54 @@ test.describe('主机名与实例 ID 同级展示', () => {
     await expect(credentialCard).toContainText('连接地址');
   });
 });
+
+test.describe('计费周期与续费按钮可见性（P1-7）', () => {
+  async function mockCompactCdnService(page: Page, billingCycle: string, billingCycleLabel: string) {
+    await mockClientBrowserSession(page);
+    await page.route(clientApiExceptBrowserSession, async (route: Route) => {
+      const url = new URL(route.request().url());
+      const ok = (data: unknown) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+      if (url.pathname.endsWith('/auth/info')) {
+        return ok({ id: 1000, name: 'e2e用户', nickname: 'e2e用户', email: 'e2e@example.com', cash_balance: '0.00' });
+      }
+      if (url.pathname.endsWith(`/services/${SERVICE_ID}`)) {
+        return ok({
+          service: {
+            ...BASE_DETAIL,
+            console_template: 'cdn',
+            billing_cycle: billingCycle,
+            billing_cycle_label: billingCycleLabel,
+          },
+        });
+      }
+      if (url.pathname.endsWith(`/services/${SERVICE_ID}/connection`)) {
+        return ok({ connection: {} });
+      }
+      return ok({});
+    });
+  }
+
+  test('ontrial 试用实例展示「续费」与「续费管理」入口以支持转正', async ({ page }) => {
+    await mockCompactCdnService(page, 'ontrial', '试用');
+    await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('.console-header-actions').getByRole('button', { name: '续费' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '续费管理' })).toBeVisible();
+  });
+
+  for (const [cycle, label] of [
+    ['free', '免费'],
+    ['one_time', '一次性'],
+  ] as const) {
+    test(`${cycle} 实例隐藏「续费」与「续费管理」入口`, async ({ page }) => {
+      await mockCompactCdnService(page, cycle, label);
+      await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+      await expect(page.locator('.console-header-actions')).toBeVisible();
+      await expect(page.locator('.console-header-actions').getByRole('button', { name: '续费' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '续费管理' })).toHaveCount(0);
+    });
+  }
+});

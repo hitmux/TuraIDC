@@ -11,7 +11,15 @@ use Illuminate\Support\Facades\Schema;
 final class DatabaseSchema
 {
     /**
-     * @var array<string, bool>
+     * 负缓存（对象不存在）的进程内 TTL（秒）。
+     *
+     * true 结果代表表/列已存在，进程生命周期内永久缓存；
+     * false 结果仅短暂缓存，避免常驻 worker 在迁移补表前永久失明。
+     */
+    private const NEGATIVE_CACHE_TTL_SECONDS = 5.0;
+
+    /**
+     * @var array<string, true|float>
      */
     private static array $objectExists = [];
 
@@ -20,14 +28,17 @@ final class DatabaseSchema
         $connection = DB::connection();
         $cacheKey = self::cacheKey($connection, $name);
 
-        if ($cacheKey !== null && array_key_exists($cacheKey, self::$objectExists)) {
-            return self::$objectExists[$cacheKey];
+        if ($cacheKey !== null) {
+            $cached = self::getCached($cacheKey);
+            if ($cached !== null) {
+                return $cached;
+            }
         }
 
         $result = self::resolveTableOrView($connection, $name);
 
         if ($cacheKey !== null) {
-            self::$objectExists[$cacheKey] = $result;
+            self::putCached($cacheKey, $result);
         }
 
         return $result;
@@ -48,14 +59,17 @@ final class DatabaseSchema
         $connection = DB::connection();
         $cacheKey = self::cacheKey($connection, 'table:'.$name);
 
-        if ($cacheKey !== null && array_key_exists($cacheKey, self::$objectExists)) {
-            return self::$objectExists[$cacheKey];
+        if ($cacheKey !== null) {
+            $cached = self::getCached($cacheKey);
+            if ($cached !== null) {
+                return $cached;
+            }
         }
 
         $result = Schema::hasTable($name);
 
         if ($cacheKey !== null) {
-            self::$objectExists[$cacheKey] = $result;
+            self::putCached($cacheKey, $result);
         }
 
         return $result;
@@ -66,14 +80,17 @@ final class DatabaseSchema
         $connection = DB::connection();
         $cacheKey = self::cacheKey($connection, $object.':'.$column);
 
-        if ($cacheKey !== null && array_key_exists($cacheKey, self::$objectExists)) {
-            return self::$objectExists[$cacheKey];
+        if ($cacheKey !== null) {
+            $cached = self::getCached($cacheKey);
+            if ($cached !== null) {
+                return $cached;
+            }
         }
 
         $result = self::resolveColumn($connection, $object, $column);
 
         if ($cacheKey !== null) {
-            self::$objectExists[$cacheKey] = $result;
+            self::putCached($cacheKey, $result);
         }
 
         return $result;
@@ -82,6 +99,33 @@ final class DatabaseSchema
     public static function resetCache(): void
     {
         self::$objectExists = [];
+    }
+
+    private static function getCached(string $cacheKey): ?bool
+    {
+        if (! array_key_exists($cacheKey, self::$objectExists)) {
+            return null;
+        }
+
+        $entry = self::$objectExists[$cacheKey];
+        if ($entry === true) {
+            return true;
+        }
+
+        if (microtime(true) < $entry) {
+            return false;
+        }
+
+        unset(self::$objectExists[$cacheKey]);
+
+        return null;
+    }
+
+    private static function putCached(string $cacheKey, bool $exists): void
+    {
+        self::$objectExists[$cacheKey] = $exists
+            ? true
+            : (microtime(true) + self::NEGATIVE_CACHE_TTL_SECONDS);
     }
 
     /**

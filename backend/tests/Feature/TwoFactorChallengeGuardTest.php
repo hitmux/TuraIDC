@@ -46,6 +46,7 @@ class TwoFactorChallengeGuardTest extends TestCase
             'GET api/v2/admin/auth/2fa/status',
             'DELETE api/v2/admin/staff/{staff}/2fa',
             'DELETE api/v2/admin/staff/{staff}/passkeys',
+            'DELETE api/v2/admin/users/{user}/2fa',
         ] as $expected) {
             $this->assertContains($expected, $routes, "缺少路由：{$expected}");
         }

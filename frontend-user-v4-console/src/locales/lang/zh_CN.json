@@ -2539,6 +2539,7 @@
     "twoFactorDisabledDesc": "开启后登录除密码外还需验证器 App 的验证码",
     "twoFactorEnabledDesc": "已启用，登录时需要二次验证",
     "twoFactorManage": "管理",
+    "twoFactorCodeLabel": "两步验证码",
     "passkeyName": "通行密钥",
     "passkeyHint": "即将上线",
     "passkeyDesc": "用指纹或人脸替代密码登录，即将上线",

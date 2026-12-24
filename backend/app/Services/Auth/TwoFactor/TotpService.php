@@ -220,11 +220,17 @@ class TotpService
     }
 
     /**
-     * 去掉展示里的空格/连字符并转大写，非法字符一律剔除。
+     * 去掉展示里的空格、连字符与 base32 填充 '=' 并转大写；
+     * 若仍包含任意非 RFC 4648 base32 字符（如密文串、非法字符），直接返回空串（fail-closed）。
      */
     private function normalizeSecret(string $secret): string
     {
-        return preg_replace('/[^A-Z2-7]/', '', mb_strtoupper(trim($secret), 'UTF-8')) ?? '';
+        $candidate = preg_replace('/[\s\-=]+/', '', mb_strtoupper(trim($secret), 'UTF-8')) ?? '';
+        if ($candidate === '' || preg_match('/^[A-Z2-7]+$/', $candidate) !== 1) {
+            return '';
+        }
+
+        return $candidate;
     }
 
     /**

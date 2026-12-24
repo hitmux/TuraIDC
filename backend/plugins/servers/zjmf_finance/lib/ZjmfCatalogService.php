@@ -599,17 +599,26 @@ final class ZjmfCatalogService
             return [];
         }
 
-        $payType = (array) json_decode((string) ($productRow['pay_type'] ?? ''), true);
+        $decoded = json_decode((string) ($productRow['pay_type'] ?? ''), true);
+        if (! is_array($decoded) || ! array_key_exists('pay_ontrial_status', $decoded)) {
+            return [];
+        }
+
+        $payType = $decoded;
         $status = (int) ($payType['pay_ontrial_status'] ?? 0) === 1;
         $cycle = max((int) ($payType['pay_ontrial_cycle'] ?? 0), 0);
         $cycleType = strtolower(trim((string) ($payType['pay_ontrial_cycle_type'] ?? 'day')));
         $cycleType = $cycleType === 'hour' ? 'hour' : 'day';
         $maxPerUser = (int) ($payType['pay_ontrial_num'] ?? 1);
         $numRule = (int) ($payType['pay_ontrial_num_rule'] ?? 0) === 1 ? 1 : 0;
-        $conditions = array_values(array_intersect(
-            ['email', 'phone', 'wechat', 'realname'],
-            array_map('strval', (array) ($payType['pay_ontrial_condition'] ?? []))
-        ));
+        // 保留上游下发的全部非空小写条件名，由 CheckoutService 统一执行 fail-closed 资格校验
+        $conditions = array_values(array_unique(array_filter(
+            array_map(
+                static fn (mixed $item): string => mb_substr(strtolower(trim((string) $item)), 0, 64),
+                (array) ($payType['pay_ontrial_condition'] ?? [])
+            ),
+            static fn (string $item): bool => $item !== ''
+        )));
 
         $enabled = $status && $cycle > 0 && $maxPerUser !== 0;
 

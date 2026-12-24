@@ -132,7 +132,14 @@ class SiteProductDetailResource extends JsonResource
 
         if ($payType === ProductPayType::ONETIME) {
             $rawPricing = (array) ($product->pricing ?? []);
-            $onetimeAmount = number_format(max((float) ($rawPricing[BillingCycle::ONE_TIME] ?? 0), 0), 2, '.', '');
+            $rawAmount = $rawPricing[BillingCycle::ONE_TIME] ?? 0;
+            if (is_numeric($rawAmount) && (float) $rawAmount < 0) {
+                return [];
+            }
+
+            $onetimeAmount = is_numeric($rawAmount)
+                ? number_format((float) $rawAmount, 2, '.', '')
+                : '0.00';
 
             return [BillingCycle::ONE_TIME => $onetimeAmount];
         }
@@ -173,9 +180,13 @@ class SiteProductDetailResource extends JsonResource
             ]];
         }
 
-        // 一次性买断：单条 one_time 周期，直接读取 pricing() 已钳制非负的 one_time 金额。
+        // 一次性买断：单条 one_time 周期；当 pricing 未输出 one_time（如负数禁用）时跳过不输出。
         if ($payType === ProductPayType::ONETIME) {
-            $onetimeAmount = $pricing[BillingCycle::ONE_TIME] ?? '0.00';
+            if (! array_key_exists(BillingCycle::ONE_TIME, $pricing)) {
+                return [];
+            }
+
+            $onetimeAmount = $pricing[BillingCycle::ONE_TIME];
             $onetimeSetupFee = number_format($product->getSetupFeeByBillingCycle(BillingCycle::ONE_TIME), 2, '.', '');
 
             return [[
@@ -268,7 +279,7 @@ class SiteProductDetailResource extends JsonResource
         }
 
         if ($payType === ProductPayType::ONETIME) {
-            return BillingCycle::ONE_TIME;
+            return array_key_exists(BillingCycle::ONE_TIME, $pricing) ? BillingCycle::ONE_TIME : '';
         }
 
         foreach (self::BILLING_CYCLES as $cycle => $_label) {

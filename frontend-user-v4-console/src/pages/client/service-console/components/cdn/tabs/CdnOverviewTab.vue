@@ -126,7 +126,7 @@
       :bordered="false"
     >
       <template #actions>
-        <t-button v-if="!isTrialMachine" variant="text" theme="primary" @click="openRenewDialog">
+        <t-button v-if="!isNonRenewable" variant="text" theme="primary" @click="openRenewDialog">
           {{ $t('serviceConsole.virtualHost.renewManage') }}
         </t-button>
       </template>
@@ -154,6 +154,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { BILLING_CYCLE, normalizeBillingCycle } from '@shared/billingCycle';
 import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { computed } from 'vue';
 
@@ -209,13 +210,11 @@ function openPanelUrl(): void {
   window.open(safePanelUrl.value, '_blank', 'noopener,noreferrer');
 }
 
-/** 试用机（上游下发 ontrial）不支持续费，隐藏续费入口 */
-const isTrialMachine = computed(
-  () =>
-    String(detail.value.billing_cycle || '')
-      .trim()
-      .toLowerCase() === 'ontrial',
-);
+/** 免费与一次性实例不支持续费；试用机（ontrial）允许通过续费入口转正 */
+const isNonRenewable = computed(() => {
+  const cycle = normalizeBillingCycle(detail.value.billing_cycle);
+  return cycle === BILLING_CYCLE.FREE || cycle === BILLING_CYCLE.ONE_TIME;
+});
 
 const canBuyTrafficPackage = computed(() =>
   Boolean(detail.value.actions?.traffic_package && detail.value.traffic?.purchase_enabled !== false),

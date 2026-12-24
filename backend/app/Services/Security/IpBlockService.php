@@ -38,6 +38,48 @@ class IpBlockService
 
     private const HIT_BUFFER_KEY = 'sec:ip:hit_buffer:v1';
 
+    private const MIN_IPV4_CIDR_PREFIX = 16;
+
+    private const MIN_IPV6_CIDR_PREFIX = 48;
+
+    /** @var list<string> 回环、RFC1918 私网、CGNAT 与链路本地保护网段，防止误封内网/宿主机/容器 */
+    private const PROTECTED_SPECIAL_NETWORKS = [
+        '127.0.0.0/8',
+        '::1',
+        '10.0.0.0/8',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+        '100.64.0.0/10',
+        '169.254.0.0/16',
+        'fe80::/10',
+    ];
+
+    /** @var list<string> Cloudflare 官方回源网段（与 deploy/security/nginx-turaidc-edge-real-ip.conf.example 对齐） */
+    private const CLOUDFLARE_ORIGIN_NETWORKS = [
+        '173.245.48.0/20',
+        '103.21.244.0/22',
+        '103.22.200.0/22',
+        '103.31.4.0/22',
+        '141.101.64.0/18',
+        '108.162.192.0/18',
+        '190.93.240.0/20',
+        '188.114.96.0/20',
+        '197.234.240.0/22',
+        '198.41.128.0/17',
+        '162.158.0.0/15',
+        '104.16.0.0/13',
+        '104.24.0.0/14',
+        '172.64.0.0/13',
+        '131.0.72.0/22',
+        '2400:cb00::/32',
+        '2606:4700::/32',
+        '2803:f800::/32',
+        '2405:b500::/32',
+        '2405:8100::/32',
+        '2a06:98c0::/29',
+        '2c0f:f248::/32',
+    ];
+
     /** @var array<string, array{mtime: int, data: array<string, mixed>}> */
     private static array $feedFileCache = [];
 
@@ -69,13 +111,43 @@ class IpBlockService
         return IpAllowlistMatcher::matchesAny($normalized, $this->protectedNetworks());
     }
 
+    public function isProtectedOrOverbroad(string $target): bool
+    {
+        $parsed = $this->parseTarget($target);
+        if ($parsed === null) {
+            return true;
+        }
+
+        return $this->targetIntersectsProtectedNetwork($parsed['target'], null);
+    }
+
+    /**
+     * @return list<string>
+     */
     private function protectedNetworks(): array
     {
-        return array_merge(
-            ['127.0.0.0/8', '::1'],
+        $configured = array_merge(
             (array) config('security_access.ip_block.allowlist', []),
             (array) config('trustedproxy.proxies', [])
         );
+
+        $filtered = [];
+        foreach ($configured as $entry) {
+            if (! is_string($entry)) {
+                continue;
+            }
+            $trimmed = trim($entry);
+            if ($trimmed === '' || $trimmed === '*' || $trimmed === '**') {
+                continue;
+            }
+            $filtered[] = $trimmed;
+        }
+
+        return array_values(array_unique(array_merge(
+            self::PROTECTED_SPECIAL_NETWORKS,
+            self::CLOUDFLARE_ORIGIN_NETWORKS,
+            $filtered
+        )));
     }
 
     private function targetIntersectsProtectedNetwork(string $target, ?string $operatorIp): bool
@@ -147,7 +219,7 @@ class IpBlockService
     ): SecurityIpBlock {
         $parsed = $this->parseTarget($rawTarget);
         if ($parsed === null) {
-            throw new BusinessException('请输入合法的 IP 地址或 CIDR 网段', 42200, 422);
+            throw new BusinessException('请输入合法的 IP 地址或 CIDR 网段（IPv4 前缀至少 /16，IPv6 前缀至少 /48）', 42200, 422);
         }
 
         if ($this->targetIntersectsProtectedNetwork($parsed['target'], $operatorIp)) {
@@ -423,14 +495,12 @@ class IpBlockService
             }
 
             $parsed = $this->parseTarget($cleaned);
-            if ($parsed === null) {
+            if ($parsed === null || $this->isProtectedOrOverbroad($parsed['target'])) {
                 continue;
             }
 
             if ($parsed['match_type'] === SecurityIpBlock::TYPE_IP) {
-                if (! $this->isAllowlisted($parsed['target'])) {
-                    $exact[$parsed['target']] = true;
-                }
+                $exact[$parsed['target']] = true;
 
                 continue;
             }
@@ -508,14 +578,13 @@ class IpBlockService
         $normalizedSubnet = $this->normalizeIp($subnet);
         $bits = (int) trim($bitsRaw);
         if ($normalizedSubnet !== null && ! str_contains($normalizedSubnet, ':') && str_contains($subnet, ':')) {
+            // 任何前缀 < 96 的 IPv4-mapped IPv6 CIDR（如 ::ffff:0:0/95）都会覆盖全量 IPv4 映射空间，直接拒绝
             if ($bits < 96) {
-                $packed = @inet_pton(trim($subnet));
-                $normalizedSubnet = $packed === false ? null : inet_ntop($packed);
-            } else {
-                $bits -= 96;
-                if ($bits === 0) {
-                    return null;
-                }
+                return null;
+            }
+            $bits -= 96;
+            if ($bits === 0) {
+                return null;
             }
         }
         if ($normalizedSubnet === null) {
@@ -528,7 +597,8 @@ class IpBlockService
         }
 
         $maxBits = strlen($bin) * 8;
-        if ($bits < 1 || $bits > $maxBits) {
+        $minBits = $maxBits === 32 ? self::MIN_IPV4_CIDR_PREFIX : self::MIN_IPV6_CIDR_PREFIX;
+        if ($bits < $minBits || $bits > $maxBits) {
             return null;
         }
 

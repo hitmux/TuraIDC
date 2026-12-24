@@ -193,6 +193,10 @@ class TwoFactorRecoveryService
                 throw new BusinessException('密码刚重置不久，暂不可通过邮箱/短信自助关闭两步验证，请联系客服或使用恢复码', 42200, 422);
             }
 
+            if (AuthService::hasContactChangeCooldown($userId)) {
+                throw new BusinessException('手机或邮箱刚发生绑定或变更，24 小时内暂不可自助关闭两步验证，请使用恢复码或联系客服', 42200, 422);
+            }
+
             $this->twoFactorService->resetFor(UserTwoFactor::TYPE_CLIENT, $userId);
             $lockedUser->tokens()->delete();
         });
@@ -258,6 +262,10 @@ class TwoFactorRecoveryService
 
         if (AuthService::hasPasswordResetCooldown((int) $user->id)) {
             throw new BusinessException('密码刚重置不久，暂不可通过邮箱/短信自助关闭两步验证，请联系客服或使用恢复码', 42200, 422);
+        }
+
+        if (AuthService::hasContactChangeCooldown((int) $user->id)) {
+            throw new BusinessException('手机或邮箱刚发生绑定或变更，24 小时内暂不可自助关闭两步验证，请使用恢复码或联系客服', 42200, 422);
         }
 
         return [

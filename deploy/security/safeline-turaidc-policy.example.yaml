@@ -70,6 +70,17 @@ auto_ban:
     code_execution: 1
     malicious_upload: 1
   ban_minutes: 1440
+  # 生产环境建议按需排除可信管理端出口 IP 与后台富文本/设置写路径，避免管理员误触自动封禁。
+  # 注意：严禁将 /api/v2/admin/settings 等后台写路径整条放入下方 exempt_paths（会绕过 WAF 基础检测）；
+  # 此处仅用于 auto_ban 计数豁免，仍保留单次请求拦截能力。
+  exclude_ips: []
+  #   - "203.0.113.10/32"  # 替换为可信管理端出口 IP / CIDR
+  exclude_paths:
+    - /api/v2/admin/settings
+    - /api/v2/admin/content/articles
+    - /api/v2/admin/products
+    - /api/v2/admin/oauth-providers
+    - /api/v2/admin/tickets
 
 # 仅针对认证、2FA、OAuth、Passkey 与发码 JSON API 做 IP 维度的硬限流（超限直接阻断返回 429/403，不返回 HTML 质询页）
 site_rate_limits:

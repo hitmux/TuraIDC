@@ -36,6 +36,14 @@ class EdgeWafSyncService
             ];
         }
 
+        if ($this->isProtectedOrOverbroad($normalizedTarget)) {
+            return [
+                'synced' => false,
+                'safeline' => ['attempted' => false, 'ok' => false, 'message' => '目标位于受保护网段或前缀过宽，已拒绝同步'],
+                'cloudflare' => ['attempted' => false, 'ok' => false, 'message' => '目标位于受保护网段或前缀过宽，已拒绝同步'],
+            ];
+        }
+
         $safeline = $this->pushToSafeLine($normalizedTarget);
         $cloudflare = $this->pushToCloudflare($normalizedTarget, $reason);
 
@@ -46,11 +54,30 @@ class EdgeWafSyncService
         ];
     }
 
+    private function isProtectedOrOverbroad(string $target): bool
+    {
+        $normalizedTarget = trim($target);
+        if ($normalizedTarget === '' || app(IpBlockService::class)->isProtectedOrOverbroad($normalizedTarget)) {
+            Log::warning('[security:edge-sync] 跳过受保护或过宽的封禁目标，防止边缘自锁', [
+                'target' => $normalizedTarget,
+            ]);
+
+            return true;
+        }
+
+        return false;
+    }
+
     /**
      * @return array{attempted: bool, ok: bool, message: string}
      */
     public function pushToSafeLine(string $target): array
     {
+        $target = trim($target);
+        if ($this->isProtectedOrOverbroad($target)) {
+            return ['attempted' => false, 'ok' => false, 'message' => '目标位于受保护网段或前缀过宽，已拒绝同步'];
+        }
+
         $config = (array) config('security_access.edge_sync.safeline', []);
         if (! (bool) ($config['enabled'] ?? false)) {
             return ['attempted' => false, 'ok' => false, 'message' => 'SafeLine 同步未启用'];
@@ -126,6 +153,11 @@ class EdgeWafSyncService
      */
     public function pushToCloudflare(string $target, string $reason = ''): array
     {
+        $target = trim($target);
+        if ($this->isProtectedOrOverbroad($target)) {
+            return ['attempted' => false, 'ok' => false, 'message' => '目标位于受保护网段或前缀过宽，已拒绝同步'];
+        }
+
         $config = (array) config('security_access.edge_sync.cloudflare', []);
         if (! (bool) ($config['enabled'] ?? false)) {
             return ['attempted' => false, 'ok' => false, 'message' => 'Cloudflare 同步未启用'];

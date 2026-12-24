@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use App\Casts\LegacyEncrypted;
+use App\Casts\StrictEncrypted;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -54,7 +54,7 @@ class UserTwoFactor extends Model
     protected function casts(): array
     {
         return [
-            'secret_cipher' => LegacyEncrypted::class,
+            'secret_cipher' => StrictEncrypted::class,
             'enabled_at' => 'datetime',
             'last_used_at' => 'datetime',
             'locked_until' => 'datetime',

@@ -124,7 +124,14 @@ class SiteProductCardResource extends JsonResource
 
         if ($payType === ProductPayType::ONETIME) {
             $rawPricing = (array) ($product->pricing ?? []);
-            $onetimeAmount = number_format(max((float) ($rawPricing[BillingCycle::ONE_TIME] ?? 0), 0), 2, '.', '');
+            $rawAmount = $rawPricing[BillingCycle::ONE_TIME] ?? 0;
+            if (is_numeric($rawAmount) && (float) $rawAmount < 0) {
+                return [];
+            }
+
+            $onetimeAmount = is_numeric($rawAmount)
+                ? number_format((float) $rawAmount, 2, '.', '')
+                : '0.00';
 
             return [BillingCycle::ONE_TIME => $onetimeAmount];
         }
@@ -165,7 +172,11 @@ class SiteProductCardResource extends JsonResource
         }
 
         if ($payType === ProductPayType::ONETIME) {
-            $onetimeAmount = $pricing[BillingCycle::ONE_TIME] ?? '0.00';
+            if (! array_key_exists(BillingCycle::ONE_TIME, $pricing)) {
+                return [];
+            }
+
+            $onetimeAmount = $pricing[BillingCycle::ONE_TIME];
             $onetimeSetupFee = number_format($product->getSetupFeeByBillingCycle(BillingCycle::ONE_TIME), 2, '.', '');
 
             return [[
@@ -210,7 +221,7 @@ class SiteProductCardResource extends JsonResource
         }
 
         if ($payType === ProductPayType::ONETIME) {
-            return BillingCycle::ONE_TIME;
+            return array_key_exists(BillingCycle::ONE_TIME, $pricing) ? BillingCycle::ONE_TIME : '';
         }
 
         foreach (self::BILLING_CYCLES as $cycle => $_label) {

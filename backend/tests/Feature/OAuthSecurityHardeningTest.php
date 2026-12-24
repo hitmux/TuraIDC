@@ -804,6 +804,58 @@ class OAuthSecurityHardeningTest extends TestCase
             'issuer' => 'https://idp-ep.example.test/tenant-b',
         ])->assertStatus(422);
 
+        // 仅变更端点 query 参数（如切换租户/应用参数）同样触发历史绑定 422 阻断
+        $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
+            ...$basePayload,
+            'auth_url' => 'https://idp-ep.example.test/tenant-a/authorize?tenant=other',
+        ])->assertStatus(422);
+
+        // 带 query 参数的既有配置：参数值变化返回 422，参数仅顺序不同应放行
+        $queryCode = 'oidc-query-'.bin2hex(random_bytes(3));
+        $queryProvider = OAuthProvider::query()->create([
+            'code' => $queryCode,
+            'name' => 'OIDC Query Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-q',
+            'client_secret_cipher' => 'secret-q',
+            'issuer' => 'https://idp-q.example.test',
+            'auth_url' => 'https://idp-q.example.test/authorize?a=1&b=2',
+            'token_url' => 'https://idp-q.example.test/token?x=10',
+            'userinfo_url' => 'https://idp-q.example.test/userinfo',
+        ]);
+        UserSocialBinding::query()->create([
+            'user_id' => (int) $user->id,
+            'provider' => $queryCode,
+            'channel' => $queryCode,
+            'social_uid' => 'bound-q-uid-1',
+            'nickname' => 'Bound Query',
+        ]);
+
+        $this->putJson('/api/v2/admin/oauth-providers/'.$queryProvider->id, [
+            'code' => $queryCode,
+            'name' => 'OIDC Query Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-q',
+            'issuer' => 'https://idp-q.example.test',
+            'auth_url' => 'https://idp-q.example.test/authorize?a=1&b=999',
+            'token_url' => 'https://idp-q.example.test/token?x=10',
+            'userinfo_url' => 'https://idp-q.example.test/userinfo',
+        ])->assertStatus(422);
+
+        $this->putJson('/api/v2/admin/oauth-providers/'.$queryProvider->id, [
+            'code' => $queryCode,
+            'name' => 'OIDC Query Guard',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-q',
+            'issuer' => 'https://idp-q.example.test',
+            'auth_url' => 'https://idp-q.example.test/authorize?b=2&a=1',
+            'token_url' => 'https://idp-q.example.test/token?x=10',
+            'userinfo_url' => 'https://idp-q.example.test/userinfo',
+        ])->assertOk();
+
         // 规范化等价写法（大写 scheme/host、默认 443 端口、末尾斜杠）应放行
         $this->putJson('/api/v2/admin/oauth-providers/'.$provider->id, [
             ...$basePayload,

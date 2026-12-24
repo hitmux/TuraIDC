@@ -2539,6 +2539,7 @@
     "twoFactorDisabledDesc": "Require a code from your authenticator app when signing in",
     "twoFactorEnabledDesc": "Enabled. A second factor is required at sign-in.",
     "twoFactorManage": "Manage",
+    "twoFactorCodeLabel": "Two-factor code",
     "passkeyName": "Passkeys",
     "passkeyHint": "Coming soon",
     "passkeyDesc": "Sign in with fingerprint or face instead of a password. Coming soon.",

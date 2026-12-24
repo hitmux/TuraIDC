@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 8daacad28fc3300d2cb152df3e9af663c636873e6a9ea4e67480b8b6215ab6d6
+sourceHash: 02a1980585b1168ff5f6db90ded8a6f72e1b4179d62abfadee132448ee3e4698
 generated: zh-hk
 ---
 
@@ -105,7 +105,7 @@ systemctl enable --now mysqld valkey php-fpm nginx firewalld
 
 説明：
 
-- 確認存在 PHP 擴展：`php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo"`。`putenv`/`proc_open`/`symlink` 默認可用。
+- 確認存在 PHP 擴展：`php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo|sodium"`。`putenv`/`proc_open`/`symlink` 默認可用。
 - 若使用 **Remi SCL 多版本並行安裝**（未啟用模塊流），PHP 位於 `/usr/bin/php84`，PHP-FPM socket 位於 `/var/opt/remi/php84/run/php-fpm/www.sock`，請同步調整 Nginx `fastcgi_pass`、cron 與 systemd `ExecStart=`。
 - 編輯 `/etc/php-fpm.d/www.conf`，確認運行用戶與 socket 如下，並註釋掉 `listen.acl_users` 避免覆蓋屬主：
 
@@ -222,6 +222,10 @@ CACHE_STORE=redis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_PASSWORD=<your-valkey-strong-password>
+REDIS_DB=0
+REDIS_CACHE_DB=1
+REDIS_VOLATILE_DB=2
+REDIS_CACHE_CONNECTION=cache
 ```
 
 ```bash [会话与队列（预检强校验）]
@@ -249,6 +253,8 @@ chown nginx:nginx .env && chmod 600 .env
 > `INSTALL_ADMIN_PASSWORD` 是首次初始化管理員 `cerbo` 的臨時密碼，僅首次生效。
 >
 > 建議在 `.env` 中設置 `LOG_CHANNEL=daily` 與 `LOG_DAILY_DAYS=14`（CentOS Stream 10 SELinux Enforcing 下不建議默認安裝 `/etc/logrotate.d/turaidc`，詳見第 8.2 節）。
+>
+> Redis/Valkey 建議按用途隔離：安全狀態、限流與會話/鎖等關鍵鍵使用 `noeviction` 策略實例，業務快取使用 `volatile-lfu` 策略實例（單實例部署時至少通過 `REDIS_DB=0`、`REDIS_CACHE_DB=1`、`REDIS_VOLATILE_DB=2` 邏輯隔離 DB）。
 
 ### 4.3 安裝依賴並初始化
 
@@ -461,9 +467,9 @@ server {
         proxy_set_header X-Forwarded-Proto https;
     }
 
-    # 两段 /products/{id} 与四段 /products/{typeSlug}/{二级}/{三级}/{商品} SEO 预渲染
+    # 两段 /products/{id}、三段与四段 /products/{typeSlug}/{二级}/{三级}/{商品} SEO 预渲染
     # 完整规则参考仓库 deploy/nginx/idc.25y.cn.rewrite.conf
-    location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
+    location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+(/[0-9]+)?)/?$ {
         limit_except GET HEAD { deny all; }
         rewrite ^/(.*)$ /seo/www/$1 break;
         proxy_pass http://127.0.0.1:8080;
@@ -581,6 +587,9 @@ done
 # 统一恢复一次，避免后置宽规则覆盖可写目录标签
 restorecon -Rv /opt/turaidc
 ```
+
+> [!NOTE] EL10 SELinux Enforcing 下的插件部署
+> `backend/plugins/` 默認保持只讀 `httpd_sys_content_t` 上下文，生產環境推薦通過離線打包或 CI 發佈插件（上傳後執行 `restorecon -Rv /opt/turaidc/backend/plugins`），不要為了在線上傳插件放寬目錄寫權限或關閉 SELinux。
 
 ### 7.2 端口標籤註冊（http_port_t）
 
@@ -734,7 +743,7 @@ restorecon -Rv storage bootstrap/cache public/uploads public/media
 su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan migrate --force"
 su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
 # 若启用了外部 systemd 队列 worker（TURAIDC_EXTERNAL_QUEUE_WORKER=true），升级后平滑重启：
-# su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"
+su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"
 systemctl restart php-fpm
 systemctl status turaidc-vnc-relay   # relay 由 systemd 自动守护，一般无需处理
 ```
@@ -755,7 +764,7 @@ CI 同時在 **CentOS Stream 10** 與 **Debian 13（trixie）** 執行 `deploy/c
 | PHP-FPM 服務名      | `php-fpm`                                                                         | `php8.4-fpm`                                          |
 | Nginx 站點目錄      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 默認塊）                            | `/etc/nginx/sites-available/` 軟鏈至 `sites-enabled/` |
 | Nginx 片段目錄      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                |
-| systemd / logrotate | 直接使用倉庫默認 `User=nginx` / `su nginx nginx`                                  | 替換為 `User=www-data` / `su www-data www-data`       |
+| systemd / logrotate | 直接使用倉庫默認 `User=nginx` / `su nginx nginx`                                  | 推薦通過 drop-in（`turaidc-*.service.d/debian.conf`）覆蓋 `User=www-data` / `Group=www-data`；logrotate 替換為 `su www-data www-data` |
 | 強制訪問控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 默認 AppArmor（通常無需上述 SELinux 命令）            |
 | 防火牆              | `firewalld`（ipset 僅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（僅放行 Cloudflare 回源段）        |
 

@@ -569,6 +569,61 @@ HTML);
         $this->assertStringContainsString('Full Path Product', $full['html']);
     }
 
+    public function test_nginx_rewrite_regex_matches_two_four_and_five_segment_product_urls(): void
+    {
+        $confPath = dirname(__DIR__, 3).'/deploy/nginx/idc.25y.cn.rewrite.conf';
+        $this->assertFileExists($confPath);
+
+        $content = (string) file_get_contents($confPath);
+        $this->assertSame(
+            1,
+            preg_match('/location\s+~\s+(\^\/products\/[^\s{]+)/', $content, $matches),
+            'rewrite conf 应声明 /products/ 的 location 正则'
+        );
+
+        $pattern = '#'.$matches[1].'#';
+        $this->assertSame(1, preg_match($pattern, '/products/9991'));
+        $this->assertSame(1, preg_match($pattern, '/products/vps/101/9991'));
+        $this->assertSame(1, preg_match($pattern, '/products/vps/101/202/9992'));
+        $this->assertSame(1, preg_match($pattern, '/products/vps/101/9991/'));
+        $this->assertSame(0, preg_match($pattern, '/products/vps/101/202/9992/extra'));
+    }
+
+    public function test_not_found_path_uses_short_ttl_negative_cache_and_does_not_cache_exceptions(): void
+    {
+        Cache::flush();
+
+        $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productDetail')
+            ->once()
+            ->with(999991)
+            ->andReturn(null);
+
+        $service = $this->app->make(SeoRenderService::class);
+
+        $first = $service->render('products/999991');
+        $second = $service->render('products/999991');
+
+        $this->assertSame(404, $first['status']);
+        $this->assertSame(404, $second['status']);
+        $this->assertStringContainsString('noindex,nofollow', $second['html']);
+
+        // 异常路径不得写入负缓存
+        $readService->shouldReceive('productDetail')
+            ->twice()
+            ->with(999992)
+            ->andThrow(new \RuntimeException('transient failure'));
+
+        try {
+            $service->render('products/999992');
+            $this->fail('expected RuntimeException');
+        } catch (\RuntimeException) {
+        }
+
+        $this->expectException(\RuntimeException::class);
+        $service->render('products/999992');
+    }
+
     /**
      * @return array{first: FirstProductGroup, second: SecondProductGroup, third: ThirdProductGroup, created_first: bool, service_type_code: string, type_segment: string}
      */

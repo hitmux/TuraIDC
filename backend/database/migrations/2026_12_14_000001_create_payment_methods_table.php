@@ -74,6 +74,6 @@ return new class extends Migration
 
     public function down(): void
     {
-        Schema::dropIfExists('payment_methods');
+        // 只新增不回滚：保留支付方式展示目录配置，避免误删运营数据
     }
 };

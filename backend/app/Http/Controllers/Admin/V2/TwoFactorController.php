@@ -12,6 +12,7 @@ use App\Http\Requests\Client\V2\TwoFactor\RegenerateRecoveryCodesRequest;
 use App\Http\Requests\Client\V2\TwoFactor\VerifyLoginRequest;
 use App\Http\Resources\Admin\V2\AdminAuthSessionResource;
 use App\Models\AdminUser;
+use App\Models\User;
 use App\Models\UserTwoFactor;
 use App\Services\Admin\Rbac\AdminStaffService;
 use App\Services\Auth\AuthService;
@@ -207,5 +208,46 @@ class TwoFactorController extends Controller
         );
 
         return $this->success(null, '已重置该管理员的两步验证，其登录状态已全部失效');
+    }
+
+    /**
+     * 重置指定客户的两步验证（权限 user.manage）。
+     *
+     * 客户丢失验证器与恢复码且无法自助恢复时的兜底通道：
+     * 在同一行锁事务内清空 2FA 绑定与恢复码、吊销客户全部会话，并强制写入审计日志。
+     */
+    public function resetUser(Request $request, User $user)
+    {
+        /** @var AdminUser $operator */
+        $operator = $request->user();
+        $userId = (int) $user->id;
+        $operatorId = (int) $operator->id;
+
+        DB::transaction(function () use ($userId): void {
+            $lockedUser = User::query()->lockForUpdate()->find($userId);
+
+            if (! $lockedUser instanceof User) {
+                throw new BusinessException('目标客户不存在', 40400, 404);
+            }
+
+            $this->twoFactorService->resetFor(UserTwoFactor::TYPE_CLIENT, $userId);
+            $lockedUser->tokens()->delete();
+        });
+
+        $this->operationLogService->write(
+            userId: $operatorId,
+            userType: 'admin',
+            action: 'admin.user.two_factor.reset',
+            module: 'auth',
+            targetId: $userId,
+            detail: [
+                'client_user_id' => $userId,
+                'two_factor_skipped' => true,
+                'tokens_revoked' => true,
+            ],
+            ipAddress: (string) $request->ip(),
+        );
+
+        return $this->success(null, '已重置该客户的两步验证，其登录状态已全部失效');
     }
 }

@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 8daacad28fc3300d2cb152df3e9af663c636873e6a9ea4e67480b8b6215ab6d6
+sourceHash: 02a1980585b1168ff5f6db90ded8a6f72e1b4179d62abfadee132448ee3e4698
 translatedAt: 2026-12-20
 ---
 
@@ -104,7 +104,7 @@ systemctl enable --now mysqld valkey php-fpm nginx firewalld
 
 Notes:
 
-- Confirm the PHP extensions exist: `php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo"`. `putenv`/`proc_open`/`symlink` are available by default.
+- Confirm the PHP extensions exist: `php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo|sodium"`. `putenv`/`proc_open`/`symlink` are available by default.
 - If using **Remi SCL side-by-side packages** (without module streams), PHP is at `/usr/bin/php84` and the PHP-FPM socket is `/var/opt/remi/php84/run/php-fpm/www.sock`; update Nginx `fastcgi_pass`, cron, and systemd `ExecStart=` accordingly.
 - Edit `/etc/php-fpm.d/www.conf` to set the runtime user and socket below, and comment out `listen.acl_users` so it does not override socket ownership:
 
@@ -221,6 +221,10 @@ CACHE_STORE=redis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_PASSWORD=<your-valkey-strong-password>
+REDIS_DB=0
+REDIS_CACHE_DB=1
+REDIS_VOLATILE_DB=2
+REDIS_CACHE_CONNECTION=cache
 ```
 
 ```bash [Session & Queue (enforced by preflight)]
@@ -248,6 +252,8 @@ chown nginx:nginx .env && chmod 600 .env
 > `INSTALL_ADMIN_PASSWORD` is a temporary password for the initial administrator `cerbo` and only applies on first initialization.
 >
 > Set `LOG_CHANNEL=daily` and `LOG_DAILY_DAYS=14` in `.env` (do not install `/etc/logrotate.d/turaidc` by default under CentOS Stream 10 SELinux Enforcing; see section 8.2).
+>
+> Isolate Redis/Valkey by workload: run security state, rate-limiting, and lock keys on a `noeviction` instance and business cache on a `volatile-lfu` instance (on single-instance deployments, separate logical DBs with `REDIS_DB=0`, `REDIS_CACHE_DB=1`, and `REDIS_VOLATILE_DB=2`).
 
 ### 4.3 Install Dependencies and Initialize
 
@@ -460,9 +466,9 @@ server {
         proxy_set_header X-Forwarded-Proto https;
     }
 
-    # Two-segment /products/{id} and four-segment /products/{typeSlug}/{level2}/{level3}/{product} SEO prerender
+    # Two-segment /products/{id}, three-segment, and four-segment /products/{typeSlug}/{level2}/{level3}/{product} SEO prerender
     # Full reference rules live in deploy/nginx/idc.25y.cn.rewrite.conf
-    location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
+    location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+(/[0-9]+)?)/?$ {
         limit_except GET HEAD { deny all; }
         rewrite ^/(.*)$ /seo/www/$1 break;
         proxy_pass http://127.0.0.1:8080;
@@ -580,6 +586,9 @@ done
 # Restore contexts once at the end so broad rules never overwrite writable labels
 restorecon -Rv /opt/turaidc
 ```
+
+> [!NOTE] Deploying Plugins under EL10 SELinux Enforcing
+> Keep `backend/plugins/` read-only with the `httpd_sys_content_t` context. Deploy plugins offline or via CI in production (run `restorecon -Rv /opt/turaidc/backend/plugins` after upload) rather than relaxing write permissions or disabling SELinux.
 
 ### 7.2 Register Port Labels (`http_port_t`)
 
@@ -733,7 +742,7 @@ restorecon -Rv storage bootstrap/cache public/uploads public/media
 su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan migrate --force"
 su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
 # If external systemd queue workers are enabled (TURAIDC_EXTERNAL_QUEUE_WORKER=true), restart them gracefully:
-# su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"
+su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"
 systemctl restart php-fpm
 systemctl status turaidc-vnc-relay   # relay is supervised by systemd; usually no action needed
 ```
@@ -744,19 +753,19 @@ Back up the database before upgrading; rollback guidance is in the [Deployment a
 
 CI runs `deploy/ci/verify-native-deploy.sh` on both **CentOS Stream 10** and **Debian 13 (trixie)**. When deploying on Debian 13, apply these equivalents:
 
-| Item                | CentOS Stream 10 (Primary)                                                     | Debian 13 (trixie)                                          |
-| ------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------- |
-| Packages / PHP      | `dnf` + EPEL 10 + Remi 10 (`php:remi-8.4`)                                     | `apt-get` (distro ships PHP 8.4)                            |
-| Redis-compatible    | `valkey` (`valkey-server` / `valkey-cli`)                                      | `redis-server` (`redis-cli`)                                |
-| MySQL service       | `mysqld` (AppStream `mysql-server`, ships MySQL 8.4 LTS)                       | `mysql` (MySQL 8.4 LTS official APT repo)                   |
-| Runtime user/group  | `nginx:nginx`                                                                  | `www-data:www-data`                                         |
-| PHP-FPM socket      | `/run/php-fpm/www.sock` (Remi SCL: `/var/opt/remi/php84/run/php-fpm/www.sock`) | `/run/php/php8.4-fpm.sock`                                  |
-| PHP-FPM service     | `php-fpm`                                                                      | `php8.4-fpm`                                                |
-| Nginx site dir      | `/etc/nginx/conf.d/*.conf` (remove default server in `nginx.conf`)             | `/etc/nginx/sites-available/` symlinked to `sites-enabled/` |
-| Nginx snippet dir   | `/etc/nginx/turaidc/`                                                          | `/etc/nginx/snippets/`                                      |
-| systemd / logrotate | Use repository defaults `User=nginx` / `su nginx nginx`                        | Replace with `User=www-data` / `su www-data www-data`       |
-| MAC                 | SELinux (Enforcing, `semanage` / `setsebool` / `restorecon`)                   | AppArmor by default (SELinux commands not applicable)       |
-| Firewall            | `firewalld` (ipset allowing only Cloudflare origin ranges)                     | `nftables` / `ufw` (allow only Cloudflare origin ranges)    |
+| Item                | CentOS Stream 10 (Primary)                                                     | Debian 13 (trixie)                                                                                                                                     |
+| ------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Packages / PHP      | `dnf` + EPEL 10 + Remi 10 (`php:remi-8.4`)                                     | `apt-get` (distro ships PHP 8.4)                                                                                                                       |
+| Redis-compatible    | `valkey` (`valkey-server` / `valkey-cli`)                                      | `redis-server` (`redis-cli`)                                                                                                                           |
+| MySQL service       | `mysqld` (AppStream `mysql-server`, ships MySQL 8.4 LTS)                       | `mysql` (MySQL 8.4 LTS official APT repo)                                                                                                              |
+| Runtime user/group  | `nginx:nginx`                                                                  | `www-data:www-data`                                                                                                                                    |
+| PHP-FPM socket      | `/run/php-fpm/www.sock` (Remi SCL: `/var/opt/remi/php84/run/php-fpm/www.sock`) | `/run/php/php8.4-fpm.sock`                                                                                                                             |
+| PHP-FPM service     | `php-fpm`                                                                      | `php8.4-fpm`                                                                                                                                           |
+| Nginx site dir      | `/etc/nginx/conf.d/*.conf` (remove default server in `nginx.conf`)             | `/etc/nginx/sites-available/` symlinked to `sites-enabled/`                                                                                            |
+| Nginx snippet dir   | `/etc/nginx/turaidc/`                                                          | `/etc/nginx/snippets/`                                                                                                                                 |
+| systemd / logrotate | Use repository defaults `User=nginx` / `su nginx nginx`                        | Use a systemd drop-in (`turaidc-*.service.d/debian.conf`) overriding `User=www-data` / `Group=www-data`; replace logrotate with `su www-data www-data` |
+| MAC                 | SELinux (Enforcing, `semanage` / `setsebool` / `restorecon`)                   | AppArmor by default (SELinux commands not applicable)                                                                                                  |
+| Firewall            | `firewalld` (ipset allowing only Cloudflare origin ranges)                     | `nftables` / `ufw` (allow only Cloudflare origin ranges)                                                                                               |
 
 ## Related Documentation
 

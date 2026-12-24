@@ -344,4 +344,71 @@ final class SecurityIpBlockAndEdgeSyncTest extends TestCase
             'action' => 'backfill-canonical',
         ])->assertExitCode(0);
     }
+
+    public function test_protected_networks_and_overbroad_cidrs_are_blocked_in_both_ip_block_and_edge_sync(): void
+    {
+        $blocks = app(IpBlockService::class);
+        $edge = app(EdgeWafSyncService::class);
+
+        config()->set('trustedproxy.proxies', '*');
+        config()->set('security_access.edge_sync.safeline', [
+            'enabled' => true,
+            'api_base' => 'https://safeline.internal/api',
+            'api_token' => 'sl-test-token',
+            'ip_group_id' => 12,
+            'verify_tls' => true,
+        ]);
+        config()->set('security_access.edge_sync.cloudflare', [
+            'enabled' => true,
+            'account_id' => 'acc-1',
+            'ip_list_id' => 'list-1',
+            'api_token' => 'cf-test-token',
+        ]);
+        Http::fake();
+
+        $forbiddenTargets = [
+            '172.18.0.1',
+            '10.0.0.5',
+            '100.64.0.1',
+            '169.254.1.1',
+            '173.245.48.10',
+            '0.0.0.0/1',
+            '::/16',
+            '::ffff:0:0/95',
+        ];
+
+        foreach ($forbiddenTargets as $target) {
+            self::assertTrue($blocks->isProtectedOrOverbroad($target), "预期 {$target} 被判定为受保护或过宽目标");
+
+            try {
+                $blocks->blockTarget($target, reason: '防自锁回归测试');
+                self::fail("预期 IpBlockService 拒绝封禁 {$target}");
+            } catch (BusinessException $exception) {
+                self::assertSame(42200, $exception->getErrorCode());
+            }
+
+            $edgeResult = $edge->pushBlockedTarget($target, '防自锁回归测试');
+            self::assertFalse($edgeResult['synced']);
+            self::assertFalse($edgeResult['safeline']['attempted']);
+            self::assertFalse($edgeResult['cloudflare']['attempted']);
+
+            // 模拟异步队列任务 SyncBlockedIpToEdgeJob 直接调用子方法，同样必须拦截
+            $slDirect = $edge->pushToSafeLine($target);
+            self::assertFalse($slDirect['attempted']);
+            self::assertFalse($slDirect['ok']);
+
+            $cfDirect = $edge->pushToCloudflare($target, '防自锁回归测试');
+            self::assertFalse($cfDirect['attempted']);
+            self::assertFalse($cfDirect['ok']);
+        }
+
+        // 静态威胁库编译也必须跳过受保护/过宽条目
+        $stats = $blocks->compileFeedFile(array_merge($forbiddenTargets, ['203.0.113.77']), $this->tempFeedPath);
+        self::assertSame(1, $stats['exact_count']);
+        self::assertSame(0, $stats['ipv4_cidr_count']);
+        self::assertSame(0, $stats['ipv6_cidr_count']);
+
+        // 确认未向任何边缘 WAF 发起 HTTP 请求
+        Http::assertNothingSent();
+    }
 }

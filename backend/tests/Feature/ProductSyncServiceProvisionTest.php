@@ -24,6 +24,7 @@ use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
+use TuraIDC\Plugins\Servers\ZjmfFinance\Lib\ZjmfCatalogService;
 
 class ProductSyncServiceProvisionTest extends TestCase
 {
@@ -353,6 +354,145 @@ class ProductSyncServiceProvisionTest extends TestCase
         ], $prices);
         $this->assertSame('1.00', $choices[1]['pricing']['monthly']);
         $this->assertSame('0.00', $choices[1]['pricing']['one_time']);
+    }
+
+    public function test_trial_sync_preserves_local_trial_when_upstream_omits_ontrial_and_disables_only_when_explicit_zero(): void
+    {
+        // 1. HostingPanelApi 目录归一化：上游缺省 ontrial 键时省略全部 7 个 ontrial* 键
+        $transportProbe = new HostingPanelApiTransport;
+        $normalizeMethod = new \ReflectionMethod($transportProbe, 'normalizeProductCatalog');
+        $normalizeMethod->setAccessible(true);
+
+        $omittedCatalog = $normalizeMethod->invoke($transportProbe, [
+            'data' => [
+                'first_group' => [[
+                    'name' => '默认分组',
+                    'group' => [[
+                        'name' => '子分组',
+                        'products' => [[
+                            'id' => 9501,
+                            'name' => '旧版上游商品',
+                            'type' => 'cloud',
+                            'billingcycle' => 'monthly',
+                            'product_price' => '19.00',
+                        ]],
+                    ]],
+                ]],
+            ],
+        ]);
+        $omittedItem = $omittedCatalog['products'][0] ?? [];
+        foreach ([
+            'ontrial',
+            'ontrial_cycle',
+            'ontrial_cycle_type',
+            'ontrial_price',
+            'ontrial_max_per_user',
+            'ontrial_num_rule',
+            'ontrial_conditions',
+        ] as $trialKey) {
+            $this->assertArrayNotHasKey($trialKey, $omittedItem);
+        }
+
+        // 2. ZjmfCatalogService：pay_type 缺少 pay_ontrial_status 时返回 []；显式 pay_ontrial_status=0 才返回 ontrial=0
+        $zjmfCatalogReflection = new \ReflectionClass(ZjmfCatalogService::class);
+        $zjmfCatalog = $zjmfCatalogReflection->newInstanceWithoutConstructor();
+        $extractTrial = new \ReflectionMethod($zjmfCatalog, 'extractTrialFromResponse');
+        $extractTrial->setAccessible(true);
+
+        $this->assertSame([], $extractTrial->invoke($zjmfCatalog, [
+            'data' => [
+                'products' => [
+                    'id' => 9501,
+                    'pay_type' => json_encode(['pay_type' => 'recurring']),
+                ],
+            ],
+        ]));
+
+        $explicitOff = $extractTrial->invoke($zjmfCatalog, [
+            'data' => [
+                'products' => [
+                    'id' => 9501,
+                    'pay_type' => json_encode(['pay_type' => 'recurring', 'pay_ontrial_status' => 0]),
+                ],
+            ],
+        ]);
+        $this->assertSame(0, $explicitOff['ontrial'] ?? null);
+
+        // 3. 端到端批量同步：上游目录省略 ontrial 键时必须保留本地 trial_enabled=1；显式 ontrial=0 才置 0
+        $suffix = bin2hex(random_bytes(4));
+        $supplier = Supplier::query()->create([
+            'name' => 'Trial Sync Supplier '.$suffix,
+            'code' => 'trial-sync-'.$suffix,
+            'status' => 1,
+        ]);
+        $product = Product::query()->create([
+            'custom_display_name' => 'Trial Sync Product '.$suffix,
+            'product_type' => 'cloud_server',
+            'pricing' => ['monthly' => '19.00'],
+            'stock' => -1,
+            'status' => 1,
+            'trial_enabled' => 1,
+            'trial_days' => 7,
+            'trial_price' => '0.00',
+            'trial_cycle_type' => 'day',
+            'trial_max_per_user' => 1,
+            'trial_num_rule' => 0,
+            'trial_conditions' => [],
+        ]);
+        $upstreamId = 9501;
+        $this->bindProductToZjmf($supplier, $product, $upstreamId);
+
+        $transportOmit = $this->createMock(HostingPanelApiTransport::class);
+        $transportOmit->method('getProductCatalog')->willReturn($omittedCatalog);
+        $transportOmit->method('fetchBatchProductStocks')->willReturn([]);
+
+        $syncService = new ProductSyncService($this->makeProviderResolver($transportOmit));
+        $syncService->batchSyncProducts([
+            'product_ids' => [(int) $product->id],
+            'sync_pricing' => 0,
+            'sync_config_options' => 0,
+            'sync_config_pricing' => 0,
+            'sync_trial' => 1,
+        ]);
+
+        $freshAfterOmit = $product->fresh();
+        $this->assertSame(1, (int) $freshAfterOmit->trial_enabled, '上游缺省 ontrial 时不得抹除本地 trial_enabled');
+        $this->assertSame(7, (int) $freshAfterOmit->trial_days);
+
+        // 上游显式下发 ontrial=0 时才关闭本地试用
+        $explicitOffCatalog = $normalizeMethod->invoke($transportProbe, [
+            'data' => [
+                'first_group' => [[
+                    'name' => '默认分组',
+                    'group' => [[
+                        'name' => '子分组',
+                        'products' => [[
+                            'id' => $upstreamId,
+                            'name' => '上游关闭试用商品',
+                            'type' => 'cloud',
+                            'billingcycle' => 'monthly',
+                            'product_price' => '19.00',
+                            'ontrial' => 0,
+                        ]],
+                    ]],
+                ]],
+            ],
+        ]);
+
+        $transportExplicitOff = $this->createMock(HostingPanelApiTransport::class);
+        $transportExplicitOff->method('getProductCatalog')->willReturn($explicitOffCatalog);
+        $transportExplicitOff->method('fetchBatchProductStocks')->willReturn([]);
+
+        $syncServiceOff = new ProductSyncService($this->makeProviderResolver($transportExplicitOff));
+        $syncServiceOff->batchSyncProducts([
+            'product_ids' => [(int) $product->id],
+            'sync_pricing' => 0,
+            'sync_config_options' => 0,
+            'sync_config_pricing' => 0,
+            'sync_trial' => 1,
+        ]);
+
+        $this->assertSame(0, (int) $product->fresh()->trial_enabled, '上游显式 ontrial=0 时应关闭本地试用');
     }
 
     private function makeProviderResolver(HostingPanelApiTransport $transport): ProviderResolver

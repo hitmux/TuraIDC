@@ -57,7 +57,7 @@
           <template #icon><refresh-icon /></template>
           {{ $t('serviceConsole.statusSync') }}
         </t-button>
-        <t-button v-if="!isTrialMachine" variant="outline" @click="openRenewDialog">
+        <t-button v-if="!isNonRenewable" variant="outline" @click="openRenewDialog">
           <template #icon><money-icon /></template>
           {{ $t('serviceConsole.renewLabel') }}
         </t-button>
@@ -131,6 +131,7 @@
   </t-dialog>
 </template>
 <script setup lang="ts">
+import { BILLING_CYCLE, normalizeBillingCycle } from '@shared/billingCycle';
 import {
   CopyIcon,
   EditIcon,
@@ -208,15 +209,13 @@ const moreOptions = computed(() => [
 const hasUpgradeEntry = computed(() => Boolean(detail.value.actions?.upgrade ?? false));
 
 /**
- * 试用机（上游下发 ontrial）不支持续费，隐藏续费入口。
- * 与 CDN 总览「付费信息」卡的判断保持一致，避免头部能点却弹不出。
+ * 免费与一次性实例不支持续费；试用机（ontrial）允许通过续费入口转正。
+ * 与 CDN / 虚拟主机总览「付费信息」卡的判断保持一致。
  */
-const isTrialMachine = computed(
-  () =>
-    String(detail.value.billing_cycle || '')
-      .trim()
-      .toLowerCase() === 'ontrial',
-);
+const isNonRenewable = computed(() => {
+  const cycle = normalizeBillingCycle(detail.value.billing_cycle);
+  return cycle === BILLING_CYCLE.FREE || cycle === BILLING_CYCLE.ONE_TIME;
+});
 
 const isInstanceRunning = computed(() => instanceStatusTheme.value === 'success');
 

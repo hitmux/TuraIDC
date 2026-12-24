@@ -2775,13 +2775,14 @@ function handleProductTypeDragStart(item: ProductTypeRecord, event: DragEvent) {
 
 function handleProductTypeDragOver(item: ProductTypeRecord, event: DragEvent) {
   const state = productTypeDragKey.value;
-  if (!state || !item.value || String(item.value) === state) return;
+  if (!state || !item.value) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  if (String(item.value) === state) return;
   const list = productTypes.value;
   const fromIndex = list.findIndex((x) => String(x.value) === state);
   const targetIndex = list.findIndex((x) => String(x.value) === String(item.value));
   if (fromIndex < 0 || targetIndex < 0 || fromIndex === targetIndex) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
 
   const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect?.();
   const pastMidline = rect ? event.clientX > rect.left + rect.width / 2 : false;
@@ -2798,13 +2799,12 @@ function handleProductTypeDragOver(item: ProductTypeRecord, event: DragEvent) {
   });
 }
 
-async function handleProductTypeDrop(item: ProductTypeRecord, event: DragEvent) {
+async function handleProductTypeDrop(_item: ProductTypeRecord, event: DragEvent) {
   event.preventDefault();
   productTypeDragCommitted = true;
   const state = productTypeDragKey.value;
   productTypeDragKey.value = '';
   if (!state) return;
-  if (!item.value || String(item.value) === state) return;
 
   const nextValues = productTypes.value.map((x) => String(x.value));
   if (nextValues.join(',') === productTypeOriginalValues.join(',')) return;
@@ -3179,12 +3179,12 @@ function handleCategoryDragOver(targetRow: ProductCategoryRecord, event: DragEve
   const state = categoryDragState.value;
   if (!state) return;
   if (productGroupLevel(targetRow) !== state.level || categoryScopeKey(targetRow) !== state.scopeKey) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   const siblings = getCategorySiblings(targetRow);
   const fromIndex = siblings.findIndex((item) => categoryIdKey(item) === state.key);
   const targetIndex = siblings.findIndex((item) => categoryIdKey(item) === categoryIdKey(targetRow));
   if (fromIndex < 0 || targetIndex < 0 || fromIndex === targetIndex) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
 
   const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect?.();
   const belowMidline = rect ? event.clientY > rect.top + rect.height / 2 : false;
@@ -3210,10 +3210,16 @@ function handleCategoryDrop(targetRow: ProductCategoryRecord, event: DragEvent) 
   categoryDragState.value = null;
   if (!state) return;
   if (productGroupLevel(targetRow) !== state.level || categoryScopeKey(targetRow) !== state.scopeKey) return;
-  if (categoryIdKey(targetRow) === state.key) return;
 
-  // dragover 已经把顺序实时改好了：这里只提交当前兄弟顺序。
+  // dragover 已经把顺序实时改好了：仅在兄弟顺序确实变化时提交，避免原地松手误发请求。
   const siblings = getCategorySiblings(targetRow);
+  if (categoryDragOriginal) {
+    const originalKeys = categoryDragOriginal
+      .filter((item) => productGroupLevel(item) === state.level && categoryScopeKey(item) === state.scopeKey)
+      .map(categoryIdKey);
+    const nextKeys = siblings.map(categoryIdKey);
+    if (nextKeys.join(',') === originalKeys.join(',')) return;
+  }
   void commitCategoryReorder(targetRow, siblings);
 }
 
@@ -3262,12 +3268,12 @@ function handleProductDragStart(row: TableRowData, event: DragEvent) {
 function handleProductDragOver(targetRow: TableRowData, event: DragEvent) {
   const state = productDragState.value;
   if (!state) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   const list = products.value;
   const fromIndex = list.findIndex((item) => Number(item.id) === state.id);
   const targetIndex = list.findIndex((item) => Number(item.id) === Number(targetRow.id));
   if (fromIndex < 0 || targetIndex < 0 || fromIndex === targetIndex) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
 
   // 指针越过目标行中线才换位：贴着行边缘经过时不来回翻转。
   const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect?.();
@@ -3292,13 +3298,12 @@ function handleProductDragOver(targetRow: TableRowData, event: DragEvent) {
   }
 }
 
-function handleProductDrop(targetRow: TableRowData, event: DragEvent) {
+function handleProductDrop(_targetRow: TableRowData, event: DragEvent) {
   event.preventDefault();
   productDragCommitted = true;
   const state = productDragState.value;
   productDragState.value = null;
   if (!state) return;
-  if (Number(targetRow.id) === state.id) return;
 
   // dragover 已经实时重排好了：这里只提交当前页的最终顺序。
   const nextIds = products.value.map((item) => Number(item.id));

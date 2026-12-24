@@ -1,6 +1,6 @@
 ---
 source: guide/maintain/nginx-rules.md
-sourceHash: 20a2c970a1f32a3b7e5c6ea14e4351fea677a6be37b047ef4228f3035c1cb7f5
+sourceHash: 679986bd1debd88ea15b004576faa349f9a08fc665bbaf039d2c0fafe76a20a5
 translatedAt: 2026-10-26
 ---
 
@@ -81,8 +81,8 @@ location ~ ^/(notices|help)(/[0-9]+)?/?$ {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 
-# Product details: two-segment /products/{id} (legacy) and four-segment /products/{typeSlug}/{level2}/{level3}/{product}
-location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+/[0-9]+)/?$ {
+# Product details: two-segment /products/{id} (legacy), three-segment, and four-segment /products/{typeSlug}/{level2}/{level3}/{product}
+location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+(/[0-9]+)?)/?$ {
     limit_except GET HEAD { deny all; }
     rewrite ^/(.*)$ /seo/www/$1 break;
     proxy_pass http://127.0.0.1;

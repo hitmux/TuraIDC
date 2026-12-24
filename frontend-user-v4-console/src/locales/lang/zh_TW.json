@@ -2539,6 +2539,7 @@
     "twoFactorDisabledDesc": "開啟後登入除密碼外還需驗證器 App 的驗證碼",
     "twoFactorEnabledDesc": "已啟用，登入時需要二次驗證",
     "twoFactorManage": "管理",
+    "twoFactorCodeLabel": "兩步驗證碼",
     "passkeyName": "通行金鑰",
     "passkeyHint": "即將上線",
     "passkeyDesc": "用指紋或人臉替代密碼登入，即將上線",

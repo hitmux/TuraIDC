@@ -91,3 +91,47 @@ test('卡片视图有拖拽手柄，拖动后按新顺序提交排序', async ({
   // 并行跑多个 spec 时 handler 还没跑完就断言会拿到空数组
   await expect.poll(() => payloads.length).toBe(1);
 });
+
+test('实时让位后 drop 命中被拖元素自身仍能提交排序（P2-10）', async ({ page }) => {
+  const payloads: unknown[] = [];
+  await mockAdminApi(page, { onSort: (body) => payloads.push(body) });
+
+  await page.goto('/admin/products', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: '卡片式' }).click();
+
+  const cards = page.locator('.product-record-card');
+  await expect(cards).toHaveCount(3);
+
+  const sortResponse = page.waitForResponse(
+    (response) => response.url().endsWith('/products/sort-order') && response.request().method() === 'POST',
+  );
+
+  // 模拟 dragover 实时重排后指针最终停在被拖卡片自身上触发 drop
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    const list = document.querySelectorAll('.product-record-card');
+    const first = list[0] as HTMLElement;
+    const second = list[1] as HTMLElement;
+    const secondRect = second.getBoundingClientRect();
+
+    first
+      .querySelector('.product-record-drag')
+      ?.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    second.dispatchEvent(
+      new DragEvent('dragover', {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: dt,
+        clientX: secondRect.left + 12,
+        clientY: secondRect.top + secondRect.height * 0.8,
+      }),
+    );
+    // 重排完成后在被拖元素自身触发 drop
+    first.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    first.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+
+  const body = (await sortResponse).request().postDataJSON() as { product_ids?: number[] };
+  expect(body.product_ids).toEqual([12, 11, 13]);
+  await expect.poll(() => payloads.length).toBe(1);
+});

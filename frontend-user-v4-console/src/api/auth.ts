@@ -39,8 +39,8 @@ export const clientAuthApi = {
   info: () => getEnvelope<ClientUserInfo>('/v2/client/auth/info'),
   updateProfile: (data: Record<string, unknown>) => request.put('/v2/client/auth/profile', data),
   changePassword: (data: Record<string, unknown>) => request.put('/v2/client/password', data),
-  updatePhone: (data: Record<string, unknown>) => request.put('/v2/client/auth/phone', data),
-  updateEmail: (data: Record<string, unknown>) => request.put('/v2/client/auth/email', data),
+  updatePhone: (data: ClientUpdatePhonePayload) => request.put('/v2/client/auth/phone', data),
+  updateEmail: (data: ClientUpdateEmailPayload) => request.put('/v2/client/auth/email', data),
   alipayAccount: () => getEnvelope<ClientAlipayAccount>('/v2/client/auth/alipay-account'),
   updateAlipayAccount: (data: Record<string, unknown>) =>
     putEnvelope<ClientAlipayAccount>('/v2/client/auth/alipay-account', data),
@@ -122,6 +122,28 @@ export const clientAuthApi = {
       code,
     }),
 };
+
+/** 绑定 / 换绑手机号请求体 */
+export interface ClientUpdatePhonePayload {
+  phone: string;
+  code: string;
+  old_code?: string;
+  password?: string;
+  two_factor_code?: string;
+  recovery_code?: string;
+  [key: string]: unknown;
+}
+
+/** 绑定 / 换绑邮箱请求体 */
+export interface ClientUpdateEmailPayload {
+  email: string;
+  code: string;
+  old_code?: string;
+  password?: string;
+  two_factor_code?: string;
+  recovery_code?: string;
+  [key: string]: unknown;
+}
 
 /** 两步验证登录第二步的请求体：身份由 challenge_token 在服务端解出，不接受账号标识 */
 export interface ClientTwoFactorVerifyLoginPayload {

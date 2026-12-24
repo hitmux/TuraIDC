@@ -347,7 +347,8 @@ class ProductService
             'down_configoption_refund' => 0,
             'retired' => (int) $product->status === 1 ? 0 : 1,
             'is_featured' => 0,
-            'allow_qty' => 1,
+            // 当前履约链路按单笔订单开通单台实例，向上游对接方统一下发 0 禁止多件合并下单
+            'allow_qty' => 0,
             'is_truename' => 0,
             'is_bind_phone' => 0,
             'qty' => $this->stockQty($product),
@@ -437,10 +438,11 @@ class ProductService
                 }
             }
 
+            // 空基础价保守回落 recurring：弹性配置商品基础价为空属正常，不能误导下游按免费处理
             $payType = match (true) {
-                isset($configured[BillingCycle::FREE]) || $configured === [] => 'free',
-                count($configured) === 1 && isset($configured[BillingCycle::ONE_TIME]) => 'onetime',
-                default => 'recurring',
+                count($configured) === 1 && isset($configured[BillingCycle::FREE]) => ProductPayType::FREE,
+                count($configured) === 1 && isset($configured[BillingCycle::ONE_TIME]) => ProductPayType::ONETIME,
+                default => ProductPayType::RECURRING,
             };
         }
 

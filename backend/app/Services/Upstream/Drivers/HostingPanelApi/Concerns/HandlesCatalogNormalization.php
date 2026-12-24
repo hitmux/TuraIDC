@@ -59,23 +59,27 @@ trait HandlesCatalogNormalization
                         'stock_control' => UpstreamStockValue::finite($product['stock_control'] ?? null),
                         'qty' => UpstreamStockValue::finite($product['qty'] ?? null),
                         'stock' => UpstreamStockValue::fromControlledProduct($product),
-                        // 上游试用（魔方财务 api/product/proList 口径）：
-                        // ontrial=1 表示可试用，ontrial_cycle 是时长、type 是单位
-                        // （day/hour），ontrial_price 是试用价。导入商品时落到本地 trial_*。
-                        'ontrial' => (int) ($product['ontrial'] ?? 0),
-                        'ontrial_cycle' => (int) ($product['ontrial_cycle'] ?? 0),
-                        'ontrial_cycle_type' => trim((string) ($product['ontrial_cycle_type'] ?? 'day')),
-                        'ontrial_price' => $this->normalizeCatalogAmount($product['ontrial_price'] ?? null),
-                        // 上游若下发资格与台数（我们的上游或魔方新版），一并带下来
-                        'ontrial_max_per_user' => is_numeric($product['ontrial_max_per_user'] ?? null)
-                            ? (int) $product['ontrial_max_per_user']
-                            : (isset($product['pay_ontrial_num']) && is_numeric($product['pay_ontrial_num']) ? (int) $product['pay_ontrial_num'] : null),
-                        'ontrial_num_rule' => is_numeric($product['ontrial_num_rule'] ?? null) ? (int) $product['ontrial_num_rule'] : null,
-                        'ontrial_conditions' => is_array($product['ontrial_conditions'] ?? null) ? $product['ontrial_conditions'] : null,
                         'first_group_name' => $firstGroupName,
                         'group_name' => $groupName,
                         'group_label' => $groupLabel,
                     ];
+
+                    if (array_key_exists('ontrial', $product)) {
+                        // 上游试用（魔方财务 api/product/proList 口径）：
+                        // ontrial=1 表示可试用，ontrial_cycle 是时长、type 是单位
+                        // （day/hour），ontrial_price 是试用价。导入商品时落到本地 trial_*。
+                        // 仅当上游显式下发 ontrial 键时写入整组字段，缺省时省略，避免同步抹除本地试用配置。
+                        $item['ontrial'] = (int) $product['ontrial'];
+                        $item['ontrial_cycle'] = (int) ($product['ontrial_cycle'] ?? 0);
+                        $item['ontrial_cycle_type'] = trim((string) ($product['ontrial_cycle_type'] ?? 'day'));
+                        $item['ontrial_price'] = $this->normalizeCatalogAmount($product['ontrial_price'] ?? null);
+                        // 上游若下发资格与台数（我们的上游或魔方新版），一并带下来
+                        $item['ontrial_max_per_user'] = is_numeric($product['ontrial_max_per_user'] ?? null)
+                            ? (int) $product['ontrial_max_per_user']
+                            : (isset($product['pay_ontrial_num']) && is_numeric($product['pay_ontrial_num']) ? (int) $product['pay_ontrial_num'] : null);
+                        $item['ontrial_num_rule'] = is_numeric($product['ontrial_num_rule'] ?? null) ? (int) $product['ontrial_num_rule'] : null;
+                        $item['ontrial_conditions'] = is_array($product['ontrial_conditions'] ?? null) ? $product['ontrial_conditions'] : null;
+                    }
 
                     $items[] = $item;
                     $flatProducts[] = $item;

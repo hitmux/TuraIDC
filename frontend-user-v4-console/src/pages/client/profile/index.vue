@@ -202,12 +202,20 @@
       width="min(30rem, calc(100vw - 2rem))"
     >
       <t-form label-align="top">
-        <!-- 已绑定手机号时后端要求 old_code，必须先给出原号码的取证入口 -->
-        <template v-if="profileForm.phone">
-          <t-form-item :label="t('profile.oldPhoneLabel')"><t-input :value="profileForm.phone" readonly /></t-form-item>
-          <t-form-item :label="t('profile.oldPhoneCodeLabel')">
+        <!-- 换绑原手机号，或纯 OAuth 无密码且未开 2FA 首次绑定时复用已绑邮箱验证码 -->
+        <template v-if="phoneNeedsOldCode">
+          <t-form-item :label="isPhoneRebind ? t('profile.oldPhoneLabel') : t('profile.oldEmailLabel')">
+            <t-input :value="isPhoneRebind ? profileForm.phone : profileForm.email" readonly />
+          </t-form-item>
+          <t-form-item :label="isPhoneRebind ? t('profile.oldPhoneCodeLabel') : t('profile.oldEmailCodeLabel')">
             <div class="bind-code-row">
-              <t-input v-model="phoneForm.oldCode" :placeholder="t('profile.oldPhoneCodePlaceholder')" maxlength="6" />
+              <t-input
+                v-model="phoneForm.oldCode"
+                :placeholder="
+                  isPhoneRebind ? t('profile.oldPhoneCodePlaceholder') : t('profile.oldEmailCodePlaceholder')
+                "
+                maxlength="6"
+              />
               <t-button variant="outline" :disabled="phoneOldCountdown > 0" @click="sendPhoneOldVerificationCode">
                 {{ phoneOldCountdown > 0 ? `${phoneOldCountdown}s` : $t('clientAuth.register.sendCode') }}
               </t-button>
@@ -225,6 +233,20 @@
             </t-button>
           </div>
         </t-form-item>
+        <t-form-item v-if="phoneNeedsPassword" :label="t('twoFactor.passwordLabel')">
+          <t-input v-model="phoneForm.password" type="password" :placeholder="t('twoFactor.passwordPlaceholder')" />
+        </t-form-item>
+        <template v-if="phoneNeedsTwoFactor">
+          <t-form-item v-if="!phoneForm.useRecoveryCode" :label="t('profile.twoFactorCodeLabel')">
+            <t-input v-model="phoneForm.twoFactorCode" maxlength="6" :placeholder="t('twoFactor.codePlaceholder')" />
+          </t-form-item>
+          <t-form-item v-else :label="t('twoFactor.recoveryLabel')">
+            <t-input v-model="phoneForm.recoveryCode" :placeholder="t('twoFactor.recoveryPlaceholder')" />
+          </t-form-item>
+          <t-button variant="text" theme="primary" class="password-forgot" @click="togglePhoneRecoveryMode">
+            {{ phoneForm.useRecoveryCode ? t('twoFactor.useCode') : t('twoFactor.useRecovery') }}
+          </t-button>
+        </template>
       </t-form>
       <template #footer>
         <t-button variant="outline" @click="phoneDialogVisible = false">{{ t('common.cancel') }}</t-button>
@@ -240,12 +262,20 @@
       width="min(30rem, calc(100vw - 2rem))"
     >
       <t-form label-align="top">
-        <!-- 已绑定邮箱时后端要求 old_code，必须先给出原邮箱的取证入口 -->
-        <template v-if="profileForm.email">
-          <t-form-item :label="t('profile.oldEmailLabel')"><t-input :value="profileForm.email" readonly /></t-form-item>
-          <t-form-item :label="t('profile.oldEmailCodeLabel')">
+        <!-- 换绑原邮箱，或纯 OAuth 无密码且未开 2FA 首次绑定时复用已绑手机验证码 -->
+        <template v-if="emailNeedsOldCode">
+          <t-form-item :label="isEmailRebind ? t('profile.oldEmailLabel') : t('profile.oldPhoneLabel')">
+            <t-input :value="isEmailRebind ? profileForm.email : profileForm.phone" readonly />
+          </t-form-item>
+          <t-form-item :label="isEmailRebind ? t('profile.oldEmailCodeLabel') : t('profile.oldPhoneCodeLabel')">
             <div class="bind-code-row">
-              <t-input v-model="emailForm.oldCode" :placeholder="t('profile.oldEmailCodePlaceholder')" maxlength="6" />
+              <t-input
+                v-model="emailForm.oldCode"
+                :placeholder="
+                  isEmailRebind ? t('profile.oldEmailCodePlaceholder') : t('profile.oldPhoneCodePlaceholder')
+                "
+                maxlength="6"
+              />
               <t-button variant="outline" :disabled="emailOldCountdown > 0" @click="sendEmailOldVerificationCode">
                 {{ emailOldCountdown > 0 ? `${emailOldCountdown}s` : $t('clientAuth.register.sendCode') }}
               </t-button>
@@ -263,6 +293,20 @@
             </t-button>
           </div>
         </t-form-item>
+        <t-form-item v-if="emailNeedsPassword" :label="t('twoFactor.passwordLabel')">
+          <t-input v-model="emailForm.password" type="password" :placeholder="t('twoFactor.passwordPlaceholder')" />
+        </t-form-item>
+        <template v-if="emailNeedsTwoFactor">
+          <t-form-item v-if="!emailForm.useRecoveryCode" :label="t('profile.twoFactorCodeLabel')">
+            <t-input v-model="emailForm.twoFactorCode" maxlength="6" :placeholder="t('twoFactor.codePlaceholder')" />
+          </t-form-item>
+          <t-form-item v-else :label="t('twoFactor.recoveryLabel')">
+            <t-input v-model="emailForm.recoveryCode" :placeholder="t('twoFactor.recoveryPlaceholder')" />
+          </t-form-item>
+          <t-button variant="text" theme="primary" class="password-forgot" @click="toggleEmailRecoveryMode">
+            {{ emailForm.useRecoveryCode ? t('twoFactor.useCode') : t('twoFactor.useRecovery') }}
+          </t-button>
+        </template>
       </t-form>
       <template #footer>
         <t-button variant="outline" @click="emailDialogVisible = false">{{ t('common.cancel') }}</t-button>
@@ -325,6 +369,16 @@ const {
   emailCountdown,
   phoneOldCountdown,
   emailOldCountdown,
+  isPhoneRebind,
+  phoneNeedsOldCode,
+  phoneNeedsPassword,
+  phoneNeedsTwoFactor,
+  isEmailRebind,
+  emailNeedsOldCode,
+  emailNeedsPassword,
+  emailNeedsTwoFactor,
+  togglePhoneRecoveryMode,
+  toggleEmailRecoveryMode,
   notificationList,
   balanceText,
   enabledNotificationCount,

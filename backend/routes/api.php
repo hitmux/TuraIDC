@@ -33,7 +33,7 @@ Route::post('/v2/site/products/{product}/quote', [V2SiteProductController::class
 Route::get('/v2/site/products/{product}', [V2SiteProductController::class, 'show']);
 Route::get('/v2/site/product-purchase-context', [V2SiteProductController::class, 'purchaseContext']);
 Route::get('/v2/site/config', [V2SiteHomeController::class, 'config']);
-Route::get('/v2/site/analytics', [V2SiteAnalyticsController::class, 'show']);
+Route::get('/v2/site/analytics', [V2SiteAnalyticsController::class, 'show'])->middleware('throttle:60,1');
 Route::get('/v2/site/legal/{kind}', [V2SiteLegalController::class, 'show']);
 Route::get('/v2/site/home', [V2SiteHomeController::class, 'home']);
 Route::get('/v2/site/home-hero', [V2SiteHomeController::class, 'hero']);

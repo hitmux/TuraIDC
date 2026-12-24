@@ -91,6 +91,46 @@ class V2ServiceDetailApiTest extends TestCase
         $this->assertLessThan(100 * 1024, strlen((string) $response->getContent()));
     }
 
+    public function test_impersonated_session_redacts_panel_password_while_normal_session_preserves_it(): void
+    {
+        ['user' => $user, 'service' => $service] = $this->createServiceFixture();
+
+        $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+        $provisionData['host_config_option'] = [
+            ['name' => '面板地址', 'value' => 'https://panel.example.test/?token=panel-auto-login'],
+            ['name' => '面板用户名', 'value' => 'panel-owner'],
+            ['name' => '面板密码', 'value' => 'PanelPlainSecret#999'],
+        ];
+        $service->forceFill(['provision_data' => $provisionData])->save();
+
+        // 普通客户会话保留明文 panel_password 和免密 panel_url，且不附带 credentials_redacted
+        $normalToken = $user->createToken('client-token')->plainTextToken;
+        $normalResp = $this->withHeader('Authorization', 'Bearer '.$normalToken)
+            ->getJson('/api/v2/client/services/'.$service->id)
+            ->assertOk()
+            ->assertJsonPath('data.service.panel.panel_username', 'panel-owner')
+            ->assertJsonPath('data.service.panel.panel_url', 'https://panel.example.test/?token=panel-auto-login')
+            ->assertJsonPath('data.service.panel.panel_password', 'PanelPlainSecret#999')
+            ->assertJsonMissingPath('data.service.panel.credentials_redacted');
+        $this->assertNoSensitiveKeys($normalResp->json(), ['panel_password']);
+
+        // 同进程切换 Bearer token 前重置 guard 缓存，避免 Sanctum 复用上一请求用户及非代登录 token
+        $this->app->make('auth')->forgetGuards();
+
+        // 管理员代登录会话必须脱敏 panel_password 与含 query/fragment 的 panel_url，并标记 credentials_redacted=true
+        $impersonatedToken = $user->createToken('admin-login-as', ['client:impersonated'])->plainTextToken;
+        $impersonatedResp = $this->withHeader('Authorization', 'Bearer '.$impersonatedToken)
+            ->getJson('/api/v2/client/services/'.$service->id)
+            ->assertOk()
+            ->assertJsonPath('data.service.panel.panel_username', 'panel-owner')
+            ->assertJsonPath('data.service.panel.panel_url', '')
+            ->assertJsonPath('data.service.panel.panel_password', '')
+            ->assertJsonPath('data.service.panel.credentials_redacted', true);
+        $this->assertStringNotContainsString('PanelPlainSecret#999', (string) $impersonatedResp->getContent());
+        $this->assertStringNotContainsString('panel-auto-login', (string) $impersonatedResp->getContent());
+        $this->assertNoSensitiveKeys($impersonatedResp->json(), ['panel_password']);
+    }
+
     public function test_client_service_detail_exposes_the_port_mapping_console_template(): void
     {
         ['user' => $user, 'service' => $service] = $this->createServiceFixture();

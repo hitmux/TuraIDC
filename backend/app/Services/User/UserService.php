@@ -1134,7 +1134,7 @@ class UserService
         $paymentGateway = PaymentGatewayCode::normalize((string) ($paymentSummary['gateway_key'] ?? $paymentSummary['gateway'] ?? ''));
         $normalizedInvoiceType = InvoiceType::normalize((string) ($invoice->type ?? ''));
         $supportsOriginalRefund = $this->paymentService->gatewaySupportsRefund($paymentGateway);
-        $partialOriginalRefundBlocked = $supportsOriginalRefund || $paymentGateway === PaymentGatewayCode::ALIPAY;
+        $partialOriginalRefundBlocked = (int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED;
         $service = $invoice->service;
         $blockedReason = '';
         $originalBlockedReason = '';
@@ -1148,8 +1148,7 @@ class UserService
         } elseif (round((float) ($invoice->paid_amount ?? 0), 2) <= 0) {
             $blockedReason = '0 元账单不支持退款';
         } elseif (($paymentSummary['status'] ?? null) === PaymentStatus::REFUNDED
-            && ! ((int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED
-                && $partialOriginalRefundBlocked)) {
+            && ! $partialOriginalRefundBlocked) {
             $blockedReason = '该账单已完成退款';
         } elseif ($invoice->type === InvoiceType::RECHARGE) {
             $canOriginal = (int) $invoice->status === InvoiceStatus::PAID
@@ -1182,8 +1181,7 @@ class UserService
             $involvesBalance = $primaryPaymentAmount > 0
                 && $invoicePaidAmount - $primaryPaymentAmount > 0.0001;
 
-            if ((int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED
-                && $partialOriginalRefundBlocked) {
+            if ($partialOriginalRefundBlocked) {
                 // 网关部分退款已落地后，继续走原路会在 PaymentService 内被拒绝，因此这里提前关闭该入口。
                 $canOriginal = false;
                 $originalBlockedReason = '部分退款账单不能再次原路退款，请使用「退回余额」';

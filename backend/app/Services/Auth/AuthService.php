@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Models\UserTwoFactor;
 use App\Services\Auth\Contracts\TwoFactorAuthenticator;
 use App\Services\Auth\TwoFactor\LoginChallengeService;
+use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\OpenApi\ApiAccessService;
 use App\Services\Referral\ReferralService;
 use App\Services\Security\EmailPolicyService;
@@ -40,6 +41,9 @@ class AuthService
 
     /** 密码重置后的 2FA 自助恢复冷却期（24 小时），阻断单因素「重置密码 → 自助关闭 2FA」链 */
     public const PASSWORD_RESET_COOLDOWN_PREFIX = '2fa:pwd_reset_cooldown:';
+
+    /** 手机/邮箱首次绑定或换绑后的 2FA 自助恢复冷却期（24 小时），阻断「改绑联系方式 → 自助关闭 2FA」链 */
+    public const CONTACT_CHANGE_COOLDOWN_PREFIX = '2fa:contact_change_cooldown:';
 
     public const PASSWORD_RESET_COOLDOWN_SECONDS = 86400;
 
@@ -99,7 +103,15 @@ class AuthService
         );
 
         if ($token === null) {
-            return $this->issueClientTwoFactorChallenge((int) $user->id, 'password', $ip, $userAgent, $passwordDigest);
+            return $this->issueClientTwoFactorChallenge(
+                (int) $user->id,
+                'password',
+                $ip,
+                $userAgent,
+                $passwordDigest,
+                null,
+                AccountIdentifier::normalizeAccount($account),
+            );
         }
 
         return [
@@ -276,7 +288,15 @@ class AuthService
         });
 
         if ($token === null) {
-            return $this->issueClientTwoFactorChallenge((int) $user->id, 'code', $ip, $userAgent, $passwordDigest);
+            return $this->issueClientTwoFactorChallenge(
+                (int) $user->id,
+                'code',
+                $ip,
+                $userAgent,
+                $passwordDigest,
+                null,
+                $normalizedAccount,
+            );
         }
 
         return $this->finalizeClientLogin($user, $ip, $userAgent, $token, $loginAt);
@@ -450,6 +470,7 @@ class AuthService
         ?string $userAgent,
         ?string $passwordDigest = null,
         ?array $pendingSocialBind = null,
+        ?string $loginAccount = null,
     ): array {
         return $this->twoFactorChallengePayload(
             UserTwoFactor::TYPE_CLIENT,
@@ -459,6 +480,7 @@ class AuthService
             $userAgent,
             $passwordDigest,
             $pendingSocialBind,
+            $loginAccount,
         );
     }
 
@@ -474,6 +496,7 @@ class AuthService
         ?string $userAgent,
         ?string $passwordDigest = null,
         ?array $pendingSocialBind = null,
+        ?string $loginAccount = null,
     ): array {
         $normalizedLoginMethod = in_array($loginMethod, ['password', 'code', 'social', 'register'], true)
             ? $loginMethod
@@ -486,6 +509,7 @@ class AuthService
             $userAgent,
             $passwordDigest,
             $pendingSocialBind,
+            $loginAccount,
         );
 
         $payload = [
@@ -751,6 +775,182 @@ class AuthService
         );
     }
 
+    public static function contactChangeCooldownKey(int $userId): string
+    {
+        return self::CONTACT_CHANGE_COOLDOWN_PREFIX.$userId;
+    }
+
+    public static function hasContactChangeCooldown(int $userId): bool
+    {
+        return $userId > 0 && Cache::store('redis_volatile')->has(self::contactChangeCooldownKey($userId));
+    }
+
+    public function markContactChangeCooldown(int $userId, string $channel): void
+    {
+        Cache::store('redis_volatile')->put(
+            self::contactChangeCooldownKey($userId),
+            [
+                'channel' => $channel,
+                'changed_at' => now()->format('Y-m-d H:i:s'),
+            ],
+            now()->addSeconds(self::PASSWORD_RESET_COOLDOWN_SECONDS),
+        );
+    }
+
+    /**
+     * 判断客户是否持有可用的本地密码哈希（bcrypt / argon2），
+     * 用于区分纯 OAuth 占位（!oauth_unusable:）与已设密码账号。
+     */
+    public function userHasUsablePassword(User $user): bool
+    {
+        return $this->isUsablePasswordHash((string) ($user->password ?? ''));
+    }
+
+    /**
+     * 统一校验客户手机/邮箱的换绑与首次绑定强因子核验：
+     * - 换绑（$oldValue !== ''）：核验原通道 old_code；若已开启 2FA，同时要求第二因子 Step-Up；
+     * - 首次绑定（$oldValue === ''）：
+     *   1. 已开启 2FA：有可用密码则校验密码 + 2FA Step-Up，否则校验第二因子 Step-Up；
+     *   2. 未开启 2FA 且有可用密码：强制校验登录密码（接入 LoginRiskControlService 防爆破）；
+     *   3. 纯 OAuth 无可用密码：若另一联系通道已绑则强制校验另一通道 old_code，否则要求先设密码。
+     */
+    public function verifyClientContactChange(
+        User $user,
+        string $channel,
+        string $oldValue,
+        ?string $password,
+        ?string $twoFactorCode,
+        ?string $recoveryCode,
+        ?string $oldCode,
+        string $ip,
+        ?TwoFactorService $twoFactorService = null,
+    ): void {
+        $userId = (int) $user->id;
+        $trimmedOld = trim($oldValue);
+        $normalizedOldCode = trim((string) ($oldCode ?? ''));
+        $twoFactor = $twoFactorService
+            ?? ($this->twoFactorAuthenticator instanceof TwoFactorService
+                ? $this->twoFactorAuthenticator
+                : app(TwoFactorService::class));
+        $twoFactorEnabled = $this->twoFactorAuthenticator->enabledFor(UserTwoFactor::TYPE_CLIENT, $userId);
+        $codeService = app(VerificationCodeService::class);
+
+        // 1. 换绑流程：保留原有 old_code 校验，开启 2FA 时叠加第二因子核验
+        if ($trimmedOld !== '') {
+            $verifiedOld = $channel === 'phone'
+                ? $codeService->verifyPhoneCode($userId, $trimmedOld, $normalizedOldCode, 'verify_bound_phone')
+                : $codeService->verifyEmailCode($userId, $trimmedOld, $normalizedOldCode, 'verify_bound_email');
+
+            if (! $verifiedOld) {
+                throw new BusinessException(
+                    $channel === 'phone' ? '原手机验证码错误或已过期' : '原邮箱验证码错误或已过期',
+                    42200,
+                    422
+                );
+            }
+
+            if ($twoFactorEnabled) {
+                $twoFactor->verifySecondFactorStepUp(
+                    UserTwoFactor::TYPE_CLIENT,
+                    $userId,
+                    $twoFactorCode,
+                    $recoveryCode,
+                    $ip,
+                );
+            }
+
+            return;
+        }
+
+        // 2. 首次绑定流程：按账号安全因子分层校验
+        $hasUsablePassword = $this->userHasUsablePassword($user);
+
+        if ($twoFactorEnabled) {
+            if ($hasUsablePassword) {
+                $twoFactor->verifyStepUp(
+                    UserTwoFactor::TYPE_CLIENT,
+                    $userId,
+                    (string) ($password ?? ''),
+                    $twoFactorCode,
+                    $recoveryCode,
+                    $ip,
+                );
+            } else {
+                $twoFactor->verifySecondFactorStepUp(
+                    UserTwoFactor::TYPE_CLIENT,
+                    $userId,
+                    $twoFactorCode,
+                    $recoveryCode,
+                    $ip,
+                );
+            }
+
+            return;
+        }
+
+        if ($hasUsablePassword) {
+            $plainPassword = (string) ($password ?? '');
+            if (trim($plainPassword) === '') {
+                throw new BusinessException('首次绑定需验证登录密码', 42200, 422);
+            }
+
+            $lockAccount = AccountIdentifier::normalizeAccount((string) ($user->email ?: ($user->phone ?: 'user#'.$userId)));
+            if ($this->loginRiskControlService->isLoginLocked(
+                $lockAccount,
+                $ip,
+                false,
+                LoginRiskControlService::SCOPE_CLIENT,
+                captchaActive: false,
+            )) {
+                throw new BusinessException('尝试次数过多，请稍后再试', 42900, 429);
+            }
+
+            $storedPassword = (string) ($user->password ?? '');
+            if (! $this->isUsablePasswordHash($storedPassword) || ! Hash::check($plainPassword, $storedPassword)) {
+                $this->loginRiskControlService->recordFailedAttempt(
+                    $lockAccount,
+                    $ip,
+                    LoginRiskControlService::SCOPE_CLIENT,
+                );
+
+                throw new BusinessException('登录密码错误', 42200, 422);
+            }
+
+            $this->loginRiskControlService->clearSuccessfulLogin(
+                $lockAccount,
+                $ip,
+                LoginRiskControlService::SCOPE_CLIENT,
+            );
+
+            return;
+        }
+
+        // 纯 OAuth 且无可用密码：核验另一已绑通道的 old_code；若双通道均空则要求先设密码
+        if ($channel === 'phone') {
+            $boundEmail = trim((string) ($user->email ?? ''));
+            if ($boundEmail !== '') {
+                if ($normalizedOldCode === ''
+                    || ! $codeService->verifyEmailCode($userId, $boundEmail, $normalizedOldCode, 'verify_bound_email')) {
+                    throw new BusinessException('原邮箱验证码错误或已过期', 42200, 422);
+                }
+
+                return;
+            }
+        } else {
+            $boundPhone = trim((string) ($user->phone ?? ''));
+            if ($boundPhone !== '') {
+                if ($normalizedOldCode === ''
+                    || ! $codeService->verifyPhoneCode($userId, $boundPhone, $normalizedOldCode, 'verify_bound_phone')) {
+                    throw new BusinessException('原手机验证码错误或已过期', 42200, 422);
+                }
+
+                return;
+            }
+        }
+
+        throw new BusinessException('请先设置登录密码后再绑定手机号或邮箱', 42200, 422);
+    }
+
     public function updateClientProfile(User $user, array $data, array $context = []): User
     {
         $nickname = TextSanitizer::clean((string) ($data['nickname'] ?? ''));
@@ -861,7 +1061,7 @@ class AuthService
     {
         $normalizedPhone = AccountIdentifier::normalizePhone($phone);
 
-        return DB::transaction(function () use ($user, $normalizedPhone, $context) {
+        $freshUser = DB::transaction(function () use ($user, $normalizedPhone, $context) {
             $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
             $this->ensureUniqueClientPhone($normalizedPhone, (int) $lockedUser->id);
             $oldPhone = trim((string) ($lockedUser->phone ?? ''));
@@ -901,6 +1101,10 @@ class AuthService
 
             return $freshUser;
         });
+
+        $this->markContactChangeCooldown((int) $freshUser->id, 'phone');
+
+        return $freshUser;
     }
 
     public function updateClientEmail(User $user, string $email, array $context = []): User
@@ -914,7 +1118,7 @@ class AuthService
         );
 
         try {
-            return DB::transaction(function () use ($user, $normalizedEmail, $context) {
+            $freshUser = DB::transaction(function () use ($user, $normalizedEmail, $context) {
                 $lockedUser = User::query()->lockForUpdate()->findOrFail((int) $user->id);
                 $this->ensureUniqueClientEmail($normalizedEmail, (int) $lockedUser->id);
                 $oldEmail = trim((string) ($lockedUser->email ?? ''));
@@ -957,6 +1161,10 @@ class AuthService
         } finally {
             $gmailLock?->release();
         }
+
+        $this->markContactChangeCooldown((int) $freshUser->id, 'email');
+
+        return $freshUser;
     }
 
     public function updateClientPassword(User $user, string $oldPassword, string $newPassword, array $context = []): void
@@ -1120,8 +1328,6 @@ class AuthService
             throw $exception;
         }
 
-        $this->clearAdminLoginFailures($normalizedUsername);
-
         if ($token === null) {
             return $this->twoFactorChallengePayload(
                 UserTwoFactor::TYPE_ADMIN,
@@ -1130,8 +1336,12 @@ class AuthService
                 $ip,
                 $userAgent,
                 $passwordDigest,
+                null,
+                $normalizedUsername,
             );
         }
+
+        $this->clearAdminLoginFailures($normalizedUsername);
 
         return $this->recordAdminLoginAndFormat($lockedAdmin, $token, $ip, 'password');
     }
@@ -1298,6 +1508,11 @@ class AuthService
                 });
 
                 $this->loginChallengeService->forget($challengeToken);
+                $adminAccount = trim((string) ($challenge['login_account'] ?? ''));
+                if ($adminAccount === '') {
+                    $adminAccount = mb_strtolower(trim((string) $lockedAdmin->username));
+                }
+                $this->clearAdminLoginFailures($adminAccount);
 
                 return $this->recordAdminLoginAndFormat($lockedAdmin, $token, $ip, '2fa');
             }
@@ -1307,8 +1522,9 @@ class AuthService
             $pendingSocialBind = is_array($challenge['pending_social_bind'] ?? null)
                 ? $challenge['pending_social_bind']
                 : null;
+            $fallbackAccount = '';
 
-            $result = DB::transaction(function () use ($userId, $ip, $userAgent, $issuedPasswordDigest, $challengeToken, $pendingSocialBind): array {
+            $result = DB::transaction(function () use ($userId, $ip, $userAgent, $issuedPasswordDigest, $challengeToken, $pendingSocialBind, &$fallbackAccount): array {
                 $lockedUser = User::query()->lockForUpdate()->find($userId);
 
                 if (! $lockedUser instanceof User) {
@@ -1344,10 +1560,32 @@ class AuthService
                     );
                 }
 
+                $fallbackAccount = (string) ($lockedUser->email ?: ($lockedUser->phone ?: ''));
+
                 return $this->issueClientSessionToken($lockedUser, $ip, $userAgent);
             });
 
             $this->loginChallengeService->forget($challengeToken);
+
+            // 仅在第二步真正签发会话后清理第一步登录风控桶，防止攻击者用已知口令账号反复触发第一步清零 IP 维度风控。
+            $loginMethod = (string) $challenge['login_method'];
+            $riskScope = match ($loginMethod) {
+                'code' => LoginRiskControlService::SCOPE_CLIENT_CODE,
+                'password' => LoginRiskControlService::SCOPE_CLIENT,
+                default => null,
+            };
+            if ($riskScope !== null) {
+                $riskAccount = trim((string) ($challenge['login_account'] ?? ''));
+                if ($riskAccount === '' && $fallbackAccount !== '') {
+                    $riskAccount = AccountIdentifier::normalizeAccount($fallbackAccount);
+                }
+                $this->loginRiskControlService->clearSuccessfulLogin($riskAccount, $ip, $riskScope);
+
+                $challengeIp = trim((string) ($challenge['ip'] ?? ''));
+                if ($challengeIp !== '' && $challengeIp !== trim($ip)) {
+                    $this->loginRiskControlService->clearSuccessfulLogin($riskAccount, $challengeIp, $riskScope);
+                }
+            }
 
             return $result;
         });
@@ -1628,6 +1866,14 @@ class AuthService
         }
 
         return Hash::check($plaintext, $stored);
+    }
+
+    /**
+     * 判断是否为可用密码哈希（bcrypt 或 argon2）。
+     */
+    private function isUsablePasswordHash(string $stored): bool
+    {
+        return $this->isBcryptHash($stored) || str_starts_with($stored, '$argon2');
     }
 
     /**

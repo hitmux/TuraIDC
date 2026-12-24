@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Service\V2;
 
+use App\Http\Middleware\ForbidAdminImpersonationMutation;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -45,7 +46,7 @@ class ServiceDetailResource extends JsonResource
             // 字段白名单，漏登记就等于前端永远拿不到——虚拟主机/控制台的「面板登录」
             // 卡片因此三年来一直是空的，客户只能进上游 iframe 面板找账号密码。
             'machine_category' => (array) ($detail['machine_category'] ?? []),
-            'panel' => (array) ($detail['panel'] ?? []),
+            'panel' => $this->panel((array) ($detail['panel'] ?? []), $request),
             'product' => $this->product((array) ($detail['product'] ?? [])),
             'invoice' => $this->invoice((array) ($detail['invoice'] ?? [])),
             'upstream' => $this->upstream((array) ($detail['upstream'] ?? []), $request),
@@ -78,6 +79,39 @@ class ServiceDetailResource extends JsonResource
             'changed' => true,
             'changed_at' => (string) ($marker['changed_at'] ?? ''),
         ];
+    }
+
+    /**
+     * 管理员代登录会话隐藏实例面板密码及免密跳转令牌参数，避免代登录态直接读取客户明文凭据。
+     *
+     * @param  array<string, mixed>  $panel
+     * @return array<string, mixed>
+     */
+    private function panel(array $panel, Request $request): array
+    {
+        if (! ForbidAdminImpersonationMutation::isImpersonation($request->user()?->currentAccessToken())) {
+            return $panel;
+        }
+
+        $redacted = false;
+        if (array_key_exists('panel_password', $panel)) {
+            $panel['panel_password'] = '';
+            $redacted = true;
+        }
+
+        if (isset($panel['panel_url']) && is_string($panel['panel_url'])) {
+            $trimmedUrl = trim($panel['panel_url']);
+            if ($trimmedUrl !== '' && (str_contains($trimmedUrl, '?') || str_contains($trimmedUrl, '#'))) {
+                $panel['panel_url'] = '';
+                $redacted = true;
+            }
+        }
+
+        if ($redacted) {
+            $panel['credentials_redacted'] = true;
+        }
+
+        return $panel;
     }
 
     /**

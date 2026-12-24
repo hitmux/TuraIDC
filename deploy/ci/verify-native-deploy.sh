@@ -140,11 +140,11 @@ if [ "$SKIP_PKG_INSTALL" != "1" ]; then
         # 合并 PHP 8.4 + 缓存 + MySQL 客户端为单次事务，减少 dnf 元数据刷新开销
         if ! dnf -y -q "${DNF_OPTS[@]}" install \
             php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-            php-bcmath php-mbstring php-curl php-xml php-opcache \
+            php-bcmath php-mbstring php-curl php-xml php-opcache php-sodium \
             php-pecl-redis6 valkey mysql; then
             dnf -y -q "${DNF_OPTS[@]}" install \
                 php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-                php-bcmath php-mbstring php-curl php-xml php-opcache
+                php-bcmath php-mbstring php-curl php-xml php-opcache php-sodium
             dnf -y -q "${DNF_OPTS[@]}" install php-pecl-redis6 || dnf -y -q "${DNF_OPTS[@]}" install php-pecl-redis5 || dnf -y -q "${DNF_OPTS[@]}" install php-redis
             dnf -y -q "${DNF_OPTS[@]}" install valkey || dnf -y -q "${DNF_OPTS[@]}" install redis
             dnf -y -q "${DNF_OPTS[@]}" install mysql || dnf -y -q "${DNF_OPTS[@]}" install mariadb
@@ -174,6 +174,9 @@ if [ "$SKIP_PKG_INSTALL" != "1" ]; then
             php8.4-bcmath php8.4-mbstring php8.4-curl php8.4-xml php8.4-redis
     fi
 fi
+
+# 校验必需 PHP 扩展（sodium 用于现代加密/签名能力）
+/usr/bin/php -m | grep -iq '^sodium$' || fail "缺少必需 PHP 扩展：sodium"
 
 # 兼容 valkey-server / redis-server 与 valkey-cli / redis-cli
 CACHE_SERVER_BIN=""

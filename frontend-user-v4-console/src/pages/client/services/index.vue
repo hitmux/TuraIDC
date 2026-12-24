@@ -596,6 +596,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { BILLING_CYCLE, normalizeBillingCycle } from '@shared/billingCycle';
 import DataState from '@shared/user-v3/components/DataState.vue';
 import LoadingState from '@shared/user-v3/components/LoadingState.vue';
 import { CatalogIcon, CloudIcon, DashboardIcon, EditIcon, SearchIcon } from 'tdesign-icons-vue-next';
@@ -788,12 +789,12 @@ function handleDropdownAction(option: unknown, target: Parameters<typeof handleS
 /**
  * 单条服务的操作菜单。
  *
- * 试用机（ontrial）不可续费、无账单时返回空数组 —— 模板侧据此隐藏「更多」，
- * 不渲染一个点开什么都没有的空下拉。
+ * 免费与一次性实例不可续费；试用机（ontrial）允许续费转正。
+ * 无可执行动作时返回空数组 —— 模板侧据此隐藏「更多」，避免空下拉。
  */
 function actionOptions(item: Record<string, any>) {
   const options: { content: string; value: string }[] = [];
-  if (resolveBillingCycleValue(item) !== 'ontrial') {
+  if (!isNonRenewableBillingCycle(item)) {
     options.push({ content: t('client.services.renewNow'), value: 'renew' });
   }
   if (item.invoice?.id) {
@@ -804,9 +805,12 @@ function actionOptions(item: Record<string, any>) {
 
 /** 取归一后的计费周期原始值（不取 label，label 已被本地化成中文） */
 function resolveBillingCycleValue(item: Record<string, any>) {
-  return String(item?.billing_cycle || '')
-    .trim()
-    .toLowerCase();
+  return normalizeBillingCycle(item?.billing_cycle);
+}
+
+function isNonRenewableBillingCycle(item: Record<string, any>) {
+  const cycle = resolveBillingCycleValue(item);
+  return cycle === BILLING_CYCLE.FREE || cycle === BILLING_CYCLE.ONE_TIME;
 }
 </script>
 <style scoped lang="less">

@@ -13,6 +13,7 @@ use App\Services\Referral\ReferralService;
 use App\Services\Security\EmailPolicyService;
 use App\Services\System\OperationLogService;
 use App\Support\TextSanitizer;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -307,7 +308,12 @@ class OAuthLoginService
     public function exchange(string $code, string $ip = ''): array
     {
         $key = self::EXCHANGE_CACHE_PREFIX.sha1(trim($code));
-        $payload = Cache::lock($key.':consume', 10)->get(static fn () => Cache::pull($key));
+        $cache = Cache::store(self::PKCE_STORE);
+        $store = $cache->getStore();
+        if (! $store instanceof LockProvider) {
+            throw new BusinessException('登录凭据并发锁不可用，请稍后重试', 50000, 500);
+        }
+        $payload = $store->lock($key.':consume', 10)->get(static fn () => $cache->pull($key));
 
         if (! is_array($payload)) {
             throw new BusinessException('登录凭据已失效，请重新发起第三方登录', 42200, 422);
@@ -427,7 +433,7 @@ class OAuthLoginService
     {
         $code = Str::random(48);
 
-        Cache::put(self::EXCHANGE_CACHE_PREFIX.sha1($code), $payload, self::EXCHANGE_TTL_SECONDS);
+        Cache::store(self::PKCE_STORE)->put(self::EXCHANGE_CACHE_PREFIX.sha1($code), $payload, self::EXCHANGE_TTL_SECONDS);
 
         return $code;
     }

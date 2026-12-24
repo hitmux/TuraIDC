@@ -18,6 +18,7 @@ use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServicePowerService;
 use App\Services\OpenApi\OpenApiConfig;
 use App\Services\Provisioning\ProvisionService;
+use App\Services\Site\SiteProductQuoteService;
 use App\Services\Ticket\TicketUpstreamAttachmentService;
 use App\Services\Ticket\TicketUpstreamCallbackService;
 use App\Services\ZjmfUpstream\DcimService;
@@ -1598,6 +1599,53 @@ class ZjmfUpstreamApiTest extends TestCase
         $decoded = json_decode($host, true);
         $this->assertIsArray($decoded, 'host 必须是可 json_decode 的字符串');
         $this->assertSame(0, (int) ($decoded['show'] ?? -1));
+    }
+
+    #[Test]
+    public function product_export_reports_allow_qty_zero_and_settle_blocks_qty_greater_than_one_before_quoting(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $this->createApiUser($suffix, ['status' => 1, 'api_open' => 1]);
+        $jwt = $this->apiJwt($suffix);
+        $auth = ['Authorization' => 'Bearer '.$jwt];
+        $product = $this->createStockProduct($suffix.'-qty', 5, 1);
+        $product->forceFill(['allow_qty' => 1])->save();
+
+        $this->getJson('/api/v2/zjmf/cart/get_product_config?pid='.(int) $product->id, $auth)
+            ->assertOk()
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('data.products.allow_qty', 0);
+
+        $query = http_build_query(['pids' => [(int) $product->id]]);
+        $this->getJson('/api/v2/zjmf/api/product/prodetail?'.$query, $auth)
+            ->assertOk()
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('data.detail.'.(int) $product->id.'.allow_qty', 0);
+
+        $this->postJson('/api/v2/zjmf/cart/add_to_shop', [
+            'pid' => (int) $product->id,
+            'billingcycle' => 'monthly',
+            'qty' => 2,
+        ], $auth)
+            ->assertOk()
+            ->assertJsonPath('status', 400);
+
+        // settle 传 qty > 1 必须前置拦截，不触发报价服务
+        $quoteMock = $this->createMock(SiteProductQuoteService::class);
+        $quoteMock->expects($this->never())->method('quoteForUser');
+        $this->swap(SiteProductQuoteService::class, $quoteMock);
+
+        $response = $this->postJson('/api/v2/zjmf/cart/settle', [
+            'cart_data' => [
+                'pid' => (int) $product->id,
+                'billingcycle' => 'monthly',
+                'qty' => 2,
+            ],
+        ], $auth)
+            ->assertOk()
+            ->assertJsonPath('status', 400);
+
+        $this->assertStringContainsString('单笔订单多件开通', (string) $response->json('msg'));
     }
 
     private function createStockProduct(string $nameSuffix, int $stock, int $status): Product

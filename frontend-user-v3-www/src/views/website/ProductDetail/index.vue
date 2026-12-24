@@ -2077,6 +2077,7 @@ async function executeQuote(
         quoteError.value = "";
         return false;
       } catch {
+        if (token !== quoteExecuteToken) return false;
         quoteResult.value = null;
         quoteToken.value = "";
         quoteError.value = t("product.checkout.quoteFailed");
@@ -2486,6 +2487,10 @@ function initDefaults() {
       resetQuoteState: () => {
         quoteResult.value = null;
         quoteToken.value = "";
+        quoteError.value = "";
+        if (!Number(route.query.user_coupon_id || 0)) {
+          selectedCouponId.value = 0;
+        }
       },
     });
   } finally {

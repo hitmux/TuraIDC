@@ -106,6 +106,10 @@ export interface ClientUserInfo {
   qq?: string;
   avatar?: string;
   roles?: string[];
+  /** 当前账号是否设置了可用登录密码（纯 OAuth 未设密账号为 false） */
+  has_password?: boolean;
+  /** 当前账号是否开启了两步验证 */
+  two_factor_enabled?: boolean;
   /**
    * 可选功能可用性（后端 App\Support\OptionalFeature::map() 下发）。
    * 键名是插件 slug，例如 `auto_refund`；缺键一律按不可用处理。

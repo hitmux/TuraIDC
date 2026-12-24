@@ -244,6 +244,41 @@ class V2ProductTrialTest extends TestCase
         }
     }
 
+    public function test_trial_rejects_unknown_trial_conditions_fail_closed(): void
+    {
+        $user = $this->createUser();
+        $product = $this->createProduct(trial: true);
+        $product->forceFill(['trial_conditions' => ['unknown_flag']])->save();
+
+        $product->refresh();
+        // 展示白名单保持过滤未知项，下单校验通过 rawTrialConditions() fail-closed 拦截
+        $this->assertSame([], $product->trialConditions());
+        $this->assertSame(['unknown_flag'], $product->rawTrialConditions());
+
+        $quote = app(CheckoutService::class)->quote($product, BillingCycle::ON_TRIAL);
+        $quoteToken = app(CheckoutSecurityService::class)->issueQuoteToken(
+            (int) $product->id,
+            BillingCycle::ON_TRIAL,
+            [],
+            $quote,
+            ['user_id' => (int) $user->id],
+        )['quote_token'];
+
+        try {
+            app(CheckoutService::class)->create((int) $user->id, [
+                'product_id' => (int) $product->id,
+                'billing_cycle' => BillingCycle::ON_TRIAL,
+                'quantity' => 1,
+                'config' => [],
+                'quote_token' => $quoteToken,
+            ], ['idempotency_key' => 'trial-unknown-cond-'.uniqid()]);
+            $this->fail('存在未知试用资格条件时必须 fail-closed 拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame(40301, $exception->getErrorCode());
+            $this->assertStringContainsString('暂不支持的试用资格条件（unknown_flag）', $exception->getMessage());
+        }
+    }
+
     public function test_trial_max_per_user_limits_trial_services(): void
     {
         $user = $this->createUser();

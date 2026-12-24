@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\BillingCycle;
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Http\Requests\Open\V2\OpenQuoteRequest;
+use App\Http\Resources\Site\V2\SiteProductCardResource;
 use App\Http\Resources\Site\V2\SiteProductDetailResource;
 use App\Models\AdminUser;
 use App\Models\FirstProductGroup;
@@ -21,6 +24,7 @@ use App\Models\Supplier;
 use App\Models\SupplierPluginBinding;
 use App\Models\ThirdProductGroup;
 use App\Models\User;
+use App\Services\Finance\CheckoutService;
 use App\Services\Site\SiteProductQuoteService;
 use App\Services\Site\SiteProductReadService;
 use App\Support\AdminPermissions;
@@ -453,11 +457,59 @@ class V2ProductApiTest extends TestCase
             'setup_fee' => '10.00',
         ])->save();
         $negativeOnetimeDetail = (new SiteProductDetailResource($visibleProduct->fresh()))->resolve();
-        $negativeEntry = collect($negativeOnetimeDetail['pricing_entries'])->firstWhere('cycle', 'one_time');
-        $this->assertNotNull($negativeEntry);
-        $this->assertSame('0.00', $negativeEntry['amount']);
-        $this->assertSame('10.00', $negativeEntry['setup_fee']);
-        $this->assertSame('10.00', $negativeEntry['total_amount']);
+        $this->assertSame([], $negativeOnetimeDetail['pricing']);
+        $this->assertNull(collect($negativeOnetimeDetail['pricing_entries'])->firstWhere('cycle', 'one_time'));
+        $this->assertSame('', $negativeOnetimeDetail['primary_cycle']);
+
+        $negativeOnetimeCard = (new SiteProductCardResource($visibleProduct->fresh()))->resolve();
+        $this->assertSame([], $negativeOnetimeCard['pricing']);
+        $this->assertNull(collect($negativeOnetimeCard['pricing_entries'])->firstWhere('cycle', 'one_time'));
+        $this->assertSame('', $negativeOnetimeCard['primary_cycle']);
+
+        // 负基础价搭配正配置项加价时，quote() 与 buildConfigPricingSnapshot() 均必须硬拦截抛 BusinessException
+        $visibleProduct->forceFill([
+            'pay_type' => 'recurring',
+            'pricing' => ['monthly' => '-1.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [
+                [
+                    'id' => 201,
+                    'field' => 'cpu',
+                    'name' => 'CPU',
+                    'option_type' => 6,
+                    'sub' => [
+                        [
+                            'id' => 2001,
+                            'option_name' => '4核',
+                            'value' => '4',
+                            'pricing' => ['monthly' => '50.00', 'one_time' => '50.00'],
+                        ],
+                    ],
+                ],
+            ],
+        ])->save();
+
+        $checkout = app(CheckoutService::class);
+        foreach ([BillingCycle::MONTHLY => 'recurring', BillingCycle::ONE_TIME => 'onetime'] as $cycle => $targetPayType) {
+            $visibleProduct->forceFill([
+                'pay_type' => $targetPayType,
+                'pricing' => [$cycle => '-1.00'],
+            ])->save();
+
+            try {
+                $checkout->quote($visibleProduct->fresh(), $cycle, ['cpu' => '4']);
+                $this->fail("负基础价周期 {$cycle} 搭配正配置项时 quote() 必须抛出 BusinessException");
+            } catch (BusinessException $exception) {
+                $this->assertSame('无效的计费周期', $exception->getMessage());
+            }
+
+            try {
+                $checkout->buildConfigPricingSnapshot($visibleProduct->fresh(), $cycle, ['cpu' => '4']);
+                $this->fail("负基础价周期 {$cycle} 搭配正配置项时 buildConfigPricingSnapshot() 必须抛出 BusinessException");
+            } catch (BusinessException $exception) {
+                $this->assertSame('无效的计费周期', $exception->getMessage());
+            }
+        }
 
         $visibleProduct->forceFill(['pay_type' => 'free'])->save();
         $freeDetail = (new SiteProductDetailResource($visibleProduct->fresh()))->resolve();

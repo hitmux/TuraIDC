@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Auth\TwoFactor;
 
+use App\Exceptions\BusinessException;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
@@ -49,15 +50,18 @@ class LoginChallengeService
         ?string $userAgent = null,
         ?string $passwordDigest = null,
         ?array $pendingSocialBind = null,
+        ?string $loginAccount = null,
     ): array {
         $token = Str::random(64);
         $userAgentHash = $this->hashUserAgent($userAgent);
         $normalizedPasswordDigest = trim((string) ($passwordDigest ?? ''));
+        $normalizedLoginAccount = trim((string) ($loginAccount ?? ''));
 
         $payload = [
             'user_type' => $userType,
             'user_id' => $userId,
             'login_method' => in_array($loginMethod, self::LOGIN_METHODS, true) ? $loginMethod : 'password',
+            'login_account' => $normalizedLoginAccount !== '' ? $normalizedLoginAccount : null,
             'ip' => $ip !== '' ? $ip : null,
             'ua_hash' => $userAgentHash !== '' ? $userAgentHash : null,
             'password_digest' => $normalizedPasswordDigest !== '' ? $normalizedPasswordDigest : null,
@@ -87,7 +91,7 @@ class LoginChallengeService
      * 不必回到第一步重输密码；校验通过后调用方必须调 forget() 作废挑战，
      * 此后重放一律失败。
      *
-     * @return array{user_type: string, user_id: int, login_method: string, ip: ?string, password_digest: ?string, pending_social_bind: ?array<string, mixed>, created_at: string}|null
+     * @return array{user_type: string, user_id: int, login_method: string, login_account: ?string, ip: ?string, password_digest: ?string, pending_social_bind: ?array<string, mixed>, created_at: string}|null
      */
     public function resolve(string $token, string $userType, ?string $userAgent = null): ?array
     {
@@ -125,11 +129,15 @@ class LoginChallengeService
         $passwordDigest = isset($payload['password_digest']) && is_string($payload['password_digest'])
             ? trim($payload['password_digest'])
             : '';
+        $loginAccount = isset($payload['login_account']) && is_string($payload['login_account'])
+            ? trim($payload['login_account'])
+            : '';
 
         return [
             'user_type' => $userType,
             'user_id' => $userId,
             'login_method' => (string) ($payload['login_method'] ?? 'password'),
+            'login_account' => $loginAccount !== '' ? $loginAccount : null,
             'ip' => isset($payload['ip']) ? (string) $payload['ip'] : null,
             'password_digest' => $passwordDigest !== '' ? $passwordDigest : null,
             'pending_social_bind' => is_array($payload['pending_social_bind'] ?? null)
@@ -206,7 +214,7 @@ class LoginChallengeService
 
         $store = Cache::store(self::STORE)->getStore();
         if (! $store instanceof LockProvider) {
-            return $callback();
+            throw new BusinessException('两步验证并发锁不可用，请稍后重试', 50000, 500);
         }
 
         return $store->lock($this->cacheKey($normalized).':lock', 10)->block(3, $callback);

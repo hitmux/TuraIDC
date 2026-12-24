@@ -4,16 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\AdminUser;
+use App\Models\Role;
 use App\Models\User;
 use App\Models\UserTwoFactor;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\GeeTestService;
+use App\Services\Auth\LoginRiskControlService;
 use App\Services\Auth\TwoFactor\LoginChallengeService;
 use App\Services\Auth\TwoFactor\TotpService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Auth\VerificationCodeService;
 use App\Services\System\NotificationService;
+use App\Support\AdminPermissions;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -642,6 +646,208 @@ class ClientTwoFactorLoginTest extends TestCase
             $this->assertStringNotContainsString($rawRecoveryCode, $recentActivityLogs);
             $this->assertStringNotContainsString('__PRIVATE_ANALYTICS_TOKEN__', $recentActivityLogs);
         }
+    }
+
+    public function test_first_bind_with_two_factor_requires_step_up_and_blocks_24h_self_recovery(): void
+    {
+        $user = User::query()->create([
+            'email' => 'client-2fa-bind-'.bin2hex(random_bytes(4)).'@example.com',
+            'password' => self::PASSWORD,
+            'phone' => '',
+            'status' => 1,
+            'nickname' => 'Client 2FA Bind',
+            'real_name' => '',
+            'id_card' => '',
+            'verification_status' => 0,
+            'verification_message' => '',
+            'verification_certify_id' => null,
+            'member_level_id' => null,
+            'total_sales_amount' => '0.00',
+            'referrer_user_id' => null,
+            'verified_at' => null,
+        ]);
+        $secret = $this->enableTwoFactor($user);
+
+        Sanctum::actingAs($user);
+
+        // /auth/info 返回 has_password 与 two_factor_enabled
+        $this->getJson('/api/v2/client/auth/info')
+            ->assertOk()
+            ->assertJsonPath('data.has_password', true)
+            ->assertJsonPath('data.two_factor_enabled', true);
+
+        $newPhone = '15'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
+        app(VerificationCodeService::class)->storePhoneCode((int) $user->id, $newPhone, '111111', purpose: 'bind_phone');
+
+        // 已开 2FA 首次绑定：仅传密码不传 2FA 码必须 422 拒绝
+        $this->putJson('/api/v2/client/auth/phone', [
+            'phone' => $newPhone,
+            'code' => '111111',
+            'password' => self::PASSWORD,
+        ])->assertStatus(422)->assertJsonPath('code', 42200);
+
+        // 传入密码 + 2FA 码完成 Step-Up 后绑定成功
+        $this->putJson('/api/v2/client/auth/phone', [
+            'phone' => $newPhone,
+            'code' => '111111',
+            'password' => self::PASSWORD,
+            'two_factor_code' => $this->totp->codeForTimestamp($secret, time()),
+        ])->assertOk();
+
+        $this->assertSame($newPhone, $user->fresh()->phone);
+        $this->assertTrue(AuthService::hasContactChangeCooldown((int) $user->id));
+
+        // 绑定后的 24 小时冷却期内，通过密码登录拿到的 2FA 挑战必须阻断邮箱/手机自助恢复
+        $challenge = $this->requestChallenge($user);
+        $this->postJson('/api/v2/client/auth/2fa/recover/phone', [
+            'challenge_token' => $challenge,
+            'phone' => $newPhone,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '手机或邮箱刚发生绑定或变更，24 小时内暂不可自助关闭两步验证，请使用恢复码或联系客服');
+
+        $this->postJson('/api/v2/client/auth/2fa/recover/email', [
+            'challenge_token' => $challenge,
+            'email' => $user->email,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '手机或邮箱刚发生绑定或变更，24 小时内暂不可自助关闭两步验证，请使用恢复码或联系客服');
+    }
+
+    public function test_pure_oauth_user_cannot_setup_two_factor_and_admin_can_reset_client_two_factor(): void
+    {
+        // 1. 纯 OAuth 无可用密码账号（!oauth_unusable:）禁止开启 2FA
+        $oauthUser = $this->createClient();
+        DB::table('users')
+            ->where('id', (int) $oauthUser->id)
+            ->update(['password' => '!oauth_unusable:'.bin2hex(random_bytes(16))]);
+        $oauthUser->refresh();
+
+        Sanctum::actingAs($oauthUser);
+        $this->getJson('/api/v2/client/auth/info')
+            ->assertOk()
+            ->assertJsonPath('data.has_password', false)
+            ->assertJsonPath('data.two_factor_enabled', false);
+
+        $this->postJson('/api/v2/client/auth/2fa/setup')
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '请先设置登录密码后再开启两步验证');
+
+        // 2. 管理端重置客户 2FA：无 user.manage 权限返回 403；有权限则清空 2FA、吊销全部 token 并写审计
+        $targetClient = $this->createClient();
+        $this->enableTwoFactor($targetClient);
+        $targetClient->createToken('client-session-1');
+
+        $readOnlyRole = Role::query()->create([
+            'name' => 'client-2fa-readonly-'.bin2hex(random_bytes(4)),
+            'label' => 'Read Only',
+            'permissions' => [AdminPermissions::USER_LIST],
+        ]);
+        $readOnlyAdmin = AdminUser::query()->create([
+            'username' => 'client-2fa-ro-'.bin2hex(random_bytes(4)),
+            'password' => self::PASSWORD,
+            'nickname' => 'RO Admin',
+            'email' => 'client-2fa-ro-'.bin2hex(random_bytes(4)).'@example.com',
+            'role_id' => (int) $readOnlyRole->id,
+            'status' => 1,
+        ]);
+
+        Sanctum::actingAs($readOnlyAdmin);
+        $this->deleteJson('/api/v2/admin/users/'.$targetClient->id.'/2fa')
+            ->assertForbidden();
+        $this->assertTrue(
+            UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $targetClient->id)->exists()
+        );
+
+        $managerRole = Role::query()->create([
+            'name' => 'client-2fa-mgr-'.bin2hex(random_bytes(4)),
+            'label' => 'User Manager',
+            'permissions' => [AdminPermissions::USER_MANAGE],
+        ]);
+        $managerAdmin = AdminUser::query()->create([
+            'username' => 'client-2fa-mgr-'.bin2hex(random_bytes(4)),
+            'password' => self::PASSWORD,
+            'nickname' => 'User Manager Admin',
+            'email' => 'client-2fa-mgr-'.bin2hex(random_bytes(4)).'@example.com',
+            'role_id' => (int) $managerRole->id,
+            'status' => 1,
+        ]);
+
+        Sanctum::actingAs($managerAdmin);
+        $this->deleteJson('/api/v2/admin/users/'.$targetClient->id.'/2fa')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        $this->assertFalse(
+            UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $targetClient->id)->exists()
+        );
+        $this->assertSame(
+            0,
+            DB::table('personal_access_tokens')
+                ->where('tokenable_type', User::class)
+                ->where('tokenable_id', (int) $targetClient->id)
+                ->count()
+        );
+        $this->assertDatabaseHas('operation_logs', [
+            'action' => 'admin.user.two_factor.reset',
+            'user_id' => (int) $managerAdmin->id,
+            'subject_id' => (int) $targetClient->id,
+        ]);
+    }
+
+    public function test_first_step_two_factor_challenge_preserves_ip_risk_bucket_until_second_step_succeeds(): void
+    {
+        $user = $this->createClient();
+        $secret = $this->enableTwoFactor($user);
+        $clientIp = '10.20.30.40';
+        $normalizedAccount = strtolower((string) $user->email);
+        $ipBucketKey = 'login-risk:ip:'.sha1(LoginRiskControlService::SCOPE_CLIENT.'|'.$clientIp);
+        $accountIpBucketKey = 'login-risk:account-ip:'.sha1(LoginRiskControlService::SCOPE_CLIENT.'|'.$normalizedAccount.'|'.$clientIp);
+        RateLimiter::clear($ipBucketKey);
+        RateLimiter::clear($accountIpBucketKey);
+
+        // 先打 4 次错误密码累积 IP 与账号+IP 风控计数
+        for ($i = 0; $i < 4; $i++) {
+            RateLimiter::clear('client-auth-login:'.$clientIp);
+            $this->withServerVariables(['REMOTE_ADDR' => $clientIp])
+                ->postJson('/api/v2/client/login', [
+                    'account' => $user->email,
+                    'password' => 'WrongPass@'.$i,
+                ])
+                ->assertStatus(422);
+        }
+
+        $this->assertSame(4, RateLimiter::attempts($ipBucketKey));
+        $this->assertSame(4, RateLimiter::attempts($accountIpBucketKey));
+
+        // 第一步密码正确但返回 requires_2fa=true：绝不能清零风控桶
+        RateLimiter::clear('client-auth-login:'.$clientIp);
+        $challenge = (string) $this->withServerVariables(['REMOTE_ADDR' => $clientIp])
+            ->postJson('/api/v2/client/login', [
+                'account' => $user->email,
+                'password' => self::PASSWORD,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.requires_2fa', true)
+            ->json('data.challenge_token');
+
+        $this->assertSame(4, RateLimiter::attempts($ipBucketKey), '第一步进入 2FA 挑战时不得清零 IP 风控桶');
+        $this->assertSame(4, RateLimiter::attempts($accountIpBucketKey), '第一步进入 2FA 挑战时不得清零账号+IP 风控桶');
+
+        // 第二步 2FA 校验通过后，风控桶才被清理
+        RateLimiter::clear('client-2fa:'.$clientIp);
+        $this->withServerVariables(['REMOTE_ADDR' => $clientIp])
+            ->postJson('/api/v2/client/login/2fa', [
+                'challenge_token' => $challenge,
+                'code' => $this->totp->codeForTimestamp($secret, time()),
+            ])
+            ->assertOk();
+
+        $this->assertSame(0, RateLimiter::attempts($ipBucketKey));
+        $this->assertSame(0, RateLimiter::attempts($accountIpBucketKey));
     }
 
     private function createClient(): User

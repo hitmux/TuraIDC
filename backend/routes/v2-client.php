@@ -109,8 +109,8 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     Route::put('/auth/alipay-account', [AuthController::class, 'updateAlipayAccount'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-alipay-account']);
     Route::get('/auth/notification-preferences', [AuthController::class, 'notificationPreferences']);
     Route::put('/auth/notification-preferences', [AuthController::class, 'updateNotificationPreferences']);
-    Route::put('/auth/phone', [AuthController::class, 'updatePhone'])->middleware('forbid.impersonated.mutation');
-    Route::put('/auth/email', [AuthController::class, 'updateEmail'])->middleware('forbid.impersonated.mutation');
+    Route::put('/auth/phone', [AuthController::class, 'updatePhone'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-phone-update']);
+    Route::put('/auth/email', [AuthController::class, 'updateEmail'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-email-update']);
 
     Route::get('/api-access', [ApiAccessController::class, 'show']);
     Route::post('/api-access', [ApiAccessController::class, 'store'])->middleware('throttle:10,1,api-access-apply');

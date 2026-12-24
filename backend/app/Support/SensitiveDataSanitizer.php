@@ -8,6 +8,22 @@ final class SensitiveDataSanitizer
 {
     private const REDACTED = '[REDACTED]';
 
+    private const PAIR_NAME_KEYS = ['key', 'name', 'field'];
+
+    private const NON_SENSITIVE_METADATA_FIELDS = [
+        'signature_version',
+        'sign_type',
+        'token_type',
+        'key_id',
+        'fingerprint_key_id',
+        'has_password',
+        'has_api_key',
+        'has_secret',
+        'credential_kind',
+        'provider_key',
+        'task_key',
+    ];
+
     private const EXACT_SENSITIVE_FIELDS = [
         'password',
         'password_confirmation',
@@ -21,9 +37,14 @@ final class SensitiveDataSanitizer
         'verify_code',
         'sms_code',
         'recovery_code',
+        'recovery_codes',
         'old_code',
         'exchange_code',
+        'social_exchange',
         'social_register_intent',
+        'code_verifier',
+        'attestation_object',
+        'otpauth_uri',
         'analytics_head_code',
         'otp',
         'authorization',
@@ -117,8 +138,14 @@ final class SensitiveDataSanitizer
         'token',
         'access_token',
         'verify_token',
+        'secret',
         'recovery_code',
+        'recovery_codes',
+        'social_exchange',
         'social_register_intent',
+        'code_verifier',
+        'attestation_object',
+        'otpauth_uri',
         'analytics_head_code',
         'authorization',
         'cookie',
@@ -187,9 +214,22 @@ final class SensitiveDataSanitizer
         }
 
         if (is_array($value)) {
+            $pairMetaKey = self::resolveSensitivePairMetaKey($value);
             $sanitized = [];
 
             foreach ($value as $key => $item) {
+                if ($pairMetaKey !== null && $key === $pairMetaKey) {
+                    $sanitized[$key] = is_string($item) ? self::sanitizeText($item) : self::sanitize($item);
+
+                    continue;
+                }
+
+                if ($pairMetaKey !== null && $key === 'value') {
+                    $sanitized[$key] = self::maskSensitiveValue($item);
+
+                    continue;
+                }
+
                 $childField = is_string($key) ? $key : null;
                 $sanitized[$key] = self::sanitize($item, $childField);
             }
@@ -246,6 +286,12 @@ final class SensitiveDataSanitizer
             }
         }
 
+        $sanitized = preg_replace(
+            '/([?&](?:secret|token|access_token|refresh_token|code|code_verifier|social_exchange)=)([^&\s#"\']+)/iu',
+            '$1"'.self::REDACTED.'"',
+            $sanitized
+        ) ?? $sanitized;
+
         $sanitized = preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/iu', '[REDACTED_EMAIL]', $sanitized) ?? $sanitized;
         $sanitized = preg_replace('/(?<!\d)1[3-9]\d{9}(?!\d)/u', '[REDACTED_PHONE]', $sanitized) ?? $sanitized;
         $sanitized = preg_replace('/\b(?:\d{1,3}\.){3}\d{1,3}\b/u', '[REDACTED_IP]', $sanitized) ?? $sanitized;
@@ -253,9 +299,51 @@ final class SensitiveDataSanitizer
         return $sanitized;
     }
 
+    private static function resolveSensitivePairMetaKey(array $value): ?string
+    {
+        if (! array_key_exists('value', $value)) {
+            return null;
+        }
+
+        foreach (self::PAIR_NAME_KEYS as $metaKey) {
+            if (! array_key_exists($metaKey, $value) || ! is_string($value[$metaKey])) {
+                continue;
+            }
+
+            $raw = trim($value[$metaKey]);
+            if ($raw === '') {
+                continue;
+            }
+
+            $decoded = $raw;
+            for ($index = 0; $index < 8 && rawurldecode($decoded) !== $decoded; $index++) {
+                $decoded = rawurldecode($decoded);
+            }
+            if (rawurldecode($decoded) !== $decoded) {
+                return $metaKey;
+            }
+
+            $normalized = self::normalizeFieldName($decoded);
+            if ($normalized === '' || in_array($normalized, self::NON_SENSITIVE_METADATA_FIELDS, true)) {
+                continue;
+            }
+
+            if (self::isSensitiveField($normalized)) {
+                return $metaKey;
+            }
+        }
+
+        return null;
+    }
+
+    private static function normalizeFieldName(string $field): string
+    {
+        return strtolower((string) preg_replace('/([a-z0-9])([A-Z])/', '$1_$2', str_replace('-', '_', trim($field))));
+    }
+
     private static function isSensitiveField(string $field): bool
     {
-        $normalized = strtolower((string) preg_replace('/([a-z0-9])([A-Z])/', '$1_$2', str_replace('-', '_', trim($field))));
+        $normalized = self::normalizeFieldName($field);
         if ($normalized === '') {
             return false;
         }
