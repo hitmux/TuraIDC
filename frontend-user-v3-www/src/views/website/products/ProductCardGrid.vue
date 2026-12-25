@@ -102,7 +102,7 @@
           class="product-card-buy"
           @mouseenter="preloadProductDetail"
           @focus="preloadProductDetail"
-          @click="openConfigure(card.configurePath)"
+          @click="openConfigure(card)"
         >
           {{ $t("product.card.buyNow") }}
         </el-button>
@@ -131,6 +131,7 @@ import { buildWebsiteProductPath } from "@/utils/productRoute";
 import ProductDescriptionBlock from "./ProductDescriptionBlock.vue";
 import { preloadProductDetail } from "./productDetailPreload";
 import { resolveCardPrice } from "./productPrice";
+import { markDirectThirdProduct } from "./sharedCatalogCache";
 
 const props = defineProps({
   products: {
@@ -196,19 +197,23 @@ function resolveStockBadge(product) {
 const cards = computed(() =>
   (props.products || []).map((product) => {
     const id = Number(product?.id || 0);
+    const groupId = Number(product?.second_product_group_id || 0);
+    const childGroupId = Number(product?.third_product_group_id || 0);
     const path = buildWebsiteProductPath({
       typeSlug: String(
         product?.first_product_group_slug ||
           product?.first_product_group_code ||
           "",
       ).trim(),
-      groupId: Number(product?.second_product_group_id || 0),
-      childGroupId: Number(product?.third_product_group_id || 0),
+      groupId,
+      childGroupId,
       productId: id,
     });
 
     return {
       id,
+      groupId,
+      childGroupId,
       name: resolveProductDisplayName(product),
       // 商品类型作为卡片左上角的识别标签：优先用一级分组名。
       // 后端 product_type 映射不到业务枚举时会给出兜底「其他」（如 NAT服务器），
@@ -228,12 +233,18 @@ const cards = computed(() =>
   }),
 );
 
-function openConfigure(path) {
-  if (!path) {
+function openConfigure(card) {
+  if (!card?.configurePath) {
     return;
   }
 
-  router.push(path);
+  // 二级直挂商品（无三级分组，规范路径 3 段）在跳转前预先登记，
+  // 让 ProductsRoute 首帧直接挂载 ProductDetailPage，零闪屏。
+  if (card.groupId > 0 && card.childGroupId === 0 && card.id > 0) {
+    markDirectThirdProduct(card.groupId, card.id);
+  }
+
+  router.push(card.configurePath);
 }
 </script>
 

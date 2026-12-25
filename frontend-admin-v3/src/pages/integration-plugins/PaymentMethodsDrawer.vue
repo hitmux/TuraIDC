@@ -34,8 +34,8 @@
       >
         <template #icon="{ row }">
           <span class="method-icon" :class="iconTone(row.icon)">
-            <!-- 图标地址是注入面：只允许 http(s)，并且只走 <img>，绝不 v-html -->
-            <img v-if="isHttpIcon(row.icon)" :src="row.icon" :alt="row.display_name" />
+            <!-- 图标地址是注入面：只允许 https://，并且只走 <img>，绝不 v-html -->
+            <img v-if="isHttpsIcon(row.icon)" :src="row.icon" :alt="row.display_name" />
             <component :is="iconComponent(row.icon)" v-else />
           </span>
         </template>
@@ -117,6 +117,7 @@ import type { PaymentMethodRecord } from '@/api/admin/plugins';
 import { paymentMethodsApi } from '@/api/admin/plugins';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { t } from '@/locales';
+import { errorMessage } from '@/utils/userMessage';
 
 defineOptions({ name: 'PaymentMethodsDrawer' });
 
@@ -159,8 +160,20 @@ const columns = computed(() => [
   { colKey: 'actions', title: t('plugins.methods.actions'), width: 140 },
 ]);
 
-function isHttpIcon(icon?: string) {
-  return /^https?:\/\//i.test(String(icon || '').trim());
+function isHttpsIcon(icon?: string) {
+  const text = String(icon || '').trim();
+  if (!/^https:\/\//i.test(text)) return false;
+  try {
+    return new URL(text).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isValidMethodIcon(icon: string) {
+  if (!icon) return true;
+  if (/^[\w-]{1,32}$/.test(icon)) return true;
+  return isHttpsIcon(icon);
 }
 
 function iconComponent(icon?: string) {
@@ -188,7 +201,7 @@ async function loadMethods() {
     const response = await paymentMethodsApi.list();
     methods.value = response.list || [];
   } catch (error) {
-    MessagePlugin.error(t('plugins.methods.loadFailed'));
+    MessagePlugin.error(errorMessage(error, t('plugins.methods.loadFailed')));
     console.error('[payment-methods] 支付方式加载失败:', error);
   } finally {
     loading.value = false;
@@ -215,6 +228,11 @@ async function handleSave() {
     MessagePlugin.warning(t('plugins.methods.displayNameRequired'));
     return;
   }
+  const trimmedIcon = editor.icon.trim();
+  if (!isValidMethodIcon(trimmedIcon)) {
+    MessagePlugin.warning(t('plugins.methods.iconHttpsOnly'));
+    return;
+  }
 
   editor.saving = true;
   try {
@@ -222,7 +240,7 @@ async function handleSave() {
       {
         method_key: editor.methodKey.trim(),
         display_name: editor.displayName.trim(),
-        icon: editor.icon.trim(),
+        icon: trimmedIcon,
         description: editor.description.trim(),
         enabled: editor.enabled,
         sort_order: editor.sortOrder,
@@ -234,7 +252,7 @@ async function handleSave() {
     await loadMethods();
     emit('saved');
   } catch (error) {
-    MessagePlugin.error(t('plugins.methods.saveFailed'));
+    MessagePlugin.error(errorMessage(error, t('plugins.methods.saveFailed')));
     console.error('[payment-methods] 支付方式保存失败:', error);
   } finally {
     editor.saving = false;
@@ -259,7 +277,7 @@ async function toggleEnabled(item: PaymentMethodRecord, value: boolean) {
     MessagePlugin.success(t('plugins.methods.saved'));
     emit('saved');
   } catch (error) {
-    MessagePlugin.error(t('plugins.methods.saveFailed'));
+    MessagePlugin.error(errorMessage(error, t('plugins.methods.saveFailed')));
     console.error('[payment-methods] 支付方式启停失败:', error);
   } finally {
     savingRow.value = null;
@@ -273,7 +291,7 @@ async function handleDelete(item: PaymentMethodRecord) {
     await loadMethods();
     emit('saved');
   } catch (error) {
-    MessagePlugin.error(t('plugins.methods.deleteFailed'));
+    MessagePlugin.error(errorMessage(error, t('plugins.methods.deleteFailed')));
     console.error('[payment-methods] 支付方式删除失败:', error);
   }
 }
@@ -286,7 +304,7 @@ async function handleInitDefaults() {
     MessagePlugin.success(t('plugins.methods.initDone'));
     emit('saved');
   } catch (error) {
-    MessagePlugin.error(t('plugins.methods.initFailed'));
+    MessagePlugin.error(errorMessage(error, t('plugins.methods.initFailed')));
     console.error('[payment-methods] 初始化默认支付方式失败:', error);
   } finally {
     initializing.value = false;

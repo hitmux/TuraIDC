@@ -166,9 +166,19 @@ https://api.example.com:443 {
 		protocols tls1.2 tls1.3
 	}
 
-	# 允许管理端 media-files 最高 100MiB 视频/图片上传；非 multipart 体由 Coraza 100118/100128/100129
-	# 严格截断在 1MiB，非 media-files multipart 上传由 Coraza 100138/100139 截断在 10MiB
-	request_body {
+	# 条件 HSTS（仅在下游未下发时补齐，避免与内部 Nginx 重复输出）
+	header ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# SafeLine 质询接口 L2 放行 ruleEngine=Off，由 Caddy request_body 单独封顶 64KB
+	@safeline_challenge path /.safeline/challenge/v2/*
+	request_body @safeline_challenge {
+		max_size 64KB
+	}
+
+	# 允许管理端 media-files 最高 100MiB 视频/图片上传；非 multipart 体由 Coraza 100116 & 100118/100128/100129
+	# 严格截断在 1MiB，非 media-files multipart 上传由 Coraza 100114/100115 & 100138/100139 截断在 11MiB
+	@not_safeline_challenge not path /.safeline/challenge/v2/*
+	request_body @not_safeline_challenge {
 		max_size 100MiB
 	}
 
@@ -229,7 +239,14 @@ https://www.example.com:443 {
 		protocols tls1.2 tls1.3
 	}
 
-	request_body {
+	header ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	@safeline_challenge path /.safeline/challenge/v2/*
+	request_body @safeline_challenge {
+		max_size 64KB
+	}
+	@not_safeline_challenge not path /.safeline/challenge/v2/*
+	request_body @not_safeline_challenge {
 		max_size 1MiB
 	}
 
@@ -271,7 +288,14 @@ https://console.example.com:443 {
 		protocols tls1.2 tls1.3
 	}
 
-	request_body {
+	header ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	@safeline_challenge path /.safeline/challenge/v2/*
+	request_body @safeline_challenge {
+		max_size 64KB
+	}
+	@not_safeline_challenge not path /.safeline/challenge/v2/*
+	request_body @not_safeline_challenge {
 		max_size 1MiB
 	}
 
@@ -315,7 +339,14 @@ https://admin.example.com:443 {
 		protocols tls1.2 tls1.3
 	}
 
-	request_body {
+	header ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	@safeline_challenge path /.safeline/challenge/v2/*
+	request_body @safeline_challenge {
+		max_size 64KB
+	}
+	@not_safeline_challenge not path /.safeline/challenge/v2/*
+	request_body @not_safeline_challenge {
 		max_size 1MiB
 	}
 

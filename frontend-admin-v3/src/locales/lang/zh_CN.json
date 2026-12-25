@@ -2406,7 +2406,19 @@
       "toggleFailed": "更新员工状态失败",
       "deleteTitle": "删除员工",
       "deleteConfirm": "确认删除已停用员工「{name}」？删除后该员工将无法登录。",
-      "deleteFailed": "删除员工失败"
+      "deleteFailed": "删除员工失败",
+      "securityMore": "安全",
+      "resetTwoFactor": "重置两步验证",
+      "resetTwoFactorTitle": "重置员工两步验证",
+      "resetTwoFactorConfirm": "确认重置员工「{name}」的两步验证？重置后该员工所有已登录会话将失效，需重新绑定验证器。",
+      "resetTwoFactorSuccess": "员工两步验证已重置",
+      "resetTwoFactorFailed": "重置员工两步验证失败",
+      "revokePasskeys": "撤销全部 Passkey",
+      "revokePasskeysTitle": "撤销员工全部 Passkey",
+      "revokePasskeysConfirm": "确认撤销员工「{name}」绑定的全部 Passkey？撤销后该员工将无法使用通行密钥免密登录。",
+      "confirmRevokePasskeys": "确认撤销",
+      "revokePasskeysSuccess": "已撤销员工全部 Passkey",
+      "revokePasskeysFailed": "撤销员工 Passkey 失败"
     },
     "memberLevels": {
       "levelInfo": "等级信息",
@@ -3550,7 +3562,7 @@
       "passwordCharsetRequired": "开通密码规则至少选择一类字符",
       "hostnameCharsetRequired": "主机名允许字符至少选择一类",
       "allowQtyLabel": "允许一次购买多件",
-      "allowQtyHint": "开启后购买页可自选购买数量，计价与库存按数量缩放；关闭时每次限购一台。当前单笔下单默认限单件。",
+      "allowQtyHint": "待多台拆单履约落地后开放；当前单笔下单默认限购一台，已有配置将原样保留。",
       "setupFeesTitle": "每周期独立初装费",
       "setupFeesHint": "按周期覆盖上方全局初装费；留空的周期使用全局值。",
       "setupFeeInherit": "使用全局初装费",
@@ -3564,7 +3576,8 @@
       "payTypeOnetimeHint": "一次性商品购买页显示「一次性买断」按钮，价格取下方定价区的「一次性价格」。",
       "referralRateLabel": "推荐佣金率",
       "referralRatePlaceholder": "留空跟随会员等级",
-      "referralRateHint": "百分比（0-100）。填了则本站商品成交时按此费率给推荐人计佣，覆盖会员等级费率；留空跟随等级/全局。"
+      "referralRateHint": "百分比（0-100）。填了则本站商品成交时按此费率给推荐人计佣，覆盖会员等级费率；留空跟随等级/全局。",
+      "unsupportedTrialConditionsWarning": "该商品包含上游同步的未识别试用条件（{conditions}），在启用试用状态下保存时将自动保留；如需清除请先关闭试用。"
     },
     "bindingTree": {
       "typeCloudServer": "云服务器",
@@ -4111,7 +4124,7 @@
       "sectionAnalyticsDesc": "第三方统计脚本（百度统计、Umami 等），仅在官网（www）生效，需超级管理员权限",
       "analyticsCode": "统计代码",
       "analyticsCodePlaceholder": "<script>\n  // 在此粘贴你拿到的统计代码片段\n</script>",
-      "analyticsCodeHint": "粘贴完整的 <script>…</script> 片段，保存后仅在官网（www）生效（管理端与控制台不注入），且修改需超级管理员权限。此处代码会原样执行，只填可信来源。受 CSP 限制当前仅支持内联片段（不支持 <script src> 外链），统计服务的上报请求不受影响。"
+      "analyticsCodeHint": "粘贴完整的 <script>…</script> 片段，保存后仅在官网（www）生效（管理端与控制台不注入），且修改需超级管理员权限。此处代码会原样执行，只填可信来源。默认 CSP 支持内联片段以及 Google Tag Manager（www.googletagmanager.com）、百度统计（hm.baidu.com）和 Cloudflare Insights（static.cloudflareinsights.com）外链脚本；如需加载其他统计域名，请同步更新 deploy/nginx/frontend-csp-www.conf 与官网 index.html 的 <meta> CSP。"
     }
   },
   "system": {
@@ -4727,7 +4740,13 @@
       "importReference": "归属凭证（无迁移记录时必填）",
       "customerGroup": "客户组",
       "selectCustomerGroup": "选择客户组",
-      "followDefaultCustomerGroup": "跟随默认客户组"
+      "followDefaultCustomerGroup": "跟随默认客户组",
+      "resetTwoFactor": "重置两步验证",
+      "resetTwoFactorTitle": "重置客户两步验证",
+      "resetTwoFactorConfirm": "确认重置客户「{name}」的两步验证？重置后该客户当前登录会话将失效，可仅凭密码登录并重新绑定。",
+      "confirmResetTwoFactor": "确认重置",
+      "resetTwoFactorSuccess": "客户两步验证已重置",
+      "resetTwoFactorFailed": "重置客户两步验证失败"
     },
     "verification": {
       "paneList": "审核列表",
@@ -4838,7 +4857,8 @@
       "updated": "{label}已更新",
       "created": "{label}已创建",
       "saveFailed": "保存失败",
-      "coverUploadFailed": "封面上传失败"
+      "coverUploadFailed": "封面上传失败",
+      "mdPreviewFailed": "Markdown 预览渲染失败"
     },
     "index": {
       "statusDraft": "草稿",
@@ -4941,7 +4961,8 @@
     "passkeyLogin": "用 Passkey 登录",
     "passkeyNeedAccount": "请先填写账号，再用 Passkey 登录",
     "passkeyUnsupported": "当前浏览器不支持 Passkey，请换用新版浏览器或用密码登录",
-    "passkeyFailed": "Passkey 登录失败"
+    "passkeyFailed": "Passkey 登录失败",
+    "passkeyCancelled": "已取消 Passkey 登录"
   },
   "orders": {
     "index": {
@@ -5209,7 +5230,7 @@
       "methodKeyHelp": "创建后不可修改。它同时是发给上游的支付类型，必须与插件支持的 payment_type 一致，本期只支持 alipay / wxpay。",
       "methodKeyRequired": "请填写标识",
       "icon": "图标",
-      "iconHelp": "可选 alipay / wxpay / unionpay / card 之一，或 http(s) 图片地址；留空用默认卡片图标。",
+      "iconHelp": "可选 alipay / wxpay / unionpay / card 之一，或 https:// 图片地址；留空用默认卡片图标。",
       "description": "第二行说明",
       "descriptionHelp": "留空时第二行直接显示展示名。",
       "descriptionPlaceholder": "例如：推荐使用",
@@ -5229,7 +5250,8 @@
       "saveFailed": "支付方式保存失败",
       "confirmDelete": "确认删除",
       "deleteFailed": "支付方式删除失败",
-      "save": "保存"
+      "save": "保存",
+      "iconHttpsOnly": "图标仅支持内置标识或 https:// 外链图片地址"
     },
     "channels": {
       "title": "支付渠道",
@@ -6058,7 +6080,10 @@
     "regenerateSubmit": "重新生成",
     "regenerateSuccess": "新的恢复码已生成，请立即保存，旧恢复码已全部失效。",
     "regenerateFailed": "重新生成失败，请检查密码与验证码",
-    "loadFailed": "加载两步验证状态失败"
+    "loadFailed": "加载两步验证状态失败",
+    "setupPasswordHint": "开启两步验证前，请先输入当前登录密码以确认身份。",
+    "continueSetup": "验证并继续",
+    "setupFailed": "验证失败，请检查登录密码"
   },
   "oauthProviders": {
     "title": "第三方登录",
@@ -6098,6 +6123,12 @@
     "fieldSortOrder": "排序",
     "loadFailed": "加载第三方登录配置失败",
     "saveFailed": "保存第三方登录配置失败",
-    "deleteFailed": "删除第三方登录配置失败"
+    "deleteFailed": "删除第三方登录配置失败",
+    "fieldEnabled": "立即启用",
+    "codeRequired": "请填写标识（code）",
+    "codePatternInvalid": "标识仅支持小写字母、数字、下划线或横线，需以字母或数字开头且不超过 32 位",
+    "nameRequired": "请填写名称",
+    "driverRequired": "请选择协议",
+    "httpsUrlInvalid": "请输入合法的 https:// 地址"
   }
 }

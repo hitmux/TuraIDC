@@ -42,10 +42,10 @@ For the complete rewrite rules see [Nginx rewrite rules for the four sites](../m
 
 ### 1 Two Native Deployment Forms
 
-| Deployment form | Forwarding rules                                                               | Frontend shell address                                        |
-| --------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| BaoTa           | [BaoTa deployment](bt-panel.md#_3-1-site-rewrite-rules)                        | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` |
-| Bare metal      | [Bare-metal deployment](bare-metal.md#_6-nginx-configuration-etc-nginx-conf-d) | Same as BaoTa; note the forced HTTPS redirect on the API site |
+| Deployment form | Forwarding rules                                                               | Frontend shell address                                          |
+| --------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| BaoTa           | [BaoTa deployment](bt-panel.md#_3-1-site-rewrite-rules)                        | `file://<TuraIDC-workdir>/frontend-user-v3-www/dist/index.html` |
+| Bare metal      | [Bare-metal deployment](bare-metal.md#_6-nginx-configuration-etc-nginx-conf-d) | Same as BaoTa; note the forced HTTPS redirect on the API site   |
 
 ### 2 Environment Variables
 
@@ -55,7 +55,7 @@ SEO_SITE_URL=https://www.你的域名.com
 
 # Frontend shell template address. Empty defaults to the local file:// build artifact
 # (frontend-user-v3-www/dist/index.html); set it explicitly only for a custom path or remote host.
-# SEO_FRONTEND_SHELL_URL=file:///www/wwwroot/你的项目/frontend-user-v3-www/dist/index.html
+# SEO_FRONTEND_SHELL_URL=file:///www/wwwroot/your-project/frontend-user-v3-www/dist/index.html
 
 # Shell template / rendered result cache TTL in seconds. Published content invalidates
 # automatically via the content version number; these two values only cap the stale fallback.

@@ -26,13 +26,19 @@
 
 ```text
 Cloudflare (CF)
-  -> Edge Nginx (+ Coraza OWASP CRS v4) :443
+  -> Edge Caddy / Nginx (+ Coraza OWASP CRS v4) :443
   -> SafeLine WAF (127.0.0.1:10080~10083)
   -> Internal Nginx (127.0.0.1:8080~8083)
   -> PHP-FPM (/run/php-fpm/www.sock) / dist / VNC Relay (127.0.0.1:8100)
 ```
 
-边缘防护模板位于 `deploy/security/`（`nginx-turaidc-edge.conf.example`、`nginx-turaidc-edge-real-ip.conf.example`、`safeline-turaidc-policy.example.yaml`、`coraza-crs-v4-turaidc-exclusions.conf`）。边缘 Nginx 直面 Cloudflare 并通过单值头 `CF-Connecting-IP` 清洗真实访客 IP；SafeLine 仅监听本机回环并信任 `127.0.0.1` 的 `X-Real-IP`；内部 Nginx 仅监听本机回环且不直接暴露公网。
+推荐生产 L2 / L3 防护栈模板位于 `deploy/security/`：
+
+- **L2 Coraza WAF（推荐 Caddy + `coraza-caddy`）**：完整部署与校验资产位于 `deploy/security/coraza-waf/`，包含 `Dockerfile`、`docker-compose.yaml.example`、`conf/Caddyfile.example`、`conf/Caddyfile.staging.example`、分层规则 `rules/{00,10,20,25,90}-*.conf`、systemd 服务单元 `turaidc-coraza-waf.service.example`、审计日志轮转 `turaidc-coraza-audit-rotate.{py,service.example,timer.example}` 以及预发布验收脚本 `verify-staging.py`。
+- **L3 SafeLine 适配模板**：同机回环接入片段位于 `deploy/security/safeline-l3/IF_backend_api_l2.conf.example` 与 `deploy/security/safeline-l3/IF_backend_frontends_l2.conf.example`，配套控制面策略模板为 `deploy/security/safeline-turaidc-policy.example.yaml`。
+- **备选边缘 Nginx + Coraza 方案**：仓库仍保留 `deploy/security/nginx-turaidc-edge.conf.example`、`deploy/security/nginx-turaidc-edge-real-ip.conf.example` 与单文件规则 `deploy/security/coraza-crs-v4-turaidc-exclusions.conf`；若采用 Nginx + Coraza 分层加载，也务必在 `@owasp_crs/*.conf` **之后**加载 `deploy/security/coraza-waf/rules/90-turaidc-after-crs.conf`，以确保会话 Cookie 与定向后置规则生效。
+
+边缘层直面 Cloudflare 并通过单值头 `CF-Connecting-IP` 清洗真实访客 IP；SafeLine 仅监听本机回环并信任 `127.0.0.1` 的 `X-Real-IP`；内部 Nginx 仅监听本机回环且不直接暴露公网。
 
 > [!IMPORTANT] SafeLine 容器网络模式前提
 > 仅当 `safeline-tengine` 使用 `network_mode: host` 时，才可直接使用 `listen: 127.0.0.1:10080~10083`、`upstreams: http://127.0.0.1:8080~8083` 与 `trusted_proxies: ["127.0.0.1"]`。若使用默认 Docker `bridge` 网络，必须严格区分两跳源 IP（切勿填反）：
@@ -351,6 +357,7 @@ server {
     real_ip_header X-Real-IP;
     real_ip_recursive off;
 
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options $turaidc_backend_api_xcto always;
     add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;
     add_header Referrer-Policy $turaidc_backend_api_referrer_policy always;
@@ -375,18 +382,24 @@ server {
     location ^~ /media/ {
         location ~ /\. { deny all; }
         location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Content-Security-Policy "default-src 'none'; sandbox" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         try_files $uri =404;
     }
 
     location ^~ /uploads/ {
         location ~ /\. { deny all; }
         location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Content-Security-Policy "default-src 'none'; sandbox" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         try_files $uri =404;
     }
 
@@ -446,9 +459,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     location ~ ^/(robots\.txt|sitemap\.xml)$ {
@@ -458,6 +474,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     # 两段 /products/{id}、三段与四段 /products/{typeSlug}/{二级}/{三级}/{商品} SEO 预渲染
@@ -470,9 +492,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     # 解决方案详情（/solutions/{key}）
@@ -484,9 +509,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     location ~ ^/(notices|help)(/[0-9]+)?/?$ {
@@ -497,9 +525,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     location ~ ^/[^./]+/?$ {
@@ -510,9 +541,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     location / {
@@ -547,7 +581,7 @@ server {
 :::
 
 > [!WARNING] 注意
-> 生产站点请按仓库模板 `deploy/nginx/backend-api.conf.example`（默认使用 `/run/php-fpm/www.sock`，为 `/media/`、`/uploads/` 启用 `X-Content-Type-Options: nosniff` 并禁止上传目录执行 PHP）与 `deploy/nginx/frontend-csp-{www,console,admin}.conf` 补齐安全响应头；边缘层使用 `deploy/security/nginx-turaidc-edge.conf.example` 并将流量转发至本机 SafeLine（`127.0.0.1:10080~10083`）。四段商品地址 SEO 重写规则参考 `deploy/nginx/idc.25y.cn.rewrite.conf`。
+> 生产站点请按仓库模板 `deploy/nginx/backend-api.conf.example`（默认使用 `/run/php-fpm/www.sock`，为 `/media/`、`/uploads/` 启用 `X-Content-Type-Options: nosniff` 并禁止上传目录执行 PHP）与 `deploy/nginx/frontend-csp-{www,console,admin}.conf` 补齐安全响应头；边缘层推荐使用 `deploy/security/coraza-waf/`（Caddy + `coraza-caddy`）或备选 `deploy/security/nginx-turaidc-edge.conf.example`，将流量转发至本机 SafeLine（`127.0.0.1:10080~10083`，参考 `deploy/security/safeline-l3/IF_backend_{api,frontends}_l2.conf.example`）。四段商品地址 SEO 重写规则参考 `deploy/nginx/idc.25y.cn.rewrite.conf`。
 
 ## 7. SELinux（Enforcing）与 firewalld 配置
 
@@ -641,7 +675,7 @@ firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source ipset=cloudf
 
 > [!WARNING] SafeLine 管理端口与 Docker 绕过 `firewalld` 风险
 >
-> - SafeLine 管理控制台端口 `9443` **严禁对公网放行**，请仅监听本机回环或限制在内网管理网段并通过 SSH 隧道访问。
+> - SafeLine 官方默认管理控制台端口为 `9443`，本仓库同机隔离 L2+L3 示例（`deploy/security/safeline-turaidc-policy.example.yaml`）使用 `19443`；无论使用哪个端口都**严禁对公网放行**，请仅监听本机回环或限制在内网管理网段并通过 SSH 隧道访问。
 > - Docker 默认的 `-p host:container` 端口映射会直接写入 `iptables`/`nftables` PREROUTING 规则并绕过 `firewalld`；因此务必让 SafeLine `safeline-tengine` 使用 `network_mode: host` 且仅监听 `127.0.0.1:10080~10083`。
 
 ### 7.4 AVC 拒绝排障
@@ -710,7 +744,7 @@ systemctl status turaidc-scheduler-liveness.timer
 
 ### 8.3 VNC Relay 常驻
 
-参考 [进阶操作 - systemd 常驻](generic-more.md#_2-systemd-常驻-裸机)（CentOS Stream 10 下将示例中的 `www-data` 替换为 `nginx`）。
+参考 [进阶操作 - systemd 常驻](generic-more.md#_2-systemd-常驻-裸机)（`deploy/systemd/turaidc-vnc-relay.service` 默认已使用 `nginx:nginx` 对齐 CentOS Stream 10；如在 Debian 13 部署，请替换为 `www-data`）。
 
 ## 9. 部署验证
 

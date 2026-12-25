@@ -5,6 +5,7 @@
         <t-button
           v-for="item in productTypeOptions"
           :key="item.value"
+          :data-flip-id="`type-${item.value}`"
           :theme="catalogFilters.product_type === item.value ? 'primary' : 'default'"
           :variant="catalogFilters.product_type === item.value ? 'base' : 'outline'"
           :aria-pressed="catalogFilters.product_type === item.value ? 'true' : 'false'"
@@ -277,7 +278,7 @@
           :scope-id="catalogSyncScopeId"
           :scope-label="catalogSyncScopeLabel"
           :product-count="catalogSyncProductCount"
-          @success="loadProducts"
+          @success="handleCatalogSyncSuccess"
         />
 
         <!-- 错误块只替换商品数据区：分类树、筛选、批量操作条与分页器都留在外面 -->
@@ -1581,7 +1582,7 @@ import {
 } from 'tdesign-icons-vue-next';
 import type { DropdownOption, FormRules, PageInfo, PrimaryTableCol, SelectValue, TableRowData } from 'tdesign-vue-next';
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
-import { computed, onActivated, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onActivated, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { productDiscountGroupsApi } from '@/api/admin/agentDiscount';
@@ -1861,7 +1862,7 @@ const categoryDragState = ref<{ key: string; level: number; scopeKey: string } |
  * （getBoundingClientRect 含未完成的 transform），连续换位动画自然衔接。
  * 三处宿主（卡片网格 / 分类树 / 一级分组）的行元素上标 data-flip-id。
  */
-function animateReorderFlip(container: HTMLElement | null | undefined, mutate: () => void) {
+async function animateReorderFlip(container: HTMLElement | null | undefined, mutate: () => void) {
   if (!container) {
     mutate();
     return;
@@ -1877,6 +1878,7 @@ function animateReorderFlip(container: HTMLElement | null | undefined, mutate: (
   }
 
   mutate();
+  await nextTick();
 
   const afterRows = Array.from(container.querySelectorAll<HTMLElement>('[data-flip-id]'));
   const afterOrder = afterRows.map((el) => el.dataset.flipId as string);
@@ -2794,7 +2796,7 @@ function handleProductTypeDragOver(item: ProductTypeRecord, event: DragEvent) {
     return;
   }
   next.splice(pastMidline ? insertIndex + 1 : insertIndex, 0, moved);
-  animateReorderFlip(document.querySelector('.type-strip'), () => {
+  void animateReorderFlip(document.querySelector('.type-strip'), () => {
     productTypes.value = next;
   });
 }
@@ -2802,6 +2804,7 @@ function handleProductTypeDragOver(item: ProductTypeRecord, event: DragEvent) {
 async function handleProductTypeDrop(_item: ProductTypeRecord, event: DragEvent) {
   event.preventDefault();
   productTypeDragCommitted = true;
+  const rollbackSnapshot = [...productTypeOriginal];
   const state = productTypeDragKey.value;
   productTypeDragKey.value = '';
   if (!state) return;
@@ -2816,7 +2819,7 @@ async function handleProductTypeDrop(_item: ProductTypeRecord, event: DragEvent)
     // 回读服务端顺序，保证 usage_count 等字段与后端一致。
     await loadProductTypes();
   } catch (error) {
-    productTypes.value = productTypeOriginal;
+    productTypes.value = rollbackSnapshot;
     MessagePlugin.error(errorMessage(error, t('products.catalog.productTypeSortFailed')));
   } finally {
     productTypeSortLoading.value = false;
@@ -3198,7 +3201,7 @@ function handleCategoryDragOver(targetRow: ProductCategoryRecord, event: DragEve
     return;
   }
   all.splice(belowMidline ? globalTarget + 1 : globalTarget, 0, moved);
-  animateReorderFlip(document.querySelector('.category-tree'), () => {
+  void animateReorderFlip(document.querySelector('.category-tree'), () => {
     categoryOptions.value = all;
   });
 }
@@ -3290,7 +3293,7 @@ function handleProductDragOver(targetRow: TableRowData, event: DragEvent) {
     products.value = next;
   };
   if (isProductCardView.value) {
-    animateReorderFlip(document.querySelector('.product-card-view'), applyReorder);
+    void animateReorderFlip(document.querySelector('.product-card-view'), applyReorder);
   } else {
     // 列表式表格行由 t-table 内部渲染（拿不到 tr），让位瞬时完成；
     // 移动行的 name cell 上已有 is-drop-target 高亮作视觉反馈。
@@ -3560,6 +3563,12 @@ function openProductsSyncDialog() {
   catalogSyncProductCount.value = ids.length;
   catalogSyncProductIds.value = ids;
   catalogSyncDialogVisible.value = true;
+}
+
+function handleCatalogSyncSuccess() {
+  // 目录同步可能改写已缓存商品编辑页的价格、配置、描述或试用设置
+  listInvalidation.invalidate('AdminProductEdit');
+  void loadProducts();
 }
 // --- 商品描述同步上游 ---
 const descriptionSyncDialogVisible = ref(false);

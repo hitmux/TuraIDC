@@ -84,11 +84,13 @@ async function submit() {
 
   submitting.value = true;
   try {
+    // products 批量 scope：按勾选的商品集合同步，不发送 scope_id
+    const scopePayload =
+      props.scope === 'products'
+        ? { scope_type: 'products', product_ids: props.productIds || [] }
+        : { scope_type: props.scope, scope_id: props.scopeId };
     const response = await productApi.catalogSync({
-      scope_type: props.scope,
-      scope_id: props.scopeId,
-      // products 批量 scope：按勾选的商品集合同步，不带 scope_id
-      ...(props.scope === 'products' ? { product_ids: props.productIds || [] } : {}),
+      ...scopePayload,
       sync_description: selected.value.includes('description'),
       // 「同步价格」同时覆盖商品价格与配置项价格
       sync_pricing: selected.value.includes('price'),

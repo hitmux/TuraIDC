@@ -8,6 +8,7 @@ import { useRoute } from "vue-router";
 
 import ProductConfigSkeleton from "./ProductConfigSkeleton.vue";
 import ProductDetailRouteSkeleton from "./ProductDetailRouteSkeleton.vue";
+import { isDirectThirdProduct } from "./sharedCatalogCache";
 
 import {
   DISPLAY_MODE_CARD,
@@ -51,7 +52,10 @@ const route = useRoute();
 const { displayMode } = useProductDisplayMode();
 
 const activeView = computed(() => {
-  const hasProduct = Number(route.params?.productId || 0) > 0;
+  const hasProduct =
+    Number(route.params?.productId || 0) > 0 ||
+    (route.name === "WwwProductsChild" &&
+      isDirectThirdProduct(route.params?.groupId, route.params?.thirdId));
 
   return displayMode.value === DISPLAY_MODE_CARD && hasProduct
     ? ProductDetailPage

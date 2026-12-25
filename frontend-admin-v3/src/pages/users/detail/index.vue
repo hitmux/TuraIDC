@@ -22,6 +22,16 @@
           <t-button theme="default" :disabled="!user.id" @click="openEditDialog">{{
             $t('users.detail.editProfile')
           }}</t-button>
+          <t-button
+            v-if="canManageUsers"
+            theme="danger"
+            variant="outline"
+            :disabled="!user.id"
+            :loading="resetTwoFactorLoading"
+            @click="handleResetUserTwoFactor"
+          >
+            {{ $t('users.detail.resetTwoFactor') }}
+          </t-button>
         </div>
       </div>
     </t-loading>
@@ -1107,7 +1117,12 @@
       v-model:visible="invoiceRefundVisible"
       :header="$t('users.detail.invoiceRefund')"
       width="500px"
-      :confirm-btn="{ content: $t('users.detail.confirmRefund'), theme: 'danger', loading: invoiceRefundLoading }"
+      :confirm-btn="{
+        content: $t('users.detail.confirmRefund'),
+        theme: 'danger',
+        loading: invoiceRefundLoading,
+        disabled: !hasAvailableInvoiceRefundMethod,
+      }"
       @cancel="invoiceRefundVisible = false"
       @confirm="handleInvoiceRefund"
     >
@@ -1117,12 +1132,20 @@
         </t-form-item>
         <t-form-item :label="$t('users.detail.refundMethod')" name="refund_method">
           <t-radio-group v-model="invoiceRefundForm.refund_method">
-            <t-radio value="balance">{{ $t('users.detail.refundToBalance') }}</t-radio>
+            <t-radio value="balance" :disabled="!canBalanceInvoiceRefund">{{
+              $t('users.detail.refundToBalance')
+            }}</t-radio>
             <t-radio value="original" :disabled="!canOriginalInvoiceRefund">{{
               $t('users.detail.refundOriginal')
             }}</t-radio>
           </t-radio-group>
-          <span v-if="!canOriginalInvoiceRefund && invoiceOriginalBlockedReason" class="refund-method-hint">
+          <span v-if="!hasAvailableInvoiceRefundMethod && invoiceRefundBlockedReason" class="refund-method-hint">
+            {{ invoiceRefundBlockedReason }}
+          </span>
+          <span
+            v-else-if="hasAvailableInvoiceRefundMethod && !canOriginalInvoiceRefund && invoiceOriginalBlockedReason"
+            class="refund-method-hint"
+          >
             {{ invoiceOriginalBlockedReason }}
           </span>
         </t-form-item>
@@ -1156,6 +1179,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import type { ProductBindingRecord } from '@/api/admin';
 import { adminApi } from '@/api/admin';
+import { adminTwoFactorApi } from '@/api/auth';
 import type { ProductRecord } from '@/api/product';
 import { productApi } from '@/api/product';
 import { supplierApi } from '@/api/supplier';
@@ -1199,6 +1223,7 @@ const detailLoading = ref(false);
 const saveLoading = ref(false);
 const rechargeLoading = ref(false);
 const loginAsLoading = ref(false);
+const resetTwoFactorLoading = ref(false);
 const VALID_DETAIL_TABS: TabName[] = [
   'api-access',
   'basic',
@@ -1542,23 +1567,41 @@ const invoiceSceneItems = computed(() => {
   if (Array.isArray(sceneItems) && sceneItems.length) return sceneItems;
   return Array.isArray(invoiceDrawer.detail.items) ? invoiceDrawer.detail.items : [];
 });
-const canRefundInvoice = computed(() => Number(currentInvoice.value.status) === 1);
+const invoiceRefundActions = computed(() => {
+  const raw = invoiceDrawer.detail?.refund_actions;
+  return raw && typeof raw === 'object'
+    ? (raw as {
+        can_balance?: boolean;
+        can_original?: boolean;
+        blocked_reason?: string;
+        original_blocked_reason?: string;
+      })
+    : {};
+});
+const canBalanceInvoiceRefund = computed(() => {
+  const actions = invoiceRefundActions.value;
+  if (typeof actions.can_balance === 'boolean') return actions.can_balance;
+  return true;
+});
 const primaryPayment = computed(() => invoicePayments.value.find((item: Row) => Number(item.status) === 1) || null);
 const canOriginalInvoiceRefund = computed(() => {
   // 后端 refund_actions.can_original 是唯一真源（它知道余额支付/混付/payment 状态）：
   // 自己按 gateway === 'alipay' 猜会与后端不一致，也拿不到不可选的原因。
-  const actions = invoiceDrawer.detail?.refund_actions as { can_original?: boolean } | undefined;
-  if (actions && typeof actions.can_original === 'boolean') return actions.can_original;
+  const actions = invoiceRefundActions.value;
+  if (typeof actions.can_original === 'boolean') return actions.can_original;
   return primaryPayment.value?.gateway === 'alipay';
 });
-
+const canRefundInvoice = computed(() => {
+  const actions = invoiceRefundActions.value;
+  if (typeof actions.can_balance === 'boolean' || typeof actions.can_original === 'boolean') {
+    return Boolean(actions.can_balance) || Boolean(actions.can_original);
+  }
+  return [1, 6].includes(Number(currentInvoice.value.status));
+});
+const hasAvailableInvoiceRefundMethod = computed(() => canBalanceInvoiceRefund.value || canOriginalInvoiceRefund.value);
+const invoiceRefundBlockedReason = computed(() => String(invoiceRefundActions.value.blocked_reason || ''));
 /** 原路退款不可选的原因（后端下发，余额支付账单会是「没有第三方交易可原路退回」） */
-const invoiceOriginalBlockedReason = computed(() =>
-  String(
-    (invoiceDrawer.detail?.refund_actions as { original_blocked_reason?: string } | undefined)
-      ?.original_blocked_reason || '',
-  ),
-);
+const invoiceOriginalBlockedReason = computed(() => String(invoiceRefundActions.value.original_blocked_reason || ''));
 const statCards = computed(() => [
   { key: 'ticket_open', label: t('users.detail.openTickets'), value: stats.value.ticket_open || 0, tone: 'warning' },
   {
@@ -2516,13 +2559,14 @@ async function handleDrawerCancelInvoice() {
 }
 
 function openInvoiceRefundDialog() {
-  invoiceRefundForm.refund_method = 'balance';
+  invoiceRefundForm.refund_method = canBalanceInvoiceRefund.value ? 'balance' : 'original';
   invoiceRefundForm.remark = '';
   invoiceRefundVisible.value = true;
   invoiceRefundFormRef.value?.clearValidate?.();
 }
 
 async function handleInvoiceRefund() {
+  if (!hasAvailableInvoiceRefundMethod.value) return;
   const result = await invoiceRefundFormRef.value?.validate?.();
   if (!isValidationPass(result) || !invoiceDrawer.currentId) return;
   invoiceRefundLoading.value = true;
@@ -2540,6 +2584,29 @@ async function handleInvoiceRefund() {
   } finally {
     invoiceRefundLoading.value = false;
   }
+}
+
+function handleResetUserTwoFactor() {
+  if (!canManageUsers.value || !user.value.id) return;
+  const displayName = String(user.value.nickname || user.value.email || user.value.phone || user.value.id);
+  const dialog = DialogPlugin.confirm({
+    header: t('users.detail.resetTwoFactorTitle'),
+    body: t('users.detail.resetTwoFactorConfirm', { name: displayName }),
+    confirmBtn: { content: t('users.detail.confirmResetTwoFactor'), theme: 'danger' },
+    cancelBtn: t('common.cancel'),
+    onConfirm: async () => {
+      resetTwoFactorLoading.value = true;
+      try {
+        await adminTwoFactorApi.resetUser(Number(user.value.id));
+        MessagePlugin.success(t('users.detail.resetTwoFactorSuccess'));
+        dialog.destroy();
+      } catch (error) {
+        MessagePlugin.error(errorMessage(error, t('users.detail.resetTwoFactorFailed')));
+      } finally {
+        resetTwoFactorLoading.value = false;
+      }
+    },
+  });
 }
 
 function goBack() {
@@ -2647,6 +2714,13 @@ function patchServiceListItem(detail: Row = {}) {
 }
 function normalizeInvoiceDetail(payload: Row = {}, fallback: Row = {}) {
   const invoice = payload.invoice && typeof payload.invoice === 'object' ? payload.invoice : payload;
+  // AdminUserInvoiceDetailResource 将 refund_actions 嵌套在 invoice 下；兼容顶层回退
+  const refundActions =
+    invoice.refund_actions && typeof invoice.refund_actions === 'object'
+      ? (invoice.refund_actions as Record<string, unknown>)
+      : payload.refund_actions && typeof payload.refund_actions === 'object'
+        ? (payload.refund_actions as Record<string, unknown>)
+        : {};
   return {
     invoice: {
       ...fallback,
@@ -2659,13 +2733,7 @@ function normalizeInvoiceDetail(payload: Row = {}, fallback: Row = {}) {
     payments: Array.isArray(payload.payments) ? payload.payments : [],
     items: Array.isArray(payload.items) ? payload.items : [],
     logs: Array.isArray(payload.logs) ? payload.logs : [],
-    // 退款动作是后端判定的真源（can_balance / can_original / original_blocked_reason）：
-    // 白名单漏了它，退款弹窗就只能自己按 gateway === 'alipay' 猜，
-    // 余额支付的账单既拿不到「能不能退」也拿不到原因。
-    refund_actions:
-      payload.refund_actions && typeof payload.refund_actions === 'object'
-        ? (payload.refund_actions as Record<string, unknown>)
-        : {},
+    refund_actions: refundActions,
   };
 }
 function createLockedPricingForm(detail: Row = {}) {

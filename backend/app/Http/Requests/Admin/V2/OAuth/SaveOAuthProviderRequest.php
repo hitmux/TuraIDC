@@ -28,8 +28,8 @@ class SaveOAuthProviderRequest extends FormRequest
 
         return [
             'code' => [
-                'required', 'string', 'max:50', 'regex:/^[a-z0-9][a-z0-9_-]*$/',
-                // code 会写进 user_social_bindings.provider，改了会让已绑定的账号变孤儿
+                'required', 'string', 'max:32', 'regex:/^[a-z0-9][a-z0-9_-]*$/',
+                // code 会写进 user_social_bindings.provider（varchar(32)），改了会让已绑定的账号变孤儿
                 Rule::unique('oauth_providers', 'code')->ignore($id),
             ],
             'name' => ['required', 'string', 'max:100'],

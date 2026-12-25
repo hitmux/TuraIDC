@@ -127,6 +127,8 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
     // 第三方账号绑定：必须已登录且禁止代登录会话变更，绑定意图写进一次性 state（含 user_id），
     // 回调时核对 intent 与 user_id，避免把别人的第三方身份绑到自己账上。
     Route::get('/auth/social/bindings', [SocialAuthController::class, 'bindings']);
+    Route::post('/auth/social/{channel}/bind-redirect', [SocialAuthController::class, 'bindRedirect'])
+        ->middleware(['forbid.impersonated.mutation', 'throttle:20,1,client-social-bind-redirect']);
     Route::post('/auth/social/{channel}/bind', [SocialAuthController::class, 'bind'])
         ->middleware(['forbid.impersonated.mutation', 'throttle:20,1,client-social-bind']);
     Route::delete('/auth/social/{channel}/binding', [SocialAuthController::class, 'unbind'])

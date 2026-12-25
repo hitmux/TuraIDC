@@ -165,7 +165,13 @@ class PaymentMethodCatalogTest extends TestCase
     {
         Sanctum::actingAs($this->createAdmin([AdminPermissions::INTEGRATION_PLUGIN_MANAGE]));
 
-        foreach (['javascript:alert(1)', 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=', 'alipay_logo', '//cdn.example.test/i.png'] as $index => $icon) {
+        foreach ([
+            'http://cdn.example.test/pay/alipay.png',
+            'javascript:alert(1)',
+            'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+            'alipay_logo',
+            '//cdn.example.test/i.png',
+        ] as $index => $icon) {
             $this->postJson('/api/v2/admin/payment-methods', [
                 'method_key' => 'probe_'.$index,
                 'display_name' => '注入探测',

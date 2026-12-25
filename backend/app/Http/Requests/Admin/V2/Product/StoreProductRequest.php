@@ -113,8 +113,9 @@ class StoreProductRequest extends AdminFormRequest
     }
 
     /**
-     * 交叉校验试用时长与单位：局部更新仅修改 trial_cycle_type='day' 时，
-     * 需回退读取既有商品的 trial_days，防止小时制数值被原样留成超限天数。
+     * 交叉校验：
+     *   1. 局部更新仅修改 trial_cycle_type='day' 时，回退读取既有商品的 trial_days，防止小时制数值被原样留成超限天数；
+     *   2. 免费领取 / 一次性买断商品不支持显式开启试用（与 pay_type 互斥）。
      *
      * @return array<int, callable>
      */
@@ -122,6 +123,14 @@ class StoreProductRequest extends AdminFormRequest
     {
         return [
             function (Validator $validator): void {
+                if (! $validator->errors()->has('pay_type')
+                    && ! $validator->errors()->has('trial_enabled')
+                    && $this->has('trial_enabled')
+                    && filter_var($this->input('trial_enabled'), FILTER_VALIDATE_BOOL)
+                    && $this->resolveEffectivePayType() !== ProductPayType::RECURRING) {
+                    $validator->errors()->add('trial_enabled', '免费领取与一次性买断商品不支持开启试用');
+                }
+
                 if ($validator->errors()->has('trial_days') || $validator->errors()->has('trial_cycle_type')) {
                     return;
                 }
@@ -145,6 +154,21 @@ class StoreProductRequest extends AdminFormRequest
                 }
             },
         ];
+    }
+
+    private function resolveEffectivePayType(): string
+    {
+        $rawPayType = $this->input('pay_type');
+        if ($this->has('pay_type') && $rawPayType !== null && trim((string) $rawPayType) !== '') {
+            return ProductPayType::normalize($rawPayType);
+        }
+
+        $routeProduct = $this->route('product');
+        if ($routeProduct instanceof Product) {
+            return $routeProduct->payType();
+        }
+
+        return ProductPayType::RECURRING;
     }
 
     private function resolveEffectiveTrialCycleType(): string

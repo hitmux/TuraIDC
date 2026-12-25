@@ -98,6 +98,65 @@ function makeConverter(locale) {
 }
 
 /**
+ * 遮蔽围栏代码块（支持 ```、~~~ 以及 4 个及以上反引号/波浪号配对闭合）：
+ * 仅对开围栏首行的 VitePress code-group `[label]` 执行繁简转换，
+ * 语言标识、`{行高亮}` 与代码块本体一律原样保留。
+ */
+function maskCodeFences(markdown, convert, stash) {
+  const segments = markdown.split(/(?<=\n)/);
+  const output = [];
+  let fence = null;
+
+  for (const segment of segments) {
+    const lineMatch = segment.match(/^([^\r\n]*)(\r?\n?)$/);
+    const line = lineMatch ? lineMatch[1] : segment;
+    const lineEnding = lineMatch ? lineMatch[2] : "";
+
+    if (!fence) {
+      const openMatch = line.match(/^(\s*)(`{3,}|~{3,})(.*)$/);
+      if (
+        openMatch &&
+        !(openMatch[2][0] === "`" && openMatch[3].includes("`"))
+      ) {
+        const [, indent, delimiter, info] = openMatch;
+        const translatedInfo = /\[[^\]\r\n]*\]/.test(info)
+          ? info.replace(
+              /\[([^\]\r\n]*)\]/g,
+              (_, label) => `[${convert(label)}]`,
+            )
+          : info;
+        fence = {
+          marker: delimiter[0],
+          length: delimiter.length,
+          buffer: [`${indent}${delimiter}${translatedInfo}${lineEnding}`],
+        };
+        continue;
+      }
+
+      output.push(segment);
+      continue;
+    }
+
+    fence.buffer.push(segment);
+    const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+    if (
+      closeMatch &&
+      closeMatch[1][0] === fence.marker &&
+      closeMatch[1].length >= fence.length
+    ) {
+      output.push(stash(fence.buffer.join("")));
+      fence = null;
+    }
+  }
+
+  if (fence) {
+    output.push(stash(fence.buffer.join("")));
+  }
+
+  return output.join("");
+}
+
+/**
  * 代码块、行内代码、链接目标、HTML 标签、裸 URL 都不能被 OpenCC 碰。
  * 用私用区占位符搬进搬出，既避免误转，也不改变正文边界。
  *
@@ -111,9 +170,8 @@ function convertMarkdownBody(body, convert) {
     return `\uE000${slots.length - 1}\uE001`;
   };
 
-  let masked = body
-    .replace(/^---[\s\S]*?\n---\n?/m, (match) => stash(match))
-    .replace(/```[\s\S]*?(?:```|$)/g, (match) => stash(match))
+  let masked = body.replace(/^---[\s\S]*?\n---\n?/m, (match) => stash(match));
+  masked = maskCodeFences(masked, convert, stash)
     .replace(/`[^`\r\n]*`/g, (match) => stash(match))
     // 只遮蔽链接目标，链接文字仍要转换（整条链接一起遮蔽会让表格里的链接文案留简体）
     .replace(/\]\(([^#\r\n)]*)(#[^\r\n)]*)?\)/g, (whole, target, anchor) => {

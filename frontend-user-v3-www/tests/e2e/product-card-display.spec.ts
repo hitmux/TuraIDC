@@ -1018,9 +1018,9 @@ test.describe("选购页统一路由与展示方式", () => {
     await expect.poll(() => new URL(page.url()).pathname).toBe(childPath);
   });
 
-  test("折扣卡片：折后价一行、折扣标签与划线原价收进第二行小字，原价只出现一次", async ({ page }) => {
+  test("折扣卡片：折后价一行、折扣标签与划线原价收进第二行小字，原价只出现一次", async ({ page }, testInfo) => {
     const shot = (name: string) =>
-      `${process.env.TEMP || "."}\\turaidc-shot-${name}.png`;
+      testInfo.outputPath(`turaidc-shot-${name}.png`);
 
     await mockSiteApi(page, "card", {}, { agentDiscount: true });
     await page.goto(childPath);
@@ -1074,7 +1074,7 @@ test.describe("选购页统一路由与展示方式", () => {
       .poll(() =>
         card.evaluate((el) => getComputedStyle(el).transform),
       )
-      .toContain("-3");
+      .toContain("-4");
   });
   test("手机端目录：底部抽屉里选一/二/三级分组，选完自动收起", async ({
     page,
@@ -1114,10 +1114,10 @@ test.describe("选购页统一路由与展示方式", () => {
     await expect(page.locator(".ms-drawer")).toHaveCount(0);
   });
 
-  test("视觉快照：两种形态与商品配置页", async ({ page }) => {
+  test("视觉快照：两种形态与商品配置页", async ({ page }, testInfo) => {
       test.skip(test.info().project.name === "mobile", "断言桌面列表式/网格布局与卡片形态，窄屏形态不同，由窄视口巡检覆盖");
     const shot = (name: string) =>
-      `${process.env.TEMP || "."}\\turaidc-shot-${name}.png`;
+      testInfo.outputPath(`turaidc-shot-${name}.png`);
 
     await mockSiteApi(page, "card");
     await page.goto(groupPath);
@@ -1391,6 +1391,124 @@ test.describe("选购页统一路由与展示方式", () => {
 
     await page.goto(`/products/${TYPE_SLUG}/${GROUP_ID}/${directProduct.id}`);
     await expect(page.locator(".product-intro-card, .config-area").first()).toBeVisible();
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      "index,follow",
+    );
+  });
+
+  test("卡片模式二级直挂商品：热点击与冷直达均可打开独立配置页且保留 URL 与 index,follow", async ({
+    page,
+  }) => {
+    test.skip(
+      test.info().project.name === "mobile",
+      "断言桌面卡片式配置页布局，窄屏形态不同",
+    );
+    const directProduct = {
+      ...PRODUCTS[0],
+      third_product_group_id: 0,
+      third_product_group_name: null,
+      effective_product_group_id: GROUP_ID,
+      effective_product_group_level: 2,
+      group: {
+        id: GROUP_ID,
+        name: "美国",
+        parent_id: 3,
+        parent_name: "虚拟主机",
+        effective_product_group_id: GROUP_ID,
+        effective_product_group_level: 2,
+        full_name: "虚拟主机 / 美国",
+      },
+    };
+    const directPath = `/products/${TYPE_SLUG}/${GROUP_ID}/${directProduct.id}`;
+
+    await page.route("**/api/v2/site/**", async (route) => {
+      const url = new URL(route.request().url());
+      const pathname = url.pathname.replace(/^\/api/, "");
+      const respond = (data: unknown) =>
+        route.fulfill({
+          contentType: "application/json; charset=utf-8",
+          body: JSON.stringify({ code: 0, message: "操作成功", data }),
+        });
+
+      if (pathname === "/v2/site/config") {
+        return respond({ site_name: "测试站点", product_display_mode: "card" });
+      }
+      if (pathname === "/v2/site/product-types") {
+        return respond({ list: [TYPE_PAYLOAD] });
+      }
+      if (pathname === "/v2/site/product-purchase-context") {
+        return respond({
+          types: [TYPE_PAYLOAD],
+          root_groups: [
+            { ...ROOT_GROUP_PAYLOAD, children_count: 0, direct_product_count: 1 },
+          ],
+          root_groups_total: 1,
+          root_groups_page: 1,
+        });
+      }
+      if (pathname === "/v2/site/product-groups") {
+        return respond({
+          list: [
+            { ...ROOT_GROUP_PAYLOAD, children_count: 0, direct_product_count: 1 },
+          ],
+          total: 1,
+        });
+      }
+      if (pathname === `/v2/site/product-groups/${GROUP_ID}/children`) {
+        return respond({ list: [], total: 0 });
+      }
+      if (pathname === `/v2/site/product-groups/${GROUP_ID}/catalog`) {
+        return respond({
+          effective_product_group_id: GROUP_ID,
+          effective_product_group_level: 2,
+          children: [],
+          items_by_group: [
+            {
+              effective_product_group_id: GROUP_ID,
+              effective_product_group_level: 2,
+              products: [directProduct],
+            },
+          ],
+        });
+      }
+      if (pathname === `/v2/site/product-groups/${GROUP_ID}/products`) {
+        return respond({ list: [directProduct], total: 1 });
+      }
+      if (pathname === `/v2/site/products/${directProduct.id}`) {
+        return respond({ product: directProduct });
+      }
+      if (pathname === `/v2/site/products/${directProduct.id}/stock`) {
+        return respond({ stock: -1 });
+      }
+      if (pathname === `/v2/site/products/${directProduct.id}/quote`) {
+        return respond({
+          base_amount: "3.00",
+          setup_fee: "0.00",
+          config_amount: "0.00",
+          total_amount: "3.00",
+          quote_token: "direct-quote-token",
+          items: [],
+        });
+      }
+      return respond({ list: [] });
+    });
+
+    // 1. 热点击路径：卡片网格点「立即选购」进入 3 段直挂商品地址，直接渲染独立配置页
+    await page.goto(groupPath);
+    await expect(page.locator(".product-card").first()).toBeVisible({ timeout: 15000 });
+    await page.locator(".product-card").first().locator(".product-card-buy").click();
+    await expect(page.locator(".pd-page")).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => new URL(page.url()).pathname).toBe(directPath);
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      "index,follow",
+    );
+
+    // 2. 冷加载路径：刷新页面（清空内存态）直达 3 段直挂商品地址，不抹除 thirdId 且切到独立配置页
+    await page.reload();
+    await expect(page.locator(".pd-page")).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => new URL(page.url()).pathname).toBe(directPath);
     await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
       "content",
       "index,follow",

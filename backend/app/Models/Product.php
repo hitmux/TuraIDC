@@ -500,15 +500,17 @@ class Product extends Model
     }
 
     /**
-     * 是否提供试用：开关打开、时长 > 0、且每人台数不为 0 才算。
+     * 是否提供试用：仅周期订阅商品支持试用，且开关打开、时长 > 0、每人台数不为 0 才算。
      *
-     * 三个条件缺一不可：
+     * 四个条件缺一不可：
+     *   - 免费领取 / 一次性买断商品不支持试用（与 pay_type 互斥）；
      *   - trial_days=0 时试用服务立刻到期，开通即暂停，比不提供更糟；
      *   - trial_max_per_user=0 表示「不允许试用」（魔方 pay_ontrial_num 同语义）。
      */
     public function hasTrial(): bool
     {
-        return (int) ($this->trial_enabled ?? 0) === 1
+        return $this->payType() === ProductPayType::RECURRING
+            && (int) ($this->trial_enabled ?? 0) === 1
             && (int) ($this->trial_days ?? 0) > 0
             && $this->trialMaxPerUser() !== 0;
     }

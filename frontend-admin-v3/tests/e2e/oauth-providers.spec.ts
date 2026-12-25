@@ -134,15 +134,14 @@ test('新增提供商提交 POST 且编辑与启用开关均保留 icon', async 
   await page.locator('.t-drawer').getByRole('button', { name: '保存' }).click();
   await expect.poll(() => state.lastWrite?.body?.icon).toBe('github');
 
-  // 新增
+  // 新增：默认关闭（enabled: false）
   await page.getByRole('button', { name: '新增提供商' }).click();
   await page.locator('.t-drawer input').first().fill('my-oidc');
   await page.locator('.t-drawer .t-form__item').nth(1).locator('input').first().fill('自建 OIDC');
   await page.locator('.t-drawer').getByRole('button', { name: '保存' }).click();
 
   await expect.poll(() => state.lastWrite?.method).toBe('POST');
-  const body = JSON.stringify(state.lastWrite?.body ?? {});
-  expect(body).toContain('my-oidc');
+  expect(state.lastWrite?.body).toMatchObject({ code: 'my-oidc', name: '自建 OIDC', enabled: false });
 });
 
 test('无 integration_plugin.manage 权限时隐藏写操作并禁用开关', async ({ page }) => {

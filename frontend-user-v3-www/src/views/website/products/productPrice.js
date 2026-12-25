@@ -124,6 +124,17 @@ export function resolveCardPrice(product) {
   const trialIsHour =
     String(product?.trial?.cycle_type || "").toLowerCase() === "hour";
 
+  // 折后试用价：与主周期同一套用户层级折扣。优先用后端下发的
+  // discounted_price（与配置页 quote 口径一致）；不能用 ||，否则折后 0 元
+  // （免费试用）会错误回落到原价。旧缓存/旧响应缺失时才回落原价。
+  const rawDiscountedTrialPrice = product?.trial?.discounted_price;
+  const effectiveTrialPrice =
+    rawDiscountedTrialPrice !== null &&
+    rawDiscountedTrialPrice !== undefined &&
+    rawDiscountedTrialPrice !== ""
+      ? rawDiscountedTrialPrice
+      : product?.trial?.price;
+
   return {
     hasAgentPrice: Boolean(product?.has_agent_discount) && agentPrice > 0,
     agentPrice,
@@ -141,11 +152,7 @@ export function resolveCardPrice(product) {
       : "",
     trialEnabled: trialEnabled && trialDays > 0,
     trialDays,
-    // 折后试用价：与主周期同一套用户层级折扣。优先用后端下发的
-    // discounted_price（与配置页 quote 口径一致）；旧缓存/旧响应回落原价。
-    trialAmount: formatMoneyText(
-      product?.trial?.discounted_price || product?.trial?.price,
-    ),
+    trialAmount: formatMoneyText(effectiveTrialPrice),
     trialText: trialIsHour
       ? t("product.price.trialBadgeHour", { days: trialDays })
       : t("product.price.trialBadgeDay", { days: trialDays }),

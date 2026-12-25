@@ -2406,7 +2406,19 @@
       "toggleFailed": "Failed to update the staff status",
       "deleteTitle": "Delete staff member",
       "deleteConfirm": "Delete the disabled staff member \"{name}\"? They will no longer be able to log in.",
-      "deleteFailed": "Failed to delete the staff member"
+      "deleteFailed": "Failed to delete the staff member",
+      "securityMore": "Security",
+      "resetTwoFactor": "Reset 2FA",
+      "resetTwoFactorTitle": "Reset Staff Two-Factor Auth",
+      "resetTwoFactorConfirm": "Reset two-factor authentication for staff \"{name}\"? All active sessions will be invalidated and they will need to re-enroll.",
+      "resetTwoFactorSuccess": "Staff two-factor authentication reset",
+      "resetTwoFactorFailed": "Failed to reset staff two-factor authentication",
+      "revokePasskeys": "Revoke All Passkeys",
+      "revokePasskeysTitle": "Revoke All Staff Passkeys",
+      "revokePasskeysConfirm": "Revoke all passkeys registered by staff \"{name}\"? They will no longer be able to sign in with passkeys.",
+      "confirmRevokePasskeys": "Confirm Revoke",
+      "revokePasskeysSuccess": "All staff passkeys revoked",
+      "revokePasskeysFailed": "Failed to revoke staff passkeys"
     },
     "memberLevels": {
       "levelInfo": "Level",
@@ -3550,7 +3562,7 @@
       "passwordCharsetRequired": "Select at least one character class for the password rule",
       "hostnameCharsetRequired": "Select at least one allowed hostname character class",
       "allowQtyLabel": "Allow multiple per order",
-      "allowQtyHint": "When enabled, buyers can choose the quantity at checkout; pricing and stock scale with it. Off = one per order. Single orders currently default to 1 item.",
+      "allowQtyHint": "Unavailable until multi-instance split-order provisioning is supported; single orders currently default to 1 item, and any existing setting is preserved.",
       "setupFeesTitle": "Per-cycle setup fees",
       "setupFeesHint": "Override the global setup fee per cycle; empty cycles use the global value.",
       "setupFeeInherit": "Use global setup fee",
@@ -3564,7 +3576,8 @@
       "payTypeOnetimeHint": "One-time products show a \"Buyout\" button priced from the one-time price in the pricing section below.",
       "referralRateLabel": "Referral commission rate",
       "referralRatePlaceholder": "Leave blank to follow member level",
-      "referralRateHint": "Percentage (0-100). Overrides the member-level rate for this product; blank follows the level setting."
+      "referralRateHint": "Percentage (0-100). Overrides the member-level rate for this product; blank follows the level setting.",
+      "unsupportedTrialConditionsWarning": "This product has unrecognized upstream trial conditions ({conditions}). They will be preserved automatically while trial is enabled; disable trial to clear them."
     },
     "bindingTree": {
       "typeCloudServer": "Cloud server",
@@ -4111,7 +4124,7 @@
       "sectionAnalyticsDesc": "Third-party analytics snippets (Baidu Tongji, Umami, etc.). Effective on the main website (www) only; requires super administrator permission.",
       "analyticsCode": "Analytics code",
       "analyticsCodePlaceholder": "<script>\n  // paste your analytics snippet here\n</script>",
-      "analyticsCodeHint": "Paste a complete <script>…</script> snippet. After saving, it takes effect only on the main website (www) — admin and console apps do not inject it — and modifying it requires super administrator permission. The code runs as-is; only paste trusted sources. CSP currently allows inline snippets only (external <script src> is blocked); reporting requests are not affected."
+      "analyticsCodeHint": "Paste a complete <script>…</script> snippet. After saving, it takes effect only on the main website (www) — admin and console apps do not inject it — and modifying it requires super administrator permission. The code runs as-is; only paste trusted sources. The default CSP supports inline snippets as well as external scripts from Google Tag Manager (www.googletagmanager.com), Baidu Tongji (hm.baidu.com), and Cloudflare Insights (static.cloudflareinsights.com). To load scripts from other domains, update both deploy/nginx/frontend-csp-www.conf and the <meta> CSP in the website's index.html."
     }
   },
   "system": {
@@ -4727,7 +4740,13 @@
       "importReference": "Ownership reference (required without a migration record)",
       "customerGroup": "Customer group",
       "selectCustomerGroup": "Select customer group",
-      "followDefaultCustomerGroup": "Follow default customer group"
+      "followDefaultCustomerGroup": "Follow default customer group",
+      "resetTwoFactor": "Reset 2FA",
+      "resetTwoFactorTitle": "Reset User Two-Factor Auth",
+      "resetTwoFactorConfirm": "Reset two-factor authentication for user \"{name}\"? Active sessions will be invalidated and the user can sign in with password to re-enroll.",
+      "confirmResetTwoFactor": "Confirm Reset",
+      "resetTwoFactorSuccess": "User two-factor authentication reset",
+      "resetTwoFactorFailed": "Failed to reset user two-factor authentication"
     },
     "verification": {
       "paneList": "Review list",
@@ -4838,7 +4857,8 @@
       "updated": "{label} updated",
       "created": "{label} created",
       "saveFailed": "Failed to save",
-      "coverUploadFailed": "Failed to upload the cover"
+      "coverUploadFailed": "Failed to upload the cover",
+      "mdPreviewFailed": "Failed to render Markdown preview"
     },
     "index": {
       "statusDraft": "Draft",
@@ -4941,7 +4961,8 @@
     "passkeyLogin": "Sign in with Passkey",
     "passkeyNeedAccount": "Enter your account first, then sign in with a Passkey",
     "passkeyUnsupported": "This browser does not support Passkeys. Use a newer browser or sign in with a password",
-    "passkeyFailed": "Passkey sign-in failed"
+    "passkeyFailed": "Passkey sign-in failed",
+    "passkeyCancelled": "Passkey sign-in cancelled"
   },
   "orders": {
     "index": {
@@ -5209,7 +5230,7 @@
       "methodKeyHelp": "Cannot be changed after creation. It is also the payment type sent upstream, so it must match a payment_type the plugin supports. Only alipay / wxpay are supported for now.",
       "methodKeyRequired": "Slug is required",
       "icon": "Icon",
-      "iconHelp": "One of alipay / wxpay / unionpay / card, or an http(s) image URL. Leave empty for the default card icon.",
+      "iconHelp": "One of alipay / wxpay / unionpay / card, or an https:// image URL. Leave empty for the default card icon.",
       "description": "Subtitle",
       "descriptionHelp": "When empty the subtitle shows the display name.",
       "descriptionPlaceholder": "e.g. Recommended",
@@ -5229,7 +5250,8 @@
       "saveFailed": "Failed to save payment method",
       "confirmDelete": "Delete",
       "deleteFailed": "Failed to delete payment method",
-      "save": "Save"
+      "save": "Save",
+      "iconHttpsOnly": "Icon must be a built-in token or a valid https:// image URL"
     },
     "channels": {
       "title": "Payment channels",
@@ -6058,7 +6080,10 @@
     "regenerateSubmit": "Regenerate",
     "regenerateSuccess": "New recovery codes generated. Save them now; the old codes no longer work.",
     "regenerateFailed": "Could not regenerate recovery codes",
-    "loadFailed": "Could not load two-factor status"
+    "loadFailed": "Could not load two-factor status",
+    "setupPasswordHint": "Enter your current password to verify your identity before enabling two-factor authentication.",
+    "continueSetup": "Verify & Continue",
+    "setupFailed": "Verification failed. Please check your password."
   },
   "oauthProviders": {
     "title": "OAuth Sign-in",
@@ -6098,6 +6123,12 @@
     "fieldSortOrder": "Sort order",
     "loadFailed": "Failed to load OAuth providers",
     "saveFailed": "Failed to save OAuth provider",
-    "deleteFailed": "Failed to delete OAuth provider"
+    "deleteFailed": "Failed to delete OAuth provider",
+    "fieldEnabled": "Enable immediately",
+    "codeRequired": "Please enter a provider code",
+    "codePatternInvalid": "Code must start with a lowercase letter or digit and contain only lowercase letters, digits, underscores, or hyphens (max 32 chars)",
+    "nameRequired": "Please enter a display name",
+    "driverRequired": "Please select a protocol driver",
+    "httpsUrlInvalid": "Please enter a valid https:// URL"
   }
 }

@@ -1113,6 +1113,9 @@
                       {{ opt.label }}
                     </button>
                   </div>
+                  <span v-else class="spec-fixed">{{
+                    cfg.options[0]?.label
+                  }}</span>
                 </div>
                 <p v-if="isConfigDisabled(cfg)" class="cfg-disabled-hint">
                   {{ configDisabledReason(cfg) }}
@@ -1394,7 +1397,7 @@
                 <em v-if="agentDiscountPercent" class="discount-tag">{{
                   agentDiscountPercent
                 }}</em>
-                <span class="cost-amount">¥{{ agentAmount }}</span>
+                <span class="cost-amount">¥{{ totalPrice }}</span>
               </template>
               <template v-else>
                 <span class="cost-currency">¥</span>
@@ -1474,7 +1477,7 @@
                   agentDiscountPercent
                 }}</em>
                 <span class="allocation-footer-symbol">¥</span>
-                <span class="allocation-footer-num">{{ agentAmount }}</span>
+                <span class="allocation-footer-num">{{ totalPrice }}</span>
               </template>
               <template v-else>
                 <span class="allocation-footer-symbol">¥</span>
@@ -1901,6 +1904,7 @@ import ProductCatalogNav from "./ProductCatalogNav.vue";
 import ProductCatalogSkeleton from "./ProductCatalogSkeleton.vue";
 import ProductConfigSkeleton from "./ProductConfigSkeleton.vue";
 import ProductCostTable from "./ProductCostTable.vue";
+import { buildProductCostRows } from "./productCostRows";
 import ProductDescriptionBlock from "./ProductDescriptionBlock.vue";
 import { useCatalogNavVisibility } from "./useCatalogNavVisibility";
 import {
@@ -1984,7 +1988,6 @@ const {
   totalPrice,
   agentDiscountAmount,
   agentOriginalAmount,
-  agentAmount,
   hasAgentDiscount,
   agentDiscountPercent,
   discountLabel,
@@ -2380,37 +2383,23 @@ function sortMobileSpecRows(left, right) {
   return left.originalIndex - right.originalIndex;
 }
 
-const mobileCostRows = computed(() => {
-  const rows = [];
-  const productBaseAmount =
-    Number(baseAmount.value || 0) + Number(setupFee.value || 0);
-
-  if (selectedProduct.value) {
-    rows.push({
-      key: "product",
-      // 首行是商品本身：列头已经写了「配置名称」，这里再写一次「配置名称」等于重名
-      label: t("layout.nav.products"),
-      detail:
-        selectedProductSummaryName.value ||
-        resolveProductDisplayName(selectedProduct.value),
-      amount: formatMoneyText(productBaseAmount),
-    });
-  }
-
-  summaryItems.value.forEach((item) => {
-    const matchedQuote = quoteItems.value.find(
-      (quoteItem) => quoteItem.label === item.label,
-    );
-    rows.push({
-      key: item.key,
-      label: item.label,
-      detail: item.value,
-      amount: formatMoneyText(matchedQuote?.amount || 0),
-    });
-  });
-
-  return rows;
-});
+const mobileCostRows = computed(() =>
+  buildProductCostRows({
+    product: selectedProduct.value,
+    productDisplayName:
+      selectedProductSummaryName.value ||
+      resolveProductDisplayName(selectedProduct.value),
+    baseAmount: baseAmount.value,
+    setupFee: setupFee.value,
+    summaryItems: summaryItems.value,
+    quoteItems: quoteItems.value,
+    hasAgentDiscount: hasAgentDiscount.value,
+    discountLabel: discountLabel.value,
+    agentDiscountPercent: agentDiscountPercent.value,
+    agentDiscountAmount: agentDiscountAmount.value,
+    appliedCoupon: appliedCoupon.value,
+  }),
+);
 
 const selectedProductGroup = computed(
   () => selectedProduct.value?.group || null,

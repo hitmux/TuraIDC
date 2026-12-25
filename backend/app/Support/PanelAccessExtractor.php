@@ -625,7 +625,7 @@ final class PanelAccessExtractor
      *
      * @param  array<string, string>  $current  已解析到的字段，用于回填 username
      */
-    private static function resolveScriptPanelUrl(string $html, array $current): string
+    private static function resolveScriptPanelUrl(string $html, array &$current): string
     {
         $scripts = self::extractScriptBlocks($html);
 
@@ -1042,11 +1042,109 @@ final class PanelAccessExtractor
                 }
             }
 
-            $value = str_replace($m[1][0], $m[4][0], $value);
+            $search = self::unescapeJsRegexLiteral($m[1][0]);
+            $flags = $m[2][0];
+            $replace = self::unescapeJsStringLiteral($m[4][0]);
+
+            if ($search !== '') {
+                $global = str_contains($flags, 'g');
+                $caseInsensitive = str_contains($flags, 'i');
+
+                if ($global) {
+                    $value = $caseInsensitive
+                        ? str_ireplace($search, $replace, $value)
+                        : str_replace($search, $replace, $value);
+                } else {
+                    $pos = $caseInsensitive
+                        ? stripos($value, $search)
+                        : strpos($value, $search);
+
+                    if ($pos !== false) {
+                        $value = substr_replace($value, $replace, $pos, strlen($search));
+                    }
+                }
+            }
+
             $offset = $m[0][1] + strlen($matched);
         }
 
         return $value ?? '';
+    }
+
+    /**
+     * 解码简单 JS 正则字面量中的常见字符转义（\/、\.、\+、\?、\*、\\、\- 等），
+     * 全程纯字面量替换而不把上游正则交给动态 preg_replace，避免 ReDoS 风险。
+     */
+    private static function unescapeJsRegexLiteral(string $raw): string
+    {
+        $length = strlen($raw);
+        $result = '';
+        $literalEscapes = ['/', '.', '+', '?', '*', '\\', '-', '=', '_', '^', '$', '(', ')', '[', ']', '{', '}', '|', ':', ',', '!', ';', "'", '"'];
+
+        for ($i = 0; $i < $length; $i++) {
+            $char = $raw[$i];
+            if ($char === '\\' && $i + 1 < $length) {
+                $next = $raw[$i + 1];
+                if ($next === 'n') {
+                    $result .= "\n";
+                    $i++;
+
+                    continue;
+                }
+                if ($next === 'r') {
+                    $result .= "\r";
+                    $i++;
+
+                    continue;
+                }
+                if ($next === 't') {
+                    $result .= "\t";
+                    $i++;
+
+                    continue;
+                }
+                if (in_array($next, $literalEscapes, true)) {
+                    $result .= $next;
+                    $i++;
+
+                    continue;
+                }
+            }
+
+            $result .= $char;
+        }
+
+        return $result;
+    }
+
+    /**
+     * 解码 JS 字符串字面量中的基础转义序列。
+     */
+    private static function unescapeJsStringLiteral(string $raw): string
+    {
+        $length = strlen($raw);
+        $result = '';
+
+        for ($i = 0; $i < $length; $i++) {
+            $char = $raw[$i];
+            if ($char === '\\' && $i + 1 < $length) {
+                $next = $raw[$i + 1];
+                $result .= match ($next) {
+                    'n' => "\n",
+                    'r' => "\r",
+                    't' => "\t",
+                    '\\', "'", '"', '/' => $next,
+                    default => $next,
+                };
+                $i++;
+
+                continue;
+            }
+
+            $result .= $char;
+        }
+
+        return $result;
     }
 
     /**

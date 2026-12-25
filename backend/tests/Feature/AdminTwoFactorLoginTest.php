@@ -11,6 +11,7 @@ use App\Models\UserTwoFactorRecoveryCode;
 use App\Models\WebAuthnCredential;
 use App\Services\Admin\Rbac\AdminStaffService;
 use App\Services\Auth\BrowserSessionService;
+use App\Services\Auth\LoginRiskControlService;
 use App\Services\Auth\TwoFactor\TotpService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Support\AdminPermissions;
@@ -433,8 +434,11 @@ class AdminTwoFactorLoginTest extends TestCase
     {
         $admin = $this->createAdmin([AdminPermissions::ALL]);
         $secret = $this->enableTwoFactor($admin);
-        $failureKey = 'admin-login-fail:account:'.sha1(mb_strtolower((string) $admin->username));
+        $normalizedUsername = mb_strtolower((string) $admin->username);
+        $failureKey = 'admin-login-fail:account:'.sha1($normalizedUsername);
         $adminIp = '10.20.30.41';
+        $riskAccountIpKey = 'login-risk:account-ip:'.sha1(LoginRiskControlService::SCOPE_ADMIN.'|'.$normalizedUsername.'|'.$adminIp);
+        RateLimiter::clear($riskAccountIpKey);
 
         for ($i = 0; $i < 4; $i++) {
             RateLimiter::clear('v2-admin-login:'.$adminIp);
@@ -447,8 +451,9 @@ class AdminTwoFactorLoginTest extends TestCase
         }
 
         $this->assertSame(4, (int) Cache::store('redis_volatile')->get($failureKey, 0));
+        $this->assertSame(4, RateLimiter::attempts($riskAccountIpKey));
 
-        // 第一步密码正确进入 2FA 挑战阶段：不得清空管理员失败计数
+        // 第一步密码正确进入 2FA 挑战阶段：不得清空管理员失败计数与 SCOPE_ADMIN 风控计数
         RateLimiter::clear('v2-admin-login:'.$adminIp);
         $challenge = (string) $this->withServerVariables(['REMOTE_ADDR' => $adminIp])
             ->postJson('/api/v2/admin/login', [
@@ -460,8 +465,9 @@ class AdminTwoFactorLoginTest extends TestCase
             ->json('data.challenge_token');
 
         $this->assertSame(4, (int) Cache::store('redis_volatile')->get($failureKey, 0));
+        $this->assertSame(4, RateLimiter::attempts($riskAccountIpKey));
 
-        // 第二步 2FA 校验通过后，失败计数才清零
+        // 第二步 2FA 校验通过后，失败计数与 SCOPE_ADMIN 风控计数同步清零
         RateLimiter::clear('admin-2fa:'.$adminIp);
         $this->withServerVariables(['REMOTE_ADDR' => $adminIp])
             ->postJson('/api/v2/admin/login/2fa', [
@@ -471,6 +477,34 @@ class AdminTwoFactorLoginTest extends TestCase
             ->assertOk();
 
         $this->assertSame(0, (int) Cache::store('redis_volatile')->get($failureKey, 0));
+        $this->assertSame(0, RateLimiter::attempts($riskAccountIpKey));
+    }
+
+    public function test_admin_setup_requires_password_step_up(): void
+    {
+        $admin = $this->createAdmin([AdminPermissions::ALL]);
+        Sanctum::actingAs($admin);
+
+        $this->postJson('/api/v2/admin/auth/2fa/setup', [])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '请输入当前登录密码');
+
+        $this->postJson('/api/v2/admin/auth/2fa/setup', [
+            'password' => self::PASSWORD.'-wrong',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '登录密码错误');
+
+        $this->postJson('/api/v2/admin/auth/2fa/setup', [
+            'password' => self::PASSWORD,
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonStructure([
+                'data' => ['secret', 'otpauth_uri', 'recovery_codes', 'setup_token', 'expires_in'],
+            ]);
     }
 
     private function assertCouldNotLoginAfterDisable(AdminUser $admin): void
@@ -498,6 +532,7 @@ class AdminTwoFactorLoginTest extends TestCase
             (int) $admin->id,
             (string) $admin->username,
             'TuraIDC Test',
+            self::PASSWORD,
             '127.0.0.1',
         );
 

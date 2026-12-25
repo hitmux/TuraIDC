@@ -364,6 +364,7 @@ function normalizeV2ProductDetail(response: V2ProductDetailResponse): ProductRec
   const statistics = toRecord(product.statistics);
   const lifecycle = toRecord(product.lifecycle);
   const timestamps = toRecord(product.timestamps);
+  const trial = toRecord(product.trial);
   const provisionHostname = purchaseRequirements.provision_hostname;
   const productType = String(classification.product_type || '');
   const typeLabel = String(classification.product_type_label || '');
@@ -394,8 +395,8 @@ function normalizeV2ProductDetail(response: V2ProductDetailResponse): ProductRec
     primary_price: primaryPricePayload,
     primary_cycle: primaryPricePayload.cycle,
     setup_fee: String(pricing.setup_fee || '0.00'),
-    // 每周期独立初装费（AdminProductDetailResource.setup_fees）：编辑页据此回填
-    setup_fees: toRecord(product.setup_fees),
+    // 每周期独立初装费（AdminProductDetailResource.pricing.setup_fees）：编辑页据此回填
+    setup_fees: toRecord(pricing.setup_fees ?? product.setup_fees),
     // 控制台模板的真源是 configuration.console_template（AdminProductDetailResource），
     // 详情顶层没有这个键。缺了这行，编辑页回填恒为 compute。
     console_template: String(configuration.console_template || 'compute'),
@@ -440,8 +441,11 @@ function normalizeV2ProductDetail(response: V2ProductDetailResponse): ProductRec
         cost_rate?: number | string;
       } | null) || null,
     product_discount_group_id: (product.product_discount_group_id as number | string | null) ?? null,
-    // 试用块（AdminProductDetailResource.trial）：编辑页据此回填开关/天数/试用价
-    trial: toRecord(product.trial),
+    // 试用块（AdminProductDetailResource.trial）：编辑页据此回填开关/天数/试用价及未知条件提示
+    trial,
+    unsupported_trial_conditions: Array.isArray(trial.unsupported_conditions)
+      ? trial.unsupported_conditions.map(String)
+      : [],
     orders_count: (statistics.orders_count as number | string) ?? 0,
     services_count: (statistics.services_count as number | string) ?? 0,
     active_services_count: (statistics.active_services_count as number | string) ?? 0,

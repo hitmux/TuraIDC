@@ -93,7 +93,7 @@ export const adminAuthApi = {
  */
 export const adminTwoFactorApi = {
   status: () => request.get({ url: '/v2/admin/auth/2fa/status' }),
-  setup: () => request.post({ url: '/v2/admin/auth/2fa/setup' }),
+  setup: (data: { password: string }) => request.post({ url: '/v2/admin/auth/2fa/setup', data }),
   enable: (data: { setup_token: string; code: string }) => request.post({ url: '/v2/admin/auth/2fa/enable', data }),
   disable: (data: AdminTwoFactorStepUpPayload) => request.post({ url: '/v2/admin/auth/2fa/disable', data }),
   regenerateRecoveryCodes: (data: AdminTwoFactorStepUpPayload) =>
@@ -109,6 +109,8 @@ export const adminTwoFactorApi = {
     }),
   /** 超管重置某个管理员的两步验证（staff.manage 权限） */
   resetStaff: (staffId: number) => request.delete({ url: `/v2/admin/staff/${staffId}/2fa` }),
+  /** 管理员重置指定客户的两步验证（user.manage 权限） */
+  resetUser: (userId: number) => request.delete({ url: `/v2/admin/users/${userId}/2fa` }),
 };
 
 /**
@@ -143,6 +145,8 @@ export const adminPasskeyApi = {
   }) => request.post({ url: '/v2/admin/auth/passkey/register', data }),
   remove: (credentialId: number, data: AdminTwoFactorStepUpPayload) =>
     request.delete({ url: `/v2/admin/auth/passkey/${credentialId}`, data }),
+  /** 管理员撤销指定员工的全部 Passkey（staff.manage 权限） */
+  revokeStaff: (staffId: number) => request.delete({ url: `/v2/admin/staff/${staffId}/passkeys` }),
   loginOptions: (username: string) =>
     request.post({
       url: '/v2/admin/auth/passkey/login/options',

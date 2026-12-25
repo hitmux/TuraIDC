@@ -449,8 +449,13 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
+        proxy_hide_header X-XSS-Protection;
     }
 
     location ~ ^/(robots\.txt|sitemap\.xml)$ {
@@ -463,6 +468,13 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
+        proxy_hide_header X-XSS-Protection;
     }
 
     location / {
@@ -690,7 +702,13 @@ WWW_BODY="$TMP_ROOT/www.body"
 WWW_CODE="$(www_curl -D "$WWW_HEADERS" -o "$WWW_BODY" -w '%{http_code}' "https://${WWW_DOMAIN}/about")"
 [ "$WWW_CODE" = "200" ] || fail "官网 SEO 反代 /about 返回 HTTP ${WWW_CODE}"
 grep -q 'rel="canonical"' "$WWW_BODY" || fail "官网 SEO 渲染结果缺少 canonical"
-grep -iq '^content-security-policy:' "$WWW_HEADERS" || fail "官网缺少 Content-Security-Policy 响应头"
+CSP_COUNT="$(grep -ic '^content-security-policy:' "$WWW_HEADERS" || true)"
+[ "$CSP_COUNT" = "1" ] || fail "官网 /about Content-Security-Policy 响应头数量异常（预期 1，实际 ${CSP_COUNT}）"
+! grep -iq "^content-security-policy:.*script-src 'self';" "$WWW_HEADERS" || fail "官网 /about 混入了后端 API 严格 CSP（script-src 'self';）"
+HSTS_COUNT="$(grep -ic '^strict-transport-security:' "$WWW_HEADERS" || true)"
+[ "$HSTS_COUNT" = "1" ] || fail "官网 /about Strict-Transport-Security 响应头数量异常（预期 1，实际 ${HSTS_COUNT}）"
+XFO_WWW_COUNT="$(grep -ic '^x-frame-options:' "$WWW_HEADERS" || true)"
+[ "$XFO_WWW_COUNT" = "1" ] || fail "官网 /about X-Frame-Options 响应头数量异常（预期 1，实际 ${XFO_WWW_COUNT}）"
 grep -iq '^x-frame-options:[[:space:]]*SAMEORIGIN' "$WWW_HEADERS" || fail "官网缺少 X-Frame-Options 响应头"
 grep -iq '^x-content-type-options:[[:space:]]*nosniff' "$WWW_HEADERS" || fail "官网缺少 X-Content-Type-Options 响应头"
 

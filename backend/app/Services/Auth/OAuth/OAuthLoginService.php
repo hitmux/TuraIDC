@@ -17,7 +17,6 @@ use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use Laravel\Sanctum\PersonalAccessToken;
 
 /**
  * 第三方登录编排（配置驱动的通用 OAuth）。
@@ -247,65 +246,39 @@ class OAuthLoginService
             }
         }
 
-        // 统一走既有会话签发：禁用拦截、邮箱黑名单与两步验证都在这里强制收口
-        $session = $this->authService->issueClientSession($boundUser, $ip, $userAgent, $pendingSocialBind);
-        $requiresTwoFactor = ! empty($session['requires_2fa']);
-        $action = $requiresTwoFactor ? 'requires_2fa' : 'login';
+        if ((int) $boundUser->status !== 1 || $boundUser->trashed()) {
+            throw new BusinessException('账号已被禁用', 40300, 403);
+        }
 
-        $this->operationLogs()->write(
-            userId: (int) $boundUser->id,
-            userType: 'client',
-            action: 'client.oauth.login',
-            module: 'auth',
-            targetId: (int) $boundUser->id,
-            detail: [
-                'provider' => $provider->code,
-                'driver' => $provider->driver,
-                'requires_2fa' => $requiresTwoFactor,
-            ],
-            ipAddress: $ip !== '' ? $ip : null,
-        );
+        if (trim((string) ($boundUser->email ?? '')) !== '') {
+            $this->emailPolicy()->assertNotBanned((string) $boundUser->email, $ip);
+        }
 
+        // 不在回调阶段提前签发 PAT 或 2FA 挑战，也不在易失缓存中落明文 Bearer Token；
+        // 仅签发 30 秒一次性 exchange code，推迟至 exchange() 时在行锁事务内复核账号状态、
+        // 邮箱策略与密码摘要后再原子签发正式会话或 2FA 挑战。
         $exchangePayload = [
-            'action' => $action,
+            'action' => 'login',
             'user_id' => (int) $boundUser->id,
-            'token' => (string) ($session['token'] ?? ''),
-            // 与密码登录同构的会话载荷：前端 applySessionPayload 直接消费，
-            // 不需要为了拿用户资料再多打一次 /auth/info
-            'user' => $session['user'] ?? null,
-            'requires_2fa' => $requiresTwoFactor,
-            'challenge_token' => (string) ($session['challenge_token'] ?? ''),
+            'provider' => (string) $provider->code,
+            'driver' => (string) $provider->driver,
+            'password_digest' => hash('sha256', (string) $boundUser->password),
+            'pending_social_bind' => $pendingSocialBind,
+            'issued_at' => now()->format('Y-m-d H:i:s'),
         ];
 
-        if ($requiresTwoFactor) {
-            $exchangePayload['methods'] = (array) ($session['methods'] ?? []);
-            $exchangePayload['expires_at'] = (string) ($session['expires_at'] ?? '');
-            $exchangePayload['expires_in'] = (int) ($session['expires_in'] ?? 0);
-            $exchangePayload['login_method'] = (string) ($session['login_method'] ?? 'social');
-            $exchangePayload['can_self_recover'] = (bool) ($session['can_self_recover'] ?? false);
-        }
-
-        $result = [
-            'action' => $action,
+        return [
+            'action' => 'login',
             'code' => $this->issueExchangeCode($exchangePayload),
-            'requires_2fa' => $requiresTwoFactor,
-            'challenge_token' => (string) ($session['challenge_token'] ?? ''),
         ];
-
-        if ($requiresTwoFactor) {
-            $result['login_method'] = (string) ($session['login_method'] ?? 'social');
-            $result['can_self_recover'] = (bool) ($session['can_self_recover'] ?? false);
-        }
-
-        return $result;
     }
 
     /**
-     * 用一次性 exchange code 换正式结果（前端 XHR 调用，避免 token 出现在 URL）。
+     * 用一次性 exchange code 换正式结果（前端 XHR 调用，避免 token 出现在 URL 或易失缓存中）。
      *
      * @return array<string, mixed>
      */
-    public function exchange(string $code, string $ip = ''): array
+    public function exchange(string $code, string $ip = '', ?string $userAgent = null): array
     {
         $key = self::EXCHANGE_CACHE_PREFIX.sha1(trim($code));
         $cache = Cache::store(self::PKCE_STORE);
@@ -319,30 +292,70 @@ class OAuthLoginService
             throw new BusinessException('登录凭据已失效，请重新发起第三方登录', 42200, 422);
         }
 
-        // 防窗口期绕过：callback 到 exchange 的 30 秒内若账号被禁用或邮箱被拉黑，立即拒绝并吊销新签 token
-        if (in_array((string) ($payload['action'] ?? ''), ['login', 'requires_2fa'], true)) {
-            $userId = (int) ($payload['user_id'] ?? 0);
-            $user = $userId > 0 ? User::query()->find($userId) : null;
-            $issuedToken = (string) ($payload['token'] ?? '');
-
-            if (! $user instanceof User || (int) $user->status !== 1 || $user->trashed()) {
-                $this->revokeIssuedToken($issuedToken);
-
-                throw new BusinessException('账号已被禁用', 40300, 403);
-            }
-
-            if (trim((string) ($user->email ?? '')) !== '') {
-                try {
-                    $this->emailPolicy()->assertNotBanned((string) $user->email, $ip !== '' ? $ip : null);
-                } catch (BusinessException $exception) {
-                    $this->revokeIssuedToken($issuedToken);
-
-                    throw $exception;
-                }
-            }
+        if ((string) ($payload['action'] ?? '') !== 'login') {
+            return $payload;
         }
 
-        return $payload;
+        $userId = (int) ($payload['user_id'] ?? 0);
+        $user = $userId > 0 ? User::query()->find($userId) : null;
+
+        if (! $user instanceof User || (int) $user->status !== 1 || $user->trashed()) {
+            throw new BusinessException('账号已被禁用', 40300, 403);
+        }
+
+        $expectedPasswordDigest = is_string($payload['password_digest'] ?? null)
+            ? trim($payload['password_digest'])
+            : '';
+        $pendingSocialBind = is_array($payload['pending_social_bind'] ?? null)
+            ? $payload['pending_social_bind']
+            : null;
+
+        // 统一走既有会话签发：行锁事务内原子校验账号状态、密码摘要、邮箱黑名单与两步验证
+        $session = $this->authService->issueClientSession(
+            user: $user,
+            ip: $ip,
+            userAgent: $userAgent,
+            pendingSocialBind: $pendingSocialBind,
+            expectedPasswordDigest: $expectedPasswordDigest !== '' ? $expectedPasswordDigest : null,
+        );
+
+        $requiresTwoFactor = ! empty($session['requires_2fa']);
+        $action = $requiresTwoFactor ? 'requires_2fa' : 'login';
+
+        $this->operationLogs()->write(
+            userId: (int) $user->id,
+            userType: 'client',
+            action: 'client.oauth.login',
+            module: 'auth',
+            targetId: (int) $user->id,
+            detail: [
+                'provider' => (string) ($payload['provider'] ?? ''),
+                'driver' => (string) ($payload['driver'] ?? ''),
+                'requires_2fa' => $requiresTwoFactor,
+            ],
+            ipAddress: $ip !== '' ? $ip : null,
+        );
+
+        $response = [
+            'action' => $action,
+            'user_id' => (int) $user->id,
+            'token' => (string) ($session['token'] ?? ''),
+            // 与密码登录同构的会话载荷：前端 applySessionPayload 直接消费，
+            // 不需要为了拿用户资料再多打一次 /auth/info
+            'user' => $session['user'] ?? null,
+            'requires_2fa' => $requiresTwoFactor,
+            'challenge_token' => (string) ($session['challenge_token'] ?? ''),
+        ];
+
+        if ($requiresTwoFactor) {
+            $response['methods'] = (array) ($session['methods'] ?? []);
+            $response['expires_at'] = (string) ($session['expires_at'] ?? '');
+            $response['expires_in'] = (int) ($session['expires_in'] ?? 0);
+            $response['login_method'] = (string) ($session['login_method'] ?? 'social');
+            $response['can_self_recover'] = (bool) ($session['can_self_recover'] ?? false);
+        }
+
+        return $response;
     }
 
     /**
@@ -436,19 +449,6 @@ class OAuthLoginService
         Cache::store(self::PKCE_STORE)->put(self::EXCHANGE_CACHE_PREFIX.sha1($code), $payload, self::EXCHANGE_TTL_SECONDS);
 
         return $code;
-    }
-
-    private function revokeIssuedToken(string $plainTextToken): void
-    {
-        if ($plainTextToken === '') {
-            return;
-        }
-
-        try {
-            PersonalAccessToken::findToken($plainTextToken)?->delete();
-        } catch (\Throwable) {
-            // 忽略清理异常
-        }
     }
 
     private function emailPolicy(): EmailPolicyService

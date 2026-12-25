@@ -1,12 +1,12 @@
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-// 官网端 node 单测的模块解析钩子：把 Vite 的 @/ 与 @turaidc/shared/ 别名映射到真实文件，
-// 让单测可以直接 import 依赖语言包（@/locales）的源码模块，不必为了「能在 node 里跑」
-// 把 i18n 从数据文件里拆掉。
+// 官网端 node 单测的模块解析钩子：把 Vite 的 @/ 与 @turaidc/shared/ 别名映射
+// 以及源码内省略扩展名的相对路径映射到真实文件，让单测可以直接 import 源码模块。
 const appRoot = path.resolve(import.meta.dirname, '..');
 const repoRoot = path.resolve(appRoot, '..');
+const sharedRoot = path.join(repoRoot, 'shared');
 
 const CANDIDATE_EXTENSIONS = ['', '.ts', '.js', '.mjs'];
 
@@ -30,8 +30,19 @@ export async function resolve(specifier, context, nextResolve) {
 
   if (specifier.startsWith('@turaidc/shared/') || specifier.startsWith('@shared/')) {
     const relative = specifier.replace(/^@turaidc\/shared\//, '').replace(/^@shared\//, '');
-    const file = resolveFile(path.join(repoRoot, 'shared', relative));
+    const file = resolveFile(path.join(sharedRoot, relative));
     if (file) return { url: pathToFileURL(file).href, shortCircuit: true };
+  }
+
+  if (
+    (specifier.startsWith('./') || specifier.startsWith('../')) &&
+    context.parentURL?.startsWith('file://')
+  ) {
+    const parentPath = fileURLToPath(context.parentURL);
+    if (parentPath.startsWith(appRoot) || parentPath.startsWith(sharedRoot)) {
+      const file = resolveFile(path.resolve(path.dirname(parentPath), specifier));
+      if (file) return { url: pathToFileURL(file).href, shortCircuit: true };
+    }
   }
 
   return nextResolve(specifier, context);

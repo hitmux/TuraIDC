@@ -7,7 +7,9 @@
 #   1. 三个前端站点均严格校验 `$realip_remote_addr == "127.0.0.1"`，仅接受本机 L2 Coraza 流量；
 #   2. 均内置 `location ^~ /.safeline/ { return 404; }` 兜底拒绝，关闭 L2 质询豁免的穿透可能；
 #   3. 官网（www）承载 HTML 页面，可在 SafeLine 侧对恶意爬虫启用 `challenge_v1`（L2 已放行质询路径与 sl-* Cookie）；
-#      API 站点请保持 `action: deny`，禁止对 JSON API 下发 HTML 质询页。
+#      API 站点请保持 `action: deny`，禁止对 JSON API 下发 HTML 质询页；
+#   4. 部署前替换 `example.com`、`<WWW_SITE_ID>`/`<CONSOLE_SITE_ID>`/`<ADMIN_SITE_ID>` 以及 `<SAFELINE_CHAOS_IP>`
+#      （SafeLine CE 9.x 默认通常为 `172.22.222.10`，用 `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' safeline-chaos` 确认）。
 # ============================================================================
 
 upstream backend_turaidc_www_l2     { server 127.0.0.1:8081; keepalive 64; keepalive_timeout 75; }
@@ -38,7 +40,7 @@ server {
     location = /.safeline/bad_gateway_page  { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location = /.safeline/gateway_timeout_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/offline_page     { internal; add_header cache-control no-cache; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
-    location ^~ /.safeline/challenge/v2/    { proxy_pass http://172.22.223.10:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/challenge/v2/    { client_max_body_size 64k; proxy_pass http://<SAFELINE_CHAOS_IP>:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/static/          { charset utf-8; alias /etc/nginx/safeline-static/; t1k_intercept off; tx_intercept off; }
     location = /.safeline/waiting_room_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/                 { return 404; }
@@ -93,7 +95,7 @@ server {
     location = /.safeline/bad_gateway_page  { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location = /.safeline/gateway_timeout_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/offline_page     { internal; add_header cache-control no-cache; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
-    location ^~ /.safeline/challenge/v2/    { proxy_pass http://172.22.223.10:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/challenge/v2/    { client_max_body_size 64k; proxy_pass http://<SAFELINE_CHAOS_IP>:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/static/          { charset utf-8; alias /etc/nginx/safeline-static/; t1k_intercept off; tx_intercept off; }
     location = /.safeline/waiting_room_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/                 { return 404; }
@@ -148,7 +150,7 @@ server {
     location = /.safeline/bad_gateway_page  { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location = /.safeline/gateway_timeout_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/offline_page     { internal; add_header cache-control no-cache; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
-    location ^~ /.safeline/challenge/v2/    { proxy_pass http://172.22.223.10:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/challenge/v2/    { client_max_body_size 64k; proxy_pass http://<SAFELINE_CHAOS_IP>:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/static/          { charset utf-8; alias /etc/nginx/safeline-static/; t1k_intercept off; tx_intercept off; }
     location = /.safeline/waiting_room_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
     location ^~ /.safeline/                 { return 404; }

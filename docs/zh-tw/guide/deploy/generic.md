@@ -69,7 +69,7 @@ php artisan key:generate
 編輯 `.env` 內容：
 ::: code-group
 
-```bash [应用配置]
+```bash [應用配置]
 APP_ENV=production
 APP_DEBUG=false
 ```
@@ -81,7 +81,7 @@ CLIENT_CONSOLE_URL=https://console.example.com
 ADMIN_URL=https://admin.example.com
 ```
 
-```bash [数据库配置]
+```bash [資料庫配置]
 DB_CONNECTION=mysql
 DB_HOST=127.0.0.1
 DB_DATABASE=finance
@@ -173,7 +173,7 @@ pnpm run build:frontends
 
 ::: code-group
 
-```nginx [后端配置]
+```nginx [後端配置]
 server {
     listen 443 ssl http2;
     server_name api.example.com;

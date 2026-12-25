@@ -209,7 +209,7 @@
       :bordered="false"
     >
       <template #actions>
-        <t-button variant="text" theme="primary" @click="openRenewDialog">{{
+        <t-button v-if="!isNonRenewable" variant="text" theme="primary" @click="openRenewDialog">{{
           $t('serviceConsole.virtualHost.renewManage')
         }}</t-button>
       </template>
@@ -286,6 +286,7 @@ const {
   instanceStatusTheme,
   serviceIpCount,
   bandwidthText,
+  isNonRenewable,
   renewPriceText,
   resolvedPassword,
   findSpecValue,

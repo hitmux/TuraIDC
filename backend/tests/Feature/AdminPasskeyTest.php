@@ -255,7 +255,7 @@ class AdminPasskeyTest extends TestCase
         // 开启 2FA 后：仅有密码不够，必须带 TOTP 或恢复码
         $twoFactor = app(TwoFactorService::class);
         $totp = app(TotpService::class);
-        $setup = $twoFactor->setup(UserTwoFactor::TYPE_ADMIN, (int) $admin->id, (string) $admin->username, 'TuraIDC', '127.0.0.1');
+        $setup = $twoFactor->setup(UserTwoFactor::TYPE_ADMIN, (int) $admin->id, (string) $admin->username, 'TuraIDC', self::PASSWORD, '127.0.0.1');
         $twoFactor->enable(
             UserTwoFactor::TYPE_ADMIN,
             (int) $admin->id,

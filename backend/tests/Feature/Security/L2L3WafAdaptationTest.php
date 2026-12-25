@@ -79,13 +79,37 @@ final class L2L3WafAdaptationTest extends TestCase
             self::assertStringContainsString('^/\.safeline/challenge/v2/', $active);
             self::assertStringContainsString('^/\.safeline/static/', $active);
             self::assertStringContainsString('ctl:auditLogParts=-H', $active);
+            self::assertStringContainsString('ctl:requestBodyLimit=11534336', $active);
+            self::assertStringContainsString('ctl:requestBodyLimit=1048576', $active);
+            self::assertSame(
+                2,
+                substr_count($active, 'ctl:requestBodyLimit=11534336'),
+                "非 media-files 与非 POST 应拆分为 2 条独立 phase:1 11MiB 限额规则：{$file}"
+            );
+            self::assertStringContainsString('^multipart/form-data\s*;\s*(?:[^;]+;\s*)*boundary=', $active);
             self::assertStringContainsString('REQUEST_HEADERS:Proxy', $active);
             self::assertStringContainsString('&REQUEST_HEADERS:Content-Type "@gt 1"', $active);
+            self::assertStringContainsString('&REQUEST_HEADERS:Content-Type "@eq 0"', $active);
+            self::assertStringContainsString('(?:bind-)?redirect', $active);
             self::assertStringContainsString('ARGS_GET_NAMES "@rx ^\s"', $active);
-            self::assertStringContainsString('FILES|FILES_NAMES', $active);
+            self::assertStringNotContainsString('FILES|FILES_NAMES', $active);
+            self::assertStringContainsString('SecRule FILES ', $active);
+            self::assertStringContainsString('SecRule FILES_NAMES ', $active);
+            self::assertStringContainsString('\$\(', $active);
+            self::assertStringContainsString('^/(?:index\.php/)?(?:api/)?(?:composer\.(?:json|lock)|artisan(?:/|$)', $active);
             self::assertStringContainsString('description_keyword', $active);
             self::assertStringContainsString('ticket-pre-reply-settings', $active);
             self::assertStringContainsString('analytics_head_code', $active);
+            self::assertStringContainsString('client_console_icon', $active);
+            self::assertStringContainsString('server_address', $active);
+            self::assertStringContainsString('api_base', $active);
+            self::assertStringContainsString('api_endpoint', $active);
+            self::assertStringContainsString('ticket_hostname', $active);
+            self::assertStringContainsString('upstream_binding\.base_url|website', $active);
+            self::assertStringContainsString('ctl:ruleRemoveTargetById=931120;ARGS:icon', $active);
+            self::assertStringContainsString('ctl:ruleRemoveTargetByTag=attack-rce;ARGS:client_secret', $active);
+            self::assertStringContainsString('ctl:ruleRemoveTargetByTag=attack-rce;ARGS:oldPassword', $active);
+            self::assertStringContainsString('ctl:ruleRemoveTargetByTag=attack-lfi;ARGS:newPassword', $active);
         }
 
         // CRS setup 关键防误报与 CRS v4.30 兼容性契约
@@ -99,11 +123,16 @@ final class L2L3WafAdaptationTest extends TestCase
             self::assertStringNotContainsString('.com/', $setup);
         }
 
-        // Post-CRS 与单文件均覆盖 SafeLine JWT Cookie 与 TuraIDC 加密 Cookie 定向豁免
-        $afterCrs = (string) file_get_contents($modularFiles[4]);
-        foreach ([$afterCrs, $singleActive] as $cookieRules) {
+        // Post-CRS 与单文件均覆盖 SafeLine JWT Cookie 与 TuraIDC 加密 Cookie 定向豁免（全小写 + (?i) 适配 Coraza 小写键名）
+        $afterCrsActive = $this->activeLines((string) file_get_contents($modularFiles[4]));
+        foreach ([$afterCrsActive, $singleActive] as $cookieRules) {
             self::assertStringContainsString('sl-session|sl_jwt_session|sl_jwt_sign|sl-challenge-jwt', $cookieRules);
-            self::assertStringContainsString('tura_(?:client|admin)_session_v1', $cookieRules);
+            self::assertStringContainsString(
+                '(?i)(?:(?:__host-)?tura_(?:client|admin)_session_v1|tura_console_area_ticket_[0-9]+|xsrf-token)',
+                $cookieRules
+            );
+            self::assertStringNotContainsString('__Host-', $cookieRules);
+            self::assertStringNotContainsString('XSRF-TOKEN', $cookieRules);
         }
     }
 
@@ -124,6 +153,28 @@ final class L2L3WafAdaptationTest extends TestCase
         self::assertStringContainsString('response_header_timeout 3600s', $caddyfile);
         self::assertStringContainsString('respond "Misdirected Request" 421', $caddyfile);
 
+        $stagingCaddyfile = (string) file_get_contents(base_path('../deploy/security/coraza-waf/conf/Caddyfile.staging.example'));
+        foreach ([$caddyfile, $stagingCaddyfile] as $caddyConf) {
+            self::assertSame(
+                4,
+                substr_count($caddyConf, 'header ?Strict-Transport-Security "max-age=31536000; includeSubDomains"'),
+                '四个 HTTPS 站点均应声明条件 HSTS 头'
+            );
+            self::assertSame(
+                4,
+                substr_count($caddyConf, 'max_size 64KB'),
+                '四个站点均应对 /.safeline/challenge/v2/* 施加 64KB 请求体上限'
+            );
+        }
+
+        $compose = (string) file_get_contents(base_path('../deploy/security/coraza-waf/docker-compose.yaml.example'));
+        $composeActive = $this->activeLines($compose);
+        self::assertStringContainsString('size=384m', $composeActive);
+        self::assertStringContainsString('mem_limit: 1024m', $composeActive);
+        self::assertSame(4, substr_count($composeActive, 'selinux: z'));
+        self::assertStringContainsString('- /etc/localtime:/etc/localtime:ro', $composeActive);
+        self::assertStringNotContainsString('/etc/localtime:ro,z', $composeActive);
+
         $apiHandoff = (string) file_get_contents(base_path('../deploy/security/safeline-l3/IF_backend_api_l2.conf.example'));
         $frontendsHandoff = (string) file_get_contents(base_path('../deploy/security/safeline-l3/IF_backend_frontends_l2.conf.example'));
         foreach ([$apiHandoff, $frontendsHandoff] as $handoff) {
@@ -132,7 +183,12 @@ final class L2L3WafAdaptationTest extends TestCase
             self::assertStringContainsString('location ^~ /.safeline/', $handoff);
             self::assertStringContainsString('return 404;', $handoff);
             self::assertStringContainsString('proxy_set_header CF-Connecting-IP "";', $handoff);
+            self::assertStringNotContainsString('172.22.223.10', $handoff);
+            self::assertStringContainsString('http://<SAFELINE_CHAOS_IP>:8080/challenge/v2/;', $handoff);
+            self::assertStringContainsString('client_max_body_size 64k;', $handoff);
         }
+        self::assertSame(1, substr_count($apiHandoff, 'client_max_body_size 64k;'));
+        self::assertSame(3, substr_count($frontendsHandoff, 'client_max_body_size 64k;'));
         self::assertStringContainsString('location ^~ /ws/vnc', $apiHandoff);
         self::assertStringContainsString('proxy_read_timeout 3600s;', $apiHandoff);
         self::assertStringContainsString('t1k_body_size 1024k;', $apiHandoff);
@@ -173,14 +229,30 @@ final class L2L3WafAdaptationTest extends TestCase
         $scanner = new PayloadScanner($wafConfig);
 
         // 新增高置信路径规则必须拦截
-        foreach (['/_ignition/execute-solution', '/composer.json', '/wp-login.php', '/admin0419/login', '/login/v10/auth'] as $maliciousPath) {
+        foreach ([
+            '/_ignition/execute-solution',
+            '/index.php/_ignition/health-check',
+            '/api/horizon/api/stats',
+            '/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php',
+            '/composer.json',
+            '/wp-login.php',
+            '/admin0419/login',
+            '/login/v10/auth',
+        ] as $maliciousPath) {
             $hit = $scanner->inspect(Request::create($maliciousPath, 'GET'));
             self::assertNotNull($hit, "L4 WAF 未拦截高置信扫描路径：{$maliciousPath}");
             self::assertSame('path', $hit['group']);
         }
 
-        // 正常业务路径不受误伤
-        foreach (['/api/v2/site/ai-skill/cloud/SKILL.md', '/api/v2/site/products', '/api/v2/client/tickets'] as $cleanPath) {
+        // 正常业务路径及含框架关键词的动态 slug 不受误伤
+        foreach ([
+            '/api/v2/site/ai-skill/cloud/SKILL.md',
+            '/api/v2/site/products',
+            '/api/v2/client/tickets',
+            '/api/v2/client/auth/social/oauth/horizon/start',
+            '/api/v2/admin/integration-plugins/phpunit-demo',
+            '/api/v2/client/auth/social/oauth/telescope/start',
+        ] as $cleanPath) {
             self::assertNull($scanner->inspect(Request::create($cleanPath, 'GET')), "正常路径被 L4 WAF 误伤：{$cleanPath}");
         }
 

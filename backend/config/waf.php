@@ -69,8 +69,8 @@ return [
     |
     */
     'meta' => [
-        'version' => '1.2.0',
-        'updated_at' => '2026-12-24',
+        'version' => '1.2.1',
+        'updated_at' => '2026-12-25',
     ],
 
     /*
@@ -222,7 +222,7 @@ return [
             ['id' => 'webshell-upload-dir', 'name' => '上传目录脚本执行', 'pattern' => '^/?(?:uploads?|static|media|cache|attachments|avatar)/[^/]+\.(?:php|phtml|jsp|asp|aspx)$', 'category' => 'webshell', 'severity' => 'critical'],
             ['id' => 'infoleak-vcs-dir', 'name' => '版本控制目录泄露', 'pattern' => '/\.(?:git|svn|hg)/', 'category' => 'infoleak', 'severity' => 'medium'],
             ['id' => 'infoleak-env-file', 'name' => '环境文件泄露', 'pattern' => '/\.env(?:\.|$)', 'category' => 'infoleak', 'severity' => 'critical'],
-            ['id' => 'infoleak-laravel-internals', 'name' => 'Laravel 内部文件与调试探测', 'pattern' => '/(?:composer\.(?:json|lock)|phpunit|eval-stdin\.php|_ignition(?:/|$)|telescope(?:/|$)|horizon(?:/|$)|storage/logs(?:/|$))', 'category' => 'infoleak', 'severity' => 'high'],
+            ['id' => 'infoleak-laravel-internals', 'name' => 'Laravel 内部文件与调试探测', 'pattern' => '^/?(?:index\.php/)?(?:api/)?(?:composer\.(?:json|lock)|phpunit(?:/|$)|_ignition(?:/|$)|telescope(?:/|$)|horizon(?:/|$)|storage/logs(?:/|$))|/(?:vendor/phpunit(?:/|$)|eval-stdin\.php(?:/|$))', 'category' => 'infoleak', 'severity' => 'high'],
             ['id' => 'scanner-cms-probes', 'name' => 'CMS/面板扫描探测', 'pattern' => '/(?:wp-login\.php|xmlrpc\.php|phpmyadmin(?:/|$))', 'category' => 'scanner', 'severity' => 'low'],
             ['id' => 'scanner-legacy-zjmf-probes', 'name' => '旧系统淘汰入口探测', 'pattern' => '^/?(?:index\.php/)?(?:admin0419|control-7a91c4e6|upload_?file|login/v10/auth|(?:home/)?v10_?cart/auth)(?:\.[a-z0-9]{1,8})?(?:/|$)', 'category' => 'scanner', 'severity' => 'medium'],
         ],

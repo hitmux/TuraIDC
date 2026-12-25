@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Client\V2\TwoFactor\DisableRequest;
 use App\Http\Requests\Client\V2\TwoFactor\EnableRequest;
 use App\Http\Requests\Client\V2\TwoFactor\RegenerateRecoveryCodesRequest;
+use App\Http\Requests\Client\V2\TwoFactor\SetupRequest;
 use App\Http\Requests\Client\V2\TwoFactor\VerifyLoginRequest;
 use App\Models\UserTwoFactor;
 use App\Services\Auth\AuthService;
@@ -50,7 +51,7 @@ class TwoFactorController extends Controller
      *
      * 明文 secret 只在本次响应里出现，之后库里只有密文；响应不回显任何二次可取的密钥。
      */
-    public function setup(Request $request)
+    public function setup(SetupRequest $request)
     {
         $userId = (int) $request->user()->id;
 
@@ -59,6 +60,7 @@ class TwoFactorController extends Controller
             userId: $userId,
             accountName: $this->twoFactorService->accountNameFor(UserTwoFactor::TYPE_CLIENT, $userId),
             issuer: $this->twoFactorService->issuerName(),
+            password: $request->password(),
             ip: (string) $request->ip(),
         );
 

@@ -13,6 +13,18 @@ export function isWebAuthnSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined';
 }
 
+/** 识别浏览器 WebAuthn 用户主动取消或超时中止，避免把英文规范链接直接吐给用户 */
+export function isWebAuthnCancelError(error: unknown): boolean {
+  if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) {
+    return true;
+  }
+  if (typeof error === 'object' && error !== null && 'name' in error) {
+    const name = (error as { name?: unknown }).name;
+    return name === 'NotAllowedError' || name === 'AbortError';
+  }
+  return false;
+}
+
 /** 浏览器是否具备平台认证器（触控 ID / Windows Hello）；不支持时仍可用安全密钥 */
 export async function hasPlatformAuthenticator(): Promise<boolean> {
   if (

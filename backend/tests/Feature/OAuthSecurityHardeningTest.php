@@ -342,10 +342,14 @@ class OAuthSecurityHardeningTest extends TestCase
         }
         $this->assertFalse(User::query()->where('email', $bannedEmail)->exists());
 
-        // 4. callback 后但在 exchange 前账号被禁用：exchange 必须 403 拒绝并吊销新签 PAT
+        // 4. callback 阶段不签发 PAT 也不在缓存落明文 token；窗口期账号被禁用时 exchange 必须 403 拒绝且保持 0 PAT
         $state4 = (string) $oauthService->start($provider->code, ['intent' => 'login'], $oauthService->callbackUrl())['state'];
         $cb4 = $oauthService->handleCallback('c4', $state4, '127.0.0.1', 'TestUA');
-        $beforeCount = PersonalAccessToken::query()->where('tokenable_id', (int) $lateDisableUser->id)->count();
+        $this->assertSame(0, PersonalAccessToken::query()->where('tokenable_id', (int) $lateDisableUser->id)->count());
+        $cachedExchange4 = Cache::store('redis_volatile')->get('oauth:exchange:'.sha1((string) $cb4['code']));
+        $this->assertIsArray($cachedExchange4);
+        $this->assertArrayNotHasKey('token', $cachedExchange4, '易失缓存中绝不得落明文 PAT');
+
         $lateDisableUser->update(['status' => 0]);
 
         $this->postJson('/api/v2/client/auth/social/oauth/exchange', [
@@ -354,8 +358,7 @@ class OAuthSecurityHardeningTest extends TestCase
             ->assertStatus(403)
             ->assertJsonPath('code', 40300);
 
-        $afterCount = PersonalAccessToken::query()->where('tokenable_id', (int) $lateDisableUser->id)->count();
-        $this->assertLessThan($beforeCount, $afterCount, 'exchange 拦截禁用账号时必须吊销窗口期签发的 PAT');
+        $this->assertSame(0, PersonalAccessToken::query()->where('tokenable_id', (int) $lateDisableUser->id)->count());
     }
 
     public function test_oauth_blocks_unverified_email_auto_binding_login_csrf_and_impersonation_bind(): void
@@ -436,7 +439,7 @@ class OAuthSecurityHardeningTest extends TestCase
             ->assertJsonPath('code', 40300);
 
         $this->withHeader('Authorization', 'Bearer '.$impersonatedToken)
-            ->postJson('/api/v2/client/auth/2fa/setup')
+            ->postJson('/api/v2/client/auth/2fa/setup', ['password' => 'Temp@123456'])
             ->assertStatus(403)
             ->assertJsonPath('code', 40300);
     }
@@ -513,7 +516,7 @@ class OAuthSecurityHardeningTest extends TestCase
         if (Schema::hasTable('user_two_factors') && Schema::hasTable('user_two_factor_recovery_codes')) {
             $twoFactor = app(TwoFactorService::class);
             $totp = app(TotpService::class);
-            $setup = $twoFactor->setup(UserTwoFactor::TYPE_CLIENT, (int) $user->id, (string) $user->email, 'TuraIDC', '127.0.0.1');
+            $setup = $twoFactor->setup(UserTwoFactor::TYPE_CLIENT, (int) $user->id, (string) $user->email, 'TuraIDC', 'Temp@123456', '127.0.0.1');
             $twoFactor->enable(
                 UserTwoFactor::TYPE_CLIENT,
                 (int) $user->id,
@@ -535,19 +538,20 @@ class OAuthSecurityHardeningTest extends TestCase
 
             $started = $oauthService->start($provider->code, ['intent' => 'login'], $oauthService->callbackUrl());
             $cb = $oauthService->handleCallback('code-2fa', (string) $started['state'], '127.0.0.1', 'TestUA');
-            $this->assertTrue((bool) ($cb['requires_2fa'] ?? false));
-            $this->assertSame('social', $cb['login_method'] ?? null);
-            $this->assertFalse((bool) ($cb['can_self_recover'] ?? true));
+            $this->assertSame('login', $cb['action'] ?? null);
+            $this->assertSame(0, PersonalAccessToken::query()->where('tokenable_id', (int) $user->id)->count());
 
             // 2FA 尚未完成，绑定表不得提前写入
             $this->assertFalse(
                 UserSocialBinding::query()->where('user_id', (int) $user->id)->where('provider', $provider->code)->exists()
             );
 
-            $exchanged = $this->postJson('/api/v2/client/auth/social/oauth/exchange', [
-                'code' => (string) $cb['code'],
-            ])
+            $exchanged = $this->withHeaders(['User-Agent' => 'TestUA'])
+                ->postJson('/api/v2/client/auth/social/oauth/exchange', [
+                    'code' => (string) $cb['code'],
+                ])
                 ->assertOk()
+                ->assertJsonPath('data.action', 'requires_2fa')
                 ->assertJsonPath('data.requires_2fa', true)
                 ->assertJsonPath('data.login_method', 'social')
                 ->assertJsonPath('data.can_self_recover', false)
@@ -886,6 +890,134 @@ class OAuthSecurityHardeningTest extends TestCase
         ])
             ->assertStatus(422)
             ->assertJsonPath('message', '该提供商编码存在历史绑定记录，请更换编码或先清理绑定后再创建');
+    }
+
+    public function test_oauth_exchange_rejects_when_password_changes_during_window(): void
+    {
+        $provider = OAuthProvider::query()->create([
+            'code' => 'oidc-pwd-'.bin2hex(random_bytes(3)),
+            'name' => 'OIDC Password Window',
+            'driver' => OAuthProvider::DRIVER_OIDC,
+            'enabled' => true,
+            'client_id' => 'cid-pwd',
+            'client_secret_cipher' => 'csecret-pwd',
+            'auth_url' => 'https://idp.example.test/authorize',
+            'token_url' => 'https://idp.example.test/token',
+            'userinfo_url' => 'https://idp.example.test/userinfo',
+            'auto_register' => false,
+        ]);
+
+        $user = $this->createClientUser('oauth-pwd-win-'.bin2hex(random_bytes(3)).'@example.test');
+        Http::fake([
+            'https://idp.example.test/token' => Http::response(['access_token' => 'fake-access-token'], 200),
+            'https://idp.example.test/userinfo' => Http::response([
+                'sub' => 'sub-pwd-win-1',
+                'name' => 'Pwd Window',
+                'email' => $user->email,
+                'email_verified' => true,
+            ], 200),
+        ]);
+
+        $oauthService = app(OAuthLoginService::class);
+        $started = $oauthService->start($provider->code, ['intent' => 'login'], $oauthService->callbackUrl());
+        $cb = $oauthService->handleCallback('code-pwd', (string) $started['state'], '127.0.0.1', 'TestUA');
+
+        // callback 后尚未签发任何 PAT
+        $this->assertSame(0, PersonalAccessToken::query()->where('tokenable_id', (int) $user->id)->count());
+
+        // 30 秒 exchange 窗口内发生改密：exchange 必须拒绝且不得签发 PAT
+        $user->update(['password' => 'RotatedPass@123456']);
+
+        $this->postJson('/api/v2/client/auth/social/oauth/exchange', [
+            'code' => (string) $cb['code'],
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        $this->assertSame(0, PersonalAccessToken::query()->where('tokenable_id', (int) $user->id)->count());
+    }
+
+    public function test_oauth_provider_code_max_32_and_corrupted_secret_isolation(): void
+    {
+        $admin = $this->createAdmin([
+            AdminPermissions::INTEGRATION_PLUGIN_VIEW,
+            AdminPermissions::INTEGRATION_PLUGIN_MANAGE,
+        ]);
+        Sanctum::actingAs($admin);
+
+        // 33 字符 code 超过 user_social_bindings.provider(32) 列宽，必须 422 拒绝
+        $this->postJson('/api/v2/admin/oauth-providers', [
+            'code' => str_repeat('a', 33),
+            'name' => 'Too Long Code',
+            'driver' => OAuthProvider::DRIVER_GITHUB,
+            'enabled' => false,
+            'client_id' => 'cid-33',
+            'client_secret' => 'sec-33',
+        ])->assertStatus(422);
+
+        // 32 字符 code 允许创建
+        $exact32Code = 'p'.bin2hex(random_bytes(15)).'z';
+        $this->assertSame(32, strlen($exact32Code));
+        $this->postJson('/api/v2/admin/oauth-providers', [
+            'code' => $exact32Code,
+            'name' => 'Exact 32 Code',
+            'driver' => OAuthProvider::DRIVER_GITHUB,
+            'enabled' => true,
+            'client_id' => 'cid-32',
+            'client_secret' => 'sec-32',
+        ])->assertOk();
+
+        // 单条密文损坏时：公开列表隐藏损坏条但不影响其他正常提供商；管理端列表标记 secret_unreadable=true 并支持重新覆盖恢复
+        $healthyCode = 'healthy-'.bin2hex(random_bytes(3));
+        $brokenCode = 'broken-'.bin2hex(random_bytes(3));
+
+        OAuthProvider::query()->create([
+            'code' => $healthyCode,
+            'name' => 'Healthy Provider',
+            'driver' => OAuthProvider::DRIVER_GITHUB,
+            'enabled' => true,
+            'client_id' => 'cid-h',
+            'client_secret_cipher' => 'sec-h',
+        ]);
+        $broken = OAuthProvider::query()->create([
+            'code' => $brokenCode,
+            'name' => 'Broken Provider',
+            'driver' => OAuthProvider::DRIVER_GITHUB,
+            'enabled' => true,
+            'client_id' => 'cid-b',
+            'client_secret_cipher' => 'sec-b',
+        ]);
+
+        DB::table('oauth_providers')
+            ->where('id', (int) $broken->id)
+            ->update(['client_secret_cipher' => 'corrupted-not-valid-cipher']);
+
+        $publicCodes = collect((array) $this->getJson('/api/v2/client/auth/social/oauth/providers')->assertOk()->json('data.list'))
+            ->pluck('code')
+            ->all();
+        $this->assertContains($healthyCode, $publicCodes);
+        $this->assertNotContains($brokenCode, $publicCodes);
+
+        $adminList = collect((array) $this->getJson('/api/v2/admin/oauth-providers')->assertOk()->json('data.list'));
+        $brokenRow = $adminList->firstWhere('code', $brokenCode);
+        $this->assertIsArray($brokenRow);
+        $this->assertFalse((bool) ($brokenRow['has_client_secret'] ?? true));
+        $this->assertTrue((bool) ($brokenRow['secret_unreadable'] ?? false));
+
+        // 管理员重填密钥可恢复该提供商
+        $this->putJson('/api/v2/admin/oauth-providers/'.$broken->id, [
+            'code' => $brokenCode,
+            'name' => 'Broken Provider Recovered',
+            'driver' => OAuthProvider::DRIVER_GITHUB,
+            'enabled' => true,
+            'client_id' => 'cid-b',
+            'client_secret' => 'new-valid-secret',
+        ])->assertOk();
+
+        $recoveredRow = collect((array) $this->getJson('/api/v2/admin/oauth-providers')->assertOk()->json('data.list'))
+            ->firstWhere('code', $brokenCode);
+        $this->assertTrue((bool) ($recoveredRow['has_client_secret'] ?? false));
+        $this->assertFalse((bool) ($recoveredRow['secret_unreadable'] ?? true));
     }
 
     private function createClientUser(string $email, int $status = 1): User

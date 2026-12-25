@@ -310,7 +310,11 @@ class ProductAdminService
     public function createProduct(array $data): Product
     {
         $product = DB::transaction(function () use ($data) {
-            $prepared = $this->prepareProductPayload($data);
+            $prepared = $this->prepareProductPayload(
+                $data,
+                trialConditionsExplicit: array_key_exists('trial_conditions', $data),
+                trialEnabledExplicit: array_key_exists('trial_enabled', $data),
+            );
 
             /** @var Product $product */
             $product = Product::withoutEvents(
@@ -337,6 +341,15 @@ class ProductAdminService
                 $data['console_template'] = $product->console_template;
             }
 
+            $trialEnabledExplicit = array_key_exists('trial_enabled', $data);
+            $trialConditionsExplicit = array_key_exists('trial_conditions', $data);
+            $rawTrialConditions = $product->getAttribute('trial_conditions');
+            $existingTrialConditions = is_array($rawTrialConditions) ? $rawTrialConditions : null;
+            $existingUnknownTrialConditions = array_values(array_diff(
+                $product->rawTrialConditions(),
+                ['email', 'phone', 'wechat', 'realname']
+            ));
+
             // 以下各列在 prepareProductPayload 里是无条件写默认值（库存 -1、设置费 0、
             // 购买要求空、排序 0、试用关闭）。编辑页与「最小字段集」脚本都不会传它们，
             // 不回填就等于「保存一次，库存变不限、设置费清零、实名/手机要求丢失、排序归零、试用被关掉」。
@@ -347,9 +360,13 @@ class ProductAdminService
                 }
             }
 
-            $prepared = $this->prepareProductPayload(array_replace($data, [
-                'id' => (int) $product->id,
-            ]));
+            $prepared = $this->prepareProductPayload(
+                array_replace($data, ['id' => (int) $product->id]),
+                trialConditionsExplicit: $trialConditionsExplicit,
+                preservedUnknownTrialConditions: $existingUnknownTrialConditions,
+                existingTrialConditions: $existingTrialConditions,
+                trialEnabledExplicit: $trialEnabledExplicit,
+            );
             Product::withoutEvents(fn () => $product->update($prepared['base']));
             $stockChanged = $product->wasChanged('stock');
             $product->refresh()->loadMissing('supplier');
@@ -1744,12 +1761,54 @@ class ProductAdminService
         ];
     }
 
-    private function prepareProductPayload(array $data): array
-    {
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  list<string>  $preservedUnknownTrialConditions
+     * @param  array<int, mixed>|null  $existingTrialConditions
+     * @return array<string, mixed>
+     */
+    private function prepareProductPayload(
+        array $data,
+        bool $trialConditionsExplicit = true,
+        array $preservedUnknownTrialConditions = [],
+        ?array $existingTrialConditions = null,
+        bool $trialEnabledExplicit = true,
+    ): array {
         $targetHierarchy = $this->resolveTargetHierarchy($data);
         $productTypeCode = (string) $targetHierarchy['service_type_code'];
 
         $payType = ProductPayType::normalize($data['pay_type'] ?? null);
+        $rawTrialEnabled = array_key_exists('trial_enabled', $data)
+            && filter_var($data['trial_enabled'], FILTER_VALIDATE_BOOL);
+
+        if ($payType !== ProductPayType::RECURRING) {
+            if ($trialEnabledExplicit && $rawTrialEnabled) {
+                throw new BusinessException('免费领取与一次性买断商品不支持开启试用');
+            }
+
+            // 将既有试用商品切换为 free / onetime 且未显式开启试用时自动关闭试用，避免后台保存死锁
+            $effectiveTrialEnabled = false;
+        } else {
+            $effectiveTrialEnabled = $rawTrialEnabled;
+        }
+
+        $knownTrialConditions = ['email', 'phone', 'wechat', 'realname'];
+        if (! $trialConditionsExplicit) {
+            $trialConditions = $existingTrialConditions;
+        } else {
+            $submittedKnownConditions = array_values(array_intersect(
+                $knownTrialConditions,
+                array_map(
+                    static fn (mixed $item): string => strtolower(trim((string) $item)),
+                    (array) ($data['trial_conditions'] ?? [])
+                )
+            ));
+            // 试用开启时保留库中既有的未知上游条件，防止管理端 UI 编辑静默剥离 fail-closed 拦截；
+            // 关闭试用时允许清空。
+            $trialConditions = $effectiveTrialEnabled
+                ? array_values(array_unique(array_merge($submittedKnownConditions, $preservedUnknownTrialConditions)))
+                : $submittedKnownConditions;
+        }
         $rawPricing = is_array($data['pricing'] ?? null) ? $data['pricing'] : [];
         $pricing = $this->normalizePricing($rawPricing);
 
@@ -1857,10 +1916,8 @@ class ProductAdminService
                     ? (int) ($data['auto_setup'] ?? 0)
                     : ProductAutoSetup::MANUAL),
                 // 试用四列保持「未传即不动」：updateProduct 会把原值回填进 $data，
-                // 新建时则走这里的默认值（不提供试用）。
-                ...(array_key_exists('trial_enabled', $data)
-                    ? ['trial_enabled' => ! empty($data['trial_enabled']) ? 1 : 0]
-                    : ['trial_enabled' => 0]),
+                // 新建时则走这里的默认值（不提供试用）；非 recurring 商品互斥收口由上方逻辑保证。
+                'trial_enabled' => $effectiveTrialEnabled ? 1 : 0,
                 ...(array_key_exists('trial_days', $data)
                     ? ['trial_days' => max((int) $data['trial_days'], 0)]
                     : ['trial_days' => 0]),
@@ -1880,9 +1937,7 @@ class ProductAdminService
                 ...(array_key_exists('trial_num_rule', $data)
                     ? ['trial_num_rule' => ! empty($data['trial_num_rule']) ? 1 : 0]
                     : ['trial_num_rule' => 0]),
-                ...(array_key_exists('trial_conditions', $data)
-                    ? ['trial_conditions' => array_values(array_intersect(['email', 'phone', 'wechat', 'realname'], (array) $data['trial_conditions']))]
-                    : ['trial_conditions' => null]),
+                'trial_conditions' => $trialConditions,
             ],
             'category' => $targetHierarchy,
             'pricing' => $pricing,

@@ -332,7 +332,6 @@ const isEditing = computed(() => !!form.id);
 const articleId = computed(() => route.params.id || route.query.id || null);
 
 function goBack() {
-  listInvalidation.invalidate('AdminContentNotices');
   const basePath = contentType.value === 'help' ? '/admin/content/help' : '/admin/content/notices';
   router.push(basePath);
 }

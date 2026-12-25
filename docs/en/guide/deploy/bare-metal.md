@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 0f8b8698bd41d78e60846c810b1cf2a8e4ac57068cb95c525f7e65fbd8d36798
+sourceHash: c85a4550a14a85bd7784df8e865994bd1331842e363b0cdcbb86395ebc2dff77
 translatedAt: 2026-12-20
 ---
 
@@ -32,13 +32,19 @@ Memory: 2G minimum recommended.
 
 ```text
 Cloudflare (CF)
-  -> Edge Nginx (+ Coraza OWASP CRS v4) :443
+  -> Edge Caddy / Nginx (+ Coraza OWASP CRS v4) :443
   -> SafeLine WAF (127.0.0.1:10080~10083)
   -> Internal Nginx (127.0.0.1:8080~8083)
   -> PHP-FPM (/run/php-fpm/www.sock) / dist / VNC Relay (127.0.0.1:8100)
 ```
 
-Edge protection templates live in `deploy/security/` (`nginx-turaidc-edge.conf.example`, `nginx-turaidc-edge-real-ip.conf.example`, `safeline-turaidc-policy.example.yaml`, `coraza-crs-v4-turaidc-exclusions.conf`). Edge Nginx faces Cloudflare directly and extracts the real client IP from the single-value `CF-Connecting-IP` header; SafeLine binds to loopback only and trusts `X-Real-IP` from `127.0.0.1`; internal Nginx listens on loopback only and is never exposed directly to the public internet.
+Recommended production L2/L3 protection templates live in `deploy/security/`:
+
+- **L2 Coraza WAF (recommended: Caddy + `coraza-caddy`)**: complete deployment and verification assets live in `deploy/security/coraza-waf/`, including `Dockerfile`, `docker-compose.yaml.example`, `conf/Caddyfile.example`, `conf/Caddyfile.staging.example`, layered rules `rules/{00,10,20,25,90}-*.conf`, the systemd unit `turaidc-coraza-waf.service.example`, audit log rotation `turaidc-coraza-audit-rotate.{py,service.example,timer.example}`, and the staging verifier `verify-staging.py`.
+- **L3 SafeLine adaptation templates**: same-host loopback integration snippets live in `deploy/security/safeline-l3/IF_backend_api_l2.conf.example` and `deploy/security/safeline-l3/IF_backend_frontends_l2.conf.example`, paired with the control-plane policy template `deploy/security/safeline-turaidc-policy.example.yaml`.
+- **Alternative Edge Nginx + Coraza option**: the repository retains `deploy/security/nginx-turaidc-edge.conf.example`, `deploy/security/nginx-turaidc-edge-real-ip.conf.example`, and the monolithic rules file `deploy/security/coraza-crs-v4-turaidc-exclusions.conf`. Even when using Nginx + Coraza with layered includes, make sure `deploy/security/coraza-waf/rules/90-turaidc-after-crs.conf` is loaded **after** `@owasp_crs/*.conf` so session-cookie and post-CRS exclusions take effect.
+
+The edge layer faces Cloudflare directly and extracts the real client IP from the single-value `CF-Connecting-IP` header; SafeLine binds to loopback only and trusts `X-Real-IP` from `127.0.0.1`; internal Nginx listens on loopback only and is never exposed directly to the public internet.
 
 > [!IMPORTANT] SafeLine Container Network Mode Prerequisite
 > Using `listen: 127.0.0.1:10080~10083`, `upstreams: http://127.0.0.1:8080~8083`, and `trusted_proxies: ["127.0.0.1"]` requires `safeline-tengine` to run with `network_mode: host`. If SafeLine uses the default Docker `bridge` network, keep the two hop source IPs strictly separate (never swap them):
@@ -357,6 +363,7 @@ server {
     real_ip_header X-Real-IP;
     real_ip_recursive off;
 
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options $turaidc_backend_api_xcto always;
     add_header X-Frame-Options $turaidc_backend_api_fallback_xfo always;
     add_header Referrer-Policy $turaidc_backend_api_referrer_policy always;
@@ -381,18 +388,24 @@ server {
     location ^~ /media/ {
         location ~ /\. { deny all; }
         location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Content-Security-Policy "default-src 'none'; sandbox" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         try_files $uri =404;
     }
 
     location ^~ /uploads/ {
         location ~ /\. { deny all; }
         location ~* \.(?:php|phtml|phar)(?:/|$) { return 403; }
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Content-Security-Policy "default-src 'none'; sandbox" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         try_files $uri =404;
     }
 
@@ -452,9 +465,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     location ~ ^/(robots\.txt|sitemap\.xml)$ {
@@ -464,6 +480,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     # Two-segment /products/{id}, three-segment, and four-segment /products/{typeSlug}/{level2}/{level3}/{product} SEO prerender
@@ -476,9 +498,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     # Solution detail pages (/solutions/{key})
@@ -490,9 +515,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     location ~ ^/(notices|help)(/[0-9]+)?/?$ {
@@ -503,9 +531,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     location ~ ^/[^./]+/?$ {
@@ -516,9 +547,12 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header Content-Security-Policy;
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-Content-Type-Options;
-        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Permissions-Policy;
     }
 
     location / {
@@ -553,7 +587,7 @@ server {
 :::
 
 > [!WARNING] Note
-> Apply `deploy/nginx/backend-api.conf.example` (defaulting to `/run/php-fpm/www.sock`, setting `X-Content-Type-Options: nosniff`, and blocking PHP execution under `/media/` and `/uploads/`) together with `deploy/nginx/frontend-csp-{www,console,admin}.conf`. On the edge layer, use `deploy/security/nginx-turaidc-edge.conf.example` to forward traffic to local SafeLine (`127.0.0.1:10080~10083`). See `deploy/nginx/idc.25y.cn.rewrite.conf` for the four-segment product URL SEO rewrite reference.
+> Apply `deploy/nginx/backend-api.conf.example` (defaulting to `/run/php-fpm/www.sock`, setting `X-Content-Type-Options: nosniff`, and blocking PHP execution under `/media/` and `/uploads/`) together with `deploy/nginx/frontend-csp-{www,console,admin}.conf`. On the edge layer, prefer `deploy/security/coraza-waf/` (Caddy + `coraza-caddy`) or the alternative `deploy/security/nginx-turaidc-edge.conf.example` to forward traffic to local SafeLine (`127.0.0.1:10080~10083`, see `deploy/security/safeline-l3/IF_backend_{api,frontends}_l2.conf.example`). See `deploy/nginx/idc.25y.cn.rewrite.conf` for the four-segment product URL SEO rewrite reference.
 
 ## 7. SELinux (Enforcing) and firewalld Configuration
 
@@ -647,7 +681,7 @@ firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source ipset=cloudf
 
 > [!WARNING] SafeLine Management Port and Docker `firewalld` Bypass
 >
-> - **Never expose SafeLine admin port `9443` publicly**; bind it to loopback or restrict it to a private LAN / SSH tunnel.
+> - SafeLine's official default management console port is `9443`, while this repository's same-host isolated L2+L3 example (`deploy/security/safeline-turaidc-policy.example.yaml`) uses `19443`. Whichever port you configure, **never expose it publicly**; bind it to loopback or restrict it to a private LAN / SSH tunnel.
 > - Docker's default `-p host:container` publishing writes `iptables`/`nftables` PREROUTING rules that bypass `firewalld`. Always run `safeline-tengine` with `network_mode: host` bound strictly to `127.0.0.1:10080~10083`.
 
 ### 7.4 Troubleshooting AVC Denials
@@ -716,7 +750,7 @@ Alerting criteria:
 
 ### 8.3 Resident VNC Relay
 
-See [Advanced Operations - systemd](generic-more.md#_2-systemd-bare-metal) (on CentOS Stream 10, replace `www-data` in the example with `nginx`).
+See [Advanced Operations - systemd](generic-more.md#_2-systemd-bare-metal) (`deploy/systemd/turaidc-vnc-relay.service` defaults to `nginx:nginx` for CentOS Stream 10; on Debian 13, replace it with `www-data`).
 
 ## 9. Deployment Verification
 

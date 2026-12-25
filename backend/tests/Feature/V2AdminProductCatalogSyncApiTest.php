@@ -148,6 +148,60 @@ class V2AdminProductCatalogSyncApiTest extends TestCase
         ])->assertForbidden();
     }
 
+    public function test_it_syncs_products_scope_without_scope_id_and_tolerates_legacy_zero_scope_id(): void
+    {
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::PRODUCT_SYNC]));
+        $secondGroup = $this->createSecondGroup();
+        $thirdA = $this->createThirdGroup($secondGroup, 'A');
+        $thirdB = $this->createThirdGroup($secondGroup, 'B');
+        $productA = $this->createProductIn($thirdA);
+        $productB = $this->createProductIn($thirdB);
+
+        // 新客户端：scope_type=products 不传 scope_id
+        $omitted = $this->postJson('/api/v2/admin/products/catalog-sync', [
+            'scope_type' => 'products',
+            'product_ids' => [(int) $productA->id, (int) $productB->id],
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.scope_type', 'products')
+            ->assertJsonPath('data.scope_id', 0)
+            ->assertJsonPath('data.product_count', 2);
+
+        $this->assertEqualsCanonicalizing(
+            [(int) $productA->id, (int) $productB->id],
+            array_map('intval', (array) $omitted->json('data.product_ids'))
+        );
+
+        // 旧客户端兼容：scope_type=products 同时带 scope_id=0 不得 422
+        $legacyZero = $this->postJson('/api/v2/admin/products/catalog-sync', [
+            'scope_type' => 'products',
+            'scope_id' => 0,
+            'product_ids' => [(int) $productA->id],
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.scope_type', 'products')
+            ->assertJsonPath('data.scope_id', 0)
+            ->assertJsonPath('data.product_count', 1);
+
+        $this->assertSame([(int) $productA->id], array_map('intval', (array) $legacyZero->json('data.product_ids')));
+
+        // scope_type=products 缺少 product_ids 仍须 422
+        $this->postJson('/api/v2/admin/products/catalog-sync', [
+            'scope_type' => 'products',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonStructure(['data' => ['errors' => ['product_ids']]]);
+
+        // 非 products 范围缺少 scope_id 仍须 422
+        $this->postJson('/api/v2/admin/products/catalog-sync', [
+            'scope_type' => 'second_group',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonStructure(['data' => ['errors' => ['scope_id']]]);
+    }
+
     private function createAdmin(array $permissions): AdminUser
     {
         $suffix = bin2hex(random_bytes(4));

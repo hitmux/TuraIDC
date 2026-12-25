@@ -15,6 +15,7 @@ use App\Services\Security\EmailPolicyService;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SmsService;
+use App\Support\AccountIdentifier;
 use App\Support\SecretLogData;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -109,7 +110,7 @@ class TwoFactorRecoveryService
         ['user' => $user] = $this->resolveChallengeContext($challengeToken, $ip, $userAgent);
         $bound = $this->boundPhone($user);
 
-        if (! hash_equals($bound, trim($phone))) {
+        if (! hash_equals($bound, AccountIdentifier::normalizePhone($phone))) {
             throw new BusinessException('该手机号与本账号绑定信息不一致', 42200, 422);
         }
 
@@ -143,7 +144,7 @@ class TwoFactorRecoveryService
             ['user' => $user, 'password_digest' => $passwordDigest] = $this->resolveChallengeContext($challengeToken, $ip, $userAgent);
             $bound = $this->boundPhone($user);
 
-            if (! hash_equals($bound, trim($phone))) {
+            if (! hash_equals($bound, AccountIdentifier::normalizePhone($phone))) {
                 throw new BusinessException('该手机号与本账号绑定信息不一致', 42200, 422);
             }
 
@@ -195,6 +196,10 @@ class TwoFactorRecoveryService
 
             if (AuthService::hasContactChangeCooldown($userId)) {
                 throw new BusinessException('手机或邮箱刚发生绑定或变更，24 小时内暂不可自助关闭两步验证，请使用恢复码或联系客服', 42200, 422);
+            }
+
+            if (AuthService::hasPersistedRecoveryCooldown($userId)) {
+                throw new BusinessException('账号近期发生密码重置或联系方式变更，24 小时内暂不可自助关闭两步验证，请使用恢复码或联系客服', 42200, 422);
             }
 
             $this->twoFactorService->resetFor(UserTwoFactor::TYPE_CLIENT, $userId);
@@ -268,6 +273,10 @@ class TwoFactorRecoveryService
             throw new BusinessException('手机或邮箱刚发生绑定或变更，24 小时内暂不可自助关闭两步验证，请使用恢复码或联系客服', 42200, 422);
         }
 
+        if (AuthService::hasPersistedRecoveryCooldown((int) $user->id)) {
+            throw new BusinessException('账号近期发生密码重置或联系方式变更，24 小时内暂不可自助关闭两步验证，请使用恢复码或联系客服', 42200, 422);
+        }
+
         return [
             'user' => $user,
             'password_digest' => $issuedPasswordDigest,
@@ -301,7 +310,7 @@ class TwoFactorRecoveryService
 
     private function boundPhone(User $user): string
     {
-        $phone = trim((string) $user->phone);
+        $phone = AccountIdentifier::normalizePhone((string) $user->phone);
 
         if ($phone === '') {
             throw new BusinessException('账号未绑定手机号，无法使用手机恢复', 42200, 422);

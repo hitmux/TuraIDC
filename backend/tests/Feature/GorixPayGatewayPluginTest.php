@@ -447,6 +447,93 @@ class GorixPayGatewayPluginTest extends TestCase
         }
     }
 
+    public function test_v2_responses_reject_non_scalar_fields_and_v1_first_string_skips_arrays(): void
+    {
+        $this->loadPlugin();
+        $keys = $this->rsaKeyPair();
+
+        $signBody = function (array $body) use ($keys): array {
+            $body['sign'] = $this->rsaSign($this->canonicalString($body), $keys['private_key']);
+
+            return $body;
+        };
+
+        $precreateWithArrayPayInfo = $signBody([
+            'code' => 0,
+            'trade_no' => 'GX-NONSCALAR-1',
+            'pay_type' => 'jump',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ]);
+        // 注入未参与签名的数组 pay_info：verifyV2Response 必须在验签前直接拒绝
+        $precreateWithArrayPayInfo['pay_info'] = ['url' => 'https://evil.example.test/phish'];
+
+        $queryWithArrayField = $signBody([
+            'code' => 0,
+            'pid' => '10001',
+            'out_trade_no' => 'ORDER-NS-1',
+            'trade_no' => 'GX-NS-1',
+            'status' => 1,
+            'money' => '10.00',
+            'timestamp' => (string) time(),
+        ]);
+        $queryWithArrayField['extra'] = ['injected'];
+
+        $refundWithArrayField = $signBody([
+            'code' => 0,
+            'pid' => '10001',
+            'refund_no' => 'RF-NS-1',
+            'out_refund_no' => 'OUT-RF-NS-1',
+            'out_trade_no' => 'ORDER-NS-1',
+            'money' => '10.00',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ]);
+        $refundWithArrayField['meta'] = ['bad'];
+
+        Http::fakeSequence()
+            ->push($precreateWithArrayPayInfo)
+            ->push($queryWithArrayField)
+            ->push($refundWithArrayField)
+            ->push([
+                'code' => 1,
+                'msg' => 'ok',
+                'qrcode' => ['invalid' => 'array'],
+                'payurl' => 'https://gorix.example.test/pay/alipay/SAFE-V1/',
+            ]);
+
+        $v2Client = new GorixPayClient($this->config([
+            'merchant_private_key' => $keys['private_key'],
+            'platform_public_key' => $keys['public_key'],
+        ]));
+
+        try {
+            $v2Client->precreate('ORDER-NS-1', 10.0, '测试非标量拦截');
+            $this->fail('含数组 pay_info 的 V2 下单响应必须被拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $v2Client->query('ORDER-NS-1');
+            $this->fail('含非标量字段的 V2 查单响应必须被拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $v2Client->refund(new PaymentRefundRequest('ORDER-NS-1', 10.0, outRequestNo: 'OUT-RF-NS-1'));
+            $this->fail('含非标量字段的 V2 退款响应必须被拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        $v1Client = new GorixPayClient($this->config(['version' => 'V1']));
+        $v1Result = $v1Client->precreate('ORDER-V1-NS', 10.0, '测试 V1 非标量跳过');
+        $this->assertSame('https://gorix.example.test/pay/alipay/SAFE-V1/', $v1Result['qr_code']);
+    }
+
     public function test_epay_plugin_carries_security_notice_and_drops_gorixpay_copy(): void
     {
         $manifest = app(PluginScanner::class)->requireManifest('payment', 'epay');

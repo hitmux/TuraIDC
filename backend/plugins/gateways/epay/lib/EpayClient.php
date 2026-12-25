@@ -306,12 +306,24 @@ class EpayClient
             throw new BusinessException('易支付退款失败：'.($errorMsg !== '' ? $errorMsg : '请稍后重试'));
         }
 
+        if (array_key_exists('pid', $result) && $result['pid'] !== null && $result['pid'] !== ''
+            && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
+            $this->recordFailure('refund', 'V1 退款响应商户号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('易支付退款响应商户号不匹配，请核对退款结果');
+        }
+
+        if (array_key_exists('out_trade_no', $result) && $result['out_trade_no'] !== null && $result['out_trade_no'] !== ''
+            && (! is_scalar($result['out_trade_no']) || trim((string) $result['out_trade_no']) !== $request->outTradeNo)) {
+            $this->recordFailure('refund', 'V1 退款响应订单号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('易支付退款响应订单号不匹配，请核对退款结果');
+        }
+
         $this->recordSuccess('refund', $request->outTradeNo, $payload, $result);
 
         return [
             'confirmed' => $this->v1RefundConfirmed($request->outTradeNo),
             'payload' => [
-                'trade_no' => (string) ($result['trade_no'] ?? $request->tradeNo ?? ''),
+                'trade_no' => is_scalar($result['trade_no'] ?? null) ? (string) $result['trade_no'] : (string) ($request->tradeNo ?? ''),
                 'out_trade_no' => $request->outTradeNo,
                 'refund_fee' => number_format($request->refundAmount, 2, '.', ''),
                 'fund_change' => '',
@@ -367,22 +379,21 @@ class EpayClient
             throw new BusinessException('易支付退款失败：'.($errorMsg !== '' ? $errorMsg : '请稍后重试'));
         }
 
-        if (isset($result['pid']) && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
+        if (array_key_exists('pid', $result) && $result['pid'] !== null && $result['pid'] !== ''
+            && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
             $this->recordFailure('refund', 'V2 退款响应商户号不匹配', $request->outTradeNo, $payload, $result);
             throw new BusinessException('易支付退款响应商户号不匹配，请核对退款结果');
         }
 
-        if (isset($result['out_trade_no'])
-            && trim((string) $result['out_trade_no']) !== ''
-            && trim((string) $result['out_trade_no']) !== $request->outTradeNo) {
+        if (array_key_exists('out_trade_no', $result) && $result['out_trade_no'] !== null && $result['out_trade_no'] !== ''
+            && (! is_scalar($result['out_trade_no']) || trim((string) $result['out_trade_no']) !== $request->outTradeNo)) {
             $this->recordFailure('refund', 'V2 退款响应订单号不匹配', $request->outTradeNo, $payload, $result);
             throw new BusinessException('易支付退款响应订单号不匹配，请核对退款结果');
         }
 
         if ($outRefundNo !== ''
-            && isset($result['out_refund_no'])
-            && trim((string) $result['out_refund_no']) !== ''
-            && trim((string) $result['out_refund_no']) !== $outRefundNo) {
+            && array_key_exists('out_refund_no', $result) && $result['out_refund_no'] !== null && $result['out_refund_no'] !== ''
+            && (! is_scalar($result['out_refund_no']) || trim((string) $result['out_refund_no']) !== $outRefundNo)) {
             $this->recordFailure('refund', 'V2 退款响应退款单号不匹配', $request->outTradeNo, $payload, $result);
             throw new BusinessException('易支付退款响应退款单号不匹配，请核对退款结果');
         }
@@ -441,17 +452,30 @@ class EpayClient
             throw new BusinessException('易支付退款查询失败，请稍后重试');
         }
 
-        if (isset($result['pid']) && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
+        if (array_key_exists('pid', $result) && $result['pid'] !== null && $result['pid'] !== ''
+            && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
             $this->recordFailure('refund_query', 'V2 退款查询响应商户号不匹配', $outRefundNo, $payload, $result);
             throw new BusinessException('易支付退款查询响应商户号不匹配，请核对退款结果');
         }
 
         if ($outRefundNo !== ''
-            && isset($result['out_refund_no'])
-            && trim((string) $result['out_refund_no']) !== ''
-            && trim((string) $result['out_refund_no']) !== $outRefundNo) {
+            && array_key_exists('out_refund_no', $result) && $result['out_refund_no'] !== null && $result['out_refund_no'] !== ''
+            && (! is_scalar($result['out_refund_no']) || trim((string) $result['out_refund_no']) !== $outRefundNo)) {
             $this->recordFailure('refund_query', 'V2 退款查询响应退款单号不匹配', $outRefundNo, $payload, $result);
             throw new BusinessException('易支付退款查询响应退款单号不匹配，请核对退款结果');
+        }
+
+        if ($refundNo !== null
+            && trim($refundNo) !== ''
+            && array_key_exists('refund_no', $result) && $result['refund_no'] !== null && $result['refund_no'] !== ''
+            && (! is_scalar($result['refund_no']) || trim((string) $result['refund_no']) !== trim($refundNo))) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应平台退款单号不匹配', $outRefundNo, $payload, $result);
+            throw new BusinessException('易支付退款查询响应退款单号不匹配，请核对退款结果');
+        }
+
+        if (isset($result['out_trade_no']) && ! is_scalar($result['out_trade_no'])) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应订单号格式无效', $outRefundNo, $payload, $result);
+            throw new BusinessException('易支付退款查询响应订单号格式无效，请核对退款结果');
         }
 
         return [
@@ -504,6 +528,12 @@ class EpayClient
      */
     private function verifyV2Response(array $payload): bool
     {
+        foreach ($payload as $value) {
+            if ($value !== null && ! is_scalar($value)) {
+                return false;
+            }
+        }
+
         if ($this->platformPublicKey === '') {
             return false;
         }
@@ -932,7 +962,12 @@ class EpayClient
     private function firstString(array $payload, array $keys): string
     {
         foreach ($keys as $key) {
-            $value = trim((string) ($payload[$key] ?? ''));
+            $raw = $payload[$key] ?? null;
+            if (! is_scalar($raw)) {
+                continue;
+            }
+
+            $value = trim((string) $raw);
             if ($value !== '') {
                 return $value;
             }

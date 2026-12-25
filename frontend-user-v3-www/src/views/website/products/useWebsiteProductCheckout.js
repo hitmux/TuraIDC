@@ -85,6 +85,7 @@ export function useWebsiteProductCheckout({
   const setupFee = computed(
     () =>
       quoteResult.value?.setup_fee ??
+      selectedPricingEntry.value?.setup_fee ??
       productDetail.value?.setup_fee_display ??
       normalizeMoneyText(productDetail.value?.setup_fee || 0),
   );
@@ -111,30 +112,47 @@ export function useWebsiteProductCheckout({
   const agentAmount = computed(() =>
     normalizeMoneyText(quoteResult.value?.agent_amount),
   );
-  const agentGroupName = computed(() =>
-    String(quoteResult.value?.agent_group_name || ""),
-  );
   // 折扣层级：代理折扣还是客户折扣（普惠层）。字段沿用 agent_* 载荷，
   // kind 由后端区分，前端只负责标签文案——对访客显示「客户折扣」而不是「代理折扣」。
   const discountKind = computed(() =>
     String(quoteResult.value?.agent_discount_kind || ""),
   );
-  const discountLabel = computed(() =>
-    discountKind.value === "customer"
-      ? t("product.list.customerDiscount", { name: agentGroupName.value })
-      : t("product.list.agentDiscount", { name: agentGroupName.value }),
-  );
-  const discountPercentLabel = computed(() =>
-    discountKind.value === "customer"
-      ? t("product.list.customerDiscountPercent", {
-          name: agentGroupName.value,
-          percent: agentDiscountPercent.value,
-        })
-      : t("product.list.agentDiscountPercent", {
-          name: agentGroupName.value,
-          percent: agentDiscountPercent.value,
-        }),
-  );
+  const agentGroupName = computed(() => {
+    if (discountKind.value === "customer") {
+      return String(
+        quoteResult.value?.customer_group_name ||
+          quoteResult.value?.agent_group_name ||
+          "",
+      ).trim();
+    }
+    return String(quoteResult.value?.agent_group_name || "").trim();
+  });
+  const discountLabel = computed(() => {
+    const name = agentGroupName.value;
+    const isCustomer = discountKind.value === "customer";
+    if (name) {
+      return isCustomer
+        ? t("product.list.customerDiscount", { name })
+        : t("product.list.agentDiscount", { name });
+    }
+    return isCustomer
+      ? t("product.list.customerDiscountPlain")
+      : t("product.list.agentDiscountPlain");
+  });
+  const discountPercentLabel = computed(() => {
+    const name = agentGroupName.value;
+    const percent = agentDiscountPercent.value;
+    const isCustomer = discountKind.value === "customer";
+    if (name) {
+      return isCustomer
+        ? t("product.list.customerDiscountPercent", { name, percent })
+        : t("product.list.agentDiscountPercent", { name, percent });
+    }
+    const plain = isCustomer
+      ? t("product.list.customerDiscountPlain")
+      : t("product.list.agentDiscountPlain");
+    return percent ? `${plain} ${percent}` : plain;
+  });
   const hasAgentDiscount = computed(() => {
     const quote = quoteResult.value;
     const rate = Number(quote?.agent_discount_rate);

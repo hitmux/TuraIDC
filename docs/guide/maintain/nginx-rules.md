@@ -24,6 +24,12 @@
 # 站名与 Logo 实时取自数据库）。将 api.example.com 换成实际 API 域名。
 # 所有 SEO 转发 location 限定 GET/HEAD，并使用已归一化的 `$uri`（rewrite ... break），
 # 避免直接拼接未归一化的 `$request_uri` 或透传客户端伪造的 X-Forwarded-For。
+#
+# 安全响应头说明（重要）：
+# 后端 SeoController 默认已输出与官网对齐的 CSP 与基础安全头；宝塔静态站点默认未引入
+# deploy/nginx/frontend-csp-www.conf，切勿无条件启用 proxy_hide_header（否则会剥离全部安全头）。
+# 仅当你的站点 server {} 同时引入了 deploy/nginx/frontend-csp-www.conf 时，才取消下方各反代
+# location 中 6 行 proxy_hide_header 的注释，避免重复下发 HSTS / CSP / 基础安全响应头。
 location = / {
     limit_except GET HEAD { deny all; }
     proxy_pass http://127.0.0.1/seo/www;
@@ -31,6 +37,13 @@ location = / {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 location ~ ^/(robots\.txt|sitemap\.xml)$ {
@@ -40,6 +53,13 @@ location ~ ^/(robots\.txt|sitemap\.xml)$ {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 # 落地页 / 关于 / 条款 / 隐私 / 产品列表（单段路径，含尾斜杠变体）
@@ -51,6 +71,13 @@ location ~ ^/(cloud-server|hong-kong-server|us-server|high-defense-server|cloud-
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 # 解决方案详情（/solutions/{key}）
@@ -62,6 +89,13 @@ location ~ ^/solutions/[a-z0-9-]+/?$ {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 # 公告/帮助列表与详情（/notices、/notices/123、/help、/help/123，含尾斜杠）
@@ -73,6 +107,13 @@ location ~ ^/(notices|help)(/[0-9]+)?/?$ {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 # 产品详情：两段 /products/{id}（旧链接兼容）、三段与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
@@ -84,6 +125,13 @@ location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+(/[0-9]+)?)/?$ {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 # 其余单段路径（无扩展名）转发后端：未登记的路径由 SEO 渲染返回品牌 404 壳 +
@@ -96,6 +144,13 @@ location ~ ^/[^./]+/?$ {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 location / {

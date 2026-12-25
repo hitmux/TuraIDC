@@ -4,24 +4,21 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Admin\V2;
 
-use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Client\V2\TwoFactor\DisableRequest;
 use App\Http\Requests\Client\V2\TwoFactor\EnableRequest;
 use App\Http\Requests\Client\V2\TwoFactor\RegenerateRecoveryCodesRequest;
+use App\Http\Requests\Client\V2\TwoFactor\SetupRequest;
 use App\Http\Requests\Client\V2\TwoFactor\VerifyLoginRequest;
 use App\Http\Resources\Admin\V2\AdminAuthSessionResource;
 use App\Models\AdminUser;
 use App\Models\User;
 use App\Models\UserTwoFactor;
-use App\Services\Admin\Rbac\AdminStaffService;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
-use App\Services\System\OperationLogService;
 use App\Support\OptionalFeature;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 /**
  * 管理端两步验证接口。
@@ -38,9 +35,7 @@ class TwoFactorController extends Controller
     public function __construct(
         private readonly TwoFactorService $twoFactorService,
         private readonly AuthService $authService,
-        private readonly OperationLogService $operationLogService,
         private readonly BrowserSessionService $browserSessions,
-        private readonly AdminStaffService $adminStaffService,
     ) {}
 
     public function status(Request $request)
@@ -53,7 +48,7 @@ class TwoFactorController extends Controller
         );
     }
 
-    public function setup(Request $request)
+    public function setup(SetupRequest $request)
     {
         $adminId = (int) $request->user()->id;
 
@@ -62,6 +57,7 @@ class TwoFactorController extends Controller
             userId: $adminId,
             accountName: $this->twoFactorService->accountNameFor(UserTwoFactor::TYPE_ADMIN, $adminId),
             issuer: $this->twoFactorService->issuerName(),
+            password: $request->password(),
             ip: (string) $request->ip(),
         );
 
@@ -150,61 +146,11 @@ class TwoFactorController extends Controller
     {
         /** @var AdminUser $operator */
         $operator = $request->user();
-        $staffId = (int) $staff->id;
-        $operatorId = (int) $operator->id;
 
-        if ($staffId === $operatorId) {
-            throw new BusinessException('不能通过员工管理接口重置自己的两步验证，请前往个人安全设置操作', 40300, 403);
-        }
-
-        $this->adminStaffService->ensureManageableStaff(
-            $staff,
-            $operator,
-            '无权重置权限高于或超出自身范围的管理员的两步验证'
-        );
-
-        DB::transaction(function () use ($staffId, $operatorId): void {
-            $admins = AdminUser::query()
-                ->whereIn('id', [$staffId, $operatorId])
-                ->orderBy('id')
-                ->lockForUpdate()
-                ->get();
-
-            $lockedStaff = $admins->find($staffId);
-            $lockedOperator = $admins->find($operatorId);
-
-            if (! $lockedStaff instanceof AdminUser) {
-                throw new BusinessException('目标管理员不存在', 40400, 404);
-            }
-
-            if (! $lockedOperator instanceof AdminUser || (int) $lockedOperator->status !== 1) {
-                throw new BusinessException('操作管理员已停用', 40300, 403);
-            }
-
-            $this->adminStaffService->ensureManageableStaff(
-                $lockedStaff,
-                $lockedOperator,
-                '无权重置权限高于或超出自身范围的管理员的两步验证'
-            );
-
-            $this->twoFactorService->resetFor(UserTwoFactor::TYPE_ADMIN, $staffId);
-            $lockedStaff->tokens()->delete();
-        });
-
-        $this->operationLogService->write(
-            userId: $operatorId,
-            userType: 'admin',
-            action: 'admin.staff.two_factor.reset',
-            module: 'auth',
-            targetId: $staffId,
-            detail: [
-                'staff_id' => $staffId,
-                'staff_username' => (string) $staff->username,
-                // 与代登录一致：显式标注这次处置跳过了 2FA 校验，便于事后审计对账
-                'two_factor_skipped' => true,
-                'tokens_revoked' => true,
-            ],
-            ipAddress: (string) $request->ip(),
+        $this->twoFactorService->resetStaffByAdmin(
+            staff: $staff,
+            operator: $operator,
+            ip: (string) $request->ip(),
         );
 
         return $this->success(null, '已重置该管理员的两步验证，其登录状态已全部失效');
@@ -220,32 +166,11 @@ class TwoFactorController extends Controller
     {
         /** @var AdminUser $operator */
         $operator = $request->user();
-        $userId = (int) $user->id;
-        $operatorId = (int) $operator->id;
 
-        DB::transaction(function () use ($userId): void {
-            $lockedUser = User::query()->lockForUpdate()->find($userId);
-
-            if (! $lockedUser instanceof User) {
-                throw new BusinessException('目标客户不存在', 40400, 404);
-            }
-
-            $this->twoFactorService->resetFor(UserTwoFactor::TYPE_CLIENT, $userId);
-            $lockedUser->tokens()->delete();
-        });
-
-        $this->operationLogService->write(
-            userId: $operatorId,
-            userType: 'admin',
-            action: 'admin.user.two_factor.reset',
-            module: 'auth',
-            targetId: $userId,
-            detail: [
-                'client_user_id' => $userId,
-                'two_factor_skipped' => true,
-                'tokens_revoked' => true,
-            ],
-            ipAddress: (string) $request->ip(),
+        $this->twoFactorService->resetUserByAdmin(
+            user: $user,
+            operator: $operator,
+            ip: (string) $request->ip(),
         );
 
         return $this->success(null, '已重置该客户的两步验证，其登录状态已全部失效');

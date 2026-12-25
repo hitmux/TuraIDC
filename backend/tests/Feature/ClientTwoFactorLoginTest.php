@@ -17,6 +17,7 @@ use App\Services\Auth\TwoFactor\TotpService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Auth\VerificationCodeService;
 use App\Services\System\NotificationService;
+use App\Services\System\SmsService;
 use App\Support\AdminPermissions;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
@@ -401,8 +402,20 @@ class ClientTwoFactorLoginTest extends TestCase
             ->assertStatus(422)
             ->assertJsonPath('code', 42200);
 
-        // 清除冷却标记后，正常密码登录触发的挑战可以通过邮箱验证码完成恢复并吊销所有 token
+        // 仅清除易失 Redis 缓存后，持久化在 DB 中的 recovery_blocked_until 仍必须阻断自助恢复
         Cache::store('redis_volatile')->forget(AuthService::passwordResetCooldownKey((int) $user->id));
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.2'])
+            ->postJson('/api/v2/client/auth/2fa/recover/email', [
+                'challenge_token' => $postResetChallenge,
+                'email' => $user->email,
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+
+        // 清除持久化冷却期后，正常密码登录触发的挑战才可以通过邮箱验证码完成恢复并吊销所有 token
+        UserTwoFactor::query()
+            ->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $user->id)
+            ->update(['recovery_blocked_until' => null]);
         $user->createToken('before-recovery-token');
 
         $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.3'])
@@ -522,6 +535,13 @@ class ClientTwoFactorLoginTest extends TestCase
             'password' => self::PASSWORD,
         ])->assertStatus(422);
 
+        // 同时提交 code 与 recovery_code：422（严禁一次尝试双凭据）
+        $this->postJson('/api/v2/client/auth/2fa/disable', [
+            'password' => self::PASSWORD,
+            'code' => $this->totp->codeForTimestamp($secret, time()),
+            'recovery_code' => 'ABCDE12345',
+        ])->assertStatus(422);
+
         $this->postJson('/api/v2/client/auth/2fa/disable', [
             'password' => self::PASSWORD,
             'code' => $this->totp->codeForTimestamp($secret, time()),
@@ -540,7 +560,9 @@ class ClientTwoFactorLoginTest extends TestCase
         $user = $this->createClient();
         Sanctum::actingAs($user);
 
-        $response = $this->postJson('/api/v2/client/auth/2fa/setup')
+        $response = $this->postJson('/api/v2/client/auth/2fa/setup', [
+            'password' => self::PASSWORD,
+        ])
             ->assertOk()
             ->assertJsonPath('data.recovery_codes', fn (mixed $codes): bool => is_array($codes) && count($codes) === 10);
 
@@ -568,7 +590,9 @@ class ClientTwoFactorLoginTest extends TestCase
         $user = $this->createClient();
         Sanctum::actingAs($user);
 
-        $setup = (array) $this->postJson('/api/v2/client/auth/2fa/setup')
+        $setup = (array) $this->postJson('/api/v2/client/auth/2fa/setup', [
+            'password' => self::PASSWORD,
+        ])
             ->assertOk()
             ->json('data');
 
@@ -850,6 +874,86 @@ class ClientTwoFactorLoginTest extends TestCase
         $this->assertSame(0, RateLimiter::attempts($accountIpBucketKey));
     }
 
+    public function test_setup_requires_password_step_up_and_enable_requires_verified_setup_token(): void
+    {
+        $user = $this->createClient();
+        Sanctum::actingAs($user);
+
+        // 缺少密码 -> 422
+        $this->postJson('/api/v2/client/auth/2fa/setup', [])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '请输入当前登录密码');
+
+        // 错误密码 -> 422
+        $this->postJson('/api/v2/client/auth/2fa/setup', [
+            'password' => self::PASSWORD.'-wrong',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '登录密码错误');
+
+        // 正确密码 -> 200，且如果缓存中缺失 step_up_verified=true 标记，enable 必须 fail-closed 拒绝
+        $setup = (array) $this->postJson('/api/v2/client/auth/2fa/setup', [
+            'password' => self::PASSWORD,
+        ])
+            ->assertOk()
+            ->json('data');
+
+        $setupToken = (string) $setup['setup_token'];
+        $secret = (string) $setup['secret'];
+        Cache::store('redis_volatile')->put('2fa:setup:'.sha1($setupToken), [
+            'user_type' => UserTwoFactor::TYPE_CLIENT,
+            'user_id' => (int) $user->id,
+            'created_at' => now()->format('Y-m-d H:i:s'),
+        ], now()->addMinutes(5));
+
+        $this->postJson('/api/v2/client/auth/2fa/enable', [
+            'setup_token' => $setupToken,
+            'code' => $this->totp->codeForTimestamp($secret, time()),
+        ])
+            ->assertStatus(410)
+            ->assertJsonPath('code', 41000);
+    }
+
+    public function test_phone_recovery_normalizes_country_code_and_separators(): void
+    {
+        $capturedSmsCode = '';
+        $smsMock = $this->mock(SmsService::class);
+        $smsMock->shouldReceive('sendVerifyCode')
+            ->once()
+            ->andReturnUsing(function (string $phone, string $code) use (&$capturedSmsCode): void {
+                $capturedSmsCode = $code;
+            });
+
+        $user = $this->createClient();
+        $this->enableTwoFactor($user);
+        $challenge = $this->requestChallenge($user);
+
+        $formattedPhone = '+86 '.substr((string) $user->phone, 0, 3).'-'.substr((string) $user->phone, 3, 4).'-'.substr((string) $user->phone, 7);
+
+        $this->postJson('/api/v2/client/auth/2fa/recover/phone', [
+            'challenge_token' => $challenge,
+            'phone' => $formattedPhone,
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        $this->assertMatchesRegularExpression('/^\d{6}$/', $capturedSmsCode);
+
+        $this->postJson('/api/v2/client/auth/2fa/recover/phone/verify', [
+            'challenge_token' => $challenge,
+            'phone' => $formattedPhone,
+            'code' => $capturedSmsCode,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.recovered', true);
+
+        $this->assertFalse(
+            UserTwoFactor::query()->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $user->id)->exists()
+        );
+    }
+
     private function createClient(): User
     {
         return User::query()->create([
@@ -892,6 +996,7 @@ class ClientTwoFactorLoginTest extends TestCase
             (int) $user->id,
             (string) $user->email,
             'TuraIDC Test',
+            self::PASSWORD,
             '127.0.0.1',
         );
 

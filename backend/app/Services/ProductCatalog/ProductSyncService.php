@@ -2871,7 +2871,7 @@ class ProductSyncService
 
         return [
             'trial_enabled' => $enabled && $days > 0 ? 1 : 0,
-            'trial_days' => $enabled && $days > 0 ? min($days, $cycleType === 'hour' ? 8760 : 3650) : 0,
+            'trial_days' => $enabled && $days > 0 ? min($days, $cycleType === 'hour' ? 8760 : 365) : 0,
             'trial_price' => $enabled && $days > 0 ? $price : '0.00',
             'trial_once_per_user' => $enabled && $days > 0 && $maxPerUser === 1 ? 1 : 0,
             'trial_cycle_type' => $cycleType,

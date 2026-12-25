@@ -196,6 +196,57 @@ class SocialAuthController extends Controller
     }
 
     /**
+     * 已登录用户：发起彩虹聚合登录绑定跳转，签发包含 intent='bind' 与当前 user_id 的一次性 state。
+     */
+    public function bindRedirect(Request $request, string $channel): JsonResponse
+    {
+        $provider = $this->requireProvider();
+        $user = $this->requireUser($request);
+
+        $data = $request->validate([
+            'redirect_uri' => ['nullable', 'string', 'max:512'],
+        ]);
+
+        $rawRedirectUri = trim((string) ($data['redirect_uri'] ?? ''));
+        if ($rawRedirectUri === '') {
+            $fallbackBase = '';
+            foreach ([
+                config('app.client_console_url'),
+                config('idc.client_console_url'),
+                config('app.frontend_url'),
+                config('app.url'),
+            ] as $candidate) {
+                $normalized = rtrim(trim((string) $candidate), '/');
+                if ($normalized !== '') {
+                    $fallbackBase = $normalized;
+                    break;
+                }
+            }
+            $rawRedirectUri = $fallbackBase !== '' ? $fallbackBase.'/client/profile' : '';
+        }
+
+        $redirectUri = $this->assertTrustedRedirectUri($rawRedirectUri);
+        $normalizedChannel = strtolower(trim($channel));
+        $state = $this->socialLoginService->issueState(
+            $provider->key(),
+            $normalizedChannel,
+            [
+                'intent' => 'bind',
+                'user_id' => (int) $user->id,
+            ]
+        );
+
+        $url = $provider->authorizeUrl($normalizedChannel, $redirectUri, $state);
+
+        return $this->success([
+            'redirect_url' => $url,
+            'state' => $state,
+            'channel' => $normalizedChannel,
+            'provider' => $provider->key(),
+        ]);
+    }
+
+    /**
      * 已登录用户：绑定当前第三方身份。
      */
     public function bind(Request $request, string $channel): JsonResponse
@@ -338,6 +389,7 @@ class SocialAuthController extends Controller
         // 仅信任配置中的站内来源，不信任请求 Host 头，防止 Host 头投毒绕过白名单劫持授权码。
         $allowedOrigins = array_values(array_filter(array_unique([
             $this->normalizeOrigin((string) config('app.client_console_url', '')),
+            $this->normalizeOrigin((string) config('idc.client_console_url', '')),
             $this->normalizeOrigin((string) config('app.frontend_url', '')),
             $this->normalizeOrigin((string) config('app.url', '')),
         ])));

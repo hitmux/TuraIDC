@@ -105,6 +105,7 @@ import { errorMessage } from '@/utils/userMessage';
 import {
   bufferToBase64Url,
   hasPlatformAuthenticator,
+  isWebAuthnCancelError,
   isWebAuthnSupported,
   prepareCreationOptions,
 } from '@/utils/webauthn';
@@ -167,14 +168,14 @@ function openDeletePasskeyDialog(item: AdminPasskeyCredential) {
 }
 
 function buildStepUpPayload(): AdminTwoFactorStepUpPayload | null {
-  const password = passkeyStepUp.value.password.trim();
-  if (!password) {
+  const rawPassword = passkeyStepUp.value.password;
+  if (!rawPassword) {
     MessagePlugin.warning(t('twoFactor.passwordRequired'));
     return null;
   }
 
   if (!twoFactorEnabled.value) {
-    return { password };
+    return { password: rawPassword };
   }
 
   if (passkeyStepUp.value.useRecoveryCode) {
@@ -183,7 +184,7 @@ function buildStepUpPayload(): AdminTwoFactorStepUpPayload | null {
       MessagePlugin.warning(t('twoFactor.recoveryRequired'));
       return null;
     }
-    return { password, recovery_code: recoveryCode };
+    return { password: rawPassword, recovery_code: recoveryCode };
   }
 
   const code = passkeyStepUp.value.code.trim();
@@ -192,7 +193,7 @@ function buildStepUpPayload(): AdminTwoFactorStepUpPayload | null {
     return null;
   }
 
-  return { password, code };
+  return { password: rawPassword, code };
 }
 
 async function submitPasskeyStepUp() {
@@ -266,6 +267,10 @@ async function executeAddPasskey(stepUpPayload: AdminTwoFactorStepUpPayload) {
     MessagePlugin.success(t('user.security.addSuccess'));
     await loadPasskeys();
   } catch (error) {
+    if (isWebAuthnCancelError(error)) {
+      MessagePlugin.info(t('user.security.cancelled'));
+      return;
+    }
     MessagePlugin.error(errorMessage(error, t('user.security.addFailed')));
   } finally {
     stepUpSubmitting.value = false;

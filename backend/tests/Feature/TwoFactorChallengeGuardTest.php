@@ -105,6 +105,45 @@ class TwoFactorChallengeGuardTest extends TestCase
             ->assertStatus(422);
     }
 
+    public function test_verify_login_rejects_simultaneous_code_and_recovery_code(): void
+    {
+        $challenge = app(LoginChallengeService::class)
+            ->issue('client', 123, 'password', '127.0.0.1', 'agent-a');
+
+        $this->withHeaders(['User-Agent' => 'agent-a'])
+            ->postJson('/api/v2/client/login/2fa', [
+                'challenge_token' => $challenge['challenge_token'],
+                'code' => '123456',
+                'recovery_code' => 'ABCDE12345',
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200);
+    }
+
+    public function test_active_challenges_are_capped_at_three_and_evict_oldest(): void
+    {
+        $service = app(LoginChallengeService::class);
+
+        $first = $service->issue('client', 456, 'password', '127.0.0.1', 'agent-cap')['challenge_token'];
+        $second = $service->issue('client', 456, 'password', '127.0.0.1', 'agent-cap')['challenge_token'];
+        $third = $service->issue('client', 456, 'password', '127.0.0.1', 'agent-cap')['challenge_token'];
+        $fourth = $service->issue('client', 456, 'password', '127.0.0.1', 'agent-cap')['challenge_token'];
+
+        // 第 4 枚签发后，最旧的第 1 枚必须被自动淘汰，其余 3 枚仍有效
+        $this->assertNull($service->resolve($first, 'client', 'agent-cap'));
+        $this->assertNotNull($service->resolve($second, 'client', 'agent-cap'));
+        $this->assertNotNull($service->resolve($third, 'client', 'agent-cap'));
+        $this->assertNotNull($service->resolve($fourth, 'client', 'agent-cap'));
+
+        // forget 清理后新签发不再误淘汰有效挑战
+        $service->forget($second);
+        $fifth = $service->issue('client', 456, 'password', '127.0.0.1', 'agent-cap')['challenge_token'];
+        $this->assertNull($service->resolve($second, 'client', 'agent-cap'));
+        $this->assertNotNull($service->resolve($third, 'client', 'agent-cap'));
+        $this->assertNotNull($service->resolve($fourth, 'client', 'agent-cap'));
+        $this->assertNotNull($service->resolve($fifth, 'client', 'agent-cap'));
+    }
+
     public function test_enabled_for_rethrows_non_missing_table_database_errors(): void
     {
         $armed = true;

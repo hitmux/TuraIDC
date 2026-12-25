@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\Client\V2\TwoFactor;
 
 use App\Http\Requests\Client\V2\Common\ClientFormRequest;
+use Illuminate\Validation\Validator;
 
 /**
  * 两步验证登录第二步。
@@ -33,6 +34,23 @@ class VerifyLoginRequest extends ClientFormRequest
             // 验证码允许用户带空格（「123 456」），归一化交给 TotpService
             'code' => ['nullable', 'string', 'max:16'],
             'recovery_code' => ['nullable', 'string', 'max:32'],
+        ];
+    }
+
+    /**
+     * @return array<int, callable>
+     */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator): void {
+                $code = (string) ($this->input('code') ?? '');
+                $recoveryCode = (string) ($this->input('recovery_code') ?? '');
+
+                if ($code !== '' && $recoveryCode !== '') {
+                    $validator->errors()->add('code', '验证码与恢复码只能二选一提交');
+                }
+            },
         ];
     }
 

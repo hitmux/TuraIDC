@@ -241,14 +241,13 @@ class ProductCatalogService
      * 三个开关默认全开（弹窗默认全选），「同步价格」= 商品价格 + 配置项价格
      * 两项一起同步；「同步配置」只拉配置项结构。
      *
-     * @param  array{scope_type:string, scope_id:int, product_ids?:list<int>, sync_description?:bool, sync_pricing?:bool, sync_config_options?:bool, sync_config_pricing?:bool, sync_trial?:bool}  $data
+     * @param  array{scope_type:string, scope_id?:int|null, product_ids?:list<int>, sync_description?:bool, sync_pricing?:bool, sync_config_options?:bool, sync_config_pricing?:bool, sync_trial?:bool}  $data
      * @return array<string, mixed>
      */
     public function catalogSync(array $data): array
     {
-        // FormRequest 保证 scope_type / scope_id 必有且合法，这里不再兜底（PHPStan 对必有键的 ?? 会报冗余）
         $scopeType = (string) $data['scope_type'];
-        $scopeId = (int) $data['scope_id'];
+        $scopeId = $scopeType === 'products' ? 0 : (int) ($data['scope_id'] ?? 0);
 
         $productIds = collect(match ($scopeType) {
             'product' => [$scopeId],

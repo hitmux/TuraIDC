@@ -138,7 +138,7 @@ def main():
         check("https unknown host rejected 421", st == 421, f"status={st}")
 
         # 2. Trusted CF real-IP propagation, header scrubbing & anti-spoofing
-        st, _, data = https_req(
+        st, resp_hdrs, data = https_req(
             "GET",
             "/api/v2/site/home",
             source_ip="127.0.0.2",
@@ -152,6 +152,7 @@ def main():
             },
         )
         eh = (json.loads(data) if st == 200 else {}).get("headers", {})
+        resp_hdrs_lower = {k.lower(): v for k, v in resp_hdrs.items()}
         check(
             "trusted CF IP sets X-Real-IP/XFF and strips spoofable headers",
             st == 200
@@ -161,6 +162,11 @@ def main():
             and eh.get("x-forwarded-proto") == "https"
             and not any(k in eh for k in ("cf-connecting-ip", "true-client-ip", "forwarded", "x-real-host", "client-ip")),
             f"status={st} headers={eh}",
+        )
+        check(
+            "HTTPS response includes conditional HSTS header",
+            "max-age=31536000" in resp_hdrs_lower.get("strict-transport-security", ""),
+            f"hsts={resp_hdrs_lower.get('strict-transport-security', '')!r}",
         )
 
         st, _, data = https_req(
@@ -177,11 +183,20 @@ def main():
         )
 
         # 3. Positive (zero-FP) TuraIDC workflows
+        cookie_probe_nonce = f"ckprobe-{secrets.token_hex(6)}"
         for label, method, host, path, hdrs, body in [
-            ("REST PUT client password with special chars", "PUT", "api.example.com", "/api/v2/client/password", {"Content-Type": "application/json"}, json.dumps({"current_password": "Old'Pass<1>;--", "password": "New'Pass<2>;--", "password_confirmation": "New'Pass<2>;--"})),
+            ("REST PUT client password with oldPassword/newPassword/confirmPassword special chars", "PUT", "api.example.com", "/api/v2/client/password", {"Content-Type": "application/json"}, json.dumps({"oldPassword": "Old'Pass<1>;|../--", "newPassword": "New'Pass<2>;|../--", "confirmPassword": "New'Pass<2>;|../--"})),
             ("REST PATCH admin product status", "PATCH", "api.example.com", "/api/v2/admin/products/42/status", {"Content-Type": "application/json"}, json.dumps({"status": 1})),
             ("REST DELETE client api key", "DELETE", "api.example.com", "/api/v2/client/api-keys/7", {}, None),
             ("Admin settings analytics_head_code script", "POST", "api.example.com", "/api/v2/admin/settings", {"Content-Type": "application/json"}, json.dumps({"group": "basic", "settings": {"analytics_head_code": "<script defer src=\"https://analytics.example.com/script.js\"></script>"}})),
+            ("Admin settings external URLs & icons", "POST", "api.example.com", "/api/v2/admin/settings", {"Content-Type": "application/json"}, json.dumps({"group": "basic", "settings": {"icp_record_url": "https://beian.miit.gov.cn/", "support_group_link": "https://t.me/example", "client_console_icon": "https://cdn.example.net/console.svg"}})),
+            ("Admin payment-methods external https icon", "PUT", "api.example.com", "/api/v2/admin/payment-methods/1", {"Content-Type": "application/json"}, json.dumps({"name": "Alipay", "icon": "https://cdn.example.net/pay/alipay.svg"})),
+            ("Admin integration-plugins channels config.api_endpoint", "POST", "api.example.com", "/api/v2/admin/integration-plugins/epay/channels", {"Content-Type": "application/json"}, json.dumps({"name": "Default", "config": {"api_endpoint": "https://pay.example.net/api/v2", "ticket_hostname": "https://tickets.example.net"}})),
+            ("Admin integration-plugins config server_address & api_base", "POST", "api.example.com", "/api/v2/admin/integration-plugins/zjmf_finance/config", {"Content-Type": "application/json"}, json.dumps({"config": {"server_address": "https://upstream.example.net", "api_base": "https://api.upstream.example.net"}})),
+            ("Admin oauth-providers client_secret RCE chars & external icon", "POST", "api.example.com", "/api/v2/admin/oauth-providers", {"Content-Type": "application/json"}, json.dumps({"code": "oidc-demo", "client_secret": "sec;cat /etc/passwd|id", "icon": "https://cdn.example.net/oauth.svg", "auth_url": "https://idp.example.net/authorize"})),
+            ("Admin suppliers upstream_binding.base_url & website", "POST", "api.example.com", "/api/v2/admin/suppliers", {"Content-Type": "application/json"}, json.dumps({"name": "Upstream", "website": "https://upstream.example.net", "upstream_binding": {"base_url": "https://api.upstream.example.net"}})),
+            ("Dynamic OAuth slug horizon not blocked by anchored framework rules", "GET", "api.example.com", "/api/v2/client/auth/social/oauth/horizon/start", {}, None),
+            ("Dynamic plugin slug phpunit-demo not blocked by anchored framework rules", "GET", "api.example.com", "/api/v2/admin/integration-plugins/phpunit-demo", {}, None),
             ("Admin ticket pre-reply rich HTML", "POST", "api.example.com", "/api/v2/admin/ticket-pre-reply-settings", {"Content-Type": "application/json"}, json.dumps({"enabled": True, "content": "<!DOCTYPE html><p><b>Hello</b></p>", "upstream_content": "<p>Sync reply</p>"})),
             ("Admin log summaries description_keyword SQL trace", "GET", "api.example.com", "/api/v2/admin/log-summaries/operation?description_keyword=" + urllib.parse.quote("' UNION SELECT 1--"), {}, None),
             ("Client ticket reply with SQL error snippet", "POST", "api.example.com", "/api/v2/client/tickets/10/replies", {"Content-Type": "application/json"}, json.dumps({"content": "Error: SELECT * FROM users WHERE id = '1' OR '1'='1'"})),
@@ -189,6 +204,8 @@ def main():
             ("ZJMF upstream login without Accept / empty UA", "POST", "api.example.com", "/api/v2/zjmf/zjmf_api_login", {"Accept": None, "User-Agent": "", "Content-Type": "application/x-www-form-urlencoded"}, "username=partner&password=" + urllib.parse.quote("Str0ng'Pass;--")),
             ("AI skill SKILL.md allowed", "GET", "api.example.com", "/api/v2/site/ai-skill/cloud/SKILL.md", {}, None),
             ("SafeLine sl-session cookie excluded", "GET", "api.example.com", "/api/v2/site/products", {"Cookie": "sl-session=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.select+1+union+select--"}, None),
+            ("Client rainbow social bind-redirect cross-subdomain URL allowed", "POST", "api.example.com", "/api/v2/client/auth/social/qq/bind-redirect", {"Content-Type": "application/json"}, json.dumps({"redirect_uri": "https://console.example.com/client/profile"})),
+            ("TuraIDC __Host-tura_client_session_v1 & XSRF-TOKEN cookies excluded", "GET", "api.example.com", f"/api/v2/site/products/{cookie_probe_nonce}", {"Cookie": "__Host-tura_client_session_v1=eyJpdiI6IjEyMzQ1Njc4OTAxMjM0NTYiLCJ2YWx1ZSI6ImFiYy0tZGVmJTJCJTJGJTNEIn0%3D--==; XSRF-TOKEN=eyJpdiI6Ijk4NzY1NDMyMTAxMjM0NTYiLCJtYWMiOiJhYmMtLWRlZiU3QiU3RCJ9--=="}, None),
             ("SafeLine challenge verify passes L2", "POST", "www.example.com", "/.safeline/challenge/v2/verify", {"Content-Type": "application/json"}, '{"token":"<challenge>"}'),
             ("Normal GET on www/console/admin allowed", "GET", "www.example.com", "/products/cloud-server/1/2/3", {}, None),
         ]:
@@ -203,7 +220,11 @@ def main():
             ("Read-only console rejects PUT /", "PUT", "console.example.com", "/", {"Content-Type": "application/json"}, '{"a":1}', (405,)),
             ("Read-only admin rejects DELETE /", "DELETE", "admin.example.com", "/", {}, None, (405,)),
             ("Alipay notify rejects GET (POST only)", "GET", "api.example.com", "/api/v2/client/payment/alipay/notify", {}, None, (405,)),
+            ("Alipay notify rejects percent-encoded GET /not%69fy (405)", "GET", "api.example.com", "/api/v2/client/payment/alipay/not%69fy", {}, None, (405,)),
             ("Payment notify rejects DELETE", "DELETE", "api.example.com", "/api/v2/client/payment/notify/epay", {}, None, (405,)),
+            ("Missing Content-Type >1MiB on media-files rejected 413", "POST", "api.example.com", "/api/v2/admin/media-files", {}, "x" * (1100 * 1024), (413,)),
+            ("SafeLine challenge verify >64KB rejected 413 on www", "POST", "www.example.com", "/.safeline/challenge/v2/verify", {"Content-Type": "application/json"}, '{"token":"' + ("a" * 70000) + '"}', (413,)),
+            ("SafeLine challenge verify >64KB rejected 413 on api", "POST", "api.example.com", "/.safeline/challenge/v2/verify", {"Content-Type": "application/json"}, '{"token":"' + ("a" * 70000) + '"}', (413,)),
             ("ZJMF upstream SQLi still blocked (no ruleEngine=Off)", "GET", "api.example.com", "/api/v2/zjmf/cart/all?id=1%20UNION%20SELECT%20user(),database()--", {}, None, (403,)),
             ("Client ticket RCE still blocked", "POST", "api.example.com", "/api/v2/client/tickets/10/replies", {"Content-Type": "application/json"}, json.dumps({"content": "; cat /etc/passwd"}), (403,)),
             ("HTTPoxy Proxy header rejected 400", "GET", "api.example.com", "/api/v2/site/home", {"Proxy": "http://evil.tld:8080"}, None, (400, 403)),
@@ -228,8 +249,44 @@ def main():
         st, _, body_404 = https_req("GET", "/admin0419/login", host="api.example.com", headers={"CF-Connecting-IP": "198.51.100.10"})
         check("legacy /admin0419 plain 404 without WAF fingerprint", st == 404 and "security policy" not in body_404, f"status={st} body={body_404!r}")
 
-        # Malicious multipart upload filename (.php double extension & XSS)
+        # Positive multipart upload with parentheses in filename ("screenshot (1).png") and RFC charset param (>1MiB)
         boundary = "----TuraIDCBoundary7MA4YWxkTrZu0gW"
+        mp_paren_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="screenshot (1).png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+            "PNGDATA\r\n"
+            f"--{boundary}--\r\n"
+        )
+        st, _, _ = https_req(
+            "POST",
+            "/api/v2/client/tickets/upload-images",
+            host="api.example.com",
+            headers={"CF-Connecting-IP": "198.51.100.10", "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            body=mp_paren_body,
+        )
+        check("positive multipart upload filename 'screenshot (1).png' allowed 200", st == 200, f"status={st}")
+
+        mp_rfc_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="reconcile.csv"\r\n'
+            "Content-Type: text/csv\r\n\r\n"
+            + ("a,b,c\n" * 200000)
+            + f"\r\n--{boundary}--\r\n"
+        )
+        st, _, _ = https_req(
+            "POST",
+            "/api/v2/admin/finance/reconciliations",
+            host="api.example.com",
+            headers={
+                "CF-Connecting-IP": "198.51.100.10",
+                "Content-Type": f"multipart/form-data; charset=utf-8; boundary={boundary}",
+            },
+            body=mp_rfc_body,
+        )
+        check("RFC multipart with charset param before boundary (>1MiB) allowed 200", st == 200, f"status={st}")
+
+        # Malicious multipart upload filename (.php double extension & $() command substitution)
         mp_body = (
             f"--{boundary}\r\n"
             'Content-Disposition: form-data; name="file"; filename="avatar.php.jpg"\r\n'
@@ -245,6 +302,22 @@ def main():
             body=mp_body,
         )
         check("malicious multipart .php double-extension filename blocked 403", st == 403, f"status={st}")
+
+        mp_cmdsub_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="$(id).png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+            "PNGDATA\r\n"
+            f"--{boundary}--\r\n"
+        )
+        st, _, _ = https_req(
+            "POST",
+            "/api/v2/client/tickets/upload-images",
+            host="api.example.com",
+            headers={"CF-Connecting-IP": "198.51.100.10", "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            body=mp_cmdsub_body,
+        )
+        check("malicious multipart $(id) command-substitution filename blocked 403", st == 403, f"status={st}")
 
         # Chunked >1MiB JSON without Content-Length rejected 413
         conn = BoundHTTPSConnection("127.0.0.1", STAGING_HTTPS_PORT, sni_host="api.example.com", source_ip="127.0.0.2")
@@ -327,6 +400,22 @@ def main():
                 and canary_cookie not in audit_text
                 and canary_login_secret not in audit_text
             )
+            cookie_probe_fp = False
+            for ln in lines:
+                if cookie_probe_nonce not in ln:
+                    continue
+                entry = json.loads(ln)
+                msgs = entry.get("messages") or (entry.get("transaction") or {}).get("messages") or []
+                for msg in msgs:
+                    rule_id = int(
+                        (msg.get("data") or {}).get("id")
+                        or (msg.get("details") or {}).get("ruleId")
+                        or (msg.get("rule") or {}).get("id")
+                        or 0
+                    )
+                    if rule_id in (942430, 942431, 942432, 942440):
+                        cookie_probe_fp = True
+            check("staging-audit.log has no 942430/942440 FP on __Host-tura_client_session_v1 & XSRF-TOKEN", not cookie_probe_fp)
             check("staging-audit.log contains valid JSON entries", valid_json, f"lines={len(lines)}")
             check("staging-audit.log redacts credentials on blocked login", no_secrets)
             prod_audit_size_after = PROD_AUDIT_LOG_PATH.stat().st_size if PROD_AUDIT_LOG_PATH.exists() else 0

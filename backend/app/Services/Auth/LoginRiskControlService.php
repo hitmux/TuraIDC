@@ -51,6 +51,9 @@ class LoginRiskControlService
 
     private const ACCOUNT_IP_DECAY_SECONDS = 900;
 
+    /** 两步验证的账号+IP 衰减窗口与 DB 锁定时长（UserTwoFactor::LOCK_MINUTES = 5 分钟）保持一致 */
+    private const TWO_FACTOR_ACCOUNT_IP_DECAY_SECONDS = 300;
+
     private const ACCOUNT_MAX_ATTEMPTS = 1;
 
     private const ACCOUNT_DECAY_SECONDS = 1800;
@@ -164,7 +167,7 @@ class LoginRiskControlService
         $scope = $this->normalizeScope($scope);
 
         if ($account !== '' && $ip !== '') {
-            RateLimiter::hit($this->accountIpKey($scope, $account, $ip), self::ACCOUNT_IP_DECAY_SECONDS);
+            RateLimiter::hit($this->accountIpKey($scope, $account, $ip), $this->accountIpDecaySeconds($scope));
             $this->recordFailedIpForAccount($scope, $account, $ip);
         }
 
@@ -213,6 +216,13 @@ class LoginRiskControlService
             1,
             now()->addSeconds(self::FAILURE_ALERT_DECAY_SECONDS)
         );
+    }
+
+    private function accountIpDecaySeconds(string $scope): int
+    {
+        return in_array($scope, [self::SCOPE_CLIENT_TWO_FACTOR, self::SCOPE_ADMIN_TWO_FACTOR], true)
+            ? self::TWO_FACTOR_ACCOUNT_IP_DECAY_SECONDS
+            : self::ACCOUNT_IP_DECAY_SECONDS;
     }
 
     private function accountIpKey(string $scope, string $account, string $ip): string

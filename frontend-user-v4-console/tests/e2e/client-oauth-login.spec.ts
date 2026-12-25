@@ -94,18 +94,26 @@ async function mockClientApi(page: Page): Promise<{
   return state;
 }
 
-test('登录页显示配置驱动的第三方按钮并发起授权', async ({ page }) => {
+test('登录页显示配置驱动的第三方按钮（含品牌 SVG 与 OIDC 兜底图形）并发起授权', async ({ page }) => {
   const state = await mockClientApi(page);
 
   await page.goto('/login', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.social-login__list')).toBeVisible();
-  await expect(page.getByLabel(/GitHub/).first()).toBeVisible();
+
+  // GitHub 按钮必须渲染可见品牌 SVG path（回归 F-P1-24：不再是空白方框）
+  const githubButton = page.getByLabel(/GitHub/).first();
+  await expect(githubButton).toBeVisible();
+  await expect(githubButton.locator('svg')).toBeVisible();
+  await expect(githubButton.locator('svg path')).toHaveCount(1);
+
+  // 自定义 OIDC 渠道（无预设图标）必须渲染可见首字兜底徽标
+  const oidcButton = page.getByLabel(/自建 OIDC/).first();
+  await expect(oidcButton).toBeVisible();
+  await expect(oidcButton.locator('.social-channel-icon__fallback')).toBeVisible();
+  await expect(oidcButton).toContainText('自');
 
   // 点击配置驱动的按钮 → start 接口被调用并跳转到受拦截的 stub URL
-  await page
-    .getByLabel(/自建 OIDC/)
-    .first()
-    .click();
+  await oidcButton.click();
 
   await expect.poll(() => state.lastStart).toBe('/api/v2/client/auth/social/oauth/my-oidc/start');
   expect(state.lastStartBody).toMatchObject({ intent: 'login' });
@@ -116,9 +124,8 @@ test('回调携带 social_exchange 时用 XHR 换 Cookie 会话并进入控制�
   const state = await mockClientApi(page);
 
   await page.goto('/login?social_exchange=one-time-code-abc', { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1500);
 
-  expect(state.lastExchange).not.toBeNull();
+  await expect.poll(() => state.lastExchange).not.toBeNull();
   expect(state.authenticated).toBe(true);
 
   // 换回的 Cookie 会话成功落地：路由已进入控制台布局且未写入明文 client_token
@@ -312,4 +319,109 @@ test('账户安全页社交绑定按 (provider, channel) 匹配且解绑传递 p
   });
   await expect(page.getByText('第三方账号已解绑。')).toBeVisible();
   await expect(githubRow.getByText('未绑定')).toBeVisible();
+});
+
+test('账户安全页合并展示彩虹渠道绑定（走 bind-redirect）与历史停用渠道既有绑定', async ({ page }) => {
+  let bindRedirectPath = '';
+  let rainbowBindPayload: Record<string, unknown> | null = null;
+  let bindings = [{ provider: 'legacy_oauth', channel: 'legacy_qq', nickname: '老用户', avatar: '', bound_at: '' }];
+
+  await page.route('https://rainbow.example.test/**', (route: Route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<html><body>rainbow-bind-stub</body></html>',
+    }),
+  );
+
+  await page.route(
+    (url) => url.pathname === '/api/v2/client/auth/browser-session',
+    (route: Route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 0, data: { authenticated: true, csrf_token: CSRF_TOKEN } }),
+      }),
+  );
+
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    const ok = (data: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+    if (url.pathname.endsWith('/auth/info')) {
+      return ok({ id: 9, nickname: 'OAuth 用户', email: 'oauth@example.com' });
+    }
+    if (url.pathname.endsWith('/auth/2fa/status')) {
+      return ok({
+        enabled: false,
+        pending_setup: false,
+        enabled_at: null,
+        last_used_at: null,
+        recovery_codes_remaining: 0,
+        locked_until: null,
+      });
+    }
+    if (url.pathname.endsWith('/auth/social/oauth/providers')) {
+      return ok({ list: [] });
+    }
+    if (url.pathname.endsWith('/auth/social/providers')) {
+      return ok({ providers: [{ provider: 'rainbow', channel: 'qq', label: 'QQ' }], auto_register: false });
+    }
+    if (url.pathname.endsWith('/auth/social/bindings')) {
+      return ok({ bindings });
+    }
+    if (url.pathname.endsWith('/auth/social/qq/bind-redirect') && method === 'POST') {
+      bindRedirectPath = url.pathname;
+      return ok({ redirect_url: 'https://rainbow.example.test/authorize?state=bind-state', state: 'bind-state' });
+    }
+    if (url.pathname.endsWith('/auth/social/qq/bind') && method === 'POST') {
+      rainbowBindPayload = route.request().postDataJSON() as Record<string, unknown> | null;
+      bindings = [...bindings, { provider: 'rainbow', channel: 'qq', nickname: '企鹅', avatar: '', bound_at: '' }];
+      return ok({ channel: 'qq', nickname: '企鹅' });
+    }
+    if (url.pathname.endsWith('/auth/social/legacy_qq/binding') && method === 'DELETE') {
+      bindings = bindings.filter((b) => b.channel !== 'legacy_qq');
+      return ok(null);
+    }
+    return ok({});
+  });
+
+  // 1. 先验证彩虹回调 query ?code=&state=&type= 会消费绑定并清理地址栏
+  await page.goto('/client/security?code=rc-123&state=rs-456&type=qq', { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => rainbowBindPayload).toEqual({ code: 'rc-123', state: 'rs-456' });
+  await expect(page).toHaveURL(/\/client\/security$/);
+
+  // 2. 历史停用渠道既有绑定（orphaned）：仅展示已绑定 + 解绑按钮，解绑后整行消失不出现失效绑定按钮
+  const orphanedRow = page.locator('.security-item').filter({ hasText: 'legacy_qq' }).first();
+  await expect(orphanedRow.getByText('已绑定')).toBeVisible();
+  await expect(orphanedRow.getByRole('button', { name: '绑定', exact: true })).toHaveCount(0);
+  await orphanedRow.getByRole('button', { name: '解绑' }).click();
+  await page.getByRole('button', { name: '确定', exact: true }).last().click();
+  await expect(page.locator('.security-item').filter({ hasText: 'legacy_qq' })).toHaveCount(0);
+
+  // 3. 验证未绑定的彩虹渠道点击「绑定」会走 POST /auth/social/{channel}/bind-redirect
+  bindings = [];
+  await page.goto('/client/security', { waitUntil: 'domcontentloaded' });
+  const qqRow = page.locator('.security-item').filter({ hasText: 'QQ' }).first();
+  await qqRow.getByRole('button', { name: '绑定', exact: true }).click();
+  await expect.poll(() => bindRedirectPath).toBe('/api/v2/client/auth/social/qq/bind-redirect');
+  await expect(page).toHaveURL(/^https:\/\/rainbow\.example\.test\/authorize\?state=bind-state/);
+
+  // 4. 安全回归（CSPT 防护）：恶意路径穿越 type 必须被前端拦截，不得向任何其他 POST 端点发请求
+  let crossPathPostCount = 0;
+  await page.route('**/api/v2/client/services/**', async (route) => {
+    crossPathPostCount += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ code: 0, data: null }),
+    });
+  });
+  await page.goto('/client/security?code=1&state=1&type=../../services/42/snapshots/7/restore%3Fx=', {
+    waitUntil: 'domcontentloaded',
+  });
+  await expect(page).toHaveURL(/\/client\/security$/);
+  expect(crossPathPostCount).toBe(0);
 });

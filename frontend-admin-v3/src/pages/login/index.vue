@@ -141,7 +141,8 @@ import { useGeeTestCaptcha } from '@/hooks/useGeeTestCaptcha';
 import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import { resolveAdminHomePath } from '@/utils/route/adminHome';
-import { bufferToBase64Url, isWebAuthnSupported, prepareRequestOptions } from '@/utils/webauthn';
+import { errorMessage as resolveErrorMessage } from '@/utils/userMessage';
+import { bufferToBase64Url, isWebAuthnCancelError, isWebAuthnSupported, prepareRequestOptions } from '@/utils/webauthn';
 
 const router = useRouter();
 const userStore = useUserStore();
@@ -302,7 +303,12 @@ async function handlePasskeyLogin() {
     const assertion = (await navigator.credentials.get({
       publicKey: prepareRequestOptions(options.publicKey),
     })) as PublicKeyCredential | null;
-    if (!assertion) return;
+    if (!assertion) {
+      const msg = t('login.passkeyCancelled');
+      errorMessage.value = msg;
+      MessagePlugin.info(msg);
+      return;
+    }
 
     const response = assertion.response as AuthenticatorAssertionResponse;
     await userStore.loginWithPasskey({
@@ -316,7 +322,13 @@ async function handlePasskeyLogin() {
     MessagePlugin.success(t('login.loginSuccess'));
     goAfterLogin();
   } catch (error) {
-    const msg = error instanceof Error ? error.message : t('login.passkeyFailed');
+    if (isWebAuthnCancelError(error)) {
+      const msg = t('login.passkeyCancelled');
+      errorMessage.value = msg;
+      MessagePlugin.info(msg);
+      return;
+    }
+    const msg = resolveErrorMessage(error, t('login.passkeyFailed'));
     errorMessage.value = msg;
     MessagePlugin.error(msg);
   } finally {

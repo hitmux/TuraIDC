@@ -114,4 +114,52 @@ class PanelAccessExtractorTest extends TestCase
         $this->assertSame('cdn', $method->invoke(null, $panelOf('https://www.heicdn.cn/#/auth-redirect?action=jwt_login')));
         $this->assertSame('cdn', $method->invoke(null, $panelOf('https://panel.cdnfly.example.com/')));
     }
+
+    #[Test]
+    public function from_html_resolves_script_btoa_replace_chain_and_backfills_panel_username(): void
+    {
+        $html = <<<'HTML'
+<div class="panel-box">
+<script>
+var token = "ab/cd/ef==";
+token = token.replace(/\//g, "_").replace(/=/g, ",");
+var params = "?access_token=" + token + "&username=ser862441826426&uid=16118";
+var encodedUrl = btoa(params);
+window.open("https://cdn.example.com/cdnlogin?token=" + encodedUrl);
+</script>
+</div>
+HTML;
+
+        $panel = PanelAccessExtractor::fromHtml($html);
+
+        $expectedPayload = 'access_token=ab_cd_ef,,&username=ser862441826426&uid=16118';
+        $expectedToken = strtr(base64_encode($expectedPayload), ['/' => '_', '=' => ',']);
+
+        $this->assertSame('https://cdn.example.com/cdnlogin?token='.$expectedToken, $panel['panel_url']);
+        $this->assertSame('ser862441826426', $panel['panel_username']);
+        $this->assertSame('cdn', $panel['panel_type']);
+    }
+
+    #[Test]
+    public function from_html_respects_replace_flags_and_regex_literal_escapes(): void
+    {
+        // 无 g 标志仅替换首个命中；同时覆盖 \. / \+ / \\ 与替换串转义。
+        $html = <<<'HTML'
+<script>
+var token = "a/b/c.d+e";
+token = token.replace(/\//, "_").replace(/\./g, "-").replace(/\+/g, "x");
+var params = "?access_token=" + token + "&username=single_flag_user&uid=9";
+var encodedUrl = btoa(params);
+window.open("https://panel.example.com/login?token=" + encodedUrl);
+</script>
+HTML;
+
+        $panel = PanelAccessExtractor::fromHtml($html);
+
+        $expectedPayload = 'access_token=a_b/c-dxe&username=single_flag_user&uid=9';
+        $expectedToken = strtr(base64_encode($expectedPayload), ['/' => '_', '=' => ',']);
+
+        $this->assertSame('https://panel.example.com/login?token='.$expectedToken, $panel['panel_url']);
+        $this->assertSame('single_flag_user', $panel['panel_username']);
+    }
 }

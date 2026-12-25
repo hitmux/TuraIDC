@@ -159,7 +159,7 @@ test.describe('商品目录同步上游', () => {
     await ensureProductListView(page);
 
     const row = page.locator('tr').filter({ hasText: '标准云服务器' }).first();
-    await expect(row).toBeVisible();
+    await expect(row).toBeVisible({ timeout: 15000 });
     await row.getByRole('button', { name: /更多/ }).first().click();
     await page
       .locator('.t-popup:visible .t-dropdown__item')
@@ -224,6 +224,41 @@ test.describe('商品目录同步上游', () => {
     });
   });
 
+  test('批量勾选入口提交 scope_type=products 且不携带 scope_id', async ({ page }) => {
+    const syncRequest = page.waitForRequest(
+      (request) =>
+        request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/v2/admin/products/catalog-sync'),
+    );
+
+    await page.goto('/admin/products', { waitUntil: 'domcontentloaded' });
+    await ensureProductListView(page);
+
+    const row = page.locator('tr').filter({ hasText: '标准云服务器' }).first();
+    await expect(row).toBeVisible({ timeout: 15000 });
+    await row.locator('.t-checkbox').first().click();
+
+    const batchBar = page.locator('.product-batch-bar');
+    await expect(batchBar).toBeVisible();
+    await batchBar.getByRole('button', { name: '同步上游' }).click();
+
+    const dialog = page.locator('.t-dialog:visible');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: '开始同步' }).click();
+
+    const request = await syncRequest;
+    const body = request.postDataJSON() as Record<string, unknown>;
+    expect(body).toMatchObject({
+      scope_type: 'products',
+      product_ids: [101],
+      sync_description: true,
+      sync_pricing: true,
+      sync_config_options: true,
+      sync_config_pricing: true,
+      sync_trial: true,
+    });
+    expect(body.scope_id).toBeUndefined();
+  });
+
   test('全部取消时拦截提交且不发起请求', async ({ page }) => {
     let syncCalled = false;
     page.on('request', (request) => {
@@ -234,7 +269,7 @@ test.describe('商品目录同步上游', () => {
     await ensureProductListView(page);
 
     const row = page.locator('tr').filter({ hasText: '标准云服务器' }).first();
-    await expect(row).toBeVisible();
+    await expect(row).toBeVisible({ timeout: 15000 });
     await row.getByRole('button', { name: /更多/ }).first().click();
     await page
       .locator('.t-popup:visible .t-dropdown__item')
@@ -247,8 +282,9 @@ test.describe('商品目录同步上游', () => {
     }
     await dialog.getByRole('button', { name: '开始同步' }).click();
 
-    // 前端拦截：不发起请求
-    await page.waitForTimeout(600);
+    // 前端拦截：弹出校验提示且不关闭弹窗、不发起请求
+    await expect(page.locator('.t-message')).toContainText('请至少选择一个同步项');
+    await expect(dialog).toBeVisible();
     expect(syncCalled).toBe(false);
   });
 });

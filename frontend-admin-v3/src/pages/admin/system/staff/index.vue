@@ -101,6 +101,13 @@
             <t-button v-if="canDeleteStaff(row)" theme="danger" variant="text" @click="handleDelete(row)">{{
               $t('admin.staff.delete')
             }}</t-button>
+            <t-dropdown
+              v-if="canResetStaffSecurity(row)"
+              :options="staffSecurityActions()"
+              @click="(option) => handleStaffSecurityAction(option as DropdownOption, row)"
+            >
+              <t-button theme="warning" variant="text">{{ $t('admin.staff.securityMore') }}</t-button>
+            </t-dropdown>
           </t-space>
         </template>
       </t-table>
@@ -223,12 +230,20 @@ const { mode: viewMode, isCard: isCardView, setMode: setViewMode } = useAdminVie
 import './index.less';
 
 import { SearchIcon, UserAddIcon } from 'tdesign-icons-vue-next';
-import type { FormInstanceFunctions, FormRule, PageInfo, PrimaryTableCol, TableRowData } from 'tdesign-vue-next';
+import type {
+  DropdownOption,
+  FormInstanceFunctions,
+  FormRule,
+  PageInfo,
+  PrimaryTableCol,
+  TableRowData,
+} from 'tdesign-vue-next';
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next';
 import { computed, onMounted, reactive, ref } from 'vue';
 
 import type { CreateStaffPayload, StaffPayload, StaffRecord, StaffRoleOption } from '@/api/admin-staff';
 import { adminStaffApi } from '@/api/admin-staff';
+import { adminPasskeyApi, adminTwoFactorApi } from '@/api/auth';
 import MobileRecordCard from '@/components/mobile-record-card/index.vue';
 import { AdminPermissions, hasPermissionInList } from '@/constants/permissions';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
@@ -314,7 +329,7 @@ const columns: PrimaryTableCol<TableRowData>[] = [
   { title: t('admin.staff.permissionLabel'), colKey: 'permissionCount', width: 120 },
   { title: t('common.status'), colKey: 'status', width: 100 },
   { title: t('admin.staff.lastLoginLabel'), colKey: 'lastLogin', minWidth: 210 },
-  { title: t('common.action'), colKey: 'actions', fixed: 'right', width: 230 },
+  { title: t('common.action'), colKey: 'actions', fixed: 'right', width: 260 },
 ];
 
 onMounted(async () => {
@@ -374,6 +389,18 @@ function handlePageChange(pageInfo: PageInfo) {
   loadList();
 }
 
+function staffSecurityActions() {
+  return [
+    { content: t('admin.staff.resetTwoFactor'), value: 'resetTwoFactor' },
+    { content: t('admin.staff.revokePasskeys'), value: 'revokePasskeys' },
+  ];
+}
+
+function handleStaffSecurityAction(option: DropdownOption, row: StaffRecord) {
+  if (option.value === 'resetTwoFactor') handleResetTwoFactor(row);
+  else if (option.value === 'revokePasskeys') handleRevokePasskeys(row);
+}
+
 function staffMobileActions(row: StaffRecord) {
   if (!canManage.value) return [];
   const actions = [
@@ -386,6 +413,9 @@ function staffMobileActions(row: StaffRecord) {
   if (canEditStaffIdentity.value) {
     actions.splice(1, 0, { content: t('admin.staff.resetPassword'), value: 'reset' });
   }
+  if (canResetStaffSecurity(row)) {
+    actions.push(...staffSecurityActions());
+  }
   if (canDeleteStaff(row)) {
     actions.push({ content: t('admin.staff.delete'), value: 'delete' });
   }
@@ -396,6 +426,8 @@ function handleStaffMobileAction(value: unknown, row: StaffRecord) {
   if (value === 'edit') openEditDialog(row);
   else if (value === 'reset') openResetDialog(row);
   else if (value === 'toggle') handleToggleStatus(row);
+  else if (value === 'resetTwoFactor') handleResetTwoFactor(row);
+  else if (value === 'revokePasskeys') handleRevokePasskeys(row);
   else if (value === 'delete') handleDelete(row);
 }
 
@@ -562,7 +594,49 @@ function hasPermission(permission: string) {
   return hasPermissionInList(permissions, permission);
 }
 
+function handleResetTwoFactor(row: StaffRecord) {
+  if (!canResetStaffSecurity(row)) return;
+  const dialog = DialogPlugin.confirm({
+    header: t('admin.staff.resetTwoFactorTitle'),
+    body: t('admin.staff.resetTwoFactorConfirm', { name: row.username || row.nickname || row.id }),
+    confirmBtn: { content: t('admin.staff.confirmReset'), theme: 'danger' },
+    cancelBtn: t('common.cancel'),
+    onConfirm: async () => {
+      try {
+        await adminTwoFactorApi.resetStaff(Number(row.id));
+        MessagePlugin.success(t('admin.staff.resetTwoFactorSuccess'));
+        dialog.destroy();
+      } catch (error) {
+        MessagePlugin.error(errorMessage(error, t('admin.staff.resetTwoFactorFailed')));
+      }
+    },
+  });
+}
+
+function handleRevokePasskeys(row: StaffRecord) {
+  if (!canResetStaffSecurity(row)) return;
+  const dialog = DialogPlugin.confirm({
+    header: t('admin.staff.revokePasskeysTitle'),
+    body: t('admin.staff.revokePasskeysConfirm', { name: row.username || row.nickname || row.id }),
+    confirmBtn: { content: t('admin.staff.confirmRevokePasskeys'), theme: 'danger' },
+    cancelBtn: t('common.cancel'),
+    onConfirm: async () => {
+      try {
+        await adminPasskeyApi.revokeStaff(Number(row.id));
+        MessagePlugin.success(t('admin.staff.revokePasskeysSuccess'));
+        dialog.destroy();
+      } catch (error) {
+        MessagePlugin.error(errorMessage(error, t('admin.staff.revokePasskeysFailed')));
+      }
+    },
+  });
+}
+
 function canDeleteStaff(row: StaffRecord) {
   return canEditStaffIdentity.value && Number(row.status) !== 1 && Number(row.id) !== Number(userStore.userInfo?.id);
+}
+
+function canResetStaffSecurity(row: StaffRecord) {
+  return canManage.value && Number(row.id) !== Number(userStore.userInfo?.id);
 }
 </script>

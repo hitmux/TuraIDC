@@ -22,6 +22,13 @@
  */
 
 const ANALYTICS_MARKER_SELECTOR = 'meta[name="site-analytics"]';
+const EXTERNAL_SCRIPT_TIMEOUT_MS = 5000;
+
+interface MountStep {
+  parent: Node;
+  node: Node;
+  waitExternalScript: boolean;
+}
 
 export function injectSiteAnalyticsCode(code: string): void {
   if (typeof document === "undefined") {
@@ -38,27 +45,115 @@ export function injectSiteAnalyticsCode(code: string): void {
   }
 
   const head = document.head || document.documentElement;
+  if (!head) {
+    return;
+  }
+
   const marker = document.createElement("meta");
   marker.setAttribute("name", "site-analytics");
   marker.setAttribute("content", "1");
   head.appendChild(marker);
 
-  // 解析片段：script 节点需要重建才能执行，其余节点（style/meta 等）可原样挂载。
-  const container = document.createElement("div");
-  container.innerHTML = snippet;
+  // 使用 <template> 解析片段：内容处于惰性文档，不会触发 detached <img> 等资源预加载。
+  const template = document.createElement("template");
+  template.innerHTML = snippet;
 
-  const nodes: Node[] = [];
-  container.childNodes.forEach((node) => {
-    nodes.push(node);
-  });
+  const steps: MountStep[] = [];
+  collectMountSteps(template.content, head, steps);
+  runMountSteps(steps, 0);
+}
 
-  nodes.forEach((node) => {
-    if (node.nodeName === "SCRIPT") {
-      head.appendChild(rebuildScriptNode(node as HTMLScriptElement));
+function collectMountSteps(
+  sourceParent: Node,
+  targetParent: Node,
+  steps: MountStep[],
+): void {
+  const children = Array.from(sourceParent.childNodes);
+
+  for (const child of children) {
+    if (child.nodeName === "SCRIPT") {
+      const rebuilt = rebuildScriptNode(child as HTMLScriptElement);
+      const hasSrc =
+        rebuilt.hasAttribute("src") &&
+        Boolean(rebuilt.getAttribute("src")?.trim());
+      const isAsyncOrDefer =
+        rebuilt.hasAttribute("async") || rebuilt.hasAttribute("defer");
+      const waitExternalScript = hasSrc && !isAsyncOrDefer;
+      if (waitExternalScript) {
+        rebuilt.async = false;
+      }
+      steps.push({ parent: targetParent, node: rebuilt, waitExternalScript });
+      continue;
+    }
+
+    // 递归定位容器内嵌套的 <script>（跳过 <noscript>，不执行降级区块内的脚本）
+    if (
+      child.nodeType === 1 &&
+      child.nodeName !== "NOSCRIPT" &&
+      (child as Element).querySelector("script") !== null
+    ) {
+      const shell = child.cloneNode(false);
+      steps.push({
+        parent: targetParent,
+        node: shell,
+        waitExternalScript: false,
+      });
+      collectMountSteps(child, shell, steps);
+      continue;
+    }
+
+    steps.push({
+      parent: targetParent,
+      node: child,
+      waitExternalScript: false,
+    });
+  }
+}
+
+function runMountSteps(steps: MountStep[], startIndex: number): void {
+  let index = startIndex;
+
+  while (index < steps.length) {
+    const step = steps[index];
+
+    if (step.waitExternalScript) {
+      const script = step.node as HTMLScriptElement;
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        script.removeEventListener("load", finish);
+        script.removeEventListener("error", finish);
+        runMountSteps(steps, index + 1);
+      };
+
+      script.addEventListener("load", finish, { once: true });
+      script.addEventListener("error", finish, { once: true });
+      timer = setTimeout(finish, EXTERNAL_SCRIPT_TIMEOUT_MS);
+
+      try {
+        step.parent.appendChild(script);
+      } catch {
+        finish();
+      }
       return;
     }
-    head.appendChild(node);
-  });
+
+    try {
+      step.parent.appendChild(step.node);
+    } catch {
+      // 单节点挂载异常隔离，不阻断后续节点且不产生未捕获异常
+    }
+    index += 1;
+  }
 }
 
 function rebuildScriptNode(source: HTMLScriptElement): HTMLScriptElement {

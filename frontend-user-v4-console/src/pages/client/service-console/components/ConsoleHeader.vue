@@ -19,7 +19,7 @@
           >{{ primaryConnectionLabel }}：{{ primaryConnectionValues[0] || '--' }}</span
         >
         <span v-if="compact" class="meta-item meta-region">{{ compactRegionLabel }}：{{ serviceRegion }}</span>
-        <div class="console-auto-renew-line">
+        <div v-if="!isNonRenewable || Number(detail.auto_renew) === 1" class="console-auto-renew-line">
           <span>{{ $t('serviceConsole.autoRenew') }}</span>
           <t-switch
             :value="Number(detail.auto_renew) === 1"
@@ -131,7 +131,6 @@
   </t-dialog>
 </template>
 <script setup lang="ts">
-import { BILLING_CYCLE, normalizeBillingCycle } from '@shared/billingCycle';
 import {
   CopyIcon,
   EditIcon,
@@ -168,6 +167,7 @@ const {
   actionLoading,
   autoRenewLoading,
   canSyncStatus,
+  isNonRenewable,
   serviceRegion,
   primaryConnectionLabel,
   primaryConnectionValues,
@@ -207,15 +207,6 @@ const moreOptions = computed(() => [
 ]);
 
 const hasUpgradeEntry = computed(() => Boolean(detail.value.actions?.upgrade ?? false));
-
-/**
- * 免费与一次性实例不支持续费；试用机（ontrial）允许通过续费入口转正。
- * 与 CDN / 虚拟主机总览「付费信息」卡的判断保持一致。
- */
-const isNonRenewable = computed(() => {
-  const cycle = normalizeBillingCycle(detail.value.billing_cycle);
-  return cycle === BILLING_CYCLE.FREE || cycle === BILLING_CYCLE.ONE_TIME;
-});
 
 const isInstanceRunning = computed(() => instanceStatusTheme.value === 'success');
 

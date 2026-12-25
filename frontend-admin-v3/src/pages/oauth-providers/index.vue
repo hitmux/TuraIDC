@@ -48,60 +48,65 @@
       :confirm-btn="{ content: t('oauthProviders.save'), loading: saving, onClick: submitForm }"
       :close-btn="true"
     >
-      <t-form label-align="top" :data="form">
-        <t-form-item :label="t('oauthProviders.fieldCode')" help="">
+      <t-form ref="formRef" label-align="top" :data="form" :rules="formRules">
+        <t-form-item :label="t('oauthProviders.fieldCode')" name="code" help="">
           <t-input
             v-model="form.code"
             :disabled="editing !== null"
             :placeholder="t('oauthProviders.fieldCodePlaceholder')"
-            maxlength="50"
+            maxlength="32"
           />
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldName')">
+        <t-form-item :label="t('oauthProviders.fieldName')" name="name">
           <t-input v-model="form.name" maxlength="100" />
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldDriver')">
+        <t-form-item :label="t('oauthProviders.fieldDriver')" name="driver">
           <t-select v-model="form.driver">
             <t-option value="github" label="GitHub" />
             <t-option value="oidc" label="OIDC" />
             <t-option value="oauth2" label="OAuth2" />
           </t-select>
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldClientId')">
+        <t-form-item :label="t('oauthProviders.fieldClientId')" name="client_id">
           <t-input v-model="form.client_id" maxlength="255" />
         </t-form-item>
         <t-form-item
           :label="t('oauthProviders.fieldClientSecret')"
+          name="client_secret"
           :help="editing ? t('oauthProviders.fieldSecretHelp') : ''"
         >
           <t-input v-model="form.client_secret" type="password" maxlength="255" />
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldAuthUrl')">
-          <t-input v-model="form.auth_url" maxlength="500" />
+        <t-form-item :label="t('oauthProviders.fieldAuthUrl')" name="auth_url">
+          <t-input v-model="form.auth_url" maxlength="500" placeholder="https://..." />
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldTokenUrl')">
-          <t-input v-model="form.token_url" maxlength="500" />
+        <t-form-item :label="t('oauthProviders.fieldTokenUrl')" name="token_url">
+          <t-input v-model="form.token_url" maxlength="500" placeholder="https://..." />
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldUserinfoUrl')">
-          <t-input v-model="form.userinfo_url" maxlength="500" />
+        <t-form-item :label="t('oauthProviders.fieldUserinfoUrl')" name="userinfo_url">
+          <t-input v-model="form.userinfo_url" maxlength="500" placeholder="https://..." />
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldScopes')">
+        <t-form-item :label="t('oauthProviders.fieldScopes')" name="scopes">
           <t-input v-model="form.scopes" maxlength="255" />
         </t-form-item>
-        <t-form-item v-if="form.driver === 'oidc'" :label="t('oauthProviders.fieldIssuer')">
-          <t-input v-model="form.issuer" maxlength="500" />
+        <t-form-item v-if="form.driver === 'oidc'" :label="t('oauthProviders.fieldIssuer')" name="issuer">
+          <t-input v-model="form.issuer" maxlength="500" placeholder="https://..." />
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldAutoRegister')">
+        <t-form-item :label="t('oauthProviders.fieldAutoRegister')" name="auto_register">
           <t-switch v-model="form.auto_register" />
         </t-form-item>
-        <t-form-item :label="t('oauthProviders.fieldSortOrder')">
+        <t-form-item :label="t('oauthProviders.fieldSortOrder')" name="sort_order">
           <t-input-number v-model="form.sort_order" :min="0" :max="65535" />
+        </t-form-item>
+        <t-form-item :label="t('oauthProviders.fieldEnabled')" name="enabled">
+          <t-switch v-model="form.enabled" />
         </t-form-item>
       </t-form>
     </t-drawer>
   </section>
 </template>
 <script setup lang="ts">
+import type { FormInstanceFunctions, FormRule } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onMounted, ref } from 'vue';
 
@@ -124,11 +129,13 @@ const saving = ref(false);
 const togglingId = ref<number | null>(null);
 const drawerVisible = ref(false);
 const editing = ref<OAuthProviderRecord | null>(null);
+const formRef = ref<FormInstanceFunctions>();
 
 const emptyForm = () => ({
   code: '',
   name: '',
   driver: 'oauth2',
+  enabled: false,
   client_id: '',
   client_secret: '',
   auth_url: '',
@@ -142,6 +149,36 @@ const emptyForm = () => ({
 });
 
 const form = ref(emptyForm());
+
+function validateOptionalHttpsUrl(value: unknown): boolean {
+  const text = String(value ?? '').trim();
+  if (!text) return true;
+  try {
+    const parsed = new URL(text);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+const formRules = computed<Record<string, FormRule[]>>(() => ({
+  code: [
+    { required: true, message: t('oauthProviders.codeRequired'), trigger: 'blur' },
+    {
+      pattern: /^[a-z0-9][a-z0-9_-]{0,31}$/,
+      message: t('oauthProviders.codePatternInvalid'),
+      trigger: 'blur',
+    },
+  ],
+  name: [{ required: true, message: t('oauthProviders.nameRequired'), trigger: 'blur' }],
+  driver: [{ required: true, message: t('oauthProviders.driverRequired'), trigger: 'change' }],
+  auth_url: [{ validator: validateOptionalHttpsUrl, message: t('oauthProviders.httpsUrlInvalid'), trigger: 'blur' }],
+  token_url: [{ validator: validateOptionalHttpsUrl, message: t('oauthProviders.httpsUrlInvalid'), trigger: 'blur' }],
+  userinfo_url: [
+    { validator: validateOptionalHttpsUrl, message: t('oauthProviders.httpsUrlInvalid'), trigger: 'blur' },
+  ],
+  issuer: [{ validator: validateOptionalHttpsUrl, message: t('oauthProviders.httpsUrlInvalid'), trigger: 'blur' }],
+}));
 
 const columns = computed(() => [
   { colKey: 'code', title: t('oauthProviders.columnCode'), width: 140 },
@@ -170,6 +207,7 @@ function openCreate() {
   editing.value = null;
   form.value = emptyForm();
   drawerVisible.value = true;
+  formRef.value?.clearValidate?.();
 }
 
 function openEdit(row: OAuthProviderRecord) {
@@ -179,6 +217,7 @@ function openEdit(row: OAuthProviderRecord) {
     code: row.code,
     name: row.name,
     driver: row.driver,
+    enabled: row.enabled,
     client_id: row.client_id,
     // 编辑不回显密钥：留空表示保持原值
     client_secret: '',
@@ -192,17 +231,17 @@ function openEdit(row: OAuthProviderRecord) {
     icon: row.icon ?? '',
   };
   drawerVisible.value = true;
+  formRef.value?.clearValidate?.();
 }
 
 async function submitForm() {
   if (!canManage.value || saving.value) return;
+  const valid = await formRef.value?.validate?.();
+  if (valid !== true) return;
   saving.value = true;
 
   try {
-    await oauthProvidersApi.save(
-      { ...form.value, icon: form.value.icon ?? '', enabled: editing.value?.enabled ?? true },
-      editing.value?.id ?? null,
-    );
+    await oauthProvidersApi.save({ ...form.value, icon: form.value.icon ?? '' }, editing.value?.id ?? null);
     MessagePlugin.success(t('oauthProviders.saved'));
     drawerVisible.value = false;
     await loadRows();

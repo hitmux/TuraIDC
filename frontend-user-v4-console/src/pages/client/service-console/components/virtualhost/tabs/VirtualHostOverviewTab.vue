@@ -145,7 +145,6 @@
   </section>
 </template>
 <script setup lang="ts">
-import { BILLING_CYCLE, normalizeBillingCycle } from '@shared/billingCycle';
 import { computed } from 'vue';
 
 import { t } from '@/locales';
@@ -153,8 +152,16 @@ import { t } from '@/locales';
 import { useServiceConsoleContext } from '../../context';
 import { InfoCell } from '../../InfoCell';
 
-const { detail, instanceStatusText, instanceStatusTheme, renewPriceText, findSpecValue, openRenewDialog, copyText } =
-  useServiceConsoleContext();
+const {
+  detail,
+  instanceStatusText,
+  instanceStatusTheme,
+  isNonRenewable,
+  renewPriceText,
+  findSpecValue,
+  openRenewDialog,
+  copyText,
+} = useServiceConsoleContext();
 
 interface OverviewSpec {
   key?: unknown;
@@ -163,12 +170,6 @@ interface OverviewSpec {
 }
 
 const specs = computed(() => (Array.isArray(detail.value.specs) ? detail.value.specs : []));
-
-/** 免费与一次性实例不支持续费；试用机（ontrial）允许通过续费入口转正 */
-const isNonRenewable = computed(() => {
-  const cycle = normalizeBillingCycle(detail.value.billing_cycle);
-  return cycle === BILLING_CYCLE.FREE || cycle === BILLING_CYCLE.ONE_TIME;
-});
 
 const hostNameText = computed(
   () =>

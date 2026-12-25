@@ -197,10 +197,6 @@ class GorixPayClient
         }
 
         $qrCode = $this->firstString($result, ['pay_info', 'qrcode', 'img', 'payurl', 'urlscheme']);
-        if ($qrCode === '' && is_array($result['pay_info'] ?? null)) {
-            // pay_type 不是 jump/qrcode/urlscheme 时，pay_info 是对象而非 URL 字符串
-            $qrCode = $this->firstString((array) $result['pay_info'], ['url', 'pay_url', 'jump_url', 'qrcode']);
-        }
 
         if ($qrCode === '' || ! $this->isSafePaymentTarget($qrCode)) {
             $this->recordFailure('precreate', '预下单响应缺少合法的支付链接', $outTradeNo, $payload, $result);
@@ -386,7 +382,7 @@ class GorixPayClient
         return [
             'confirmed' => $this->v1RefundConfirmed($request->outTradeNo),
             'payload' => [
-                'trade_no' => (string) ($result['trade_no'] ?? $request->tradeNo ?? ''),
+                'trade_no' => is_scalar($result['trade_no'] ?? null) ? (string) $result['trade_no'] : (string) ($request->tradeNo ?? ''),
                 'out_trade_no' => $request->outTradeNo,
                 'refund_fee' => number_format($request->refundAmount, 2, '.', ''),
                 'fund_change' => '',
@@ -589,6 +585,12 @@ class GorixPayClient
      */
     private function verifyV2Response(array $payload): bool
     {
+        foreach ($payload as $value) {
+            if ($value !== null && ! is_scalar($value)) {
+                return false;
+            }
+        }
+
         if ($this->platformPublicKey === '') {
             return false;
         }
@@ -1037,7 +1039,12 @@ class GorixPayClient
     private function firstString(array $payload, array $keys): string
     {
         foreach ($keys as $key) {
-            $value = trim((string) ($payload[$key] ?? ''));
+            $raw = $payload[$key] ?? null;
+            if (! is_scalar($raw)) {
+                continue;
+            }
+
+            $value = trim((string) $raw);
             if ($value !== '') {
                 return $value;
             }

@@ -39,7 +39,7 @@
         </div>
 
         <div class="two-factor-actions">
-          <t-button v-if="!enabled" theme="primary" @click="startSetup">
+          <t-button v-if="!enabled" theme="primary" @click="enterSetupVerify">
             {{ t('twoFactor.startSetup') }}
           </t-button>
           <template v-else>
@@ -50,6 +50,28 @@
               {{ t('twoFactor.disableTitle') }}
             </t-button>
           </template>
+        </div>
+      </div>
+
+      <!-- 绑定前密码核验（Step-Up） -->
+      <div v-else-if="mode === 'setup-verify'" class="two-factor-panel">
+        <p class="two-factor-desc">{{ t('twoFactor.setupVerifyHint') }}</p>
+        <div class="two-factor-stepup">
+          <t-form-item :label="t('twoFactor.passwordLabel')">
+            <t-input
+              v-model="setupPassword"
+              type="password"
+              autocomplete="current-password"
+              :placeholder="t('twoFactor.passwordPlaceholder')"
+              @enter="startSetup"
+            />
+          </t-form-item>
+        </div>
+        <div class="two-factor-actions">
+          <t-button theme="primary" :loading="saving" @click="startSetup">
+            {{ t('twoFactor.setupContinue') }}
+          </t-button>
+          <t-button variant="text" @click="resetPanel()">{{ t('common.cancel') }}</t-button>
         </div>
       </div>
 
@@ -98,7 +120,7 @@
           <t-button theme="primary" :loading="saving" :disabled="!savedConfirmed" @click="submitEnable">
             {{ t('twoFactor.enableSubmit') }}
           </t-button>
-          <t-button variant="text" @click="mode = 'overview'">{{ t('common.cancel') }}</t-button>
+          <t-button variant="text" @click="resetPanel()">{{ t('common.cancel') }}</t-button>
         </div>
       </div>
 
@@ -110,7 +132,7 @@
           <t-button theme="danger" :loading="saving" @click="submitDisable">
             {{ t('twoFactor.disableSubmit') }}
           </t-button>
-          <t-button variant="text" @click="mode = 'overview'">{{ t('common.cancel') }}</t-button>
+          <t-button variant="text" @click="resetPanel()">{{ t('common.cancel') }}</t-button>
         </div>
       </div>
 
@@ -122,7 +144,7 @@
           <t-button theme="primary" :loading="saving" @click="submitRegenerate">
             {{ t('twoFactor.regenerateSubmit') }}
           </t-button>
-          <t-button variant="text" @click="mode = 'overview'">{{ t('common.cancel') }}</t-button>
+          <t-button variant="text" @click="resetPanel()">{{ t('common.cancel') }}</t-button>
         </div>
       </div>
 
@@ -143,7 +165,7 @@
           </div>
         </div>
         <div class="two-factor-actions">
-          <t-button theme="primary" @click="mode = 'overview'">{{ t('twoFactor.savedDone') }}</t-button>
+          <t-button theme="primary" @click="resetPanel()">{{ t('twoFactor.savedDone') }}</t-button>
         </div>
       </div>
     </template>
@@ -181,7 +203,7 @@ const emit = defineEmits<{
   changed: [];
 }>();
 
-type Mode = 'overview' | 'setup' | 'disable' | 'regenerate' | 'codes';
+type Mode = 'overview' | 'setup-verify' | 'setup' | 'disable' | 'regenerate' | 'codes';
 
 const visible = computed({
   get: () => props.visible,
@@ -195,6 +217,7 @@ const loading = ref(false);
 const saving = ref(false);
 const mode = ref<Mode>('overview');
 const status = ref<ClientTwoFactorStatus | null>(null);
+const setupPassword = ref('');
 const setupResult = ref<ClientTwoFactorSetupResult | null>(null);
 const enableCode = ref('');
 const savedConfirmed = ref(false);
@@ -217,6 +240,7 @@ async function loadStatus() {
 
 function resetPanel() {
   mode.value = 'overview';
+  setupPassword.value = '';
   setupResult.value = null;
   enableCode.value = '';
   savedConfirmed.value = false;
@@ -229,10 +253,22 @@ function handleClosed() {
   status.value = null;
 }
 
+function enterSetupVerify() {
+  setupPassword.value = '';
+  mode.value = 'setup-verify';
+}
+
 async function startSetup() {
+  const password = setupPassword.value;
+  if (password.length === 0) {
+    MessagePlugin.warning(t('twoFactor.passwordRequired'));
+    return;
+  }
+
   saving.value = true;
   try {
-    const response = await clientTwoFactorApi.setup();
+    const response = await clientTwoFactorApi.setup({ password });
+    setupPassword.value = '';
     setupResult.value = response?.data ?? null;
     enableCode.value = '';
     savedConfirmed.value = false;
@@ -262,9 +298,8 @@ async function submitEnable() {
       code: enableCode.value.trim(),
     });
     MessagePlugin.success(t('twoFactor.enableSuccess'));
-    setupResult.value = null;
+    resetPanel();
     await loadStatus();
-    mode.value = 'overview';
     emit('changed');
   } catch {
     // 错误提示由拦截器负责
@@ -282,11 +317,17 @@ async function submitDisable() {
     await clientTwoFactorApi.disable(payload);
     MessagePlugin.success(t('twoFactor.disableSuccess'));
     resetPanel();
-    // 关闭 2FA 会吊销该账号全部 token（含当前会话），必须主动退出并回登录页，
-    // 否则页面看起来还在，下一次请求就会被 401 踢出去。
+    // 关闭 2FA 会吊销该账号全部 token（含当前会话），即使 logout 请求返回 401，
+    // 也必须清理本地会话并强制回到登录页，避免停留在失效登录态。
     visible.value = false;
-    await userStore.logout();
-    await router.push('/client/login');
+    try {
+      await userStore.logout();
+    } catch {
+      // 当前会话已被后端吊销，忽略退出接口异常并走本地清理兜底
+    } finally {
+      userStore.clearLocalSession();
+      await router.replace('/client/login');
+    }
   } catch {
     // 错误提示由拦截器负责
   } finally {
@@ -314,8 +355,8 @@ async function submitRegenerate() {
 }
 
 function buildStepUpPayload() {
-  const password = stepUp.value.password.trim();
-  if (!password) {
+  const password = stepUp.value.password;
+  if (password.length === 0) {
     MessagePlugin.warning(t('twoFactor.passwordRequired'));
     return null;
   }

@@ -22,6 +22,7 @@ use Illuminate\Support\Carbon;
  * @property Carbon|null $last_used_at
  * @property int $failed_attempts
  * @property Carbon|null $locked_until
+ * @property Carbon|null $recovery_blocked_until
  */
 class UserTwoFactor extends Model
 {
@@ -46,6 +47,7 @@ class UserTwoFactor extends Model
         'last_used_at',
         'failed_attempts',
         'locked_until',
+        'recovery_blocked_until',
     ];
 
     // 密钥密文不进 JSON：任何一次误 var_dump / 接口回显都不该带出可用的 TOTP 种子
@@ -58,6 +60,7 @@ class UserTwoFactor extends Model
             'enabled_at' => 'datetime',
             'last_used_at' => 'datetime',
             'locked_until' => 'datetime',
+            'recovery_blocked_until' => 'datetime',
             'failed_attempts' => 'integer',
         ];
     }
@@ -88,5 +91,10 @@ class UserTwoFactor extends Model
     public function isLocked(): bool
     {
         return $this->locked_until !== null && $this->locked_until->isFuture();
+    }
+
+    public function isRecoveryBlocked(): bool
+    {
+        return $this->recovery_blocked_until !== null && $this->recovery_blocked_until->isFuture();
     }
 }

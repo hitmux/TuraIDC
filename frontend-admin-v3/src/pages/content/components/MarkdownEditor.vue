@@ -204,32 +204,43 @@ function applyTool(key: string) {
   }
 }
 
+let renderSeq = 0;
+let unmounted = false;
+
 watch(
   () => props.modelValue,
-  async (value) => {
+  (value) => {
     if (!previewMode.value) return;
-    await renderPreview(value);
+    void renderPreview(value);
   },
 );
 
 async function renderPreview(value: string) {
-  const render = await getRenderer();
-  renderedHtml.value = value.trim() ? render(value, { imageAltFallback: t('content.edit.mdImage') }) : '';
+  const seq = ++renderSeq;
+  try {
+    const render = await getRenderer();
+    if (unmounted || seq !== renderSeq || !previewMode.value) return;
+    renderedHtml.value = value.trim() ? render(value, { imageAltFallback: t('content.edit.mdImage') }) : '';
+  } catch (error) {
+    if (unmounted || seq !== renderSeq) return;
+    MessagePlugin.error(String((error as Error)?.message || t('content.edit.mdPreviewFailed')));
+  }
 }
 
 async function togglePreview(value: unknown) {
   const next = Boolean(value);
   previewMode.value = next;
-  if (!next) return;
-  try {
-    await renderPreview(props.modelValue);
-  } catch (error) {
-    MessagePlugin.error(String((error as Error)?.message || 'Markdown 预览渲染失败'));
+  if (!next) {
+    renderSeq += 1;
+    return;
   }
+  await renderPreview(props.modelValue);
 }
 
 // 组件卸载后仍然可能收到动态导入的回调，避免继续改已销毁的状态
 onBeforeUnmount(() => {
+  unmounted = true;
+  renderSeq += 1;
   rendererPromise = null;
 });
 </script>

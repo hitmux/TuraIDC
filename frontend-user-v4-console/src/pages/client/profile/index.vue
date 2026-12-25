@@ -70,8 +70,8 @@
         </div>
       </t-card>
 
-      <!-- 社交账号绑定：配置驱动的第三方登录（oauth_providers 表）。
-           绑定走整页授权跳转，回来由 redirect_to 落回本页。 -->
+      <!-- 社交账号绑定：合并配置驱动 OAuth、彩虹聚合登录以及历史停用渠道的既有绑定。
+           绑定走整页授权跳转，回来后由本页 onMounted 消费回调参数并清理地址栏。 -->
       <t-card
         v-if="activeTab === 'security'"
         class="profile-card"
@@ -82,6 +82,7 @@
           <div v-for="row in socialBindingRows" :key="row.key" class="security-item">
             <div>
               <div class="security-item__head">
+                <social-channel-icon :channel="row.icon" :label="row.label" :size="20" />
                 <strong>{{ row.label }}</strong>
                 <t-tag :theme="row.bound ? 'success' : 'default'" variant="light">
                   {{ row.bound ? t('profile.socialBound') : t('profile.socialNotBound') }}
@@ -95,11 +96,11 @@
               }}</t-button>
             </t-popconfirm>
             <t-button
-              v-else
+              v-else-if="row.source !== 'orphaned'"
               theme="primary"
               variant="outline"
               :loading="socialBindingLoading === row.key"
-              @click="bindSocial(row.channel)"
+              @click="bindSocial(row)"
             >
               {{ t('profile.socialBind') }}
             </t-button>
@@ -327,8 +328,9 @@ import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import type { OAuthProviderSummary } from '@/api/auth';
+import type { OAuthProviderSummary, SocialBinding, SocialProvider } from '@/api/auth';
 import { clientAuthApi } from '@/api/auth';
+import SocialChannelIcon from '@/components/auth/SocialChannelIcon.vue';
 import TwoFactorSetupDialog from '@/components/auth/TwoFactorSetupDialog.vue';
 import { useProfile } from '@/domains/account/useProfile';
 import { t } from '@/locales';
@@ -418,12 +420,16 @@ const pageTitle = computed(() =>
   SECTION_TITLE_KEYS[activeTab.value] ? t(SECTION_TITLE_KEYS[activeTab.value]) : t('profile.tabs.settings'),
 );
 
-// ── 社交账号绑定（配置驱动的第三方登录）──
+// ── 社交账号绑定（配置驱动 OAuth + 彩虹聚合登录 + 已停用渠道既有绑定）──
+type SocialBindingSource = 'oauth' | 'rainbow' | 'orphaned';
+
 interface SocialBindingRow {
   key: string;
   provider: string;
   channel: string;
   label: string;
+  icon: string;
+  source: SocialBindingSource;
   bound: boolean;
 }
 
@@ -437,46 +443,124 @@ function showUnhandledError(error: unknown, fallback: string) {
   }
 }
 
+const SAFE_SOCIAL_CHANNEL_RE = /^[a-z0-9][\w-]{0,31}$/i;
+let socialRowsLoadSeq = 0;
+
+function isSafeSocialChannel(channel: string): boolean {
+  return SAFE_SOCIAL_CHANNEL_RE.test(channel);
+}
+
+function buildSocialBindingKey(provider: unknown, channel: unknown): string {
+  return `${String(provider ?? '').trim()}:${String(channel ?? '').trim()}`;
+}
+
 async function loadSocialBindingRows() {
-  let boundKeys = new Set<string>();
+  const seq = ++socialRowsLoadSeq;
+  let bindings: SocialBinding[] = [];
   try {
     const bindingsResponse = await clientAuthApi.socialBindings();
-    boundKeys = new Set(
-      (bindingsResponse.data?.bindings ?? []).map((b) => `${String(b.provider)}:${String(b.channel)}`),
-    );
+    bindings = bindingsResponse.data?.bindings ?? [];
   } catch {
-    // 绑定接口失败按「全部未绑」处理，按钮仍可发起绑定
+    // 绑定接口失败按「全部未绑」处理，已启用的渠道仍可发起绑定
   }
 
-  let providers: OAuthProviderSummary[] = [];
+  let oauthProviders: OAuthProviderSummary[] = [];
   try {
     const providersResponse = await clientAuthApi.oauthProviders();
-    providers = providersResponse.data?.list ?? [];
+    oauthProviders = providersResponse.data?.list ?? [];
   } catch {
-    // 同上：配置接口失败时不展示任何第三方入口
+    // 静默降级，不阻断其它来源
   }
 
-  socialBindingRows.value = providers.map((provider) => {
-    const key = `${provider.code}:${provider.code}`;
-    return {
+  let rainbowProviders: SocialProvider[] = [];
+  try {
+    const rainbowResponse = await clientAuthApi.socialProviders();
+    rainbowProviders = rainbowResponse.data?.providers ?? [];
+  } catch {
+    // 静默降级，不阻断其它来源
+  }
+
+  const bindingsByKey = new Map<string, SocialBinding>();
+  for (const binding of bindings) {
+    bindingsByKey.set(buildSocialBindingKey(binding.provider, binding.channel), binding);
+  }
+
+  const rows: SocialBindingRow[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const provider of oauthProviders) {
+    const key = buildSocialBindingKey(provider.code, provider.code);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    rows.push({
       key,
       provider: provider.code,
       channel: provider.code,
       label: provider.name,
-      bound: boundKeys.has(key),
-    };
-  });
+      icon: provider.icon || provider.code,
+      source: 'oauth',
+      bound: bindingsByKey.has(key),
+    });
+  }
+
+  for (const provider of rainbowProviders) {
+    const key = buildSocialBindingKey(provider.provider, provider.channel);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    rows.push({
+      key,
+      provider: provider.provider,
+      channel: provider.channel,
+      label: provider.label || provider.channel,
+      icon: provider.icon || provider.channel,
+      source: 'rainbow',
+      bound: bindingsByKey.has(key),
+    });
+  }
+
+  // 已停用或下线渠道的历史绑定：仍展示为「已绑定」并允许解绑，但不展示失效的绑定入口
+  for (const binding of bindings) {
+    const key = buildSocialBindingKey(binding.provider, binding.channel);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const channelLabel = String(binding.channel || binding.provider || '').trim();
+    const nickname = String(binding.nickname || '').trim();
+    rows.push({
+      key,
+      provider: String(binding.provider),
+      channel: String(binding.channel),
+      label: nickname ? `${channelLabel} (${nickname})` : channelLabel,
+      icon: channelLabel,
+      source: 'orphaned',
+      bound: true,
+    });
+  }
+
+  if (seq !== socialRowsLoadSeq) return;
+  socialBindingRows.value = rows;
 }
 
 /**
- * 发起绑定：整页跳转到服务商授权页，redirect_to 指回本页。
- * 授权完成后后端只发一个一次性 exchange code，回原页面消费。
+ * 发起绑定：
+ * - oauth 渠道走 /social/oauth/{provider}/start(intent=bind, redirect_to=当前路径)，回调带 social_exchange；
+ * - rainbow 渠道走 /social/{channel}/bind-redirect，回调带 code + state + type。
  */
-async function bindSocial(provider: string) {
-  socialBindingLoading.value = `${provider}:${provider}`;
+async function bindSocial(row: SocialBindingRow) {
+  if (row.source === 'orphaned') return;
+
+  socialBindingLoading.value = row.key;
   try {
-    const response = await clientAuthApi.oauthStart(provider, 'bind', route.path);
-    const safeUrl = sanitizeHttpUrl(response.data?.url ?? '');
+    let rawUrl = '';
+    if (row.source === 'rainbow') {
+      const redirectUri = `${window.location.origin}${window.location.pathname}`;
+      const response = await clientAuthApi.socialBindRedirect(row.channel, redirectUri);
+      rawUrl = response.data?.redirect_url ?? '';
+    } else {
+      const response = await clientAuthApi.oauthStart(row.provider, 'bind', route.path);
+      rawUrl = response.data?.url ?? '';
+    }
+
+    const safeUrl = sanitizeHttpUrl(rawUrl);
     if (!safeUrl) {
       MessagePlugin.error(t('clientAuth.social.startFailed'));
       return;
@@ -494,7 +578,6 @@ async function handleOAuthBindExchange(exchangeCode: string) {
     const response = await clientAuthApi.oauthExchange(exchangeCode);
     if (response.data?.action === 'bound') {
       MessagePlugin.success(t('clientAuth.social.bindSuccess'));
-      await loadSocialBindingRows();
       return;
     }
     MessagePlugin.error(t('clientAuth.social.callbackFailed'));
@@ -505,6 +588,27 @@ async function handleOAuthBindExchange(exchangeCode: string) {
     delete query.social_exchange;
     delete query.social_error;
     void router.replace({ path: route.path, query });
+    await loadSocialBindingRows();
+  }
+}
+
+async function handleRainbowBindCallback(channel: string, code: string, state: string) {
+  try {
+    if (!isSafeSocialChannel(channel)) {
+      MessagePlugin.error(t('clientAuth.social.callbackFailed'));
+      return;
+    }
+    await clientAuthApi.socialBind(channel, { code, state });
+    MessagePlugin.success(t('clientAuth.social.bindSuccess'));
+  } catch (error) {
+    showUnhandledError(error, t('clientAuth.social.callbackFailed'));
+  } finally {
+    const query = { ...route.query };
+    delete query.code;
+    delete query.state;
+    delete query.type;
+    void router.replace({ path: route.path, query });
+    await loadSocialBindingRows();
   }
 }
 
@@ -522,13 +626,25 @@ async function unbindSocial(row: SocialBindingRow) {
 }
 
 onMounted(() => {
-  void loadSocialBindingRows();
-
   const exchangeCode = typeof route.query.social_exchange === 'string' ? route.query.social_exchange : '';
   const socialError = typeof route.query.social_error === 'string' ? route.query.social_error : '';
+  const callbackCode = typeof route.query.code === 'string' ? route.query.code : '';
+  const callbackState = typeof route.query.state === 'string' ? route.query.state : '';
+  const callbackType = typeof route.query.type === 'string' ? route.query.type : '';
+
   if (exchangeCode) {
     void handleOAuthBindExchange(exchangeCode);
-  } else if (socialError) {
+    return;
+  }
+
+  if (callbackCode && callbackState && callbackType) {
+    void handleRainbowBindCallback(callbackType, callbackCode, callbackState);
+    return;
+  }
+
+  void loadSocialBindingRows();
+
+  if (socialError) {
     MessagePlugin.error(t('clientAuth.social.callbackFailed'));
     const query = { ...route.query };
     delete query.social_error;

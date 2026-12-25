@@ -100,11 +100,21 @@ async function mockSite(
   page: import("@playwright/test").Page,
   allowQty = false,
   payType = "recurring",
-  trial?: { days: number; price: string; cycleType?: "hour" | "day" },
+  trial?: {
+    days: number;
+    price: string;
+    discountedPrice?: string;
+    cycleType?: "hour" | "day";
+  },
+  stock = -1,
 ) {
-  // 周期按钮由 detail 下发（后端 pricing_entries）：免费商品只有一条 free
+  // 周期按钮由 detail 下发（后端 pricing_entries）：免费商品只有一条 free；
+  // 启用试用时追加 ontrial 周期条目（含 trial_days / trial_cycle_type）。
+  const trialCycleType = trial?.cycleType || "day";
+  const trialAmount = trial?.discountedPrice ?? trial?.price ?? "0.00";
   const PRODUCT = {
     ...PRODUCT_BASE,
+    stock,
     allow_qty: allowQty,
     pay_type: payType,
     trial: trial
@@ -112,8 +122,8 @@ async function mockSite(
           enabled: true,
           days: trial.days,
           price: trial.price,
-          discounted_price: trial.discountedPrice || trial.price,
-          cycle_type: trial.cycleType || "day",
+          discounted_price: trialAmount,
+          cycle_type: trialCycleType,
           once_per_user: false,
           max_per_user: -1,
           conditions: ["realname"],
@@ -131,6 +141,22 @@ async function mockSite(
             },
           ]
         : [
+            ...(trial
+              ? [
+                  {
+                    cycle: "ontrial",
+                    label:
+                      trialCycleType === "hour"
+                        ? `试用 ${trial.days} 小时`
+                        : `试用 ${trial.days} 天`,
+                    amount: trialAmount,
+                    setup_fee: "0.00",
+                    total_amount: trialAmount,
+                    trial_days: trial.days,
+                    trial_cycle_type: trialCycleType,
+                  },
+                ]
+              : []),
             {
               cycle: "monthly",
               label: "月付",
@@ -201,7 +227,7 @@ async function mockSite(
     }
 
     if (/^\/v2\/site\/products\/\d+\/stock$/.test(pathname)) {
-      return respond({ stock: -1 });
+      return respond({ stock });
     }
 
     if (/^\/v2\/site\/products\/\d+\/quote$/.test(pathname)) {
@@ -370,12 +396,12 @@ test.describe("卡片 → 配置页切换体验", () => {
 });
 
 test.describe("allow_qty 数量购买", () => {
-  test("开启后配置页数量输入可用，报价请求带 quantity", async ({ page }, testInfo) => {
+  test("开启后配置页数量输入受当前库存钳制，报价请求带合法 quantity", async ({ page }, testInfo) => {
     test.skip(
       testInfo.project.name === "mobile",
       "桌面配置页形态，窄屏数量选择走抽屉",
     );
-    await mockSite(page, true);
+    await mockSite(page, true, "recurring", undefined, 3);
     await page.addInitScript(() => {
       window.localStorage.setItem("turaidc:shop-display-mode", "card");
     });
@@ -385,20 +411,22 @@ test.describe("allow_qty 数量购买", () => {
     });
     await expect(page.locator(".pd-topbar")).toBeVisible({ timeout: 20000 });
 
-    // 数量输入出现（未开启时该位置只有提示文案）
+    // 数量输入出现且上限受当前可用库存（3 台）钳制
     const quantityInput = page.locator(".spec-row--last input");
     await expect(quantityInput).toBeVisible({ timeout: 20000 });
+    await expect(quantityInput).toHaveAttribute("max", "3", { timeout: 15000 });
 
-    // 报价请求带 quantity=2（收集式：waitForRequest 的单参 predicate 不支持 options）
-    const quantityTwoQuotes: string[] = [];
+    // 输入超出库存的 5 会被钳制到 3，报价请求带 quantity=3
+    const clampedQuotes: string[] = [];
     page.on("request", (request) => {
       if (!/\/v2\/site\/products\/\d+\/(quote|config)/.test(request.url())) return;
       const body = request.postData() || "";
-      if (body.includes('"quantity":2')) quantityTwoQuotes.push(body);
+      if (body.includes('"quantity":3')) clampedQuotes.push(body);
     });
-    await quantityInput.fill("2");
-    await page.waitForTimeout(2000);
-    expect(quantityTwoQuotes.length).toBeGreaterThan(0);
+    await quantityInput.fill("5");
+    await quantityInput.blur();
+    await expect(quantityInput).toHaveValue("3");
+    await expect.poll(() => clampedQuotes.length, { timeout: 10000 }).toBeGreaterThan(0);
   });
 
   test("未开启的商品数量区仍是提示文案", async ({ page }, testInfo) => {
@@ -460,11 +488,14 @@ test.describe("试用时长单位", () => {
     });
     await expect(page.locator(".pd-topbar")).toBeVisible({ timeout: 20000 });
 
-    // pricing_entries 的 ontrial 条目由后端给出；这里锁前端单位文案分支：
-    // 选中试用周期后，合计区不得出现「6 天」
-    await page.waitForTimeout(1200);
-    const body = await page.locator(".pd-page").innerText();
-    expect(body).not.toContain("试用 6 天");
+    // 正向点击试用周期按钮，断言周期按钮与右侧合计区均显示「试用 6 小时」且不出现「试用 6 天」
+    const trialButton = page.locator(".cycle-btn", { hasText: "试用 6 小时" });
+    await expect(trialButton).toBeVisible({ timeout: 15000 });
+    await trialButton.click();
+
+    const priceWrap = page.locator(".pd-aside .cost-price-wrap");
+    await expect(priceWrap).toContainText("试用 6 小时");
+    await expect(page.locator(".pd-page")).not.toContainText("试用 6 天");
   });
 });
 

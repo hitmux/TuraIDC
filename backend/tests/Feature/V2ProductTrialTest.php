@@ -22,6 +22,10 @@ use App\Models\ThirdProductGroup;
 use App\Models\User;
 use App\Services\Finance\CheckoutSecurityService;
 use App\Services\Finance\CheckoutService;
+use App\Services\Integrations\Plugins\PluginDomain;
+use App\Services\Integrations\Plugins\PluginFileLoader;
+use App\Services\Integrations\Plugins\PluginScanner;
+use App\Services\ProductCatalog\ProductSyncService;
 use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\ZjmfUpstream\ProductService as UpstreamProductService;
@@ -606,14 +610,14 @@ class V2ProductTrialTest extends TestCase
         }
     }
 
-    public function test_upstream_export_carries_paid_trial_price_zero_ontrialfee_setup_fees_and_explicit_pay_type(): void
+    public function test_upstream_export_carries_paid_trial_price_zero_ontrialfee_and_setup_fees_for_recurring_product(): void
     {
         $product = $this->createProduct(trial: true);
         $product->forceFill([
-            'pay_type' => ProductPayType::ONETIME,
-            'pricing' => ['monthly' => '19.00', 'one_time' => '199.00'],
+            'pay_type' => ProductPayType::RECURRING,
+            'pricing' => ['monthly' => '19.00'],
             'setup_fee' => '8.00',
-            'setup_fees' => ['monthly' => '2.00', 'one_time' => '12.00'],
+            'setup_fees' => ['monthly' => '2.00'],
             'trial_price' => '50.00',
         ])->save();
 
@@ -624,14 +628,42 @@ class V2ProductTrialTest extends TestCase
         $this->assertSame(50.0, (float) ($pricing['ontrial'] ?? -1));
         $this->assertSame(0, (int) ($pricing['ontrialfee'] ?? -1));
         $this->assertSame(2.0, (float) ($pricing['msetupfee'] ?? -1));
-        $this->assertSame(12.0, (float) ($pricing['osetupfee'] ?? -1));
         $this->assertSame(8.0, (float) ($pricing['qsetupfee'] ?? -1));
+        $this->assertSame('recurring', (string) ($payType['pay_type'] ?? ''));
+        $this->assertSame(1, (int) ($payType['pay_ontrial_status'] ?? 0));
+    }
+
+    public function test_upstream_export_carries_onetime_setup_fee_explicit_pay_type_and_disables_trial_for_non_recurring_products(): void
+    {
+        $product = $this->createProduct(trial: true);
+        $product->forceFill([
+            'pay_type' => ProductPayType::ONETIME,
+            'pricing' => ['monthly' => '19.00', 'one_time' => '199.00'],
+            'setup_fee' => '8.00',
+            'setup_fees' => ['monthly' => '2.00', 'one_time' => '12.00'],
+            'trial_price' => '50.00',
+        ])->save();
+
+        $this->assertFalse($product->fresh()->hasTrial());
+
+        $config = app(UpstreamProductService::class)->config((int) $product->id);
+        $pricing = (array) ($config['data']['product_pricings'][0] ?? []);
+        $payType = json_decode((string) $config['data']['products']['pay_type'], true);
+
+        $this->assertSame(-1, (int) ($pricing['ontrial'] ?? 0));
+        $this->assertSame(0, (int) ($payType['pay_ontrial_status'] ?? -1));
+        $this->assertSame(12.0, (float) ($pricing['osetupfee'] ?? -1));
         $this->assertSame('onetime', (string) ($payType['pay_type'] ?? ''));
 
         $product->forceFill(['pay_type' => ProductPayType::FREE])->save();
+        $this->assertFalse($product->fresh()->hasTrial());
+
         $freeConfig = app(UpstreamProductService::class)->config((int) $product->id);
+        $freePricing = (array) ($freeConfig['data']['product_pricings'][0] ?? []);
         $freePayType = json_decode((string) $freeConfig['data']['products']['pay_type'], true);
         $this->assertSame('free', (string) ($freePayType['pay_type'] ?? ''));
+        $this->assertSame(-1, (int) ($freePricing['ontrial'] ?? 0));
+        $this->assertSame(0, (int) ($freePayType['pay_ontrial_status'] ?? -1));
     }
 
     public function test_trial_days_max_scales_by_trial_cycle_type(): void
@@ -851,6 +883,187 @@ class V2ProductTrialTest extends TestCase
             'trial_cycle_type' => 'day',
         ])->assertUnprocessable()
             ->assertJsonStructure(['data' => ['errors' => ['trial_days']]]);
+    }
+
+    public function test_admin_update_preserves_unknown_upstream_trial_conditions_and_keeps_checkout_fail_closed(): void
+    {
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::PRODUCT_LIST, AdminPermissions::PRODUCT_MANAGE]));
+        $user = $this->createUser();
+        $product = $this->createProduct(trial: true);
+        $product->forceFill(['trial_conditions' => ['email', 'vip_only']])->save();
+
+        // 1. 后台详情返回已知 conditions 与未知 unsupported_conditions
+        $this->getJson('/api/v2/admin/products/'.$product->id)
+            ->assertOk()
+            ->assertJsonPath('data.product.trial.conditions', ['email'])
+            ->assertJsonPath('data.product.trial.unsupported_conditions', ['vip_only']);
+
+        // 2. 仅修改名称与价格（未传 trial_conditions）：完整保留原值，不能静默剥离未知条件
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '仅改名保留未知试用条件',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['monthly' => '25.00'],
+        ])->assertOk()
+            ->assertJsonPath('data.product.trial.unsupported_conditions', ['vip_only']);
+
+        $fresh = $product->fresh();
+        $this->assertSame(['email', 'vip_only'], $fresh->rawTrialConditions());
+
+        // 3. 通过管理端提交已知 trial_conditions 且试用仍开启：自动合并保留未知条件
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '改已知条件仍保留未知条件',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['monthly' => '25.00'],
+            'trial_enabled' => true,
+            'trial_days' => 7,
+            'trial_conditions' => ['phone'],
+        ])->assertOk()
+            ->assertJsonPath('data.product.trial.conditions', ['phone'])
+            ->assertJsonPath('data.product.trial.unsupported_conditions', ['vip_only']);
+
+        $fresh = $product->fresh();
+        $this->assertSame(['phone', 'vip_only'], $fresh->rawTrialConditions());
+
+        // 下单链路仍 fail-closed 拦截
+        $quote = app(CheckoutService::class)->quote($fresh, BillingCycle::ON_TRIAL);
+        $quoteToken = app(CheckoutSecurityService::class)->issueQuoteToken(
+            (int) $fresh->id,
+            BillingCycle::ON_TRIAL,
+            [],
+            $quote,
+            ['user_id' => (int) $user->id],
+        )['quote_token'];
+
+        try {
+            app(CheckoutService::class)->create((int) $user->id, [
+                'product_id' => (int) $fresh->id,
+                'billing_cycle' => BillingCycle::ON_TRIAL,
+                'quantity' => 1,
+                'config' => [],
+                'quote_token' => $quoteToken,
+            ], ['idempotency_key' => 'trial-preserve-unknown-'.uniqid()]);
+            $this->fail('编辑后未知上游试用条件必须继续 fail-closed 拦截');
+        } catch (BusinessException $exception) {
+            $this->assertSame(40301, $exception->getErrorCode());
+            $this->assertStringContainsString('vip_only', $exception->getMessage());
+        }
+
+        // 4. 显式关闭试用时允许清空 trial_conditions
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '关闭试用清空条件',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['monthly' => '25.00'],
+            'trial_enabled' => false,
+            'trial_conditions' => [],
+        ])->assertOk()
+            ->assertJsonPath('data.product.trial.enabled', false)
+            ->assertJsonPath('data.product.trial.unsupported_conditions', []);
+
+        $this->assertSame([], $product->fresh()->rawTrialConditions());
+    }
+
+    public function test_free_and_onetime_products_reject_explicit_trial_enable_and_auto_clear_on_pay_type_switch(): void
+    {
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::PRODUCT_MANAGE]));
+        $product = $this->createProduct(trial: true);
+
+        // 1. 新建 free / onetime 商品显式开启试用 -> 422
+        $this->postJson('/api/v2/admin/products', [
+            'display_name' => '免费禁止试用',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pay_type' => ProductPayType::FREE,
+            'pricing' => [],
+            'trial_enabled' => true,
+            'trial_days' => 7,
+        ])->assertUnprocessable()
+            ->assertJsonStructure(['data' => ['errors' => ['trial_enabled']]]);
+
+        $this->postJson('/api/v2/admin/products', [
+            'display_name' => '一次性禁止试用',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pay_type' => ProductPayType::ONETIME,
+            'pricing' => ['one_time' => '199.00'],
+            'trial_enabled' => true,
+            'trial_days' => 7,
+        ])->assertUnprocessable()
+            ->assertJsonStructure(['data' => ['errors' => ['trial_enabled']]]);
+
+        // 2. 将既有试用周期品切换为 onetime 且未显式开启试用：自动关闭 trial_enabled，不卡死管理员
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '切一次性自动关试用',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pay_type' => ProductPayType::ONETIME,
+            'pricing' => ['one_time' => '199.00'],
+        ])->assertOk();
+
+        $switched = $product->fresh();
+        $this->assertSame(ProductPayType::ONETIME, $switched->payType());
+        $this->assertSame(0, (int) $switched->trial_enabled);
+        $this->assertFalse($switched->hasTrial());
+
+        // 3. 已为 onetime 的商品再次显式开启试用 -> 422
+        $this->putJson('/api/v2/admin/products/'.$product->id, [
+            'display_name' => '一次性编辑再开试用',
+            'third_product_group_id' => (int) $product->product_group_id,
+            'pricing' => ['one_time' => '199.00'],
+            'trial_enabled' => true,
+            'trial_days' => 7,
+        ])->assertUnprocessable()
+            ->assertJsonStructure(['data' => ['errors' => ['trial_enabled']]]);
+    }
+
+    public function test_upstream_trial_sync_caps_day_cycle_at_365_and_hour_cycle_at_8760(): void
+    {
+        $syncMethod = new \ReflectionMethod(ProductSyncService::class, 'buildImportedTrialPayload');
+        $syncMethod->setAccessible(true);
+        $syncService = app(ProductSyncService::class);
+
+        $syncDay = $syncMethod->invoke($syncService, [
+            'ontrial' => 1,
+            'ontrial_cycle' => 999,
+            'ontrial_cycle_type' => 'day',
+        ]);
+        $this->assertSame(365, $syncDay['trial_days']);
+
+        $syncHour = $syncMethod->invoke($syncService, [
+            'ontrial' => 1,
+            'ontrial_cycle' => 9999,
+            'ontrial_cycle_type' => 'hour',
+        ]);
+        $this->assertSame(8760, $syncHour['trial_days']);
+
+        $manifest = app(PluginScanner::class)->requireManifest(PluginDomain::UPSTREAM, 'zjmf_finance');
+        app(PluginFileLoader::class)->ensureLoaded($manifest);
+        $catalogClass = 'TuraIDC\\Plugins\\Servers\\ZjmfFinance\\Lib\\ZjmfCatalogService';
+        $catalogInstance = (new \ReflectionClass($catalogClass))->newInstanceWithoutConstructor();
+        $extractMethod = new \ReflectionMethod($catalogClass, 'extractTrialFromResponse');
+        $extractMethod->setAccessible(true);
+
+        $extractedDay = $extractMethod->invoke($catalogInstance, [
+            'products' => [
+                'pay_type' => json_encode([
+                    'pay_ontrial_status' => 1,
+                    'pay_ontrial_cycle' => 999,
+                    'pay_ontrial_cycle_type' => 'day',
+                    'pay_ontrial_num' => 1,
+                ]),
+            ],
+            'product_pricings' => [],
+        ]);
+        $this->assertSame(365, $extractedDay['ontrial_cycle']);
+
+        $extractedHour = $extractMethod->invoke($catalogInstance, [
+            'products' => [
+                'pay_type' => json_encode([
+                    'pay_ontrial_status' => 1,
+                    'pay_ontrial_cycle' => 9999,
+                    'pay_ontrial_cycle_type' => 'hour',
+                    'pay_ontrial_num' => 1,
+                ]),
+            ],
+            'product_pricings' => [],
+        ]);
+        $this->assertSame(8760, $extractedHour['ontrial_cycle']);
     }
 
     private function createAdmin(array $permissions): AdminUser

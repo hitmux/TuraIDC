@@ -71,6 +71,8 @@ function productDetail(
   setupFees?: Record<string, string>,
   payType = 'recurring',
   referralRate: number | null = null,
+  extraPricing?: Record<string, string | number>,
+  unsupportedTrialConditions?: string[],
 ): Record<string, unknown> {
   return {
     id: 101,
@@ -86,7 +88,7 @@ function productDetail(
       effective_product_group_level: 3,
     },
     pricing: {
-      items: { monthly: 88 },
+      items: { monthly: 88, ...(extraPricing || {}) },
       primary_price: { cycle: 'monthly', amount: '88.00' },
       setup_fees: setupFees || {},
     },
@@ -95,11 +97,16 @@ function productDetail(
     provisioning: { stock: -1, auto_setup: 1, allow_qty: allowQty },
     pay_type: payType,
     referral_reward_rate: referralRate,
-    setup_fees: setupFees || {},
     upstream_binding: { supplier_id: null, upstream_product_id: null },
     statistics: { orders_count: 0, services_count: 0, active_services_count: 0 },
     lifecycle: { status: 1, lifecycle_status: 'active', deleted_at: null, sort_order: 1 },
-    trial: { enabled: false, days: 0, price: '0.00', once_per_user: true },
+    trial: {
+      enabled: Boolean(unsupportedTrialConditions?.length),
+      days: unsupportedTrialConditions?.length ? 7 : 0,
+      price: '0.00',
+      once_per_user: true,
+      ...(unsupportedTrialConditions?.length ? { unsupported_conditions: unsupportedTrialConditions } : {}),
+    },
     timestamps: { created_at: '2026-06-06 10:00:00', updated_at: '2026-06-06 10:00:00' },
   };
 }
@@ -130,6 +137,8 @@ async function mockAdminApi(
   setupFees?: Record<string, string>,
   payType = 'recurring',
   referralRate: number | null = null,
+  extraPricing?: Record<string, string | number>,
+  unsupportedTrialConditions?: string[],
 ) {
   await mockAdminBrowserSession(page);
 
@@ -154,7 +163,17 @@ async function mockAdminApi(
       return respond({ product_id: 101, description: '', source: 'empty', auto_html: '', auto_items: [] });
     }
     if (url.pathname.endsWith('/products/101')) {
-      return respond({ product: productDetail(requirements, allowQty, setupFees, payType, referralRate) });
+      return respond({
+        product: productDetail(
+          requirements,
+          allowQty,
+          setupFees,
+          payType,
+          referralRate,
+          extraPricing,
+          unsupportedTrialConditions,
+        ),
+      });
     }
     return respond({});
   });
@@ -292,7 +311,7 @@ test.describe('配置项豁免折扣', () => {
 
     // 保存弹窗 + 保存商品
     await dialog.getByRole('button', { name: '保存配置' }).click();
-    await page.waitForTimeout(500);
+    await expect(dialog).toBeHidden({ timeout: 20000 });
 
     const saveRequest = page.waitForRequest(
       (request) => request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/v2/admin/products/101'),
@@ -305,17 +324,19 @@ test.describe('配置项豁免折扣', () => {
 });
 
 test.describe('允许一次购买多件（allow_qty）', () => {
-  test('开关回填与提交，payload 携带 allow_qty', async ({ page }) => {
+  test('开关置灰禁用且保留详情已有 allow_qty=1', async ({ page }) => {
     await mockAdminApi(page, {}, true);
     await page.goto('/admin/products/101/edit', { waitUntil: 'domcontentloaded' });
 
     const allowSwitch = page
       .locator('.product-edit-switch-line', {
-        has: page.locator('.product-edit-field-hint', { hasText: '自选购买数量' }),
+        has: page.locator('.product-edit-field-hint', { hasText: '待多台拆单履约落地后开放' }),
       })
       .locator('.t-switch');
-    // 详情里 allow_qty=true → 开关应为开
+    // 多台拆单履约落地前开关置灰禁用，但保留已有状态
     await expect(allowSwitch).toBeVisible();
+    await expect(allowSwitch).toHaveClass(/t-is-disabled/);
+    await expect(allowSwitch).toHaveClass(/t-is-checked/);
 
     const saveRequest = page.waitForRequest(
       (request) => request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/v2/admin/products/101'),
@@ -325,9 +346,17 @@ test.describe('允许一次购买多件（allow_qty）', () => {
     expect(request.postDataJSON().allow_qty).toBe(1);
   });
 
-  test('商品未开启时开关为关，payload 提交 0', async ({ page }) => {
+  test('商品未开启时开关置灰为关，payload 提交 0', async ({ page }) => {
     await mockAdminApi(page, {}, false);
     await page.goto('/admin/products/101/edit', { waitUntil: 'domcontentloaded' });
+
+    const allowSwitch = page
+      .locator('.product-edit-switch-line', {
+        has: page.locator('.product-edit-field-hint', { hasText: '待多台拆单履约落地后开放' }),
+      })
+      .locator('.t-switch');
+    await expect(allowSwitch).toHaveClass(/t-is-disabled/);
+    await expect(allowSwitch).not.toHaveClass(/t-is-checked/);
 
     const saveRequest = page.waitForRequest(
       (request) => request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/v2/admin/products/101'),
@@ -338,10 +367,22 @@ test.describe('允许一次购买多件（allow_qty）', () => {
   });
 });
 
-test.describe('每周期独立初装费', () => {
-  test('setup_fees 回填与提交：填了的周期带键，留空的回落全局', async ({ page }) => {
-    await mockAdminApi(page, {}, false, { monthly: '5.00', annually: '99.00' });
+test.describe('每周期独立初装费与快照透传', () => {
+  test('setup_fees 从 pricing.setup_fees 回填并透传双年/三年周期与未知试用条件警示', async ({ page }) => {
+    await mockAdminApi(
+      page,
+      {},
+      false,
+      { monthly: '5.00', annually: '99.00', biennially: '180.00' },
+      'recurring',
+      null,
+      { biennially: '1600.00', triennially: '2200.00' },
+      ['vip_level'],
+    );
     await page.goto('/admin/products/101/edit', { waitUntil: 'domcontentloaded' });
+
+    // 试用区块内展示上游未识别条件提示
+    await expect(page.locator('.product-edit-trial-unsupported')).toContainText('vip_level');
 
     // 切到「定价」分区（每周期初装费块在该分区里，v-show 默认隐藏）
     await page.getByRole('button', { name: /2 定价/ }).click();
@@ -364,7 +405,8 @@ test.describe('每周期独立初装费', () => {
     await page.getByRole('button', { name: '保存更改' }).click();
     const request = await saveRequest;
     const payload = request.postDataJSON();
-    expect(payload.setup_fees).toMatchObject({ monthly: '5.00', annually: '99.00' });
+    expect(payload.pricing).toMatchObject({ monthly: 88, biennially: 1600, triennially: 2200 });
+    expect(payload.setup_fees).toMatchObject({ monthly: '5.00', annually: '99.00', biennially: '180.00' });
     expect(payload.setup_fees.quarterly).toBeUndefined();
   });
 });

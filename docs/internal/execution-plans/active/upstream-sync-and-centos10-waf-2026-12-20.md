@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-20
+updated: 2026-12-25
 owner: platform-security
 ---
 
@@ -36,7 +36,7 @@ owner: platform-security
 
 ## 生产升级注意事项
 
-1. **11 个新增数据库迁移**（只新增，遵循 MySQL 5.7.44 / 8.x 双版本兼容基线，升级前请先完成一致性备份并核对迁移顺序）：
+1. **13 个新增数据库迁移**（只新增，遵循 MySQL 5.7.44 / 8.x 双版本兼容基线，升级前请先完成一致性备份并核对迁移顺序）：
    - `2026_12_14_000001_create_payment_methods_table.php`
    - `2026_12_14_000001_create_user_two_factors_table.php`
    - `2026_12_14_000002_create_user_two_factor_recovery_codes_table.php`
@@ -48,9 +48,14 @@ owner: platform-security
    - `2026_12_16_000002_add_setup_fees_to_products_table.php`
    - `2026_12_16_000003_add_pay_type_to_products_table.php`
    - `2026_12_16_000004_add_referral_reward_rate_to_products_table.php`
-2. **NTP 时钟校准**：2FA TOTP 与 Passkey/WebAuthn 挑战校验强依赖宿主机时间同步，上线前确认 `chronyd` 正常运行且时钟偏差在容忍窗口内。
-3. **SELinux 上下文与布尔值（CentOS Stream 10）**：部署或更新后需通过 `semanage fcontext` + `restorecon` 正确标注代码与可写目录（`storage/`、`bootstrap/cache/`、上传目录），并按实际回源/反代/数据库与 Redis 连接需求配置 `setsebool -P`（如 `httpd_can_network_connect`），在目标生产机上执行 Enforcing 模式实机验证。
-4. **`payment_methods` 默认播种**：迁移完成后确认 `payment_methods` 表默认展示目录已按预期播种/初始化，并与管理端现有已启用支付网关配置核对一致。
+   - `2026_12_23_000001_backfill_legacy_product_pay_type.php`
+   - `2026_12_25_000001_add_recovery_blocked_until_to_user_two_factors_table.php`
+2. **L2 / L3 WAF 生产部署资产索引**：
+   - `deploy/security/coraza-waf/`：L2 Caddy + `coraza-caddy` 完整资产（`Dockerfile`、`docker-compose.yaml.example`、`conf/Caddyfile{.example,.staging.example}`、分层规则 `rules/{00,10,20,25,90}-*.conf`、`turaidc-coraza-waf.service.example`、审计日志轮转 `turaidc-coraza-audit-rotate.{py,service.example,timer.example}` 与预发布验收脚本 `verify-staging.py`）；若沿用 Nginx + Coraza 方案，须在 `@owasp_crs/*.conf` 之后加载 `rules/90-turaidc-after-crs.conf`。
+   - `deploy/security/safeline-l3/`：L3 SafeLine 回环接入模板（`IF_backend_api_l2.conf.example`、`IF_backend_frontends_l2.conf.example`），配合 `deploy/security/safeline-turaidc-policy.example.yaml` 使用。
+3. **NTP 时钟校准**：2FA TOTP 与 Passkey/WebAuthn 挑战校验强依赖宿主机时间同步，上线前确认 `chronyd` 正常运行且时钟偏差在容忍窗口内。
+4. **SELinux 上下文与布尔值（CentOS Stream 10）**：部署或更新后需通过 `semanage fcontext` + `restorecon` 正确标注代码与可写目录（`storage/`、`bootstrap/cache/`、上传目录），并按实际回源/反代/数据库与 Redis 连接需求配置 `setsebool -P`（如 `httpd_can_network_connect`），在目标生产机上执行 Enforcing 模式实机验证。
+5. **`payment_methods` 默认播种**：迁移完成后确认 `payment_methods` 表默认展示目录已按预期播种/初始化，并与管理端现有已启用支付网关配置核对一致。
 
 ## 进度
 

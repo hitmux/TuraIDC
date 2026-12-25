@@ -204,9 +204,9 @@
                     </div>
 
                     <div v-if="isCdnCard(item)" class="service-spec-line">
-                      <span v-if="resolveCdnSpec(item).nodes"
-                        >$t('client.services.nodeCount', { count: resolveCdnSpec(item).nodes })</span
-                      >
+                      <span v-if="resolveCdnSpec(item).nodes">{{
+                        $t('client.services.nodeCount', { count: resolveCdnSpec(item).nodes })
+                      }}</span>
                       <span v-if="resolveCdnSpec(item).region">
                         {{ $t('client.services.nodeRegion') }} {{ resolveCdnSpec(item).region }}
                       </span>
@@ -363,9 +363,9 @@
               </template>
               <template #specs="{ row }">
                 <div v-if="isCdnCard(row)" class="service-table-specs">
-                  <span v-if="resolveCdnSpec(row).nodes"
-                    >$t('client.services.nodeCount', { count: resolveCdnSpec(row).nodes })</span
-                  >
+                  <span v-if="resolveCdnSpec(row).nodes">{{
+                    $t('client.services.nodeCount', { count: resolveCdnSpec(row).nodes })
+                  }}</span>
                   <span v-if="resolveCdnSpec(row).region"
                     >{{ $t('client.services.nodeRegion') }} {{ resolveCdnSpec(row).region }}</span
                   >

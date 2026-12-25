@@ -53,42 +53,52 @@ services:
       - SETUID
       - SETGID
       - NET_BIND_SERVICE
-    mem_limit: 768m
+    mem_limit: 1024m
     pids_limit: 256
     ulimits:
       nofile:
         soft: 65536
         hard: 65536
+    # tmpfs 计入容器 cgroup 内存上限，384m 扩容后同步将上方 mem_limit 提高至 1024m
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=128m,mode=1777
+      - /tmp:rw,noexec,nosuid,size=384m,mode=1777
     logging:
       driver: json-file
       options:
         max-size: "20m"
         max-file: "5"
     volumes:
+      # 严禁对 /etc/localtime 添加 :z/:Z 标签，避免改写宿主机系统时区文件 SELinux 上下文
       - /etc/localtime:/etc/localtime:ro
+      # 以下 4 个 /opt/coraza-waf/* 绑定挂载通过 bind.selinux: z（需 Docker Compose v2.20+）
+      # 在 CentOS Stream 10 SELinux Enforcing 下自动打上共享标签 container_file_t；
+      # 若在非 SELinux 宿主（Debian/Ubuntu）、macOS Docker Desktop 或不支持 bind.selinux 的旧版
+      # podman-compose 上部署，可移除 `selinux: z` 行（或改用短语法 `:ro,z` / `:rw,z`）。
       - type: bind
         source: /opt/coraza-waf/conf
         target: /etc/coraza/conf
         read_only: true
         bind:
           create_host_path: false
+          selinux: z
       - type: bind
         source: /opt/coraza-waf/rules
         target: /etc/coraza/rules
         read_only: true
         bind:
           create_host_path: false
+          selinux: z
       - type: bind
         source: /opt/coraza-waf/certs
         target: /etc/coraza/certs
         read_only: true
         bind:
           create_host_path: false
+          selinux: z
       - type: bind
         source: /opt/coraza-waf/logs
         target: /var/log/coraza
         read_only: false
         bind:
           create_host_path: false
+          selinux: z

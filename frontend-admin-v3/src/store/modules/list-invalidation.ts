@@ -16,14 +16,19 @@ import { store } from '@/store';
 export const useListInvalidationStore = defineStore('list-invalidation', {
   state: () => ({
     invalidated: [] as string[],
+    // 单调递增版本号：多 keep-alive 实例共享同一路由名时，各自比对版本而不互相吞掉脏标记
+    versions: {} as Record<string, number>,
   }),
   getters: {},
   actions: {
     /** 编辑页保存/删除成功后登记：下次该列表被激活时需要重拉 */
     invalidate(name: string) {
       const trimmed = String(name || '').trim();
-      if (!trimmed || this.invalidated.includes(trimmed)) return;
-      this.invalidated.push(trimmed);
+      if (!trimmed) return;
+      if (!this.invalidated.includes(trimmed)) {
+        this.invalidated.push(trimmed);
+      }
+      this.versions[trimmed] = (this.versions[trimmed] ?? 0) + 1;
     },
     /** 列表页 onActivated 检查：命中即清除并返回 true（调用方据此重拉数据） */
     take(name: string): boolean {
@@ -34,9 +39,16 @@ export const useListInvalidationStore = defineStore('list-invalidation', {
       this.invalidated.splice(index, 1);
       return true;
     },
+    /** 读取指定路由名当前的单调版本号（只读，不消费） */
+    versionOf(name: string): number {
+      const trimmed = String(name || '').trim();
+      if (!trimmed) return 0;
+      return this.versions[trimmed] ?? 0;
+    },
     /** 测试与极端场景兜底：清空全部标记 */
     clearAll() {
       this.invalidated = [];
+      this.versions = {};
     },
   },
 });

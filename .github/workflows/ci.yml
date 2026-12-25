@@ -165,6 +165,7 @@ jobs:
           bash -n scripts/install_db.sh
           bash -n ../deploy/build-frontends.sh
           bash -n ../deploy/ci/verify-native-deploy.sh
+          python3 -B -c "import ast, pathlib; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8'), filename=p) for p in ('../deploy/security/coraza-waf/turaidc-coraza-audit-rotate.py', '../deploy/security/coraza-waf/verify-staging.py')]"
           node --test scripts/backup_mysql.test.mjs
           PYTHONPATH=scripts python3 -B -m unittest discover -s scripts -p 'test_*.py'
 

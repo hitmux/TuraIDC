@@ -270,4 +270,31 @@ test.describe('管理端 Passkey', () => {
     await expect(page.getByText('请先填写账号，再用 Passkey 登录')).toBeVisible();
     await expect(page).toHaveURL(/\/admin\/login/);
   });
+
+  test('Passkey 登录遇到 NotAllowedError 时展示本地化取消提示且不泄漏 WebAuthn 规范链接', async ({ page }) => {
+    await mockAdmin(page, { authenticated: false });
+
+    await page.addInitScript(() => {
+      const publicKeyCredential = class {};
+      Object.defineProperty(window, 'PublicKeyCredential', { configurable: true, value: publicKeyCredential });
+      Object.defineProperty(navigator, 'credentials', {
+        configurable: true,
+        value: {
+          get: async () => {
+            throw new DOMException(
+              'The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.',
+              'NotAllowedError',
+            );
+          },
+        },
+      });
+    });
+
+    await page.goto('/admin/login', { waitUntil: 'domcontentloaded' });
+    await page.getByPlaceholder('请输入管理员账号').fill(ADMIN.username);
+    await page.getByRole('button', { name: '用 Passkey 登录' }).click();
+
+    await expect(page.locator('.t-message')).toContainText('已取消 Passkey 登录');
+    await expect(page.locator('body')).not.toContainText('https://www.w3.org/TR/webauthn-2/');
+  });
 });

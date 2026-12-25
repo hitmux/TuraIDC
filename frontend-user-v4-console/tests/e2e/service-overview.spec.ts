@@ -288,4 +288,69 @@ test.describe('计费周期与续费按钮可见性（P1-7）', () => {
       await expect(page.getByRole('button', { name: '续费管理' })).toHaveCount(0);
     });
   }
+
+  async function mockComputeService(
+    page: Page,
+    billingCycle: string,
+    billingCycleLabel: string,
+    autoRenew: number = 0,
+  ) {
+    await mockClientBrowserSession(page);
+    await page.route(clientApiExceptBrowserSession, async (route: Route) => {
+      const url = new URL(route.request().url());
+      const ok = (data: unknown) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+      if (url.pathname.endsWith('/auth/info')) {
+        return ok({ id: 1000, name: 'e2e用户', nickname: 'e2e用户', email: 'e2e@example.com', cash_balance: '0.00' });
+      }
+      if (url.pathname.endsWith(`/services/${SERVICE_ID}`)) {
+        return ok({
+          service: {
+            ...BASE_DETAIL,
+            console_template: 'compute',
+            billing_cycle: billingCycle,
+            billing_cycle_label: billingCycleLabel,
+            auto_renew: autoRenew,
+          },
+        });
+      }
+      if (url.pathname.endsWith(`/services/${SERVICE_ID}/connection`)) {
+        return ok({ connection: {} });
+      }
+      return ok({});
+    });
+  }
+
+  test('通用云主机 ontrial 试用实例保留「续费管理」与自动续费开关', async ({ page }) => {
+    await mockComputeService(page, 'ontrial', '试用', 0);
+    await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('.console-header-actions')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: '续费管理' })).toBeVisible();
+    await expect(page.locator('.console-auto-renew-line')).toBeVisible();
+  });
+
+  for (const [cycle, label] of [
+    ['free', '免费'],
+    ['one_time', '一次性'],
+  ] as const) {
+    test(`通用云主机 ${cycle} 实例（auto_renew=0）隐藏「续费管理」与自动续费开关`, async ({ page }) => {
+      await mockComputeService(page, cycle, label, 0);
+      await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+      await expect(page.locator('.console-header-actions')).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('button', { name: '续费管理' })).toHaveCount(0);
+      await expect(page.locator('.console-auto-renew-line')).toHaveCount(0);
+    });
+  }
+
+  test('通用云主机一次性实例若存在历史 auto_renew=1 脏数据，仍允许关闭自动续费开关', async ({ page }) => {
+    await mockComputeService(page, 'one_time', '一次性', 1);
+    await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('.console-header-actions')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: '续费管理' })).toHaveCount(0);
+    await expect(page.locator('.console-auto-renew-line')).toBeVisible();
+  });
 });

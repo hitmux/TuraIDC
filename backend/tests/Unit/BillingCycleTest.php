@@ -31,6 +31,8 @@ class BillingCycleTest extends TestCase
         $this->assertSame('年付', BillingCycle::label('yearly'));
         $this->assertSame('一次性', BillingCycle::label('onetime'));
         $this->assertSame('免费', BillingCycle::label('free'));
+        $this->assertSame('试用', BillingCycle::label('ontrial'));
+        $this->assertSame('试用', BillingCycle::label('trial'));
         $this->assertSame('半年付', BillingCycle::label('biannually'));
 
         $this->assertSame('--', BillingCycle::label('weird_cycle', '--'));
@@ -51,7 +53,8 @@ class BillingCycleTest extends TestCase
 
     public function test_unknown_cycles_sort_after_every_known_cycle(): void
     {
-        $this->assertSame(0, BillingCycle::sortRank('monthly'));
+        $this->assertSame(0, BillingCycle::sortRank('ontrial'));
+        $this->assertSame(1, BillingCycle::sortRank('monthly'));
         $this->assertGreaterThan(BillingCycle::sortRank('quarterly'), BillingCycle::sortRank('annually'));
         $this->assertSame(count(BillingCycle::ORDER), BillingCycle::sortRank('weird_cycle'));
         $this->assertGreaterThan(BillingCycle::sortRank('free'), BillingCycle::sortRank('weird_cycle'));

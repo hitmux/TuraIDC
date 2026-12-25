@@ -1,4 +1,8 @@
-import { isClientLoggedIn } from "@/app/runtime/session";
+import { reactive } from "vue";
+import {
+  getClientSessionIdentity,
+  isClientLoggedIn,
+} from "@/app/runtime/session";
 
 /**
  * 选购页与配置页共享的商品目录缓存（模块级单例）。
@@ -12,24 +16,62 @@ import { isClientLoggedIn } from "@/app/runtime/session";
  * 这里把数据放到模块作用域：跨组件实例存活，进配置页时首帧就能画出与选购页
  * 一模一样的侧栏（同一份数据、同样的选中态），请求数为 0。
  *
- * 身份隔离：登录用户与游客的分组可见性与折扣口径不同，缓存按
- * auth/guest 分区（与 api/site.js 的 catalogAuthScope 同一约定），不能串号。
+ * 身份隔离：不同登录账号与游客的分组可见性与折扣口径不同，缓存按
+ * `auth:<sessionIdentity>` / `guest` 分区（与 api/site.js 的 catalogAuthScope
+ * 同一约定），不能串号。
  * 失效策略：进程内随页面刷新清空（模块级即会话级）；侧栏属于弱一致数据，
  * 不做额外版本号校验，分类变更刷新即生效。
  */
 
 /**
- * 缓存分区：登录态与游客分开。
- * 注意每次读写都重新取——登录/退出后自动落到另一个分区，不需要手工清缓存。
+ * 缓存分区：不同登录身份与游客严格隔离。
+ * 注意每次读写都重新取——登录/切号/退出后自动落到另一个分区，不需要手工清缓存。
  */
+export function getCatalogScope() {
+  return isClientLoggedIn() ? `auth:${getClientSessionIdentity()}` : "guest";
+}
+
 function scope() {
-  return isClientLoggedIn() ? "auth" : "guest";
+  return getCatalogScope();
 }
 
 const typesByScope = new Map(); // scope -> types[]
 const groupsByScope = new Map(); // `${scope}|${typeCode}` -> groups[]
 const childrenByGroupId = new Map(); // `${scope}|${groupId}` -> children[]
 const inflight = new Map(); // 并发去重
+
+// 二级直挂商品（无三级分组，规范路径 /products/:typeSlug/:groupId/:thirdId）
+// 响应式登记表：按 `${groupId}:${thirdId}` 键隔离，使 ProductsRoute 在冷/热路径下
+// 均能响应式切换至 ProductDetailPage，且不会因切路由/同页多商品串态。
+const directThirdProducts = reactive({});
+
+function directThirdProductKey(groupId, thirdId) {
+  const gid = Number(groupId || 0);
+  const tid = Number(thirdId || 0);
+  return gid > 0 && tid > 0 ? `${gid}:${tid}` : "";
+}
+
+export function markDirectThirdProduct(groupId, thirdId) {
+  const registryKey = directThirdProductKey(groupId, thirdId);
+  if (registryKey) {
+    directThirdProducts[registryKey] = true;
+  }
+}
+
+export function unmarkDirectThirdProduct(groupId, thirdId) {
+  const registryKey = directThirdProductKey(groupId, thirdId);
+  if (
+    registryKey &&
+    Object.prototype.hasOwnProperty.call(directThirdProducts, registryKey)
+  ) {
+    delete directThirdProducts[registryKey];
+  }
+}
+
+export function isDirectThirdProduct(groupId, thirdId) {
+  const registryKey = directThirdProductKey(groupId, thirdId);
+  return Boolean(registryKey && directThirdProducts[registryKey]);
+}
 
 function key(...parts) {
   return parts.map((part) => String(part ?? "")).join("|");
@@ -49,9 +91,15 @@ export function peekCatalogGroups(typeCode = "") {
 }
 
 export function peekCatalogChildren(groupId = 0) {
-  const children = childrenByGroupId.get(key(scope(), groupId));
+  const cacheKey = key(scope(), groupId);
+  // 必须用 Map.has() 区分「未缓存」与「已确认无三级分组的空数组 []」，
+  // 否则二级直挂商品每次进配置页都会把 [] 当未命中并重复请求 /children。
+  if (!childrenByGroupId.has(cacheKey)) {
+    return null;
+  }
+  const children = childrenByGroupId.get(cacheKey);
 
-  return Array.isArray(children) && children.length ? children : null;
+  return Array.isArray(children) ? children : null;
 }
 
 /** 写缓存（选购页拿到聚合接口返回后写进来，配置页可直接复用） */
@@ -112,4 +160,7 @@ export function resetSharedCatalog() {
   groupsByScope.clear();
   childrenByGroupId.clear();
   inflight.clear();
+  for (const registryKey of Object.keys(directThirdProducts)) {
+    delete directThirdProducts[registryKey];
+  }
 }

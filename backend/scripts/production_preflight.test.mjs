@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  evaluateSelinuxPreflight,
   extractFastcgiSockets,
   extractNginxListenPorts,
   isReadyPayload,
@@ -555,6 +556,57 @@ test("resolves SELinux ports from --nginx-conf and --selinux-ports across deploy
   assert.deepEqual(noPortArgsCheck.failures, []);
   assert.equal(noPortArgsCheck.warnings.length, 1);
   assert.match(noPortArgsCheck.warnings[0], /--selinux-ports/);
+});
+
+test("supports standalone --selinux-ports without --env across enforcing and non-enforcing hosts", () => {
+  // 1. parseArguments 接受单独传入 --selinux-ports
+  const standaloneArgs = parseArguments(["--selinux-ports=8080,8081,10080"]);
+  assert.equal(standaloneArgs.envPath, "");
+  assert.deepEqual(standaloneArgs.selinuxPorts, [8080, 8081, 10080]);
+  assert.throws(() => parseArguments([]));
+
+  // 2. Enforcing 下未传 backendRoot：跳过 4 个目录上下文检查并输出提示，仍强校验布尔值与 http_port_t 端口
+  const enforcingPass = evaluateSelinuxPreflight(standaloneArgs, {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => {
+      throw new Error("directory context check should be skipped when backendRoot is null");
+    },
+    pathExists: () => {
+      throw new Error("pathExists should not be called when backendRoot is null");
+    },
+    semanagePortOutput: "http_port_t tcp 80, 443, 8080-8081, 10080\n",
+  });
+  assert.equal(enforcingPass.results.length, 1);
+  assert.equal(enforcingPass.results[0].check, "selinux-readiness");
+  assert.equal(enforcingPass.results[0].ok, true);
+  assert.equal(enforcingPass.warnings.length, 1);
+  assert.match(enforcingPass.warnings[0], /跳过可写目录/);
+
+  const enforcingMissingPort = evaluateSelinuxPreflight(standaloneArgs, {
+    isEnforcing: () => true,
+    readBoolean: () => true,
+    readContext: () => {
+      throw new Error("directory context check should be skipped when backendRoot is null");
+    },
+    semanagePortOutput: "http_port_t tcp 80, 443, 8080-8081\n",
+  });
+  assert.equal(
+    enforcingMissingPort.results.some(
+      (item) => item.check === "SELINUX_PORT:10080" && item.ok === false,
+    ),
+    true,
+  );
+
+  // 3. 非 Enforcing 宿主单独传入 --selinux-ports：输出明确的 ok:true skipped 条目而非静默空输出
+  const nonEnforcingOutcome = evaluateSelinuxPreflight(standaloneArgs, {
+    isEnforcing: () => false,
+  });
+  assert.equal(nonEnforcingOutcome.results.length, 1);
+  assert.equal(nonEnforcingOutcome.results[0].check, "selinux-readiness");
+  assert.equal(nonEnforcingOutcome.results[0].ok, true);
+  assert.equal(nonEnforcingOutcome.results[0].skipped, true);
+  assert.match(nonEnforcingOutcome.results[0].message, /未启用 SELinux Enforcing/);
 });
 
 test("validates exact credentialed CORS preflight headers", () => {

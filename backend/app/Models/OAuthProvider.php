@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Casts\StrictEncrypted;
+use App\Support\SecretLogData;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Log;
 
 /**
  * 第三方登录提供商配置。
@@ -102,7 +105,23 @@ class OAuthProvider extends Model
      */
     public function isConfigured(): bool
     {
-        if (trim((string) $this->client_id) === '' || trim((string) $this->client_secret_cipher) === '') {
+        if (trim((string) $this->client_id) === '') {
+            return false;
+        }
+
+        try {
+            $secret = trim((string) $this->client_secret_cipher);
+        } catch (DecryptException $exception) {
+            Log::warning('[oauth] 提供商密钥解密失败，已隔离为未配置状态', SecretLogData::sanitize([
+                'provider_id' => $this->id,
+                'code' => (string) $this->code,
+                'exception' => $exception,
+            ]));
+
+            return false;
+        }
+
+        if ($secret === '') {
             return false;
         }
 

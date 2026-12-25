@@ -21,6 +21,7 @@ use App\Services\System\OperationLogService;
 use App\Services\User\AdminRoleBridgeService;
 use App\Support\AccountIdentifier;
 use App\Support\AdminPermissions;
+use App\Support\DatabaseSchema;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\TextSanitizer;
 use Carbon\CarbonInterface;
@@ -324,6 +325,7 @@ class AuthService
         string $ip,
         ?string $userAgent = null,
         ?array $pendingSocialBind = null,
+        ?string $expectedPasswordDigest = null,
     ): array {
         if (trim((string) ($user->email ?? '')) !== '') {
             $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
@@ -333,13 +335,19 @@ class AuthService
             throw new BusinessException('账号已被禁用', 40300, 403);
         }
 
+        $normalizedExpectedDigest = trim((string) ($expectedPasswordDigest ?? ''));
         $loginAt = now();
         $passwordDigest = null;
-        $token = DB::transaction(function () use ($user, $ip, $pendingSocialBind, &$passwordDigest): ?string {
+        $token = DB::transaction(function () use ($user, $ip, $pendingSocialBind, $normalizedExpectedDigest, &$passwordDigest): ?string {
             $lockedUser = User::query()->lockForUpdate()->find((int) $user->id);
 
             if (! $lockedUser instanceof User || (int) $lockedUser->status !== 1 || $lockedUser->trashed()) {
                 throw new BusinessException('账号已被禁用', 40300, 403);
+            }
+
+            if ($normalizedExpectedDigest !== ''
+                && ! hash_equals($normalizedExpectedDigest, hash('sha256', (string) $lockedUser->password))) {
+                throw new BusinessException('登录验证已失效，请重新登录', 42200, 422);
             }
 
             if (trim((string) ($lockedUser->email ?? '')) !== '') {
@@ -743,6 +751,7 @@ class AuthService
                 'password' => $password,
             ]);
             $lockedUser->tokens()->delete();
+            $this->persistTwoFactorRecoveryCooldown((int) $lockedUser->id);
             app(VerificationCodeService::class)->invalidateLoginCodes(
                 (int) $lockedUser->id,
                 (string) ($lockedUser->email ?? ''),
@@ -750,7 +759,7 @@ class AuthService
             );
         });
 
-        $this->markPasswordResetCooldown((int) $user->id, 'reset_password');
+        $this->markPasswordResetCooldown((int) $user->id, 'reset_password', persistToDb: false);
     }
 
     public static function passwordResetCooldownKey(int $userId): string
@@ -763,8 +772,12 @@ class AuthService
         return $userId > 0 && Cache::store('redis_volatile')->has(self::passwordResetCooldownKey($userId));
     }
 
-    private function markPasswordResetCooldown(int $userId, string $channel): void
+    private function markPasswordResetCooldown(int $userId, string $channel, bool $persistToDb = true): void
     {
+        if ($persistToDb) {
+            $this->persistTwoFactorRecoveryCooldown($userId);
+        }
+
         Cache::store('redis_volatile')->put(
             self::passwordResetCooldownKey($userId),
             [
@@ -785,8 +798,12 @@ class AuthService
         return $userId > 0 && Cache::store('redis_volatile')->has(self::contactChangeCooldownKey($userId));
     }
 
-    public function markContactChangeCooldown(int $userId, string $channel): void
+    public function markContactChangeCooldown(int $userId, string $channel, bool $persistToDb = true): void
     {
+        if ($persistToDb) {
+            $this->persistTwoFactorRecoveryCooldown($userId);
+        }
+
         Cache::store('redis_volatile')->put(
             self::contactChangeCooldownKey($userId),
             [
@@ -795,6 +812,55 @@ class AuthService
             ],
             now()->addSeconds(self::PASSWORD_RESET_COOLDOWN_SECONDS),
         );
+    }
+
+    /**
+     * 检查持久化在数据库中的 2FA 自助恢复冷却期是否仍处于生效状态（防 Redis 驱逐/重启绕过）。
+     */
+    public static function hasPersistedRecoveryCooldown(int $userId): bool
+    {
+        if ($userId <= 0
+            || ! DatabaseSchema::hasTable('user_two_factors')
+            || ! DatabaseSchema::hasColumn('user_two_factors', 'recovery_blocked_until')) {
+            return false;
+        }
+
+        $record = UserTwoFactor::query()
+            ->forIdentity(UserTwoFactor::TYPE_CLIENT, $userId)
+            ->first(['id', 'recovery_blocked_until']);
+
+        return $record instanceof UserTwoFactor && $record->isRecoveryBlocked();
+    }
+
+    /**
+     * 将 24 小时 2FA 自助恢复冷却截止时间持久化到 user_two_factors（持行锁取 max，避免 NULL 覆盖或缩短原冷却期）。
+     */
+    private function persistTwoFactorRecoveryCooldown(int $userId): void
+    {
+        if ($userId <= 0
+            || ! DatabaseSchema::hasTable('user_two_factors')
+            || ! DatabaseSchema::hasColumn('user_two_factors', 'recovery_blocked_until')) {
+            return;
+        }
+
+        $blockedUntil = now()->addSeconds(self::PASSWORD_RESET_COOLDOWN_SECONDS);
+
+        DB::transaction(function () use ($userId, $blockedUntil): void {
+            $record = UserTwoFactor::query()
+                ->forIdentity(UserTwoFactor::TYPE_CLIENT, $userId)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $record instanceof UserTwoFactor) {
+                return;
+            }
+
+            $effectiveUntil = $record->recovery_blocked_until !== null && $record->recovery_blocked_until->greaterThan($blockedUntil)
+                ? $record->recovery_blocked_until
+                : $blockedUntil;
+
+            $record->forceFill(['recovery_blocked_until' => $effectiveUntil])->save();
+        });
     }
 
     /**
@@ -1072,6 +1138,7 @@ class AuthService
             $lockedUser->update([
                 'phone' => $normalizedPhone,
             ]);
+            $this->persistTwoFactorRecoveryCooldown((int) $lockedUser->id);
 
             $this->operationLogService->write(
                 userId: (int) $lockedUser->id,
@@ -1102,7 +1169,7 @@ class AuthService
             return $freshUser;
         });
 
-        $this->markContactChangeCooldown((int) $freshUser->id, 'phone');
+        $this->markContactChangeCooldown((int) $freshUser->id, 'phone', persistToDb: false);
 
         return $freshUser;
     }
@@ -1130,6 +1197,7 @@ class AuthService
                     'email' => $normalizedEmail,
                     'login_email_alert' => $loginNotifyEnabled && $normalizedEmail !== '' ? 1 : 0,
                 ]);
+                $this->persistTwoFactorRecoveryCooldown((int) $lockedUser->id);
 
                 $this->operationLogService->write(
                     userId: (int) $lockedUser->id,
@@ -1162,7 +1230,7 @@ class AuthService
             $gmailLock?->release();
         }
 
-        $this->markContactChangeCooldown((int) $freshUser->id, 'email');
+        $this->markContactChangeCooldown((int) $freshUser->id, 'email', persistToDb: false);
 
         return $freshUser;
     }
@@ -1261,7 +1329,7 @@ class AuthService
         }
 
         $normalizedUsername = mb_strtolower(trim($username));
-        $this->ensureAdminLoginNotLocked($normalizedUsername);
+        $this->ensureAdminLoginNotLocked($normalizedUsername, $ip);
 
         $admin = AdminUser::query()
             ->with('role')
@@ -1274,7 +1342,7 @@ class AuthService
             : Hash::check($password, self::PASSWORD_TIMING_GUARD_HASH);
 
         if ($admin === null || ! $passwordValid) {
-            $this->recordAdminLoginFailure($normalizedUsername);
+            $this->recordAdminLoginFailure($normalizedUsername, $ip);
 
             throw new BusinessException('用户名或密码错误', 40100, 401);
         }
@@ -1322,7 +1390,7 @@ class AuthService
             });
         } catch (BusinessException $exception) {
             if ($exception->getErrorCode() === 40100) {
-                $this->recordAdminLoginFailure($normalizedUsername);
+                $this->recordAdminLoginFailure($normalizedUsername, $ip);
             }
 
             throw $exception;
@@ -1341,7 +1409,7 @@ class AuthService
             );
         }
 
-        $this->clearAdminLoginFailures($normalizedUsername);
+        $this->clearAdminLoginFailures($normalizedUsername, $ip);
 
         return $this->recordAdminLoginAndFormat($lockedAdmin, $token, $ip, 'password');
     }
@@ -1512,7 +1580,16 @@ class AuthService
                 if ($adminAccount === '') {
                     $adminAccount = mb_strtolower(trim((string) $lockedAdmin->username));
                 }
-                $this->clearAdminLoginFailures($adminAccount);
+                $this->clearAdminLoginFailures($adminAccount, $ip);
+
+                $challengeIp = trim((string) ($challenge['ip'] ?? ''));
+                if ($challengeIp !== '' && $challengeIp !== trim($ip)) {
+                    $this->loginRiskControlService->clearSuccessfulLogin(
+                        $adminAccount,
+                        $challengeIp,
+                        LoginRiskControlService::SCOPE_ADMIN,
+                    );
+                }
 
                 return $this->recordAdminLoginAndFormat($lockedAdmin, $token, $ip, '2fa');
             }
@@ -2238,25 +2315,46 @@ class AuthService
         return 'auth:admin_login_as:'.hash('sha256', $code);
     }
 
-    private function ensureAdminLoginNotLocked(string $normalizedUsername): void
+    private function ensureAdminLoginNotLocked(string $normalizedUsername, ?string $ip = null): void
     {
         $attempts = (int) Cache::store('redis_volatile')->get($this->adminLoginFailureKey($normalizedUsername), 0);
 
         if ($attempts >= self::ADMIN_LOGIN_MAX_FAILED_ATTEMPTS) {
             throw new BusinessException('登录失败次数过多，请 30 分钟后再试', 42900, 429);
         }
+
+        if ($this->loginRiskControlService->isLoginLocked(
+            $normalizedUsername,
+            $ip,
+            false,
+            LoginRiskControlService::SCOPE_ADMIN,
+            captchaActive: false,
+        )) {
+            throw new BusinessException('登录失败次数过多，请稍后再试', 42900, 429);
+        }
     }
 
-    private function recordAdminLoginFailure(string $normalizedUsername): void
+    private function recordAdminLoginFailure(string $normalizedUsername, ?string $ip = null): void
     {
         $key = $this->adminLoginFailureKey($normalizedUsername);
         $attempts = (int) Cache::store('redis_volatile')->increment($key, 1);
         Cache::store('redis_volatile')->put($key, $attempts, now()->addSeconds(self::ADMIN_LOGIN_FAILED_WINDOW_SECONDS));
+
+        $this->loginRiskControlService->recordFailedAttempt(
+            $normalizedUsername,
+            $ip,
+            LoginRiskControlService::SCOPE_ADMIN,
+        );
     }
 
-    private function clearAdminLoginFailures(string $normalizedUsername): void
+    private function clearAdminLoginFailures(string $normalizedUsername, ?string $ip = null): void
     {
         Cache::store('redis_volatile')->forget($this->adminLoginFailureKey($normalizedUsername));
+        $this->loginRiskControlService->clearSuccessfulLogin(
+            $normalizedUsername,
+            $ip,
+            LoginRiskControlService::SCOPE_ADMIN,
+        );
     }
 
     private function adminLoginFailureKey(string $normalizedUsername): string

@@ -28,8 +28,8 @@ class ProductCatalogSyncRequest extends AdminFormRequest
         return [
             // products：批量条入口，按勾选的商品集合同步
             'scope_type' => ['required', 'string', Rule::in(['product', 'third_group', 'second_group', 'products'])],
-            'scope_id' => ['required_unless:scope_type,products', 'integer', 'min:1'],
-            'product_ids' => ['required_if:scope_type,products', 'array', 'min:1'],
+            'scope_id' => ['exclude_if:scope_type,products', 'required_unless:scope_type,products', 'nullable', 'integer', 'min:1'],
+            'product_ids' => ['exclude_unless:scope_type,products', 'required_if:scope_type,products', 'array', 'min:1'],
             'product_ids.*' => ['required', 'integer', 'min:1'],
             'sync_description' => ['nullable', 'boolean'],
             'sync_pricing' => ['nullable', 'boolean'],

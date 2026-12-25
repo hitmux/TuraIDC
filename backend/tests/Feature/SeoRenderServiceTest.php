@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ProductType;
+use App\Http\Controllers\Site\SeoController;
 use App\Models\ContentArticle;
 use App\Models\FirstProductGroup;
 use App\Models\Product;
 use App\Models\SecondProductGroup;
 use App\Models\ThirdProductGroup;
+use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 use App\Services\Site\SeoRenderService;
 use App\Services\Site\SiteProductReadService;
+use App\Support\ContentPublishedCacheVersion;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -58,6 +61,8 @@ HTML);
         if ($this->shellPath !== '' && is_file($this->shellPath)) {
             @unlink($this->shellPath);
         }
+
+        $this->flushVolatileCache();
 
         parent::tearDown();
     }
@@ -592,6 +597,7 @@ HTML);
     public function test_not_found_path_uses_short_ttl_negative_cache_and_does_not_cache_exceptions(): void
     {
         Cache::flush();
+        $this->flushVolatileCache();
 
         $readService = $this->mock(SiteProductReadService::class);
         $readService->shouldReceive('productDetail')
@@ -608,6 +614,22 @@ HTML);
         $this->assertSame(404, $second['status']);
         $this->assertStringContainsString('noindex,nofollow', $second['html']);
 
+        // 非动态扫描路径不得写入负缓存（防止随机 404 扫描撑爆缓存池）
+        $scannerPath = 'wp-login-scan-'.bin2hex(random_bytes(4));
+        $scannerResult = $service->render($scannerPath);
+        $this->assertSame(404, $scannerResult['status']);
+        $scannerKey = 'seo:www:page:not_found:'.sha1($scannerPath)
+            .':v'.ContentPublishedCacheVersion::current()
+            .':c'.app(SiteCatalogCacheInvalidator::class)->currentVersion();
+        $this->assertNull(Cache::get($scannerKey));
+        $this->assertNull(Cache::store('redis_volatile')->get($scannerKey));
+
+        // 动态前缀 404 哨兵落入 redis_volatile，不污染主缓存
+        $productNotFoundKey = 'seo:www:page:not_found:'.sha1('products/999991')
+            .':v'.ContentPublishedCacheVersion::current()
+            .':c'.app(SiteCatalogCacheInvalidator::class)->currentVersion();
+        $this->assertSame(['__not_found__' => true], Cache::store('redis_volatile')->get($productNotFoundKey));
+
         // 异常路径不得写入负缓存
         $readService->shouldReceive('productDetail')
             ->twice()
@@ -622,6 +644,94 @@ HTML);
 
         $this->expectException(\RuntimeException::class);
         $service->render('products/999992');
+    }
+
+    public function test_seo_www_route_emits_www_csp_aligned_with_nginx_frontend_csp_conf(): void
+    {
+        $confPath = dirname(__DIR__, 3).'/deploy/nginx/frontend-csp-www.conf';
+        $this->assertFileExists($confPath);
+
+        $content = (string) file_get_contents($confPath);
+        $this->assertSame(
+            1,
+            preg_match('/add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;/', $content, $matches),
+            'frontend-csp-www.conf 应声明 Content-Security-Policy'
+        );
+        $expectedCsp = $matches[1];
+        $this->assertSame($expectedCsp, SeoController::WWW_CONTENT_SECURITY_POLICY);
+
+        $response = $this->get('/seo/www/about')->assertOk();
+        $actualCsp = (string) $response->headers->get('Content-Security-Policy');
+        $this->assertSame($expectedCsp, $actualCsp);
+        $this->assertStringNotContainsString("script-src 'self';", $actualCsp);
+    }
+
+    public function test_four_segment_visible_third_group_returns_200_noindex_shell_and_prevents_product_id_collision(): void
+    {
+        Cache::flush();
+        $this->flushVolatileCache();
+
+        $hierarchy = $this->createVisibleGroupHierarchy();
+        $thirdId = (int) $hierarchy['third']->id;
+        $secondId = (int) $hierarchy['second']->id;
+        $typeSegment = $hierarchy['type_segment'];
+
+        // 即使存在同 ID 商品，4 段路径也必须优先匹配可见三级分组，不触发 productDetail 查询
+        $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldNotReceive('productDetail');
+
+        try {
+            $service = $this->app->make(SeoRenderService::class);
+            $rendered = $service->render("products/{$typeSegment}/{$secondId}/{$thirdId}");
+
+            $this->assertSame(200, $rendered['status']);
+            $this->assertStringContainsString('content="noindex,nofollow"', $rendered['html']);
+            $this->assertStringContainsString($hierarchy['third']->name, $rendered['html']);
+            $this->assertStringContainsString("/products/{$typeSegment}/{$secondId}/{$thirdId}", $rendered['html']);
+            $this->assertStringContainsString('<div id="app"></div>', $rendered['html']);
+        } finally {
+            $this->cleanupVisibleGroupHierarchy($hierarchy);
+            Cache::flush();
+            $this->flushVolatileCache();
+        }
+    }
+
+    public function test_four_segment_product_fallback_rejects_product_that_belongs_to_a_third_group(): void
+    {
+        Cache::flush();
+        $this->flushVolatileCache();
+
+        $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productDetail')
+            ->once()
+            ->with(9998)
+            ->andReturn([
+                'id' => 9998,
+                'name' => 'Has Third Group Product',
+                'combined_display_name' => 'Has Third Group Product',
+                'first_product_group_slug' => 'vps',
+                'first_product_group_code' => 'vps',
+                'second_product_group_id' => 101,
+                'third_product_group_id' => 202,
+                'primary_price' => '29.00',
+                'primary_cycle' => '月',
+                'group' => ['name' => '测试子分类', 'full_name' => '云服务器 / 测试子分类'],
+            ]);
+
+        $rendered = $this->app->make(SeoRenderService::class)->render('products/vps/101/9998');
+        $this->assertSame(404, $rendered['status']);
+        $this->assertStringContainsString('noindex,nofollow', $rendered['html']);
+    }
+
+    private function flushVolatileCache(): void
+    {
+        $stores = config('cache.stores');
+        if (is_array($stores) && array_key_exists('redis_volatile', $stores)) {
+            try {
+                Cache::store('redis_volatile')->flush();
+            } catch (\Throwable) {
+            }
+        }
     }
 
     /**

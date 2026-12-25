@@ -16,7 +16,7 @@ import {
 import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import type { ClientUserInfo } from '@/types/client';
-import { getErrorMessage, reportRequestError } from '@/utils/error';
+import { reportRequestError } from '@/utils/error';
 import { copyText as copyShared } from '@/utils/format';
 
 type TagTheme = 'default' | 'success' | 'warning' | 'primary' | 'danger';
@@ -147,9 +147,9 @@ export function useProfile() {
     {
       key: 'twoFactor',
       name: t('profile.twoFactorName'),
-      desc: twoFactorStatus.value?.enabled ? t('profile.twoFactorEnabledDesc') : t('profile.twoFactorDisabledDesc'),
-      theme: (twoFactorStatus.value?.enabled ? 'success' : 'warning') as TagTheme,
-      tag: twoFactorStatus.value?.enabled ? t('twoFactor.statusEnabled') : t('twoFactor.statusDisabled'),
+      desc: isTwoFactorEnabled.value ? t('profile.twoFactorEnabledDesc') : t('profile.twoFactorDisabledDesc'),
+      theme: (isTwoFactorEnabled.value ? 'success' : 'warning') as TagTheme,
+      tag: isTwoFactorEnabled.value ? t('twoFactor.statusEnabled') : t('twoFactor.statusDisabled'),
       actionLabel: t('profile.twoFactorManage'),
       action: () => openTwoFactorDialog(),
     },
@@ -251,7 +251,7 @@ export function useProfile() {
         }
       }, 1000);
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+      reportRequestError(error, t('profile.codeSendFailed'));
     }
   }
 
@@ -288,7 +288,7 @@ export function useProfile() {
       await userStore.logout();
       router.push('/client/login');
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.passwordResetFailed')));
+      reportRequestError(error, t('profile.passwordResetFailed'));
     } finally {
       profileLoading.value = false;
     }
@@ -352,7 +352,7 @@ export function useProfile() {
           }
         }, 1000);
       } catch (error: unknown) {
-        MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+        reportRequestError(error, t('profile.codeSendFailed'));
       }
       return;
     }
@@ -371,7 +371,7 @@ export function useProfile() {
           }
         }, 1000);
       } catch (error: unknown) {
-        MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+        reportRequestError(error, t('profile.codeSendFailed'));
       }
       return;
     }
@@ -394,7 +394,7 @@ export function useProfile() {
           }
         }, 1000);
       } catch (error: unknown) {
-        MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+        reportRequestError(error, t('profile.codeSendFailed'));
       }
       return;
     }
@@ -413,7 +413,7 @@ export function useProfile() {
           }
         }, 1000);
       } catch (error: unknown) {
-        MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+        reportRequestError(error, t('profile.codeSendFailed'));
       }
       return;
     }
@@ -443,7 +443,7 @@ export function useProfile() {
         }
       }, 1000);
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+      reportRequestError(error, t('profile.codeSendFailed'));
     }
   }
 
@@ -470,7 +470,7 @@ export function useProfile() {
         }
       }, 1000);
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+      reportRequestError(error, t('profile.codeSendFailed'));
     }
   }
 
@@ -530,7 +530,7 @@ export function useProfile() {
       clearPhoneOldTimer();
       await loadProfile();
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.phoneUpdateFailed')));
+      reportRequestError(error, t('profile.phoneUpdateFailed'));
     } finally {
       profileLoading.value = false;
     }
@@ -592,7 +592,7 @@ export function useProfile() {
       clearEmailOldTimer();
       await loadProfile();
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.emailUpdateFailed')));
+      reportRequestError(error, t('profile.emailUpdateFailed'));
     } finally {
       profileLoading.value = false;
     }
@@ -681,7 +681,7 @@ export function useProfile() {
       await userStore.logout();
       router.push('/client/login');
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.updateFailed')));
+      reportRequestError(error, t('profile.updateFailed'));
     } finally {
       profileLoading.value = false;
     }
@@ -706,7 +706,7 @@ export function useProfile() {
       await clientAuthApi.updateNotificationPreferences(settings);
       MessagePlugin.success(t('profile.settingsSaved'));
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.saveFailed')));
+      reportRequestError(error, t('profile.saveFailed'));
     } finally {
       notificationLoading.value = false;
     }

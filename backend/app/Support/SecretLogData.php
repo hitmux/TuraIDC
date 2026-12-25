@@ -7,7 +7,7 @@ namespace App\Support;
 /** 日志与支付审计镜像只保留秘密指纹，业务字段原样保留。 */
 final class SecretLogData
 {
-    private const FIELD = '(?:key|secret|password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|api[-_]?key|client[-_]?secret|private[-_]?key|merchant[-_]?key|secret[-_]?key|recovery[-_]?codes?|social[-_]?register[-_]?intent|code[-_]?verifier|social[-_]?exchange|attestation[-_]?object|otpauth[-_]?uri|authorization|cookie|sign|signature)';
+    private const FIELD = '(?:key|secret|password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|api[-_]?key|client[-_]?secret|private[-_]?key|merchant[-_]?key|secret[-_]?key|recovery[-_]?codes?|two[-_]?factor[-_]?code|social[-_]?register[-_]?intent|code[-_]?verifier|social[-_]?exchange|attestation[-_]?object|otpauth[-_]?uri|authorization|cookie|sign|signature)';
 
     private const METADATA = ['signature_version', 'sign_type', 'token_type', 'key_id', 'fingerprint_key_id', 'has_password', 'has_api_key', 'has_secret', 'credential_kind', 'provider_key', 'task_key'];
 

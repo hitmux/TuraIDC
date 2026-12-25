@@ -20,10 +20,17 @@
             : t("product.list.priceNoDiscount")
         }}</span>
       </div>
-      <div class="cost-table-row" v-for="row in rows" :key="row.key">
+      <div
+        class="cost-table-row"
+        :class="{ 'cost-table-row--discount': row.isDiscount }"
+        v-for="row in rows"
+        :key="row.key"
+      >
         <span class="cost-table-name">{{ row.label }}</span>
         <span class="cost-table-detail">{{ row.detail }}</span>
-        <span class="cost-table-amount">¥{{ row.amount }}</span>
+        <span class="cost-table-amount">{{
+          row.isDiscount ? `-¥${row.amount}` : `¥${row.amount}`
+        }}</span>
       </div>
       <div class="cost-table-total">
         <span>{{ t("product.list.grandTotalLabel") }}</span>
@@ -38,7 +45,7 @@ import { t } from "@/locales";
 defineOptions({ name: "WebsiteProductCostTable" });
 
 defineProps({
-  /** [{ key, label, detail, amount }]，amount 为已格式化的金额字符串 */
+  /** [{ key, label, detail, amount, isDiscount? }]，amount 为已格式化的金额字符串 */
   rows: { type: Array, default: () => [] },
   /** 合计（已格式化） */
   total: { type: String, default: "0.00" },
@@ -105,6 +112,13 @@ defineProps({
   color: #8d929a;
   font-weight: 600;
   text-align: right;
+}
+
+.cost-table-row--discount {
+  .cost-table-name,
+  .cost-table-amount {
+    color: $color-success;
+  }
 }
 
 .cost-table-total {

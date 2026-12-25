@@ -70,22 +70,31 @@ class SensitiveDataSanitizerTest extends TestCase
     {
         $sanitized = SensitiveDataSanitizer::sanitize([
             'recovery_code' => 'ABCDE12345',
+            'two_factor_code' => '246810',
+            'twoFactorCode' => '135791',
             'old_code' => '654321',
             'social_register_intent' => 'intent-secret-48',
             'analytics_head_code' => '<script>window.__PRIVATE__=1;</script>',
         ]);
 
         $this->assertSame('[REDACTED]', $sanitized['recovery_code'] ?? null);
+        $this->assertSame('[REDACTED]', $sanitized['two_factor_code'] ?? null);
+        $this->assertSame('[REDACTED]', $sanitized['twoFactorCode'] ?? null);
         $this->assertSame('[REDACTED]', $sanitized['old_code'] ?? null);
         $this->assertSame('[REDACTED]', $sanitized['social_register_intent'] ?? null);
         $this->assertSame('[REDACTED]', $sanitized['analytics_head_code'] ?? null);
 
         $text = SensitiveDataSanitizer::sanitizeText(
-            'recovery_code=ABCDE12345&social_register_intent=intent-secret-48&analytics_head_code=head-secret-1 '
-            .'recoveryCode=XYZ98765&socialRegisterIntent=camel-intent-99&analyticsHeadCode=camel-head-2 '
-            .'recovery-code: KEBAB54321 status=ok'
+            'recovery_code=ABCDE12345&two_factor_code=246810&old_code=654321&social_register_intent=intent-secret-48&analytics_head_code=head-secret-1 '
+            .'recoveryCode=XYZ98765&twoFactorCode=135791&oldCode=112233&socialRegisterIntent=camel-intent-99&analyticsHeadCode=camel-head-2 '
+            .'recovery-code: KEBAB54321 two-factor-code: 778899 status=ok'
         );
         $this->assertStringNotContainsString('ABCDE12345', $text);
+        $this->assertStringNotContainsString('246810', $text);
+        $this->assertStringNotContainsString('654321', $text);
+        $this->assertStringNotContainsString('135791', $text);
+        $this->assertStringNotContainsString('112233', $text);
+        $this->assertStringNotContainsString('778899', $text);
         $this->assertStringNotContainsString('intent-secret-48', $text);
         $this->assertStringNotContainsString('head-secret-1', $text);
         $this->assertStringNotContainsString('XYZ98765', $text);

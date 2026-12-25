@@ -156,13 +156,29 @@ class SocialLoginService
      */
     public function bind(User $user, string $provider, string $channel, array $profile): UserSocialBinding
     {
+        $provider = trim($provider);
+        $channel = trim($channel);
         $socialUid = trim((string) $profile['social_uid']);
+
+        if ($provider === '' || mb_strlen($provider, 'UTF-8') > 32) {
+            throw new BusinessException('第三方登录提供商标识无效', 42200, 422);
+        }
+
+        if ($channel === '' || mb_strlen($channel, 'UTF-8') > 32) {
+            throw new BusinessException('第三方登录渠道标识无效', 42200, 422);
+        }
 
         if ($socialUid === '') {
             throw new BusinessException('第三方登录未返回用户标识，请重试', 42200, 422);
         }
 
-        return DB::transaction(function () use ($user, $provider, $channel, $socialUid, $profile): UserSocialBinding {
+        if (mb_strlen($socialUid, 'UTF-8') > 191) {
+            throw new BusinessException('第三方登录用户标识长度超出限制', 42200, 422);
+        }
+
+        $rawAvatar = trim((string) ($profile['avatar'] ?? ''));
+
+        return DB::transaction(function () use ($user, $provider, $channel, $socialUid, $profile, $rawAvatar): UserSocialBinding {
             $existingIdentity = UserSocialBinding::query()
                 ->where('provider', $provider)
                 ->where('channel', $channel)
@@ -184,10 +200,11 @@ class SocialLoginService
 
             $attributes = [
                 'social_uid' => $socialUid,
-                'nickname' => trim((string) ($profile['nickname'] ?? '')),
-                'avatar' => trim((string) ($profile['avatar'] ?? '')),
-                'gender' => trim((string) ($profile['gender'] ?? '')),
-                'location' => trim((string) ($profile['location'] ?? '')),
+                'nickname' => mb_substr(trim((string) ($profile['nickname'] ?? '')), 0, 120, 'UTF-8'),
+                // user_social_bindings.avatar 为 NOT NULL DEFAULT ''：超长 URL 丢弃为空串（不截断破坏 URL，也不写 null）
+                'avatar' => mb_strlen($rawAvatar, 'UTF-8') > 512 ? '' : $rawAvatar,
+                'gender' => mb_substr(trim((string) ($profile['gender'] ?? '')), 0, 16, 'UTF-8'),
+                'location' => mb_substr(trim((string) ($profile['location'] ?? '')), 0, 120, 'UTF-8'),
             ];
 
             if ($binding instanceof UserSocialBinding) {

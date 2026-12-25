@@ -107,6 +107,11 @@ class AdminProductDetailResource extends JsonResource
                 'num_rule' => $product->trialCountsActiveOnly(),
 
                 'conditions' => $product->trialConditions(),
+
+                'unsupported_conditions' => array_values(array_diff(
+                    $product->rawTrialConditions(),
+                    ['email', 'phone', 'wechat', 'realname']
+                )),
             ],
             'upstream_binding' => $this->upstreamBinding($product),
             'product_discount_group' => $product->productDiscountGroup ? [

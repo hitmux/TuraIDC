@@ -9,10 +9,14 @@ use App\Models\AdminUser;
 use App\Models\User;
 use App\Models\UserTwoFactor;
 use App\Models\UserTwoFactorRecoveryCode;
+use App\Services\Admin\Rbac\AdminStaffService;
 use App\Services\Auth\Contracts\TwoFactorAuthenticator;
 use App\Services\Auth\LoginRiskControlService;
+use App\Services\System\OperationLogService;
 use App\Support\AccountIdentifier;
 use App\Support\DatabaseSchema;
+use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -110,6 +114,7 @@ class TwoFactorService implements TwoFactorAuthenticator
         int $userId,
         string $accountName,
         string $issuer,
+        string $password,
         ?string $ip = null,
     ): array {
         if ($userType === UserTwoFactor::TYPE_CLIENT) {
@@ -118,6 +123,12 @@ class TwoFactorService implements TwoFactorAuthenticator
                 throw new BusinessException('请先设置登录密码后再开启两步验证', 42200, 422);
             }
         }
+
+        if (trim($password) === '') {
+            throw new BusinessException('请输入当前登录密码', 42200, 422);
+        }
+
+        $this->assertPassword($userType, $userId, $password, $ip);
 
         $existing = $this->findRecord($userType, $userId);
         if ($existing?->isEnabled()) {
@@ -128,53 +139,60 @@ class TwoFactorService implements TwoFactorAuthenticator
         $codes = $this->totpService->generateRecoveryCodes(UserTwoFactor::RECOVERY_CODE_COUNT);
         $hashes = array_map(fn (string $code): string => $this->totpService->hashRecoveryCode($code), $codes);
 
-        DB::transaction(function () use ($userType, $userId, $secret, $hashes): void {
-            $record = UserTwoFactor::query()
-                ->forIdentity($userType, $userId)
-                ->lockForUpdate()
-                ->first();
+        $this->withVerifyLock($userType, $userId, function () use ($userType, $userId, $secret, $hashes): void {
+            DB::transaction(function () use ($userType, $userId, $secret, $hashes): void {
+                $record = UserTwoFactor::query()
+                    ->forIdentity($userType, $userId)
+                    ->lockForUpdate()
+                    ->first();
 
-            if ($record === null) {
-                UserTwoFactor::query()->create([
-                    'user_type' => $userType,
-                    'user_id' => $userId,
-                    'secret_cipher' => $secret,
-                    'enabled_at' => null,
-                    'failed_attempts' => 0,
-                ]);
-            } else {
-                $record->update([
-                    'secret_cipher' => $secret,
-                    // 重新绑定必须回到未启用状态：只有真正用新密钥通过一次验证才算生效
-                    'enabled_at' => null,
-                    'last_used_at' => null,
-                    'failed_attempts' => 0,
-                    'locked_until' => null,
-                ]);
-            }
+                if ($record !== null && $record->isEnabled()) {
+                    throw new BusinessException('两步验证已开启，如需更换验证器请先关闭两步验证', 42200, 422);
+                }
 
-            // 作废旧恢复码再插入新码：旧的明文可能已经被截图/写纸，绝不能让两批码同时有效
-            UserTwoFactorRecoveryCode::query()->forIdentity($userType, $userId)->delete();
+                if ($record === null) {
+                    UserTwoFactor::query()->create([
+                        'user_type' => $userType,
+                        'user_id' => $userId,
+                        'secret_cipher' => $secret,
+                        'enabled_at' => null,
+                        'failed_attempts' => 0,
+                    ]);
+                } else {
+                    $record->update([
+                        'secret_cipher' => $secret,
+                        // 重新绑定必须回到未启用状态：只有真正用新密钥通过一次验证才算生效
+                        'enabled_at' => null,
+                        'last_used_at' => null,
+                        'failed_attempts' => 0,
+                        'locked_until' => null,
+                    ]);
+                }
 
-            $now = now();
-            $rows = [];
-            foreach ($hashes as $hash) {
-                $rows[] = [
-                    'user_type' => $userType,
-                    'user_id' => $userId,
-                    'code_hash' => $hash,
-                    'used_at' => null,
-                    'created_at' => $now,
-                ];
-            }
+                // 作废旧恢复码再插入新码：旧的明文可能已经被截图/写纸，绝不能让两批码同时有效
+                UserTwoFactorRecoveryCode::query()->forIdentity($userType, $userId)->delete();
 
-            UserTwoFactorRecoveryCode::query()->insert($rows);
+                $now = now();
+                $rows = [];
+                foreach ($hashes as $hash) {
+                    $rows[] = [
+                        'user_type' => $userType,
+                        'user_id' => $userId,
+                        'code_hash' => $hash,
+                        'used_at' => null,
+                        'created_at' => $now,
+                    ];
+                }
+
+                UserTwoFactorRecoveryCode::query()->insert($rows);
+            });
         });
 
         $setupToken = Str::random(64);
         Cache::store(self::STORE)->put($this->setupCacheKey($setupToken), [
             'user_type' => $userType,
             'user_id' => $userId,
+            'step_up_verified' => true,
             'created_at' => now()->format('Y-m-d H:i:s'),
         ], now()->addSeconds(self::SETUP_TOKEN_TTL_SECONDS));
 
@@ -197,60 +215,62 @@ class TwoFactorService implements TwoFactorAuthenticator
         string $code,
         ?string $ip = null,
     ): void {
-        $record = $this->findRecord($userType, $userId);
-        if ($record === null) {
-            throw new BusinessException('请先开始绑定两步验证', 42200, 422);
-        }
+        $this->withVerifyLock($userType, $userId, function () use ($userType, $userId, $setupToken, $code, $ip): void {
+            $record = $this->findRecord($userType, $userId);
+            if ($record === null) {
+                throw new BusinessException('请先开始绑定两步验证', 42200, 422);
+            }
 
-        if ($record->isEnabled()) {
-            throw new BusinessException('两步验证已开启', 42200, 422);
-        }
+            if ($record->isEnabled()) {
+                throw new BusinessException('两步验证已开启', 42200, 422);
+            }
 
-        if (! $this->setupTokenMatches($userType, $userId, $setupToken)) {
-            throw new BusinessException('绑定会话已过期，请重新开始绑定', 41000, 410);
-        }
-
-        $this->assertNotLocked($record, $userType, $userId);
-        $this->assertNotRiskLocked($userType, $userId, $ip);
-
-        $matchedStep = $this->totpService->verifyCodeStep((string) $record->secret_cipher, $code);
-        if ($matchedStep === null) {
-            $this->recordFailure($record, $userType, $userId, $ip);
-
-            throw new BusinessException('验证码错误，请输入验证器 App 上当前显示的 6 位数字', 42200, 422);
-        }
-
-        // 与 verifySecondFactor() 保持同一防重放口径：同一时间步的 TOTP 码 90 秒内仅允许消费一次
-        $replayKey = sprintf('2fa:totp:used:%s:%d:%d', $userType, $userId, $matchedStep);
-        if (! Cache::store(self::STORE)->add($replayKey, 1, 90)) {
-            $this->recordFailure($record, $userType, $userId, $ip);
-
-            throw new BusinessException('验证码已被使用，请等待下一个验证码后再试', 42200, 422);
-        }
-
-        DB::transaction(function () use ($record): void {
-            $locked = UserTwoFactor::query()
-                ->whereKey($record->id)
-                ->lockForUpdate()
-                ->first();
-
-            if (! $locked instanceof UserTwoFactor
-                || $locked->enabled_at !== null
-                || ! hash_equals((string) $locked->secret_cipher, (string) $record->secret_cipher)) {
+            if (! $this->setupTokenMatches($userType, $userId, $setupToken)) {
                 throw new BusinessException('绑定会话已过期，请重新开始绑定', 41000, 410);
             }
 
-            $locked->update([
-                'enabled_at' => now(),
-                'failed_attempts' => 0,
-                'locked_until' => null,
-                'last_used_at' => now(),
-            ]);
-        });
+            $this->assertNotLocked($record, $userType, $userId);
+            $this->assertNotRiskLocked($userType, $userId, $ip);
 
-        // 成功即作废绑定会话：同一个 setup_token 不能再次启用
-        Cache::store(self::STORE)->forget($this->setupCacheKey($setupToken));
-        $this->clearRiskControl($userType, $userId, $ip);
+            $matchedStep = $this->totpService->verifyCodeStep((string) $record->secret_cipher, $code);
+            if ($matchedStep === null) {
+                $this->recordFailure($record, $userType, $userId, $ip);
+
+                throw new BusinessException('验证码错误，请输入验证器 App 上当前显示的 6 位数字', 42200, 422);
+            }
+
+            // 与 verifySecondFactor() 保持同一防重放口径：同一时间步的 TOTP 码 90 秒内仅允许消费一次
+            $replayKey = sprintf('2fa:totp:used:%s:%d:%d', $userType, $userId, $matchedStep);
+            if (! Cache::store(self::STORE)->add($replayKey, 1, 90)) {
+                $this->recordFailure($record, $userType, $userId, $ip);
+
+                throw new BusinessException('验证码已被使用，请等待下一个验证码后再试', 42200, 422);
+            }
+
+            DB::transaction(function () use ($record): void {
+                $locked = UserTwoFactor::query()
+                    ->whereKey($record->id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (! $locked instanceof UserTwoFactor
+                    || $locked->enabled_at !== null
+                    || ! hash_equals((string) $locked->secret_cipher, (string) $record->secret_cipher)) {
+                    throw new BusinessException('绑定会话已过期，请重新开始绑定', 41000, 410);
+                }
+
+                $locked->update([
+                    'enabled_at' => now(),
+                    'failed_attempts' => 0,
+                    'locked_until' => null,
+                    'last_used_at' => now(),
+                ]);
+            });
+
+            // 成功即作废绑定会话：同一个 setup_token 不能再次启用
+            Cache::store(self::STORE)->forget($this->setupCacheKey($setupToken));
+            $this->clearRiskControl($userType, $userId, $ip);
+        });
     }
 
     /**
@@ -267,10 +287,10 @@ class TwoFactorService implements TwoFactorAuthenticator
         ?string $recoveryCode,
         ?string $ip = null,
     ): void {
-        $record = $this->requireEnabled($userType, $userId);
+        $this->requireEnabled($userType, $userId);
 
         $this->assertPassword($userType, $userId, $password, $ip);
-        $this->assertSecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
+        $this->assertSecondFactor($userType, $userId, $code, $recoveryCode, $ip);
 
         DB::transaction(function () use ($userType, $userId): void {
             UserTwoFactorRecoveryCode::query()->forIdentity($userType, $userId)->delete();
@@ -293,10 +313,10 @@ class TwoFactorService implements TwoFactorAuthenticator
         ?string $recoveryCode,
         ?string $ip = null,
     ): array {
-        $record = $this->requireEnabled($userType, $userId);
+        $this->requireEnabled($userType, $userId);
 
         $this->assertPassword($userType, $userId, $password, $ip);
-        $this->assertSecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
+        $this->assertSecondFactor($userType, $userId, $code, $recoveryCode, $ip);
 
         $codes = $this->totpService->generateRecoveryCodes(UserTwoFactor::RECOVERY_CODE_COUNT);
         $hashes = array_map(fn (string $code): string => $this->totpService->hashRecoveryCode($code), $codes);
@@ -350,7 +370,7 @@ class TwoFactorService implements TwoFactorAuthenticator
             throw new BusinessException('当前账号已开启两步验证，请输入验证码或恢复码', 42200, 422);
         }
 
-        $this->assertSecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
+        $this->assertSecondFactor($userType, $userId, $code, $recoveryCode, $ip);
     }
 
     /**
@@ -363,13 +383,13 @@ class TwoFactorService implements TwoFactorAuthenticator
         ?string $recoveryCode = null,
         ?string $ip = null,
     ): void {
-        $record = $this->requireEnabled($userType, $userId);
+        $this->requireEnabled($userType, $userId);
 
         if (trim((string) $code) === '' && trim((string) $recoveryCode) === '') {
             throw new BusinessException('当前账号已开启两步验证，请输入验证码或恢复码', 42200, 422);
         }
 
-        $this->assertSecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
+        $this->assertSecondFactor($userType, $userId, $code, $recoveryCode, $ip);
     }
 
     /**
@@ -385,15 +405,17 @@ class TwoFactorService implements TwoFactorAuthenticator
         ?string $recoveryCode,
         ?string $ip = null,
     ): bool {
-        $record = $this->findRecord($userType, $userId);
-        if ($record === null || ! $record->isEnabled()) {
-            return false;
-        }
+        return $this->withVerifyLock($userType, $userId, function () use ($userType, $userId, $code, $recoveryCode, $ip): bool {
+            $record = $this->findRecord($userType, $userId);
+            if ($record === null || ! $record->isEnabled()) {
+                return false;
+            }
 
-        $this->assertNotLocked($record, $userType, $userId);
-        $this->assertNotRiskLocked($userType, $userId, $ip);
+            $this->assertNotLocked($record, $userType, $userId);
+            $this->assertNotRiskLocked($userType, $userId, $ip);
 
-        return $this->verifySecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
+            return $this->verifySecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip);
+        });
     }
 
     /**
@@ -407,6 +429,113 @@ class TwoFactorService implements TwoFactorAuthenticator
             UserTwoFactorRecoveryCode::query()->forIdentity($userType, $userId)->delete();
             UserTwoFactor::query()->forIdentity($userType, $userId)->delete();
         });
+    }
+
+    /**
+     * 管理员重置指定员工的两步验证（含权限边界复核、行锁事务、吊销全部会话与审计落库）。
+     */
+    public function resetStaffByAdmin(
+        AdminUser $staff,
+        AdminUser $operator,
+        string $ip,
+        ?AdminStaffService $adminStaffService = null,
+        ?OperationLogService $operationLogService = null,
+    ): void {
+        $staffId = (int) $staff->id;
+        $operatorId = (int) $operator->id;
+
+        if ($staffId === $operatorId) {
+            throw new BusinessException('不能通过员工管理接口重置自己的两步验证，请前往个人安全设置操作', 40300, 403);
+        }
+
+        $staffService = $adminStaffService ?? app(AdminStaffService::class);
+        $staffService->ensureManageableStaff(
+            $staff,
+            $operator,
+            '无权重置权限高于或超出自身范围的管理员的两步验证'
+        );
+
+        DB::transaction(function () use ($staffId, $operatorId, $staffService): void {
+            $admins = AdminUser::query()
+                ->whereIn('id', [$staffId, $operatorId])
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            $lockedStaff = $admins->find($staffId);
+            $lockedOperator = $admins->find($operatorId);
+
+            if (! $lockedStaff instanceof AdminUser) {
+                throw new BusinessException('目标管理员不存在', 40400, 404);
+            }
+
+            if (! $lockedOperator instanceof AdminUser || (int) $lockedOperator->status !== 1) {
+                throw new BusinessException('操作管理员已停用', 40300, 403);
+            }
+
+            $staffService->ensureManageableStaff(
+                $lockedStaff,
+                $lockedOperator,
+                '无权重置权限高于或超出自身范围的管理员的两步验证'
+            );
+
+            $this->resetFor(UserTwoFactor::TYPE_ADMIN, $staffId);
+            $lockedStaff->tokens()->delete();
+        });
+
+        ($operationLogService ?? app(OperationLogService::class))->write(
+            userId: $operatorId,
+            userType: 'admin',
+            action: 'admin.staff.two_factor.reset',
+            module: 'auth',
+            targetId: $staffId,
+            detail: [
+                'staff_id' => $staffId,
+                'staff_username' => (string) $staff->username,
+                // 与代登录一致：显式标注这次处置跳过了 2FA 校验，便于事后审计对账
+                'two_factor_skipped' => true,
+                'tokens_revoked' => true,
+            ],
+            ipAddress: $ip,
+        );
+    }
+
+    /**
+     * 管理员重置指定客户的两步验证（含行锁事务、吊销客户全部会话与审计落库）。
+     */
+    public function resetUserByAdmin(
+        User $user,
+        AdminUser $operator,
+        string $ip,
+        ?OperationLogService $operationLogService = null,
+    ): void {
+        $userId = (int) $user->id;
+        $operatorId = (int) $operator->id;
+
+        DB::transaction(function () use ($userId): void {
+            $lockedUser = User::query()->lockForUpdate()->find($userId);
+
+            if (! $lockedUser instanceof User) {
+                throw new BusinessException('目标客户不存在', 40400, 404);
+            }
+
+            $this->resetFor(UserTwoFactor::TYPE_CLIENT, $userId);
+            $lockedUser->tokens()->delete();
+        });
+
+        ($operationLogService ?? app(OperationLogService::class))->write(
+            userId: $operatorId,
+            userType: 'admin',
+            action: 'admin.user.two_factor.reset',
+            module: 'auth',
+            targetId: $userId,
+            detail: [
+                'client_user_id' => $userId,
+                'two_factor_skipped' => true,
+                'tokens_revoked' => true,
+            ],
+            ipAddress: $ip,
+        );
     }
 
     /**
@@ -463,18 +592,43 @@ class TwoFactorService implements TwoFactorAuthenticator
      * 校验 6 位码或恢复码；恢复码一次性（CAS 置 used_at，RowsAffected == 1 才算成功）。
      */
     private function assertSecondFactor(
-        UserTwoFactor $record,
         string $userType,
         int $userId,
         ?string $code,
         ?string $recoveryCode,
         ?string $ip,
     ): void {
-        $this->assertNotLocked($record, $userType, $userId);
-        $this->assertNotRiskLocked($userType, $userId, $ip);
+        $this->withVerifyLock($userType, $userId, function () use ($userType, $userId, $code, $recoveryCode, $ip): void {
+            $freshRecord = $this->requireEnabled($userType, $userId);
+            $this->assertNotLocked($freshRecord, $userType, $userId);
+            $this->assertNotRiskLocked($userType, $userId, $ip);
 
-        if (! $this->verifySecondFactor($record, $userType, $userId, $code, $recoveryCode, $ip)) {
-            throw new BusinessException('验证码错误或已过期', 42200, 422);
+            if (! $this->verifySecondFactor($freshRecord, $userType, $userId, $code, $recoveryCode, $ip)) {
+                throw new BusinessException('验证码错误或已过期', 42200, 422);
+            }
+        });
+    }
+
+    /**
+     * 账号级 2FA 校验互斥锁：串行化「查锁 → 验码 → 写失败/清零」临界区，
+     * 阻断同一账号多并发请求同时通过 locked_until 预检绕过 5 次失败上限。
+     *
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    private function withVerifyLock(string $userType, int $userId, callable $callback): mixed
+    {
+        $store = Cache::store(self::STORE)->getStore();
+        if (! $store instanceof LockProvider) {
+            throw new BusinessException('两步验证并发锁不可用，请稍后重试', 50000, 500);
+        }
+
+        try {
+            return $store->lock(sprintf('2fa:verify:%s:%d', $userType, $userId), 10)->block(3, $callback);
+        } catch (LockTimeoutException) {
+            throw new BusinessException('验证尝试过于频繁，请稍后再试', 42900, 429);
         }
     }
 
@@ -494,6 +648,11 @@ class TwoFactorService implements TwoFactorAuthenticator
             return false;
         }
 
+        if ($normalizedCode !== '' && $normalizedRecovery !== '') {
+            // 严禁单次请求同时试探 TOTP 与恢复码却只记一次失败
+            throw new BusinessException('验证码与恢复码只能二选一提交', 42200, 422);
+        }
+
         $valid = false;
 
         if ($normalizedCode !== '') {
@@ -503,9 +662,7 @@ class TwoFactorService implements TwoFactorAuthenticator
                 $replayKey = sprintf('2fa:totp:used:%s:%d:%d', $userType, $userId, $matchedStep);
                 $valid = Cache::store(self::STORE)->add($replayKey, 1, 90);
             }
-        }
-
-        if (! $valid && $normalizedRecovery !== '') {
+        } elseif ($normalizedRecovery !== '') {
             $valid = $this->consumeRecoveryCode($userType, $userId, $normalizedRecovery);
         }
 
@@ -753,7 +910,8 @@ class TwoFactorService implements TwoFactorAuthenticator
         }
 
         return (string) ($payload['user_type'] ?? '') === $userType
-            && (int) ($payload['user_id'] ?? 0) === $userId;
+            && (int) ($payload['user_id'] ?? 0) === $userId
+            && ($payload['step_up_verified'] ?? false) === true;
     }
 
     private function setupCacheKey(string $token): string

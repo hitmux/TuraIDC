@@ -847,27 +847,33 @@ export function validateSelinuxReadiness(
     }
   }
 
-  const resolvedRoot = path.resolve(backendRoot);
-  for (const relDir of SELINUX_WRITABLE_RELATIVE_DIRS) {
-    const absDir = path.join(resolvedRoot, relDir);
-    if (!pathExists(absDir)) {
-      warnings.push(
-        `可写目录不存在，跳过 SELinux 上下文检查：${absDir}。`,
-      );
-      continue;
+  if (backendRoot) {
+    const resolvedRoot = path.resolve(backendRoot);
+    for (const relDir of SELINUX_WRITABLE_RELATIVE_DIRS) {
+      const absDir = path.join(resolvedRoot, relDir);
+      if (!pathExists(absDir)) {
+        warnings.push(
+          `可写目录不存在，跳过 SELinux 上下文检查：${absDir}。`,
+        );
+        continue;
+      }
+      const context = readContext(absDir);
+      if (context === null) {
+        warnings.push(
+          `无法自动读取目录 ${absDir} 的 SELinux 上下文（请手动执行 ls -Zd '${absDir}' 确认包含 httpd_sys_rw_content_t）。`,
+        );
+      } else if (!context.includes("httpd_sys_rw_content_t")) {
+        addFailure(
+          failures,
+          `SELINUX_CONTEXT:${relDir}`,
+          `目录 ${absDir} 当前 SELinux 上下文为 ${context}，缺少 httpd_sys_rw_content_t；请执行：(sudo semanage fcontext -m -t httpd_sys_rw_content_t '${absDir}(/.*)?' 2>/dev/null || sudo semanage fcontext -a -t httpd_sys_rw_content_t '${absDir}(/.*)?') && sudo restorecon -Rv '${absDir}'`,
+        );
+      }
     }
-    const context = readContext(absDir);
-    if (context === null) {
-      warnings.push(
-        `无法自动读取目录 ${absDir} 的 SELinux 上下文（请手动执行 ls -Zd '${absDir}' 确认包含 httpd_sys_rw_content_t）。`,
-      );
-    } else if (!context.includes("httpd_sys_rw_content_t")) {
-      addFailure(
-        failures,
-        `SELINUX_CONTEXT:${relDir}`,
-        `目录 ${absDir} 当前 SELinux 上下文为 ${context}，缺少 httpd_sys_rw_content_t；请执行：(sudo semanage fcontext -m -t httpd_sys_rw_content_t '${absDir}(/.*)?' 2>/dev/null || sudo semanage fcontext -a -t httpd_sys_rw_content_t '${absDir}(/.*)?') && sudo restorecon -Rv '${absDir}'`,
-      );
-    }
+  } else {
+    warnings.push(
+      "未提供 --env，已跳过可写目录（storage、bootstrap/cache、public/uploads、public/media）的 SELinux 上下文检查，仅检查 SELinux 布尔值与 http_port_t 端口。",
+    );
   }
 
   if (requiredPorts.length === 0) {
@@ -1216,9 +1222,12 @@ export function parseArguments(argv) {
   if (
     !options.envPath &&
     !options.network &&
-    options.nginxConfPaths.length === 0
+    options.nginxConfPaths.length === 0 &&
+    options.selinuxPorts === null
   ) {
-    throw new Error("至少指定 --env=<path>、--nginx-conf=<path> 或 --network。");
+    throw new Error(
+      "至少指定 --env=<path>、--nginx-conf=<path>、--selinux-ports=<ports> 或 --network。",
+    );
   }
 
   return options;
@@ -1280,6 +1289,63 @@ export function loadNetworkOrigins(values, runtimeEnvironment = process.env) {
   return { origins, failures };
 }
 
+export function evaluateSelinuxPreflight(
+  { envPath = "", selinuxPorts = null, nginxConfPaths = [] },
+  deps = {},
+) {
+  const { requiredPorts, skipPortWarning } = resolveSelinuxRequiredPorts(
+    { selinuxPorts, nginxConfPaths },
+    deps,
+  );
+  const backendRoot = envPath ? path.dirname(path.resolve(envPath)) : null;
+  const selinuxCheck = validateSelinuxReadiness(backendRoot, {
+    ...deps,
+    requiredPorts,
+    skipPortWarning,
+  });
+
+  if (!selinuxCheck.enforcing) {
+    if (selinuxPorts !== null) {
+      return {
+        results: [
+          {
+            check: "selinux-readiness",
+            ok: true,
+            skipped: true,
+            message:
+              "当前系统未启用 SELinux Enforcing，已跳过 --selinux-ports 检查。",
+          },
+        ],
+        warnings: [],
+      };
+    }
+    return { results: [], warnings: [] };
+  }
+
+  const results = [];
+  if (selinuxCheck.failures.length === 0) {
+    results.push({
+      check: "selinux-readiness",
+      ok: true,
+      warnings: selinuxCheck.warnings,
+    });
+  } else {
+    results.push(
+      ...selinuxCheck.failures.map((failure) => ({ ...failure, ok: false })),
+    );
+    if (selinuxCheck.warnings.length > 0) {
+      results.push({
+        check: "selinux-readiness",
+        ok: false,
+        message: `SELinux 就绪检查存在 ${selinuxCheck.failures.length} 项失败，另有 ${selinuxCheck.warnings.length} 条告警。`,
+        warnings: selinuxCheck.warnings,
+      });
+    }
+  }
+
+  return { results, warnings: selinuxCheck.warnings };
+}
+
 async function main() {
   const options = parseArguments(process.argv.slice(2));
   const envValues = options.envPath ? loadEnvValues(options.envPath) : {};
@@ -1292,39 +1358,14 @@ async function main() {
     } else {
       results.push(...failures.map((failure) => ({ ...failure, ok: false })));
     }
+  }
 
-    const { requiredPorts, skipPortWarning } = resolveSelinuxRequiredPorts({
-      selinuxPorts: options.selinuxPorts,
-      nginxConfPaths: options.nginxConfPaths,
-    });
-    const selinuxCheck = validateSelinuxReadiness(
-      path.dirname(path.resolve(options.envPath)),
-      { requiredPorts, skipPortWarning },
-    );
-    if (selinuxCheck.enforcing) {
-      if (selinuxCheck.failures.length === 0) {
-        results.push({
-          check: "selinux-readiness",
-          ok: true,
-          warnings: selinuxCheck.warnings,
-        });
-      } else {
-        results.push(
-          ...selinuxCheck.failures.map((failure) => ({ ...failure, ok: false })),
-        );
-        if (selinuxCheck.warnings.length > 0) {
-          results.push({
-            check: "selinux-readiness",
-            ok: false,
-            message: `SELinux 就绪检查存在 ${selinuxCheck.failures.length} 项失败，另有 ${selinuxCheck.warnings.length} 条告警。`,
-            warnings: selinuxCheck.warnings,
-          });
-        }
-      }
-      for (const warning of selinuxCheck.warnings) {
-        if (!options.json) {
-          console.warn(`[WARN] selinux-readiness: ${warning}`);
-        }
+  if (options.envPath || options.selinuxPorts !== null) {
+    const selinuxOutcome = evaluateSelinuxPreflight(options);
+    results.push(...selinuxOutcome.results);
+    for (const warning of selinuxOutcome.warnings) {
+      if (!options.json) {
+        console.warn(`[WARN] selinux-readiness: ${warning}`);
       }
     }
   }
@@ -1359,7 +1400,11 @@ async function main() {
   } else {
     for (const result of results) {
       if (result.ok) {
-        console.log(`[PASS] ${result.check}`);
+        console.log(
+          result.skipped && result.message
+            ? `[SKIP] ${result.check}: ${result.message}`
+            : `[PASS] ${result.check}`,
+        );
       } else {
         console.error(`[FAIL] ${result.check}: ${result.message}`);
       }

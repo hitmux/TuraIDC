@@ -107,13 +107,18 @@ export async function ensureLocaleMessages(
 
   const existing = localeLoadingTasks.get(locale);
   if (existing) {
-    await existing;
-    return true;
+    try {
+      await existing;
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  const task = injectLocale(locale).catch((error) => {
-    localeLoadingTasks.delete(locale);
-    throw error;
+  const task = injectLocale(locale).finally(() => {
+    if (localeLoadingTasks.get(locale) === task) {
+      localeLoadingTasks.delete(locale);
+    }
   });
   localeLoadingTasks.set(locale, task);
 

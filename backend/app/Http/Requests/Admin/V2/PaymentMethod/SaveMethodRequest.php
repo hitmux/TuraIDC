@@ -11,8 +11,8 @@ use Closure;
 /**
  * 新建/编辑展示方式。
  *
- * `icon` 是注入面：只放行两种形态——已知令牌（前端渲染本地品牌图标）或 http(s) 图片地址。
- * `javascript:` / `data:` 这类能被塞进 `<img src>` 或再被拼进 HTML 的协议一律拒绝，
+ * `icon` 是注入面：只放行两种形态——已知令牌（前端渲染本地品牌图标）或 https 图片地址。
+ * `http:` / `javascript:` / `data:` 这类不安全或被前端 CSP 阻断的协议一律拒绝，
  * 前端渲染也必须用 `<img>` 而不是 `v-html`。
  */
 class SaveMethodRequest extends AdminFormRequest
@@ -53,9 +53,12 @@ class SaveMethodRequest extends AdminFormRequest
                 return;
             }
 
-            // 只认 http(s)：data:/javascript:/file: 等协议在这里就挡掉，不留到渲染层
-            if (! preg_match('#^https?://#i', $icon)) {
-                $fail('图标只允许填写 '.implode(' / ', PaymentMethodCatalogService::ICON_TOKENS).' 之一，或以 http:// 、https:// 开头的图片地址。');
+            // 只认 https：与三端 CSP img-src 'self' data: blob: https:; 对齐，
+            // 明文 http://、data:、javascript:、file: 在入口直接拦截。
+            $parts = parse_url($icon);
+            $scheme = is_array($parts) ? strtolower((string) ($parts['scheme'] ?? '')) : '';
+            if ($scheme !== 'https' || ! preg_match('#^https://#i', $icon)) {
+                $fail('图标只允许填写 '.implode(' / ', PaymentMethodCatalogService::ICON_TOKENS).' 之一，或以 https:// 开头的图片地址。');
 
                 return;
             }

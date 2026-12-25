@@ -361,6 +361,7 @@ const QrcodeVue = defineAsyncComponent(() => import('qrcode.vue'));
 import { advanceByBillingCycle } from '@shared/billingCycle';
 import { INVOICE_STATUS_MAP } from '@shared/statusConfig';
 import StatusTag from '@shared/user-v3/components/StatusTag.vue';
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 
 import { formatMoney, resolveInvoiceNo, useInvoiceDetail } from '@/domains/finance/useInvoices';
 import { flattenSnapshot, formatBillingCycle, resolvePaymentStatusLabel } from '@/domains/finance/useRecords';
@@ -473,10 +474,10 @@ function paymentMethodIcon(method: InvoicePaymentMethod) {
   return CreditcardIcon;
 }
 
-/** 图标是 http(s) 地址时用 <img> 渲染（只放行 http(s)，后端已按白名单校验） */
+/** 图标是合法 https:// 地址时用 <img> 渲染（匹配 CSP img-src https:，拒绝 http:// 与危险协议） */
 function paymentMethodIconUrl(method: InvoicePaymentMethod) {
-  const icon = String(method.icon || '').trim();
-  return /^https?:\/\//i.test(icon) ? icon : '';
+  const safeUrl = sanitizeHttpUrl(method.icon);
+  return safeUrl.startsWith('https://') ? safeUrl : '';
 }
 
 // 支付宝/微信品牌图标用官方品牌色区分渠道

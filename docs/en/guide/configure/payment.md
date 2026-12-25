@@ -10,11 +10,11 @@ The two third-party channels through which users pay in are Alipay Face-to-Face 
 
 ## 1. Admin Panel Entry Points
 
-| Page                 | Path                                                     | Permission                                                                                                                                  |
-| -------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Payment Channels     | System Settings → Integration Plugins → Payment Channels | List `integration_plugin.view`; install / edit config / enable or disable `integration_plugin.manage`; test order `integration_plugin.test` |
-| Order Management     | Finance Management → Order Management → Orders           | Order-related permissions                                                                                                                   |
-| Payment Gateway Logs | Log Center → Log Management → Gateway Logs               | `log.list`                                                                                                                                  |
+| Page                 | Path                                                        | Permission                                                                                                                                  |
+| -------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Payment Channels     | Integrations & Automation → Plugins (Tab: Payment Channels) | List `integration_plugin.view`; install / edit config / enable or disable `integration_plugin.manage`; test order `integration_plugin.test` |
+| Order Management     | Finance → Orders (Tab: All Orders)                          | Order-related permissions                                                                                                                   |
+| Payment Gateway Logs | Log Center → Log Query (Tab: Gateway Logs)                  | `log.list`                                                                                                                                  |
 
 The plugin list page scans the directories under `backend/plugins/gateways/`; after adding plugin files locally, the plugin appears only after you click "Scan Plugins", then click "Install" → "Enable". Test endpoints (including "Create a 0.01 CNY test order") are rate limited to 10 calls per minute.
 
@@ -88,7 +88,7 @@ The signature method is a hard constraint: in MD5 mode the callback must carry `
 
 ## 5. Payment Method Display (what users see)
 
-The "Alipay" and "WeChat Pay" entries at checkout come from a separate display catalog, not from the plugin manifest. Entry point: System Settings → Integration Plugins → Payment Channels (tab) → "Payment Methods" in the toolbar. Listing requires `integration_plugin.view`; creating, editing, deleting and enabling or disabling require `integration_plugin.manage`.
+The "Alipay" and "WeChat Pay" entries at checkout come from a separate display catalog, not from the plugin manifest. Entry point: Integrations & Automation → Plugins (Tab: Payment Channels) → "Payment Methods" in the toolbar. Listing requires `integration_plugin.view`; creating, editing, deleting and enabling or disabling require `integration_plugin.manage`.
 
 Before this change the text users saw was assembled from the plugin channel name and the upstream payment type (for example "YiPay - WeChat"), which handed the provider's name to end users. Plugins now only answer "which upstream payment types do I support"; the display name, icon, note and order are all configured in this catalog.
 
@@ -123,7 +123,7 @@ Run the read-only checks first, then a real small-value payment:
 The callback paths are already on the inbound WAF exemption list (`api/v2/client/payment/alipay/notify`, `api/v2/client/payment/notify/*`), so there is no need to touch the WAF; conversely, if you loosen WAF rules "so the callback gets through", you are changing the wrong thing.
 
 ```bash
-# 回调必须是公网可达的地址，本机验证时不要用 APP_URL=127.0.0.1 的配置去测真实回调
+# Callbacks must use a publicly reachable URL; do not test real callbacks locally with APP_URL=127.0.0.1
 grep -E '^(APP_URL|FRONTEND_URL|CLIENT_CONSOLE_URL|ALIPAY_NOTIFY_URL)=' /你的项目/backend/.env
 ```
 

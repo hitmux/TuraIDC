@@ -172,7 +172,7 @@
             @click="handleSocialLogin(item)"
           >
             <t-loading v-if="socialLoadingChannel === item.channel" size="16px" />
-            <social-channel-icon v-else :channel="item.channel" :size="22" />
+            <social-channel-icon v-else :channel="resolveSocialIconKey(item)" :label="item.label" :size="22" />
           </button>
         </t-tooltip>
       </div>
@@ -348,6 +348,7 @@ interface RuntimeLoginError {
   message?: string;
   response?: {
     data?: {
+      code?: unknown;
       data?: {
         captcha_required?: boolean;
       };
@@ -479,6 +480,10 @@ function enterTwoFactorStep(
 }
 
 function backToLoginForm() {
+  clearRecoveryTimer();
+  recoveryCountdown.value = 0;
+  recoveryForm.account = '';
+  recoveryForm.code = '';
   twoFactorChallenge.value = '';
   twoFactorMethods.value = [];
   twoFactorCanSelfRecover.value = false;
@@ -486,6 +491,23 @@ function backToLoginForm() {
   twoFactorForm.code = '';
   twoFactorForm.recoveryCode = '';
   recoveryMode.value = '';
+}
+
+function handleTwoFactorChallengeError(error: unknown, fallback: string) {
+  const runtimeError = asRuntimeLoginError(error);
+  const businessCode = Number(runtimeError.response?.data?.code ?? 0);
+  // 挑战过期 / 已被消费（41000）：退回第一步重新登录，避免用户对着失效挑战反复提交；
+  // 若拦截器已弹出错误提示（__handled === true），此处不再重复弹窗。
+  if (businessCode === 41000) {
+    backToLoginForm();
+    if (!runtimeError.__handled) {
+      MessagePlugin.warning(t('clientAuth.login.twoFactorExpired'));
+    }
+    return;
+  }
+
+  // 登录端点 401（如验证码错误）由拦截器透传且不置 __handled，必须在这里提示给用户
+  showUnhandledError(error, fallback);
 }
 
 function toggleTwoFactorRecovery() {
@@ -516,15 +538,7 @@ async function submitTwoFactor() {
     MessagePlugin.success(t('pages.login.loginSuccess'));
     await router.push(redirectPath.value);
   } catch (error: unknown) {
-    // 挑战过期 / 已被消费（41000）：退回第一步重新登录，别让用户对着失效的输入框反复试。
-    // 提示文案由请求拦截器统一给出，这里不重复弹窗。
-    const businessCode = Number(
-      (error as { response?: { data?: { code?: unknown } } } | null)?.response?.data?.code ?? 0,
-    );
-    if (businessCode === 41000) {
-      backToLoginForm();
-      MessagePlugin.warning(t('clientAuth.login.twoFactorExpired'));
-    }
+    handleTwoFactorChallengeError(error, t('clientAuth.login.failed'));
   } finally {
     twoFactorLoading.value = false;
   }
@@ -586,7 +600,7 @@ async function sendRecoveryCode() {
     MessagePlugin.success(t('twoFactor.recoveryCodeSent'));
     startRecoveryCountdown();
   } catch (error: unknown) {
-    showUnhandledError(error, t('twoFactor.recoverySendFailed'));
+    handleTwoFactorChallengeError(error, t('twoFactor.recoverySendFailed'));
   } finally {
     recoverySending.value = false;
   }
@@ -623,9 +637,8 @@ async function submitRecovery() {
     // 重置成功：挑战已作废、会话全部吊销，回到登录第一步重新登录
     MessagePlugin.success(t('twoFactor.recoverySuccess'));
     backToLoginForm();
-    recoveryMode.value = '';
   } catch (error: unknown) {
-    showUnhandledError(error, t('twoFactor.recoveryFailed'));
+    handleTwoFactorChallengeError(error, t('twoFactor.recoveryFailed'));
   } finally {
     recoverySubmitting.value = false;
   }
@@ -920,11 +933,12 @@ async function loadSocialProviders() {
   try {
     const oauthResponse = await clientAuthApi.oauthProviders();
     for (const item of oauthResponse.data?.list ?? []) {
-      // channel 加 oauth: 前缀，点击时据此分流到配置驱动的引擎
+      // channel 加 oauth: 前缀，点击时据此分流到配置驱动的引擎；icon 保留后端值供图标组件渲染
       items.push({
         provider: `oauth:${item.code}`,
         channel: `oauth:${item.code}`,
         label: item.name,
+        icon: item.icon || item.code,
       });
     }
   } catch {
@@ -932,6 +946,11 @@ async function loadSocialProviders() {
   }
 
   socialProviders.value = items;
+}
+
+function resolveSocialIconKey(item: SocialProvider): string {
+  const raw = String(item.icon || item.channel || '').trim();
+  return raw.startsWith('oauth:') ? raw.slice('oauth:'.length) : raw;
 }
 
 /**
@@ -1146,7 +1165,16 @@ onMounted(() => {
   const callbackType = typeof route.query.type === 'string' ? route.query.type : '';
 
   if (callbackCode && callbackState && callbackType) {
-    void handleSocialCallback(callbackType, callbackCode, callbackState);
+    if (/^[a-z0-9][\w-]{0,31}$/i.test(callbackType)) {
+      void handleSocialCallback(callbackType, callbackCode, callbackState);
+    } else {
+      MessagePlugin.error(t('clientAuth.social.callbackFailed'));
+      const query = { ...route.query };
+      delete query.code;
+      delete query.state;
+      delete query.type;
+      void router.replace({ path: route.path, query });
+    }
   }
 
   // OAuth 引擎回调：地址栏只带一次性 social_exchange，正式结果用 XHR 换；

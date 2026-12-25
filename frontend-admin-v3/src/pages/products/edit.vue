@@ -84,7 +84,7 @@
                 </t-form-item>
                 <t-form-item :label="$t('products.edit.allowQtyLabel')" name="allow_qty">
                   <div class="product-edit-switch-line">
-                    <t-switch v-model="form.allow_qty" :custom-value="[1, 0]" />
+                    <t-switch v-model="form.allow_qty" :custom-value="[1, 0]" disabled />
                     <span class="product-edit-field-hint">{{ $t('products.edit.allowQtyHint') }}</span>
                   </div>
                 </t-form-item>
@@ -135,6 +135,16 @@
                     </t-checkbox-group>
                   </t-form-item>
                 </div>
+                <t-alert
+                  v-if="unsupportedTrialConditions.length"
+                  theme="warning"
+                  class="product-edit-trial-unsupported"
+                  :message="
+                    $t('products.edit.unsupportedTrialConditionsWarning', {
+                      conditions: unsupportedTrialConditions.join(', '),
+                    })
+                  "
+                />
               </div>
 
               <!-- 付款类型（对齐魔方 pay_type）：决定购买页的周期按钮形态 -->
@@ -779,7 +789,7 @@
 import { ChevronLeftIcon, DeleteIcon } from 'tdesign-icons-vue-next';
 import type { FormRules, SelectValue } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { adminApi } from '@/api/admin';
@@ -855,54 +865,60 @@ const sections = [
 
 // --- Form ---
 const listInvalidation = useListInvalidation();
+let appliedVersion = listInvalidation.versionOf('AdminProductEdit');
 const formRef = ref();
 const submitting = ref(false);
-const form = reactive({
-  display_name: '',
-  product_spec_display: '',
-  selected_product_group_key: null as string | number | null,
-  monthly_price: 0,
-  quarterly_price: 0,
-  semiannually_price: 0,
-  annually_price: 0,
-  one_time_price: 0,
-  auto_setup: 1,
-  status: 1,
-  supplier_id: '' as number | string,
-  upstream_product_id: '' as number | string,
-  console_template: 'compute' as ConsoleTemplate,
-  config_options: [] as ConfigOptionRecord[],
-  product_discount_group_id: null as number | null,
-  description: '',
-  stock: -1,
-  allow_qty: 0,
-  pay_type: 'recurring' as 'recurring' | 'free' | 'onetime' | 'day' | 'hour',
-  // 商品级推介佣金率（百分比）：空 = 跟随会员等级/全局费率
-  referral_reward_rate: '' as string | number,
-  setup_fee: 0,
-  // 每周期独立初装费（对齐魔方定价表）：未配置的周期回落全局 setup_fee
-  setup_fees: { monthly: '', quarterly: '', semiannually: '', annually: '', one_time: '' } as Record<
-    string,
-    string | number
-  >,
-  sort_order: 0,
-  trial_enabled: 0,
-  trial_days: 7,
-  trial_price: 0,
-  trial_once_per_user: 1,
-  trial_cycle_type: 'day' as 'day' | 'hour',
-  trial_max_per_user: 1,
-  trial_num_rule: 0,
-  trial_conditions: [] as string[],
-  // 购买约束（对齐魔方 clientscount / password_rule_* / host_rule_*）：
-  // max_per_user=0 表示不限；密码规则与主机名字符集用「启用开关 + 字符类数组」。
-  max_per_user: 0,
-  max_per_user_rule: 'active' as 'active' | 'any',
-  password_rule_enabled: 0,
-  password_rule_length: 13,
-  password_rule_charsets: ['uppercase', 'lowercase', 'digits'] as string[],
-  hostname_charsets: ['digits'] as string[],
-});
+
+function createInitialFormState() {
+  return {
+    display_name: '',
+    product_spec_display: '',
+    selected_product_group_key: null as string | number | null,
+    monthly_price: 0,
+    quarterly_price: 0,
+    semiannually_price: 0,
+    annually_price: 0,
+    one_time_price: 0,
+    auto_setup: 1,
+    status: 1,
+    supplier_id: '' as number | string,
+    upstream_product_id: '' as number | string,
+    console_template: 'compute' as ConsoleTemplate,
+    config_options: [] as ConfigOptionRecord[],
+    product_discount_group_id: null as number | null,
+    description: '',
+    stock: -1,
+    allow_qty: 0,
+    pay_type: 'recurring' as 'recurring' | 'free' | 'onetime' | 'day' | 'hour',
+    // 商品级推介佣金率（百分比）：空 = 跟随会员等级/全局费率
+    referral_reward_rate: '' as string | number,
+    setup_fee: 0,
+    // 每周期独立初装费（对齐魔方定价表）：未配置的周期回落全局 setup_fee
+    setup_fees: { monthly: '', quarterly: '', semiannually: '', annually: '', one_time: '' } as Record<
+      string,
+      string | number
+    >,
+    sort_order: 0,
+    trial_enabled: 0,
+    trial_days: 7,
+    trial_price: 0,
+    trial_once_per_user: 1,
+    trial_cycle_type: 'day' as 'day' | 'hour',
+    trial_max_per_user: 1,
+    trial_num_rule: 0,
+    trial_conditions: [] as string[],
+    // 购买约束（对齐魔方 clientscount / password_rule_* / host_rule_*）：
+    // max_per_user=0 表示不限；密码规则与主机名字符集用「启用开关 + 字符类数组」。
+    max_per_user: 0,
+    max_per_user_rule: 'active' as 'active' | 'any',
+    password_rule_enabled: 0,
+    password_rule_length: 13,
+    password_rule_charsets: ['uppercase', 'lowercase', 'digits'] as string[],
+    hostname_charsets: ['digits'] as string[],
+  };
+}
+
+const form = reactive(createInitialFormState());
 
 // 切换试用单位到「天」时自动把超过 365 的值钳制回合法上限
 watch(
@@ -920,6 +936,16 @@ watch(
  * normalizePurchaseRequires 实现「未编辑的键不丢」。
  */
 let loadedPurchaseRequires: Record<string, unknown> = {};
+
+/**
+ * 未在表单展示的周期（双年/三年）：按快照透传策略在提交时合并回 pricing 与 setup_fees，
+ * 避免编辑并保存商品时静默丢失这些周期的价格或每周期独立初装费。
+ */
+const EXTRA_PASSTHROUGH_CYCLES = ['biennially', 'triennially'] as const;
+let loadedExtraPricing: Record<string, number> = {};
+let loadedExtraSetupFees: Record<string, string> = {};
+/** 上游同步下来的未识别试用资格条件：保存时后端会在试用开启态自动保留，这里向管理员明示 */
+const unsupportedTrialConditions = ref<string[]>([]);
 
 // --- Discount groups ---
 const discountGroupLoading = ref(false);
@@ -1133,13 +1159,42 @@ const configOptionTextTip = computed(() => {
     : t('products.catalog.optionDescriptionHint');
 });
 
+function resetCreateForm() {
+  Object.assign(form, createInitialFormState());
+  loadedPurchaseRequires = {};
+  loadedExtraPricing = {};
+  loadedExtraSetupFees = {};
+  unsupportedTrialConditions.value = [];
+  pricingSyncResult.value = null;
+  descriptionAutoHtml.value = '';
+  descriptionAutoItems.value = [];
+  descriptionSource.value = 'empty';
+  descriptionAutoSync.value = 0;
+  supplierProductOptions.value = [];
+  activeSection.value = 'basic';
+  snapshotLoadedPricing();
+  formRef.value?.clearValidate?.();
+}
+
 // --- Lifecycle ---
 onMounted(async () => {
+  appliedVersion = listInvalidation.versionOf('AdminProductEdit');
   await Promise.all([loadCategories(), loadSuppliers(), loadDiscountGroups()]);
   if (isEdit.value) {
     await loadProductDetail();
   }
   await loadProductDescription();
+});
+
+onActivated(() => {
+  const currentVersion = listInvalidation.versionOf('AdminProductEdit');
+  if (currentVersion <= appliedVersion) return;
+  appliedVersion = currentVersion;
+  if (isEdit.value) {
+    void Promise.all([loadProductDetail(), loadProductDescription()]);
+  } else {
+    resetCreateForm();
+  }
 });
 
 // --- Data loading ---
@@ -1222,6 +1277,32 @@ async function loadProductDetail() {
         ? (toPlainRecord(detail.trial).conditions as string[])
         : [],
     });
+    const rawPricing = toPlainRecord(detail.pricing);
+    loadedExtraPricing = {};
+    for (const cycle of EXTRA_PASSTHROUGH_CYCLES) {
+      const raw = rawPricing[cycle];
+      if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        loadedExtraPricing[cycle] = parsed;
+      }
+    }
+    const rawSetupFees = toPlainRecord(detail.setup_fees);
+    loadedExtraSetupFees = {};
+    for (const cycle of EXTRA_PASSTHROUGH_CYCLES) {
+      const raw = rawSetupFees[cycle];
+      if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        loadedExtraSetupFees[cycle] = parsed.toFixed(2);
+      }
+    }
+    const rawUnsupportedConditions = Array.isArray(detail.unsupported_trial_conditions)
+      ? detail.unsupported_trial_conditions
+      : Array.isArray(toPlainRecord(detail.trial).unsupported_conditions)
+        ? (toPlainRecord(detail.trial).unsupported_conditions as unknown[])
+        : [];
+    unsupportedTrialConditions.value = rawUnsupportedConditions.map((item) => String(item).trim()).filter(Boolean);
     // 购买约束：require_verification / require_phone / provision_hostname 这几个
     // 旧键不进表单，但保存时要原样带回（后端对 purchase_requires 是整体覆盖，
     // 丢了就会把已有约束清掉），先存快照。
@@ -1446,8 +1527,10 @@ function hasPositivePrice() {
     const value = Number(raw);
     return Number.isFinite(value) && value >= 0;
   }
-  return [form.monthly_price, form.quarterly_price, form.semiannually_price, form.annually_price].some(
-    (value) => Number(value || 0) > 0,
+  return (
+    [form.monthly_price, form.quarterly_price, form.semiannually_price, form.annually_price].some(
+      (value) => Number(value || 0) > 0,
+    ) || Object.values(loadedExtraPricing).some((value) => Number(value || 0) > 0)
   );
 }
 
@@ -1523,6 +1606,14 @@ function handlePricingSynced(result: ProductPricingSyncResult) {
   form.quarterly_price = readPrice('quarterly', form.quarterly_price);
   form.semiannually_price = readPrice('semiannually', form.semiannually_price);
   form.annually_price = readPrice('annually', form.annually_price);
+  for (const cycle of EXTRA_PASSTHROUGH_CYCLES) {
+    const raw = pricing[cycle];
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      loadedExtraPricing[cycle] = parsed;
+    }
+  }
   // 同步已经在服务端落库：把「库里现值」一起前移，别让下一次被误判成有未保存改动
   snapshotLoadedPricing();
 
@@ -2100,7 +2191,7 @@ async function submit() {
     // 兜底拦截：即使分类树里出现了未标 disabled 的非三级叶子（老缓存/接口异常），
     // 也不要把它发给后端换一个「参数验证失败」。这里直接说清楚要选三级分类。
     if (!Number(groupPayload.third_product_group_id || 0)) {
-      activeSection.value = 'detail';
+      activeSection.value = 'basic';
       MessagePlugin.warning(t('products.edit.thirdCategoryRequired'));
 
       return;
@@ -2109,6 +2200,7 @@ async function submit() {
       custom_display_name: resolveCustomDisplayNamePayload(),
       ...groupPayload,
       pricing: {
+        ...loadedExtraPricing,
         monthly: form.monthly_price,
         quarterly: form.quarterly_price,
         semiannually: form.semiannually_price,
@@ -2174,7 +2266,7 @@ async function submit() {
  * 确保后端清空已配置的独立初装费并让所有周期回落全局 setup_fee。
  */
 function buildSetupFeesPayload(): Record<string, string> | null {
-  const fees: Record<string, string> = {};
+  const fees: Record<string, string> = { ...loadedExtraSetupFees };
   const cycles =
     form.pay_type === 'onetime'
       ? (['monthly', 'quarterly', 'semiannually', 'annually', 'one_time'] as const)
@@ -2291,6 +2383,10 @@ function goBack() {
   margin: 0 0 var(--td-comp-margin-m);
   color: var(--td-text-color-placeholder);
   font-size: 12px;
+}
+
+.product-edit-trial-unsupported {
+  margin-top: var(--td-comp-margin-s);
 }
 
 .product-edit-page {

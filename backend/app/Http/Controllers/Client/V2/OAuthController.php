@@ -168,6 +168,7 @@ class OAuthController extends Controller
         $payload = app(OAuthLoginService::class)->exchange(
             (string) $request->validated('code'),
             (string) $request->ip(),
+            $request->userAgent(),
         );
 
         return $this->browserSessions->attachLoginResponse($request, $this->success($payload), 'client');

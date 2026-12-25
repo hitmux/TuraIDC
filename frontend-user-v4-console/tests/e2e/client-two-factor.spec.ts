@@ -193,9 +193,10 @@ test('进入自助恢复模式时隐藏主 TOTP 提交按钮', async ({ page }) 
   await expect(page.getByRole('button', { name: '返回重新登录' })).toBeVisible();
 });
 
-test('账户安全页展示两步验证入口并能打开设置弹窗', async ({ page }) => {
+test('账户安全页开启 2FA 先校验当前密码（不裁切空格），取消后清空密钥材料', async ({ page }) => {
   await mockClientBrowserSession(page);
 
+  let setupPayload: Record<string, unknown> | null = null;
   await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) =>
@@ -209,6 +210,17 @@ test('账户安全页展示两步验证入口并能打开设置弹窗', async ({
         last_used_at: null,
         recovery_codes_remaining: 0,
         locked_until: null,
+      });
+    }
+
+    if (url.pathname.endsWith('/auth/2fa/setup')) {
+      setupPayload = route.request().postDataJSON() as Record<string, unknown> | null;
+      return respond({
+        secret: 'JBSWY3DPEHPK3PXP',
+        otpauth_uri: 'otpauth://totp/TuraIDC:two-factor@example.com?secret=JBSWY3DPEHPK3PXP',
+        recovery_codes: ['AAAA-1111', 'BBBB-2222'],
+        setup_token: 'setup-token-e2e',
+        expires_in: 600,
       });
     }
 
@@ -229,6 +241,102 @@ test('账户安全页展示两步验证入口并能打开设置弹窗', async ({
   await expect(page.locator('.security-item').filter({ hasText: '通行密钥' }).first()).toBeVisible();
 
   await twoFactorItem.getByRole('button', { name: '管理', exact: true }).click();
-  await expect(page.getByText('当前状态', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '开始绑定验证器' })).toBeVisible();
+  const panel = page.locator('.two-factor-panel');
+  await expect(panel.getByText('当前状态', { exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: '开始绑定验证器' }).click();
+
+  // 先进入密码 Step-Up 步骤，此时尚未调用 /auth/2fa/setup
+  await expect(panel.getByPlaceholder('请输入当前登录密码')).toBeVisible();
+  expect(setupPayload).toBeNull();
+
+  // 首尾带空格的合法密码不得被 .trim() 篡改
+  const rawPassword = '  Pass@123  ';
+  await panel.getByPlaceholder('请输入当前登录密码').fill(rawPassword);
+  await panel.getByRole('button', { name: '下一步' }).click();
+
+  await expect.poll(() => setupPayload).toEqual({ password: rawPassword });
+  await expect(panel.getByText('JBSWY3DPEHPK3PXP')).toBeVisible();
+
+  // 点击取消立即调用 resetPanel()，回到概览并清空敏感密钥
+  await panel.getByRole('button', { name: '取消' }).click();
+  await expect(panel.getByRole('button', { name: '开始绑定验证器' })).toBeVisible();
+  await expect(panel.getByText('JBSWY3DPEHPK3PXP')).toHaveCount(0);
+});
+
+test('关闭两步验证不裁切密码，且后端吊销会话后即使 logout 401 仍安全跳转登录页', async ({ page }) => {
+  await mockClientBrowserSession(page);
+
+  let disablePayload: Record<string, unknown> | null = null;
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
+    const url = new URL(route.request().url());
+    const respond = (data: unknown) =>
+      route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data, message: 'ok' }) });
+
+    if (url.pathname.endsWith('/auth/2fa/status')) {
+      return respond({
+        enabled: true,
+        pending_setup: false,
+        enabled_at: '2026-12-25 10:00:00',
+        last_used_at: '2026-12-25 10:05:00',
+        recovery_codes_remaining: 8,
+        locked_until: null,
+      });
+    }
+
+    if (url.pathname.endsWith('/auth/2fa/disable')) {
+      disablePayload = route.request().postDataJSON() as Record<string, unknown> | null;
+      return respond(null);
+    }
+
+    if (url.pathname.endsWith('/auth/logout')) {
+      return route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 40100, message: 'Unauthenticated' }),
+      });
+    }
+
+    if (url.pathname.endsWith('/auth/info')) {
+      return respond({ ...USER, two_factor_enabled: true });
+    }
+
+    return respond({});
+  });
+
+  await page.goto('/client/security', { waitUntil: 'domcontentloaded' });
+  const twoFactorItem = page.locator('.security-item').filter({ hasText: '两步验证' }).first();
+  await twoFactorItem.getByRole('button', { name: '管理', exact: true }).click();
+  const panel = page.locator('.two-factor-panel');
+  await panel.getByRole('button', { name: '关闭两步验证' }).click();
+
+  const rawPassword = '  Pass@123  ';
+  await panel.getByPlaceholder('请输入当前登录密码').fill(rawPassword);
+  await panel.getByPlaceholder('请输入验证器 App 上的 6 位验证码').fill('654321');
+  await panel.getByRole('button', { name: '关闭两步验证' }).click();
+
+  await expect.poll(() => disablePayload).toEqual({ password: rawPassword, code: '654321' });
+  await expect(page).toHaveURL(/\/client\/login/);
+});
+
+test('登录第二步验证码返回 401 展示错误提示而非静默吞错', async ({ page }) => {
+  await mockClientApi(page, { requireTwoFactor: true });
+  await page.route(
+    (url) => url.pathname === '/api/v2/client/login/2fa',
+    (route: Route) =>
+      route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 40100, message: '验证码错误，请重试' }),
+      }),
+  );
+
+  await page.goto('/client/login', { waitUntil: 'domcontentloaded' });
+  await page.getByPlaceholder('请输入手机号或邮箱').fill(ACCOUNT);
+  await page.getByPlaceholder('请输入登录密码').fill(PASSWORD);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+
+  await page.getByPlaceholder('请输入 6 位验证码').fill('000000');
+  await page.getByRole('button', { name: '验证并登录' }).click();
+
+  await expect(page.getByText('验证码错误，请重试')).toBeVisible();
 });

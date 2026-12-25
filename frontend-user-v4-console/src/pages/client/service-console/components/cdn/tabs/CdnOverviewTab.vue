@@ -154,7 +154,6 @@
   </section>
 </template>
 <script setup lang="ts">
-import { BILLING_CYCLE, normalizeBillingCycle } from '@shared/billingCycle';
 import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { computed } from 'vue';
 
@@ -168,6 +167,7 @@ const {
   serviceId,
   instanceStatusText,
   instanceStatusTheme,
+  isNonRenewable,
   renewPriceText,
   trafficLoading,
   findSpecValue,
@@ -209,12 +209,6 @@ function openPanelUrl(): void {
   if (!safePanelUrl.value) return;
   window.open(safePanelUrl.value, '_blank', 'noopener,noreferrer');
 }
-
-/** 免费与一次性实例不支持续费；试用机（ontrial）允许通过续费入口转正 */
-const isNonRenewable = computed(() => {
-  const cycle = normalizeBillingCycle(detail.value.billing_cycle);
-  return cycle === BILLING_CYCLE.FREE || cycle === BILLING_CYCLE.ONE_TIME;
-});
 
 const canBuyTrafficPackage = computed(() =>
   Boolean(detail.value.actions?.traffic_package && detail.value.traffic?.purchase_enabled !== false),

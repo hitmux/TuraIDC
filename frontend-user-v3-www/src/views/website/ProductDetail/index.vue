@@ -700,8 +700,8 @@
                       </p>
                     </div>
                   </div>
-                  <!-- 数量：商品开启 allow_qty 后可一次购买多件（计价/库存/账单
-                       均按 quantity 缩放）；未开启的商品保持单实例语义与提示。 -->
+                  <!-- 数量：受后端 allow_qty 门控（多台拆单履约落地前后端默认关闭，
+                       开启后在当前可用库存上限内允许一次购买多件）。 -->
                   <div class="spec-row spec-row--last">
                     <div class="spec-label">
                       {{ $t("product.detail.quantity") }}
@@ -711,7 +711,9 @@
                         v-if="productAllowQty"
                         v-model="quantity"
                         :min="1"
-                        :max="99"
+                        :max="
+                          resolvedStock > 0 ? Math.min(99, resolvedStock) : 99
+                        "
                         size="small"
                       />
                       <span v-else>{{
@@ -1290,10 +1292,13 @@ import { formatProductListPrice } from "@/views/website/products/productPrice";
 import CatalogNavToggle from "@/views/website/products/CatalogNavToggle.vue";
 import PageWidthControl from "@/views/website/products/PageWidthControl.vue";
 import ProductCostTable from "@/views/website/products/ProductCostTable.vue";
+import { buildProductCostRows } from "@/views/website/products/productCostRows";
 import ProductCatalogNav from "@/views/website/products/ProductCatalogNav.vue";
 import ProductConfigSkeleton from "@/views/website/products/ProductConfigSkeleton.vue";
 import {
+  isDirectThirdProduct,
   loadShared,
+  markDirectThirdProduct,
   peekCatalogChildren,
   peekCatalogGroups,
   peekCatalogTypes,
@@ -1322,10 +1327,21 @@ import MobileSheet from "@/components/MobileSheet.vue";
 const route = useRoute();
 const router = useRouter();
 
-// 商品地址统一为 /products/{typeSlug}/{groupId}/{childGroupId}/{productId}；
-// 旧版单段地址 /products/{id} 仍兼容，加载到商品后会被规范成四段地址。
+// 商品地址统一为 /products/{typeSlug}/{groupId}/{childGroupId}/{productId}
+// （二级直挂商品无三级分组时为 /products/{typeSlug}/{groupId}/{thirdId}）；
+// 旧版单段地址 /products/{id} 仍兼容，加载到商品后会被规范成标准地址。
+const isDirectProductRoute = computed(
+  () =>
+    route.name === "WwwProductsChild" &&
+    isDirectThirdProduct(route.params?.groupId, route.params?.thirdId),
+);
 const routeProductId = computed(() =>
-  Number(route.params?.productId || route.params?.id || 0),
+  Number(
+    route.params?.productId ||
+      (isDirectProductRoute.value ? route.params?.thirdId : 0) ||
+      route.params?.id ||
+      0,
+  ),
 );
 
 /** 由商品数据反推它自己的四段配置页地址（缺层级字段时返回空，保持旧地址） */
@@ -1595,7 +1611,7 @@ const submitting = ref(false);
 const product = ref(null);
 const selectedCycle = ref("");
 const quantity = ref(1);
-// 商品是否允许一次购买多件（site detail 下发的 allow_qty，默认关闭）
+// 商品是否允许一次购买多件：受后端 allow_qty 门控，多台拆单履约落地前默认关闭
 const productAllowQty = computed(() => Boolean(product.value?.allow_qty));
 const selectedCouponId = ref(0);
 
@@ -1857,6 +1873,7 @@ const baseAmount = computed(
 const setupFee = computed(
   () =>
     quoteResult.value?.setup_fee ??
+    selectedPricingEntry.value?.setup_fee ??
     product.value?.setup_fee_display ??
     normalizeMoneyText(product.value?.setup_fee || 0),
 );
@@ -1892,13 +1909,6 @@ const agentDiscountPercent = computed(() => {
   }
   return String(product.value?.agent_discount_percent || "");
 });
-const agentGroupName = computed(() =>
-  String(
-    quoteResult.value?.agent_group_name ||
-      product.value?.agent_group_name ||
-      "",
-  ),
-);
 // 折扣层级：代理折扣还是客户折扣（普惠层）。字段沿用 agent_* 载荷，
 // kind 由后端区分——对访客/普通客户显示「客户折扣」而不是误导性的「代理折扣」。
 const discountKind = computed(() =>
@@ -1908,10 +1918,26 @@ const discountKind = computed(() =>
       "",
   ),
 );
+const agentGroupName = computed(() => {
+  if (discountKind.value === "customer") {
+    return String(
+      quoteResult.value?.customer_group_name ||
+        quoteResult.value?.agent_group_name ||
+        product.value?.customer_group_name ||
+        product.value?.agent_group_name ||
+        "",
+    ).trim();
+  }
+  return String(
+    quoteResult.value?.agent_group_name ||
+      product.value?.agent_group_name ||
+      "",
+  ).trim();
+});
 const discountLabel = computed(() => {
   // 未登录/未配置分组时 name 为空，「客户折扣（）」这种空括号很难看；
   // 有分组名才带括号。
-  const name = agentGroupName.value.trim();
+  const name = agentGroupName.value;
   const isCustomer = discountKind.value === "customer";
   if (name) {
     return isCustomer
@@ -1954,35 +1980,21 @@ const purchaseRequirementList = computed(() =>
  * 金额取报价里同名配置项的加价），合计用最终应付金额。桌面端看侧栏的费用明细，
  * 手机端没有侧栏，明细收在底栏的抽屉里。
  */
-const costRows = computed(() => {
-  const rows = [];
-  const productBaseAmount =
-    Number(baseAmount.value || 0) + Number(setupFee.value || 0);
-
-  if (product.value) {
-    rows.push({
-      key: "product",
-      // 首行是商品本身：列头已经写了「配置名称」，这里再写一次「配置名称」等于重名
-      label: t("layout.nav.products"),
-      detail: selectedMachineSpec.value.displayName,
-      amount: normalizeMoneyText(productBaseAmount),
-    });
-  }
-
-  summaryItems.value.forEach((item) => {
-    const matched = quoteItems.value.find(
-      (quoteItem) => quoteItem.label === item.label,
-    );
-    rows.push({
-      key: item.key,
-      label: item.label,
-      detail: item.value,
-      amount: normalizeMoneyText(matched?.amount || 0),
-    });
-  });
-
-  return rows;
-});
+const costRows = computed(() =>
+  buildProductCostRows({
+    product: product.value,
+    productDisplayName: selectedMachineSpec.value.displayName,
+    baseAmount: baseAmount.value,
+    setupFee: setupFee.value,
+    summaryItems: summaryItems.value,
+    quoteItems: quoteItems.value,
+    hasAgentDiscount: hasAgentDiscount.value,
+    discountLabel: discountLabel.value,
+    agentDiscountPercent: agentDiscountPercent.value,
+    agentDiscountAmount: agentDiscountAmount.value,
+    appliedCoupon: appliedCoupon.value,
+  }),
+);
 const purchaseRequirementSummary = computed(() =>
   resolvePurchaseRequirementSummary(product.value),
 );
@@ -2313,23 +2325,51 @@ function switchProduct(id) {
     return;
   }
 
-  // 换机型留在本页，地址仍然用统一的四段商品地址；同组商品共享
+  // 换机型留在本页，地址仍然用统一的商品地址；同组商品共享
   // 一级/二级/三级分组，所以直接取该商品自己的层级字段拼地址。
   const groupProduct = groupProducts.value.find(
     (item) => Number(item?.id) === productId,
   );
+  const canonicalPayload = groupProduct
+    ? resolveWebsiteProductRoutePayloadByDetail(groupProduct)
+    : null;
   const canonicalPath = resolveCanonicalProductPath(groupProduct);
 
   if (canonicalPath) {
+    if (
+      canonicalPayload &&
+      canonicalPayload.groupId > 0 &&
+      canonicalPayload.childGroupId === 0 &&
+      canonicalPayload.productId > 0
+    ) {
+      markDirectThirdProduct(
+        canonicalPayload.groupId,
+        canonicalPayload.productId,
+      );
+    }
     router.replace(canonicalPath);
     return;
   }
 
-  // 兜底：当前已经是四段地址时只替换商品段，保住分类上下文
+  // 兜底：当前已经是四段地址或二级直挂三段地址时只替换商品段，保住分类上下文
   if (route.params?.productId) {
     router.replace({
       name: route.name,
       params: { ...route.params, productId },
+      query: route.query,
+    });
+    return;
+  }
+
+  if (
+    route.name === "WwwProductsChild" &&
+    Number(route.params?.groupId || 0) > 0 &&
+    route.params?.thirdId
+  ) {
+    markDirectThirdProduct(route.params.groupId, productId);
+    router.replace({
+      name: route.name,
+      params: { ...route.params, thirdId: productId },
       query: route.query,
     });
     return;
@@ -2456,7 +2496,14 @@ function confirmMobileSkuSelection(productId) {
   }
 }
 
+let groupProductsToken = 0;
+let groupProductsAbortController = null;
+
 async function loadGroupProducts(detail) {
+  const token = ++groupProductsToken;
+  groupProductsAbortController?.abort();
+  groupProductsAbortController = null;
+
   const groupId = Number(detail?.effective_product_group_id || 0);
   const level =
     Number(detail?.effective_product_group_level || 3) === 2 ? 2 : 3;
@@ -2466,15 +2513,36 @@ async function loadGroupProducts(detail) {
     return;
   }
 
+  const controller = new AbortController();
+  groupProductsAbortController = controller;
+
   try {
-    const res = await siteApi.productGroupProducts(groupId, {
-      level,
-      page: 1,
-      page_size: 50,
-    });
+    const res = await siteApi.productGroupProducts(
+      groupId,
+      {
+        level,
+        page: 1,
+        page_size: 50,
+      },
+      { signal: controller.signal },
+    );
+    if (token !== groupProductsToken) {
+      return;
+    }
     groupProducts.value = Array.isArray(res.data?.list) ? res.data.list : [];
-  } catch {
+  } catch (error) {
+    if (
+      token !== groupProductsToken ||
+      error?.code === "ERR_CANCELED" ||
+      error?.name === "CanceledError"
+    ) {
+      return;
+    }
     groupProducts.value = [];
+  } finally {
+    if (groupProductsAbortController === controller) {
+      groupProductsAbortController = null;
+    }
   }
 }
 
@@ -2598,6 +2666,8 @@ function syncProductMeta(nextProduct) {
       .filter(Boolean)
       .join(","),
     canonical,
+    // 显式放开索引：覆盖 WwwProductsChild（二级直挂 3 段商品路径）默认 noindex,nofollow
+    robots: "index,follow",
     structuredData: {
       "@context": "https://schema.org",
       "@type": "Product",
@@ -2616,7 +2686,7 @@ async function loadProduct() {
 
   // 旧版单段地址规范化跳转的交接分支：跳转切换了路由记录，本组件会整体重挂载，
   // 重挂载后的实例直接续用跳转前拉到的商品，详情/库存/同组机型不再打第二遍。
-  if (route.params?.productId) {
+  if (route.params?.productId || isDirectProductRoute.value) {
     const handedProduct = takeLegacyProductHandoff(pid);
     if (handedProduct) {
       product.value = handedProduct;
@@ -2637,15 +2707,40 @@ async function loadProduct() {
     if (token !== productLoadToken) return;
     const nextProduct = res.data.product || null;
 
-    // 旧版单段地址（/products/{id}）加载到商品后规范成四段商品地址：
-    // 地址统一后，列表式与卡片式用户分享的链接完全一致。
-    // 跳转前商品先放进交接缓存、本组件保持骨架（不把需要数据的完整页面
-    // 渲染出来再跳），replace 完成后由重挂载的实例从缓存续用。
+    // 旧版单段地址（/products/{id}）或旧 code/slug/尾斜杠地址加载到商品后规范成标准商品地址：
+    // - 跨组件跳转（WwwProductDetail → ProductsRoute）会触发重挂载，需 stash 后 return 由新实例接手；
+    // - 同组件原地规范化（WwwProductsPurchase / WwwProductsChild）组件实例复用且 productId 未变，
+    //   replace 后必须继续落入下方渲染，避免页面永久停留在「商品不存在」空态。
+    const canonicalPayload =
+      resolveWebsiteProductRoutePayloadByDetail(nextProduct);
     const canonicalPath = resolveCanonicalProductPath(nextProduct);
-    if (canonicalPath && !router.currentRoute.value.params?.productId) {
-      stashLegacyProductHandoff(pid, nextProduct);
+    const normalizePathNoSlash = (p) =>
+      String(p || "").replace(/\/+$/, "") || "/";
+    if (
+      canonicalPath &&
+      normalizePathNoSlash(canonicalPath) !==
+        normalizePathNoSlash(router.currentRoute.value.path)
+    ) {
+      if (
+        canonicalPayload.groupId > 0 &&
+        canonicalPayload.childGroupId === 0 &&
+        canonicalPayload.productId > 0
+      ) {
+        markDirectThirdProduct(
+          canonicalPayload.groupId,
+          canonicalPayload.productId,
+        );
+      }
+      const isCrossComponentRedirect =
+        router.currentRoute.value.name === "WwwProductDetail";
+      if (isCrossComponentRedirect) {
+        stashLegacyProductHandoff(pid, nextProduct);
+      }
       await router.replace({ path: canonicalPath, query: route.query });
-      return;
+      if (isCrossComponentRedirect) {
+        return;
+      }
+      if (token !== productLoadToken) return;
     }
 
     product.value = nextProduct;
@@ -2705,6 +2800,15 @@ watch(
 watch(selectedCycle, fetchQuote);
 watch(configForm, fetchQuote, { deep: true });
 watch(quantity, fetchQuote);
+// 实时库存下探到低于已选数量时自动钳制，防止超库存询价/下单
+watch(resolvedStock, (stock) => {
+  if (stock !== null && stock > 0) {
+    const maxQty = Math.min(99, stock);
+    if (quantity.value > maxQty) {
+      quantity.value = maxQty;
+    }
+  }
+});
 watch(
   () => route.query.user_coupon_id,
   (value) => {
@@ -2733,6 +2837,9 @@ onBeforeUnmount(() => {
   // 清理报价防抖定时器与在途请求，避免卸载后仍发请求/写已卸载组件状态
   clearTimeout(quoteTimer);
   quoteAbortController?.abort();
+  groupProductsToken += 1;
+  groupProductsAbortController?.abort();
+  groupProductsAbortController = null;
   // 使仍在途的 loadProduct 响应失效
   productLoadToken += 1;
   window.removeEventListener("resize", updateMobileState);
@@ -3403,7 +3510,7 @@ onBeforeUnmount(() => {
 /* ===== 计费周期 ===== */
 .cycle-trial-hint {
   margin: 6px 0 0;
-  color: $warning-color, #d97706;
+  color: $warning-color;
   font-size: 12px;
 }
 

@@ -6,6 +6,7 @@ namespace App\Services\Auth\TwoFactor;
 
 use App\Exceptions\BusinessException;
 use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 
@@ -28,6 +29,11 @@ class LoginChallengeService
     public const TTL_SECONDS = 300;
 
     private const CACHE_PREFIX = '2fa:challenge:';
+
+    private const ACTIVE_CHALLENGES_PREFIX = '2fa:active_challenges:';
+
+    /** 单身份同时允许的活跃 2FA 挑战上限，超限时淘汰最旧挑战防囤积并发撞库 */
+    public const MAX_ACTIVE_CHALLENGES = 3;
 
     private const STORE = 'redis_volatile';
 
@@ -57,6 +63,8 @@ class LoginChallengeService
         $normalizedPasswordDigest = trim((string) ($passwordDigest ?? ''));
         $normalizedLoginAccount = trim((string) ($loginAccount ?? ''));
 
+        $expiresAt = now()->addSeconds(self::TTL_SECONDS);
+
         $payload = [
             'user_type' => $userType,
             'user_id' => $userId,
@@ -67,19 +75,38 @@ class LoginChallengeService
             'password_digest' => $normalizedPasswordDigest !== '' ? $normalizedPasswordDigest : null,
             'created_at' => now()->format('Y-m-d H:i:s'),
             // 显式记截止时间：缓存 TTL 与响应里给前端的 expires_at 必须同源，避免两处各算一遍
-            'expires_at' => now()->addSeconds(self::TTL_SECONDS)->format('Y-m-d H:i:s'),
+            'expires_at' => $expiresAt->format('Y-m-d H:i:s'),
         ];
 
         if ($pendingSocialBind !== null) {
             $payload['pending_social_bind'] = $pendingSocialBind;
         }
 
-        Cache::store(self::STORE)->put($this->cacheKey($token), $payload, now()->addSeconds(self::TTL_SECONDS));
+        $tokenHash = sha1($token);
+        $this->withActiveChallengesLock($userType, $userId, function () use ($userType, $userId, $token, $tokenHash, $payload, $expiresAt): void {
+            $cache = Cache::store(self::STORE);
+            $activeKey = $this->activeChallengesKey($userType, $userId);
+            $nowTs = now()->getTimestamp();
+            $active = $this->pruneActiveChallenges($cache->get($activeKey, []), $nowTs);
+
+            unset($active[$tokenHash]);
+            foreach (array_keys($active) as $oldestHash) {
+                if (count($active) < self::MAX_ACTIVE_CHALLENGES) {
+                    break;
+                }
+                unset($active[$oldestHash]);
+                $cache->forget(self::CACHE_PREFIX.$oldestHash);
+            }
+
+            $cache->put($this->cacheKey($token), $payload, $expiresAt);
+            $active[$tokenHash] = $expiresAt->getTimestamp();
+            $cache->put($activeKey, $active, $expiresAt);
+        });
 
         return [
             'challenge_token' => $token,
             'methods' => self::METHODS,
-            'expires_at' => now()->addSeconds(self::TTL_SECONDS)->toIso8601String(),
+            'expires_at' => $expiresAt->toIso8601String(),
             'expires_in' => self::TTL_SECONDS,
         ];
     }
@@ -217,7 +244,11 @@ class LoginChallengeService
             throw new BusinessException('两步验证并发锁不可用，请稍后重试', 50000, 500);
         }
 
-        return $store->lock($this->cacheKey($normalized).':lock', 10)->block(3, $callback);
+        try {
+            return $store->lock($this->cacheKey($normalized).':lock', 10)->block(3, $callback);
+        } catch (LockTimeoutException) {
+            throw new BusinessException('验证尝试过于频繁，请稍后再试', 42900, 429);
+        }
     }
 
     /**
@@ -231,7 +262,79 @@ class LoginChallengeService
             return;
         }
 
-        Cache::store(self::STORE)->forget($this->cacheKey($token));
+        $cache = Cache::store(self::STORE);
+        $cacheKey = $this->cacheKey($token);
+        $payload = $cache->get($cacheKey);
+        $cache->forget($cacheKey);
+
+        if (! is_array($payload)) {
+            return;
+        }
+
+        $userType = (string) ($payload['user_type'] ?? '');
+        $userId = (int) ($payload['user_id'] ?? 0);
+        if ($userType === '' || $userId <= 0) {
+            return;
+        }
+
+        $tokenHash = sha1($token);
+        $this->withActiveChallengesLock($userType, $userId, function () use ($cache, $userType, $userId, $tokenHash): void {
+            $activeKey = $this->activeChallengesKey($userType, $userId);
+            $active = $this->pruneActiveChallenges($cache->get($activeKey, []), now()->getTimestamp());
+            unset($active[$tokenHash]);
+
+            if ($active === []) {
+                $cache->forget($activeKey);
+
+                return;
+            }
+
+            $cache->put($activeKey, $active, now()->addSeconds(self::TTL_SECONDS));
+        });
+    }
+
+    /**
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    private function withActiveChallengesLock(string $userType, int $userId, callable $callback): mixed
+    {
+        $store = Cache::store(self::STORE)->getStore();
+        if (! $store instanceof LockProvider) {
+            throw new BusinessException('两步验证并发锁不可用，请稍后重试', 50000, 500);
+        }
+
+        try {
+            return $store->lock($this->activeChallengesKey($userType, $userId).':lock', 5)->block(3, $callback);
+        } catch (LockTimeoutException) {
+            throw new BusinessException('验证尝试过于频繁，请稍后再试', 42900, 429);
+        }
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private function pruneActiveChallenges(mixed $raw, int $nowTs): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $active = [];
+        foreach ($raw as $hash => $expiresTs) {
+            if (is_string($hash) && is_int($expiresTs) && $expiresTs > $nowTs) {
+                $active[$hash] = $expiresTs;
+            }
+        }
+
+        return $active;
+    }
+
+    private function activeChallengesKey(string $userType, int $userId): string
+    {
+        return self::ACTIVE_CHALLENGES_PREFIX.$userType.':'.$userId;
     }
 
     /**

@@ -48,6 +48,12 @@ abstract class StepUpRequest extends ClientFormRequest
 
                 if ($code === '' && $recoveryCode === '') {
                     $validator->errors()->add('code', '请输入验证器 App 的 6 位验证码或一个恢复码');
+
+                    return;
+                }
+
+                if ($code !== '' && $recoveryCode !== '') {
+                    $validator->errors()->add('code', '验证码与恢复码只能二选一提交');
                 }
             },
         ];

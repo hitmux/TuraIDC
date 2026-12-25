@@ -20,7 +20,7 @@ owner: backend + frontend-admin-v3 + frontend-user-v4-console
 2. 用户端图标靠 `payment_type` 猜，管理员改不了；
 3. 展示名写死在代码里，想改只能改插件。
 
-参照 `E:/new-api` 的 `PayMethods = [{name, icon, type}]`：展示目录独立成表，用户端只下发
+参照 `PayMethods = [{name, icon, type}]` 的目录化设计：展示目录独立成表，用户端只下发
 `name / icon / type`，图标支持令牌名或 `http(s)` 地址。
 
 关联计划：[易支付 / GorixPay 原路退款与支付渠道多实例](epay-refund-and-multi-instance-2026-12-09.md)

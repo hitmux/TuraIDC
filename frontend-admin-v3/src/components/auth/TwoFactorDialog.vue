@@ -39,7 +39,7 @@
         </div>
 
         <div class="two-factor-actions">
-          <t-button v-if="!enabled" theme="primary" @click="startSetup">
+          <t-button v-if="!enabled" theme="primary" @click="openSetupVerify">
             {{ t('twoFactor.startSetup') }}
           </t-button>
           <template v-else>
@@ -50,6 +50,28 @@
               {{ t('twoFactor.disableTitle') }}
             </t-button>
           </template>
+        </div>
+      </div>
+
+      <!-- 绑定前置校验：先验证当前登录密码再签发密钥与恢复码 -->
+      <div v-else-if="mode === 'setup-verify'" class="two-factor-panel">
+        <p class="two-factor-desc">{{ t('twoFactor.setupPasswordHint') }}</p>
+        <div class="two-factor-stepup">
+          <t-form-item :label="t('twoFactor.passwordLabel')">
+            <t-input
+              v-model="setupPassword"
+              type="password"
+              autocomplete="current-password"
+              :placeholder="t('twoFactor.passwordPlaceholder')"
+              @enter="startSetup"
+            />
+          </t-form-item>
+        </div>
+        <div class="two-factor-actions">
+          <t-button theme="primary" :loading="saving" @click="startSetup">
+            {{ t('twoFactor.continueSetup') }}
+          </t-button>
+          <t-button variant="text" @click="resetPanel">{{ t('common.cancel') }}</t-button>
         </div>
       </div>
 
@@ -98,7 +120,7 @@
           <t-button theme="primary" :loading="saving" :disabled="!savedConfirmed" @click="submitEnable">
             {{ t('twoFactor.enableSubmit') }}
           </t-button>
-          <t-button variant="text" @click="mode = 'overview'">{{ t('common.cancel') }}</t-button>
+          <t-button variant="text" @click="resetPanel">{{ t('common.cancel') }}</t-button>
         </div>
       </div>
 
@@ -110,7 +132,7 @@
           <t-button theme="danger" :loading="saving" @click="submitDisable">
             {{ t('twoFactor.disableSubmit') }}
           </t-button>
-          <t-button variant="text" @click="mode = 'overview'">{{ t('common.cancel') }}</t-button>
+          <t-button variant="text" @click="resetPanel">{{ t('common.cancel') }}</t-button>
         </div>
       </div>
 
@@ -122,7 +144,7 @@
           <t-button theme="primary" :loading="saving" @click="submitRegenerate">
             {{ t('twoFactor.regenerateSubmit') }}
           </t-button>
-          <t-button variant="text" @click="mode = 'overview'">{{ t('common.cancel') }}</t-button>
+          <t-button variant="text" @click="resetPanel">{{ t('common.cancel') }}</t-button>
         </div>
       </div>
 
@@ -143,7 +165,7 @@
           </div>
         </div>
         <div class="two-factor-actions">
-          <t-button theme="primary" @click="mode = 'overview'">{{ t('twoFactor.savedDone') }}</t-button>
+          <t-button theme="primary" @click="resetPanel">{{ t('twoFactor.savedDone') }}</t-button>
         </div>
       </div>
     </template>
@@ -174,13 +196,14 @@ const visible = defineModel<boolean>('visible', { default: false });
 const router = useRouter();
 const userStore = useUserStore();
 
-type Mode = 'overview' | 'setup' | 'disable' | 'regenerate' | 'codes';
+type Mode = 'overview' | 'setup-verify' | 'setup' | 'disable' | 'regenerate' | 'codes';
 
 const loading = ref(false);
 const saving = ref(false);
 const mode = ref<Mode>('overview');
 const status = ref<AdminTwoFactorStatusPayload | null>(null);
 const setupResult = ref<AdminTwoFactorSetupPayload | null>(null);
+const setupPassword = ref('');
 const enableCode = ref('');
 const savedConfirmed = ref(false);
 const newRecoveryCodes = ref<string[]>([]);
@@ -207,6 +230,7 @@ async function loadStatus() {
 function resetPanel() {
   mode.value = 'overview';
   setupResult.value = null;
+  setupPassword.value = '';
   enableCode.value = '';
   savedConfirmed.value = false;
   newRecoveryCodes.value = [];
@@ -218,15 +242,27 @@ function handleClosed() {
   status.value = null;
 }
 
+function openSetupVerify() {
+  setupPassword.value = '';
+  mode.value = 'setup-verify';
+}
+
 async function startSetup() {
+  const rawPassword = setupPassword.value;
+  if (!rawPassword) {
+    MessagePlugin.warning(t('twoFactor.passwordRequired'));
+    return;
+  }
+
   saving.value = true;
   try {
-    setupResult.value = (await adminTwoFactorApi.setup()) as AdminTwoFactorSetupPayload;
+    setupResult.value = (await adminTwoFactorApi.setup({ password: rawPassword })) as AdminTwoFactorSetupPayload;
+    setupPassword.value = '';
     enableCode.value = '';
     savedConfirmed.value = false;
     mode.value = 'setup';
   } catch (error) {
-    MessagePlugin.error(resolveErrorMessage(error, t('twoFactor.loadFailed')));
+    MessagePlugin.error(resolveErrorMessage(error, t('twoFactor.setupFailed')));
   } finally {
     saving.value = false;
   }
@@ -269,14 +305,13 @@ async function submitDisable() {
     await adminTwoFactorApi.disable(payload);
     MessagePlugin.success(t('twoFactor.disableSuccess'));
     resetPanel();
-    // 关闭 2FA 会吊销该管理员**全部** token（含当前会话）。
-    // 不主动退出的话，页面还挂着但下一个请求就会 401，用户会看到「已关闭成功」
-    // 却在点任何东西时被踢出去——这里直接把人送回登录页。
+    // 关闭 2FA 已在服务端吊销该管理员全部会话，直接清理本地态并重置路由，
+    // 避免再调用 /auth/logout 触发 401 阻断跳转登录页。
     visible.value = false;
-    await userStore.logout();
+    userStore.resetLocalSession();
     getTabsRouterStore().removeTabRouterList();
     await getPermissionStore().restoreRoutes();
-    await router.push('/admin/login');
+    await router.replace('/admin/login');
   } catch (error) {
     MessagePlugin.error(resolveErrorMessage(error, t('twoFactor.disableFailed')));
   } finally {
@@ -304,10 +339,10 @@ async function submitRegenerate() {
   }
 }
 
-/** 校验并组装 step-up 载荷；缺项时给出提示并返回 null */
+/** 校验并组装 step-up 载荷；缺项时给出提示并返回 null（密码原样透传不裁切） */
 function buildStepUpPayload() {
-  const password = stepUp.value.password.trim();
-  if (!password) {
+  const rawPassword = stepUp.value.password;
+  if (!rawPassword) {
     MessagePlugin.warning(t('twoFactor.passwordRequired'));
     return null;
   }
@@ -318,7 +353,7 @@ function buildStepUpPayload() {
       MessagePlugin.warning(t('twoFactor.recoveryRequired'));
       return null;
     }
-    return { password, recovery_code: recoveryCode };
+    return { password: rawPassword, recovery_code: recoveryCode };
   }
 
   const code = stepUp.value.code.trim();
@@ -327,7 +362,7 @@ function buildStepUpPayload() {
     return null;
   }
 
-  return { password, code };
+  return { password: rawPassword, code };
 }
 
 async function copySecret() {

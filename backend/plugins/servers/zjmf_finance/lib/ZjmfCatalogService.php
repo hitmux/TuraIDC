@@ -648,7 +648,7 @@ final class ZjmfCatalogService
 
         return [
             'ontrial' => $enabled ? 1 : 0,
-            'ontrial_cycle' => $enabled ? min($cycle, $cycleType === 'hour' ? 8760 : 3650) : 0,
+            'ontrial_cycle' => $enabled ? min($cycle, $cycleType === 'hour' ? 8760 : 365) : 0,
             'ontrial_cycle_type' => $cycleType,
             'ontrial_price' => $enabled ? $trialPrice : '0.00',
             'ontrial_max_per_user' => $enabled ? $maxPerUser : 0,

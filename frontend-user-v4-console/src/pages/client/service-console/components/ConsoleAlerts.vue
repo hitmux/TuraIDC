@@ -1,7 +1,7 @@
 <template>
   <t-alert v-if="isExpired" theme="error" class="console-alert">
     {{ $t('serviceConsole.alerts.expired', { time: detail.expires_at }) }}
-    <template #operation>
+    <template v-if="!isNonRenewable" #operation>
       <t-button variant="text" theme="primary" @click="openRenewDialog">{{
         $t('serviceConsole.alerts.renewNow')
       }}</t-button>
@@ -10,7 +10,7 @@
 
   <t-alert v-else-if="isExpiringSoon" theme="warning" class="console-alert">
     {{ $t('serviceConsole.alerts.expiringSoon', { time: detail.expires_at }) }}
-    <template #operation>
+    <template v-if="!isNonRenewable" #operation>
       <t-button variant="text" theme="primary" @click="openRenewDialog">{{
         $t('serviceConsole.alerts.renewNow')
       }}</t-button>
@@ -26,7 +26,7 @@ import { computed } from 'vue';
 
 import { useServiceConsoleContext } from './context';
 
-const { detail, canManageConsole, openRenewDialog } = useServiceConsoleContext();
+const { detail, canManageConsole, isNonRenewable, openRenewDialog } = useServiceConsoleContext();
 
 const expiresInMs = computed(() => {
   if (!detail.value.expires_at) return null;

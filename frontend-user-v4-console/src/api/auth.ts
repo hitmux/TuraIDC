@@ -69,13 +69,24 @@ export const clientAuthApi = {
       ...SILENT_ERROR_CONFIG,
     }),
   socialRedirect: (channel: string, redirectUri: string) =>
-    postEnvelope<{ redirect_url: string; state: string }>(`/v2/client/auth/social/${channel}/redirect`, {
-      redirect_uri: redirectUri,
-    }),
+    postEnvelope<{ redirect_url: string; state: string }>(
+      `/v2/client/auth/social/${encodeURIComponent(channel)}/redirect`,
+      {
+        redirect_uri: redirectUri,
+      },
+    ),
+  socialBindRedirect: (channel: string, redirectUri?: string) =>
+    postEnvelope<{ redirect_url: string; state: string }>(
+      `/v2/client/auth/social/${encodeURIComponent(channel)}/bind-redirect`,
+      redirectUri ? { redirect_uri: redirectUri } : undefined,
+    ),
   socialCallback: (channel: string, data: { code: string; state: string }) =>
-    postEnvelope<SocialCallbackResult>(`/v2/client/auth/social/${channel}/callback`, data),
+    postEnvelope<SocialCallbackResult>(`/v2/client/auth/social/${encodeURIComponent(channel)}/callback`, data),
   socialBind: (channel: string, data: { code: string; state: string }) =>
-    postEnvelope<{ channel: string; nickname: string }>(`/v2/client/auth/social/${channel}/bind`, data),
+    postEnvelope<{ channel: string; nickname: string }>(
+      `/v2/client/auth/social/${encodeURIComponent(channel)}/bind`,
+      data,
+    ),
   socialUnbind: (channel: string, provider?: string) =>
     request.delete(`/v2/client/auth/social/${encodeURIComponent(channel)}/binding`, {
       params: provider ? { provider } : undefined,
@@ -90,7 +101,7 @@ export const clientAuthApi = {
       ...SILENT_ERROR_CONFIG,
     }),
   oauthStart: (provider: string, intent: 'login' | 'bind', redirectTo?: string) =>
-    postEnvelope<{ url: string; state: string }>(`/v2/client/auth/social/oauth/${provider}/start`, {
+    postEnvelope<{ url: string; state: string }>(`/v2/client/auth/social/oauth/${encodeURIComponent(provider)}/start`, {
       intent,
       // 绑定流程发起页传当前路径，回调完成后回到原地（个人中心）
       ...(redirectTo ? { redirect_to: redirectTo } : {}),
@@ -188,7 +199,7 @@ export interface ClientTwoFactorStepUpPayload {
  */
 export const clientTwoFactorApi = {
   status: () => getEnvelope<ClientTwoFactorStatus>('/v2/client/auth/2fa/status'),
-  setup: () => postEnvelope<ClientTwoFactorSetupResult>('/v2/client/auth/2fa/setup'),
+  setup: (data: { password: string }) => postEnvelope<ClientTwoFactorSetupResult>('/v2/client/auth/2fa/setup', data),
   enable: (data: { setup_token: string; code: string }) => postEnvelope<null>('/v2/client/auth/2fa/enable', data),
   disable: (data: ClientTwoFactorStepUpPayload) => postEnvelope<null>('/v2/client/auth/2fa/disable', data),
   regenerateRecoveryCodes: (data: ClientTwoFactorStepUpPayload) =>
@@ -200,6 +211,8 @@ export interface SocialProvider {
   provider: string;
   channel: string;
   label: string;
+  /** 可选图标键或 HTTPS 图标地址（配置驱动 OAuth 渠道自带 icon 字段） */
+  icon?: string;
 }
 
 /** oauth_providers 表下发的登录按钮 */

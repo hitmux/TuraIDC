@@ -180,10 +180,11 @@ test('第二步可以切换到恢复码输入，也能退回密码登录', async
   expect(await hasPlaintextToken(page)).toBe(false);
 });
 
-test('顶栏下拉的两步验证入口能打开设置弹窗并展示绑定二维码', async ({ page }) => {
+test('顶栏下拉的两步验证入口经密码二次验证后展示绑定二维码', async ({ page }) => {
   await mockAuthApi(page, { requireTwoFactor: false });
+  const setupPayloads: Array<Record<string, unknown> | null> = [];
 
-  // 设置弹窗自己的接口：状态 → 未开启；开始绑定 → 返回密钥与恢复码
+  // 设置弹窗自己的接口：状态 → 未开启；开始绑定 → 校验密码并返回密钥与恢复码
   await page.route('**/api/v2/admin/auth/2fa/**', async (route: Route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) =>
@@ -201,6 +202,7 @@ test('顶栏下拉的两步验证入口能打开设置弹窗并展示绑定二�
     }
 
     if (url.pathname.endsWith('/2fa/setup')) {
+      setupPayloads.push(route.request().postDataJSON() as Record<string, unknown> | null);
       return respond({
         secret: 'JBSWY3DPEHPK3PXP',
         otpauth_uri: 'otpauth://totp/TuraIDC:admin-2fa?secret=JBSWY3DPEHPK3PXP&issuer=TuraIDC&digits=6&period=30',
@@ -226,8 +228,61 @@ test('顶栏下拉的两步验证入口能打开设置弹窗并展示绑定二�
 
   await page.getByRole('button', { name: '开始绑定验证器' }).click();
 
-  // 绑定面板：密钥、恢复码、确认勾选都在
+  // 先输入当前登录密码（验证不裁切前后空格）
+  const passwordInput = page.getByPlaceholder('请输入当前登录密码');
+  await expect(passwordInput).toBeVisible();
+  await passwordInput.fill(' Temp@123456 ');
+  await page.getByRole('button', { name: '验证并继续' }).click();
+
+  // 绑定面板：密钥、恢复码、确认勾选都在，且密码原样提交
   await expect(page.getByText('JBSWY3DPEHPK3PXP', { exact: true })).toBeVisible();
   await expect(page.getByText('ABCDE12345', { exact: true })).toBeVisible();
   await expect(page.getByText('我已妥善保存恢复码', { exact: true })).toBeVisible();
+  expect(setupPayloads).toEqual([{ password: ' Temp@123456 ' }]);
+});
+
+test('关闭两步验证后仅清理本地会话并跳转登录页，不重复请求 logout', async ({ page }) => {
+  const calls: string[] = [];
+  await mockAuthApi(page, { requireTwoFactor: false, calls });
+  const disablePayloads: Array<Record<string, unknown> | null> = [];
+
+  await page.route('**/api/v2/admin/auth/2fa/**', async (route: Route) => {
+    const url = new URL(route.request().url());
+    const respond = (data: unknown) =>
+      route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data, message: 'ok' }) });
+
+    if (url.pathname.endsWith('/2fa/status')) {
+      return respond({
+        enabled: true,
+        pending_setup: false,
+        enabled_at: '2026-12-20 10:00:00',
+        last_used_at: null,
+        recovery_codes_remaining: 8,
+        locked_until: null,
+      });
+    }
+
+    if (url.pathname.endsWith('/2fa/disable')) {
+      disablePayloads.push(route.request().postDataJSON() as Record<string, unknown> | null);
+      return respond({ ok: true });
+    }
+
+    return respond({});
+  });
+
+  await submitCredentials(page);
+  await expect(page).not.toHaveURL(/\/admin\/login/);
+
+  await page.locator('.header-user-btn').click();
+  await page.locator('.t-dropdown__item').filter({ hasText: '两步验证' }).first().click();
+
+  await expect(page.getByText('已开启', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '关闭两步验证' }).click();
+  await page.getByPlaceholder('请输入当前登录密码').fill(' Temp@123456 ');
+  await page.getByPlaceholder('请输入验证器 App 上的 6 位验证码').fill('654321');
+  await page.getByRole('button', { name: '关闭两步验证' }).click();
+
+  await expect(page).toHaveURL(/\/admin\/login/);
+  expect(disablePayloads).toEqual([{ password: ' Temp@123456 ', code: '654321' }]);
+  expect(calls.some((path) => path.endsWith('/auth/logout'))).toBe(false);
 });

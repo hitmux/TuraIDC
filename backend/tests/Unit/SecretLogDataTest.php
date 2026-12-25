@@ -163,20 +163,26 @@ final class SecretLogDataTest extends TestCase
     {
         config(['logging.fingerprint_key' => str_repeat('s', 32), 'logging.fingerprint_key_id' => 'test-rc']);
         $recovery = 'REC-SECRET-999';
+        $twoFactorCode = '246810';
         $intent = 'INTENT-SECRET-888';
 
         $structured = SecretLogData::sanitize([
             'recovery_code' => $recovery,
             'recoveryCode' => $recovery,
+            'two_factor_code' => $twoFactorCode,
+            'twoFactorCode' => $twoFactorCode,
+            'two-factor-code' => $twoFactorCode,
             'social_register_intent' => $intent,
             'social-register-intent' => $intent,
         ]);
         $encoded = (string) json_encode($structured);
         $this->assertStringNotContainsString($recovery, $encoded);
+        $this->assertStringNotContainsString($twoFactorCode, $encoded);
         $this->assertStringNotContainsString($intent, $encoded);
 
-        $text = SecretLogData::text("recovery_code={$recovery}&social_register_intent={$intent}");
+        $text = SecretLogData::text("recovery_code={$recovery}&two_factor_code={$twoFactorCode}&social_register_intent={$intent}");
         $this->assertStringNotContainsString($recovery, $text);
+        $this->assertStringNotContainsString($twoFactorCode, $text);
         $this->assertStringNotContainsString($intent, $text);
     }
 

@@ -42,15 +42,18 @@ class IpBlockService
 
     private const MIN_IPV6_CIDR_PREFIX = 48;
 
-    /** @var list<string> 回环、RFC1918 私网、CGNAT 与链路本地保护网段，防止误封内网/宿主机/容器 */
+    /** @var list<string> 回环、未指定地址、RFC1918 私网、CGNAT、IPv6 ULA 与链路本地保护网段，防止误封内网/宿主机/容器 */
     private const PROTECTED_SPECIAL_NETWORKS = [
+        '0.0.0.0/8',
         '127.0.0.0/8',
+        '::/128',
         '::1',
         '10.0.0.0/8',
         '172.16.0.0/12',
         '192.168.0.0/16',
         '100.64.0.0/10',
         '169.254.0.0/16',
+        'fc00::/7',
         'fe80::/10',
     ];
 
@@ -632,9 +635,9 @@ class IpBlockService
             $loaded = require $path;
             if (is_array($loaded)) {
                 foreach (array_keys((array) ($loaded['exact'] ?? [])) as $address) {
-                    $ip = $this->normalizeIp((string) $address);
-                    if ($ip !== null) {
-                        $loaded['exact'][$ip] = true;
+                    $normalizedAddress = $this->normalizeIp((string) $address);
+                    if ($normalizedAddress !== null) {
+                        $loaded['exact'][$normalizedAddress] = true;
                     }
                 }
                 $ranges = (array) ($loaded['ipv4_ranges'] ?? []);

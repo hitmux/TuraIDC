@@ -1177,12 +1177,23 @@ trait HandlesOrderCalculation
                 && ($openEnded || $value <= $subMax);
 
             $pricing = $this->normalizePricing($sub['pricing'] ?? []);
+            $rawAmount = $this->resolvePricingAmount($pricing, $billingCycle);
+            if ($rawAmount < 0) {
+                // 显式负价（如 -1）表示该档位在当前计费周期不可用：
+                // 仅在选中值命中该档位时立即拒绝；未命中的禁用档位直接跳过，
+                // 既不加入正价兜底池，也不标记 $zeroPricedMatch 放行。
+                if ($covered) {
+                    throw new BusinessException('所选配置在当前计费周期不可用');
+                }
+
+                continue;
+            }
+
             // 子项系数（对齐魔方子项 coefficient）：作用于档位步价。
             // 范围型档位的初装费不参与计价（数量型的「每档一次初装费」语义
             // 容易与「每档增量」混淆，等产品确认后再开）。
             $stepPrice = round(
-                $this->resolvePricingAmount($pricing, $billingCycle)
-                * $this->normalizeCoefficient($sub['coefficient'] ?? 1),
+                $rawAmount * $this->normalizeCoefficient($sub['coefficient'] ?? 1),
                 2
             );
 
@@ -1328,17 +1339,23 @@ trait HandlesOrderCalculation
         $coefficient = $this->normalizeCoefficient($matchedSub['coefficient'] ?? 1);
         $setupFee = round(max((float) ($matchedSub['setup_fee'] ?? 0), 0), 2);
         $pricing = $this->normalizePricing($matchedSub['pricing'] ?? []);
-        $amount = $this->resolvePricingAmount($pricing, $billingCycle);
+        $rawAmount = $this->resolvePricingAmount($pricing, $billingCycle);
 
-        if ($amount > 0) {
+        if ($rawAmount < 0) {
+            throw new BusinessException('所选配置在当前计费周期不可用');
+        }
+
+        if ($rawAmount > 0) {
             return [
-                'amount' => round($amount * $coefficient, 2),
+                'amount' => round($rawAmount * $coefficient, 2),
                 'setup_fee' => $setupFee,
             ];
         }
 
+        $fallbackFee = max(0.0, (float) ($pricing[$billingCycle.'_fee'] ?? 0));
+
         return [
-            'amount' => round((float) ($pricing[$billingCycle.'_fee'] ?? 0) * $coefficient, 2),
+            'amount' => round($fallbackFee * $coefficient, 2),
             'setup_fee' => $setupFee,
         ];
     }

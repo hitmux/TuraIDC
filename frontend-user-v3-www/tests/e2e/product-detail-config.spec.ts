@@ -409,11 +409,11 @@ function regionGroup(page: Page) {
 }
 
 test.describe("独立配置页选配与报价", () => {
-  test("弹性数量配置：输入框、摘要与移动端滑块都带单位", async ({ page }) => {
+  test("弹性数量配置：输入框、摘要与移动端滑块都带单位", async ({ page }, testInfo) => {
       // 窄屏项目无桌面数量输入框；移动端滑块断言在本用例内通过视口缩放覆盖
-      test.skip(test.info().project.name === "mobile", "移动端滑块单位由桌面项目的窄视口段覆盖");
+      test.skip(testInfo.project.name === "mobile", "移动端滑块单位由桌面项目的窄视口段覆盖");
     const shot = (name: string) =>
-      `${process.env.TEMP || "."}\\turaidc-shot-${name}.png`;
+      testInfo.outputPath(`turaidc-shot-${name}.png`);
 
     await mockSiteApi(page, { rangeConfig: true });
     await page.goto(detailPath);
@@ -692,10 +692,10 @@ test.describe("独立配置页移动端抽屉选择器", () => {
 });
 
 test.describe("独立配置页视觉快照", () => {
-  test("桌面 / 平板 / 手机三档截图落临时目录供人工比对", async ({ page }) => {
-      test.skip(test.info().project.name === "mobile", "断言桌面列表式配置布局，窄屏形态不同，由窄视口巡检覆盖");
+  test("桌面 / 平板 / 手机三档截图落临时目录供人工比对", async ({ page }, testInfo) => {
+      test.skip(testInfo.project.name === "mobile", "断言桌面列表式配置布局，窄屏形态不同，由窄视口巡检覆盖");
     const shot = (name: string) =>
-      `${process.env.TEMP || "."}\\turaidc-pd-${name}.png`;
+      testInfo.outputPath(`turaidc-pd-${name}.png`);
 
     await mockSiteApi(page, { quote: { agentDiscount: true } });
 

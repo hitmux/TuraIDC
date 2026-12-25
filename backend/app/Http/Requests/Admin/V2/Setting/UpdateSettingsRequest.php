@@ -5,25 +5,12 @@ declare(strict_types=1);
 namespace App\Http\Requests\Admin\V2\Setting;
 
 use App\Http\Requests\Admin\V2\Common\AdminFormRequest;
+use App\Models\Setting;
 use App\Support\TextSanitizer;
 use Illuminate\Validation\Validator;
 
 class UpdateSettingsRequest extends AdminFormRequest
 {
-    /**
-     * 不做消毒的键：值为密钥/证书等任意字节串，剥标签会直接损坏内容。
-     * 与 Setting::SENSITIVE_KEYS 保持一致。
-     */
-    private const RAW_KEYS = [
-        'verification_key',
-        'email_password',
-        'sms_access_key',
-        'sms_secret_key',
-        'geetest_captcha_key',
-        'alipay_private_key',
-        'alipay_public_key',
-    ];
-
     /**
      * 原样落库的代码片段键：站长粘贴的统计代码是完整 HTML 片段（含 <script> 标签），
      * TextSanitizer::clean 的 strip_tags 会连标签带内容整段删掉，表现为「保存成功但内容消失」；
@@ -157,9 +144,9 @@ class UpdateSettingsRequest extends AdminFormRequest
      * 现网 74 条设置中含 HTML 标签的为 0 条，说明没有任何设置项依赖标记，可安全剥离。
      *
      * 两类值跳过：
-     * - RAW_KEYS 里的密钥/证书，值是任意字节串，剥标签会损坏内容；
-     * - 合法 JSON（如 home_hero.slides、traffic_package_catalog.items），
-     *   属结构化配置，整串剥标签会破坏结构，其内部文本由各自的渲染端负责转义。
+     * - Setting::isSensitiveKey() 标识的密钥/证书，值是任意字节串，剥标签会损坏内容；
+     * - RAW_CODE_KEYS 与合法 JSON（如 home_hero.slides、traffic_package_catalog.items），
+     *   属代码或结构化配置，整串剥标签会破坏结构，其内部文本由各自的渲染端负责转义。
      *
      * @return array<string, mixed>
      */
@@ -171,7 +158,7 @@ class UpdateSettingsRequest extends AdminFormRequest
             $normalizedKey = strtolower(trim((string) $key));
             if (
                 ! is_string($value)
-                || in_array($normalizedKey, self::RAW_KEYS, true)
+                || Setting::isSensitiveKey($normalizedKey)
                 || in_array($normalizedKey, self::RAW_CODE_KEYS, true)
             ) {
                 continue;

@@ -352,7 +352,7 @@ class SocialLoginTest extends TestCase
         if (Schema::hasTable('user_two_factors') && Schema::hasTable('user_two_factor_recovery_codes')) {
             $twoFactor = app(TwoFactorService::class);
             $totp = app(TotpService::class);
-            $setup = $twoFactor->setup(UserTwoFactor::TYPE_CLIENT, (int) $user->id, (string) $user->email, 'TuraIDC', '127.0.0.1');
+            $setup = $twoFactor->setup(UserTwoFactor::TYPE_CLIENT, (int) $user->id, (string) $user->email, 'TuraIDC', 'Temp@123456', '127.0.0.1');
             $twoFactor->enable(
                 UserTwoFactor::TYPE_CLIENT,
                 (int) $user->id,
@@ -381,6 +381,95 @@ class SocialLoginTest extends TestCase
                 ->assertJsonPath('data.login_method', 'social')
                 ->assertJsonPath('data.can_self_recover', false);
         }
+    }
+
+    public function test_bind_validates_identifier_lengths_and_truncates_profile_fields_safely(): void
+    {
+        $user = $this->createClientUser();
+        $service = app(SocialLoginService::class);
+
+        // 超长 provider / channel / social_uid 均须抛出 BusinessException
+        foreach ([
+            [str_repeat('p', 33), 'qq', 'uid-1'],
+            [self::PROVIDER, str_repeat('c', 33), 'uid-2'],
+            [self::PROVIDER, 'qq', str_repeat('u', 192)],
+        ] as [$provider, $channel, $socialUid]) {
+            try {
+                $service->bind($user, $provider, $channel, ['social_uid' => $socialUid]);
+                $this->fail('预期超长标识被 BusinessException 拦截');
+            } catch (BusinessException $exception) {
+                $this->assertSame(42200, $exception->getErrorCode());
+            }
+        }
+
+        // 超长 nickname / gender / location 自动安全截断，超长 avatar 置空串（不写 null 破坏 NOT NULL 列）
+        $binding = $service->bind($user, self::PROVIDER, 'qq', [
+            'social_uid' => 'uid-long-profile-'.bin2hex(random_bytes(4)),
+            'nickname' => str_repeat('昵', 150),
+            'avatar' => 'https://cdn.example.test/'.str_repeat('a', 520).'.png',
+            'gender' => str_repeat('男', 24),
+            'location' => str_repeat('北', 150),
+        ]);
+
+        $this->assertSame(120, mb_strlen((string) $binding->nickname, 'UTF-8'));
+        $this->assertSame('', (string) $binding->avatar);
+        $this->assertSame(16, mb_strlen((string) $binding->gender, 'UTF-8'));
+        $this->assertSame(120, mb_strlen((string) $binding->location, 'UTF-8'));
+    }
+
+    public function test_bind_redirect_issues_authenticated_bind_state_and_blocks_guest_and_impersonation(): void
+    {
+        config([
+            'app.url' => 'https://api.example.test',
+            'app.client_console_url' => 'https://console.example.test',
+        ]);
+
+        // 在首次路由解析前注册 Mock，避免 Route::$controller 缓存持有真实 SocialLoginPluginResolver 的控制器实例
+        $provider = Mockery::mock(SocialLoginProvider::class);
+        $provider->shouldReceive('isEnabled')->andReturn(true);
+        $provider->shouldReceive('key')->andReturn(self::PROVIDER);
+        $provider->shouldReceive('authorizeUrl')
+            ->once()
+            ->with('qq', 'https://console.example.test/client/profile', Mockery::type('string'))
+            ->andReturnUsing(static fn (string $ch, string $uri, string $state): string => 'https://rainbow.example.test/connect?type='.$ch.'&state='.$state);
+        $this->mock(SocialLoginPluginResolver::class)->shouldReceive('resolve')->andReturn($provider);
+
+        // 1. 未登录请求必须返回 401
+        $this->postJson('/api/v2/client/auth/social/qq/bind-redirect', [
+            'redirect_uri' => 'https://console.example.test/client/profile',
+        ])->assertUnauthorized();
+
+        $user = $this->createClientUser();
+
+        // 2. 管理员代登录会话禁止发起第三方绑定跳转
+        $impersonatedToken = $user->createToken('admin-login-as:1', ['client:impersonated'])->plainTextToken;
+        $this->withHeader('Authorization', 'Bearer '.$impersonatedToken)
+            ->postJson('/api/v2/client/auth/social/qq/bind-redirect', [
+                'redirect_uri' => 'https://console.example.test/client/profile',
+            ])
+            ->assertStatus(403)
+            ->assertJsonPath('code', 40300);
+
+        // 3. 已登录客户正常签发 intent=bind 且绑定当前 user_id 的 state
+        Sanctum::actingAs($user);
+        $response = $this->withHeaders(['Authorization' => ''])
+            ->postJson('/api/v2/client/auth/social/qq/bind-redirect', [
+                'redirect_uri' => 'https://console.example.test/client/profile',
+            ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.channel', 'qq')
+            ->assertJsonPath('data.provider', self::PROVIDER);
+
+        $state = (string) $response->json('data.state');
+        $this->assertNotSame('', $state);
+        $this->assertStringContainsString('state='.$state, (string) $response->json('data.redirect_url'));
+
+        $context = app(SocialLoginService::class)->consumeState($state);
+        $this->assertSame('bind', $context['intent']);
+        $this->assertSame((int) $user->id, $context['user_id']);
+        $this->assertSame('qq', $context['channel']);
+        $this->assertSame(self::PROVIDER, $context['provider']);
     }
 
     private function createClientUser(): User

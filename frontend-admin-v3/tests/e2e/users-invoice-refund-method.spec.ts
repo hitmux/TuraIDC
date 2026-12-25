@@ -42,8 +42,13 @@ const INVOICE_ROW = {
   paid_at: '2026-12-17 19:44:13',
 };
 
-async function mockAdminApi(page: Page, refundActions: Record<string, unknown>): Promise<{ refundBodies: unknown[] }> {
+async function mockAdminApi(
+  page: Page,
+  refundActions: Record<string, unknown>,
+  invoiceOverride: Record<string, unknown> = {},
+): Promise<{ refundBodies: unknown[] }> {
   const refundBodies: unknown[] = [];
+  const invoiceRow = { ...INVOICE_ROW, ...invoiceOverride };
 
   await mockAdminBrowserSession(page);
 
@@ -60,15 +65,19 @@ async function mockAdminApi(page: Page, refundActions: Record<string, unknown>):
       return respond({ user: USER });
     }
     if (url.pathname.endsWith(`/users/${USER_ID}/invoices`) && method === 'GET') {
-      return respond({ list: [INVOICE_ROW], total: 1, page: 1, page_size: 20 });
+      return respond({ list: [invoiceRow], total: 1, page: 1, page_size: 20 });
     }
     if (url.pathname.endsWith(`/users/${USER_ID}/invoices/${INVOICE_ID}`) && method === 'GET') {
+      // 严格对齐 AdminUserInvoiceDetailResource 结构：{ invoice: { ..., refund_actions }, payments, items, logs }
       return respond({
-        ...INVOICE_ROW,
-        items: [],
+        invoice: {
+          ...invoiceRow,
+          payment_summary: null,
+          refund_actions: refundActions,
+        },
         payments: [],
-        payment_summary: null,
-        refund_actions: refundActions,
+        items: [],
+        logs: [],
       });
     }
     if (url.pathname.endsWith(`/users/${USER_ID}/invoices/${INVOICE_ID}/refunds`) && method === 'POST') {
@@ -119,6 +128,8 @@ test.describe('账单退款 · 退款方式可选性', () => {
     const originalRadio = dialog.locator('.t-radio', { hasText: '原路退款' }).first();
 
     await expect(balanceRadio).toBeVisible();
+    await expect(balanceRadio).not.toHaveClass(/t-is-disabled/);
+    await expect(balanceRadio).toHaveClass(/t-is-checked/);
     // 原路退款不可选，且原因说明可见
     await expect(originalRadio).toHaveClass(/t-is-disabled/);
     await expect(dialog.locator('.refund-method-hint')).toContainText('余额支付');
@@ -137,5 +148,48 @@ test.describe('账单退款 · 退款方式可选性', () => {
 
     await expect(originalRadio).not.toHaveClass(/t-is-disabled/);
     await expect(dialog.locator('.refund-method-hint')).toHaveCount(0);
+  });
+
+  test('充值账单（RECHARGE）：退回余额禁用，自动选中原路退款', async ({ page }) => {
+    await mockAdminApi(
+      page,
+      {
+        can_balance: false,
+        can_original: true,
+        blocked_reason: '',
+        original_blocked_reason: '',
+      },
+      { type: 'recharge', type_label: '余额充值' },
+    );
+
+    const dialog = await openInvoiceRefundDialog(page);
+    const balanceRadio = dialog.locator('.t-radio', { hasText: '退回余额' }).first();
+    const originalRadio = dialog.locator('.t-radio', { hasText: '原路退款' }).first();
+
+    await expect(balanceRadio).toHaveClass(/t-is-disabled/);
+    await expect(originalRadio).not.toHaveClass(/t-is-disabled/);
+    await expect(originalRadio).toHaveClass(/t-is-checked/);
+  });
+
+  test('部分退款账单（status=6）：仍显示退款按钮，仅允许退回余额', async ({ page }) => {
+    await mockAdminApi(
+      page,
+      {
+        can_balance: true,
+        can_original: false,
+        blocked_reason: '',
+        original_blocked_reason: '部分退款账单不能再次原路退款，请使用「退回余额」',
+      },
+      { status: 6, status_label: '部分退款' },
+    );
+
+    const dialog = await openInvoiceRefundDialog(page);
+    const balanceRadio = dialog.locator('.t-radio', { hasText: '退回余额' }).first();
+    const originalRadio = dialog.locator('.t-radio', { hasText: '原路退款' }).first();
+
+    await expect(balanceRadio).not.toHaveClass(/t-is-disabled/);
+    await expect(balanceRadio).toHaveClass(/t-is-checked/);
+    await expect(originalRadio).toHaveClass(/t-is-disabled/);
+    await expect(dialog.locator('.refund-method-hint')).toContainText('部分退款账单');
   });
 });
