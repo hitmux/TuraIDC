@@ -5,6 +5,9 @@
 #          -> 本机内部 Nginx (127.0.0.1:8080~8083) -> PHP-FPM / dist
 #          （/ws/vnc -> SafeLine WebSocket 透传 -> 内部 Nginx -> 127.0.0.1:8100）
 #
+# 如生产主机 L2 采用与现有生产栈完全同构的 Caddy + coraza-caddy 容器方案，
+# 请直接使用同目录 `deploy/security/coraza-waf/`（Caddyfile.example + 00/10/20/25/90 规则集）。
+#
 # 安装路径建议：
 #   - CentOS Stream 10 / RHEL：/etc/nginx/conf.d/turaidc-edge.conf
 #   - Debian 13：/etc/nginx/sites-available/turaidc-edge.conf 并软链至 sites-enabled，
@@ -56,6 +59,29 @@ map $upstream_http_x_frame_options $turaidc_edge_frontend_fallback_xfo {
     "" "SAMEORIGIN";
 }
 
+# HTTP :80 仅对已知域名执行 308 永久跳转至 HTTPS；未知 Host 返回 421 Misdirected Request
+server {
+    listen 80;
+    server_name api.example.com www.example.com console.example.com admin.example.com;
+    server_tokens off;
+    return 308 https://$host$request_uri;
+}
+
+server {
+    listen 80 default_server;
+    server_name _;
+    server_tokens off;
+    return 421;
+}
+
+# HTTPS :443 拒绝未知 SNI / Host（需绑定源站证书或使用 ssl_reject_handshake on）
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    server_tokens off;
+    ssl_reject_handshake on;
+}
+
 # ----------------------------------------------------------------------------
 # 1. API 站点（api.example.com -> 本机 SafeLine 回环监听 127.0.0.1:10080）
 #    SafeLine 回源目标应为本机内部 PHP-FPM Nginx（127.0.0.1:8080）。
@@ -80,11 +106,12 @@ server {
     #   2. /etc/nginx/coraza/crs-setup.conf
     #   3. /etc/nginx/coraza/coraza-crs-v4-turaidc-exclusions.conf
     #   4. /etc/nginx/coraza/crs/rules/*.conf
+    #   5. /etc/nginx/coraza/90-turaidc-after-crs.conf
     # 可合并为单一 ruleset 文件或按顺序通过 coraza_rules_file 引入：
     # coraza on;
     # coraza_rules_file /etc/nginx/coraza/coraza-main.conf;
 
-    # 防 httpoxy 与基础安全头（隐藏上游可能重复下发的 4 个固定头，由下方 map 单次输出）
+    # 防 httpoxy 与基础安全头（隐藏上游可能重复下发的 5 个固定头，由下方 map 单次输出）
     if ($http_proxy != "") { return 400; }
     proxy_hide_header Strict-Transport-Security;
     proxy_hide_header X-Content-Type-Options;
@@ -110,11 +137,19 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Port  443;
         proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
         proxy_set_header CF-Connecting-IP  "";
         proxy_set_header True-Client-IP    "";
         proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
+        proxy_set_header X-Original-URL    "";
+        proxy_set_header X-Rewrite-URL     "";
+        proxy_set_header Front-End-Https   "";
+        proxy_set_header X-Url-Scheme      "";
         proxy_set_header Forwarded         "";
         proxy_set_header Proxy             "";
+        proxy_set_header Proxy-Connection  "";
+        proxy_set_header Via               "";
         proxy_set_header Upgrade           $http_upgrade;
         proxy_set_header Connection        "upgrade";
         proxy_buffering off;
@@ -123,8 +158,8 @@ server {
         proxy_pass http://127.0.0.1:10080;
     }
 
-    # 认证、2FA 校验/恢复校验、第三方社交 redirect/callback、OAuth start/callback/exchange 与管理员 Passkey 登录 Nginx 层二次兜底限流（不影响正常 JSON 响应）
-    location ~ ^/api/v2/(?:client/(?:login(?:/2fa)?|register|auth/(?:login-by-code|reset-password|login-as/exchange|2fa/recover/(?:email|phone)/verify|social/(?:oauth/(?:[^/]+/start|callback|exchange)|[^/]+/(?:redirect|callback))))|admin/(?:login(?:/2fa)?|auth/passkey/login(?:/options)?))/?$ {
+    # 认证、2FA 校验/恢复校验、第三方社交 redirect/callback、OAuth start/callback/exchange、ZJMF 登录与管理员 Passkey 登录 Nginx 层二次兜底限流
+    location ~ ^/api/v2/(?:client/(?:login(?:/2fa)?|register|auth/(?:login-by-code|reset-password|login-as/exchange|2fa/recover/(?:email|phone)/verify|social/(?:oauth/(?:[^/]+/start|callback|exchange)|[^/]+/(?:redirect|callback))))|admin/(?:login(?:/2fa)?|auth/passkey/login(?:/options)?)|zjmf/zjmf_api_login)/?$ {
         # limit_req zone=tura_auth burst=5 nodelay;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
@@ -134,11 +169,19 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Port  443;
         proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
         proxy_set_header CF-Connecting-IP  "";
         proxy_set_header True-Client-IP    "";
         proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
+        proxy_set_header X-Original-URL    "";
+        proxy_set_header X-Rewrite-URL     "";
+        proxy_set_header Front-End-Https   "";
+        proxy_set_header X-Url-Scheme      "";
         proxy_set_header Forwarded         "";
         proxy_set_header Proxy             "";
+        proxy_set_header Proxy-Connection  "";
+        proxy_set_header Via               "";
         proxy_pass http://127.0.0.1:10080;
     }
 
@@ -152,11 +195,19 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Port  443;
         proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
         proxy_set_header CF-Connecting-IP  "";
         proxy_set_header True-Client-IP    "";
         proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
+        proxy_set_header X-Original-URL    "";
+        proxy_set_header X-Rewrite-URL     "";
+        proxy_set_header Front-End-Https   "";
+        proxy_set_header X-Url-Scheme      "";
         proxy_set_header Forwarded         "";
         proxy_set_header Proxy             "";
+        proxy_set_header Proxy-Connection  "";
+        proxy_set_header Via               "";
         proxy_pass http://127.0.0.1:10080;
     }
 
@@ -170,18 +221,26 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Port  443;
         proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
         proxy_set_header CF-Connecting-IP  "";
         proxy_set_header True-Client-IP    "";
         proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
+        proxy_set_header X-Original-URL    "";
+        proxy_set_header X-Rewrite-URL     "";
+        proxy_set_header Front-End-Https   "";
+        proxy_set_header X-Url-Scheme      "";
         proxy_set_header Forwarded         "";
         proxy_set_header Proxy             "";
+        proxy_set_header Proxy-Connection  "";
+        proxy_set_header Via               "";
         proxy_pass http://127.0.0.1:10080;
     }
 }
 
 # ----------------------------------------------------------------------------
 # 2. 官网（www.example.com -> 本机 SafeLine 回环监听 127.0.0.1:10081）
-#    SafeLine 回源目标应为本机内部静态站点（127.0.0.1:8081）。
+#    只读前端：除 L3 SafeLine 质询验证 /.safeline/challenge/v2/ 外仅允许 GET/HEAD/OPTIONS。
 # ----------------------------------------------------------------------------
 server {
     listen 443 ssl;
@@ -196,6 +255,7 @@ server {
     ssl_prefer_server_ciphers off;
 
     include /etc/nginx/turaidc/edge-real-ip.conf;
+    client_max_body_size 1m;
 
     if ($http_proxy != "") { return 400; }
     proxy_hide_header Strict-Transport-Security;
@@ -209,7 +269,8 @@ server {
     add_header Referrer-Policy $turaidc_edge_referrer_policy always;
     add_header Permissions-Policy $turaidc_edge_permissions_policy always;
 
-    location / {
+    location ^~ /.safeline/challenge/v2/ {
+        limit_except GET HEAD POST OPTIONS { deny all; }
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
@@ -217,11 +278,38 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Port  443;
         proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
         proxy_set_header CF-Connecting-IP  "";
         proxy_set_header True-Client-IP    "";
         proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
         proxy_set_header Forwarded         "";
         proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:10081;
+    }
+
+    location / {
+        limit_except GET HEAD OPTIONS { deny all; }
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Port  443;
+        proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
+        proxy_set_header X-Original-URL    "";
+        proxy_set_header X-Rewrite-URL     "";
+        proxy_set_header Front-End-Https   "";
+        proxy_set_header X-Url-Scheme      "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_set_header Proxy-Connection  "";
+        proxy_set_header Via               "";
         proxy_pass http://127.0.0.1:10081;
     }
 }
@@ -243,6 +331,7 @@ server {
     ssl_prefer_server_ciphers off;
 
     include /etc/nginx/turaidc/edge-real-ip.conf;
+    client_max_body_size 1m;
 
     if ($http_proxy != "") { return 400; }
     proxy_hide_header Strict-Transport-Security;
@@ -256,7 +345,8 @@ server {
     add_header Referrer-Policy $turaidc_edge_referrer_policy always;
     add_header Permissions-Policy $turaidc_edge_permissions_policy always;
 
-    location / {
+    location ^~ /.safeline/challenge/v2/ {
+        limit_except GET HEAD POST OPTIONS { deny all; }
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
@@ -264,11 +354,38 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Port  443;
         proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
         proxy_set_header CF-Connecting-IP  "";
         proxy_set_header True-Client-IP    "";
         proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
         proxy_set_header Forwarded         "";
         proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:10082;
+    }
+
+    location / {
+        limit_except GET HEAD OPTIONS { deny all; }
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Port  443;
+        proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
+        proxy_set_header X-Original-URL    "";
+        proxy_set_header X-Rewrite-URL     "";
+        proxy_set_header Front-End-Https   "";
+        proxy_set_header X-Url-Scheme      "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_set_header Proxy-Connection  "";
+        proxy_set_header Via               "";
         proxy_pass http://127.0.0.1:10082;
     }
 }
@@ -290,6 +407,7 @@ server {
     ssl_prefer_server_ciphers off;
 
     include /etc/nginx/turaidc/edge-real-ip.conf;
+    client_max_body_size 1m;
 
     if ($http_proxy != "") { return 400; }
     proxy_hide_header Strict-Transport-Security;
@@ -303,7 +421,8 @@ server {
     add_header Referrer-Policy $turaidc_edge_referrer_policy always;
     add_header Permissions-Policy $turaidc_edge_permissions_policy always;
 
-    location / {
+    location ^~ /.safeline/challenge/v2/ {
+        limit_except GET HEAD POST OPTIONS { deny all; }
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
@@ -311,11 +430,38 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Port  443;
         proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
         proxy_set_header CF-Connecting-IP  "";
         proxy_set_header True-Client-IP    "";
         proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
         proxy_set_header Forwarded         "";
         proxy_set_header Proxy             "";
+        proxy_pass http://127.0.0.1:10083;
+    }
+
+    location / {
+        limit_except GET HEAD OPTIONS { deny all; }
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Port  443;
+        proxy_set_header X-Forwarded-Host  "";
+        proxy_set_header X-Real-Host       "";
+        proxy_set_header CF-Connecting-IP  "";
+        proxy_set_header True-Client-IP    "";
+        proxy_set_header Client-IP         "";
+        proxy_set_header X-Client-IP       "";
+        proxy_set_header X-Original-URL    "";
+        proxy_set_header X-Rewrite-URL     "";
+        proxy_set_header Front-End-Https   "";
+        proxy_set_header X-Url-Scheme      "";
+        proxy_set_header Forwarded         "";
+        proxy_set_header Proxy             "";
+        proxy_set_header Proxy-Connection  "";
+        proxy_set_header Via               "";
         proxy_pass http://127.0.0.1:10083;
     }
 }

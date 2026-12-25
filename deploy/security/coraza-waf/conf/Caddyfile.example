@@ -1,0 +1,404 @@
+# TuraIDC Production L2 WAF - Caddy v2.11.9 + OWASP Coraza v3.8.1 + OWASP CRS v4.30.0
+# 适配与生产现有 L2+L3 完全同构的四层防护链路：
+#   L1 Cloudflare
+#     -> L2 Caddy + Coraza CRS v4 (<BIND_IP>:80,443)
+#     -> L3 SafeLine CE 9.4 (127.0.0.1:10080~10083)
+#     -> L4 Internal Nginx (127.0.0.1:8080~8083) -> PHP-FPM / dist / VNC Relay (127.0.0.1:8100)
+#
+# 使用前请替换：
+#   - example.com   -> 实际主域名（api / www / console / admin / safelink）
+#   - 0.0.0.0       -> 宿主机业务网卡绑定 IP（建议显式绑定内网/业务网卡 IP，避免占用 127.0.0.1:80/443）
+#   - 证书路径      -> Cloudflare Origin Certificate（fullchain.pem / privkey.pem，属主 1010:1010，私钥 0400）
+#   - 运维白名单 IP -> 如启用 admin/safelink 白名单，替换为真实运维出口 IP
+#
+# 重要踩坑提示：
+#   coraza-caddy 按 Caddyfile 中 directives 原文缓存已编译 WAF 实例；
+#   修改外部 Include 的 rules/*.conf 后，`caddy reload` 不会重编译规则，
+#   必须执行 `systemctl restart turaidc-coraza-waf`（或 `docker compose up -d --force-recreate`）并实测验证！
+{
+	# 私有 Unix socket 管理端点置于 tmpfs（0600 属主 1010，不暴露 TCP 端口）
+	admin unix//tmp/caddy-admin.sock|0600
+
+	# 关闭自动 ACME 与 OCSP Stapling（Cloudflare Origin CA 无 OCSP 响应器）
+	auto_https off
+	ocsp_stapling off
+
+	# 强制 Coraza WAF 先于路由与反向代理执行
+	order coraza_waf first
+
+	servers {
+		# Cloudflare 官方 IPv4 + IPv6 回源网段（以 https://www.cloudflare.com/ips/ 为准）
+		# 仅允许这些来源提交 CF-Connecting-IP；其他直连来源一律取底层 socket IP
+		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+		trusted_proxies_strict
+		client_ip_headers CF-Connecting-IP
+
+		timeouts {
+			read_body 30s
+			read_header 10s
+			# VNC WebSocket 升级后由 hijacked conn 接管，300s 覆盖大文件/后台慢响应与 SafeLine MGT
+			write 300s
+			idle 120s
+		}
+		max_header_size 32KB
+	}
+
+	log default {
+		output file /var/log/coraza/caddy-runtime.log {
+			roll_size 20MiB
+			roll_keep 10
+			roll_keep_for 336h
+		}
+		format json
+		level INFO
+	}
+}
+
+# 统一脱敏 JSON 访问日志（剥离认证头、Cookie、Set-Cookie、CSRF/Install/API-Key 头与敏感查询参数）
+(sanitized_access_log) {
+	log {
+		output file /var/log/coraza/access.log {
+			roll_size 20MiB
+			roll_keep 10
+			roll_keep_for 336h
+		}
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Proxy-Authorization delete
+				request>headers>Cookie delete
+				request>headers>X-Csrf-Token delete
+				request>headers>X-Install-Token delete
+				request>headers>X-Api-Key delete
+				resp_headers>Set-Cookie delete
+				request>uri query {
+					replace password REDACTED
+					replace passwd REDACTED
+					replace token REDACTED
+					replace jwt REDACTED
+					replace code REDACTED
+					replace state REDACTED
+					replace param REDACTED
+					replace sign REDACTED
+					replace signature REDACTED
+					replace key REDACTED
+					replace secret REDACTED
+					replace api_key REDACTED
+				}
+			}
+		}
+	}
+}
+
+# 通用上游代理头清洗（单一可信 {client_ip} 向下游 L3 SafeLine 传递，清空全部可伪造代理头）
+(l3_clean_proxy_headers) {
+	header_up X-Real-IP {client_ip}
+	header_up X-Forwarded-For {client_ip}
+	header_up X-Forwarded-Proto https
+	header_up -CF-Connecting-IP
+	header_up -True-Client-IP
+	header_up -Forwarded
+	header_up -X-Forwarded-Host
+	header_up -X-Forwarded-Port
+	header_up -X-Real-Host
+	header_up -Client-IP
+	header_up -X-Client-IP
+	header_up -X-Original-URL
+	header_up -X-Rewrite-URL
+	header_up -Front-End-Https
+	header_up -X-Url-Scheme
+	header_up -Proxy
+	header_up -Proxy-Connection
+	header_up -Via
+}
+
+# 统一 WAF 错误处理：404 保持纯文本不暴露 WAF 指纹；WAF 阻断返回与 TuraIDC 一致的 JSON 错误结构
+(turaidc_waf_errors) {
+	handle_errors {
+		@notfound expression `{http.error.status_code} == 404`
+		handle @notfound {
+			respond "Not Found" 404
+		}
+		@waf expression `{http.error.message}.startsWith("interruption triggered")`
+		handle @waf {
+			header Content-Type "application/json; charset=utf-8"
+			header Cache-Control "no-store, max-age=0"
+			respond `{"code":40309,"message":"Request blocked by security policy","request_id":"{http.transaction_id}"}` {http.error.status_code}
+		}
+		handle {
+			respond "{http.error.status_text}" {http.error.status_code}
+		}
+	}
+}
+
+# 仅回环健康检查端点（供 Docker HEALTHCHECK 与 systemd ExecStartPost 使用）
+http://127.0.0.1:18449 {
+	bind 127.0.0.1
+	handle /healthz {
+		respond "ok" 200
+	}
+	handle {
+		respond "not found" 404
+	}
+}
+
+# HTTP :80 仅对已知四端域名执行 308 永久跳转至 HTTPS
+http://api.example.com:80, http://www.example.com:80, http://console.example.com:80, http://admin.example.com:80 {
+	# 建议替换为宿主机业务网卡 IP（例如 bind 10.0.13.3）
+	import sanitized_access_log
+	redir https://{host}{uri} 308
+}
+
+# HTTP :80 拒绝未知 Host
+http://:80 {
+	respond "Misdirected Request" 421
+}
+
+# ----------------------------------------------------------------------------
+# 1. API 站点（api.example.com -> L3 SafeLine 127.0.0.1:10080）
+# ----------------------------------------------------------------------------
+https://api.example.com:443 {
+	import sanitized_access_log
+	import turaidc_waf_errors
+
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
+	# 允许管理端 media-files 最高 100MiB 视频/图片上传；非 multipart 体由 Coraza 100118/100128/100129
+	# 严格截断在 1MiB，非 media-files multipart 上传由 Coraza 100138/100139 截断在 10MiB
+	request_body {
+		max_size 100MiB
+	}
+
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include /etc/coraza/rules/00-coraza-override.conf
+			Include @crs-setup.conf.example
+			Include /etc/coraza/rules/10-crs-setup-override.conf
+			SecRule REQUEST_HEADERS:Host "!@rx ^api\.example\.com(?::443)?$" "id:100090,phase:1,deny,status:421,log,auditlog,t:none,t:lowercase,msg:'TuraIDC L2: unexpected Host header on api'"
+			Include /etc/coraza/rules/20-turaidc-before-crs.conf
+			Include @owasp_crs/*.conf
+			Include /etc/coraza/rules/90-turaidc-after-crs.conf
+		`
+	}
+
+	# VNC WebSocket 中继：禁用缓冲并对齐 3600s 超时
+	@vnc path /ws/vnc /ws/vnc/*
+	handle @vnc {
+		reverse_proxy http://127.0.0.1:10080 {
+			header_up Host api.example.com
+			import l3_clean_proxy_headers
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 3600s
+				keepalive 60s
+				keepalive_idle_conns 32
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy http://127.0.0.1:10080 {
+			header_up Host api.example.com
+			import l3_clean_proxy_headers
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 120s
+				keepalive 60s
+				keepalive_idle_conns 64
+			}
+		}
+	}
+}
+
+# ----------------------------------------------------------------------------
+# 2. 官网（www.example.com -> L3 SafeLine 127.0.0.1:10081）
+#    只读前端站点：加载 25-turaidc-readonly-frontend.conf，仅放行 GET/HEAD/OPTIONS
+#    及 SafeLine 质询验证 POST /.safeline/challenge/v2/*，直接拦截所有写方法探测
+# ----------------------------------------------------------------------------
+https://www.example.com:443 {
+	import sanitized_access_log
+	import turaidc_waf_errors
+
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
+	request_body {
+		max_size 1MiB
+	}
+
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include /etc/coraza/rules/00-coraza-override.conf
+			Include @crs-setup.conf.example
+			Include /etc/coraza/rules/10-crs-setup-override.conf
+			SecRule REQUEST_HEADERS:Host "!@rx ^www\.example\.com(?::443)?$" "id:100091,phase:1,deny,status:421,log,auditlog,t:none,t:lowercase,msg:'TuraIDC L2: unexpected Host header on www'"
+			Include /etc/coraza/rules/25-turaidc-readonly-frontend.conf
+			Include /etc/coraza/rules/20-turaidc-before-crs.conf
+			Include @owasp_crs/*.conf
+			Include /etc/coraza/rules/90-turaidc-after-crs.conf
+		`
+	}
+
+	reverse_proxy http://127.0.0.1:10081 {
+		header_up Host www.example.com
+		import l3_clean_proxy_headers
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 60s
+			keepalive 60s
+			keepalive_idle_conns 64
+		}
+	}
+}
+
+# ----------------------------------------------------------------------------
+# 3. 用户控制台（console.example.com -> L3 SafeLine 127.0.0.1:10082）
+# ----------------------------------------------------------------------------
+https://console.example.com:443 {
+	import sanitized_access_log
+	import turaidc_waf_errors
+
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
+	request_body {
+		max_size 1MiB
+	}
+
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include /etc/coraza/rules/00-coraza-override.conf
+			Include @crs-setup.conf.example
+			Include /etc/coraza/rules/10-crs-setup-override.conf
+			SecRule REQUEST_HEADERS:Host "!@rx ^console\.example\.com(?::443)?$" "id:100092,phase:1,deny,status:421,log,auditlog,t:none,t:lowercase,msg:'TuraIDC L2: unexpected Host header on console'"
+			Include /etc/coraza/rules/25-turaidc-readonly-frontend.conf
+			Include /etc/coraza/rules/20-turaidc-before-crs.conf
+			Include @owasp_crs/*.conf
+			Include /etc/coraza/rules/90-turaidc-after-crs.conf
+		`
+	}
+
+	reverse_proxy http://127.0.0.1:10082 {
+		header_up Host console.example.com
+		import l3_clean_proxy_headers
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 60s
+			keepalive 60s
+			keepalive_idle_conns 64
+		}
+	}
+}
+
+# ----------------------------------------------------------------------------
+# 4. 管理端静态站点（admin.example.com -> L3 SafeLine 127.0.0.1:10083）
+#    高安全部署建议取消下方 @admin_allowed 注释，与 rules/20-turaidc-before-crs.conf
+#    的 100140 及 Laravel .env SECURITY_ADMIN_ALLOWED_IPS 保持三层同步白名单
+# ----------------------------------------------------------------------------
+https://admin.example.com:443 {
+	import sanitized_access_log
+	import turaidc_waf_errors
+
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
+	request_body {
+		max_size 1MiB
+	}
+
+	# 可选：管理端前端静态入口 L2 IP 白名单（替换为真实运维出口 IP 后取消注释）
+	# @admin_denied not client_ip 203.0.113.10 198.51.100.20
+	# handle @admin_denied {
+	# 	respond "Forbidden" 403
+	# }
+
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include /etc/coraza/rules/00-coraza-override.conf
+			Include @crs-setup.conf.example
+			Include /etc/coraza/rules/10-crs-setup-override.conf
+			SecRule REQUEST_HEADERS:Host "!@rx ^admin\.example\.com(?::443)?$" "id:100093,phase:1,deny,status:421,log,auditlog,t:none,t:lowercase,msg:'TuraIDC L2: unexpected Host header on admin'"
+			Include /etc/coraza/rules/25-turaidc-readonly-frontend.conf
+			Include /etc/coraza/rules/20-turaidc-before-crs.conf
+			Include @owasp_crs/*.conf
+			Include /etc/coraza/rules/90-turaidc-after-crs.conf
+		`
+	}
+
+	reverse_proxy http://127.0.0.1:10083 {
+		header_up Host admin.example.com
+		import l3_clean_proxy_headers
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 60s
+			keepalive 60s
+			keepalive_idle_conns 32
+		}
+	}
+}
+
+# ----------------------------------------------------------------------------
+# 5. 可选：SafeLine 管理台反代（safelink.example.com -> 127.0.0.1:19443）
+#    严格限制仅授权运维 IP 访问；有意不挂载 CRS 请求体检测，避免管理台编辑规则/查看攻击载荷被误杀
+# ----------------------------------------------------------------------------
+# https://safelink.example.com:443 {
+# 	import sanitized_access_log
+# 	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+# 		protocols tls1.2 tls1.3
+# 	}
+# 	request_body {
+# 		max_size 50MiB
+# 	}
+# 	@mgmt_allowed client_ip 203.0.113.10 198.51.100.20
+# 	handle @mgmt_allowed {
+# 		header Cache-Control "no-transform"
+# 		reverse_proxy https://127.0.0.1:19443 {
+# 			header_up Host 127.0.0.1
+# 			header_up X-Real-IP {client_ip}
+# 			header_up X-Forwarded-For {client_ip}
+# 			header_up X-Forwarded-Host safelink.example.com
+# 			header_up X-Forwarded-Proto https
+# 			header_up -Accept-Encoding
+# 			header_up -CF-Connecting-IP
+# 			header_up -True-Client-IP
+# 			header_up -Forwarded
+# 			header_up -X-Forwarded-Port
+# 			header_up -X-Real-Host
+# 			header_up -Client-IP
+# 			header_up -X-Client-IP
+# 			header_up -Proxy
+# 			header_up -Proxy-Connection
+# 			transport http {
+# 				tls_insecure_skip_verify
+# 				dial_timeout 5s
+# 				response_header_timeout 300s
+# 			}
+# 		}
+# 	}
+# 	handle {
+# 		respond "Forbidden" 403
+# 	}
+# }
+
+# HTTPS :443 拒绝未知 SNI 或未配置 Host
+https://:443 {
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+	respond "Misdirected Request" 421
+}

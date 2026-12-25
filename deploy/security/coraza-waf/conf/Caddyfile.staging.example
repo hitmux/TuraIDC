@@ -1,0 +1,277 @@
+# TuraIDC L2 WAF Pre-Deploy Staging Caddyfile (Loopback-only, ZERO impact on live 80/443).
+# Trusts ONLY 127.0.0.2 to simulate Cloudflare edge proxy while 127.0.0.1 stays untrusted for anti-spoofing tests.
+# Writes to staging-audit.log / staging-access.log so staging verification never pollutes production logs.
+{
+	admin unix//tmp/caddy-admin.sock|0600
+	auto_https off
+	ocsp_stapling off
+	order coraza_waf first
+
+	servers {
+		trusted_proxies static 127.0.0.2/32 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+		trusted_proxies_strict
+		client_ip_headers CF-Connecting-IP
+
+		timeouts {
+			read_body 30s
+			read_header 10s
+			write 300s
+			idle 120s
+		}
+		max_header_size 32KB
+	}
+
+	log default {
+		output file /var/log/coraza/staging-runtime.log {
+			roll_size 10MiB
+			roll_keep 2
+		}
+		format json
+		level INFO
+	}
+}
+
+(sanitized_access_log) {
+	log {
+		output file /var/log/coraza/staging-access.log {
+			roll_size 10MiB
+			roll_keep 2
+		}
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Proxy-Authorization delete
+				request>headers>Cookie delete
+				request>headers>X-Csrf-Token delete
+				request>headers>X-Install-Token delete
+				request>headers>X-Api-Key delete
+				resp_headers>Set-Cookie delete
+				request>uri query {
+					replace password REDACTED
+					replace passwd REDACTED
+					replace token REDACTED
+					replace jwt REDACTED
+					replace code REDACTED
+					replace state REDACTED
+					replace param REDACTED
+					replace sign REDACTED
+					replace signature REDACTED
+					replace key REDACTED
+					replace secret REDACTED
+					replace api_key REDACTED
+				}
+			}
+		}
+	}
+}
+
+(l3_clean_proxy_headers) {
+	header_up X-Real-IP {client_ip}
+	header_up X-Forwarded-For {client_ip}
+	header_up X-Forwarded-Proto https
+	header_up -CF-Connecting-IP
+	header_up -True-Client-IP
+	header_up -Forwarded
+	header_up -X-Forwarded-Host
+	header_up -X-Forwarded-Port
+	header_up -X-Real-Host
+	header_up -Client-IP
+	header_up -X-Client-IP
+	header_up -X-Original-URL
+	header_up -X-Rewrite-URL
+	header_up -Front-End-Https
+	header_up -X-Url-Scheme
+	header_up -Proxy
+	header_up -Proxy-Connection
+	header_up -Via
+}
+
+(turaidc_waf_errors) {
+	handle_errors {
+		@notfound expression `{http.error.status_code} == 404`
+		handle @notfound {
+			respond "Not Found" 404
+		}
+		@waf expression `{http.error.message}.startsWith("interruption triggered")`
+		handle @waf {
+			header Content-Type "application/json; charset=utf-8"
+			header Cache-Control "no-store, max-age=0"
+			respond `{"code":40309,"message":"Request blocked by security policy","request_id":"{http.transaction_id}"}` {http.error.status_code}
+		}
+		handle {
+			respond "{http.error.status_text}" {http.error.status_code}
+		}
+	}
+}
+
+http://127.0.0.1:18450 {
+	bind 127.0.0.1
+	handle /healthz {
+		respond "ok" 200
+	}
+	handle {
+		respond "not found" 404
+	}
+}
+
+http://api.example.com:18448, http://www.example.com:18448, http://console.example.com:18448, http://admin.example.com:18448 {
+	bind 127.0.0.1
+	redir https://{host}{uri} 308
+}
+
+http://:18448 {
+	bind 127.0.0.1
+	respond "Misdirected Request" 421
+}
+
+https://api.example.com:18440 {
+	bind 127.0.0.1
+	import sanitized_access_log
+	import turaidc_waf_errors
+
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
+	request_body {
+		max_size 100MiB
+	}
+
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include /etc/coraza/rules/00-coraza-override.conf
+			SecRuleEngine On
+			SecAuditLog /var/log/coraza/staging-audit.log
+			Include @crs-setup.conf.example
+			Include /etc/coraza/rules/10-crs-setup-override.conf
+			SecRule REQUEST_HEADERS:Host "!@rx ^api\.example\.com(?::(?:443|18440))?$" "id:100090,phase:1,deny,status:421,log,auditlog,t:none,t:lowercase,msg:'TuraIDC L2 staging: unexpected Host header on api'"
+			Include /etc/coraza/rules/20-turaidc-before-crs.conf
+			Include @owasp_crs/*.conf
+			Include /etc/coraza/rules/90-turaidc-after-crs.conf
+		`
+	}
+
+	reverse_proxy http://127.0.0.1:18445 {
+		header_up Host api.example.com
+		import l3_clean_proxy_headers
+	}
+}
+
+https://www.example.com:18440 {
+	bind 127.0.0.1
+	import sanitized_access_log
+	import turaidc_waf_errors
+
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
+	request_body {
+		max_size 1MiB
+	}
+
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include /etc/coraza/rules/00-coraza-override.conf
+			SecRuleEngine On
+			SecAuditLog /var/log/coraza/staging-audit.log
+			Include @crs-setup.conf.example
+			Include /etc/coraza/rules/10-crs-setup-override.conf
+			SecRule REQUEST_HEADERS:Host "!@rx ^www\.example\.com(?::(?:443|18440))?$" "id:100091,phase:1,deny,status:421,log,auditlog,t:none,t:lowercase,msg:'TuraIDC L2 staging: unexpected Host header on www'"
+			Include /etc/coraza/rules/25-turaidc-readonly-frontend.conf
+			Include /etc/coraza/rules/20-turaidc-before-crs.conf
+			Include @owasp_crs/*.conf
+			Include /etc/coraza/rules/90-turaidc-after-crs.conf
+		`
+	}
+
+	reverse_proxy http://127.0.0.1:18445 {
+		header_up Host www.example.com
+		import l3_clean_proxy_headers
+	}
+}
+
+https://console.example.com:18440 {
+	bind 127.0.0.1
+	import sanitized_access_log
+	import turaidc_waf_errors
+
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
+	request_body {
+		max_size 1MiB
+	}
+
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include /etc/coraza/rules/00-coraza-override.conf
+			SecRuleEngine On
+			SecAuditLog /var/log/coraza/staging-audit.log
+			Include @crs-setup.conf.example
+			Include /etc/coraza/rules/10-crs-setup-override.conf
+			SecRule REQUEST_HEADERS:Host "!@rx ^console\.example\.com(?::(?:443|18440))?$" "id:100092,phase:1,deny,status:421,log,auditlog,t:none,t:lowercase,msg:'TuraIDC L2 staging: unexpected Host header on console'"
+			Include /etc/coraza/rules/25-turaidc-readonly-frontend.conf
+			Include /etc/coraza/rules/20-turaidc-before-crs.conf
+			Include @owasp_crs/*.conf
+			Include /etc/coraza/rules/90-turaidc-after-crs.conf
+		`
+	}
+
+	reverse_proxy http://127.0.0.1:18445 {
+		header_up Host console.example.com
+		import l3_clean_proxy_headers
+	}
+}
+
+https://admin.example.com:18440 {
+	bind 127.0.0.1
+	import sanitized_access_log
+	import turaidc_waf_errors
+
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+
+	request_body {
+		max_size 1MiB
+	}
+
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include /etc/coraza/rules/00-coraza-override.conf
+			SecRuleEngine On
+			SecAuditLog /var/log/coraza/staging-audit.log
+			Include @crs-setup.conf.example
+			Include /etc/coraza/rules/10-crs-setup-override.conf
+			SecRule REQUEST_HEADERS:Host "!@rx ^admin\.example\.com(?::(?:443|18440))?$" "id:100093,phase:1,deny,status:421,log,auditlog,t:none,t:lowercase,msg:'TuraIDC L2 staging: unexpected Host header on admin'"
+			Include /etc/coraza/rules/25-turaidc-readonly-frontend.conf
+			Include /etc/coraza/rules/20-turaidc-before-crs.conf
+			Include @owasp_crs/*.conf
+			Include /etc/coraza/rules/90-turaidc-after-crs.conf
+		`
+	}
+
+	reverse_proxy http://127.0.0.1:18445 {
+		header_up Host admin.example.com
+		import l3_clean_proxy_headers
+	}
+}
+
+https://:18440 {
+	bind 127.0.0.1
+	tls /etc/coraza/certs/origin/fullchain.pem /etc/coraza/certs/origin/privkey.pem {
+		protocols tls1.2 tls1.3
+	}
+	respond "Misdirected Request" 421
+}

@@ -1,0 +1,94 @@
+# TuraIDC L2 WAF (Caddy v2.11.9 + Coraza v3.8.1 + OWASP CRS v4.30.0)
+# 复制为 /opt/coraza-waf/docker-compose.yaml 使用；运行前先将 conf/Caddyfile.example
+# 复制为 conf/Caddyfile 并替换为真实域名、绑定网卡 IP 与源站证书路径。
+services:
+  coraza-waf:
+    container_name: turaidc-coraza-waf
+    image: turaidc-coraza-waf:caddy2.11.9-coraza2.7.0-crs4.30.0
+    build:
+      context: /opt/coraza-waf
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    # 以极短窗口的 uid 0 启动 setpriv，立即降权至非特权 1010:1010 且全集仅保留 CAP_NET_BIND_SERVICE
+    # （CapInh=CapPrm=CapEff=CapBnd=CapAmb=0x400, NoNewPrivs=1）。
+    user: "0:0"
+    entrypoint:
+      - /usr/bin/setpriv
+      - --reuid=1010
+      - --regid=1010
+      - --clear-groups
+      - --inh-caps=-all,+net_bind_service
+      - --ambient-caps=+net_bind_service
+      - --bounding-set=-all,+net_bind_service
+      - --no-new-privs
+      - --
+      - /usr/bin/caddy
+    command: ["run", "--config", "/etc/coraza/conf/Caddyfile", "--adapter", "caddyfile"]
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/setpriv
+        - --reuid=1010
+        - --regid=1010
+        - --clear-groups
+        - --inh-caps=-all
+        - --bounding-set=-all
+        - --no-new-privs
+        - --
+        - /usr/bin/curl
+        - -fsS
+        - http://127.0.0.1:18449/healthz
+      interval: 15s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETPCAP
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+    mem_limit: 768m
+    pids_limit: 256
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - type: bind
+        source: /opt/coraza-waf/conf
+        target: /etc/coraza/conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/coraza-waf/rules
+        target: /etc/coraza/rules
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/coraza-waf/certs
+        target: /etc/coraza/certs
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/coraza-waf/logs
+        target: /var/log/coraza
+        read_only: false
+        bind:
+          create_host_path: false

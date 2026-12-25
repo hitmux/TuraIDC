@@ -1,0 +1,157 @@
+# ============================================================================
+# SafeLine CE 9.4 L3 回环交接站点模板：TuraIDC API（api.example.com）
+# 接收来自 L2（Caddy + Coraza 或边缘 Nginx + Coraza）的 TLS 终结流量（127.0.0.1:10080），
+# 经 SafeLine t1k/tx 检测后转发至 L4 内部 Nginx（127.0.0.1:8080）。
+#
+# 安全前提（必须与 SafeLine network_mode: host 配套）：
+#   1. 仅监听 127.0.0.1:10080，严禁绑定 0.0.0.0；
+#   2. `$realip_remote_addr` 保留 TCP 对端原始地址，非 127.0.0.1 一律 403；
+#   3. `location ^~ /.safeline/ { return 404; }` 兜底封闭，防止未知 `/.safeline/*` 路径借 L2 豁免穿透至 L4；
+#   4. 替换 `<SITE_ID>` 为 SafeLine 实际站点 ID，`example.com` 为真实域名。
+# ============================================================================
+
+log_format safeline_turaidc_api_l2 '$remote_addr | $remote_user | $time_local | "$host" | '
+                    '"$request_method $uri $server_protocol" | $status | $body_bytes_sent | '
+                    '"-" | "$http_user_agent"';
+
+upstream backend_turaidc_api_l2 {
+    server 127.0.0.1:8080;
+    keepalive 128;
+    keepalive_timeout 75;
+}
+
+server {
+    listen 127.0.0.1:10080;
+    server_name api.example.com;
+    client_max_body_size 100m;
+
+    # 仅信任回环 L2 Coraza 传入的 X-Real-IP（防跨跳头伪造）
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    if ($realip_remote_addr != "127.0.0.1") {
+        return 403;
+    }
+
+    error_page 502 =502 /.safeline/bad_gateway_page;
+    error_page 504 =504 /.safeline/gateway_timeout_page;
+    include /etc/nginx/tamper-enabled/site_<SITE_ID>/tamper_*;
+    gzip on;
+    brotli on;
+
+    location = /.safeline/forbidden_page {
+        internal;
+        proxy_pass http://unix:/app/sock/tcd_error.sock;
+        t1k_intercept off;
+        tx_intercept off;
+    }
+    location = /.safeline/acl_page {
+        internal;
+        proxy_pass http://unix:/app/sock/tcd_error.sock;
+        t1k_intercept off;
+        tx_intercept off;
+    }
+    location = /.safeline/bad_gateway_page {
+        internal;
+        proxy_pass http://unix:/app/sock/tcd_error.sock;
+        t1k_intercept off;
+        tx_intercept off;
+    }
+    location = /.safeline/gateway_timeout_page {
+        internal;
+        proxy_pass http://unix:/app/sock/tcd_error.sock;
+        t1k_intercept off;
+        tx_intercept off;
+    }
+    location ^~ /.safeline/offline_page {
+        internal;
+        add_header cache-control no-cache;
+        proxy_pass http://unix:/app/sock/tcd_error.sock;
+        t1k_intercept off;
+        tx_intercept off;
+    }
+    location ^~ /.safeline/challenge/v2/ {
+        proxy_pass http://172.22.223.10:8080/challenge/v2/;
+        t1k_intercept off;
+        tx_intercept off;
+    }
+    location ^~ /.safeline/static/ {
+        charset utf-8;
+        alias /etc/nginx/safeline-static/;
+        t1k_intercept off;
+        tx_intercept off;
+    }
+    location = /.safeline/waiting_room_page {
+        internal;
+        proxy_pass http://unix:/app/sock/tcd_error.sock;
+        t1k_intercept off;
+        tx_intercept off;
+    }
+    # 兜底拒绝其余 /.safeline/* 路径，确保任何未知子路径都无法穿透至 L4 应用
+    location ^~ /.safeline/ {
+        return 404;
+    }
+
+    # VNC WebSocket 透传：对齐 3600s 超时并禁用缓冲，握手阶段保持 t1k 基础检测
+    location ^~ /ws/vnc {
+        proxy_pass http://backend_turaidc_api_l2;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header CF-Connecting-IP "";
+        proxy_set_header True-Client-IP "";
+        proxy_set_header X-Real-Host "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Port "";
+        proxy_set_header Client-IP "";
+        proxy_set_header X-Client-IP "";
+        proxy_set_header Proxy "";
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        t1k_add_user_data "<SITE_ID>";
+        tx_add_user_data "<SITE_ID>";
+        t1k_body_size 64k;
+        tx_body_size 4k;
+        t1k_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 429 /.safeline/acl_page;
+        tx_error_page 403 /.safeline/forbidden_page;
+    }
+
+    location ^~ / {
+        proxy_pass http://backend_turaidc_api_l2;
+        include proxy_params;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header CF-Connecting-IP "";
+        proxy_set_header True-Client-IP "";
+        proxy_set_header X-Real-Host "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Port "";
+        proxy_set_header Client-IP "";
+        proxy_set_header X-Client-IP "";
+        proxy_set_header Proxy "";
+        include /etc/nginx/custom_params/backend_<SITE_ID>;
+        t1k_add_user_data "<SITE_ID>";
+        tx_add_user_data "<SITE_ID>";
+        # 仅将前 1 MiB 送入 t1k 语义检测，避免 100 MiB 媒体上传触发 SafeLine 内存/超时异常
+        t1k_body_size 1024k;
+        tx_body_size 4k;
+        t1k_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 429 /.safeline/acl_page;
+        t1k_error_page 466 /.safeline/offline_page;
+        tx_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 465 /.safeline/waiting_room_page;
+    }
+}

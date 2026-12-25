@@ -1,32 +1,42 @@
 # ============================================================================
-# SafeLine（雷池 WAF）面向 TuraIDC 的策略模板（借鉴 /opt/idc 生产经验）
+# SafeLine CE 9.4（雷池 WAF）面向 TuraIDC 的策略模板
+# 完整对齐 SafeLine CE 9.4 控制面 API（/open/ipgroup、/open/policy、/open/site/{id}/acl），
+# 可直接被 SafeLine CE 9.4 策略规划/下发控制器消费（与现有生产 L3 控制面同构）。
 #
 # 目标拓扑：
-#   Cloudflare (CF) -> 宿主机边缘 Nginx (+ Coraza CRS v4) :443
-#   -> 本机 SafeLine (雷池 WAF，仅绑定回环 127.0.0.1:10080~10083)
-#   -> 本机内部 Nginx (127.0.0.1:8080~8083) -> PHP-FPM / dist
+#   Cloudflare (CF) -> L2 Caddy/Nginx (+ Coraza CRS v4) :443
+#   -> L3 本机 SafeLine (雷池 WAF，仅绑定回环 127.0.0.1:10080~10083)
+#   -> L4 本机内部 Nginx (127.0.0.1:8080~8083) -> PHP-FPM / dist / VNC Relay
 #
 # 核心原则：
-#   1. 边缘 Nginx 已校验 Cloudflare 来源并清洗代理头，SafeLine 仅信任 127.0.0.1 的 X-Real-IP；
+#   1. L2 已校验 Cloudflare 来源并清洗代理头，SafeLine 仅信任 127.0.0.1 的 X-Real-IP
+#      （配合 `safeline-l3/IF_backend_*_l2.conf.example` 中的 `$realip_remote_addr != "127.0.0.1"` 硬拦截）；
 #   2. 容器网络与两跳源 IP 要求（host vs bridge 严格区分，切勿填反）：
 #      - `network_mode: host`：
-#        * 第一跳（边缘 Nginx -> SafeLine）：源 IP 为 127.0.0.1，直接填入 SafeLine `trusted_proxies: ["127.0.0.1"]`；
+#        * 第一跳（L2 -> SafeLine）：源 IP 为 127.0.0.1，直接填入 SafeLine `trusted_proxies: ["127.0.0.1"]`；
 #        * 第二跳（SafeLine -> 内部 Nginx）：源 IP 为 127.0.0.1，填入内部 Nginx `set_real_ip_from 127.0.0.1;`
 #          并保持 Laravel `.env` 中 `TRUSTED_PROXIES=127.0.0.1,::1`（启用 `SECURITY_IP_ALLOWLIST` 时同步检查）。
 #      - 默认 Docker `bridge` 网络：
-#        * 第一跳（边缘 Nginx -> SafeLine）：源 IP 为「网桥网关 IP」，填入 SafeLine `trusted_proxies`；
+#        * 第一跳（L2 -> SafeLine）：源 IP 为「网桥网关 IP」，填入 SafeLine `trusted_proxies`；
 #        * 第二跳（SafeLine -> 内部 Nginx）：源 IP 为「SafeLine 容器固定 IP 或网桥子网 CIDR」，
 #          必须同步填入内部 Nginx `set_real_ip_from`、Laravel `.env` 的 `TRUSTED_PROXIES` 与 `SECURITY_IP_ALLOWLIST`，
 #          并将 `upstreams` 指向宿主机网桥 IP（firewalld 仅放行该网桥接口访问 8080~8083，切勿对全网放行）；
 #   3. HTTP 回源协议保留：以下 `upstreams` 使用明文 HTTP 回源，SafeLine 侧须保留/固定 `X-Forwarded-Proto: https`，
-#      同时内部 API Nginx（倒置 WAF 回环模式）应显式固定 `fastcgi_param HTTP_X_FORWARDED_PROTO https;` 与 `fastcgi_param HTTPS on;`；
-#   4. 仅对高频/高置信攻击实施 IP 组永久/长时封禁，不把账号/邮箱原文放进网关键；
-#   5. JSON API 不做无差别 HTML 质询，正常人机验证交给 TuraIDC 内置 Turnstile；
-#   6. api 站点需为 /ws/vnc 开启 WebSocket 透传并将读写超时对齐到 3600s。
+#      同时内部 API Nginx（倒置 WAF 回环模式）显式固定 `fastcgi_param HTTP_X_FORWARDED_PROTO https;` 与 `fastcgi_param HTTPS on;`；
+#   4. 仅对高频/高置信攻击实施 IP 组永久/长时封禁，不把账号/邮箱原文放进网关策略键；
+#   5. JSON API 严禁下发 HTML 质询页（`site_rate_limits` 全部使用 `action: deny`），
+#      正常人机验证交给 TuraIDC 内置 Turnstile；仅官网 `www` HTML 站点可按需开启 `challenge_v1`；
+#   6. api 站点为 /ws/vnc 开启 WebSocket 透传并将读写超时对齐到 3600s。
 # ============================================================================
 
 schema: safeline-ce-9.4
 target: api.example.com
+
+# SafeLine CE 9.4 控制面接入参数（部署时替换为真实地址、API 站点 ID 与 0600 令牌文件）
+management:
+  api_base: https://127.0.0.1:19443/api
+  site_id: 1
+  token_file: /etc/safeline-policy/admin.token
 
 # 以下 listen / upstreams / trusted_proxies 仅适用于 safeline-tengine 使用 network_mode: host 的场景；
 # 若使用默认 Docker bridge 网络，请替换为实际网桥网关 IP 与宿主机网桥 IP，并限制防火墙仅放行该网桥访问 8080~8083。
@@ -56,13 +66,17 @@ websocket_routes:
     read_timeout_seconds: 3600
     send_timeout_seconds: 3600
 
+# 持久化黑名单 IP 组 + 拒绝策略（与临时频控 ACL 严格分离）
 persistent_block:
   ip_group_name: turaidc-persistent-block
   policy_name: turaidc-persistent-block-policy
-  # TuraIDC 后端可通过 SAFELINE_API_BASE / SAFELINE_API_TOKEN / SAFELINE_IP_GROUP_ID
-  # 自动将应用层识别的危险 IP 异步追加到该 IP 组
+  ips: []
+  # TuraIDC 后端可通过 SAFELINE_SYNC_ENABLED=true + SAFELINE_API_BASE / SAFELINE_API_TOKEN / SAFELINE_IP_GROUP_ID
+  # 自动将应用层识别的危险 IP 异步追加到该 IP 组（/open/ipgroup/append）
 
 auto_ban:
+  event_endpoint: /open/records
+  detail_endpoint: /open/record/{event_id}
   window_seconds: 600
   thresholds:
     sql_injection: 2
@@ -70,166 +84,285 @@ auto_ban:
     code_execution: 1
     malicious_upload: 1
   ban_minutes: 1440
-  # 生产环境建议按需排除可信管理端出口 IP 与后台富文本/设置写路径，避免管理员误触自动封禁。
-  # 注意：严禁将 /api/v2/admin/settings 等后台写路径整条放入下方 exempt_paths（会绕过 WAF 基础检测）；
-  # 此处仅用于 auto_ban 计数豁免，仍保留单次请求拦截能力。
+  state_file: /var/lib/safeline-policy/auto-ban-state.json
+  # 生产环境建议填入可信管理端出口 IP/CIDR，避免管理员编辑富文本/统计代码/日志检索时误触自动封禁；
+  # 此处仅排除 auto_ban 自动晋升计数，单次恶意请求仍保持 WAF 检测能力。
   exclude_ips: []
-  #   - "203.0.113.10/32"  # 替换为可信管理端出口 IP / CIDR
+  #   - "203.0.113.10/32"
   exclude_paths:
     - /api/v2/admin/settings
     - /api/v2/admin/content/articles
     - /api/v2/admin/products
+    - /api/v2/admin/product-groups
     - /api/v2/admin/oauth-providers
     - /api/v2/admin/tickets
+    - /api/v2/admin/ticket-pre-reply-settings
+    - /api/v2/admin/integration-plugins/
+    - /api/v2/admin/suppliers
+    - /api/v2/admin/finance/reconciliations
+    - /api/v2/admin/logs
+    - /api/v2/admin/log-summaries
+    - /api/v2/admin/security/
 
-# 仅针对认证、2FA、OAuth、Passkey 与发码 JSON API 做 IP 维度的硬限流（超限直接阻断返回 429/403，不返回 HTML 质询页）
+# SafeLine CE 9.4 站点 ACL 规则（对齐 /open/site/{site_id}/acl：operator ∈ eq|prefix|re|has，paths 为非空数组）。
+# API 站点全部使用 `action: deny` 直接阻断，严禁返回 HTML 质询页破坏 SPA JSON 协议！
 site_rate_limits:
+  # ---- 客户端认证、2FA、发码、恢复 ----
   - name: turaidc-client-login-ip
-    path: /api/v2/client/login
+    operator: eq
+    paths:
+      - /api/v2/client/login
     period_seconds: 60
     count: 15
     action: deny
     block_minutes: 10
   - name: turaidc-client-login-2fa-ip
-    path: /api/v2/client/login/2fa
+    operator: eq
+    paths:
+      - /api/v2/client/login/2fa
     period_seconds: 60
     count: 10
     action: deny
     block_minutes: 15
   - name: turaidc-client-register-ip
-    path: /api/v2/client/register
+    operator: eq
+    paths:
+      - /api/v2/client/register
     period_seconds: 60
     count: 8
     action: deny
     block_minutes: 15
   - name: turaidc-client-email-code-ip
-    path: /api/v2/client/auth/email-code
+    operator: eq
+    paths:
+      - /api/v2/client/auth/email-code
     period_seconds: 60
     count: 6
     action: deny
     block_minutes: 15
   - name: turaidc-client-phone-code-ip
-    path: /api/v2/client/auth/phone-code
+    operator: eq
+    paths:
+      - /api/v2/client/auth/phone-code
     period_seconds: 60
     count: 6
     action: deny
     block_minutes: 15
   - name: turaidc-client-login-by-code-ip
-    path: /api/v2/client/auth/login-by-code
+    operator: eq
+    paths:
+      - /api/v2/client/auth/login-by-code
     period_seconds: 60
     count: 10
     action: deny
     block_minutes: 15
   - name: turaidc-client-login-as-exchange-ip
-    path: /api/v2/client/auth/login-as/exchange
+    operator: eq
+    paths:
+      - /api/v2/client/auth/login-as/exchange
     period_seconds: 60
     count: 15
     action: deny
     block_minutes: 10
   - name: turaidc-client-reset-password-ip
-    path: /api/v2/client/auth/reset-password
+    operator: eq
+    paths:
+      - /api/v2/client/auth/reset-password
     period_seconds: 60
     count: 6
     action: deny
     block_minutes: 15
   - name: turaidc-client-2fa-recover-email-ip
-    path: /api/v2/client/auth/2fa/recover/email
+    operator: eq
+    paths:
+      - /api/v2/client/auth/2fa/recover/email
     period_seconds: 60
     count: 6
     action: deny
     block_minutes: 15
   - name: turaidc-client-2fa-recover-email-verify-ip
-    path: /api/v2/client/auth/2fa/recover/email/verify
+    operator: eq
+    paths:
+      - /api/v2/client/auth/2fa/recover/email/verify
     period_seconds: 60
     count: 10
     action: deny
     block_minutes: 15
   - name: turaidc-client-2fa-recover-phone-ip
-    path: /api/v2/client/auth/2fa/recover/phone
+    operator: eq
+    paths:
+      - /api/v2/client/auth/2fa/recover/phone
     period_seconds: 60
     count: 6
     action: deny
     block_minutes: 15
   - name: turaidc-client-2fa-recover-phone-verify-ip
-    path: /api/v2/client/auth/2fa/recover/phone/verify
+    operator: eq
+    paths:
+      - /api/v2/client/auth/2fa/recover/phone/verify
     period_seconds: 60
     count: 10
     action: deny
     block_minutes: 15
-  # 第三方社交聚合登录跳转与回调（真实路由含 {channel}：/api/v2/client/auth/social/{channel}/(redirect|callback)）
+
+  # ---- 第三方社交聚合登录与配置驱动 OAuth（SafeLine RE2 无负向前瞻，callback 同阈值） ----
   - name: turaidc-client-social-redirect-ip
-    path: /api/v2/client/auth/social/
-    path_regex: ^/api/v2/client/auth/social/[^/]+/redirect/?$
+    operator: re
+    paths:
+      - ^/api/v2/client/auth/social/[^/]+/redirect/?$
     period_seconds: 60
     count: 20
     action: deny
     block_minutes: 10
-  # 注意：`[^/]+` 亦会匹配 `/oauth/callback`；若 SafeLine 使用 RE2（不支持负向前瞻），
-  # 建议与 `turaidc-client-oauth-callback-ip` 保持同阈值；若支持 PCRE，可改为：
-  # ^/api/v2/client/auth/social/(?!oauth/)[^/]+/callback/?$
   - name: turaidc-client-social-callback-ip
-    path: /api/v2/client/auth/social/
-    path_regex: ^/api/v2/client/auth/social/[^/]+/callback/?$
+    operator: re
+    paths:
+      - ^/api/v2/client/auth/social/[^/]+/callback/?$
     period_seconds: 60
     count: 20
     action: deny
     block_minutes: 10
-  # OAuth 授权发起（真实路由含 {provider}：/api/v2/client/auth/social/oauth/{provider}/start，可在 SafeLine 配置正则/前缀匹配）
   - name: turaidc-client-oauth-start-ip
-    path: /api/v2/client/auth/social/oauth/
-    path_regex: ^/api/v2/client/auth/social/oauth/[^/]+/start/?$
+    operator: re
+    paths:
+      - ^/api/v2/client/auth/social/oauth/[^/]+/start/?$
     period_seconds: 60
     count: 20
     action: deny
     block_minutes: 10
   - name: turaidc-client-oauth-callback-ip
-    path: /api/v2/client/auth/social/oauth/callback
+    operator: eq
+    paths:
+      - /api/v2/client/auth/social/oauth/callback
     period_seconds: 60
     count: 20
     action: deny
     block_minutes: 10
   - name: turaidc-client-oauth-exchange-ip
-    path: /api/v2/client/auth/social/oauth/exchange
+    operator: eq
+    paths:
+      - /api/v2/client/auth/social/oauth/exchange
     period_seconds: 60
     count: 20
     action: deny
     block_minutes: 10
+
+  # ---- 管理端认证、2FA 与 Passkey ----
   - name: turaidc-admin-login-ip
-    path: /api/v2/admin/login
+    operator: eq
+    paths:
+      - /api/v2/admin/login
     period_seconds: 60
     count: 8
     action: deny
     block_minutes: 15
   - name: turaidc-admin-login-2fa-ip
-    path: /api/v2/admin/login/2fa
+    operator: eq
+    paths:
+      - /api/v2/admin/login/2fa
     period_seconds: 60
     count: 8
     action: deny
     block_minutes: 15
   - name: turaidc-admin-passkey-login-options-ip
-    path: /api/v2/admin/auth/passkey/login/options
+    operator: eq
+    paths:
+      - /api/v2/admin/auth/passkey/login/options
     period_seconds: 60
     count: 10
     action: deny
     block_minutes: 15
   - name: turaidc-admin-passkey-login-ip
-    path: /api/v2/admin/auth/passkey/login
+    operator: eq
+    paths:
+      - /api/v2/admin/auth/passkey/login
     period_seconds: 60
     count: 10
     action: deny
     block_minutes: 15
 
-# 以下路径承担外部网关验签回调，不对其做常规高频拦截与语义篡改
+  # ---- ZJMF 上游登录、匿名报价、VNC 兑换、工单上传与安装向导防爆破 ----
+  - name: turaidc-zjmf-login-ip
+    operator: eq
+    paths:
+      - /api/v2/zjmf/zjmf_api_login
+    period_seconds: 60
+    count: 20
+    action: deny
+    block_minutes: 15
+  - name: turaidc-site-quote-ip
+    operator: re
+    paths:
+      - ^/api/v2/site/products/[0-9]+/quote/?$
+    period_seconds: 60
+    count: 60
+    action: deny
+    block_minutes: 5
+  - name: turaidc-vnc-token-exchange-ip
+    operator: prefix
+    paths:
+      - /api/v2/client/vnc-tokens/
+    period_seconds: 60
+    count: 30
+    action: deny
+    block_minutes: 10
+  - name: turaidc-verification-scan-ip
+    operator: eq
+    paths:
+      - /api/v2/client/verification/scan
+    period_seconds: 60
+    count: 30
+    action: deny
+    block_minutes: 10
+  - name: turaidc-client-ticket-write-ip
+    operator: eq
+    paths:
+      - /api/v2/client/tickets
+      - /api/v2/client/tickets/upload-images
+    period_seconds: 60
+    count: 20
+    action: deny
+    block_minutes: 10
+  - name: turaidc-upstream-upload-image-ip
+    operator: eq
+    paths:
+      - /upload_image
+      - /api/v2/zjmf/upload_image
+    period_seconds: 60
+    count: 30
+    action: deny
+    block_minutes: 10
+  - name: turaidc-install-wizard-ip
+    operator: prefix
+    paths:
+      - /install
+    period_seconds: 60
+    count: 10
+    action: deny
+    block_minutes: 30
+
+# L3 语义检测防误报白名单/观察建议：
+# 外部验签回调不应对其做常规高频拦截与语义篡改；但已由 L2 Coraza 保持协议/方法/体大小/非法文件名拦截。
 exempt_paths:
   - /api/v2/client/payment/alipay/notify
   - /api/v2/client/payment/notify/
   - /api/v2/client/verification/callback
-  - /api/v2/zjmf/
   - /api/ticket_reply/sync
   - /api/v2/client/tickets/upstream/replies
   - /api/host/sync
 
+# L3 安全告警配置（对齐 SafeLine CE 9.4 /commercial/alarm）
+alerts:
+  endpoint: /commercial/alarm
+  attack: true
+  acl: true
+  period_seconds: 60
+
 # 账号与邮箱维度（后缀白名单、Canonical 邮箱黑名单、全渠道封禁）由 TuraIDC 应用层负责
 deferred_dimensions:
-  account: application-layer-required
-  email: application-layer-required
+  account:
+    status: application-layer-required
+    reason: SafeLine site ACL conditions expose URL/content/status fields, not business account identifiers.
+  email:
+    status: application-layer-required
+    reason: Do not use raw email, password, cookie, or request-body secrets as a gateway key.
