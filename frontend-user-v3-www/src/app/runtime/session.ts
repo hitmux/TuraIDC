@@ -4,19 +4,15 @@ import {
 } from "@turaidc/shared/runtime";
 import type { BrowserSessionState } from "@turaidc/shared/runtime";
 
-const hasViteEnv =
-  typeof import.meta.env === "object" && Boolean(import.meta.env);
-
 const driver = createSessionDriver({
   tokenKey: "client_token",
   lastActiveKey: "client_last_active_at",
-  apiBaseURL: hasViteEnv ? String(import.meta.env.VITE_API_BASE_URL || "") : "",
+  apiBaseURL: String(import.meta.env.VITE_API_BASE_URL || ""),
   role: "client",
-  cookieDomain: hasViteEnv
-    ? (import.meta.env.VITE_SESSION_COOKIE_DOMAIN as string | undefined) ||
-      undefined
-    : undefined,
-  demo: hasViteEnv && import.meta.env.VITE_DEMO_MODE === "true",
+  cookieDomain:
+    (import.meta.env.VITE_SESSION_COOKIE_DOMAIN as string | undefined) ||
+    undefined,
+  demo: import.meta.env.VITE_DEMO_MODE === "true",
 });
 
 export const ensureClientSession = driver.ensureSession;
@@ -35,7 +31,6 @@ export function observeClientSession(
 ) {
   if (payload?.browser_session) driver.acceptSession(payload.browser_session);
   else if (
-    hasViteEnv &&
     import.meta.env.VITE_DEMO_MODE === "true" &&
     /\/(?:login|login-by-code|register|login-as\/exchange)$/.test(url)
   ) {

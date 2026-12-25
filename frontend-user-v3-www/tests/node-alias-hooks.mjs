@@ -47,3 +47,38 @@ export async function resolve(specifier, context, nextResolve) {
 
   return nextResolve(specifier, context);
 }
+
+const appSrcPrefix = path.join(appRoot, 'src') + path.sep;
+
+export async function load(url, context, nextLoad) {
+  const result = await nextLoad(url, context);
+  if (!url.startsWith('file://') || !result.source) {
+    return result;
+  }
+
+  const filePath = fileURLToPath(url);
+  if (!filePath.startsWith(appSrcPrefix)) {
+    return result;
+  }
+
+  const source =
+    typeof result.source === 'string'
+      ? result.source
+      : Buffer.from(
+          result.source.buffer ?? result.source,
+          result.source.byteOffset ?? 0,
+          result.source.byteLength ?? result.source.length,
+        ).toString('utf8');
+
+  if (!source.includes('import.meta.env')) {
+    return result;
+  }
+
+  return {
+    ...result,
+    source: source.replaceAll(
+      'import.meta.env',
+      '({ VITE_API_BASE_URL: "", VITE_SESSION_COOKIE_DOMAIN: "", VITE_DEMO_MODE: "false" })',
+    ),
+  };
+}

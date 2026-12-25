@@ -1114,6 +1114,7 @@ class V2ProductApiTest extends TestCase
             'group_path_text',
             'product_type_label',
             'service_type_code',
+            'pay_type',
             'primary_cycle',
             'primary_price',
             'setup_fee',
