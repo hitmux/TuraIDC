@@ -115,7 +115,7 @@ PHP 版本、擴充套件與停用函式清單位於 `backend/app/Support/Enviro
 
 ::: code-group
 
-```nginx [后端API]
+```nginx [後端API]
 # VNC WebSocket 仅由 API 站点转发到内部 Relay。
 # 项目未启用 VNC 远程控制时，可以删除该 `location` 块。
 
@@ -138,13 +138,13 @@ location / {
 }
 ```
 
-```nginx [控制台/首页/后台]
+```nginx [控制台/首頁/後臺]
 location / {
     try_files $uri $uri/ /index.html;
 }
 ```
 
-```nginx [首页 SEO 附加]
+```nginx [首頁 SEO 附加]
 # SEO 动态渲染：公开路径转发到 API 站点（Laravel 读库渲染 title/meta/正文，
 # 站名与 Logo 实时取自数据库）。将 api.你的域名.com 换成实际 API 域名。
 location = / {
@@ -250,7 +250,7 @@ cp .env.example .env
 
 ::: code-group
 
-```ini [应用配置]
+```ini [應用配置]
 APP_NAME="图拉云"
 APP_ENV=production
 APP_DEBUG=false
@@ -267,7 +267,7 @@ CLIENT_SESSION_COOKIE_DOMAIN=.你的域名.com
 SESSION_SECURE_COOKIE=true
 ```
 
-```ini [数据库配置]
+```ini [資料庫配置]
 DB_CONNECTION=mysql
 DB_HOST=127.0.0.1
 DB_PORT=3306

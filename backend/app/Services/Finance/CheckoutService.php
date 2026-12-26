@@ -4,28 +4,34 @@ declare(strict_types=1);
 
 namespace App\Services\Finance;
 
+use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
 use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Constants\OrderType;
 use App\Constants\PaymentStatus;
+use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
 use App\Models\ProductUpstreamBinding;
+use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\SupplierPluginBinding;
 use App\Models\User;
+use App\Models\UserSocialBinding;
 use App\Services\Order\Concerns\HandlesOrderCalculation;
 use App\Services\ProductCatalog\ProductCatalogService;
 use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductFullPathResolver;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Support\DatabaseSchema;
 use App\Support\Money;
 use App\Support\OrderInvoiceNoGenerator;
+use App\Support\ProductPayType;
 use App\Support\StockReservation;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Collection;
@@ -72,7 +78,10 @@ class CheckoutService
 
         throw_if($productId <= 0, new BusinessException('商品信息错误'));
         throw_if($billingCycle === '', new BusinessException('计费周期不能为空'));
-        throw_if($quantity !== 1, new BusinessException('当前暂不支持一次购买多个服务实例，请分次下单'));
+        // 当前履约链路按单笔订单开通单台实例并锁定单台续费基价；
+        // 在按 quantity 拆台履约落地前，无论商品是否标记 allow_qty，一律拒绝 quantity > 1，
+        // 避免收 N 倍款、扣 N 份库存却只开通 1 台且将 N 倍总价锁为单台续费原价。
+        throw_if($quantity > 1, new BusinessException('当前暂不支持单笔订单多件开通，请分单下单', 42200, 422));
         throw_if($quoteToken === '', new BusinessException('报价凭证已失效，请刷新配置后重试'));
         throw_if($idempotencyKey === '', new BusinessException('请求缺少幂等标识，请刷新页面后重试'));
 
@@ -124,6 +133,7 @@ class CheckoutService
                     }
                     $product = Product::query()->lockForUpdate()->findOrFail($productId);
                     throw_if($product->status !== 1, new BusinessException('产品已下架'));
+                    $this->assertBillingCycleAllowedForProduct($product, $billingCycle);
                     throw_if(
                         $this->checkoutBindingIdentity(StockReservation::lockUpstreamBinding($product), lock: true) !== $preflight['binding'],
                         new BusinessException('商品的上游绑定已变更，请稍后重试', 50301, 503)
@@ -136,7 +146,6 @@ class CheckoutService
                     // 原来在这里执行 = 持着 products 行锁做一次网络往返（最坏 60 秒），
                     // 同一商品的其他用户全部阻塞在这把行锁上，超过
                     // innodb_lock_wait_timeout（默认 50 秒）直接 SQLSTATE 1205 → 下单 500。
-                    $this->assertPurchaseRequires($product, $userId);
 
                     $normalizedConfig = $preflight['config'];
                     $fingerprint = $this->checkoutSecurityService->buildCheckoutFingerprint(
@@ -172,17 +181,43 @@ class CheckoutService
                         }
                     }
 
+                    // 购买约束与试用资格：在幂等/指纹复用之后、且持有 User + Product 行锁的事务内校验，
+                    // 既避免同一请求的幂等重试被自己预占的未付账单误杀，又堵住并发/多件超买超领。
+                    $this->assertPurchaseRequires($product, $userId, $quantity);
+                    if ($billingCycle === BillingCycle::ON_TRIAL) {
+                        $this->assertTrialQualification($product, $user, $quantity);
+                    }
+
                     $quote = $preflight['quote'];
+                    // 配置项级 is_discount：豁免的配置项金额与豁免配置项初装费不进折扣基数与优惠券抵扣基数，
+                    // 代理/客户组折扣与优惠券均只作用于非豁免部分，且豁免金额纳入成本底价保护。
                     $originalAmount = (float) ($quote['total_amount'] ?? 0);
-                    $agentPricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $originalAmount);
-                    $amount = (float) $agentPricing['discounted_amount'];
+                    $exemptConfigAmount = array_key_exists('discount_exempt_amount', $quote)
+                        ? (float) ($quote['discount_exempt_amount'] ?? 0)
+                        : (float) ($quote['discount_exempt_config_amount'] ?? 0);
+                    $discountBaseAmount = array_key_exists('discount_base_amount', $quote)
+                        ? (float) ($quote['discount_base_amount'] ?? 0)
+                        : (array_key_exists('discountable_config_amount', $quote)
+                            ? Money::add(
+                                (float) ($quote['discountable_config_amount'] ?? 0),
+                                (float) ($quote['base_amount'] ?? 0),
+                                (float) ($quote['setup_fee'] ?? 0),
+                            )
+                            : $originalAmount);
+                    $agentPricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $discountBaseAmount);
+                    $discountableSubtotal = (float) $agentPricing['discounted_amount'];
+                    $amount = Money::add($discountableSubtotal, $exemptConfigAmount);
+                    $effectiveCostAmount = $exemptConfigAmount > 0
+                        ? Money::add((string) $agentPricing['cost_amount'], (string) $exemptConfigAmount)
+                        : (float) $agentPricing['cost_amount'];
                     $agentPricing['agent_amount'] = $amount;
+                    $agentPricing['cost_amount'] = $effectiveCostAmount;
                     $quote['original_total_amount'] = $this->formatAmount($originalAmount);
                     $quote['discount_kind'] = (string) ($agentPricing['discount_kind'] ?? '');
                     $quote['agent_discount_rate'] = $this->formatAmount($agentPricing['discount_rate']);
                     $quote['agent_discount_amount'] = $this->formatAmount($agentPricing['discount_amount']);
                     $quote['agent_amount'] = $this->formatAmount($amount);
-                    $quote['cost_amount'] = $this->formatAmount($agentPricing['cost_amount']);
+                    $quote['cost_amount'] = $this->formatAmount($effectiveCostAmount);
                     $quote['agent_group_id'] = $agentPricing['agent_group_id'];
                     $quote['agent_group_name'] = $agentPricing['agent_group_name'];
                     $quote['customer_group_id'] = $agentPricing['customer_group_id'] ?? null;
@@ -208,13 +243,26 @@ class CheckoutService
                     }
                     $invoiceConfigSnapshot['stock_reserved'] = StockReservation::reserve($product, $quantity);
                     $invoiceConfigSnapshot['stock_unlimited_at_reserve'] = (int) $product->stock === -1;
-                    throw_if($amount <= 0, new BusinessException('无效的计费周期'));
+                    // 试用单可以是 0 元（免费试用）；免费领取（pay_type=free + free 周期）
+                    // 同样是 0 元单，但非免费商品严禁通过伪造 billing_cycle=free 绕过金额校验。
+                    $isFreeClaim = $billingCycle === BillingCycle::FREE
+                        && $product->payType() === ProductPayType::FREE;
+                    throw_if(
+                        $billingCycle === BillingCycle::FREE && ! $isFreeClaim,
+                        new BusinessException('无效的计费周期')
+                    );
+                    throw_if(
+                        ! $isFreeClaim
+                        && $billingCycle !== BillingCycle::ON_TRIAL
+                        && $amount <= 0,
+                        new BusinessException('无效的计费周期')
+                    );
 
                     $couponPayload = $this->couponService->reserveOwnedCouponForInvoice(
-                        $userCouponId, $userId, $product, $billingCycle, $amount, InvoiceType::NEW_PURCHASE
+                        $userCouponId, $userId, $product, $billingCycle, $discountableSubtotal, InvoiceType::NEW_PURCHASE
                     );
                     $discountAmount = (float) ($couponPayload['discount_amount'] ?? 0);
-                    $payableAmount = self::payableAmount($amount, $discountAmount, (float) $agentPricing['cost_amount']);
+                    $payableAmount = self::payableAmount($amount, $discountAmount, $effectiveCostAmount);
 
                     $this->checkoutSecurityService->assertQuoteToken(
                         $quoteToken, $product->id, $billingCycle, $quantity, $normalizedConfig,
@@ -576,9 +624,11 @@ class CheckoutService
         }
 
         // 同一次上游选配报价用于应收计算与账单明细。
+        $this->assertBillingCycleAllowedForProduct($product, $billingCycle);
         $pricing = $this->checkoutPricingIdentity($product);
         $config = $this->normalizeConfig($product, $rawConfig);
-        $baseAmount = (float) $product->getPriceByBillingCycle($billingCycle);
+        $this->assertConfigDependencies($product, $config);
+        $baseAmount = $this->resolveBaseAmountForCycle($product, $billingCycle);
         $upstreamQuote = $this->resolveUpstreamConfigQuote($product, $config, $billingCycle);
         $quote = $this->composeQuote($product, $billingCycle, $config, $quantity, $baseAmount, $upstreamQuote);
         $pricingSnapshot = $this->composeConfigPricingSnapshot($product, $billingCycle, $config, $quantity, $upstreamQuote);
@@ -600,6 +650,12 @@ class CheckoutService
             $product->getRawOriginal('pricing'),
             $product->getRawOriginal('config_options'),
             $product->getRawOriginal('setup_fee'),
+            $product->getRawOriginal('setup_fees'),
+            $product->getRawOriginal('pay_type'),
+            $product->getRawOriginal('trial_enabled'),
+            $product->getRawOriginal('trial_price'),
+            $product->getRawOriginal('trial_days'),
+            $product->getRawOriginal('trial_cycle_type'),
         ];
     }
 
@@ -633,7 +689,122 @@ class CheckoutService
      * 账户级要求（实名 / 手机号 / 邮箱是否强制）见 App\Services\Auth\AccountPolicyService，
      * 由下单入口统一断言，这里不要重复实现。
      */
-    private function assertPurchaseRequires(Product $product, int $userId): void
+    /**
+     * 试用资格校验（对齐魔方 CartController 的 ontrial 校验 + judgeOntrialNum）。
+     *
+     * 条件来自 `trial_conditions`（email/phone/wechat/realname 子集），
+     * 台数上限来自 `trial_max_per_user`（0=不允许试用，-1=不限），
+     * `trial_num_rule=1` 时只统计已开通状态的服务。
+     * 提示文案与魔方一致：「试用需要实名认证,手机验证」。
+     */
+    private function assertTrialQualification(Product $product, User $user, int $quantity): void
+    {
+        throw_unless($product->hasTrial(), new BusinessException('该商品未开放试用'));
+
+        $maxPerUser = $product->trialMaxPerUser();
+        if ($maxPerUser >= 0) {
+            $countedStatuses = $product->trialCountsActiveOnly()
+                ? [ServiceStatus::ACTIVE]
+                : null;
+
+            $query = Service::query()
+                ->where('user_id', (int) $user->id)
+                ->where('product_id', (int) $product->id)
+                ->where('billing_cycle', BillingCycle::ON_TRIAL)
+                ->when($countedStatuses !== null, fn ($builder) => $builder->whereIn('status', $countedStatuses));
+
+            // 同步计入未取消/未退款的试用账单（UNPAID/OVERDUE/PAID），封堵：
+            // 1) 连续创建多张未付试用单绕过上限；
+            // 2) 0 元免费试用账单已置 PAID 但异步开通尚未落盘 Service 或 Service 尚在 PENDING 窗口内重复下单。
+            // 仅计入尚未关联到已统计 Service 的账单（service_id IS NULL 且未通过 order_id/invoice_id 落盘对应已统计 Service，
+            // 或在仅统计已开通模式下关联服务处于 PENDING），杜绝已付待开通订单被 Service 与 Invoice 双重计数。
+            $hasServiceDeletedAt = DatabaseSchema::hasColumn('services', 'deleted_at');
+            $hasServiceInvoiceId = DatabaseSchema::hasColumn('services', 'invoice_id');
+            $openTrialInvoiceQty = (int) Invoice::query()
+                ->where('user_id', (int) $user->id)
+                ->where('product_id', (int) $product->id)
+                ->where('billing_cycle', BillingCycle::ON_TRIAL)
+                ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE, InvoiceStatus::PAID])
+                ->where(function ($builder) use ($countedStatuses, $hasServiceDeletedAt, $hasServiceInvoiceId): void {
+                    $builder->where(function ($unlinked) use ($countedStatuses, $hasServiceDeletedAt, $hasServiceInvoiceId): void {
+                        $unlinked->whereNull('service_id')
+                            ->whereNotExists(function ($sub) use ($countedStatuses, $hasServiceDeletedAt, $hasServiceInvoiceId): void {
+                                $sub->selectRaw('1')
+                                    ->from('services')
+                                    ->where(function ($match) use ($hasServiceInvoiceId): void {
+                                        $match->where(function ($byOrder): void {
+                                            $byOrder->whereNotNull('invoices.order_id')
+                                                ->whereColumn('services.order_id', 'invoices.order_id');
+                                        });
+                                        if ($hasServiceInvoiceId) {
+                                            $match->orWhereColumn('services.invoice_id', 'invoices.id');
+                                        }
+                                    })
+                                    ->when($hasServiceDeletedAt, static fn ($q) => $q->whereNull('services.deleted_at'))
+                                    ->when($countedStatuses !== null, static fn ($q) => $q->where('services.status', '!=', ServiceStatus::PENDING));
+                            });
+                    });
+
+                    if ($countedStatuses !== null) {
+                        $builder->orWhereHas('service', static function ($serviceBuilder): void {
+                            $serviceBuilder->where('status', ServiceStatus::PENDING);
+                        });
+                    }
+                })
+                ->sum('quantity');
+
+            $held = (int) $query->count() + $openTrialInvoiceQty + max($quantity, 1);
+
+            throw_if(
+                $held > $maxPerUser,
+                new BusinessException($maxPerUser <= 0
+                    ? '该商品不允许试用'
+                    : sprintf('该商品每人最多试用 %d 台', $maxPerUser))
+            );
+        }
+
+        $missing = [];
+        foreach ($product->rawTrialConditions() as $condition) {
+            $satisfied = match ($condition) {
+                'realname' => $user->hasCompletedVerification(),
+                'email' => trim((string) ($user->email ?? '')) !== '',
+                'phone' => trim((string) ($user->phone ?? '')) !== '',
+                'wechat' => $this->hasWechatBinding((int) $user->id),
+                default => false,
+            };
+
+            if (! $satisfied) {
+                $missing[] = match ($condition) {
+                    'realname' => '实名认证',
+                    'email' => '邮箱验证',
+                    'phone' => '手机验证',
+                    'wechat' => '微信绑定',
+                    default => '暂不支持的试用资格条件（'.$condition.'）',
+                };
+            }
+        }
+
+        throw_if(
+            $missing !== [],
+            new BusinessException('试用需要'.implode('、', $missing), 40301)
+        );
+    }
+
+    /**
+     * 微信绑定判定：第三方登录绑定里存在微信渠道即视为已绑定。
+     * 没有微信绑定概念的站点自然判否——与魔方 empty(wechat_id) 同语义。
+     */
+    private function hasWechatBinding(int $userId): bool
+    {
+        return UserSocialBinding::query()
+            ->where('user_id', $userId)
+            ->where(fn ($builder) => $builder
+                ->where('provider', 'like', '%wechat%')
+                ->orWhere('channel', 'like', '%wechat%'))
+            ->exists();
+    }
+
+    private function assertPurchaseRequires(Product $product, int $userId, int $quantity = 1): void
     {
         $requires = (array) ($product->purchase_requires ?? []);
 
@@ -653,6 +824,66 @@ class CheckoutService
             throw_if(
                 empty(trim((string) ($user->phone ?? ''))),
                 new BusinessException('该商品需要绑定手机号后才能购买，请先添加手机号', 40302)
+            );
+        }
+
+        // 单账户持有上限（对齐魔方 clientscount）：按计数规则统计已持有台数。
+        // 'active'（默认）= 开通中/已开通/已暂停/已到期都占名额，已取消不占；
+        // 'any' = 任意状态都算（魔方的「按任意状态计数」口径）。
+        $maxPerUser = (int) ($requires['max_per_user'] ?? 0);
+        if ($maxPerUser > 0) {
+            $countAnyStatus = (($requires['max_per_user_rule'] ?? 'active') === 'any');
+
+            $query = Service::query()
+                ->where('user_id', $userId)
+                ->where('product_id', $product->id);
+
+            if ($countAnyStatus) {
+                $owned = (int) $query->count();
+            } else {
+                $owned = (int) $query->whereIn('status', [
+                    ServiceStatus::PENDING,
+                    ServiceStatus::ACTIVE,
+                    ServiceStatus::SUSPENDED,
+                    ServiceStatus::EXPIRED,
+                ])->count();
+            }
+
+            // 同步计入未取消/未退款且尚未落盘 Service 的新购账单数量，防止在未付/待开通窗口
+            // 通过连续下单或单次多件购买（quantity > 1）绕过 max_per_user 上限；
+            // 同时按 order_id / invoice_id 去重，杜绝已付待开通（PENDING）订单被 Service 与 Invoice 双重计数。
+            $hasServiceDeletedAt = DatabaseSchema::hasColumn('services', 'deleted_at');
+            $hasServiceInvoiceId = DatabaseSchema::hasColumn('services', 'invoice_id');
+            $pendingQty = (int) Invoice::query()
+                ->where('user_id', $userId)
+                ->where('product_id', $product->id)
+                ->whereIn('type', [InvoiceType::NEW_PURCHASE, 'normal'])
+                ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE, InvoiceStatus::PAID])
+                ->whereNull('service_id')
+                ->whereNotExists(function ($sub) use ($hasServiceDeletedAt, $hasServiceInvoiceId): void {
+                    $sub->selectRaw('1')
+                        ->from('services')
+                        ->where(function ($match) use ($hasServiceInvoiceId): void {
+                            $match->where(function ($byOrder): void {
+                                $byOrder->whereNotNull('invoices.order_id')
+                                    ->whereColumn('services.order_id', 'invoices.order_id');
+                            });
+                            if ($hasServiceInvoiceId) {
+                                $match->orWhereColumn('services.invoice_id', 'invoices.id');
+                            }
+                        })
+                        ->when($hasServiceDeletedAt, static fn ($q) => $q->whereNull('services.deleted_at'));
+                })
+                ->sum('quantity');
+
+            $requestedQty = max($quantity, 1);
+
+            throw_if(
+                ($owned + $pendingQty + $requestedQty) > $maxPerUser,
+                new BusinessException(
+                    "该商品每个账户最多可持有 {$maxPerUser} 台，你当前已持有 {$owned} 台",
+                    40303
+                )
             );
         }
     }

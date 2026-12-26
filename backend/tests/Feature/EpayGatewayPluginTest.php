@@ -318,10 +318,12 @@ class EpayGatewayPluginTest extends TestCase
         $this->assertSame([
             [
                 'key' => 'epay',
-                'name' => '易支付 - 微信支付',
+                // 插件不再拼渠道名：展示名由支付方式目录决定，用户端看不到「易支付 - 微信支付」
+                'name' => '',
                 'label' => '微信支付',
                 'option_key' => 'epay:wxpay',
                 'payment_type' => 'wxpay',
+                'upstream_label' => '微信支付',
             ],
         ], $client->paymentOptions());
     }
@@ -480,22 +482,24 @@ class EpayGatewayPluginTest extends TestCase
         $keys = $this->rsaKeyPair();
         $requests = [];
 
-        Http::fake(function ($request) use (&$requests) {
+        Http::fake(function ($request) use (&$requests, $keys) {
             $body = [];
             parse_str($request->body(), $body);
             $requests[] = ['url' => $request->url(), 'body' => $body];
 
-            return Http::response([
+            return Http::response($this->signRsaPayload([
                 'code' => 0,
                 'msg' => '退款成功',
+                'pid' => 'merchant-10001',
                 'refund_no' => 'R2026070200001',
                 'out_refund_no' => 'RF202607020001',
                 'trade_no' => 'EPAY202607020001',
+                'out_trade_no' => 'PAY202607020001',
                 'money' => '12.30',
                 'status' => '1',
                 'timestamp' => (string) time(),
                 'sign_type' => 'RSA',
-            ]);
+            ], $keys['private_key']));
         });
 
         $client = new EpayClient([
@@ -538,20 +542,24 @@ class EpayGatewayPluginTest extends TestCase
         $keys = $this->rsaKeyPair();
         $requests = [];
 
-        Http::fake(function ($request) use (&$requests) {
+        Http::fake(function ($request) use (&$requests, $keys) {
             $body = [];
             parse_str($request->body(), $body);
             $requests[] = $body;
 
-            return Http::response([
+            return Http::response($this->signRsaPayload([
                 'code' => 0,
                 'msg' => '退款成功',
+                'pid' => 'merchant-10001',
                 'refund_no' => 'R2026070200002',
                 'out_refund_no' => 'RF-STABLE',
                 'trade_no' => 'EPAY202607020001',
+                'out_trade_no' => 'PAY202607020001',
                 'money' => '5.00',
                 'status' => '1',
-            ]);
+                'timestamp' => (string) time(),
+                'sign_type' => 'RSA',
+            ], $keys['private_key']));
         });
 
         $client = new EpayClient([
@@ -586,20 +594,23 @@ class EpayGatewayPluginTest extends TestCase
         $keys = $this->rsaKeyPair();
         $requests = [];
 
-        Http::fake(function ($request) use (&$requests) {
+        Http::fake(function ($request) use (&$requests, $keys) {
             $body = [];
             parse_str($request->body(), $body);
             $requests[] = ['url' => $request->url(), 'body' => $body];
 
-            return Http::response([
+            return Http::response($this->signRsaPayload([
                 'code' => 0,
+                'pid' => 'merchant-10001',
                 'refund_no' => 'R2026070200001',
                 'out_refund_no' => 'RF202607020001',
                 'trade_no' => 'EPAY202607020001',
                 'out_trade_no' => 'PAY202607020001',
                 'money' => '12.30',
                 'status' => '1',
-            ]);
+                'timestamp' => (string) time(),
+                'sign_type' => 'RSA',
+            ], $keys['private_key']));
         });
 
         $client = new EpayClient([
@@ -631,18 +642,22 @@ class EpayGatewayPluginTest extends TestCase
         $keys = $this->rsaKeyPair();
         $urls = [];
 
-        Http::fake(function ($request) use (&$urls) {
+        Http::fake(function ($request) use (&$urls, $keys) {
             $urls[] = $request->url();
 
-            return Http::response([
+            return Http::response($this->signRsaPayload([
                 'code' => 0,
                 'msg' => '退款成功',
+                'pid' => 'merchant-10001',
                 'refund_no' => 'R1',
                 'out_refund_no' => 'RF1',
                 'trade_no' => 'T1',
+                'out_trade_no' => 'PAY1',
                 'money' => '1.00',
                 'status' => '1',
-            ]);
+                'timestamp' => (string) time(),
+                'sign_type' => 'RSA',
+            ], $keys['private_key']));
         });
 
         $client = new EpayClient([
@@ -664,6 +679,235 @@ class EpayGatewayPluginTest extends TestCase
 
         $this->assertStringContainsString('api.php?s=pay/refund', $urls[0]);
         $this->assertStringNotContainsString('api.php/pay/refund', $urls[0]);
+    }
+
+    public function test_epay_v2_refund_and_query_reject_unverified_or_mismatched_response(): void
+    {
+        $this->loadEpayPlugin();
+        $keys = $this->rsaKeyPair();
+
+        Http::fakeSequence()
+            // 1. refund 缺少签名
+            ->push([
+                'code' => 0,
+                'pid' => 'merchant-10001',
+                'refund_no' => 'R1',
+                'out_refund_no' => 'RF1',
+                'out_trade_no' => 'PAY1',
+                'money' => '1.00',
+                'status' => '1',
+            ])
+            // 2. refund 签名有效但 out_trade_no 不匹配
+            ->push($this->signRsaPayload([
+                'code' => 0,
+                'pid' => 'merchant-10001',
+                'refund_no' => 'R1',
+                'out_refund_no' => 'RF1',
+                'out_trade_no' => 'PAY-OTHER',
+                'money' => '1.00',
+                'status' => '1',
+                'timestamp' => (string) time(),
+                'sign_type' => 'RSA',
+            ], $keys['private_key']))
+            // 3. refundQuery 缺少签名
+            ->push([
+                'code' => 0,
+                'pid' => 'merchant-10001',
+                'refund_no' => 'R1',
+                'out_refund_no' => 'RF1',
+                'money' => '1.00',
+                'status' => '1',
+            ])
+            // 4. refund 签名有效但时间戳过期（超过 ±300s 窗口）
+            ->push($this->signRsaPayload([
+                'code' => 0,
+                'pid' => 'merchant-10001',
+                'refund_no' => 'R1',
+                'out_refund_no' => 'RF1',
+                'out_trade_no' => 'PAY1',
+                'money' => '1.00',
+                'status' => '1',
+                'timestamp' => (string) (time() - 301),
+                'sign_type' => 'RSA',
+            ], $keys['private_key']))
+            // 5. refundQuery 签名有效但缺少 timestamp
+            ->push($this->signRsaPayload([
+                'code' => 0,
+                'pid' => 'merchant-10001',
+                'refund_no' => 'R1',
+                'out_refund_no' => 'RF1',
+                'money' => '1.00',
+                'status' => '1',
+                'sign_type' => 'RSA',
+            ], $keys['private_key']));
+
+        $client = new EpayClient([
+            'enabled' => true,
+            'api_endpoint' => 'https://gorix.example.test',
+            'merchant_id' => 'merchant-10001',
+            'sign_type' => 'RSA',
+            'merchant_private_key' => $keys['private_key'],
+            'platform_public_key' => $keys['public_key'],
+            'payment_types' => ['alipay'],
+        ]);
+
+        $refundRequest = new PaymentRefundRequest(
+            outTradeNo: 'PAY1',
+            refundAmount: 1.0,
+            tradeNo: 'T1',
+            outRequestNo: 'RF1',
+        );
+
+        try {
+            $client->refund($refundRequest);
+            $this->fail('未验签的 V2 退款响应不得返回成功');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $client->refund($refundRequest);
+            $this->fail('out_trade_no 不匹配的 V2 退款响应不得返回成功');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('订单号不匹配', $exception->getMessage());
+        }
+
+        try {
+            $client->refundQuery('RF1');
+            $this->fail('未验签的 V2 退款查询响应不得返回成功');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $client->refund($refundRequest);
+            $this->fail('时间戳过期的 V2 退款响应不得返回成功');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $client->refundQuery('RF1');
+            $this->fail('缺少时间戳的 V2 退款查询响应不得返回成功');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+    }
+
+    public function test_epay_v1_refund_validates_pid_and_out_trade_no_and_v2_rejects_non_scalar_response_fields(): void
+    {
+        $this->loadEpayPlugin();
+        $keys = $this->rsaKeyPair();
+
+        // 1. V1 退款响应校验 pid / out_trade_no 与非标量字段；
+        // 2. V2 verifyV2Response 拒绝含数组/非标量字段的响应；refundQuery 同步校验 refund_no
+        $signedRefundWithArray = $this->signRsaPayload([
+            'code' => 0,
+            'pid' => 'merchant-10001',
+            'refund_no' => 'R1',
+            'out_refund_no' => 'RF1',
+            'out_trade_no' => 'PAY1',
+            'money' => '1.00',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ], $keys['private_key']);
+        $signedRefundWithArray['extra'] = ['unsigned' => 'payload'];
+
+        $signedQueryWithArray = $this->signRsaPayload([
+            'code' => 0,
+            'pid' => 'merchant-10001',
+            'refund_no' => 'R1',
+            'out_refund_no' => 'RF1',
+            'out_trade_no' => 'PAY1',
+            'money' => '1.00',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ], $keys['private_key']);
+        $signedQueryWithArray['nested'] = ['bad'];
+
+        $signedQueryWrongRefundNo = $this->signRsaPayload([
+            'code' => 0,
+            'pid' => 'merchant-10001',
+            'refund_no' => 'R-OTHER',
+            'out_refund_no' => 'RF1',
+            'out_trade_no' => 'PAY1',
+            'money' => '1.00',
+            'status' => '1',
+            'timestamp' => (string) time(),
+            'sign_type' => 'RSA',
+        ], $keys['private_key']);
+
+        Http::fakeSequence()
+            ->push([
+                'code' => 0,
+                'pid' => 'other-merchant',
+                'out_trade_no' => 'PAY-V1-1',
+                'msg' => 'ok',
+            ])
+            ->push([
+                'code' => 0,
+                'pid' => 'merchant-10001',
+                'out_trade_no' => 'PAY-OTHER',
+                'msg' => 'ok',
+            ])
+            ->push([
+                'code' => 1,
+                'msg' => 'ok',
+                'qrcode' => ['nested' => 'array'],
+                'payurl' => 'https://zpayz.cn/pay/alipay/SAFE-URL/',
+            ])
+            ->push($signedRefundWithArray)
+            ->push($signedQueryWithArray)
+            ->push($signedQueryWrongRefundNo);
+
+        $v1Client = new EpayClient($this->config());
+        $v1Request = new PaymentRefundRequest('PAY-V1-1', 10.0, tradeNo: 'T-V1-1');
+
+        foreach (['商户号不匹配', '订单号不匹配'] as $expected) {
+            try {
+                $v1Client->refund($v1Request);
+                $this->fail("V1 退款响应异常未被拦截: {$expected}");
+            } catch (BusinessException $exception) {
+                $this->assertStringContainsString($expected, $exception->getMessage());
+            }
+        }
+
+        // firstString 跳过非标量字段而不报 Array to string conversion
+        $precreate = $v1Client->precreate('PAY-V1-PRE', 10.0, '测试非标量跳过');
+        $this->assertSame('https://zpayz.cn/pay/alipay/SAFE-URL/', $precreate['qr_code']);
+
+        $v2Client = new EpayClient([
+            'enabled' => true,
+            'api_endpoint' => 'https://gorix.example.test',
+            'merchant_id' => 'merchant-10001',
+            'sign_type' => 'RSA',
+            'merchant_private_key' => $keys['private_key'],
+            'platform_public_key' => $keys['public_key'],
+            'payment_types' => ['alipay'],
+        ]);
+
+        try {
+            $v2Client->refund(new PaymentRefundRequest('PAY1', 1.0, tradeNo: 'T1', outRequestNo: 'RF1'));
+            $this->fail('含非标量字段的 V2 退款响应必须被 verifyV2Response 拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $v2Client->refundQuery('RF1');
+            $this->fail('含非标量字段的 V2 退款查询响应必须被 verifyV2Response 拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('验签失败', $exception->getMessage());
+        }
+
+        try {
+            $v2Client->refundQuery('RF1', 'R1');
+            $this->fail('refund_no 不匹配的 V2 退款查询响应必须被拦截');
+        } catch (BusinessException $exception) {
+            $this->assertStringContainsString('退款单号不匹配', $exception->getMessage());
+        }
     }
 
     public function test_epay_notify_verification_uses_md5_canonical_payload(): void
@@ -1157,6 +1401,19 @@ class EpayGatewayPluginTest extends TestCase
         }
 
         return implode('&', $pairs);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function signRsaPayload(array $payload, string $privateKey): array
+    {
+        $signature = '';
+        openssl_sign($this->canonicalString($payload), $signature, $privateKey, OPENSSL_ALGO_SHA256);
+        $payload['sign'] = base64_encode($signature);
+
+        return $payload;
     }
 
     /**

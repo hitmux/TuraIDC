@@ -11,7 +11,7 @@
 
 ## 1. 宝塔面板设置
 
-先创建四个站点并按上表设置根目录。API 站点选择 PHP 8.3；三个前端站点保持静态站点。HTTPS 证书、80 到 443 跳转和域名由宝塔“SSL”页面配置，不能在伪静态框中填写 `listen`、`server_name`、`root`、`ssl_certificate` 或 PHP-FPM 配置。
+先创建四个站点并按上表设置根目录。API 站点选择 PHP 8.4；三个前端站点保持静态站点。HTTPS 证书、80 到 443 跳转和域名由宝塔“SSL”页面配置，不能在伪静态框中填写 `listen`、`server_name`、`root`、`ssl_certificate` 或 PHP-FPM 配置。
 
 纯 HTTP 环境关闭宝塔强制 HTTPS，并将 `SESSION_SECURE_COOKIE=false`；HTTPS 环境则让四个站点都使用 HTTPS。无论哪种环境，四个公开地址必须统一协议。
 
@@ -22,57 +22,135 @@
 ```nginx
 # SEO 动态渲染：公开路径转发到 API 站点（Laravel 读库渲染 title/meta/正文，
 # 站名与 Logo 实时取自数据库）。将 api.example.com 换成实际 API 域名。
+# 所有 SEO 转发 location 限定 GET/HEAD，并使用已归一化的 `$uri`（rewrite ... break），
+# 避免直接拼接未归一化的 `$request_uri` 或透传客户端伪造的 X-Forwarded-For。
+#
+# 安全响应头说明（重要）：
+# 后端 SeoController 默认已输出与官网对齐的 CSP 与基础安全头；宝塔静态站点默认未引入
+# deploy/nginx/frontend-csp-www.conf，切勿无条件启用 proxy_hide_header（否则会剥离全部安全头）。
+# 仅当你的站点 server {} 同时引入了 deploy/nginx/frontend-csp-www.conf 时，才取消下方各反代
+# location 中 6 行 proxy_hide_header 的注释，避免重复下发 HSTS / CSP / 基础安全响应头。
 location = / {
+    limit_except GET HEAD { deny all; }
     proxy_pass http://127.0.0.1/seo/www;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 location ~ ^/(robots\.txt|sitemap\.xml)$ {
+    limit_except GET HEAD { deny all; }
     proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 # 落地页 / 关于 / 条款 / 隐私 / 产品列表（单段路径，含尾斜杠变体）
 location ~ ^/(cloud-server|hong-kong-server|us-server|high-defense-server|cloud-pc|about|terms|privacy|products)/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
+}
+
+# 解决方案详情（/solutions/{key}）
+location ~ ^/solutions/[a-z0-9-]+/?$ {
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
+    proxy_set_header Host              api.example.com;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 # 公告/帮助列表与详情（/notices、/notices/123、/help、/help/123，含尾斜杠）
 location ~ ^/(notices|help)(/[0-9]+)?/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
-# 产品详情（/products/123；多段购买页路径保持 SPA 静态回退）
-location ~ ^/products/[0-9]+/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+# 产品详情：两段 /products/{id}（旧链接兼容）、三段与四段 /products/{typeSlug}/{二级}/{三级}/{商品}（站点真实 SEO 地址）
+location ~ ^/products/([0-9]+|[^/]+/[0-9]+/[0-9]+(/[0-9]+)?)/?$ {
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 # 其余单段路径（无扩展名）转发后端：未登记的路径由 SEO 渲染返回品牌 404 壳 +
 # HTTP 404 状态码，避免爬虫把 SPA 裸壳 200 当可索引页面。静态资源与多段路径不受影响。
 location ~ ^/[^./]+/?$ {
-    proxy_pass http://127.0.0.1/seo/www$request_uri;
+    limit_except GET HEAD { deny all; }
+    rewrite ^/(.*)$ /seo/www/$1 break;
+    proxy_pass http://127.0.0.1;
     proxy_set_header Host              api.example.com;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 仅在 server {} 同时引入 frontend-csp-www.conf 时取消注释以下 6 行，避免重复安全头：
+    # proxy_hide_header Strict-Transport-Security;
+    # proxy_hide_header Content-Security-Policy;
+    # proxy_hide_header X-Frame-Options;
+    # proxy_hide_header X-Content-Type-Options;
+    # proxy_hide_header Referrer-Policy;
+    # proxy_hide_header Permissions-Policy;
 }
 
 location / {
@@ -80,7 +158,7 @@ location / {
 }
 ```
 
-> 内部转发走 `127.0.0.1:80`（HTTP）。若 API 站点开启强制 HTTPS 跳转会拦截该转发，需对 `127.0.0.1` 来源放行或改用 `https://api.example.com` 形式；后端已信任回环/私有网段代理（`bootstrap/app.php`），`X-Forwarded-Proto` 可正确传递 https。
+> 内部转发走 `127.0.0.1:80`（HTTP）。若 API 站点开启强制 HTTPS 跳转会拦截该转发，需对 `127.0.0.1` 来源放行或改用 `https://api.example.com` 形式；后端默认仅信任回环代理 `TRUSTED_PROXIES=127.0.0.1,::1`（`backend/config/trustedproxy.php`），切勿默认信任全部私有网段，`X-Forwarded-Proto` 可在此前提下正确传递 `https`。
 
 ## 3. 用户控制台：console
 
@@ -109,7 +187,7 @@ location ^~ /ws/vnc {
     proxy_http_version 1.1;
     proxy_set_header Host              $host;
     proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For   $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header Upgrade           $http_upgrade;
     proxy_set_header Connection        "upgrade";

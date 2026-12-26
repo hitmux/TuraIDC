@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\ProductCatalog;
 
+use App\Constants\BillingCycle;
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
@@ -20,6 +21,8 @@ use App\Services\Integrations\Plugins\UpstreamBindingWriter;
 use App\Services\ProductCatalog\Concerns\HandlesProductCatalogHelpers;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Support\ProductAutoSetup;
+use App\Support\ProductPayType;
 use App\Support\ProductProvisionHostname;
 use App\Support\SqlLike;
 use Carbon\Carbon;
@@ -60,6 +63,7 @@ class ProductAdminService
                     'status',
                     'sort_order',
                     'auto_setup',
+                    'allow_qty',
                     'deleted_at',
                     ...Product::optionalSelectColumns([
                         'custom_display_name',
@@ -70,8 +74,21 @@ class ProductAdminService
                         'product_discount_group_id',
                         'description_sync_enabled',
                         'description_synced_at',
+                        'setup_fee',
+                        'setup_fees',
+                        'pay_type',
+                        'referral_reward_rate',
                     ]),
                     'updated_at',
+                    // 试用：卡片/详情/后台列表共用同一份口径
+                    'trial_enabled',
+                    'trial_days',
+                    'trial_price',
+                    'trial_once_per_user',
+                    'trial_cycle_type',
+                    'trial_max_per_user',
+                    'trial_num_rule',
+                    'trial_conditions',
                 ])
                 ->with([
                     'productGroup.secondProductGroup.firstProductGroup',
@@ -293,7 +310,11 @@ class ProductAdminService
     public function createProduct(array $data): Product
     {
         $product = DB::transaction(function () use ($data) {
-            $prepared = $this->prepareProductPayload($data);
+            $prepared = $this->prepareProductPayload(
+                $data,
+                trialConditionsExplicit: array_key_exists('trial_conditions', $data),
+                trialEnabledExplicit: array_key_exists('trial_enabled', $data),
+            );
 
             /** @var Product $product */
             $product = Product::withoutEvents(
@@ -320,9 +341,32 @@ class ProductAdminService
                 $data['console_template'] = $product->console_template;
             }
 
-            $prepared = $this->prepareProductPayload(array_replace($data, [
-                'id' => (int) $product->id,
-            ]));
+            $trialEnabledExplicit = array_key_exists('trial_enabled', $data);
+            $trialConditionsExplicit = array_key_exists('trial_conditions', $data);
+            $rawTrialConditions = $product->getAttribute('trial_conditions');
+            $existingTrialConditions = is_array($rawTrialConditions) ? $rawTrialConditions : null;
+            $existingUnknownTrialConditions = array_values(array_diff(
+                $product->rawTrialConditions(),
+                ['email', 'phone', 'wechat', 'realname']
+            ));
+
+            // 以下各列在 prepareProductPayload 里是无条件写默认值（库存 -1、设置费 0、
+            // 购买要求空、排序 0、试用关闭）。编辑页与「最小字段集」脚本都不会传它们，
+            // 不回填就等于「保存一次，库存变不限、设置费清零、实名/手机要求丢失、排序归零、试用被关掉」。
+            // 与上面的 console_template 同一口径：未传即保持原值，只有显式传才覆盖。
+            foreach (['stock', 'allow_qty', 'pay_type', 'referral_reward_rate', 'setup_fee', 'setup_fees', 'purchase_requires', 'sort_order', 'trial_enabled', 'trial_days', 'trial_price', 'trial_once_per_user', 'trial_cycle_type', 'trial_max_per_user', 'trial_num_rule', 'trial_conditions'] as $preservedColumn) {
+                if (! array_key_exists($preservedColumn, $data)) {
+                    $data[$preservedColumn] = $product->{$preservedColumn};
+                }
+            }
+
+            $prepared = $this->prepareProductPayload(
+                array_replace($data, ['id' => (int) $product->id]),
+                trialConditionsExplicit: $trialConditionsExplicit,
+                preservedUnknownTrialConditions: $existingUnknownTrialConditions,
+                existingTrialConditions: $existingTrialConditions,
+                trialEnabledExplicit: $trialEnabledExplicit,
+            );
             Product::withoutEvents(fn () => $product->update($prepared['base']));
             $stockChanged = $product->wasChanged('stock');
             $product->refresh()->loadMissing('supplier');
@@ -1717,13 +1761,67 @@ class ProductAdminService
         ];
     }
 
-    private function prepareProductPayload(array $data): array
-    {
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  list<string>  $preservedUnknownTrialConditions
+     * @param  array<int, mixed>|null  $existingTrialConditions
+     * @return array<string, mixed>
+     */
+    private function prepareProductPayload(
+        array $data,
+        bool $trialConditionsExplicit = true,
+        array $preservedUnknownTrialConditions = [],
+        ?array $existingTrialConditions = null,
+        bool $trialEnabledExplicit = true,
+    ): array {
         $targetHierarchy = $this->resolveTargetHierarchy($data);
         $productTypeCode = (string) $targetHierarchy['service_type_code'];
 
-        $pricing = $this->normalizePricing($data['pricing'] ?? []);
-        throw_if($pricing === [], new BusinessException('请至少配置一个计费周期价格'));
+        $payType = ProductPayType::normalize($data['pay_type'] ?? null);
+        $rawTrialEnabled = array_key_exists('trial_enabled', $data)
+            && filter_var($data['trial_enabled'], FILTER_VALIDATE_BOOL);
+
+        if ($payType !== ProductPayType::RECURRING) {
+            if ($trialEnabledExplicit && $rawTrialEnabled) {
+                throw new BusinessException('免费领取与一次性买断商品不支持开启试用');
+            }
+
+            // 将既有试用商品切换为 free / onetime 且未显式开启试用时自动关闭试用，避免后台保存死锁
+            $effectiveTrialEnabled = false;
+        } else {
+            $effectiveTrialEnabled = $rawTrialEnabled;
+        }
+
+        $knownTrialConditions = ['email', 'phone', 'wechat', 'realname'];
+        if (! $trialConditionsExplicit) {
+            $trialConditions = $existingTrialConditions;
+        } else {
+            $submittedKnownConditions = array_values(array_intersect(
+                $knownTrialConditions,
+                array_map(
+                    static fn (mixed $item): string => strtolower(trim((string) $item)),
+                    (array) ($data['trial_conditions'] ?? [])
+                )
+            ));
+            // 试用开启时保留库中既有的未知上游条件，防止管理端 UI 编辑静默剥离 fail-closed 拦截；
+            // 关闭试用时允许清空。
+            $trialConditions = $effectiveTrialEnabled
+                ? array_values(array_unique(array_merge($submittedKnownConditions, $preservedUnknownTrialConditions)))
+                : $submittedKnownConditions;
+        }
+        $rawPricing = is_array($data['pricing'] ?? null) ? $data['pricing'] : [];
+        $pricing = $this->normalizePricing($rawPricing);
+
+        if ($payType === ProductPayType::ONETIME) {
+            $rawOneTime = $rawPricing[BillingCycle::ONE_TIME] ?? null;
+            throw_if(
+                $rawOneTime === null || $rawOneTime === '' || ! is_numeric($rawOneTime) || (float) $rawOneTime < 0,
+                new BusinessException('一次性买断商品请配置有效的一次性价格')
+            );
+            $pricing[BillingCycle::ONE_TIME] = number_format((float) $rawOneTime, 2, '.', '');
+        } elseif ($payType !== ProductPayType::FREE) {
+            throw_if($pricing === [], new BusinessException('请至少配置一个计费周期价格'));
+        }
 
         $upstreamBinding = is_array($data['upstream_binding'] ?? null) ? $data['upstream_binding'] : [];
         $supplierId = $this->normalizeNullableInt($upstreamBinding['supplier_id'] ?? null);
@@ -1798,12 +1896,48 @@ class ProductAdminService
                     : []),
                 'pricing' => $pricing,
                 'setup_fee' => max((float) ($data['setup_fee'] ?? 0), 0),
+                // 每周期独立初装费（对齐魔方定价表）：只归一传入的周期键；
+                // 「未传即不动」由 updateProduct 的保留名单机制处理。
+                'setup_fees' => $this->normalizeSetupFees($data['setup_fees'] ?? null),
                 'config_options' => $this->normalizeConfigOptions($data['config_options'] ?? []),
                 'purchase_requires' => $this->normalizePurchaseRequires($data['purchase_requires'] ?? []),
                 'stock' => (int) ($data['stock'] ?? -1),
+                // 允许一次购买多件（对齐魔方 allow_qty）：默认关闭
+                'allow_qty' => (bool) ($data['allow_qty'] ?? false),
+                // 付款类型：normalize 未知名回落 recurring
+                'pay_type' => $payType,
+                // 商品级推介佣金率：null = 跟随等级；>0 覆盖（0/负值归一为 null）
+                'referral_reward_rate' => $this->normalizeReferralRewardRate($data['referral_reward_rate'] ?? null),
                 'status' => (int) (($data['status'] ?? 1) ? 1 : 0),
                 'sort_order' => max((int) ($data['sort_order'] ?? 0), 0),
-                'auto_setup' => (int) (($data['auto_setup'] ?? 0) ? 1 : 0),
+                'auto_setup' => ProductAutoSetup::autoProvisionsAfterPayment((int) ($data['auto_setup'] ?? 0))
+                ? ProductAutoSetup::AFTER_PAYMENT
+                : (in_array((int) ($data['auto_setup'] ?? 0), ProductAutoSetup::values(), true)
+                    ? (int) ($data['auto_setup'] ?? 0)
+                    : ProductAutoSetup::MANUAL),
+                // 试用四列保持「未传即不动」：updateProduct 会把原值回填进 $data，
+                // 新建时则走这里的默认值（不提供试用）；非 recurring 商品互斥收口由上方逻辑保证。
+                'trial_enabled' => $effectiveTrialEnabled ? 1 : 0,
+                ...(array_key_exists('trial_days', $data)
+                    ? ['trial_days' => max((int) $data['trial_days'], 0)]
+                    : ['trial_days' => 0]),
+                ...(array_key_exists('trial_price', $data)
+                    ? ['trial_price' => max((float) $data['trial_price'], 0)]
+                    : ['trial_price' => 0]),
+                ...(array_key_exists('trial_once_per_user', $data)
+                    ? ['trial_once_per_user' => ! empty($data['trial_once_per_user']) ? 1 : 0]
+                    : ['trial_once_per_user' => 1]),
+                // 试用资格四列：未传即不动（update 会回填原值），新建时走默认
+                ...(array_key_exists('trial_cycle_type', $data)
+                    ? ['trial_cycle_type' => in_array($data['trial_cycle_type'], ['day', 'hour'], true) ? $data['trial_cycle_type'] : 'day']
+                    : ['trial_cycle_type' => 'day']),
+                ...(array_key_exists('trial_max_per_user', $data)
+                    ? ['trial_max_per_user' => (int) $data['trial_max_per_user']]
+                    : ['trial_max_per_user' => 1]),
+                ...(array_key_exists('trial_num_rule', $data)
+                    ? ['trial_num_rule' => ! empty($data['trial_num_rule']) ? 1 : 0]
+                    : ['trial_num_rule' => 0]),
+                'trial_conditions' => $trialConditions,
             ],
             'category' => $targetHierarchy,
             'pricing' => $pricing,
@@ -1961,6 +2095,45 @@ class ProductAdminService
         }
     }
 
+    /**
+     * 每周期独立初装费归一（对齐魔方定价表「每周期两个数」）。
+     * 只认 BillingCycle 周期键，数值取 max(0, x)；全空返回 null（不写键，
+     * 该周期回落全局 setup_fee 列）。
+     */
+    private function normalizeSetupFees(mixed $fees): ?array
+    {
+        if (! is_array($fees)) {
+            return null;
+        }
+
+        $normalized = [];
+        foreach ($fees as $cycle => $value) {
+            $cycle = trim((string) $cycle);
+            if ($cycle === '' || ! is_numeric($value)) {
+                continue;
+            }
+
+            $normalized[$cycle] = number_format(max((float) $value, 0), 2, '.', '');
+        }
+
+        return $normalized !== [] ? $normalized : null;
+    }
+
+    /**
+     * 商品级推介佣金率归一：null/空串/非正数/超过 100 一律 null（跟随等级），
+     * 其余保留两位小数。
+     */
+    private function normalizeReferralRewardRate(mixed $value): ?string
+    {
+        if ($value === null || $value === '' || ! is_numeric($value)) {
+            return null;
+        }
+
+        $rate = round((float) $value, 2);
+
+        return $rate > 0 && $rate <= 100 ? number_format($rate, 2, '.', '') : null;
+    }
+
     private function normalizePurchaseRequires(mixed $requires): array
     {
         if (! is_array($requires)) {
@@ -1977,7 +2150,95 @@ class ProductAdminService
             $normalized['provision_hostname'] = $provisionHostnameRule;
         }
 
+        // 单账户持有上限（对齐魔方 clientscount / clientscount_rule）：
+        // 值 >0 才写键（省略即不限），计数规则只在限量生效时随键保存。
+        $maxPerUser = isset($requires['max_per_user']) && is_numeric($requires['max_per_user'])
+            ? (int) $requires['max_per_user']
+            : 0;
+        if ($maxPerUser > 0) {
+            $normalized['max_per_user'] = $maxPerUser;
+            $rule = trim((string) ($requires['max_per_user_rule'] ?? 'active'));
+            $normalized['max_per_user_rule'] = $rule === 'any' ? 'any' : 'active';
+        }
+
+        // 密码生成规则（对齐魔方 password_rule_*）：开关关闭或没选任何字符集时
+        // 不写键，开通阶段沿用系统默认口令，避免半配置状态产生「看似生效实则没有」。
+        $passwordRule = $this->normalizeProvisionPasswordRule($requires['provision_credential_rule'] ?? []);
+        if ($passwordRule !== null) {
+            $normalized['provision_credential_rule'] = $passwordRule;
+        }
+
+        // 主机名允许字符集（对齐魔方 host_rule_upper/lower/num）：至少选一类才写键，
+        // 全空表示跟随系统字符池。
+        $charsetRule = $this->normalizeProvisionHostnameCharset($requires['provision_hostname_charset'] ?? []);
+        if ($charsetRule !== null) {
+            $normalized['provision_hostname_charset'] = $charsetRule;
+        }
+
         return $normalized;
+    }
+
+    /**
+     * 商品级密码规则规范化：长度 6-20（魔方 password_rule_len_num 口径），
+     * 大写/小写/数字/特殊字符至少选一类。开关关闭或未选字符集返回 null
+     * （不写键），开通时走系统默认口令。
+     *
+     * 落库保留 enabled => true：再次编辑商品回填旧 purchase_requires 时不会因为缺 enabled
+     * 而被静默抹除；同时兼容历史已落库但未写 enabled 键的数据（只要未显式关闭且至少启用一类字符集即保留）。
+     */
+    private function normalizeProvisionPasswordRule(mixed $rule): ?array
+    {
+        if (! is_array($rule) || $rule === []) {
+            return null;
+        }
+
+        if (array_key_exists('enabled', $rule) && ! filter_var($rule['enabled'], FILTER_VALIDATE_BOOL)) {
+            return null;
+        }
+
+        $length = isset($rule['length']) && is_numeric($rule['length'])
+            ? (int) $rule['length']
+            : 13;
+        $length = max(6, min(20, $length));
+
+        $charset = [
+            'uppercase' => (bool) ($rule['uppercase'] ?? false),
+            'lowercase' => (bool) ($rule['lowercase'] ?? false),
+            'digits' => (bool) ($rule['digits'] ?? false),
+            'special' => (bool) ($rule['special'] ?? false),
+        ];
+
+        if (! in_array(true, $charset, true)) {
+            return null;
+        }
+
+        return [
+            'enabled' => true,
+            'length' => $length,
+        ] + $charset;
+    }
+
+    /**
+     * 主机名允许字符集规范化：大写/小写/数字至少选一类，否则返回 null
+     * （不写键，生成阶段沿用系统字符池）。
+     */
+    private function normalizeProvisionHostnameCharset(mixed $rule): ?array
+    {
+        if (! is_array($rule)) {
+            return null;
+        }
+
+        $charset = [
+            'uppercase' => (bool) ($rule['uppercase'] ?? false),
+            'lowercase' => (bool) ($rule['lowercase'] ?? false),
+            'digits' => (bool) ($rule['digits'] ?? false),
+        ];
+
+        if (! in_array(true, $charset, true)) {
+            return null;
+        }
+
+        return $charset;
     }
 
     private function normalizeProvisionHostnameRule(mixed $rule): ?array

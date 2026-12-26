@@ -36,6 +36,14 @@ class EdgeWafSyncService
             ];
         }
 
+        if ($this->isProtectedOrOverbroad($normalizedTarget)) {
+            return [
+                'synced' => false,
+                'safeline' => ['attempted' => false, 'ok' => false, 'message' => '目标位于受保护网段或前缀过宽，已拒绝同步'],
+                'cloudflare' => ['attempted' => false, 'ok' => false, 'message' => '目标位于受保护网段或前缀过宽，已拒绝同步'],
+            ];
+        }
+
         $safeline = $this->pushToSafeLine($normalizedTarget);
         $cloudflare = $this->pushToCloudflare($normalizedTarget, $reason);
 
@@ -46,23 +54,49 @@ class EdgeWafSyncService
         ];
     }
 
+    private function isProtectedOrOverbroad(string $target): bool
+    {
+        $normalizedTarget = trim($target);
+        if ($normalizedTarget === '' || app(IpBlockService::class)->isProtectedOrOverbroad($normalizedTarget)) {
+            Log::warning('[security:edge-sync] 跳过受保护或过宽的封禁目标，防止边缘自锁', [
+                'target' => $normalizedTarget,
+            ]);
+
+            return true;
+        }
+
+        return false;
+    }
+
     /**
      * @return array{attempted: bool, ok: bool, message: string}
      */
     public function pushToSafeLine(string $target): array
     {
+        $target = trim($target);
+        if ($this->isProtectedOrOverbroad($target)) {
+            return ['attempted' => false, 'ok' => false, 'message' => '目标位于受保护网段或前缀过宽，已拒绝同步'];
+        }
+
         $config = (array) config('security_access.edge_sync.safeline', []);
         if (! (bool) ($config['enabled'] ?? false)) {
             return ['attempted' => false, 'ok' => false, 'message' => 'SafeLine 同步未启用'];
         }
 
-        $apiBase = rtrim(trim((string) ($config['api_base'] ?? '')), '/');
+        $rawApiBase = trim((string) ($config['api_base'] ?? ''));
+        $apiBase = $this->normalizeSafeLineApiBase($rawApiBase);
         $apiToken = trim((string) ($config['api_token'] ?? ''));
         $ipGroupId = (int) ($config['ip_group_id'] ?? 0);
 
         // 密钥或必要参数为空直接拒绝
-        if ($apiBase === '' || $apiToken === '' || $ipGroupId <= 0) {
+        if ($rawApiBase === '' || $apiToken === '' || $ipGroupId <= 0) {
             return ['attempted' => false, 'ok' => false, 'message' => 'SafeLine 同步配置或密钥不完整，拒绝同步'];
+        }
+
+        if ($apiBase === null) {
+            Log::warning('[security:edge-sync] SafeLine 管理 API 地址不合法，拒绝同步');
+
+            return ['attempted' => false, 'ok' => false, 'message' => 'SafeLine 管理 API 地址格式不合法，拒绝同步'];
         }
 
         $timeout = max(2, min(15, (int) config('security_access.edge_sync.timeout_seconds', 5)));
@@ -71,9 +105,10 @@ class EdgeWafSyncService
         try {
             $request = Http::timeout($timeout)
                 ->withoutRedirecting()
+                ->withOptions(['proxy' => ''])
                 ->acceptJson()
                 ->withHeaders([
-                    'Authorization' => 'Bearer '.$apiToken,
+                    'X-SLCE-API-TOKEN' => $apiToken,
                 ]);
 
             if (! $verifyTls) {
@@ -126,6 +161,11 @@ class EdgeWafSyncService
      */
     public function pushToCloudflare(string $target, string $reason = ''): array
     {
+        $target = trim($target);
+        if ($this->isProtectedOrOverbroad($target)) {
+            return ['attempted' => false, 'ok' => false, 'message' => '目标位于受保护网段或前缀过宽，已拒绝同步'];
+        }
+
         $config = (array) config('security_access.edge_sync.cloudflare', []);
         if (! (bool) ($config['enabled'] ?? false)) {
             return ['attempted' => false, 'ok' => false, 'message' => 'Cloudflare 同步未启用'];
@@ -215,7 +255,7 @@ class EdgeWafSyncService
         return [
             'safeline' => [
                 'enabled' => (bool) ($safeline['enabled'] ?? false),
-                'configured' => trim((string) ($safeline['api_base'] ?? '')) !== ''
+                'configured' => $this->normalizeSafeLineApiBase((string) ($safeline['api_base'] ?? '')) !== null
                     && trim((string) ($safeline['api_token'] ?? '')) !== ''
                     && (int) ($safeline['ip_group_id'] ?? 0) > 0,
             ],
@@ -226,5 +266,43 @@ class EdgeWafSyncService
                     && trim((string) ($cloudflare['api_token'] ?? '')) !== '',
             ],
         ];
+    }
+
+    /**
+     * 校验 SafeLine 管理 API 基础地址。
+     *
+     * SafeLine 管理口通常部署在回环或内网地址（如 https://127.0.0.1:19443/api），
+     * 因此显式允许 loopback 与私网主机，不套用 OutboundEndpointPolicy；仅拒绝非 http(s)、
+     * 缺 host、含凭据（user/pass）、query、fragment 或控制字符的地址。
+     */
+    private function normalizeSafeLineApiBase(string $raw): ?string
+    {
+        $trimmed = rtrim(trim($raw), '/');
+        if ($trimmed === '' || preg_match('/[\x00-\x1f\x7f\s]/', $trimmed) === 1) {
+            return null;
+        }
+
+        if (str_contains($trimmed, '?') || str_contains($trimmed, '#')) {
+            return null;
+        }
+
+        $parts = parse_url($trimmed);
+        if (! is_array($parts)) {
+            return null;
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = trim((string) ($parts['host'] ?? ''));
+
+        if (! in_array($scheme, ['http', 'https'], true)
+            || $host === ''
+            || isset($parts['user'])
+            || isset($parts['pass'])
+            || isset($parts['query'])
+            || isset($parts['fragment'])) {
+            return null;
+        }
+
+        return $trimmed;
     }
 }

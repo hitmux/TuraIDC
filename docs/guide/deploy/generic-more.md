@@ -23,7 +23,7 @@
 >
 > 任一 `location` 里的 `add_header`（例如静态资源的 `Cache-Control`），都会导致该路径的`index.html` 无法使用策略，必须在该 `location` 内再贴一遍 CSP
 >
-> 建议存为 `snippets/frontend-csp-<端>.conf` ，然后再使用 `include`，避免出现错误。
+> 建议 CentOS Stream 10 存放在 `/etc/nginx/turaidc/frontend-csp-<端>.conf`（Debian 13 / Ubuntu 存放在 `/etc/nginx/snippets/frontend-csp-<端>.conf`），然后再使用 `include`，避免出现错误。
 
 > [!TIP] 自检
 > 运行 `curl -sI https://console.example.com/ | grep -i content-security-policy` 以确认响应头存在；
@@ -36,10 +36,10 @@
 
 ### 1 两种原生部署形态
 
-| 部署形态 | 转发规则                                                                     | 前端 shell 地址                                               | 备注                           |
-| -------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------ |
-| 宝塔     | [宝塔部署](bt-panel.md#_3-1-站点伪静态)                                      | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` | 面板托管站点                   |
-| 裸机部署 | [裸机部署](bare-metal.md#_7-2-www-tura-cloud-官网-静态回退-seo-动态渲染转发) | 同宝塔                                                        | 注意 API 站点强制 HTTPS 的跳转 |
+| 部署形态 | 转发规则                                                 | 前端 shell 地址                                               | 备注                           |
+| -------- | -------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------ |
+| 宝塔     | [宝塔部署](bt-panel.md#_3-1-站点伪静态)                  | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` | 面板托管站点                   |
+| 裸机部署 | [裸机部署](bare-metal.md#_6-nginx-配置-etc-nginx-conf-d) | 同宝塔                                                        | 注意 API 站点强制 HTTPS 的跳转 |
 
 ### 2 环境变量
 
@@ -95,20 +95,40 @@ user=www-data
 
 ### 2. systemd 常驻（裸机）
 
+以下内容与仓库 `deploy/systemd/turaidc-vnc-relay.service` 保持一致（默认用户 `nginx:nginx` 对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 `www-data`）。
+
 `/etc/systemd/system/turaidc-vnc-relay.service`：
 
 ```ini
 [Unit]
 Description=TuraIDC VNC Relay (php artisan vnc:relay)
-After=network.target
+After=network.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
-User=www-data
+# 默认对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 www-data。
+User=nginx
+Group=nginx
 WorkingDirectory=/opt/turaidc/backend
-ExecStart=/usr/bin/php artisan vnc:relay
+# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.4 模块流），请改为 /usr/bin/php84。
+ExecStart=/usr/bin/php artisan vnc:relay --host=127.0.0.1
 Restart=always
 RestartSec=3
+LimitNOFILE=8192
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/turaidc/backend/storage
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

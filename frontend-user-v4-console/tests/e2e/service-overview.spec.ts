@@ -21,6 +21,8 @@ const SERVICE_ID = 3993;
 const BASE_DETAIL = {
   id: SERVICE_ID,
   name: '香港PCCW 4核8G300Mbps',
+  // 真机 3993 的主机名（= services.domain），客户对上游报障报的就是它
+  domain: 'ser111608170755',
   status: 1,
   billing_cycle: 'monthly',
   billing_cycle_label: '月付',
@@ -206,5 +208,149 @@ test.describe('服务控制台 · 实例概览（真机 3993 样本）', () => {
     await page.reload({ waitUntil: 'domcontentloaded' });
 
     await expect(portCell(page)).toContainText('--');
+  });
+});
+
+test.describe('主机名与实例 ID 同级展示', () => {
+  test('基本信息卡把主机名放在实例 ID 旁边，同样可复制', async ({ page }) => {
+    await mockClientApi(page);
+    await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+    const infoCard = page.locator('.console-panel').filter({ hasText: '基本信息' }).first();
+    await expect(infoCard).toContainText('实例 ID');
+    await expect(infoCard).toContainText(String(SERVICE_ID));
+
+    // 主机名（domain）与实例 ID 在同一张卡里，层级一致
+    await expect(infoCard).toContainText('主机名');
+    await expect(infoCard).toContainText('ser111608170755');
+
+    // 两格都带复制入口（InfoCell 的 copy-link 按 label 生成 aria-label）
+    await expect(infoCard.locator('.copy-link[aria-label="复制实例 ID"]')).toBeVisible();
+    await expect(infoCard.locator('.copy-link[aria-label="复制主机名"]')).toBeVisible();
+  });
+
+  test('登录凭据卡里的地址项不再叫主机名（那项是连接地址）', async ({ page }) => {
+    await mockClientApi(page);
+    await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+    // 连接地址（IP / 域名）与主机名是两个概念：凭据卡用「连接地址」标签
+    const credentialCard = page.locator('.console-panel').filter({ hasText: '登录凭据' }).first();
+    await expect(credentialCard).toContainText('连接地址');
+  });
+});
+
+test.describe('计费周期与续费按钮可见性（P1-7）', () => {
+  async function mockCompactCdnService(page: Page, billingCycle: string, billingCycleLabel: string) {
+    await mockClientBrowserSession(page);
+    await page.route(clientApiExceptBrowserSession, async (route: Route) => {
+      const url = new URL(route.request().url());
+      const ok = (data: unknown) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+      if (url.pathname.endsWith('/auth/info')) {
+        return ok({ id: 1000, name: 'e2e用户', nickname: 'e2e用户', email: 'e2e@example.com', cash_balance: '0.00' });
+      }
+      if (url.pathname.endsWith(`/services/${SERVICE_ID}`)) {
+        return ok({
+          service: {
+            ...BASE_DETAIL,
+            console_template: 'cdn',
+            billing_cycle: billingCycle,
+            billing_cycle_label: billingCycleLabel,
+          },
+        });
+      }
+      if (url.pathname.endsWith(`/services/${SERVICE_ID}/connection`)) {
+        return ok({ connection: {} });
+      }
+      return ok({});
+    });
+  }
+
+  test('ontrial 试用实例展示「续费」与「续费管理」入口以支持转正', async ({ page }) => {
+    await mockCompactCdnService(page, 'ontrial', '试用');
+    await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('.console-header-actions').getByRole('button', { name: '续费' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '续费管理' })).toBeVisible();
+  });
+
+  for (const [cycle, label] of [
+    ['free', '免费'],
+    ['one_time', '一次性'],
+  ] as const) {
+    test(`${cycle} 实例隐藏「续费」与「续费管理」入口`, async ({ page }) => {
+      await mockCompactCdnService(page, cycle, label);
+      await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+      await expect(page.locator('.console-header-actions')).toBeVisible();
+      await expect(page.locator('.console-header-actions').getByRole('button', { name: '续费' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '续费管理' })).toHaveCount(0);
+    });
+  }
+
+  async function mockComputeService(
+    page: Page,
+    billingCycle: string,
+    billingCycleLabel: string,
+    autoRenew: number = 0,
+  ) {
+    await mockClientBrowserSession(page);
+    await page.route(clientApiExceptBrowserSession, async (route: Route) => {
+      const url = new URL(route.request().url());
+      const ok = (data: unknown) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+
+      if (url.pathname.endsWith('/auth/info')) {
+        return ok({ id: 1000, name: 'e2e用户', nickname: 'e2e用户', email: 'e2e@example.com', cash_balance: '0.00' });
+      }
+      if (url.pathname.endsWith(`/services/${SERVICE_ID}`)) {
+        return ok({
+          service: {
+            ...BASE_DETAIL,
+            console_template: 'compute',
+            billing_cycle: billingCycle,
+            billing_cycle_label: billingCycleLabel,
+            auto_renew: autoRenew,
+          },
+        });
+      }
+      if (url.pathname.endsWith(`/services/${SERVICE_ID}/connection`)) {
+        return ok({ connection: {} });
+      }
+      return ok({});
+    });
+  }
+
+  test('通用云主机 ontrial 试用实例保留「续费管理」与自动续费开关', async ({ page }) => {
+    await mockComputeService(page, 'ontrial', '试用', 0);
+    await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('.console-header-actions')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: '续费管理' })).toBeVisible();
+    await expect(page.locator('.console-auto-renew-line')).toBeVisible();
+  });
+
+  for (const [cycle, label] of [
+    ['free', '免费'],
+    ['one_time', '一次性'],
+  ] as const) {
+    test(`通用云主机 ${cycle} 实例（auto_renew=0）隐藏「续费管理」与自动续费开关`, async ({ page }) => {
+      await mockComputeService(page, cycle, label, 0);
+      await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+      await expect(page.locator('.console-header-actions')).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('button', { name: '续费管理' })).toHaveCount(0);
+      await expect(page.locator('.console-auto-renew-line')).toHaveCount(0);
+    });
+  }
+
+  test('通用云主机一次性实例若存在历史 auto_renew=1 脏数据，仍允许关闭自动续费开关', async ({ page }) => {
+    await mockComputeService(page, 'one_time', '一次性', 1);
+    await page.goto(`/client/services/${SERVICE_ID}`, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('.console-header-actions')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: '续费管理' })).toHaveCount(0);
+    await expect(page.locator('.console-auto-renew-line')).toBeVisible();
   });
 });

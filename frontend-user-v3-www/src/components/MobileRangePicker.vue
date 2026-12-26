@@ -7,7 +7,7 @@
           type="button"
           class="mrange-btn"
           :aria-label="`${label} ${t('layout.a11y.stepperDecrease')}`"
-          :disabled="isFixed || modelValue <= min"
+          :disabled="isDisabled || modelValue <= min"
           @click="step(-1)"
         >
           <svg viewBox="0 0 12 12" fill="none" width="12" height="12">
@@ -19,12 +19,15 @@
             />
           </svg>
         </button>
-        <span class="mrange-value">{{ modelValue }}</span>
+        <span class="mrange-value">
+          {{ modelValue
+          }}<span v-if="unit" class="mrange-unit">{{ unit }}</span>
+        </span>
         <button
           type="button"
           class="mrange-btn"
           :aria-label="`${label} ${t('layout.a11y.stepperIncrease')}`"
-          :disabled="isFixed || modelValue >= max"
+          :disabled="isDisabled || modelValue >= max"
           @click="step(1)"
         >
           <svg viewBox="0 0 12 12" fill="none" width="12" height="12">
@@ -42,14 +45,14 @@
       <input
         type="range"
         class="mrange-slider"
-        :class="{ 'is-disabled': isFixed }"
+        :class="{ 'is-disabled': isDisabled }"
         :aria-label="label"
         :min="sliderMin"
         :max="sliderMax"
         :step="stepSize"
         :value="modelValue"
-        :disabled="isFixed"
-        @input="$emit('update:modelValue', Number($event.target.value))"
+        :disabled="isDisabled"
+        @input="onInput"
       />
       <div class="mrange-labels">
         <span>{{ min }}</span>
@@ -66,18 +69,30 @@ import { t } from "@/locales";
 const props = defineProps({
   modelValue: { type: Number, default: 1 },
   label: { type: String, default: "" },
+  // 数量单位（GB / Mbps / 个…）：后端按配置项 unit 下发，缺失为空不渲染
+  unit: { type: String, default: "" },
   min: { type: Number, default: 1 },
   max: { type: Number, default: 9999 },
   stepSize: { type: Number, default: 1 },
+  disabled: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(["update:modelValue"]);
 
-const isFixed = computed(() => props.min === props.max);
+const isRangeFixed = computed(() => props.min === props.max);
+const isDisabled = computed(() => props.disabled || isRangeFixed.value);
 const sliderMin = computed(() => props.min);
-const sliderMax = computed(() => (isFixed.value ? props.min + 1 : props.max));
+const sliderMax = computed(() =>
+  isRangeFixed.value ? props.min + 1 : props.max,
+);
+
+function onInput(event) {
+  if (isDisabled.value) return;
+  emit("update:modelValue", Number(event.target.value));
+}
 
 function step(delta) {
+  if (isDisabled.value) return;
   const next = props.modelValue + delta * props.stepSize;
   const clamped = Math.max(props.min, Math.min(props.max, next));
   emit("update:modelValue", clamped);
@@ -148,6 +163,13 @@ function step(delta) {
   border-left: 1px solid $color-primary-border;
   border-right: 1px solid $color-primary-border;
   padding: 0 4px;
+}
+
+.mrange-unit {
+  margin-left: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: $text-color-placeholder;
 }
 
 .mrange-track-wrap {

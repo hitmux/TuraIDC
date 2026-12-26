@@ -54,6 +54,8 @@ class AdminProductDetailResource extends JsonResource
                 'items' => $this->pricing((array) ($product->pricing ?? [])),
                 'primary_price' => $this->primaryPrice((array) ($product->pricing ?? []), $product),
                 'setup_fee' => number_format((float) ($product->setup_fee ?? 0), 2, '.', ''),
+                // 每周期独立初装费：编辑页据此回填按周期输入
+                'setup_fees' => $product->setupFeesArray(),
             ],
             'configuration' => [
                 'console_template' => $product->console_template,
@@ -69,10 +71,47 @@ class AdminProductDetailResource extends JsonResource
                 'require_verification' => (bool) ($purchaseRequires['require_verification'] ?? false),
                 'require_phone' => (bool) ($purchaseRequires['require_phone'] ?? false),
                 'provision_hostname' => ProductProvisionHostname::fromPurchaseRequires($purchaseRequires),
+                // 单账户持有上限：0/缺省 = 不限
+                'max_per_user' => (int) ($purchaseRequires['max_per_user'] ?? 0),
+                'max_per_user_rule' => (string) ($purchaseRequires['max_per_user_rule'] ?? 'active'),
+                // 密码生成规则：null = 未启用（沿用系统默认口令）
+                'provision_credential_rule' => is_array($purchaseRequires['provision_credential_rule'] ?? null)
+                    ? $purchaseRequires['provision_credential_rule']
+                    : null,
+                // 主机名允许字符集：null = 跟随系统字符池
+                'provision_hostname_charset' => is_array($purchaseRequires['provision_hostname_charset'] ?? null)
+                    ? $purchaseRequires['provision_hostname_charset']
+                    : null,
             ],
             'provisioning' => [
                 'stock' => (int) ($product->stock ?? -1),
                 'auto_setup' => (int) ($product->auto_setup ?? 0),
+                'allow_qty' => (bool) ($product->allow_qty ?? false),
+            ],
+            // 付款类型（对齐魔方 pay_type）：购买页周期按钮据此生成
+            'pay_type' => $product->payType(),
+            // 商品级推介佣金率：null = 跟随会员等级/全局费率
+            'referral_reward_rate' => $product->referralRewardRate(),
+            // 试用：编辑页回填与前台展示共用同一份口径（hasTrial 要求开关+天数同时成立）
+            'trial' => [
+                'enabled' => $product->hasTrial(),
+                'days' => (int) ($product->trial_days ?? 0),
+                'price' => number_format($product->trialPrice(), 2, '.', ''),
+
+                'once_per_user' => (int) ($product->trial_once_per_user ?? 1) === 1,
+
+                'cycle_type' => $product->trialCycleType(),
+
+                'max_per_user' => $product->trialMaxPerUser(),
+
+                'num_rule' => $product->trialCountsActiveOnly(),
+
+                'conditions' => $product->trialConditions(),
+
+                'unsupported_conditions' => array_values(array_diff(
+                    $product->rawTrialConditions(),
+                    ['email', 'phone', 'wechat', 'realname']
+                )),
             ],
             'upstream_binding' => $this->upstreamBinding($product),
             'product_discount_group' => $product->productDiscountGroup ? [

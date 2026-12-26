@@ -1,0 +1,25 @@
+[Unit]
+Description=TuraIDC L2 WAF (Caddy + OWASP Coraza + OWASP CRS v4)
+Requires=docker.service
+Wants=network-online.target
+After=network-online.target docker.service firewalld.service
+RequiresMountsFor=/opt/coraza-waf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/coraza-waf
+# 下方 docker run 校验挂载使用 :ro,z / :rw,z，使 CentOS Stream 10 SELinux Enforcing 下
+# /opt/coraza-waf/* 保持共享标签 container_file_t（与 docker-compose.yaml.example 的 bind.selinux: z 一致；
+# 严禁对 /etc/localtime 等系统路径添加 :z）。在非 SELinux 宿主上若需精简，可去掉 ,z。
+ExecStartPre=/usr/bin/docker run --rm --user 1010:1010 --cap-drop ALL --security-opt no-new-privileges:true -v /opt/coraza-waf/conf:/etc/coraza/conf:ro,z -v /opt/coraza-waf/rules:/etc/coraza/rules:ro,z -v /opt/coraza-waf/certs:/etc/coraza/certs:ro,z -v /opt/coraza-waf/logs:/var/log/coraza:rw,z turaidc-coraza-waf:caddy2.11.9-coraza2.7.0-crs4.30.0 validate --config /etc/coraza/conf/Caddyfile --adapter caddyfile
+ExecStart=/usr/bin/docker compose -f /opt/coraza-waf/docker-compose.yaml up -d
+ExecStartPost=/usr/bin/curl --fail --silent --show-error --max-time 3 --retry 20 --retry-delay 1 --retry-connrefused --retry-all-errors --output /dev/null http://127.0.0.1:18449/healthz
+# 注意：coraza-caddy 会按 Caddyfile directives 字符串缓存已编译规则，仅修改 rules/*.conf 时
+# raw `caddy reload` 不会生效，故 ExecReload 固定执行 --force-recreate 重建容器并验证健康端点。
+ExecReload=/bin/sh -c '/usr/bin/docker run --rm --user 1010:1010 --cap-drop ALL --security-opt no-new-privileges:true -v /opt/coraza-waf/conf:/etc/coraza/conf:ro,z -v /opt/coraza-waf/rules:/etc/coraza/rules:ro,z -v /opt/coraza-waf/certs:/etc/coraza/certs:ro,z -v /opt/coraza-waf/logs:/var/log/coraza:rw,z turaidc-coraza-waf:caddy2.11.9-coraza2.7.0-crs4.30.0 validate --config /etc/coraza/conf/Caddyfile --adapter caddyfile && /usr/bin/docker compose -f /opt/coraza-waf/docker-compose.yaml up -d --force-recreate && /usr/bin/curl --fail --silent --show-error --max-time 3 --retry 20 --retry-delay 1 --retry-connrefused --retry-all-errors --output /dev/null http://127.0.0.1:18449/healthz'
+ExecStop=/usr/bin/docker compose -f /opt/coraza-waf/docker-compose.yaml down
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

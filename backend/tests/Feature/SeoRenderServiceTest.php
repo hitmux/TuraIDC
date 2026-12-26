@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ProductType;
+use App\Http\Controllers\Site\SeoController;
 use App\Models\ContentArticle;
 use App\Models\FirstProductGroup;
 use App\Models\Product;
 use App\Models\SecondProductGroup;
 use App\Models\ThirdProductGroup;
+use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 use App\Services\Site\SeoRenderService;
+use App\Services\Site\SiteProductReadService;
+use App\Support\ContentPublishedCacheVersion;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -58,6 +62,8 @@ HTML);
             @unlink($this->shellPath);
         }
 
+        $this->flushVolatileCache();
+
         parent::tearDown();
     }
 
@@ -81,8 +87,24 @@ HTML);
 
     public function test_sitemap_contains_on_sale_product_detail_pages(): void
     {
+        $hierarchy = $this->createVisibleGroupHierarchy();
         $product = Product::query()->create([
             'name' => 'SEO Sitemap Product',
+            'product_type' => 'vps',
+            'product_group_id' => (int) $hierarchy['third']->id,
+            'service_type_code' => $hierarchy['service_type_code'],
+            'pricing' => ['monthly' => '20.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => 1,
+            'status' => 1,
+            'sort_order' => 0,
+            'provision_module' => null,
+            'auto_setup' => 0,
+        ]);
+        $orphanProduct = Product::query()->create([
+            'name' => 'SEO Sitemap Orphan Product',
             'product_type' => 'vps',
             'pricing' => ['monthly' => '20.00'],
             'setup_fee' => '0.00',
@@ -99,11 +121,19 @@ HTML);
             Cache::flush();
             $xml = $this->app->make(SeoRenderService::class)->sitemap();
 
+            $expectedPath = '/products/'.$hierarchy['type_segment'].'/'.$hierarchy['second']->id.'/'.$hierarchy['third']->id.'/'.$product->id;
             // 商品详情页必须进 sitemap：它才是 IDC 真正的获客落地页
-            $this->assertStringContainsString('/products/'.(int) $product->id, $xml);
+            $this->assertStringContainsString($expectedPath, $xml);
+            // 缺失可见分组路径的孤儿商品不得进 sitemap
+            $this->assertStringNotContainsString('/products/'.(int) $orphanProduct->id, $xml);
+            // 补充 /open-source 与全部 /solutions/{key}
+            $this->assertStringContainsString('/open-source</loc>', $xml);
+            $this->assertStringContainsString('/solutions/ecommerce</loc>', $xml);
+            $this->assertStringContainsString('/solutions/government</loc>', $xml);
         } finally {
             // 必须清理：留下的在售商品会抬高后续用例里的目录 lastmod
-            Product::query()->whereKey($product->id)->forceDelete();
+            Product::query()->whereKey([$product->id, $orphanProduct->id])->forceDelete();
+            $this->cleanupVisibleGroupHierarchy($hierarchy);
             Cache::flush();
         }
     }
@@ -116,11 +146,14 @@ HTML);
      */
     public function test_sitemap_lastmod_is_not_faked_as_today(): void
     {
+        $hierarchy = $this->createVisibleGroupHierarchy();
         // 造一个更新于过去的商品；此时首页/products 的 lastmod 不应等于今天
         $past = now()->subDays(30)->startOfDay();
         $product = Product::query()->create([
             'name' => 'SEO Sitemap Lastmod Product',
             'product_type' => 'vps',
+            'product_group_id' => (int) $hierarchy['third']->id,
+            'service_type_code' => $hierarchy['service_type_code'],
             'pricing' => ['monthly' => '30.00'],
             'setup_fee' => '0.00',
             'config_options' => [],
@@ -137,10 +170,12 @@ HTML);
             Cache::flush();
             $xml = $this->app->make(SeoRenderService::class)->sitemap();
 
-            // 真实上限：库里所有在售商品 updated_at 的最大日期（测试库里可能有其它用例留下的商品，
+            // 真实上限：库里所有可见在售商品 updated_at 的最大日期（测试库里可能有其它用例留下的商品，
             // 所以断言「等于真实上限」而不是「不等于今天」）
             $expected = Product::query()
                 ->onSale()
+                ->whereNotNull('product_group_id')
+                ->withVisibleProductGroupPath(ProductType::visibleValues())
                 ->max('updated_at');
 
             $expectedDate = $expected !== null ? Carbon::parse((string) $expected)->toDateString() : null;
@@ -154,12 +189,14 @@ HTML);
             }
 
             // 商品详情页的 lastmod 必须等于它的真实 updated_at
+            $expectedPath = '/products/'.$hierarchy['type_segment'].'/'.$hierarchy['second']->id.'/'.$hierarchy['third']->id.'/'.$product->id;
             $this->assertSame(
                 $past->toDateString(),
-                $this->sitemapLastmodOf($xml, '/products/'.(int) $product->id)
+                $this->sitemapLastmodOf($xml, $expectedPath)
             );
         } finally {
             Product::query()->whereKey($product->id)->forceDelete();
+            $this->cleanupVisibleGroupHierarchy($hierarchy);
             Cache::flush();
         }
     }
@@ -459,10 +496,13 @@ HTML);
      */
     public function test_products_page_links_to_on_sale_products(): void
     {
+        $hierarchy = $this->createVisibleGroupHierarchy();
         $product = Product::query()->create([
             'name' => 'SEO Catalog Link Product',
             'custom_display_name' => '香港 CN2 测试配置',
             'product_type' => 'vps',
+            'product_group_id' => (int) $hierarchy['third']->id,
+            'service_type_code' => $hierarchy['service_type_code'],
             'pricing' => ['monthly' => '66.00'],
             'setup_fee' => '0.00',
             'config_options' => [],
@@ -476,14 +516,285 @@ HTML);
 
         try {
             $html = $this->app->make(SeoRenderService::class)->render('products')['html'];
+            $expectedHref = '/products/'.$hierarchy['type_segment'].'/'.$hierarchy['second']->id.'/'.$hierarchy['third']->id.'/'.$product->id;
 
             $this->assertStringContainsString('在售配置', $html);
-            $this->assertStringContainsString('href="/products/'.(int) $product->id.'"', $html);
+            $this->assertStringContainsString('href="'.$expectedHref.'"', $html);
             $this->assertStringContainsString('香港 CN2 测试配置', $html);
             // 有价格时一并输出，用户看到的卡片信息与快照一致
             $this->assertStringContainsString('66.00', $html);
         } finally {
             $product->forceDelete();
+            $this->cleanupVisibleGroupHierarchy($hierarchy);
+        }
+    }
+
+    public function test_product_detail_supports_case_insensitive_slug_and_four_segment_fallback(): void
+    {
+        $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productDetail')
+            ->with(9991)
+            ->andReturn([
+                'id' => 9991,
+                'name' => 'Fallback Product',
+                'combined_display_name' => 'Fallback Product',
+                'first_product_group_slug' => 'vps',
+                'first_product_group_code' => 'vps',
+                'second_product_group_id' => 101,
+                'third_product_group_id' => 0,
+                'primary_price' => '19.00',
+                'primary_cycle' => '月',
+                'group' => ['name' => '测试分类', 'full_name' => '云服务器 / 测试分类'],
+            ]);
+        $readService->shouldReceive('productDetail')
+            ->with(9992)
+            ->andReturn([
+                'id' => 9992,
+                'name' => 'Full Path Product',
+                'combined_display_name' => 'Full Path Product',
+                'first_product_group_slug' => 'vps',
+                'first_product_group_code' => 'vps',
+                'second_product_group_id' => 101,
+                'third_product_group_id' => 202,
+                'primary_price' => '29.00',
+                'primary_cycle' => '月',
+                'group' => ['name' => '测试子分类', 'full_name' => '云服务器 / 测试子分类'],
+            ]);
+
+        $service = $this->app->make(SeoRenderService::class);
+
+        $fallback = $service->render('products/VPS/101/9991');
+        $this->assertSame(200, $fallback['status']);
+        $this->assertStringContainsString('/products/vps/101/9991', $fallback['html']);
+        $this->assertStringContainsString('Fallback Product', $fallback['html']);
+
+        $full = $service->render('products/VPS/101/202/9992');
+        $this->assertSame(200, $full['status']);
+        $this->assertStringContainsString('/products/vps/101/202/9992', $full['html']);
+        $this->assertStringContainsString('Full Path Product', $full['html']);
+    }
+
+    public function test_nginx_rewrite_regex_matches_two_four_and_five_segment_product_urls(): void
+    {
+        $confPath = dirname(__DIR__, 3).'/deploy/nginx/idc.25y.cn.rewrite.conf';
+        $this->assertFileExists($confPath);
+
+        $content = (string) file_get_contents($confPath);
+        $this->assertSame(
+            1,
+            preg_match('/location\s+~\s+(\^\/products\/[^\s{]+)/', $content, $matches),
+            'rewrite conf 应声明 /products/ 的 location 正则'
+        );
+
+        $pattern = '#'.$matches[1].'#';
+        $this->assertSame(1, preg_match($pattern, '/products/9991'));
+        $this->assertSame(1, preg_match($pattern, '/products/vps/101/9991'));
+        $this->assertSame(1, preg_match($pattern, '/products/vps/101/202/9992'));
+        $this->assertSame(1, preg_match($pattern, '/products/vps/101/9991/'));
+        $this->assertSame(0, preg_match($pattern, '/products/vps/101/202/9992/extra'));
+    }
+
+    public function test_not_found_path_uses_short_ttl_negative_cache_and_does_not_cache_exceptions(): void
+    {
+        Cache::flush();
+        $this->flushVolatileCache();
+
+        $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productDetail')
+            ->once()
+            ->with(999991)
+            ->andReturn(null);
+
+        $service = $this->app->make(SeoRenderService::class);
+
+        $first = $service->render('products/999991');
+        $second = $service->render('products/999991');
+
+        $this->assertSame(404, $first['status']);
+        $this->assertSame(404, $second['status']);
+        $this->assertStringContainsString('noindex,nofollow', $second['html']);
+
+        // 非动态扫描路径不得写入负缓存（防止随机 404 扫描撑爆缓存池）
+        $scannerPath = 'wp-login-scan-'.bin2hex(random_bytes(4));
+        $scannerResult = $service->render($scannerPath);
+        $this->assertSame(404, $scannerResult['status']);
+        $scannerKey = 'seo:www:page:not_found:'.sha1($scannerPath)
+            .':v'.ContentPublishedCacheVersion::current()
+            .':c'.app(SiteCatalogCacheInvalidator::class)->currentVersion();
+        $this->assertNull(Cache::get($scannerKey));
+        $this->assertNull(Cache::store('redis_volatile')->get($scannerKey));
+
+        // 动态前缀 404 哨兵落入 redis_volatile，不污染主缓存
+        $productNotFoundKey = 'seo:www:page:not_found:'.sha1('products/999991')
+            .':v'.ContentPublishedCacheVersion::current()
+            .':c'.app(SiteCatalogCacheInvalidator::class)->currentVersion();
+        $this->assertSame(['__not_found__' => true], Cache::store('redis_volatile')->get($productNotFoundKey));
+
+        // 异常路径不得写入负缓存
+        $readService->shouldReceive('productDetail')
+            ->twice()
+            ->with(999992)
+            ->andThrow(new \RuntimeException('transient failure'));
+
+        try {
+            $service->render('products/999992');
+            $this->fail('expected RuntimeException');
+        } catch (\RuntimeException) {
+        }
+
+        $this->expectException(\RuntimeException::class);
+        $service->render('products/999992');
+    }
+
+    public function test_seo_www_route_emits_www_csp_aligned_with_nginx_frontend_csp_conf(): void
+    {
+        $confPath = dirname(__DIR__, 3).'/deploy/nginx/frontend-csp-www.conf';
+        $this->assertFileExists($confPath);
+
+        $content = (string) file_get_contents($confPath);
+        $this->assertSame(
+            1,
+            preg_match('/add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;/', $content, $matches),
+            'frontend-csp-www.conf 应声明 Content-Security-Policy'
+        );
+        $expectedCsp = $matches[1];
+        $this->assertSame($expectedCsp, SeoController::WWW_CONTENT_SECURITY_POLICY);
+
+        $response = $this->get('/seo/www/about')->assertOk();
+        $actualCsp = (string) $response->headers->get('Content-Security-Policy');
+        $this->assertSame($expectedCsp, $actualCsp);
+        $this->assertStringNotContainsString("script-src 'self';", $actualCsp);
+    }
+
+    public function test_four_segment_visible_third_group_returns_200_noindex_shell_and_prevents_product_id_collision(): void
+    {
+        Cache::flush();
+        $this->flushVolatileCache();
+
+        $hierarchy = $this->createVisibleGroupHierarchy();
+        $thirdId = (int) $hierarchy['third']->id;
+        $secondId = (int) $hierarchy['second']->id;
+        $typeSegment = $hierarchy['type_segment'];
+
+        // 即使存在同 ID 商品，4 段路径也必须优先匹配可见三级分组，不触发 productDetail 查询
+        $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldNotReceive('productDetail');
+
+        try {
+            $service = $this->app->make(SeoRenderService::class);
+            $rendered = $service->render("products/{$typeSegment}/{$secondId}/{$thirdId}");
+
+            $this->assertSame(200, $rendered['status']);
+            $this->assertStringContainsString('content="noindex,nofollow"', $rendered['html']);
+            $this->assertStringContainsString($hierarchy['third']->name, $rendered['html']);
+            $this->assertStringContainsString("/products/{$typeSegment}/{$secondId}/{$thirdId}", $rendered['html']);
+            $this->assertStringContainsString('<div id="app"></div>', $rendered['html']);
+        } finally {
+            $this->cleanupVisibleGroupHierarchy($hierarchy);
+            Cache::flush();
+            $this->flushVolatileCache();
+        }
+    }
+
+    public function test_four_segment_product_fallback_rejects_product_that_belongs_to_a_third_group(): void
+    {
+        Cache::flush();
+        $this->flushVolatileCache();
+
+        $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productDetail')
+            ->once()
+            ->with(9998)
+            ->andReturn([
+                'id' => 9998,
+                'name' => 'Has Third Group Product',
+                'combined_display_name' => 'Has Third Group Product',
+                'first_product_group_slug' => 'vps',
+                'first_product_group_code' => 'vps',
+                'second_product_group_id' => 101,
+                'third_product_group_id' => 202,
+                'primary_price' => '29.00',
+                'primary_cycle' => '月',
+                'group' => ['name' => '测试子分类', 'full_name' => '云服务器 / 测试子分类'],
+            ]);
+
+        $rendered = $this->app->make(SeoRenderService::class)->render('products/vps/101/9998');
+        $this->assertSame(404, $rendered['status']);
+        $this->assertStringContainsString('noindex,nofollow', $rendered['html']);
+    }
+
+    private function flushVolatileCache(): void
+    {
+        $stores = config('cache.stores');
+        if (is_array($stores) && array_key_exists('redis_volatile', $stores)) {
+            try {
+                Cache::store('redis_volatile')->flush();
+            } catch (\Throwable) {
+            }
+        }
+    }
+
+    /**
+     * @return array{first: FirstProductGroup, second: SecondProductGroup, third: ThirdProductGroup, created_first: bool, service_type_code: string, type_segment: string}
+     */
+    private function createVisibleGroupHierarchy(): array
+    {
+        $first = FirstProductGroup::query()->where('code', 'vps')->first();
+        $createdFirst = false;
+
+        if ($first === null) {
+            $first = FirstProductGroup::query()->create([
+                'code' => 'vps',
+                'product_type' => ProductType::normalizeBusinessValueFromMenuCode('vps'),
+                'name' => ProductType::labelOf('vps'),
+                'slug' => 'vps',
+                'description' => '',
+                'sort_order' => 0,
+                'is_visible' => 1,
+                'is_system' => 1,
+            ]);
+            $createdFirst = true;
+        }
+
+        $suffix = bin2hex(random_bytes(4));
+        $second = SecondProductGroup::query()->create([
+            'first_product_group_id' => (int) $first->id,
+            'name' => 'SEO 可见分类',
+            'slug' => 'seo-visible-cat-'.$suffix,
+            'description' => '',
+            'banner_image' => null,
+            'sort_order' => 0,
+            'is_visible' => 1,
+        ]);
+        $third = ThirdProductGroup::query()->create([
+            'second_product_group_id' => (int) $second->id,
+            'name' => 'SEO 可见子分类',
+            'slug' => 'seo-visible-sub-'.$suffix,
+            'description' => '',
+            'sort_order' => 0,
+            'is_visible' => 1,
+        ]);
+
+        return [
+            'first' => $first,
+            'second' => $second,
+            'third' => $third,
+            'created_first' => $createdFirst,
+            'service_type_code' => ProductType::businessValueForFirstGroup($first, $first->product_type),
+            'type_segment' => trim((string) ($first->slug ?: $first->code)),
+        ];
+    }
+
+    /**
+     * @param  array{first: FirstProductGroup, second: SecondProductGroup, third: ThirdProductGroup, created_first: bool, service_type_code: string, type_segment: string}  $hierarchy
+     */
+    private function cleanupVisibleGroupHierarchy(array $hierarchy): void
+    {
+        $hierarchy['third']->delete();
+        $hierarchy['second']->delete();
+
+        if ($hierarchy['created_first']) {
+            $hierarchy['first']->delete();
         }
     }
 

@@ -141,6 +141,7 @@ class RangeOptionOverflowGuardTest extends TestCase
         $item = [
             'name' => '系统盘',
             'field' => 'system_disk_size',
+            'option_type' => 15,
             'qty_minimum' => 120,
             'qty_maximum' => 1024,
             'qty_stage' => 1,
@@ -150,11 +151,12 @@ class RangeOptionOverflowGuardTest extends TestCase
             ],
         ];
 
+        // 阶梯型（option_type 15）：131 落在 131~1024 档，按「区间内数量」
+        // （131 - 131 + 1 = 1 个台阶）计费，与上游魔方 quantityStagePrice 一致。
         foreach ([121, 125, 130, 131] as $value) {
             $result = $probe->probeRangeOption($item, 'monthly', ['system_disk_size' => $value], 'system_disk_size');
 
-            // 数量型配置项按「数量 × 单价」计费：空隙值按下一档起售量 131 计价（131 × 0.80 = 104.8），与 131 连续单调
-            $this->assertSame(104.8, $result['amount'], "取值 {$value} 应按下一档起售量 131 计价");
+            $this->assertSame(0.8, $result['amount'], "取值 {$value} 应按下一档计 1 个台阶");
             $this->assertSame($value, $result['selected_value']);
         }
 
@@ -270,6 +272,60 @@ class RangeOptionOverflowGuardTest extends TestCase
         $result = $probe->probeRangeOption($item, 'monthly', ['system_disk_size' => 500], 'system_disk_size');
 
         $this->assertSame(500.0, $result['amount']);
+    }
+
+    #[Test]
+    public function multi_tier_non_stage_option_above_last_tier_falls_back_to_last_tier(): void
+    {
+        $probe = new CalculationProbe;
+
+        // 两档非阶梯型：1~100 每 G 1 元、101~200 每 G 2 元，声明上限 300；
+        // 取 250 超出末档但仍在声明范围内，必须回退最后一档（min=101, price=2.00）而非首档（min=1, price=1.00）。
+        $result = $probe->probeRangeOption([
+            'name' => '数据盘',
+            'field' => 'data_disk_size',
+            'option_type' => 14,
+            'qty_minimum' => 1,
+            'qty_maximum' => 300,
+            'qty_stage' => 1,
+            'sub' => [
+                ['qty_minimum' => 1, 'qty_maximum' => 100, 'pricing' => ['monthly' => '1.00']],
+                ['qty_minimum' => 101, 'qty_maximum' => 200, 'pricing' => ['monthly' => '2.00']],
+            ],
+        ], 'monthly', ['data_disk_size' => 250], 'data_disk_size');
+
+        $this->assertSame(500.0, $result['amount']);
+        $this->assertSame(250, $result['selected_value']);
+    }
+
+    #[Test]
+    public function multi_tier_stage_option_falls_back_to_last_tier_above_max_and_next_tier_in_middle_gap(): void
+    {
+        $probe = new CalculationProbe;
+
+        // 两档阶梯型（option_type=15）：1~100 每 G 1 元、121~200 每 G 2 元，声明上限 300
+        $item = [
+            'name' => '系统盘',
+            'field' => 'system_disk_size',
+            'option_type' => 15,
+            'qty_minimum' => 1,
+            'qty_maximum' => 300,
+            'qty_stage' => 1,
+            'sub' => [
+                ['qty_minimum' => 1, 'qty_maximum' => 100, 'pricing' => ['monthly' => '1.00']],
+                ['qty_minimum' => 121, 'qty_maximum' => 200, 'pricing' => ['monthly' => '2.00']],
+            ],
+        ];
+
+        // 1) 超末档（250 > 200）：回退末档（min=121, price=2.00），阶梯步数 = 250 - 121 + 1 = 130 → 260.0
+        $overflow = $probe->probeRangeOption($item, 'monthly', ['system_disk_size' => 250], 'system_disk_size');
+        $this->assertSame(260.0, $overflow['amount']);
+        $this->assertSame(250, $overflow['selected_value']);
+
+        // 2) 中间空隙（110 落在 100 与 121 之间）：命中下一档（min=121, price=2.00），按 1 步计价 → 2.0
+        $gap = $probe->probeRangeOption($item, 'monthly', ['system_disk_size' => 110], 'system_disk_size');
+        $this->assertSame(2.0, $gap['amount']);
+        $this->assertSame(110, $gap['selected_value']);
     }
 }
 

@@ -8,6 +8,7 @@ use App\Constants\BillingCycle;
 use App\Constants\FinanceLedgerEventType;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
+use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Models\AccountTransaction;
@@ -27,6 +28,7 @@ use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\ServiceHostname;
+use App\Support\StockReservation;
 use App\Support\TextSanitizer;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Crypt;
@@ -1367,7 +1369,69 @@ trait HandlesAdminUserServices
         $traceId = trim((string) ($context['trace_id'] ?? ''));
         $ipAddress = trim((string) ($context['ip_address'] ?? ''));
 
-        DB::transaction(function () use ($service, $product) {
+        $serviceSourceType = trim((string) data_get($service->provision_data ?? [], 'source_type', ''));
+        $isExistingUpstreamImport = (bool) data_get($service->provision_data ?? [], 'existing_upstream_import', false);
+
+        DB::transaction(function () use ($service, $product, $serviceSourceType, $isExistingUpstreamImport) {
+            // 严格遵守 Order -> Product 锁序，与订单取消及账单退款链路对齐，防止并发死锁与双倍回补库存。
+            $lockedNewOrders = Order::query()
+                ->where('type', OrderType::NEW)
+                ->where(function ($query) use ($service): void {
+                    $query->where('service_id', $service->id);
+                    if ((int) ($service->order_id ?? 0) > 0) {
+                        $query->orWhere('id', (int) $service->order_id);
+                    }
+                })
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            $lockedProduct = $product instanceof Product
+                ? Product::query()->whereKey($product->id)->lockForUpdate()->first()
+                : null;
+
+            $alreadyRestored = $lockedNewOrders->contains(static function (Order $candidate): bool {
+                $snapshot = (array) ($candidate->config_snapshot ?? []);
+
+                return (int) $candidate->status === OrderStatus::REFUNDED
+                    || (bool) ($snapshot['stock_restored'] ?? false) === true;
+            });
+
+            if (! $alreadyRestored && $lockedProduct instanceof Product) {
+                if ($lockedNewOrders->isNotEmpty()) {
+                    /** @var Order $primaryOrder */
+                    $primaryOrder = $lockedNewOrders->firstWhere('id', (int) ($service->order_id ?? 0))
+                        ?? $lockedNewOrders->first();
+                    $primarySnapshot = (array) ($primaryOrder->config_snapshot ?? []);
+                    $isAdminManual = ($primarySnapshot['admin_manual'] ?? false) === true;
+
+                    if (! $isAdminManual) {
+                        $wasInFlight = StockReservation::countsAsOpen($primaryOrder, (int) $lockedProduct->id);
+                        StockReservation::restore(
+                            $lockedProduct,
+                            $primarySnapshot,
+                            (int) ($primaryOrder->quantity ?? 1),
+                            $wasInFlight
+                        );
+                    } else {
+                        $manualSourceType = trim((string) ($primarySnapshot['source_type'] ?? $serviceSourceType));
+                        if (! $isExistingUpstreamImport && $manualSourceType !== 'manual' && $manualSourceType !== 'upstream_import' && (int) $lockedProduct->stock >= 0) {
+                            $lockedProduct->increment('stock');
+                        }
+                    }
+
+                    foreach ($lockedNewOrders as $lockedOrder) {
+                        $snapshot = (array) ($lockedOrder->config_snapshot ?? []);
+                        if ((bool) ($snapshot['stock_restored'] ?? false) !== true) {
+                            $snapshot['stock_restored'] = true;
+                            $lockedOrder->forceFill(['config_snapshot' => $snapshot])->save();
+                        }
+                    }
+                } elseif (! $isExistingUpstreamImport && $serviceSourceType !== 'manual' && $serviceSourceType !== 'upstream_import' && (int) $lockedProduct->stock >= 0) {
+                    $lockedProduct->increment('stock');
+                }
+            }
+
             Order::query()
                 ->where('service_id', $service->id)
                 ->update(['service_id' => null]);
@@ -1380,10 +1444,6 @@ trait HandlesAdminUserServices
             DB::table('service_upstream_bindings')
                 ->where('service_id', $service->id)
                 ->delete();
-
-            if ($product instanceof Product && (int) $product->stock >= 0) {
-                $product->increment('stock');
-            }
 
             $service->delete();
         });

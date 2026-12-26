@@ -1,7 +1,14 @@
-# 安装到 /etc/nginx/snippets/turaidc-edge-real-ip.conf，每个边缘 server 单独引入。
-# Nginx 入口仅允许 SafeLine 回源。SafeLine 必须校验 Cloudflare 来源，并在 X-Forwarded-For 末尾追加该对端地址。
-# 替换为 SafeLine 实际发起回源连接的内网 IP。
-set_real_ip_from 198.51.100.10;
+# 安装到 /etc/nginx/turaidc/edge-real-ip.conf（Debian 13 也可使用 /etc/nginx/snippets/turaidc-edge-real-ip.conf），
+# 由宿主机边缘 Nginx 每个 server 单独引入。
+#
+# 目标拓扑：Cloudflare (CF) -> 宿主机边缘 Nginx (+ Coraza CRS v4) :443
+#          -> 本机 SafeLine (雷池 WAF, 127.0.0.1:10080~10083)
+#          -> 本机内部 Nginx (127.0.0.1:8080~8083) -> PHP-FPM / dist
+#
+# 安全前提（必须同时满足）：
+#   1. 宿主机防火墙（firewalld / 安全组）仅放行下列 Cloudflare 官方回源网段访问 443，
+#      或启用 Cloudflare Authenticated Origin Pulls (mTLS)，严禁绕过 CF 直连源站伪造 CF-Connecting-IP。
+#   2. SafeLine 与本机内部 Nginx 仅监听 127.0.0.1 回环地址，不对外网暴露。
 
 # Cloudflare 回源地址，以 https://www.cloudflare.com/ips/ 公布的列表为准。
 set_real_ip_from 103.21.244.0/22;
@@ -27,5 +34,6 @@ set_real_ip_from 2405:8100::/32;
 set_real_ip_from 2a06:98c0::/29;
 set_real_ip_from 2c0f:f248::/32;
 
-real_ip_header X-Forwarded-For;
-real_ip_recursive on;
+# 边缘 Nginx 直面 Cloudflare，使用单值头 CF-Connecting-IP 还原真实访客 IP，避免多值 X-Forwarded-For 伪造歧义
+real_ip_header CF-Connecting-IP;
+real_ip_recursive off;

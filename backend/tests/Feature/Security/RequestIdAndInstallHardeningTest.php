@@ -48,11 +48,14 @@ class RequestIdAndInstallHardeningTest extends TestCase
     {
         config(['install.token' => 'TestInstallToken123456']);
 
-        // 首访 GET /install 允许 query token 引导且带 no-referrer
+        // 首访 GET /install 允许 query token 引导且带安全响应头
         $this->get('/install?token=TestInstallToken123456')
             ->assertOk()
             ->assertHeader('Referrer-Policy', 'no-referrer')
-            ->assertHeader('Cache-Control', 'no-store, private');
+            ->assertHeader('Cache-Control', 'no-store, private')
+            ->assertHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+            ->assertHeader('X-Content-Type-Options', 'nosniff')
+            ->assertHeader('X-Frame-Options', 'DENY');
 
         // JSON 接口不允许仅靠 query token 访问
         $this->postJson('/install/requirements?token=TestInstallToken123456')

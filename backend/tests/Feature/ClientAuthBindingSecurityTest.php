@@ -12,6 +12,7 @@ use App\Services\System\NotificationService;
 use App\Services\System\SmsService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -217,12 +218,77 @@ class ClientAuthBindingSecurityTest extends TestCase
         $newPhone = '15'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
         $this->storePhoneCode((int) $user->id, $newPhone, '111111', 'bind_phone');
 
+        // 有可用密码的账号首次绑定手机号，不传登录密码必须拒绝
         $this->putJson('/api/v2/client/auth/phone', [
             'phone' => $newPhone,
             'code' => '111111',
+        ])->assertStatus(422)->assertJsonPath('code', 42200);
+
+        // 错误密码必须拒绝
+        $this->putJson('/api/v2/client/auth/phone', [
+            'phone' => $newPhone,
+            'code' => '111111',
+            'password' => 'WrongPass@123',
+        ])->assertStatus(422)->assertJsonPath('code', 42200);
+
+        // 正确登录密码 + 新手机验证码首次绑定成功，并写入 24h 冷却期
+        $this->putJson('/api/v2/client/auth/phone', [
+            'phone' => $newPhone,
+            'code' => '111111',
+            'password' => 'Temp@123456',
         ])->assertOk();
 
         $this->assertSame($newPhone, $user->fresh()->phone);
+        $this->assertTrue(AuthService::hasContactChangeCooldown((int) $user->id));
+    }
+
+    public function test_pure_oauth_user_first_bind_requires_other_channel_old_code_or_password_first(): void
+    {
+        // 1. 纯 OAuth 无密码但已绑邮箱：首次绑手机必须核验已绑邮箱的 old_code
+        $oauthWithEmail = $this->createClientUser(['phone' => '']);
+        DB::table('users')
+            ->where('id', (int) $oauthWithEmail->id)
+            ->update(['password' => '!oauth_unusable:'.bin2hex(random_bytes(16))]);
+        $oauthWithEmail->refresh();
+        $this->actingAsClient($oauthWithEmail);
+
+        $newPhone = '15'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
+        $this->storePhoneCode((int) $oauthWithEmail->id, $newPhone, '111111', 'bind_phone');
+
+        // 未传另一通道 old_code 拒绝
+        $this->putJson('/api/v2/client/auth/phone', [
+            'phone' => $newPhone,
+            'code' => '111111',
+        ])->assertStatus(422)->assertJsonPath('code', 42200);
+
+        // 提供另一已绑邮箱的 old_code 后首次绑定成功
+        $this->storeEmailCode((int) $oauthWithEmail->id, (string) $oauthWithEmail->email, '222222', 'verify_bound_email');
+        $this->putJson('/api/v2/client/auth/phone', [
+            'phone' => $newPhone,
+            'code' => '111111',
+            'old_code' => '222222',
+        ])->assertOk();
+
+        $this->assertSame($newPhone, $oauthWithEmail->fresh()->phone);
+
+        // 2. 纯 OAuth 无密码且邮箱、手机双通道均空：要求先设登录密码
+        $oauthEmpty = $this->createClientUser(['email' => null, 'phone' => '']);
+        DB::table('users')
+            ->where('id', (int) $oauthEmpty->id)
+            ->update(['password' => '!oauth_unusable:'.bin2hex(random_bytes(16))]);
+        $oauthEmpty->refresh();
+        $this->actingAsClient($oauthEmpty);
+
+        $anotherPhone = '16'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
+        $this->storePhoneCode((int) $oauthEmpty->id, $anotherPhone, '333333', 'bind_phone');
+
+        $this->putJson('/api/v2/client/auth/phone', [
+            'phone' => $anotherPhone,
+            'code' => '333333',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 42200)
+            ->assertJsonPath('message', '请先设置登录密码后再绑定手机号或邮箱');
     }
 
     public function test_change_email_succeeds_with_old_and_new_codes(): void

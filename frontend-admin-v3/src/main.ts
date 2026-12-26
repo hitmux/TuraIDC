@@ -40,6 +40,8 @@ async function bootstrap() {
 
   initAdminSessionActivityTracking();
 
+  // 站长统计代码仅在官网（www）按需注入，管理端不注入第三方统计脚本。
+
   app.use(store);
   app.use(router);
   app.use(i18n);

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-12
+updated: 2026-12-24
 owner: platform-security
 ---
 
@@ -10,7 +10,7 @@ owner: platform-security
 
 本计划覆盖从旧系统（智简魔方财务 ZJMF）向 TuraIDC 迁移的生产服务器部署方案，以及上线前必须完成的安全加固基线（Phase 0）：
 
-- **生产入口栈**：`Cloudflare (CF) → SafeLine（雷池 WAF）→ 宿主机 Nginx + Coraza（OWASP CRS v4）→ 原生 TuraIDC（PHP-FPM API 站点 + 三端静态 dist 站点）`（暂不引入 `open-appsec`）。
+- **生产入口栈**：`Cloudflare (CF) → 宿主机边缘 Nginx + Coraza（OWASP CRS v4）→ SafeLine（雷池 WAF，本机回环 127.0.0.1:10080~10083）→ 本机内部 Nginx（127.0.0.1:8080~8083）→ 原生 TuraIDC（PHP-FPM API 站点 + 三端静态 dist 站点）`（暂不引入 `open-appsec`）。
 - **四项核心安全能力**：
   1. 注册/登录/发码 Cloudflare Turnstile 验证（复用已内置插件 [TurnstileCaptchaService.php](../../../../backend/plugins/captcha/turnstile/lib/TurnstileCaptchaService.php) 与 [CaptchaPolicyService.php](../../../../backend/app/Services/Auth/CaptchaPolicyService.php)）；
   2. 邮箱后缀白名单与防并发 Gmail 马甲（吸收旧站精确域名白名单 + 禁 `+` / Gmail 禁 `.`，并用 `users.canonical_email` 索引消除全表扫描）；
@@ -46,7 +46,7 @@ owner: platform-security
 ### Phase 1：生产宿主机并行拉起原生 TuraIDC 基础栈（不停旧站）
 
 1. 宿主机防火墙仅允许 Cloudflare 回源 IP 访问 80/443（或启用 Authenticated Origin Pulls mTLS），防止绕过 CF 伪造 `CF-Connecting-IP`。
-2. 保持旧站容器（`18080/18081` + 宿主机 MariaDB）不受影响；在独立目录（如 `/opt/turaidc`）按 [裸机源码部署](../../../guide/deploy/bare-metal.md) 部署原生 PHP-FPM + Nginx + 独立 MySQL 8.0 + Redis 7（应用后端仅监听 Unix socket / `127.0.0.1`，不直接暴露公网）。
+2. 保持旧站容器（`18080/18081` + 宿主机 MariaDB）不受影响；在独立目录（如 `/opt/turaidc`）按 [裸机源码部署](../../../guide/deploy/bare-metal.md) 部署原生栈（主基线：CentOS Stream 10 + SELinux Enforcing + Remi PHP 8.4-FPM + Nginx + Valkey；数据库兼容基线对齐 MySQL 5.7.44 与 8.x，应用后端仅监听 Unix socket / `127.0.0.1`，不直接暴露公网）。
 3. 显式生成并离线备份 `APP_KEY`（后续切库/重建严禁换钥）；配置 `APP_URL` / `FRONTEND_URL` / `CLIENT_CONSOLE_URL` / `ADMIN_URL`（统一 HTTPS）、`CLIENT_SESSION_COOKIE_DOMAIN`、`SESSION_SECURE_COOKIE=true`、`SEO_SITE_URL`、`REDIS_PASSWORD` 与 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true`。
 4. 执行 `php artisan app:doctor`、`node backend/scripts/production_preflight.mjs --env backend/.env`、部署 `deploy/nginx/backend-api.conf.example` 与三端 CSP 片段（`deploy/nginx/frontend-csp-{www,console,admin}.conf`）、`pnpm run build:frontends`，并携带 API `Host` 头验证 `/api/health` 与 `/api/ready`；配置每分钟 `schedule:run`、独立 `turaidc-scheduler-liveness.timer` 与 `turaidc-vnc-relay.service`。
 
@@ -66,15 +66,16 @@ owner: platform-security
 
 > **老用户登录说明**：当前 [AuthService.php](../../../../backend/app/Services/Auth/AuthService.php) 禁止旧站 `###+MD5` 密码直接登录，强制老用户通过「忘记密码」重置为 bcrypt。切流前需发布公告并确认邮件发信配额充足。
 
-### Phase 3：入口防护栈编排（CF + SafeLine + Nginx + Coraza CRS v4）
+### Phase 3：入口防护栈编排（CF + 宿主机边缘 Nginx/Coraza CRS v4 + SafeLine + 内部 Nginx）
 
 参考仓库模板 `deploy/security/` 完成四层边界配置：
 
 1. **Cloudflare**：4 个域名启用 Proxied 与 Full (Strict)；边缘拦截大规模威胁 IP/ASN/Tor；**禁止**对 `/api/v2/client/login`、`/register`、`/auth/*` 挂默认 HTML 质询页（避免 SPA JSON 请求失败）。
-2. **SafeLine 雷池**：客户端真实 IP 来源配置为 `CF-Connecting-IP`（仅信任 CF 回源段）；配置持久化危险 IP 组与分路径频控（参考 `deploy/security/safeline-turaidc-policy.example.yaml`）。
-3. **宿主机 Nginx + Coraza（OWASP CRS v4）**：
-   - 使用 `deploy/security/nginx-turaidc-edge.conf.example` 和同目录的 `nginx-turaidc-edge-real-ip.conf.example`。边缘 Nginx 入口仅向 SafeLine 开放。SafeLine 校验 Cloudflare 来源并将其对端地址追加到 `X-Forwarded-For`。Nginx 根据 SafeLine 内网 IP 和 Cloudflare 官方回源网段递归还原 `$remote_addr`，对应用仅转发此地址。保留 `/ws/vnc` WebSocket 升级及应用 JSON 404。
-   - 加载 `deploy/security/coraza-crs-v4-turaidc-exclusions.conf`：上线前 72 小时保持 `SecRuleEngine DetectionOnly`、`PL1`、`SecResponseBodyAccess Off`，显式排除支付回调、实名回调、ZJMF 上游回调、文章/工单正文与密码字段误报。
+2. **宿主机 L2 Coraza（OWASP CRS v4.30.0）**：
+   - **推荐同构方案（Caddy + `coraza-caddy`）**：使用 `deploy/security/coraza-waf/`（`Dockerfile`、`docker-compose.yaml.example`、`conf/Caddyfile.example`、模块化规则 `rules/{00,10,20,25,90}-*.conf`、systemd 单元与非特权 `audit.log` 轮转脚本及 `verify-staging.py` 隔离回环测试套件），与现有生产 L2 容器架构（`setpriv` 降权 `1010:1010` + 仅保留 `CAP_NET_BIND_SERVICE` + `read_only: true`）完全同构。修改外部 `rules/*.conf` 后须重启/重建容器使 `coraza-caddy` 重编译规则。
+   - **Nginx + Coraza 兼容方案**：使用 `deploy/security/nginx-turaidc-edge.conf.example`、`deploy/security/nginx-turaidc-edge-real-ip.conf.example` 与单文件 `deploy/security/coraza-crs-v4-turaidc-exclusions.conf`（并在 `@owasp_crs/*.conf` 之后追加 `coraza-waf/rules/90-turaidc-after-crs.conf`）。
+   - **核心拦截与防误报口径**：PL1 阻断 + PL2 检测可见性（预置异常分防 CRS v4.30 `980099` 报错）；放行 `PUT/DELETE/PATCH` 并从 `restricted_extensions` 移除 `.com/`；对静态三端强制只读方法限制（仅额外放行 `POST /.safeline/challenge/v2/*`）；取消所有业务/回调/ZJMF 路径整段 `ctl:ruleEngine=Off`，改为严格 HTTP 方法约束 + 精确字段/头豁免；补齐 1 MiB 流式非 multipart 上限、10 MiB 非媒体上传上限、重复 `Content-Type`、前导空白参数名、恶意上传文件名、Laravel/旧 ZJMF 探针快丢与凭据端点审计 `H` 段脱敏；定向豁免 SafeLine JWT Cookie 与 TuraIDC 认证加密 Cookie。
+3. **L3 SafeLine CE 9.4（本机回环）**：使用 `deploy/security/safeline-l3/IF_backend_{api,frontends}_l2.conf.example` 仅监听 `127.0.0.1:10080~10083`，强校验 `$realip_remote_addr == "127.0.0.1"` 与 `location ^~ /.safeline/ { return 404; }` 兜底封闭，`api` 站点配置 `/ws/vnc` `3600s` WebSocket 透传与 `t1k_body_size 1024k`；控制面策略与频控对齐 `deploy/security/safeline-turaidc-policy.example.yaml`（CE 9.4 `operator`/`paths` 契约，API 站点全部使用 `action: deny`）。
 
 ### Phase 4：灰度验收清单（不动现网流量）
 
@@ -120,9 +121,11 @@ owner: platform-security
 
 ## 决策日志
 
-| 日期       | 决策                                                                   | 原因                                                                                       |
-| ---------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| 2026-12-05 | 入口栈采用 CF + SafeLine + Nginx/Coraza(CRS v4)，暂不启用 open-appsec  | 降低多引擎叠加延迟与误报排查复杂度，保留清晰的边缘→语义→规则→应用四层边界。                |
-| 2026-12-05 | 静态威胁库沿用旧站 OPcache PHP 哈希表 + 动态黑名单走 MySQL/Redis       | 静态库 0 RTT 亚微秒查找，动态库支持管理端即时封禁与全渠道吊销，兼顾极限性能与实时运营。    |
-| 2026-12-05 | `users` 新增 `canonical_email` 索引列替代运行时正则/函数全表扫描       | 同时兼容 MySQL 5.7.44 与 8.x，避免 Gmail 防马甲注册在用户增长后退化为全表扫描。            |
-| 2026-12-12 | 目标部署形态全面切换为原生服务（PHP-FPM + 静态 `dist` + systemd/cron） | 仓库已移除 Docker 体系，统一原生部署、独立 `scheduler:liveness` 探针与 `backup_mysql.sh`。 |
+| 日期       | 决策                                                                                                                                                                                      | 原因                                                                                                                                                                    |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-05 | 入口栈采用 CF + SafeLine + Nginx/Coraza(CRS v4)，暂不启用 open-appsec                                                                                                                     | 降低多引擎叠加延迟与误报排查复杂度，保留清晰的边缘→语义→规则→应用四层边界。                                                                                             |
+| 2026-12-05 | 静态威胁库沿用旧站 OPcache PHP 哈希表 + 动态黑名单走 MySQL/Redis                                                                                                                          | 静态库 0 RTT 亚微秒查找，动态库支持管理端即时封禁与全渠道吊销，兼顾极限性能与实时运营。                                                                                 |
+| 2026-12-05 | `users` 新增 `canonical_email` 索引列替代运行时正则/函数全表扫描                                                                                                                          | 同时兼容 MySQL 5.7.44 与 8.x，避免 Gmail 防马甲注册在用户增长后退化为全表扫描。                                                                                         |
+| 2026-12-12 | 目标部署形态全面切换为原生服务（PHP-FPM + 静态 `dist` + systemd/cron）                                                                                                                    | 仓库已移除 Docker 体系，统一原生部署、独立 `scheduler:liveness` 探针与 `backup_mysql.sh`。                                                                              |
+| 2026-12-20 | 同机 WAF 链路反转为 CF → 边缘 Nginx/Coraza(CRS v4) → SafeLine → 内部 Nginx，并确立 CentOS Stream 10 + SELinux 为主部署基线                                                                | 边缘 Nginx 直面 CF 单值 `CF-Connecting-IP` 清洗更无歧义，Coraza 前置分担常规特征流量且 SafeLine 仅监听本机回环；生产主机基线对齐 CentOS Stream 10 + SELinux Enforcing。 |
+| 2026-12-24 | 在 PR #68 基线上深度适配生产 L2（Caddy + Coraza v3.8.1 + CRS v4.30.0）与 L3（SafeLine CE 9.4）双防线，移除回调/ZJMF 整路径 `ruleEngine=Off` 并补齐四端方法/体限/Cookie/日志与 L4 规则对齐 | 既与现有生产 L2+L3 运行架构无缝对接，又消除 CRS `911100`/`980099`/SafeLine Cookie/日志汇总等真实误报并大幅扩大高置信非法请求拦截面。                                    |

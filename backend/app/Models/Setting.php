@@ -60,8 +60,9 @@ class Setting extends Model
 
     public static function setValue(string $group, string $key, $value): void
     {
-        self::writeValue($group, $key, $value);
-        self::forgetGroupCache($group);
+        $normalizedGroup = trim($group);
+        self::writeValue($normalizedGroup, $key, $value);
+        self::forgetGroupCache($normalizedGroup);
     }
 
     /**
@@ -77,13 +78,15 @@ class Setting extends Model
             return;
         }
 
-        DB::transaction(function () use ($group, $values) {
+        $normalizedGroup = trim($group);
+
+        DB::transaction(function () use ($normalizedGroup, $values) {
             foreach ($values as $key => $value) {
-                self::writeValue($group, (string) $key, $value);
+                self::writeValue($normalizedGroup, (string) $key, $value);
             }
         });
 
-        self::forgetGroupCache($group);
+        self::forgetGroupCache($normalizedGroup);
     }
 
     public static function forgetCachedGroup(string $group): void
@@ -117,6 +120,8 @@ class Setting extends Model
 
     private static function writeValue(string $group, string $key, mixed $value): void
     {
+        $group = trim($group);
+        $key = trim($key);
         $encoded = self::encodeValue($key, self::normalizeDisplayValue($key, $value));
 
         DB::table(self::TABLE_NAME)->updateOrInsert(
@@ -172,7 +177,9 @@ class Setting extends Model
 
     private static function normalizeDisplayValue(string $key, mixed $value): mixed
     {
-        if (static::isSensitiveKey($key) || ! is_string($value) || $value === '') {
+        // 统计代码等原样片段不做品牌占位替换：管理员粘贴的 JS 字符串里若恰好出现
+        // 平台名占位字面量（注释、域名），被替换后会静默改写代码语义。
+        if (self::isRawCodeKey($key) || static::isSensitiveKey($key) || ! is_string($value) || $value === '') {
             return $value;
         }
 
@@ -186,6 +193,11 @@ class Setting extends Model
             [$siteName.'平台', $siteName],
             $value
         );
+    }
+
+    private static function isRawCodeKey(string $key): bool
+    {
+        return in_array(strtolower(trim($key)), ['analytics_head_code'], true);
     }
 
     /**

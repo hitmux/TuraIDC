@@ -156,13 +156,18 @@
         />
 
         <div
-          v-if="selectedProduct && productIntroText"
+          v-if="selectedProduct && (productDescriptionHtml || productIntroText)"
           class="product-intro-card"
         >
           <div class="config-block-title">
             {{ $t("product.list.productIntro") }}
           </div>
-          <p>{{ productIntroText }}</p>
+          <!-- 与卡片上看到的描述同源同貌：同一份 description_html，同一个渲染组件 -->
+          <ProductDescriptionBlock
+            v-if="productDescriptionHtml"
+            :html="productDescriptionHtml"
+          />
+          <p v-else>{{ productIntroText }}</p>
         </div>
 
         <!-- 列表式内联配置区：商品详情未到位时先给配置区骨架，避免右侧空白 -->
@@ -352,6 +357,8 @@
                 <button
                   type="button"
                   class="mobile-picker-trigger"
+                  :class="{ 'is-disabled': isConfigDisabled(cpuConfig) }"
+                  :disabled="isConfigDisabled(cpuConfig)"
                   @click="openMobileCpuDrawer"
                 >
                   <span>{{
@@ -375,12 +382,17 @@
                     />
                   </svg>
                 </button>
+                <p v-if="isConfigDisabled(cpuConfig)" class="cfg-disabled-hint">
+                  {{ configDisabledReason(cpuConfig) }}
+                </p>
               </div>
               <div v-if="memConfig" class="mobile-picker-col">
                 <div class="config-block-title">{{ memConfig.label }}</div>
                 <button
                   type="button"
                   class="mobile-picker-trigger"
+                  :class="{ 'is-disabled': isConfigDisabled(memConfig) }"
+                  :disabled="isConfigDisabled(memConfig)"
                   @click="openMobileMemDrawer"
                 >
                   <span>{{
@@ -404,6 +416,9 @@
                     />
                   </svg>
                 </button>
+                <p v-if="isConfigDisabled(memConfig)" class="cfg-disabled-hint">
+                  {{ configDisabledReason(memConfig) }}
+                </p>
               </div>
             </div>
             <div v-if="otherMachineConfigs.length" class="config-block">
@@ -413,13 +428,17 @@
                     v-if="isRangeConfig(cfg)"
                     v-model="configForm[cfg.key + '_num']"
                     :label="cfg.label"
+                    :unit="cfg.unit"
                     :min="cfg.min ?? 1"
                     :max="cfg.max ?? 9999"
+                    :disabled="isConfigDisabled(cfg)"
                   />
                   <button
                     v-else-if="cfg.options.length"
                     type="button"
                     class="mobile-config-select-row"
+                    :class="{ 'is-disabled': isConfigDisabled(cfg) }"
+                    :disabled="isConfigDisabled(cfg)"
                     @click="openMobileSingleConfigDrawer(cfg)"
                   >
                     <span class="mobile-config-select-label">{{
@@ -453,8 +472,10 @@
                       v-if="cfg.isNumber"
                       v-model="configForm[cfg.key + '_num']"
                       :label="cfg.label"
+                      :unit="cfg.unit"
                       :min="cfg.min ?? 1"
                       :max="cfg.max ?? 9999"
+                      :disabled="isConfigDisabled(cfg)"
                     />
                     <div class="opt-row" v-else-if="cfg.options.length > 1">
                       <button
@@ -462,7 +483,11 @@
                         :key="opt.id"
                         type="button"
                         class="opt-btn"
-                        :class="{ active: configForm[cfg.key] === opt.id }"
+                        :class="{
+                          active: configForm[cfg.key] === opt.id,
+                          'is-disabled': isConfigDisabled(cfg),
+                        }"
+                        :disabled="isConfigDisabled(cfg)"
                         @click="configForm[cfg.key] = opt.id"
                       >
                         {{ opt.label }}
@@ -472,6 +497,9 @@
                       cfg.options[0]?.label
                     }}</span>
                   </div>
+                  <p v-if="isConfigDisabled(cfg)" class="cfg-disabled-hint">
+                    {{ configDisabledReason(cfg) }}
+                  </p>
                 </template>
               </div>
             </div>
@@ -695,17 +723,19 @@
                   >
                   <span class="machine-spec-cell machine-spec-cell--price">
                     <template v-if="row.agentDiscount">
-                      <span class="agent-price-original"
-                        >¥{{ row.agentOriginalPrice }}</span
-                      >
-                      <em
-                        v-if="row.agentDiscountPercent"
-                        class="discount-tag"
-                        >{{ row.agentDiscountPercent }}</em
-                      >
                       <span class="agent-price-current"
                         >¥{{ row.agentPrice }}</span
                       >
+                      <span class="agent-price-meta">
+                        <em
+                          v-if="row.agentDiscountPercent"
+                          class="discount-tag"
+                          >{{ row.agentDiscountPercent }}</em
+                        >
+                        <span class="agent-price-original"
+                          >¥{{ row.agentOriginalPrice }}</span
+                        >
+                      </span>
                     </template>
                     <template v-else>{{ row.basePriceText }}</template>
                   </span>
@@ -805,8 +835,10 @@
                     v-if="cfg.isNumber"
                     v-model="configForm[cfg.key + '_num']"
                     :label="cfg.label"
+                    :unit="cfg.unit"
                     :min="cfg.min ?? 1"
                     :max="cfg.max ?? 9999"
+                    :disabled="isConfigDisabled(cfg)"
                   />
                   <div v-else class="spec-row spec-row--desktop-extra">
                     <span class="spec-label">{{ cfg.label }}</span>
@@ -816,7 +848,11 @@
                         :key="opt.id"
                         type="button"
                         class="opt-btn"
-                        :class="{ active: configForm[cfg.key] === opt.id }"
+                        :class="{
+                          active: configForm[cfg.key] === opt.id,
+                          'is-disabled': isConfigDisabled(cfg),
+                        }"
+                        :disabled="isConfigDisabled(cfg)"
                         @click="configForm[cfg.key] = opt.id"
                       >
                         {{ opt.label }}
@@ -826,6 +862,9 @@
                       cfg.options[0]?.label
                     }}</span>
                   </div>
+                  <p v-if="isConfigDisabled(cfg)" class="cfg-disabled-hint">
+                    {{ configDisabledReason(cfg) }}
+                  </p>
                 </template>
                 <template
                   v-for="cfg in desktopMachineExtraConfigs"
@@ -835,8 +874,10 @@
                     v-if="cfg.isNumber"
                     v-model="configForm[cfg.key + '_num']"
                     :label="cfg.label"
+                    :unit="cfg.unit"
                     :min="cfg.min ?? 1"
                     :max="cfg.max ?? 9999"
+                    :disabled="isConfigDisabled(cfg)"
                   />
                   <div v-else class="spec-row spec-row--desktop-extra">
                     <span class="spec-label">{{ cfg.label }}</span>
@@ -846,7 +887,11 @@
                         :key="opt.id"
                         type="button"
                         class="opt-btn"
-                        :class="{ active: configForm[cfg.key] === opt.id }"
+                        :class="{
+                          active: configForm[cfg.key] === opt.id,
+                          'is-disabled': isConfigDisabled(cfg),
+                        }"
+                        :disabled="isConfigDisabled(cfg)"
                         @click="configForm[cfg.key] = opt.id"
                       >
                         {{ opt.label }}
@@ -856,6 +901,9 @@
                       cfg.options[0]?.label
                     }}</span>
                   </div>
+                  <p v-if="isConfigDisabled(cfg)" class="cfg-disabled-hint">
+                    {{ configDisabledReason(cfg) }}
+                  </p>
                 </template>
               </div>
             </div>
@@ -868,8 +916,10 @@
                   v-if="cfg.isNumber"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
+                  :disabled="isConfigDisabled(cfg)"
                 />
                 <div v-else class="spec-row">
                   <span class="spec-label">{{ cfg.label }}</span>
@@ -879,7 +929,11 @@
                       :key="opt.id"
                       type="button"
                       class="opt-btn"
-                      :class="{ active: configForm[cfg.key] === opt.id }"
+                      :class="{
+                        active: configForm[cfg.key] === opt.id,
+                        'is-disabled': isConfigDisabled(cfg),
+                      }"
+                      :disabled="isConfigDisabled(cfg)"
                       @click="configForm[cfg.key] = opt.id"
                     >
                       {{ opt.label }}
@@ -889,6 +943,9 @@
                     cfg.options[0]?.label
                   }}</span>
                 </div>
+                <p v-if="isConfigDisabled(cfg)" class="cfg-disabled-hint">
+                  {{ configDisabledReason(cfg) }}
+                </p>
               </template>
             </div>
           </div>
@@ -904,13 +961,17 @@
                   v-if="isMobile && isRangeConfig(cfg)"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
+                  :disabled="isConfigDisabled(cfg)"
                 />
                 <button
                   v-else-if="isMobile && cfg.options.length"
                   type="button"
                   class="mobile-config-select-row"
+                  :class="{ 'is-disabled': isConfigDisabled(cfg) }"
+                  :disabled="isConfigDisabled(cfg)"
                   @click="openMobileSingleConfigDrawer(cfg)"
                 >
                   <span class="mobile-config-select-label">{{
@@ -942,8 +1003,10 @@
                   v-else-if="cfg.isNumber"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
+                  :disabled="isConfigDisabled(cfg)"
                 />
                 <div v-else class="spec-row">
                   <span class="spec-label">{{ cfg.label }}</span>
@@ -953,7 +1016,11 @@
                       :key="opt.id"
                       type="button"
                       class="opt-btn"
-                      :class="{ active: configForm[cfg.key] === opt.id }"
+                      :class="{
+                        active: configForm[cfg.key] === opt.id,
+                        'is-disabled': isConfigDisabled(cfg),
+                      }"
+                      :disabled="isConfigDisabled(cfg)"
                       @click="configForm[cfg.key] = opt.id"
                     >
                       {{ opt.label }}
@@ -963,6 +1030,9 @@
                     cfg.options[0]?.label
                   }}</span>
                 </div>
+                <p v-if="isConfigDisabled(cfg)" class="cfg-disabled-hint">
+                  {{ configDisabledReason(cfg) }}
+                </p>
               </template>
             </div>
           </div>
@@ -978,13 +1048,17 @@
                   v-if="isMobile && isRangeConfig(cfg)"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
+                  :disabled="isConfigDisabled(cfg)"
                 />
                 <button
                   v-else-if="isMobile && cfg.options.length"
                   type="button"
                   class="mobile-config-select-row"
+                  :class="{ 'is-disabled': isConfigDisabled(cfg) }"
+                  :disabled="isConfigDisabled(cfg)"
                   @click="openMobileSingleConfigDrawer(cfg)"
                 >
                   <span class="mobile-config-select-label">{{
@@ -1016,8 +1090,10 @@
                   v-else-if="cfg.isNumber"
                   v-model="configForm[cfg.key + '_num']"
                   :label="cfg.label"
+                  :unit="cfg.unit"
                   :min="cfg.min ?? 1"
                   :max="cfg.max ?? 9999"
+                  :disabled="isConfigDisabled(cfg)"
                 />
                 <div v-else class="spec-row">
                   <span class="spec-label">{{ cfg.label }}</span>
@@ -1027,13 +1103,23 @@
                       :key="opt.id"
                       type="button"
                       class="opt-btn"
-                      :class="{ active: configForm[cfg.key] === opt.id }"
+                      :class="{
+                        active: configForm[cfg.key] === opt.id,
+                        'is-disabled': isConfigDisabled(cfg),
+                      }"
+                      :disabled="isConfigDisabled(cfg)"
                       @click="configForm[cfg.key] = opt.id"
                     >
                       {{ opt.label }}
                     </button>
                   </div>
+                  <span v-else class="spec-fixed">{{
+                    cfg.options[0]?.label
+                  }}</span>
                 </div>
+                <p v-if="isConfigDisabled(cfg)" class="cfg-disabled-hint">
+                  {{ configDisabledReason(cfg) }}
+                </p>
               </template>
             </div>
           </div>
@@ -1066,18 +1152,26 @@
                 <span class="spec-label">{{
                   $t("product.detail.billingCycle")
                 }}</span>
-                <div class="opt-row">
-                  <button
-                    v-for="item in pricingEntries"
-                    :key="item.cycle"
-                    type="button"
-                    class="opt-btn cycle-btn"
-                    :class="{ active: selectedCycle === item.cycle }"
-                    @click="selectedCycle = item.cycle"
-                  >
-                    <span class="cycle-name">{{ item.label }}</span>
-                    <span class="cycle-amt">¥{{ item.amount }}</span>
-                  </button>
+                <div class="spec-ctrl">
+                  <div class="opt-row">
+                    <button
+                      v-for="item in pricingEntries"
+                      :key="item.cycle"
+                      type="button"
+                      class="opt-btn cycle-btn"
+                      :class="{ active: selectedCycle === item.cycle }"
+                      @click="selectedCycle = item.cycle"
+                    >
+                      <span class="cycle-name">{{ item.label }}</span>
+                      <!-- 金额为 0 时不展示价格行（如弹性商品/免费试用/免费领取），与配置页对齐 -->
+                      <span v-if="Number(item.amount) > 0" class="cycle-amt"
+                        >¥{{ item.amount }}</span
+                      >
+                    </button>
+                  </div>
+                  <p v-if="trialRequirementText" class="cycle-trial-hint">
+                    {{ trialRequirementText }}
+                  </p>
                 </div>
               </div>
 
@@ -1281,6 +1375,15 @@
               $t("product.detail.totalCost")
             }}</span>
             <div class="cost-price-wrap">
+              <span v-if="!quoteLoading && isTrialCycle" class="cost-cycle">{{
+                trialIsHour
+                  ? $t("product.price.trialBadgeHour", {
+                      days: trialCycleDays,
+                    })
+                  : $t("product.price.trialBadgeDay", {
+                      days: trialCycleDays,
+                    })
+              }}</span>
               <template v-if="quoteLoading">
                 <span class="cost-currency">¥</span>
                 <span class="cost-amount cost-amount--loading">{{
@@ -1294,13 +1397,13 @@
                 <em v-if="agentDiscountPercent" class="discount-tag">{{
                   agentDiscountPercent
                 }}</em>
-                <span class="cost-amount">¥{{ agentAmount }}</span>
+                <span class="cost-amount">¥{{ totalPrice }}</span>
               </template>
               <template v-else>
                 <span class="cost-currency">¥</span>
                 <span class="cost-amount">{{ totalPrice }}</span>
               </template>
-              <span class="cost-cycle"
+              <span v-if="!isTrialCycle" class="cost-cycle"
                 >/{{ selectedCycleLabel || $t("product.list.monthly") }}</span
               >
             </div>
@@ -1349,6 +1452,19 @@
               $t("product.list.totalCostLabel")
             }}</span>
             <div class="allocation-footer-price">
+              <span
+                v-if="!quoteLoading && isTrialCycle"
+                class="allocation-footer-cycle"
+                >{{
+                  trialIsHour
+                    ? $t("product.price.trialBadgeHour", {
+                        days: trialCycleDays,
+                      })
+                    : $t("product.price.trialBadgeDay", {
+                        days: trialCycleDays,
+                      })
+                }}</span
+              >
               <template v-if="quoteLoading">
                 <span class="allocation-footer-symbol">¥</span>
                 <span class="allocation-footer-num">…</span>
@@ -1361,7 +1477,7 @@
                   agentDiscountPercent
                 }}</em>
                 <span class="allocation-footer-symbol">¥</span>
-                <span class="allocation-footer-num">{{ agentAmount }}</span>
+                <span class="allocation-footer-num">{{ totalPrice }}</span>
               </template>
               <template v-else>
                 <span class="allocation-footer-symbol">¥</span>
@@ -1451,7 +1567,11 @@
       @confirm="mobileIntroDrawer = false"
     >
       <div class="mobile-intro-sheet-body">
-        <p>{{ productIntroText }}</p>
+        <ProductDescriptionBlock
+          v-if="productDescriptionHtml"
+          :html="productDescriptionHtml"
+        />
+        <p v-else>{{ productIntroText }}</p>
       </div>
     </MobileSheet>
 
@@ -1476,38 +1596,11 @@
           >
         </el-alert>
 
-        <div class="mobile-cost-table-card">
-          <div class="mobile-cost-table-head">
-            <span>{{ $t("product.list.costDetailsLabel") }}</span>
-            <strong>{{
-              $t("product.list.costRowsCount", { count: mobileCostRows.length })
-            }}</strong>
-          </div>
-          <div class="mobile-cost-table">
-            <div class="mobile-cost-table-header">
-              <span>{{ $t("product.list.configName") }}</span>
-              <span>{{ $t("product.list.configDetail") }}</span>
-              <span>{{
-                hasAgentDiscount || appliedCoupon
-                  ? $t("product.list.priceDiscounted")
-                  : $t("product.list.priceNoDiscount")
-              }}</span>
-            </div>
-            <div
-              class="mobile-cost-table-row"
-              v-for="row in mobileCostRows"
-              :key="row.key"
-            >
-              <span class="mobile-cost-table-name">{{ row.label }}</span>
-              <span class="mobile-cost-table-detail">{{ row.detail }}</span>
-              <span class="mobile-cost-table-amount">¥{{ row.amount }}</span>
-            </div>
-            <div class="mobile-cost-table-total">
-              <span>{{ $t("product.list.grandTotalLabel") }}</span>
-              <strong>¥{{ totalPrice }}</strong>
-            </div>
-          </div>
-        </div>
+        <ProductCostTable
+          :rows="mobileCostRows"
+          :total="totalPrice"
+          :discounted="hasAgentDiscount || Boolean(appliedCoupon)"
+        />
       </div>
     </MobileSheet>
 
@@ -1733,15 +1826,17 @@
               class="mobile-product-sheet-price"
             >
               <template v-if="p?.has_agent_discount">
-                <span class="agent-price-original"
-                  >¥{{ formatMoneyText(p.primary_price) }}</span
-                >
-                <em v-if="p?.agent_discount_percent" class="discount-tag">{{
-                  p.agent_discount_percent
-                }}</em>
                 <span class="agent-price-current"
                   >¥{{ p.agent_primary_price }}</span
                 >
+                <span class="agent-price-meta">
+                  <em v-if="p?.agent_discount_percent" class="discount-tag">{{
+                    p.agent_discount_percent
+                  }}</em>
+                  <span class="agent-price-original"
+                    >¥{{ formatMoneyText(p.primary_price) }}</span
+                  >
+                </span>
               </template>
               <template v-else>{{ formatProductListPrice(p) }}</template>
             </span>
@@ -1792,6 +1887,7 @@ import {
 } from "@element-plus/icons-vue";
 import { useWebsiteProductsPage } from "@/domains/products/useWebsiteProductsPage";
 import { resolveCpuBrandBadge } from "@/domains/products/cpuBrandBadge";
+import { sanitizeRenderedHtml } from "@turaidc/shared/content";
 import MobileOsPicker from "@/components/MobileOsPicker.vue";
 import MobileOptionPicker from "@/components/MobileOptionPicker.vue";
 import MobileRangePicker from "@/components/MobileRangePicker.vue";
@@ -1807,6 +1903,9 @@ import { buildTypeIconMap } from "@/utils/productGroupIcon";
 import ProductCatalogNav from "./ProductCatalogNav.vue";
 import ProductCatalogSkeleton from "./ProductCatalogSkeleton.vue";
 import ProductConfigSkeleton from "./ProductConfigSkeleton.vue";
+import ProductCostTable from "./ProductCostTable.vue";
+import { buildProductCostRows } from "./productCostRows";
+import ProductDescriptionBlock from "./ProductDescriptionBlock.vue";
 import { useCatalogNavVisibility } from "./useCatalogNavVisibility";
 import {
   DISPLAY_MODE_CARD,
@@ -1879,6 +1978,8 @@ const {
   otherConfigs,
   noticeConfigs,
   pricingEntries,
+  isConfigDependencyMet,
+  configDisabledReason,
   baseAmount,
   setupFee,
   quoteItems,
@@ -1887,7 +1988,6 @@ const {
   totalPrice,
   agentDiscountAmount,
   agentOriginalAmount,
-  agentAmount,
   hasAgentDiscount,
   agentDiscountPercent,
   discountLabel,
@@ -1919,6 +2019,46 @@ const {
   // 卡片式不预取商品详情（卡片不需要配置数据，预取会额外打 3-8 个请求）；
   // 列表式才为机型切换预取首屏附近的几台
   shouldPrefetchProductDetails: () => displayMode.value === DISPLAY_MODE_LIST,
+});
+
+const isConfigDisabled = (cfg) => !isConfigDependencyMet(cfg);
+
+// 试用周期展示与资格提示（与配置页 ProductDetail/index.vue 同口径）
+const selectedPricingEntry = computed(
+  () =>
+    pricingEntries.value.find((item) => item.cycle === selectedCycle.value) ||
+    null,
+);
+const isTrialCycle = computed(() => selectedCycle.value === "ontrial");
+const trialCycleDays = computed(() =>
+  Number(selectedPricingEntry.value?.trial_days || 0),
+);
+const trialIsHour = computed(
+  () =>
+    String(
+      selectedPricingEntry.value?.trial_cycle_type ||
+        selectedProduct.value?.trial?.cycle_type ||
+        "",
+    ).toLowerCase() === "hour",
+);
+const trialRequirementText = computed(() => {
+  if (!isTrialCycle.value) return "";
+  const raw = selectedProduct.value?.trial;
+  const conditions = Array.isArray(raw?.conditions) ? raw.conditions : [];
+  if (!conditions.length) return "";
+
+  const labels = {
+    realname: t("product.detail.trialConditionRealname"),
+    phone: t("product.detail.trialConditionPhone"),
+    email: t("product.detail.trialConditionEmail"),
+    wechat: t("product.detail.trialConditionWechat"),
+  };
+  const items = conditions
+    .map((item) => labels[item] || String(item))
+    .filter(Boolean)
+    .join("、");
+
+  return items ? t("product.detail.trialRequired", { items }) : "";
 });
 
 // 选中商品后不再显示卡片网格，直接进入配置区（深链 /products/t/g/c/p 亦如此）
@@ -2243,36 +2383,23 @@ function sortMobileSpecRows(left, right) {
   return left.originalIndex - right.originalIndex;
 }
 
-const mobileCostRows = computed(() => {
-  const rows = [];
-  const productBaseAmount =
-    Number(baseAmount.value || 0) + Number(setupFee.value || 0);
-
-  if (selectedProduct.value) {
-    rows.push({
-      key: "product",
-      label: t("product.list.configName"),
-      detail:
-        selectedProductSummaryName.value ||
-        resolveProductDisplayName(selectedProduct.value),
-      amount: formatMoneyText(productBaseAmount),
-    });
-  }
-
-  summaryItems.value.forEach((item) => {
-    const matchedQuote = quoteItems.value.find(
-      (quoteItem) => quoteItem.label === item.label,
-    );
-    rows.push({
-      key: item.key,
-      label: item.label,
-      detail: item.value,
-      amount: formatMoneyText(matchedQuote?.amount || 0),
-    });
-  });
-
-  return rows;
-});
+const mobileCostRows = computed(() =>
+  buildProductCostRows({
+    product: selectedProduct.value,
+    productDisplayName:
+      selectedProductSummaryName.value ||
+      resolveProductDisplayName(selectedProduct.value),
+    baseAmount: baseAmount.value,
+    setupFee: setupFee.value,
+    summaryItems: summaryItems.value,
+    quoteItems: quoteItems.value,
+    hasAgentDiscount: hasAgentDiscount.value,
+    discountLabel: discountLabel.value,
+    agentDiscountPercent: agentDiscountPercent.value,
+    agentDiscountAmount: agentDiscountAmount.value,
+    appliedCoupon: appliedCoupon.value,
+  }),
+);
 
 const selectedProductGroup = computed(
   () => selectedProduct.value?.group || null,
@@ -2312,6 +2439,23 @@ const productIntroText = computed(() => {
     .filter(Boolean)
     .join("\n");
 });
+
+/**
+ * 商品描述富文本：与卡片上看到的是同一份 `description_html`。
+ * 列表式过去把这段描述换成了「分组 slogan / 配置项拼句」，同一商品在卡片式和
+ * 列表式下读到的描述不一样；现在两种形态共用 ProductDescriptionBlock 渲染，
+ * 只有商品没有描述时才回落到 productIntroText 的兜底文案。
+ */
+const productDescriptionHtml = computed(() =>
+  sanitizeRenderedHtml(
+    String(
+      selectedProduct.value?.description_html ||
+        selectedProduct.value?.description ||
+        "",
+    ).trim(),
+  ),
+);
+
 const soldOut = computed(
   () =>
     resolvedStock.value !== null &&
@@ -3060,12 +3204,14 @@ async function openMobileProductGroupDrawer() {
 }
 
 function openMobileCpuDrawer() {
-  if (!cpuConfig.value?.options?.length) return;
+  if (!cpuConfig.value?.options?.length || isConfigDisabled(cpuConfig.value))
+    return;
   mobileCpuDrawer.value = true;
 }
 
 function openMobileMemDrawer() {
-  if (!memConfig.value?.options?.length) return;
+  if (!memConfig.value?.options?.length || isConfigDisabled(memConfig.value))
+    return;
   mobileMemDrawer.value = true;
 }
 
@@ -3215,7 +3361,7 @@ function selectedOptionLabel(cfg) {
 }
 
 function openMobileSingleConfigDrawer(cfg) {
-  if (!cfg?.options?.length) return;
+  if (!cfg?.options?.length || isConfigDisabled(cfg)) return;
   mobileSingleConfig.value = cfg;
   mobileSingleConfigDrawer.value = true;
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\ClientServiceConsole;
 
+use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\OrderType;
@@ -50,6 +51,7 @@ class ServiceUpgradeService
     public function previewForUser(User $user, int $serviceId): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        $this->assertNotTrialService($service);
         [$catalog, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
 
         $response = $catalog->getHostUpgradeOptions($supplier, $hostId, $jwt);
@@ -67,6 +69,7 @@ class ServiceUpgradeService
     public function quoteForUser(User $user, int $serviceId, array $selection): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        $this->assertNotTrialService($service);
         [$catalog, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
 
         $productId = (int) ($selection['product_id'] ?? 0);
@@ -91,6 +94,7 @@ class ServiceUpgradeService
     public function createInvoiceForUser(User $user, int $serviceId, array $selection, array $context = []): Invoice
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier', 'product']);
+        $this->assertNotTrialService($service);
         $product = $service->product;
         if (! $product instanceof Product) {
             throw new BusinessException('服务关联商品不存在，无法创建升降级账单');
@@ -120,6 +124,7 @@ class ServiceUpgradeService
                 if (! $lockedService instanceof Service) {
                     throw new BusinessException('服务不存在，无法创建升降级账单', 40400);
                 }
+                $this->assertNotTrialService($lockedService);
                 throw_if((int) $lockedService->status !== ServiceStatus::ACTIVE, new BusinessException('仅已开通状态的实例支持产品升降级', 42200));
 
                 $this->assertNoPaidUnfulfilledUpgradeInvoice($lockedService);
@@ -746,6 +751,17 @@ class ServiceUpgradeService
 
             $locked->forceFill(['provision_data' => $provisionData])->save();
         });
+    }
+
+    /**
+     * 试用服务禁止升降级，必须先完成转正续费。
+     */
+    private function assertNotTrialService(Service $service): void
+    {
+        throw_if(
+            BillingCycle::normalize((string) ($service->billing_cycle ?? '')) === BillingCycle::ON_TRIAL,
+            new BusinessException('试用服务不支持升降级，请先完成转正续费', 42200, 422)
+        );
     }
 
     /**

@@ -21,10 +21,33 @@ class LegacyEncrypted implements CastsAttributes
         }
 
         try {
-            return Crypt::decryptString($value);
-        } catch (DecryptException) {
+            return Crypt::decryptString((string) $value);
+        } catch (DecryptException $exception) {
+            // 仅兼容未加密的历史明文（如旧版 id_card）；若值本身符合 Laravel 加密信封结构
+            // （含字符串键 iv/value/mac），说明密文损坏或 APP_KEY 不匹配，必须 fail-closed 重抛。
+            if (self::looksLikeEncryptedPayload((string) $value)) {
+                throw $exception;
+            }
+
             return (string) $value;
         }
+    }
+
+    public static function looksLikeEncryptedPayload(string $value): bool
+    {
+        $decoded = base64_decode($value, true);
+        if (! is_string($decoded) || $decoded === '') {
+            return false;
+        }
+
+        $payload = json_decode($decoded, true);
+        if (! is_array($payload)) {
+            return false;
+        }
+
+        return is_string($payload['iv'] ?? null)
+            && is_string($payload['value'] ?? null)
+            && is_string($payload['mac'] ?? null);
     }
 
     public function set($model, string $key, $value, array $attributes): string
@@ -42,8 +65,9 @@ class LegacyEncrypted implements CastsAttributes
         // 运维侧需确保目标列足够宽（建议 >= 512 以容纳未来加密输出变长）。
         if ($columnLength !== null && strlen($encrypted) > $columnLength) {
             throw new \RuntimeException(sprintf(
-                'LegacyEncrypted: 密文长度 %d 超过 %s.%s 列长度 %d，拒绝回退明文。'
+                '%s: 密文长度 %d 超过 %s.%s 列长度 %d，拒绝回退明文。'
                 .'请扩大列宽（建议 varchar(512)）或调整加密策略。',
+                class_basename(static::class),
                 strlen($encrypted),
                 is_object($model) && method_exists($model, 'getTable') ? $model->getTable() : 'unknown',
                 $key,
@@ -54,7 +78,7 @@ class LegacyEncrypted implements CastsAttributes
         return $encrypted;
     }
 
-    private function resolveColumnLength(mixed $model, string $key): ?int
+    protected function resolveColumnLength(mixed $model, string $key): ?int
     {
         if (! is_object($model) || ! method_exists($model, 'getTable')) {
             return null;

@@ -7,16 +7,24 @@ const BOUND_PHONE = '13800000000';
 const BOUND_EMAIL = 'e2e@example.com';
 
 // 未绑定手机号/邮箱的场景：securityItems 会把入口文案切成「前往绑定」，
-// 此时后端 UpdatePhoneRequest 的 old_code 是 nullable，弹窗也不该再要原号码取证。
+// 此时后端 UpdatePhoneRequest 的 old_code 是 nullable，但有密码账户需校验登录密码。
 const UNBOUND_USER = {
   id: 1,
   name: 'e2e用户',
   nickname: 'e2e用户',
   email: '',
   phone: '',
+  has_password: true,
+  two_factor_enabled: false,
   cash_balance: '0.00',
   is_verified: 0,
   created_at: '2026-08-20 10:00:00',
+};
+
+const UNBOUND_TWO_FACTOR_USER = {
+  ...UNBOUND_USER,
+  has_password: false,
+  two_factor_enabled: true,
 };
 
 const BOUND_USER = {
@@ -201,8 +209,8 @@ test('更换绑定邮箱：缺原邮箱验证码时被本地拦下且不发请�
   expect(putCalls).toBe(0);
 });
 
-// 未绑定时后端 old_code 是 nullable，多要一个输入框反而是错的。
-test('未绑定手机号：不索取原号码验证码即可直接绑定', async ({ page }) => {
+// 未绑定且有密码、未开 2FA：不索取原号码验证码，需填写登录密码。
+test('未绑定手机号：不索取原号码验证码即可携登录密码绑定', async ({ page }) => {
   const payloads: Record<string, unknown>[] = [];
   await mockClientApi(page, { onUpdatePhone: (body) => payloads.push(body) }, UNBOUND_USER);
   await openSecurityTab(page);
@@ -214,10 +222,38 @@ test('未绑定手机号：不索取原号码验证码即可直接绑定', async
 
   await fieldInput(dialog, '新手机号').fill('15900000000');
   await fieldInput(dialog, '验证码').fill('123456');
+  await fieldInput(dialog, '登录密码').fill('Passw0rd!');
   await dialog.getByRole('button', { name: '确定' }).click();
 
   await expect(page.locator('.t-message').filter({ hasText: '手机号修改成功' })).toBeVisible();
   expect(payloads).toHaveLength(1);
-  expect(payloads[0]).toMatchObject({ phone: '15900000000', code: '123456' });
+  expect(payloads[0]).toMatchObject({ phone: '15900000000', code: '123456', password: 'Passw0rd!' });
   expect(payloads[0].old_code).toBeUndefined();
+});
+
+// 已开启两步验证的首次绑定：要求透传 two_factor_code，无可用密码时不展示登录密码框。
+test('已开启 2FA 首次绑定手机号：携带 two_factor_code 提交', async ({ page }) => {
+  const payloads: Record<string, unknown>[] = [];
+  await mockClientApi(page, { onUpdatePhone: (body) => payloads.push(body) }, UNBOUND_TWO_FACTOR_USER);
+  await openSecurityTab(page);
+  const dialog = await openPhoneDialog(page, '前往绑定');
+
+  await expect(fieldInput(dialog, '原手机号')).toHaveCount(0);
+  await expect(fieldInput(dialog, '登录密码')).toHaveCount(0);
+  await expect(fieldInput(dialog, '两步验证码')).toBeVisible();
+
+  await fieldInput(dialog, '新手机号').fill('15900000000');
+  await fieldInput(dialog, '验证码').fill('123456');
+  await fieldInput(dialog, '两步验证码').fill('654321');
+  await dialog.getByRole('button', { name: '确定' }).click();
+
+  await expect(page.locator('.t-message').filter({ hasText: '手机号修改成功' })).toBeVisible();
+  expect(payloads).toHaveLength(1);
+  expect(payloads[0]).toMatchObject({
+    phone: '15900000000',
+    code: '123456',
+    two_factor_code: '654321',
+  });
+  expect(payloads[0].old_code).toBeUndefined();
+  expect(payloads[0].password).toBeUndefined();
 });

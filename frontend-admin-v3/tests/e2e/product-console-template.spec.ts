@@ -96,6 +96,8 @@ function productDetail(consoleTemplate: string): Record<string, unknown> {
     upstream_binding: { supplier_id: 3, upstream_product_id: 300 },
     statistics: { orders_count: 0, services_count: 0, active_services_count: 0 },
     lifecycle: { status: 1, lifecycle_status: 'active', deleted_at: null, sort_order: 1 },
+    // 试用块：编辑页据此回填开关/天数/试用价
+    trial: { enabled: false, days: 0, price: '0.00', once_per_user: true },
     timestamps: { created_at: '2026-06-06 10:00:00', updated_at: '2026-06-06 10:00:00' },
   };
 }
@@ -178,6 +180,69 @@ test.describe('商品控制台面板回填与提交', () => {
 
     const request = await saveRequest;
     expect(request.postDataJSON()).toMatchObject({ console_template: 'port_mapping' });
+  });
+
+  test('开启试用后保存会原样提交试用配置与保留列', async ({ page }) => {
+    await mockAdminApi(page, 'compute');
+
+    const saveRequest = page.waitForRequest(
+      (request) => request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/v2/admin/products/101'),
+    );
+
+    await page.goto('/admin/products/101/edit', { waitUntil: 'domcontentloaded' });
+
+    const trialBlock = page.locator('.product-edit-trial-block');
+    await expect(trialBlock).toBeVisible();
+
+    // 默认关闭 → 打开后出现天数/试用价/每人一次三个字段
+    await trialBlock.locator('.t-switch').first().click();
+    await expect(trialBlock.locator('input').first()).toHaveValue('7');
+
+    await page.getByRole('button', { name: '保存更改' }).click();
+
+    const request = await saveRequest;
+    // 后端对 stock/setup_fee/sort_order/trial_* 是无条件写默认值的，
+    // 编辑页必须原样回传，否则保存一次就把这些配置重置掉
+    expect(request.postDataJSON()).toMatchObject({
+      trial_enabled: 1,
+      trial_days: 7,
+      trial_price: 0,
+      trial_once_per_user: 1,
+      // 试用资格（对齐魔方 pay_ontrial_condition / num / num_rule / cycle_type）
+      trial_cycle_type: 'day',
+      trial_max_per_user: 1,
+      trial_num_rule: 0,
+      trial_conditions: [],
+      stock: -1,
+      setup_fee: 0,
+      sort_order: 1,
+    });
+  });
+
+  test('试用资格勾选后随保存提交，且回填到编辑页', async ({ page }) => {
+    await mockAdminApi(page, 'compute');
+
+    const saveRequest = page.waitForRequest(
+      (request) => request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/v2/admin/products/101'),
+    );
+
+    await page.goto('/admin/products/101/edit', { waitUntil: 'domcontentloaded' });
+
+    const trialBlock = page.locator('.product-edit-trial-block');
+    // detail 里 trial.enabled=false：先开试用，资格多选才会出现
+    await trialBlock.locator('.t-switch').first().click();
+    await expect(trialBlock.locator('.product-edit-trial-conditions')).toBeVisible();
+
+    await trialBlock.locator('.t-checkbox').filter({ hasText: '需实名认证' }).click();
+    await trialBlock.locator('.t-checkbox').filter({ hasText: '需绑定手机' }).click();
+
+    await page.getByRole('button', { name: '保存更改' }).click();
+
+    const request = await saveRequest;
+    expect(request.postDataJSON()).toMatchObject({
+      trial_enabled: 1,
+      trial_conditions: ['realname', 'phone'],
+    });
   });
 
   test('批量设置控制台类型没选就确认时，不发出任何修改请求', async ({ page }) => {

@@ -38,7 +38,10 @@ class InstallController extends Controller
                 'install_token' => (string) $request->header('X-Install-Token', (string) $request->query('token', '')),
             ])
             ->header('Referrer-Policy', 'no-referrer')
-            ->header('Cache-Control', 'no-store, private');
+            ->header('Cache-Control', 'no-store, private')
+            ->header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+            ->header('X-Content-Type-Options', 'nosniff')
+            ->header('X-Frame-Options', 'DENY');
     }
 
     public function requirements(Request $request): JsonResponse

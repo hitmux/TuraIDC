@@ -1,12 +1,14 @@
 [Unit]
 Description=TuraIDC Scheduler Liveness Probe
-After=network.target
+After=network.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
 
 [Service]
 Type=oneshot
-User=www-data
-Group=www-data
+# 默认对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 www-data。
+User=nginx
+Group=nginx
 WorkingDirectory=/opt/turaidc/backend
+# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.4 模块流），请改为 /usr/bin/php84。
 ExecStart=/usr/bin/php artisan scheduler:liveness --max-age=180
 NoNewPrivileges=yes
 PrivateTmp=yes

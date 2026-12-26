@@ -106,6 +106,10 @@ export interface ClientUserInfo {
   qq?: string;
   avatar?: string;
   roles?: string[];
+  /** 当前账号是否设置了可用登录密码（纯 OAuth 未设密账号为 false） */
+  has_password?: boolean;
+  /** 当前账号是否开启了两步验证 */
+  two_factor_enabled?: boolean;
   /**
    * 可选功能可用性（后端 App\Support\OptionalFeature::map() 下发）。
    * 键名是插件 slug，例如 `auto_refund`；缺键一律按不可用处理。
@@ -119,6 +123,15 @@ export interface ClientUserInfo {
 export interface ClientAuthSessionPayload {
   browser_session?: { authenticated: boolean; csrf_token: string | null };
   user?: ClientUserInfo | null;
+  /**
+   * 已启用两步验证：token 为空串，必须凭 challenge_token 完成第二因素才能拿到会话。
+   * 前端必须先判这个字段，绝不能把空 token 当登录成功。
+   */
+  requires_2fa?: boolean;
+  challenge_token?: string;
+  methods?: string[];
+  expires_at?: string;
+  expires_in?: number;
   [key: string]: unknown;
 }
 
@@ -531,6 +544,8 @@ export interface ServiceOverviewCategoryCard {
 export interface ServiceOverviewServiceItem {
   id?: number;
   name?: string;
+  /** 主机名（本系统与实例 ID 同级的主唯一标识） */
+  domain?: string;
   product_name?: string;
   group_name?: string;
   root_group_name?: string;
@@ -781,6 +796,8 @@ export interface RechargeGatewayOption {
   name?: string;
   label?: string;
   payment_type?: string;
+  /** 展示图标：令牌（alipay / wxpay / unionpay / card）或 http(s) 图片地址，由后端支付方式目录下发 */
+  icon?: string;
 }
 
 export interface RechargeGatewayOptionsPayload {
@@ -1309,6 +1326,8 @@ export interface InvoicePaymentMethod {
   name?: string;
   label?: string;
   payment_type?: string;
+  /** 展示图标：令牌（alipay / wxpay / unionpay / card）或 http(s) 图片地址 */
+  icon?: string;
   [key: string]: unknown;
 }
 

@@ -85,6 +85,38 @@ final class SecurityIpBlockAndEdgeSyncTest extends TestCase
             ->assertStatus(200);
     }
 
+    public function test_cold_cache_static_feed_allows_clean_public_ip_and_handles_invalid_trailing_entry(): void
+    {
+        app(IpBlockService::class)->compileFeedFile([
+            '203.0.113.7',
+            '203.0.113.8',
+        ], $this->tempFeedPath);
+
+        // 模拟新 Worker 冷加载：flushLocalCache 后首个请求为干净公网 IP，绝不可因覆写 $ip 误封
+        IpBlockService::flushLocalCache();
+        $cleanResponse = $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.55'])
+            ->getJson(self::PROBE);
+        self::assertNotSame(IpBlockService::BLOCKED_ERROR_CODE, $cleanResponse->json('code'));
+        self::assertNotSame(403, $cleanResponse->getStatusCode());
+
+        // 含非法尾条目的 static feed 在冷加载时也不得覆写 $ip 为 null 触发 TypeError
+        $payload = [
+            'generated_at' => now()->toIso8601String(),
+            'exact' => [
+                '203.0.113.7' => true,
+                'not-a-valid-ip' => true,
+            ],
+            'ipv4_ranges' => [],
+            'ipv6_cidrs' => [],
+        ];
+        file_put_contents($this->tempFeedPath, "<?php\nreturn ".var_export($payload, true).";\n");
+
+        IpBlockService::flushLocalCache();
+        $service = app(IpBlockService::class);
+        self::assertNull($service->inspect('198.51.100.55'));
+        self::assertSame('203.0.113.7', $service->inspect('203.0.113.7')['target'] ?? null);
+    }
+
     public function test_allowlist_protects_admin_ip_and_observe_only_does_not_block(): void
     {
         $service = app(IpBlockService::class);
@@ -171,6 +203,58 @@ final class SecurityIpBlockAndEdgeSyncTest extends TestCase
         self::assertTrue($okResult['safeline']['ok']);
         self::assertTrue($okResult['cloudflare']['ok']);
         Http::assertSentCount(2);
+
+        Http::assertSent(static function ($request): bool {
+            if ($request->url() !== 'https://safeline.internal/api/open/ipgroup/append') {
+                return false;
+            }
+
+            return $request->hasHeader('X-SLCE-API-TOKEN', 'sl-test-token')
+                && ! $request->hasHeader('Authorization')
+                && $request->data() === [
+                    'ips' => ['203.0.113.66'],
+                    'ip_group_ids' => [12],
+                ];
+        });
+    }
+
+    public function test_safeline_base_url_validation_allows_loopback_and_rejects_malformed_urls(): void
+    {
+        Http::fake([
+            'https://127.0.0.1:19443/api/open/ipgroup/append' => Http::response(['err' => null], 200),
+        ]);
+
+        $edge = app(EdgeWafSyncService::class);
+
+        // 合法回环管理地址必须放行
+        config()->set('security_access.edge_sync.safeline', [
+            'enabled' => true,
+            'api_base' => 'https://127.0.0.1:19443/api/',
+            'api_token' => 'sl-loopback-token',
+            'ip_group_id' => 9,
+            'verify_tls' => false,
+        ]);
+        self::assertTrue($edge->statusSummary()['safeline']['configured']);
+        $loopbackResult = $edge->pushToSafeLine('203.0.113.67');
+        self::assertTrue($loopbackResult['attempted']);
+        self::assertTrue($loopbackResult['ok']);
+
+        // 含 user/pass/query/fragment 或非法协议的 SafeLine 地址必须被拒绝且不发包
+        foreach ([
+            'https://demo:demo'.chr(64).'127.0.0.1:19443/api',
+            'https://127.0.0.1:19443/api?extra=1',
+            'https://127.0.0.1:19443/api#frag',
+            'ftp://127.0.0.1:19443/api',
+            'https:///open',
+        ] as $invalidBase) {
+            config()->set('security_access.edge_sync.safeline.api_base', $invalidBase);
+            self::assertFalse($edge->statusSummary()['safeline']['configured'], "预期非法地址 {$invalidBase} 判定为未配置");
+            $invalidResult = $edge->pushToSafeLine('203.0.113.68');
+            self::assertFalse($invalidResult['attempted'], "预期非法地址 {$invalidBase} 拒绝发起请求");
+            self::assertFalse($invalidResult['ok']);
+        }
+
+        Http::assertSentCount(1);
     }
 
     public function test_edge_retries_only_failed_destination_and_skips_expired_blocks(): void
@@ -343,5 +427,79 @@ final class SecurityIpBlockAndEdgeSyncTest extends TestCase
         $this->artisan('security:email-ban', [
             'action' => 'backfill-canonical',
         ])->assertExitCode(0);
+    }
+
+    public function test_protected_networks_and_overbroad_cidrs_are_blocked_in_both_ip_block_and_edge_sync(): void
+    {
+        $blocks = app(IpBlockService::class);
+        $edge = app(EdgeWafSyncService::class);
+
+        config()->set('trustedproxy.proxies', '*');
+        config()->set('security_access.edge_sync.safeline', [
+            'enabled' => true,
+            'api_base' => 'https://safeline.internal/api',
+            'api_token' => 'sl-test-token',
+            'ip_group_id' => 12,
+            'verify_tls' => true,
+        ]);
+        config()->set('security_access.edge_sync.cloudflare', [
+            'enabled' => true,
+            'account_id' => 'acc-1',
+            'ip_list_id' => 'list-1',
+            'api_token' => 'cf-test-token',
+        ]);
+        Http::fake();
+
+        $forbiddenTargets = [
+            '0.0.0.0/8',
+            '0.0.0.1',
+            '172.18.0.1',
+            '10.0.0.5',
+            '100.64.0.1',
+            '169.254.1.1',
+            '173.245.48.10',
+            'fc00::/7',
+            'fd12:3456:789a::1',
+            'fd12:3456:789a::/48',
+            '::/128',
+            '::',
+            '0.0.0.0/1',
+            '::/16',
+            '::ffff:0:0/95',
+        ];
+
+        foreach ($forbiddenTargets as $target) {
+            self::assertTrue($blocks->isProtectedOrOverbroad($target), "预期 {$target} 被判定为受保护或过宽目标");
+
+            try {
+                $blocks->blockTarget($target, reason: '防自锁回归测试');
+                self::fail("预期 IpBlockService 拒绝封禁 {$target}");
+            } catch (BusinessException $exception) {
+                self::assertSame(42200, $exception->getErrorCode());
+            }
+
+            $edgeResult = $edge->pushBlockedTarget($target, '防自锁回归测试');
+            self::assertFalse($edgeResult['synced']);
+            self::assertFalse($edgeResult['safeline']['attempted']);
+            self::assertFalse($edgeResult['cloudflare']['attempted']);
+
+            // 模拟异步队列任务 SyncBlockedIpToEdgeJob 直接调用子方法，同样必须拦截
+            $slDirect = $edge->pushToSafeLine($target);
+            self::assertFalse($slDirect['attempted']);
+            self::assertFalse($slDirect['ok']);
+
+            $cfDirect = $edge->pushToCloudflare($target, '防自锁回归测试');
+            self::assertFalse($cfDirect['attempted']);
+            self::assertFalse($cfDirect['ok']);
+        }
+
+        // 静态威胁库编译也必须跳过受保护/过宽条目
+        $stats = $blocks->compileFeedFile(array_merge($forbiddenTargets, ['203.0.113.77']), $this->tempFeedPath);
+        self::assertSame(1, $stats['exact_count']);
+        self::assertSame(0, $stats['ipv4_cidr_count']);
+        self::assertSame(0, $stats['ipv6_cidr_count']);
+
+        // 确认未向任何边缘 WAF 发起 HTTP 请求
+        Http::assertNothingSent();
     }
 }

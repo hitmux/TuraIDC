@@ -6,6 +6,7 @@ namespace App\Services\ClientServiceConsole;
 
 use App\Exceptions\BusinessException;
 use App\Jobs\RefreshNatCapabilityJob;
+use App\Models\Product;
 use App\Models\Service;
 use App\Models\Setting;
 use App\Models\Supplier;
@@ -181,10 +182,32 @@ class ServiceConsoleAreaService
             $capabilities['iso_supported'] = $isoSupported;
             $capabilities = $this->applyNatCapabilityMemory($service, $runtime, $supplier, $hostId, $jwt, $capabilities);
 
-            // nat_supported 为 false 时不能跟着缓存 300 秒：上游抖动会让这一轮探不到，
-            // 一旦被缓存，客户在接下来 5 分钟里刷新多少次都看不到端口转发 tab，
-            // 重试逻辑等于白做。这种「疑似缺能力」的结果只留很短一段时间，让下一次刷新重试。
-            $ttl = ($capabilities['nat_supported'] ?? false) === true
+            // 独立 IP 实例没有端口转发语义：上游模块列表是供应商级的，往往对
+            // 全部商品都下发 NAT 转发模块，但已分配独立公网 IP 的实例可以直接
+            // 用 IP:端口 访问，端口转发面板只会误导客户（生产实例 ser111608170755
+            // 就是这种情况）。仅在非显式 NAT 模板且持有真实公网 IP 时关掉该能力。
+            $moduleDeclaresNat = ($capabilities['nat_supported'] ?? false) === true;
+            $provisionData = $service->provision_data;
+            $dedicatedIp = isset($provisionData['dedicated_ip']) && is_scalar($provisionData['dedicated_ip'])
+                ? (string) $provisionData['dedicated_ip']
+                : '';
+            $serviceProduct = $service->product;
+            $consoleTemplate = $serviceProduct instanceof Product
+                ? trim((string) ($serviceProduct->console_template ?? ''))
+                : '';
+            $consoleMode = trim((string) ($provisionData['console_mode'] ?? ''));
+            $forceNat = $consoleTemplate === Product::CONSOLE_TEMPLATE_PORT_MAPPING
+                || $consoleMode === 'nat';
+            $capabilities['nat_supported'] = self::resolveNatSupported(
+                $moduleDeclaresNat,
+                $dedicatedIp,
+                $forceNat,
+            );
+
+            // nat_supported 为 false 时通常只短缓存（让上游抖动后可重试）；
+            // 但若是因真实独立公网 IP 主动关闭 NAT，能力结论是确定的，保持正常 300 秒缓存。
+            $natDisabledByDedicatedIp = $moduleDeclaresNat && ! $capabilities['nat_supported'];
+            $ttl = ($capabilities['nat_supported'] === true || $natDisabledByDedicatedIp)
                 ? self::CAPABILITIES_CACHE_TTL_SECONDS
                 : self::CAPABILITIES_CACHE_TTL_SECONDS_WITHOUT_NAT;
 
@@ -607,6 +630,54 @@ class ServiceConsoleAreaService
             'nat_supported' => $natSupported,
             'monitor_supported' => $monitorSupported,
         ];
+    }
+
+    /**
+     * 端口转发（NAT）能力判定：模块声明 ∩ 实例没有独立 IP。
+     *
+     * 独立 IP 是「端口直连」的产品形态，端口转发是共享 IP 产品的补充手段，
+     * 两者互斥。上游会把同一份供应商级模块列表下发给所有商品，因此不能只看
+     * 模块里有没有 NAT 转发模块——已分配独立公网 IP 的实例（生产实例
+     * ser111608170755 就是）直接 IP:端口 访问，端口转发面板只会误导客户。
+     *
+     * 抽成静态纯函数是为了能被单测锁住：capabilitiesForUser 整条链路要打上游，
+     * 不方便在 Feature 里覆盖。
+     */
+    public static function resolveNatSupported(bool $moduleDeclaresNat, ?string $dedicatedIp, bool $forceNat = false): bool
+    {
+        if (! $moduleDeclaresNat) {
+            return false;
+        }
+
+        if ($forceNat) {
+            return true;
+        }
+
+        return ! self::isPublicDedicatedIp($dedicatedIp);
+    }
+
+    /**
+     * 判断是否为真实独立公网 IP：排除占位值、私网/保留地址与 RFC 6598 CGNAT（100.64.0.0/10）。
+     */
+    private static function isPublicDedicatedIp(?string $dedicatedIp): bool
+    {
+        $ip = trim((string) ($dedicatedIp ?? ''));
+
+        // "0.0.0.0" 是上游未分配时的占位；"--" 是展示层空值
+        if ($ip === '' || $ip === '--' || $ip === '0.0.0.0') {
+            return false;
+        }
+
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return false;
+        }
+
+        $long = ip2long($ip);
+        if ($long !== false && (($long & 0xFFC00000) === 0x64400000)) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

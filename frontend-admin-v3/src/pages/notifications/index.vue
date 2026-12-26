@@ -424,7 +424,7 @@ import './index.less';
 import { SearchIcon } from 'tdesign-icons-vue-next';
 import type { PrimaryTableCol, TableRowData, TagProps } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import type { NotificationTemplateItem, NotificationTemplateTestSendResponse, SettingItem } from '@/api/admin';
@@ -433,6 +433,7 @@ import AdminViewModeSwitch from '@/components/admin-view-mode-switch/index.vue';
 import { ADMIN_CARD_GRID_STYLE, useAdminViewMode } from '@/composables/useAdminViewMode';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { t } from '@/locales';
+import { useListInvalidation } from '@/store';
 import { errorMessage } from '@/utils/userMessage';
 
 defineOptions({ name: 'AdminNotifications' });
@@ -915,10 +916,14 @@ function accessTheme(access: string): ThemeType {
 }
 
 function stripHtml(value: string) {
+  if (!value) return '';
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(value, 'text/html');
+    doc.querySelectorAll('script, style').forEach((node) => node.remove());
+    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  }
   return value
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^>]*>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -967,6 +972,13 @@ watch(
     }
   },
 );
+
+onActivated(() => {
+  // 模板详情保存后登记的脏标记：返回通知中心时刷新当前 tab
+  if (useListInvalidation().take('AdminNotifications')) {
+    refreshCurrentTab();
+  }
+});
 
 onMounted(() => {
   void refreshCurrentTab();

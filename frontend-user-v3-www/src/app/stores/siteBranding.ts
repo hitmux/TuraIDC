@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import {
   applyDocumentTitle,
   deriveInitials,
+  injectSiteAnalyticsCode,
   persistSplashBranding,
   readSplashBranding,
   syncDocumentTitle,
@@ -538,6 +539,7 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
       .config()
       .then((res) => {
         hydrateSiteConfig(res.data || {});
+        void injectSiteAnalyticsOnce();
       })
       .catch(() => {
         // 接口失败时保持中性：不塞默认 logo / favicon；站点名用中性描述，
@@ -554,6 +556,32 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
       });
 
     return fetchPromise;
+  }
+
+  // 统计代码只在会话里成功注入一次：SSR 已注入的页面靠 meta 标记去重，
+  // 这里只负责不经过 SSR 的 SPA 兜底路径（购买等多段页）。
+  // 并发调用共享同一在途 Promise；瞬时网络失败不锁死状态，后续 fetchSiteConfig 可重试。
+  let siteAnalyticsInjected = false;
+  let analyticsPromise: Promise<void> | null = null;
+  async function injectSiteAnalyticsOnce() {
+    if (siteAnalyticsInjected) {
+      return;
+    }
+    if (analyticsPromise) {
+      return analyticsPromise;
+    }
+    analyticsPromise = (async () => {
+      try {
+        const response = await siteApi.analytics();
+        injectSiteAnalyticsCode(String(response?.data?.code || ""));
+        siteAnalyticsInjected = true;
+      } catch {
+        // 统计注入失败不影响站点功能，且不锁死状态以便后续重试
+      } finally {
+        analyticsPromise = null;
+      }
+    })();
+    return analyticsPromise;
   }
 
   return {

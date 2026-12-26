@@ -31,23 +31,36 @@ final class BrowserSessionTransport
         $requestPath = $request->path();
         // 匿名凭据入口不得因为浏览器残留过期 Cookie 而被 419 拦截，也不注入 Cookie 身份。
         $anonymousEntryPaths = $role === 'admin'
-            ? ['api/v2/admin/login']
+            ? [
+                'api/v2/admin/login',
+                'api/v2/admin/login/2fa',
+                'api/v2/admin/auth/passkey/login/options',
+                'api/v2/admin/auth/passkey/login',
+            ]
             : [
                 'api/v2/client/login',
+                'api/v2/client/login/2fa',
                 'api/v2/client/register',
                 'api/v2/client/auth/login-by-code',
                 'api/v2/client/auth/reset-password',
                 'api/v2/client/auth/login-as/exchange',
+                'api/v2/client/auth/2fa/recover/email',
+                'api/v2/client/auth/2fa/recover/email/verify',
+                'api/v2/client/auth/2fa/recover/phone',
+                'api/v2/client/auth/2fa/recover/phone/verify',
+                'api/v2/client/auth/social/oauth/exchange',
             ];
-        // 发码入口同时服务匿名场景（登录/注册/找回密码）与登录态场景（验证已绑定手机/邮箱）：
+        // 发码与 OAuth start 入口同时服务匿名场景与登录态场景（绑定社交账号/验证已绑定手机或邮箱）：
         // 仅当 CSRF 令牌有效时才注入 Cookie 身份；残留坏 Cookie 且无合法 CSRF 时降级为匿名请求而非 419。
         $optionalAuthPaths = $role === 'client'
             ? ['api/v2/client/auth/phone-code', 'api/v2/client/auth/email-code']
             : [];
         $isSocialAnonymousEntry = $role === 'client'
             && preg_match('#^api/v2/client/auth/social/[^/]+/(?:redirect|callback)$#', $requestPath) === 1;
+        $isOAuthStartOptionalAuth = $role === 'client'
+            && preg_match('#^api/v2/client/auth/social/oauth/[^/]+/start$#', $requestPath) === 1;
         $isAnonymousEntry = in_array($requestPath, $anonymousEntryPaths, true) || $isSocialAnonymousEntry;
-        $isOptionalAuth = in_array($requestPath, $optionalAuthPaths, true);
+        $isOptionalAuth = in_array($requestPath, $optionalAuthPaths, true) || $isOAuthStartOptionalAuth;
 
         if (! $explicitAuthorization && ! $isAnonymousEntry) {
             $token = $this->sessions->token($request, $role);

@@ -225,11 +225,20 @@
                   @click="selectPayMethod(paymentOptionKey(method))"
                 >
                   <span class="pay-method-card__icon" :class="payMethodToneClass(method)">
-                    <component :is="paymentMethodIcon(method)" />
+                    <img
+                      v-if="paymentMethodIconUrl(method)"
+                      class="pay-method-icon-image"
+                      :src="paymentMethodIconUrl(method)"
+                      :alt="method.name || method.label || ''"
+                    />
+                    <component :is="paymentMethodIcon(method)" v-else />
                   </span>
                   <span class="pay-method-card__text">
                     <strong>{{ method.name || method.label || $t('invoiceDetail.pay') }}</strong>
-                    <small>{{ method.label || method.key || $t('invoiceDetail.scanToPay') }}</small>
+                    <!-- 第二行放目录里的说明（label），与名称重复时回退到通用提示 -->
+                    <small>
+                      {{ method.label && method.label !== method.name ? method.label : $t('invoiceDetail.scanToPay') }}
+                    </small>
                   </span>
                   <span class="pay-method-card__check">
                     <check-circle-icon v-if="selectedPayMethod === paymentOptionKey(method)" />
@@ -352,6 +361,7 @@ const QrcodeVue = defineAsyncComponent(() => import('qrcode.vue'));
 import { advanceByBillingCycle } from '@shared/billingCycle';
 import { INVOICE_STATUS_MAP } from '@shared/statusConfig';
 import StatusTag from '@shared/user-v3/components/StatusTag.vue';
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 
 import { formatMoney, resolveInvoiceNo, useInvoiceDetail } from '@/domains/finance/useInvoices';
 import { flattenSnapshot, formatBillingCycle, resolvePaymentStatusLabel } from '@/domains/finance/useRecords';
@@ -452,6 +462,11 @@ function paymentOptionKey(method: InvoicePaymentMethod) {
 function paymentMethodIcon(method: InvoicePaymentMethod) {
   const key = String(method.key || '').trim();
   const paymentType = String(method.payment_type || '').trim();
+  // 后端支付方式目录下发的图标令牌优先
+  const token = String(method.icon || '').trim();
+  if (token === 'alipay') return LogoAlipayFilledIcon;
+  if (token === 'wxpay') return LogoWechatpayFilledIcon;
+  if (token === 'unionpay' || token === 'card') return CreditcardIcon;
   if (key === 'balance') return WalletIcon;
   if (key === 'alipay' || paymentType === 'alipay') return LogoAlipayFilledIcon;
   if (key === 'wechat' || paymentType === 'wxpay') return LogoWechatpayFilledIcon;
@@ -459,10 +474,19 @@ function paymentMethodIcon(method: InvoicePaymentMethod) {
   return CreditcardIcon;
 }
 
+/** 图标是合法 https:// 地址时用 <img> 渲染（匹配 CSP img-src https:，拒绝 http:// 与危险协议） */
+function paymentMethodIconUrl(method: InvoicePaymentMethod) {
+  const safeUrl = sanitizeHttpUrl(method.icon);
+  return safeUrl.startsWith('https://') ? safeUrl : '';
+}
+
 // 支付宝/微信品牌图标用官方品牌色区分渠道
 function payMethodToneClass(method: InvoicePaymentMethod) {
   const key = String(method.key || '').trim();
   const paymentType = String(method.payment_type || '').trim();
+  const token = String(method.icon || '').trim();
+  if (token === 'alipay') return 'pay-channel-tone--alipay';
+  if (token === 'wxpay') return 'pay-channel-tone--wechat';
   if (key === 'alipay' || paymentType === 'alipay') return 'pay-channel-tone--alipay';
   if (key === 'wechat' || paymentType === 'wxpay') return 'pay-channel-tone--wechat';
   return '';
@@ -1060,6 +1084,12 @@ onBeforeUnmount(() => {
   svg {
     width: 1.25rem;
     height: 1.25rem;
+  }
+
+  .pay-method-icon-image {
+    width: 1.5rem;
+    height: 1.5rem;
+    object-fit: contain;
   }
 }
 

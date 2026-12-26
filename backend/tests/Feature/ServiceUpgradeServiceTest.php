@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
@@ -689,6 +690,71 @@ class ServiceUpgradeServiceTest extends TestCase
             'trace_id' => 'host-upgrade-failed-'.$suffix,
             'error_code' => 'upgrade_failed',
         ]);
+    }
+
+    public function test_trial_service_rejects_upgrade_preview_quote_and_create_invoice(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::query()->create([
+            'email' => 'trial-upgrade-'.$suffix.'@example.com',
+            'password' => 'Temp@123456',
+            'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+            'status' => 1,
+        ]);
+        $product = Product::query()->create([
+            'custom_display_name' => 'Trial Upgrade Product '.$suffix,
+            'product_type' => 'vps',
+            'pricing' => ['monthly' => '10.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+        $trialService = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'name' => 'Trial Service '.$suffix,
+            'domain' => 'trial-upgrade-'.$suffix.'.example.com',
+            'billing_cycle' => BillingCycle::ON_TRIAL,
+            'amount' => '0.00',
+            'status' => ServiceStatus::ACTIVE,
+            'provision_data' => ['upstream_host_id' => 778899],
+            'expires_at' => now()->addDays(3),
+            'auto_renew' => 0,
+        ]);
+
+        $detailService = $this->createMock(ServiceDetailService::class);
+        $detailService->method('findUserService')->willReturn($trialService);
+        // 试用拦截必须在请求上游之前生效
+        $detailService->expects($this->never())->method('resolveUpstreamContext');
+
+        $upgradeService = new ServiceUpgradeService(
+            $detailService,
+            app(InvoiceService::class),
+            $this->createMock(OperationLogService::class),
+        );
+
+        foreach ([
+            'preview' => fn () => $upgradeService->previewForUser($user, (int) $trialService->id),
+            'quote' => fn () => $upgradeService->quoteForUser($user, (int) $trialService->id, [
+                'product_id' => 5566,
+                'billing_cycle' => 'monthly',
+            ]),
+            'createInvoice' => fn () => $upgradeService->createInvoiceForUser($user, (int) $trialService->id, [
+                'product_id' => 5566,
+                'billing_cycle' => 'monthly',
+            ]),
+        ] as $entry => $call) {
+            try {
+                $call();
+                $this->fail("试用服务调用 {$entry} 必须被拦截");
+            } catch (BusinessException $exception) {
+                $this->assertSame('试用服务不支持升降级，请先完成转正续费', $exception->getMessage());
+                $this->assertSame(42200, $exception->getErrorCode());
+            }
+        }
     }
 
     private function createNormalizedServiceBinding(

@@ -18,7 +18,7 @@ class OpenQuoteRequest extends FormRequest
         return [
             'billing_cycle' => ['required', 'string', 'max:30'],
             'config' => ['nullable', 'array'],
-            'quantity' => ['nullable', 'integer', 'min:1'],
+            'quantity' => ['nullable', 'integer', 'min:1', 'max:1'],
         ];
     }
 }

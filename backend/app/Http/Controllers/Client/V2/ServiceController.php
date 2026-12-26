@@ -32,7 +32,7 @@ class ServiceController extends Controller
         );
 
         return $this->success([
-            'service' => (new ServiceDetailResource($detail))->resolve(),
+            'service' => (new ServiceDetailResource($detail))->resolve($request),
         ]);
     }
 

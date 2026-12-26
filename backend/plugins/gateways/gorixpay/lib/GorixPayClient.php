@@ -197,10 +197,6 @@ class GorixPayClient
         }
 
         $qrCode = $this->firstString($result, ['pay_info', 'qrcode', 'img', 'payurl', 'urlscheme']);
-        if ($qrCode === '' && is_array($result['pay_info'] ?? null)) {
-            // pay_type 不是 jump/qrcode/urlscheme 时，pay_info 是对象而非 URL 字符串
-            $qrCode = $this->firstString((array) $result['pay_info'], ['url', 'pay_url', 'jump_url', 'qrcode']);
-        }
 
         if ($qrCode === '' || ! $this->isSafePaymentTarget($qrCode)) {
             $this->recordFailure('precreate', '预下单响应缺少合法的支付链接', $outTradeNo, $payload, $result);
@@ -217,6 +213,12 @@ class GorixPayClient
     }
 
     /**
+     * 只报告「本渠道支持哪些上游支付类型」，不拼渠道名。
+     *
+     * 用户端展示名与图标由支付方式展示目录（`payment_methods`）决定，
+     * 这里拼「GorixPay - 支付宝」会直接把服务商名字泄漏给用户。
+     * `upstream_label` 保留给管理端与日志，用户端不渲染。
+     *
      * @return array<int, array<string, string>>
      */
     public function paymentOptions(): array
@@ -224,10 +226,11 @@ class GorixPayClient
         return collect($this->paymentTypes)
             ->map(fn (string $paymentType): array => [
                 'key' => PaymentGatewayCode::GORIXPAY,
-                'name' => 'GorixPay - '.self::PAYMENT_TYPE_LABELS[$paymentType],
+                'name' => '',
                 'label' => self::PAYMENT_TYPE_LABELS[$paymentType],
                 'option_key' => PaymentGatewayCode::GORIXPAY.':'.$paymentType,
                 'payment_type' => $paymentType,
+                'upstream_label' => self::PAYMENT_TYPE_LABELS[$paymentType],
             ])
             ->values()
             ->all();
@@ -362,12 +365,24 @@ class GorixPayClient
             throw new BusinessException('GorixPay 退款失败：'.($errorMsg !== '' ? $errorMsg : '请稍后重试'));
         }
 
+        if (array_key_exists('pid', $result) && $result['pid'] !== null && $result['pid'] !== ''
+            && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
+            $this->recordFailure('refund', 'V1 退款响应商户号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款响应商户号不匹配，请核对退款结果');
+        }
+
+        if (array_key_exists('out_trade_no', $result) && $result['out_trade_no'] !== null && $result['out_trade_no'] !== ''
+            && (! is_scalar($result['out_trade_no']) || trim((string) $result['out_trade_no']) !== $request->outTradeNo)) {
+            $this->recordFailure('refund', 'V1 退款响应订单号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款响应订单号不匹配，请核对退款结果');
+        }
+
         $this->recordSuccess('refund', $request->outTradeNo, $payload, $result);
 
         return [
             'confirmed' => $this->v1RefundConfirmed($request->outTradeNo),
             'payload' => [
-                'trade_no' => (string) ($result['trade_no'] ?? $request->tradeNo ?? ''),
+                'trade_no' => is_scalar($result['trade_no'] ?? null) ? (string) $result['trade_no'] : (string) ($request->tradeNo ?? ''),
                 'out_trade_no' => $request->outTradeNo,
                 'refund_fee' => number_format($request->refundAmount, 2, '.', ''),
                 'fund_change' => '',
@@ -419,6 +434,25 @@ class GorixPayClient
             $errorMsg = SecretLogData::text(trim((string) ($result['msg'] ?? '')));
             $this->recordFailure('refund', $errorMsg !== '' ? $errorMsg : '退款失败', $request->outTradeNo, $payload, $result);
             throw new BusinessException('GorixPay 退款失败：'.($errorMsg !== '' ? $errorMsg : '请稍后重试'));
+        }
+
+        if (array_key_exists('pid', $result) && $result['pid'] !== null && $result['pid'] !== ''
+            && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
+            $this->recordFailure('refund', 'V2 退款响应商户号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款响应商户号不匹配，请核对退款结果');
+        }
+
+        if (array_key_exists('out_trade_no', $result) && $result['out_trade_no'] !== null && $result['out_trade_no'] !== ''
+            && (! is_scalar($result['out_trade_no']) || trim((string) $result['out_trade_no']) !== $request->outTradeNo)) {
+            $this->recordFailure('refund', 'V2 退款响应订单号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款响应订单号不匹配，请核对退款结果');
+        }
+
+        if ($outRefundNo !== ''
+            && array_key_exists('out_refund_no', $result) && $result['out_refund_no'] !== null && $result['out_refund_no'] !== ''
+            && (! is_scalar($result['out_refund_no']) || trim((string) $result['out_refund_no']) !== $outRefundNo)) {
+            $this->recordFailure('refund', 'V2 退款响应退款单号不匹配', $request->outTradeNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款响应退款单号不匹配，请核对退款结果');
         }
 
         $this->recordSuccess('refund', $request->outTradeNo, $payload, $result);
@@ -475,6 +509,32 @@ class GorixPayClient
             throw new BusinessException('GorixPay 退款查询失败，请稍后重试');
         }
 
+        if (array_key_exists('pid', $result) && $result['pid'] !== null && $result['pid'] !== ''
+            && (! is_scalar($result['pid']) || ! $this->matchesMerchantId((string) $result['pid']))) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应商户号不匹配', $outRefundNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款查询响应商户号不匹配，请核对退款结果');
+        }
+
+        if ($outRefundNo !== ''
+            && array_key_exists('out_refund_no', $result) && $result['out_refund_no'] !== null && $result['out_refund_no'] !== ''
+            && (! is_scalar($result['out_refund_no']) || trim((string) $result['out_refund_no']) !== $outRefundNo)) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应退款单号不匹配', $outRefundNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款查询响应退款单号不匹配，请核对退款结果');
+        }
+
+        if ($refundNo !== null
+            && trim($refundNo) !== ''
+            && array_key_exists('refund_no', $result) && $result['refund_no'] !== null && $result['refund_no'] !== ''
+            && (! is_scalar($result['refund_no']) || trim((string) $result['refund_no']) !== trim($refundNo))) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应平台退款单号不匹配', $outRefundNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款查询响应退款单号不匹配，请核对退款结果');
+        }
+
+        if (isset($result['out_trade_no']) && ! is_scalar($result['out_trade_no'])) {
+            $this->recordFailure('refund_query', 'V2 退款查询响应订单号格式无效', $outRefundNo, $payload, $result);
+            throw new BusinessException('GorixPay 退款查询响应订单号格式无效，请核对退款结果');
+        }
+
         return [
             'refund_no' => (string) ($result['refund_no'] ?? ''),
             'out_refund_no' => (string) ($result['out_refund_no'] ?? $outRefundNo),
@@ -525,7 +585,17 @@ class GorixPayClient
      */
     private function verifyV2Response(array $payload): bool
     {
+        foreach ($payload as $value) {
+            if ($value !== null && ! is_scalar($value)) {
+                return false;
+            }
+        }
+
         if ($this->platformPublicKey === '') {
+            return false;
+        }
+
+        if (! $this->isFreshTimestamp($payload['timestamp'] ?? null)) {
             return false;
         }
 
@@ -969,7 +1039,12 @@ class GorixPayClient
     private function firstString(array $payload, array $keys): string
     {
         foreach ($keys as $key) {
-            $value = trim((string) ($payload[$key] ?? ''));
+            $raw = $payload[$key] ?? null;
+            if (! is_scalar($raw)) {
+                continue;
+            }
+
+            $value = trim((string) $raw);
             if ($value !== '') {
                 return $value;
             }

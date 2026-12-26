@@ -4669,12 +4669,6 @@ parameters:
 			path: app/Services/ProductCatalog/CouponProductGroupQueryService.php
 
 		-
-			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: app/Services/ProductCatalog/InstanceSpecCatalogService.php
-
-		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Builder\:\:inCurrentProductGroup\(\)\.$#'
 			identifier: method.notFound
 			count: 1
@@ -5587,18 +5581,6 @@ parameters:
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$purchase_requires\.$#'
-			identifier: property.notFound
-			count: 2
-			path: app/Services/Provisioning/ProvisionService.php
-
-		-
-			message: '#^Constant App\\Services\\Provisioning\\ProvisionService\:\:OS_TYPES is unused\.$#'
-			identifier: classConstant.unused
-			count: 1
-			path: app/Services/Provisioning/ProvisionService.php
-
-		-
 			message: '#^Method App\\Services\\Provisioning\\ProvisionService\:\:ensureLocalService\(\) should return App\\Models\\Service but returns Illuminate\\Database\\Eloquent\\Model\.$#'
 			identifier: return.type
 			count: 1
@@ -5712,11 +5694,6 @@ parameters:
 			count: 1
 			path: app/Services/Provisioning/ProvisionService.php
 
-		-
-			message: '#^Using nullsafe property access "\?\-\>purchase_requires" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 1
-			path: app/Services/Provisioning/ProvisionService.php
 
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$display_name\.$#'

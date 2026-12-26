@@ -4,18 +4,23 @@ declare(strict_types=1);
 
 namespace App\Services\Site;
 
+use App\Constants\ProductType;
 use App\Models\ContentArticle;
 use App\Models\Product;
+use App\Models\Setting;
 use App\Services\Content\ContentArticleService;
 use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 use App\Support\BrandThemeTokens;
 use App\Support\ContentPublishedCacheVersion;
 use App\Support\RichHtmlSanitizer;
+use App\Support\Seo\ProductCanonicalPath;
 use App\Support\Seo\SeoLandingPages;
 use App\Support\SiteConfigPayload;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
@@ -48,7 +53,7 @@ class SeoRenderService
      */
     public function render(string $path): array
     {
-        $page = $this->resolvePage($path);
+        $page = $this->resolvePageWithNegativeCache($path);
 
         if ($page === null) {
             return ['html' => $this->renderNotFoundShell(), 'status' => 404];
@@ -92,6 +97,62 @@ class SeoRenderService
             .'  <meta name="robots" content="noindex,nofollow" />';
 
         return $this->assembleDocument($this->fetchShellTemplate(), $head, '');
+    }
+
+    /**
+     * 对动态数据库路由前缀（/products/、/notices/、/help/）的确定性 404 做 45 秒短 TTL 负缓存，
+     * 使用显式哨兵值区分未命中与 404；异常不落缓存，非动态扫描路径不写缓存防止污染；
+     * 优先写入 redis_volatile 隔离池（未配置时降级默认 store）。
+     *
+     * @return array<string, mixed>|null
+     */
+    private function resolvePageWithNegativeCache(string $path): ?array
+    {
+        if (! $this->isDynamicNegativeCachePath($path)) {
+            return $this->resolvePage($path);
+        }
+
+        $notFoundCacheKey = self::PAGE_CACHE_PREFIX.'not_found:'.sha1(trim($path, '/'))
+            .':v'.ContentPublishedCacheVersion::current()
+            .':c'.app(SiteCatalogCacheInvalidator::class)->currentVersion();
+
+        $cache = $this->negativeCacheRepository();
+        $cachedSentinel = $cache->get($notFoundCacheKey);
+        if (is_array($cachedSentinel) && ($cachedSentinel['__not_found__'] ?? false) === true) {
+            return null;
+        }
+
+        $page = $this->resolvePage($path);
+        if ($page === null) {
+            $cache->put($notFoundCacheKey, ['__not_found__' => true], now()->addSeconds(45));
+
+            return null;
+        }
+
+        return $page;
+    }
+
+    private function isDynamicNegativeCachePath(string $path): bool
+    {
+        $normalized = ltrim(trim($path), '/');
+
+        return str_starts_with($normalized, 'products/')
+            || str_starts_with($normalized, 'notices/')
+            || str_starts_with($normalized, 'help/');
+    }
+
+    private function negativeCacheRepository(): CacheRepository
+    {
+        $stores = config('cache.stores');
+        if (is_array($stores) && array_key_exists('redis_volatile', $stores)) {
+            try {
+                return Cache::store('redis_volatile');
+            } catch (\Throwable) {
+                return Cache::store();
+            }
+        }
+
+        return Cache::store();
     }
 
     /**
@@ -149,6 +210,8 @@ class SeoRenderService
 
         return match ($first) {
             '' => count($segments) === 0 ? $this->homePage() : null,
+            // 商品地址支持 /products、兼容两段 /products/{id} 与规范四段
+            // /products/{typeSlug}/{groupId}/{childGroupId}/{productId}
             'products' => $this->productsPage($segments),
             // 解决方案与 products/about 同级：支持 /solutions 概览及 /solutions/{key} 行业详情
             'solutions' => $this->solutionsPage($segments),
@@ -193,6 +256,10 @@ class SeoRenderService
         ];
     }
 
+    /**
+     * @param  array<int, string>  $segments
+     * @return array<string, mixed>|null null 表示这条路径不是可渲染页面（由上游落 404）
+     */
     private function productsPage(array $segments): ?array
     {
         $segmentCount = count($segments);
@@ -225,11 +292,67 @@ class SeoRenderService
                 return null;
             }
 
+            // 两段 /products/{id} 兼容入口的 canonical 指向规范地址（若具备完整层级则为四段）
+            $canonicalPath = $this->productCanonicalPaths([$productId])[$productId]
+                ?? "/products/{$productId}";
+
             return $this->buildProductDetailPage(
                 $product,
                 $productId,
-                "/products/{$productId}",
+                $canonicalPath,
                 "product:{$productId}"
+            );
+        }
+
+        // 4 段路径 /products/{typeSlug}/{groupId}/{thirdId}：
+        // 优先匹配该二级分组下可见的三级分组（返回 HTTP 200 noindex,nofollow SPA 壳），
+        // 再回退匹配缺失三级分组的直挂商品（要求 third_product_group_id === 0），避免 ID 碰撞。
+        if ($segmentCount === 4) {
+            $typeSlug = trim((string) $segments[1]);
+            if ($typeSlug === ''
+                || preg_match('/^[A-Za-z0-9_-]+$/', $typeSlug) !== 1
+                || ! ctype_digit($segments[2])
+                || ! ctype_digit($segments[3])) {
+                return null;
+            }
+
+            $groupId = (int) $segments[2];
+            $thirdId = (int) $segments[3];
+            if ($groupId <= 0 || $thirdId <= 0) {
+                return null;
+            }
+
+            $normalizedInputSlug = strtolower($typeSlug);
+
+            $childGroupShell = $this->resolveVisibleThirdGroupShellPage($normalizedInputSlug, $groupId, $thirdId);
+            if ($childGroupShell !== null) {
+                return $childGroupShell;
+            }
+
+            $product = $this->siteProductReadService->productDetail($thirdId);
+            if ($product === null) {
+                return null;
+            }
+
+            $expectedTypeSlug = trim((string) ($product['first_product_group_slug'] ?? $product['group']['first_product_group_slug'] ?? ''));
+            $expectedTypeCode = trim((string) ($product['first_product_group_code'] ?? $product['group']['first_product_group_code'] ?? ''));
+            $expectedGroupId = (int) ($product['second_product_group_id'] ?? $product['group']['second_product_group_id'] ?? 0);
+            $expectedChildGroupId = (int) ($product['third_product_group_id'] ?? $product['group']['third_product_group_id'] ?? 0);
+
+            $slugMatched = ($expectedTypeSlug !== '' && $normalizedInputSlug === strtolower($expectedTypeSlug))
+                || ($expectedTypeCode !== '' && $normalizedInputSlug === strtolower($expectedTypeCode));
+            if (! $slugMatched || $expectedGroupId !== $groupId || $expectedChildGroupId !== 0) {
+                return null;
+            }
+
+            $canonicalTypeSlug = $expectedTypeSlug !== '' ? $expectedTypeSlug : $expectedTypeCode;
+            $canonicalPath = $this->buildProductCanonicalPath($thirdId, $canonicalTypeSlug, $expectedGroupId, $expectedChildGroupId);
+
+            return $this->buildProductDetailPage(
+                $product,
+                $thirdId,
+                $canonicalPath,
+                "product:{$thirdId}:{$canonicalTypeSlug}:{$expectedGroupId}:{$expectedChildGroupId}"
             );
         }
 
@@ -261,8 +384,9 @@ class SeoRenderService
             $expectedGroupId = (int) ($product['second_product_group_id'] ?? $product['group']['second_product_group_id'] ?? 0);
             $expectedChildGroupId = (int) ($product['third_product_group_id'] ?? $product['group']['third_product_group_id'] ?? 0);
 
-            $slugMatched = ($expectedTypeSlug !== '' && $typeSlug === $expectedTypeSlug)
-                || ($expectedTypeCode !== '' && $typeSlug === $expectedTypeCode);
+            $normalizedInputSlug = strtolower($typeSlug);
+            $slugMatched = ($expectedTypeSlug !== '' && $normalizedInputSlug === strtolower($expectedTypeSlug))
+                || ($expectedTypeCode !== '' && $normalizedInputSlug === strtolower($expectedTypeCode));
             if (! $slugMatched || $expectedGroupId !== $groupId || $expectedChildGroupId !== $childGroupId) {
                 return null;
             }
@@ -279,6 +403,76 @@ class SeoRenderService
         }
 
         return null;
+    }
+
+    /**
+     * 匹配二级分组下可见的三级分组，返回 HTTP 200 + noindex,nofollow 的 SPA 壳页面描述。
+     *
+     * @return array<string, mixed>|null
+     */
+    private function resolveVisibleThirdGroupShellPage(string $normalizedTypeSlug, int $secondGroupId, int $thirdGroupId): ?array
+    {
+        $visibleProductTypes = ProductType::visibleValues();
+        if ($visibleProductTypes === []) {
+            return null;
+        }
+
+        $row = DB::table('third_product_groups as t')
+            ->join('second_product_groups as s', 's.id', '=', 't.second_product_group_id')
+            ->join('first_product_groups as f', 'f.id', '=', 's.first_product_group_id')
+            ->where('t.id', $thirdGroupId)
+            ->where('s.id', $secondGroupId)
+            ->where('t.is_visible', 1)
+            ->where('s.is_visible', 1)
+            ->where('f.is_visible', 1)
+            ->whereIn('f.code', $visibleProductTypes)
+            ->first([
+                't.id as third_id',
+                't.name as third_name',
+                't.description as third_description',
+                's.id as second_id',
+                's.name as second_name',
+                'f.code as first_code',
+                'f.slug as first_slug',
+                'f.name as first_name',
+            ]);
+
+        if ($row === null) {
+            return null;
+        }
+
+        $firstSlug = trim((string) ($row->first_slug ?? ''));
+        $firstCode = trim((string) ($row->first_code ?? ''));
+        $slugMatched = ($firstSlug !== '' && $normalizedTypeSlug === strtolower($firstSlug))
+            || ($firstCode !== '' && $normalizedTypeSlug === strtolower($firstCode));
+        if (! $slugMatched) {
+            return null;
+        }
+
+        $canonicalTypeSlug = $firstSlug !== '' ? $firstSlug : $firstCode;
+        $firstName = trim((string) ($row->first_name ?? ''));
+        $secondName = trim((string) ($row->second_name ?? ''));
+        $thirdName = trim((string) ($row->third_name ?? ''));
+        $titleParts = array_values(array_filter(
+            [$thirdName, $secondName, $firstName],
+            static fn (string $value): bool => $value !== ''
+        ));
+        $title = $titleParts !== [] ? implode(' - ', $titleParts) : '产品与服务';
+        $description = trim((string) ($row->third_description ?? ''));
+        if ($description === '') {
+            $description = ($titleParts !== [] ? implode(' / ', $titleParts).' - ' : '').'浏览可选产品与实时配置。';
+        }
+
+        return [
+            'type' => 'product_group_shell',
+            'cache_key' => "product_group:{$canonicalTypeSlug}:{$secondGroupId}:{$thirdGroupId}",
+            'title' => $title,
+            'description' => $description,
+            'keywords' => implode(',', $titleParts !== [] ? $titleParts : ['产品与服务']),
+            'canonical' => "/products/{$canonicalTypeSlug}/{$secondGroupId}/{$thirdGroupId}",
+            'robots' => 'noindex,nofollow',
+            'data' => null,
+        ];
     }
 
     /**
@@ -327,6 +521,50 @@ class SeoRenderService
     }
 
     /**
+     * 商品的规范地址：/products/{类型 slug}/{二级 ID}/{三级 ID}/{商品 ID}。
+     *
+     * 与前端 utils/productRoute.js 的 buildWebsiteProductPath 同一口径：类型段优先 slug、
+     * 缺失回落 code；分组层级缺失时退回更短的地址（存量数据可能缺层）。
+     * sitemap、canonical、正文内链全部以这里为唯一出口。
+     *
+     * @param  array<int, int|string>  $productIds
+     * @return array<int, string> 商品 ID => 路径
+     */
+    private function productCanonicalPaths(array $productIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $productIds), static fn (int $id): bool => $id > 0)));
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $rows = DB::table('products as p')
+            ->leftJoin('third_product_groups as t', 't.id', '=', 'p.product_group_id')
+            ->leftJoin('second_product_groups as s', 's.id', '=', 't.second_product_group_id')
+            ->leftJoin('first_product_groups as f', 'f.id', '=', 's.first_product_group_id')
+            ->whereIn('p.id', $ids)
+            ->get(['p.id', 't.id as third_id', 's.id as second_id', 'f.slug as first_slug', 'f.code as first_code']);
+
+        $paths = [];
+
+        foreach ($rows as $row) {
+            $paths[(int) $row->id] = $this->buildProductCanonicalPath(
+                (int) $row->id,
+                (string) ($row->first_slug ?: $row->first_code ?: ''),
+                (int) ($row->second_id ?? 0),
+                (int) ($row->third_id ?? 0),
+            );
+        }
+
+        return $paths;
+    }
+
+    private function buildProductCanonicalPath(int $productId, string $typeSegment, int $secondId, int $thirdId): string
+    {
+        return ProductCanonicalPath::of($productId, $typeSegment, $secondId, $thirdId);
+    }
+
+    /**
      * 目录页可链接的在售商品。
      *
      * 用户在 /products 上看到的是带名称与价格的商品卡片，而渲染快照此前只有分组名与数量，
@@ -336,12 +574,19 @@ class SeoRenderService
      * ProductDisplayNameResolver 结合规格生成），而 765 个在售商品的自定义显示名全都有值。
      * 逐个走完整显示名解析代价过高，这里只做链接清单，故直接取该列，空值跳过。
      *
-     * @return array<int, array{id: int, name: string, price: string}>
+     * @return array<int, array{id: int, name: string, price: string, path: string}>
      */
     private function catalogProductLinks(int $limit = 120): array
     {
-        return Product::query()
+        $visibleProductTypes = ProductType::visibleValues();
+        if ($visibleProductTypes === []) {
+            return [];
+        }
+
+        $links = Product::query()
             ->onSale()
+            ->whereNotNull('product_group_id')
+            ->withVisibleProductGroupPath($visibleProductTypes)
             ->whereNotNull('custom_display_name')
             ->where('custom_display_name', '<>', '')
             ->orderBy('sort_order')
@@ -368,6 +613,15 @@ class SeoRenderService
             ->filter(fn (array $item): bool => $item['name'] !== '')
             ->values()
             ->all();
+
+        // 内链要指向规范地址：目录页给出的 /products/{id} 会让爬虫多走一跳，且那条地址
+        // 的 canonical 本来也指向四段地址，等于自己给自己制造重复入口。
+        $paths = $this->productCanonicalPaths(array_column($links, 'id'));
+        foreach ($links as $index => $item) {
+            $links[$index]['path'] = $paths[$item['id']] ?? "/products/{$item['id']}";
+        }
+
+        return $links;
     }
 
     private function landingPage(string $slug): ?array
@@ -656,10 +910,10 @@ HTML;
     private function assembleDocument(string $shell, string $headBlock, string $bodyBlock): string
     {
         // 移除 shell 中原有的 title / 动态 meta / canonical / twitter 卡片，避免与注入的 head 冲突
-        $shell = preg_replace('/<title>.*?<\/title>/is', '', $shell);
-        $shell = preg_replace('/\s*<meta\s+name="(?:description|keywords|author|robots|twitter:[^"]*)"[^>]*\/?>\s*/i', '', $shell);
-        $shell = preg_replace('/\s*<meta\s+property="(?:og|twitter):[^"]*"[^>]*\/?>\s*/i', '', $shell);
-        $shell = preg_replace('/\s*<link\s+rel="canonical"[^>]*\/?>\s*/i', '', $shell);
+        $shell = preg_replace('/<title>.*?<\/title>/is', '', $shell) ?? $shell;
+        $shell = preg_replace('/\s*<meta\s+name="(?:description|keywords|author|robots|twitter:[^"]*)"[^>]*\/?>\s*/i', '', $shell) ?? $shell;
+        $shell = preg_replace('/\s*<meta\s+property="(?:og|twitter):[^"]*"[^>]*\/?>\s*/i', '', $shell) ?? $shell;
+        $shell = preg_replace('/\s*<link\s+rel="canonical"[^>]*\/?>\s*/i', '', $shell) ?? $shell;
 
         // 在 </head> 前注入动态 head 块（使用回调避免 head 内容中的 $ 被替换解析）
         $shell = preg_replace_callback(
@@ -718,6 +972,35 @@ HTML;
             );
         }
 
+        // 站长在后台配置的统计代码：完整 <script>…</script> 片段原样插入官网 head。
+        // 这是「入库即净化」不变量的显式例外——写入端严格限制为仅超级管理员可修改
+        // 且强制写操作审计日志，该键不走 strip_tags（UpdateSettingsRequest::RAW_CODE_KEYS），
+        // 仅允许在官网公开面（SeoRenderService 与 frontend-user-v3-www）注入。
+        // basic 组保存时 bump 内容版本，页面缓存立即失效，改代码不用等 TTL。
+        $analyticsCode = trim((string) Setting::getValue('basic', 'analytics_head_code', ''));
+        if ($analyticsCode !== '') {
+            // meta 标记是「已注入」约定：SPA 兜底路径的运行时通道（shared/runtime/analytics.ts）
+            // 看到它就跳过，保证统计只挂一次。
+            $analyticsBlock = '<meta name="site-analytics" content="1">'."\n".$analyticsCode;
+
+            $shell = preg_replace_callback(
+                '/<script type="module"/i',
+                static fn (array $matches): string => $analyticsBlock."\n".$matches[0],
+                $shell,
+                1
+            );
+
+            if (! str_contains($shell, 'site-analytics')) {
+                // 与 bootstrap 同构：shell 里没有 module script（回退模板）时挂到 head 末尾
+                $shell = preg_replace_callback(
+                    '/<\/head>/i',
+                    static fn (array $matches): string => $analyticsBlock."\n</head>",
+                    $shell,
+                    1
+                );
+            }
+        }
+
         // 在 <div id="app"> 内填充正文快照；Vue 挂载时自动替换
         $shell = preg_replace_callback(
             '/(<div\s+id="app"[^>]*>)(\s*)(<\/div>)/i',
@@ -752,7 +1035,7 @@ HTML;
         }
 
         // 说明骨架用途的注释（含「初始加载骨架」「与首页真实结构同形」等描述）
-        $html = preg_replace('/<!--(?:(?!-->)[\s\S])*?骨架(?:(?!-->)[\s\S])*?-->/u', '', $html);
+        $html = preg_replace('/<!--(?:(?!-->)[\s\S])*?骨架(?:(?!-->)[\s\S])*?-->/u', '', $html) ?? $html;
 
         return (string) $html;
     }
@@ -831,6 +1114,7 @@ HTML;
             'notice_detail', 'help_detail' => $this->renderArticleDetailBody($page['data'] ?? []),
             'product_detail' => $this->renderProductDetailBody($page['data'] ?? []),
             'solution_detail' => $this->renderSolutionDetailBody($page['data'] ?? []),
+            'product_group_shell' => '',
             default => $this->renderStaticBody($page),
         };
     }
@@ -964,7 +1248,8 @@ HTML;
                     continue;
                 }
                 $price = (string) ($item['price'] ?? '');
-                $html .= '<li><a href="/products/'.$productId.'">'.e($productName).'</a>'
+                $href = (string) ($item['path'] ?? '');
+                $html .= '<li><a href="'.e($href !== '' ? $href : "/products/{$productId}").'">'.e($productName).'</a>'
                     .($price !== '' ? '：'.e($price).' 元起' : '').'</li>';
             }
             $html .= '</ul></section>';
@@ -1178,6 +1463,10 @@ HTML;
         // 同分类其他配置：天然的内链与「相似商品」语义，直接把同组商品串起来
         $siblings = $data['siblings'] ?? [];
         if (is_array($siblings) && count($siblings) > 1) {
+            // 内链同样用规范地址（四段），别让爬虫在 /products/{id} 与四段之间来回跳
+            $siblingPaths = $this->productCanonicalPaths(
+                array_map(static fn (array $item): int => (int) ($item['id'] ?? 0), array_filter($siblings, 'is_array'))
+            );
             $html .= '<section><h2>同分类其他配置</h2><ul>';
             foreach (array_slice($siblings, 0, 20) as $sibling) {
                 if (! is_array($sibling)) {
@@ -1195,7 +1484,8 @@ HTML;
                 if ($siblingId === (int) ($data['id'] ?? 0)) {
                     continue;
                 }
-                $html .= '<li><a href="/products/'.$siblingId.'">'.e($siblingName).'</a></li>';
+                $siblingHref = $siblingPaths[$siblingId] ?? "/products/{$siblingId}";
+                $html .= '<li><a href="'.e($siblingHref).'">'.e($siblingName).'</a></li>';
             }
             $html .= '</ul></section>';
         }
@@ -1338,6 +1628,10 @@ HTML;
      */
     private function structuredData(array $page, array $config, string $siteName, string $siteUrl, string $canonical, string $logoUrl): array
     {
+        if (($page['type'] ?? '') === 'product_group_shell') {
+            return [];
+        }
+
         $organizationId = $siteUrl.'/#organization';
         $websiteId = $siteUrl.'/#website';
         $webpageId = $canonical.'#webpage';
@@ -1476,6 +1770,10 @@ HTML;
         $urls[] = $this->sitemapEntry($siteUrl.'/', 'daily', '1.0', $homeLastmod);
         $urls[] = $this->sitemapEntry($siteUrl.'/products', 'weekly', '0.9', $catalogLastmod);
         $urls[] = ['loc' => $siteUrl.'/solutions', 'changefreq' => 'monthly', 'priority' => '0.7'];
+        foreach (array_keys($this->industrySolutionsCatalog()) as $solutionKey) {
+            $urls[] = ['loc' => $siteUrl.'/solutions/'.$solutionKey, 'changefreq' => 'monthly', 'priority' => '0.6'];
+        }
+        $urls[] = ['loc' => $siteUrl.'/open-source', 'changefreq' => 'monthly', 'priority' => '0.5'];
         $urls[] = ['loc' => $siteUrl.'/about', 'changefreq' => 'monthly', 'priority' => '0.6'];
         $urls[] = ['loc' => $siteUrl.'/terms', 'changefreq' => 'yearly', 'priority' => '0.3'];
         $urls[] = ['loc' => $siteUrl.'/privacy', 'changefreq' => 'yearly', 'priority' => '0.3'];
@@ -1493,9 +1791,13 @@ HTML;
         // 商品详情页才是 IDC 这类站点的真正获客落地页：只列 /products 浏览页等于
         // 把最值钱的长尾词全部排除在索引之外，因此按在售状态逐个列出。
         $products = $this->onSaleProducts();
+        $productPaths = $this->productCanonicalPaths($products->pluck('id')->all());
         foreach ($products as $product) {
+            $productId = (int) $product->id;
             $urls[] = [
-                'loc' => $siteUrl.'/products/'.(int) $product->id,
+                // 规范地址（四段）才是可索引入口：两段 /products/{id} 的 canonical
+                // 指向四段，把它写进 sitemap 等于让爬虫多跳一次到另一个地址。
+                'loc' => $siteUrl.($productPaths[$productId] ?? "/products/{$productId}"),
                 'lastmod' => optional($product->updated_at)?->toDateString() ?: $now,
                 'changefreq' => 'weekly',
                 'priority' => '0.8',
@@ -1551,8 +1853,15 @@ HTML;
      */
     private function onSaleProducts()
     {
+        $visibleProductTypes = ProductType::visibleValues();
+        if ($visibleProductTypes === []) {
+            return collect();
+        }
+
         return Product::query()
             ->onSale()
+            ->whereNotNull('product_group_id')
+            ->withVisibleProductGroupPath($visibleProductTypes)
             ->get(['id', 'updated_at'])
             ->sortByDesc('id')
             ->values();

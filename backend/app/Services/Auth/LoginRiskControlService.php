@@ -36,9 +36,23 @@ class LoginRiskControlService
      */
     public const SCOPE_CLIENT_CODE = 'client_code';
 
+    /**
+     * 两步验证（2FA）失败计数的独立作用域。
+     *
+     * 必须与密码通道分开：2FA 的失败说明攻击者**已经拿到了密码**，
+     * 若共用密码通道计数，攻击者故意输错 2FA 就能把受害者锁在密码登录之外，
+     * 形成不需要密码也能发起的账号级 DoS。管理端同样单独记。
+     */
+    public const SCOPE_CLIENT_TWO_FACTOR = 'client_2fa';
+
+    public const SCOPE_ADMIN_TWO_FACTOR = 'admin_2fa';
+
     private const ACCOUNT_IP_MAX_ATTEMPTS = 1;
 
     private const ACCOUNT_IP_DECAY_SECONDS = 900;
+
+    /** 两步验证的账号+IP 衰减窗口与 DB 锁定时长（UserTwoFactor::LOCK_MINUTES = 5 分钟）保持一致 */
+    private const TWO_FACTOR_ACCOUNT_IP_DECAY_SECONDS = 300;
 
     private const ACCOUNT_MAX_ATTEMPTS = 1;
 
@@ -153,7 +167,7 @@ class LoginRiskControlService
         $scope = $this->normalizeScope($scope);
 
         if ($account !== '' && $ip !== '') {
-            RateLimiter::hit($this->accountIpKey($scope, $account, $ip), self::ACCOUNT_IP_DECAY_SECONDS);
+            RateLimiter::hit($this->accountIpKey($scope, $account, $ip), $this->accountIpDecaySeconds($scope));
             $this->recordFailedIpForAccount($scope, $account, $ip);
         }
 
@@ -202,6 +216,13 @@ class LoginRiskControlService
             1,
             now()->addSeconds(self::FAILURE_ALERT_DECAY_SECONDS)
         );
+    }
+
+    private function accountIpDecaySeconds(string $scope): int
+    {
+        return in_array($scope, [self::SCOPE_CLIENT_TWO_FACTOR, self::SCOPE_ADMIN_TWO_FACTOR], true)
+            ? self::TWO_FACTOR_ACCOUNT_IP_DECAY_SECONDS
+            : self::ACCOUNT_IP_DECAY_SECONDS;
     }
 
     private function accountIpKey(string $scope, string $account, string $ip): string
@@ -256,7 +277,13 @@ class LoginRiskControlService
     {
         $normalized = mb_strtolower(trim($scope));
 
-        return in_array($normalized, [self::SCOPE_CLIENT, self::SCOPE_ADMIN, self::SCOPE_CLIENT_CODE], true)
+        return in_array($normalized, [
+            self::SCOPE_CLIENT,
+            self::SCOPE_ADMIN,
+            self::SCOPE_CLIENT_CODE,
+            self::SCOPE_CLIENT_TWO_FACTOR,
+            self::SCOPE_ADMIN_TWO_FACTOR,
+        ], true)
             ? $normalized
             : self::SCOPE_CLIENT;
     }

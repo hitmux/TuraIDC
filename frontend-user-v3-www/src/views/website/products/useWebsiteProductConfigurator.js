@@ -11,6 +11,7 @@ import {
 import { resolveNumberOptionBounds } from "@/domains/products/configNumberOptionBounds";
 import {
   isCpuConfigKey,
+  isMemoryConfigKey,
   resolveMachineSpecPresentation,
 } from "./machineSpecResolver";
 
@@ -219,7 +220,7 @@ export function useWebsiteProductConfigurator(productDetail) {
   }
 
   function parseConfigItem(item) {
-    const { key, label } = parseField(item);
+    const { key, field, label } = parseField(item);
     const isNum = isNumberField(item);
     const subOptions = parseSubOptions(item);
     const options = isNum ? [] : subOptions;
@@ -232,6 +233,7 @@ export function useWebsiteProductConfigurator(productDetail) {
 
     return {
       key,
+      field: field || key,
       label,
       hidden: item.hidden === 1,
       sortOrder: Number(item.sort_order || 0),
@@ -244,7 +246,25 @@ export function useWebsiteProductConfigurator(productDetail) {
       unit: String(item.unit || item.suffix_text || "").trim(),
       options,
       subOptions,
+      // 配置项联动（对齐魔方商品编辑的「配置项联动」）：
+      // {field, values[]} = 仅当依赖项取值为 values 内时本项可选；null = 无联动
+      dependsOn: normalizeDependsOn(item.depends_on),
     };
+  }
+
+  /**
+   * 联动条件归一：结构不完整一律 null（无联动）。
+   * 与后端 SiteProductDetailResource::trimConfigDependsOn 同口径。
+   */
+  function normalizeDependsOn(raw) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    const field = String(raw.field || "").trim();
+    const values = Array.isArray(raw.values)
+      ? raw.values.map((value) => String(value).trim()).filter(Boolean)
+      : [];
+    return field && values.length ? { field, values } : null;
   }
 
   // field 是上游传参键，会被复用到与规格无关的项上：虚拟主机与 CDN 的全部
@@ -258,7 +278,7 @@ export function useWebsiteProductConfigurator(productDetail) {
       );
     const label = String(cfg.label || "").trim();
 
-    return hit(cfg.key) && (!label || hit(label));
+    return hit(cfg.field || cfg.key) && (!label || hit(label));
   }
 
   function isMachine(cfg) {
@@ -273,13 +293,17 @@ export function useWebsiteProductConfigurator(productDetail) {
     const raw = productDetail.value?.config_options || [];
     return raw
       .map(parseConfigItem)
-      .filter(
-        (cfg) =>
+      .filter((cfg) => {
+        // 归类与剔除（OS / Region）必须按语义 field 匹配，不能按带 #id 后缀的 form_key，
+        // 否则多条同 field 的区域/系统配置项会逃出专用选择器并泄漏进 otherConfigs。
+        const semanticField = String(cfg.field || cfg.key || "").toLowerCase();
+        return (
           cfg.key &&
           !cfg.hidden &&
-          !OS_KEYS.includes(cfg.key) &&
-          !REGION_FIELD_KEYS.includes(cfg.key),
-      )
+          !OS_KEYS.includes(semanticField) &&
+          !REGION_FIELD_KEYS.includes(semanticField)
+        );
+      })
       .sort((left, right) => left.sortOrder - right.sortOrder);
   });
 
@@ -305,8 +329,11 @@ export function useWebsiteProductConfigurator(productDetail) {
   const regionOptions = computed(() => {
     const raw = productDetail.value?.config_options || [];
     const items = raw.filter((configItem) => {
-      const { key } = parseField(configItem);
-      return REGION_FIELD_KEYS.includes(key);
+      const { key, field } = parseField(configItem);
+      return (
+        configItem.hidden !== 1 &&
+        REGION_FIELD_KEYS.includes(String(field || key || "").toLowerCase())
+      );
     });
 
     if (!items.length) {
@@ -348,8 +375,11 @@ export function useWebsiteProductConfigurator(productDetail) {
   const regionConfigItem = computed(() => {
     const raw = productDetail.value?.config_options || [];
     const items = raw.filter((item) => {
-      const { key } = parseField(item);
-      return REGION_FIELD_KEYS.includes(key);
+      const { key, field } = parseField(item);
+      return (
+        item.hidden !== 1 &&
+        REGION_FIELD_KEYS.includes(String(field || key || "").toLowerCase())
+      );
     });
 
     if (!items.length) {
@@ -368,7 +398,9 @@ export function useWebsiteProductConfigurator(productDetail) {
           ? subs
           : parseParamOptions(item.parameter);
         return candidates.some(
-          (option) => String(option.value || option.id || "") === current,
+          (option) =>
+            String(option.id) === current ||
+            String(option.value || "") === current,
         );
       });
       if (owner) {
@@ -381,6 +413,10 @@ export function useWebsiteProductConfigurator(productDetail) {
   const regionFieldKey = computed(
     () => parseField(regionConfigItem.value || {}).key || "region",
   );
+  const regionSemanticField = computed(() => {
+    const { key, field } = parseField(regionConfigItem.value || {});
+    return String(field || key || "").trim();
+  });
 
   /**
    * 地区值的唯一读写入口。
@@ -400,21 +436,29 @@ export function useWebsiteProductConfigurator(productDetail) {
         : configForm.region || "";
     },
     set: (value) => {
-      configForm[regionFieldKey.value] = value;
+      // 先写镜像 region，确保多条区域项下 regionConfigItem/regionFieldKey 同步切到目标项
       configForm.region = value;
+      configForm[regionFieldKey.value] = value;
     },
   });
 
   const osConfig = computed(() => {
     const raw = productDetail.value?.config_options || [];
     return raw.find((item) => {
-      const { key } = parseField(item);
-      return OS_KEYS.includes(key) && item.hidden !== 1;
+      const { key, field } = parseField(item);
+      return (
+        OS_KEYS.includes(String(field || key || "").toLowerCase()) &&
+        item.hidden !== 1
+      );
     });
   });
   const osFieldKey = computed(
     () => parseField(osConfig.value || {}).key || "os",
   );
+  const osSemanticField = computed(() => {
+    const { key, field } = parseField(osConfig.value || {});
+    return String(field || key || "").trim();
+  });
   const osGroups = computed(() =>
     buildOsGroups(osConfig.value, { preferSub: true }),
   );
@@ -431,12 +475,46 @@ export function useWebsiteProductConfigurator(productDetail) {
   const pricingEntries = computed(() =>
     buildPricingEntries(productDetail.value),
   );
-  const selectedMachineSpec = computed(() =>
-    resolveMachineSpecPresentation(productDetail.value, {
-      cpu: configForm.cpu,
-      memory: configForm.memory,
-    }),
+  const cpuConfigItem = computed(() =>
+    allParsedConfigs.value.find(
+      (cfg) =>
+        !cfg.isTextNotice && isCpuConfigKey(cfg.field || cfg.key, cfg.label),
+    ),
   );
+  const memoryConfigItem = computed(() =>
+    allParsedConfigs.value.find(
+      (cfg) =>
+        !cfg.isTextNotice && isMemoryConfigKey(cfg.field || cfg.key, cfg.label),
+    ),
+  );
+  const isCpuDependencyMet = computed(() =>
+    cpuConfigItem.value ? isConfigDependencyMet(cpuConfigItem.value) : true,
+  );
+  const isMemoryDependencyMet = computed(() =>
+    memoryConfigItem.value
+      ? isConfigDependencyMet(memoryConfigItem.value)
+      : true,
+  );
+  const selectedMachineSpec = computed(() => {
+    const cpuVal = cpuConfigItem.value
+      ? configForm[cpuConfigItem.value.key]
+      : configForm.cpu;
+    const memVal = memoryConfigItem.value
+      ? configForm[memoryConfigItem.value.key]
+      : configForm.memory;
+    const spec = resolveMachineSpecPresentation(productDetail.value, {
+      cpu: isCpuDependencyMet.value ? cpuVal : undefined,
+      memory: isMemoryDependencyMet.value ? memVal : undefined,
+    });
+    if (isCpuDependencyMet.value && isMemoryDependencyMet.value) {
+      return spec;
+    }
+    return {
+      ...spec,
+      cpuText: isCpuDependencyMet.value ? spec.cpuText : "",
+      memoryText: isMemoryDependencyMet.value ? spec.memoryText : "",
+    };
+  });
 
   const summaryItems = computed(() => {
     const items = [];
@@ -447,6 +525,8 @@ export function useWebsiteProductConfigurator(productDetail) {
       if (region) {
         items.push({
           key: "region",
+          field: regionSemanticField.value || regionFieldKey.value,
+          formKey: regionFieldKey.value,
           label: t("websiteProduct.summary.region"),
           value: region.label,
         });
@@ -460,6 +540,8 @@ export function useWebsiteProductConfigurator(productDetail) {
       if (version) {
         items.push({
           key: "os",
+          field: osSemanticField.value || osFieldKey.value,
+          formKey: osFieldKey.value,
           label: t("websiteProduct.summary.os"),
           value: version.label,
         });
@@ -477,17 +559,21 @@ export function useWebsiteProductConfigurator(productDetail) {
       });
     }
 
-    if (selectedMachineSpec.value.cpuText) {
+    if (isCpuDependencyMet.value && selectedMachineSpec.value.cpuText) {
       items.push({
         key: "cpu_spec",
+        field: cpuConfigItem.value?.field || "cpu",
+        formKey: cpuConfigItem.value?.key || "cpu",
         label: "CPU",
         value: selectedMachineSpec.value.cpuText,
       });
     }
 
-    if (selectedMachineSpec.value.memoryText) {
+    if (isMemoryDependencyMet.value && selectedMachineSpec.value.memoryText) {
       items.push({
         key: "memory_spec",
+        field: memoryConfigItem.value?.field || "memory",
+        formKey: memoryConfigItem.value?.key || "memory",
         label: t("websiteProduct.summary.memory"),
         value: selectedMachineSpec.value.memoryText,
       });
@@ -499,23 +585,33 @@ export function useWebsiteProductConfigurator(productDetail) {
       ...otherConfigs.value,
     ];
     for (const cfg of allConfigs) {
-      if (isCpuConfigKey(cfg.key, cfg.label)) {
+      const semanticField = String(cfg.field || cfg.key || "").toLowerCase();
+      if (isCpuConfigKey(cfg.field || cfg.key, cfg.label)) {
         continue;
       }
 
-      if (cfg.key === "memory" || cfg.key === "ram") {
+      if (semanticField === "memory" || semanticField === "ram") {
         continue;
       }
 
       if (cfg.isNumber) {
+        if (!isConfigDependencyMet(cfg)) {
+          continue;
+        }
         const value = configForm[cfg.key + "_num"];
         if (value !== undefined && value !== null) {
           items.push({
             key: cfg.key,
+            field: cfg.field,
+            formKey: cfg.key,
             label: cfg.label,
             value: formatConfigSummaryValue(cfg, value),
           });
         }
+        continue;
+      }
+
+      if (!isConfigDependencyMet(cfg)) {
         continue;
       }
 
@@ -526,7 +622,13 @@ export function useWebsiteProductConfigurator(productDetail) {
 
       const option = cfg.options.find((item) => item.id === value);
       if (option) {
-        items.push({ key: cfg.key, label: cfg.label, value: option.label });
+        items.push({
+          key: cfg.key,
+          field: cfg.field,
+          formKey: cfg.key,
+          label: cfg.label,
+          value: option.label,
+        });
       }
     }
 
@@ -546,7 +648,7 @@ export function useWebsiteProductConfigurator(productDetail) {
       return "";
     }
 
-    const key = String(cfg.key || "").toLowerCase();
+    const key = String(cfg.field || cfg.key || "").toLowerCase();
     const unit = String(cfg.unit || "").trim();
     if (unit && Number.isFinite(Number(text))) {
       return `${text}${unit}`;
@@ -577,23 +679,262 @@ export function useWebsiteProductConfigurator(productDetail) {
     });
   }
 
+  /**
+   * 按后端 normalizeConfigValue() 同口径把当前选中的 OS 子项 id 回查为真实提交值，
+   * 优先返回 option_name_first || value || option_name || id。
+   */
+  function resolveOsSubmitValue(selectedOs) {
+    const text = String(selectedOs ?? "").trim();
+    if (!text || !osConfig.value) {
+      return undefined;
+    }
+
+    const visibleSubs = Array.isArray(osConfig.value.sub)
+      ? osConfig.value.sub.filter((subItem) => !subItem?.hidden)
+      : [];
+    const matchedSub = visibleSubs.find((subItem) => {
+      const subId = String(subItem?.id ?? "").trim();
+      if (subId && subId === text) {
+        return true;
+      }
+      return [
+        "option_name_first",
+        "value",
+        "option_name",
+        "version",
+        "label",
+      ].some((key) => {
+        const candidate = String(subItem?.[key] ?? "").trim();
+        return candidate !== "" && candidate === text;
+      });
+    });
+    if (matchedSub) {
+      const canonical = String(
+        matchedSub.option_name_first ||
+          matchedSub.value ||
+          matchedSub.option_name ||
+          matchedSub.id ||
+          "",
+      ).trim();
+      return canonical || text;
+    }
+
+    const paramOption = parseParamOptions(osConfig.value.parameter).find(
+      (option) =>
+        String(option.id ?? "").trim() === text ||
+        String(option.value ?? "").trim() === text,
+    );
+    if (paramOption) {
+      return (
+        String(
+          paramOption.option_name_first ||
+            paramOption.value ||
+            paramOption.id ||
+            "",
+        ).trim() || text
+      );
+    }
+
+    return text;
+  }
+
+  /**
+   * 解析指定配置项（或区域/系统字段）当前实际用于提交与联动校验的值。
+   * 离散项取 option.value（无 value 时回退 option.id），数值项取 _num，
+   * 区域项取 regionValue 对应选项 value；未找到或为空时返回 undefined。
+   */
+  function resolveConfigSubmitValue(field) {
+    const target = String(field || "").trim();
+    if (!target) {
+      return undefined;
+    }
+
+    const targetLower = target.toLowerCase();
+    if (
+      regionConfigItem.value &&
+      (target === regionFieldKey.value ||
+        (regionSemanticField.value && target === regionSemanticField.value) ||
+        REGION_FIELD_KEYS.includes(targetLower))
+    ) {
+      const selectedRegionId = regionValue.value;
+      if (
+        selectedRegionId === undefined ||
+        selectedRegionId === null ||
+        selectedRegionId === ""
+      ) {
+        return undefined;
+      }
+      const selectedRegion = regionOptions.value.find(
+        (option) => String(option.id) === String(selectedRegionId),
+      );
+      if (!selectedRegion) {
+        return undefined;
+      }
+      return selectedRegion.value !== undefined && selectedRegion.value !== ""
+        ? selectedRegion.value
+        : selectedRegion.id;
+    }
+
+    if (
+      osConfig.value &&
+      (target === osFieldKey.value ||
+        (osSemanticField.value && target === osSemanticField.value) ||
+        OS_KEYS.includes(targetLower))
+    ) {
+      return resolveOsSubmitValue(configForm.os);
+    }
+
+    const cfg =
+      allParsedConfigs.value.find(
+        (item) => !item.isTextNotice && item.key === target,
+      ) ||
+      allParsedConfigs.value.find(
+        (item) => !item.isTextNotice && item.field === target,
+      );
+    if (!cfg) {
+      return undefined;
+    }
+
+    if (cfg.isNumber) {
+      const raw = configForm[cfg.key + "_num"] ?? cfg.defaultNum ?? 0;
+      const value = Number(raw);
+      return Number.isFinite(value) && value > 0 ? value : undefined;
+    }
+
+    const selectedId = configForm[cfg.key];
+    if (selectedId === undefined || selectedId === null || selectedId === "") {
+      return undefined;
+    }
+
+    const matched = cfg.options.find(
+      (opt) => String(opt.id) === String(selectedId),
+    );
+    if (!matched) {
+      return undefined;
+    }
+
+    return matched.value !== undefined && matched.value !== ""
+      ? matched.value
+      : matched.id;
+  }
+
+  // 多轮固定点收敛：链式依赖 A -> B -> C 中若 A 不满足则 B/C 均不启用，
+  // 同时避免循环依赖造成死循环。
+  const enabledConfigKeys = computed(() => {
+    const configs = allParsedConfigs.value.filter((cfg) => !cfg.isTextNotice);
+    const configByKey = new Map(configs.map((cfg) => [cfg.key, cfg]));
+    const configByField = new Map();
+    for (const cfg of configs) {
+      if (cfg.field && !configByField.has(cfg.field)) {
+        configByField.set(cfg.field, cfg);
+      }
+    }
+    const enabled = new Set();
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const cfg of configs) {
+        if (enabled.has(cfg.key)) {
+          continue;
+        }
+        const dependsOn = cfg.dependsOn;
+        if (!dependsOn) {
+          enabled.add(cfg.key);
+          changed = true;
+          continue;
+        }
+        const depField = dependsOn.field;
+        const depCfg =
+          configByKey.get(depField) || configByField.get(depField) || null;
+        if (depCfg && !enabled.has(depCfg.key)) {
+          continue;
+        }
+        const depValue = resolveConfigSubmitValue(depField);
+        const depText =
+          depValue === undefined || depValue === null
+            ? ""
+            : String(depValue).trim();
+        if (depText !== "" && dependsOn.values.includes(depText)) {
+          enabled.add(cfg.key);
+          changed = true;
+        }
+      }
+    }
+
+    return enabled;
+  });
+
+  function isConfigDependencyMet(cfg) {
+    if (!cfg || !cfg.dependsOn) {
+      return true;
+    }
+    return enabledConfigKeys.value.has(cfg.key);
+  }
+
+  function configDisabledReason(cfg) {
+    const dependsOn = cfg?.dependsOn;
+    if (!dependsOn || isConfigDependencyMet(cfg)) {
+      return "";
+    }
+
+    const depField = dependsOn.field;
+    const depFieldLower = String(depField || "").toLowerCase();
+    const depCfg =
+      allParsedConfigs.value.find(
+        (item) => !item.isTextNotice && item.key === depField,
+      ) ||
+      allParsedConfigs.value.find(
+        (item) => !item.isTextNotice && item.field === depField,
+      );
+    let depLabel = depCfg?.label || depField;
+    if (!depCfg) {
+      if (
+        depField === regionFieldKey.value ||
+        (regionSemanticField.value && depField === regionSemanticField.value) ||
+        REGION_FIELD_KEYS.includes(depFieldLower)
+      ) {
+        depLabel = t("websiteProduct.summary.region");
+      } else if (
+        depField === osFieldKey.value ||
+        (osSemanticField.value && depField === osSemanticField.value) ||
+        OS_KEYS.includes(depFieldLower)
+      ) {
+        depLabel = t("websiteProduct.summary.os");
+      }
+    }
+
+    if (depCfg && !isConfigDependencyMet(depCfg)) {
+      return t("product.detail.configNeedsDependency", { label: depLabel });
+    }
+
+    const depValue = resolveConfigSubmitValue(depField);
+    const depText =
+      depValue === undefined || depValue === null
+        ? ""
+        : String(depValue).trim();
+
+    return depText === ""
+      ? t("product.detail.configNeedsDependency", { label: depLabel })
+      : t("product.detail.configDependencyUnmet", {
+          label: depLabel,
+          values: dependsOn.values.join(" / "),
+        });
+  }
+
   function buildConfigPayload() {
     const payload = {};
 
-    if (regionValue.value) {
-      // 地区同样只能提交上游认的传参值：regionValue 里存的是选项 id（UI 选中标记），
-      // 直接发出去等于把库里的自增 id 当地区参数，与其它配置项的约定相反。
-      const selectedRegion = regionOptions.value.find(
-        (option) => String(option.id) === String(regionValue.value),
-      );
-      payload[regionFieldKey.value] =
-        selectedRegion && selectedRegion.value
-          ? selectedRegion.value
-          : regionValue.value;
+    const regionSubmitValue = resolveConfigSubmitValue(regionFieldKey.value);
+    if (regionSubmitValue !== undefined) {
+      payload[regionFieldKey.value] = regionSubmitValue;
     }
 
-    if (configForm.os) {
-      payload[osFieldKey.value] = configForm.os;
+    if (osConfig.value && configForm.os) {
+      const osSubmitValue = resolveConfigSubmitValue(osFieldKey.value);
+      if (osSubmitValue !== undefined) {
+        payload[osFieldKey.value] = osSubmitValue;
+      }
     }
 
     const allConfigs = [
@@ -602,39 +943,14 @@ export function useWebsiteProductConfigurator(productDetail) {
       ...otherConfigs.value,
     ];
     for (const cfg of allConfigs) {
-      if (cfg.isNumber) {
-        const value = Number(
-          configForm[cfg.key + "_num"] ?? cfg.defaultNum ?? 0,
-        );
-        if (Number.isFinite(value) && value > 0) {
-          payload[cfg.key] = value;
-        }
+      if (!isConfigDependencyMet(cfg)) {
         continue;
       }
 
-      // configForm[cfg.key] 存的是被选中项的 id —— 那是 UI 的选中标记，
-      // 不是上游认的传参值。直接提交 id 等于把库里的自增 id 发给上游，
-      // 与 parseSubOptions 里「优先用 value，避免把 id 提交给上游」的约定相反。
-      // 这里按 id 回查选项并提交它的 value；查不到时才退回 id 本身
-      // （parseParamOptions 兜底解析出的项没有 value，其 id 就是真实传参值）。
-      const selectedId = configForm[cfg.key];
-      if (
-        selectedId === undefined ||
-        selectedId === null ||
-        selectedId === ""
-      ) {
-        continue;
+      const submitValue = resolveConfigSubmitValue(cfg.key);
+      if (submitValue !== undefined) {
+        payload[cfg.key] = submitValue;
       }
-
-      const matched = cfg.options.find(
-        (opt) => String(opt.id) === String(selectedId),
-      );
-      const submitValue =
-        matched && matched.value !== undefined && matched.value !== ""
-          ? matched.value
-          : selectedId;
-
-      payload[cfg.key] = submitValue;
     }
 
     return payload;
@@ -648,7 +964,13 @@ export function useWebsiteProductConfigurator(productDetail) {
     resetConfigForm();
 
     if (pricingEntries.value.length) {
-      selectedCycleRef.value = pricingEntries.value[0].cycle;
+      // 默认不激活试用：试用是「先体验」入口而非默认购买选项，默认选中它会让
+      // 合计区显示试用价、客户顺手点购买就下了试用单。选第一个常规周期
+      // （月付等）；仅当商品只有试用周期时才回落到试用。
+      const regularEntry = pricingEntries.value.find(
+        (item) => item.cycle !== "ontrial",
+      );
+      selectedCycleRef.value = (regularEntry || pricingEntries.value[0]).cycle;
     }
 
     allParsedConfigs.value.forEach((cfg) => {
@@ -686,11 +1008,14 @@ export function useWebsiteProductConfigurator(productDetail) {
     currentOsVersionLabel,
     selectedMachineSpec,
     summaryItems,
+    allParsedConfigs,
     noticeConfigs,
     machineConfigs,
     networkConfigs,
     otherConfigs,
     pricingEntries,
+    isConfigDependencyMet,
+    configDisabledReason,
     selectOsGroup,
     resetConfigForm,
     buildConfigPayload,

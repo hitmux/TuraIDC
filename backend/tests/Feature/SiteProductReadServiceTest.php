@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\BillingCycle;
 use App\Constants\ProductType;
+use App\Http\Resources\Site\V2\SiteProductSummaryResource;
 use App\Models\FirstProductGroup;
 use App\Models\Product;
 use App\Models\SecondProductGroup;
@@ -20,6 +22,7 @@ use App\Services\ProductCatalog\ProductCatalogService;
 use App\Services\ProductCatalog\ProductSiteService;
 use App\Services\Site\SiteProductQuoteService;
 use App\Services\Site\SiteProductReadService;
+use App\Support\ProductPayType;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -554,7 +557,7 @@ class SiteProductReadServiceTest extends TestCase
                     'product' => 501,
                     'billing_cycle' => 'monthly',
                     'config' => ['region' => 'cn-hk'],
-                    'quantity' => 2,
+                    'quantity' => 1,
                     'user_coupon_id' => 9,
                 ],
                 $this->callback(fn (array $context) => (int) ($context['user_id'] ?? 0) === 0)
@@ -579,7 +582,7 @@ class SiteProductReadServiceTest extends TestCase
         $this->postJson('/api/v2/site/products/501/quote', [
             'billing_cycle' => 'monthly',
             'config' => ['region' => 'cn-hk'],
-            'quantity' => 2,
+            'quantity' => 1,
             'user_coupon_id' => 9,
         ])
             ->assertOk()
@@ -616,7 +619,7 @@ class SiteProductReadServiceTest extends TestCase
                     'product' => 501,
                     'billing_cycle' => 'monthly',
                     'config' => ['region' => 'cn-hk'],
-                    'quantity' => 2,
+                    'quantity' => 1,
                     'user_coupon_id' => 9,
                 ],
                 $this->callback(fn (array $context) => (int) ($context['user_id'] ?? 0) === (int) $user->id)
@@ -633,11 +636,105 @@ class SiteProductReadServiceTest extends TestCase
         ])->postJson('/api/v2/site/products/501/quote', [
             'billing_cycle' => 'monthly',
             'config' => ['region' => 'cn-hk'],
-            'quantity' => 2,
+            'quantity' => 1,
             'user_coupon_id' => 9,
         ])
             ->assertOk()
             ->assertJsonPath('data.quote_token', 'quote-token-authenticated');
+    }
+
+    public function test_site_product_summary_resource_aligns_pay_type_renewable_cycles_and_per_cycle_setup_fee(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $rootGroup = $this->createSiteRootGroup('vps', 'Summary Root '.$suffix, 'summary-root-'.$suffix);
+        $childGroup = $this->createSiteChildGroup($rootGroup, 'Summary Child '.$suffix, 'summary-child-'.$suffix);
+
+        $paidConfigOptions = [[
+            'id' => 1,
+            'field' => 'bandwidth',
+            'form_key' => 'bandwidth',
+            'name' => '带宽',
+            'option_type' => 1,
+            'option_mode' => 'select',
+            'required' => 1,
+            'hidden' => 0,
+            'sub' => [[
+                'id' => 'bw_10m',
+                'option_name' => '10M',
+                'option_name_first' => '10M',
+                'pricing' => ['monthly' => '25.00'],
+                'hidden' => 0,
+            ]],
+        ]];
+
+        // 1. free 商品：输出 pay_type=free、主周期 free、主价 0.00、初装费 0.00，不回落配置项起价
+        $freeProduct = Product::query()->create([
+            ...$this->productGroupFields($childGroup),
+            'name' => '免费摘要商品 '.$suffix,
+            'product_type' => 'vps',
+            'pay_type' => ProductPayType::FREE,
+            'pricing' => ['monthly' => '99.00'],
+            'setup_fee' => '10.00',
+            'setup_fees' => ['monthly' => '5.00'],
+            'config_options' => $paidConfigOptions,
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'sort_order' => 0,
+            'auto_setup' => 0,
+        ])->load('productGroup.secondProductGroup.firstProductGroup');
+
+        $freeSummary = (new SiteProductSummaryResource($freeProduct))->resolve();
+        $this->assertSame(ProductPayType::FREE, $freeSummary['pay_type']);
+        $this->assertSame(BillingCycle::FREE, $freeSummary['primary_cycle']);
+        $this->assertSame('0.00', $freeSummary['primary_price']);
+        $this->assertSame('0.00', $freeSummary['setup_fee']);
+
+        // 2. onetime 商品：输出 pay_type=onetime、主周期 one_time、按 one_time 取独立初装费，不回落配置项起价
+        $onetimeProduct = Product::query()->create([
+            ...$this->productGroupFields($childGroup),
+            'name' => '一次性摘要商品 '.$suffix,
+            'product_type' => 'vps',
+            'pay_type' => ProductPayType::ONETIME,
+            'pricing' => ['one_time' => '199.00', 'monthly' => '20.00'],
+            'setup_fee' => '10.00',
+            'setup_fees' => ['one_time' => '12.50', 'monthly' => '3.00'],
+            'config_options' => $paidConfigOptions,
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'sort_order' => 1,
+            'auto_setup' => 0,
+        ])->load('productGroup.secondProductGroup.firstProductGroup');
+
+        $onetimeSummary = (new SiteProductSummaryResource($onetimeProduct))->resolve();
+        $this->assertSame(ProductPayType::ONETIME, $onetimeSummary['pay_type']);
+        $this->assertSame(BillingCycle::ONE_TIME, $onetimeSummary['primary_cycle']);
+        $this->assertSame('199.00', $onetimeSummary['primary_price']);
+        $this->assertSame('12.50', $onetimeSummary['setup_fee']);
+
+        // 3. recurring 商品：仅按 RENEWABLE_LABELS 取主周期并按主周期取独立初装费，不混入 biennially/triennially
+        $recurringProduct = Product::query()->create([
+            ...$this->productGroupFields($childGroup),
+            'name' => '周期摘要商品 '.$suffix,
+            'product_type' => 'vps',
+            'pay_type' => ProductPayType::RECURRING,
+            'pricing' => ['quarterly' => '55.00', 'biennially' => '360.00', 'triennially' => '500.00'],
+            'setup_fee' => '10.00',
+            'setup_fees' => ['quarterly' => '4.25'],
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'sort_order' => 2,
+            'auto_setup' => 0,
+        ])->load('productGroup.secondProductGroup.firstProductGroup');
+
+        $recurringSummary = (new SiteProductSummaryResource($recurringProduct))->resolve();
+        $this->assertSame(ProductPayType::RECURRING, $recurringSummary['pay_type']);
+        $this->assertSame(BillingCycle::QUARTERLY, $recurringSummary['primary_cycle']);
+        $this->assertSame('55.00', $recurringSummary['primary_price']);
+        $this->assertSame('4.25', $recurringSummary['setup_fee']);
     }
 
     private function createSchema(): void
@@ -703,6 +800,8 @@ class SiteProductReadServiceTest extends TestCase
             $table->text('remark')->nullable();
             $table->json('pricing')->nullable();
             $table->decimal('setup_fee', 12, 2)->default(0);
+            $table->json('setup_fees')->nullable();
+            $table->string('pay_type', 32)->nullable();
             $table->json('config_options')->nullable();
             $table->json('purchase_requires')->nullable();
             $table->integer('stock')->default(0);

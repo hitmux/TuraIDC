@@ -1,0 +1,182 @@
+# ============================================================================
+# SafeLine CE 9.4 L3 回环交接站点模板：TuraIDC 三端静态站点（www / console / admin）
+# 监听端口：127.0.0.1:10081 (www) / 10082 (console) / 10083 (admin)
+# 回源目标：127.0.0.1:8081 (www)  / 8082 (console)  / 8083 (admin)
+#
+# 注意：
+#   1. 三个前端站点均严格校验 `$realip_remote_addr == "127.0.0.1"`，仅接受本机 L2 Coraza 流量；
+#   2. 均内置 `location ^~ /.safeline/ { return 404; }` 兜底拒绝，关闭 L2 质询豁免的穿透可能；
+#   3. 官网（www）承载 HTML 页面，可在 SafeLine 侧对恶意爬虫启用 `challenge_v1`（L2 已放行质询路径与 sl-* Cookie）；
+#      API 站点请保持 `action: deny`，禁止对 JSON API 下发 HTML 质询页；
+#   4. 部署前替换 `example.com`、`<WWW_SITE_ID>`/`<CONSOLE_SITE_ID>`/`<ADMIN_SITE_ID>` 以及 `<SAFELINE_CHAOS_IP>`
+#      （SafeLine CE 9.x 默认通常为 `172.22.222.10`，用 `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' safeline-chaos` 确认）。
+# ============================================================================
+
+upstream backend_turaidc_www_l2     { server 127.0.0.1:8081; keepalive 64; keepalive_timeout 75; }
+upstream backend_turaidc_console_l2 { server 127.0.0.1:8082; keepalive 64; keepalive_timeout 75; }
+upstream backend_turaidc_admin_l2   { server 127.0.0.1:8083; keepalive 32; keepalive_timeout 75; }
+
+# --- 1. 官网 www.example.com (127.0.0.1:10081 -> 127.0.0.1:8081) ---
+server {
+    listen 127.0.0.1:10081;
+    server_name www.example.com;
+    client_max_body_size 1m;
+
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    if ($realip_remote_addr != "127.0.0.1") {
+        return 403;
+    }
+
+    error_page 502 =502 /.safeline/bad_gateway_page;
+    error_page 504 =504 /.safeline/gateway_timeout_page;
+    gzip on;
+    brotli on;
+
+    location = /.safeline/forbidden_page    { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/acl_page          { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/bad_gateway_page  { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/gateway_timeout_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/offline_page     { internal; add_header cache-control no-cache; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/challenge/v2/    { client_max_body_size 64k; proxy_pass http://<SAFELINE_CHAOS_IP>:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/static/          { charset utf-8; alias /etc/nginx/safeline-static/; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/waiting_room_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/                 { return 404; }
+
+    location ^~ / {
+        proxy_pass http://backend_turaidc_www_l2;
+        include proxy_params;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header CF-Connecting-IP "";
+        proxy_set_header True-Client-IP "";
+        proxy_set_header X-Real-Host "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Port "";
+        proxy_set_header Proxy "";
+        t1k_add_user_data "<WWW_SITE_ID>";
+        tx_add_user_data "<WWW_SITE_ID>";
+        t1k_body_size 64k;
+        tx_body_size 4k;
+        t1k_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 429 /.safeline/acl_page;
+        t1k_error_page 466 /.safeline/offline_page;
+        tx_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 465 /.safeline/waiting_room_page;
+    }
+}
+
+# --- 2. 用户控制台 console.example.com (127.0.0.1:10082 -> 127.0.0.1:8082) ---
+server {
+    listen 127.0.0.1:10082;
+    server_name console.example.com;
+    client_max_body_size 1m;
+
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    if ($realip_remote_addr != "127.0.0.1") {
+        return 403;
+    }
+
+    error_page 502 =502 /.safeline/bad_gateway_page;
+    error_page 504 =504 /.safeline/gateway_timeout_page;
+    gzip on;
+    brotli on;
+
+    location = /.safeline/forbidden_page    { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/acl_page          { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/bad_gateway_page  { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/gateway_timeout_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/offline_page     { internal; add_header cache-control no-cache; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/challenge/v2/    { client_max_body_size 64k; proxy_pass http://<SAFELINE_CHAOS_IP>:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/static/          { charset utf-8; alias /etc/nginx/safeline-static/; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/waiting_room_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/                 { return 404; }
+
+    location ^~ / {
+        proxy_pass http://backend_turaidc_console_l2;
+        include proxy_params;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header CF-Connecting-IP "";
+        proxy_set_header True-Client-IP "";
+        proxy_set_header X-Real-Host "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Port "";
+        proxy_set_header Proxy "";
+        t1k_add_user_data "<CONSOLE_SITE_ID>";
+        tx_add_user_data "<CONSOLE_SITE_ID>";
+        t1k_body_size 64k;
+        tx_body_size 4k;
+        t1k_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 429 /.safeline/acl_page;
+        t1k_error_page 466 /.safeline/offline_page;
+        tx_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 465 /.safeline/waiting_room_page;
+    }
+}
+
+# --- 3. 管理端 admin.example.com (127.0.0.1:10083 -> 127.0.0.1:8083) ---
+server {
+    listen 127.0.0.1:10083;
+    server_name admin.example.com;
+    client_max_body_size 1m;
+
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    if ($realip_remote_addr != "127.0.0.1") {
+        return 403;
+    }
+
+    error_page 502 =502 /.safeline/bad_gateway_page;
+    error_page 504 =504 /.safeline/gateway_timeout_page;
+    gzip on;
+    brotli on;
+
+    location = /.safeline/forbidden_page    { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/acl_page          { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/bad_gateway_page  { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/gateway_timeout_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/offline_page     { internal; add_header cache-control no-cache; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/challenge/v2/    { client_max_body_size 64k; proxy_pass http://<SAFELINE_CHAOS_IP>:8080/challenge/v2/; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/static/          { charset utf-8; alias /etc/nginx/safeline-static/; t1k_intercept off; tx_intercept off; }
+    location = /.safeline/waiting_room_page { internal; proxy_pass http://unix:/app/sock/tcd_error.sock; t1k_intercept off; tx_intercept off; }
+    location ^~ /.safeline/                 { return 404; }
+
+    location ^~ / {
+        proxy_pass http://backend_turaidc_admin_l2;
+        include proxy_params;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header CF-Connecting-IP "";
+        proxy_set_header True-Client-IP "";
+        proxy_set_header X-Real-Host "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Port "";
+        proxy_set_header Proxy "";
+        t1k_add_user_data "<ADMIN_SITE_ID>";
+        tx_add_user_data "<ADMIN_SITE_ID>";
+        t1k_body_size 64k;
+        tx_body_size 4k;
+        t1k_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 429 /.safeline/acl_page;
+        t1k_error_page 466 /.safeline/offline_page;
+        tx_error_page 403 /.safeline/forbidden_page;
+        t1k_error_page 465 /.safeline/waiting_room_page;
+    }
+}

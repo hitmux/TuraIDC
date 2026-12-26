@@ -13,8 +13,10 @@ use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductSiteService;
 use App\Services\ProductCatalog\ProductSpecHighlightService;
 use App\Services\ProductCatalog\ProductStartingPriceResolver;
+use App\Support\Money;
 use App\Support\ProductConfigOptionPresenter;
 use App\Support\ProductGroupHierarchyFields;
+use App\Support\ProductPayType;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -36,13 +38,14 @@ class SiteProductDetailResource extends JsonResource
         $hierarchy = ProductGroupHierarchyFields::fromProduct($product);
         $cpuModelPayload = app(ProductSiteService::class)->cpuModelPayloadForProduct($product);
         $productType = (string) ($hierarchy['product_type'] ?? $hierarchy['service_type_code'] ?? $product->product_type ?? '');
-        $pricing = $this->pricing($product);
-        $primaryCycle = $this->primaryCycle($pricing);
-        $primaryPrice = $primaryCycle !== '' ? $pricing[$primaryCycle] : '0.00';
+        $payType = $product->payType();
+        $pricing = $this->pricing($product, $payType);
+        $primaryCycle = $this->primaryCycle($pricing, $payType);
+        $primaryPrice = $primaryCycle !== '' ? ($pricing[$primaryCycle] ?? '0.00') : '0.00';
 
         // 弹性商品（配置项组合定价）没有基础月价：起价回落到「最低配置」的月价之和，
-        // 否则列表/详情会显示 ¥0.00。口径与 ProductSiteService、后台列表一致。
-        if ((float) $primaryPrice <= 0) {
+        // 否则列表/详情会显示 ¥0.00。免费与一次性买断商品不回落，避免主价被月付配置价覆盖。
+        if ($payType !== ProductPayType::FREE && $payType !== ProductPayType::ONETIME && (float) $primaryPrice <= 0) {
             $starting = app(ProductStartingPriceResolver::class)->resolve($product);
             if ($starting['source'] === 'config_options') {
                 $primaryCycle = $starting['cycle'];
@@ -69,6 +72,7 @@ class SiteProductDetailResource extends JsonResource
             'type' => $productType,
             'type_label' => ProductType::businessLabelWithFallback($productType, (string) ($hierarchy['first_product_group_name'] ?? '')),
             ...$hierarchy,
+            'pay_type' => $payType,
             'pricing' => $pricing,
             'pricing_entries' => $this->pricingEntries($pricing, $product),
             'primary_cycle' => $primaryCycle,
@@ -76,6 +80,11 @@ class SiteProductDetailResource extends JsonResource
             'setup_fee' => number_format((float) ($product->setup_fee ?? 0), 2, '.', ''),
             'stock' => (int) ($product->stock ?? -1),
             'auto_setup' => (int) ($product->auto_setup ?? 0),
+            // 当前履约链路按单笔订单开通单台实例，站点对外资源统一收口为 false，防止展示多件购买入口
+            'allow_qty' => false,
+            // 试用：前台周期按钮直接读 pricing_entries 里追加的 ontrial 条目；
+            // 这个块给卡片/摘要与「试用 N 天」文案复用，口径唯一
+            'trial' => $this->trialPayload($product),
             ...$agentDiscount,
             'group' => $this->groupPayload($hierarchy, $productType, $display),
             'config_options' => $this->trimConfigOptions($product->config_options),
@@ -115,8 +124,26 @@ class SiteProductDetailResource extends JsonResource
     /**
      * @return array<string, string>
      */
-    private function pricing(Product $product): array
+    private function pricing(Product $product, string $payType): array
     {
+        if ($payType === ProductPayType::FREE) {
+            return [BillingCycle::FREE => '0.00'];
+        }
+
+        if ($payType === ProductPayType::ONETIME) {
+            $rawPricing = (array) ($product->pricing ?? []);
+            $rawAmount = $rawPricing[BillingCycle::ONE_TIME] ?? 0;
+            if (is_numeric($rawAmount) && (float) $rawAmount < 0) {
+                return [];
+            }
+
+            $onetimeAmount = is_numeric($rawAmount)
+                ? number_format((float) $rawAmount, 2, '.', '')
+                : '0.00';
+
+            return [BillingCycle::ONE_TIME => $onetimeAmount];
+        }
+
         $pricing = [];
 
         foreach ((array) ($product->pricing ?? []) as $cycle => $amount) {
@@ -139,6 +166,40 @@ class SiteProductDetailResource extends JsonResource
      */
     private function pricingEntries(array $pricing, Product $product): array
     {
+        $payType = $product->payType();
+
+        // 免费领取：单条 free 周期、0 元，走既有零元账单直接收口链路
+        if ($payType === ProductPayType::FREE) {
+            return [[
+                'cycle' => BillingCycle::FREE,
+                'label' => '免费领取',
+                'amount' => '0.00',
+                'setup_fee' => '0.00',
+                'total_amount' => '0.00',
+                'pay_type' => ProductPayType::FREE,
+            ]];
+        }
+
+        // 一次性买断：单条 one_time 周期；当 pricing 未输出 one_time（如负数禁用）时跳过不输出。
+        if ($payType === ProductPayType::ONETIME) {
+            if (! array_key_exists(BillingCycle::ONE_TIME, $pricing)) {
+                return [];
+            }
+
+            $onetimeAmount = $pricing[BillingCycle::ONE_TIME];
+            $onetimeSetupFee = number_format($product->getSetupFeeByBillingCycle(BillingCycle::ONE_TIME), 2, '.', '');
+
+            return [[
+                'cycle' => BillingCycle::ONE_TIME,
+                'label' => '一次性买断',
+                'amount' => $onetimeAmount,
+                'setup_fee' => $onetimeSetupFee,
+                'total_amount' => Money::format(Money::add($onetimeAmount, $onetimeSetupFee)),
+                'pay_type' => ProductPayType::ONETIME,
+            ]];
+        }
+
+        // 每周期独立初装费（对齐魔方定价表）：按周期取 setup_fees，未配置回落全局
         $setupFee = number_format((float) ($product->setup_fee ?? 0), 2, '.', '');
         $entries = [];
 
@@ -148,12 +209,36 @@ class SiteProductDetailResource extends JsonResource
             }
 
             $amount = $pricing[$cycle];
+            $entrySetupFee = number_format($product->getSetupFeeByBillingCycle($cycle), 2, '.', '');
             $entries[] = [
                 'cycle' => $cycle,
                 'label' => $label,
                 'amount' => $amount,
-                'setup_fee' => $setupFee,
-                'total_amount' => number_format((float) $amount + (float) $setupFee, 2, '.', ''),
+                'setup_fee' => $entrySetupFee,
+                'total_amount' => number_format((float) $amount + (float) $entrySetupFee, 2, '.', ''),
+            ];
+        }
+
+        // 试用周期：pricing_entries 是前台周期按钮的唯一数据源，
+        // 追加一条 ontrial 就让试用出现在购买页的周期选择里。
+        // 试用不收设置费（total = 试用价），否则「免费试用」会变成付设置费。
+        if ($product->hasTrial()) {
+            $trialPrice = number_format($product->trialPrice(), 2, '.', '');
+            // 时长单位来自 trial_cycle_type：魔方按小时卖试用（生产实测 CNMCDN
+            // 的 CDN 商品全是「6 小时 ¥0.50」），写死「天」会让客户看到
+            // 「试用 6 天」却只拿到 6 小时。
+            $trialCycleType = $product->trialCycleType();
+            $trialUnit = $trialCycleType === 'hour' ? '小时' : '天';
+            $entries[] = [
+                'cycle' => BillingCycle::ON_TRIAL,
+                'label' => sprintf('试用 %d %s', (int) $product->trial_days, $trialUnit),
+                'amount' => $trialPrice,
+                'setup_fee' => '0.00',
+                'total_amount' => $trialPrice,
+                'trial_days' => (int) $product->trial_days,
+                // 单位同时下发：前端合计区/角标按它渲染，不再各自猜「天」
+                'trial_cycle_type' => $trialCycleType,
+                'trial_unit_label' => $trialUnit,
             ];
         }
 
@@ -161,10 +246,42 @@ class SiteProductDetailResource extends JsonResource
     }
 
     /**
+     * 试用信息（卡片与详情共用）。未开启试用时 enabled=false，前端按此隐藏入口。
+     *
+     * @return array{enabled:bool,days:int,price:string,once_per_user:bool}
+     */
+    private function trialPayload(Product $product): array
+    {
+        return [
+            'enabled' => $product->hasTrial(),
+            'days' => (int) ($product->trial_days ?? 0),
+            'price' => number_format($product->trialPrice(), 2, '.', ''),
+
+            'once_per_user' => (int) ($product->trial_once_per_user ?? 1) === 1,
+
+            'cycle_type' => $product->trialCycleType(),
+
+            'max_per_user' => $product->trialMaxPerUser(),
+
+            'num_rule' => $product->trialCountsActiveOnly(),
+
+            'conditions' => $product->trialConditions(),
+        ];
+    }
+
+    /**
      * @param  array<string, string>  $pricing
      */
-    private function primaryCycle(array $pricing): string
+    private function primaryCycle(array $pricing, string $payType): string
     {
+        if ($payType === ProductPayType::FREE) {
+            return BillingCycle::FREE;
+        }
+
+        if ($payType === ProductPayType::ONETIME) {
+            return array_key_exists(BillingCycle::ONE_TIME, $pricing) ? BillingCycle::ONE_TIME : '';
+        }
+
         foreach (self::BILLING_CYCLES as $cycle => $_label) {
             if (isset($pricing[$cycle]) && (float) $pricing[$cycle] > 0) {
                 return $cycle;
@@ -213,11 +330,39 @@ class SiteProductDetailResource extends JsonResource
                     // 商品内唯一的表单键：上游 field 被复用时（虚拟主机/CDN 全部配置项
                     // 都是 cpu）前台用它区分各项，提交给上游仍映射回 field。
                     'form_key' => trim((string) ($clean['form_key'] ?? $clean['field'] ?? '')),
+                    // 配置项联动（对齐魔方商品编辑的「配置项联动」）：
+                    // {field, values[]} 表示仅当依赖项取值为 values 内时本项可选
+                    'depends_on' => $this->trimConfigDependsOn($clean['depends_on'] ?? null),
                     'sub' => $this->trimSubOptions($clean['sub'] ?? []),
                 ];
             })
             ->values()
             ->all();
+    }
+
+    /**
+     * 配置项联动条件白名单：{field: string, values: string[]}；
+     * 结构不完整一律 null（无联动）。
+     *
+     * @return array{field: string, values: list<string>}|null
+     */
+    private function trimConfigDependsOn(mixed $dependsOn): ?array
+    {
+        if (! is_array($dependsOn)) {
+            return null;
+        }
+
+        $field = trim((string) ($dependsOn['field'] ?? ''));
+        $values = array_values(array_filter(
+            array_map(static fn (mixed $value): string => trim((string) $value), (array) ($dependsOn['values'] ?? [])),
+            static fn (string $value): bool => $value !== ''
+        ));
+
+        if ($field === '' || $values === []) {
+            return null;
+        }
+
+        return ['field' => $field, 'values' => $values];
     }
 
     private function trimSubOptions(mixed $subOptions): array

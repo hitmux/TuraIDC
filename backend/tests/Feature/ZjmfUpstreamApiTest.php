@@ -18,6 +18,7 @@ use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServicePowerService;
 use App\Services\OpenApi\OpenApiConfig;
 use App\Services\Provisioning\ProvisionService;
+use App\Services\Site\SiteProductQuoteService;
 use App\Services\Ticket\TicketUpstreamAttachmentService;
 use App\Services\Ticket\TicketUpstreamCallbackService;
 use App\Services\ZjmfUpstream\DcimService;
@@ -951,6 +952,68 @@ class ZjmfUpstreamApiTest extends TestCase
     }
 
     /**
+     * 数量型配置项下发给魔方下游时必须带 unit 与真实 qty_maximum：
+     * 下游购物车模板按 {$option.unit} 渲染数量单位（空串 = 下游购买页也没单位），
+     * 并对数量型回传值做 min/max 钳制（ConfigOptions::filterConfigOptions）——
+     * qty_maximum 传 0 会把客户选的数量钳成 0，等于白买。
+     */
+    #[Test]
+    public function get_product_config_sends_unit_and_qty_maximum_for_quantity_options(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = $this->createApiUser($suffix, ['status' => 1, 'api_open' => 1]);
+        $jwt = $this->apiJwt($suffix);
+
+        $product = Product::query()->create([
+            'name' => 'Zjmf Quantity Options '.$suffix,
+            'product_type' => 'web_hosting',
+            'pricing' => ['monthly' => '30.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [
+                [
+                    'id' => 21,
+                    'field' => 'quotaflow',
+                    'option_type' => 9,
+                    'option_mode' => 'range',
+                    'option_name' => 'quotaflow|每月流量',
+                    'qty_minimum' => 10,
+                    'qty_maximum' => 500,
+                    'qty_stage' => 1,
+                    'hidden' => 0,
+                    // 数量型的单价挂在唯一子项上（与魔方一致）；unit 缺失由呈现层兜底
+                    'sub' => [
+                        [
+                            'id' => 210,
+                            'config_id' => 21,
+                            'option_name' => '流量',
+                            'qty_minimum' => 10,
+                            'qty_maximum' => 500,
+                            'hidden' => 0,
+                            'pricing' => ['monthly' => '0.10'],
+                        ],
+                    ],
+                ],
+            ],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+        $this->productIds[] = (int) $product->id;
+
+        $response = $this->getJson('/api/v2/zjmf/cart/get_product_config?pid='.(int) $product->id, ['Authorization' => 'Bearer '.$jwt])
+            ->assertOk()
+            ->assertJsonPath('status', 200);
+
+        $options = (array) $response->json('data.config_groups.0.options');
+        $this->assertNotEmpty($options, '数量型配置项必须下发');
+        $this->assertSame(4, (int) ($options[0]['option_type'] ?? 0), '数量型同步为 option_type 4（judgeQuantity）');
+        $this->assertSame(10, (int) ($options[0]['qty_minimum'] ?? 0));
+        $this->assertSame(500, (int) ($options[0]['qty_maximum'] ?? 0), 'qty_maximum 必须透传真实上限，0 会把下游数量钳成 0');
+        $this->assertSame('GB', (string) ($options[0]['unit'] ?? ''), 'unit 缺失时按 option_type 兜底为魔方默认单位');
+    }
+
+    /**
      * 魔方结算回传 configoption[option_id]=sub_id（Host.php:104-111），
      * 单选型子项 id 是本系统内部标识，必须反查为子项真实值落订单配置，
      * 否则开通后 config 里存的是 901 这类内部 id，控制台/供应商拿到无效取值。
@@ -1536,6 +1599,53 @@ class ZjmfUpstreamApiTest extends TestCase
         $decoded = json_decode($host, true);
         $this->assertIsArray($decoded, 'host 必须是可 json_decode 的字符串');
         $this->assertSame(0, (int) ($decoded['show'] ?? -1));
+    }
+
+    #[Test]
+    public function product_export_reports_allow_qty_zero_and_settle_blocks_qty_greater_than_one_before_quoting(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $this->createApiUser($suffix, ['status' => 1, 'api_open' => 1]);
+        $jwt = $this->apiJwt($suffix);
+        $auth = ['Authorization' => 'Bearer '.$jwt];
+        $product = $this->createStockProduct($suffix.'-qty', 5, 1);
+        $product->forceFill(['allow_qty' => 1])->save();
+
+        $this->getJson('/api/v2/zjmf/cart/get_product_config?pid='.(int) $product->id, $auth)
+            ->assertOk()
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('data.products.allow_qty', 0);
+
+        $query = http_build_query(['pids' => [(int) $product->id]]);
+        $this->getJson('/api/v2/zjmf/api/product/prodetail?'.$query, $auth)
+            ->assertOk()
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('data.detail.'.(int) $product->id.'.allow_qty', 0);
+
+        $this->postJson('/api/v2/zjmf/cart/add_to_shop', [
+            'pid' => (int) $product->id,
+            'billingcycle' => 'monthly',
+            'qty' => 2,
+        ], $auth)
+            ->assertOk()
+            ->assertJsonPath('status', 400);
+
+        // settle 传 qty > 1 必须前置拦截，不触发报价服务
+        $quoteMock = $this->createMock(SiteProductQuoteService::class);
+        $quoteMock->expects($this->never())->method('quoteForUser');
+        $this->swap(SiteProductQuoteService::class, $quoteMock);
+
+        $response = $this->postJson('/api/v2/zjmf/cart/settle', [
+            'cart_data' => [
+                'pid' => (int) $product->id,
+                'billingcycle' => 'monthly',
+                'qty' => 2,
+            ],
+        ], $auth)
+            ->assertOk()
+            ->assertJsonPath('status', 400);
+
+        $this->assertStringContainsString('单笔订单多件开通', (string) $response->json('msg'));
     }
 
     private function createStockProduct(string $nameSuffix, int $stock, int $status): Product

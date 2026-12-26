@@ -157,7 +157,7 @@ test('服务路由受 service.view 门控且带 query 的 redirect 登录回跳�
 
   await page.getByPlaceholder('请输入管理员账号').fill('auditor');
   await page.getByPlaceholder('请输入密码').fill('Temp@123456');
-  await page.getByRole('button', { name: '登录' }).click();
+  await page.getByRole('button', { name: '登录', exact: true }).click();
 
   await expect(page).toHaveURL(new RegExp(`/admin/services/${SERVICE_ID}\\?user=${USER_ID}$`), { timeout: 15000 });
   expect(page.url()).not.toContain('%3F');

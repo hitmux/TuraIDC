@@ -22,16 +22,21 @@ use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
 use App\Services\Integrations\Support\ProviderErrorMapper;
+use App\Services\Order\OrderService;
 use App\Services\ProductCatalog\ProductSyncService;
 use App\Services\Supplier\SupplierBalanceService;
 use App\Services\System\SettingService;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
+use App\Services\Upstream\Contracts\ProvidesUpstreamQuoting;
 use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
+use App\Support\Money;
+use App\Support\ProductAutoSetup;
 use App\Support\ProductConfigOptionPresenter;
 use App\Support\ProductProvisionHostname;
+use App\Support\SecretLogData;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\ServiceHostname;
 use Carbon\Carbon;
@@ -705,38 +710,66 @@ class ProvisionService
             is_array($order->config_pricing_snapshot ?? null) ? $order->config_pricing_snapshot : []
         );
 
-        $service = Service::create([
-            'user_id' => $order->user_id,
-            'product_id' => (int) ($order->product?->id ?? $order->product_id),
-            'order_id' => $order->id,
-            'name' => $instanceName !== '' ? $instanceName : '未命名服务',
-            'domain' => $hostname,
-            'billing_cycle' => (string) $order->billing_cycle,
-            'amount' => $renewBaseAmount,
-            // 开通时快照标准续费周期价格，默认按购买时价格续费。
-            'locked_pricing' => Service::buildDefaultRenewPricing(
+        // 开通时快照标准续费周期价格，默认按购买时价格续费。
+        // 试用单实付额不包含配置项周期加价，且弹性商品基础价可能为 0，
+        // 必须按订单配置快照重算各可续周期的「基础价 + 配置项周期加价」（不含一次性初装费）。
+        $lockedPricing = (string) $order->billing_cycle === BillingCycle::ON_TRIAL && $order->product instanceof Product
+            ? $this->buildTrialLockedPricing($order->product, (array) ($order->config_snapshot ?? []))
+            : Service::buildDefaultRenewPricing(
                 is_array($order->product?->pricing ?? null) ? $order->product->pricing : [],
                 (string) $order->billing_cycle,
                 $renewBaseAmount
-            ),
-            'status' => ServiceStatus::PENDING,
-            'auto_renew' => 0,
-            'provision_data' => [
-                'requested_config' => $this->sanitizeRequestedConfig(
-                    array_merge((array) ($order->config_snapshot ?? []), [
-                        'hostname' => $hostname,
-                    ])
-                ),
-                'created_from_order' => $order->order_no,
-            ],
-        ]);
+            );
 
-        $order->forceFill([
-            'service_id' => $service->id,
-            'service_snapshot' => $this->buildServiceSnapshot($service),
-        ])->save();
+        return DB::transaction(function () use ($order, $hostname, $instanceName, $renewBaseAmount, $lockedPricing): Service {
+            $service = Service::create([
+                'user_id' => $order->user_id,
+                'product_id' => (int) ($order->product?->id ?? $order->product_id),
+                'order_id' => $order->id,
+                'name' => $instanceName !== '' ? $instanceName : '未命名服务',
+                'domain' => $hostname,
+                'billing_cycle' => (string) $order->billing_cycle,
+                'amount' => $renewBaseAmount,
+                'locked_pricing' => $lockedPricing,
+                'status' => ServiceStatus::PENDING,
+                'auto_renew' => 0,
+                // 试用：服务一创建就带到期时间。自动开通成功后会由 resolveServiceExpiry 覆写
+                // （上游给了 nextduedate 就以上游为准）；而待人工开通（markPending）不会走那段，
+                // 没有这一行的话试用服务 expires_at 恒为 null，到期巡检永远不会暂停它。
+                'expires_at' => (string) $order->billing_cycle === BillingCycle::ON_TRIAL && $order->product instanceof Product
+                    ? $order->product->trialExpiry()
+                    : null,
+                'provision_data' => [
+                    'requested_config' => $this->sanitizeRequestedConfig(
+                        array_merge((array) ($order->config_snapshot ?? []), [
+                            'hostname' => $hostname,
+                        ])
+                    ),
+                    'created_from_order' => $order->order_no,
+                ],
+            ]);
 
-        return $service;
+            $order->forceFill([
+                'service_id' => $service->id,
+                'service_snapshot' => $this->buildServiceSnapshot($service),
+            ])->save();
+
+            // 事务内同步回写关联账单的 service_id（幂等不覆写已有绑定），
+            // 避免 PENDING 阶段账单保持 service_id IS NULL，导致限购与试用名额把同一笔已付待开通订单计两次。
+            if ($order::class === Order::class && (int) $order->id > 0) {
+                $invoice = Invoice::query()
+                    ->where('order_id', (int) $order->id)
+                    ->lockForUpdate()
+                    ->first();
+                if ($invoice instanceof Invoice
+                    && (int) $invoice->user_id === (int) $order->user_id
+                    && (int) ($invoice->service_id ?? 0) === 0) {
+                    $invoice->forceFill(['service_id' => $service->id])->saveQuietly();
+                }
+            }
+
+            return $service;
+        });
     }
 
     private function isAdminManualOrder(Order $order): bool
@@ -744,6 +777,153 @@ class ProvisionService
         $snapshot = (array) $order->config_snapshot;
 
         return filter_var($snapshot['admin_manual'] ?? false, FILTER_VALIDATE_BOOL);
+    }
+
+    /**
+     * 为试用单计算转正续费锁价快照：按每个可续周期复用下单计价逻辑（不含一次性初装费）。
+     *
+     * @param  array<string, mixed>  $configSnapshot
+     * @return array<string, array{enabled: bool, base_amount: string|null, manual_amount: null}>
+     */
+    private function buildTrialLockedPricing(Product $product, array $configSnapshot): array
+    {
+        $rawPricing = is_array($product->pricing ?? null) ? $product->pricing : [];
+        $declaredCycles = [];
+        foreach (BillingCycle::RENEWABLE as $cycle) {
+            if (array_key_exists($cycle, $rawPricing) && is_numeric($rawPricing[$cycle]) && (float) $rawPricing[$cycle] >= 0) {
+                $declaredCycles[] = $cycle;
+            }
+        }
+
+        // 若商品已显式声明至少一个非负可续周期，仅遍历已声明周期，避免对仅配 monthly 的
+        // 上游实时报价商品同步发出多次无意义 HTTP 请求；否则（弹性商品）遍历全部非负可续周期。
+        $targetCycles = $declaredCycles !== []
+            ? $declaredCycles
+            : array_values(array_filter(
+                BillingCycle::RENEWABLE,
+                static fn (string $cycle): bool => ! (array_key_exists($cycle, $rawPricing) && is_numeric($rawPricing[$cycle]) && (float) $rawPricing[$cycle] < 0)
+            ));
+
+        $this->ensureProductBinding($product);
+        $supportsUpstreamQuoting = false;
+        if ($configSnapshot !== [] && $this->resolveProductSupplierId($product) > 0 && $this->resolveUpstreamProductId($product) > 0) {
+            try {
+                $supportsUpstreamQuoting = $this->providerResolver
+                    ->resolveForProduct($product)
+                    ->supports(ProvidesUpstreamQuoting::class);
+            } catch (\Throwable) {
+                $supportsUpstreamQuoting = false;
+            }
+        }
+        $hasUnpricedSelectedOption = $supportsUpstreamQuoting
+            && $this->hasSelectedOptionWithoutFixedMarkup($product, $configSnapshot);
+
+        $orderService = app(OrderService::class);
+        $computedCyclePricing = [];
+
+        foreach ($targetCycles as $cycle) {
+            try {
+                $quote = $orderService->quote($product, $cycle, $configSnapshot, 1);
+            } catch (BusinessException) {
+                continue;
+            } catch (\Throwable $exception) {
+                Log::warning('[开通] 试用服务计算续费锁价失败，跳过该周期', SecretLogData::sanitize([
+                    'product_id' => (int) $product->id,
+                    'billing_cycle' => $cycle,
+                    'message' => SecretLogData::text($exception->getMessage()),
+                ]));
+
+                continue;
+            }
+
+            $cycleBase = max((float) ($quote['unit_base_amount'] ?? 0), 0.0);
+            $cycleConfig = max((float) ($quote['unit_config_amount'] ?? 0), 0.0);
+            $quoteSource = (string) ($quote['config_quote_source'] ?? 'local');
+
+            // 上游实时报价失败且配置加价为 0 时，若存在未配置 fixed/both 固定单价的可选配置项，
+            // 跳过固化以免把漏算配置加价的偏低 base + 0 永久锁死。
+            if ($supportsUpstreamQuoting
+                && $quoteSource === 'upstream_fallback'
+                && $cycleConfig <= 0.0
+                && $hasUnpricedSelectedOption) {
+                Log::warning('[开通] 试用服务上游实时报价回退兜底且配置加价为 0，跳过固化该周期', SecretLogData::sanitize([
+                    'product_id' => (int) $product->id,
+                    'billing_cycle' => $cycle,
+                ]));
+
+                continue;
+            }
+
+            $recurringAmount = Money::round(Money::add($cycleBase, $cycleConfig));
+
+            if ($recurringAmount > 0) {
+                $computedCyclePricing[$cycle] = number_format($recurringAmount, 2, '.', '');
+            }
+        }
+
+        if ($computedCyclePricing === []) {
+            // 若商品本身也没有任何正价可续周期，避免写入全部 enabled=false 的死锁快照。
+            if (Service::extractSupportedRenewPricing($rawPricing) === []) {
+                return [];
+            }
+
+            return Service::buildDefaultRenewPricing($rawPricing, BillingCycle::ON_TRIAL, null);
+        }
+
+        return Service::buildDefaultRenewPricing($computedCyclePricing, BillingCycle::ON_TRIAL, null);
+    }
+
+    /**
+     * 判断试用配置快照中是否选中了未设置 fixed/both 固定单价的可计费配置项。
+     *
+     * @param  array<string, mixed>  $configSnapshot
+     */
+    private function hasSelectedOptionWithoutFixedMarkup(Product $product, array $configSnapshot): bool
+    {
+        foreach (ProductConfigOptionPresenter::present((array) ($product->config_options ?? [])) as $option) {
+            if ((int) ($option['hidden'] ?? 0) === 1 || ($option['hidden'] ?? false) === true) {
+                continue;
+            }
+
+            if (trim((string) ($option['option_mode'] ?? '')) === 'text') {
+                continue;
+            }
+
+            $type = (int) ($option['option_type'] ?? -1);
+            $field = trim((string) ($option['form_key'] ?? ''));
+            if ($field === '') {
+                $field = trim((string) ($option['field'] ?? ''));
+            }
+            if ($field === '' && isset(self::TYPE_FIELD_MAP[$type])) {
+                $field = self::TYPE_FIELD_MAP[$type];
+            }
+            if ($field === '' || in_array($type, self::OS_TYPES, true) || $field === 'os') {
+                continue;
+            }
+
+            $matched = array_key_exists($field, $configSnapshot);
+            if (! $matched) {
+                $rawField = trim((string) ($option['field'] ?? ''));
+                $submitField = trim((string) ($option['submit_field'] ?? ''));
+                $matched = ($rawField !== '' && array_key_exists($rawField, $configSnapshot))
+                    || ($submitField !== '' && array_key_exists($submitField, $configSnapshot));
+            }
+            if (! $matched) {
+                continue;
+            }
+
+            $markup = is_array($option['markup'] ?? null) ? $option['markup'] : [];
+            $markupEnabled = (bool) ($markup['enabled'] ?? false);
+            $markupMode = (string) ($markup['mode'] ?? 'inherit');
+            $markupUnitPrice = round((float) ($markup['unit_price'] ?? 0), 2);
+            $hasFixedMarkup = $markupEnabled && in_array($markupMode, ['fixed', 'both'], true) && $markupUnitPrice > 0;
+
+            if (! $hasFixedMarkup) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function markPending(Order $order, Service $service, ?string $reason = null): void
@@ -764,7 +944,7 @@ class ProvisionService
     {
         $this->ensureProductBinding($product);
 
-        return (int) $product->auto_setup === 1
+        return ProductAutoSetup::autoProvisionsAfterPayment((int) $product->auto_setup)
             && $this->resolveProductSupplierId($product) > 0
             && $this->resolveUpstreamProductId($product) > 0
             && $this->providerResolver->resolveForProduct($product)->supports(ProvidesProvisioning::class);
@@ -1065,7 +1245,9 @@ class ProvisionService
         $password = trim((string) ($configSnapshot['password'] ?? ''));
 
         if ($password === '') {
-            $password = $this->generateProvisionPassword();
+            $password = $this->generateProvisionPassword(
+                $product instanceof Product ? $product : null,
+            );
         }
 
         $configOptionMap = $this->buildUpstreamConfigOptionMap($product, $configSnapshot);
@@ -1342,6 +1524,16 @@ class ProvisionService
             return Carbon::createFromTimestamp((int) $nextDueDate, config('app.timezone'));
         }
 
+        // 试用：上游没给 nextduedate 时按本地配置的天数算，上游给了就以上游为准
+        // （上游试用时长可能与本地展示不同，实例真实到期时间以别处上游为准）。
+        if ((string) $order->billing_cycle === BillingCycle::ON_TRIAL) {
+            $trialExpiry = $order->product instanceof Product
+                ? $order->product->trialExpiry()
+                : null;
+
+            return $trialExpiry instanceof Carbon ? $trialExpiry : now()->addDay();
+        }
+
         return BillingCycle::advance(now(), (string) $order->billing_cycle);
     }
 
@@ -1364,16 +1556,63 @@ class ProvisionService
         $service->forceFill(['domain' => $hostname !== '' ? $hostname : $service->domain])->save();
     }
 
-    private function generateProvisionPassword(): string
+    /**
+     * 开通口令生成。
+     *
+     * 商品配置了 provision_credential_rule（对齐魔方 password_rule_*：长度 6-20 +
+     * 大写/小写/数字/特殊字符至少选一）时按规则生成，并保证每个选中的
+     * 字符类至少出现一次（魔方同语义）；未配置走系统默认口令。
+     */
+    private function generateProvisionPassword(?Product $product = null): string
     {
-        $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-        $password = '';
+        $rule = is_array($product->purchase_requires ?? null)
+            ? ($product->purchase_requires['provision_credential_rule'] ?? null)
+            : null;
 
-        for ($i = 0; $i < 13; $i++) {
-            $password .= $chars[random_int(0, strlen($chars) - 1)];
+        if (! is_array($rule) || (array_key_exists('enabled', $rule) && ! filter_var($rule['enabled'], FILTER_VALIDATE_BOOL))) {
+            $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            $password = '';
+
+            for ($i = 0; $i < 13; $i++) {
+                $password .= $chars[random_int(0, strlen($chars) - 1)];
+            }
+
+            return substr($password.'Aa1', 0, 16);
         }
 
-        return substr($password.'Aa1', 0, 16);
+        // 特殊字符用安全子集：避开引号/反斜杠等容易被上游面板转义坑掉的字符
+        $pools = [
+            'uppercase' => 'ABCDEFGHJKLMNPQRSTUVWXYZ',
+            'lowercase' => 'abcdefghijkmnopqrstuvwxyz',
+            'digits' => '23456789',
+            'special' => '!@#$%^&*()-_=+',
+        ];
+
+        $enabledPools = [];
+        foreach ($pools as $key => $pool) {
+            if (! empty($rule[$key])) {
+                $enabledPools[] = $pool;
+            }
+        }
+
+        $allChars = implode('', $enabledPools);
+        $length = max(6, min(20, (int) ($rule['length'] ?? 13)));
+
+        $password = '';
+        // 先保证每个选中字符类至少出现一次（魔方 password_rule 至少选一的含义）
+        foreach ($enabledPools as $pool) {
+            $password .= $pool[random_int(0, strlen($pool) - 1)];
+        }
+
+        while (strlen($password) < $length) {
+            $password .= $allChars[random_int(0, strlen($allChars) - 1)];
+        }
+
+        // 其余部分洗牌，避免「第一段永远是每类一个字符」的固定结构
+        $chars = str_split($password);
+        shuffle($chars);
+
+        return implode('', $chars);
     }
 
     private function encryptConnectionCache(array $connection): string
@@ -1391,11 +1630,32 @@ class ProvisionService
     {
         $configSnapshot = (array) ($order->config_snapshot ?? []);
         $hostnameConfig = $this->settingService->getProvisionHostnameConfig();
+        // 商品级字符集约束（对齐魔方 host_rule_upper/lower/num）：主机名随机部分
+        // 只能由允许的字符构成，系统池与上游池统一在此收口。
+        $productRequires = is_array($order->product->purchase_requires ?? null)
+            ? $order->product->purchase_requires
+            : [];
+        $hostnameCharset = is_array($productRequires['provision_hostname_charset'] ?? null)
+            ? $productRequires['provision_hostname_charset']
+            : [];
+        if ($hostnameCharset !== []) {
+            $filteredSystemPool = ProductProvisionHostname::filterPoolByCharset(
+                (string) ($hostnameConfig['pool'] ?? ProductProvisionHostname::DEFAULT_POOL),
+                $hostnameCharset
+            );
+            $hostnameConfig['pool'] = $filteredSystemPool;
+        }
         $productHostnameRule = ProductProvisionHostname::fromPurchaseRequires(
-            is_array($order->product?->purchase_requires ?? null) ? $order->product->purchase_requires : []
+            is_array($order->product->purchase_requires ?? null) ? $order->product->purchase_requires : []
         );
         $unifyPrefix = (bool) ($hostnameConfig['unify_prefix'] ?? false);
         $upstreamHostnameRule = $unifyPrefix ? [] : $this->resolveUpstreamProvisionHostnameRule($order);
+        if ($hostnameCharset !== [] && isset($upstreamHostnameRule['pool'])) {
+            $upstreamHostnameRule['pool'] = ProductProvisionHostname::filterPoolByCharset(
+                (string) $upstreamHostnameRule['pool'],
+                $hostnameCharset
+            );
+        }
         $snapshotHostname = $this->settingService->normalizeHostname((string) ($configSnapshot['hostname'] ?? ''));
         $hostnameMode = (string) ($productHostnameRule['mode'] ?? ProductProvisionHostname::MODE_SYSTEM);
         $enforceSystemRule = $unifyPrefix || (bool) ($hostnameConfig['enforce'] ?? false);

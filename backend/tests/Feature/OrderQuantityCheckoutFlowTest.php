@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Exceptions\BusinessException;
+use App\Http\Requests\Open\V2\OpenOrderStoreRequest;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
@@ -26,6 +27,7 @@ use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Referral\ReferralService;
 use App\Services\Site\SiteProductQuoteService;
 use App\Services\System\OperationLogService;
+use Illuminate\Support\Facades\Validator;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -126,11 +128,112 @@ class OrderQuantityCheckoutFlowTest extends TestCase
 
             $this->fail('多数量结算必须被拒绝');
         } catch (BusinessException $exception) {
-            $this->assertSame('当前暂不支持一次购买多个服务实例，请分次下单', $exception->getMessage());
+            // 拆台履约落地前一律拦截 quantity > 1，防止收 N 倍款/库存却只开通 1 台并锁定 N 倍续费基价
+            $this->assertSame('当前暂不支持单笔订单多件开通，请分单下单', $exception->getMessage());
         }
 
         $this->assertDatabaseMissing('invoices', ['user_id' => (int) $user->id]);
         $this->assertDatabaseMissing('orders', ['user_id' => (int) $user->id]);
+    }
+
+    public function test_checkout_and_open_order_request_reject_multiple_quantity_even_when_allow_qty_enabled(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::query()->create([
+            'email' => "order-allow-qty-{$suffix}@example.com",
+            'password' => 'secret123',
+            'phone' => '139'.str_pad((string) random_int(0, 99999999), 8, '0', STR_PAD_LEFT),
+            'status' => 1,
+            'is_verified' => 1,
+            'verification_status' => 2,
+        ]);
+
+        $product = Product::query()->create([
+            'name' => 'AllowQty Flagged VPS Plan',
+            'product_type' => 'server',
+            'pricing' => ['monthly' => '99.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => 10,
+            'allow_qty' => 1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+
+        // allow_qty 标志字段仍正常存取
+        $this->assertSame(1, (int) $product->fresh()->allow_qty);
+
+        // OpenOrderStoreRequest 收口 quantity <= 1
+        $openRules = (new OpenOrderStoreRequest)->rules();
+        $openValidator = Validator::make([
+            'product_id' => (int) $product->id,
+            'billing_cycle' => 'monthly',
+            'quote_token' => str_repeat('q', 24),
+            'idempotency_key' => 'open-qty-'.$suffix,
+            'quantity' => 2,
+        ], $openRules);
+        $this->assertTrue($openValidator->fails());
+        $this->assertArrayHasKey('quantity', $openValidator->errors()->toArray());
+
+        $checkoutSecurity = new CheckoutSecurityService;
+        $invoiceService = new InvoiceService;
+        $productCatalogService = $this->createMock(ProductCatalogService::class);
+        $productCatalogService->method('assertProductCanBeProvisioned');
+        $couponService = $this->createMock(CouponService::class);
+        $couponService->method('reserveOwnedCouponForInvoice')->willReturn([]);
+        $operationLogService = $this->createMock(OperationLogService::class);
+        $operationLogService->method('write');
+        $adminOrderNotificationService = $this->createMock(AdminOrderNotificationService::class);
+        $adminOrderNotificationService->method('notifyInvoicePaidAfterResponse');
+
+        $checkoutService = new CheckoutService(
+            $invoiceService,
+            $this->createMock(PaymentService::class),
+            $productCatalogService,
+            $checkoutSecurity,
+            $couponService,
+            $operationLogService,
+            $adminOrderNotificationService,
+        );
+
+        // 即使商品 allow_qty=1，quantity=2 也必须被 CheckoutService::create 明确拦截
+        $quote2 = $checkoutService->quote($product, 'monthly', [], 2);
+        $token2 = $checkoutSecurity->issueQuoteToken($product->id, 'monthly', [], $quote2 + ['subtotal_amount' => $quote2['total_amount']]);
+
+        try {
+            $checkoutService->create($user->id, [
+                'product_id' => (int) $product->id,
+                'billing_cycle' => 'monthly',
+                'quantity' => 2,
+                'config' => [],
+                'quote_token' => (string) ($token2['quote_token'] ?? ''),
+            ], [
+                'idempotency_key' => 'allow-qty-reject-'.$suffix,
+                'trace_id' => 'trace-allow-qty-reject-'.$suffix,
+            ]);
+            $this->fail('allow_qty=1 时 quantity=2 仍必须被拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame('当前暂不支持单笔订单多件开通，请分单下单', $exception->getMessage());
+            $this->assertSame(422, $exception->getCode());
+        }
+
+        // quantity=1 正常路径保持可用
+        $quote1 = $checkoutService->quote($product, 'monthly', [], 1);
+        $token1 = $checkoutSecurity->issueQuoteToken($product->id, 'monthly', [], $quote1);
+        $invoice = $checkoutService->create($user->id, [
+            'product_id' => (int) $product->id,
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config' => [],
+            'quote_token' => (string) ($token1['quote_token'] ?? ''),
+        ], [
+            'idempotency_key' => 'allow-qty-ok-'.$suffix,
+            'trace_id' => 'trace-allow-qty-ok-'.$suffix,
+        ]);
+
+        $this->assertSame(1, (int) $invoice->quantity);
+        $this->assertSame('99.00', (string) $invoice->amount);
     }
 
     public function test_invoice_checkout_persists_full_instance_spec_snapshot(): void

@@ -192,7 +192,7 @@ npx vitepress preview --host 127.0.0.1 --port 4173
 - 文档产物不会写入三个业务前端的 `dist/`，也不会写入 `backend/public/`；
 - 发布系统把 `docs-web/.vitepress/dist/` 作为独立静态站点产物部署。
 
-EdgeOne Pages 的构建配置在仓库根的 `edgeone.json`，每次提交到默认分支自动部署到 `docs.turaidc.com`：
+EdgeOne Pages 的构建配置在仓库根的 `edgeone.json`，监听 `release` 分支（发版时手动将目标 tag 提交同步至 `release` 分支，不再通过 CI 自动同步），发布时才部署到 `docs.turaidc.com`：
 
 ```json
 {

@@ -18,7 +18,7 @@ const fixedModules = Object.fromEntries(
 const defaultRouterList: Array<RouteRecordRaw> = [
   {
     path: '/login',
-    redirect: '/client/login',
+    redirect: (to) => ({ path: '/client/login', query: to.query, hash: to.hash }),
   },
 ];
 // 存放固定路由

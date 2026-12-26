@@ -9,15 +9,17 @@
     :class="{ 'pd-page--full': !isContained }"
     :style="{ '--pd-content-max': contentMaxWidthVar }"
   >
-    <ProductConfigSkeleton v-if="loading && !product" mode="page" />
+    <!--
+      侧栏始终在：此前整块 .pd-shell 被 v-if="loading && !product" 藏在骨架后面，
+      从卡片点进来时左侧两栏目录先整块消失、骨架出完再从左边挤回来——这就是
+      「侧栏闪白然后重新渲染」。现在只有右侧内容区有加载态，侧栏只由 isMobile 决定。
 
-    <div v-else class="pd-shell">
-      <!--
-        配置页目录：与选购页同一套两栏侧栏（一级分组 + 二/三级分组），
-        点任意层级跳到对应分组目录；整块可收起，偏好与选购页共用。
-      -->
+      内容区：首次加载（还没有商品可看）用与真实页同形的配置页骨架；后续任何重载
+      （切换系统、切换付费周期等触发的状态刷新）都不盖整页，否则每次改动都像整页刷新。
+    -->
+    <div class="pd-shell">
       <ProductCatalogNav
-        v-if="product && !isMobile"
+        v-if="!isMobile"
         :types="catalogTypes"
         :groups="catalogGroups"
         :child-groups="catalogChildGroups"
@@ -267,15 +269,19 @@
                 }}</span>
                 <span role="cell" class="sku-cell sku-cell--price">
                   <template v-if="row.agentDiscount">
-                    <span class="agent-price-original"
-                      >¥{{ row.agentOriginalPrice }}</span
-                    >
-                    <em v-if="row.agentDiscountPercent" class="discount-tag">{{
-                      row.agentDiscountPercent
-                    }}</em>
                     <span class="agent-price-current"
                       >¥{{ row.agentPrice }}</span
                     >
+                    <span class="agent-price-meta">
+                      <em
+                        v-if="row.agentDiscountPercent"
+                        class="discount-tag"
+                        >{{ row.agentDiscountPercent }}</em
+                      >
+                      <span class="agent-price-original"
+                        >¥{{ row.agentOriginalPrice }}</span
+                      >
+                    </span>
                   </template>
                   <template v-else>{{ row.priceText }}</template>
                 </span>
@@ -499,13 +505,17 @@
                         v-if="cfg.isNumber"
                         v-model="configForm[cfg.key + '_num']"
                         :label="cfg.label"
+                        :unit="cfg.unit"
                         :min="cfg.min ?? 1"
                         :max="cfg.max ?? 9999"
+                        :disabled="isConfigDisabled(cfg)"
                       />
                       <button
                         v-else-if="cfg.options.length > 1"
                         type="button"
                         class="mobile-config-select-row"
+                        :class="{ 'is-disabled': isConfigDisabled(cfg) }"
+                        :disabled="isConfigDisabled(cfg)"
                         @click="openMobileConfigPicker(cfg)"
                       >
                         <span class="mobile-config-select-label">{{
@@ -546,6 +556,7 @@
                           <button
                             type="button"
                             class="opt-btn active"
+                            :class="{ 'is-disabled': isConfigDisabled(cfg) }"
                             aria-pressed="true"
                             disabled
                           >
@@ -553,19 +564,30 @@
                           </button>
                         </div>
                       </div>
+                      <p class="cfg-disabled-hint" v-if="isConfigDisabled(cfg)">
+                        {{ configDisabledReason(cfg) }}
+                      </p>
                     </template>
                     <div class="spec-row" v-else>
                       <div class="spec-label">{{ cfg.label }}</div>
                       <div class="spec-ctrl">
                         <template v-if="cfg.isNumber">
-                          <el-input-number
-                            v-model="configForm[cfg.key + '_num']"
-                            :min="cfg.min ?? 1"
-                            :max="cfg.max ?? undefined"
-                            controls-position="right"
-                            :aria-label="cfg.label"
-                            @change="fetchQuote"
-                          />
+                          <div class="number-input-unit">
+                            <el-input-number
+                              v-model="configForm[cfg.key + '_num']"
+                              :min="cfg.min ?? 1"
+                              :max="cfg.max ?? undefined"
+                              :disabled="isConfigDisabled(cfg)"
+                              controls-position="right"
+                              :aria-label="cfg.label"
+                              @change="fetchQuote"
+                            />
+                            <!-- 单位来自配置项 unit（后端按魔方默认单位兜底），
+                                 没有就只渲染输入框，与旧行为一致 -->
+                            <span v-if="cfg.unit" class="number-unit">{{
+                              cfg.unit
+                            }}</span>
+                          </div>
                         </template>
                         <div
                           class="opt-wrap"
@@ -576,7 +598,11 @@
                             :key="opt.id"
                             type="button"
                             class="opt-btn"
-                            :class="{ active: configForm[cfg.key] === opt.id }"
+                            :class="{
+                              active: configForm[cfg.key] === opt.id,
+                              'is-disabled': isConfigDisabled(cfg),
+                            }"
+                            :disabled="isConfigDisabled(cfg)"
                             :aria-pressed="
                               configForm[cfg.key] === opt.id ? 'true' : 'false'
                             "
@@ -596,12 +622,19 @@
                           <button
                             type="button"
                             class="opt-btn active"
+                            :class="{ 'is-disabled': isConfigDisabled(cfg) }"
                             aria-pressed="true"
                             disabled
                           >
                             {{ cfg.options[0].label }}
                           </button>
                         </div>
+                        <p
+                          class="cfg-disabled-hint"
+                          v-if="isConfigDisabled(cfg)"
+                        >
+                          {{ configDisabledReason(cfg) }}
+                        </p>
                       </div>
                     </div>
                   </template>
@@ -652,18 +685,40 @@
                           @click="selectedCycle = item.cycle"
                         >
                           <span class="cycle-name">{{ item.label }}</span>
-                          <span class="cycle-price">¥{{ item.amount }}</span>
+                          <!-- 弹性商品的基础价为 0，价格由配置项决定：显示 ¥0.00 会让人
+                               误以为该周期免费，金额为 0 时不展示这一行。 -->
+                          <span
+                            v-if="Number(item.amount) > 0"
+                            class="cycle-price"
+                            >¥{{ item.amount }}</span
+                          >
                         </button>
                       </div>
+                      <!-- 试用资格：选中「试用 N 天」时把要求摆出来，避免下单才被拦 -->
+                      <p v-if="trialRequirementText" class="cycle-trial-hint">
+                        {{ trialRequirementText }}
+                      </p>
                     </div>
                   </div>
-                  <!-- 单笔订单仅支持创建一台服务实例，避免多台计价但仅开通一台。 -->
+                  <!-- 数量：受后端 allow_qty 门控（多台拆单履约落地前后端默认关闭，
+                       开启后在当前可用库存上限内允许一次购买多件）。 -->
                   <div class="spec-row spec-row--last">
                     <div class="spec-label">
                       {{ $t("product.detail.quantity") }}
                     </div>
                     <div class="spec-ctrl">
-                      <span>{{ $t("product.detail.quantityHint") }}</span>
+                      <el-input-number
+                        v-if="productAllowQty"
+                        v-model="quantity"
+                        :min="1"
+                        :max="
+                          resolvedStock > 0 ? Math.min(99, resolvedStock) : 99
+                        "
+                        size="small"
+                      />
+                      <span v-else>{{
+                        $t("product.detail.quantityHint")
+                      }}</span>
                     </div>
                   </div>
                 </div>
@@ -880,6 +935,19 @@
                     $t("product.detail.totalCost")
                   }}</span>
                   <div class="cost-price-wrap">
+                    <span
+                      v-if="!quoteLoading && isTrialCycle"
+                      class="cost-cycle"
+                      >{{
+                        trialIsHour
+                          ? $t("product.price.trialBadgeHour", {
+                              days: trialCycleDays,
+                            })
+                          : $t("product.price.trialBadgeDay", {
+                              days: trialCycleDays,
+                            })
+                      }}</span
+                    >
                     <template v-if="quoteLoading">
                       <span class="cost-currency">¥</span>
                       <span class="cost-amount cost-amount--loading">{{
@@ -888,20 +956,22 @@
                     </template>
                     <!-- 命中代理折扣：原价划线 + 折扣标签 + 折后应付 -->
                     <template v-else-if="hasAgentDiscount">
-                      <span class="cost-amount cost-amount--original"
-                        >¥{{ agentOriginalAmount }}</span
-                      >
-                      <em v-if="agentDiscountPercent" class="discount-tag">{{
-                        agentDiscountPercent
-                      }}</em>
                       <span class="cost-currency">¥</span>
                       <span class="cost-amount">{{ totalAmount }}</span>
+                      <span class="agent-price-meta">
+                        <em v-if="agentDiscountPercent" class="discount-tag">{{
+                          agentDiscountPercent
+                        }}</em>
+                        <span class="cost-amount cost-amount--original"
+                          >¥{{ agentOriginalAmount }}</span
+                        >
+                      </span>
                     </template>
                     <template v-else>
                       <span class="cost-currency">¥</span>
                       <span class="cost-amount">{{ totalAmount }}</span>
                     </template>
-                    <span class="cost-cycle"
+                    <span v-if="!isTrialCycle" class="cost-cycle"
                       >/{{
                         selectedCycleLabel || $t("product.list.monthly")
                       }}</span
@@ -929,29 +999,47 @@
                   {{ $t("product.detail.totalCost") }}
                 </div>
                 <div class="allocation-footer-price">
+                  <span
+                    v-if="!quoteLoading && isTrialCycle"
+                    class="allocation-footer-cycle"
+                    >{{
+                      trialIsHour
+                        ? $t("product.price.trialBadgeHour", {
+                            days: trialCycleDays,
+                          })
+                        : $t("product.price.trialBadgeDay", {
+                            days: trialCycleDays,
+                          })
+                    }}</span
+                  >
                   <template v-if="quoteLoading">
                     <span class="allocation-footer-symbol">¥</span>
                     <span class="allocation-footer-num">…</span>
                   </template>
                   <template v-else-if="hasAgentDiscount">
-                    <span class="allocation-footer-original"
-                      >¥{{ agentOriginalAmount }}</span
-                    >
-                    <em v-if="agentDiscountPercent" class="discount-tag">{{
-                      agentDiscountPercent
-                    }}</em>
                     <span class="allocation-footer-symbol">¥</span>
                     <span class="allocation-footer-num">{{ totalAmount }}</span>
+                    <span class="agent-price-meta">
+                      <em v-if="agentDiscountPercent" class="discount-tag">{{
+                        agentDiscountPercent
+                      }}</em>
+                      <span class="allocation-footer-original"
+                        >¥{{ agentOriginalAmount }}</span
+                      >
+                    </span>
                   </template>
                   <template v-else>
                     <span class="allocation-footer-symbol">¥</span>
                     <span class="allocation-footer-num">{{ totalAmount }}</span>
                   </template>
-                  <span class="allocation-footer-cycle"
-                    >/{{
-                      selectedCycleLabel || $t("product.list.monthly")
-                    }}</span
-                  >
+                </div>
+                <!-- 只说明折扣来源，不重复 9折 tag：价格行已带折扣标签，
+                     两个 9折 并排是冗余（真机反馈）。 -->
+                <div
+                  v-if="isMobile && hasAgentDiscount"
+                  class="allocation-footer-discount-note"
+                >
+                  {{ discountLabel }}
                 </div>
                 <div class="allocation-footer-meta">
                   <span v-if="stockLabel">{{ stockLabel }}</span>
@@ -962,14 +1050,6 @@
                     selectedRegionLabel
                   }}</span>
                   <span v-if="currentOsVerLabel">{{ currentOsVerLabel }}</span>
-                  <button
-                    v-if="isMobile && hasAgentDiscount"
-                    type="button"
-                    class="allocation-footer-coupon-btn"
-                    disabled
-                  >
-                    {{ discountLabel }}{{ agentDiscountPercent }}
-                  </button>
                   <button
                     v-if="isMobile"
                     type="button"
@@ -983,6 +1063,15 @@
                           })
                         : $t("product.detail.coupon")
                     }}
+                  </button>
+                  <!-- 手机端没有右侧栏：费用明细收在底栏抽屉里，与列表式同一个表 -->
+                  <button
+                    v-if="isMobile"
+                    type="button"
+                    class="allocation-footer-coupon-btn"
+                    @click="mobileCostSheet = true"
+                  >
+                    {{ $t("product.detail.costBreakdown") }}
                   </button>
                 </div>
               </div>
@@ -998,7 +1087,14 @@
           </div>
         </div>
 
-        <div class="pd-empty" v-else-if="!loading">
+        <!--
+          右侧内容区自己的加载态：首次加载用与真实页同形的骨架，
+          加载完仍未拿到商品才显示空态。侧栏不参与这个分支（它只由 isMobile 决定），
+          所以从卡片点进来时左侧目录不会消失再重画。
+        -->
+        <ProductConfigSkeleton v-else-if="loading" mode="page" />
+
+        <div class="pd-empty" v-else>
           <el-empty :description="$t('product.detail.notFound')">
             <el-button type="primary" @click="router.push('/products')">{{
               $t("product.detail.backToProducts")
@@ -1129,6 +1225,37 @@
         </ul>
       </div>
     </MobileSheet>
+
+    <!-- 费用明细抽屉：与列表式配置区的移动端明细同一个表（ProductCostTable） -->
+    <MobileSheet
+      :visible="mobileCostSheet"
+      size="78%"
+      :title="$t('product.detail.costBreakdown')"
+      :confirm-text="$t('common.close')"
+      @close="mobileCostSheet = false"
+      @cancel="mobileCostSheet = false"
+      @confirm="mobileCostSheet = false"
+    >
+      <div class="mobile-cost-sheet-body">
+        <el-alert
+          v-if="purchaseRequirementList.length"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="purchase-requirements-alert purchase-requirements-alert--mobile"
+        >
+          <template #title
+            >{{ $t("product.list.purchaseRequirements")
+            }}{{ purchaseRequirementSummary }}</template
+          >
+        </el-alert>
+        <ProductCostTable
+          :rows="costRows"
+          :total="totalAmount"
+          :discounted="hasAgentDiscount || Boolean(appliedCoupon)"
+        />
+      </div>
+    </MobileSheet>
   </div>
 </template>
 
@@ -1164,8 +1291,21 @@ import { resolveMachineSpecPresentation } from "@/domains/products/machineSpecRe
 import { formatProductListPrice } from "@/views/website/products/productPrice";
 import CatalogNavToggle from "@/views/website/products/CatalogNavToggle.vue";
 import PageWidthControl from "@/views/website/products/PageWidthControl.vue";
+import ProductCostTable from "@/views/website/products/ProductCostTable.vue";
+import { buildProductCostRows } from "@/views/website/products/productCostRows";
 import ProductCatalogNav from "@/views/website/products/ProductCatalogNav.vue";
 import ProductConfigSkeleton from "@/views/website/products/ProductConfigSkeleton.vue";
+import {
+  isDirectThirdProduct,
+  loadShared,
+  markDirectThirdProduct,
+  peekCatalogChildren,
+  peekCatalogGroups,
+  peekCatalogTypes,
+  setCatalogChildren,
+  setCatalogGroups,
+  sharedKey,
+} from "@/views/website/products/sharedCatalogCache";
 import { useCatalogNavVisibility } from "@/views/website/products/useCatalogNavVisibility";
 import { useProductDisplaySettings } from "@/views/website/products/useProductDisplaySettings";
 import { useProductDisplayMode } from "@/views/website/products/useProductDisplayMode";
@@ -1187,10 +1327,21 @@ import MobileSheet from "@/components/MobileSheet.vue";
 const route = useRoute();
 const router = useRouter();
 
-// 商品地址统一为 /products/{typeSlug}/{groupId}/{childGroupId}/{productId}；
-// 旧版单段地址 /products/{id} 仍兼容，加载到商品后会被规范成四段地址。
+// 商品地址统一为 /products/{typeSlug}/{groupId}/{childGroupId}/{productId}
+// （二级直挂商品无三级分组时为 /products/{typeSlug}/{groupId}/{thirdId}）；
+// 旧版单段地址 /products/{id} 仍兼容，加载到商品后会被规范成标准地址。
+const isDirectProductRoute = computed(
+  () =>
+    route.name === "WwwProductsChild" &&
+    isDirectThirdProduct(route.params?.groupId, route.params?.thirdId),
+);
 const routeProductId = computed(() =>
-  Number(route.params?.productId || route.params?.id || 0),
+  Number(
+    route.params?.productId ||
+      (isDirectProductRoute.value ? route.params?.thirdId : 0) ||
+      route.params?.id ||
+      0,
+  ),
 );
 
 /** 由商品数据反推它自己的四段配置页地址（缺层级字段时返回空，保持旧地址） */
@@ -1251,23 +1402,26 @@ const catalogActiveTypeSlug = computed(() => {
 });
 
 let catalogToken = 0;
-const catalogGroupCache = new Map();
-const catalogChildrenCache = new Map();
 
-async function loadCatalogGroups(typeCode, token) {
+/**
+ * 二级分组：先读共享缓存（选购页已经拉过就直接用，零请求），
+ * 没有再按 first_product_group_code 拉一次并写回共享缓存。
+ */
+async function loadCatalogGroups(typeCode) {
   if (!typeCode) {
     return [];
   }
 
-  if (catalogGroupCache.has(typeCode)) {
-    return catalogGroupCache.get(typeCode);
+  const cached = peekCatalogGroups(typeCode);
+  if (cached) {
+    return cached;
   }
 
   let groups;
   try {
-    const response = await siteApi.productGroups({
-      first_product_group_code: typeCode,
-    });
+    const response = await loadShared(sharedKey("groups", typeCode), () =>
+      siteApi.productGroups({ first_product_group_code: typeCode }),
+    );
     groups = (response.data?.list || []).filter(
       (group) =>
         !typeCode ||
@@ -1277,33 +1431,33 @@ async function loadCatalogGroups(typeCode, token) {
     groups = [];
   }
 
-  if (token === catalogToken) {
-    catalogGroupCache.set(typeCode, groups);
-  }
+  setCatalogGroups(typeCode, groups);
 
   return groups;
 }
 
-async function loadCatalogChildren(groupId, token) {
+/** 三级分组：同上，命中共享缓存直接返回 */
+async function loadCatalogChildren(groupId) {
   if (!groupId) {
     return [];
   }
 
-  if (catalogChildrenCache.has(groupId)) {
-    return catalogChildrenCache.get(groupId);
+  const cached = peekCatalogChildren(groupId);
+  if (cached) {
+    return cached;
   }
 
   let children;
   try {
-    const response = await siteApi.productGroupChildren(groupId);
+    const response = await loadShared(sharedKey("children", groupId), () =>
+      siteApi.productGroupChildren(groupId),
+    );
     children = response.data?.list || [];
   } catch {
     children = [];
   }
 
-  if (token === catalogToken) {
-    catalogChildrenCache.set(groupId, children);
-  }
+  setCatalogChildren(groupId, children);
 
   return children;
 }
@@ -1319,23 +1473,53 @@ async function loadProductCatalog(nextProduct) {
   }
 
   const token = ++catalogToken;
+
+  // 首帧：选购页已经拉过目录就直接用同一份数据（同步、零请求），
+  // 这样从卡片点进来时初始渲染就能画出完整侧栏，不出现空白一帧。
+  const cachedTypes = peekCatalogTypes();
+  const cachedGroups = peekCatalogGroups(typeCode);
+  const groupId = Number(nextProduct?.second_product_group_id || 0);
+  const cachedChildren = peekCatalogChildren(groupId);
+
+  if (cachedTypes) {
+    catalogTypes.value = cachedTypes;
+  } else {
+    // 深链直接打开配置页（没经过选购页）时，用商品自带的一级分组信息构造最小侧栏：
+    // 配置页不需要完整的类型列表，只要左侧 rail 能显示「当前所在类型」即可。
+    // 这样配置页永远不请求 product-types——目录接口只由选购页负责，
+    // 避免进出配置页时反复拉类型列表（那正是「侧栏重渲」的一部分）。
+    catalogTypes.value = [
+      {
+        id: 0,
+        value: typeCode,
+        slug: String(nextProduct?.first_product_group_slug || typeCode),
+        label: String(nextProduct?.first_product_group_name || typeCode),
+        product_type: String(nextProduct?.product_type || ""),
+        product_type_label: String(nextProduct?.product_type_label || ""),
+        product_count: 0,
+        group_count: 0,
+      },
+    ];
+  }
+
+  if (cachedGroups) {
+    catalogGroups.value = cachedGroups;
+  }
+  if (cachedChildren) {
+    catalogChildGroups.value = cachedChildren;
+  }
+
+  // 缓存已齐全：不需要任何请求，也不显示目录骨架
+  if (cachedGroups && (groupId <= 0 || cachedChildren)) {
+    catalogLoading.value = false;
+    return;
+  }
+
   catalogLoading.value = true;
 
   try {
-    if (!catalogTypes.value.length) {
-      try {
-        const typesResponse = await siteApi.productTypes();
-        if (token === catalogToken) {
-          catalogTypes.value = typesResponse.data?.list || [];
-        }
-      } catch {
-        // 目录接口失败不阻断配置页
-      }
-    }
-
-    const groups = await loadCatalogGroups(typeCode, token);
-    const groupId = Number(nextProduct?.second_product_group_id || 0);
-    const children = await loadCatalogChildren(groupId, token);
+    const groups = await loadCatalogGroups(typeCode);
+    const children = await loadCatalogChildren(groupId);
 
     if (token !== catalogToken) {
       return;
@@ -1427,6 +1611,8 @@ const submitting = ref(false);
 const product = ref(null);
 const selectedCycle = ref("");
 const quantity = ref(1);
+// 商品是否允许一次购买多件：受后端 allow_qty 门控，多台拆单履约落地前默认关闭
+const productAllowQty = computed(() => Boolean(product.value?.allow_qty));
 const selectedCouponId = ref(0);
 
 const productDetailRef = computed(() => product.value);
@@ -1476,6 +1662,8 @@ const mobileSkuPicker = ref(false);
 const mobileConfigPicker = ref(null);
 const mobileConfigPickerVisible = ref(false);
 const mobileCouponSheet = ref(false);
+/** 移动端费用明细抽屉：桌面端这份明细在右侧侧栏，手机端没有侧栏 */
+const mobileCostSheet = ref(false);
 
 function updateMobileState() {
   if (typeof window === "undefined") return;
@@ -1531,7 +1719,7 @@ function selectedConfigLabel(cfg) {
  * 点击不改变选中值，也不重新报价；界面上按主题色选中态展示，不可取消。
  */
 function selectConfigOption(cfg, option) {
-  if (!cfg || (cfg.options?.length || 0) < 2) {
+  if (!cfg || (cfg.options?.length || 0) < 2 || isConfigDisabled(cfg)) {
     return;
   }
 
@@ -1540,7 +1728,7 @@ function selectConfigOption(cfg, option) {
 }
 
 function openMobileConfigPicker(cfg) {
-  if (!cfg?.options?.length) return;
+  if (!cfg?.options?.length || isConfigDisabled(cfg)) return;
   mobileConfigPicker.value = cfg;
   mobileConfigPickerVisible.value = true;
 }
@@ -1574,6 +1762,12 @@ const configGroups = computed(() =>
     },
   ].filter((group) => group.configs.length > 0),
 );
+
+// 配置项联动禁用态统一复用共享层（useWebsiteProductConfigurator）的固定点收敛结果，
+// 与列表式配置页保持同一口径；后端下单同样校验（assertConfigDependencies）。
+const isConfigDependencyMet = (cfg) => configurator.isConfigDependencyMet(cfg);
+const configDisabledReason = (cfg) => configurator.configDisabledReason(cfg);
+const isConfigDisabled = (cfg) => !isConfigDependencyMet(cfg);
 
 // 购买须知：仅展示，不参与选配与计价
 const noticeConfigs = computed(() => configurator.noticeConfigs.value || []);
@@ -1629,6 +1823,47 @@ const selectedPricingEntry = computed(
 const selectedCycleLabel = computed(
   () => selectedPricingEntry.value?.label || "",
 );
+/** 当前选中的是不是试用周期（后端 pricing_entries 用 ontrial 标识） */
+const isTrialCycle = computed(() => selectedCycle.value === "ontrial");
+/** 试用天数：后端在试用条目里带 trial_days，优先用它而不是再去猜 */
+const trialCycleDays = computed(() =>
+  Number(selectedPricingEntry.value?.trial_days || 0),
+);
+/**
+ * 试用时长单位：后端在试用条目里带 trial_cycle_type（hour/day）。
+ * 魔方按小时卖试用时写「天」会让客户以为时长是 6 天。
+ */
+const trialIsHour = computed(
+  () =>
+    String(
+      selectedPricingEntry.value?.trial_cycle_type ||
+        product.value?.trial?.cycle_type ||
+        "",
+    ).toLowerCase() === "hour",
+);
+/**
+ * 试用资格提示（对齐魔方 pay_ontrial_condition 四项）。
+ * 只在选中试用周期时显示；没有配置条件就不占位。
+ */
+const trialRequirementText = computed(() => {
+  if (!isTrialCycle.value) return "";
+  const raw = product.value?.trial;
+  const conditions = Array.isArray(raw?.conditions) ? raw.conditions : [];
+  if (!conditions.length) return "";
+
+  const labels = {
+    realname: t("product.detail.trialConditionRealname"),
+    phone: t("product.detail.trialConditionPhone"),
+    email: t("product.detail.trialConditionEmail"),
+    wechat: t("product.detail.trialConditionWechat"),
+  };
+  const items = conditions
+    .map((item) => labels[item] || String(item))
+    .filter(Boolean)
+    .join("、");
+
+  return items ? t("product.detail.trialRequired", { items }) : "";
+});
 const baseAmount = computed(
   () =>
     quoteResult.value?.base_amount ??
@@ -1638,6 +1873,7 @@ const baseAmount = computed(
 const setupFee = computed(
   () =>
     quoteResult.value?.setup_fee ??
+    selectedPricingEntry.value?.setup_fee ??
     product.value?.setup_fee_display ??
     normalizeMoneyText(product.value?.setup_fee || 0),
 );
@@ -1673,13 +1909,6 @@ const agentDiscountPercent = computed(() => {
   }
   return String(product.value?.agent_discount_percent || "");
 });
-const agentGroupName = computed(() =>
-  String(
-    quoteResult.value?.agent_group_name ||
-      product.value?.agent_group_name ||
-      "",
-  ),
-);
 // 折扣层级：代理折扣还是客户折扣（普惠层）。字段沿用 agent_* 载荷，
 // kind 由后端区分——对访客/普通客户显示「客户折扣」而不是误导性的「代理折扣」。
 const discountKind = computed(() =>
@@ -1689,11 +1918,36 @@ const discountKind = computed(() =>
       "",
   ),
 );
-const discountLabel = computed(() =>
-  discountKind.value === "customer"
-    ? t("product.list.customerDiscount", { name: agentGroupName.value })
-    : t("product.list.agentDiscount", { name: agentGroupName.value }),
-);
+const agentGroupName = computed(() => {
+  if (discountKind.value === "customer") {
+    return String(
+      quoteResult.value?.customer_group_name ||
+        quoteResult.value?.agent_group_name ||
+        product.value?.customer_group_name ||
+        product.value?.agent_group_name ||
+        "",
+    ).trim();
+  }
+  return String(
+    quoteResult.value?.agent_group_name ||
+      product.value?.agent_group_name ||
+      "",
+  ).trim();
+});
+const discountLabel = computed(() => {
+  // 未登录/未配置分组时 name 为空，「客户折扣（）」这种空括号很难看；
+  // 有分组名才带括号。
+  const name = agentGroupName.value;
+  const isCustomer = discountKind.value === "customer";
+  if (name) {
+    return isCustomer
+      ? t("product.list.customerDiscount", { name })
+      : t("product.list.agentDiscount", { name });
+  }
+  return isCustomer
+    ? t("product.list.customerDiscountPlain")
+    : t("product.list.agentDiscountPlain");
+});
 const agentOriginalAmount = computed(() =>
   normalizeMoneyText(
     quoteResult.value?.original_total_amount || totalAmount.value,
@@ -1719,6 +1973,27 @@ const summaryItems = computed(() => {
 });
 const purchaseRequirementList = computed(() =>
   resolvePurchaseRequirementList(product.value),
+);
+
+/**
+ * 移动端「费用明细」表：与列表式配置区同一份行结构（商品一行 + 每个配置项一行，
+ * 金额取报价里同名配置项的加价），合计用最终应付金额。桌面端看侧栏的费用明细，
+ * 手机端没有侧栏，明细收在底栏的抽屉里。
+ */
+const costRows = computed(() =>
+  buildProductCostRows({
+    product: product.value,
+    productDisplayName: selectedMachineSpec.value.displayName,
+    baseAmount: baseAmount.value,
+    setupFee: setupFee.value,
+    summaryItems: summaryItems.value,
+    quoteItems: quoteItems.value,
+    hasAgentDiscount: hasAgentDiscount.value,
+    discountLabel: discountLabel.value,
+    agentDiscountPercent: agentDiscountPercent.value,
+    agentDiscountAmount: agentDiscountAmount.value,
+    appliedCoupon: appliedCoupon.value,
+  }),
 );
 const purchaseRequirementSummary = computed(() =>
   resolvePurchaseRequirementSummary(product.value),
@@ -1814,6 +2089,7 @@ async function executeQuote(
         quoteError.value = "";
         return false;
       } catch {
+        if (token !== quoteExecuteToken) return false;
         quoteResult.value = null;
         quoteToken.value = "";
         quoteError.value = t("product.checkout.quoteFailed");
@@ -2049,23 +2325,51 @@ function switchProduct(id) {
     return;
   }
 
-  // 换机型留在本页，地址仍然用统一的四段商品地址；同组商品共享
+  // 换机型留在本页，地址仍然用统一的商品地址；同组商品共享
   // 一级/二级/三级分组，所以直接取该商品自己的层级字段拼地址。
   const groupProduct = groupProducts.value.find(
     (item) => Number(item?.id) === productId,
   );
+  const canonicalPayload = groupProduct
+    ? resolveWebsiteProductRoutePayloadByDetail(groupProduct)
+    : null;
   const canonicalPath = resolveCanonicalProductPath(groupProduct);
 
   if (canonicalPath) {
+    if (
+      canonicalPayload &&
+      canonicalPayload.groupId > 0 &&
+      canonicalPayload.childGroupId === 0 &&
+      canonicalPayload.productId > 0
+    ) {
+      markDirectThirdProduct(
+        canonicalPayload.groupId,
+        canonicalPayload.productId,
+      );
+    }
     router.replace(canonicalPath);
     return;
   }
 
-  // 兜底：当前已经是四段地址时只替换商品段，保住分类上下文
+  // 兜底：当前已经是四段地址或二级直挂三段地址时只替换商品段，保住分类上下文
   if (route.params?.productId) {
     router.replace({
       name: route.name,
       params: { ...route.params, productId },
+      query: route.query,
+    });
+    return;
+  }
+
+  if (
+    route.name === "WwwProductsChild" &&
+    Number(route.params?.groupId || 0) > 0 &&
+    route.params?.thirdId
+  ) {
+    markDirectThirdProduct(route.params.groupId, productId);
+    router.replace({
+      name: route.name,
+      params: { ...route.params, thirdId: productId },
       query: route.query,
     });
     return;
@@ -2192,7 +2496,14 @@ function confirmMobileSkuSelection(productId) {
   }
 }
 
+let groupProductsToken = 0;
+let groupProductsAbortController = null;
+
 async function loadGroupProducts(detail) {
+  const token = ++groupProductsToken;
+  groupProductsAbortController?.abort();
+  groupProductsAbortController = null;
+
   const groupId = Number(detail?.effective_product_group_id || 0);
   const level =
     Number(detail?.effective_product_group_level || 3) === 2 ? 2 : 3;
@@ -2202,15 +2513,36 @@ async function loadGroupProducts(detail) {
     return;
   }
 
+  const controller = new AbortController();
+  groupProductsAbortController = controller;
+
   try {
-    const res = await siteApi.productGroupProducts(groupId, {
-      level,
-      page: 1,
-      page_size: 50,
-    });
+    const res = await siteApi.productGroupProducts(
+      groupId,
+      {
+        level,
+        page: 1,
+        page_size: 50,
+      },
+      { signal: controller.signal },
+    );
+    if (token !== groupProductsToken) {
+      return;
+    }
     groupProducts.value = Array.isArray(res.data?.list) ? res.data.list : [];
-  } catch {
+  } catch (error) {
+    if (
+      token !== groupProductsToken ||
+      error?.code === "ERR_CANCELED" ||
+      error?.name === "CanceledError"
+    ) {
+      return;
+    }
     groupProducts.value = [];
+  } finally {
+    if (groupProductsAbortController === controller) {
+      groupProductsAbortController = null;
+    }
   }
 }
 
@@ -2223,6 +2555,10 @@ function initDefaults() {
       resetQuoteState: () => {
         quoteResult.value = null;
         quoteToken.value = "";
+        quoteError.value = "";
+        if (!Number(route.query.user_coupon_id || 0)) {
+          selectedCouponId.value = 0;
+        }
       },
     });
   } finally {
@@ -2232,9 +2568,60 @@ function initDefaults() {
   fetchQuote();
 }
 
+function decodeHtmlEntities(text) {
+  const namedEntities = {
+    "&nbsp;": " ",
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&apos;": "'",
+  };
+  return text.replace(
+    /&(?:nbsp|amp|lt|gt|quot|apos|#39|#(\d+)|#x([0-9a-fA-F]+));/g,
+    (match, decCode, hexCode) => {
+      if (decCode) {
+        const codePoint = Number.parseInt(decCode, 10);
+        return Number.isFinite(codePoint) &&
+          codePoint >= 0 &&
+          codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : match;
+      }
+      if (hexCode) {
+        const codePoint = Number.parseInt(hexCode, 16);
+        return Number.isFinite(codePoint) &&
+          codePoint >= 0 &&
+          codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : match;
+      }
+      return namedEntities[match] ?? match;
+    },
+  );
+}
+
 function plainTextSummary(value, maxLength = 160) {
-  return String(value || "")
-    .replace(/<[^>]+>/g, " ")
+  const raw = String(value || "");
+  if (!raw.trim()) {
+    return "";
+  }
+
+  let text;
+  if (typeof DOMParser !== "undefined") {
+    const spaced = raw.replace(
+      /(?:<br\s*\/?>|<\/(?:p|div|li|h[1-6]|tr|td|th)>)/gi,
+      "$& ",
+    );
+    const doc = new DOMParser().parseFromString(spaced, "text/html");
+    text = doc.body?.textContent || "";
+  } else {
+    text = decodeHtmlEntities(raw.replace(/<[^>]+>/g, " "));
+  }
+
+  return text
+    .replace(/\u00a0/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLength);
@@ -2245,12 +2632,21 @@ function syncProductMeta(nextProduct) {
   const title =
     resolveProductDisplayName(nextProduct) ||
     t("product.detail.cloudProductTitle");
-  const description = plainTextSummary(
-    nextProduct.description ||
-      nextProduct.group?.slogan ||
-      nextProduct.group?.parent_slogan ||
-      t("product.detail.cloudProductDescription"),
-  );
+  const descriptionCandidates = [
+    nextProduct.description_html,
+    nextProduct.description,
+    nextProduct.group?.slogan,
+    nextProduct.group?.parent_slogan,
+    t("product.detail.cloudProductDescription"),
+  ];
+  let description = "";
+  for (const candidate of descriptionCandidates) {
+    const summary = plainTextSummary(candidate);
+    if (summary !== "") {
+      description = summary;
+      break;
+    }
+  }
   // canonical 基址用配置的公开站点域名，与后端 SEO 渲染的 canonical 同源，
   // 避免双域名部署下 SSR 与客户端各写一个不同域名的 canonical
   const canonical =
@@ -2270,6 +2666,8 @@ function syncProductMeta(nextProduct) {
       .filter(Boolean)
       .join(","),
     canonical,
+    // 显式放开索引：覆盖 WwwProductsChild（二级直挂 3 段商品路径）默认 noindex,nofollow
+    robots: "index,follow",
     structuredData: {
       "@context": "https://schema.org",
       "@type": "Product",
@@ -2288,7 +2686,7 @@ async function loadProduct() {
 
   // 旧版单段地址规范化跳转的交接分支：跳转切换了路由记录，本组件会整体重挂载，
   // 重挂载后的实例直接续用跳转前拉到的商品，详情/库存/同组机型不再打第二遍。
-  if (route.params?.productId) {
+  if (route.params?.productId || isDirectProductRoute.value) {
     const handedProduct = takeLegacyProductHandoff(pid);
     if (handedProduct) {
       product.value = handedProduct;
@@ -2309,15 +2707,40 @@ async function loadProduct() {
     if (token !== productLoadToken) return;
     const nextProduct = res.data.product || null;
 
-    // 旧版单段地址（/products/{id}）加载到商品后规范成四段商品地址：
-    // 地址统一后，列表式与卡片式用户分享的链接完全一致。
-    // 跳转前商品先放进交接缓存、本组件保持骨架（不把需要数据的完整页面
-    // 渲染出来再跳），replace 完成后由重挂载的实例从缓存续用。
+    // 旧版单段地址（/products/{id}）或旧 code/slug/尾斜杠地址加载到商品后规范成标准商品地址：
+    // - 跨组件跳转（WwwProductDetail → ProductsRoute）会触发重挂载，需 stash 后 return 由新实例接手；
+    // - 同组件原地规范化（WwwProductsPurchase / WwwProductsChild）组件实例复用且 productId 未变，
+    //   replace 后必须继续落入下方渲染，避免页面永久停留在「商品不存在」空态。
+    const canonicalPayload =
+      resolveWebsiteProductRoutePayloadByDetail(nextProduct);
     const canonicalPath = resolveCanonicalProductPath(nextProduct);
-    if (canonicalPath && !router.currentRoute.value.params?.productId) {
-      stashLegacyProductHandoff(pid, nextProduct);
-      await router.replace(canonicalPath);
-      return;
+    const normalizePathNoSlash = (p) =>
+      String(p || "").replace(/\/+$/, "") || "/";
+    if (
+      canonicalPath &&
+      normalizePathNoSlash(canonicalPath) !==
+        normalizePathNoSlash(router.currentRoute.value.path)
+    ) {
+      if (
+        canonicalPayload.groupId > 0 &&
+        canonicalPayload.childGroupId === 0 &&
+        canonicalPayload.productId > 0
+      ) {
+        markDirectThirdProduct(
+          canonicalPayload.groupId,
+          canonicalPayload.productId,
+        );
+      }
+      const isCrossComponentRedirect =
+        router.currentRoute.value.name === "WwwProductDetail";
+      if (isCrossComponentRedirect) {
+        stashLegacyProductHandoff(pid, nextProduct);
+      }
+      await router.replace({ path: canonicalPath, query: route.query });
+      if (isCrossComponentRedirect) {
+        return;
+      }
+      if (token !== productLoadToken) return;
     }
 
     product.value = nextProduct;
@@ -2377,6 +2800,15 @@ watch(
 watch(selectedCycle, fetchQuote);
 watch(configForm, fetchQuote, { deep: true });
 watch(quantity, fetchQuote);
+// 实时库存下探到低于已选数量时自动钳制，防止超库存询价/下单
+watch(resolvedStock, (stock) => {
+  if (stock !== null && stock > 0) {
+    const maxQty = Math.min(99, stock);
+    if (quantity.value > maxQty) {
+      quantity.value = maxQty;
+    }
+  }
+});
 watch(
   () => route.query.user_coupon_id,
   (value) => {
@@ -2405,6 +2837,9 @@ onBeforeUnmount(() => {
   // 清理报价防抖定时器与在途请求，避免卸载后仍发请求/写已卸载组件状态
   clearTimeout(quoteTimer);
   quoteAbortController?.abort();
+  groupProductsToken += 1;
+  groupProductsAbortController?.abort();
+  groupProductsAbortController = null;
   // 使仍在途的 loadProduct 响应失效
   productLoadToken += 1;
   window.removeEventListener("resize", updateMobileState);
@@ -2412,6 +2847,30 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+/* 两行式折扣展示（与目录页/卡片同款）：折扣标签 + 划线原价收进小字行 */
+.agent-price-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+
+  .discount-tag {
+    flex-shrink: 0;
+    padding: 0 5px;
+    color: #fff;
+    background: #e34d59;
+    border-radius: 3px;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .agent-price-original,
+  .cost-amount--original,
+  .allocation-footer-original {
+    color: rgba(0, 0, 0, 0.4);
+    font-size: 12px;
+    text-decoration: line-through;
+  }
+}
 /* ===== 商品描述 ===== */
 .pd-desc {
   margin: 0 0 16px;
@@ -2441,8 +2900,39 @@ onBeforeUnmount(() => {
     padding-left: 18px;
   }
 
+  /*
+   * 站点级 global.scss 给 ul/ol 设了 list-style: none，商品描述里的规格清单
+   * （上游回填的 <ul><li>，928 个商品里 596 个是这种形态）会全部丢掉圆点，
+   * 只剩一行一项的缩进文字，看不出是列表。这里按语义补回符号，
+   * 下面的 li::marker 才有东西可上色。
+   */
+  :deep(ul) {
+    list-style: disc;
+  }
+
+  :deep(ol) {
+    list-style: decimal;
+  }
+
+  :deep(ul ul) {
+    list-style: circle;
+  }
+
+  :deep(ol ol) {
+    list-style: lower-alpha;
+  }
+
   :deep(li) {
     margin: 2px 0;
+  }
+
+  /* li 里带 <p> 时（富文本常见）段落间距会把清单项撑成独立段落 */
+  :deep(li > p) {
+    margin-bottom: 2px;
+  }
+
+  :deep(li > p:last-child) {
+    margin-bottom: 0;
   }
 
   :deep(li::marker) {
@@ -2499,8 +2989,12 @@ onBeforeUnmount(() => {
   --pd-content-max: 1280px;
   --pd-content-gutter: 16px;
 
+  /* 手机端底部有固定费用栏（含「合计费用」label / 价格 / 折扣说明 /
+     meta 两行 ≈130px+），静态留白必须盖住它的最大高度——
+     108px 是折扣说明行加入之前的值，差的那 ~30px 正好把
+     「购买数量」最后一行盖住（真机反馈）。 */
   @media (max-width: 900px) {
-    padding-bottom: 108px;
+    padding-bottom: 150px;
   }
 }
 
@@ -2772,6 +3266,26 @@ onBeforeUnmount(() => {
   &:disabled {
     cursor: default;
   }
+  /* 配置项联动不满足：置灰不可选（与「单选项」区分：不进 active 视觉） */
+  &.is-disabled {
+    opacity: 0.45;
+    background: #f7f8fa;
+    border-color: #e5e6eb;
+    color: #86909c;
+    cursor: not-allowed;
+  }
+}
+
+.cfg-disabled-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #86909c;
+  line-height: 1.5;
+}
+
+.mobile-config-select-row.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* ===== 规格行（间距与列表式配置区对齐）===== */
@@ -2804,6 +3318,19 @@ onBeforeUnmount(() => {
 .spec-ctrl {
   flex: 1;
   min-width: 0;
+}
+
+/* 数量输入 + 单位：输入框与单位同一条基线（如 [100] GB） */
+.number-input-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.number-unit {
+  color: $text-color-placeholder;
+  font-size: 13px;
+  line-height: 1;
 }
 
 /* ===== 操作系统卡片（与列表式配置区同一套样式）===== */
@@ -2981,6 +3508,12 @@ onBeforeUnmount(() => {
 }
 
 /* ===== 计费周期 ===== */
+.cycle-trial-hint {
+  margin: 6px 0 0;
+  color: $warning-color;
+  font-size: 12px;
+}
+
 .cycle-wrap {
   display: flex;
   flex-wrap: wrap;
@@ -3478,6 +4011,13 @@ onBeforeUnmount(() => {
 }
 
 .allocation-footer-price {
+  /* 窄屏（支付宝内嵌 WebView ~360px）下原价与折扣标签不折行：
+     单字竖排比整体换行更难读，宁可用省略号。 */
+  .allocation-footer-original,
+  .discount-tag {
+    white-space: nowrap;
+  }
+
   display: flex;
   align-items: baseline;
   gap: 2px;
@@ -3499,6 +4039,20 @@ onBeforeUnmount(() => {
 .allocation-footer-cycle {
   font-size: 12px;
   color: #86909c;
+}
+
+/* 折扣说明独占一行贴在价格下方：塞进 meta 行会在 390px 下与
+   库存 / 周期 / 优惠券入口挤成两三行。 */
+.allocation-footer-discount-note {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #e37318;
+  font-weight: 600;
+
+  .discount-tag {
+    margin-left: 4px;
+  }
 }
 
 .allocation-footer-meta {
@@ -3915,6 +4469,18 @@ button.sku-row {
       color: $color-warning;
     }
   }
+}
+
+/* 费用明细抽屉：抽屉内唯一的滚动容器，内容再长也不挤压底部按钮 */
+.mobile-cost-sheet-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 0 18px;
+}
+
+/* 购买限制提示在抽屉里贴顶显示，与明细表之间留出间距 */
+.purchase-requirements-alert--mobile {
+  margin: 0 0 12px;
 }
 
 .agent-price-original {

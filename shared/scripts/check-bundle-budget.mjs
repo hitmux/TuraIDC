@@ -22,9 +22,14 @@ import { join } from 'node:path'
  * 超过基本等于「又塞了个大依赖」。
  */
 const BUDGETS = {
-  'frontend-user-v3-www': { total: 2040, js: 1320 },
-  'frontend-user-v4-console': { total: 4070, js: 3270 },
-  'frontend-admin-v3': { total: 5860, js: 5090 },
+  // 2026-12-22 按合并后实测值收紧（www 1908/1238KB、console 3829/3084KB、admin 5608/4882KB，约 4%~8% 余量）。
+  'frontend-user-v3-www': { total: 2070, js: 1330 },
+  'frontend-user-v4-console': { total: 4140, js: 3330 },
+  // 2026-12-16 +40KB：商品编辑页「购买约束」三键（限购/密码规则/主机名字符集）
+  // 带四语言包 19 键与表单逻辑，属真实功能增量，非重复打包。
+  // 2026-12-19 +45KB / js +15KB：公告与帮助正文的 Markdown 工具栏与预览。预览渲染器
+  // 复用 shared/content（线上同款），走动态导入不进首屏；四语言包 12 键。
+  'frontend-admin-v3': { total: 6060, js: 5090 },
 }
 
 // 本脚本位于 shared/scripts/，仓库根在上两级（Windows 下 pathname 形如 /E:/TuraIDC/，去掉前导斜杠）

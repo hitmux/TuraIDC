@@ -158,4 +158,102 @@ final class SecretLogDataTest extends TestCase
         config(['logging.fingerprint_key' => str_repeat('b', 32), 'logging.fingerprint_key_id' => 'two']);
         $this->assertNotSame($before, SecretLogData::fingerprint('secret', 'test'));
     }
+
+    public function test_recovery_code_and_social_register_intent_are_fingerprinted(): void
+    {
+        config(['logging.fingerprint_key' => str_repeat('s', 32), 'logging.fingerprint_key_id' => 'test-rc']);
+        $recovery = 'REC-SECRET-999';
+        $twoFactorCode = '246810';
+        $intent = 'INTENT-SECRET-888';
+
+        $structured = SecretLogData::sanitize([
+            'recovery_code' => $recovery,
+            'recoveryCode' => $recovery,
+            'two_factor_code' => $twoFactorCode,
+            'twoFactorCode' => $twoFactorCode,
+            'two-factor-code' => $twoFactorCode,
+            'social_register_intent' => $intent,
+            'social-register-intent' => $intent,
+        ]);
+        $encoded = (string) json_encode($structured);
+        $this->assertStringNotContainsString($recovery, $encoded);
+        $this->assertStringNotContainsString($twoFactorCode, $encoded);
+        $this->assertStringNotContainsString($intent, $encoded);
+
+        $text = SecretLogData::text("recovery_code={$recovery}&two_factor_code={$twoFactorCode}&social_register_intent={$intent}");
+        $this->assertStringNotContainsString($recovery, $text);
+        $this->assertStringNotContainsString($twoFactorCode, $text);
+        $this->assertStringNotContainsString($intent, $text);
+    }
+
+    public function test_kv_pairs_and_new_auth_secret_fields_are_fingerprinted_while_bare_key_stays_fingerprinted(): void
+    {
+        config(['logging.fingerprint_key' => str_repeat('k', 32), 'logging.fingerprint_key_id' => 'test-kv']);
+
+        $topSecret = 'test-top-level-key-secret-1';
+        $nestedSecret = 'test-nested-key-secret-2';
+        $kvSecret1 = 'kv-api-key-secret-3';
+        $kvSecret2 = 'kv-client-secret-4';
+        $kvCodes = ['RC-KV-001', 'RC-KV-002'];
+        $otpauth = 'otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&issuer=App';
+
+        $structured = SecretLogData::sanitize([
+            'key' => $topSecret,
+            'nested' => ['key' => $nestedSecret],
+            'recovery_codes' => ['RC-TOP-001'],
+            'otpauth_uri' => $otpauth,
+            'code_verifier' => 'pkce-verifier-secret',
+            'social_exchange' => 'social-exchange-secret',
+            'attestation_object' => 'webauthn-attest-secret',
+            'items' => [
+                ['key' => 'api_key', 'value' => $kvSecret1, 'group' => 'sms'],
+                ['name' => 'clientSecret', 'value' => $kvSecret2],
+                ['field' => 'recovery_codes', 'value' => $kvCodes],
+            ],
+        ]);
+
+        // 顶层与嵌套普通 key => secret 必须保持严格指纹化
+        $this->assertStringStartsWith('[SECRET:hmac-sha256-v1:test-kv:', (string) $structured['key']);
+        $this->assertStringStartsWith('[SECRET:hmac-sha256-v1:test-kv:', (string) $structured['nested']['key']);
+
+        // {key|name|field, value} 键值对保留元数据键名可读，value 按 kv:<field> 指纹化
+        $this->assertSame('api_key', $structured['items'][0]['key']);
+        $this->assertSame('sms', $structured['items'][0]['group']);
+        $this->assertSame(SecretLogData::fingerprint($kvSecret1, 'kv:api_key'), $structured['items'][0]['value']);
+
+        $this->assertSame('clientSecret', $structured['items'][1]['name']);
+        $this->assertSame(SecretLogData::fingerprint($kvSecret2, 'kv:client_secret'), $structured['items'][1]['value']);
+
+        $this->assertSame('recovery_codes', $structured['items'][2]['field']);
+        $this->assertStringStartsWith('[SECRET:hmac-sha256-v1:test-kv:', (string) $structured['items'][2]['value']);
+
+        $encoded = (string) json_encode($structured);
+        foreach ([
+            $topSecret,
+            $nestedSecret,
+            $kvSecret1,
+            $kvSecret2,
+            'RC-KV-001',
+            'RC-TOP-001',
+            'JBSWY3DPEHPK3PXP',
+            'pkce-verifier-secret',
+            'social-exchange-secret',
+            'webauthn-attest-secret',
+        ] as $secret) {
+            $this->assertStringNotContainsString($secret, $encoded);
+        }
+
+        // 防止裸密钥 + value 兄弟键绕过指纹化，以及超深 URL 编码（10 层嵌套）绕过
+        $deepEncodedName = '%73ecret';
+        for ($i = 0; $i < 10; $i++) {
+            $deepEncodedName = str_replace('%', '%25', $deepEncodedName);
+        }
+        $tricky = SecretLogData::sanitize([
+            ['key' => 'sk_live_secret_12345', 'value' => 'foo'],
+            ['name' => $deepEncodedName, 'value' => 'deep-real-secret-999'],
+        ]);
+        $trickyJson = (string) json_encode($tricky);
+        $this->assertStringNotContainsString('sk_live_secret_12345', $trickyJson);
+        $this->assertStringNotContainsString('deep-real-secret-999', $trickyJson);
+    }
 }

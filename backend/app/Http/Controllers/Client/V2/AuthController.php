@@ -23,12 +23,14 @@ use App\Http\Requests\Client\V2\Auth\UpdateProfileRequest;
 use App\Jobs\SendLoginVerificationCodeJob;
 use App\Models\MessageLog;
 use App\Models\User;
+use App\Models\UserTwoFactor;
 use App\Services\Auth\AccountPolicyService;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\CaptchaPolicyService;
 use App\Services\Auth\GeeTestService;
 use App\Services\Auth\LoginRiskControlService;
 use App\Services\Auth\MessageRateLimitService;
+use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Auth\VerificationCodeService;
 use App\Services\Security\EmailPolicyService;
 use App\Services\System\NotificationService;
@@ -52,6 +54,7 @@ class AuthController extends Controller
         private VerificationCodeService $codeService,
         private AccountPolicyService $accountPolicy,
         private EmailPolicyService $emailPolicyService,
+        private TwoFactorService $twoFactorService,
     ) {}
 
     /**
@@ -104,7 +107,9 @@ class AuthController extends Controller
             throw $exception;
         }
 
-        $this->loginRiskControlService->clearSuccessfulLogin($normalizedAccount, $requestIp);
+        if (empty($result['requires_2fa'])) {
+            $this->loginRiskControlService->clearSuccessfulLogin($normalizedAccount, $requestIp);
+        }
 
         return $this->success($result, '登录成功');
     }
@@ -180,11 +185,13 @@ class AuthController extends Controller
             (string) ($user->password ?? ''),
         );
 
-        $this->loginRiskControlService->clearSuccessfulLogin(
-            $account,
-            (string) $request->ip(),
-            LoginRiskControlService::SCOPE_CLIENT_CODE
-        );
+        if (empty($result['requires_2fa'])) {
+            $this->loginRiskControlService->clearSuccessfulLogin(
+                $account,
+                (string) $request->ip(),
+                LoginRiskControlService::SCOPE_CLIENT_CODE
+            );
+        }
 
         return $this->success($result, '登录成功');
     }
@@ -313,6 +320,8 @@ class AuthController extends Controller
             'nickname' => $user->nickname,
             'display_name' => (string) ($user->display_name ?? ''),
             'phone' => (string) ($user->phone ?? ''),
+            'has_password' => $this->authService->userHasUsablePassword($user),
+            'two_factor_enabled' => $this->twoFactorService->isEnabled(UserTwoFactor::TYPE_CLIENT, (int) $user->id),
             'cash_balance' => (string) $user->balance,
             'credit_limit' => (string) $user->credit_limit,
             'referral_frozen_balance' => (string) $user->referral_frozen_amount,
@@ -515,10 +524,17 @@ class AuthController extends Controller
         $phone = (string) $data['phone'];
         $oldPhone = trim((string) ($user->phone ?? ''));
 
-        // 已有绑定手机时，必须验证旧手机验证码，防止登录态被直接换绑
-        if ($oldPhone !== '' && ! $this->codeService->verifyPhoneCode($user->id, $oldPhone, (string) $data['old_code'], 'verify_bound_phone')) {
-            return $this->error(42200, '原手机验证码错误或已过期');
-        }
+        $this->authService->verifyClientContactChange(
+            user: $user,
+            channel: 'phone',
+            oldValue: $oldPhone,
+            password: isset($data['password']) ? (string) $data['password'] : null,
+            twoFactorCode: isset($data['two_factor_code']) ? (string) $data['two_factor_code'] : null,
+            recoveryCode: isset($data['recovery_code']) ? (string) $data['recovery_code'] : null,
+            oldCode: isset($data['old_code']) ? (string) $data['old_code'] : null,
+            ip: (string) $request->ip(),
+            twoFactorService: $this->twoFactorService,
+        );
 
         $newPhonePurpose = $oldPhone !== '' ? 'change_phone' : 'bind_phone';
         $verified = $this->codeService->verifyPhoneCode($user->id, $phone, (string) $data['code'], $newPhonePurpose);
@@ -601,10 +617,17 @@ class AuthController extends Controller
 
         $this->emailPolicyService->assertNewEmailAllowed($email, (string) $request->ip(), (int) $user->id);
 
-        // 已有绑定邮箱时，必须验证旧邮箱验证码，防止登录态被直接换绑
-        if ($oldEmail !== '' && ! $this->codeService->verifyEmailCode($user->id, $oldEmail, (string) $data['old_code'], 'verify_bound_email')) {
-            return $this->error(42200, '原邮箱验证码错误或已过期');
-        }
+        $this->authService->verifyClientContactChange(
+            user: $user,
+            channel: 'email',
+            oldValue: $oldEmail,
+            password: isset($data['password']) ? (string) $data['password'] : null,
+            twoFactorCode: isset($data['two_factor_code']) ? (string) $data['two_factor_code'] : null,
+            recoveryCode: isset($data['recovery_code']) ? (string) $data['recovery_code'] : null,
+            oldCode: isset($data['old_code']) ? (string) $data['old_code'] : null,
+            ip: (string) $request->ip(),
+            twoFactorService: $this->twoFactorService,
+        );
 
         $verified = $this->codeService->verifyEmailCode($user->id, $email, (string) $data['code'], 'change_email');
         if (! $verified) {

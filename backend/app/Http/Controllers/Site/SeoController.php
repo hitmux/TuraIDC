@@ -15,6 +15,14 @@ use Illuminate\Http\Response;
  */
 class SeoController extends Controller
 {
+    /**
+     * 官网 SSR HTML 响应的 CSP，与 deploy/nginx/frontend-csp-www.conf 逐条对齐。
+     *
+     * /seo/www/{path} 挂载了 AppendSecurityHeaders 中间件；显式下发官网 CSP
+     * 可防止中间件回写面向 JSON API 的严格策略（script-src 'self'）。
+     */
+    public const WWW_CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://hm.baidu.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https:; media-src 'self' https: blob:; frame-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+
     public function __construct(
         private readonly SeoRenderService $seoRenderService,
     ) {}
@@ -26,6 +34,7 @@ class SeoController extends Controller
         return response($rendered['html'], $rendered['status'], [
             'Content-Type' => 'text/html; charset=UTF-8',
             'X-Content-Type-Options' => 'nosniff',
+            'Content-Security-Policy' => self::WWW_CONTENT_SECURITY_POLICY,
         ]);
     }
 

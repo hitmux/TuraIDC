@@ -60,6 +60,7 @@ final class BillingCycle
 
     /** @var array<string, string> */
     public const LABELS = [
+        self::ON_TRIAL => '试用',
         self::MONTHLY => '月付',
         self::QUARTERLY => '季付',
         self::SEMIANNUALLY => '半年付',
@@ -68,15 +69,15 @@ final class BillingCycle
         self::TRIENNIALLY => '三年付',
         self::ONE_TIME => '一次性',
         self::FREE => '免费',
-        self::ON_TRIAL => '试用机',
     ];
 
     /**
-     * 周期对应的自然月数。一次性与免费不产生续期，记 0。
+     * 周期对应的自然月数。一次性、免费与试用不产生续期，记 0。
      *
      * @var array<string, int>
      */
     public const MONTHS = [
+        self::ON_TRIAL => 0,
         self::MONTHLY => 1,
         self::QUARTERLY => 3,
         self::SEMIANNUALLY => 6,
@@ -85,15 +86,15 @@ final class BillingCycle
         self::TRIENNIALLY => 36,
         self::ONE_TIME => 0,
         self::FREE => 0,
-        self::ON_TRIAL => 0,
     ];
 
     /**
-     * 展示与排序用的规范顺序，由短到长。
+     * 展示与排序用的规范顺序，由短到长（试用排最前，与 shared/billingCycle.js 保持一致）。
      *
      * @var list<string>
      */
     public const ORDER = [
+        self::ON_TRIAL,
         self::MONTHLY,
         self::QUARTERLY,
         self::SEMIANNUALLY,
@@ -102,7 +103,6 @@ final class BillingCycle
         self::TRIENNIALLY,
         self::ONE_TIME,
         self::FREE,
-        self::ON_TRIAL,
     ];
 
     /**

@@ -19,7 +19,7 @@
           >{{ primaryConnectionLabel }}：{{ primaryConnectionValues[0] || '--' }}</span
         >
         <span v-if="compact" class="meta-item meta-region">{{ compactRegionLabel }}：{{ serviceRegion }}</span>
-        <div class="console-auto-renew-line">
+        <div v-if="!isNonRenewable || Number(detail.auto_renew) === 1" class="console-auto-renew-line">
           <span>{{ $t('serviceConsole.autoRenew') }}</span>
           <t-switch
             :value="Number(detail.auto_renew) === 1"
@@ -57,7 +57,7 @@
           <template #icon><refresh-icon /></template>
           {{ $t('serviceConsole.statusSync') }}
         </t-button>
-        <t-button v-if="!isTrialMachine" variant="outline" @click="openRenewDialog">
+        <t-button v-if="!isNonRenewable" variant="outline" @click="openRenewDialog">
           <template #icon><money-icon /></template>
           {{ $t('serviceConsole.renewLabel') }}
         </t-button>
@@ -167,6 +167,7 @@ const {
   actionLoading,
   autoRenewLoading,
   canSyncStatus,
+  isNonRenewable,
   serviceRegion,
   primaryConnectionLabel,
   primaryConnectionValues,
@@ -206,17 +207,6 @@ const moreOptions = computed(() => [
 ]);
 
 const hasUpgradeEntry = computed(() => Boolean(detail.value.actions?.upgrade ?? false));
-
-/**
- * 试用机（上游下发 ontrial）不支持续费，隐藏续费入口。
- * 与 CDN 总览「付费信息」卡的判断保持一致，避免头部能点却弹不出。
- */
-const isTrialMachine = computed(
-  () =>
-    String(detail.value.billing_cycle || '')
-      .trim()
-      .toLowerCase() === 'ontrial',
-);
 
 const isInstanceRunning = computed(() => instanceStatusTheme.value === 'success');
 

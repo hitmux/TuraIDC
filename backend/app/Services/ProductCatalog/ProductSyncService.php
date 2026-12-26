@@ -79,6 +79,9 @@ class ProductSyncService
         $this->hierarchyService = $hierarchyService ?? app(ProductGroupHierarchyService::class);
     }
 
+    /** 每人试用台数的业务上限，与管理端 StoreProductRequest 的 max:1000 对齐 */
+    public const TRIAL_MAX_PER_USER_CAP = 1000;
+
     public function batchSyncProducts(array $data): array
     {
         $productIds = collect($data['product_ids'] ?? [])
@@ -92,9 +95,12 @@ class ProductSyncService
         $syncPricing = (int) ($data['sync_pricing'] ?? 0) === 1;
         $syncConfigOptions = (int) ($data['sync_config_options'] ?? 0) === 1;
         $syncConfigPricing = (int) ($data['sync_config_pricing'] ?? 0) === 1;
+        // 试用独立开关（默认开，与弹窗默认全选一致）：试用价/时长/资格随上游
+        // catalog 的 ontrial_* 一起更新，上游关了本地不再白送
+        $syncTrial = (int) ($data['sync_trial'] ?? 1) === 1;
 
         throw_if(
-            ! $syncPricing && ! $syncConfigOptions && ! $syncConfigPricing,
+            ! $syncPricing && ! $syncConfigOptions && ! $syncConfigPricing && ! $syncTrial,
             new BusinessException('请至少选择一个同步项')
         );
 
@@ -158,27 +164,34 @@ class ProductSyncService
                     $supplierProducts
                 )));
 
-                if ($syncPricing) {
+                if ($syncPricing || $syncTrial) {
                     $catalog = $catalogCapability->getProductCatalog($supplier);
                     $catalogProducts = $catalog['products'] ?? [];
+
+                    $selectedIds = collect($supplierProducts)
+                        ->map(fn (Product $product) => $this->resolveProductUpstreamProductId($product))
+                        ->filter(fn (int $supplierProductId) => $supplierProductId > 0)
+                        ->values()
+                        ->all();
 
                     // ZJMF 等上游的列表接口不返回价格，价格要按选中的商品单独补充；
                     // 少了这一步，buildImportedPricing() 会因「上游商品缺少可导入价格」
                     // 把整批同步全部跳过（对接重上架后的供应商时实测）。
-                    if (method_exists($catalogCapability, 'hydrateSelectedPricing')) {
-                        $selectedIds = collect($supplierProducts)
-                            ->map(fn (Product $product) => $this->resolveProductUpstreamProductId($product))
-                            ->filter(fn (int $supplierProductId) => $supplierProductId > 0)
-                            ->values()
-                            ->all();
+                    if ($syncPricing && method_exists($catalogCapability, 'hydrateSelectedPricing') && $selectedIds !== []) {
+                        $catalogProducts = $catalogCapability->hydrateSelectedPricing(
+                            $supplier,
+                            $catalogProducts,
+                            $selectedIds,
+                        );
+                    }
 
-                        if ($selectedIds !== []) {
-                            $catalogProducts = $catalogCapability->hydrateSelectedPricing(
-                                $supplier,
-                                $catalogProducts,
-                                $selectedIds,
-                            );
-                        }
+                    // 试用同理：/cart/all 不含 ontrial，需要逐商品从 get_product_config 补充
+                    if ($syncTrial && method_exists($catalogCapability, 'hydrateSelectedTrial') && $selectedIds !== []) {
+                        $catalogProducts = $catalogCapability->hydrateSelectedTrial(
+                            $supplier,
+                            $catalogProducts,
+                            $selectedIds,
+                        );
                     }
 
                     $catalogProducts = collect($catalogProducts)
@@ -210,7 +223,8 @@ class ProductSyncService
                         $remoteStocks,
                         $syncPricing,
                         $syncConfigOptions,
-                        $syncConfigPricing
+                        $syncConfigPricing,
+                        $syncTrial
                     );
 
                     $items[] = array_merge($syncResult, [
@@ -424,6 +438,18 @@ class ProductSyncService
         // 避免批量对接时因缺少可导入价格而全部跳过。
         if (method_exists($catalogCapability, 'hydrateSelectedPricing')) {
             $catalog['products'] = $catalogCapability->hydrateSelectedPricing(
+                $supplier,
+                $catalog['products'] ?? [],
+                $supplierProductIds->all(),
+            );
+            $catalogProducts = collect($catalog['products'] ?? [])
+                ->filter(fn ($item) => is_array($item) && (int) ($item['id'] ?? 0) > 0)
+                ->keyBy(fn (array $item) => (int) ($item['id'] ?? 0));
+        }
+
+        // 试用随导入落库：/cart/all 不含 ontrial，与价格一样逐商品补充
+        if (method_exists($catalogCapability, 'hydrateSelectedTrial')) {
+            $catalog['products'] = $catalogCapability->hydrateSelectedTrial(
                 $supplier,
                 $catalog['products'] ?? [],
                 $supplierProductIds->all(),
@@ -2007,6 +2033,7 @@ class ProductSyncService
         bool $syncPricing,
         bool $syncConfigOptions,
         bool $syncConfigPricing,
+        bool $syncTrial = false,
     ): array {
         $payload = [];
         $updatedFields = [];
@@ -2034,6 +2061,34 @@ class ProductSyncService
             if ($remoteStock !== null) {
                 $payload['stock'] = $remoteStock;
                 $updatedFields[] = 'stock';
+            }
+
+        }
+
+        // 试用独立开关：试用价/时长/资格随上游 catalog 的 ontrial_* 一起更新，
+        // 上游关了试用本地不再白送。条件判断放分支内：/cart/all 类上游的
+        // catalog 条目没有 ontrial 字段时 buildImportedTrialPayload 返回全关，
+        // 勾了同步试用却拉不到试用信息的上游（如旧版魔方）不会误关本地试用。
+        if ($syncTrial && array_key_exists('ontrial', $catalogProducts[$supplierProductId] ?? [])) {
+            $trialPayload = $this->buildImportedTrialPayload($catalogProducts[$supplierProductId] ?? []);
+            $localTrial = [
+                'trial_enabled' => (int) ($product->trial_enabled ?? 0),
+                'trial_days' => (int) ($product->trial_days ?? 0),
+                'trial_price' => number_format((float) ($product->trial_price ?? 0), 2, '.', ''),
+                'trial_once_per_user' => (int) ($product->trial_once_per_user ?? 1),
+                'trial_cycle_type' => $product->trialCycleType(),
+                'trial_max_per_user' => $product->trialMaxPerUser(),
+                'trial_num_rule' => (int) ($product->trial_num_rule ?? 0),
+                // cast 已是 list，直接取；PHPStan 对恒 list 的 array_values 报冗余
+                'trial_conditions' => (array) ($product->trial_conditions ?? []),
+            ];
+            $sortedLocal = $localTrial;
+            $sortedRemote = $trialPayload;
+            sort($sortedLocal['trial_conditions']);
+            sort($sortedRemote['trial_conditions']);
+            if ($sortedLocal !== $sortedRemote) {
+                $payload = array_merge($payload, $trialPayload);
+                $updatedFields[] = 'trial';
             }
         }
 
@@ -2731,6 +2786,9 @@ class ProductSyncService
             'status' => $defaultStatus,
             'sort_order' => 0,
             'auto_setup' => $defaultAutoSetup,
+            // 上游试用：catalog 里 ontrial=1 才视为可试用，时长按天/小时归一——
+            // 本地只支持按天（trial_days），上游按小时给的最小折算 1 天。
+            ...$this->buildImportedTrialPayload($supplierProduct),
             'upstream_binding' => [
                 'provider_key' => $providerKey !== null && trim($providerKey) !== '' ? trim($providerKey) : null,
                 'supplier_id' => (int) $supplier->id,
@@ -2744,6 +2802,83 @@ class ProductSyncService
         }
 
         return $payload;
+    }
+
+    /**
+     * 上游试用 → 本地 trial_* 列（对齐魔方 pay_type 的试用口径）。
+     *
+     * 上游用 ontrial / ontrial_cycle / ontrial_cycle_type / ontrial_price /
+     * ontrial_max_per_user / ontrial_conditions 表达试用，本地逐项落库：
+     *   - 时长保留上游单位（day / hour），不再折算成天；
+     *   - 台数与资格条件一并带下来，拿不到时按魔方默认「每人 1 台、无额外条件」；
+     *   - 上游没给 ontrial=1 时一律关闭，不在导入时「猜」试用。
+     *
+     * @param  array<string, mixed>  $supplierProduct
+     * @return array<string, mixed>
+     */
+    /**
+     * 上游「每人试用台数」归一（对齐魔方 pay_ontrial_num）。
+     *
+     * 语义与本地一致：-1 = 不限、0 = 不允许试用、1..上限 = 每人上限。
+     * 上游常用极大值（本家实测 9999999999）表达「不限」，直接透传会超出
+     * products.trial_max_per_user（int，管理端校验上限 1000）触发
+     * SQLSTATE[22003]/1264，整批同步中断。超上限一律归一为 -1（不限）。
+     */
+    public static function normalizeImportedTrialMaxPerUser(mixed $raw): int
+    {
+        if (! is_numeric($raw)) {
+            return 1;
+        }
+
+        $value = (int) $raw;
+
+        if ($value > self::TRIAL_MAX_PER_USER_CAP) {
+            return -1;
+        }
+
+        // 小于 -1 的负数没有语义，按「默认 1 台/人」处理，避免意外放开
+        return $value < -1 ? 1 : $value;
+    }
+
+    private function buildImportedTrialPayload(array $supplierProduct): array
+    {
+        $enabled = (int) ($supplierProduct['ontrial'] ?? 0) === 1;
+        $duration = max((int) ($supplierProduct['ontrial_cycle'] ?? 0), 0);
+        $cycleType = strtolower(trim((string) ($supplierProduct['ontrial_cycle_type'] ?? 'day')));
+        $cycleType = $cycleType === 'hour' ? 'hour' : 'day';
+        $days = $duration;
+        $price = $this->normalizeImportedAmount($supplierProduct['ontrial_price'] ?? null) ?? '0.00';
+        // 台数：上游给了 max_per_user 就按它（-1 不限），否则按魔方默认 1 台/人。
+        // 必须归一：上游常用极大值（生产实测 9999999999）表达「不限」，原样落库会
+        // 撑爆 products.trial_max_per_user（int）→ SQLSTATE 1264，整批同步中断。
+        $maxPerUser = self::normalizeImportedTrialMaxPerUser(
+            $supplierProduct['ontrial_max_per_user'] ?? null
+        );
+        $countAll = (int) ($supplierProduct['ontrial_num_rule'] ?? 0) === 0;
+        // 保留上游下发的全部非空小写条件名（已知项保持规范顺序），避免落库前静默剔除未知条件绕过 CheckoutService fail-closed 拦截
+        $normalizedConditions = array_values(array_unique(array_filter(
+            array_map(
+                static fn (mixed $item): string => mb_substr(strtolower(trim((string) $item)), 0, 64),
+                (array) ($supplierProduct['ontrial_conditions'] ?? [])
+            ),
+            static fn (string $item): bool => $item !== ''
+        )));
+        $knownConditions = ['email', 'phone', 'wechat', 'realname'];
+        $conditions = array_merge(
+            array_intersect($knownConditions, $normalizedConditions),
+            array_diff($normalizedConditions, $knownConditions)
+        );
+
+        return [
+            'trial_enabled' => $enabled && $days > 0 ? 1 : 0,
+            'trial_days' => $enabled && $days > 0 ? min($days, $cycleType === 'hour' ? 8760 : 365) : 0,
+            'trial_price' => $enabled && $days > 0 ? $price : '0.00',
+            'trial_once_per_user' => $enabled && $days > 0 && $maxPerUser === 1 ? 1 : 0,
+            'trial_cycle_type' => $cycleType,
+            'trial_max_per_user' => $enabled && $days > 0 ? $maxPerUser : 0,
+            'trial_num_rule' => $countAll ? 0 : 1,
+            'trial_conditions' => $conditions,
+        ];
     }
 
     private function buildImportedPurchaseRequires(string $name): array

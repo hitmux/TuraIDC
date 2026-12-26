@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -451,9 +452,42 @@ function defaultIsUnixSocket(socketPath) {
 }
 
 function defaultDiscoverPhpFpmSockets() {
-  const dirs = ["/run/php", "/var/run/php"];
+  const fpmDirs = ["/run/php-fpm", "/var/run/php-fpm"];
+  const remiBase = "/var/opt/remi";
+  if (existsSync(remiBase)) {
+    try {
+      for (const entry of readdirSync(remiBase)) {
+        if (/^php\d+$/i.test(entry)) {
+          fpmDirs.push(path.join(remiBase, entry, "run", "php-fpm"));
+        }
+      }
+    } catch {
+      // 无权限读取 Remi 目录时跳过提示发现
+    }
+  }
+
+  const debianDirs = ["/run/php", "/var/run/php"];
   const found = new Set();
-  for (const dir of dirs) {
+
+  for (const dir of fpmDirs) {
+    if (!existsSync(dir)) {
+      continue;
+    }
+    try {
+      for (const entry of readdirSync(dir)) {
+        if (/\.sock$/i.test(entry)) {
+          const full = path.join(dir, entry);
+          if (defaultIsUnixSocket(full)) {
+            found.add(full);
+          }
+        }
+      }
+    } catch {
+      // 无权限读取目录时跳过提示发现
+    }
+  }
+
+  for (const dir of debianDirs) {
     if (!existsSync(dir)) {
       continue;
     }
@@ -470,6 +504,7 @@ function defaultDiscoverPhpFpmSockets() {
       // 无权限读取目录时跳过提示发现
     }
   }
+
   return [...found].sort();
 }
 
@@ -511,7 +546,7 @@ export function validateNginxPhpFpmSockets(
       const hint =
         detected.length > 0
           ? `（当前系统检测到：${detected.join("、")}）`
-          : "（当前未在 /run/php 检测到运行中的 PHP-FPM socket）";
+          : "（当前未在 /run/php-fpm、/var/opt/remi/php*/run/php-fpm 或 /run/php 检测到运行中的 PHP-FPM socket）";
       addFailure(
         failures,
         `NGINX_PHP_FPM:${socketPath}`,
@@ -521,6 +556,358 @@ export function validateNginxPhpFpmSockets(
   }
 
   return { sockets, failures };
+}
+
+const SELINUX_REQUIRED_BOOLEANS = [
+  "httpd_can_network_connect",
+  "httpd_can_network_connect_db",
+];
+
+const SELINUX_WRITABLE_RELATIVE_DIRS = [
+  "storage",
+  "bootstrap/cache",
+  "public/uploads",
+  "public/media",
+];
+
+const SELINUX_REQUIRED_HTTP_PORTS = [
+  8080, 8081, 8082, 8083, 8100, 10080, 10081, 10082, 10083,
+];
+
+/**
+ * 解析 `semanage port -l` 输出中 http_port_t (tcp) 的端口集合（兼容单端口与端口区间如 8080-8083）。
+ */
+export function parseHttpPortTOutput(output) {
+  const ports = new Set();
+  for (const rawLine of String(output ?? "").split(/\r?\n/)) {
+    const match = /^\s*http_port_t\s+tcp\s+(.+)$/i.exec(rawLine);
+    if (!match?.[1]) {
+      continue;
+    }
+    for (const token of match[1].split(",")) {
+      const part = token.trim();
+      const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+      if (rangeMatch) {
+        const start = Number(rangeMatch[1]);
+        const end = Number(rangeMatch[2]);
+        if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start <= 1024) {
+          for (let port = start; port <= end; port += 1) {
+            ports.add(port);
+          }
+        }
+        continue;
+      }
+      if (/^\d+$/.test(part)) {
+        ports.add(Number(part));
+      }
+    }
+  }
+  return ports;
+}
+
+function defaultReadSelinuxHttpPorts() {
+  try {
+    const out = execFileSync("semanage", ["port", "-l"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parseHttpPortTOutput(out);
+  } catch {
+    return null;
+  }
+}
+
+function defaultIsSelinuxEnforcing() {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  try {
+    return readFileSync("/sys/fs/selinux/enforce", "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
+function defaultReadSelinuxBoolean(name) {
+  const sysfsPath = path.join("/sys/fs/selinux/booleans", name);
+  if (existsSync(sysfsPath)) {
+    try {
+      const raw = readFileSync(sysfsPath, "utf8").trim();
+      const firstToken = raw.split(/\s+/)[0];
+      if (firstToken === "1") {
+        return true;
+      }
+      if (firstToken === "0") {
+        return false;
+      }
+    } catch {
+      // 回退到 getsebool 命令
+    }
+  }
+
+  try {
+    const out = execFileSync("getsebool", [name], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (/-->\s*on\b/i.test(out)) {
+      return true;
+    }
+    if (/-->\s*off\b/i.test(out)) {
+      return false;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultReadSelinuxContext(targetPath) {
+  try {
+    const out = execFileSync("stat", ["-c", "%C", targetPath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (out && out !== "?") {
+      return out;
+    }
+  } catch {
+    // 回退到 ls -Zd
+  }
+
+  try {
+    const out = execFileSync("ls", ["-Zd", targetPath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return out ? out.split(/\s+/)[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 从 Nginx 配置文件提取生效的非标准 listen TCP 端口（忽略注释、unix socket 与 80/443）。
+ */
+export function extractNginxListenPorts(nginxConfText) {
+  const ports = new Set();
+  for (const rawLine of String(nginxConfText ?? "").split(/\r?\n/)) {
+    const uncommented = rawLine.replace(/#.*$/, "");
+    for (const match of uncommented.matchAll(/\blisten\s+([^;\s]+)/gi)) {
+      const target = match[1]?.trim() ?? "";
+      if (!target || target.toLowerCase().startsWith("unix:")) {
+        continue;
+      }
+
+      let portStr = "";
+      const bracketIpv6 = /^\[[^\]]+\]:(\d+)$/.exec(target);
+      if (bracketIpv6) {
+        portStr = bracketIpv6[1];
+      } else if (/^\d+$/.test(target)) {
+        portStr = target;
+      } else {
+        const hostPort = /:(\d+)$/.exec(target);
+        if (hostPort) {
+          portStr = hostPort[1];
+        }
+      }
+
+      if (!portStr) {
+        continue;
+      }
+
+      const port = Number(portStr);
+      if (
+        Number.isInteger(port) &&
+        port >= 1 &&
+        port <= 65535 &&
+        port !== 80 &&
+        port !== 443
+      ) {
+        ports.add(port);
+      }
+    }
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+/**
+ * 解析 `--selinux-ports=8080,8081,...` 逗号分隔端口列表并校验合法 TCP 端口范围。
+ */
+export function parseSelinuxPortsArg(rawValue) {
+  const tokens = String(rawValue ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    throw new Error("--selinux-ports 不能为空，请提供逗号分隔的 TCP 端口号。");
+  }
+
+  const ports = new Set();
+  for (const token of tokens) {
+    if (!/^\d+$/.test(token)) {
+      throw new Error(`--selinux-ports 包含无效端口：${token}`);
+    }
+    const port = Number(token);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`--selinux-ports 端口超出范围（1-65535）：${token}`);
+    }
+    ports.add(port);
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+/**
+ * 依据显式 `--selinux-ports` 与 `--nginx-conf` 解析需要强校验的 SELinux 非标 http_port_t 端口集合。
+ * 未显式传参且仅监听 80/443（或未提供 nginx 配置）时，不硬失败 9 个倒置 WAF 端口，仅给出 warning。
+ */
+export function resolveSelinuxRequiredPorts(
+  { selinuxPorts = null, nginxConfPaths = [] } = {},
+  { readText = (filePath) => readFileSync(filePath, "utf8") } = {},
+) {
+  if (Array.isArray(selinuxPorts) && selinuxPorts.length > 0) {
+    return { requiredPorts: selinuxPorts, skipPortWarning: null };
+  }
+
+  if (!Array.isArray(nginxConfPaths) || nginxConfPaths.length === 0) {
+    return {
+      requiredPorts: [],
+      skipPortWarning:
+        "未提供 --nginx-conf 或 --selinux-ports，已跳过 SELinux http_port_t 非标端口强校验；如使用倒置 WAF / VNC 中继等非标端口，请手动传入 --selinux-ports=8080,8081,...。",
+    };
+  }
+
+  const discovered = new Set();
+  let readableCount = 0;
+  for (const confPath of nginxConfPaths) {
+    try {
+      const content = readText(path.resolve(confPath));
+      readableCount += 1;
+      for (const port of extractNginxListenPorts(content)) {
+        discovered.add(port);
+      }
+    } catch {
+      // 配置文件读取失败已由 validateNginxPhpFpmSockets 报告，这里不重复硬失败 9 个默认端口
+    }
+  }
+
+  if (discovered.size > 0) {
+    return {
+      requiredPorts: [...discovered].sort((a, b) => a - b),
+      skipPortWarning: null,
+    };
+  }
+
+  return {
+    requiredPorts: [],
+    skipPortWarning:
+      readableCount > 0
+        ? "未从 --nginx-conf 解析到非标准 listen 端口（仅 80/443），已跳过 SELinux 非标 http_port_t 端口强校验；如前置了 SafeLine 或启用了 VNC 中继，请显式传入 --selinux-ports=...。"
+        : "未能从 --nginx-conf 解析 listen 端口，已跳过 SELinux 非标 http_port_t 端口强校验。",
+  };
+}
+
+/**
+ * 只读检查 CentOS Stream 10 / RHEL 的 SELinux Enforcing 就绪状态。
+ * 仅在检测到 SELinux Enforcing 时运行；命令或 sysfs 不可用时优雅记录 warning 不崩溃。
+ */
+export function validateSelinuxReadiness(
+  backendRoot,
+  {
+    isEnforcing = defaultIsSelinuxEnforcing,
+    readBoolean = defaultReadSelinuxBoolean,
+    readContext = defaultReadSelinuxContext,
+    readHttpPorts = defaultReadSelinuxHttpPorts,
+    semanagePortOutput,
+    selinuxPorts,
+    requiredPorts = SELINUX_REQUIRED_HTTP_PORTS,
+    skipPortWarning = null,
+    pathExists = existsSync,
+  } = {},
+) {
+  const failures = [];
+  const warnings = [];
+
+  if (!isEnforcing()) {
+    return { enforcing: false, failures, warnings };
+  }
+
+  for (const name of SELINUX_REQUIRED_BOOLEANS) {
+    const value = readBoolean(name);
+    if (value === null) {
+      warnings.push(
+        `无法自动读取 SELinux 布尔值 ${name}（请手动执行 getsebool ${name} 确认其为 on）。`,
+      );
+    } else if (value !== true) {
+      addFailure(
+        failures,
+        `SELINUX_BOOL:${name}`,
+        `SELinux Enforcing 下 ${name} 未开启，将导致 Nginx/PHP-FPM 无法连接上游/MySQL/Redis；请执行：sudo setsebool -P ${name} 1`,
+      );
+    }
+  }
+
+  if (backendRoot) {
+    const resolvedRoot = path.resolve(backendRoot);
+    for (const relDir of SELINUX_WRITABLE_RELATIVE_DIRS) {
+      const absDir = path.join(resolvedRoot, relDir);
+      if (!pathExists(absDir)) {
+        warnings.push(
+          `可写目录不存在，跳过 SELinux 上下文检查：${absDir}。`,
+        );
+        continue;
+      }
+      const context = readContext(absDir);
+      if (context === null) {
+        warnings.push(
+          `无法自动读取目录 ${absDir} 的 SELinux 上下文（请手动执行 ls -Zd '${absDir}' 确认包含 httpd_sys_rw_content_t）。`,
+        );
+      } else if (!context.includes("httpd_sys_rw_content_t")) {
+        addFailure(
+          failures,
+          `SELINUX_CONTEXT:${relDir}`,
+          `目录 ${absDir} 当前 SELinux 上下文为 ${context}，缺少 httpd_sys_rw_content_t；请执行：(sudo semanage fcontext -m -t httpd_sys_rw_content_t '${absDir}(/.*)?' 2>/dev/null || sudo semanage fcontext -a -t httpd_sys_rw_content_t '${absDir}(/.*)?') && sudo restorecon -Rv '${absDir}'`,
+        );
+      }
+    }
+  } else {
+    warnings.push(
+      "未提供 --env，已跳过可写目录（storage、bootstrap/cache、public/uploads、public/media）的 SELinux 上下文检查，仅检查 SELinux 布尔值与 http_port_t 端口。",
+    );
+  }
+
+  if (requiredPorts.length === 0) {
+    if (skipPortWarning) {
+      warnings.push(skipPortWarning);
+    }
+    return { enforcing: true, failures, warnings };
+  }
+
+  let httpPorts;
+  if (semanagePortOutput !== undefined) {
+    httpPorts = parseHttpPortTOutput(semanagePortOutput);
+  } else if (selinuxPorts !== undefined) {
+    httpPorts = new Set([...selinuxPorts].map(Number).filter(Number.isInteger));
+  } else {
+    httpPorts = readHttpPorts();
+  }
+
+  if (httpPorts === null) {
+    warnings.push(
+      `无法自动读取 SELinux http_port_t 端口列表（请手动执行 semanage port -l | grep http_port_t 确认包含 ${requiredPorts.join("、")}）。`,
+    );
+  } else {
+    const missingPorts = requiredPorts.filter((port) => !httpPorts.has(Number(port)));
+    for (const port of missingPorts) {
+      addFailure(
+        failures,
+        `SELINUX_PORT:${port}`,
+        `SELinux Enforcing 下 TCP 端口 ${port} 未加入 http_port_t，将导致 Nginx/SafeLine 绑定或反代失败；请执行：sudo semanage port -m -t http_port_t -p tcp ${port} 2>/dev/null || sudo semanage port -a -t http_port_t -p tcp ${port}`,
+      );
+    }
+  }
+
+  return { enforcing: true, failures, warnings };
 }
 
 function readHeader(headers, name) {
@@ -783,10 +1170,11 @@ export async function runNetworkChecks(publicUrls, minimumCertificateDays = 14) 
   );
 }
 
-function parseArguments(argv) {
+export function parseArguments(argv) {
   const options = {
     envPath: "",
     nginxConfPaths: [],
+    selinuxPorts: null,
     json: false,
     minimumCertificateDays: 14,
     network: false,
@@ -808,6 +1196,13 @@ function parseArguments(argv) {
       index += 1;
     } else if (argument.startsWith("--nginx-conf=")) {
       options.nginxConfPaths.push(argument.slice("--nginx-conf=".length));
+    } else if (argument === "--selinux-ports") {
+      options.selinuxPorts = parseSelinuxPortsArg(argv[index + 1] ?? "");
+      index += 1;
+    } else if (argument.startsWith("--selinux-ports=")) {
+      options.selinuxPorts = parseSelinuxPortsArg(
+        argument.slice("--selinux-ports=".length),
+      );
     } else if (argument.startsWith("--min-cert-days=")) {
       options.minimumCertificateDays = Number(
         argument.slice("--min-cert-days=".length),
@@ -827,9 +1222,12 @@ function parseArguments(argv) {
   if (
     !options.envPath &&
     !options.network &&
-    options.nginxConfPaths.length === 0
+    options.nginxConfPaths.length === 0 &&
+    options.selinuxPorts === null
   ) {
-    throw new Error("至少指定 --env=<path>、--nginx-conf=<path> 或 --network。");
+    throw new Error(
+      "至少指定 --env=<path>、--nginx-conf=<path>、--selinux-ports=<ports> 或 --network。",
+    );
   }
 
   return options;
@@ -891,6 +1289,63 @@ export function loadNetworkOrigins(values, runtimeEnvironment = process.env) {
   return { origins, failures };
 }
 
+export function evaluateSelinuxPreflight(
+  { envPath = "", selinuxPorts = null, nginxConfPaths = [] },
+  deps = {},
+) {
+  const { requiredPorts, skipPortWarning } = resolveSelinuxRequiredPorts(
+    { selinuxPorts, nginxConfPaths },
+    deps,
+  );
+  const backendRoot = envPath ? path.dirname(path.resolve(envPath)) : null;
+  const selinuxCheck = validateSelinuxReadiness(backendRoot, {
+    ...deps,
+    requiredPorts,
+    skipPortWarning,
+  });
+
+  if (!selinuxCheck.enforcing) {
+    if (selinuxPorts !== null) {
+      return {
+        results: [
+          {
+            check: "selinux-readiness",
+            ok: true,
+            skipped: true,
+            message:
+              "当前系统未启用 SELinux Enforcing，已跳过 --selinux-ports 检查。",
+          },
+        ],
+        warnings: [],
+      };
+    }
+    return { results: [], warnings: [] };
+  }
+
+  const results = [];
+  if (selinuxCheck.failures.length === 0) {
+    results.push({
+      check: "selinux-readiness",
+      ok: true,
+      warnings: selinuxCheck.warnings,
+    });
+  } else {
+    results.push(
+      ...selinuxCheck.failures.map((failure) => ({ ...failure, ok: false })),
+    );
+    if (selinuxCheck.warnings.length > 0) {
+      results.push({
+        check: "selinux-readiness",
+        ok: false,
+        message: `SELinux 就绪检查存在 ${selinuxCheck.failures.length} 项失败，另有 ${selinuxCheck.warnings.length} 条告警。`,
+        warnings: selinuxCheck.warnings,
+      });
+    }
+  }
+
+  return { results, warnings: selinuxCheck.warnings };
+}
+
 async function main() {
   const options = parseArguments(process.argv.slice(2));
   const envValues = options.envPath ? loadEnvValues(options.envPath) : {};
@@ -902,6 +1357,16 @@ async function main() {
       results.push({ check: "production-env", ok: true });
     } else {
       results.push(...failures.map((failure) => ({ ...failure, ok: false })));
+    }
+  }
+
+  if (options.envPath || options.selinuxPorts !== null) {
+    const selinuxOutcome = evaluateSelinuxPreflight(options);
+    results.push(...selinuxOutcome.results);
+    for (const warning of selinuxOutcome.warnings) {
+      if (!options.json) {
+        console.warn(`[WARN] selinux-readiness: ${warning}`);
+      }
     }
   }
 
@@ -935,7 +1400,11 @@ async function main() {
   } else {
     for (const result of results) {
       if (result.ok) {
-        console.log(`[PASS] ${result.check}`);
+        console.log(
+          result.skipped && result.message
+            ? `[SKIP] ${result.check}: ${result.message}`
+            : `[PASS] ${result.check}`,
+        );
       } else {
         console.error(`[FAIL] ${result.check}: ${result.message}`);
       }

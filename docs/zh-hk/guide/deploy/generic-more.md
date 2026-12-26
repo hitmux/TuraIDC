@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: adee8ee3b427cbc020ee41ef428828f85c308e3fc2595f267532133eeddf53ad
+sourceHash: 255d2129c47578fbedf893d3ae49a0d8ce31a82950d6b1f2424718f542d2e415
 generated: zh-hk
 ---
 
@@ -30,7 +30,7 @@ generated: zh-hk
 >
 > 任一 `location` 裡的 `add_header`（例如靜態資源的 `Cache-Control`），都會導致該路徑的`index.html` 無法使用策略，必須在該 `location` 內再貼一遍 CSP
 >
-> 建議存為 `snippets/frontend-csp-<端>.conf` ，然後再使用 `include`，避免出現錯誤。
+> 建議 CentOS Stream 10 存放在 `/etc/nginx/turaidc/frontend-csp-<端>.conf`（Debian 13 / Ubuntu 存放在 `/etc/nginx/snippets/frontend-csp-<端>.conf`），然後再使用 `include`，避免出現錯誤。
 
 > [!TIP] 自檢
 > 運行 `curl -sI https://console.example.com/ | grep -i content-security-policy` 以確認響應頭存在；
@@ -43,10 +43,10 @@ generated: zh-hk
 
 ### 1 兩種原生部署形態
 
-| 部署形態 | 轉發規則                                                                     | 前端 shell 地址                                               | 備註                           |
-| -------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------ |
-| 寶塔     | [寶塔部署](bt-panel.md#_3-1-站點偽靜態)                                      | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` | 面板託管站點                   |
-| 裸機部署 | [裸機部署](bare-metal.md#_7-2-www-tura-cloud-官網-靜態回退-seo-動態渲染轉發) | 同寶塔                                                        | 注意 API 站點強制 HTTPS 的跳轉 |
+| 部署形態 | 轉發規則                                                 | 前端 shell 地址                                               | 備註                           |
+| -------- | -------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------ |
+| 寶塔     | [寶塔部署](bt-panel.md#_3-1-站點偽靜態)                  | `file://TuraIDC工作目录/frontend-user-v3-www/dist/index.html` | 面板託管站點                   |
+| 裸機部署 | [裸機部署](bare-metal.md#_6-nginx-配置-etc-nginx-conf-d) | 同寶塔                                                        | 注意 API 站點強制 HTTPS 的跳轉 |
 
 ### 2 環境變量
 
@@ -102,20 +102,40 @@ user=www-data
 
 ### 2. systemd 常駐（裸機）
 
+以下內容與倉庫 `deploy/systemd/turaidc-vnc-relay.service` 保持一致（默認用戶 `nginx:nginx` 對齊 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，請改為 `www-data`）。
+
 `/etc/systemd/system/turaidc-vnc-relay.service`：
 
 ```ini
 [Unit]
 Description=TuraIDC VNC Relay (php artisan vnc:relay)
-After=network.target
+After=network.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
-User=www-data
+# 默认对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 www-data。
+User=nginx
+Group=nginx
 WorkingDirectory=/opt/turaidc/backend
-ExecStart=/usr/bin/php artisan vnc:relay
+# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.4 模块流），请改为 /usr/bin/php84。
+ExecStart=/usr/bin/php artisan vnc:relay --host=127.0.0.1
 Restart=always
 RestartSec=3
+LimitNOFILE=8192
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/turaidc/backend/storage
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

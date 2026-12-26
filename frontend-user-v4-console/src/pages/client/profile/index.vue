@@ -70,6 +70,47 @@
         </div>
       </t-card>
 
+      <!-- 社交账号绑定：合并配置驱动 OAuth、彩虹聚合登录以及历史停用渠道的既有绑定。
+           绑定走整页授权跳转，回来后由本页 onMounted 消费回调参数并清理地址栏。 -->
+      <t-card
+        v-if="activeTab === 'security'"
+        class="profile-card"
+        :bordered="false"
+        :title="t('profile.socialBindings')"
+      >
+        <div class="social-binding-list">
+          <div v-for="row in socialBindingRows" :key="row.key" class="security-item">
+            <div>
+              <div class="security-item__head">
+                <social-channel-icon :channel="row.icon" :label="row.label" :size="20" />
+                <strong>{{ row.label }}</strong>
+                <t-tag :theme="row.bound ? 'success' : 'default'" variant="light">
+                  {{ row.bound ? t('profile.socialBound') : t('profile.socialNotBound') }}
+                </t-tag>
+              </div>
+              <p>{{ row.bound ? t('profile.socialBoundDesc') : t('profile.socialBindDesc') }}</p>
+            </div>
+            <t-popconfirm v-if="row.bound" :content="t('profile.socialUnbindConfirm')" @confirm="unbindSocial(row)">
+              <t-button variant="outline" theme="danger" :loading="socialBindingLoading === row.key">{{
+                t('profile.socialUnbind')
+              }}</t-button>
+            </t-popconfirm>
+            <t-button
+              v-else-if="row.source !== 'orphaned'"
+              theme="primary"
+              variant="outline"
+              :loading="socialBindingLoading === row.key"
+              @click="bindSocial(row)"
+            >
+              {{ t('profile.socialBind') }}
+            </t-button>
+          </div>
+          <p v-if="socialBindingRows.length === 0" class="social-binding-empty">
+            {{ t('profile.socialEmpty') }}
+          </p>
+        </div>
+      </t-card>
+
       <t-card v-else-if="activeTab === 'notification'" class="profile-card" :bordered="false">
         <template #actions
           ><t-tag variant="light">{{ $t('profile.enabledTag') }} {{ enabledNotificationCount }}</t-tag></template
@@ -162,12 +203,20 @@
       width="min(30rem, calc(100vw - 2rem))"
     >
       <t-form label-align="top">
-        <!-- 已绑定手机号时后端要求 old_code，必须先给出原号码的取证入口 -->
-        <template v-if="profileForm.phone">
-          <t-form-item :label="t('profile.oldPhoneLabel')"><t-input :value="profileForm.phone" readonly /></t-form-item>
-          <t-form-item :label="t('profile.oldPhoneCodeLabel')">
+        <!-- 换绑原手机号，或纯 OAuth 无密码且未开 2FA 首次绑定时复用已绑邮箱验证码 -->
+        <template v-if="phoneNeedsOldCode">
+          <t-form-item :label="isPhoneRebind ? t('profile.oldPhoneLabel') : t('profile.oldEmailLabel')">
+            <t-input :value="isPhoneRebind ? profileForm.phone : profileForm.email" readonly />
+          </t-form-item>
+          <t-form-item :label="isPhoneRebind ? t('profile.oldPhoneCodeLabel') : t('profile.oldEmailCodeLabel')">
             <div class="bind-code-row">
-              <t-input v-model="phoneForm.oldCode" :placeholder="t('profile.oldPhoneCodePlaceholder')" maxlength="6" />
+              <t-input
+                v-model="phoneForm.oldCode"
+                :placeholder="
+                  isPhoneRebind ? t('profile.oldPhoneCodePlaceholder') : t('profile.oldEmailCodePlaceholder')
+                "
+                maxlength="6"
+              />
               <t-button variant="outline" :disabled="phoneOldCountdown > 0" @click="sendPhoneOldVerificationCode">
                 {{ phoneOldCountdown > 0 ? `${phoneOldCountdown}s` : $t('clientAuth.register.sendCode') }}
               </t-button>
@@ -185,6 +234,20 @@
             </t-button>
           </div>
         </t-form-item>
+        <t-form-item v-if="phoneNeedsPassword" :label="t('twoFactor.passwordLabel')">
+          <t-input v-model="phoneForm.password" type="password" :placeholder="t('twoFactor.passwordPlaceholder')" />
+        </t-form-item>
+        <template v-if="phoneNeedsTwoFactor">
+          <t-form-item v-if="!phoneForm.useRecoveryCode" :label="t('profile.twoFactorCodeLabel')">
+            <t-input v-model="phoneForm.twoFactorCode" maxlength="6" :placeholder="t('twoFactor.codePlaceholder')" />
+          </t-form-item>
+          <t-form-item v-else :label="t('twoFactor.recoveryLabel')">
+            <t-input v-model="phoneForm.recoveryCode" :placeholder="t('twoFactor.recoveryPlaceholder')" />
+          </t-form-item>
+          <t-button variant="text" theme="primary" class="password-forgot" @click="togglePhoneRecoveryMode">
+            {{ phoneForm.useRecoveryCode ? t('twoFactor.useCode') : t('twoFactor.useRecovery') }}
+          </t-button>
+        </template>
       </t-form>
       <template #footer>
         <t-button variant="outline" @click="phoneDialogVisible = false">{{ t('common.cancel') }}</t-button>
@@ -200,12 +263,20 @@
       width="min(30rem, calc(100vw - 2rem))"
     >
       <t-form label-align="top">
-        <!-- 已绑定邮箱时后端要求 old_code，必须先给出原邮箱的取证入口 -->
-        <template v-if="profileForm.email">
-          <t-form-item :label="t('profile.oldEmailLabel')"><t-input :value="profileForm.email" readonly /></t-form-item>
-          <t-form-item :label="t('profile.oldEmailCodeLabel')">
+        <!-- 换绑原邮箱，或纯 OAuth 无密码且未开 2FA 首次绑定时复用已绑手机验证码 -->
+        <template v-if="emailNeedsOldCode">
+          <t-form-item :label="isEmailRebind ? t('profile.oldEmailLabel') : t('profile.oldPhoneLabel')">
+            <t-input :value="isEmailRebind ? profileForm.email : profileForm.phone" readonly />
+          </t-form-item>
+          <t-form-item :label="isEmailRebind ? t('profile.oldEmailCodeLabel') : t('profile.oldPhoneCodeLabel')">
             <div class="bind-code-row">
-              <t-input v-model="emailForm.oldCode" :placeholder="t('profile.oldEmailCodePlaceholder')" maxlength="6" />
+              <t-input
+                v-model="emailForm.oldCode"
+                :placeholder="
+                  isEmailRebind ? t('profile.oldEmailCodePlaceholder') : t('profile.oldPhoneCodePlaceholder')
+                "
+                maxlength="6"
+              />
               <t-button variant="outline" :disabled="emailOldCountdown > 0" @click="sendEmailOldVerificationCode">
                 {{ emailOldCountdown > 0 ? `${emailOldCountdown}s` : $t('clientAuth.register.sendCode') }}
               </t-button>
@@ -223,6 +294,20 @@
             </t-button>
           </div>
         </t-form-item>
+        <t-form-item v-if="emailNeedsPassword" :label="t('twoFactor.passwordLabel')">
+          <t-input v-model="emailForm.password" type="password" :placeholder="t('twoFactor.passwordPlaceholder')" />
+        </t-form-item>
+        <template v-if="emailNeedsTwoFactor">
+          <t-form-item v-if="!emailForm.useRecoveryCode" :label="t('profile.twoFactorCodeLabel')">
+            <t-input v-model="emailForm.twoFactorCode" maxlength="6" :placeholder="t('twoFactor.codePlaceholder')" />
+          </t-form-item>
+          <t-form-item v-else :label="t('twoFactor.recoveryLabel')">
+            <t-input v-model="emailForm.recoveryCode" :placeholder="t('twoFactor.recoveryPlaceholder')" />
+          </t-form-item>
+          <t-button variant="text" theme="primary" class="password-forgot" @click="toggleEmailRecoveryMode">
+            {{ emailForm.useRecoveryCode ? t('twoFactor.useCode') : t('twoFactor.useRecovery') }}
+          </t-button>
+        </template>
       </t-form>
       <template #footer>
         <t-button variant="outline" @click="emailDialogVisible = false">{{ t('common.cancel') }}</t-button>
@@ -231,15 +316,25 @@
         }}</t-button>
       </template>
     </t-dialog>
+
+    <!-- 两步验证管理：安全页的「管理」入口与登录页共用同一套 2FA 接口 -->
+    <two-factor-setup-dialog v-model:visible="twoFactorDialogVisible" @changed="loadTwoFactorStatus" />
   </section>
 </template>
 <script setup lang="ts">
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { CopyIcon } from 'tdesign-icons-vue-next';
-import { computed, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { MessagePlugin } from 'tdesign-vue-next';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
+import type { OAuthProviderSummary, SocialBinding, SocialProvider } from '@/api/auth';
+import { clientAuthApi } from '@/api/auth';
+import SocialChannelIcon from '@/components/auth/SocialChannelIcon.vue';
+import TwoFactorSetupDialog from '@/components/auth/TwoFactorSetupDialog.vue';
 import { useProfile } from '@/domains/account/useProfile';
 import { t } from '@/locales';
+import { toUserMessage } from '@/utils/userMessage';
 
 // 三个路由共用本组件，按路由决定展示哪个分区
 const SECTION_BY_ROUTE: Record<string, 'profile' | 'security' | 'notification'> = {
@@ -262,6 +357,8 @@ const {
   passwordDialogVisible,
   phoneDialogVisible,
   emailDialogVisible,
+  twoFactorDialogVisible,
+  loadTwoFactorStatus,
   passwordMode,
   profileForm,
   agentGroup,
@@ -274,6 +371,16 @@ const {
   emailCountdown,
   phoneOldCountdown,
   emailOldCountdown,
+  isPhoneRebind,
+  phoneNeedsOldCode,
+  phoneNeedsPassword,
+  phoneNeedsTwoFactor,
+  isEmailRebind,
+  emailNeedsOldCode,
+  emailNeedsPassword,
+  emailNeedsTwoFactor,
+  togglePhoneRecoveryMode,
+  toggleEmailRecoveryMode,
   notificationList,
   balanceText,
   enabledNotificationCount,
@@ -295,6 +402,7 @@ const {
 } = useProfile();
 
 const route = useRoute();
+const router = useRouter();
 
 // 三个路由复用同一组件实例，路由变化时同步当前分区
 watch(
@@ -311,6 +419,238 @@ watch(
 const pageTitle = computed(() =>
   SECTION_TITLE_KEYS[activeTab.value] ? t(SECTION_TITLE_KEYS[activeTab.value]) : t('profile.tabs.settings'),
 );
+
+// ── 社交账号绑定（配置驱动 OAuth + 彩虹聚合登录 + 已停用渠道既有绑定）──
+type SocialBindingSource = 'oauth' | 'rainbow' | 'orphaned';
+
+interface SocialBindingRow {
+  key: string;
+  provider: string;
+  channel: string;
+  label: string;
+  icon: string;
+  source: SocialBindingSource;
+  bound: boolean;
+}
+
+const socialBindingRows = ref<SocialBindingRow[]>([]);
+const socialBindingLoading = ref('');
+
+function showUnhandledError(error: unknown, fallback: string) {
+  const runtimeError = error as { __handled?: boolean; message?: unknown } | null;
+  if (!runtimeError?.__handled) {
+    MessagePlugin.error(toUserMessage(runtimeError?.message, fallback));
+  }
+}
+
+const SAFE_SOCIAL_CHANNEL_RE = /^[a-z0-9][\w-]{0,31}$/i;
+let socialRowsLoadSeq = 0;
+
+function isSafeSocialChannel(channel: string): boolean {
+  return SAFE_SOCIAL_CHANNEL_RE.test(channel);
+}
+
+function buildSocialBindingKey(provider: unknown, channel: unknown): string {
+  return `${String(provider ?? '').trim()}:${String(channel ?? '').trim()}`;
+}
+
+async function loadSocialBindingRows() {
+  const seq = ++socialRowsLoadSeq;
+  let bindings: SocialBinding[] = [];
+  try {
+    const bindingsResponse = await clientAuthApi.socialBindings();
+    bindings = bindingsResponse.data?.bindings ?? [];
+  } catch {
+    // 绑定接口失败按「全部未绑」处理，已启用的渠道仍可发起绑定
+  }
+
+  let oauthProviders: OAuthProviderSummary[] = [];
+  try {
+    const providersResponse = await clientAuthApi.oauthProviders();
+    oauthProviders = providersResponse.data?.list ?? [];
+  } catch {
+    // 静默降级，不阻断其它来源
+  }
+
+  let rainbowProviders: SocialProvider[] = [];
+  try {
+    const rainbowResponse = await clientAuthApi.socialProviders();
+    rainbowProviders = rainbowResponse.data?.providers ?? [];
+  } catch {
+    // 静默降级，不阻断其它来源
+  }
+
+  const bindingsByKey = new Map<string, SocialBinding>();
+  for (const binding of bindings) {
+    bindingsByKey.set(buildSocialBindingKey(binding.provider, binding.channel), binding);
+  }
+
+  const rows: SocialBindingRow[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const provider of oauthProviders) {
+    const key = buildSocialBindingKey(provider.code, provider.code);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    rows.push({
+      key,
+      provider: provider.code,
+      channel: provider.code,
+      label: provider.name,
+      icon: provider.icon || provider.code,
+      source: 'oauth',
+      bound: bindingsByKey.has(key),
+    });
+  }
+
+  for (const provider of rainbowProviders) {
+    const key = buildSocialBindingKey(provider.provider, provider.channel);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    rows.push({
+      key,
+      provider: provider.provider,
+      channel: provider.channel,
+      label: provider.label || provider.channel,
+      icon: provider.icon || provider.channel,
+      source: 'rainbow',
+      bound: bindingsByKey.has(key),
+    });
+  }
+
+  // 已停用或下线渠道的历史绑定：仍展示为「已绑定」并允许解绑，但不展示失效的绑定入口
+  for (const binding of bindings) {
+    const key = buildSocialBindingKey(binding.provider, binding.channel);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const channelLabel = String(binding.channel || binding.provider || '').trim();
+    const nickname = String(binding.nickname || '').trim();
+    rows.push({
+      key,
+      provider: String(binding.provider),
+      channel: String(binding.channel),
+      label: nickname ? `${channelLabel} (${nickname})` : channelLabel,
+      icon: channelLabel,
+      source: 'orphaned',
+      bound: true,
+    });
+  }
+
+  if (seq !== socialRowsLoadSeq) return;
+  socialBindingRows.value = rows;
+}
+
+/**
+ * 发起绑定：
+ * - oauth 渠道走 /social/oauth/{provider}/start(intent=bind, redirect_to=当前路径)，回调带 social_exchange；
+ * - rainbow 渠道走 /social/{channel}/bind-redirect，回调带 code + state + type。
+ */
+async function bindSocial(row: SocialBindingRow) {
+  if (row.source === 'orphaned') return;
+
+  socialBindingLoading.value = row.key;
+  try {
+    let rawUrl = '';
+    if (row.source === 'rainbow') {
+      const redirectUri = `${window.location.origin}${window.location.pathname}`;
+      const response = await clientAuthApi.socialBindRedirect(row.channel, redirectUri);
+      rawUrl = response.data?.redirect_url ?? '';
+    } else {
+      const response = await clientAuthApi.oauthStart(row.provider, 'bind', route.path);
+      rawUrl = response.data?.url ?? '';
+    }
+
+    const safeUrl = sanitizeHttpUrl(rawUrl);
+    if (!safeUrl) {
+      MessagePlugin.error(t('clientAuth.social.startFailed'));
+      return;
+    }
+    window.location.href = safeUrl;
+  } catch (error) {
+    showUnhandledError(error, t('clientAuth.social.startFailed'));
+  } finally {
+    socialBindingLoading.value = '';
+  }
+}
+
+async function handleOAuthBindExchange(exchangeCode: string) {
+  try {
+    const response = await clientAuthApi.oauthExchange(exchangeCode);
+    if (response.data?.action === 'bound') {
+      MessagePlugin.success(t('clientAuth.social.bindSuccess'));
+      return;
+    }
+    MessagePlugin.error(t('clientAuth.social.callbackFailed'));
+  } catch (error) {
+    showUnhandledError(error, t('clientAuth.social.callbackFailed'));
+  } finally {
+    const query = { ...route.query };
+    delete query.social_exchange;
+    delete query.social_error;
+    void router.replace({ path: route.path, query });
+    await loadSocialBindingRows();
+  }
+}
+
+async function handleRainbowBindCallback(channel: string, code: string, state: string) {
+  try {
+    if (!isSafeSocialChannel(channel)) {
+      MessagePlugin.error(t('clientAuth.social.callbackFailed'));
+      return;
+    }
+    await clientAuthApi.socialBind(channel, { code, state });
+    MessagePlugin.success(t('clientAuth.social.bindSuccess'));
+  } catch (error) {
+    showUnhandledError(error, t('clientAuth.social.callbackFailed'));
+  } finally {
+    const query = { ...route.query };
+    delete query.code;
+    delete query.state;
+    delete query.type;
+    void router.replace({ path: route.path, query });
+    await loadSocialBindingRows();
+  }
+}
+
+async function unbindSocial(row: SocialBindingRow) {
+  socialBindingLoading.value = row.key;
+  try {
+    await clientAuthApi.socialUnbind(row.channel, row.provider);
+    MessagePlugin.success(t('clientAuth.social.unbindSuccess'));
+    await loadSocialBindingRows();
+  } catch (error) {
+    showUnhandledError(error, t('clientAuth.social.unbindFailed'));
+  } finally {
+    socialBindingLoading.value = '';
+  }
+}
+
+onMounted(() => {
+  const exchangeCode = typeof route.query.social_exchange === 'string' ? route.query.social_exchange : '';
+  const socialError = typeof route.query.social_error === 'string' ? route.query.social_error : '';
+  const callbackCode = typeof route.query.code === 'string' ? route.query.code : '';
+  const callbackState = typeof route.query.state === 'string' ? route.query.state : '';
+  const callbackType = typeof route.query.type === 'string' ? route.query.type : '';
+
+  if (exchangeCode) {
+    void handleOAuthBindExchange(exchangeCode);
+    return;
+  }
+
+  if (callbackCode && callbackState && callbackType) {
+    void handleRainbowBindCallback(callbackType, callbackCode, callbackState);
+    return;
+  }
+
+  void loadSocialBindingRows();
+
+  if (socialError) {
+    MessagePlugin.error(t('clientAuth.social.callbackFailed'));
+    const query = { ...route.query };
+    delete query.social_error;
+    void router.replace({ path: route.path, query });
+  }
+});
 </script>
 <style scoped lang="less">
 .profile-page {

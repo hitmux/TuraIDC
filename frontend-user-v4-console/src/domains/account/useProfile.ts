@@ -2,7 +2,8 @@ import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { clientAuthApi } from '@/api/auth';
+import type { ClientTwoFactorStatus, ClientUpdateEmailPayload, ClientUpdatePhonePayload } from '@/api/auth';
+import { clientAuthApi, clientTwoFactorApi } from '@/api/auth';
 import { useGeeTestCaptcha } from '@/composables/useGeeTestCaptcha';
 import {
   agentGroup,
@@ -15,7 +16,7 @@ import {
 import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import type { ClientUserInfo } from '@/types/client';
-import { getErrorMessage, reportRequestError } from '@/utils/error';
+import { reportRequestError } from '@/utils/error';
 import { copyText as copyShared } from '@/utils/format';
 
 type TagTheme = 'default' | 'success' | 'warning' | 'primary' | 'danger';
@@ -35,9 +36,27 @@ export function useProfile() {
   const passwordDialogVisible = ref(false);
   const phoneDialogVisible = ref(false);
   const emailDialogVisible = ref(false);
+  const twoFactorDialogVisible = ref(false);
+  const twoFactorStatus = ref<ClientTwoFactorStatus | null>(null);
   const notificationLoading = ref(false);
-  const phoneForm = reactive({ phone: '', code: '', oldCode: '' });
-  const emailForm = reactive({ email: '', code: '', oldCode: '' });
+  const phoneForm = reactive({
+    phone: '',
+    code: '',
+    oldCode: '',
+    password: '',
+    twoFactorCode: '',
+    recoveryCode: '',
+    useRecoveryCode: false,
+  });
+  const emailForm = reactive({
+    email: '',
+    code: '',
+    oldCode: '',
+    password: '',
+    twoFactorCode: '',
+    recoveryCode: '',
+    useRecoveryCode: false,
+  });
   const phoneCountdown = ref(0);
   const emailCountdown = ref(0);
   const phoneOldCountdown = ref(0);
@@ -54,6 +73,38 @@ export function useProfile() {
 
   const balanceText = computed(() => `¥${profileForm.cash_balance || '0.00'}`);
   const enabledNotificationCount = computed(() => notificationList.filter((item) => item.enabled).length);
+  const isTwoFactorEnabled = computed(() => {
+    if (typeof twoFactorStatus.value?.enabled === 'boolean') {
+      return twoFactorStatus.value.enabled;
+    }
+    const info = userStore.info as ClientUserInfo | null;
+    return Boolean(info?.two_factor_enabled);
+  });
+  const hasAvailablePassword = computed(() => {
+    const info = userStore.info as ClientUserInfo | null;
+    return info?.has_password !== false;
+  });
+  // 手机绑定/换绑核验模式：
+  // - 换绑（原手机号非空）：需原手机验证码；若已开 2FA 还需两步验证码或恢复码
+  // - 首次绑定：已开 2FA 需两步验证码/恢复码（有可用密码一并需密码）；
+  //   未开 2FA 且有可用密码需密码；纯 OAuth 无密码且已绑邮箱则复用邮箱验证码
+  const isPhoneRebind = computed(() => Boolean(profileForm.phone));
+  const phoneNeedsTwoFactor = computed(() => isTwoFactorEnabled.value);
+  const phoneNeedsPassword = computed(() => !isPhoneRebind.value && hasAvailablePassword.value);
+  const phoneNeedsCrossChannelCode = computed(
+    () =>
+      !isPhoneRebind.value && !isTwoFactorEnabled.value && !hasAvailablePassword.value && Boolean(profileForm.email),
+  );
+  const phoneNeedsOldCode = computed(() => isPhoneRebind.value || phoneNeedsCrossChannelCode.value);
+  // 邮箱绑定/换绑核验模式（与手机对称）
+  const isEmailRebind = computed(() => Boolean(profileForm.email));
+  const emailNeedsTwoFactor = computed(() => isTwoFactorEnabled.value);
+  const emailNeedsPassword = computed(() => !isEmailRebind.value && hasAvailablePassword.value);
+  const emailNeedsCrossChannelCode = computed(
+    () =>
+      !isEmailRebind.value && !isTwoFactorEnabled.value && !hasAvailablePassword.value && Boolean(profileForm.phone),
+  );
+  const emailNeedsOldCode = computed(() => isEmailRebind.value || emailNeedsCrossChannelCode.value);
   const securityItems = computed(() => [
     {
       key: 'verification',
@@ -92,6 +143,26 @@ export function useProfile() {
       tag: t('profile.statusSet'),
       actionLabel: t('profile.changePassword'),
       action: () => openPasswordDialog(),
+    },
+    {
+      key: 'twoFactor',
+      name: t('profile.twoFactorName'),
+      desc: isTwoFactorEnabled.value ? t('profile.twoFactorEnabledDesc') : t('profile.twoFactorDisabledDesc'),
+      theme: (isTwoFactorEnabled.value ? 'success' : 'warning') as TagTheme,
+      tag: isTwoFactorEnabled.value ? t('twoFactor.statusEnabled') : t('twoFactor.statusDisabled'),
+      actionLabel: t('profile.twoFactorManage'),
+      action: () => openTwoFactorDialog(),
+    },
+    {
+      // Passkey / WebAuthn 属于第二期，这里先占位：入口可见但不做任何承诺，
+      // 免得用户找不到，也免得我们把未完成的能力说成已上线。
+      key: 'passkey',
+      name: t('profile.passkeyName'),
+      desc: t('profile.passkeyDesc'),
+      theme: 'default' as TagTheme,
+      tag: t('profile.passkeyHint'),
+      actionLabel: t('profile.passkeyHint'),
+      action: () => MessagePlugin.info(t('profile.passkeyDesc')),
     },
   ]);
 
@@ -140,6 +211,23 @@ export function useProfile() {
     passwordDialogVisible.value = true;
   }
 
+  function openTwoFactorDialog() {
+    twoFactorDialogVisible.value = true;
+  }
+
+  /**
+   * 拉取两步验证状态（只读）。失败时保持 null：安全页仍展示入口，
+   * 只是状态标签回落到「未开启」，不阻断其它安全项的展示。
+   */
+  async function loadTwoFactorStatus() {
+    try {
+      const response = await clientTwoFactorApi.status();
+      twoFactorStatus.value = response?.data ?? null;
+    } catch {
+      twoFactorStatus.value = null;
+    }
+  }
+
   function togglePasswordMode() {
     passwordMode.value = passwordMode.value === 'old' ? 'reset' : 'old';
   }
@@ -163,7 +251,7 @@ export function useProfile() {
         }
       }, 1000);
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+      reportRequestError(error, t('profile.codeSendFailed'));
     }
   }
 
@@ -200,7 +288,7 @@ export function useProfile() {
       await userStore.logout();
       router.push('/client/login');
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.passwordResetFailed')));
+      reportRequestError(error, t('profile.passwordResetFailed'));
     } finally {
       profileLoading.value = false;
     }
@@ -210,6 +298,10 @@ export function useProfile() {
     phoneForm.phone = '';
     phoneForm.code = '';
     phoneForm.oldCode = '';
+    phoneForm.password = '';
+    phoneForm.twoFactorCode = '';
+    phoneForm.recoveryCode = '';
+    phoneForm.useRecoveryCode = false;
     phoneCountdown.value = 0;
     phoneOldCountdown.value = 0;
     clearPhoneTimer();
@@ -221,6 +313,10 @@ export function useProfile() {
     emailForm.email = '';
     emailForm.code = '';
     emailForm.oldCode = '';
+    emailForm.password = '';
+    emailForm.twoFactorCode = '';
+    emailForm.recoveryCode = '';
+    emailForm.useRecoveryCode = false;
     emailCountdown.value = 0;
     emailOldCountdown.value = 0;
     clearEmailTimer();
@@ -228,50 +324,100 @@ export function useProfile() {
     emailDialogVisible.value = true;
   }
 
+  function togglePhoneRecoveryMode() {
+    phoneForm.useRecoveryCode = !phoneForm.useRecoveryCode;
+    phoneForm.twoFactorCode = '';
+    phoneForm.recoveryCode = '';
+  }
+
+  function toggleEmailRecoveryMode() {
+    emailForm.useRecoveryCode = !emailForm.useRecoveryCode;
+    emailForm.twoFactorCode = '';
+    emailForm.recoveryCode = '';
+  }
+
   async function sendPhoneOldVerificationCode() {
-    if (!profileForm.phone) {
-      MessagePlugin.warning(t('profile.phoneNotBound'));
+    if (isPhoneRebind.value) {
+      try {
+        await runWithCaptcha(async (captcha: unknown) => {
+          await clientAuthApi.sendPhoneCode({ phone: profileForm.phone, purpose: 'verify_bound_phone', captcha });
+        });
+        MessagePlugin.success(t('profile.codeSentToOldPhone'));
+        phoneOldCountdown.value = 60;
+        phoneOldTimer = setInterval(() => {
+          phoneOldCountdown.value -= 1;
+          if (phoneOldCountdown.value <= 0) {
+            clearPhoneOldTimer();
+            phoneOldCountdown.value = 0;
+          }
+        }, 1000);
+      } catch (error: unknown) {
+        reportRequestError(error, t('profile.codeSendFailed'));
+      }
       return;
     }
-    try {
-      await runWithCaptcha(async (captcha: unknown) => {
-        await clientAuthApi.sendPhoneCode({ phone: profileForm.phone, purpose: 'verify_bound_phone', captcha });
-      });
-      MessagePlugin.success(t('profile.codeSentToOldPhone'));
-      phoneOldCountdown.value = 60;
-      phoneOldTimer = setInterval(() => {
-        phoneOldCountdown.value -= 1;
-        if (phoneOldCountdown.value <= 0) {
-          clearPhoneOldTimer();
-          phoneOldCountdown.value = 0;
-        }
-      }, 1000);
-    } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+    if (phoneNeedsCrossChannelCode.value) {
+      try {
+        await runWithCaptcha(async (captcha: unknown) => {
+          await clientAuthApi.sendEmailCode({ email: profileForm.email, purpose: 'verify_bound_email', captcha });
+        });
+        MessagePlugin.success(t('profile.codeSentToOldEmail'));
+        phoneOldCountdown.value = 60;
+        phoneOldTimer = setInterval(() => {
+          phoneOldCountdown.value -= 1;
+          if (phoneOldCountdown.value <= 0) {
+            clearPhoneOldTimer();
+            phoneOldCountdown.value = 0;
+          }
+        }, 1000);
+      } catch (error: unknown) {
+        reportRequestError(error, t('profile.codeSendFailed'));
+      }
+      return;
     }
+    MessagePlugin.warning(t('profile.phoneNotBound'));
   }
 
   async function sendEmailOldVerificationCode() {
-    if (!profileForm.email) {
-      MessagePlugin.warning(t('profile.emailNotBound'));
+    if (isEmailRebind.value) {
+      try {
+        await runWithCaptcha(async (captcha: unknown) => {
+          await clientAuthApi.sendEmailCode({ email: profileForm.email, purpose: 'verify_bound_email', captcha });
+        });
+        MessagePlugin.success(t('profile.codeSentToOldEmail'));
+        emailOldCountdown.value = 60;
+        emailOldTimer = setInterval(() => {
+          emailOldCountdown.value -= 1;
+          if (emailOldCountdown.value <= 0) {
+            clearEmailOldTimer();
+            emailOldCountdown.value = 0;
+          }
+        }, 1000);
+      } catch (error: unknown) {
+        reportRequestError(error, t('profile.codeSendFailed'));
+      }
       return;
     }
-    try {
-      await runWithCaptcha(async (captcha: unknown) => {
-        await clientAuthApi.sendEmailCode({ email: profileForm.email, purpose: 'verify_bound_email', captcha });
-      });
-      MessagePlugin.success(t('profile.codeSentToOldEmail'));
-      emailOldCountdown.value = 60;
-      emailOldTimer = setInterval(() => {
-        emailOldCountdown.value -= 1;
-        if (emailOldCountdown.value <= 0) {
-          clearEmailOldTimer();
-          emailOldCountdown.value = 0;
-        }
-      }, 1000);
-    } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+    if (emailNeedsCrossChannelCode.value) {
+      try {
+        await runWithCaptcha(async (captcha: unknown) => {
+          await clientAuthApi.sendPhoneCode({ phone: profileForm.phone, purpose: 'verify_bound_phone', captcha });
+        });
+        MessagePlugin.success(t('profile.codeSentToOldPhone'));
+        emailOldCountdown.value = 60;
+        emailOldTimer = setInterval(() => {
+          emailOldCountdown.value -= 1;
+          if (emailOldCountdown.value <= 0) {
+            clearEmailOldTimer();
+            emailOldCountdown.value = 0;
+          }
+        }, 1000);
+      } catch (error: unknown) {
+        reportRequestError(error, t('profile.codeSendFailed'));
+      }
+      return;
     }
+    MessagePlugin.warning(t('profile.emailNotBound'));
   }
 
   async function sendPhoneVerificationCode() {
@@ -297,7 +443,7 @@ export function useProfile() {
         }
       }, 1000);
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+      reportRequestError(error, t('profile.codeSendFailed'));
     }
   }
 
@@ -324,7 +470,7 @@ export function useProfile() {
         }
       }, 1000);
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.codeSendFailed')));
+      reportRequestError(error, t('profile.codeSendFailed'));
     }
   }
 
@@ -337,24 +483,54 @@ export function useProfile() {
       MessagePlugin.warning(t('profile.codeRequired'));
       return;
     }
-    if (profileForm.phone && (!phoneForm.oldCode || phoneForm.oldCode.length !== 6)) {
-      MessagePlugin.warning(t('profile.oldPhoneCodeRequired'));
+    if (phoneNeedsOldCode.value && (!phoneForm.oldCode || phoneForm.oldCode.length !== 6)) {
+      MessagePlugin.warning(
+        isPhoneRebind.value ? t('profile.oldPhoneCodeRequired') : t('profile.oldEmailCodeRequired'),
+      );
       return;
+    }
+    if (phoneNeedsPassword.value && !phoneForm.password) {
+      MessagePlugin.warning(t('twoFactor.passwordRequired'));
+      return;
+    }
+    if (phoneNeedsTwoFactor.value) {
+      if (phoneForm.useRecoveryCode) {
+        if (!phoneForm.recoveryCode.trim()) {
+          MessagePlugin.warning(t('twoFactor.recoveryRequired'));
+          return;
+        }
+      } else if (!/^\d{6}$/.test(phoneForm.twoFactorCode.trim())) {
+        MessagePlugin.warning(t('twoFactor.codeRequired'));
+        return;
+      }
     }
     profileLoading.value = true;
     try {
-      await clientAuthApi.updatePhone({
+      const payload: ClientUpdatePhonePayload = {
         phone: phoneForm.phone,
         code: phoneForm.code,
-        old_code: phoneForm.oldCode || undefined,
-      });
+      };
+      if (phoneForm.oldCode) {
+        payload.old_code = phoneForm.oldCode;
+      }
+      if (phoneNeedsPassword.value && phoneForm.password) {
+        payload.password = phoneForm.password;
+      }
+      if (phoneNeedsTwoFactor.value) {
+        if (phoneForm.useRecoveryCode) {
+          payload.recovery_code = phoneForm.recoveryCode.trim();
+        } else {
+          payload.two_factor_code = phoneForm.twoFactorCode.trim();
+        }
+      }
+      await clientAuthApi.updatePhone(payload);
       MessagePlugin.success(t('profile.phoneUpdated'));
       phoneDialogVisible.value = false;
       clearPhoneTimer();
       clearPhoneOldTimer();
       await loadProfile();
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.phoneUpdateFailed')));
+      reportRequestError(error, t('profile.phoneUpdateFailed'));
     } finally {
       profileLoading.value = false;
     }
@@ -369,24 +545,54 @@ export function useProfile() {
       MessagePlugin.warning(t('profile.codeRequired'));
       return;
     }
-    if (profileForm.email && (!emailForm.oldCode || emailForm.oldCode.length !== 6)) {
-      MessagePlugin.warning(t('profile.oldEmailCodeRequired'));
+    if (emailNeedsOldCode.value && (!emailForm.oldCode || emailForm.oldCode.length !== 6)) {
+      MessagePlugin.warning(
+        isEmailRebind.value ? t('profile.oldEmailCodeRequired') : t('profile.oldPhoneCodeRequired'),
+      );
       return;
+    }
+    if (emailNeedsPassword.value && !emailForm.password) {
+      MessagePlugin.warning(t('twoFactor.passwordRequired'));
+      return;
+    }
+    if (emailNeedsTwoFactor.value) {
+      if (emailForm.useRecoveryCode) {
+        if (!emailForm.recoveryCode.trim()) {
+          MessagePlugin.warning(t('twoFactor.recoveryRequired'));
+          return;
+        }
+      } else if (!/^\d{6}$/.test(emailForm.twoFactorCode.trim())) {
+        MessagePlugin.warning(t('twoFactor.codeRequired'));
+        return;
+      }
     }
     profileLoading.value = true;
     try {
-      await clientAuthApi.updateEmail({
+      const payload: ClientUpdateEmailPayload = {
         email: emailForm.email,
         code: emailForm.code,
-        old_code: emailForm.oldCode || undefined,
-      });
+      };
+      if (emailForm.oldCode) {
+        payload.old_code = emailForm.oldCode;
+      }
+      if (emailNeedsPassword.value && emailForm.password) {
+        payload.password = emailForm.password;
+      }
+      if (emailNeedsTwoFactor.value) {
+        if (emailForm.useRecoveryCode) {
+          payload.recovery_code = emailForm.recoveryCode.trim();
+        } else {
+          payload.two_factor_code = emailForm.twoFactorCode.trim();
+        }
+      }
+      await clientAuthApi.updateEmail(payload);
       MessagePlugin.success(t('profile.emailUpdated'));
       emailDialogVisible.value = false;
       clearEmailTimer();
       clearEmailOldTimer();
       await loadProfile();
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.emailUpdateFailed')));
+      reportRequestError(error, t('profile.emailUpdateFailed'));
     } finally {
       profileLoading.value = false;
     }
@@ -475,7 +681,7 @@ export function useProfile() {
       await userStore.logout();
       router.push('/client/login');
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.updateFailed')));
+      reportRequestError(error, t('profile.updateFailed'));
     } finally {
       profileLoading.value = false;
     }
@@ -500,7 +706,7 @@ export function useProfile() {
       await clientAuthApi.updateNotificationPreferences(settings);
       MessagePlugin.success(t('profile.settingsSaved'));
     } catch (error: unknown) {
-      MessagePlugin.error(getErrorMessage(error, t('profile.saveFailed')));
+      reportRequestError(error, t('profile.saveFailed'));
     } finally {
       notificationLoading.value = false;
     }
@@ -541,6 +747,8 @@ export function useProfile() {
       if (userStore.info) {
         hydrateProfile(userStore.info as ClientUserInfo);
       }
+      // 缓存命中时仍刷新两步验证状态，避免状态标签与绑定弹窗核验口径陈旧
+      void loadTwoFactorStatus();
       return;
     }
 
@@ -550,7 +758,7 @@ export function useProfile() {
     }
 
     setProfileDataLoaded(true);
-    void Promise.all([loadProfile(), loadNotificationPreferences()]).catch(() => {
+    void Promise.all([loadProfile(), loadNotificationPreferences(), loadTwoFactorStatus()]).catch(() => {
       // 拉取失败时复位标记，下次进入页面会自动重试，不会停在空状态
       setProfileDataLoaded(false);
     });
@@ -572,6 +780,10 @@ export function useProfile() {
     passwordDialogVisible,
     phoneDialogVisible,
     emailDialogVisible,
+    twoFactorDialogVisible,
+    twoFactorStatus,
+    openTwoFactorDialog,
+    loadTwoFactorStatus,
     passwordMode,
     profileForm,
     agentGroup,
@@ -584,6 +796,18 @@ export function useProfile() {
     emailCountdown,
     phoneOldCountdown,
     emailOldCountdown,
+    isPhoneRebind,
+    phoneNeedsOldCode,
+    phoneNeedsCrossChannelCode,
+    phoneNeedsPassword,
+    phoneNeedsTwoFactor,
+    isEmailRebind,
+    emailNeedsOldCode,
+    emailNeedsCrossChannelCode,
+    emailNeedsPassword,
+    emailNeedsTwoFactor,
+    togglePhoneRecoveryMode,
+    toggleEmailRecoveryMode,
     notificationList,
     balanceText,
     enabledNotificationCount,

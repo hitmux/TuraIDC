@@ -10,7 +10,9 @@ use App\Models\ProductDiscountGroup;
 use App\Models\SecondProductGroup;
 use App\Models\Setting;
 use App\Models\ThirdProductGroup;
+use App\Services\Auth\Contracts\TwoFactorAuthenticator;
 use App\Services\Auth\LegacyPasswordVerifier;
+use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Automation\Heartbeat\HeartbeatTaskRegistry;
 use App\Services\Finance\AgentDiscountService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
@@ -70,6 +72,11 @@ class AppServiceProvider extends ServiceProvider
             LegacyPasswordVerifier::class,
             fn (): LegacyPasswordVerifier => new LegacyPasswordVerifier($this->app->tagged('auth.legacy_password_verifiers'))
         );
+
+        // 两步验证：无状态服务，注册为 singleton 即可（密钥与计数都落库/落缓存，
+        // 不依赖实例状态）。登录链路按契约注入，单测可以换掉实现。
+        $this->app->singleton(TwoFactorService::class);
+        $this->app->bind(TwoFactorAuthenticator::class, TwoFactorService::class);
         // 任务注册表跨请求/跨 Job 复用：避免每个心跳 Job 重复扫描全部 Provider（插件清单、任务类实例化、契约校验）。
         $this->app->singleton(HeartbeatTaskRegistry::class);
 
@@ -99,6 +106,7 @@ class AppServiceProvider extends ServiceProvider
         $this->loadSiteNameFromSettings();
         $this->registerOpenApiRateLimiter();
         $this->registerZjmfUpstreamRateLimiter();
+        $this->registerTwoFactorRateLimiter();
 
         // 心跳任务超时被杀时，Worker 在 SIGKILL 前同步派发 JobTimedOut；
         // 监听器把运行台账收敛为 retrying/failed，避免队列重试被状态 CAS 永久拒绝。
@@ -193,6 +201,42 @@ class AppServiceProvider extends ServiceProvider
             $accountId = (int) $request->attributes->get('zjmf_upstream_user')?->id;
 
             return Limit::perMinute($perMinute)->by('zjmf-write:'.$accountId.':'.$request->ip());
+        });
+    }
+
+    /**
+     * 注册两步验证登录校验端点的命名限流器。
+     *
+     * 这个端点免鉴权（它本来就是登录链路的一环），POST 体里带 challenge_token，
+     * 因此必须按来源 IP 限流：不挡的话，一个拿到密码的攻击者可以在此无限试 6 位码，
+     * 把 user_two_factors 上的「5 次锁 5 分钟」变成一个可被并发绕过的软限制。
+     * 阈值与密码登录一致（5/分钟），对真人重输验证码绰绰有余，对脚本太慢。
+     *
+     * 客户与管理端分成两个命名限流器：两侧入口的暴露面不同，
+     * 将来任一侧要单独收紧时不必改动另一侧。
+     */
+    private function registerTwoFactorRateLimiter(): void
+    {
+        RateLimiter::for('client-auth-2fa', function (Request $request) {
+            return Limit::perMinute(5)->by('client-2fa:'.$request->ip());
+        });
+
+        RateLimiter::for('admin-auth-2fa', function (Request $request) {
+            return Limit::perMinute(5)->by('admin-2fa:'.$request->ip());
+        });
+
+        // 管理端 Passkey 无密码登录独立分桶（15/分钟/IP），避免与 admin-auth-2fa 互挤。
+        RateLimiter::for('admin-auth-passkey', function (Request $request) {
+            return Limit::perMinute(15)->by('admin-passkey:'.$request->ip());
+        });
+
+        // 两步验证自助恢复：发码 3/分钟/IP（防邮件/短信轰炸），校验 10/分钟/IP（独立分桶，避免互相挤占）。
+        RateLimiter::for('client-2fa-recover-send', function (Request $request) {
+            return Limit::perMinute(3)->by('2fa-recover-send:'.$request->ip());
+        });
+
+        RateLimiter::for('client-2fa-recover-verify', function (Request $request) {
+            return Limit::perMinute(10)->by('2fa-recover-verify:'.$request->ip());
         });
     }
 

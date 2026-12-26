@@ -254,15 +254,15 @@ test.describe('登录页第三方登录入口', () => {
     await page.goto(
       '/client/login?type=qq&code=secret-oauth-code&state=secret-oauth-state&redirect=%2Fclient%2Forders',
     );
-    await expect(page).toHaveURL(/\/client\/register\?redirect=(?:%2F|\/)client(?:%2F|\/)orders$/, { timeout: 15000 });
+    await expect(page).toHaveURL(/\/client\/register\?redirect=(?:%2F|\/)client(?:%2F|\/)orders&social=1$/, {
+      timeout: 15000,
+    });
     expect(page.url()).not.toContain('secret-oauth-code');
     expect(page.url()).not.toContain('secret-oauth-state');
     expect(page.url()).not.toContain(registerIntent);
 
     const stored = await page.evaluate(() => window.sessionStorage.getItem('turaidc:social-auto-register'));
-    expect(stored).toContain(registerIntent);
-    expect(stored).not.toContain('secret-oauth-code');
-    expect(stored).not.toContain('secret-oauth-state');
+    expect(stored).toBeNull();
 
     await page.getByPlaceholder('请输入手机号或邮箱').fill('social-auto@example.test');
     await page.getByPlaceholder('请输入验证码').fill('123456');

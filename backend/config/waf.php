@@ -69,8 +69,8 @@ return [
     |
     */
     'meta' => [
-        'version' => '1.1.0',
-        'updated_at' => '2026-09-06',
+        'version' => '1.2.1',
+        'updated_at' => '2026-12-25',
     ],
 
     /*
@@ -134,11 +134,17 @@ return [
         // 文章/公告正文：富文本 Markdown，帮助文档里出现 `<script>` 代码示例、
         // SQL 片段属正常内容。
         'api/v2/admin/content/articles*',
-        // 工单正文：用户常贴报错日志、SQL 片段、HTML 示例；两侧同理由。
+        // 工单正文与预回复模板：用户常贴报错日志、SQL 片段、HTML 示例；管理端/客户态/OpenAPI 同口径。
         'api/v2/admin/tickets*',
+        'api/v2/admin/ticket-pre-reply-settings',
         'api/v2/client/tickets*',
-        // 日志查询条件本身可能包含攻击特征字符串（管理端按内容检索攻击痕迹）。
+        'api/v2/open/tickets*',
+        // 日志及日志汇总查询条件、安全封禁理由与对账单文本粘贴本身可能包含攻击特征字符串。
         'api/v2/admin/logs*',
+        'api/v2/admin/log-summaries*',
+        'api/v2/admin/security/email-blocks*',
+        'api/v2/admin/security/ip-blocks*',
+        'api/v2/admin/finance/reconciliations*',
         // 支付回调：报文由外部网关（支付宝/易支付等）生成、形态不可控，且报文
         // 原文参与验签。一旦被 WAF 误拦即直接收不到钱，是资金级误伤面。
         'api/v2/client/payment/alipay/notify',
@@ -148,6 +154,8 @@ return [
         // 工单上游同步回调：内容为用户在客商系统里写的任意文本，且原文参与
         // legacy MD5 签名；VerifyTicketUpstreamCallbackSignature 已把门。
         'api/ticket_reply/sync',
+        // 主机状态上游同步推送：报文由魔方财务上游生成且受 HMAC 签名校验保护。
+        'api/host/sync',
         // zjmf 上游协议路径：报文由上游系统生成且整体参与 HMAC 签名。
         'api/v2/zjmf/*',
         // open API 无回调路由，保留此前预留；健康检查供探针使用，报文固定。
@@ -214,6 +222,9 @@ return [
             ['id' => 'webshell-upload-dir', 'name' => '上传目录脚本执行', 'pattern' => '^/?(?:uploads?|static|media|cache|attachments|avatar)/[^/]+\.(?:php|phtml|jsp|asp|aspx)$', 'category' => 'webshell', 'severity' => 'critical'],
             ['id' => 'infoleak-vcs-dir', 'name' => '版本控制目录泄露', 'pattern' => '/\.(?:git|svn|hg)/', 'category' => 'infoleak', 'severity' => 'medium'],
             ['id' => 'infoleak-env-file', 'name' => '环境文件泄露', 'pattern' => '/\.env(?:\.|$)', 'category' => 'infoleak', 'severity' => 'critical'],
+            ['id' => 'infoleak-laravel-internals', 'name' => 'Laravel 内部文件与调试探测', 'pattern' => '^/?(?:index\.php/)?(?:api/)?(?:composer\.(?:json|lock)|phpunit(?:/|$)|_ignition(?:/|$)|telescope(?:/|$)|horizon(?:/|$)|storage/logs(?:/|$))|/(?:vendor/phpunit(?:/|$)|eval-stdin\.php(?:/|$))', 'category' => 'infoleak', 'severity' => 'high'],
+            ['id' => 'scanner-cms-probes', 'name' => 'CMS/面板扫描探测', 'pattern' => '/(?:wp-login\.php|xmlrpc\.php|phpmyadmin(?:/|$))', 'category' => 'scanner', 'severity' => 'low'],
+            ['id' => 'scanner-legacy-zjmf-probes', 'name' => '旧系统淘汰入口探测', 'pattern' => '^/?(?:index\.php/)?(?:admin0419|control-7a91c4e6|upload_?file|login/v10/auth|(?:home/)?v10_?cart/auth)(?:\.[a-z0-9]{1,8})?(?:/|$)', 'category' => 'scanner', 'severity' => 'medium'],
         ],
 
         // ---- 请求体 ----

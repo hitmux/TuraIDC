@@ -171,6 +171,10 @@
                             {{ resolveServiceName(item) }}
                           </button>
                           <span class="service-row-id">ID {{ item.id }}</span>
+                          <!-- 主机名与实例 ID 同为唯一标识：并列展示、同样可读 -->
+                          <span v-if="item.domain" class="service-row-hostname" :title="String(item.domain)">
+                            {{ item.domain }}
+                          </span>
                         </div>
 
                         <div v-if="resolveServiceGroupPath(item)" class="service-group-path">
@@ -200,9 +204,9 @@
                     </div>
 
                     <div v-if="isCdnCard(item)" class="service-spec-line">
-                      <span v-if="resolveCdnSpec(item).nodes"
-                        >$t('client.services.nodeCount', { count: resolveCdnSpec(item).nodes })</span
-                      >
+                      <span v-if="resolveCdnSpec(item).nodes">{{
+                        $t('client.services.nodeCount', { count: resolveCdnSpec(item).nodes })
+                      }}</span>
                       <span v-if="resolveCdnSpec(item).region">
                         {{ $t('client.services.nodeRegion') }} {{ resolveCdnSpec(item).region }}
                       </span>
@@ -337,6 +341,9 @@
                         $t('client.services.autoRenewBadge')
                       }}</span>
                       <span class="service-row-id">ID {{ row.id }}</span>
+                      <span v-if="row.domain" class="service-row-hostname" :title="String(row.domain)">
+                        {{ row.domain }}
+                      </span>
                     </div>
                     <div class="service-table-meta">
                       <span>{{
@@ -356,9 +363,9 @@
               </template>
               <template #specs="{ row }">
                 <div v-if="isCdnCard(row)" class="service-table-specs">
-                  <span v-if="resolveCdnSpec(row).nodes"
-                    >$t('client.services.nodeCount', { count: resolveCdnSpec(row).nodes })</span
-                  >
+                  <span v-if="resolveCdnSpec(row).nodes">{{
+                    $t('client.services.nodeCount', { count: resolveCdnSpec(row).nodes })
+                  }}</span>
                   <span v-if="resolveCdnSpec(row).region"
                     >{{ $t('client.services.nodeRegion') }} {{ resolveCdnSpec(row).region }}</span
                   >
@@ -589,6 +596,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { BILLING_CYCLE, normalizeBillingCycle } from '@shared/billingCycle';
 import DataState from '@shared/user-v3/components/DataState.vue';
 import LoadingState from '@shared/user-v3/components/LoadingState.vue';
 import { CatalogIcon, CloudIcon, DashboardIcon, EditIcon, SearchIcon } from 'tdesign-icons-vue-next';
@@ -781,12 +789,12 @@ function handleDropdownAction(option: unknown, target: Parameters<typeof handleS
 /**
  * 单条服务的操作菜单。
  *
- * 试用机（ontrial）不可续费、无账单时返回空数组 —— 模板侧据此隐藏「更多」，
- * 不渲染一个点开什么都没有的空下拉。
+ * 免费与一次性实例不可续费；试用机（ontrial）允许续费转正。
+ * 无可执行动作时返回空数组 —— 模板侧据此隐藏「更多」，避免空下拉。
  */
 function actionOptions(item: Record<string, any>) {
   const options: { content: string; value: string }[] = [];
-  if (resolveBillingCycleValue(item) !== 'ontrial') {
+  if (!isNonRenewableBillingCycle(item)) {
     options.push({ content: t('client.services.renewNow'), value: 'renew' });
   }
   if (item.invoice?.id) {
@@ -797,9 +805,12 @@ function actionOptions(item: Record<string, any>) {
 
 /** 取归一后的计费周期原始值（不取 label，label 已被本地化成中文） */
 function resolveBillingCycleValue(item: Record<string, any>) {
-  return String(item?.billing_cycle || '')
-    .trim()
-    .toLowerCase();
+  return normalizeBillingCycle(item?.billing_cycle);
+}
+
+function isNonRenewableBillingCycle(item: Record<string, any>) {
+  const cycle = resolveBillingCycleValue(item);
+  return cycle === BILLING_CYCLE.FREE || cycle === BILLING_CYCLE.ONE_TIME;
 }
 </script>
 <style scoped lang="less">
@@ -1172,6 +1183,28 @@ function resolveBillingCycleValue(item: Record<string, any>) {
   font-weight: 700;
   line-height: 1.3;
   text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 主机名徽标：与 ID 徽标同规格（同一行、同样圆角底、等宽数字不抖动），
+   主机名是本系统的主唯一标识，展示层级与 ID 相同。 */
+.service-row-hostname {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 1.25rem;
+  padding: 0 0.4375rem;
+  border-radius: 62.4375rem;
+  background: var(--td-bg-color-component);
+  color: var(--td-text-color-primary);
+  font-family: var(--td-font-family-mono, monospace);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  max-width: 14rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

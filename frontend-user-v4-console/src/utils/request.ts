@@ -33,7 +33,7 @@ const WEAK_NETWORK_TIMEOUT_BOOST = 9000;
 const ACCOUNT_POLICY_REQUIRED_CODE = 40301;
 
 /** 登录端点本身返回 401/40100 表示凭据错误，不能触发重定向到登录页 */
-const LOGIN_AUTH_URL_PATTERN = /\/auth\/(?:login|login-by-code)$/;
+const LOGIN_AUTH_URL_PATTERN = /\/(?:login(?:\/2fa)?|auth\/(?:login|login-by-code|social\/oauth\/exchange))$/;
 
 function isLoginAuthRequest(url?: string): boolean {
   const pathname = String(url || '').split('?')[0];

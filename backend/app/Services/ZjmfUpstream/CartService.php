@@ -6,6 +6,7 @@ namespace App\Services\ZjmfUpstream;
 
 use App\Constants\BillingCycle;
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\User;
@@ -84,6 +85,10 @@ class CartService
             return ['status' => 400, 'msg' => '计费周期无效'];
         }
 
+        if ((int) ($data['qty'] ?? 1) > 1) {
+            return ['status' => 400, 'msg' => '当前暂不支持单笔订单多件开通，请分单下单'];
+        }
+
         return [
             'status' => 200,
             'msg' => '已加入购物车',
@@ -123,6 +128,9 @@ class CartService
         $config = $this->buildUpstreamOrderConfig($product, $cartData);
 
         try {
+            // 在按 quantity 拆台履约落地前前置拦截多件下单，避免先进入上游报价与签发 quote_token。
+            throw_if($quantity > 1, new BusinessException('当前暂不支持单笔订单多件开通，请分单下单', 42200, 422));
+
             $quote = $this->quoteService->quoteForUser(
                 $product,
                 [

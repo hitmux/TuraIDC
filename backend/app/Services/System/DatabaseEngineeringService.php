@@ -472,6 +472,9 @@ class DatabaseEngineeringService
             'notice_reads.user_id' => $candidate('users', 'CASCADE', '阅读记录随用户删除清理'),
             'notice_reads.article_id' => $candidate('content_articles', 'CASCADE', '阅读记录随文章删除清理'),
             'notification_templates.provider_template_id' => $snapshot('供应商模板 ID 是外部平台标识'),
+            // 第三方登录配置：client_id 是服务商侧的 OAuth 客户端标识（字符串凭据），
+            // 与数据库里的 *_id 关系字段无关，按快照声明避免被审计当成漏登记的关系列。
+            'oauth_providers.client_id' => $snapshot('OAuth 客户端标识是服务商侧字符串凭据，不是本站关系字段'),
             'operation_logs.user_id' => $snapshot('user_type/user_id 是用户、管理员、系统等混合操作者'),
             'operation_logs.subject_id' => $snapshot('subject_type/subject_id 是多业务对象类型'),
             'orders.user_id' => $candidate('users', 'RESTRICT', '订单作为交易审计记录必须保留用户归属'),
@@ -538,6 +541,12 @@ class DatabaseEngineeringService
             // 不是本站关系，按快照声明。
             'user_social_bindings.user_id' => $candidate('users', 'CASCADE', '绑定关系随用户删除清理'),
             'user_social_bindings.social_uid' => $snapshot('第三方渠道内的用户标识，来自外部平台，不是本站关系字段'),
+            // 两步验证：user_type 决定 user_id 指向 users 还是 admin_users，同一列跨两张表，
+            // 无法建单一外键；删除账号时由服务层清理绑定。
+            'user_two_factor_recovery_codes.user_id' => $snapshot('user_type/user_id 多态指向用户或管理员'),
+            'user_two_factors.user_id' => $snapshot('user_type/user_id 多态指向用户或管理员'),
+            'webauthn_credentials.user_id' => $snapshot('user_type/user_id 多态指向用户或管理员（Passkey 凭证）'),
+            'webauthn_credentials.credential_id' => $snapshot('认证器侧凭证 ID（base64url），不是本站数据库引用'),
             // 同 products.product_discount_group_id：迁移漏了 ->constrained()，实际无外键约束。
             'users.agent_group_id' => $candidate('agent_groups', 'SET NULL', '用户保留，代理组删除后回到无代理组语义'),
             'users.customer_group_id' => $candidate('customer_groups', 'SET NULL', '用户保留，客户组删除后回到默认客户组语义'),

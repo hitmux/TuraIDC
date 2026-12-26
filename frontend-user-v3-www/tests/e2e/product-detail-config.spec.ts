@@ -123,6 +123,31 @@ const OS_CONFIG = {
   ],
 };
 
+// 弹性数量型配置项（虚拟主机「每月流量」同款）：unit 由后端按魔方默认单位
+// （option_type 9 → GB）兜底下发，前端只负责渲染，不再各自硬编码单位
+const QUOTA_CONFIG = {
+  id: 900003,
+  field: "quotaflow",
+  spec_key: "",
+  form_key: "quotaflow",
+  submit_field: "quotaflow",
+  name: "每月流量",
+  description: "",
+  hidden: 0,
+  required: 0,
+  sort_order: 3,
+  option_type: 9,
+  option_mode: "range",
+  parameter: "",
+  qty_minimum: 10,
+  qty_maximum: 500,
+  qty_step: 1,
+  qty_stage: 1,
+  unit: "GB",
+  suffix_text: "",
+  text_content: "",
+  sub: [],
+};
 const PRICING_ENTRIES = [
   {
     cycle: "monthly",
@@ -140,7 +165,12 @@ const PRICING_ENTRIES = [
   },
 ];
 
-function detailProduct(id: number, name: string) {
+function detailProduct(
+  id: number,
+  name: string,
+  extraConfigs: unknown[] = [],
+  descriptionHtml = "<p>测试机型网络与规格说明。</p>",
+) {
   return {
     id,
     name,
@@ -174,8 +204,8 @@ function detailProduct(id: number, name: string) {
     auto_setup: 1,
     spec_highlights: [],
     spec_highlight_text: "",
-    description_html: "<p>测试机型网络与规格说明。</p>",
-    config_options: [AREA_CONFIG, OS_CONFIG],
+    description_html: descriptionHtml,
+    config_options: [AREA_CONFIG, OS_CONFIG, ...extraConfigs],
     group: {
       id: THIRD_GROUP_ID,
       name: "计算型",
@@ -302,7 +332,13 @@ function buildQuote(options: QuoteOptions = {}) {
 
 async function mockSiteApi(
   page: Page,
-  options: { quote?: QuoteOptions; siteConfig?: Record<string, unknown> } = {},
+  options: {
+    quote?: QuoteOptions;
+    siteConfig?: Record<string, unknown>;
+    rangeConfig?: boolean;
+    /** 商品描述富文本：正文清单符号的回归用例需要一条 <ul> */
+    descriptionHtml?: string;
+  } = {},
 ) {
   await page.route("**/api/v2/site/**", async (route) => {
     const url = new URL(route.request().url());
@@ -341,8 +377,13 @@ async function mockSiteApi(
       const id = Number(detailMatch[1]);
       const product =
         id === SIBLING_PRODUCT_ID
-          ? detailProduct(SIBLING_PRODUCT_ID, "计算型 S2")
-          : detailProduct(PRODUCT_ID, "计算型 S1");
+          ? detailProduct(SIBLING_PRODUCT_ID, "计算型 S2", options.rangeConfig ? [QUOTA_CONFIG] : [])
+          : detailProduct(
+              PRODUCT_ID,
+              "计算型 S1",
+              options.rangeConfig ? [QUOTA_CONFIG] : [],
+              options.descriptionHtml,
+            );
 
       return respond({ product });
     }
@@ -368,6 +409,34 @@ function regionGroup(page: Page) {
 }
 
 test.describe("独立配置页选配与报价", () => {
+  test("弹性数量配置：输入框、摘要与移动端滑块都带单位", async ({ page }, testInfo) => {
+      // 窄屏项目无桌面数量输入框；移动端滑块断言在本用例内通过视口缩放覆盖
+      test.skip(testInfo.project.name === "mobile", "移动端滑块单位由桌面项目的窄视口段覆盖");
+    const shot = (name: string) =>
+      testInfo.outputPath(`turaidc-shot-${name}.png`);
+
+    await mockSiteApi(page, { rangeConfig: true });
+    await page.goto(detailPath);
+    await expect(page.locator(".pd-body")).toBeVisible();
+
+    // 桌面：数量输入框右侧带单位（unit 由后端下发，前端只渲染）
+    const numberUnit = page.locator(".number-input-unit .number-unit");
+    await expect(numberUnit).toHaveText("GB");
+
+    // 配置摘要：数量值拼上单位（此前是裸数字「10」）
+    const summaryRow = page.locator(".cost-detail .cost-item", { hasText: "每月流量" });
+    await expect(summaryRow).toContainText("10GB");
+
+    await page.screenshot({ path: shot("unit-desktop"), fullPage: true });
+
+    // 移动端：滑块步进器数值旁同样带单位
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(".pd-body")).toBeVisible();
+    const stepperUnit = page.locator(".mrange-unit").first();
+    await expect(stepperUnit).toHaveText("GB");
+    await page.screenshot({ path: shot("unit-mobile"), fullPage: true });
+  });
+
   test("切换地区后报价带的是所选地区的传参值", async ({ page }) => {
       test.skip(test.info().project.name === "mobile", "断言桌面列表式配置布局，窄屏形态不同，由窄视口巡检覆盖");
     await mockSiteApi(page);
@@ -549,13 +618,84 @@ test.describe("独立配置页移动端抽屉选择器", () => {
     await expect(page.locator(".mopt-item")).toHaveCount(GROUP_PRODUCTS.length);
     await expect(page.locator(".mopt-item", { hasText: "计算型 S2" })).toBeVisible();
   });
+
+  test("商品描述里的清单保留圆点：站点级 reset 不能把它清成无符号散行", async ({ page }) => {
+    // 上游回填的描述就是这种形态（928 个在售商品里 596 个是 <ul><li>）
+    await mockSiteApi(page, {
+      descriptionHtml: [
+        "<ul>",
+        "<li>大陆方向：香港CFMT清洗</li>",
+        "<li>海外方向：10+国家</li>",
+        "<li>节点数量：100+</li>",
+        "</ul>",
+      ].join("\n"),
+    });
+    await page.goto(detailPath);
+
+    const body = page.locator(".pd-desc-body");
+    await expect(body).toBeVisible();
+    await expect(body).toContainText("大陆方向：香港CFMT清洗");
+
+    const list = body.locator("ul");
+    await expect(list.locator("li")).toHaveCount(3);
+
+    // 站点级 global.scss 给 ul/ol 设了 list-style: none；描述块必须按语义补回符号
+    expect(await list.evaluate((el) => getComputedStyle(el).listStyleType)).toBe("disc");
+    expect(
+      await list
+        .locator("li")
+        .first()
+        .evaluate((el) => getComputedStyle(el).listStyleType),
+    ).toBe("disc");
+
+    const indent = await list.evaluate(
+      (el) => Number.parseFloat(getComputedStyle(el).paddingLeft) || 0,
+    );
+    expect(indent).toBeGreaterThan(10);
+  });
+
+  /**
+   * 费用明细：桌面端在右侧栏，手机端侧栏被隐藏，入口放进底部结算栏。
+   * 两处必须是同一份行结构（商品 + 各配置项 + 总价），与列表式的明细表同款。
+   */
+  test("卡片式配置页的费用明细：桌面在侧栏，手机在底栏抽屉", async ({ page }) => {
+    await mockSiteApi(page);
+
+    // 桌面：右侧栏有费用明细块
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(detailPath);
+    await expect(page.locator(".pd-aside .cost-breakdown")).toBeVisible();
+    await expect(page.locator(".pd-aside .cost-breakdown")).toContainText(
+      "基础价格",
+    );
+
+    // 手机：侧栏隐藏，底栏出现「费用明细」入口，点开是同一张明细表
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(page.locator(".pd-aside")).toBeHidden();
+
+    const costEntry = page
+      .locator(".allocation-footer-coupon-btn")
+      .filter({ hasText: "费用明细" });
+    await expect(costEntry).toBeVisible();
+    await costEntry.click();
+
+    const sheet = page.locator(".ms-drawer");
+    await expect(sheet).toBeVisible();
+    await expect(sheet.locator(".cost-table-row").first()).toContainText("商品");
+    // 商品行 + 至少一条配置项行
+    await expect
+      .poll(async () => sheet.locator(".cost-table-row").count())
+      .toBeGreaterThan(1);
+    await expect(sheet).toContainText("总价");
+  });
 });
 
 test.describe("独立配置页视觉快照", () => {
-  test("桌面 / 平板 / 手机三档截图落临时目录供人工比对", async ({ page }) => {
-      test.skip(test.info().project.name === "mobile", "断言桌面列表式配置布局，窄屏形态不同，由窄视口巡检覆盖");
+  test("桌面 / 平板 / 手机三档截图落临时目录供人工比对", async ({ page }, testInfo) => {
+      test.skip(testInfo.project.name === "mobile", "断言桌面列表式配置布局，窄屏形态不同，由窄视口巡检覆盖");
     const shot = (name: string) =>
-      `${process.env.TEMP || "."}\\turaidc-pd-${name}.png`;
+      testInfo.outputPath(`turaidc-pd-${name}.png`);
 
     await mockSiteApi(page, { quote: { agentDiscount: true } });
 

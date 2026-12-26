@@ -8,6 +8,7 @@ use App\Contracts\Integrations\Social\SocialLoginProvider;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Models\UserSocialBinding;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\SocialLoginPluginResolver;
 use App\Services\Auth\SocialLoginService;
@@ -161,6 +162,27 @@ class SocialAuthController extends Controller
             $request->userAgent()
         );
 
+        // 已启用两步验证：不签发 token，改发挑战。bound 仍为 true（第三方身份
+        // 已核对通过），前端凭 requires_2fa 留在本页进入第二步，而不是误判成「未绑定」。
+        if (($result['requires_2fa'] ?? false) === true) {
+            return $this->success([
+                'bound' => true,
+                'auto_register' => $provider->autoRegisterEnabled(),
+                'channel' => $channel,
+                'nickname' => $profile['nickname'],
+                'avatar' => $profile['avatar'],
+                'social_uid' => $profile['social_uid'],
+                'requires_2fa' => true,
+                'login_token' => null,
+                'challenge_token' => (string) ($result['challenge_token'] ?? ''),
+                'methods' => (array) ($result['methods'] ?? []),
+                'expires_at' => (string) ($result['expires_at'] ?? ''),
+                'expires_in' => (int) ($result['expires_in'] ?? 0),
+                'login_method' => (string) ($result['login_method'] ?? 'social'),
+                'can_self_recover' => (bool) ($result['can_self_recover'] ?? false),
+            ], '需要两步验证');
+        }
+
         return $this->success([
             'bound' => true,
             'auto_register' => $provider->autoRegisterEnabled(),
@@ -171,6 +193,57 @@ class SocialAuthController extends Controller
             'login_token' => $result['token'],
             'user' => $result['user'],
         ], '登录成功');
+    }
+
+    /**
+     * 已登录用户：发起彩虹聚合登录绑定跳转，签发包含 intent='bind' 与当前 user_id 的一次性 state。
+     */
+    public function bindRedirect(Request $request, string $channel): JsonResponse
+    {
+        $provider = $this->requireProvider();
+        $user = $this->requireUser($request);
+
+        $data = $request->validate([
+            'redirect_uri' => ['nullable', 'string', 'max:512'],
+        ]);
+
+        $rawRedirectUri = trim((string) ($data['redirect_uri'] ?? ''));
+        if ($rawRedirectUri === '') {
+            $fallbackBase = '';
+            foreach ([
+                config('app.client_console_url'),
+                config('idc.client_console_url'),
+                config('app.frontend_url'),
+                config('app.url'),
+            ] as $candidate) {
+                $normalized = rtrim(trim((string) $candidate), '/');
+                if ($normalized !== '') {
+                    $fallbackBase = $normalized;
+                    break;
+                }
+            }
+            $rawRedirectUri = $fallbackBase !== '' ? $fallbackBase.'/client/profile' : '';
+        }
+
+        $redirectUri = $this->assertTrustedRedirectUri($rawRedirectUri);
+        $normalizedChannel = strtolower(trim($channel));
+        $state = $this->socialLoginService->issueState(
+            $provider->key(),
+            $normalizedChannel,
+            [
+                'intent' => 'bind',
+                'user_id' => (int) $user->id,
+            ]
+        );
+
+        $url = $provider->authorizeUrl($normalizedChannel, $redirectUri, $state);
+
+        return $this->success([
+            'redirect_url' => $url,
+            'state' => $state,
+            'channel' => $normalizedChannel,
+            'provider' => $provider->key(),
+        ]);
     }
 
     /**
@@ -210,17 +283,42 @@ class SocialAuthController extends Controller
 
     /**
      * 已登录用户：解绑。
+     *
+     * 兼容插件驱动（如 rainbow）与配置驱动（oauth_providers，provider === channel）：
+     * - 显式传入 provider（query 或 body）时直接按 (provider, channel) 解绑；
+     * - 未传 provider 时，优先匹配当前用户的 (provider = channel, channel = channel) 绑定记录，
+     *   未命中再回退到当前聚合登录插件或默认 provider。
      */
     public function unbind(Request $request, string $channel): JsonResponse
     {
-        $provider = $this->optionalProvider();
         $user = $this->requireUser($request);
+        $data = $request->validate([
+            'provider' => ['nullable', 'string', 'max:64'],
+        ]);
 
-        $this->socialLoginService->unbind(
-            $user,
-            $provider instanceof SocialLoginProvider ? $provider->key() : SocialLoginPluginResolver::DEFAULT_PROVIDER,
-            strtolower(trim($channel))
-        );
+        $normalizedChannel = strtolower(trim($channel));
+        $requestedProvider = strtolower(trim((string) ($data['provider'] ?? '')));
+
+        if ($requestedProvider !== '') {
+            $resolvedProvider = $requestedProvider;
+        } else {
+            $hasOAuthBinding = UserSocialBinding::query()
+                ->where('user_id', (int) $user->id)
+                ->where('provider', $normalizedChannel)
+                ->where('channel', $normalizedChannel)
+                ->exists();
+
+            if ($hasOAuthBinding) {
+                $resolvedProvider = $normalizedChannel;
+            } else {
+                $provider = $this->optionalProvider();
+                $resolvedProvider = $provider instanceof SocialLoginProvider
+                    ? $provider->key()
+                    : SocialLoginPluginResolver::DEFAULT_PROVIDER;
+            }
+        }
+
+        $this->socialLoginService->unbind($user, $resolvedProvider, $normalizedChannel);
 
         return $this->success(null, '已解绑');
     }
@@ -291,6 +389,7 @@ class SocialAuthController extends Controller
         // 仅信任配置中的站内来源，不信任请求 Host 头，防止 Host 头投毒绕过白名单劫持授权码。
         $allowedOrigins = array_values(array_filter(array_unique([
             $this->normalizeOrigin((string) config('app.client_console_url', '')),
+            $this->normalizeOrigin((string) config('idc.client_console_url', '')),
             $this->normalizeOrigin((string) config('app.frontend_url', '')),
             $this->normalizeOrigin((string) config('app.url', '')),
         ])));

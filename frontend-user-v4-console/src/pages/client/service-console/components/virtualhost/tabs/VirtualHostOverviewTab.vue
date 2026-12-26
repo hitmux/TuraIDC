@@ -117,7 +117,7 @@
       :bordered="false"
     >
       <template #actions>
-        <t-button v-if="!isTrialMachine" variant="text" theme="primary" @click="openRenewDialog">
+        <t-button v-if="!isNonRenewable" variant="text" theme="primary" @click="openRenewDialog">
           {{ $t('serviceConsole.virtualHost.renewManage') }}
         </t-button>
       </template>
@@ -152,8 +152,16 @@ import { t } from '@/locales';
 import { useServiceConsoleContext } from '../../context';
 import { InfoCell } from '../../InfoCell';
 
-const { detail, instanceStatusText, instanceStatusTheme, renewPriceText, findSpecValue, openRenewDialog, copyText } =
-  useServiceConsoleContext();
+const {
+  detail,
+  instanceStatusText,
+  instanceStatusTheme,
+  isNonRenewable,
+  renewPriceText,
+  findSpecValue,
+  openRenewDialog,
+  copyText,
+} = useServiceConsoleContext();
 
 interface OverviewSpec {
   key?: unknown;
@@ -162,14 +170,6 @@ interface OverviewSpec {
 }
 
 const specs = computed(() => (Array.isArray(detail.value.specs) ? detail.value.specs : []));
-
-/** 试用机（上游下发 ontrial）不支持续费，隐藏续费入口 */
-const isTrialMachine = computed(
-  () =>
-    String(detail.value.billing_cycle || '')
-      .trim()
-      .toLowerCase() === 'ontrial',
-);
 
 const hostNameText = computed(
   () =>

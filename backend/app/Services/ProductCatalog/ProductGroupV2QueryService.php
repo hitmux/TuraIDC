@@ -295,7 +295,24 @@ class ProductGroupV2QueryService
                 'status',
                 'sort_order',
                 'auto_setup',
-                ...Product::optionalSelectColumns(['cpu_model', 'cpu_turbo', 'product_discount_group_id']),
+                ...Product::optionalSelectColumns([
+                    'cpu_model',
+                    'cpu_turbo',
+                    'product_discount_group_id',
+                    'setup_fees',
+                    'allow_qty',
+                    'pay_type',
+                    'referral_reward_rate',
+                ]),
+                // 试用：卡片角标与详情周期都靠这几列，分组商品列表是卡片网格的数据源
+                'trial_enabled',
+                'trial_days',
+                'trial_price',
+                'trial_once_per_user',
+                'trial_cycle_type',
+                'trial_max_per_user',
+                'trial_num_rule',
+                'trial_conditions',
             ])
             ->orderBy('sort_order')
             ->orderBy('id')

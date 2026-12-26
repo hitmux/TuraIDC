@@ -1,3 +1,4 @@
+import { BILLING_CYCLE, normalizeBillingCycle } from '@shared/billingCycle';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -405,6 +406,14 @@ export function useServiceConsole() {
     );
   });
   const bandwidthText = computed(() => findSpecValue(detail, ['带宽', '宽带', 'bandwidth'], '--'));
+  /**
+   * 免费与一次性实例不支持续费；试用机（ontrial）允许通过续费入口转正。
+   * 统一由 useServiceConsole 导出，供头部与各总览页（通用云主机 / CDN / 虚拟主机）共用。
+   */
+  const isNonRenewable = computed(() => {
+    const cycle = normalizeBillingCycle(detail.value.billing_cycle);
+    return cycle === BILLING_CYCLE.FREE || cycle === BILLING_CYCLE.ONE_TIME;
+  });
   const renewPriceText = computed(() => `¥${formatMoney(detail.value.amount)}`);
   const autoRenewLabel = computed(() =>
     Number(detail.value.auto_renew) === 1 ? t('client.services.enabled') : t('client.services.disabled'),
@@ -610,6 +619,7 @@ export function useServiceConsole() {
     instanceStatusTheme,
     serviceIpCount,
     bandwidthText,
+    isNonRenewable,
     renewPriceText,
     autoRenewLabel,
     resolvedPassword,

@@ -1,0 +1,12 @@
+[Unit]
+Description=Rotate TuraIDC L2 Coraza audit.log safely as unprivileged UID 1010
+
+[Service]
+Type=oneshot
+User=1010
+Group=1010
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/coraza-waf/logs
+ExecStart=/usr/bin/python3 /opt/coraza-waf/turaidc-coraza-audit-rotate.py

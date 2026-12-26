@@ -1,7 +1,19 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import siteApi, { getCachedCatalog, invalidateCatalogCache } from "@/api/site";
+import {
+  getCatalogScope,
+  isDirectThirdProduct,
+  markDirectThirdProduct,
+  peekCatalogGroups,
+  peekCatalogTypes,
+  setCatalogChildren,
+  setCatalogGroups,
+  setCatalogTypes,
+  unmarkDirectThirdProduct,
+} from "./sharedCatalogCache";
 import { getPendingWebsiteCouponId } from "@/utils/websiteCoupon";
+import { updatePageMeta } from "@/utils/pageMeta";
 import {
   buildWebsiteProductPath,
   buildWebsiteProductRouteQuery,
@@ -12,10 +24,14 @@ import {
 
 const MOBILE_BREAKPOINT = 900;
 
-// 进行中的目录请求去重（api 层缓存负责结果缓存）
+// 进行中的目录请求去重（api 层缓存负责结果缓存；key 带身份分区且不绑定单调用方 AbortSignal）
 const catalogPendingMap = new Map();
-// 已访问类型的根分组缓存：切换类型时本地过滤，避免重复请求 productGroups
+// 已访问类型的根分组缓存（按身份分区隔离）：切换类型时本地过滤，避免重复请求 productGroups
 const rootGroupsByType = new Map();
+
+function rootGroupsCacheKey(typeValue = "") {
+  return `${getCatalogScope()}|${String(typeValue ?? "")}`;
+}
 
 // 二级与三级分组的自增 ID 各自独立，会出现「二级 #57」与「三级 #57」并存的情况，
 // 所以目录内的 key 必须带层级前缀，用裸 ID 做 key 会互相覆盖成别的分类的商品。
@@ -87,7 +103,6 @@ export function useWebsiteProductsCatalog({
   // 用户主动切换（一级分类 / 二级分组 / 三级分组）的序号：
   // 连续快速点击时只允许最后一次切换落地，旧请求晚返回会被丢弃。
   let catalogSwitchToken = 0;
-  let groupAbortController = null;
   // 卡片式把旧三段商品深链规范成四段地址期间，禁止目录态同步把地址改回去
   let cardProductRedirectPending = false;
   // 三级分组商品懒加载缓存：目录聚合接口只带当前分组，切过的分组记住结果，
@@ -165,6 +180,34 @@ export function useWebsiteProductsCatalog({
     return options.syncRoute !== false;
   }
 
+  /**
+   * 仅在 4 段路径（/products/:typeSlug/:groupId/:thirdId）且当前二级分组无三级分类、
+   * thirdId 命中真实商品 ID 时放开 index,follow；三级分组目录态维持 noindex,nofollow，
+   * 不修改 routes.ts 中 WwwProductsChild 的默认 noindex,nofollow 策略。
+   */
+  function syncCatalogRobotsMeta(overrideIsDirectFallback) {
+    const routePayload = readWebsiteProductRouteParams(route);
+    if (
+      routePayload.depth !== 3 ||
+      routePayload.thirdId <= 0 ||
+      routePayload.productId > 0
+    ) {
+      return;
+    }
+
+    const isDirectProduct =
+      typeof overrideIsDirectFallback === "boolean"
+        ? overrideIsDirectFallback
+        : childGroups.value.length === 0 &&
+          visibleProducts.value.some(
+            (item) => Number(item?.id) === routePayload.thirdId,
+          );
+
+    updatePageMeta({
+      robots: isDirectProduct ? "index,follow" : "noindex,nofollow",
+    });
+  }
+
   function withSuspendedRouteSync(task) {
     routeSyncSuspendCount += 1;
 
@@ -178,9 +221,14 @@ export function useWebsiteProductsCatalog({
       return;
     }
 
-    // 卡片式下带商品段的地址由路由入口渲染独立配置页，选购页不要再把地址
-    // 改回目录态（切换组件期间本页可能还没卸载，这里必须显式让路）。
-    if (isCardDisplayMode.value && Number(route.params?.productId || 0) > 0) {
+    // 卡片式下带商品段的地址（含 4 段商品路由与二级直挂 3 段商品路由）由路由入口渲染独立配置页，
+    // 选购页不要再把地址改回目录态（切换组件期间本页可能还没卸载，这里必须显式让路）。
+    if (
+      isCardDisplayMode.value &&
+      (Number(route.params?.productId || 0) > 0 ||
+        (route.name === "WwwProductsChild" &&
+          isDirectThirdProduct(route.params?.groupId, route.params?.thirdId)))
+    ) {
       return;
     }
 
@@ -238,6 +286,15 @@ export function useWebsiteProductsCatalog({
   }
 
   function selectProduct(id, options = {}) {
+    if (
+      childGroups.value.length === 0 &&
+      activeChildId.value === 0 &&
+      activeGroupId.value > 0 &&
+      Number(id || 0) > 0
+    ) {
+      markDirectThirdProduct(activeGroupId.value, id);
+    }
+
     if (selectedProductId.value === id) {
       onProductSelect?.(id, { refreshStockOnly: true });
 
@@ -399,7 +456,7 @@ export function useWebsiteProductsCatalog({
     const switchToken = ++catalogSwitchToken;
     // 该类型的一级分组已加载过（rootGroupsByType 命中）时没有网络等待，
     // 不再退回落骨架；只有真正要去取分组时才清空旧数据并显示骨架。
-    const cachedTypeGroups = rootGroupsByType.get(value);
+    const cachedTypeGroups = rootGroupsByType.get(rootGroupsCacheKey(value));
     const typeCached = Boolean(cachedTypeGroups && cachedTypeGroups.length);
     if (!typeCached) {
       catalogSwitching.value = true;
@@ -427,7 +484,7 @@ export function useWebsiteProductsCatalog({
     // 优先复用已加载过的类型分组，切换回已访问类型时不重复请求 productGroups
     // 注意：空数组不缓存（如深链时 productsInit 返回不完整导致过滤后为空），
     // 否则后续 loadRootGroups 会命中空缓存永远拿不到真实分组。
-    let groups = rootGroupsByType.get(typeValue);
+    let groups = rootGroupsByType.get(rootGroupsCacheKey(typeValue));
     // 只有真的要发请求时才整页进入 loading：命中缓存时置 pageLoading 会让
     // 侧栏与列表一起退回落骨架，这正是「切换前后基本没变却重刷一遍」的来源。
     const needsFetch = !groups || groups.length === 0;
@@ -440,7 +497,7 @@ export function useWebsiteProductsCatalog({
           first_product_group_code: typeValue || undefined,
         });
         groups = filterGroupsByType(res.data.list || [], typeValue);
-        rootGroupsByType.set(typeValue, groups);
+        rootGroupsByType.set(rootGroupsCacheKey(typeValue), groups);
       }
 
       rootGroups.value = groups;
@@ -469,15 +526,13 @@ export function useWebsiteProductsCatalog({
 
   async function loadGroupPayload(groupId, options = {}) {
     const token = ++groupToken;
-    groupAbortController?.abort();
-    groupAbortController = new AbortController();
 
     // 目录聚合接口只带「根分组商品 + 当前三级分组商品」：
     //  - 路由/交互已知道要看的 child 就带上，避免多一轮请求；
     //  - 旧三段商品深链只给了一个数字时交给服务端解析（三级分组或商品归属）。
     const targetChildId = Number(options.targetChildId || 0);
     const resolveId = Number(options.ambiguousId || 0);
-    const cacheKey = `${groupId}:${targetChildId}:${resolveId}`;
+    const cacheKey = `${getCatalogScope()}:${groupId}:${targetChildId}:${resolveId}`;
 
     const cached = getCachedCatalog(groupId, targetChildId, resolveId);
     if (cached) {
@@ -502,14 +557,11 @@ export function useWebsiteProductsCatalog({
     }
 
     pageLoading.value = true;
-    const controller = groupAbortController;
 
+    // 共享在途 Promise 不绑定单调用方的 AbortSignal：避免其中一个调用方切组/卸载时
+    // 中断请求，导致其他并发等待者收到 CanceledError 而静默失败。过期调用通过 token 丢弃。
     const request = siteApi
-      .productGroupCatalog(
-        groupId,
-        { childGroupId: targetChildId, resolveId },
-        { signal: controller.signal },
-      )
+      .productGroupCatalog(groupId, { childGroupId: targetChildId, resolveId })
       .then((res) => res.data);
 
     catalogPendingMap.set(cacheKey, request);
@@ -528,7 +580,9 @@ export function useWebsiteProductsCatalog({
 
       throw error;
     } finally {
-      catalogPendingMap.delete(cacheKey);
+      if (catalogPendingMap.get(cacheKey) === request) {
+        catalogPendingMap.delete(cacheKey);
+      }
       if (token === groupToken) {
         pageLoading.value = false;
       }
@@ -598,6 +652,8 @@ export function useWebsiteProductsCatalog({
 
     const children = data.children || [];
     childGroups.value = children;
+    // 同步给配置页侧栏：进配置页时首帧就有三级分组，不用再拉一次
+    setCatalogChildren(Number(activeGroupId.value) || 0, children);
 
     const map = {};
     (data.items_by_group || []).forEach((item) => {
@@ -630,6 +686,7 @@ export function useWebsiteProductsCatalog({
 
     if (ambiguousId > 0) {
       if (children.some((child) => Number(child.id) === ambiguousId)) {
+        unmarkDirectThirdProduct(activeGroupId.value, ambiguousId);
         targetChildId = ambiguousId;
         targetProductId = 0;
       } else {
@@ -680,6 +737,7 @@ export function useWebsiteProductsCatalog({
         return;
       }
 
+      syncCatalogRobotsMeta(false);
       syncDefaultProduct(products, {
         ...options,
         ambiguousId: 0,
@@ -697,6 +755,40 @@ export function useWebsiteProductsCatalog({
         ),
       });
       const products = rootKey ? map[rootKey] || [] : [];
+      const routePayload = readWebsiteProductRouteParams(route);
+      const isDirectProductFallback =
+        routePayload.depth === 3 &&
+        routePayload.thirdId > 0 &&
+        routePayload.productId === 0 &&
+        products.some((item) => Number(item?.id) === routePayload.thirdId);
+      if (isDirectProductFallback) {
+        markDirectThirdProduct(activeGroupId.value, routePayload.thirdId);
+      }
+      syncCatalogRobotsMeta(isDirectProductFallback);
+      // 卡片模式下冷加载二级直挂商品（/products/:typeSlug/:groupId/:thirdId 或旧查参 ?child=<productId>）：
+      // 已通过 markDirectThirdProduct 触发 ProductsRoute 响应式切到 ProductDetailPage；
+      // 若入口是旧查参 ?child=（命中 WwwProductsGroup），同步规范化到 3 段 WwwProductsChild 路径。
+      if (isCardDisplayMode.value && isDirectProductFallback) {
+        if (route.name !== "WwwProductsChild") {
+          const canonicalPath = buildWebsiteProductPath({
+            typeSlug: activeTypeSlug.value,
+            groupId: activeGroupId.value,
+            productId: routePayload.thirdId,
+          });
+          if (canonicalPath && canonicalPath !== route.path) {
+            cardProductRedirectPending = true;
+            void router
+              .replace({
+                path: canonicalPath,
+                query: buildWebsiteProductRouteQuery(route.query),
+              })
+              .finally(() => {
+                cardProductRedirectPending = false;
+              });
+          }
+        }
+        return;
+      }
       syncDefaultProduct(products, {
         ...options,
         ambiguousId: 0,
@@ -745,9 +837,14 @@ export function useWebsiteProductsCatalog({
       Number(routePayload.childGroupId || 0) || knownChildId;
     const targetProductId = Number(routePayload.productId || 0);
 
-    // 卡片式打开四段商品地址：该地址由路由入口渲染独立配置页，
+    // 卡片式打开商品地址（4 段或已识别的二级直挂 3 段）：该地址由路由入口渲染独立配置页，
     // 选购页（若仍在切换中）不做选中与地址改写，避免把地址退回目录态。
-    if (isCardDisplayMode.value && targetProductId > 0) {
+    if (
+      isCardDisplayMode.value &&
+      (targetProductId > 0 ||
+        (route.name === "WwwProductsChild" &&
+          isDirectThirdProduct(route.params?.groupId, route.params?.thirdId)))
+    ) {
       return true;
     }
 
@@ -832,6 +929,9 @@ export function useWebsiteProductsCatalog({
       }
     });
 
+    if (!cardProductRedirectPending) {
+      syncCatalogRobotsMeta();
+    }
     await syncSelectionRoute();
 
     return true;
@@ -856,9 +956,61 @@ export function useWebsiteProductsCatalog({
     }
   }
 
+  /**
+   * 分组写进共享缓存时按两个 key 各存一份。
+   *
+   * 选购页手里的一级分类标识是「商品种类 value」（如 light-cloud），
+   * 而配置页从商品数据拿到的是后端分组 code（如 type_xo7hkf）——同一个类型
+   * 的两种写法。只按 value 存，配置页按 code 取就永远未命中，进配置页会白拉
+   * 一次分组列表；两个 key 都写，配置页首帧直接命中。
+   */
+  function cacheGroupsForType(typeValue, groups) {
+    setCatalogGroups(typeValue, groups);
+
+    const backendCode = String(
+      groups?.[0]?.first_product_group_code || "",
+    ).trim();
+    if (backendCode && backendCode !== String(typeValue ?? "")) {
+      setCatalogGroups(backendCode, groups);
+    }
+  }
+
   async function initWithAggregatedApi() {
     const routePayload = readWebsiteProductRouteParams(route);
     const hasRouteTarget = hasWebsiteProductRouteParams(routePayload);
+
+    // 首帧复用共享缓存：从配置页返回时本组件是重新挂载的，此前一边发请求一边
+    // 空着侧栏与卡片（用户看到的「返回又闪白」）。命中缓存就先画出来，
+    // 请求照发，数据回来后覆盖。
+    if (!productTypes.value.length) {
+      const cachedTypes = peekCatalogTypes();
+      if (cachedTypes) {
+        productTypes.value = cachedTypes;
+        const cachedTypeValue = hasRouteTarget
+          ? resolveWebsiteProductTypeBySegment(
+              cachedTypes,
+              routePayload.typeSlug,
+            )?.value ||
+            cachedTypes[0]?.value ||
+            ""
+          : cachedTypes[0]?.value || "";
+
+        if (cachedTypeValue && !rootGroups.value.length) {
+          const cachedGroups = peekCatalogGroups(cachedTypeValue);
+          if (cachedGroups) {
+            activeTypeValue.value = cachedTypeValue;
+            rootGroupsByType.set(
+              rootGroupsCacheKey(cachedTypeValue),
+              cachedGroups,
+            );
+            rootGroups.value = filterGroupsByType(
+              cachedGroups,
+              cachedTypeValue,
+            );
+          }
+        }
+      }
+    }
 
     try {
       // 深链（URL 带类型/分组/产品）时按目标类型请求初始化数据：
@@ -876,6 +1028,10 @@ export function useWebsiteProductsCatalog({
         return false;
       }
 
+      // 把目录写进模块级共享缓存：卡片式点进配置页时，配置页首帧直接复用
+      // 这份数据画侧栏，不再重打 product-types / product-groups / children。
+      setCatalogTypes(productTypes.value);
+
       if (hasRouteTarget) {
         // 先用 productsInit 响应的 root_groups 填充本地状态，让 applyRouteSelection
         // 直接切到目标分组；目录由聚合接口按目标分组单独加载。
@@ -892,8 +1048,13 @@ export function useWebsiteProductsCatalog({
             data.root_groups || [],
             nextTypeValue,
           );
-          rootGroupsByType.set(nextTypeValue, groups);
-          rootGroups.value = groups;
+          rootGroupsByType.set(rootGroupsCacheKey(nextTypeValue), groups);
+          // 上游没带当前类型的分组时保留本地已有值：首帧从共享缓存画好的
+          // 侧栏不能被一次空的响应清掉，等 loadRootGroups 拉到再覆盖。
+          if (groups.length || !rootGroups.value.length) {
+            rootGroups.value = groups;
+          }
+          cacheGroupsForType(nextTypeValue, groups);
         }
 
         const linked = await applyRouteSelection();
@@ -909,7 +1070,11 @@ export function useWebsiteProductsCatalog({
         data.root_groups || [],
         firstTypeValue,
       );
-      rootGroupsByType.set(firstTypeValue, rootGroups.value);
+      rootGroupsByType.set(
+        rootGroupsCacheKey(firstTypeValue),
+        rootGroups.value,
+      );
+      cacheGroupsForType(firstTypeValue, rootGroups.value);
 
       if (rootGroups.value.length) {
         activeGroupId.value = rootGroups.value[0].id;
@@ -967,8 +1132,13 @@ export function useWebsiteProductsCatalog({
 
       const routePayload = readWebsiteProductRouteParams(route);
 
-      // 卡片式的四段商品地址由路由入口渲染独立配置页，选购页不参与选中/改写。
-      if (isCardDisplayMode.value && Number(routePayload.productId || 0) > 0) {
+      // 卡片式的商品地址（4 段或已识别二级直挂 3 段）由路由入口渲染独立配置页，选购页不参与选中/改写。
+      if (
+        isCardDisplayMode.value &&
+        (Number(routePayload.productId || 0) > 0 ||
+          (route.name === "WwwProductsChild" &&
+            isDirectThirdProduct(route.params?.groupId, route.params?.thirdId)))
+      ) {
         return;
       }
 
@@ -1014,7 +1184,7 @@ export function useWebsiteProductsCatalog({
   });
 
   onBeforeUnmount(() => {
-    groupAbortController?.abort();
+    groupToken += 1;
     window.removeEventListener("resize", updateMobileState);
   });
 

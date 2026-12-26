@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Site\V2;
 
+use App\Constants\BillingCycle;
 use App\Http\Resources\Site\V2\Concerns\ResolvesSiteAgentDiscount;
 use App\Models\Product;
 use App\Services\ProductCatalog\ProductDescriptionService;
@@ -11,12 +12,15 @@ use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductSpecHighlightService;
 use App\Services\ProductCatalog\ProductStartingPriceResolver;
 use App\Support\ProductGroupHierarchyFields;
+use App\Support\ProductPayType;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 class SiteProductSummaryResource extends JsonResource
 {
     use ResolvesSiteAgentDiscount;
+
+    private const BILLING_CYCLES = BillingCycle::RENEWABLE_LABELS;
 
     /**
      * @return array<string, mixed>
@@ -29,13 +33,14 @@ class SiteProductSummaryResource extends JsonResource
         $specHighlight = app(ProductSpecHighlightService::class);
         $hierarchy = ProductGroupHierarchyFields::fromProduct($product);
         $productType = (string) ($hierarchy['product_type'] ?? $hierarchy['service_type_code'] ?? $product->product_type ?? '');
-        $pricing = $this->pricing($product);
-        $primaryCycle = $this->primaryCycle($pricing);
-        $primaryPrice = $primaryCycle !== '' ? $pricing[$primaryCycle] : '0.00';
+        $payType = $product->payType();
+        $pricing = $this->pricing($product, $payType);
+        $primaryCycle = $this->primaryCycle($pricing, $payType);
+        $primaryPrice = $primaryCycle !== '' ? ($pricing[$primaryCycle] ?? '0.00') : '0.00';
 
         // 弹性商品（配置项组合定价）没有基础月价：起价回落到「最低配置」的月价之和，
-        // 否则列表/详情会显示 ¥0.00。口径与 ProductSiteService、后台列表一致。
-        if ((float) $primaryPrice <= 0) {
+        // 否则列表/详情会显示 ¥0.00。免费与一次性买断商品不回落，避免主价被月付配置价覆盖。
+        if ($payType !== ProductPayType::FREE && $payType !== ProductPayType::ONETIME && (float) $primaryPrice <= 0) {
             $starting = app(ProductStartingPriceResolver::class)->resolve($product);
             if ($starting['source'] === 'config_options') {
                 $primaryCycle = $starting['cycle'];
@@ -48,6 +53,9 @@ class SiteProductSummaryResource extends JsonResource
         // 描述的自动生成与 spec_highlights 同源，算一次两处用。
         $highlights = $specHighlight->resolveHighlightsForProduct($product);
         $description = app(ProductDescriptionService::class)->resolve($product, $highlights);
+        $setupFee = $payType === ProductPayType::FREE
+            ? '0.00'
+            : number_format($product->getSetupFeeByBillingCycle($primaryCycle !== '' ? $primaryCycle : null), 2, '.', '');
 
         return [
             'id' => (int) $product->id,
@@ -58,11 +66,27 @@ class SiteProductSummaryResource extends JsonResource
             'cpu_turbo_frequency' => (string) ($product->getAttribute('cpu_turbo_frequency') ?? ''),
             'product_type' => $productType,
             ...$hierarchy,
+            'pay_type' => $payType,
             'primary_cycle' => $primaryCycle,
             'primary_price' => $primaryPrice,
-            'setup_fee' => number_format((float) ($product->setup_fee ?? 0), 2, '.', ''),
+            'setup_fee' => $setupFee,
             'stock' => (int) ($product->stock ?? -1),
             'auto_setup' => (int) ($product->auto_setup ?? 0),
+            'trial' => [
+                'enabled' => $product->hasTrial(),
+                'days' => (int) ($product->trial_days ?? 0),
+                'price' => number_format($product->trialPrice(), 2, '.', ''),
+
+                'once_per_user' => (int) ($product->trial_once_per_user ?? 1) === 1,
+
+                'cycle_type' => $product->trialCycleType(),
+
+                'max_per_user' => $product->trialMaxPerUser(),
+
+                'num_rule' => $product->trialCountsActiveOnly(),
+
+                'conditions' => $product->trialConditions(),
+            ],
             'spec_highlights' => $highlights,
             'spec_highlight_text' => $specHighlight->highlightText($highlights),
             // 只下发 HTML：前台两种形态都只渲染它。source 是后台编辑器的概念，
@@ -75,13 +99,31 @@ class SiteProductSummaryResource extends JsonResource
     /**
      * @return array<string, string>
      */
-    private function pricing(Product $product): array
+    private function pricing(Product $product, string $payType): array
     {
+        if ($payType === ProductPayType::FREE) {
+            return [BillingCycle::FREE => '0.00'];
+        }
+
+        if ($payType === ProductPayType::ONETIME) {
+            $rawPricing = (array) ($product->pricing ?? []);
+            $rawAmount = $rawPricing[BillingCycle::ONE_TIME] ?? 0;
+            if (is_numeric($rawAmount) && (float) $rawAmount < 0) {
+                return [];
+            }
+
+            $onetimeAmount = is_numeric($rawAmount)
+                ? number_format((float) $rawAmount, 2, '.', '')
+                : '0.00';
+
+            return [BillingCycle::ONE_TIME => $onetimeAmount];
+        }
+
         $pricing = [];
 
         foreach ((array) ($product->pricing ?? []) as $cycle => $amount) {
             $cycle = (string) $cycle;
-            if (! in_array($cycle, ['monthly', 'quarterly', 'semiannually', 'annually'], true) || (float) $amount < 0) {
+            if (! array_key_exists($cycle, self::BILLING_CYCLES) || (float) $amount < 0) {
                 continue;
             }
 
@@ -96,9 +138,17 @@ class SiteProductSummaryResource extends JsonResource
     /**
      * @param  array<string, string>  $pricing
      */
-    private function primaryCycle(array $pricing): string
+    private function primaryCycle(array $pricing, string $payType): string
     {
-        foreach (['monthly', 'quarterly', 'semiannually', 'annually'] as $cycle) {
+        if ($payType === ProductPayType::FREE) {
+            return BillingCycle::FREE;
+        }
+
+        if ($payType === ProductPayType::ONETIME) {
+            return array_key_exists(BillingCycle::ONE_TIME, $pricing) ? BillingCycle::ONE_TIME : '';
+        }
+
+        foreach (self::BILLING_CYCLES as $cycle => $_label) {
             if (isset($pricing[$cycle]) && (float) $pricing[$cycle] > 0) {
                 return $cycle;
             }

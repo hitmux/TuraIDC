@@ -13,19 +13,27 @@ use App\Exceptions\BusinessException;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\PaymentMethod;
 use App\Models\User;
 use App\Services\Finance\AdminOrderNotificationService;
 use App\Services\Finance\CheckoutSecurityService;
+use App\Services\Finance\CheckoutService;
 use App\Services\Finance\ClientInvoicePaymentWorkflowService;
 use App\Services\Finance\CouponService;
 use App\Services\Finance\InvoiceService;
 use App\Services\Finance\PaymentService;
+use App\Services\Integrations\Payments\Data\PaymentPrecreateRequest;
+use App\Services\Integrations\Payments\Data\PaymentPrecreateResult;
+use App\Services\Integrations\Payments\Data\PaymentQueryResult;
+use App\Services\Integrations\Payments\Data\PaymentRefundRequest;
+use App\Services\Integrations\Payments\Data\PaymentRefundResult;
 use App\Services\Order\PaidOrderBusinessFlowDispatcher;
 use App\Services\Provisioning\ProvisionService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Referral\ReferralService;
 use App\Services\User\AccountService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Http\Response;
 use Tests\TestCase;
 
 /**
@@ -379,6 +387,149 @@ class FinanceNegativeGuardTest extends TestCase
         ]);
         $this->assertSame(InvoiceStatus::UNPAID, (int) $invoice->refresh()->status);
         $this->assertSame(OrderStatus::PENDING, (int) $order->refresh()->status);
+    }
+
+    public function test_workflow_blocks_disabled_alipay_for_mixed_payment_and_propagates_selected_payment_type(): void
+    {
+        [$owner, , $invoice] = $this->createUserOrderInvoice('wf-disabled-alipay');
+        $security = new CheckoutSecurityService;
+        $sessionToken = (string) ($security->issueInvoicePaymentSession($invoice, (int) $owner->id)['session_token'] ?? '');
+
+        $alipayMethod = PaymentMethod::query()->where('method_key', 'alipay')->first();
+        $wxpayMethod = PaymentMethod::query()->where('method_key', 'wxpay')->first();
+        $previousAlipayEnabled = $alipayMethod?->enabled;
+        $previousWxpayEnabled = $wxpayMethod?->enabled;
+
+        $capturedGatewayContext = [];
+        $paymentService = $this->createMock(PaymentService::class);
+        $paymentService->expects($this->never())->method('payByBalanceAndAlipay');
+        $paymentService->expects($this->once())
+            ->method('payByGateway')
+            ->willReturnCallback(function (Invoice $inv, User $user, string $gw, array $ctx) use (&$capturedGatewayContext): array {
+                $capturedGatewayContext = $ctx;
+                Payment::query()->create([
+                    'payment_no' => 'PAYWF'.strtoupper(bin2hex(random_bytes(4))),
+                    'user_id' => (int) $user->id,
+                    'invoice_id' => (int) $inv->id,
+                    'gateway' => $gw,
+                    'amount' => '50.00',
+                    'status' => PaymentStatus::PENDING,
+                ]);
+
+                return [
+                    'payment_no' => (string) Payment::query()->where('invoice_id', (int) $inv->id)->value('payment_no'),
+                    'amount' => '50.00',
+                ];
+            });
+
+        $gateway = new class implements PaymentGatewayInterface
+        {
+            public function key(): string
+            {
+                return PaymentGatewayCode::ALIPAY;
+            }
+
+            public function name(): string
+            {
+                return '测试支付网关';
+            }
+
+            public function isEnabled(): bool
+            {
+                return true;
+            }
+
+            public function matchesMerchantId(?string $merchantId): bool
+            {
+                return true;
+            }
+
+            public function precreate(PaymentPrecreateRequest $request): PaymentPrecreateResult
+            {
+                throw new \RuntimeException('不应调用 precreate');
+            }
+
+            public function query(string $outTradeNo): PaymentQueryResult
+            {
+                throw new \RuntimeException('不应调用 query');
+            }
+
+            public function refund(PaymentRefundRequest $request): PaymentRefundResult
+            {
+                throw new \RuntimeException('不应调用 refund');
+            }
+
+            public function supportsRefund(): bool
+            {
+                return true;
+            }
+
+            public function verifyNotify(array $payload): bool
+            {
+                return false;
+            }
+
+            public function buildNotifyResponse(bool $success): Response
+            {
+                return response($success ? 'success' : 'fail');
+            }
+
+            /** @return list<array<string, mixed>> */
+            public function paymentOptions(): array
+            {
+                return [
+                    ['key' => PaymentGatewayCode::ALIPAY, 'payment_type' => 'alipay', 'option_key' => 'alipay:alipay'],
+                    ['key' => PaymentGatewayCode::ALIPAY, 'payment_type' => 'wxpay', 'option_key' => 'alipay:wxpay'],
+                ];
+            }
+        };
+
+        $workflow = new ClientInvoicePaymentWorkflowService(
+            new InvoiceService,
+            $paymentService,
+            $this->makePaymentGatewayManagerForTest($gateway),
+            $security,
+            app(CheckoutService::class),
+        );
+
+        try {
+            if ($alipayMethod) {
+                $alipayMethod->forceFill(['enabled' => 0])->save();
+            }
+            if ($wxpayMethod) {
+                $wxpayMethod->forceFill(['enabled' => 0])->save();
+            }
+
+            // 1. 所有渠道均禁用时：省略 payment_type 的网关支付与余额+支付宝组合支付均必须被拦截
+            try {
+                $workflow->payByGateway($owner, (int) $invoice->id, $sessionToken, PaymentGatewayCode::ALIPAY, '', [], [], '127.0.0.1');
+                $this->fail('alipay 与 wxpay 均禁用时不得放行 payByGateway');
+            } catch (BusinessException $exception) {
+                $this->assertSame('当前没有可用支付方式，请联系管理员开启支付渠道', $exception->getMessage());
+            }
+
+            try {
+                $workflow->payByBalanceAndAlipay($owner, (int) $invoice->id, $sessionToken, 10.00, [], [], '127.0.0.1');
+                $this->fail('alipay 禁用时不得放行 payByBalanceAndAlipay');
+            } catch (BusinessException $exception) {
+                $this->assertSame('当前没有可用支付方式，请联系管理员开启支付渠道', $exception->getMessage());
+            }
+
+            // 2. 仅启用 wxpay 时，省略 payment_type 必须把实际选中的 wxpay 透传给 PaymentService
+            if ($wxpayMethod) {
+                $wxpayMethod->forceFill(['enabled' => 1])->save();
+                $result = $workflow->payByGateway($owner, (int) $invoice->id, $sessionToken, PaymentGatewayCode::ALIPAY, '', [], [], '127.0.0.1');
+                $this->assertSame('wxpay', $capturedGatewayContext['payment_type'] ?? null);
+                $this->assertSame('wxpay', $result['payment_type'] ?? null);
+            }
+        } finally {
+            if ($alipayMethod) {
+                $alipayMethod->forceFill(['enabled' => $previousAlipayEnabled])->save();
+            }
+            if ($wxpayMethod) {
+                $wxpayMethod->forceFill(['enabled' => $previousWxpayEnabled])->save();
+            }
+        }
     }
 
     /**

@@ -7,10 +7,13 @@ namespace Tests\Feature;
 use App\Exceptions\BusinessException;
 use App\Models\AdminUser;
 use App\Models\Role;
+use App\Models\UserTwoFactor;
+use App\Models\WebAuthnCredential;
 use App\Services\Admin\Rbac\AdminStaffService;
 use App\Support\AdminPermissions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -169,6 +172,54 @@ class AdminStaffAccountManagementTest extends TestCase
             ->assertJsonPath('code', 0);
 
         $this->assertTrue(Hash::check('NewPass@123', (string) $admin->refresh()->password));
+    }
+
+    public function test_disabling_staff_via_update_or_toggle_status_clears_passkeys(): void
+    {
+        if (! Schema::hasTable('webauthn_credentials')) {
+            $this->markTestSkipped('webauthn_credentials 表不存在，请先在测试库执行 migrate');
+        }
+
+        $operator = $this->createAdmin([AdminPermissions::ALL]);
+        $role = $this->createRole([AdminPermissions::STAFF_LIST]);
+        $staffA = $this->createStaff($role, ['status' => 1]);
+        $staffB = $this->createStaff($role, ['status' => 1]);
+
+        foreach ([$staffA, $staffB] as $staff) {
+            $credId = 'disable-passkey-'.$staff->id.'-'.bin2hex(random_bytes(3));
+            WebAuthnCredential::query()->create([
+                'user_type' => UserTwoFactor::TYPE_ADMIN,
+                'user_id' => (int) $staff->id,
+                'credential_id' => $credId,
+                'credential_hash' => hash('sha256', $credId),
+                'public_key' => "-----BEGIN PUBLIC KEY-----\nZmFrZQ==\n-----END PUBLIC KEY-----\n",
+                'sign_count' => 0,
+                'label' => 'Disable Check Key',
+                'transports' => ['internal'],
+            ]);
+        }
+
+        $service = app(AdminStaffService::class);
+
+        // 1. update() 状态变为停用（0）同步清除 Passkey
+        $service->update($staffA, [
+            'nickname' => (string) $staffA->nickname,
+            'role_id' => (int) $role->id,
+            'status' => 0,
+        ], $operator, '127.0.0.1');
+
+        $this->assertSame(0, (int) $staffA->fresh()->status);
+        $this->assertFalse(
+            WebAuthnCredential::query()->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $staffA->id)->exists()
+        );
+
+        // 2. toggleStatus() 停用同步清除 Passkey
+        $service->toggleStatus($staffB, $operator, '127.0.0.1');
+
+        $this->assertSame(0, (int) $staffB->fresh()->status);
+        $this->assertFalse(
+            WebAuthnCredential::query()->forIdentity(UserTwoFactor::TYPE_ADMIN, (int) $staffB->id)->exists()
+        );
     }
 
     /**

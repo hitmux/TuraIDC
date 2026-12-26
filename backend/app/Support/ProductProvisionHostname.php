@@ -12,7 +12,7 @@ class ProductProvisionHostname
 
     public const MODE_PREFIX = 'prefix';
 
-    private const DEFAULT_POOL = '0123456789';
+    public const DEFAULT_POOL = '0123456789';
 
     /**
      * 开通主机名的默认硬上限。
@@ -60,6 +60,35 @@ class ProductProvisionHostname
             'is_customized' => $mode !== self::MODE_SYSTEM,
             'label' => self::labelOf($mode),
         ];
+    }
+
+    /**
+     * 按商品级字符集约束（host_rule_upper/lower/num 口径）过滤主机名随机部分的
+     * 字符池。三类至少选一由配置规范化保证（normalizeProvisionHostnameCharset）；
+     * 这里对过滤后变空的池子回退原池，避免把生成通道卡死。
+     */
+    public static function filterPoolByCharset(string $pool, array $charset): string
+    {
+        if ($pool === '' || ! in_array(true, array_map('boolval', $charset), true)) {
+            return $pool;
+        }
+
+        $filtered = '';
+        foreach (mb_str_split($pool) as $char) {
+            $isDigit = $char >= '0' && $char <= '9';
+            $isLower = $char >= 'a' && $char <= 'z';
+            $isUpper = $char >= 'A' && $char <= 'Z';
+
+            if (($charset['digits'] ?? false) && $isDigit) {
+                $filtered .= $char;
+            } elseif (($charset['lowercase'] ?? false) && $isLower) {
+                $filtered .= $char;
+            } elseif (($charset['uppercase'] ?? false) && $isUpper) {
+                $filtered .= $char;
+            }
+        }
+
+        return $filtered !== '' ? $filtered : $pool;
     }
 
     public static function labelOf(string $mode): string
