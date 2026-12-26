@@ -6877,12 +6877,6 @@ parameters:
 			path: app/Services/System/RedisStatusService.php
 
 		-
-			message: '#^Access to an undefined property App\\Models\\ScheduleRunLog\:\:\$avg_duration_ms\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Services/System/ScheduleRunLogService.php
-
-		-
 			message: '#^Access to an undefined property App\\Models\\ScheduleRunLog\:\:\$failed_count\.$#'
 			identifier: property.notFound
 			count: 1

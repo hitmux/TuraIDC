@@ -323,8 +323,8 @@ class BrowserSessionTransportTest extends TestCase
     public function test_standard_stateful_api_requests_have_csrf_protection(): void
     {
         config(['sanctum.stateful' => ['console.example.test']]);
-        $this->app->bind(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class, static function ($app) {
-            return new class($app, $app['encrypter']) extends \Illuminate\Foundation\Http\Middleware\PreventRequestForgery
+        $this->app->bind(PreventRequestForgery::class, static function ($app) {
+            return new class($app, $app['encrypter']) extends PreventRequestForgery
             {
                 protected function runningUnitTests(): bool
                 {

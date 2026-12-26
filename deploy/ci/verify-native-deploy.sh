@@ -3,9 +3,9 @@
 # TuraIDC 原生部署集成验收脚本（CentOS Stream 10 主兼容 + Debian 13 双发行版）
 #
 # 目标：按 /etc/os-release 自动适配发行版，在干净 CentOS Stream 10（主）与
-# Debian 13（trixie）环境中实际安装并启动 Nginx、PHP 8.4-FPM、Valkey/Redis、
+# Debian 13（trixie）环境中实际安装并启动 Nginx、PHP 8.6-FPM、Valkey/Redis、
 # 调度、独立存活探针与 VNC Relay，端到端验收：
-#   1. PHP 8.4 运行环境自检（app:doctor）与权限隔离（nginx/www-data 非 root 运行、.env 0600）
+#   1. PHP 8.6 运行环境自检（app:doctor）与权限隔离（nginx/www-data 非 root 运行、.env 0600）
 #   2. 生产安全预检（production_preflight.mjs --env --nginx-conf）
 #   3. systemd 单元静态与路径校验（systemd-analyze verify）
 #   4. 真实 HTTPS 反代（backend-api.conf.example + frontend-csp-www.conf）、安全响应头、
@@ -70,9 +70,9 @@ case " ${DISTRO_ID} ${DISTRO_ID_LIKE} " in
         WEB_USER="www-data"
         WEB_GROUP="www-data"
         PHP_FPM_RUN_DIR="/run/php"
-        PHP_FPM_SOCK="/run/php/php8.4-fpm.sock"
-        PHP_FPM_LOG="/var/log/php8.4-fpm.log"
-        PHP_FPM_BIN="/usr/sbin/php-fpm8.4"
+        PHP_FPM_SOCK="/run/php/php8.6-fpm.sock"
+        PHP_FPM_LOG="/var/log/php8.6-fpm.log"
+        PHP_FPM_BIN="/usr/sbin/php-fpm8.6"
         NGINX_SNIPPET_DIR="/etc/nginx/snippets"
         NGINX_API_CONF="/etc/nginx/sites-available/turaidc-api.conf"
         NGINX_WWW_CONF="/etc/nginx/sites-available/turaidc-www.conf"
@@ -90,6 +90,8 @@ TMP_ROOT="$(mktemp -d)"
 BACKUP_VERIFY_DIR=""
 PROXY_PROBE_DIR=""
 NGINX_LOOPBACK_CONF=""
+EDGE_STUB_CREATED=0
+EDGE_ENV_CREATED=0
 
 cleanup() {
     local status=$?
@@ -107,6 +109,12 @@ cleanup() {
     fi
     if [ -n "$PROXY_PROBE_DIR" ] && [ -d "$PROXY_PROBE_DIR" ]; then
         rm -rf "$PROXY_PROBE_DIR"
+    fi
+    if [ "$EDGE_STUB_CREATED" = "1" ]; then
+        rm -f /usr/local/bin/turaidc-edge
+    fi
+    if [ "$EDGE_ENV_CREATED" = "1" ]; then
+        rm -f /etc/turaidc/edge.env
     fi
     rm -rf "$TMP_ROOT"
     if [ -n "$BACKUP_VERIFY_DIR" ] && [ -d "$BACKUP_VERIFY_DIR" ]; then
@@ -126,7 +134,7 @@ fail() {
 
 if [ "$SKIP_PKG_INSTALL" != "1" ]; then
     if [ "$DISTRO_FAMILY" = "rhel" ]; then
-        log "1. 安装 CentOS Stream 10 原生运行依赖（CRB + EPEL 10 + Remi PHP 8.4 + Nginx + Valkey + MySQL Client + Node.js）"
+        log "1. 安装 CentOS Stream 10 原生运行依赖（CRB + EPEL 10 + Remi PHP 8.6 + Nginx + Valkey + MySQL Client + Node.js）"
         DNF_OPTS=(--setopt=install_weak_deps=False --setopt=fastestmirror=True)
         dnf -y -q "${DNF_OPTS[@]}" install --allowerasing \
             dnf-plugins-core \
@@ -136,15 +144,15 @@ if [ "$SKIP_PKG_INSTALL" != "1" ]; then
             https://rpms.remirepo.net/enterprise/remi-release-10.rpm
         dnf -y -q config-manager --set-enabled crb || dnf -y -q config-manager setopt crb.enabled=1
         dnf -y -q module reset php || true
-        dnf -y -q module enable php:remi-8.4
-        # 合并 PHP 8.4 + 缓存 + MySQL 客户端为单次事务，减少 dnf 元数据刷新开销
+        dnf -y -q module enable php:remi-8.6
+        # PHP 8.6 已内置 OPcache（不再有独立 php-opcache 包）；合并 PHP 8.6 + 缓存 + MySQL 客户端为单次事务。
         if ! dnf -y -q "${DNF_OPTS[@]}" install \
             php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-            php-bcmath php-mbstring php-curl php-xml php-opcache php-sodium \
+            php-bcmath php-mbstring php-curl php-xml php-sodium \
             php-pecl-redis6 valkey mysql; then
             dnf -y -q "${DNF_OPTS[@]}" install \
                 php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-                php-bcmath php-mbstring php-curl php-xml php-opcache php-sodium
+                php-bcmath php-mbstring php-curl php-xml php-sodium
             dnf -y -q "${DNF_OPTS[@]}" install php-pecl-redis6 || dnf -y -q "${DNF_OPTS[@]}" install php-pecl-redis5 || dnf -y -q "${DNF_OPTS[@]}" install php-redis
             dnf -y -q "${DNF_OPTS[@]}" install valkey || dnf -y -q "${DNF_OPTS[@]}" install redis
             dnf -y -q "${DNF_OPTS[@]}" install mysql || dnf -y -q "${DNF_OPTS[@]}" install mariadb
@@ -160,18 +168,32 @@ if [ "$SKIP_PKG_INSTALL" != "1" ]; then
                 rm -f "$TMP_ROOT/composer-setup.php"
             fi
         fi
-        # 确认 /usr/bin/php 为 8.4
+        # 确认 /usr/bin/php 为 8.6
         /usr/bin/php -v | head -n 1
-        /usr/bin/php -r 'exit(version_compare(PHP_VERSION, "8.4.0", ">=") ? 0 : 1);' || fail "CentOS Stream 10 /usr/bin/php 版本低于 8.4"
+        /usr/bin/php -r 'exit(version_compare(PHP_VERSION, "8.6.0", ">=") ? 0 : 1);' || fail "CentOS Stream 10 /usr/bin/php 版本低于 8.6"
     else
-        log "1. 安装 Debian 13 原生运行依赖（Nginx + PHP 8.4-FPM + Redis + MySQL Client + systemd + Node.js）"
+        log "1. 安装 Debian 13 原生运行依赖（Nginx + Sury PHP 8.6-FPM + Redis + MySQL Client + systemd + Node.js）"
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends \
-            ca-certificates curl jq openssl python3 procps iproute2 \
-            nginx redis-server composer default-mysql-client systemd nodejs \
-            php8.4-fpm php8.4-cli php8.4-mysql php8.4-gd php8.4-zip php8.4-intl \
-            php8.4-bcmath php8.4-mbstring php8.4-curl php8.4-xml php8.4-redis
+            ca-certificates curl jq openssl python3 procps iproute2 gnupg \
+            nginx redis-server default-mysql-client systemd nodejs
+        install -d -m 0755 /usr/share/keyrings
+        curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+            https://packages.sury.org/php/apt.gpg \
+            -o /usr/share/keyrings/deb.sury.org-php.gpg
+        chmod 0644 /usr/share/keyrings/deb.sury.org-php.gpg
+        echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ trixie main" \
+            > /etc/apt/sources.list.d/php.list
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends \
+            php8.6-fpm php8.6-cli php8.6-mysql php8.6-gd php8.6-zip php8.6-intl \
+            php8.6-bcmath php8.6-mbstring php8.6-curl php8.6-xml php8.6-redis composer
+        if command -v update-alternatives >/dev/null 2>&1 && [ -x /usr/bin/php8.6 ]; then
+            update-alternatives --set php /usr/bin/php8.6 || true
+        fi
+        /usr/bin/php -v | head -n 1
+        /usr/bin/php -r 'exit(version_compare(PHP_VERSION, "8.6.0", ">=") ? 0 : 1);' || fail "Debian 13 /usr/bin/php 版本低于 8.6"
     fi
 fi
 
@@ -326,7 +348,7 @@ su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan
 su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan migrate --force"
 su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
 
-log "5. 启动 PHP 8.4-FPM 并校验权限隔离与 Unix socket (${PHP_FPM_SOCK})"
+log "5. 启动 PHP 8.6-FPM 并校验权限隔离与 Unix socket (${PHP_FPM_SOCK})"
 mkdir -p "$PHP_FPM_RUN_DIR"
 chown "${WEB_USER}:${WEB_GROUP}" "$PHP_FPM_RUN_DIR"
 
@@ -362,7 +384,7 @@ for _ in $(seq 1 20); do
     [ -S "$PHP_FPM_SOCK" ] && break
     sleep 0.25
 done
-[ -S "$PHP_FPM_SOCK" ] || fail "PHP 8.4-FPM socket 未就绪：${PHP_FPM_SOCK}"
+[ -S "$PHP_FPM_SOCK" ] || fail "PHP 8.6-FPM socket 未就绪：${PHP_FPM_SOCK}"
 test "$(stat -c '%U' "$PHP_FPM_SOCK")" = "$WEB_USER" || fail "PHP-FPM socket 属主非 ${WEB_USER}"
 ps -eo user,comm | awk -v u="$WEB_USER" '$2 ~ /^php-fpm/ && $1 == u {found=1} END {exit !found}' || fail "未检测到 ${WEB_USER} 运行的 php-fpm worker"
 
@@ -415,7 +437,7 @@ NGINX_MAIN
         "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" \
         > "$NGINX_API_CONF"
 else
-    # Debian 13：将默认 CentOS socket 路径适配为 /run/php/php8.4-fpm.sock
+    # Debian 13：将默认 CentOS socket 路径适配为 /run/php/php8.6-fpm.sock
     sed \
         -e "s/api\.example\.com/${API_DOMAIN}/g" \
         -e "s|unix:/run/php-fpm/www\.sock|unix:${PHP_FPM_SOCK}|g" \
@@ -509,10 +531,25 @@ if [ "$DISTRO_FAMILY" = "debian" ]; then
         /etc/systemd/system/turaidc-*.service
 fi
 if command -v systemd-analyze >/dev/null 2>&1; then
+    if [ ! -x /usr/local/bin/turaidc-edge ]; then
+        install -d -m 0755 /usr/local/bin
+        printf '#!/usr/bin/env sh\nexit 0\n' > /usr/local/bin/turaidc-edge
+        chmod 0755 /usr/local/bin/turaidc-edge
+        EDGE_STUB_CREATED=1
+    fi
+    if [ ! -f /etc/turaidc/edge.env ] && [ -f "$DEPLOY_DIR/deploy/systemd/edge.env.example" ]; then
+        install -d -m 0750 /etc/turaidc
+        cp "$DEPLOY_DIR/deploy/systemd/edge.env.example" /etc/turaidc/edge.env
+        chown "root:${WEB_GROUP}" /etc/turaidc/edge.env
+        chmod 0640 /etc/turaidc/edge.env
+        EDGE_ENV_CREATED=1
+    fi
     systemd-analyze verify \
         /etc/systemd/system/turaidc-scheduler-liveness.service \
         /etc/systemd/system/turaidc-scheduler-liveness.timer \
         /etc/systemd/system/turaidc-vnc-relay.service \
+        /etc/systemd/system/turaidc-egress-gateway.service \
+        /etc/systemd/system/turaidc-ops-agent.service \
         /etc/systemd/system/turaidc-queue-worker@default.service
 else
     log "容器内未提供 systemd-analyze，跳过单元 verify（仅保留静态文件复制检查）"

@@ -4720,7 +4720,7 @@ class PaymentService
 
     private function resolvePaymentRawCallback(Payment $payment, bool $allowAuditMirror = false): array
     {
-        return $this->reconcileOriginalRefundAction()->resolvePaymentRawCallback($payment, $allowAuditMirror);
+        return ReconcileOriginalRefundAction::resolvePaymentRawCallback($payment, $allowAuditMirror);
     }
 
     private function resolveBalanceRefundableAmount(Invoice $invoice, ?Payment $payment): float

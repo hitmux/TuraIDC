@@ -14,8 +14,8 @@ return [
     'turaidc_schedule_fast_queue' => env('TURAIDC_SCHEDULE_FAST_QUEUE', 'automation-fast'),
     'turaidc_schedule_heavy_queue' => env('TURAIDC_SCHEDULE_HEAVY_QUEUE', 'automation-heavy'),
     // 按队列驱动自动推导默认值：推荐 Redis 队列默认启用外部常驻 Worker，
-    // 存量显式配置 QUEUE_CONNECTION=database 且未显式声明该变量的站点保持 false，避免升级后 queue:drain 静默停摆。
-    'external_worker' => (bool) env('TURAIDC_EXTERNAL_QUEUE_WORKER', env('QUEUE_CONNECTION', 'redis') !== 'database'),
+    // 存量显式配置 QUEUE_CONNECTION=database 或测试环境 sync 且未显式声明该变量时保持 false，避免升级后 queue:drain 静默停摆。
+    'external_worker' => (bool) env('TURAIDC_EXTERNAL_QUEUE_WORKER', env('QUEUE_CONNECTION', 'redis') === 'redis'),
     'turaidc_worker_timeout' => 1200,
     'turaidc_worker_max_timeout' => 3600,
     'turaidc_worker_tries' => 3,

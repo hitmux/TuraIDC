@@ -51,7 +51,7 @@ final readonly class ReconcileOriginalRefundAction
         $items = [];
 
         foreach ($query->orderBy('id')->limit(200)->get() as $payment) {
-            $attempt = $this->extractOriginalRefundAttempt($this->resolvePaymentRawCallback($payment, true));
+            $attempt = $this->extractOriginalRefundAttempt(self::resolvePaymentRawCallback($payment, true));
             $leaseExpiresAt = $attempt['lease_expires_at'] ?? null;
 
             if (($attempt['state'] ?? '') === 'processing'
@@ -119,7 +119,7 @@ final readonly class ReconcileOriginalRefundAction
 
             /** @var Payment $payment */
             $payment = Payment::query()->lockForUpdate()->findOrFail($candidate->id);
-            $raw = $this->resolvePaymentRawCallback($payment, true);
+            $raw = self::resolvePaymentRawCallback($payment, true);
             $attempt = $this->extractOriginalRefundAttempt($raw);
             $state = (string) ($attempt['state'] ?? '');
 
@@ -263,7 +263,7 @@ final readonly class ReconcileOriginalRefundAction
                 Invoice::query()->lockForUpdate()->findOrFail((int) $snapshot['invoice_id']);
                 /** @var Payment $payment */
                 $payment = Payment::query()->lockForUpdate()->findOrFail((int) $snapshot['payment_id']);
-                $raw = $this->resolvePaymentRawCallback($payment, true);
+                $raw = self::resolvePaymentRawCallback($payment, true);
                 $attempt = $this->extractOriginalRefundAttempt($raw);
 
                 if (($attempt['claim_id'] ?? '') !== ($snapshot['claim_id'] ?? '')
@@ -323,7 +323,7 @@ final readonly class ReconcileOriginalRefundAction
      *
      * @return array<string, mixed>
      */
-    public function resolvePaymentRawCallback(Payment $payment, bool $allowAuditMirror = false): array
+    public static function resolvePaymentRawCallback(Payment $payment, bool $allowAuditMirror = false): array
     {
         if ($allowAuditMirror) {
             $raw = $payment->getRawOriginal('callback_raw');

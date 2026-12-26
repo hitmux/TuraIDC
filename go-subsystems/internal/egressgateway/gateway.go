@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,8 @@ const (
 	maxInboundBatchBytes         = 32 << 20 // 32 MiB hard cap for batch envelope
 	defaultMaxBatchResponseBytes = 32 << 20 // 32 MiB cumulative response body budget per batch
 )
+
+var validTargetURLPattern = regexp.MustCompile(`^https?://[A-Za-z0-9.\-:\[\]]+(?:[/?#][^\s\x00-\x1f\x7f]*)?$`)
 
 var allowedHTTPMethods = map[string]struct{}{
 	http.MethodGet:     {},
@@ -579,7 +582,17 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 		bodyReader = bytes.NewReader([]byte(req.Body))
 	}
 
-	outReq, err := http.NewRequestWithContext(reqCtx, method, parsedURL.String(), bodyReader)
+	parsedURL.Scheme = scheme
+	targetURL := parsedURL.String()
+	if !validTargetURLPattern.MatchString(targetURL) {
+		s.metrics.IncErrors()
+		return FetchResponse{
+			DurationMS: time.Since(start).Milliseconds(),
+			Error:      "invalid target url",
+		}
+	}
+
+	outReq, err := http.NewRequestWithContext(reqCtx, method, targetURL, bodyReader)
 	if err != nil {
 		s.metrics.IncErrors()
 		return FetchResponse{
