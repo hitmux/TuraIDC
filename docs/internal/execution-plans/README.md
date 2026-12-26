@@ -8,6 +8,8 @@
 
 ## 进行中（active/）
 
+- [大规模现代化 PHP 升级加固与 GoLang 模块化子系统实施计划](active/php-modernization-and-go-subsystems-2026-12-26.md)：最新 PHP 生态升级（8.6+Laravel 13 / 8.5）、`strict_types` 与 PHPStan 升阶清零、Enum/Money/DTO 与安全原语加固、核心大类拆解、同仓 Go 子系统（首期 `vnc-relay`，扩展 `egress-gateway`/`ops-agent`）与 Redis 常驻队列切换。
+
 - [上游同步（cd660fc1 → e3682b67）、WAF 链路反转与 CentOS Stream 10 主兼容](active/upstream-sync-and-centos10-waf-2026-12-20.md)：合入上游 v0.5.2/v0.5.3/e3682b67 与安全收敛、反转同机 WAF 链路（CF → Nginx+Coraza → SafeLine → 内部 Nginx）、主支持 CentOS Stream 10 + SELinux 与双发行版 CI 验收。
 
 - [生产迁移部署与安全加固执行计划（ZJMF → TuraIDC）](active/production-migration-and-security-hardening-2026-12-05.md)：旧站魔方财务迁服、CF+SafeLine+Nginx/Coraza CRS v4 入口编排、邮箱白名单/黑名单彻底禁封与高性能危险 IP 拦截。

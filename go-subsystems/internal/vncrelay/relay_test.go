@@ -1,0 +1,1206 @@
+package vncrelay
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/caokai674/TuraIDC/go-subsystems/pkg/internalauth"
+	"github.com/caokai674/TuraIDC/go-subsystems/pkg/logx"
+	"github.com/coder/websocket"
+)
+
+const testSharedSecret = "test-vnc-relay-shared-secret-32b"
+
+func newTestLogger() *slog.Logger {
+	return logx.NewLogger(io.Discard, slog.LevelDebug)
+}
+
+func hostPortOf(t *testing.T, rawURL string) (string, int) {
+	t.Helper()
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(rawURL, "http://"), "https://")
+	host, portStr, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		t.Fatalf("SplitHostPort(%q): %v", rawURL, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("Atoi(%q): %v", portStr, err)
+	}
+	return host, port
+}
+
+func TestConfigAndServer_FailClosedOnEmptySecret(t *testing.T) {
+	t.Parallel()
+
+	_, err := LoadConfig(nil, func(string) (string, bool) { return "", false })
+	if !errors.Is(err, ErrEmptyInternalSecret) {
+		t.Fatalf("LoadConfig without secret = %v, want ErrEmptyInternalSecret", err)
+	}
+
+	_, err = LoadConfig(nil, func(key string) (string, bool) {
+		if key == "VNC_RELAY_INTERNAL_SECRET" {
+			return "   ", true
+		}
+		return "", false
+	})
+	if !errors.Is(err, ErrEmptyInternalSecret) {
+		t.Fatalf("LoadConfig with whitespace secret = %v, want ErrEmptyInternalSecret", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = ""
+	if _, err := NewServer(cfg, newTestLogger()); !errors.Is(err, ErrEmptyInternalSecret) {
+		t.Fatalf("NewServer without secret = %v, want ErrEmptyInternalSecret", err)
+	}
+
+	// Verify explicit empty VNC_RELAY_METRICS_ADDR disables metrics while unset keeps default.
+	cfgDisabled, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET":
+			return testSharedSecret, true
+		case "VNC_RELAY_METRICS_ADDR":
+			return "", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with disabled metrics failed: %v", err)
+	}
+	if cfgDisabled.MetricsAddr != "" {
+		t.Fatalf("expected empty MetricsAddr when VNC_RELAY_METRICS_ADDR='', got %q", cfgDisabled.MetricsAddr)
+	}
+
+	// Verify fallback to INTERNAL_SUBSYSTEM_SECRET when VNC_RELAY_INTERNAL_SECRET is unset or empty.
+	cfgFallback, err := LoadConfig(nil, func(key string) (string, bool) {
+		if key == "INTERNAL_SUBSYSTEM_SECRET" {
+			return "fallback-shared-secret", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with INTERNAL_SUBSYSTEM_SECRET fallback failed: %v", err)
+	}
+	if cfgFallback.InternalSecret != "fallback-shared-secret" {
+		t.Fatalf("InternalSecret = %q, want fallback-shared-secret", cfgFallback.InternalSecret)
+	}
+
+	// Verify fallback also triggers when VNC_RELAY_INTERNAL_SECRET is explicitly empty/whitespace.
+	cfgFallbackEmpty, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET":
+			return "   ", true
+		case "INTERNAL_SUBSYSTEM_SECRET":
+			return "fallback-from-empty", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig fallback on empty VNC_RELAY_INTERNAL_SECRET failed: %v", err)
+	}
+	if cfgFallbackEmpty.InternalSecret != "fallback-from-empty" {
+		t.Fatalf("InternalSecret = %q, want fallback-from-empty", cfgFallbackEmpty.InternalSecret)
+	}
+
+	// Verify VNC_RELAY_INTERNAL_SECRET takes precedence over INTERNAL_SUBSYSTEM_SECRET.
+	cfgPrimary, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET":
+			return "primary-vnc-secret", true
+		case "INTERNAL_SUBSYSTEM_SECRET":
+			return "fallback-shared-secret", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with both secrets failed: %v", err)
+	}
+	if cfgPrimary.InternalSecret != "primary-vnc-secret" {
+		t.Fatalf("InternalSecret = %q, want primary-vnc-secret", cfgPrimary.InternalSecret)
+	}
+
+	// Verify fail-closed when both secrets are whitespace/empty.
+	_, err = LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET", "INTERNAL_SUBSYSTEM_SECRET":
+			return "  ", true
+		default:
+			return "", false
+		}
+	})
+	if !errors.Is(err, ErrEmptyInternalSecret) {
+		t.Fatalf("LoadConfig with both whitespace secrets = %v, want ErrEmptyInternalSecret", err)
+	}
+
+	// Verify VNC_RELAY_CONNECT_TIMEOUT fallback when VNC_RELAY_HANDSHAKE_TIMEOUT is unset.
+	cfgConnectFallback, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET":
+			return testSharedSecret, true
+		case "VNC_RELAY_CONNECT_TIMEOUT":
+			return "22s", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with VNC_RELAY_CONNECT_TIMEOUT fallback failed: %v", err)
+	}
+	if cfgConnectFallback.HandshakeTimeout != 22*time.Second {
+		t.Fatalf("HandshakeTimeout = %s, want 22s", cfgConnectFallback.HandshakeTimeout)
+	}
+
+	// Verify VNC_RELAY_HANDSHAKE_TIMEOUT takes precedence over VNC_RELAY_CONNECT_TIMEOUT.
+	cfgHandshakePrimary, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET":
+			return testSharedSecret, true
+		case "VNC_RELAY_HANDSHAKE_TIMEOUT":
+			return "12s", true
+		case "VNC_RELAY_CONNECT_TIMEOUT":
+			return "22s", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with both timeout env vars failed: %v", err)
+	}
+	if cfgHandshakePrimary.HandshakeTimeout != 12*time.Second {
+		t.Fatalf("HandshakeTimeout = %s, want 12s", cfgHandshakePrimary.HandshakeTimeout)
+	}
+}
+
+func TestOriginNormalization(t *testing.T) {
+	t.Parallel()
+
+	if got := NormalizeOrigin("HTTPS://Console.Example.COM:443/path"); got != "https://console.example.com" {
+		t.Fatalf("NormalizeOrigin default https port = %q", got)
+	}
+	if got := NormalizeOrigin("http://Console.Example.COM:80"); got != "http://console.example.com" {
+		t.Fatalf("NormalizeOrigin default http port = %q", got)
+	}
+	if got := NormalizeOrigin("https://console.example.com:8443"); got != "https://console.example.com:8443" {
+		t.Fatalf("NormalizeOrigin non-default port = %q", got)
+	}
+	if !IsAllowedOrigin("https://CONSOLE.example.com:443", "https://console.example.com", "") {
+		t.Fatalf("expected normalized matching origins to be allowed")
+	}
+	if IsAllowedOrigin("https://evil.example.com", "https://console.example.com", "") {
+		t.Fatalf("expected mismatched origin to be rejected")
+	}
+	if IsAllowedOrigin("", "", "https://console.example.com") {
+		t.Fatalf("expected missing client origin to be rejected when default origin is configured")
+	}
+}
+
+func TestRelay_EndToEndBidirectionalBinaryForwarding(t *testing.T) {
+	t.Parallel()
+
+	verifier, err := internalauth.NewSigner(testSharedSecret)
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+
+	var gotUpstreamOrigin atomic.Value
+	var gotUpstreamSubproto atomic.Value
+
+	// Mock upstream VNC websockify server: pushes RFB handshake, then echoes binary frames reversed.
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/websockify" || r.URL.Query().Get("token") != "upstream-ticket" {
+			http.NotFound(w, r)
+			return
+		}
+		gotUpstreamOrigin.Store(r.Header.Get("Origin"))
+		gotUpstreamSubproto.Store(r.Header.Get("Sec-WebSocket-Protocol"))
+
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			Subprotocols:       []string{"binary"},
+			InsecureSkipVerify: true,
+		})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+
+		ctx := r.Context()
+		// Send initial RFB banner so first-frame watchdog disarms.
+		if err := conn.Write(ctx, websocket.MessageBinary, []byte("RFB 003.008\n")); err != nil {
+			return
+		}
+		// Read client binary message and echo back with prefix.
+		msgType, payload, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		reply := append([]byte("ECHO:"), payload...)
+		_ = conn.Write(ctx, msgType, reply)
+		// Wait until client closes.
+		_, _, _ = conn.Read(ctx)
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+
+	// Mock Laravel internal control-plane API verifying HMAC-SHA256 headers.
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if err := verifier.VerifyRequest(r, body); err != nil {
+			http.Error(w, "invalid hmac: "+err.Error(), http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != consumeEndpoint {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Token  string `json:"token"`
+			Origin string `json:"origin"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if req.Token != "valid-relay-token-123456" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify?token=upstream-ticket",
+				"encrypt":        "0",
+				"origin":         "https://upstream.example.com",
+				"service_id":     12,
+				"allowed_origin": "https://console.example.com",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	cfg.FirstFrameTimeout = 5 * time.Second
+	cfg.IdleTimeout = 10 * time.Second
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer relaySrv.CloseSessions()
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=valid-relay-token-123456"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	clientConn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Origin": []string{"https://console.example.com:443"},
+		},
+		Subprotocols: []string{"binary"},
+	})
+	if err != nil {
+		t.Fatalf("client websocket.Dial failed: %v (resp=%v)", err, resp)
+	}
+	defer clientConn.CloseNow()
+
+	if clientConn.Subprotocol() != "binary" {
+		t.Fatalf("negotiated subprotocol = %q, want binary", clientConn.Subprotocol())
+	}
+
+	// Receive RFB banner from upstream.
+	msgType, banner, err := clientConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read banner failed: %v", err)
+	}
+	if msgType != websocket.MessageBinary || string(banner) != "RFB 003.008\n" {
+		t.Fatalf("unexpected banner: type=%v data=%q", msgType, banner)
+	}
+
+	// Send binary frame client -> upstream -> echoed back.
+	clientPayload := []byte{0x01, 0x02, 0x03, 0xff, 0xfe}
+	if err := clientConn.Write(ctx, websocket.MessageBinary, clientPayload); err != nil {
+		t.Fatalf("client write failed: %v", err)
+	}
+
+	msgType, echoed, err := clientConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read echo failed: %v", err)
+	}
+	wantEcho := append([]byte("ECHO:"), clientPayload...)
+	if msgType != websocket.MessageBinary || !bytes.Equal(echoed, wantEcho) {
+		t.Fatalf("unexpected echo: type=%v data=%x want=%x", msgType, echoed, wantEcho)
+	}
+
+	if err := clientConn.Close(websocket.StatusNormalClosure, "done"); err != nil {
+		t.Fatalf("client close failed: %v", err)
+	}
+
+	if got := gotUpstreamOrigin.Load(); got != "https://upstream.example.com" {
+		t.Fatalf("upstream Origin header = %v, want https://upstream.example.com", got)
+	}
+	if got := gotUpstreamSubproto.Load(); got != "binary" {
+		t.Fatalf("upstream Sec-WebSocket-Protocol = %v, want binary", got)
+	}
+
+	// Wait briefly for relay session cleanup and verify metrics.
+	deadline := time.Now().Add(2 * time.Second)
+	for relaySrv.Metrics().ActiveConnections() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if active := relaySrv.Metrics().ActiveConnections(); active != 0 {
+		t.Fatalf("ActiveConnections = %d, want 0", active)
+	}
+	if total := relaySrv.Metrics().TotalConnections(); total != 1 {
+		t.Fatalf("TotalConnections = %d, want 1", total)
+	}
+	if got := relaySrv.Metrics().BytesClientToUpstream(); got != uint64(len(clientPayload)) {
+		t.Fatalf("BytesClientToUpstream = %d, want %d", got, len(clientPayload))
+	}
+	if got := relaySrv.Metrics().BytesUpstreamToClient(); got != uint64(len(banner)+len(wantEcho)) {
+		t.Fatalf("BytesUpstreamToClient = %d, want %d", got, len(banner)+len(wantEcho))
+	}
+}
+
+func TestRelay_FirstFrameTimeoutReturns1011(t *testing.T) {
+	t.Parallel()
+
+	// Silent upstream: completes WebSocket 101 handshake, then sends zero bytes.
+	silentUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer silentUpstream.Close()
+
+	upHost, upPort := hostPortOf(t, silentUpstream.URL)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":    upHost,
+				"port":    upPort,
+				"path":    "/websockify",
+				"encrypt": "0",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	cfg.FirstFrameTimeout = 200 * time.Millisecond
+	cfg.IdleTimeout = 5 * time.Second
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer relaySrv.CloseSessions()
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=silent-upstream-token"
+	clientConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("client dial failed: %v", err)
+	}
+	defer clientConn.CloseNow()
+
+	_, _, err = clientConn.Read(ctx)
+	if err == nil {
+		t.Fatalf("expected close error on silent upstream")
+	}
+	if status := websocket.CloseStatus(err); status != websocket.StatusInternalError {
+		t.Fatalf("close status = %v, want %v (1011); err=%v", status, websocket.StatusInternalError, err)
+	}
+	if got := relaySrv.Metrics().FirstFrameTimeouts(); got != 1 {
+		t.Fatalf("FirstFrameTimeouts = %d, want 1", got)
+	}
+}
+
+func TestRelay_UpstreamFailureTriggersSingleRefreshAndReconnect(t *testing.T) {
+	t.Parallel()
+
+	verifier, _ := internalauth.NewSigner(testSharedSecret)
+
+	// Working upstream only accepts /websockify?ticket=fresh.
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("ticket") != "fresh" {
+			http.Error(w, "stale upstream ticket", http.StatusGone)
+			return
+		}
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+
+	var refreshCalls atomic.Int32
+	var receivedRefreshParams atomic.Value
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if err := verifier.VerifyRequest(r, body); err != nil {
+			http.Error(w, "bad hmac", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case consumeEndpoint:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"host":       upHost,
+					"port":       upPort,
+					"path":       "/websockify?ticket=stale",
+					"encrypt":    "0",
+					"service_id": 42,
+					"vendor":     "proxmox",
+				},
+			})
+		case refreshEndpoint:
+			refreshCalls.Add(1)
+			receivedRefreshParams.Store(string(body))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"host":       upHost,
+					"port":       upPort,
+					"path":       "/websockify?ticket=fresh",
+					"encrypt":    "0",
+					"service_id": 42,
+					"vendor":     "proxmox",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer relaySrv.CloseSessions()
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=refresh-test-token"
+	clientConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("expected reconnect after refresh to succeed, got: %v", err)
+	}
+	defer clientConn.CloseNow()
+
+	_, data, err := clientConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read after refresh failed: %v", err)
+	}
+	if string(data) != "RFB 003.008\n" {
+		t.Fatalf("unexpected banner: %q", data)
+	}
+	_ = clientConn.Close(websocket.StatusNormalClosure, "ok")
+
+	if calls := refreshCalls.Load(); calls != 1 {
+		t.Fatalf("refresh calls = %d, want 1", calls)
+	}
+	if payload, _ := receivedRefreshParams.Load().(string); !strings.Contains(payload, `"vendor":"proxmox"`) {
+		t.Fatalf("expected refresh request to preserve original params including extra fields, got: %s", payload)
+	}
+	if got := relaySrv.Metrics().UpstreamRefreshes(); got != 1 {
+		t.Fatalf("UpstreamRefreshes metric = %d, want 1", got)
+	}
+}
+
+func TestRelay_OriginAndTokenRejections(t *testing.T) {
+	t.Parallel()
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Token  string `json:"token"`
+			Origin string `json:"origin"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Token {
+		case "forbidden-origin":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "expired-token":
+			http.Error(w, "gone", http.StatusGone)
+		case "invalid-token":
+			http.Error(w, "unprocessable", http.StatusUnprocessableEntity)
+		case "defense-in-depth-origin":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"host":           "8.8.8.8",
+					"port":           5900,
+					"path":           "/websockify",
+					"encrypt":        "0",
+					"allowed_origin": "https://console.turaidc.com",
+				},
+			})
+		default:
+			http.Error(w, "internal error", http.StatusInternalServerError)
+		}
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	tests := []struct {
+		name       string
+		path       string
+		origin     string
+		wantStatus int
+	}{
+		{"missing token", "/ws/vnc", "https://console.turaidc.com", http.StatusBadRequest},
+		{"laravel 403 origin", "/ws/vnc?token=forbidden-origin", "https://evil.example.com", http.StatusForbidden},
+		{"laravel 410 expired", "/ws/vnc?token=expired-token", "https://console.turaidc.com", http.StatusGone},
+		{"laravel 422 invalid", "/ws/vnc?token=invalid-token", "https://console.turaidc.com", http.StatusBadRequest},
+		{"go defense-in-depth origin mismatch", "/ws/vnc?token=defense-in-depth-origin", "https://attacker.example.com", http.StatusForbidden},
+		{"laravel 500 maps to 502", "/ws/vnc?token=server-err", "https://console.turaidc.com", http.StatusBadGateway},
+		{"wrong path returns 404", "/other", "", http.StatusNotFound},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+tc.path, nil)
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("HTTP request failed: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestRelay_RejectsNonWebSocketUpgradeBeforeConsumingToken(t *testing.T) {
+	t.Parallel()
+
+	var consumeCalls atomic.Int32
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		consumeCalls.Add(1)
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	cases := []struct {
+		name    string
+		upgrade string
+		wsKey   string
+	}{
+		{"plain http get without upgrade", "", ""},
+		{"wrong upgrade protocol", "h2c", "dGhlIHNhbXBsZSBub25jZQ=="},
+		{"missing Sec-WebSocket-Key", "websocket", ""},
+		{"whitespace Sec-WebSocket-Key", "websocket", "   "},
+	}
+
+	for _, tc := range cases {
+		req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=single-use-secret-token", nil)
+		if tc.upgrade != "" {
+			req.Header.Set("Upgrade", tc.upgrade)
+		}
+		if tc.wsKey != "" {
+			req.Header.Set("Sec-WebSocket-Key", tc.wsKey)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: request failed: %v", tc.name, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400", tc.name, resp.StatusCode)
+		}
+	}
+	if calls := consumeCalls.Load(); calls != 0 {
+		t.Fatalf("Consume was called %d times for non-WebSocket requests, want 0", calls)
+	}
+}
+
+func TestRelay_SSRFBlocksPrivateUpstreamByDefault(t *testing.T) {
+	t.Parallel()
+
+	var upstreamHit atomic.Bool
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit.Store(true)
+		http.Error(w, "should never be reached", http.StatusTeapot)
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":    upHost, // 127.0.0.1
+				"port":    upPort,
+				"path":    "/websockify",
+				"encrypt": "0",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = false // Strict SSRF protection enabled (default).
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=ssrf-probe-token", nil)
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("HTTP request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", resp.StatusCode)
+	}
+	if upstreamHit.Load() {
+		t.Fatalf("SSRF guard failed: loopback upstream was contacted")
+	}
+}
+
+func TestRelay_MaxConnectionsAndIdleTimeout(t *testing.T) {
+	t.Parallel()
+
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":    upHost,
+				"port":    upPort,
+				"path":    "/websockify",
+				"encrypt": "0",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	cfg.MaxConnections = 1
+	cfg.FirstFrameTimeout = 2 * time.Second
+	cfg.IdleTimeout = 250 * time.Millisecond
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer relaySrv.CloseSessions()
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=conn-limit-token"
+	conn1, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("first dial failed: %v", err)
+	}
+	defer conn1.CloseNow()
+
+	// Read first frame so session is fully active.
+	if _, _, err := conn1.Read(ctx); err != nil {
+		t.Fatalf("first frame read failed: %v", err)
+	}
+
+	// Second connection must be rejected with 503 while first is active.
+	resp, err := http.Get(edgeHTTP.URL + "/ws/vnc?token=conn-limit-token-2")
+	if err != nil {
+		t.Fatalf("second request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("second connection status = %d, want 503", resp.StatusCode)
+	}
+
+	// Wait for idle timeout to close conn1 gracefully with 1000.
+	_, _, err = conn1.Read(ctx)
+	if err == nil {
+		t.Fatalf("expected idle timeout close error")
+	}
+	if status := websocket.CloseStatus(err); status != websocket.StatusNormalClosure {
+		t.Fatalf("idle close status = %v, want 1000 (StatusNormalClosure); err=%v", status, err)
+	}
+}
+
+type syncLogBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestRelay_SanitizesUpstreamCredentialsInErrorLogs(t *testing.T) {
+	t.Parallel()
+
+	// Closed listener so dialing fails with *url.Error containing the full upstream URL.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	closedAddr := ln.Addr().(*net.TCPAddr)
+	_ = ln.Close()
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":       "127.0.0.1",
+				"port":       closedAddr.Port,
+				"path":       "/websockify?password=TopSecretVncPass&ticket=Ticket999#fragSecret",
+				"encrypt":    "0",
+				"service_id": 77,
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	var logs syncLogBuf
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	cfg.HandshakeTimeout = 2 * time.Second
+
+	relaySrv, err := NewServer(cfg, logx.NewLogger(&logs, slog.LevelDebug))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=log-sanitize-token", nil)
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", resp.StatusCode)
+	}
+
+	logged := logs.String()
+	for _, secret := range []string{"TopSecretVncPass", "Ticket999", "fragSecret", "password=", "ticket="} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("sensitive string %q leaked into logs:\n%s", secret, logged)
+		}
+	}
+	if !strings.Contains(logged, "/websockify") {
+		t.Fatalf("expected sanitized path /websockify in logs:\n%s", logged)
+	}
+}
+
+func TestRelay_DisablesHTTPRedirects(t *testing.T) {
+	t.Parallel()
+
+	// 1. InternalClient must never follow HTTP redirects.
+	var internalRedirectTargetHit atomic.Bool
+	internalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirected" {
+			internalRedirectTargetHit.Store(true)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, "/redirected", http.StatusFound)
+	}))
+	defer internalSrv.Close()
+
+	client, err := NewInternalClient(internalSrv.URL, testSharedSecret, 2*time.Second)
+	if err != nil {
+		t.Fatalf("NewInternalClient: %v", err)
+	}
+	defer client.CloseIdleConnections()
+
+	if _, err := client.Consume(context.Background(), "tok", "https://console.example.com"); err == nil {
+		t.Fatalf("expected Consume to reject 302 redirect response")
+	}
+	if internalRedirectTargetHit.Load() {
+		t.Fatalf("InternalClient followed HTTP redirect")
+	}
+
+	// 2. Upstream WebSocket dial must never follow HTTP redirects.
+	var upstreamRedirectTargetHit atomic.Bool
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirected-ws" {
+			upstreamRedirectTargetHit.Store(true)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, "/redirected-ws", http.StatusFound)
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":    upHost,
+				"port":    upPort,
+				"path":    "/websockify",
+				"encrypt": "0",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=redirect-test-token", nil)
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 on upstream redirect", resp.StatusCode)
+	}
+	if upstreamRedirectTargetHit.Load() {
+		t.Fatalf("upstreamHTTPClient followed HTTP redirect")
+	}
+}
+
+func TestRelay_WriteTimeoutBoundsAndGracefulShutdownNoRace(t *testing.T) {
+	t.Parallel()
+
+	// Verify writeTimeout() is independent of 300s IdleTimeout and clamped to [5s, 15s].
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testSharedSecret
+	cfg.IdleTimeout = 300 * time.Second
+	cfg.HandshakeTimeout = 30 * time.Second
+	srvHigh, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if got := srvHigh.writeTimeout(); got != 15*time.Second {
+		t.Fatalf("writeTimeout() with 30s handshake = %s, want 15s", got)
+	}
+	cfg.HandshakeTimeout = 2 * time.Second
+	srvLow, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if got := srvLow.writeTimeout(); got != 5*time.Second {
+		t.Fatalf("writeTimeout() with 2s handshake = %s, want 5s", got)
+	}
+
+	// End-to-end concurrent handshakes + active sessions during Run() shutdown under -race.
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(15 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":    upHost,
+				"port":    upPort,
+				"path":    "/websockify",
+				"encrypt": "0",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	runCfg := DefaultConfig()
+	runCfg.Host = "127.0.0.1"
+	runCfg.Port = freePort
+	runCfg.MetricsAddr = ""
+	runCfg.InternalAPIBase = apiSrv.URL
+	runCfg.InternalSecret = testSharedSecret
+	runCfg.AllowPrivateUpstream = true
+	runCfg.ShutdownTimeout = 2 * time.Second
+
+	relaySrv, err := NewServer(runCfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	relaySrv.writeTimeoutOverride = 200 * time.Millisecond
+	relaySrv.closeTimeoutOverride = 200 * time.Millisecond
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- relaySrv.Run(runCtx)
+	}()
+
+	wsURL := fmt.Sprintf("ws://127.0.0.1:%d/ws/vnc?token=shutdown-race-token", freePort)
+
+	// Wait for server to accept its first connection.
+	var firstConn *websocket.Conn
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		dCtx, dCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		c, _, dialErr := websocket.Dial(dCtx, wsURL, nil)
+		dCancel()
+		if dialErr == nil {
+			firstConn = c
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if firstConn == nil {
+		runCancel()
+		t.Fatalf("failed to connect to relay server on port %d", freePort)
+	}
+	defer firstConn.CloseNow()
+
+	// Fire concurrent handshakes right as shutdown begins to stress WaitGroup Add/Wait gating.
+	var dialWg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		dialWg.Add(1)
+		go func() {
+			defer dialWg.Done()
+			dCtx, dCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer dCancel()
+			if c, _, err := websocket.Dial(dCtx, wsURL, nil); err == nil {
+				_, _, _ = c.Read(dCtx)
+				_ = c.CloseNow()
+			}
+		}()
+	}
+
+	time.Sleep(10 * time.Millisecond)
+	runCancel()
+
+	select {
+	case err := <-runErrCh:
+		if err != nil {
+			t.Fatalf("Run returned unexpected error: %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatalf("relay Run() hung on graceful shutdown")
+	}
+	dialWg.Wait()
+
+	if active := relaySrv.Metrics().ActiveConnections(); active != 0 {
+		t.Fatalf("ActiveConnections after shutdown = %d, want 0", active)
+	}
+}
+
+func TestRelay_UnresponsiveClientBoundedCloseReleasesSlot(t *testing.T) {
+	t.Parallel()
+
+	// Upstream sends initial RFB frame then immediately closes, while client never reads or answers Close.
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
+		time.Sleep(30 * time.Millisecond)
+		_ = conn.Close(websocket.StatusNormalClosure, "upstream done")
+	}))
+	defer upstreamSrv.Close()
+
+	upHost, upPort := hostPortOf(t, upstreamSrv.URL)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":    upHost,
+				"port":    upPort,
+				"path":    "/websockify",
+				"encrypt": "0",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	cfg.MaxConnections = 1
+	cfg.IdleTimeout = 300 * time.Second
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	relaySrv.writeTimeoutOverride = 150 * time.Millisecond
+	relaySrv.closeTimeoutOverride = 150 * time.Millisecond
+	defer relaySrv.CloseSessions()
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=stuck-client-token"
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer dialCancel()
+
+	// Connect client and intentionally NEVER call Read() so it never replies to the Close frame.
+	stuckClient, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer stuckClient.CloseNow()
+
+	// Despite 300s IdleTimeout and an unresponsive client, relay must release ActiveConnections
+	// and connSlots within bounded closeTimeout (<< 2s).
+	start := time.Now()
+	deadline := start.Add(2 * time.Second)
+	for relaySrv.Metrics().ActiveConnections() != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if active := relaySrv.Metrics().ActiveConnections(); active != 0 {
+		t.Fatalf("ActiveConnections = %d after %s; unresponsive client leaked relay slot", active, time.Since(start))
+	}
+}

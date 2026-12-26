@@ -1,6 +1,6 @@
 [Unit]
-Description=TuraIDC VNC Relay (php artisan vnc:relay)
-After=network.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
+Description=TuraIDC Go VNC Relay (turaidc-edge vnc-relay)
+After=network.target valkey.service redis.service redis-server.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -9,21 +9,34 @@ Type=simple
 # 默认对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 www-data。
 User=nginx
 Group=nginx
-WorkingDirectory=/opt/turaidc/backend
-# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.4 模块流），请改为 /usr/bin/php84。
-ExecStart=/usr/bin/php artisan vnc:relay --host=127.0.0.1
+WorkingDirectory=/opt/turaidc
+# 仅加载最小权限 Go 边车环境文件（见 deploy/systemd/edge.env.example，0640 root:nginx），
+# 严禁挂载完整 backend/.env 避免暴露 APP_KEY / DB_PASSWORD 等核心业务密钥。
+EnvironmentFile=/etc/turaidc/edge.env
+# 由同仓 go-subsystems 构建：
+#   cd /opt/turaidc/go-subsystems && go build -trimpath -o /usr/local/bin/turaidc-edge ./cmd/turaidc-edge
+# 若需紧急回退至已废弃的旧 PHP 单进程中转，可临时改为：
+#   /usr/bin/php /opt/turaidc/backend/artisan vnc:relay --host=127.0.0.1
+ExecStart=/usr/local/bin/turaidc-edge vnc-relay
 Restart=always
 RestartSec=3
-LimitNOFILE=8192
+LimitNOFILE=65535
+UMask=0027
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/turaidc/backend/storage
 ProtectHome=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
 CapabilityBoundingSet=
 RestrictSUIDSGID=yes
 LockPersonality=yes

@@ -1,6 +1,6 @@
 ---
 status: current
-updated: 2026-09-13
+updated: 2026-12-26
 owner: backend-platform
 ---
 
@@ -12,7 +12,8 @@ owner: backend-platform
 
 ```text
 turaidc/
-├── backend/                  Laravel 12 后端
+├── backend/                  Laravel 13 后端（PHP 8.6+）
+├── go-subsystems/            同仓 Go 模块化子系统（turaidc-edge：vnc-relay / egress-gateway / ops-agent）
 ├── frontend-admin-v3/        当前管理端，Vue 3 + TDesign
 ├── frontend-user-v3-www/     官网与用户入口，Vue 3 + Element Plus
 ├── frontend-user-v4-console/ 新版用户控制台，Vue 3 + TDesign
@@ -30,19 +31,21 @@ turaidc/
 
 技术基线：
 
-- PHP 8.3+
-- Laravel 12
+- PHP 8.6+（全仓 `declare(strict_types=1)` 硬门禁；OPcache + Preloading 推荐开启，JIT 默认关闭）
+- Laravel 13
 - Sanctum 4 Token 鉴权
 - MySQL 5.7.44 / 8.x 双版本兼容
-- Redis 缓存
-- `database` 队列驱动
+- Redis 缓存与推荐默认队列驱动（常驻 `systemd` Worker；旧 `database` 队列 + `queue:drain` 模式已标记废弃归档）
+- 同仓 Go 1.24+ 模块化子系统（`go-subsystems/`，单一多子命令二进制 `turaidc-edge` 承载长连接、安全出站扇出与低开销运维守护）
 - 本地统一入口：`php artisan app:serve`
 
 主要目录：
 
 - `app/Http/Controllers/Admin/V2/`：管理端 API 控制器。
 - `app/Http/Controllers/Client/V2/`：用户端 API 控制器。
+- `app/Http/Controllers/Internal/V1/`：同仓 Go 子系统本地环回控制面薄控制器（受 `internal.subsystem` 中间件 HMAC-SHA256 + Nonce 防重放保护）。
 - `app/Http/Controllers/`：基类控制器与公共入口（如 `SecureAssetController`）；公开站点 API 在 `Controllers/Site/V2/` 下。
+- `app/Enums/`、`app/ValueObjects/`：核心强类型 Backed Enum 状态机与不可变金额值对象（`Money`，强制 PHPStan Level 8 零基线）。
 - `app/Http/Requests/Admin/V2|Client/V2/`：管理端和用户端 FormRequest。
 - `app/Http/Resources/Admin/V2|Client/V2/`：管理端和用户端 API Resource；其余 Resource 按公共业务域组织。
 - `app/Services/`：业务主层，已按 `Finance`、`Order`、`ProductCatalog`、`ClientServiceConsole`、`Provisioning`、`Upstream`、`Supplier`、`Integrations`、`OpenApi`、`ZjmfUpstream`、`Notification`、`Ticket` 等领域收敛。
@@ -59,7 +62,8 @@ turaidc/
 - `routes/v2-client.php`：用户端 V2 API，走 `auth:sanctum` + `ensure.client`，支付/实名/VNC token 等回调或公开入口有独立签名/限流。
 - `routes/v2-open.php`：开放 API（`/api/v2/open/*`），API Key 认证（`api.key:{domain},{action}` 中间件，scope 授权 + IP 白名单）+ `throttle:open-api` 限流，供系统间对接与转售链调用。
 - `routes/v2-zjmf-upstream.php`：ZJMF 上游协议入口（`/api/v2/zjmf/*`），供魔方财务把本系统作为上游服务商对接；`/zjmf_api_login` 换 JWT 后走 `zjmf.upstream` 中间件。
-- `routes/console.php`：调度任务（心跳、队列消费、探针与周期清理）。
+- `routes/internal-v1.php`：同仓 Go 子系统内部控制面入口（`/api/internal/v1/*`），仅允许本机环回并经 `internal.subsystem` 中间件验签（空密钥 fail-closed）与 Nonce 防重放。
+- `routes/console.php`：调度任务（心跳、探针与周期清理）。
 - `routes/web.php`：非 API 入口（安装向导、SEO 动态渲染、robots/sitemap）与静态兼容。
 
 API 直接重构路由口径：
@@ -165,10 +169,12 @@ pnpm run dev:user-v4-console
 
 ## 5. 生产运行
 
-- 后端生产入口：PHP-FPM 指向 `backend/public`。
-- 调度与队列：由宝塔每分钟 `php artisan schedule:run` 驱动三个常驻入口——`scheduler:heartbeat`（唯一时钟源，按 15 分钟槽位去重派发定时任务，不内联消费队列）、`queue:drain`（后台子进程消费队列，按 `provision`、业务组 `referral,notification,coupon,default`、定时组 `automation` 三个队列组分别建 Worker，drain 锁保证同一队列不并发）、`scheduler:liveness`（心跳存活探针）。另有每分钟的工单上传文件清理与每周的开放 API 用量日志清理。
+- 后端生产入口：PHP-FPM 指向 `backend/public`（推荐配置 OPcache + Preloading，默认关闭 JIT 以兼顾稳定性与 CentOS Stream 10 SELinux 最小权限，模板见 `deploy/php/turaidc-opcache-jit.ini`）。
+- 调度与队列：默认推荐 **Redis 队列 + 常驻 `systemd` Worker**（`QUEUE_CONNECTION=redis`、`TURAIDC_EXTERNAL_QUEUE_WORKER=true`，按 `deploy/systemd/turaidc-queue-worker@.service` 为 `provision` / 业务队列 / `automation*` 分别托管常驻 Worker）；`scheduler:heartbeat` 仍由每分钟 `php artisan schedule:run` 作为唯一时钟源按 15 分钟槽位去重派发。旧的 `database` 队列 + 每分钟 `queue:drain` 派生模式已保留代码并标记 `@deprecated`，退出默认维护主线。
 - 队列分组由 `TURAIDC_PROVISION_QUEUES` / `TURAIDC_BUSINESS_QUEUES` / `TURAIDC_SCHEDULE_QUEUE` 配置；开通类任务 Worker 超时可达 1200 秒，错过的 15 分钟槽位默认不自动回放。
-- VNC Relay：独立运行 `php artisan vnc:relay`，由宝塔守护或进程管理器自动重启，不由心跳任务拉起。
+- Go 模块化子系统（`go-subsystems/` 编译产出 `turaidc-edge`）：
+  - VNC Relay：由 `deploy/systemd/turaidc-vnc-relay.service` 托管 `turaidc-edge vnc-relay`（高并发 goroutine 双向中转 + `Dialer.Control` 防 SSRF/DNS Rebinding，经 `/api/internal/v1/vnc/*` 与 Laravel 控制面交互；旧 PHP `php artisan vnc:relay` 已标记 `@deprecated`）。
+  - 安全出站边车与运维守护：按需启用 `turaidc-edge egress-gateway`（`deploy/systemd/turaidc-egress-gateway.service`）与 `turaidc-edge ops-agent`（`deploy/systemd/turaidc-ops-agent.service`），分别承接上游高并发批量拉取与秒级健康探针、IP 封禁计数刷盘和冷日志流式归档。
 - 异步任务可能有 0-60 秒延迟。
 - 前端分别构建后按站点静态发布：
   - `frontend-admin-v3/dist`
