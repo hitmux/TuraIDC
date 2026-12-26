@@ -64,7 +64,6 @@ class ClientServiceConsoleAreaSecurityTest extends TestCase
             $this->createMock(ClientServiceConsoleService::class)
         );
         $method = new ReflectionMethod(ServiceConsoleAreaController::class, 'panelResponseHeaders');
-        $method->setAccessible(true);
 
         /** @var array<string, string> $headers */
         $headers = $method->invoke($controller);
@@ -115,7 +114,6 @@ class ClientServiceConsoleAreaSecurityTest extends TestCase
     {
         $service = (new ReflectionClass(ServiceConsoleAreaService::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ServiceConsoleAreaService::class, 'sanitizeModulePage');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($service, $html);
     }

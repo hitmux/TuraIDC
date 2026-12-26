@@ -507,7 +507,6 @@ class PluginProviderRegistry
 
         if ($schedule instanceof Schedule) {
             $eventsProp = new \ReflectionProperty(Schedule::class, 'events');
-            $eventsProp->setAccessible(true);
             $eventsProp->setValue($schedule, $state['schedule_events']);
         }
 
@@ -675,7 +674,6 @@ class PluginProviderRegistry
             ];
             if (property_exists($event, 'callback')) {
                 $callbackProp = new \ReflectionProperty($event, 'callback');
-                $callbackProp->setAccessible(true);
                 $parts['callback'] = $this->normalizeDescriptorValue($callbackProp->getValue($event));
             }
 

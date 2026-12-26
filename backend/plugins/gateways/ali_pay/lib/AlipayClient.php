@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace TuraIDC\Plugins\Gateways\AliPay\Lib;
 
 use App\Constants\PaymentGatewayCode;

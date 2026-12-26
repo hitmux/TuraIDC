@@ -181,7 +181,6 @@ class RechargeGatewayFailureTest extends TestCase
     private function invokePrivateMethod(object $target, string $method, array $arguments = []): mixed
     {
         $reflection = new ReflectionMethod($target, $method);
-        $reflection->setAccessible(true);
 
         return $reflection->invokeArgs($target, $arguments);
     }
@@ -197,7 +196,6 @@ class RechargeGatewayFailureTest extends TestCase
     private function getPrivateProperty(object $target, string $property): mixed
     {
         $reflection = new \ReflectionProperty($target, $property);
-        $reflection->setAccessible(true);
 
         return $reflection->getValue($target);
     }

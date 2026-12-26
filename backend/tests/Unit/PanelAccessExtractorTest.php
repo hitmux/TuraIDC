@@ -106,7 +106,6 @@ class PanelAccessExtractorTest extends TestCase
         // LeCDN（NM 供应商）面板域名常见 lecdn.cn / heicdn.cn。以前只靠
         // 'cdn' 子串兜底，自建面板域名不含 cdn 时会漏判。
         $method = new \ReflectionMethod(PanelAccessExtractor::class, 'resolvePanelType');
-        $method->setAccessible(true);
 
         $panelOf = fn (string $url): array => ['panel_url' => $url, 'panel_username' => ''];
 

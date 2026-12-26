@@ -9,6 +9,7 @@ use App\Models\ScheduleTick;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
@@ -167,8 +168,21 @@ class ProductionReadinessService
             return true;
         }
 
+        if ($driver === 'redis') {
+            $redisConfig = (array) config('queue.connections.redis', []);
+            $redisConnection = trim((string) ($redisConfig['connection'] ?? '')) ?: 'default';
+
+            try {
+                $pong = Redis::connection($redisConnection)->ping();
+
+                return $pong === true || strtoupper((string) $pong) === 'PONG' || strtoupper((string) $pong) === '+PONG';
+            } catch (Throwable) {
+                return false;
+            }
+        }
+
         if ($driver !== 'database') {
-            // Redis/其他驱动的连通性由其连接层和 Worker 负责；这里不伪造“积压为零”。
+            // 其他外部驱动的连通性由其连接层和 Worker 负责；这里不伪造“积压为零”。
             return true;
         }
 

@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Provisioning;
 
 use App\Constants\BillingCycle;
@@ -24,28 +26,25 @@ use App\Services\Integrations\Plugins\UpstreamBindingWriter;
 use App\Services\Integrations\Support\ProviderErrorMapper;
 use App\Services\Order\OrderService;
 use App\Services\ProductCatalog\ProductSyncService;
+use App\Services\Provisioning\Actions\BindUpstreamServiceAction;
+use App\Services\Provisioning\Actions\ResolveProvisionHostnameAction;
 use App\Services\Supplier\SupplierBalanceService;
 use App\Services\System\SettingService;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\ProvidesUpstreamQuoting;
-use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
 use App\Support\Money;
 use App\Support\ProductAutoSetup;
 use App\Support\ProductConfigOptionPresenter;
-use App\Support\ProductProvisionHostname;
 use App\Support\SecretLogData;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\ServiceHostname;
-use Carbon\Carbon;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Str;
 
 class ProvisionService
 {
@@ -70,6 +69,10 @@ class ProvisionService
     ];
 
     private ?ServiceUpstreamBindingWriter $serviceBindingWriter = null;
+
+    private ?ResolveProvisionHostnameAction $resolveProvisionHostnameAction = null;
+
+    private ?BindUpstreamServiceAction $bindUpstreamServiceAction = null;
 
     public function __construct(
         private ProviderResolver $providerResolver,
@@ -385,90 +388,17 @@ class ProvisionService
         try {
             $result = $this->provisionViaUpstream($order, $service);
             $upstreamProvisionConfirmed = true;
-            // 插件路径（ProvidesOrderProvisioning）的返回结构没有强制契约，缺键直接下标
-            // 会触发 Undefined array key 警告并被转成 ErrorException；它不属于
-            // ProvisionRetryNotAllowedException，队列会照常走满 $tries=3 重试，
-            // 等于对上游重复下单。所以这里结构化取值一律带兜底。
-            $hostDetail = is_array($result['host_detail'] ?? null) ? $result['host_detail'] : [];
-            $requestedHost = (string) ($result['requested_host'] ?? '');
-            $serviceStatus = $this->resolveServiceStatusFromUpstream($hostDetail);
-
-            $provisionData = array_merge($this->latestServiceProvisionData($service), [
-                'provider_key' => $providerKey,
-                'supplier_id' => $this->resolveProductSupplierId($order->product),
-                'requested_host' => $requestedHost !== '' ? $requestedHost : null,
-                'upstream_invoice_id' => $result['upstream_invoice_id'] ?? null,
-                'upstream_host_id' => $result['upstream_host_id'] ?? null,
-                'upstream_host_ids' => $result['upstream_host_ids'] ?? null,
-                'downstream_id' => $result['downstream_id'] ?? null,
-                'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
-                'upstream_product_name' => trim((string) ($hostDetail['product_name'] ?? '')),
-                'upstream_status' => (string) ($hostDetail['domainstatus'] ?? ''),
-                'dedicated_ip' => (string) ($hostDetail['dedicatedip'] ?? ''),
-                'assigned_ips' => is_array($hostDetail['assignedips'] ?? null) ? $hostDetail['assignedips'] : [],
-                'host_config_option' => is_array($hostDetail['config_option'] ?? null) ? $hostDetail['config_option'] : [],
-                'os' => (string) ($hostDetail['os'] ?? ''),
-                'connection_secret' => $this->encryptConnectionCache([
-                    'hostname' => (string) ($hostDetail['domain'] ?? $requestedHost),
-                    'username' => (string) ($hostDetail['username'] ?? ''),
-                    'password' => (string) ($hostDetail['password'] ?? ''),
-                    'port' => (int) (($hostDetail['port'] ?? 0) ?: 0),
-                    'internal_ip' => (string) ($hostDetail['internalip'] ?? $hostDetail['privateip'] ?? ''),
-                ]),
-                'connection_cached_at' => now()->format('Y-m-d H:i:s'),
-                'last_provisioned_at' => now()->format('Y-m-d H:i:s'),
-            ]);
-            unset($provisionData['provision_error'], $provisionData['upstream_provision_local_attempt'], $provisionData['upstream_provision_landing_pending_at']);
-            $persistedProvisionData = $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
-
-            DB::transaction(function () use (
-                $service,
+            // 插件路径（ProvidesOrderProvisioning）的返回结构没有强制契约，缺键兜底与落库事务
+            // 统一收口到 BindUpstreamServiceAction，避免队列因缺键异常重复向上游下单。
+            $this->bindUpstreamServiceAction()->commitProvisionSuccess(
                 $order,
-                $serviceStatus,
-                $hostDetail,
-                $requestedHost,
-                $persistedProvisionData,
-                $provisionData,
-                $result
-            ): void {
-                $service->forceFill([
-                    'status' => $serviceStatus,
-                    'name' => (string) ($service->name ?: $order->display_product_name ?: $order->product?->name ?: '未命名服务'),
-                    'domain' => (string) ($hostDetail['domain'] ?? $requestedHost),
-                    'expires_at' => $this->resolveServiceExpiry($hostDetail, $order),
-                    'suspended_reason' => null,
-                    'provision_data' => $persistedProvisionData,
-                ])->save();
-                $this->serviceBindingWriter()->recordProvisionAttempt(
-                    $service,
-                    $order->product,
-                    $provisionData,
-                    'success',
-                    null,
-                    [
-                        'order_id' => (int) $order->id,
-                        'order_no' => (string) $order->order_no,
-                        'supplier_id' => $this->resolveProductSupplierId($order->product),
-                        'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
-                        'requested_host' => $result['requested_host'] ?? null,
-                    ],
-                    [
-                        'upstream_invoice_id' => $result['upstream_invoice_id'] ?? null,
-                        'upstream_host_id' => $result['upstream_host_id'] ?? null,
-                        'upstream_host_ids' => $result['upstream_host_ids'] ?? null,
-                    ]
-                );
-
-                $order->forceFill([
-                    'service_id' => $service->id,
-                    'status' => $serviceStatus === ServiceStatus::ACTIVE ? OrderStatus::COMPLETED : OrderStatus::PROCESSING,
-                    'service_snapshot' => $this->buildServiceSnapshot($service),
-                ])->save();
-
-                if ($serviceStatus === ServiceStatus::ACTIVE) {
-                    $this->reconcileActiveOrder($service);
-                }
-            });
+                $service,
+                $result,
+                $providerKey,
+                $this->resolveProductSupplierId($order->product),
+                $this->resolveUpstreamProductId($order->product),
+                fn (Service $activeService) => $this->reconcileActiveOrder($activeService),
+            );
             $persistedProvisionCommitted = true;
 
             // 开通成功后刷新该上游余额：开通才是真正扣减上游余额的动作，此刻拉取
@@ -506,87 +436,23 @@ class ProvisionService
             }
 
             if ($upstreamProvisionConfirmed) {
-                Log::error('[自动开通] 上游开通已确认但本地落库事务异常，保留现有检查点待人工/对账收口', [
-                    'order_id' => (int) $order->id,
-                    'service_id' => (int) $service->id,
-                    'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
-                    'exception' => $exception::class,
-                ]);
-                $hostIds = array_values(array_filter(array_merge(
-                    (array) ($result['upstream_host_ids'] ?? []),
-                    [$result['upstream_host_id'] ?? null]
-                )));
-                $this->persistPartialUpstreamProvisionIdentifiers($freshService ?? $service, (int) ($result['upstream_invoice_id'] ?? 0), $hostIds, (int) $order->id);
-                $current = $this->refreshProvisionServiceModel($service) ?? $service;
-                $data = $this->latestServiceProvisionData($current);
-                if ($this->resolveReusableServiceUpstreamServiceId($current) === null) {
-                    $data['upstream_provision_uncertain_at'] ??= now()->toDateTimeString();
-                } else {
-                    $data['upstream_provision_landing_pending_at'] = now()->toDateTimeString();
-                }
-                $data['provision_error'] = '上游已确认交付，本地记录待核对';
-                $current->forceFill(['provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData($data)])->save();
-
-                throw new ProvisionRetryNotAllowedException($data['provision_error']);
+                $this->bindUpstreamServiceAction()->handleConfirmedUpstreamLandingFailure(
+                    $order,
+                    $service,
+                    $freshService,
+                    is_array($result ?? null) ? $result : [],
+                    $exception,
+                );
             }
 
-            $message = $exception instanceof BusinessException
-                ? $exception->getMessage()
-                : '上游开通失败，请检查供应商配置或日志';
-
-            // 失败回写取数据库最新值：驱动在失败前可能已经落过检查点
-            // （upstream_invoice_id / upstream_host_id / downstream_token），
-            // 用调用方手里的旧快照整段覆盖会把它们抹掉，重试就只能重开一单。
-            $provisionData = array_merge($this->latestServiceProvisionData($service), [
-                'provider_key' => $providerKey,
-                'supplier_id' => $this->resolveProductSupplierId($order->product),
-                'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
-                'last_provision_attempt_at' => now()->format('Y-m-d H:i:s'),
-                'provision_error' => $message,
-            ]);
-            if (! $exception instanceof ProvisionRetryNotAllowedException && empty($provisionData['upstream_provision_submit'])
-                && empty($provisionData['upstream_provision_uncertain_at']) && empty($provisionData['upstream_provision_landing_pending_at'])) {
-                unset($provisionData['upstream_provision_local_attempt']);
-            }
-            $persistedProvisionData = $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
-            $service->forceFill([
-                'status' => ServiceStatus::PENDING,
-                'suspended_reason' => mb_substr($message, 0, 200),
-                'provision_data' => $persistedProvisionData,
-            ])->save();
-            $this->serviceBindingWriter()->recordProvisionAttempt(
+            $message = $this->bindUpstreamServiceAction()->recordProvisionFailure(
+                $order,
                 $service,
-                $order->product,
-                $provisionData,
-                'failed',
-                $message,
-                [
-                    'order_id' => (int) $order->id,
-                    'order_no' => (string) $order->order_no,
-                    'supplier_id' => $this->resolveProductSupplierId($order->product),
-                    'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
-                ]
+                $exception,
+                $providerKey,
+                $this->resolveProductSupplierId($order->product),
+                $this->resolveUpstreamProductId($order->product),
             );
-
-            $order->forceFill([
-                'service_id' => $service->id,
-                'status' => OrderStatus::PROCESSING,
-                'service_snapshot' => $this->buildServiceSnapshot($service),
-            ])->save();
-
-            Log::error('[自动开通] 支付后上游开通失败', [
-                'order_id' => $order->id,
-                'order_no' => $order->order_no,
-                'service_id' => $service->id,
-                'supplier_id' => $this->resolveProductSupplierId($order->product),
-                'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
-                'message' => $message,
-                // 非 BusinessException（Undefined array key、TypeError 等）的用户可见文案
-                // 是固定兜底句，原始原因只在异常里。不记 raw_message 时，线上跑了多少轮
-                // 都看不出开通到底为什么失败——上面那条缺键告警就是这么被藏起来的。
-                'raw_message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
-                'exception' => $exception::class,
-            ]);
 
             $this->notifyIfUpstreamBalanceInsufficient($order, $message);
 
@@ -1507,36 +1373,6 @@ class ProvisionService
         }, $hosts)));
     }
 
-    private function resolveServiceStatusFromUpstream(array $hostDetail): int
-    {
-        return match (strtolower(trim((string) ($hostDetail['domainstatus'] ?? '')))) {
-            'active' => ServiceStatus::ACTIVE,
-            'suspended' => ServiceStatus::SUSPENDED,
-            'cancelled', 'deleted' => ServiceStatus::CANCELLED,
-            default => ServiceStatus::PENDING,
-        };
-    }
-
-    private function resolveServiceExpiry(array $hostDetail, Order $order): ?Carbon
-    {
-        $nextDueDate = $hostDetail['nextduedate'] ?? null;
-        if (is_numeric($nextDueDate) && (int) $nextDueDate > 0) {
-            return Carbon::createFromTimestamp((int) $nextDueDate, config('app.timezone'));
-        }
-
-        // 试用：上游没给 nextduedate 时按本地配置的天数算，上游给了就以上游为准
-        // （上游试用时长可能与本地展示不同，实例真实到期时间以别处上游为准）。
-        if ((string) $order->billing_cycle === BillingCycle::ON_TRIAL) {
-            $trialExpiry = $order->product instanceof Product
-                ? $order->product->trialExpiry()
-                : null;
-
-            return $trialExpiry instanceof Carbon ? $trialExpiry : now()->addDay();
-        }
-
-        return BillingCycle::advance(now(), (string) $order->billing_cycle);
-    }
-
     private function sanitizeRequestedConfig(array $config): array
     {
         if (isset($config['password'])) {
@@ -1615,164 +1451,14 @@ class ProvisionService
         return implode('', $chars);
     }
 
-    private function encryptConnectionCache(array $connection): string
-    {
-        return Crypt::encryptString((string) json_encode([
-            'hostname' => trim((string) ($connection['hostname'] ?? '')),
-            'username' => trim((string) ($connection['username'] ?? '')),
-            'password' => (string) ($connection['password'] ?? ''),
-            'port' => (int) (($connection['port'] ?? 0) ?: 0),
-            'internal_ip' => trim((string) ($connection['internal_ip'] ?? '')),
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-    }
-
     private function resolveProvisionHostname(Order $order): string
     {
-        $configSnapshot = (array) ($order->config_snapshot ?? []);
-        $hostnameConfig = $this->settingService->getProvisionHostnameConfig();
-        // 商品级字符集约束（对齐魔方 host_rule_upper/lower/num）：主机名随机部分
-        // 只能由允许的字符构成，系统池与上游池统一在此收口。
-        $productRequires = is_array($order->product->purchase_requires ?? null)
-            ? $order->product->purchase_requires
-            : [];
-        $hostnameCharset = is_array($productRequires['provision_hostname_charset'] ?? null)
-            ? $productRequires['provision_hostname_charset']
-            : [];
-        if ($hostnameCharset !== []) {
-            $filteredSystemPool = ProductProvisionHostname::filterPoolByCharset(
-                (string) ($hostnameConfig['pool'] ?? ProductProvisionHostname::DEFAULT_POOL),
-                $hostnameCharset
-            );
-            $hostnameConfig['pool'] = $filteredSystemPool;
-        }
-        $productHostnameRule = ProductProvisionHostname::fromPurchaseRequires(
-            is_array($order->product->purchase_requires ?? null) ? $order->product->purchase_requires : []
-        );
-        $unifyPrefix = (bool) ($hostnameConfig['unify_prefix'] ?? false);
-        $upstreamHostnameRule = $unifyPrefix ? [] : $this->resolveUpstreamProvisionHostnameRule($order);
-        if ($hostnameCharset !== [] && isset($upstreamHostnameRule['pool'])) {
-            $upstreamHostnameRule['pool'] = ProductProvisionHostname::filterPoolByCharset(
-                (string) $upstreamHostnameRule['pool'],
-                $hostnameCharset
-            );
-        }
-        $snapshotHostname = $this->settingService->normalizeHostname((string) ($configSnapshot['hostname'] ?? ''));
-        $hostnameMode = (string) ($productHostnameRule['mode'] ?? ProductProvisionHostname::MODE_SYSTEM);
-        $enforceSystemRule = $unifyPrefix || (bool) ($hostnameConfig['enforce'] ?? false);
-        $hostname = $enforceSystemRule
-            ? $this->generateProvisionHostname(
-                $order,
-                ProductProvisionHostname::buildGenerationRule($hostnameConfig, [], $upstreamHostnameRule)
-            )
-            : match ($hostnameMode) {
-                ProductProvisionHostname::MODE_FIXED => $this->settingService->normalizeHostname(
-                    (string) ($productHostnameRule['value'] ?? ''),
-                    true
-                ),
-                ProductProvisionHostname::MODE_PREFIX => $this->generateProvisionHostname(
-                    $order,
-                    ProductProvisionHostname::buildGenerationRule($hostnameConfig, $productHostnameRule, $upstreamHostnameRule)
-                ),
-                default => $upstreamHostnameRule !== []
-                    ? $this->generateProvisionHostname(
-                        $order,
-                        ProductProvisionHostname::buildGenerationRule($hostnameConfig, [], $upstreamHostnameRule)
-                    )
-                    : $snapshotHostname,
-            };
-
-        if ($hostname === '' && $upstreamHostnameRule !== []) {
-            $hostname = $this->generateProvisionHostname(
-                $order,
-                ProductProvisionHostname::buildGenerationRule($hostnameConfig, [], $upstreamHostnameRule)
-            );
-        }
-
-        if ($hostname === '') {
-            $hostname = $this->generateProvisionHostname(
-                $order,
-                ProductProvisionHostname::buildGenerationRule($hostnameConfig)
-            );
-        }
-
-        // 最后一道收口：无论上面走的是系统规则、商品固定名还是上游规则，
-        // 都不能把超过上限的主机名发给上游。上游会把它当 MySQL 用户名下发，
-        // 超长直接导致虚拟主机的数据库管理登录失败（MySQL 5.6/5.7 用户名上限 16）。
-        $hostname = ProductProvisionHostname::clamp(
-            $hostname,
-            (int) ($hostnameConfig['max_length'] ?? ProductProvisionHostname::DEFAULT_MAX_LENGTH)
-        );
-
-        if (($configSnapshot['hostname'] ?? '') !== $hostname) {
-            $configSnapshot['hostname'] = $hostname;
-            $order->forceFill([
-                'config_snapshot' => $configSnapshot,
-            ])->save();
-        }
-
-        return $hostname;
+        return $this->resolveProvisionHostnameAction()->execute($order);
     }
 
     private function resolveUpstreamProvisionHostnameRule(Order $order): array
     {
-        $product = $order->product;
-        $supplier = $product instanceof Product ? $this->resolveProductSupplier($product) : null;
-
-        if (! $product instanceof Product || ! $supplier instanceof Supplier) {
-            return [];
-        }
-
-        if (! $this->shouldAutoProvision($product)) {
-            return [];
-        }
-
-        $supplierProductId = $this->resolveUpstreamProductId($product);
-        if ($supplierProductId <= 0) {
-            return [];
-        }
-
-        $cacheKey = sprintf('provision:upstream_hostname_rule:%d:%d', (int) $supplier->id, $supplierProductId);
-        $cachedRule = Cache::get($cacheKey);
-        if (is_array($cachedRule) && $cachedRule !== []) {
-            return $cachedRule;
-        }
-
-        $rule = (function () use ($product, $supplier, $supplierProductId) {
-            try {
-                $provisioning = $this->resolveProvisioningCapability($product);
-                if (method_exists($provisioning, 'getProductProvisionConfig')) {
-                    $response = $provisioning->getProductProvisionConfig($supplier, $supplierProductId);
-
-                    return $this->extractUpstreamProvisionHostnameRule($response, $supplierProductId);
-                }
-
-                $jwt = $provisioning->login($supplier);
-                $response = $provisioning->get($supplier, '/v1/productsconfig', $jwt, [
-                    'product_id' => $supplierProductId,
-                ]);
-
-                return $this->extractUpstreamProvisionHostnameRule($response, $supplierProductId);
-            } catch (\Throwable $exception) {
-                Log::warning('[自动开通] 读取上游商品主机名规则失败，将回退本地主机名规则', [
-                    'supplier_id' => (int) $supplier->id,
-                    'upstream_product_id' => $supplierProductId,
-                    'message' => $exception->getMessage(),
-                    'exception' => $exception::class,
-                ]);
-
-                return [];
-            }
-        })();
-
-        if ($rule === []) {
-            Cache::forget($cacheKey);
-
-            return [];
-        }
-
-        Cache::put($cacheKey, $rule, now()->addMinutes(30));
-
-        return $rule;
+        return $this->resolveProvisionHostnameAction()->resolveUpstreamHostnameRule($order);
     }
 
     private function resolveProvisioningCapability(?Product $product): object
@@ -1782,285 +1468,6 @@ class ProvisionService
         return $this->providerResolver
             ->resolveForProduct($product)
             ->require(ProvidesProvisioning::class, '当前商品未接入可自动开通的供应商接口');
-    }
-
-    private function extractUpstreamProvisionHostnameRule(array $response, int $productId): array
-    {
-        $product = $this->extractUpstreamProductConfigData($response, $productId);
-        if (! is_array($product)) {
-            return [];
-        }
-
-        return $this->normalizeUpstreamProvisionHostnameRule($product);
-    }
-
-    private function extractUpstreamProductConfigData(array $response, int $productId): ?array
-    {
-        $payload = is_array($response['data'] ?? null) ? $response['data'] : $response;
-
-        foreach ([
-            $payload['products'] ?? null,
-            $payload['product'] ?? null,
-            $payload['items'] ?? null,
-        ] as $candidate) {
-            $matchedProduct = $this->matchUpstreamProductCandidate($candidate, $productId);
-            if ($matchedProduct !== null) {
-                return $matchedProduct;
-            }
-        }
-
-        if ((int) ($payload['id'] ?? 0) === $productId) {
-            return $payload;
-        }
-
-        foreach ((array) ($payload['first_group'] ?? []) as $firstGroup) {
-            foreach ((array) ($firstGroup['group'] ?? []) as $group) {
-                $matchedProduct = $this->matchUpstreamProductCandidate(
-                    $group['products'] ?? $group['product'] ?? null,
-                    $productId
-                );
-
-                if ($matchedProduct !== null) {
-                    return $matchedProduct;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private function matchUpstreamProductCandidate(mixed $candidate, int $productId): ?array
-    {
-        if (! is_array($candidate)) {
-            return null;
-        }
-
-        if ((int) ($candidate['id'] ?? 0) === $productId) {
-            return $candidate;
-        }
-
-        foreach ($candidate as $item) {
-            if (is_array($item) && (int) ($item['id'] ?? 0) === $productId) {
-                return $item;
-            }
-        }
-
-        return null;
-    }
-
-    private function normalizeUpstreamProvisionHostnameRule(array $product): array
-    {
-        $hostRule = $this->normalizeUpstreamHostRule($product['host'] ?? null);
-        $hostRuleRule = is_array($hostRule['rule'] ?? null) ? $hostRule['rule'] : [];
-        $productRule = is_array($product['rule'] ?? null) ? $product['rule'] : [];
-        $effectiveRule = $hostRuleRule !== [] ? $hostRuleRule : $productRule;
-        $show = (int) ($hostRule['show'] ?? $product['show'] ?? 1);
-        $sampleHostname = $this->settingService->normalizeHostname((string) (
-            $hostRule['host']
-            ?? $hostRule['hostname']
-            ?? $hostRuleRule['host']
-            ?? $hostRuleRule['hostname']
-            ?? ($hostRule === [] && is_string($product['host'] ?? null) ? $product['host'] : '')
-        ), true);
-        $prefix = $this->settingService->sanitizeHostnamePrefix((string) (
-            $hostRule['prefix']
-            ?? $hostRuleRule['prefix']
-            ?? $product['prefix']
-            ?? ''
-        ));
-        $length = $this->resolveUpstreamProvisionHostnameLength($hostRule, $effectiveRule, $product, $sampleHostname, $prefix);
-
-        if ($prefix === '' && preg_match('/^[a-zA-Z]+/', $sampleHostname, $matches) === 1) {
-            $prefix = $this->settingService->sanitizeHostnamePrefix((string) ($matches[0] ?? ''));
-        }
-
-        $pool = '';
-        if ($this->resolveUpstreamProvisionHostnameFlag(
-            $hostRule['num'] ?? null,
-            $hostRuleRule['num'] ?? null,
-            $productRule['num'] ?? null,
-            $product['num'] ?? null
-        ) === 1) {
-            $pool .= '0123456789';
-        }
-        if ($this->resolveUpstreamProvisionHostnameFlag(
-            $hostRule['upper'] ?? null,
-            $hostRuleRule['upper'] ?? null,
-            $productRule['upper'] ?? null,
-            $product['upper'] ?? null
-        ) === 1) {
-            $pool .= 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-        }
-        if ($this->resolveUpstreamProvisionHostnameFlag(
-            $hostRule['lower'] ?? null,
-            $hostRuleRule['lower'] ?? null,
-            $productRule['lower'] ?? null,
-            $product['lower'] ?? null
-        ) === 1) {
-            $pool .= 'abcdefghijklmnopqrstuvwxyz';
-        }
-
-        if ($pool === '' && $sampleHostname !== '') {
-            if (preg_match('/[0-9]/', $sampleHostname) === 1) {
-                $pool .= '0123456789';
-            }
-            if (preg_match('/[A-Z]/', $sampleHostname) === 1) {
-                $pool .= 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-            }
-            if (preg_match('/[a-z]/', $sampleHostname) === 1) {
-                $pool .= 'abcdefghijklmnopqrstuvwxyz';
-            }
-        }
-
-        if ($show !== 1 && $prefix === '' && $sampleHostname === '') {
-            return [];
-        }
-
-        $length = max($length, mb_strlen($prefix));
-        if ($length <= 0) {
-            $length = max(mb_strlen($sampleHostname), 12);
-        }
-
-        return [
-            'prefix' => $prefix,
-            'length' => max(ProductProvisionHostname::MIN_LENGTH, min(ProductProvisionHostname::MAX_LENGTH_CEILING, $length)),
-            'pool' => $pool !== '' ? $pool : '0123456789',
-        ];
-    }
-
-    private function normalizeUpstreamHostRule(mixed $host): array
-    {
-        if (is_array($host)) {
-            return $host;
-        }
-
-        if (! is_string($host)) {
-            return [];
-        }
-
-        $decoded = json_decode(trim($host), true);
-
-        return is_array($decoded) ? $decoded : [];
-    }
-
-    /**
-     * 解析上游商品的主机名长度。
-     *
-     * 魔方财务产品设置里的 `len_num` 是「主机前缀 + 主机名长度」的**总位数**，
-     * 不是前缀之后的随机位数。历史实现按 `len_num + 前缀长度` 计算，等于把前缀
-     * 算了两遍：上游把前缀设成 `chengdumn`（8 位）再配 `len_num: 12` 时，
-     * 我们生成 20 位、实际落库 21 位主机名，直接撞穿 MySQL 用户名 16 位上限，
-     * 虚拟主机的数据库管理因此登录不了。
-     *
-     * 这里按总位数语义取值；最终上限由调用方 clamp，这里不再重复钳制，
-     * 以免「上游说要 21 位」这类信息被提前抹掉而无法在日志里看到。
-     */
-    private function resolveUpstreamProvisionHostnameLength(
-        array $hostRule,
-        array $hostRuleRule,
-        array $product,
-        string $sampleHostname,
-        string $prefix
-    ): int {
-        $length = $this->resolveUpstreamProvisionHostnameNumericValue([
-            $hostRule['len_num'] ?? null,
-            $hostRule['length'] ?? null,
-            $product['len_num'] ?? null,
-            $product['length'] ?? null,
-        ]);
-
-        $ruleLength = $this->resolveUpstreamProvisionHostnameNumericValue([
-            $hostRuleRule['len_num'] ?? null,
-            $hostRuleRule['length'] ?? null,
-        ]);
-
-        // len_num 已是总位数：直接取它，不再叠加前缀长度。
-        if ($ruleLength > 0) {
-            $length = max($length, $ruleLength);
-        }
-
-        if ($sampleHostname !== '') {
-            $length = max($length, mb_strlen($sampleHostname));
-        }
-
-        if ($length <= 0) {
-            $length = max(mb_strlen($prefix), 12);
-        }
-
-        return $length;
-    }
-
-    private function resolveUpstreamProvisionHostnameFlag(mixed ...$candidates): int
-    {
-        foreach ($candidates as $candidate) {
-            if ($candidate === null || $candidate === '') {
-                continue;
-            }
-
-            return (int) $candidate;
-        }
-
-        return 0;
-    }
-
-    private function resolveUpstreamProvisionHostnameNumericValue(array $candidates): int
-    {
-        foreach ($candidates as $candidate) {
-            if ($candidate === null || $candidate === '' || ! is_numeric($candidate)) {
-                continue;
-            }
-
-            return (int) $candidate;
-        }
-
-        return 0;
-    }
-
-    private function generateProvisionHostname(Order $order, array $config): string
-    {
-        $prefix = (string) ($config['prefix'] ?? 'srv');
-        $maxLength = (int) ($config['max_length'] ?? ProductProvisionHostname::DEFAULT_MAX_LENGTH);
-        $length = max((int) ($config['length'] ?? 12), mb_strlen($prefix));
-        $pool = (string) ($config['pool'] ?? '0123456789');
-        // 前缀 + 随机位的总长度必须收在上限内，否则前缀越长越多，最终越界。
-        $length = min($length, max($maxLength, mb_strlen($prefix)));
-        $randomLength = max($length - mb_strlen($prefix), 0);
-
-        if ($randomLength === 0) {
-            return $prefix;
-        }
-
-        return $prefix.$this->buildProvisionHostnameSuffix(
-            "{$order->order_no}|{$order->id}|{$order->user_id}",
-            $pool,
-            $randomLength
-        );
-    }
-
-    private function buildProvisionHostnameSuffix(string $seed, string $pool, int $length): string
-    {
-        $poolLength = strlen($pool);
-        if ($poolLength <= 0 || $length <= 0) {
-            return '';
-        }
-
-        $result = '';
-        $cursor = 0;
-
-        while (strlen($result) < $length) {
-            $hash = hash('sha256', $seed.'|'.$cursor);
-            $hashLength = strlen($hash);
-
-            for ($index = 0; $index < $hashLength && strlen($result) < $length; $index += 2) {
-                $segment = substr($hash, $index, 2);
-                $offset = hexdec($segment) % $poolLength;
-                $result .= $pool[$offset];
-            }
-
-            $cursor++;
-        }
-
-        return substr($result, 0, $length);
     }
 
     private function elapsedMilliseconds(float $startedAt): int
@@ -2166,25 +1573,12 @@ class ProvisionService
 
     private function resolveServiceUpstreamServiceId(Service $service): ?string
     {
-        $upstreamServiceId = $this->nonBlank($this->pluginBindingResolver()->upstreamServiceIdForService($service));
-        if ($upstreamServiceId !== null) {
-            return $upstreamServiceId;
-        }
-
-        return null;
+        return $this->bindUpstreamServiceAction()->resolveServiceUpstreamServiceId($service);
     }
 
     private function resolveReusableServiceUpstreamServiceId(Service $service): ?string
     {
-        // 与 assertNoUnresolvedUpstreamProvisionInvoice 保持同一口径——
-        // 绑定缺失时回退 provision_data['upstream_host_id']（部分成功时已持久化的上游标识），
-        // 保证这类服务在重试时先按标识回查上游幂等，而不是跳过回查直接重走购物车造成重复开通。
-        $bound = $this->pluginBindingResolver()->upstreamServiceIdForService($service);
-        if ($this->nonBlank($bound) !== null) {
-            return $this->nonBlank($bound);
-        }
-
-        return $this->nonBlank($this->serviceProvisionData($service)['upstream_host_id'] ?? null);
+        return $this->bindUpstreamServiceAction()->resolveReusableServiceUpstreamServiceId($service);
     }
 
     private function upstreamServiceIdPayloadValue(string $upstreamServiceId): int|string
@@ -2192,114 +1586,37 @@ class ProvisionService
         return ctype_digit($upstreamServiceId) ? (int) $upstreamServiceId : $upstreamServiceId;
     }
 
-    private function nonBlank(mixed $value): ?string
-    {
-        $normalized = trim((string) ($value ?? ''));
-
-        return $normalized !== '' ? $normalized : null;
-    }
-
-    /**
-     * checkout 成功后立即把上游账单号落库，让失败路径保留 checkpoint、
-     * 让重试去核对已有账单而不是再结算一次购物车。
-     *
-     * 与 ZjmfProvisionService::checkpointUpstreamProvision() 同一意图：
-     * 内置的主机面板接口驱动没有 provisionOrder()，走的是无 checkpoint 的内联分支，
-     * 因此这里必须补齐，否则 $tries=3 的队列重试会在上游产生 3 笔已付款订单。
-     */
     private function beginGenericUpstreamSettlement(?Service $service, Order $order, string $hostname): void
     {
-        if (! $service instanceof Service || ! $service->exists) {
-            return;
-        }
-
-        DB::transaction(function () use ($service, $order, $hostname): void {
-            $locked = Service::query()->lockForUpdate()->findOrFail($service->id);
-            $this->assertNoUnresolvedUpstreamProvisionInvoice($locked);
-            $data = $this->serviceProvisionData($locked, includeSecrets: true);
-            throw_if(
-                ! empty($data['upstream_provision_submit']) || $this->resolveReusableServiceUpstreamServiceId($locked) !== null,
-                new ProvisionRetryNotAllowedException('已有上游开通尝试，请先核实原订单')
-            );
-            $data['provider_key'] = $this->resolveProviderKeyForProduct($order->product);
-            $data['upstream_provision_submit'] = [
-                'id' => (string) Str::uuid(),
-                'supplier_id' => $this->resolveProductSupplierId($order->product),
-                'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
-                'order_id' => (int) $order->id,
-                'hostname' => $hostname,
-            ];
-            $data['upstream_provision_uncertain_at'] = now()->toDateTimeString();
-            $data['upstream_provision_uncertain_reason'] = '等待确认购物车结算及付款结果';
-            $locked->forceFill(['provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData($data)])->save();
-        });
+        $this->bindUpstreamServiceAction()->beginGenericSettlement(
+            $service,
+            $order,
+            $hostname,
+            $this->resolveProviderKeyForProduct($order->product),
+            $this->resolveProductSupplierId($order->product),
+            $this->resolveUpstreamProductId($order->product),
+        );
     }
 
     private function checkpointUpstreamInvoice(?Service $service, Order $order, int $upstreamInvoiceId): void
     {
-        if ($upstreamInvoiceId <= 0 || ! $service instanceof Service || ! $service->exists) {
-            return;
-        }
-
-        $freshService = $service->fresh() ?? $service;
-
-        $freshService->forceFill([
-            'provision_data' => array_merge($this->serviceProvisionData($freshService), [
-                'provider_key' => $this->resolveProviderKeyForProduct($order->product),
-                'supplier_id' => $this->resolveProductSupplierId($order->product),
-                'upstream_product_id' => $this->resolveUpstreamProductId($order->product),
-                'upstream_invoice_id' => $upstreamInvoiceId,
-                'last_provision_attempt_at' => now()->format('Y-m-d H:i:s'),
-            ]),
-        ])->save();
-
-        // 让调用方手里的实例与库内保持一致，避免后续基于旧内存值判断
-        $service->setAttribute('provision_data', $freshService->provision_data);
+        $this->bindUpstreamServiceAction()->checkpointUpstreamInvoice(
+            $service,
+            $upstreamInvoiceId,
+            $this->resolveProviderKeyForProduct($order->product),
+            $this->resolveProductSupplierId($order->product),
+            $this->resolveUpstreamProductId($order->product),
+        );
     }
 
-    /**
-     * 重新向上游下单前的两道闸门：
-     * 1. 上次开通结果未确认（上游可能已建单）——禁止再下单，必须先人工核实；
-     * 2. 已建上游账单但没拿到实例标识——同样禁止直接重下。
-     *
-     * 两道闸门都用 ProvisionRetryNotAllowedException 上抛，让队列停止自动重试：
-     * 「首轮同步履约 + $tries=3 队列重试」最多会把同一次购买在上游开出 4 笔一模一样的订单。
-     */
     private function assertNoUnresolvedUpstreamProvisionInvoice(Service $service): void
     {
-        $provisionData = $this->serviceProvisionData($service);
-        $upstreamInvoiceId = (int) ($provisionData['upstream_invoice_id'] ?? 0);
-        $upstreamHostId = $this->resolveServiceUpstreamServiceId($service)
-            ?? $this->nonBlank($provisionData['upstream_host_id'] ?? null);
-        $uncertainAt = trim((string) ($provisionData['upstream_provision_uncertain_at'] ?? ''));
-
-        // 魔方财务驱动在供应商购物车锁内核查原账单和实例，自行阻止重复结算。
-        if ($this->canReconcileUpstreamProvision($service)) {
-            return;
-        }
-
-        throw_if(
-            $uncertainAt !== '',
-            new ProvisionRetryNotAllowedException(sprintf(
-                '上次上游开通（%s）结果未确认，已停止自动下单：请先到上游核实是否已生成订单，确认没有后由管理员发起开通',
-                $uncertainAt
-            ))
-        );
-
-        throw_if(
-            $upstreamInvoiceId > 0 && $upstreamHostId === null,
-            new ProvisionRetryNotAllowedException('已创建上游账单但未取得实例标识，请先核实上游账单状态后再处理，禁止直接重新下单')
-        );
+        $this->bindUpstreamServiceAction()->assertNoUnresolvedUpstreamInvoice($service);
     }
 
     public function canReconcileUpstreamProvision(Service $service): bool
     {
-        $data = $this->serviceProvisionData($service);
-
-        return ($data['provider_key'] ?? '') === ProviderKey::ZJMF_FINANCE_API
-            && (! empty($data['upstream_provision_uncertain_at'])
-                || $this->resolveReusableServiceUpstreamServiceId($service) === null)
-            && ((int) ($data['upstream_invoice_id'] ?? 0) > 0 || ! empty($data['upstream_provision_submit']));
+        return $this->bindUpstreamServiceAction()->canReconcileUpstreamProvision($service);
     }
 
     /**
@@ -2308,137 +1625,21 @@ class ProvisionService
      */
     public function clearUpstreamProvisionUncertainty(Service $service, string $reason = ''): Service
     {
-        $orderId = (int) $service->order_id;
-        if ($orderId <= 0) {
-            return $this->clearConfirmedProvisionAttempt($service->fresh() ?? $service, $reason);
-        }
-
-        $cleared = self::orderProvisionLock($orderId)->get(function () use ($service, $reason): Service {
-            $current = $service->fresh() ?? $service;
-            foreach (['upstream_provision_local_attempt', 'upstream_provision_submit', 'upstream_provision_uncertain_at', 'upstream_invoice_id'] as $key) {
-                throw_if(data_get($current->provision_data, $key) !== data_get($service->provision_data, $key),
-                    new ProvisionRetryNotAllowedException('上次开通记录已变化，请重新核实上游结果'));
-            }
-
-            return $this->clearConfirmedProvisionAttempt($current, $reason);
-        });
-        throw_if($cleared === false, new ProvisionRetryNotAllowedException('开通正在处理，请稍后重新核实上游结果'));
-
-        return $cleared;
-    }
-
-    private function clearConfirmedProvisionAttempt(Service $service, string $reason): Service
-    {
-        $provisionData = $this->serviceProvisionData($service, includeSecrets: true);
-        throw_if(
-            $this->resolveReusableServiceUpstreamServiceId($service) !== null,
-            new ProvisionRetryNotAllowedException('已有明确的上游实例 ID，请先核对或绑定原实例，禁止直接清除重试开通')
+        return $this->bindUpstreamServiceAction()->clearUpstreamProvisionUncertainty(
+            $service,
+            static fn (int $orderId): Lock => self::orderProvisionLock($orderId),
+            $reason,
         );
-        $previousUncertainAt = trim((string) ($provisionData['upstream_provision_uncertain_at'] ?? ''));
-        $previousInvoiceId = (int) ($provisionData['upstream_invoice_id'] ?? 0);
-        $previousSubmit = $provisionData['upstream_provision_submit'] ?? null;
-
-        if (! empty($previousSubmit)) {
-            $history = is_array($provisionData['upstream_provision_submit_history'] ?? null)
-                ? $provisionData['upstream_provision_submit_history']
-                : [];
-            $history[] = [
-                'submit' => $previousSubmit,
-                'cleared_at' => now()->format('Y-m-d H:i:s'),
-                'reason' => $reason,
-            ];
-            $provisionData['upstream_provision_submit_history'] = array_slice($history, -20);
-            unset($provisionData['upstream_provision_submit']);
-        }
-
-        foreach ([
-            'upstream_provision_uncertain_at',
-            'upstream_provision_uncertain_reason',
-            'provision_error',
-        ] as $key) {
-            unset($provisionData[$key]);
-        }
-
-        // 没有实例标识时，残留的上游账单号本身就在拦路；管理员核实过上游无单，一并清掉。
-        unset($provisionData['upstream_invoice_id'], $provisionData['upstream_host_ids']);
-
-        unset($provisionData['upstream_provision_local_attempt']);
-
-        $service->forceFill([
-            'provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData),
-            'suspended_reason' => null,
-        ])->save();
-
-        Log::warning('[自动开通] 管理员确认上游未生成订单，已清除未确认标记', [
-            'service_id' => (int) $service->id,
-            'previous_uncertain_at' => $previousUncertainAt,
-            'previous_upstream_invoice_id' => $previousInvoiceId,
-            'had_submit_marker' => ! empty($previousSubmit),
-            'reason' => $reason,
-        ]);
-
-        return $service;
     }
 
-    /**
-     * 内置驱动开通「部分成功」时持久化上游账单/实例标识。
-     *
-     * checkout/fund 已在上游产生账单（并扣供应商余额）、可能已创建实例，但此前这些标识仅存于
-     * 闭包内存，失败路径只写 provision_error，导致重试守卫因 upstream_invoice_id=0 放行而
-     * 重复下单。此处把已获得的标识立即落到 provision_data：
-     * - 有账单无实例（invoice_id>0 且 host_ids 为空）：assertNoUnresolvedUpstreamProvisionInvoice
-     *   会拦截重新下单，转人工核实上游账单；
-     * - 已取得实例标识：重试走幂等回查（resolveReusableServiceUpstreamServiceId 的 provision_data
-     *   兜底口径），上游已存在则直接复用，不存在则阻断转人工。
-     */
     private function persistPartialUpstreamProvisionIdentifiers(?Service $service, int $invoiceId, array $hostIds, int $orderId): void
     {
-        if (! $service instanceof Service || ($invoiceId <= 0 && $hostIds === [])) {
-            return;
-        }
-
-        try {
-            $latest = $service->fresh() ?? $service;
-            $provisionData = $this->serviceProvisionData($latest);
-            $payload = [
-                'last_provision_attempt_at' => now()->format('Y-m-d H:i:s'),
-            ];
-
-            if ($invoiceId > 0 && (int) ($provisionData['upstream_invoice_id'] ?? 0) <= 0) {
-                $payload['upstream_invoice_id'] = $invoiceId;
-            }
-
-            if ($hostIds !== []) {
-                $existingHostIds = is_array($provisionData['upstream_host_ids'] ?? null)
-                    ? array_map(intval(...), (array) $provisionData['upstream_host_ids'])
-                    : [];
-                $payload['upstream_host_ids'] = array_values(array_unique(array_merge($existingHostIds, array_map(intval(...), $hostIds))));
-
-                if ((int) ($provisionData['upstream_host_id'] ?? 0) <= 0) {
-                    $payload['upstream_host_id'] = (int) $hostIds[0];
-                }
-            }
-
-            $service->forceFill([
-                'provision_data' => array_merge($provisionData, $payload),
-            ])->save();
-
-            Log::warning('[自动开通] 上游开通部分成功，已落库上游账单/实例标识，重试需先按标识回查幂等', [
-                'order_id' => $orderId,
-                'service_id' => (int) $service->id,
-                'upstream_invoice_id' => $invoiceId,
-                'upstream_host_ids' => $hostIds,
-            ]);
-        } catch (\Throwable $persistException) {
-            // 落库失败时保留原始开通异常向上抛，仅记录风险日志供人工核实
-            Log::error('[自动开通] 上游开通部分成功的标识落库失败，存在重复下单风险，请人工核实上游账单', [
-                'order_id' => $orderId,
-                'upstream_invoice_id' => $invoiceId,
-                'upstream_host_ids' => $hostIds,
-                'message' => $persistException->getMessage(),
-                'exception' => $persistException::class,
-            ]);
-        }
+        $this->bindUpstreamServiceAction()->persistPartialIdentifiers(
+            $service,
+            $invoiceId,
+            array_values(array_map(intval(...), $hostIds)),
+            $orderId,
+        );
     }
 
     private static function supplierCartLockTtl(): int
@@ -2501,12 +1702,26 @@ class ProvisionService
         return $this->productSyncService ??= app(ProductSyncService::class);
     }
 
+    private function resolveProvisionHostnameAction(): ResolveProvisionHostnameAction
+    {
+        return $this->resolveProvisionHostnameAction ??= new ResolveProvisionHostnameAction(
+            $this->providerResolver,
+            $this->settingService,
+            $this->pluginBindingResolver(),
+        );
+    }
+
+    private function bindUpstreamServiceAction(): BindUpstreamServiceAction
+    {
+        return $this->bindUpstreamServiceAction ??= new BindUpstreamServiceAction(
+            $this->pluginBindingResolver(),
+            $this->serviceBindingWriter(),
+        );
+    }
+
     private function buildServiceSnapshot(Service $service): array
     {
-        return [
-            'instance_id' => (int) $service->id,
-            'hostname' => (string) ($service->domain ?? ''),
-        ];
+        return $this->bindUpstreamServiceAction()->buildServiceSnapshot($service);
     }
 
     private function ensureProductBinding(Product $product): void
@@ -2516,37 +1731,12 @@ class ProvisionService
 
     private function serviceProvisionData(Service $service, bool $includeSecrets = false): array
     {
-        $legacy = (array) ($service->provision_data ?? []);
-        $projection = $this->pluginBindingResolver()->serviceProvisionProjection($service, $includeSecrets);
-        $provisionData = $projection === [] ? $legacy : array_replace($legacy, $projection);
-
-        return $includeSecrets
-            ? $provisionData
-            : $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
+        return $this->bindUpstreamServiceAction()->serviceProvisionData($service, $includeSecrets);
     }
 
-    /**
-     * 基线取数据库最新值：与成功/失败回写同口径。
-     *
-     * 驱动类（尤其 zjmf_finance 插件）会在开通途中自行落库检查点
-     * （upstream_invoice_id / upstream_host_id / downstream_token 等）。调用方手里的实例
-     * 是进入本次开通前的快照，用它的 provision_data 拼数据写回会把那些检查点冲掉，
-     * 重试时只剩主机名可依，上游幂等门失效后只能重开一单。
-     *
-     * 用基类按主键回查而不是 `$service->fresh()`：调用方可能传入 Service 的匿名子类
-     * （测试夹具、驱动包装），Eloquent 会按类名推导表名，`fresh()` 会拼出一张不存在的表。
-     */
     private function refreshProvisionServiceModel(?Service $service): ?Service
     {
-        if (! $service instanceof Service) {
-            return null;
-        }
-
-        if ($service::class !== Service::class || ! $service->exists || (int) $service->getKey() <= 0) {
-            return $service;
-        }
-
-        return Service::query()->find($service->getKey()) ?? $service;
+        return $this->bindUpstreamServiceAction()->refreshProvisionServiceModel($service);
     }
 
     /**
@@ -2626,15 +1816,6 @@ class ProvisionService
 
     private function latestServiceProvisionData(Service $service, bool $includeSecrets = false): array
     {
-        if (! $service->exists || (int) $service->getKey() <= 0) {
-            return $this->serviceProvisionData($service, $includeSecrets);
-        }
-
-        $latest = Service::query()->find($service->getKey());
-
-        return $this->serviceProvisionData(
-            $latest instanceof Service ? $latest : $service,
-            $includeSecrets
-        );
+        return $this->bindUpstreamServiceAction()->latestServiceProvisionData($service, $includeSecrets);
     }
 }

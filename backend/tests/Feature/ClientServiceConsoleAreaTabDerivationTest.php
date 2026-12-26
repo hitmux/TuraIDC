@@ -252,7 +252,6 @@ class ClientServiceConsoleAreaTabDerivationTest extends TestCase
     {
         $service = (new ReflectionClass(ServiceConsoleAreaService::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ServiceConsoleAreaService::class, 'interpretPreloadSetting');
-        $method->setAccessible(true);
 
         return (bool) $method->invoke($service, $value);
     }
@@ -266,7 +265,6 @@ class ClientServiceConsoleAreaTabDerivationTest extends TestCase
     {
         $service = (new ReflectionClass(ServiceConsoleAreaService::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ServiceConsoleAreaService::class, 'mergeHeaderClientAreas');
-        $method->setAccessible(true);
 
         $runtime = new class($header)
         {
@@ -289,7 +287,6 @@ class ClientServiceConsoleAreaTabDerivationTest extends TestCase
     {
         $service = (new ReflectionClass(ServiceConsoleAreaService::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ServiceConsoleAreaService::class, 'deriveModuleCapabilities');
-        $method->setAccessible(true);
 
         return $method->invoke($service, $modules, 68873);
     }

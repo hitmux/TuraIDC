@@ -7,7 +7,7 @@ use App\Http\Controllers\Site\SeoController;
 use App\Http\Controllers\WebEntryController;
 use App\Http\Middleware\AppendSecurityHeaders;
 use Illuminate\Cookie\Middleware\EncryptCookies;
-use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
@@ -16,16 +16,16 @@ Route::get('/', [WebEntryController::class, 'index']);
 
 // ---- 安装向导（已安装后所有入口 404，见 InstallController） ----
 // 向导按设计运行在 APP_KEY 尚未生成的全新站点上，而 web 中间件组里
-// EncryptCookies / StartSession / ShareErrorsFromSession / ValidateCsrfToken
+// EncryptCookies / StartSession / ShareErrorsFromSession / PreventRequestForgery
 // 都要用到 encrypter：没有 APP_KEY 时解析即抛 MissingAppKeyException，向导页必然 500。
-// 尤其 ValidateCsrfToken——即便已在 bootstrap/app.php 按路径豁免了校验，
+// 尤其 PreventRequestForgery——即便已在 bootstrap/app.php 按路径豁免了校验，
 // 它的构造函数仍要注入 Encrypter，光是实例化就会炸。
 // 向导本身不依赖 session（令牌走 X-Install-Token 头），故显式剥离这四个中间件。
 Route::withoutMiddleware([
     EncryptCookies::class,
     StartSession::class,
     ShareErrorsFromSession::class,
-    ValidateCsrfToken::class,
+    PreventRequestForgery::class,
 ])->group(function (): void {
     Route::get('/install', [InstallController::class, 'index'])
         ->middleware('throttle:30,1');

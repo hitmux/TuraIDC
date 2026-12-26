@@ -108,7 +108,6 @@ class ProductPurchaseConstraintsTest extends TestCase
 
         $reflection = new \ReflectionClass(CheckoutService::class);
         $method = $reflection->getMethod('assertPurchaseRequires');
-        $method->setAccessible(true);
 
         $service = app(CheckoutService::class);
 
@@ -133,7 +132,6 @@ class ProductPurchaseConstraintsTest extends TestCase
 
         $reflection = new \ReflectionClass(CheckoutService::class);
         $method = $reflection->getMethod('assertPurchaseRequires');
-        $method->setAccessible(true);
         $service = app(CheckoutService::class);
 
         try {
@@ -181,7 +179,6 @@ class ProductPurchaseConstraintsTest extends TestCase
 
         $reflection = new \ReflectionClass(CheckoutService::class);
         $method = $reflection->getMethod('assertPurchaseRequires');
-        $method->setAccessible(true);
 
         $service = app(CheckoutService::class);
         $method->invoke($service, $product, (int) $user->id);
@@ -202,7 +199,6 @@ class ProductPurchaseConstraintsTest extends TestCase
 
         $reflection = new \ReflectionClass(CheckoutService::class);
         $method = $reflection->getMethod('assertPurchaseRequires');
-        $method->setAccessible(true);
 
         $service = app(CheckoutService::class);
 
@@ -226,7 +222,6 @@ class ProductPurchaseConstraintsTest extends TestCase
 
         $reflection = new \ReflectionClass(CheckoutService::class);
         $method = $reflection->getMethod('assertPurchaseRequires');
-        $method->setAccessible(true);
 
         $service = app(CheckoutService::class);
         $method->invoke($service, $product, (int) $user->id);
@@ -383,7 +378,6 @@ class ProductPurchaseConstraintsTest extends TestCase
         $this->invoiceIds[] = (int) $invoice->id;
 
         $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
-        $createLocalService->setAccessible(true);
         /** @var Service $service */
         $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
         $this->serviceIds[] = (int) $service->id;
@@ -394,11 +388,9 @@ class ProductPurchaseConstraintsTest extends TestCase
         // 2. max_per_user=2 时，已存在 1 笔已付待开通（PENDING）订单，仍允许买第 2 台（不被双重计成 2 台）
         $checkout = app(CheckoutService::class);
         $assertPurchase = new \ReflectionMethod(CheckoutService::class, 'assertPurchaseRequires');
-        $assertPurchase->setAccessible(true);
         $assertPurchase->invoke($checkout, $product, (int) $user->id, 1);
 
         $assertTrial = new \ReflectionMethod(CheckoutService::class, 'assertTrialQualification');
-        $assertTrial->setAccessible(true);
         $assertTrial->invoke($checkout, $product->fresh(), $user, 1);
 
         // 3. 即使历史脏数据 invoice.service_id 仍为 NULL（但 services.order_id 已落盘），双保险去重也不得双重计数
@@ -416,7 +408,6 @@ class ProductPurchaseConstraintsTest extends TestCase
     {
         $checkout = app(CheckoutService::class);
         $method = new \ReflectionMethod(CheckoutService::class, 'applyMarkupToAmount');
-        $method->setAccessible(true);
 
         $markup = [
             'enabled' => true,
@@ -446,7 +437,6 @@ class ProductPurchaseConstraintsTest extends TestCase
 
         // 非阶梯超末档兜底分支同样按 quantity / step 计费
         $detailMethod = new \ReflectionMethod(CheckoutService::class, 'calculateRangeOptionExtraDetail');
-        $detailMethod->setAccessible(true);
         $nonStageGapOption = [
             'option_type' => 11,
             'option_mode' => 'range',

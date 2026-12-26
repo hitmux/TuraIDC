@@ -470,7 +470,6 @@ class PluginMarketSupplyChainTest extends TestCase
         config(['plugins.market.trusted_repositories' => ['25Cloud/approved-plugin']]);
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('downloadArchive');
-        $method->setAccessible(true);
 
         $this->expectException(BusinessException::class);
         $this->expectExceptionMessage('来源仓库不在可信源 allowlist 内');
@@ -493,7 +492,6 @@ class PluginMarketSupplyChainTest extends TestCase
         config(['plugins.market.trusted_repositories' => []]);
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('downloadArchive');
-        $method->setAccessible(true);
 
         $this->expectException(BusinessException::class);
         $this->expectExceptionMessage('来源仓库不在可信源 allowlist 内');
@@ -535,7 +533,6 @@ class PluginMarketSupplyChainTest extends TestCase
             "'info' => ['domain' => 'addons', 'slug' => 'manual_plugin']];");
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('readManifest');
-        $method->setAccessible(true);
         $manifest = $method->invoke(app(PluginMarketService::class), $pluginRoot, 'manual_plugin', true);
 
         $this->assertSame('addons', $manifest['domain']);
@@ -569,7 +566,6 @@ class PluginMarketSupplyChainTest extends TestCase
         $this->expectExceptionMessage('SHA-256 摘要不匹配');
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('assertArchiveDigest');
-        $method->setAccessible(true);
         $method->invoke(app(PluginMarketService::class), $archive, hash('sha256', 'different-content'), 'safe_plugin');
     }
 
@@ -582,7 +578,6 @@ class PluginMarketSupplyChainTest extends TestCase
         $this->expectExceptionMessage('缺少 SHA-256 摘要');
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('assertArchiveDigest');
-        $method->setAccessible(true);
         $method->invoke(app(PluginMarketService::class), $archive, '', 'safe_plugin');
     }
 
@@ -595,7 +590,6 @@ class PluginMarketSupplyChainTest extends TestCase
         ]);
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('downloadArchive');
-        $method->setAccessible(true);
         $path = $method->invoke(app(PluginMarketService::class), [
             'repo' => '25Cloud/example-plugin',
             'tag' => 'v1.0.0',
@@ -616,7 +610,6 @@ class PluginMarketSupplyChainTest extends TestCase
             ->push($body, 200);
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('downloadArchive');
-        $method->setAccessible(true);
         $path = $method->invoke(app(PluginMarketService::class), [
             'repo' => '25Cloud/example-plugin',
             'sha' => str_repeat('a', 40),
@@ -633,7 +626,6 @@ class PluginMarketSupplyChainTest extends TestCase
             ->push('', 302, ['Location' => 'https://evil.example/archive.zip']);
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('downloadArchive');
-        $method->setAccessible(true);
 
         $this->expectException(BusinessException::class);
         $this->expectExceptionMessage('不在可信源 allowlist 内');
@@ -655,7 +647,6 @@ class PluginMarketSupplyChainTest extends TestCase
     private function invokeReadManifest(string $pluginRoot, string $slug): array
     {
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('readManifest');
-        $method->setAccessible(true);
 
         /** @var array{domain: string, info: array<string, mixed>} $manifest */
         $manifest = $method->invoke(app(PluginMarketService::class), $pluginRoot, $slug);
@@ -676,7 +667,6 @@ class PluginMarketSupplyChainTest extends TestCase
         $zip->close();
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('extractZip');
-        $method->setAccessible(true);
 
         try {
             $method->invoke(app(PluginMarketService::class), $zipPath, $extractDir);
@@ -698,7 +688,6 @@ class PluginMarketSupplyChainTest extends TestCase
         $zip->close();
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('extractZip');
-        $method->setAccessible(true);
 
         $this->expectException(BusinessException::class);
         $this->expectExceptionMessage('非法路径');
@@ -718,7 +707,6 @@ class PluginMarketSupplyChainTest extends TestCase
         $zip->close();
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('extractZip');
-        $method->setAccessible(true);
 
         $this->expectException(BusinessException::class);
         $this->expectExceptionMessage('2000');
@@ -733,7 +721,6 @@ class PluginMarketSupplyChainTest extends TestCase
         File::ensureDirectoryExists($extractDir.DIRECTORY_SEPARATOR.'unexpected-sibling');
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('assertArchiveTopMatches');
-        $method->setAccessible(true);
 
         $this->expectException(BusinessException::class);
         $this->expectExceptionMessage($sha);
@@ -751,7 +738,6 @@ class PluginMarketSupplyChainTest extends TestCase
         });
 
         $method = (new ReflectionClass(PluginMarketService::class))->getMethod('getTrustedResponse');
-        $method->setAccessible(true);
 
         $response = $method->invoke(
             app(PluginMarketService::class),

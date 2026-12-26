@@ -477,7 +477,6 @@ class V2ProductTrialTest extends TestCase
         ]);
 
         $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
-        $createLocalService->setAccessible(true);
         /** @var Service $service */
         $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
 
@@ -542,7 +541,6 @@ class V2ProductTrialTest extends TestCase
         ]);
 
         $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
-        $createLocalService->setAccessible(true);
         /** @var Service $service */
         $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
 
@@ -729,7 +727,6 @@ class V2ProductTrialTest extends TestCase
         ]);
 
         $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
-        $createLocalService->setAccessible(true);
         /** @var Service $service */
         $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
 
@@ -794,7 +791,6 @@ class V2ProductTrialTest extends TestCase
         ]);
 
         $createLocalService = new \ReflectionMethod(ProvisionService::class, 'createLocalService');
-        $createLocalService->setAccessible(true);
         /** @var Service $service */
         $service = $createLocalService->invoke(app(ProvisionService::class), $order->fresh(['product']));
 
@@ -1015,7 +1011,6 @@ class V2ProductTrialTest extends TestCase
     public function test_upstream_trial_sync_caps_day_cycle_at_365_and_hour_cycle_at_8760(): void
     {
         $syncMethod = new \ReflectionMethod(ProductSyncService::class, 'buildImportedTrialPayload');
-        $syncMethod->setAccessible(true);
         $syncService = app(ProductSyncService::class);
 
         $syncDay = $syncMethod->invoke($syncService, [
@@ -1037,7 +1032,6 @@ class V2ProductTrialTest extends TestCase
         $catalogClass = 'TuraIDC\\Plugins\\Servers\\ZjmfFinance\\Lib\\ZjmfCatalogService';
         $catalogInstance = (new \ReflectionClass($catalogClass))->newInstanceWithoutConstructor();
         $extractMethod = new \ReflectionMethod($catalogClass, 'extractTrialFromResponse');
-        $extractMethod->setAccessible(true);
 
         $extractedDay = $extractMethod->invoke($catalogInstance, [
             'products' => [

@@ -126,7 +126,6 @@ class ProductSyncConfigOptionMergeTest extends TestCase
         $service = app(ProductSyncService::class);
         $reflection = new ReflectionClass($service);
         $method = $reflection->getMethod('mergeConfigOptionsPreservingPricing');
-        $method->setAccessible(true);
 
         return (array) $method->invoke($service, $local, $remote);
     }

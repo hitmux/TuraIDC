@@ -882,7 +882,6 @@ class PluginRuntimeRegistryIntegrationTest extends TestCase
     private function invokeStay33ClientMethod(Stay33Client $client, string $method): mixed
     {
         $reflection = new \ReflectionMethod($client, $method);
-        $reflection->setAccessible(true);
 
         return $reflection->invoke($client);
     }
@@ -890,7 +889,6 @@ class PluginRuntimeRegistryIntegrationTest extends TestCase
     private function invokeBaiduFaceClientMethod(BaiduFaceClient $client, string $method): mixed
     {
         $reflection = new \ReflectionMethod($client, $method);
-        $reflection->setAccessible(true);
 
         return $reflection->invoke($client);
     }

@@ -168,7 +168,7 @@ class Stay33Client
         $output = curl_exec($ch);
         $curlErrno = curl_errno($ch);
         $curlError = curl_error($ch);
-        curl_close($ch);
+        unset($ch);
 
         if ($output === false) {
             $this->lastRequestFailure = ['type' => 'curl', 'errno' => $curlErrno, 'error' => $curlError];

@@ -438,7 +438,6 @@ class ProvisionVncLifecycleAuditFixesTest extends TestCase
 
         try {
             $method = new ReflectionMethod(HostingPanelApiTransport::class, 'lookupHostAddresses');
-            $method->setAccessible(true);
             $method->invoke($transport, 'slow-dns.invalid');
             $this->fail('Expected DNS timeout to fail closed.');
         } catch (BusinessException $exception) {
@@ -535,7 +534,6 @@ class ProvisionVncLifecycleAuditFixesTest extends TestCase
     {
         $sync = (new \ReflectionClass(ServiceStatusSyncService::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ServiceStatusSyncService::class, 'shouldPreserveLocalActiveState');
-        $method->setAccessible(true);
 
         $recentService = new Service;
         $recentService->forceFill([

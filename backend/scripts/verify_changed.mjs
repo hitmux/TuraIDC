@@ -127,6 +127,7 @@ const backendScripts = files.filter(
     (file) => file.startsWith('backend/scripts/') && (file.endsWith('.mjs') || file.endsWith('.php')),
 );
 const frontends = [...new Set(files.map((file) => file.split('/')[0]).filter((dir) => FRONTEND_BUILDS[dir]))];
+const goSubsystemsTouched = files.some((file) => file.startsWith('go-subsystems/'));
 const docsTouched = files.some((file) => file.startsWith('docs/') || file.endsWith('.md'));
 const want = (step) => only === '' || only === step;
 const failed = [];
@@ -245,6 +246,17 @@ if (want('build') && frontends.length > 0) {
                 failed.push('site-web 输出校验失败');
             }
         }
+    }
+}
+
+if (want('go') && goSubsystemsTouched) {
+    console.log('\n[附加] Go 模块化子系统（go-subsystems）');
+    const goDir = join(ROOT, 'go-subsystems');
+    if (! run('go vet', 'go', ['vet', './...'], { cwd: goDir })) {
+        failed.push('go vet 未通过');
+    }
+    if (! run('go test -race', 'go', ['test', '-race', '-count=1', './...'], { cwd: goDir })) {
+        failed.push('go test -race 未通过');
     }
 }
 

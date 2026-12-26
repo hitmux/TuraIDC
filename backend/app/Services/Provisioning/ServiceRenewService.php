@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Provisioning;
 
 use App\Constants\BillingCycle;
@@ -26,21 +28,19 @@ use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Support\ProviderErrorMapper;
 use App\Services\ProductCatalog\ProductDisplayNameResolver;
+use App\Services\Provisioning\Actions\CalculateServiceRenewPricingAction;
+use App\Services\Provisioning\Actions\PreviewServiceRenewAction;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
 use App\Services\Upstream\Contracts\ProvidesCheckpointedInvoiceRenewal;
 use App\Services\Upstream\Contracts\ProvidesContextualRenewalRecovery;
 use App\Services\Upstream\Contracts\ProvidesInvoiceRenewal;
-use App\Services\Upstream\Contracts\ProvidesRenewableCycleFiltering;
 use App\Services\Upstream\Contracts\ProvidesRenewal;
 use App\Services\Upstream\Contracts\ProvidesRenewalRecovery;
 use App\Services\Upstream\ProviderResolver;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
-use App\Support\DatabaseSchema;
-use App\Support\Money;
 use App\Support\OrderInvoiceNoGenerator;
-use App\Support\ProductPayType;
 use App\Support\SensitiveDataSanitizer;
 use Carbon\Carbon;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -66,6 +66,10 @@ class ServiceRenewService
 
     private ?ServiceUpstreamBindingWriter $serviceBindingWriter = null;
 
+    private ?CalculateServiceRenewPricingAction $calculateRenewPricingAction = null;
+
+    private ?PreviewServiceRenewAction $previewRenewAction = null;
+
     public function __construct(
         private InvoiceService $invoiceService,
         private ProviderResolver $providerResolver,
@@ -86,10 +90,10 @@ class ServiceRenewService
     {
         $service = $this->healServiceProductMapping($service);
         $renewConfig = $this->buildRenewConfig($user, $service);
-        $currentCycle = collect($renewConfig['cycles'])->firstWhere('billing_cycle', (string) $service->billing_cycle)
-            ?? collect($renewConfig['cycles'])->first();
 
-        return max(0.0, round((float) ($currentCycle['amount'] ?? 0), 2));
+        return (float) $this->calculateRenewPricingAction()
+            ->estimateCurrentCyclePrice($renewConfig, (string) $service->billing_cycle)
+            ->toYuanString();
     }
 
     public function previewForUser(User $user, int $serviceId, ?string $selectedBillingCycle = null, int $userCouponId = 0): array
@@ -98,130 +102,15 @@ class ServiceRenewService
         $service = $this->healServiceProductMapping($service);
         $renewConfig = $this->buildRenewConfig($user, $service);
         $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
-        $productPricing = Service::extractSupportedRenewPricing(
-            is_array($effectiveProduct?->pricing ?? null) ? $effectiveProduct->pricing : []
+
+        return $this->previewRenewAction()->execute(
+            $user,
+            $service,
+            $effectiveProduct instanceof Product ? $effectiveProduct : null,
+            $renewConfig,
+            $selectedBillingCycle,
+            $userCouponId,
         );
-        $currentCycle = collect($renewConfig['cycles'])->firstWhere('billing_cycle', (string) $service->billing_cycle)
-            ?? collect($renewConfig['cycles'])->first();
-        $previewAmount = (float) ($currentCycle['amount'] ?? 0);
-        $resolvedBillingCycle = trim((string) ($selectedBillingCycle ?: $renewConfig['default_cycle']));
-        $selectedCycleConfig = collect($renewConfig['cycles'])->firstWhere('billing_cycle', $resolvedBillingCycle);
-        if (! is_array($selectedCycleConfig)) {
-            $resolvedBillingCycle = $renewConfig['default_cycle'];
-            $selectedCycleConfig = collect($renewConfig['cycles'])->firstWhere('billing_cycle', $resolvedBillingCycle);
-        }
-        $selectedAmount = round((float) ($selectedCycleConfig['amount'] ?? $previewAmount), 2);
-        // 本服务已有未付/逾期续费账单时，预览阶段排除该账单自身占用，避免重开续费弹窗看不到已绑定的限次/预留券。
-        $openRenewInvoices = Invoice::query()
-            ->select(['id', 'billing_cycle', 'user_coupon_id'])
-            ->where('user_id', (int) $user->id)
-            ->where('service_id', (int) $service->id)
-            ->where('type', OrderType::RENEW)
-            ->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
-            ->orderByDesc('id')
-            ->get();
-        /** @var Invoice|null $reusableOpenInvoice */
-        $reusableOpenInvoice = $openRenewInvoices->first(
-            fn (Invoice $candidate): bool => (string) $candidate->billing_cycle === $resolvedBillingCycle
-        ) ?? $openRenewInvoices->first();
-        $reusableInvoiceId = $reusableOpenInvoice instanceof Invoice ? (int) $reusableOpenInvoice->id : null;
-
-        $availableCoupons = $selectedCycleConfig !== null && $effectiveProduct instanceof Product
-            ? $this->couponService->availableCouponsForCheckout((int) $user->id, $effectiveProduct, $resolvedBillingCycle, $selectedAmount, 'renew', $reusableInvoiceId)
-            : [];
-        $legacyFloor = $renewConfig['legacy_payment_floor'];
-        $selectedCostAmount = Money::round((float) ($selectedCycleConfig['cost_amount'] ?? 0));
-        $availableCoupons = array_values(array_filter(
-            $availableCoupons,
-            fn (array $coupon): bool => Money::round((float) ($coupon['final_amount'] ?? 0)) >= $selectedCostAmount
-                && (! $legacyFloor || Money::paysAtLeastHalf($selectedAmount, (float) $coupon['final_amount']))
-        ));
-        $selectedCoupon = null;
-        if ($selectedCycleConfig !== null && $effectiveProduct instanceof Product && $userCouponId > 0) {
-            try {
-                $selectedCoupon = $this->couponService->previewOwnedCoupon(
-                    $userCouponId,
-                    (int) $user->id,
-                    $effectiveProduct,
-                    $resolvedBillingCycle,
-                    $selectedAmount,
-                    'renew',
-                    $reusableInvoiceId
-                );
-                if (is_array($selectedCoupon)) {
-                    $couponFinalAmount = Money::round((float) ($selectedCoupon['final_amount'] ?? 0));
-                    if ($couponFinalAmount < $selectedCostAmount
-                        || ($legacyFloor && ! Money::paysAtLeastHalf($selectedAmount, $couponFinalAmount))) {
-                        $selectedCoupon = null;
-                    }
-                }
-            } catch (\Throwable) {
-                $selectedCoupon = null;
-            }
-        }
-
-        $cycles = collect($renewConfig['cycles'])
-            ->map(function (array $cycle) use ($effectiveProduct, $user, $userCouponId, $legacyFloor, $reusableInvoiceId) {
-                $amount = round((float) ($cycle['amount'] ?? 0), 2);
-                $cycleCostAmount = Money::round((float) ($cycle['cost_amount'] ?? 0));
-                $originalAmount = (string) ($cycle['original_amount'] ?? number_format($amount, 2, '.', ''));
-                $discountAmount = '0.00';
-                $finalAmount = number_format($amount, 2, '.', '');
-
-                if ($effectiveProduct instanceof Product && $userCouponId > 0) {
-                    try {
-                        $couponPayload = $this->couponService->previewOwnedCoupon(
-                            $userCouponId,
-                            (int) $user->id,
-                            $effectiveProduct,
-                            (string) ($cycle['billing_cycle'] ?? ''),
-                            $amount,
-                            'renew',
-                            $reusableInvoiceId
-                        );
-
-                        if (is_array($couponPayload)) {
-                            $couponFinalAmount = Money::round((float) ($couponPayload['final_amount'] ?? 0));
-                            if ($couponFinalAmount >= $cycleCostAmount
-                                && (! $legacyFloor || Money::paysAtLeastHalf($amount, $couponFinalAmount))) {
-                                $discountAmount = (string) ($couponPayload['discount_amount'] ?? '0.00');
-                                $finalAmount = (string) ($couponPayload['final_amount'] ?? $originalAmount);
-                            }
-                        }
-                    } catch (\Throwable) {
-                        // 单个周期不满足优惠条件时保留原价展示
-                    }
-                }
-
-                return [
-                    ...$cycle,
-                    'original_amount' => $originalAmount,
-                    'discount_amount' => $discountAmount,
-                    'amount' => $finalAmount,
-                ];
-            })
-            ->values()
-            ->all();
-
-        return [
-            'service_id' => (int) $service->id,
-            'service_name' => (string) $service->name,
-            'billing_cycle' => (string) $service->billing_cycle,
-            'billing_cycle_label' => $this->resolveBillingCycleLabel((string) $service->billing_cycle),
-            'expires_at' => $service->expires_at?->format('Y-m-d H:i:s'),
-            'renew_price' => number_format($previewAmount, 2, '.', ''),
-            'auto_renew' => (int) $service->auto_renew,
-            'supports_upstream' => $renewConfig['supports_upstream'],
-            'upstream_host_id' => $renewConfig['host_id'],
-            'upstream_cycles_unavailable' => $renewConfig['upstream_cycles_unavailable'],
-            'cycles' => $cycles,
-            'default_cycle' => $resolvedBillingCycle,
-            'available_coupons' => $availableCoupons,
-            'selected_user_coupon_id' => (int) ($selectedCoupon['user_coupon_id'] ?? 0),
-            'selected_coupon' => $selectedCoupon,
-            'has_locked_pricing' => $service->usesCustomRenewPricing($productPricing),
-            'has_custom_renew_pricing' => $service->usesCustomRenewPricing($productPricing),
-        ];
     }
 
     /**
@@ -1571,36 +1460,7 @@ class ServiceRenewService
 
     private function isNonRenewableService(Service $service, ?Product $effectiveProduct): bool
     {
-        $normalizedCycle = BillingCycle::normalize((string) $service->billing_cycle);
-        if (in_array($normalizedCycle, [BillingCycle::FREE, BillingCycle::ONE_TIME], true)) {
-            return true;
-        }
-
-        return $effectiveProduct instanceof Product
-            && in_array($effectiveProduct->payType(), [ProductPayType::FREE, ProductPayType::ONETIME], true);
-    }
-
-    /**
-     * 判断锁价快照中是否至少存在一个有效正价周期（base_amount > 0 或 manual_amount > 0）。
-     *
-     * @param  array<string, mixed>  $lockedPricing
-     */
-    private function hasValidLockedPricingCycle(array $lockedPricing): bool
-    {
-        foreach (Service::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $_label) {
-            $entry = $lockedPricing[$cycle] ?? null;
-            if (! is_array($entry)) {
-                continue;
-            }
-
-            $baseAmount = is_numeric($entry['base_amount'] ?? null) ? (float) $entry['base_amount'] : 0.0;
-            $manualAmount = is_numeric($entry['manual_amount'] ?? null) ? (float) $entry['manual_amount'] : 0.0;
-            if ($baseAmount > 0 || $manualAmount > 0) {
-                return true;
-            }
-        }
-
-        return false;
+        return $this->calculateRenewPricingAction()->isNonRenewableService($service, $effectiveProduct);
     }
 
     private function buildRenewConfig(User $user, Service $service): array
@@ -1608,194 +1468,25 @@ class ServiceRenewService
         $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
         $effectiveProductModel = $effectiveProduct instanceof Product ? $effectiveProduct : null;
         $hostId = $this->resolveUpstreamHostId($service);
+        $supportsUpstream = $this->supportsUpstreamRenew($service, $effectiveProductModel);
 
-        if ($this->isNonRenewableService($service, $effectiveProductModel)) {
-            return [
-                'cycles' => [],
-                'default_cycle' => '',
-                'supports_upstream' => false,
-                'upstream_cycles_unavailable' => false,
-                'legacy_payment_floor' => false,
-                'host_id' => $hostId,
-            ];
-        }
-
-        $cycles = [];
-        $defaultCycle = trim((string) $service->billing_cycle);
-        $supportsUpstream = $this->supportsUpstreamRenew($service, $effectiveProduct);
-        // 试用单开通时已把「基础价 + 配置项加价」写入 locked_pricing；
-        // 若仍把裸商品定价作为 fallback 传给 getRenewPricingCycle，会被 Service::resolveRenewPricingConfig 覆盖回裸基础价。
-        // 仅当 locked_pricing 至少存在一个正价周期时才视作有效锁价，避免空/全失效快照屏蔽商品定价。
-        $hasTrialLockedPricing = (string) $service->billing_cycle === BillingCycle::ON_TRIAL
-            && is_array($service->locked_pricing ?? null)
-            && $this->hasValidLockedPricingCycle($service->locked_pricing);
-        $localPricing = $hasTrialLockedPricing
-            ? []
-            : Service::extractSupportedRenewPricing(
-                is_array($effectiveProduct?->pricing ?? null) ? $effectiveProduct->pricing : []
-            );
-
-        foreach (Service::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
-            $cycleConfig = $service->getRenewPricingCycle($cycle, $localPricing);
-            if (! is_array($cycleConfig) || empty($cycleConfig['enabled'])) {
-                continue;
-            }
-
-            $localAmount = (float) ($cycleConfig['effective_amount'] ?? 0);
-            if ($localAmount <= 0) {
-                continue;
-            }
-
-            $agentPricing = $effectiveProduct instanceof Product
-                ? ($this->agentDiscountService ??= new AgentDiscountService)->apply($effectiveProduct, $user, $localAmount)
-                : [
-                    'original_amount' => $localAmount,
-                    'discounted_amount' => $localAmount,
-                    'discount_amount' => 0.0,
-                    'agent_group_id' => null,
-                    'agent_group_name' => null,
-                    'product_discount_group_id' => null,
-                    'discount_rate' => 100.0,
-                    'cost_rate' => 0.0,
-                    'cost_amount' => 0.0,
-                ];
-
-            $cycles[] = [
-                'billing_cycle' => $cycle,
-                'billing_cycle_label' => $label,
-                'original_amount' => number_format((float) $agentPricing['original_amount'], 2, '.', ''),
-                'amount' => number_format((float) $agentPricing['discounted_amount'], 2, '.', ''),
-                'discount_kind' => (string) ($agentPricing['discount_kind'] ?? ''),
-                'agent_group_id' => $agentPricing['agent_group_id'] ?? null,
-                'agent_group_name' => $agentPricing['agent_group_name'] ?? null,
-                'customer_group_id' => $agentPricing['customer_group_id'] ?? null,
-                'customer_group_name' => $agentPricing['customer_group_name'] ?? null,
-                'product_discount_group_id' => $agentPricing['product_discount_group_id'],
-                'agent_discount_rate' => $agentPricing['discount_rate'],
-                'agent_discount_amount' => number_format((float) $agentPricing['discount_amount'], 2, '.', ''),
-                'cost_rate' => $agentPricing['cost_rate'],
-                'cost_amount' => number_format((float) $agentPricing['cost_amount'], 2, '.', ''),
-                'upstream_amount' => '',
-            ];
-        }
-
-        usort($cycles, fn (array $left, array $right) => BillingCycle::sortRank($left['billing_cycle']) <=> BillingCycle::sortRank($right['billing_cycle']));
-
-        $filteredCycles = $this->filterCyclesByUpstreamRenewable($service, $effectiveProduct, $supportsUpstream, $hostId, $cycles);
-        $cycles = $filteredCycles ?? [];
-
-        if (! collect($cycles)->contains(fn (array $item) => $item['billing_cycle'] === $defaultCycle)) {
-            $defaultCycle = (string) ($cycles[0]['billing_cycle'] ?? '');
-        }
-
-        return [
-            'cycles' => array_values($cycles),
-            'default_cycle' => $defaultCycle,
-            'supports_upstream' => $supportsUpstream,
-            'upstream_cycles_unavailable' => $filteredCycles === null,
-            'legacy_payment_floor' => DatabaseSchema::hasTable('mofang_migration_evidence')
-                && DB::table('mofang_migration_evidence')
-                    ->where('source_table', 'shd_host')
-                    ->where('source_id', $service->id)
-                    ->where('legacy_user_id', $user->id)
-                    ->exists(),
-            'host_id' => $hostId,
-        ];
+        return $this->calculateRenewPricingAction()->buildRenewConfig(
+            $user,
+            $service,
+            $effectiveProductModel,
+            $hostId,
+            $supportsUpstream,
+        );
     }
 
     private function assertLegacyPromoPayable(array $renewConfig, float $baseAmount, float $payableAmount): void
     {
-        throw_if($renewConfig['legacy_payment_floor'] && ! Money::paysAtLeastHalf($baseAmount, $payableAmount),
-            new BusinessException('支付金额低于原续费金额的50%，已自动拦截'));
-    }
-
-    /**
-     * 有上游续费能力时，把本地可选周期收敛到上游认可的可续周期（/host/renewpage 口径）。
-     *
-     * 上游对「换周期续费」会校验商品定价，未启用该周期时返回「续费周期无效」；若不过滤，
-     * 用户可以选中上游不支持的周期并完成本地扣款，履约在上游被拒后失败，形成「扣款成功、
-     * 上游未续费」。预览、创建账单、创建订单、自动续费共用本配置，过滤在此一处收口。
-     * 不支持周期探测的驱动沿用本地配置；支持探测的驱动须明确返回允许的周期。
-     *
-     * @param  list<array<string, mixed>>  $cycles
-     * @return list<array<string, mixed>>|null
-     */
-    private function filterCyclesByUpstreamRenewable(
-        Service $service,
-        ?Product $effectiveProduct,
-        bool $supportsUpstream,
-        int $hostId,
-        array $cycles,
-    ): ?array {
-        if (! $supportsUpstream || $hostId <= 0 || $cycles === []) {
-            return $cycles;
-        }
-
-        $supplier = $this->supplierWithRuntimeCredentials(
-            $this->pluginBindingResolver()->supplierForService($service)
-                ?? ($effectiveProduct instanceof Product
-                    ? $this->pluginBindingResolver()->supplierForProduct($effectiveProduct)
-                    : null),
-        );
-        if (! $supplier instanceof Supplier) {
-            return null;
-        }
-
-        try {
-            $renewal = $this->resolveRenewalCapability($service, $effectiveProduct);
-        } catch (\Throwable) {
-            return null;
-        }
-
-        if (! $renewal instanceof ProvidesRenewableCycleFiltering) {
-            return $cycles;
-        }
-
-        try {
-            $upstreamCycles = $renewal->renewableCycles($supplier, $hostId);
-        } catch (\Throwable $exception) {
-            Log::warning('[服务续费] 无法读取上游可续周期', [
-                'service_id' => (int) $service->id,
-                'host_id' => $hostId,
-                'message' => $exception->getMessage(),
-            ]);
-
-            return null;
-        }
-        if ($upstreamCycles === null) {
-            return null;
-        }
-
-        $filtered = array_values(array_filter(
-            $cycles,
-            fn (array $item): bool => in_array((string) $item['billing_cycle'], $upstreamCycles, true),
-        ));
-        if ($filtered === []) {
-            Log::warning('[服务续费] 上游可续周期与本地定价周期无交集', [
-                'service_id' => (int) $service->id,
-                'host_id' => $hostId,
-                'upstream_cycles' => $upstreamCycles,
-                'local_cycles' => array_column($cycles, 'billing_cycle'),
-            ]);
-
-        }
-
-        return $filtered;
+        $this->calculateRenewPricingAction()->assertLegacyPromoPayable($renewConfig, $baseAmount, $payableAmount);
     }
 
     private function resolveRenewedExpiry(Service $service, string $billingCycle, array $hostDetail = []): ?Carbon
     {
-        $nextDueDate = $hostDetail['nextduedate'] ?? null;
-        $upstreamDue = $this->resolveUpstreamDueDate($nextDueDate);
-        if ($upstreamDue instanceof Carbon) {
-            return $upstreamDue;
-        }
-
-        $base = $service->expires_at instanceof Carbon && $service->expires_at->isFuture()
-            ? $service->expires_at->copy()
-            : now();
-
-        return BillingCycle::advance($base, $billingCycle) ?? $base;
+        return $this->calculateRenewPricingAction()->resolveRenewedExpiry($service, $billingCycle, $hostDetail);
     }
 
     private function resolveInvoiceRenewedExpiry(object $renewal, Invoice $invoice, Service $service, string $billingCycle, array $hostDetail): ?Carbon
@@ -1814,34 +1505,14 @@ class ServiceRenewService
         return $upstreamDue;
     }
 
-    /**
-     * 兼容上游到期字段的两种格式：秒级时间戳（ZJMF 常用）或 Y-m-d / Y-m-d H:i:s 日期字符串。
-     * 上游若返回日期字符串而本地只认数值，会静默回退本地计算，与上游实际延期口径漂移。
-     */
     private function resolveUpstreamDueDate(mixed $nextDueDate): ?Carbon
     {
-        if ($nextDueDate === null || $nextDueDate === '') {
-            return null;
-        }
-
-        if (is_numeric($nextDueDate)) {
-            $timestamp = (int) $nextDueDate;
-
-            return $timestamp > 0 ? Carbon::createFromTimestamp($timestamp, config('app.timezone')) : null;
-        }
-
-        try {
-            return Carbon::parse(trim((string) $nextDueDate));
-        } catch (\Throwable) {
-            return null;
-        }
+        return $this->calculateRenewPricingAction()->resolveUpstreamDueDate($nextDueDate);
     }
 
     private function resolveRenewedStatus(int $status): int
     {
-        return in_array($status, [ServiceStatus::ACTIVE, ServiceStatus::PENDING, ServiceStatus::SUSPENDED, ServiceStatus::EXPIRED], true)
-            ? ServiceStatus::ACTIVE
-            : $status;
+        return $this->calculateRenewPricingAction()->resolveRenewedStatus($status)->value;
     }
 
     private function finalizeRenewSuccess(Service $service, Order $order, array $provisionData, ?Carbon $nextExpiresAt): Service
@@ -2660,6 +2331,23 @@ class ServiceRenewService
         }
 
         return round((float) $value, 2);
+    }
+
+    private function calculateRenewPricingAction(): CalculateServiceRenewPricingAction
+    {
+        return $this->calculateRenewPricingAction ??= new CalculateServiceRenewPricingAction(
+            $this->providerResolver,
+            $this->pluginBindingResolver(),
+            $this->agentDiscountService ??= new AgentDiscountService,
+        );
+    }
+
+    private function previewRenewAction(): PreviewServiceRenewAction
+    {
+        return $this->previewRenewAction ??= new PreviewServiceRenewAction(
+            $this->couponService,
+            $this->calculateRenewPricingAction(),
+        );
     }
 
     private function pluginBindingResolver(): PluginBindingResolver

@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
-use PDO;
+use Pdo\Mysql;
 use RuntimeException;
 use Throwable;
 
@@ -215,7 +215,7 @@ class DatabaseStatusService
         $host = (string) ($config['host'] ?? '127.0.0.1');
         $port = (int) ($config['port'] ?? 3306);
         $socket = (string) ($config['unix_socket'] ?? '');
-        $sslCa = $socket === '' ? (string) ($config['options'][PDO::MYSQL_ATTR_SSL_CA] ?? '') : '';
+        $sslCa = $socket === '' ? (string) ($config['options'][Mysql::ATTR_SSL_CA] ?? '') : '';
         $username = (string) ($config['username'] ?? '');
         $password = (string) ($config['password'] ?? '');
 

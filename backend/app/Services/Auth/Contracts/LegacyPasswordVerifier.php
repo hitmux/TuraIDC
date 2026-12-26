@@ -6,5 +6,5 @@ namespace App\Services\Auth\Contracts;
 
 interface LegacyPasswordVerifier
 {
-    public function verify(string $plaintext, string $stored, bool &$needsPasswordRehash = false): ?bool;
+    public function verify(#[\SensitiveParameter] string $plaintext, #[\SensitiveParameter] string $stored, bool &$needsPasswordRehash = false): ?bool;
 }

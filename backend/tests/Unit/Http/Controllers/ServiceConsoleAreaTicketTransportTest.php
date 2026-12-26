@@ -52,9 +52,7 @@ class ServiceConsoleAreaTicketTransportTest extends TestCase
         $controller = (new ReflectionClass(ServiceConsoleAreaController::class))->newInstanceWithoutConstructor();
 
         $name = new ReflectionMethod(ServiceConsoleAreaController::class, 'ticketCookieName');
-        $name->setAccessible(true);
         $path = new ReflectionMethod(ServiceConsoleAreaController::class, 'ticketCookiePath');
-        $path->setAccessible(true);
 
         $this->assertSame('tura_console_area_ticket_3458', $name->invoke($controller, 3458));
         $this->assertSame('/api/v2/client/services/3458/console-area', $path->invoke($controller, 3458));
@@ -71,7 +69,6 @@ class ServiceConsoleAreaTicketTransportTest extends TestCase
 
         $controller = (new ReflectionClass(ServiceConsoleAreaController::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ServiceConsoleAreaController::class, 'isActionOriginAllowed');
-        $method->setAccessible(true);
 
         $sameOrigin = Request::create('https://api.example.com/api/v2/client/services/1/console-area/actions', 'POST', [], [], [], [
             'HTTP_ORIGIN' => 'https://api.example.com',
@@ -103,7 +100,6 @@ class ServiceConsoleAreaTicketTransportTest extends TestCase
     {
         $controller = (new ReflectionClass(ServiceConsoleAreaController::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ServiceConsoleAreaController::class, 'ticketFromRequest');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($controller, $request, $service);
     }

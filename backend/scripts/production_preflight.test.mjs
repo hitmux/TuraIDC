@@ -670,3 +670,26 @@ test("requires the API readiness response contract", () => {
     false,
   );
 });
+
+test("accepts redis queue with external worker and rejects disabling it", () => {
+  const redisDefault = {
+    ...validProductionEnv(),
+    QUEUE_CONNECTION: "redis",
+    TURAIDC_EXTERNAL_QUEUE_WORKER: "true",
+  };
+  assert.deepEqual(validateProductionEnv(redisDefault), []);
+
+  const redisImplicit = {
+    ...validProductionEnv(),
+    QUEUE_CONNECTION: "redis",
+  };
+  assert.deepEqual(validateProductionEnv(redisImplicit), []);
+
+  const redisDisabledWorker = {
+    ...validProductionEnv(),
+    QUEUE_CONNECTION: "redis",
+    TURAIDC_EXTERNAL_QUEUE_WORKER: "false",
+  };
+  const failures = validateProductionEnv(redisDisabledWorker);
+  assert.ok(failures.some((item) => item.check === "TURAIDC_EXTERNAL_QUEUE_WORKER"));
+});

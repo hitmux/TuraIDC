@@ -295,7 +295,23 @@ export function validateProductionEnv(values) {
   validateExactValue(values, failures, "DB_CONNECTION", "mysql");
   validateExactValue(values, failures, "CACHE_STORE", "redis");
   validateExactValue(values, failures, "SESSION_DRIVER", "file");
-  validateExactValue(values, failures, "QUEUE_CONNECTION", "database");
+  const queueConnection = String(values.QUEUE_CONNECTION ?? "").trim();
+  if (queueConnection !== "redis" && queueConnection !== "database") {
+    addFailure(
+      failures,
+      "QUEUE_CONNECTION",
+      "QUEUE_CONNECTION 必须为 redis（推荐，配合常驻 Worker）或兼容值 database。",
+    );
+  } else if (queueConnection === "redis") {
+    const extWorker = String(values.TURAIDC_EXTERNAL_QUEUE_WORKER ?? "").trim().toLowerCase();
+    if (extWorker !== "" && extWorker !== "true" && extWorker !== "1") {
+      addFailure(
+        failures,
+        "TURAIDC_EXTERNAL_QUEUE_WORKER",
+        "使用 QUEUE_CONNECTION=redis 时必须启用常驻队列 Worker（TURAIDC_EXTERNAL_QUEUE_WORKER=true）。",
+      );
+    }
+  }
   validateExactValue(values, failures, "SESSION_SECURE_COOKIE", "true");
   validateExactValue(values, failures, "SESSION_HTTP_ONLY", "true");
   validateExactValue(values, failures, "SESSION_SAME_SITE", "lax");

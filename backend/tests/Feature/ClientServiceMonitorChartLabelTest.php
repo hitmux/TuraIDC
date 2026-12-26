@@ -113,7 +113,6 @@ class ClientServiceMonitorChartLabelTest extends TestCase
 
         $service = (new ReflectionClass($class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod($class, 'monitorChartOptions');
-        $method->setAccessible(true);
 
         return $method->invoke($service, ['module_chart' => $this->realModuleChart()]);
     }
@@ -125,7 +124,6 @@ class ClientServiceMonitorChartLabelTest extends TestCase
 
         $service = (new ReflectionClass($class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod($class, 'monitorTypeLabel');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($service, $type);
     }
@@ -150,7 +148,6 @@ class ClientServiceMonitorChartLabelTest extends TestCase
     {
         $service = (new ReflectionClass(ClientServiceConsoleService::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ClientServiceConsoleService::class, 'normalizeChartOptionList');
-        $method->setAccessible(true);
 
         return $method->invoke($service, $options);
     }
@@ -162,7 +159,6 @@ class ClientServiceMonitorChartLabelTest extends TestCase
     {
         $service = (new ReflectionClass(ClientServiceConsoleService::class))->newInstanceWithoutConstructor();
         $method = new ReflectionMethod(ClientServiceConsoleService::class, 'resolveChartOptionLabel');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($service, $type, $options);
     }

@@ -1,7 +1,9 @@
 <?php
 
 return [
-    'default' => env('QUEUE_CONNECTION', 'database'),
+    // 推荐默认采用 Redis 队列 + 常驻 systemd Worker（deploy/systemd/turaidc-queue-worker@.service）。
+    // 旧的 database 队列 + 每分钟 cron `queue:drain` 模式已标记废弃归档，仅按显式 env 保留兼容。
+    'default' => env('QUEUE_CONNECTION', 'redis'),
 
     // provision 单独成组：上游开通任务的 timeout 可达 1200s，而 queue:work 对逗号
     // 队列列表是严格优先级消费，把它和通知/优惠券/推荐奖励串在同一个 worker 里，
@@ -11,7 +13,9 @@ return [
     'turaidc_schedule_queue' => env('TURAIDC_SCHEDULE_QUEUE', 'automation'),
     'turaidc_schedule_fast_queue' => env('TURAIDC_SCHEDULE_FAST_QUEUE', 'automation-fast'),
     'turaidc_schedule_heavy_queue' => env('TURAIDC_SCHEDULE_HEAVY_QUEUE', 'automation-heavy'),
-    'external_worker' => (bool) env('TURAIDC_EXTERNAL_QUEUE_WORKER', false),
+    // 按队列驱动自动推导默认值：推荐 Redis 队列默认启用外部常驻 Worker，
+    // 存量显式配置 QUEUE_CONNECTION=database 且未显式声明该变量的站点保持 false，避免升级后 queue:drain 静默停摆。
+    'external_worker' => (bool) env('TURAIDC_EXTERNAL_QUEUE_WORKER', env('QUEUE_CONNECTION', 'redis') !== 'database'),
     'turaidc_worker_timeout' => 1200,
     'turaidc_worker_max_timeout' => 3600,
     'turaidc_worker_tries' => 3,

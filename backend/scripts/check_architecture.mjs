@@ -928,6 +928,22 @@ for (const file of trackedFiles([])) {
 }
 
 // ---------------------------------------------------------------------------
+// 规则 12：后端 app/ 与 plugins/ 所有 PHP 文件必须声明 declare(strict_types=1)
+// ---------------------------------------------------------------------------
+for (const file of trackedFiles(['backend/app', 'backend/plugins'])) {
+  if (!file.endsWith('.php') || isTestOrFixtureFile(file)) continue;
+  const content = read(file);
+  if (!/\bdeclare\s*\(\s*strict_types\s*=\s*1\s*\)\s*;/.test(content)) {
+    report(
+      'php-strict-types',
+      file,
+      1,
+      '后端 PHP 文件必须显式声明 declare(strict_types=1);',
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 规则 9：前端改动必须带 e2e 改动（--changed 或 --changed-base=<sha> 模式）
 // ---------------------------------------------------------------------------
 function resolveChangedBaseArg(argv) {

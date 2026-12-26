@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Services\Install\InstallException;
 use App\Services\Install\InstallService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionMethod;
 use Tests\TestCase;
 
@@ -30,9 +31,7 @@ class InstallDatabaseVersionGateTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider supportedMariaDbVersions
-     */
+    #[DataProvider('supportedMariaDbVersions')]
     public function test_supported_mariadb_versions_pass_the_gate(string $rawVersion): void
     {
         $this->assertNull(
@@ -80,7 +79,6 @@ class InstallDatabaseVersionGateTest extends TestCase
     private function checkVersion(string $rawVersion): ?string
     {
         $method = new ReflectionMethod(InstallService::class, 'checkDatabaseVersionString');
-        $method->setAccessible(true);
 
         return $method->invoke(app(InstallService::class), $rawVersion);
     }
