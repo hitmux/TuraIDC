@@ -62,7 +62,7 @@ final readonly class ReconcileOriginalRefundAction
                 $this->markUnknown($snapshot, 'lease_expired', [], $syncProjection);
 
                 $refreshed = $payment->refresh();
-                $refreshedRaw = self::asArray($refreshed->callback_raw);
+                $refreshedRaw = self::resolvePaymentRawCallback($refreshed, true);
                 $attempt = $this->extractOriginalRefundAttempt($refreshedRaw);
             }
 
@@ -183,7 +183,7 @@ final readonly class ReconcileOriginalRefundAction
                     $currentBalanceMoney = self::toMoney($this->accountService->cashBalance($user, true));
                     $balanceAfter = $this->accountService->setCashBalance(
                         $user,
-                        (float) $currentBalanceMoney->add($releaseMoney)->toYuanString()
+                        $currentBalanceMoney->add($releaseMoney)->toYuanString()
                     );
 
                     $traceId = trim((string) ($payment->trace_id ?? ''));
@@ -367,6 +367,6 @@ final readonly class ReconcileOriginalRefundAction
             return Money::zero();
         }
 
-        return Money::fromYuan(number_format(round((float) $value, 2), 2, '.', ''));
+        return Money::fromNumeric($value);
     }
 }

@@ -1,16 +1,16 @@
 ---
 status: current
-updated: 2026-09-13
+updated: 2026-12-26
 owner: backend-platform
 source: develop/backend.md
-sourceHash: c72f52e4e161b7ec14f7f8a41e29c50be5293943502c06b94555aa59703166cb
+sourceHash: deafa287b54f3cd4405a4503d006f31ce0bd65a838cf32a9d545bedaabc6907d
 generated: zh-tw
 ---
 
 <!-- 本檔案由 docs-i18n.mjs trad zh-tw 從 docs/develop/backend.md 產生，請勿手動編輯。 -->
 # 後端工程規範
 
-本文件定義 TuraIDC Laravel 12 後端後續人工開發、審查、重構和第三方整合治理的長期標準。目標是讓後端程式碼可讀、可測、可替換、可追蹤，並降低後續人工維護成本。
+本文件定義 TuraIDC Laravel 13（PHP 8.6+）後端後續人工開發、審查、重構和第三方整合治理的長期標準。目標是讓後端程式碼可讀、可測、可替換、可追蹤，並降低後續人工維護成本。
 
 重要約束：當前開發文件、開發規範和其他約束性文件不具備完全真實性，不保證完全真實。後續治理必須以當前程式碼檢查、真實路由、可觀察執行行為和必要的受控驗證為主，發現文件與當前程式碼衝突時，應先記錄衝突，再按檢查結論更新補充文件。
 

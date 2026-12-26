@@ -576,9 +576,9 @@ func TestRelay_OriginAndTokenRejections(t *testing.T) {
 		switch req.Token {
 		case "forbidden-origin":
 			http.Error(w, "forbidden", http.StatusForbidden)
-		case "expired-token":
+		case "expired-token-1234":
 			http.Error(w, "gone", http.StatusGone)
-		case "invalid-token":
+		case "invalid-token-1234":
 			http.Error(w, "unprocessable", http.StatusUnprocessableEntity)
 		case "defense-in-depth-origin":
 			w.Header().Set("Content-Type", "application/json")
@@ -617,10 +617,10 @@ func TestRelay_OriginAndTokenRejections(t *testing.T) {
 	}{
 		{"missing token", "/ws/vnc", "https://console.turaidc.com", http.StatusBadRequest},
 		{"laravel 403 origin", "/ws/vnc?token=forbidden-origin", "https://evil.example.com", http.StatusForbidden},
-		{"laravel 410 expired", "/ws/vnc?token=expired-token", "https://console.turaidc.com", http.StatusGone},
-		{"laravel 422 invalid", "/ws/vnc?token=invalid-token", "https://console.turaidc.com", http.StatusBadRequest},
+		{"laravel 410 expired", "/ws/vnc?token=expired-token-1234", "https://console.turaidc.com", http.StatusGone},
+		{"laravel 422 invalid", "/ws/vnc?token=invalid-token-1234", "https://console.turaidc.com", http.StatusBadRequest},
 		{"go defense-in-depth origin mismatch", "/ws/vnc?token=defense-in-depth-origin", "https://attacker.example.com", http.StatusForbidden},
-		{"laravel 500 maps to 502", "/ws/vnc?token=server-err", "https://console.turaidc.com", http.StatusBadGateway},
+		{"laravel 500 maps to 502", "/ws/vnc?token=server-err-123456", "https://console.turaidc.com", http.StatusBadGateway},
 		{"wrong path returns 404", "/other", "", http.StatusNotFound},
 	}
 
@@ -1202,5 +1202,287 @@ func TestRelay_UnresponsiveClientBoundedCloseReleasesSlot(t *testing.T) {
 	}
 	if active := relaySrv.Metrics().ActiveConnections(); active != 0 {
 		t.Fatalf("ActiveConnections = %d after %s; unresponsive client leaked relay slot", active, time.Since(start))
+	}
+}
+
+func TestRelay_FastRejectMalformedTokensAndPerIPRateLimit(t *testing.T) {
+	t.Parallel()
+
+	var consumeCalls atomic.Int32
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		consumeCalls.Add(1)
+		http.Error(w, "not found", http.StatusGone)
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	// Deterministic small burst/map size limiter for fast unit testing.
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	relaySrv.consumeLimiter = newConsumeRateLimiter(0.1, 2, 3, time.Minute, func() time.Time { return now })
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	// 1. Malformed tokens must be fast-rejected (400) before calling /consume or burning rate-limit quota.
+	malformedTokens := []string{
+		"short",
+		"15-chars-length",
+		"contains space in token",
+		"../etc/passwd-123456",
+		"bad$char!token-123456",
+		strings.Repeat("a", 129),
+	}
+	for _, tok := range malformedTokens {
+		req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc", nil)
+		q := req.URL.Query()
+		q.Set("token", tok)
+		req.URL.RawQuery = q.Encode()
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		req.Header.Set("X-Real-IP", "203.0.113.10")
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("malformed token %q request failed: %v", tok, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("malformed token %q status = %d, want 400", tok, resp.StatusCode)
+		}
+	}
+	if calls := consumeCalls.Load(); calls != 0 {
+		t.Fatalf("Consume called %d times for malformed tokens, want 0", calls)
+	}
+
+	// 2. Well-formed bogus tokens from same client IP hit burst limit=2, then get 429 before Consume.
+	validShapeToken := strings.Repeat("a1", 24) // 48-char hex matching Laravel bin2hex(random_bytes(24))
+	for i := 0; i < 3; i++ {
+		req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token="+validShapeToken, nil)
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		req.Header.Set("X-Real-IP", "203.0.113.10")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("attempt %d failed: %v", i, err)
+		}
+		_ = resp.Body.Close()
+		if i < 2 && resp.StatusCode != http.StatusGone {
+			t.Fatalf("attempt %d status = %d, want 410", i, resp.StatusCode)
+		}
+		if i == 2 && resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("attempt %d status = %d, want 429", i, resp.StatusCode)
+		}
+	}
+	if calls := consumeCalls.Load(); calls != 2 {
+		t.Fatalf("Consume called %d times, want 2 (3rd request must be throttled before Consume)", calls)
+	}
+
+	// 3. Different client IP is unaffected and map stays bounded at maxEntries=3.
+	for _, ip := range []string{"203.0.113.11", "203.0.113.12", "203.0.113.13"} {
+		req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token="+validShapeToken, nil)
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		req.Header.Set("X-Real-IP", ip)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("ip %s request failed: %v", ip, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusGone {
+			t.Fatalf("ip %s status = %d, want 410", ip, resp.StatusCode)
+		}
+	}
+	relaySrv.consumeLimiter.mu.Lock()
+	mapLen := len(relaySrv.consumeLimiter.buckets)
+	relaySrv.consumeLimiter.mu.Unlock()
+	if mapLen > 3 {
+		t.Fatalf("consumeLimiter bucket map grew to %d, exceeded maxEntries=3", mapLen)
+	}
+}
+
+func TestRelay_UpstreamTCPDropBeforeFirstFrameDelivers1011(t *testing.T) {
+	t.Parallel()
+
+	// Upstream accepts WebSocket then abruptly drops the raw TCP connection before sending any frame.
+	dropUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		_ = conn.CloseNow()
+	}))
+	defer dropUpstream.Close()
+
+	upHost, upPort := hostPortOf(t, dropUpstream.URL)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"host":    upHost,
+				"port":    upPort,
+				"path":    "/websockify",
+				"encrypt": "0",
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalAPIBase = apiSrv.URL
+	cfg.InternalSecret = testSharedSecret
+	cfg.AllowPrivateUpstream = true
+	cfg.FirstFrameTimeout = 5 * time.Second
+	cfg.IdleTimeout = 5 * time.Second
+
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer relaySrv.CloseSessions()
+
+	edgeHTTP := httptest.NewServer(relaySrv.Handler())
+	defer edgeHTTP.Close()
+
+	// Run multiple rounds to verify there is no readCtx cancellation race killing the client 1011 frame.
+	for i := 0; i < 10; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + fmt.Sprintf("/ws/vnc?token=drop-upstream-test-%02d", i)
+		clientConn, _, err := websocket.Dial(ctx, wsURL, nil)
+		if err != nil {
+			cancel()
+			t.Fatalf("round %d dial failed: %v", i, err)
+		}
+
+		_, _, readErr := clientConn.Read(ctx)
+		_ = clientConn.CloseNow()
+		cancel()
+
+		if readErr == nil {
+			t.Fatalf("round %d: expected close error", i)
+		}
+		var ce websocket.CloseError
+		if !errors.As(readErr, &ce) {
+			t.Fatalf("round %d: expected CloseError with 1011, got %T: %v", i, readErr, readErr)
+		}
+		if ce.Code != websocket.StatusInternalError {
+			t.Fatalf("round %d: close code = %v, want %v (1011)", i, ce.Code, websocket.StatusInternalError)
+		}
+		if ce.Reason != upstreamSilentReason {
+			t.Fatalf("round %d: close reason = %q, want %q", i, ce.Reason, upstreamSilentReason)
+		}
+	}
+}
+
+func TestConfigAndClient_InternalAPIBaseValidationAndHostHeader(t *testing.T) {
+	t.Parallel()
+
+	// Reject invalid VNC_RELAY_INTERNAL_API_BASE values.
+	for _, badBase := range []string{
+		"http://user:pass@127.0.0.1:8000",
+		"https://onlyuser@api.example.com",
+		"http://127.0.0.1:8000/api",
+		"http://127.0.0.1:8000?foo=bar",
+		"http://127.0.0.1:8000#frag",
+		"http://10.0.0.5:8000",
+		"http://api.example.com",
+		"ftp://127.0.0.1:8000",
+	} {
+		_, err := LoadConfig(nil, func(key string) (string, bool) {
+			switch key {
+			case "VNC_RELAY_INTERNAL_SECRET":
+				return testSharedSecret, true
+			case "VNC_RELAY_INTERNAL_API_BASE":
+				return badBase, true
+			default:
+				return "", false
+			}
+		})
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("LoadConfig(base=%q) = %v, want ErrInvalidConfig", badBase, err)
+		}
+	}
+
+	// Accept loopback http:// and remote https://.
+	for _, okBase := range []string{
+		"http://127.0.0.1:8080",
+		"http://127.0.0.1:8080/",
+		"http://[::1]:8080",
+		"http://localhost:8080",
+		"https://api.example.com",
+	} {
+		if _, err := LoadConfig(nil, func(key string) (string, bool) {
+			switch key {
+			case "VNC_RELAY_INTERNAL_SECRET":
+				return testSharedSecret, true
+			case "VNC_RELAY_INTERNAL_API_BASE":
+				return okBase, true
+			default:
+				return "", false
+			}
+		}); err != nil {
+			t.Fatalf("LoadConfig(base=%q) unexpected error: %v", okBase, err)
+		}
+	}
+
+	// Reject CR/LF/whitespace in VNC_RELAY_INTERNAL_API_HOST.
+	for _, badHost := range []string{
+		"api.example.com\r\nX-Injected: 1",
+		"api.example.com\nfoo",
+		"api example.com",
+		"api\texample.com",
+	} {
+		_, err := LoadConfig(nil, func(key string) (string, bool) {
+			switch key {
+			case "VNC_RELAY_INTERNAL_SECRET":
+				return testSharedSecret, true
+			case "VNC_RELAY_INTERNAL_API_HOST":
+				return badHost, true
+			default:
+				return "", false
+			}
+		})
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("LoadConfig(host=%q) = %v, want ErrInvalidConfig", badHost, err)
+		}
+	}
+
+	// Verify VNC_RELAY_INTERNAL_API_HOST sets req.Host on outbound internal API requests.
+	var gotHost atomic.Value
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost.Store(r.Host)
+		http.Error(w, "gone", http.StatusGone)
+	}))
+	defer apiSrv.Close()
+
+	cfg, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "VNC_RELAY_INTERNAL_SECRET":
+			return testSharedSecret, true
+		case "VNC_RELAY_INTERNAL_API_BASE":
+			return apiSrv.URL, true
+		case "VNC_RELAY_INTERNAL_API_HOST":
+			return "api.turaidc.internal:443", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with host header failed: %v", err)
+	}
+	relaySrv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	_, _ = relaySrv.apiClient.Consume(context.Background(), "valid-relay-token-123456", "https://console.example.com")
+	if got, _ := gotHost.Load().(string); got != "api.turaidc.internal:443" {
+		t.Fatalf("internal API request Host = %q, want api.turaidc.internal:443", got)
 	}
 }

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
@@ -6,6 +9,7 @@ import {
   extractFastcgiSockets,
   extractNginxListenPorts,
   isReadyPayload,
+  loadEnvValues,
   loadNetworkOrigins,
   normalizePublicOrigin,
   normalizePublicUrl,
@@ -692,4 +696,74 @@ test("accepts redis queue with external worker and rejects disabling it", () => 
   };
   const failures = validateProductionEnv(redisDisabledWorker);
   assert.ok(failures.some((item) => item.check === "TURAIDC_EXTERNAL_QUEUE_WORKER"));
+
+  // 大小写不敏感：QUEUE_CONNECTION=REDIS / DATABASE 同样按归一化规则校验
+  const redisUppercase = {
+    ...validProductionEnv(),
+    QUEUE_CONNECTION: "REDIS",
+    TURAIDC_EXTERNAL_QUEUE_WORKER: "true",
+  };
+  assert.deepEqual(validateProductionEnv(redisUppercase), []);
+
+  const redisUppercaseDisabledWorker = {
+    ...validProductionEnv(),
+    QUEUE_CONNECTION: "REDIS",
+    TURAIDC_EXTERNAL_QUEUE_WORKER: "false",
+  };
+  assert.ok(
+    validateProductionEnv(redisUppercaseDisabledWorker).some(
+      (item) => item.check === "TURAIDC_EXTERNAL_QUEUE_WORKER",
+    ),
+  );
+
+  const databaseUppercase = {
+    ...validProductionEnv(),
+    QUEUE_CONNECTION: "DATABASE",
+  };
+  assert.deepEqual(validateProductionEnv(databaseUppercase), []);
+});
+
+test("loads process.env.TURAIDC_EXTERNAL_QUEUE_WORKER override over .env file", () => {
+  const tempDir = mkdtempSync(path.join(tmpdir(), "turaidc-preflight-test-"));
+  const envFile = path.join(tempDir, ".env");
+  const prevEnv = process.env.TURAIDC_EXTERNAL_QUEUE_WORKER;
+
+  try {
+    const baseLines = Object.entries({
+      ...validProductionEnv(),
+      QUEUE_CONNECTION: "REDIS",
+      TURAIDC_EXTERNAL_QUEUE_WORKER: "true",
+    })
+      .map(([key, value]) => `${key}=${value}`)
+      .join("\n");
+    writeFileSync(envFile, `${baseLines}\n`, "utf8");
+
+    // 环境变量覆盖 .env 中的 true 为 false，应触发校验失败
+    process.env.TURAIDC_EXTERNAL_QUEUE_WORKER = "false";
+    const overriddenToFalse = loadEnvValues(envFile);
+    assert.equal(overriddenToFalse.TURAIDC_EXTERNAL_QUEUE_WORKER, "false");
+    assert.ok(
+      validateProductionEnv(overriddenToFalse).some(
+        (item) => item.check === "TURAIDC_EXTERNAL_QUEUE_WORKER",
+      ),
+    );
+
+    // .env 中为 false，但环境变量覆盖为 true，应通过校验
+    writeFileSync(
+      envFile,
+      `${baseLines.replace("TURAIDC_EXTERNAL_QUEUE_WORKER=true", "TURAIDC_EXTERNAL_QUEUE_WORKER=false")}\n`,
+      "utf8",
+    );
+    process.env.TURAIDC_EXTERNAL_QUEUE_WORKER = "true";
+    const overriddenToTrue = loadEnvValues(envFile);
+    assert.equal(overriddenToTrue.TURAIDC_EXTERNAL_QUEUE_WORKER, "true");
+    assert.deepEqual(validateProductionEnv(overriddenToTrue), []);
+  } finally {
+    if (prevEnv === undefined) {
+      delete process.env.TURAIDC_EXTERNAL_QUEUE_WORKER;
+    } else {
+      process.env.TURAIDC_EXTERNAL_QUEUE_WORKER = prevEnv;
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });

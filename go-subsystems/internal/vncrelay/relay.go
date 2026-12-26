@@ -24,11 +24,17 @@ import (
 )
 
 const (
-	upstreamSilentReason  = "上游 VNC 无响应，请确认实例已开机且系统已完成引导"
-	binarySubprotocol     = "binary"
-	minRelayWriteTimeout  = 5 * time.Second
-	maxRelayWriteTimeout  = 15 * time.Second
-	defaultCloseTimeout   = 2 * time.Second
+	upstreamSilentReason         = "上游 VNC 无响应，请确认实例已开机且系统已完成引导"
+	binarySubprotocol            = "binary"
+	minRelayWriteTimeout         = 5 * time.Second
+	maxRelayWriteTimeout         = 15 * time.Second
+	defaultCloseTimeout          = 2 * time.Second
+	minRelayTokenLen             = 16
+	maxRelayTokenLen             = 128
+	defaultConsumeRatePerSec     = 0.5 // 30 consume attempts per minute steady state per client IP
+	defaultConsumeRateBurst      = 20
+	defaultConsumeRateMaxEntries = 4096
+	defaultConsumeRateIdleTTL    = 5 * time.Minute
 )
 
 // Server implements the transparent noVNC WebSocket relay.
@@ -38,6 +44,7 @@ type Server struct {
 	metrics            *telemetry.Metrics
 	apiClient          *InternalClient
 	upstreamHTTPClient *http.Client
+	consumeLimiter     *consumeRateLimiter
 
 	connSlots chan struct{}
 
@@ -66,6 +73,9 @@ func NewServer(cfg Config, logger *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.InternalAPIHost != "" {
+		apiClient.SetHostHeader(cfg.InternalAPIHost)
+	}
 
 	tlsCfg, err := buildUpstreamTLSConfig(cfg.SSLVerify, cfg.CABundle)
 	if err != nil {
@@ -83,10 +93,17 @@ func NewServer(cfg Config, logger *slog.Logger) (*Server, error) {
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 
 	return &Server{
-		cfg:     cfg,
-		logger:  logger,
-		metrics: telemetry.NewMetrics(),
+		cfg:       cfg,
+		logger:    logger,
+		metrics:   telemetry.NewMetrics(),
 		apiClient: apiClient,
+		consumeLimiter: newConsumeRateLimiter(
+			defaultConsumeRatePerSec,
+			defaultConsumeRateBurst,
+			defaultConsumeRateMaxEntries,
+			defaultConsumeRateIdleTTL,
+			nil,
+		),
 		upstreamHTTPClient: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -290,6 +307,11 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing token", http.StatusBadRequest)
 		return
 	}
+	if !isValidRelayToken(token) {
+		s.metrics.IncRejected()
+		http.Error(w, "invalid token", http.StatusBadRequest)
+		return
+	}
 
 	// Validate WebSocket Upgrade headers BEFORE consuming single-use relay tokens.
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") ||
@@ -297,6 +319,18 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.metrics.IncRejected()
 		http.Error(w, "websocket upgrade required", http.StatusBadRequest)
 		return
+	}
+
+	// Enforce per-IP consume rate limit before touching Laravel's internal API.
+	if s.consumeLimiter != nil {
+		clientIP := extractClientIP(r)
+		if !s.consumeLimiter.Allow(clientIP) {
+			s.metrics.IncRejected()
+			s.logger.Warn("vnc_relay_rate_limited", "client_ip", clientIP)
+			w.Header().Set("Retry-After", "2")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
 	}
 
 	maskedToken := logx.MaskToken(token)
@@ -473,13 +507,16 @@ func (s *Server) dialUpstream(ctx context.Context, params *UpstreamParams, reque
 func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedToken string) {
 	// sessionCtx gates active writes and forwarding; canceling it first interrupts
 	// any blocked Write (releasing write locks) before attempting polite Close frames.
-	// readCtx is canceled on close fallback or final cleanup so healthy peers still
-	// receive the WebSocket close frame before the underlying TCP socket is torn down.
+	// Each side keeps its own readCtx so a failed/timed-out close on a dead peer
+	// never aborts the healthy peer's polite WebSocket Close handshake.
 	sessionCtx, sessionCancel := context.WithCancel(context.Background())
 	defer sessionCancel()
 
-	readCtx, readCancel := context.WithCancel(context.Background())
-	defer readCancel()
+	clientReadCtx, clientReadCancel := context.WithCancel(context.Background())
+	defer clientReadCancel()
+
+	upstreamReadCtx, upstreamReadCancel := context.WithCancel(context.Background())
+	defer upstreamReadCancel()
 
 	writeTimeout := s.writeTimeout()
 	closeTimeout := s.closeTimeout()
@@ -487,9 +524,12 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 	var (
 		closeClientOnce   sync.Once
 		closeUpstreamOnce sync.Once
+		teardownDoneOnce  sync.Once
+		tearingDown       atomic.Bool
 		firstFrameOnce    sync.Once
 		firstFrameSeen    atomic.Bool
 		firstFrameCh      = make(chan struct{})
+		teardownDoneCh    = make(chan struct{})
 		activityCh        = make(chan struct{}, 1)
 	)
 
@@ -500,12 +540,19 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 		}
 	}
 
-	closeConnPolite := func(conn *websocket.Conn, code websocket.StatusCode, reason string, fallbackToNormal bool) {
+	finishTeardown := func() {
+		clientReadCancel()
+		upstreamReadCancel()
+		teardownDoneOnce.Do(func() { close(teardownDoneCh) })
+	}
+
+	closeConnPolite := func(conn *websocket.Conn, cancelRead context.CancelFunc, code websocket.StatusCode, reason string, fallbackToNormal bool) {
 		if !isValidWireCloseCode(code) {
 			if fallbackToNormal {
 				code = websocket.StatusNormalClosure
 				reason = ""
 			} else {
+				cancelRead()
 				_ = conn.CloseNow()
 				return
 			}
@@ -522,26 +569,26 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 		select {
 		case err := <-done:
 			if err != nil {
-				readCancel()
+				cancelRead()
 				_ = conn.CloseNow()
 			}
 		case <-timer.C:
-			// Cancel readCtx to force-close the underlying TCP socket immediately
-			// even if Close() already claimed coder/websocket's casClosing latch.
-			readCancel()
+			// Cancel only this connection's readCtx to force-close its underlying TCP
+			// socket immediately without aborting the peer's polite Close handshake.
+			cancelRead()
 			_ = conn.CloseNow()
 		}
 	}
 
 	closeClient := func(code websocket.StatusCode, reason string) {
 		closeClientOnce.Do(func() {
-			closeConnPolite(clientConn, code, reason, true)
+			closeConnPolite(clientConn, clientReadCancel, code, reason, true)
 		})
 	}
 
 	closeUpstream := func(code websocket.StatusCode, reason string) {
 		closeUpstreamOnce.Do(func() {
-			closeConnPolite(upstreamConn, code, reason, false)
+			closeConnPolite(upstreamConn, upstreamReadCancel, code, reason, false)
 		})
 	}
 
@@ -552,12 +599,14 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 	go func() {
 		defer pumpWg.Done()
 		for {
-			msgType, data, err := upstreamConn.Read(readCtx)
+			msgType, data, err := upstreamConn.Read(upstreamReadCtx)
 			if err != nil {
-				if sessionCtx.Err() != nil {
+				if !tearingDown.CompareAndSwap(false, true) {
 					return
 				}
 				sessionCancel()
+				upstreamReadCancel()
+				_ = upstreamConn.CloseNow()
 				if !firstFrameSeen.Load() {
 					closeClient(websocket.StatusInternalError, upstreamSilentReason)
 				} else if code := websocket.CloseStatus(err); isValidWireCloseCode(code) {
@@ -565,7 +614,7 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 				} else {
 					closeClient(websocket.StatusNormalClosure, "")
 				}
-				readCancel()
+				finishTeardown()
 				return
 			}
 
@@ -582,9 +631,14 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 			writeErr := clientConn.Write(writeCtx, msgType, data)
 			writeCancel()
 			if writeErr != nil {
+				if !tearingDown.CompareAndSwap(false, true) {
+					return
+				}
 				sessionCancel()
+				clientReadCancel()
+				_ = clientConn.CloseNow()
 				closeUpstream(websocket.StatusNormalClosure, "")
-				readCancel()
+				finishTeardown()
 				return
 			}
 			s.metrics.AddBytesUpstreamToClient(int64(len(data)))
@@ -595,18 +649,20 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 	go func() {
 		defer pumpWg.Done()
 		for {
-			msgType, data, err := clientConn.Read(readCtx)
+			msgType, data, err := clientConn.Read(clientReadCtx)
 			if err != nil {
-				if sessionCtx.Err() != nil {
+				if !tearingDown.CompareAndSwap(false, true) {
 					return
 				}
 				sessionCancel()
+				clientReadCancel()
+				_ = clientConn.CloseNow()
 				if code := websocket.CloseStatus(err); isValidWireCloseCode(code) {
 					closeUpstream(code, "")
 				} else {
 					closeUpstream(websocket.StatusNormalClosure, "")
 				}
-				readCancel()
+				finishTeardown()
 				return
 			}
 
@@ -619,13 +675,18 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 			writeErr := upstreamConn.Write(writeCtx, msgType, data)
 			writeCancel()
 			if writeErr != nil {
+				if !tearingDown.CompareAndSwap(false, true) {
+					return
+				}
 				sessionCancel()
+				upstreamReadCancel()
+				_ = upstreamConn.CloseNow()
 				if !firstFrameSeen.Load() {
 					closeClient(websocket.StatusInternalError, upstreamSilentReason)
 				} else {
 					closeClient(websocket.StatusNormalClosure, "")
 				}
-				readCancel()
+				finishTeardown()
 				return
 			}
 			s.metrics.AddBytesClientToUpstream(int64(len(data)))
@@ -641,6 +702,10 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 	defer idleTimer.Stop()
 
 	closeBoth := func(clientCode websocket.StatusCode, clientReason string, upstreamCode websocket.StatusCode, upstreamReason string) {
+		if !tearingDown.CompareAndSwap(false, true) {
+			<-teardownDoneCh
+			return
+		}
 		sessionCancel()
 		var closeWg sync.WaitGroup
 		closeWg.Add(2)
@@ -653,7 +718,7 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 			closeUpstream(upstreamCode, upstreamReason)
 		}()
 		closeWg.Wait()
-		readCancel()
+		finishTeardown()
 	}
 
 	for {
@@ -711,7 +776,7 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 			)
 			goto cleanup
 
-		case <-sessionCtx.Done():
+		case <-teardownDoneCh:
 			goto cleanup
 		}
 	}
@@ -820,4 +885,154 @@ func truncateCloseReason(reason string) string {
 		b = b[:len(b)-1]
 	}
 	return string(b)
+}
+
+func isValidRelayToken(token string) bool {
+	if len(token) < minRelayTokenLen || len(token) > maxRelayTokenLen {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func extractClientIP(r *http.Request) string {
+	remoteHost := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
+		remoteHost = h
+	}
+	remoteIP := net.ParseIP(strings.Trim(remoteHost, "[]"))
+	if remoteIP != nil && remoteIP.IsLoopback() {
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if parsed := net.ParseIP(strings.Trim(realIP, "[]")); parsed != nil {
+				return parsed.String()
+			}
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if parsed := net.ParseIP(strings.Trim(cand, "[]")); parsed != nil {
+					return parsed.String()
+				}
+			}
+		}
+	}
+	if remoteIP != nil {
+		return remoteIP.String()
+	}
+	if remoteHost != "" {
+		return remoteHost
+	}
+	return "unknown"
+}
+
+type ipBucket struct {
+	tokens   float64
+	lastSeen time.Time
+}
+
+type consumeRateLimiter struct {
+	mu         sync.Mutex
+	ratePerSec float64
+	burst      float64
+	maxEntries int
+	idleTTL    time.Duration
+	now        func() time.Time
+	lastSweep  time.Time
+	buckets    map[string]*ipBucket
+}
+
+func newConsumeRateLimiter(ratePerSec float64, burst int, maxEntries int, idleTTL time.Duration, now func() time.Time) *consumeRateLimiter {
+	if now == nil {
+		now = time.Now
+	}
+	if burst <= 0 {
+		burst = defaultConsumeRateBurst
+	}
+	if ratePerSec <= 0 {
+		ratePerSec = defaultConsumeRatePerSec
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultConsumeRateMaxEntries
+	}
+	if idleTTL <= 0 {
+		idleTTL = defaultConsumeRateIdleTTL
+	}
+	return &consumeRateLimiter{
+		ratePerSec: ratePerSec,
+		burst:      float64(burst),
+		maxEntries: maxEntries,
+		idleTTL:    idleTTL,
+		now:        now,
+		lastSweep:  now(),
+		buckets:    make(map[string]*ipBucket),
+	}
+}
+
+func (l *consumeRateLimiter) Allow(ip string) bool {
+	now := l.now()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if now.Sub(l.lastSweep) >= time.Minute || len(l.buckets) >= l.maxEntries {
+		l.evictIdleLocked(now)
+		l.lastSweep = now
+	}
+
+	b, ok := l.buckets[ip]
+	if !ok {
+		if len(l.buckets) >= l.maxEntries {
+			l.evictOldestLocked()
+		}
+		b = &ipBucket{
+			tokens:   l.burst,
+			lastSeen: now,
+		}
+		l.buckets[ip] = b
+	} else {
+		elapsed := now.Sub(b.lastSeen).Seconds()
+		if elapsed > 0 {
+			b.tokens += elapsed * l.ratePerSec
+			if b.tokens > l.burst {
+				b.tokens = l.burst
+			}
+		}
+		b.lastSeen = now
+	}
+
+	if b.tokens < 1.0 {
+		return false
+	}
+	b.tokens -= 1.0
+	return true
+}
+
+func (l *consumeRateLimiter) evictIdleLocked(now time.Time) {
+	for k, b := range l.buckets {
+		if now.Sub(b.lastSeen) >= l.idleTTL {
+			delete(l.buckets, k)
+		}
+	}
+}
+
+func (l *consumeRateLimiter) evictOldestLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, b := range l.buckets {
+		if first || b.lastSeen.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = b.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(l.buckets, oldestKey)
+	}
 }

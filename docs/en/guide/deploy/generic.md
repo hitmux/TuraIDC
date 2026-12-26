@@ -1,7 +1,7 @@
 ---
 source: guide/deploy/generic.md
-sourceHash: 0fe5fed9d487a34842530ad17bec23016e395c817cfcd4f4e798adddb23a745d
-translatedAt: 2026-11-28
+sourceHash: bd22448ebfe0155d5a530b868bce848286af1a37ac8b33266141477992bd74eb
+translatedAt: 2026-12-26
 ---
 
 # General Deployment Guide
@@ -10,18 +10,17 @@ This document describes how to deploy the TuraIDC business/finance system to a p
 
 ## 1. Environment Requirements
 
-- Linux (Ubuntu 22.04+ / Debian 12 recommended) or Windows Server
-- PHP 8.3+
+- Linux (CentOS Stream 10 / Debian 13 / Ubuntu 24.04+ recommended) or Windows Server
+- PHP 8.6+
 - MySQL 8.0+
-- Redis 6.0+
+- Redis 6.0+ (or Valkey)
 - Composer 2.x
-- Node.js 20+ (for building the frontends)
+- Node.js 20.19+ (for building the frontends)
+- Go 1.24+ (optional; only required when compiling the `turaidc-edge` subsystems from `go-subsystems/`)
 - Nginx (or any static server and reverse proxy)
 
-> [!WARNING] Warning for PHP 8.3 users
-> Use **a version that has been patched for [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/cve-2026-109618) / [CVE-2026-109619](https://nvd.nist.gov/vuln/detail/cve-2026-109619)**.
->
-> If you cannot apply the patch immediately, write `session.upload_progress.enabled=0` into php.ini / the FPM pool and restart all workers, then upgrade PHP at the earliest opportunity.
+> [!WARNING] Warning: Upgrading from legacy PHP 8.3/8.4 environments
+> The current release (Laravel 13) requires **PHP 8.6+**. If an existing deployment is still transitioning off PHP 8.3, make sure it runs **a version patched for [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/cve-2026-109618) / [CVE-2026-109619](https://nvd.nist.gov/vuln/detail/cve-2026-109619)** (or temporarily set `session.upload_progress.enabled=0` and restart all workers), and upgrade to PHP 8.6+ promptly.
 
 > [!TIP] Note
 > The minimum compatible version is MySQL 5.7.8. MySQL 5.7 is EOL and is supported for compatibility only.
@@ -141,8 +140,8 @@ Add the following `cron` entry to the system crontab:
 * * * * * cd /TuraIDC根目录/backend && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-> [!CAUTION] Warning: do not configure multiple cron entries
-> Do not configure multiple resident `queue:work` processes, otherwise duplicate invoices and other issues may occur; to investigate a queue backlog, see the manual consumption commands in the [Deployment and Scheduling Guide](scheduling.md).
+> [!CAUTION] Warning: do not run conflicting workers on the same queue
+> In production, use `QUEUE_CONNECTION=redis` + `TURAIDC_EXTERNAL_QUEUE_WORKER=true` + resident `systemd` workers (`deploy/systemd/turaidc-queue-worker@.service`). Never mix legacy `queue:drain` (`@deprecated`) with resident `queue:work` processes on the same queue without `TURAIDC_EXTERNAL_QUEUE_WORKER=true`, or duplicate invoices and other issues may occur. See the [Deployment and Scheduling Guide](scheduling.md) for queue operations and manual consumption commands.
 
 ### 3.5 Clear Caches
 
@@ -207,7 +206,7 @@ server {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         fastcgi_param HTTP_PROXY "";
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:/run/php/php8.6-fpm.sock;  # Defaults to unix:/run/php-fpm/www.sock on CentOS Stream 10
         fastcgi_read_timeout 120s;
     }
 
@@ -236,7 +235,7 @@ See `deploy/nginx/backend-api.conf.example` for the complete hardened backend Ng
 
 ## 6. Cron Scheduling, Liveness Probe, and Process Supervision
 
-1. **Per-minute schedule (required)**: configure system cron to run `php artisan schedule:run` to drive heartbeats, queue draining (`queue:drain`), and scheduled tasks; **no** resident `queue:work` is needed:
+1. **Per-minute schedule (required) and resident queue workers (recommended)**: configure system cron to run `php artisan schedule:run` to drive `scheduler:heartbeat` and scheduled tasks; for queues, use **Redis + resident `systemd` workers** (`QUEUE_CONNECTION=redis`, `TURAIDC_EXTERNAL_QUEUE_WORKER=true`, see `deploy/systemd/turaidc-queue-worker@.service`). Legacy `QUEUE_CONNECTION=database` + `queue:drain` is marked `@deprecated` and retained only for legacy single-node compatibility:
 
 ```txt
 * * * * * www-data cd /path/to/TuraIDC/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
@@ -249,7 +248,7 @@ See `deploy/nginx/backend-api.conf.example` for the complete hardened backend Ng
 /usr/bin/php /path/to/TuraIDC/backend/artisan scheduler:liveness --max-age=180
 ```
 
-3. **VNC Relay supervision (optional)**: when remote console access is enabled, supervise [VNC Relay](generic-more.md#vnc-relay-process-console-remote-desktop) as a resident process.
+3. **VNC Relay supervision (optional)**: when remote console access is enabled, configure the in-repo Go subsystem `turaidc-edge vnc-relay` (see [VNC Relay](generic-more.md#vnc-relay-process-console-remote-desktop) supervision setup).
 
 ## 7. Backup
 

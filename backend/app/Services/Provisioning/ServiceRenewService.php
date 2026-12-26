@@ -1468,7 +1468,8 @@ class ServiceRenewService
         $effectiveProduct = $this->resolveEffectiveProduct($service) ?? $service->product;
         $effectiveProductModel = $effectiveProduct instanceof Product ? $effectiveProduct : null;
         $hostId = $this->resolveUpstreamHostId($service);
-        $supportsUpstream = $this->supportsUpstreamRenew($service, $effectiveProductModel);
+        $supportsUpstream = ! $this->isNonRenewableService($service, $effectiveProductModel)
+            && $this->supportsUpstreamRenew($service, $effectiveProductModel);
 
         return $this->calculateRenewPricingAction()->buildRenewConfig(
             $user,

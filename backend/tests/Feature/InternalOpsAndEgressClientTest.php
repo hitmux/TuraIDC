@@ -10,6 +10,7 @@ use App\Support\GoEgressGatewayClient;
 use App\Support\InternalHmacSigner;
 use Illuminate\Http\Client\Request as HttpClientRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
 use InvalidArgumentException;
 use Mockery;
 use Tests\TestCase;
@@ -50,6 +51,17 @@ final class InternalOpsAndEgressClientTest extends TestCase
             $this->fail('应拒绝带路径前缀的 egress gateway 基地址');
         } catch (InvalidArgumentException $e) {
             $this->assertStringContainsString('路径前缀', $e->getMessage());
+        }
+
+        // 与 Go DefaultMaxTimeout (60s) 契约对齐：允许 60000ms，拒绝 60001ms
+        $maxValid = new EgressFetchRequest('GET', 'https://upstream.example.com/api', timeoutMs: 60000);
+        $this->assertSame(60000, $maxValid->timeoutMs);
+
+        try {
+            new EgressFetchRequest('GET', 'https://upstream.example.com/api', timeoutMs: 60001);
+            $this->fail('应拒绝超过 60000ms 的出站请求超时');
+        } catch (InvalidArgumentException $e) {
+            $this->assertStringContainsString('60000', $e->getMessage());
         }
     }
 
@@ -152,5 +164,24 @@ final class InternalOpsAndEgressClientTest extends TestCase
         // 3. 原样重放必须 401
         $this->call('POST', '/api/internal/v1/ops/flush-ip-ban-hits', [], [], [], $serverHeaders, '')
             ->assertUnauthorized();
+    }
+
+    public function test_internal_v1_routes_use_isolated_per_route_throttles(): void
+    {
+        $routes = [
+            'internal.v1.vnc.consume' => 'throttle:3000,1,internal-vnc-consume',
+            'internal.v1.vnc.refresh' => 'throttle:1200,1,internal-vnc-refresh',
+            'internal.v1.ops.flush-ip-ban-hits' => 'throttle:300,1,internal-ops-flush',
+        ];
+
+        foreach ($routes as $name => $expectedThrottle) {
+            $route = Route::getRoutes()->getByName($name);
+            $this->assertNotNull($route, "缺少内部路由：{$name}");
+
+            $middlewares = $route->gatherMiddleware();
+            $this->assertContains('internal.subsystem', $middlewares);
+            $this->assertContains($expectedThrottle, $middlewares);
+            $this->assertNotContains('throttle:600,1', $middlewares);
+        }
     }
 }

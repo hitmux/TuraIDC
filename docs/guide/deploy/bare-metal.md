@@ -7,7 +7,8 @@
 | 软件                  | CentOS Stream 10（主基线） | 说明                                                                                                                            |
 | --------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | nginx                 | AppStream / 发行版仓库     | 1.26+                                                                                                                           |
-| PHP 8.4-FPM + CLI     | Remi 10（`php:remi-8.4`）  | 需安装 EPEL 10 与 Remi 10；多版本并行可选 Remi SCL（`php84`）                                                                   |
+| PHP 8.6-FPM + CLI     | Remi 10（`php:remi-8.6`）  | 需安装 EPEL 10 与 Remi 10（PHP 8.6 已内置 OPcache，无需单独安装 `php-opcache`）；多版本并行可选 Remi SCL（`php86`）             |
+| Go 1.24+              | AppStream / 官方二进制     | 仅构建机需要：从 `go-subsystems/` 编译 `/usr/local/bin/turaidc-edge`（承载 `vnc-relay` / `egress-gateway` / `ops-agent`）       |
 | MySQL 8.4 LTS         | AppStream (`mysql-server`) | 自带 MySQL 8.4 LTS，兼容 MySQL 5.7.44 与 8.x                                                                                    |
 | Valkey（Redis 兼容）  | AppStream / EPEL           | 仅监听 `127.0.0.1:6379`，生产务必设置强密码；服务名 `valkey`                                                                    |
 | Composer              | EPEL / 官方安装器          | 2.8+                                                                                                                            |
@@ -74,12 +75,12 @@ dnf -y config-manager --set-enabled crb
 dnf -y install epel-release || \
   dnf -y install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm"
 
-# 安装 Remi 10 仓库并启用 PHP 8.4 模块流
+# 安装 Remi 10 仓库并启用 PHP 8.6 模块流（PHP 8.6 已内置 OPcache，不再有独立 php-opcache 包）
 dnf -y install https://rpms.remirepo.net/enterprise/remi-release-10.rpm
 dnf -y module reset php
-dnf -y module enable php:remi-8.4
+dnf -y module enable php:remi-8.6
 dnf -y install php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-  php-bcmath php-mbstring php-curl php-xml php-opcache php-pecl-redis6
+  php-bcmath php-mbstring php-curl php-xml php-sodium php-pecl-redis6
 
 # MySQL 8.4 LTS（CentOS Stream 10 原生 AppStream 自带 MySQL 8.4 LTS）
 dnf -y install mysql-server
@@ -105,7 +106,8 @@ systemctl enable --now mysqld valkey php-fpm nginx firewalld
 说明：
 
 - 确认存在 PHP 扩展：`php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo|sodium"`。`putenv`/`proc_open`/`symlink` 默认可用。
-- 若使用 **Remi SCL 多版本并行安装**（未启用模块流），PHP 位于 `/usr/bin/php84`，PHP-FPM socket 位于 `/var/opt/remi/php84/run/php-fpm/www.sock`，请同步调整 Nginx `fastcgi_pass`、cron 与 systemd `ExecStart=`。
+- 若使用 **Remi SCL 多版本并行安装**（未启用模块流），PHP 位于 `/usr/bin/php86`，PHP-FPM socket 位于 `/var/opt/remi/php86/run/php-fpm/www.sock`，请同步调整 Nginx `fastcgi_pass`、cron 与 systemd `ExecStart=`。
+- 如需进一步开启 OPcache + Preloading（默认关闭 JIT 以兼顾稳定性与 SELinux 最小权限），可参考仓库模板 `deploy/php/turaidc-opcache-jit.ini` 与 `backend/preload.php`。
 - 编辑 `/etc/php-fpm.d/www.conf`，确认运行用户与 socket 如下，并注释掉 `listen.acl_users` 避免覆盖属主：
 
 ```ini
@@ -231,7 +233,8 @@ REDIS_CACHE_CONNECTION=cache
 CLIENT_SESSION_COOKIE_DOMAIN=.example.com
 SESSION_DOMAIN=.example.com
 SESSION_DRIVER=file
-QUEUE_CONNECTION=database
+QUEUE_CONNECTION=redis
+TURAIDC_EXTERNAL_QUEUE_WORKER=true
 SESSION_SECURE_COOKIE=true
 SESSION_HTTP_ONLY=true
 SESSION_SAME_SITE=lax
@@ -245,7 +248,9 @@ chown nginx:nginx .env && chmod 600 .env
 ```
 
 > [!IMPORTANT] 注意
-> `地址分配` 建议填入不同的域名，该内容将用于构建前端；跨子域部署下 `production_preflight.mjs` 强校验 `CLIENT_SESSION_COOKIE_DOMAIN`（格式如 `.example.com`）、`SESSION_DOMAIN`（必须与之完全一致）、`SESSION_DRIVER=file`、`QUEUE_CONNECTION=database`、`SESSION_SECURE_COOKIE=true`、`SESSION_HTTP_ONLY=true` 与 `SESSION_SAME_SITE=lax`。
+> `地址分配` 建议填入不同的域名，该内容将用于构建前端；跨子域部署下 `production_preflight.mjs` 强校验 `CLIENT_SESSION_COOKIE_DOMAIN`（格式如 `.example.com`）、`SESSION_DOMAIN`（必须与之完全一致）、`SESSION_DRIVER=file`、`QUEUE_CONNECTION=redis`（推荐，配合 `TURAIDC_EXTERNAL_QUEUE_WORKER=true` 与常驻 `systemd` Worker；亦兼容已标记 `@deprecated` 的 `database` 驱动）、`SESSION_SECURE_COOKIE=true`、`SESSION_HTTP_ONLY=true` 与 `SESSION_SAME_SITE=lax`。
+>
+> 启用同仓 Go 子系统（`turaidc-edge`）时，还须在 `backend/.env` 中设置至少 32 字节的随机 `INTERNAL_SUBSYSTEM_SECRET`，并与第 8.2 节的 `/etc/turaidc/edge.env` 保持一致（留空时按 fail-closed 拒绝启动与签验）。
 >
 > `APP_KEY` 留空，`install_db.py` 检测为空时自动生成并写回。
 >
@@ -698,43 +703,63 @@ ausearch -m avc -ts recent | audit2why
 * * * * * nginx cd /opt/turaidc/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
 ```
 
-### 8.2 独立调度存活探针（检测 cron / schedule:run 整体停跑）
+### 8.2 独立调度存活探针、队列 Worker 与 Go 子系统（`turaidc-edge`）
 
-`scheduler:liveness` 默认挂在 `schedule:run` 内部；一旦 cron 配置损坏、PATH 缺失或调度主进程整体停跑，内置探针也会一并失效。生产环境必须通过**独立于 `schedule:run` 的触发路径**运行存活探针（直接复制仓库 `deploy/systemd/turaidc-scheduler-liveness.service`、`deploy/systemd/turaidc-scheduler-liveness.timer`、`deploy/systemd/turaidc-vnc-relay.service` 与 `deploy/systemd/turaidc-queue-worker@.service`，默认用户已为 `nginx`），并在 `backend/.env` 设置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳过内置重复执行：
+`scheduler:liveness` 默认挂在 `schedule:run` 内部；一旦 cron 配置损坏、PATH 缺失或调度主进程整体停跑，内置探针也会一并失效。生产环境必须通过**独立于 `schedule:run` 的触发路径**运行存活探针，并在 `backend/.env` 设置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 跳过内置重复执行。
+
+同时，VNC Relay 由同仓 Go 子系统 `/usr/local/bin/turaidc-edge vnc-relay` 承载（旧 PHP `php artisan vnc:relay` 已标记 `@deprecated`），并通过**最小权限环境文件 `/etc/turaidc/edge.env`** 启动（严禁把包含 `APP_KEY` / `DB_PASSWORD` 的完整 `backend/.env` 注入 Go 边车进程）：
 
 ```bash
+# 1) 构建并安装 Go 多子命令二进制 /usr/local/bin/turaidc-edge（可在构建机编译后上传）
+cd /opt/turaidc/go-subsystems
+go build -trimpath -o /usr/local/bin/turaidc-edge ./cmd/turaidc-edge
+chmod 0755 /usr/local/bin/turaidc-edge
+
+# 2) 初始化最小权限 Go 边车环境文件（CentOS Stream 10 属组为 nginx；Debian 13 为 www-data）
+install -d -m 0750 /etc/turaidc
+install -m 0640 -o root -g nginx /opt/turaidc/deploy/systemd/edge.env.example /etc/turaidc/edge.env
+# 编辑 /etc/turaidc/edge.env，至少确认以下两项：
+#   INTERNAL_SUBSYSTEM_SECRET=<与 backend/.env 一致的 >=32 字节随机值>
+#   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8080
+# （裸机回环拓扑下内部 API Nginx 监听 127.0.0.1:8080；若启用 ops-agent，同步将
+#   OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL 指向 http://127.0.0.1:8080）
+
+# 3) 安装并启动 systemd 单元（默认用户已对齐 CentOS Stream 10 的 nginx:nginx）
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.service /etc/systemd/system/
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.timer /etc/systemd/system/
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-vnc-relay.service /etc/systemd/system/
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-queue-worker@.service /etc/systemd/system/
+# 按需安装可选 Go 边车单元（安全出站代理 / 运维守护）：
+# install -m 644 /opt/turaidc/deploy/systemd/turaidc-egress-gateway.service /etc/systemd/system/
+# install -m 644 /opt/turaidc/deploy/systemd/turaidc-ops-agent.service /etc/systemd/system/
 
 systemctl daemon-reload
-# 默认由 cron schedule:run 内置 queue:drain 消费队列，切勿在未配置互斥开关前同时启动外部 worker！
 systemctl enable --now \
   turaidc-scheduler-liveness.timer \
   turaidc-vnc-relay.service
-systemctl status turaidc-scheduler-liveness.timer
+systemctl status turaidc-scheduler-liveness.timer turaidc-vnc-relay.service
 
-# 【可选、与 queue:drain 互斥】如需改用外部 systemd 常驻 worker：
-#   1. 先在 backend/.env 设置 TURAIDC_EXTERNAL_QUEUE_WORKER=true；
-#   2. 再按全部必需队列启用（缺一不可：default、provision、referral、notification、coupon、
-#      automation、automation-fast、automation-heavy；长任务队列如 automation-heavy 可用
-#      systemctl edit 调大 --timeout=3600 与 TimeoutStopSec=3660）：
-# systemctl enable --now \
-#   turaidc-queue-worker@default.service \
-#   turaidc-queue-worker@provision.service \
-#   turaidc-queue-worker@referral.service \
-#   turaidc-queue-worker@notification.service \
-#   turaidc-queue-worker@coupon.service \
-#   turaidc-queue-worker@automation.service \
-#   turaidc-queue-worker@automation-fast.service \
-#   turaidc-queue-worker@automation-heavy.service
+# 4) 【推荐生产模式】启用 Redis 队列常驻 systemd Worker（需先在 backend/.env 设置
+#    QUEUE_CONNECTION=redis 与 TURAIDC_EXTERNAL_QUEUE_WORKER=true；缺一不可，长任务队列
+#    如 automation-heavy 可用 systemctl edit 调大 --timeout=3600 与 TimeoutStopSec=3660）：
+systemctl enable --now \
+  turaidc-queue-worker@default.service \
+  turaidc-queue-worker@provision.service \
+  turaidc-queue-worker@referral.service \
+  turaidc-queue-worker@notification.service \
+  turaidc-queue-worker@coupon.service \
+  turaidc-queue-worker@automation.service \
+  turaidc-queue-worker@automation-fast.service \
+  turaidc-queue-worker@automation-heavy.service
+
+# 【可选 Go 扩展边车】确认 /etc/turaidc/edge.env 与 backend/.env 对应项后按需启用：
+# systemctl enable --now turaidc-egress-gateway.service turaidc-ops-agent.service
 ```
 
 > [!IMPORTANT] 日志轮转与队列互斥提示
 >
 > - **日志轮转**：SELinux Enforcing 下 `logrotate_t` 访问 `httpd_sys_rw_content_t` 会触发 AVC 拒绝，因此**不要**默认安装 `/etc/logrotate.d/turaidc`。生产环境推荐直接在 `backend/.env` 配置 `LOG_CHANNEL=daily` 与 `LOG_DAILY_DAYS=14`（仓库 `deploy/logrotate/turaidc` 仅限非 SELinux 环境兜底）。
-> - **队列互斥**：启用外部 `turaidc-queue-worker@.service` 前必须在 `backend/.env` 设置 `TURAIDC_EXTERNAL_QUEUE_WORKER=true`，并在升级后执行 `su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"` 平滑重载 worker。
+> - **队列互斥**：推荐使用 `QUEUE_CONNECTION=redis` + `TURAIDC_EXTERNAL_QUEUE_WORKER=true` + 上述常驻 `turaidc-queue-worker@.service`，升级后执行 `su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"` 平滑重载 worker。若仍沿用已标记 `@deprecated` 的 `QUEUE_CONNECTION=database` + 每分钟 `queue:drain` 兼容模式，请保持 `TURAIDC_EXTERNAL_QUEUE_WORKER=false` 且**切勿**同时启动外部 `turaidc-queue-worker@.service`。
 
 告警判定标准：
 
@@ -744,7 +769,7 @@ systemctl status turaidc-scheduler-liveness.timer
 
 ### 8.3 VNC Relay 常驻
 
-参考 [进阶操作 - systemd 常驻](generic-more.md#_2-systemd-常驻-裸机)（`deploy/systemd/turaidc-vnc-relay.service` 默认已使用 `nginx:nginx` 对齐 CentOS Stream 10；如在 Debian 13 部署，请替换为 `www-data`）。
+`deploy/systemd/turaidc-vnc-relay.service` 默认运行 `/usr/local/bin/turaidc-edge vnc-relay` 并加载 `/etc/turaidc/edge.env`（默认用户 `nginx:nginx` 对齐 CentOS Stream 10；Debian 13 请替换为 `www-data`），完整单元示例见 [进阶操作 - systemd 常驻](generic-more.md#_2-systemd-常驻-裸机)。
 
 ## 9. 部署验证
 
@@ -781,19 +806,19 @@ systemctl status turaidc-vnc-relay   # relay 由 systemd 自动守护，一般�
 
 CI 同时在 **CentOS Stream 10** 与 **Debian 13（trixie）** 执行 `deploy/ci/verify-native-deploy.sh` 原生部署集成验收。如使用 Debian 13，按以下对照调整即可：
 
-| 项目                | CentOS Stream 10（主基线）                                                        | Debian 13（trixie）                                                                                                                   |
-| ------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| 包管理器 / PHP      | `dnf` + EPEL 10 + Remi 10（`php:remi-8.4`）                                       | `apt-get`（系统自带 PHP 8.4）                                                                                                         |
-| Redis 兼容服务      | `valkey`（`valkey-server` / `valkey-cli`）                                        | `redis-server`（`redis-cli`）                                                                                                         |
-| MySQL 服务名        | `mysqld`（AppStream `mysql-server`，自带 MySQL 8.4 LTS）                          | `mysql`（MySQL 8.4 LTS 官方 APT 源）                                                                                                  |
-| 运行用户/属组       | `nginx:nginx`                                                                     | `www-data:www-data`                                                                                                                   |
-| PHP-FPM socket      | `/run/php-fpm/www.sock`（Remi SCL 为 `/var/opt/remi/php84/run/php-fpm/www.sock`） | `/run/php/php8.4-fpm.sock`                                                                                                            |
-| PHP-FPM 服务名      | `php-fpm`                                                                         | `php8.4-fpm`                                                                                                                          |
-| Nginx 站点目录      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 默认块）                            | `/etc/nginx/sites-available/` 软链至 `sites-enabled/`                                                                                 |
-| Nginx 片段目录      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                                                                                                |
-| systemd / logrotate | 直接使用仓库默认 `User=nginx` / `su nginx nginx`                                  | 推荐通过 drop-in（`turaidc-*.service.d/debian.conf`）覆盖 `User=www-data` / `Group=www-data`；logrotate 替换为 `su www-data www-data` |
-| 强制访问控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 默认 AppArmor（通常无需上述 SELinux 命令）                                                                                            |
-| 防火墙              | `firewalld`（ipset 仅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（仅放行 Cloudflare 回源段）                                                                                        |
+| 项目                | CentOS Stream 10（主基线）                                                        | Debian 13（trixie）                                                                                                                                                               |
+| ------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 包管理器 / PHP      | `dnf` + EPEL 10 + Remi 10（`php:remi-8.6`，OPcache 已内置）                       | `apt-get` + Sury PHP 仓库（`packages.sury.org/php`，安装 `php8.6-*`）                                                                                                             |
+| Redis 兼容服务      | `valkey`（`valkey-server` / `valkey-cli`）                                        | `redis-server`（`redis-cli`）                                                                                                                                                     |
+| MySQL 服务名        | `mysqld`（AppStream `mysql-server`，自带 MySQL 8.4 LTS）                          | `mysql`（MySQL 8.4 LTS 官方 APT 源）                                                                                                                                              |
+| 运行用户/属组       | `nginx:nginx`                                                                     | `www-data:www-data`                                                                                                                                                               |
+| PHP-FPM socket      | `/run/php-fpm/www.sock`（Remi SCL 为 `/var/opt/remi/php86/run/php-fpm/www.sock`） | `/run/php/php8.6-fpm.sock`                                                                                                                                                        |
+| PHP-FPM 服务名      | `php-fpm`                                                                         | `php8.6-fpm`                                                                                                                                                                      |
+| Nginx 站点目录      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 默认块）                            | `/etc/nginx/sites-available/` 软链至 `sites-enabled/`                                                                                                                             |
+| Nginx 片段目录      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                                                                                                                                            |
+| systemd / logrotate | 直接使用仓库默认 `User=nginx` / `/etc/turaidc/edge.env` 为 `root:nginx`           | 推荐通过 drop-in（`turaidc-*.service.d/debian.conf`）覆盖 `User=www-data` / `Group=www-data`；`/etc/turaidc/edge.env` 为 `root:www-data`；logrotate 替换为 `su www-data www-data` |
+| 强制访问控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 默认 AppArmor（通常无需上述 SELinux 命令）                                                                                                                                        |
+| 防火墙              | `firewalld`（ipset 仅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（仅放行 Cloudflare 回源段）                                                                                                                                    |
 
 ## 关联文档
 

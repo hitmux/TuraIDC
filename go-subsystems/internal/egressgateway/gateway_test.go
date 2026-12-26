@@ -781,3 +781,180 @@ func TestGateway_BatchResponseMemoryBudget(t *testing.T) {
 		t.Fatalf("okCount=%d budgetErrCount=%d, want 2 ok and 3 budget-exceeded", okCount, budgetErrCount)
 	}
 }
+
+func TestGateway_RejectsQueryStringsOnInternalEndpoints(t *testing.T) {
+	t.Parallel()
+
+	var upstreamHit atomic.Bool
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit.Store(true)
+		_, _ = w.Write([]byte("should-not-reach"))
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	for _, tc := range []struct {
+		path    string
+		payload any
+	}{
+		{EndpointFetch + "?unsigned=1", FetchRequest{Method: http.MethodGet, URL: upstream.URL}},
+		{EndpointFetch + "?", FetchRequest{Method: http.MethodGet, URL: upstream.URL}},
+		{EndpointBatchFetch + "?foo=bar", BatchFetchRequest{Requests: []FetchRequest{{Method: http.MethodGet, URL: upstream.URL}}}},
+	} {
+		resp, body := signedPost(t, signer, gw.URL, tc.path, tc.payload)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST %s status = %d, want 400; body=%s", tc.path, resp.StatusCode, body)
+		}
+		if !strings.Contains(string(body), "query parameters") {
+			t.Fatalf("POST %s body = %s, want query rejection error", tc.path, body)
+		}
+	}
+	if upstreamHit.Load() {
+		t.Fatalf("upstream was contacted despite query parameters on internal endpoint")
+	}
+}
+
+func TestGateway_SanitizesURLErrorsInFetchResponse(t *testing.T) {
+	t.Parallel()
+
+	// Closed local port so httpClient.Do fails with *url.Error containing the full target URL.
+	host, port := freeTCPAddr(t)
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	target := fmt.Sprintf("https://%s:%d/api/v1/resource?api_key=TopSecretApiKey999&token=HiddenBearerTok#fragSec", host, port)
+	resp, raw := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method: http.MethodGet,
+		URL:    target,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("gateway status = %d, want 200; body=%s", resp.StatusCode, raw)
+	}
+	var fetchRes FetchResponse
+	if err := json.Unmarshal(raw, &fetchRes); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if fetchRes.Error == "" {
+		t.Fatalf("expected transport error against closed port")
+	}
+	for _, leak := range []string{"TopSecretApiKey999", "HiddenBearerTok", "api_key=", "token=", "fragSec"} {
+		if strings.Contains(fetchRes.Error, leak) {
+			t.Fatalf("FetchResponse.Error leaked %q: %s", leak, fetchRes.Error)
+		}
+	}
+	if !strings.Contains(fetchRes.Error, "/api/v1/resource") {
+		t.Fatalf("expected sanitized URL path in error, got: %s", fetchRes.Error)
+	}
+}
+
+func TestGateway_StreamingBatchBudgetAbortsMidStream(t *testing.T) {
+	t.Parallel()
+
+	// 1. Deterministic unit check on streamingBudgetReader: verify reads stop immediately
+	// once the cumulative budget is exhausted without draining the underlying source.
+	budget := &batchResponseBudget{limit: 96 * 1024}
+	source := bytes.NewReader(bytes.Repeat([]byte("Z"), 2*1024*1024))
+	br := &streamingBudgetReader{r: source, budget: budget}
+	_, readErr := io.ReadAll(br)
+	if !errors.Is(readErr, errBatchBudgetExceeded) {
+		t.Fatalf("streamingBudgetReader err = %v, want errBatchBudgetExceeded", readErr)
+	}
+	bytesReadFromSource := int64(2*1024*1024 - source.Len())
+	if bytesReadFromSource > budget.limit+budgetReadChunkSize {
+		t.Fatalf("streamingBudgetReader read %d bytes from source, want <= %d", bytesReadFromSource, budget.limit+budgetReadChunkSize)
+	}
+	br.releaseAll()
+	if rem := budget.remaining(); rem != budget.limit {
+		t.Fatalf("budget remaining after releaseAll = %d, want %d", rem, budget.limit)
+	}
+
+	// 2. End-to-end batch-fetch check: 4 concurrent 2 MiB streams against a 96 KiB budget
+	// all abort with memory budget errors and empty response bodies.
+	chunk := bytes.Repeat([]byte("Z"), 32*1024)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 64; i++ { // 64 * 32 KiB = 2 MiB
+			if r.Context().Err() != nil {
+				return
+			}
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+	cfg.MaxBodyBytes = 4 << 20 // 4 MiB per request
+	cfg.MaxConcurrency = 8
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	srv.maxBatchResponseBytes = 96 * 1024 // 96 KiB cumulative budget across 4 concurrent 2 MiB streams
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	reqs := make([]FetchRequest, 4)
+	for i := range reqs {
+		reqs[i] = FetchRequest{Method: http.MethodGet, URL: fmt.Sprintf("%s/stream-%d", upstream.URL, i)}
+	}
+
+	resp, raw := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{
+		Requests:       reqs,
+		MaxConcurrency: 4,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch status = %d, want 200; body=%s", resp.StatusCode, raw)
+	}
+	var batchRes BatchFetchResponse
+	if err := json.Unmarshal(raw, &batchRes); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	for i, r := range batchRes.Results {
+		if !strings.Contains(r.Error, "memory budget") {
+			t.Fatalf("result[%d] = %+v, want streaming memory budget error", i, r)
+		}
+		if r.Body != "" {
+			t.Fatalf("result[%d] should have empty body on budget exceed, got len=%d", i, len(r.Body))
+		}
+	}
+}

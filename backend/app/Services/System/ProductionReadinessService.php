@@ -132,10 +132,11 @@ class ProductionReadinessService
                 return false;
             }
 
+            $connectionName = trim((string) config('queue.default', 'sync')) ?: 'sync';
             $leaseSeconds = max(
                 60,
                 (int) config('queue.turaidc_worker_max_timeout', 3600) + 60,
-                (int) config('queue.connections.database.retry_after', 3900) + 60,
+                (int) config("queue.connections.{$connectionName}.retry_after", 3900) + 60,
             );
 
             return ! ScheduleTaskRun::query()
@@ -163,13 +164,18 @@ class ProductionReadinessService
 
     private function queueIsReady(): bool
     {
-        $driver = (string) config('queue.default', 'sync');
+        $connectionName = trim((string) config('queue.default', 'sync'));
+        if ($connectionName === '') {
+            return true;
+        }
+
+        $driver = trim((string) config("queue.connections.{$connectionName}.driver", $connectionName));
         if ($driver === '' || $driver === 'sync') {
             return true;
         }
 
         if ($driver === 'redis') {
-            $redisConfig = (array) config('queue.connections.redis', []);
+            $redisConfig = (array) config("queue.connections.{$connectionName}", []);
             $redisConnection = trim((string) ($redisConfig['connection'] ?? '')) ?: 'default';
 
             try {
@@ -186,7 +192,7 @@ class ProductionReadinessService
             return true;
         }
 
-        $config = (array) config('queue.connections.database', []);
+        $config = (array) config("queue.connections.{$connectionName}", []);
         $connection = trim((string) ($config['connection'] ?? '')) ?: (string) config('database.default');
         $table = trim((string) ($config['table'] ?? 'jobs'));
 

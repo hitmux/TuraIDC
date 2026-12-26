@@ -12,17 +12,17 @@ owner: backend-platform
 
 ```text
 turaidc/
-├── backend/                  Laravel 13 后端（PHP 8.6+）
-├── go-subsystems/            同仓 Go 模块化子系统（turaidc-edge：vnc-relay / egress-gateway / ops-agent）
-├── frontend-admin-v3/        当前管理端，Vue 3 + TDesign
-├── frontend-user-v3-www/     官网与用户入口，Vue 3 + Element Plus
-├── frontend-user-v4-console/ 新版用户控制台，Vue 3 + TDesign
-├── shared/                   跨前端共享包
-├── site-web/                 Astro 开源宣传官网（www.turaidc.com）
-├── docs-web/                 VitePress 多语言文档站（docs.turaidc.com）
-├── deploy/                   部署模板与运维辅助脚本
-├── demo/                     演示站点与快速试用配置
-└── docs/                     项目长期开发文档
+├── backend/                  # Laravel 13 后端（PHP 8.6+）
+├── go-subsystems/            # 同仓 Go 模块化子系统（turaidc-edge：vnc-relay / egress-gateway / ops-agent）
+├── frontend-admin-v3/        # 当前管理端，Vue 3 + TDesign
+├── frontend-user-v3-www/     # 官网与用户入口，Vue 3 + Element Plus
+├── frontend-user-v4-console/ # 新版用户控制台，Vue 3 + TDesign
+├── shared/                   # 跨前端共享包
+├── site-web/                 # Astro 开源宣传官网（www.turaidc.com）
+├── docs-web/                 # VitePress 多语言文档站（docs.turaidc.com）
+├── deploy/                   # 部署模板与运维辅助脚本
+├── demo/                     # 演示站点与快速试用配置
+└── docs/                     # 项目长期开发文档
 ```
 
 当前不存在 `frontend-admin`、`frontend-client`、`frontend-user-v3-console`、`frontend-www-v2`、`frontend-console-v2`。文档或脚本中若出现这些路径，先按历史引用处理并核对真实目录。

@@ -29,13 +29,13 @@ owner: backend-platform
 
 ## 范围与验收
 
-- [ ] **Phase 0（串行门禁）**：完成 **PHP 8.6 + Laravel 13** 依赖、扩展与宿主机/CI 兼容性验证，确立最终版本锚点与性能基线（VNC 并发吞吐/延迟、OPcache JIT 开启前后对比、PHPStan 错误分布、核心队列延迟）。
-- [ ] **Track A1（PHP 现代基线）**：`composer.json`、`composer.lock`、`.github/workflows/ci.yml` 与部署模板切至 PHP 8.6 + Laravel 13；100% 文件覆盖 `declare(strict_types=1)` 并由 `check_architecture.mjs` 强制拦截回退；`phpstan-baseline.neon` 归零，`plugins/` 纳入静态分析并提升至 Level 6（目标 Level 8）。
-- [ ] **Track A2（领域建模、安全加固与大类拆解）**：核心状态机迁为 Backed Enum；引入不可变 `Money` 与关键业务 `readonly` DTO；收口 `SigningKey`/`SecretSigner`、`OutboundHttpClient`、`#[\SensitiveParameter]` 与资金幂等锁范式；拆解 `PaymentService`、`ProvisionService`、`ServiceRenewService`、`ProductSyncService`。
-- [ ] **Track B1（Go 底座 + `vnc-relay` 落地）**：建立 `go-subsystems/` 与 CI（`go test -race`、`golangci-lint`、`govulncheck`）；实现 `turaidc-edge vnc-relay` 对齐全部 VNC 安全与协议契约（一次性 Redis 令牌消费、Origin 白名单、`net.Dialer.Control` 防 SSRF/DNS Rebinding、首帧超时、连接/缓冲防 DoS、优雅退出、`/healthz` + `/metrics`）；旧 PHP `VncRelayCommand` 标记 `@deprecated`。
-- [ ] **Track B2（Go 扩展子系统）**：落地 `egress-gateway`（统一出站安全边车与上游高并发状态/库存扇出同步）与 `ops-agent`（常驻健康探针、IP 封禁热点计数刷盘与日志流式归档）。
-- [ ] **Track C（运行时、OPcache JIT 与队列切换）**：推荐生产配置切至 **Redis 队列 + 常驻 `systemd` Worker + Go 子系统**；提供可开关的 PHP 8.6 **OPcache Tracing JIT + Preloading** 生产模板（含 CentOS Stream 10 SELinux `httpd_execmem` 兼容说明与压测基线）；`queue:drain` 与 `database` 队列驱动标记废弃/归档并移出默认 CI 维护矩阵。
-- [ ] **全量回归与门禁**：`pnpm run check:architecture`、`pnpm run test:architecture`、`pnpm run docs:check`、后端测试、Go 测试与竞态检测全部通过，更新相关运维与开发文档。
+- [x] **Phase 0（串行门禁）**：完成 **PHP 8.6 + Laravel 13** 依赖、扩展与宿主机/CI 兼容性验证，确立最终版本锚点与性能基线（VNC 并发吞吐/延迟、OPcache JIT 开启前后对比、PHPStan 错误分布、核心队列延迟）。
+- [ ] **Track A1（PHP 现代基线 — 部分完成，存量 baseline 清零转后续专项）**：`composer.json`、`composer.lock`、`.github/workflows/ci.yml` 与部署模板已切至 PHP 8.6 + Laravel 13；100% 文件覆盖 `declare(strict_types=1)` 并由 `check_architecture.mjs` 规则 12 强制拦截回退；`plugins/` 已纳入 `phpstan.neon.dist` 且新增零基线 Level 8 门禁 `phpstan-strict.neon`（`composer analyse:strict`）。**剩余后续项**：存量全仓 `phpstan-baseline.neon` 彻底归零及主配置 `phpstan.neon.dist` 从 Level 5 升至 Level 6/8。
+- [x] **Track A2（领域建模、安全加固与大类拆解）**：核心状态机迁为 Backed Enum；引入不可变 `Money` 与关键业务 `readonly` DTO；收口 `SigningKey`/`SecretSigner`、`OutboundHttpClient`、`#[\SensitiveParameter]` 与资金幂等锁范式；拆解 `PaymentService`、`CouponService`、`ProvisionService`、`ServiceRenewService`、`ProductSyncService`。
+- [ ] **Track B1（Go 底座 + `vnc-relay` 落地 — 主体完成，CI 安全工具转后续专项）**：已建立 `go-subsystems/` 与 CI（`go vet`、`go test -race`、`go build`）；已实现 `turaidc-edge vnc-relay` 对齐全部 VNC 安全与协议契约（一次性令牌消费、Origin 白名单、`net.Dialer.Control` 防 SSRF/DNS Rebinding、首帧超时、连接/缓冲防 DoS、优雅退出、`/healthz` + `/metrics`）；旧 PHP `VncRelayCommand` / `VncRelayEnsureCommand` 已标记 `@deprecated`。**剩余后续项**：在 CI 中补齐 `golangci-lint` 与 `govulncheck` 检查。
+- [x] **Track B2（Go 扩展子系统）**：落地 `egress-gateway`（统一出站安全边车与上游高并发状态/库存扇出同步）与 `ops-agent`（常驻健康探针、IP 封禁热点计数刷盘与日志流式归档）。
+- [x] **Track C（运行时、OPcache JIT 与队列切换）**：推荐生产配置切至 **Redis 队列 + 常驻 `systemd` Worker + Go 子系统**；提供可开关的 PHP 8.6 **OPcache Tracing JIT + Preloading** 生产模板（含 CentOS Stream 10 SELinux `httpd_execmem` 兼容说明与压测基线）；`queue:drain` 与 `database` 队列驱动标记废弃/归档并移出默认 CI 维护矩阵。
+- [x] **全量回归与门禁**：`pnpm run check:architecture`、`pnpm run test:architecture`、`pnpm run docs:check`（含 `--strict-i18n`）、后端测试、Go 测试与竞态检测全部通过，四语言运维与开发文档已完成同步。
 
 ## 实施步骤
 
@@ -150,6 +150,10 @@ flowchart LR
   - Go & 边界安全初审检出 5 P1 / 7 P2 / 3 P3（共 15 项）全部修复（含 Go 1.24 `os.OpenRoot` 防 Symlink TOCTOU、`*url.Error` 脱敏、短写超时与停机 `WaitGroup` 门控、独立 `edge.env` 隔离），复审 15/15 `Verified Fixed` → **Pass**。
   - PHP 8.6 & 财务安全初审检出 3 P1 / 4 P2 / 2 P3（共 9 项）全部修复（存量队列驱动联动、strict_types `quote_reply_id` 强转、调账亚分值防错记、`#[SensitiveParameter]` 补全、溢出保护与字符串日期解析）。
 - [x] Phase 4：四语言架构文档同步（`docs:i18n:check` 通过）、全套安全/架构/CI/PHPStan/PHPUnit/Go `-race` 门禁收口。
+- [x] PR #69 全量综合复审与定向修复轮（2026-12-26）：
+  - 针对 Go 子系统（`vnc-relay` / `egress-gateway` / `ops-agent`）、PHP 8.6 + Laravel 13 现代化代码与 `preload.php`、财务与鉴权路径、CI 供应链与工作流以及四语言文档开展了并行专项审查与修复。
+  - 文档全量对齐（`zh-CN` / `en` / `zh-tw` / `zh-hk`）：修复 `docs/en/develop/architecture.md` 仓库目录树未翻译说明；同步 `backend.md`、`local-development.md`、`bare-metal.md`、`scheduling.md`、`generic.md`、`generic-more.md` 至 PHP 8.6 + Laravel 13、`turaidc-edge` + `/etc/turaidc/edge.env`（`INTERNAL_SUBSYSTEM_SECRET` 与内部回环 `http://127.0.0.1:8080`）及 Redis 队列 + 常驻 `systemd` Worker 推荐口径；通过 `docs:check` 与 `--strict-i18n` 校验。
+  - 后续遗留跟踪（不阻断 PR #69 合入）：存量全仓 `phpstan-baseline.neon` 彻底清零及主配置 Level 5 → 6/8 升阶、CI 引入 `golangci-lint` 与 `govulncheck` 将作为独立后续技术债专项推进。
 
 ## 决策日志
 

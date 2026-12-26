@@ -402,6 +402,52 @@ class ProvisioningAndCatalogActionsTest extends TestCase
         $this->assertSame(['monthly' => '2.00'], $merged[0]['sub'][0]['pricing']);
     }
 
+    #[Test]
+    public function normalize_synced_product_payload_action_handles_dirty_non_array_and_string_keyed_config_options(): void
+    {
+        $action = new NormalizeSyncedProductPayloadAction;
+
+        $localDirty = [
+            'broken_scalar' => 'invalid-entry',
+            'opt_a' => [
+                'markup' => ['enabled' => true, 'mode' => 'fixed', 'fixed' => 8],
+                'pricing' => ['monthly' => '18.00'],
+                'default_value' => 100,
+                'hidden' => 1,
+                'sub' => [
+                    'bad_sub' => 'not-an-array',
+                    'sub_a' => ['pricing' => ['monthly' => '9.00']],
+                ],
+            ],
+            'null_entry' => null,
+        ];
+
+        $remoteDirty = [
+            'ignored_int' => 123,
+            'remote_a' => [
+                'hidden' => 0,
+                'qty_maximum' => 500,
+                'sub' => [
+                    'bad_remote_sub' => null,
+                    'remote_sub_a' => ['pricing' => ['monthly' => '3.00'], 'qty_maximum' => 500],
+                ],
+            ],
+        ];
+
+        $carried = $action->carryOverLocalMarkup($localDirty, $remoteDirty);
+        $this->assertCount(1, $carried);
+        $this->assertSame(['enabled' => true, 'mode' => 'fixed', 'fixed' => 8], $carried[0]['markup']);
+
+        $merged = $action->mergeConfigOptionsPreservingPricing($localDirty, $remoteDirty);
+        $this->assertCount(1, $merged);
+        $this->assertSame(1, $merged[0]['hidden']);
+        $this->assertSame(100, $merged[0]['default_value']);
+        $this->assertSame(['monthly' => '18.00'], $merged[0]['pricing']);
+        $this->assertSame(['enabled' => true, 'mode' => 'fixed', 'fixed' => 8], $merged[0]['markup']);
+        $this->assertCount(1, $merged[0]['sub']);
+        $this->assertSame(['monthly' => '9.00'], $merged[0]['sub'][0]['pricing']);
+    }
+
     public function test_calculate_service_renew_pricing_rejects_unknown_status_fail_closed(): void
     {
         $action = app(CalculateServiceRenewPricingAction::class);

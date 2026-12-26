@@ -711,3 +711,253 @@ func TestFlushIPBanHits_LoopbackGuardAndIndependentTimeout(t *testing.T) {
 		t.Fatalf("FlushIPBanHitsOnce should use independent 30s timeout, got error: %v", err)
 	}
 }
+
+func TestArchiver_SkipsDotfilesNonLogAndCleansOrphanTmp(t *testing.T) {
+	t.Parallel()
+
+	rootDir := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-10 * 24 * time.Hour)
+
+	// Files that MUST be skipped even though old and large.
+	skipFiles := []string{
+		".env",
+		".hidden.log",
+		"README.txt",
+		"worker.pid",
+	}
+	for _, name := range skipFiles {
+		p := filepath.Join(rootDir, name)
+		if err := os.WriteFile(p, bytes.Repeat([]byte("keep-me\n"), 200), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		_ = os.Chtimes(p, oldTime, oldTime)
+	}
+
+	// Orphaned temp file (> 1h old) MUST be purged on real run, kept on dry-run.
+	staleTmp := filepath.Join(rootDir, ".archive-deadbeef01020304.gz.tmp")
+	if err := os.WriteFile(staleTmp, []byte("partial-gzip"), 0o600); err != nil {
+		t.Fatalf("write staleTmp: %v", err)
+	}
+	staleTime := now.Add(-2 * time.Hour)
+	_ = os.Chtimes(staleTmp, staleTime, staleTime)
+
+	// Fresh temp file (< 1h old) MUST NOT be purged (could belong to an active run).
+	freshTmp := filepath.Join(rootDir, ".archive-cafebabe01020304.gz.tmp")
+	if err := os.WriteFile(freshTmp, []byte("in-progress"), 0o600); err != nil {
+		t.Fatalf("write freshTmp: %v", err)
+	}
+	freshTime := now.Add(-10 * time.Minute)
+	_ = os.Chtimes(freshTmp, freshTime, freshTime)
+
+	// One eligible .log file.
+	validLog := filepath.Join(rootDir, "app.log")
+	if err := os.WriteFile(validLog, []byte("old log line\n"), 0o600); err != nil {
+		t.Fatalf("write app.log: %v", err)
+	}
+	_ = os.Chtimes(validLog, oldTime, oldTime)
+
+	// Dry-run leaves staleTmp intact.
+	dryArchiver, err := NewLogArchiver(rootDir, 7, 100, true, logx.NewLogger(io.Discard, slog.LevelInfo), NewMetrics(), func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("NewLogArchiver dry: %v", err)
+	}
+	dryReport, err := dryArchiver.ArchiveOnce(context.Background())
+	if err != nil {
+		t.Fatalf("dry ArchiveOnce: %v", err)
+	}
+	if len(dryReport.Entries) != 1 {
+		t.Fatalf("dry entries = %d, want 1 (only app.log)", len(dryReport.Entries))
+	}
+	if _, err := os.Stat(staleTmp); err != nil {
+		t.Fatalf("dry-run should not remove staleTmp: %v", err)
+	}
+
+	// Real run archives only app.log, keeps dotfiles/non-.log and freshTmp, and deletes staleTmp.
+	realArchiver, err := NewLogArchiver(rootDir, 7, 100, false, logx.NewLogger(io.Discard, slog.LevelInfo), NewMetrics(), func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("NewLogArchiver real: %v", err)
+	}
+	realReport, err := realArchiver.ArchiveOnce(context.Background())
+	if err != nil {
+		t.Fatalf("real ArchiveOnce: %v", err)
+	}
+	if len(realReport.Entries) != 1 || realReport.Errors != 0 {
+		t.Fatalf("unexpected realReport: %+v", realReport)
+	}
+	if _, err := os.Stat(validLog + ".gz"); err != nil {
+		t.Fatalf("expected app.log.gz to exist: %v", err)
+	}
+	for _, name := range skipFiles {
+		p := filepath.Join(rootDir, name)
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("skipped file %s should remain intact: %v", name, err)
+		}
+		if _, err := os.Stat(p + ".gz"); !os.IsNotExist(err) {
+			t.Fatalf("skipped file %s must not be archived", name)
+		}
+	}
+	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected stale orphan tmp %s to be deleted", staleTmp)
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Fatalf("fresh tmp %s must not be deleted: %v", freshTmp, err)
+	}
+}
+
+func TestArchiver_ConcurrentAppendAbortsUnlinkAndRemovesPartialArchive(t *testing.T) {
+	t.Parallel()
+
+	rootDir := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-10 * 24 * time.Hour)
+
+	logPath := filepath.Join(rootDir, "appending.log")
+	initialContent := "line-1-before-archive\n"
+	appendedLine := "line-2-appended-mid-compression\n"
+	if err := os.WriteFile(logPath, []byte(initialContent), 0o600); err != nil {
+		t.Fatalf("write appending.log: %v", err)
+	}
+	_ = os.Chtimes(logPath, oldTime, oldTime)
+
+	var logs syncBuffer
+	metrics := NewMetrics()
+	archiver, err := NewLogArchiver(rootDir, 7, 1024, false, logx.NewLogger(&logs, slog.LevelDebug), metrics, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("NewLogArchiver: %v", err)
+	}
+	// Simulate concurrent writer appending to logPath while gzip was streaming.
+	archiver.afterStreamHook = func(relSrc string) {
+		f, openErr := os.OpenFile(filepath.Join(rootDir, filepath.FromSlash(relSrc)), os.O_APPEND|os.O_WRONLY, 0o600)
+		if openErr != nil {
+			return
+		}
+		_, _ = f.WriteString(appendedLine)
+		_ = f.Close()
+	}
+
+	report, err := archiver.ArchiveOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ArchiveOnce: %v", err)
+	}
+	if len(report.Entries) != 0 {
+		t.Fatalf("expected 0 archived entries on concurrent append, got %+v", report.Entries)
+	}
+	if report.Errors != 0 {
+		t.Fatalf("concurrent append skip should be non-fatal (Errors=0), got %d", report.Errors)
+	}
+	if report.SkippedFiles < 1 {
+		t.Fatalf("expected SkippedFiles >= 1, got %+v", report)
+	}
+	if metrics.ArchiveErrorsTotal() != 0 {
+		t.Fatalf("ArchiveErrorsTotal = %d, want 0 for non-fatal skip", metrics.ArchiveErrorsTotal())
+	}
+
+	// Source file must remain intact with BOTH original and appended lines.
+	gotContent, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("source log was lost: %v", err)
+	}
+	if string(gotContent) != initialContent+appendedLine {
+		t.Fatalf("source log content = %q, want %q", string(gotContent), initialContent+appendedLine)
+	}
+
+	// Newly published .gz must have been removed so no stale/partial archive remains.
+	entries, err := os.ReadDir(rootDir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".gz") || strings.HasSuffix(e.Name(), ".gz.tmp") {
+			t.Fatalf("unexpected leftover archive artifact %q after concurrent append abort", e.Name())
+		}
+	}
+	if !strings.Contains(logs.String(), `"msg":"ops_agent_archive_source_modified_skipped"`) {
+		t.Fatalf("expected warning log ops_agent_archive_source_modified_skipped, got:\n%s", logs.String())
+	}
+}
+
+func TestAgent_InternalAPIHostOverrideAndSanitizedLogs(t *testing.T) {
+	t.Parallel()
+
+	// Reject CR/LF/whitespace in OPS_AGENT_INTERNAL_API_HOST.
+	for _, badHost := range []string{
+		"api.example.com\r\nX-Test: 1",
+		"api.example.com\nbar",
+		"api example.com",
+		"api\texample.com",
+	} {
+		_, err := LoadConfig(nil, func(k string) (string, bool) {
+			if k == "OPS_AGENT_INTERNAL_API_HOST" {
+				return badHost, true
+			}
+			return "", false
+		})
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("LoadConfig(OPS_AGENT_INTERNAL_API_HOST=%q) = %v, want ErrInvalidConfig", badHost, err)
+		}
+	}
+
+	const secret = "ops-host-override-secret-123456"
+	var mu sync.Mutex
+	seenHosts := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenHosts[r.URL.Path] = r.Host
+		mu.Unlock()
+		if r.URL.Path == "/api/health" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var logs syncBuffer
+	cfg, err := LoadConfig(nil, func(k string) (string, bool) {
+		switch k {
+		case "OPS_AGENT_HEALTH_URL":
+			return srv.URL + "/api/health?probe_token=SecretHealthTok1", true
+		case "OPS_AGENT_READY_URL":
+			return srv.URL + "/api/ready?probe_token=SecretReadyTok2", true
+		case "OPS_AGENT_FLUSH_IP_BAN_URL":
+			return srv.URL + "/api/internal/v1/ops/flush-ip-ban-hits", true
+		case "OPS_AGENT_INTERNAL_API_HOST":
+			return "api.turaidc.internal", true
+		case "INTERNAL_SUBSYSTEM_SECRET":
+			return secret, true
+		case "OPS_AGENT_METRICS_ADDR":
+			return "", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	agent, err := NewAgent(cfg, logx.NewLogger(&logs, slog.LevelDebug))
+	if err != nil {
+		t.Fatalf("NewAgent: %v", err)
+	}
+
+	agent.ProbeOnce(context.Background())
+	if err := agent.FlushIPBanHitsOnce(context.Background()); err != nil {
+		t.Fatalf("FlushIPBanHitsOnce: %v", err)
+	}
+
+	mu.Lock()
+	for _, p := range []string{"/api/health", "/api/ready", "/api/internal/v1/ops/flush-ip-ban-hits"} {
+		if got := seenHosts[p]; got != "api.turaidc.internal" {
+			t.Fatalf("Host header for %s = %q, want api.turaidc.internal", p, got)
+		}
+	}
+	mu.Unlock()
+
+	logged := logs.String()
+	for _, leak := range []string{"SecretHealthTok1", "SecretReadyTok2", "probe_token="} {
+		if strings.Contains(logged, leak) {
+			t.Fatalf("sensitive query secret %q leaked into opsagent logs:\n%s", leak, logged)
+		}
+	}
+}

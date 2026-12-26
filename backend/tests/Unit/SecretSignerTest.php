@@ -6,6 +6,7 @@ namespace Tests\Unit;
 
 use App\Support\SecretSigner;
 use InvalidArgumentException;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
@@ -155,5 +156,15 @@ final class SecretSignerTest extends TestCase
 
         $verifyB64Param = (new ReflectionMethod(SecretSigner::class, 'verifyBase64Url'))->getParameters()[1];
         $this->assertNotEmpty($verifyB64Param->getAttributes(SensitiveParameter::class));
+    }
+
+    public function test_serialization_is_blocked_to_prevent_secret_leakage(): void
+    {
+        $signer = new SecretSigner('fixture-'.bin2hex(random_bytes(8)));
+
+        $this->expectException(LogicException::class);
+        $this->expectExceptionMessage('SecretSigner does not support serialization.');
+
+        serialize($signer);
     }
 }

@@ -40,6 +40,7 @@ type Config struct {
 	Path                 string
 	MetricsAddr          string
 	InternalAPIBase      string
+	InternalAPIHost      string
 	InternalSecret       string
 	MaxConnections       int
 	HandshakeTimeout     time.Duration
@@ -105,6 +106,9 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_INTERNAL_API_BASE")); v != "" {
 		cfg.InternalAPIBase = v
+	}
+	if v := strings.TrimSpace(getenv("VNC_RELAY_INTERNAL_API_HOST")); v != "" {
+		cfg.InternalAPIHost = v
 	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_INTERNAL_SECRET")); v != "" {
 		cfg.InternalSecret = v
@@ -183,6 +187,7 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	fs.StringVar(&cfg.Path, "path", cfg.Path, "WebSocket endpoint path (VNC_RELAY_PATH)")
 	fs.StringVar(&cfg.MetricsAddr, "metrics-addr", cfg.MetricsAddr, "Metrics/health listen address, empty to disable (VNC_RELAY_METRICS_ADDR)")
 	fs.StringVar(&cfg.InternalAPIBase, "internal-api-base", cfg.InternalAPIBase, "Laravel internal API base URL (VNC_RELAY_INTERNAL_API_BASE)")
+	fs.StringVar(&cfg.InternalAPIHost, "internal-api-host", cfg.InternalAPIHost, "Optional Host header override for internal API requests (VNC_RELAY_INTERNAL_API_HOST)")
 	fs.StringVar(&cfg.InternalSecret, "internal-secret", cfg.InternalSecret, "Shared HMAC secret for internal API (VNC_RELAY_INTERNAL_SECRET, fallback INTERNAL_SUBSYSTEM_SECRET)")
 	fs.IntVar(&cfg.MaxConnections, "max-connections", cfg.MaxConnections, "Maximum concurrent relay connections (VNC_RELAY_MAX_CONNECTIONS)")
 	fs.DurationVar(&cfg.HandshakeTimeout, "handshake-timeout", cfg.HandshakeTimeout, "Handshake timeout (VNC_RELAY_HANDSHAKE_TIMEOUT)")
@@ -210,6 +215,7 @@ func (c *Config) Validate() error {
 	c.Host = strings.TrimSpace(c.Host)
 	c.Path = strings.TrimSpace(c.Path)
 	c.InternalAPIBase = strings.TrimRight(strings.TrimSpace(c.InternalAPIBase), "/")
+	c.InternalAPIHost = strings.TrimSpace(c.InternalAPIHost)
 	c.MetricsAddr = strings.TrimSpace(c.MetricsAddr)
 	if strings.EqualFold(c.MetricsAddr, "disabled") || strings.EqualFold(c.MetricsAddr, "off") {
 		c.MetricsAddr = ""
@@ -232,9 +238,11 @@ func (c *Config) Validate() error {
 	if !strings.HasPrefix(c.Path, "/") {
 		c.Path = "/" + c.Path
 	}
-	parsedBase, err := url.Parse(c.InternalAPIBase)
-	if err != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" {
-		return fmt.Errorf("%w: internal API base URL %q is invalid", ErrInvalidConfig, c.InternalAPIBase)
+	if err := validateInternalAPIBase(c.InternalAPIBase); err != nil {
+		return fmt.Errorf("%w: internal API base URL %q: %v", ErrInvalidConfig, c.InternalAPIBase, err)
+	}
+	if c.InternalAPIHost != "" && hasInvalidHostHeader(c.InternalAPIHost) {
+		return fmt.Errorf("%w: internal API host header %q must not contain whitespace or control characters", ErrInvalidConfig, c.InternalAPIHost)
 	}
 	if c.MaxConnections <= 0 {
 		return fmt.Errorf("%w: max-connections must be positive", ErrInvalidConfig)
@@ -275,4 +283,48 @@ func parseBoolFlex(raw string) (bool, error) {
 	default:
 		return false, fmt.Errorf("invalid boolean value %q", raw)
 	}
+}
+
+func validateInternalAPIBase(raw string) error {
+	parsedBase, err := url.Parse(raw)
+	if err != nil || parsedBase.Host == "" || parsedBase.Hostname() == "" {
+		return errors.New("must be a valid http:// or https:// base URL")
+	}
+	if parsedBase.User != nil {
+		return errors.New("must not contain embedded userinfo")
+	}
+	if (parsedBase.Path != "" && parsedBase.Path != "/") || parsedBase.RawQuery != "" || parsedBase.ForceQuery || parsedBase.Fragment != "" {
+		return errors.New("must not contain path, query, or fragment")
+	}
+	switch strings.ToLower(parsedBase.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if !isLoopbackHost(parsedBase.Hostname()) {
+			return errors.New("http:// is only allowed for loopback hosts (127.0.0.1, ::1, localhost); use https:// otherwise")
+		}
+		return nil
+	default:
+		return errors.New("scheme must be http or https")
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	normalized := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	switch normalized {
+	case "127.0.0.1", "::1", "localhost":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasInvalidHostHeader(host string) bool {
+	for i := 0; i < len(host); i++ {
+		b := host[i]
+		if b <= 0x20 || b == 0x7f {
+			return true
+		}
+	}
+	return false
 }

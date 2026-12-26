@@ -325,7 +325,7 @@ class AuthService
         string $ip,
         ?string $userAgent = null,
         ?array $pendingSocialBind = null,
-        ?string $expectedPasswordDigest = null,
+        #[\SensitiveParameter] ?string $expectedPasswordDigest = null,
     ): array {
         if (trim((string) ($user->email ?? '')) !== '') {
             $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
@@ -476,7 +476,7 @@ class AuthService
         string $loginMethod,
         string $ip,
         ?string $userAgent,
-        ?string $passwordDigest = null,
+        #[\SensitiveParameter] ?string $passwordDigest = null,
         ?array $pendingSocialBind = null,
         ?string $loginAccount = null,
     ): array {
@@ -502,7 +502,7 @@ class AuthService
         string $loginMethod,
         string $ip,
         ?string $userAgent,
-        ?string $passwordDigest = null,
+        #[\SensitiveParameter] ?string $passwordDigest = null,
         ?array $pendingSocialBind = null,
         ?string $loginAccount = null,
     ): array {
@@ -540,7 +540,7 @@ class AuthService
     /**
      * 客户注册
      */
-    public function clientRegister(array $data, string $ip): array
+    public function clientRegister(#[\SensitiveParameter] array $data, string $ip): array
     {
         $accountType = AccountIdentifier::detectType((string) ($data['account'] ?? ''));
         if (! $accountType) {
@@ -1948,7 +1948,7 @@ class AuthService
     /**
      * 判断是否为可用密码哈希（bcrypt 或 argon2）。
      */
-    private function isUsablePasswordHash(string $stored): bool
+    private function isUsablePasswordHash(#[\SensitiveParameter] string $stored): bool
     {
         return $this->isBcryptHash($stored) || str_starts_with($stored, '$argon2');
     }
@@ -1956,7 +1956,7 @@ class AuthService
     /**
      * 判断是否为 bcrypt 哈希。旧站迁移密码（###+MD5 等）不属于 bcrypt，直接登录一律拒绝。
      */
-    private function isBcryptHash(string $stored): bool
+    private function isBcryptHash(#[\SensitiveParameter] string $stored): bool
     {
         return str_starts_with($stored, '$2y$')
             || str_starts_with($stored, '$2a$')

@@ -64,7 +64,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 ->prefix('api/v2/zjmf')
                 ->group(base_path('routes/v2-zjmf-upstream.php'));
 
-            Route::middleware(['internal.subsystem', 'throttle:600,1'])
+            Route::middleware(['internal.subsystem'])
                 ->prefix('api/internal/v1')
                 ->group(base_path('routes/internal-v1.php'));
 
@@ -114,7 +114,7 @@ return Application::configure(basePath: dirname(__DIR__))
             return '/';
         });
 
-        $middleware->validateCsrfTokens(except: [
+        $middleware->preventRequestForgery(except: [
             'upload_image',
             // 安装向导运行于全新站点，session/cookie 域名与 HTTPS 可能尚未就绪，
             // 豁免 CSRF；防重放依赖安装锁（storage/app/install.lock）与限流。

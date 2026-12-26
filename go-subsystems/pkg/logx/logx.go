@@ -150,6 +150,12 @@ func formatSanitizedURLError(ue *url.Error, depth int) string {
 	}
 }
 
+// SanitizeURL strips URL userinfo, query strings, and fragments from a URL string
+// so embedded credentials or tokens are never emitted to logs.
+func SanitizeURL(rawURL string) string {
+	return sanitizeURLString(rawURL)
+}
+
 func sanitizeURLString(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -196,7 +202,7 @@ func sanitizeInlineURLs(s string) string {
 	for _, scheme := range schemes {
 		searchFrom := 0
 		for {
-			idx := strings.Index(out[searchFrom:], scheme)
+			idx := indexFoldASCII(out[searchFrom:], scheme)
 			if idx < 0 {
 				break
 			}
@@ -216,4 +222,31 @@ func sanitizeInlineURLs(s string) string {
 		}
 	}
 	return out
+}
+
+func indexFoldASCII(s, lowerNeedle string) int {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return 0
+	}
+	if n > len(s) {
+		return -1
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }

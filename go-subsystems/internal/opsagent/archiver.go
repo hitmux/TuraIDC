@@ -27,6 +27,8 @@ var (
 	ErrPathEscape = errors.New("opsagent: path escapes archive root directory")
 	// ErrSymlinkBlocked indicates a symlink was encountered inside the archive root and refused.
 	ErrSymlinkBlocked = errors.New("opsagent: symlinks are not allowed inside archive directory")
+	// ErrSourceModified indicates the source log was appended or modified while streaming gzip.
+	ErrSourceModified = errors.New("opsagent: source file modified during archiving")
 )
 
 // ArchiveEntry records one file evaluated or compressed during an archive run.
@@ -62,6 +64,9 @@ type LogArchiver struct {
 	now        func() time.Time
 	logger     *slog.Logger
 	metrics    *Metrics
+	// Optional hook invoked in tests immediately after streaming gzip publishes
+	// and before pre-unlink source verification.
+	afterStreamHook func(relSrc string)
 }
 
 // NewLogArchiver creates a LogArchiver bound to rootDir.
@@ -263,19 +268,30 @@ func (a *LogArchiver) archiveRelFile(ctx context.Context, root *os.Root, realRoo
 		return entry, nil
 	}
 
-	finalRelDst, compressedBytes, fdInfo, err := a.streamGzipInRoot(ctx, root, realRoot, relSrc, relDst, lstatInfo)
+	finalRelDst, compressedBytes, fdInfo, err := a.streamGzipInRoot(ctx, root, relSrc, relDst, lstatInfo)
 	if err != nil {
 		return ArchiveEntry{}, err
 	}
 	entry.ArchivePath = filepath.Join(realRoot, filepath.FromSlash(finalRelDst))
 
-	// Re-verify source identity immediately before unlinking to prevent TOCTOU swap.
+	if a.afterStreamHook != nil {
+		a.afterStreamHook(relSrc)
+	}
+
+	// Re-verify source identity, size, and mtime immediately before unlinking to
+	// prevent TOCTOU swaps or losing lines appended while streaming gzip.
 	curInfo, err := root.Lstat(relSrc)
 	if err != nil {
+		_ = root.Remove(finalRelDst)
 		return ArchiveEntry{}, fmt.Errorf("opsagent: verify source before remove %q: %w", safeSrc, err)
 	}
 	if curInfo.Mode()&os.ModeSymlink != 0 || !curInfo.Mode().IsRegular() || !os.SameFile(fdInfo, curInfo) {
+		_ = root.Remove(finalRelDst)
 		return ArchiveEntry{}, fmt.Errorf("opsagent: source %q changed during archiving; refusing to unlink", safeSrc)
+	}
+	if curInfo.Size() != fdInfo.Size() || !curInfo.ModTime().Equal(fdInfo.ModTime()) {
+		_ = root.Remove(finalRelDst)
+		return ArchiveEntry{}, fmt.Errorf("%w: %q (size %d->%d); removed archive and kept source", ErrSourceModified, safeSrc, fdInfo.Size(), curInfo.Size())
 	}
 
 	if err := root.Remove(relSrc); err != nil {
@@ -373,7 +389,29 @@ func (a *LogArchiver) ArchiveOnce(ctx context.Context) (ArchiveReport, error) {
 		}
 
 		name := d.Name()
-		if strings.HasSuffix(strings.ToLower(name), ".gz") || strings.HasPrefix(name, ".archive-") {
+		// Clean up orphaned temporary archive files left behind by crashed runs.
+		if strings.HasPrefix(name, ".archive-") && strings.HasSuffix(name, ".gz.tmp") {
+			if info, infoErr := root.Lstat(relPath); infoErr == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) > time.Hour {
+				if !a.dryRun {
+					if rmErr := root.Remove(relPath); rmErr != nil {
+						if a.logger != nil {
+							a.logger.Warn("ops_agent_archive_orphan_cleanup_failed",
+								"path", filepath.Join(realRoot, filepath.FromSlash(relPath)),
+								"error", rmErr.Error(),
+							)
+						}
+					} else if a.logger != nil {
+						a.logger.Info("ops_agent_archive_orphan_cleaned",
+							"path", filepath.Join(realRoot, filepath.FromSlash(relPath)),
+						)
+					}
+				}
+			}
+			report.SkippedFiles++
+			return nil
+		}
+		// Skip dotfiles and non-.log files (including already compressed .gz files).
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".log") {
 			report.SkippedFiles++
 			return nil
 		}
@@ -415,6 +453,16 @@ func (a *LogArchiver) ArchiveOnce(ctx context.Context) (ArchiveReport, error) {
 
 		entry, archErr := a.archiveRelFile(ctx, root, realRoot, relPath, reason)
 		if archErr != nil {
+			if errors.Is(archErr, ErrSourceModified) {
+				report.SkippedFiles++
+				if a.logger != nil {
+					a.logger.Warn("ops_agent_archive_source_modified_skipped",
+						"path", filepath.Join(realRoot, filepath.FromSlash(relPath)),
+						"reason", archErr.Error(),
+					)
+				}
+				return nil
+			}
 			if errors.Is(archErr, ErrPathEscape) || errors.Is(archErr, ErrSymlinkBlocked) {
 				report.BlockedPaths++
 			} else {
@@ -483,7 +531,6 @@ func createTempInRoot(root *os.Root, relDir string) (*os.File, string, error) {
 func (a *LogArchiver) streamGzipInRoot(
 	ctx context.Context,
 	root *os.Root,
-	realRoot string,
 	relSrc string,
 	relDst string,
 	lstatInfo os.FileInfo,
@@ -544,7 +591,7 @@ func (a *LogArchiver) streamGzipInRoot(
 		return "", 0, nil, fmt.Errorf("opsagent: close source %q: %w", relSrc, err)
 	}
 
-	finalRelDst, err := a.publishArchiveExcl(root, realRoot, tmpRel, relSrc, relDst)
+	finalRelDst, err := a.publishArchiveExcl(root, tmpRel, relSrc, relDst)
 	if err != nil {
 		return "", 0, nil, err
 	}
@@ -553,11 +600,10 @@ func (a *LogArchiver) streamGzipInRoot(
 	return finalRelDst, compressedSize, fdInfo, nil
 }
 
-// publishArchiveExcl moves tmpRel to relDst without ever overwriting an existing
-// file or following a symlink: it first tries atomic hardlink (fails with EEXIST
-// if target exists) + root.Remove(tmpRel), falling back to O_CREATE|O_EXCL copy
-// inside root when hardlinks are unavailable.
-func (a *LogArchiver) publishArchiveExcl(root *os.Root, realRoot, tmpRel, relSrc, initialRelDst string) (string, error) {
+// publishArchiveExcl publishes tmpRel strictly inside os.Root using
+// root.OpenFile(..., O_CREATE|O_EXCL|O_WRONLY) so it never escapes os.Root
+// confinement, never overwrites an existing archive, and never follows symlinks.
+func (a *LogArchiver) publishArchiveExcl(root *os.Root, tmpRel, relSrc, initialRelDst string) (string, error) {
 	candidate := initialRelDst
 	for attempt := 0; attempt < 5; attempt++ {
 		if err := verifyNoSymlinkSegments(root, candidate, true); err != nil {
@@ -570,22 +616,6 @@ func (a *LogArchiver) publishArchiveExcl(root *os.Root, realRoot, tmpRel, relSrc
 			return "", statErr
 		}
 
-		// Verify parent directory has no symlinks and atomically link without overwrite.
-		absTmp := filepath.Join(realRoot, filepath.FromSlash(tmpRel))
-		absDst := filepath.Join(realRoot, filepath.FromSlash(candidate))
-		linkErr := os.Link(absTmp, absDst)
-		if linkErr == nil {
-			if err := root.Remove(tmpRel); err != nil {
-				return "", fmt.Errorf("opsagent: remove temp archive %q: %w", tmpRel, err)
-			}
-			return candidate, nil
-		}
-		if os.IsExist(linkErr) {
-			candidate = fmt.Sprintf("%s.%d.%d.gz", relSrc, a.now().UTC().UnixNano(), attempt+1)
-			continue
-		}
-
-		// Fallback when filesystem does not support hardlinks: copy via O_CREATE|O_EXCL inside os.Root.
 		dstFile, err := root.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			if os.IsExist(err) {

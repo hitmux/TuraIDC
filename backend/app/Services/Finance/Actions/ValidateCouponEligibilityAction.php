@@ -200,7 +200,7 @@ final readonly class ValidateCouponEligibilityAction
         $discountValue = self::toFloat($coupon->discount_value);
 
         if ($discountType === 'fixed') {
-            $discountMoney = self::toMoney($discountValue)->max(Money::zero());
+            $discountMoney = self::toMoney($coupon->discount_value)->max(Money::zero());
         } elseif ($discountType === 'percentage') {
             // 折扣值按“折率百分比”语义存储（如 80 表示 8 折，即减免 20% = 2000 基点）
             $discountRate = max(min($discountValue, 100.0), 0.0);
@@ -335,7 +335,7 @@ final readonly class ValidateCouponEligibilityAction
         $discountValue = self::toFloat($coupon->discount_value);
 
         if ($discountType === 'fixed') {
-            return '立减 ¥'.self::toMoney($discountValue)->toYuanString();
+            return '立减 ¥'.self::toMoney($coupon->discount_value)->toYuanString();
         }
 
         if ($discountType === 'percentage') {
@@ -455,6 +455,6 @@ final readonly class ValidateCouponEligibilityAction
             return Money::zero();
         }
 
-        return Money::fromYuan(number_format(round((float) $value, 2), 2, '.', ''));
+        return Money::fromNumeric($value);
     }
 }

@@ -301,6 +301,12 @@ func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request, max
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return nil, false
 	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		s.metrics.IncAuthRejected()
+		s.logger.Warn("egress_gateway_query_rejected", "path", r.URL.Path)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "query parameters are not allowed"})
+		return nil, false
+	}
 
 	limited := http.MaxBytesReader(w, r.Body, maxInboundBytes)
 	body, err := io.ReadAll(limited)
@@ -434,6 +440,10 @@ func (s *Server) handleBatchFetch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const budgetReadChunkSize = 32 * 1024
+
+var errBatchBudgetExceeded = errors.New("batch response body memory budget exceeded")
+
 type batchResponseBudget struct {
 	limit int64
 	used  atomic.Int64
@@ -459,6 +469,49 @@ func (b *batchResponseBudget) tryConsume(n int64) bool {
 		if b.used.CompareAndSwap(cur, cur+n) {
 			return true
 		}
+	}
+}
+
+func (b *batchResponseBudget) release(n int64) {
+	if n <= 0 {
+		return
+	}
+	for {
+		cur := b.used.Load()
+		next := cur - n
+		if next < 0 {
+			next = 0
+		}
+		if b.used.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+type streamingBudgetReader struct {
+	r        io.Reader
+	budget   *batchResponseBudget
+	consumed int64
+}
+
+func (br *streamingBudgetReader) Read(p []byte) (int, error) {
+	if len(p) > budgetReadChunkSize {
+		p = p[:budgetReadChunkSize]
+	}
+	n, err := br.r.Read(p)
+	if n > 0 && br.budget != nil {
+		if !br.budget.tryConsume(int64(n)) {
+			return 0, errBatchBudgetExceeded
+		}
+		br.consumed += int64(n)
+	}
+	return n, err
+}
+
+func (br *streamingBudgetReader) releaseAll() {
+	if br != nil && br.budget != nil && br.consumed > 0 {
+		br.budget.release(br.consumed)
+		br.consumed = 0
 	}
 }
 
@@ -597,7 +650,7 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 		s.metrics.IncErrors()
 		return FetchResponse{
 			DurationMS: time.Since(start).Milliseconds(),
-			Error:      fmt.Sprintf("build request failed: %v", err),
+			Error:      fmt.Sprintf("build request failed: %s", logx.SanitizeURLError(err)),
 		}
 	}
 
@@ -621,15 +674,33 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 		s.classifyTransportError(err)
 		return FetchResponse{
 			DurationMS: time.Since(start).Milliseconds(),
-			Error:      err.Error(),
+			Error:      logx.SanitizeURLError(err),
 		}
 	}
 	defer resp.Body.Close()
 
-	readCap := s.cfg.MaxBodyBytes
+	if budget != nil && budget.remaining() <= 0 {
+		s.metrics.IncErrors()
+		return FetchResponse{
+			StatusCode: resp.StatusCode,
+			Headers:    cloneHeaders(resp.Header),
+			DurationMS: time.Since(start).Milliseconds(),
+			Error:      fmt.Sprintf("batch response body memory budget exceeded (%d bytes)", budget.limit),
+		}
+	}
+
+	var reader io.Reader = io.LimitReader(resp.Body, s.cfg.MaxBodyBytes+1)
+	var bReader *streamingBudgetReader
 	if budget != nil {
-		rem := budget.remaining()
-		if rem <= 0 {
+		bReader = &streamingBudgetReader{r: reader, budget: budget}
+		reader = bReader
+	}
+
+	respBytes, readErr := io.ReadAll(reader)
+	if readErr != nil {
+		respBytes = nil
+		bReader.releaseAll()
+		if errors.Is(readErr, errBatchBudgetExceeded) {
 			s.metrics.IncErrors()
 			return FetchResponse{
 				StatusCode: resp.StatusCode,
@@ -638,37 +709,23 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 				Error:      fmt.Sprintf("batch response body memory budget exceeded (%d bytes)", budget.limit),
 			}
 		}
-		if rem < readCap {
-			readCap = rem
-		}
-	}
-
-	respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, readCap+1))
-	if readErr != nil {
 		s.classifyTransportError(readErr)
 		return FetchResponse{
 			StatusCode: resp.StatusCode,
 			Headers:    cloneHeaders(resp.Header),
 			DurationMS: time.Since(start).Milliseconds(),
-			Error:      readErr.Error(),
+			Error:      logx.SanitizeURLError(readErr),
 		}
 	}
 	if int64(len(respBytes)) > s.cfg.MaxBodyBytes {
+		respBytes = nil
+		bReader.releaseAll()
 		s.metrics.IncErrors()
 		return FetchResponse{
 			StatusCode: resp.StatusCode,
 			Headers:    cloneHeaders(resp.Header),
 			DurationMS: time.Since(start).Milliseconds(),
 			Error:      fmt.Sprintf("response body exceeds max_body_bytes limit (%d)", s.cfg.MaxBodyBytes),
-		}
-	}
-	if budget != nil && !budget.tryConsume(int64(len(respBytes))) {
-		s.metrics.IncErrors()
-		return FetchResponse{
-			StatusCode: resp.StatusCode,
-			Headers:    cloneHeaders(resp.Header),
-			DurationMS: time.Since(start).Milliseconds(),
-			Error:      fmt.Sprintf("batch response body memory budget exceeded (%d bytes)", budget.limit),
 		}
 	}
 

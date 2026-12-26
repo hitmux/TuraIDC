@@ -160,6 +160,7 @@ type apiEnvelope struct {
 // InternalClient calls Laravel's HMAC-signed internal VNC control-plane endpoints.
 type InternalClient struct {
 	baseURL    string
+	hostHeader string
 	signer     *internalauth.Signer
 	httpClient *http.Client
 }
@@ -189,6 +190,14 @@ func NewInternalClient(baseURL, secret string, timeout time.Duration) (*Internal
 			},
 		},
 	}, nil
+}
+
+// SetHostHeader sets an optional HTTP Host header override for internal API requests
+// (useful when connecting to internal Nginx on loopback such as http://127.0.0.1:8080).
+func (c *InternalClient) SetHostHeader(host string) {
+	if c != nil {
+		c.hostHeader = strings.TrimSpace(host)
+	}
 }
 
 // CloseIdleConnections releases idle keep-alive connections held by the internal API client.
@@ -268,6 +277,9 @@ func (c *InternalClient) doSignedPost(ctx context.Context, endpoint string, body
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
+	}
+	if c.hostHeader != "" {
+		req.Host = c.hostHeader
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")

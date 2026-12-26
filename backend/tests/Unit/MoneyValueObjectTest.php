@@ -67,6 +67,60 @@ final class MoneyValueObjectTest extends TestCase
         $this->assertSame(-1000, Money::fromYuan('-9.995', true)->cents());
     }
 
+    public function test_from_numeric_preserves_decimal_string_precision_and_handles_int_and_float(): void
+    {
+        // 大额高精度十进制字符串不经过 float 转换，分位精确无损
+        $highPrecision = Money::fromNumeric('99999999999999.99');
+        $this->assertSame(9_999_999_999_999_999, $highPrecision->cents());
+        $this->assertSame('99999999999999.99', $highPrecision->toYuanString());
+        $this->assertSame('-99999999999999.99', Money::fromNumeric('-99999999999999.99')->toYuanString());
+
+        // int 与 string
+        $this->assertSame(0, Money::fromNumeric(0)->cents());
+        $this->assertSame(1500, Money::fromNumeric(15)->cents());
+        $this->assertSame(-2500, Money::fromNumeric(-25)->cents());
+        $this->assertSame(1235, Money::fromNumeric(' 12.345 ')->cents());
+        $this->assertSame(1234, Money::fromNumeric('12.34', false)->cents());
+
+        // 有限 float：默认允许四舍五入，关闭舍入时接受精确到分并拒绝亚分浮点
+        $this->assertSame(1234, Money::fromNumeric(12.34)->cents());
+        $this->assertSame(1235, Money::fromNumeric(12.345)->cents());
+        $this->assertSame(1234, Money::fromNumeric(12.34, false)->cents());
+        $this->assertSame(0, Money::fromNumeric(-0.0, false)->cents());
+    }
+
+    #[DataProvider('invalidNumericProvider')]
+    public function test_from_numeric_rejects_non_finite_and_invalid_values(mixed $invalid, bool $allowRounding): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        Money::fromNumeric($invalid, $allowRounding);
+    }
+
+    /**
+     * @return array<string, array{0: mixed, 1: bool}>
+     */
+    public static function invalidNumericProvider(): array
+    {
+        return [
+            'positive inf' => [INF, true],
+            'negative inf' => [-INF, true],
+            'nan' => [NAN, true],
+            'positive inf strict' => [INF, false],
+            'nan strict' => [NAN, false],
+            'sub cent float strict' => [12.345, false],
+            'tiny scientific float strict' => [1e-6, false],
+            'sub cent string strict' => ['12.345', false],
+            'scientific string' => ['1e2', true],
+            'empty string' => ['', true],
+            'non numeric string' => ['abc', true],
+            'null' => [null, true],
+            'bool' => [true, true],
+            'array' => [[12.34], true],
+            'object' => [new \stdClass, true],
+        ];
+    }
+
     #[DataProvider('invalidYuanStringProvider')]
     public function test_from_yuan_rejects_malformed_or_excess_precision_strings(string $invalid): void
     {

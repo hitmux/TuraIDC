@@ -8587,12 +8587,6 @@ parameters:
 			path: plugins/addons/zjmf_bridge/src/Services/ZjmfServiceService.php
 
 		-
-			message: '#^Call to an undefined method TuraIDC\\Plugins\\Captcha\\Corptcha\\Lib\\CorptchaCaptchaService\:\:isHttpUrl\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: plugins/captcha/corptcha/lib/CorptchaCaptchaService.php
-
-		-
 			message: '#^Call to function is_array\(\) with non\-empty\-array\<mixed\> will always evaluate to true\.$#'
 			identifier: function.alreadyNarrowedType
 			count: 1

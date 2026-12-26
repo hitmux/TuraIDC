@@ -91,12 +91,15 @@ final readonly class SettleZeroAmountInvoiceAction
                 $onClosePendingPayments,
                 &$alreadySettled,
             ): Invoice {
-                // 统一行锁：先锁账单及其关联订单，保证与支付/取消流程锁序一致
+                // 统一行锁：先锁账单及其关联订单，保证与支付/取消流程锁序一致（Invoice -> Order）
                 /** @var Invoice $lockedInvoice */
                 $lockedInvoice = Invoice::query()
                     ->lockForUpdate()
-                    ->with('order')
                     ->findOrFail($invoice->id);
+                $lockedOrder = (int) ($lockedInvoice->order_id ?? 0) > 0
+                    ? Order::query()->lockForUpdate()->find((int) $lockedInvoice->order_id)
+                    : null;
+                $lockedInvoice->setRelation('order', $lockedOrder);
                 $this->assertInvoiceOwner($lockedInvoice, $user);
 
                 $currentStatus = InvoiceStatusEnum::tryFromLegacy($lockedInvoice->status);
@@ -299,6 +302,6 @@ final readonly class SettleZeroAmountInvoiceAction
             return Money::zero();
         }
 
-        return Money::fromYuan(number_format(round((float) $value, 2), 2, '.', ''));
+        return Money::fromNumeric($value);
     }
 }

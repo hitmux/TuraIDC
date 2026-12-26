@@ -1,5 +1,12 @@
 <?php
 
+$rawExternalWorker = env('TURAIDC_EXTERNAL_QUEUE_WORKER');
+$externalWorker = ($rawExternalWorker === null || (is_string($rawExternalWorker) && trim($rawExternalWorker) === ''))
+    ? strtolower((string) env('QUEUE_CONNECTION', 'redis')) === 'redis'
+    : (is_bool($rawExternalWorker)
+        ? $rawExternalWorker
+        : filter_var($rawExternalWorker, FILTER_VALIDATE_BOOLEAN));
+
 return [
     // 推荐默认采用 Redis 队列 + 常驻 systemd Worker（deploy/systemd/turaidc-queue-worker@.service）。
     // 旧的 database 队列 + 每分钟 cron `queue:drain` 模式已标记废弃归档，仅按显式 env 保留兼容。
@@ -14,8 +21,8 @@ return [
     'turaidc_schedule_fast_queue' => env('TURAIDC_SCHEDULE_FAST_QUEUE', 'automation-fast'),
     'turaidc_schedule_heavy_queue' => env('TURAIDC_SCHEDULE_HEAVY_QUEUE', 'automation-heavy'),
     // 按队列驱动自动推导默认值：推荐 Redis 队列默认启用外部常驻 Worker，
-    // 存量显式配置 QUEUE_CONNECTION=database 或测试环境 sync 且未显式声明该变量时保持 false，避免升级后 queue:drain 静默停摆。
-    'external_worker' => (bool) env('TURAIDC_EXTERNAL_QUEUE_WORKER', env('QUEUE_CONNECTION', 'redis') === 'redis'),
+    // 存量显式配置 QUEUE_CONNECTION=database 或测试环境 sync 且未显式声明该变量（或为空串）时回退自动推导，避免升级后 queue:drain 静默停摆。
+    'external_worker' => $externalWorker,
     'turaidc_worker_timeout' => 1200,
     'turaidc_worker_max_timeout' => 3600,
     'turaidc_worker_tries' => 3,

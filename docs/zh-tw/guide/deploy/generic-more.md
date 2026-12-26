@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: 255d2129c47578fbedf893d3ae49a0d8ce31a82950d6b1f2424718f542d2e415
+sourceHash: 80fac7b6275aba03aa2bc690ba39707106c84e2d0a725015706f475b757344d4
 generated: zh-tw
 ---
 
@@ -85,31 +85,33 @@ curl -s -A 'Mozilla/5.0 (compatible; Googlebot/2.1)' https://www.你的域名.co
 
 ## VNC Relay 程序駐守（控制台遠端桌面）
 
-若要啟用 VNC 遠端桌面功能，需執行 `vnc:relay` 程序，並將對外 WebSocket 路徑（預設 `/ws/vnc`）反代到 `127.0.0.1:8100`。下面兩種守護方式按實際環境二選一。
+若要啟用 VNC 遠端桌面功能，推薦使用同倉 Go 子系統 `/usr/local/bin/turaidc-edge vnc-relay`（由 `go-subsystems/` 編譯，支援高併發 goroutine 雙向中轉與 `Dialer.Control` 防 SSRF/DNS Rebinding），並將對外 WebSocket 路徑（預設 `/ws/vnc`）反代到 `127.0.0.1:8100`。`turaidc-edge` 通過獨立最小許可權環境檔案 `/etc/turaidc/edge.env`（複製自 `deploy/systemd/edge.env.example`，許可權 `0640`）讀取 `INTERNAL_SUBSYSTEM_SECRET`（與 `backend/.env` 一致，至少 32 位元組隨機值，留空 fail-closed）與 `VNC_RELAY_INTERNAL_API_BASE`（裸機內部 Nginx 迴環拓撲下設為 `http://127.0.0.1:8080`）。舊 PHP 命令 `php artisan vnc:relay` 已標記 `@deprecated`，僅保留用於緊急回退或本地相容。下面兩種守護方式按實際環境二選一。
 
 ### 1. supervisor 常駐
 
 ```ini
-[program:finance-vnc-relay]
-directory=/path/to/TuraIDC/backend
-command=php artisan vnc:relay --host=127.0.0.1 --port=8100
+[program:turaidc-vnc-relay]
+directory=/opt/turaidc
+command=/usr/local/bin/turaidc-edge vnc-relay
+environment=INTERNAL_SUBSYSTEM_SECRET="<your-32-plus-byte-secret>",VNC_RELAY_HOST="127.0.0.1",VNC_RELAY_PORT="8100",VNC_RELAY_INTERNAL_API_BASE="http://127.0.0.1:8080"
 autostart=true
 autorestart=true
 user=www-data
 ```
 
-也可使用 `php artisan app:serve --with-schedule` 同時託管多個服務，但生產環境建議拆分程序。
+生產環境建議拆分獨立程序並優先採用下方 `systemd` 強沙箱單元（載入 `/etc/turaidc/edge.env`，避免金鑰寫入 Supervisor 公共配置）。
 
 ### 2. systemd 常駐（裸機）
 
-以下內容與倉庫 `deploy/systemd/turaidc-vnc-relay.service` 保持一致（預設使用者 `nginx:nginx` 對齊 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，請改為 `www-data`）。
+以下內容與倉庫 `deploy/systemd/turaidc-vnc-relay.service` 保持一致（預設使用者 `nginx:nginx` 對齊 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，請改為 `www-data`，`/etc/turaidc/edge.env` 同步設為 `root:www-data` `0640`）。啟動前先完成 `/usr/local/bin/turaidc-edge` 編譯安裝與 `/etc/turaidc/edge.env` 初始化（完整命令見 [裸機原始碼部署](bare-metal.md)）。
 
 `/etc/systemd/system/turaidc-vnc-relay.service`：
 
 ```ini
 [Unit]
-Description=TuraIDC VNC Relay (php artisan vnc:relay)
-After=network.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
+Description=TuraIDC Go VNC Relay (turaidc-edge vnc-relay)
+After=network-online.target nginx.service php-fpm.service
+Wants=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -118,21 +120,34 @@ Type=simple
 # 默认对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 www-data。
 User=nginx
 Group=nginx
-WorkingDirectory=/opt/turaidc/backend
-# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.4 模块流），请改为 /usr/bin/php84。
-ExecStart=/usr/bin/php artisan vnc:relay --host=127.0.0.1
+WorkingDirectory=/opt/turaidc
+# 仅加载最小权限 Go 边车环境文件（见 deploy/systemd/edge.env.example，0640 root:nginx），
+# 严禁挂载完整 backend/.env 避免暴露 APP_KEY / DB_PASSWORD 等核心业务密钥。
+EnvironmentFile=/etc/turaidc/edge.env
+# 由同仓 go-subsystems 构建：
+#   cd /opt/turaidc/go-subsystems && go build -trimpath -o /usr/local/bin/turaidc-edge ./cmd/turaidc-edge
+# 若需紧急回退至已废弃的旧 PHP 单进程中转，可临时改为：
+#   /usr/bin/php /opt/turaidc/backend/artisan vnc:relay --host=127.0.0.1
+ExecStart=/usr/local/bin/turaidc-edge vnc-relay
 Restart=always
 RestartSec=3
-LimitNOFILE=8192
+LimitNOFILE=65535
+UMask=0027
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/turaidc/backend/storage
 ProtectHome=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
 CapabilityBoundingSet=
 RestrictSUIDSGID=yes
 LockPersonality=yes
@@ -146,3 +161,5 @@ systemctl daemon-reload
 systemctl enable --now turaidc-vnc-relay
 ss -tlnp | grep 8100   # 确认 127.0.0.1:8100 已监听
 ```
+
+如需啟用同倉其他 Go 邊車模組，可按相同方式複用 `/etc/turaidc/edge.env` 安裝倉庫中的 `deploy/systemd/turaidc-egress-gateway.service` 與 `deploy/systemd/turaidc-ops-agent.service`。

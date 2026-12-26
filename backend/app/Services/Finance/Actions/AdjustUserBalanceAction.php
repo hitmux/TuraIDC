@@ -57,7 +57,7 @@ final readonly class AdjustUserBalanceAction
             throw new BusinessException('请求缺少幂等标识，请刷新页面后重试');
         }
 
-        $targetMoney = self::toMoney($amount);
+        $targetMoney = Money::fromNumeric($amount);
         if ($targetMoney->isZero()) {
             throw new BusinessException('调整金额不能为 0');
         }
@@ -103,7 +103,7 @@ final readonly class AdjustUserBalanceAction
                     );
                 }
 
-                $balanceAfter = $this->accountService->setCashBalance($lockedUser, (float) $newBalanceMoney->toYuanString());
+                $balanceAfter = $this->accountService->setCashBalance($lockedUser, $newBalanceMoney->toYuanString());
                 $isCredit = $targetMoney->isPositive();
 
                 $eventType = $isCredit
@@ -226,6 +226,6 @@ final readonly class AdjustUserBalanceAction
             return Money::zero();
         }
 
-        return Money::fromYuan(number_format(round((float) $value, 2), 2, '.', ''));
+        return Money::fromNumeric($value);
     }
 }

@@ -295,7 +295,7 @@ export function validateProductionEnv(values) {
   validateExactValue(values, failures, "DB_CONNECTION", "mysql");
   validateExactValue(values, failures, "CACHE_STORE", "redis");
   validateExactValue(values, failures, "SESSION_DRIVER", "file");
-  const queueConnection = String(values.QUEUE_CONNECTION ?? "").trim();
+  const queueConnection = String(values.QUEUE_CONNECTION ?? "").trim().toLowerCase();
   if (queueConnection !== "redis" && queueConnection !== "database") {
     addFailure(
       failures,
@@ -1249,7 +1249,7 @@ export function parseArguments(argv) {
   return options;
 }
 
-function loadEnvValues(envPath) {
+export function loadEnvValues(envPath, runtimeEnvironment = process.env) {
   const fileValues = parseEnv(readFileSync(path.resolve(envPath), "utf8"));
   const values = { ...fileValues };
   const relevantKeys = [
@@ -1272,11 +1272,12 @@ function loadEnvValues(envPath) {
     "SESSION_HTTP_ONLY",
     "SESSION_SAME_SITE",
     "SESSION_SECURE_COOKIE",
+    "TURAIDC_EXTERNAL_QUEUE_WORKER",
   ];
 
   for (const key of relevantKeys) {
-    if (process.env[key] !== undefined) {
-      values[key] = process.env[key];
+    if (runtimeEnvironment[key] !== undefined) {
+      values[key] = runtimeEnvironment[key];
     }
   }
   return values;

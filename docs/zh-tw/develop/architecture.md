@@ -3,7 +3,7 @@ status: current
 updated: 2026-12-26
 owner: backend-platform
 source: develop/architecture.md
-sourceHash: ca50c8209beb397f53e7beb03e37a81bf067f06aeeb19cb28ab56cc57a18a109
+sourceHash: c9db682f4bd91f2372072f3aa001a98010028e093ee2f2916c4c7dd6a3f1cff8
 generated: zh-tw
 ---
 
@@ -16,17 +16,17 @@ generated: zh-tw
 
 ```text
 turaidc/
-├── backend/                  Laravel 13 后端（PHP 8.6+）
-├── go-subsystems/            同仓 Go 模块化子系统（turaidc-edge：vnc-relay / egress-gateway / ops-agent）
-├── frontend-admin-v3/        当前管理端，Vue 3 + TDesign
-├── frontend-user-v3-www/     官网与用户入口，Vue 3 + Element Plus
-├── frontend-user-v4-console/ 新版用户控制台，Vue 3 + TDesign
-├── shared/                   跨前端共享包
-├── site-web/                 Astro 开源宣传官网（www.turaidc.com）
-├── docs-web/                 VitePress 多语言文档站（docs.turaidc.com）
-├── deploy/                   部署模板与运维辅助脚本
-├── demo/                     演示站点与快速试用配置
-└── docs/                     项目长期开发文档
+├── backend/                  # Laravel 13 后端（PHP 8.6+）
+├── go-subsystems/            # 同仓 Go 模块化子系统（turaidc-edge：vnc-relay / egress-gateway / ops-agent）
+├── frontend-admin-v3/        # 当前管理端，Vue 3 + TDesign
+├── frontend-user-v3-www/     # 官网与用户入口，Vue 3 + Element Plus
+├── frontend-user-v4-console/ # 新版用户控制台，Vue 3 + TDesign
+├── shared/                   # 跨前端共享包
+├── site-web/                 # Astro 开源宣传官网（www.turaidc.com）
+├── docs-web/                 # VitePress 多语言文档站（docs.turaidc.com）
+├── deploy/                   # 部署模板与运维辅助脚本
+├── demo/                     # 演示站点与快速试用配置
+└── docs/                     # 项目长期开发文档
 ```
 
 當前不存在 `frontend-admin`、`frontend-client`、`frontend-user-v3-console`、`frontend-www-v2`、`frontend-console-v2`。文件或指令碼中若出現這些路徑，先按歷史引用處理並核對真實目錄。

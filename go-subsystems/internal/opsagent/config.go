@@ -37,6 +37,7 @@ type Config struct {
 	ProbeTimeout       time.Duration
 	AlertThreshold     int
 	MetricsAddr        string
+	InternalAPIHost    string
 	InternalSecret     string
 	FlushIPBanURL      string
 	FlushIPBanInterval time.Duration
@@ -112,6 +113,9 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v, ok := lookupEnv("OPS_AGENT_METRICS_ADDR"); ok {
 		cfg.MetricsAddr = strings.TrimSpace(v)
 	}
+	if v := strings.TrimSpace(getenv("OPS_AGENT_INTERNAL_API_HOST")); v != "" {
+		cfg.InternalAPIHost = v
+	}
 	if v := strings.TrimSpace(getenv("OPS_AGENT_INTERNAL_SECRET")); v != "" {
 		cfg.InternalSecret = v
 	} else if v := strings.TrimSpace(getenv("INTERNAL_SUBSYSTEM_SECRET")); v != "" {
@@ -177,6 +181,7 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	fs.DurationVar(&cfg.ProbeTimeout, "probe-timeout", cfg.ProbeTimeout, "Per-probe HTTP timeout (OPS_AGENT_PROBE_TIMEOUT)")
 	fs.IntVar(&cfg.AlertThreshold, "alert-threshold", cfg.AlertThreshold, "Consecutive probe failures before emitting alert log (OPS_AGENT_ALERT_THRESHOLD)")
 	fs.StringVar(&cfg.MetricsAddr, "metrics-addr", cfg.MetricsAddr, "Metrics/health listen address, empty to disable (OPS_AGENT_METRICS_ADDR)")
+	fs.StringVar(&cfg.InternalAPIHost, "internal-api-host", cfg.InternalAPIHost, "Optional Host header override for loopback internal API requests (OPS_AGENT_INTERNAL_API_HOST)")
 	fs.StringVar(&cfg.InternalSecret, "internal-secret", cfg.InternalSecret, "Optional HMAC secret for signed internal callbacks (OPS_AGENT_INTERNAL_SECRET or INTERNAL_SUBSYSTEM_SECRET)")
 	fs.StringVar(&cfg.FlushIPBanURL, "flush-ip-ban-url", cfg.FlushIPBanURL, "Optional loopback internal Laravel endpoint to flush IP ban hit counts (OPS_AGENT_FLUSH_IP_BAN_URL)")
 	fs.DurationVar(&cfg.FlushIPBanInterval, "flush-ip-ban-interval", cfg.FlushIPBanInterval, "Interval between signed IP ban hit flushes (OPS_AGENT_FLUSH_IP_BAN_INTERVAL)")
@@ -205,9 +210,14 @@ func (c *Config) Validate() error {
 	if strings.EqualFold(c.MetricsAddr, "disabled") || strings.EqualFold(c.MetricsAddr, "off") {
 		c.MetricsAddr = ""
 	}
+	c.InternalAPIHost = strings.TrimSpace(c.InternalAPIHost)
 	c.InternalSecret = strings.TrimSpace(c.InternalSecret)
 	c.FlushIPBanURL = strings.TrimSpace(c.FlushIPBanURL)
 	c.LogArchiveDir = strings.TrimSpace(c.LogArchiveDir)
+
+	if c.InternalAPIHost != "" && hasInvalidHostHeader(c.InternalAPIHost) {
+		return fmt.Errorf("%w: internal-api-host %q must not contain whitespace or control characters", ErrInvalidConfig, c.InternalAPIHost)
+	}
 
 	if c.FlushIPBanURL != "" {
 		if err := validateLoopbackHTTPURL(c.FlushIPBanURL); err != nil {
@@ -301,4 +311,14 @@ func parseBoolFlex(raw string) (bool, error) {
 	default:
 		return false, fmt.Errorf("invalid boolean value %q", raw)
 	}
+}
+
+func hasInvalidHostHeader(host string) bool {
+	for i := 0; i < len(host); i++ {
+		b := host[i]
+		if b <= 0x20 || b == 0x7f {
+			return true
+		}
+	}
+	return false
 }

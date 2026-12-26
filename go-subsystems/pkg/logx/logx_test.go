@@ -142,4 +142,42 @@ func TestSanitizeURLError(t *testing.T) {
 			t.Fatalf("joined error leaked %q in %q", leak, gotJoined)
 		}
 	}
+
+	// Case-insensitive inline URL scheme sanitization.
+	upperCases := []struct {
+		errText string
+		leaks   []string
+		want    string
+	}{
+		{
+			errText: "upstream failed at HTTPS://user:pw@api.example.com/v1/items?api_key=SecretKey1#fragA",
+			leaks:   []string{"user", "pw@", "api_key=", "SecretKey1", "fragA"},
+			want:    "https://api.example.com/v1/items",
+		},
+		{
+			errText: "ws dial failed WSS://vnc.example.com:8006/websockify?password=VncPass99&ticket=T1",
+			leaks:   []string{"password=", "VncPass99", "ticket=", "T1"},
+			want:    "wss://vnc.example.com:8006/websockify",
+		},
+		{
+			errText: "probe Http://127.0.0.1:8000/api/health?token=HealthTok and Ws://127.0.0.1:5900/raw?pass=RawPass",
+			leaks:   []string{"HealthTok", "RawPass", "token=", "pass="},
+			want:    "http://127.0.0.1:8000/api/health",
+		},
+	}
+	for _, tc := range upperCases {
+		got := SanitizeURLError(errors.New(tc.errText))
+		for _, leak := range tc.leaks {
+			if strings.Contains(got, leak) {
+				t.Fatalf("case-insensitive SanitizeURLError leaked %q in %q", leak, got)
+			}
+		}
+		if !strings.Contains(got, tc.want) {
+			t.Fatalf("SanitizeURLError(%q) = %q, want substring %q", tc.errText, got, tc.want)
+		}
+	}
+
+	if got := SanitizeURL("HTTPS://admin:secret@api.example.com/api/health?key=abc#frag"); got != "https://api.example.com/api/health" {
+		t.Fatalf("SanitizeURL = %q, want https://api.example.com/api/health", got)
+	}
 }

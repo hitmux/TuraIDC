@@ -101,6 +101,52 @@ final readonly class Money implements JsonSerializable, Stringable
     }
 
     /**
+     * 从混合数值（int / 十进制 string / 有限 float）安全构造金额对象。
+     *
+     * - int 与十进制字符串直接走纯整数/字符串定标解析，不经过 float 转换，避免大额精度损失；
+     * - float 强制校验 `is_finite()`，拒绝 INF / -INF / NAN；
+     * - 其他类型或非法字符串统一抛出 `InvalidArgumentException`。
+     */
+    public static function fromNumeric(mixed $value, bool $allowRounding = true): self
+    {
+        if (is_int($value)) {
+            return self::fromYuan($value, $allowRounding);
+        }
+
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed === '' || preg_match('/\A[+-]?\d+(?:\.\d+)?\z/', $trimmed) !== 1) {
+                throw new InvalidArgumentException('金额格式无效，仅支持标准十进制数字字符串');
+            }
+
+            return self::fromYuan($trimmed, $allowRounding);
+        }
+
+        if (is_float($value)) {
+            if (! is_finite($value)) {
+                throw new InvalidArgumentException('Amount must be a finite number.');
+            }
+
+            if ($allowRounding) {
+                return self::fromYuan(number_format($value, 2, '.', ''), true);
+            }
+
+            $formatted = (string) $value;
+            if (preg_match('/\A[+-]?\d+(?:\.\d+)?\z/', $formatted) === 1) {
+                return self::fromYuan($formatted, false);
+            }
+
+            if (abs($value) < 1.0) {
+                throw new InvalidArgumentException('金额小数位不能超过 2 位');
+            }
+
+            return self::fromYuan(number_format($value, 0, '.', ''), false);
+        }
+
+        throw new InvalidArgumentException('金额必须为整数、有限浮点数或十进制数字字符串');
+    }
+
+    /**
      * 获取底层整数分值。
      */
     public function cents(): int

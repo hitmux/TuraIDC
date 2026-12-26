@@ -61,8 +61,9 @@ final readonly class GoEgressGatewayClient
 
     public function fetch(EgressFetchRequest $request): EgressFetchResponse
     {
+        $httpTimeout = max($this->timeoutSeconds, (int) ceil($request->timeoutMs / 1000) + 5);
         $rawBody = json_encode($request->toPayload(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-        $decoded = $this->postSigned(self::ENDPOINT_FETCH, $rawBody);
+        $decoded = $this->postSigned(self::ENDPOINT_FETCH, $rawBody, $httpTimeout);
 
         return EgressFetchResponse::fromArray($decoded);
     }
@@ -83,13 +84,23 @@ final readonly class GoEgressGatewayClient
             throw new InvalidArgumentException(sprintf('单次批量出站请求不得超过 %d 条', self::MAX_BATCH_SIZE));
         }
 
+        $effectiveMaxConcurrency = max(1, $maxConcurrency ?? $this->defaultMaxConcurrency);
+        $maxItemTimeoutMs = 0;
+        foreach ($requests as $item) {
+            if ($item->timeoutMs > $maxItemTimeoutMs) {
+                $maxItemTimeoutMs = $item->timeoutMs;
+            }
+        }
+        $waves = (int) ceil(count($requests) / $effectiveMaxConcurrency);
+        $httpTimeout = min(300, max($this->timeoutSeconds, ($waves * (int) ceil($maxItemTimeoutMs / 1000)) + 10));
+
         $payload = [
             'requests' => array_map(static fn (EgressFetchRequest $item): array => $item->toPayload(), $requests),
-            'max_concurrency' => max(1, $maxConcurrency ?? $this->defaultMaxConcurrency),
+            'max_concurrency' => $effectiveMaxConcurrency,
         ];
 
         $rawBody = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-        $decoded = $this->postSigned(self::ENDPOINT_BATCH_FETCH, $rawBody);
+        $decoded = $this->postSigned(self::ENDPOINT_BATCH_FETCH, $rawBody, $httpTimeout);
         $rawResults = $decoded['results'] ?? null;
 
         if (! is_array($rawResults) || count($rawResults) !== count($requests)) {
@@ -110,14 +121,15 @@ final readonly class GoEgressGatewayClient
     /**
      * @return array<string, mixed>
      */
-    private function postSigned(string $path, string $rawBody): array
+    private function postSigned(string $path, string $rawBody, ?int $timeoutSeconds = null): array
     {
+        $effectiveTimeout = $timeoutSeconds ?? $this->timeoutSeconds;
         $headers = array_merge([
             'Accept' => 'application/json',
         ], $this->signer->signHeaders('POST', $path, $rawBody));
 
-        $response = Http::timeout($this->timeoutSeconds)
-            ->connectTimeout(min(5, $this->timeoutSeconds))
+        $response = Http::timeout($effectiveTimeout)
+            ->connectTimeout(min(5, $effectiveTimeout))
             ->withOptions([
                 'proxy' => '',
                 'allow_redirects' => false,

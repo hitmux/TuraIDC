@@ -187,6 +187,9 @@ func (a *Agent) FlushIPBanHitsOnce(ctx context.Context) error {
 		a.metrics.IncIPBanFlushErrors()
 		return fmt.Errorf("opsagent: build ip-ban flush request: %w", err)
 	}
+	if a.cfg.InternalAPIHost != "" {
+		req.Host = a.cfg.InternalAPIHost
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "turaidc-edge-ops-agent")
 	if err := a.signer.SignRequest(req, nil); err != nil {
@@ -230,16 +233,19 @@ func (a *Agent) probeTarget(ctx context.Context, target, targetURL string) Probe
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		res.DurationMS = time.Since(start).Milliseconds()
-		res.Error = err.Error()
+		res.Error = logx.SanitizeURLError(err)
 		a.finishProbe(&res)
 		return res
+	}
+	if a.cfg.InternalAPIHost != "" && validateLoopbackHTTPURL(targetURL) == nil {
+		req.Host = a.cfg.InternalAPIHost
 	}
 	req.Header.Set("User-Agent", "turaidc-edge-ops-agent/1")
 
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		res.DurationMS = time.Since(start).Milliseconds()
-		res.Error = err.Error()
+		res.Error = logx.SanitizeURLError(err)
 		a.finishProbe(&res)
 		return res
 	}
@@ -266,11 +272,17 @@ func (a *Agent) finishProbe(res *ProbeResult) {
 	a.prevFailureCounts[res.Target] = consecutive
 	a.mu.Unlock()
 
+	safeURL := logx.SanitizeURL(res.URL)
+	safeErr := ""
+	if res.Error != "" {
+		safeErr = logx.SanitizeURLError(errors.New(res.Error))
+	}
+
 	if res.OK {
 		if prevFailures > 0 {
 			a.logger.Info("ops_agent_probe_recovered",
 				"target", res.Target,
-				"url", res.URL,
+				"url", safeURL,
 				"status_code", res.StatusCode,
 				"duration_ms", res.DurationMS,
 				"previous_consecutive_failures", prevFailures,
@@ -278,7 +290,7 @@ func (a *Agent) finishProbe(res *ProbeResult) {
 		} else {
 			a.logger.Debug("ops_agent_probe_ok",
 				"target", res.Target,
-				"url", res.URL,
+				"url", safeURL,
 				"status_code", res.StatusCode,
 				"duration_ms", res.DurationMS,
 			)
@@ -290,24 +302,24 @@ func (a *Agent) finishProbe(res *ProbeResult) {
 		a.metrics.IncProbeAlerts()
 		a.logger.Error("ops_agent_probe_alert",
 			"target", res.Target,
-			"url", res.URL,
+			"url", safeURL,
 			"status_code", res.StatusCode,
 			"consecutive_failures", consecutive,
 			"alert_threshold", a.cfg.AlertThreshold,
 			"duration_ms", res.DurationMS,
-			"error", res.Error,
+			"error", safeErr,
 		)
 		return
 	}
 
 	a.logger.Warn("ops_agent_probe_failed",
 		"target", res.Target,
-		"url", res.URL,
+		"url", safeURL,
 		"status_code", res.StatusCode,
 		"consecutive_failures", consecutive,
 		"alert_threshold", a.cfg.AlertThreshold,
 		"duration_ms", res.DurationMS,
-		"error", res.Error,
+		"error", safeErr,
 	)
 }
 
@@ -340,8 +352,8 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	a.metrics.SetReady(true)
 	a.logger.Info("ops_agent_started",
-		"health_url", a.cfg.HealthURL,
-		"ready_url", a.cfg.ReadyURL,
+		"health_url", logx.SanitizeURL(a.cfg.HealthURL),
+		"ready_url", logx.SanitizeURL(a.cfg.ReadyURL),
 		"probe_interval", a.cfg.ProbeInterval.String(),
 		"alert_threshold", a.cfg.AlertThreshold,
 		"metrics_addr", a.cfg.MetricsAddr,
@@ -404,7 +416,7 @@ func (a *Agent) Run(ctx context.Context) error {
 					return
 				case <-ticker.C:
 					if flushErr := a.FlushIPBanHitsOnce(loopCtx); flushErr != nil && !errors.Is(flushErr, context.Canceled) {
-						a.logger.Warn("ops_agent_ip_ban_flush_failed", "error", flushErr.Error())
+						a.logger.Warn("ops_agent_ip_ban_flush_failed", "error", logx.SanitizeURLError(flushErr))
 					}
 				}
 			}

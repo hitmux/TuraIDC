@@ -1,6 +1,7 @@
 [Unit]
 Description=TuraIDC Go VNC Relay (turaidc-edge vnc-relay)
-After=network.target valkey.service redis.service redis-server.service
+After=network-online.target nginx.service php-fpm.service
+Wants=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

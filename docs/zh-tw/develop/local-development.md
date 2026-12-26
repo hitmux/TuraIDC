@@ -1,6 +1,6 @@
 ---
 source: develop/local-development.md
-sourceHash: 00b81c5067122087b5fac9cd387c1039fb9f75d801ee7cf44f4829e94a69b78b
+sourceHash: 4d75882622690df4f3ffd8085364f6d7614e1c97f70aa9dc5a5b4db1dfc431ef
 generated: zh-tw
 ---
 
@@ -11,11 +11,12 @@ generated: zh-tw
 
 ## 1. 環境要求
 
-- PHP 8.3+
+- PHP 8.6+
 - Composer
 - MySQL 8
 - Redis
 - Node.js 20.19+（`frontend-admin-v3` 與 `frontend-user-v4-console` 的 package 約束）
+- Go 1.24+（僅開發或構建 `go-subsystems/` 下的 `turaidc-edge` 子系統時需要）
 
 本地聯調統一使用 `127.0.0.1`，不要混用 `localhost`。
 
@@ -57,7 +58,7 @@ php artisan vnc:relay
 
 帶排程時，`app:serve --with-schedule --without-vnc` 不再另起業務佇列 Worker；每分鐘 `schedule:run` 驅動心跳派發（15 分鐘槽位去重）與 `queue:drain` 後臺消費，佇列按 `provision`、業務組、`automation` 三個佇列組分別建 Worker，drain 鎖保證同一佇列不併發。Relay 單獨程序退出不會影響 HTTP 和排程入口。
 
-生產環境不使用 `app:serve` 常駐，PHP-FPM 指向 `backend/public`，寶塔每分鐘執行：
+生產環境不使用 `app:serve` 常駐，PHP-FPM 指向 `backend/public`；推薦採用 **Redis 佇列 + 常駐 `systemd` Worker** 與同倉 Go `turaidc-edge vnc-relay`（舊 `php artisan vnc:relay` 與 `queue:drain` 已標記 `@deprecated`），並通過每分鐘 cron 執行 `schedule:run` 驅動心跳排程：
 
 ```bash
 cd backend

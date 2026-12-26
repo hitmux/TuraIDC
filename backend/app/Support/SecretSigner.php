@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Support;
 
 use InvalidArgumentException;
+use LogicException;
 use SensitiveParameter;
 
 /**
@@ -119,5 +120,15 @@ final readonly class SecretSigner
             'algorithm' => $this->algorithm,
             'configured' => true,
         ];
+    }
+
+    /**
+     * 禁止序列化，避免签名密钥随缓存、队列或会话载荷落盘泄露。
+     *
+     * @return array<string, mixed>
+     */
+    public function __serialize(): array
+    {
+        throw new LogicException('SecretSigner does not support serialization.');
     }
 }

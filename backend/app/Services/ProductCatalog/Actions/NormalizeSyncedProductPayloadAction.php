@@ -151,24 +151,35 @@ final class NormalizeSyncedProductPayloadAction
     /**
      * 「同步上游定价」路径下搬运本地 markup，避免远端结构覆盖清空商家加价策略。
      *
-     * @param  array<int, array<string, mixed>>  $localConfigOptions
-     * @param  array<int, array<string, mixed>>  $remoteConfigOptions
+     * @param  array<int|string, mixed>  $localConfigOptions
+     * @param  array<int|string, mixed>  $remoteConfigOptions
      * @return list<array<string, mixed>>
      */
     public function carryOverLocalMarkup(array $localConfigOptions, array $remoteConfigOptions): array
     {
         $localMap = [];
-        foreach ($localConfigOptions as $index => $item) {
-            $localMap[$this->resolveConfigOptionKey($item, $index)] = $item;
+        $localIndex = 0;
+        foreach ($localConfigOptions as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $localMap[$this->resolveConfigOptionKey($item, $localIndex)] = $item;
+            $localIndex++;
         }
 
         $result = [];
-        foreach ($remoteConfigOptions as $index => $remoteOption) {
-            $localOption = $localMap[$this->resolveConfigOptionKey($remoteOption, $index)] ?? null;
+        $remoteIndex = 0;
+        foreach ($remoteConfigOptions as $remoteOption) {
+            if (! is_array($remoteOption)) {
+                continue;
+            }
+            $localOption = $localMap[$this->resolveConfigOptionKey($remoteOption, $remoteIndex)] ?? null;
             if (is_array($localOption) && array_key_exists('markup', $localOption)) {
                 $remoteOption['markup'] = $localOption['markup'];
             }
+            /** @var array<string, mixed> $remoteOption */
             $result[] = $remoteOption;
+            $remoteIndex++;
         }
 
         return $result;
@@ -179,28 +190,41 @@ final class NormalizeSyncedProductPayloadAction
      *
      * 同步边界：仅同步远端结构，保留本地 `pricing`、`default_value`、`markup` 及本地已下架 `hidden=1`。
      *
-     * @param  array<int, array<string, mixed>>  $localConfigOptions
-     * @param  array<int, array<string, mixed>>  $remoteConfigOptions
+     * @param  array<int|string, mixed>  $localConfigOptions
+     * @param  array<int|string, mixed>  $remoteConfigOptions
      * @return list<array<string, mixed>>
      */
     public function mergeConfigOptionsPreservingPricing(array $localConfigOptions, array $remoteConfigOptions): array
     {
         $localMap = [];
-        foreach ($localConfigOptions as $index => $item) {
-            $localMap[$this->resolveConfigOptionKey($item, $index)] = $item;
+        $localIndex = 0;
+        foreach ($localConfigOptions as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $localMap[$this->resolveConfigOptionKey($item, $localIndex)] = $item;
+            $localIndex++;
         }
 
         $result = [];
-        foreach ($remoteConfigOptions as $index => $remoteOption) {
-            $key = $this->resolveConfigOptionKey($remoteOption, $index);
+        $remoteIndex = 0;
+        foreach ($remoteConfigOptions as $remoteOption) {
+            if (! is_array($remoteOption)) {
+                continue;
+            }
+
+            $key = $this->resolveConfigOptionKey($remoteOption, $remoteIndex);
+            $remoteIndex++;
             $localOption = $localMap[$key] ?? null;
 
             if (! is_array($localOption)) {
+                /** @var array<string, mixed> $remoteOption */
                 $result[] = $remoteOption;
 
                 continue;
             }
 
+            /** @var array<string, mixed> $mergedOption */
             $mergedOption = $remoteOption;
 
             if (array_key_exists('pricing', $localOption)) {
@@ -223,20 +247,24 @@ final class NormalizeSyncedProductPayloadAction
 
             $localSubMap = [];
             $localSubs = is_array($localOption['sub'] ?? null) ? $localOption['sub'] : [];
-            foreach ($localSubs as $subIndex => $sub) {
+            $localSubIndex = 0;
+            foreach ($localSubs as $sub) {
                 if (is_array($sub)) {
-                    $localSubMap[$this->resolveConfigSubOptionKey($sub, (int) $subIndex)] = $sub;
+                    $localSubMap[$this->resolveConfigSubOptionKey($sub, $localSubIndex)] = $sub;
+                    $localSubIndex++;
                 }
             }
 
             $remoteSubs = is_array($remoteOption['sub'] ?? null) ? $remoteOption['sub'] : [];
             $mergedSubs = [];
-            foreach ($remoteSubs as $subIndex => $remoteSub) {
+            $remoteSubIndex = 0;
+            foreach ($remoteSubs as $remoteSub) {
                 if (! is_array($remoteSub)) {
                     continue;
                 }
 
-                $localSub = $localSubMap[$this->resolveConfigSubOptionKey($remoteSub, (int) $subIndex)] ?? null;
+                $localSub = $localSubMap[$this->resolveConfigSubOptionKey($remoteSub, $remoteSubIndex)] ?? null;
+                $remoteSubIndex++;
                 if (is_array($localSub) && array_key_exists('pricing', $localSub)) {
                     $remoteSub['pricing'] = $localSub['pricing'];
                 }
@@ -498,7 +526,7 @@ final class NormalizeSyncedProductPayloadAction
     }
 
     /**
-     * @param  array<string, mixed>  $option
+     * @param  array<int|string, mixed>  $option
      */
     private function resolveConfigOptionKey(array $option, int $index): string
     {
@@ -516,7 +544,7 @@ final class NormalizeSyncedProductPayloadAction
     }
 
     /**
-     * @param  array<string, mixed>  $subOption
+     * @param  array<int|string, mixed>  $subOption
      */
     private function resolveConfigSubOptionKey(array $subOption, int $index): string
     {

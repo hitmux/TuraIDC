@@ -44,8 +44,8 @@ final readonly class EgressFetchRequest
             throw new InvalidArgumentException('安全出站请求禁止在 URL 中内嵌凭据（userinfo）');
         }
 
-        if ($this->timeoutMs <= 0 || $this->timeoutMs > 120000) {
-            throw new InvalidArgumentException('出站请求超时时间必须在 1~120000 毫秒范围内');
+        if ($this->timeoutMs <= 0 || $this->timeoutMs > 60000) {
+            throw new InvalidArgumentException('出站请求超时时间必须在 1~60000 毫秒范围内');
         }
 
         $this->method = $normalizedMethod;

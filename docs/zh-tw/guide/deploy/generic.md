@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/generic.md
-sourceHash: 0fe5fed9d487a34842530ad17bec23016e395c817cfcd4f4e798adddb23a745d
+sourceHash: bd22448ebfe0155d5a530b868bce848286af1a37ac8b33266141477992bd74eb
 generated: zh-tw
 ---
 
@@ -11,18 +11,17 @@ generated: zh-tw
 
 ## 1. 環境要求
 
-- Linux（推薦 Ubuntu 22.04+ / Debian 12）或 Windows Server
-- PHP 8.3 +
-- MySQL 8.0 +
-- Redis 6.0 +
+- Linux（推薦 CentOS Stream 10 / Debian 13 / Ubuntu 24.04+）或 Windows Server
+- PHP 8.6+
+- MySQL 8.0+
+- Redis 6.0+（或 Valkey）
 - Composer 2.x
-- Node.js 20+（構建前端）
+- Node.js 20.19+（構建前端）
+- Go 1.24+（可選，僅在從原始碼編譯 `go-subsystems/` 下的 `turaidc-edge` 子系統時需要）
 - Nginx（或任意靜態伺服器 + 反代）
 
-> [!WARNING] 警告：對於 PHP 8.3 使用者
-> 請使用**已修補 [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/cve-2026-109618) / [CVE-2026-109619](https://nvd.nist.gov/vuln/detail/cve-2026-109619) 的版本**
->
-> 若無法立刻應用補丁，請將 `session.upload_progress.enabled=0` 寫入 php.ini / FPM 池並重啟全部 worker，並擇日升級PHP
+> [!WARNING] 警告：遺留 PHP 8.3/8.4 環境升級提示
+> 當前版本（Laravel 13）要求 **PHP 8.6+**。若存量環境仍處於 PHP 8.3 過渡期，請確保使用**已修補 [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/cve-2026-109618) / [CVE-2026-109619](https://nvd.nist.gov/vuln/detail/cve-2026-109619) 的版本**（或臨時寫入 `session.upload_progress.enabled=0` 並重啟全部 worker），並儘快升級至 PHP 8.6+。
 
 > [!TIP] 注意
 > 該系統最低相容MySQL 5.7.8。MySQL5.7 已 EOL，僅做相容性支援。
@@ -141,8 +140,8 @@ App\Models\AdminUser::create([
 * * * * * cd /TuraIDC根目录/backend && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-> [!CAUTION] 警告：禁止配置多個Cron任務
-> 禁止多次配置常駐 `queue:work`，否則可能出現重複賬單等問題；如需排查佇列堆積，詳見 [部署與排程指南](scheduling.md) 的手動消費命令。
+> [!CAUTION] 警告：禁止對同一佇列混跑重複 Worker
+> 生產推薦採用 `QUEUE_CONNECTION=redis` + `TURAIDC_EXTERNAL_QUEUE_WORKER=true` + 常駐 `systemd` Worker（`deploy/systemd/turaidc-queue-worker@.service`）；切勿在未開啟 `TURAIDC_EXTERNAL_QUEUE_WORKER=true` 的情況下同時混跑遺留 `queue:drain`（已標記 `@deprecated`）與常駐 `queue:work`，否則可能出現重複賬單等問題。佇列運維與手動消費命令詳見 [部署與排程指南](scheduling.md)。
 
 ### 3.5 快取清理
 
@@ -207,7 +206,7 @@ server {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         fastcgi_param HTTP_PROXY "";
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:/run/php/php8.6-fpm.sock;  # CentOS Stream 10 默认为 unix:/run/php-fpm/www.sock
         fastcgi_read_timeout 120s;
     }
 
@@ -236,7 +235,7 @@ server {
 
 ## 6. 計劃任務、存活探針與程序守護
 
-1. **每分鐘排程（必填）**：在系統 cron 配置 `php artisan schedule:run` 驅動心跳、佇列消費（`queue:drain`）與定時任務，**無需**常駐 `queue:work`：
+1. **每分鐘排程（必填）與常駐佇列 Worker（推薦）**：在系統 cron 配置 `php artisan schedule:run` 驅動 `scheduler:heartbeat` 與定時任務；佇列推薦採用 **Redis + 常駐 `systemd` Worker**（`QUEUE_CONNECTION=redis`、`TURAIDC_EXTERNAL_QUEUE_WORKER=true`，見 `deploy/systemd/turaidc-queue-worker@.service`）。舊的 `QUEUE_CONNECTION=database` + `queue:drain` 模式已標記 `@deprecated`，僅作存量單機相容保留：
 
 ```txt
 * * * * * www-data cd /path/to/TuraIDC/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
@@ -249,7 +248,7 @@ server {
 /usr/bin/php /path/to/TuraIDC/backend/artisan scheduler:liveness --max-age=180
 ```
 
-3. **VNC Relay 守護（可選）**：啟用控制台遠端桌面時配置 [VNC Relay](generic-more.md#vnc-relay程序駐守-控制台遠端桌面) 常駐程序。
+3. **VNC Relay 守護（可選）**：啟用控制台遠端桌面時配置同倉 Go 子系統 `turaidc-edge vnc-relay`（見 [VNC Relay](generic-more.md#vnc-relay程序駐守-控制台遠端桌面) 常駐配置）。
 
 ## 7. 備份
 
