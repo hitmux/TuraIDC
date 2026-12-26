@@ -1,0 +1,43 @@
+[Unit]
+Description=TuraIDC Go Ops Agent (turaidc-edge ops-agent)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# 默认对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 www-data。
+User=nginx
+Group=nginx
+WorkingDirectory=/opt/turaidc
+# 仅加载最小权限 Go 边车环境文件（见 deploy/systemd/edge.env.example，0640 root:nginx），
+# 严禁挂载完整 backend/.env 避免暴露 APP_KEY / DB_PASSWORD 等核心业务密钥。
+EnvironmentFile=/etc/turaidc/edge.env
+ExecStart=/usr/local/bin/turaidc-edge ops-agent
+Restart=always
+RestartSec=5
+LimitNOFILE=8192
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/turaidc/backend/storage/logs
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

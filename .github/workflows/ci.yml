@@ -25,7 +25,7 @@ jobs:
       docs_web: ${{ steps.decide.outputs.docs_web }}
       code: ${{ steps.decide.outputs.code }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -121,17 +121,17 @@ jobs:
       DB_CONNECTION: sqlite
       DB_DATABASE: ':memory:'
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.4
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
-          php-version: "8.4"
+          php-version: "8.6"
           extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
           coverage: none
           tools: composer:v2
@@ -175,6 +175,49 @@ jobs:
       - name: Static analysis (PHPStan)
         run: composer analyse
 
+      - name: Strict static analysis (PHPStan Level 8 on modernized modules)
+        run: composer analyse:strict
+
+  go-subsystems:
+    name: Go Subsystems (turaidc-edge)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-subsystems
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go-subsystems/go.mod
+          cache-dependency-path: go-subsystems/go.sum
+
+      - name: Verify Go toolchain
+        run: go version
+
+      - name: Vet Go modules
+        run: go vet ./...
+
+      - name: Test Go subsystems with race detector
+        run: go test -race -count=1 ./...
+
+      - name: Build turaidc-edge binary
+        run: |
+          mkdir -p "${RUNNER_TEMP}/turaidc-edge-bin"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "${RUNNER_TEMP}/turaidc-edge-bin/turaidc-edge" ./cmd/turaidc-edge
+          "${RUNNER_TEMP}/turaidc-edge-bin/turaidc-edge" version
+
+      - name: Upload turaidc-edge binary artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: turaidc-edge-linux-amd64
+          path: ${{ runner.temp }}/turaidc-edge-bin/turaidc-edge
+          retention-days: 1
+          if-no-files-found: error
+
   # 架构约束与工作区健康度：静态扫描，不连数据库，秒级完成
   architecture:
     name: Architecture & security gates
@@ -182,12 +225,12 @@ jobs:
     if: needs.changes.outputs.code == 'true' || needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.4
 
@@ -221,7 +264,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php-version: ['8.3', '8.4']
+        php-version: ['8.6']
     services:
       mysql:
         image: mysql:8.0@sha256:62fb722c78b24245ddff1796a0fcee4a49cc5b87e0aaaf20c92d1da9e0a2497b
@@ -259,10 +302,10 @@ jobs:
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6379
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php-version }}
           extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
@@ -318,7 +361,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php-version: ['8.3', '8.4']
+        php-version: ['8.6']
         shard: [1, 2, 3]
         total: [3]
     services:
@@ -358,10 +401,10 @@ jobs:
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6379
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php-version }}
           extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
@@ -450,12 +493,12 @@ jobs:
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6379
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
-          php-version: "8.4"
+          php-version: "8.6"
           extensions: pdo_mysql, pdo_sqlite, sqlite3, mbstring, openssl, redis
           coverage: none
           tools: composer:v2
@@ -507,15 +550,15 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.13.1
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.4
           cache: pnpm
@@ -585,15 +628,15 @@ jobs:
             workers: 4
             retries: 1
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.13.1
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.4
           cache: pnpm
@@ -660,7 +703,7 @@ jobs:
 
       - name: Upload Playwright artifacts
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-${{ matrix.app }}
           path: frontend-*/test-results
@@ -675,10 +718,10 @@ jobs:
       run:
         working-directory: site-web
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # site-web engines 要求 >=22.23.4，与 Node 22.23.4 及 Node 24 均兼容
           node-version: 22.23.4
@@ -699,7 +742,7 @@ jobs:
 
   native-deploy-acceptance:
     name: Native deploy acceptance (${{ matrix.label }})
-    needs: changes
+    needs: [changes, go-subsystems]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -723,7 +766,16 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download turaidc-edge binary artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: turaidc-edge-linux-amd64
+          path: ${{ runner.temp }}/turaidc-edge-bin
+
+      - name: Mark turaidc-edge binary executable
+        run: chmod +x "${RUNNER_TEMP}/turaidc-edge-bin/turaidc-edge"
 
       - name: Run ${{ matrix.label }} native deployment integration verification
         env:
@@ -732,6 +784,8 @@ jobs:
         run: |
           docker run --rm --network "${MYSQL_NETWORK:?}" \
             -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${RUNNER_TEMP}/turaidc-edge-bin:/edge-bin:ro" \
+            -e TURAIDC_EDGE_BIN=/edge-bin/turaidc-edge \
             -e MYSQL_HOST=mysql \
             -e MYSQL_PORT=3306 \
             -e MYSQL_ROOT_PASSWORD=root \
@@ -744,10 +798,10 @@ jobs:
     if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.4
 

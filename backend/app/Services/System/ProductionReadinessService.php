@@ -9,6 +9,7 @@ use App\Models\ScheduleTick;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
@@ -131,10 +132,11 @@ class ProductionReadinessService
                 return false;
             }
 
+            $connectionName = trim((string) config('queue.default', 'sync')) ?: 'sync';
             $leaseSeconds = max(
                 60,
                 (int) config('queue.turaidc_worker_max_timeout', 3600) + 60,
-                (int) config('queue.connections.database.retry_after', 3900) + 60,
+                (int) config("queue.connections.{$connectionName}.retry_after", 3900) + 60,
             );
 
             return ! ScheduleTaskRun::query()
@@ -162,17 +164,35 @@ class ProductionReadinessService
 
     private function queueIsReady(): bool
     {
-        $driver = (string) config('queue.default', 'sync');
+        $connectionName = trim((string) config('queue.default', 'sync'));
+        if ($connectionName === '') {
+            return true;
+        }
+
+        $driver = trim((string) config("queue.connections.{$connectionName}.driver", $connectionName));
         if ($driver === '' || $driver === 'sync') {
             return true;
         }
 
+        if ($driver === 'redis') {
+            $redisConfig = (array) config("queue.connections.{$connectionName}", []);
+            $redisConnection = trim((string) ($redisConfig['connection'] ?? '')) ?: 'default';
+
+            try {
+                $pong = Redis::connection($redisConnection)->ping();
+
+                return $pong === true || strtoupper((string) $pong) === 'PONG' || strtoupper((string) $pong) === '+PONG';
+            } catch (Throwable) {
+                return false;
+            }
+        }
+
         if ($driver !== 'database') {
-            // Redis/其他驱动的连通性由其连接层和 Worker 负责；这里不伪造“积压为零”。
+            // 其他外部驱动的连通性由其连接层和 Worker 负责；这里不伪造“积压为零”。
             return true;
         }
 
-        $config = (array) config('queue.connections.database', []);
+        $config = (array) config("queue.connections.{$connectionName}", []);
         $connection = trim((string) ($config['connection'] ?? '')) ?: (string) config('database.default');
         $table = trim((string) ($config['table'] ?? 'jobs'));
 

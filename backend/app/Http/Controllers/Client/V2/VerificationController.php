@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Client\V2;
 
 use App\Http\Controllers\Controller;
@@ -25,12 +27,15 @@ class VerificationController extends Controller
             return $this->error(40000, '您已完成实名认证');
         }
 
-        $certType = $request->input('cert_type', 'IDENTITY_CARD');
+        $realname = (string) $request->input('realname', '');
+        $idcard = (string) $request->input('idcard', '');
+        $rawCertType = trim((string) ($request->input('cert_type') ?? ''));
+        $certType = $rawCertType !== '' ? $rawCertType : 'IDENTITY_CARD';
 
         $result = $this->verificationService->startVerificationSession(
             $user,
-            $request->input('realname'),
-            $request->input('idcard'),
+            $realname,
+            $idcard,
             $certType
         );
 

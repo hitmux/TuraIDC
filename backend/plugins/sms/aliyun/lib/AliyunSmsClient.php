@@ -236,7 +236,7 @@ class AliyunSmsClient
                 return false;
             }
         } finally {
-            curl_close($ch);
+            unset($ch);
         }
 
         return json_decode($result, true) ?: false;

@@ -1,7 +1,7 @@
 # ============================================================================
 # TuraIDC 后端 API 站点原生 Nginx 安全配置模板（PHP-FPM）
 #
-# 适用场景：裸机 / 非面板原生部署（主基线：CentOS Stream 10 + SELinux Enforcing + Nginx + Remi PHP 8.4-FPM；
+# 适用场景：裸机 / 非面板原生部署（主基线：CentOS Stream 10 + SELinux Enforcing + Nginx + Remi PHP 8.6-FPM；
 # 兼顾 Debian 13 / Ubuntu）。
 # 推荐安装路径：
 #   - CentOS Stream 10 / RHEL：/etc/nginx/conf.d/turaidc-api.conf
@@ -144,9 +144,9 @@ server {
     }
 
     # ---- Laravel 单入口 PHP-FPM ----
-    # 默认对齐 CentOS Stream 10（Remi PHP 8.4 模块流）：/run/php-fpm/www.sock。
-    #   - 如使用 Remi SCL 多版本并行安装，请改为 unix:/var/opt/remi/php84/run/php-fpm/www.sock;
-    #   - 如在 Debian 13 / Ubuntu 部署，请改为 unix:/run/php/php8.4-fpm.sock;（PHP 8.3 对应 php8.3-fpm.sock）。
+    # 默认对齐 CentOS Stream 10（Remi PHP 8.6 模块流）：/run/php-fpm/www.sock。
+    #   - 如使用 Remi SCL 多版本并行安装，请改为 unix:/var/opt/remi/php86/run/php-fpm/www.sock;
+    #   - 如在 Debian 13 / Ubuntu 部署，请改为 unix:/run/php/php8.6-fpm.sock;。
     # 上线前可执行 `node backend/scripts/production_preflight.mjs --nginx-conf <本文件路径>` 校验实际 socket。
     location ~ ^/index\.php(/|$) {
         fastcgi_pass unix:/run/php-fpm/www.sock;
@@ -196,3 +196,56 @@ server {
         deny all;
     }
 }
+
+# ============================================================================
+# 可选：独立 TLS 模式下的本机回环内部监听块（供同仓 Go 子系统 turaidc-edge 调用）
+#
+# 说明：
+#   - 倒置 WAF 回环模式本身已在 127.0.0.1:8080 提供纯 HTTP 入口，无需重复启用下方块；
+#   - 独立 TLS 模式下，取消下方注释即可让 turaidc-edge（vnc-relay / ops-agent）通过
+#     http://127.0.0.1:8080 直接访问 /api/internal/v1/*、/api/health 与 /api/ready，
+#     避免走公网 443 触发 TLS 主机名不匹配或 80 端口 301 重定向。
+#   - Debian 13 / Ubuntu 请同步将 fastcgi_pass 改为 unix:/run/php/php8.6-fpm.sock;。
+# ============================================================================
+# server {
+#     listen 127.0.0.1:8080;
+#     server_name 127.0.0.1 localhost api.example.com;
+#     server_tokens off;
+#
+#     root /opt/turaidc/backend/public;
+#     index index.php;
+#
+#     allow 127.0.0.1;
+#     deny all;
+#
+#     location = /api/health {
+#         try_files $uri /index.php?$query_string;
+#     }
+#
+#     location = /api/ready {
+#         try_files $uri /index.php?$query_string;
+#     }
+#
+#     location ^~ /api/internal/v1/ {
+#         try_files $uri /index.php?$query_string;
+#     }
+#
+#     location ~ ^/index\.php(/|$) {
+#         fastcgi_pass unix:/run/php-fpm/www.sock;
+#         fastcgi_split_path_info ^(.+\.php)(/.*)$;
+#         include fastcgi_params;
+#         fastcgi_param REMOTE_ADDR 127.0.0.1;
+#         fastcgi_param HTTP_X_FORWARDED_FOR 127.0.0.1;
+#         fastcgi_param HTTP_X_FORWARDED_PROTO https;
+#         fastcgi_param HTTP_X_FORWARDED_PORT 443;
+#         fastcgi_param HTTPS on;
+#         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+#         fastcgi_param PATH_INFO $fastcgi_path_info;
+#         fastcgi_param HTTP_PROXY "";
+#         fastcgi_index index.php;
+#     }
+#
+#     location / {
+#         return 404;
+#     }
+# }

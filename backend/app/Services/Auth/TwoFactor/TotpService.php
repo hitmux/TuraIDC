@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Auth\TwoFactor;
 
 use Illuminate\Support\Facades\Hash;
+use SensitiveParameter;
 
 /**
  * TOTP（RFC 6238）与恢复码的纯算法实现。
@@ -54,7 +55,7 @@ class TotpService
      * 标签与 issuer 都要 rawurlencode：站点名带空格/中文时，未编码的 URI
      * 会让多数验证器 App 解析失败。
      */
-    public function otpauthUri(string $secret, string $account, string $issuer): string
+    public function otpauthUri(#[SensitiveParameter] string $secret, string $account, string $issuer): string
     {
         $normalizedSecret = $this->normalizeSecret($secret);
         $normalizedIssuer = trim($issuer) !== '' ? trim($issuer) : 'TuraIDC';
@@ -79,7 +80,7 @@ class TotpService
      * window=1 即接受当前时间步及前后各一步（±30 秒），覆盖时钟漂移与用户手速，
      * 同时把有效码的搜索空间限制在 3 个时间步内。
      */
-    public function verifyCode(string $secret, string $code, int $window = 1): bool
+    public function verifyCode(#[SensitiveParameter] string $secret, #[SensitiveParameter] string $code, int $window = 1): bool
     {
         return $this->verifyCodeStep($secret, $code, $window) !== null;
     }
@@ -88,7 +89,7 @@ class TotpService
      * 校验用户输入的 6 位验证码并返回命中的时间步编号（未命中返回 null），
      * 供调用方按 RFC 6238 §5.2 记录已使用时间步，阻断同一窗口内跨挑战重放。
      */
-    public function verifyCodeStep(string $secret, string $code, int $window = 1): ?int
+    public function verifyCodeStep(#[SensitiveParameter] string $secret, #[SensitiveParameter] string $code, int $window = 1): ?int
     {
         $normalizedCode = $this->normalizeOtpCode($code);
         if ($normalizedCode === null) {
@@ -119,7 +120,7 @@ class TotpService
     /**
      * 计算指定时间戳对应的验证码（测试与调试用，也是 verifyCode 的内部实现）。
      */
-    public function codeForTimestamp(string $secret, int $timestamp): string
+    public function codeForTimestamp(#[SensitiveParameter] string $secret, int $timestamp): string
     {
         return $this->codeForStep($this->normalizeSecret($secret), intdiv($timestamp, self::PERIOD));
     }
@@ -127,7 +128,7 @@ class TotpService
     /**
      * 计算某个时间步的验证码：HMAC-SHA1 后做 RFC 4226 动态截断，再取 6 位。
      */
-    private function codeForStep(string $secret, int $step): string
+    private function codeForStep(#[SensitiveParameter] string $secret, int $step): string
     {
         $key = $this->base32Decode($secret);
 
@@ -182,12 +183,12 @@ class TotpService
      * 恢复码统一归一化：去空格与连字符、转大写。
      * 用户从纸上抄回来的码常带空格或自己加的分隔符。
      */
-    public function normalizeRecoveryCode(string $code): string
+    public function normalizeRecoveryCode(#[SensitiveParameter] string $code): string
     {
         return preg_replace('/[^A-Z0-9]/', '', mb_strtoupper(trim($code), 'UTF-8')) ?? '';
     }
 
-    public function hashRecoveryCode(string $code): string
+    public function hashRecoveryCode(#[SensitiveParameter] string $code): string
     {
         return Hash::make($this->normalizeRecoveryCode($code));
     }
@@ -198,7 +199,7 @@ class TotpService
      * @param  array<int, string>  $hashes
      * @return int|null 命中索引；未命中返回 null
      */
-    public function verifyRecoveryCode(string $code, array $hashes): ?int
+    public function verifyRecoveryCode(#[SensitiveParameter] string $code, array $hashes): ?int
     {
         $normalized = $this->normalizeRecoveryCode($code);
         if ($normalized === '') {
@@ -223,7 +224,7 @@ class TotpService
      * 去掉展示里的空格、连字符与 base32 填充 '=' 并转大写；
      * 若仍包含任意非 RFC 4648 base32 字符（如密文串、非法字符），直接返回空串（fail-closed）。
      */
-    private function normalizeSecret(string $secret): string
+    private function normalizeSecret(#[SensitiveParameter] string $secret): string
     {
         $candidate = preg_replace('/[\s\-=]+/', '', mb_strtoupper(trim($secret), 'UTF-8')) ?? '';
         if ($candidate === '' || preg_match('/^[A-Z2-7]+$/', $candidate) !== 1) {
@@ -236,7 +237,7 @@ class TotpService
     /**
      * 6 位验证码归一化：允许用户带空格（「123 456」），其余一律判非法。
      */
-    private function normalizeOtpCode(string $code): ?string
+    private function normalizeOtpCode(#[SensitiveParameter] string $code): ?string
     {
         $normalized = preg_replace('/\s+/', '', $code) ?? '';
 
@@ -250,7 +251,7 @@ class TotpService
     /**
      * RFC 4648 base32 编码（无 '=' 填充）。
      */
-    public function base32Encode(string $bytes): string
+    public function base32Encode(#[SensitiveParameter] string $bytes): string
     {
         if ($bytes === '') {
             return '';
@@ -276,7 +277,7 @@ class TotpService
     /**
      * RFC 4648 base32 解码（容忍小写、空格与 '=' 填充）。
      */
-    public function base32Decode(string $encoded): string
+    public function base32Decode(#[SensitiveParameter] string $encoded): string
     {
         $normalized = $this->normalizeSecret($encoded);
         if ($normalized === '') {

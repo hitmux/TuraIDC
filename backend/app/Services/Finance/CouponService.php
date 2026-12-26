@@ -20,6 +20,7 @@ use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
 use App\Models\UserCoupon;
+use App\Services\Finance\Actions\ValidateCouponEligibilityAction;
 use App\Services\ProductCatalog\InstanceSpecCatalogService;
 use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Support\ProductGroupHierarchyFields;
@@ -31,6 +32,8 @@ use Illuminate\Support\Facades\Schema;
 
 class CouponService
 {
+    private ?ValidateCouponEligibilityAction $validateCouponEligibilityAction = null;
+
     public function __construct(
         private readonly ?ProductDisplayNameResolver $productDisplayNameResolver = null,
         private readonly ?InstanceSpecCatalogService $instanceSpecCatalogService = null,
@@ -1778,95 +1781,16 @@ class CouponService
 
     private function buildOwnedCouponPayload(UserCoupon $userCoupon, Product $product, string $billingCycle, float $amount, ?int $userId = null, string $orderType = 'new', ?int $excludeInvoiceId = null): array
     {
-        $coupon = $userCoupon->coupon;
-        throw_if(! $coupon instanceof Coupon, new BusinessException('优惠券不存在或已失效'));
-        throw_if((int) $userCoupon->status !== UserCouponStatus::OWNED, new BusinessException('优惠券已失效'));
-
-        $now = now();
-        throw_if((int) $coupon->status !== CouponStatus::ACTIVE, new BusinessException('优惠券已停用'));
-        if ($userId && ! (bool) ($coupon->allow_agent ?? true)) {
-            $user = User::query()->select(['id', 'agent_group_id'])->find($userId);
-            throw_if((int) ($user?->agent_group_id ?? 0) > 0, new BusinessException('代理用户不可使用当前优惠券'));
-        }
-        throw_if(
-            (string) ($coupon->distribution_type ?? 'public') === 'private'
-                && (string) ($userCoupon->receive_type ?? 'claim') !== 'grant',
-            new BusinessException('当前优惠券仅对指定用户发放')
+        return $this->validateCouponEligibilityAction()->evaluate(
+            $userCoupon,
+            $product,
+            $billingCycle,
+            $amount,
+            $userId,
+            $orderType,
+            $excludeInvoiceId,
+            fn (Coupon $coupon): array => $this->resolveProductNameMapFromCoupons(collect([$coupon])),
         );
-        throw_if($coupon->starts_at && $coupon->starts_at->gt($now), new BusinessException('优惠券尚未开始使用'));
-        throw_if($coupon->expires_at && $coupon->expires_at->lt($now), new BusinessException('优惠券已过期'));
-        throw_if(
-            ! $this->isCouponScopeAllowedForOrderType((string) ($coupon->discount_scope ?? 'first_month'), $orderType),
-            new BusinessException($orderType === 'renew' ? '该优惠券不支持续费使用' : '该优惠券仅支持续费使用')
-        );
-
-        $normalizedProductIds = $this->normalizeProductIds((array) ($coupon->product_ids ?? []));
-        if ($normalizedProductIds !== []) {
-            throw_if(! in_array((int) $product->id, $normalizedProductIds, true), new BusinessException('该商品不可使用当前优惠券'));
-        }
-
-        $rawBillingCycles = (array) ($coupon->billing_cycles ?? []);
-        $normalizedBillingCycles = $this->normalizeBillingCycles($rawBillingCycles);
-        if ($this->hasConfiguredBillingCycles($rawBillingCycles) && $normalizedBillingCycles === []) {
-            throw new BusinessException('当前优惠券未配置可用计费周期');
-        }
-
-        if ($normalizedBillingCycles !== []) {
-            throw_if(! in_array($billingCycle, $normalizedBillingCycles, true), new BusinessException('当前计费周期不可使用此优惠券'));
-        }
-
-        throw_if($amount < (float) ($coupon->min_amount ?? 0), new BusinessException('未达到优惠券最低消费门槛'));
-
-        $userUsedCount = 0;
-        if ($userId) {
-            if ($coupon->first_order_only) {
-                throw_if($this->hasUserPlacedOrder($userId, $excludeInvoiceId), new BusinessException('该优惠券仅限首单使用'));
-            }
-
-            if ($coupon->per_user_limit) {
-                $userUsedCount = Invoice::query()
-                    ->where('user_id', $userId)
-                    ->where('coupon_id', $coupon->id)
-                    ->where('status', '!=', InvoiceStatus::CANCELLED)
-                    ->when($excludeInvoiceId !== null && $excludeInvoiceId > 0, fn ($query) => $query->where('id', '!=', $excludeInvoiceId))
-                    ->count();
-
-                throw_if($userUsedCount >= (int) $coupon->per_user_limit, new BusinessException('该优惠券已达到使用上限'));
-            }
-        }
-
-        $discountAmount = $this->calculateDiscountAmount($coupon, $amount);
-        throw_if($discountAmount <= 0, new BusinessException('当前优惠券不可用'));
-
-        return [
-            'id' => (int) $coupon->id,
-            'coupon_id' => (int) $coupon->id,
-            'user_coupon_id' => (int) $userCoupon->id,
-            'code' => (string) $coupon->code,
-            'name' => (string) $coupon->name,
-            'description' => (string) ($coupon->description ?? ''),
-            'discount_scope' => (string) ($coupon->discount_scope ?? 'first_month'),
-            'discount_scope_label' => $this->resolveDiscountScopeLabel((string) ($coupon->discount_scope ?? 'first_month')),
-            'discount_type' => (string) $coupon->discount_type,
-            'discount_value' => $this->formatAmount((float) ($coupon->discount_value ?? 0)),
-            'discount_label' => $this->buildDiscountLabel($coupon),
-            'discount_amount' => $this->formatAmount($discountAmount),
-            'final_amount' => $this->formatAmount(max($amount - $discountAmount, 0)),
-            'min_amount' => $this->formatAmount((float) ($coupon->min_amount ?? 0)),
-            'max_discount_amount' => $coupon->max_discount_amount !== null
-                ? $this->formatAmount((float) $coupon->max_discount_amount)
-                : null,
-            'first_order_only' => (bool) $coupon->first_order_only,
-            'per_user_limit' => $coupon->per_user_limit ? (int) $coupon->per_user_limit : null,
-            'used_times' => $userUsedCount,
-            'product_scope_text' => $this->formatProductScopeText(
-                $normalizedProductIds,
-                $this->resolveProductNameMapFromCoupons(collect([$coupon]))
-            ),
-            'billing_cycle_text' => $this->formatBillingCycleText($rawBillingCycles),
-            'validity_text' => $this->formatValidityText($coupon),
-            'expires_at' => $coupon->expires_at?->format('Y-m-d H:i:s'),
-        ];
     }
 
     private function assertCouponCanBeClaimedByUser(Coupon $coupon, int $userId): void
@@ -2252,36 +2176,9 @@ class CouponService
         ];
     }
 
-    private function calculateDiscountAmount(Coupon $coupon, float $amount): float
-    {
-        $discountAmount = 0.0;
-        $discountType = trim((string) $coupon->discount_type);
-        $discountValue = (float) ($coupon->discount_value ?? 0);
-
-        if ($discountType === 'fixed') {
-            $discountAmount = $discountValue;
-        }
-
-        if ($discountType === 'percentage') {
-            $discountRate = max(min($discountValue, 100), 0);
-            $discountAmount = $amount * (100 - $discountRate) / 100;
-        }
-
-        if ($coupon->max_discount_amount !== null && $coupon->max_discount_amount > 0) {
-            $discountAmount = min($discountAmount, (float) $coupon->max_discount_amount);
-        }
-
-        return round(min($discountAmount, max($amount - 0.01, 0)), 2);
-    }
-
     private function hasUserPlacedOrder(int $userId, ?int $excludeInvoiceId = null): bool
     {
-        return Invoice::query()
-            ->where('user_id', $userId)
-            ->where('status', '!=', InvoiceStatus::CANCELLED)
-            ->whereNotIn('type', self::NON_ORDER_INVOICE_TYPES)
-            ->when($excludeInvoiceId !== null && $excludeInvoiceId > 0, fn ($query) => $query->where('id', '!=', $excludeInvoiceId))
-            ->exists();
+        return $this->validateCouponEligibilityAction()->hasUserPlacedOrder($userId, $excludeInvoiceId);
     }
 
     /**
@@ -2442,18 +2339,7 @@ class CouponService
 
     private function normalizeProductIds(array $productIds): array
     {
-        return collect($productIds)
-            ->map(function ($id) {
-                if (is_string($id) && str_starts_with($id, 'group-')) {
-                    return null;
-                }
-
-                return (int) $id;
-            })
-            ->filter(fn (?int $id) => $id !== null && $id > 0)
-            ->unique()
-            ->values()
-            ->all();
+        return $this->validateCouponEligibilityAction()->normalizeProductIds($productIds);
     }
 
     private function normalizeUserIds(array $userIds): array
@@ -2468,19 +2354,12 @@ class CouponService
 
     private function normalizeBillingCycles(array $billingCycles): array
     {
-        return collect($billingCycles)
-            ->map(fn ($item) => trim((string) $item))
-            ->filter(fn (string $cycle) => $cycle !== '' && array_key_exists($cycle, self::SUPPORTED_BILLING_CYCLE_LABELS))
-            ->unique()
-            ->values()
-            ->all();
+        return $this->validateCouponEligibilityAction()->normalizeBillingCycles($billingCycles);
     }
 
     private function hasConfiguredBillingCycles(array $billingCycles): bool
     {
-        return collect($billingCycles)
-            ->map(fn ($item) => trim((string) $item))
-            ->contains(fn (string $cycle) => $cycle !== '');
+        return $this->validateCouponEligibilityAction()->hasConfiguredBillingCycles($billingCycles);
     }
 
     private function buildDiscountLabel(Coupon $coupon): string
@@ -2530,17 +2409,6 @@ class CouponService
         return match ($receiveType) {
             'grant' => '系统直发',
             default => '手动领取',
-        };
-    }
-
-    private function isCouponScopeAllowedForOrderType(string $discountScope, string $orderType): bool
-    {
-        $normalizedOrderType = trim($orderType) === 'renew' ? 'renew' : 'new';
-
-        return match ($discountScope) {
-            'renew' => $normalizedOrderType === 'renew',
-            'recurring' => in_array($normalizedOrderType, ['new', 'renew'], true),
-            default => $normalizedOrderType === 'new',
         };
     }
 
@@ -2640,5 +2508,10 @@ class CouponService
     private function resolveProductDisplayNameResolver(): ProductDisplayNameResolver
     {
         return $this->productDisplayNameResolver ?? new ProductDisplayNameResolver;
+    }
+
+    private function validateCouponEligibilityAction(): ValidateCouponEligibilityAction
+    {
+        return $this->validateCouponEligibilityAction ??= new ValidateCouponEligibilityAction;
     }
 }

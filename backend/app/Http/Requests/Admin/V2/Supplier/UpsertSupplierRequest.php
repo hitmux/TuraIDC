@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Requests\Admin\V2\Supplier;
 
 use App\Http\Requests\Admin\V2\Common\AdminFormRequest;

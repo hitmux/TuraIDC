@@ -515,6 +515,32 @@ class OkPayQuery
   assert(secretHits.some((v) => v.file.includes('leaked_secret.env')), '高置信度平台 Token 字面量被判定为违规');
   assert(secretHits.some((v) => v.file.includes('leaked_key.pem')), '多行 PEM 私钥块被判定为违规');
   assert(!secretHits.some((v) => v.file.includes('safe.env')), '空值与占位符配置被放过');
+
+  // -------------------------------------------------------------------------
+  console.log('[12] 后端 PHP 必须声明 declare(strict_types=1)');
+
+  writeFixture(
+    'app/Services/BadNoStrictTypesService.php',
+    `<?php
+namespace App\\Services;
+final class BadNoStrictTypesService {}
+`,
+  );
+  writeFixture(
+    'app/Services/OkStrictTypesService.php',
+    `<?php
+
+declare(strict_types=1);
+
+namespace App\\Services;
+final class OkStrictTypesService {}
+`,
+  );
+
+  const rStrict = runCheck(sandbox);
+  const strictHits = rStrict.violations?.filter((v) => v.rule === 'php-strict-types') ?? [];
+  assert(strictHits.some((v) => v.file.includes('BadNoStrictTypesService')), '缺少 declare(strict_types=1) 的 PHP 文件被判定为违规');
+  assert(!strictHits.some((v) => v.file.includes('OkStrictTypesService')), '带 declare(strict_types=1) 的 PHP 文件被放过');
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

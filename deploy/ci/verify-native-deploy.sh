@@ -3,9 +3,9 @@
 # TuraIDC 原生部署集成验收脚本（CentOS Stream 10 主兼容 + Debian 13 双发行版）
 #
 # 目标：按 /etc/os-release 自动适配发行版，在干净 CentOS Stream 10（主）与
-# Debian 13（trixie）环境中实际安装并启动 Nginx、PHP 8.4-FPM、Valkey/Redis、
+# Debian 13（trixie）环境中实际安装并启动 Nginx、PHP 8.6-FPM、Valkey/Redis、
 # 调度、独立存活探针与 VNC Relay，端到端验收：
-#   1. PHP 8.4 运行环境自检（app:doctor）与权限隔离（nginx/www-data 非 root 运行、.env 0600）
+#   1. PHP 8.6 运行环境自检（app:doctor）与权限隔离（nginx/www-data 非 root 运行、.env 0600）
 #   2. 生产安全预检（production_preflight.mjs --env --nginx-conf）
 #   3. systemd 单元静态与路径校验（systemd-analyze verify）
 #   4. 真实 HTTPS 反代（backend-api.conf.example + frontend-csp-www.conf）、安全响应头、
@@ -24,6 +24,7 @@ MYSQL_PORT="${MYSQL_PORT:-3306}"
 MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-root}"
 SKIP_APT_INSTALL="${SKIP_APT_INSTALL:-0}"
 SKIP_PKG_INSTALL="${SKIP_PKG_INSTALL:-$SKIP_APT_INSTALL}"
+TURAIDC_EDGE_BIN="${TURAIDC_EDGE_BIN:-}"
 
 API_DOMAIN="api.turaidc-verify.com"
 WWW_DOMAIN="www.turaidc-verify.com"
@@ -70,9 +71,9 @@ case " ${DISTRO_ID} ${DISTRO_ID_LIKE} " in
         WEB_USER="www-data"
         WEB_GROUP="www-data"
         PHP_FPM_RUN_DIR="/run/php"
-        PHP_FPM_SOCK="/run/php/php8.4-fpm.sock"
-        PHP_FPM_LOG="/var/log/php8.4-fpm.log"
-        PHP_FPM_BIN="/usr/sbin/php-fpm8.4"
+        PHP_FPM_SOCK="/run/php/php8.6-fpm.sock"
+        PHP_FPM_LOG="/var/log/php8.6-fpm.log"
+        PHP_FPM_BIN="/usr/sbin/php-fpm8.6"
         NGINX_SNIPPET_DIR="/etc/nginx/snippets"
         NGINX_API_CONF="/etc/nginx/sites-available/turaidc-api.conf"
         NGINX_WWW_CONF="/etc/nginx/sites-available/turaidc-www.conf"
@@ -90,6 +91,9 @@ TMP_ROOT="$(mktemp -d)"
 BACKUP_VERIFY_DIR=""
 PROXY_PROBE_DIR=""
 NGINX_LOOPBACK_CONF=""
+EDGE_STUB_CREATED=0
+EDGE_REAL_BIN=0
+EDGE_ENV_CREATED=0
 
 cleanup() {
     local status=$?
@@ -107,6 +111,12 @@ cleanup() {
     fi
     if [ -n "$PROXY_PROBE_DIR" ] && [ -d "$PROXY_PROBE_DIR" ]; then
         rm -rf "$PROXY_PROBE_DIR"
+    fi
+    if [ "$EDGE_STUB_CREATED" = "1" ]; then
+        rm -f /usr/local/bin/turaidc-edge
+    fi
+    if [ "$EDGE_ENV_CREATED" = "1" ]; then
+        rm -f /etc/turaidc/edge.env
     fi
     rm -rf "$TMP_ROOT"
     if [ -n "$BACKUP_VERIFY_DIR" ] && [ -d "$BACKUP_VERIFY_DIR" ]; then
@@ -126,7 +136,7 @@ fail() {
 
 if [ "$SKIP_PKG_INSTALL" != "1" ]; then
     if [ "$DISTRO_FAMILY" = "rhel" ]; then
-        log "1. 安装 CentOS Stream 10 原生运行依赖（CRB + EPEL 10 + Remi PHP 8.4 + Nginx + Valkey + MySQL Client + Node.js）"
+        log "1. 安装 CentOS Stream 10 原生运行依赖（CRB + EPEL 10 + Remi PHP 8.6 + Nginx + Valkey + MySQL Client + Node.js）"
         DNF_OPTS=(--setopt=install_weak_deps=False --setopt=fastestmirror=True)
         dnf -y -q "${DNF_OPTS[@]}" install --allowerasing \
             dnf-plugins-core \
@@ -136,15 +146,15 @@ if [ "$SKIP_PKG_INSTALL" != "1" ]; then
             https://rpms.remirepo.net/enterprise/remi-release-10.rpm
         dnf -y -q config-manager --set-enabled crb || dnf -y -q config-manager setopt crb.enabled=1
         dnf -y -q module reset php || true
-        dnf -y -q module enable php:remi-8.4
-        # 合并 PHP 8.4 + 缓存 + MySQL 客户端为单次事务，减少 dnf 元数据刷新开销
+        dnf -y -q module enable php:remi-8.6
+        # PHP 8.6 已内置 OPcache（不再有独立 php-opcache 包）；合并 PHP 8.6 + 缓存 + MySQL 客户端为单次事务。
         if ! dnf -y -q "${DNF_OPTS[@]}" install \
             php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-            php-bcmath php-mbstring php-curl php-xml php-opcache php-sodium \
+            php-bcmath php-mbstring php-curl php-xml php-sodium \
             php-pecl-redis6 valkey mysql; then
             dnf -y -q "${DNF_OPTS[@]}" install \
                 php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-                php-bcmath php-mbstring php-curl php-xml php-opcache php-sodium
+                php-bcmath php-mbstring php-curl php-xml php-sodium
             dnf -y -q "${DNF_OPTS[@]}" install php-pecl-redis6 || dnf -y -q "${DNF_OPTS[@]}" install php-pecl-redis5 || dnf -y -q "${DNF_OPTS[@]}" install php-redis
             dnf -y -q "${DNF_OPTS[@]}" install valkey || dnf -y -q "${DNF_OPTS[@]}" install redis
             dnf -y -q "${DNF_OPTS[@]}" install mysql || dnf -y -q "${DNF_OPTS[@]}" install mariadb
@@ -160,18 +170,32 @@ if [ "$SKIP_PKG_INSTALL" != "1" ]; then
                 rm -f "$TMP_ROOT/composer-setup.php"
             fi
         fi
-        # 确认 /usr/bin/php 为 8.4
+        # 确认 /usr/bin/php 为 8.6
         /usr/bin/php -v | head -n 1
-        /usr/bin/php -r 'exit(version_compare(PHP_VERSION, "8.4.0", ">=") ? 0 : 1);' || fail "CentOS Stream 10 /usr/bin/php 版本低于 8.4"
+        /usr/bin/php -r 'exit(version_compare(PHP_VERSION, "8.6.0", ">=") ? 0 : 1);' || fail "CentOS Stream 10 /usr/bin/php 版本低于 8.6"
     else
-        log "1. 安装 Debian 13 原生运行依赖（Nginx + PHP 8.4-FPM + Redis + MySQL Client + systemd + Node.js）"
+        log "1. 安装 Debian 13 原生运行依赖（Nginx + Sury PHP 8.6-FPM + Redis + MySQL Client + systemd + Node.js）"
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends \
-            ca-certificates curl jq openssl python3 procps iproute2 \
-            nginx redis-server composer default-mysql-client systemd nodejs \
-            php8.4-fpm php8.4-cli php8.4-mysql php8.4-gd php8.4-zip php8.4-intl \
-            php8.4-bcmath php8.4-mbstring php8.4-curl php8.4-xml php8.4-redis
+            ca-certificates curl jq openssl python3 procps iproute2 gnupg \
+            nginx redis-server default-mysql-client systemd nodejs
+        install -d -m 0755 /usr/share/keyrings
+        curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+            https://packages.sury.org/php/apt.gpg \
+            -o /usr/share/keyrings/deb.sury.org-php.gpg
+        chmod 0644 /usr/share/keyrings/deb.sury.org-php.gpg
+        echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ trixie main" \
+            > /etc/apt/sources.list.d/php.list
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends \
+            php8.6-fpm php8.6-cli php8.6-mysql php8.6-gd php8.6-zip php8.6-intl \
+            php8.6-bcmath php8.6-mbstring php8.6-curl php8.6-xml php8.6-redis composer
+        if command -v update-alternatives >/dev/null 2>&1 && [ -x /usr/bin/php8.6 ]; then
+            update-alternatives --set php /usr/bin/php8.6 || true
+        fi
+        /usr/bin/php -v | head -n 1
+        /usr/bin/php -r 'exit(version_compare(PHP_VERSION, "8.6.0", ">=") ? 0 : 1);' || fail "Debian 13 /usr/bin/php 版本低于 8.6"
     fi
 fi
 
@@ -272,6 +296,7 @@ FLUSH PRIVILEGES;
 SQL
 
 APP_KEY_VAL="base64:$(openssl rand -base64 32 | tr -d '\n')"
+INTERNAL_SUBSYSTEM_SECRET_VAL="$(openssl rand -hex 32)"
 cat > "$DEPLOY_DIR/backend/.env" <<EOF
 APP_NAME="TuraIDC Native Verify"
 APP_ENV=production
@@ -299,11 +324,15 @@ DB_PASSWORD="${DB_PASS_ENV_ESCAPED}"
 MYSQL_SSL_VERIFY_SERVER_CERT=false
 CACHE_STORE=redis
 QUEUE_CONNECTION=database
+TURAIDC_EXTERNAL_QUEUE_WORKER=false
 REDIS_CLIENT=phpredis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_PASSWORD="${REDIS_PASS}"
 TURAIDC_EXTERNAL_LIVENESS_LOOP=true
+INTERNAL_SUBSYSTEM_SECRET=${INTERNAL_SUBSYSTEM_SECRET_VAL}
+INTERNAL_SUBSYSTEM_MAX_SKEW_SECONDS=60
+INTERNAL_SUBSYSTEM_ALLOWED_IPS=127.0.0.1,::1
 EOF
 
 chown "${WEB_USER}:${WEB_GROUP}" "$DEPLOY_DIR/backend/.env"
@@ -325,7 +354,13 @@ su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan
 su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan migrate --force"
 su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && /usr/bin/php artisan optimize:clear && /usr/bin/php artisan config:cache && /usr/bin/php artisan route:cache"
 
-log "5. 启动 PHP 8.4-FPM 并校验权限隔离与 Unix socket (${PHP_FPM_SOCK})"
+log "4.5. 校验 PHP 8.6 OPcache Preloading（preload.php 零 Warning）"
+PRELOAD_OUT="$(su -s /bin/bash "$WEB_USER" -c "/usr/bin/php -d opcache.enable=1 -d opcache.enable_cli=1 -d opcache.preload='$DEPLOY_DIR/backend/preload.php' -r 'echo \"PRELOAD_OK\n\";'" 2>&1)"
+printf '%s\n' "$PRELOAD_OUT"
+grep -qx "PRELOAD_OK" <<< "$PRELOAD_OUT" || fail "OPcache preload 未输出 PRELOAD_OK"
+! grep -iq 'warning' <<< "$PRELOAD_OUT" || fail "OPcache preload 存在 Warning 输出：${PRELOAD_OUT}"
+
+log "5. 启动 PHP 8.6-FPM 并校验权限隔离与 Unix socket (${PHP_FPM_SOCK})"
 mkdir -p "$PHP_FPM_RUN_DIR"
 chown "${WEB_USER}:${WEB_GROUP}" "$PHP_FPM_RUN_DIR"
 
@@ -361,7 +396,7 @@ for _ in $(seq 1 20); do
     [ -S "$PHP_FPM_SOCK" ] && break
     sleep 0.25
 done
-[ -S "$PHP_FPM_SOCK" ] || fail "PHP 8.4-FPM socket 未就绪：${PHP_FPM_SOCK}"
+[ -S "$PHP_FPM_SOCK" ] || fail "PHP 8.6-FPM socket 未就绪：${PHP_FPM_SOCK}"
 test "$(stat -c '%U' "$PHP_FPM_SOCK")" = "$WEB_USER" || fail "PHP-FPM socket 属主非 ${WEB_USER}"
 ps -eo user,comm | awk -v u="$WEB_USER" '$2 ~ /^php-fpm/ && $1 == u {found=1} END {exit !found}' || fail "未检测到 ${WEB_USER} 运行的 php-fpm worker"
 
@@ -414,7 +449,7 @@ NGINX_MAIN
         "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" \
         > "$NGINX_API_CONF"
 else
-    # Debian 13：将默认 CentOS socket 路径适配为 /run/php/php8.4-fpm.sock
+    # Debian 13：将默认 CentOS socket 路径适配为 /run/php/php8.6-fpm.sock
     sed \
         -e "s/api\.example\.com/${API_DOMAIN}/g" \
         -e "s|unix:/run/php-fpm/www\.sock|unix:${PHP_FPM_SOCK}|g" \
@@ -507,11 +542,43 @@ if [ "$DISTRO_FAMILY" = "debian" ]; then
     sed -i -e 's/^User=nginx$/User=www-data/' -e 's/^Group=nginx$/Group=www-data/' \
         /etc/systemd/system/turaidc-*.service
 fi
+if [ -n "$TURAIDC_EDGE_BIN" ] && [ -x "$TURAIDC_EDGE_BIN" ]; then
+    install -d -m 0755 /usr/local/bin
+    install -m 0755 "$TURAIDC_EDGE_BIN" /usr/local/bin/turaidc-edge
+    EDGE_STUB_CREATED=1
+    EDGE_REAL_BIN=1
+    /usr/local/bin/turaidc-edge --help >/dev/null 2>&1 || fail "真实 turaidc-edge --help 校验失败"
+    /usr/local/bin/turaidc-edge version || fail "真实 turaidc-edge version 校验失败"
+elif [ ! -x /usr/local/bin/turaidc-edge ]; then
+    log "警告：未提供可执行的 TURAIDC_EDGE_BIN，回退创建占位 stub（仅用于本地无预构建 Go 二进制的静态验证）"
+    install -d -m 0755 /usr/local/bin
+    printf '#!/usr/bin/env sh\nexit 0\n' > /usr/local/bin/turaidc-edge
+    chmod 0755 /usr/local/bin/turaidc-edge
+    EDGE_STUB_CREATED=1
+elif /usr/local/bin/turaidc-edge --help >/dev/null 2>&1 && /usr/local/bin/turaidc-edge version >/dev/null 2>&1; then
+    EDGE_REAL_BIN=1
+fi
+
+if [ ! -f /etc/turaidc/edge.env ] && [ -f "$DEPLOY_DIR/deploy/systemd/edge.env.example" ]; then
+    install -d -m 0750 /etc/turaidc
+    chown "root:${WEB_GROUP}" /etc/turaidc
+    cp "$DEPLOY_DIR/deploy/systemd/edge.env.example" /etc/turaidc/edge.env
+    sed -i \
+        -e "s|^INTERNAL_SUBSYSTEM_SECRET=.*|INTERNAL_SUBSYSTEM_SECRET=${INTERNAL_SUBSYSTEM_SECRET_VAL}|" \
+        -e "s|^VNC_RELAY_INTERNAL_API_BASE=.*|VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8080|" \
+        /etc/turaidc/edge.env
+    chown "root:${WEB_GROUP}" /etc/turaidc/edge.env
+    chmod 0640 /etc/turaidc/edge.env
+    EDGE_ENV_CREATED=1
+fi
+
 if command -v systemd-analyze >/dev/null 2>&1; then
     systemd-analyze verify \
         /etc/systemd/system/turaidc-scheduler-liveness.service \
         /etc/systemd/system/turaidc-scheduler-liveness.timer \
         /etc/systemd/system/turaidc-vnc-relay.service \
+        /etc/systemd/system/turaidc-egress-gateway.service \
+        /etc/systemd/system/turaidc-ops-agent.service \
         /etc/systemd/system/turaidc-queue-worker@default.service
 else
     log "容器内未提供 systemd-analyze，跳过单元 verify（仅保留静态文件复制检查）"
@@ -712,39 +779,153 @@ XFO_WWW_COUNT="$(grep -ic '^x-frame-options:' "$WWW_HEADERS" || true)"
 grep -iq '^x-frame-options:[[:space:]]*SAMEORIGIN' "$WWW_HEADERS" || fail "官网缺少 X-Frame-Options 响应头"
 grep -iq '^x-content-type-options:[[:space:]]*nosniff' "$WWW_HEADERS" || fail "官网缺少 X-Content-Type-Options 响应头"
 
-log "10. 启动 VNC Relay（${WEB_USER}）并验收经由 Nginx /ws/vnc 的 WebSocket 代理与 Origin 鉴权"
-su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && exec /usr/bin/php artisan vnc:relay --host=127.0.0.1 --port=8100" >"$TMP_ROOT/vnc-relay.log" 2>&1 &
-VNC_PID=$!
-for _ in $(seq 1 30); do
-    if ss -tln | grep -q '127\.0\.0\.1:8100'; then
-        break
+if [ "$EDGE_REAL_BIN" = "1" ]; then
+    log "10. 启动真实 Go turaidc-edge vnc-relay（${WEB_USER}）并验收经由 Nginx /ws/vnc -> 回环控制面 /api/internal/v1/vnc/consume 鉴权链路"
+    if [ "$DISTRO_FAMILY" = "rhel" ]; then
+        NGINX_LOOPBACK_CONF="/etc/nginx/conf.d/turaidc-api-internal-loopback.conf"
+    else
+        NGINX_LOOPBACK_CONF="/etc/nginx/sites-enabled/turaidc-api-internal-loopback.conf"
     fi
-    sleep 0.25
-done
-ss -tln | grep -q '127\.0\.0\.1:8100' || { cat "$TMP_ROOT/vnc-relay.log" >&2; fail "VNC Relay 未监听 127.0.0.1:8100"; }
+    cat > "$NGINX_LOOPBACK_CONF" <<EOF
+server {
+    listen 127.0.0.1:8080;
+    server_name 127.0.0.1 localhost ${API_DOMAIN};
+    server_tokens off;
+    root ${DEPLOY_DIR}/backend/public;
+    index index.php;
 
-WS_NO_TOKEN_BODY="$TMP_ROOT/ws_no_token.body"
-WS_NO_TOKEN_CODE="$(api_curl --http1.1 \
-    -H "Connection: Upgrade" \
-    -H "Upgrade: websocket" \
-    -H "Sec-WebSocket-Version: 13" \
-    -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-    -o "$WS_NO_TOKEN_BODY" -w '%{http_code}' \
-    "https://${API_DOMAIN}/ws/vnc")"
-[ "$WS_NO_TOKEN_CODE" = "400" ] || fail "/ws/vnc 缺少 token 时应由中继返回 400，实际 HTTP ${WS_NO_TOKEN_CODE}"
-grep -q "缺少 token 或 WebSocket 握手头" "$WS_NO_TOKEN_BODY" || fail "/ws/vnc 响应体未命中 VNC Relay 真实处理器"
+    allow 127.0.0.1;
+    deny all;
 
-WS_INVALID_TOKEN_BODY="$TMP_ROOT/ws_invalid_token.body"
-WS_INVALID_TOKEN_CODE="$(api_curl --http1.1 \
-    -H "Connection: Upgrade" \
-    -H "Upgrade: websocket" \
-    -H "Sec-WebSocket-Version: 13" \
-    -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-    -H "Origin: https://${CONSOLE_DOMAIN}" \
-    -o "$WS_INVALID_TOKEN_BODY" -w '%{http_code}' \
-    "https://${API_DOMAIN}/ws/vnc?token=invalid-acceptance-token")"
-[ "$WS_INVALID_TOKEN_CODE" = "502" ] || fail "/ws/vnc 无效 token 时应由中继拒绝并返回 502，实际 HTTP ${WS_INVALID_TOKEN_CODE}"
-grep -q "VNC 中转连接上游失败" "$WS_INVALID_TOKEN_BODY" || fail "/ws/vnc 无效 token 响应体未命中 VNC Relay 处理器"
+    location = /api/health {
+        try_files \$uri /index.php?\$query_string;
+    }
+
+    location = /api/ready {
+        try_files \$uri /index.php?\$query_string;
+    }
+
+    location ^~ /api/internal/v1/ {
+        try_files \$uri /index.php?\$query_string;
+    }
+
+    location ~ ^/index\.php(/|$) {
+        fastcgi_pass unix:${PHP_FPM_SOCK};
+        fastcgi_split_path_info ^(.+\.php)(/.*)$;
+        include fastcgi_params;
+        fastcgi_param REMOTE_ADDR 127.0.0.1;
+        fastcgi_param HTTP_X_FORWARDED_FOR 127.0.0.1;
+        fastcgi_param HTTP_X_FORWARDED_PROTO https;
+        fastcgi_param HTTP_X_FORWARDED_PORT 443;
+        fastcgi_param HTTPS on;
+        fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
+        fastcgi_param PATH_INFO \$fastcgi_path_info;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_index index.php;
+    }
+
+    location / {
+        return 404;
+    }
+}
+EOF
+    nginx -t
+    nginx -s reload
+    for _ in $(seq 1 20); do
+        if ss -tln | grep -q '127\.0\.0\.1:8080'; then
+            break
+        fi
+        sleep 0.25
+    done
+    ss -tln | grep -q '127\.0\.0\.1:8080' || fail "内部回环 Nginx 端口 127.0.0.1:8080 未监听"
+
+    su -s /bin/bash "$WEB_USER" -c "set -a && . /etc/turaidc/edge.env && set +a && exec /usr/local/bin/turaidc-edge vnc-relay" >"$TMP_ROOT/vnc-relay.log" 2>&1 &
+    VNC_PID=$!
+    for _ in $(seq 1 30); do
+        if ss -tln | grep -q '127\.0\.0\.1:8100' && ss -tln | grep -q '127\.0\.0\.1:8101'; then
+            break
+        fi
+        sleep 0.25
+    done
+    ss -tln | grep -q '127\.0\.0\.1:8100' || { cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay 未监听 127.0.0.1:8100"; }
+    ss -tln | grep -q '127\.0\.0\.1:8101' || { cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay 指标/探活端口 127.0.0.1:8101 未监听"; }
+
+    EDGE_HEALTHZ_BODY="$TMP_ROOT/edge_healthz.body"
+    EDGE_HEALTHZ_CODE="$(curl -s -o "$EDGE_HEALTHZ_BODY" -w '%{http_code}' "http://127.0.0.1:8101/healthz")"
+    [ "$EDGE_HEALTHZ_CODE" = "200" ] || { cat "$EDGE_HEALTHZ_BODY" >&2; cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay /healthz 返回 HTTP ${EDGE_HEALTHZ_CODE}"; }
+
+    WS_NO_TOKEN_BODY="$TMP_ROOT/ws_no_token.body"
+    WS_NO_TOKEN_CODE="$(api_curl --http1.1 \
+        -H "Connection: Upgrade" \
+        -H "Upgrade: websocket" \
+        -H "Sec-WebSocket-Version: 13" \
+        -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+        -o "$WS_NO_TOKEN_BODY" -w '%{http_code}' \
+        "https://${API_DOMAIN}/ws/vnc")"
+    [ "$WS_NO_TOKEN_CODE" = "400" ] || { cat "$WS_NO_TOKEN_BODY" >&2; cat "$TMP_ROOT/vnc-relay.log" >&2; fail "/ws/vnc 缺少 token 时应由 Go 中继返回 400，实际 HTTP ${WS_NO_TOKEN_CODE}"; }
+    grep -qi "missing token" "$WS_NO_TOKEN_BODY" || { cat "$WS_NO_TOKEN_BODY" >&2; fail "/ws/vnc 响应体未命中 Go VNC Relay missing token 处理器"; }
+
+    WS_INVALID_TOKEN_BODY="$TMP_ROOT/ws_invalid_token.body"
+    WS_INVALID_TOKEN_CODE="$(api_curl --http1.1 \
+        -H "Connection: Upgrade" \
+        -H "Upgrade: websocket" \
+        -H "Sec-WebSocket-Version: 13" \
+        -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+        -H "Origin: https://${CONSOLE_DOMAIN}" \
+        -o "$WS_INVALID_TOKEN_BODY" -w '%{http_code}' \
+        "https://${API_DOMAIN}/ws/vnc?token=invalid-acceptance-token")"
+    # 有效 HMAC + 环回路由打通 Laravel /api/internal/v1/vnc/consume 后，未知 token 必返回 410（token expired or not found），
+    # 若 HMAC 验签或回环路由异常会返回 502，若被 Go 前置格式拦截会返回 400。
+    [ "$WS_INVALID_TOKEN_CODE" = "410" ] || {
+        cat "$WS_INVALID_TOKEN_BODY" >&2
+        cat "$TMP_ROOT/vnc-relay.log" >&2
+        fail "/ws/vnc 未知合法格式 token 应经由 Laravel 内部控制面返回 410，实际 HTTP ${WS_INVALID_TOKEN_CODE}"
+    }
+    grep -iq 'token expired or not found' "$WS_INVALID_TOKEN_BODY" || {
+        cat "$WS_INVALID_TOKEN_BODY" >&2
+        fail "/ws/vnc 无效 token 响应体未命中 Laravel 内部控制面 410 返回"
+    }
+    log "Go turaidc-edge vnc-relay 端到端链路验收通过（/healthz=200，无 token=400，未知 token 经 HMAC 内部控制面=410）"
+
+    rm -f "$NGINX_LOOPBACK_CONF"
+    NGINX_LOOPBACK_CONF=""
+    nginx -t
+    nginx -s reload
+else
+    log "10. 警告：未安装真实 turaidc-edge 二进制，回退启动已废弃的 PHP vnc:relay 验证 /ws/vnc 代理"
+    su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && exec /usr/bin/php artisan vnc:relay --host=127.0.0.1 --port=8100" >"$TMP_ROOT/vnc-relay.log" 2>&1 &
+    VNC_PID=$!
+    for _ in $(seq 1 30); do
+        if ss -tln | grep -q '127\.0\.0\.1:8100'; then
+            break
+        fi
+        sleep 0.25
+    done
+    ss -tln | grep -q '127\.0\.0\.1:8100' || { cat "$TMP_ROOT/vnc-relay.log" >&2; fail "VNC Relay 未监听 127.0.0.1:8100"; }
+
+    WS_NO_TOKEN_BODY="$TMP_ROOT/ws_no_token.body"
+    WS_NO_TOKEN_CODE="$(api_curl --http1.1 \
+        -H "Connection: Upgrade" \
+        -H "Upgrade: websocket" \
+        -H "Sec-WebSocket-Version: 13" \
+        -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+        -o "$WS_NO_TOKEN_BODY" -w '%{http_code}' \
+        "https://${API_DOMAIN}/ws/vnc")"
+    [ "$WS_NO_TOKEN_CODE" = "400" ] || fail "/ws/vnc 缺少 token 时应由中继返回 400，实际 HTTP ${WS_NO_TOKEN_CODE}"
+    grep -q "缺少 token 或 WebSocket 握手头" "$WS_NO_TOKEN_BODY" || fail "/ws/vnc 响应体未命中 VNC Relay 真实处理器"
+
+    WS_INVALID_TOKEN_BODY="$TMP_ROOT/ws_invalid_token.body"
+    WS_INVALID_TOKEN_CODE="$(api_curl --http1.1 \
+        -H "Connection: Upgrade" \
+        -H "Upgrade: websocket" \
+        -H "Sec-WebSocket-Version: 13" \
+        -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+        -H "Origin: https://${CONSOLE_DOMAIN}" \
+        -o "$WS_INVALID_TOKEN_BODY" -w '%{http_code}' \
+        "https://${API_DOMAIN}/ws/vnc?token=invalid-acceptance-token")"
+    [ "$WS_INVALID_TOKEN_CODE" = "502" ] || fail "/ws/vnc 无效 token 时应由中继拒绝并返回 502，实际 HTTP ${WS_INVALID_TOKEN_CODE}"
+    grep -q "VNC 中转连接上游失败" "$WS_INVALID_TOKEN_BODY" || fail "/ws/vnc 无效 token 响应体未命中 VNC Relay 处理器"
+fi
 
 log "11. 验收真实 MySQL 备份（含引号与特殊字符密码 + 0700/0600 权限）及隔离库恢复一致性"
 BACKUP_VERIFY_DIR="$(mktemp -d /tmp/turaidc-backup-verify.XXXXXX)"

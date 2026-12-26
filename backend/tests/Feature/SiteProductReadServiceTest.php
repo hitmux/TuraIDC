@@ -947,7 +947,6 @@ class SiteProductReadServiceTest extends TestCase
     {
         $reflection = new \ReflectionClass($className);
         $property = $reflection->getProperty($propertyName);
-        $property->setAccessible(true);
         $property->setValue(null, $value);
     }
 }

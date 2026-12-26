@@ -1,7 +1,7 @@
 ---
 source: guide/deploy/scheduling.md
-sourceHash: 7aff0172e74d0059cf3527e4dad7e2414f4f9239db5c758c50cc1b9b7e62d546
-translatedAt: 2026-10-26
+sourceHash: e4082ae3ed830d2bfaba15df36cdb4fe8ca586e0d30c30c9787163e0960ab530
+translatedAt: 2026-12-26
 ---
 
 # Deployment and Scheduling Guide
@@ -9,7 +9,7 @@ translatedAt: 2026-10-26
 ## Purpose of This Document
 
 - Describe the real deployment topology and scheduling model of the current production environment
-- Aligned as of: `2026-09-13`
+- Aligned as of: `2026-12-26`
 - For a **brand-new server deployment**, read `docs/guide/deploy/bare-metal.md` (native service deployment without a panel) or `docs/guide/deploy/bt-panel.md` (BaoTa Panel) first
 - Companion documents:
   - `docs/README.md` (documentation entry point)
@@ -20,26 +20,26 @@ translatedAt: 2026-10-26
 
 The project runs on a single BaoTa server with the following structure:
 
-```
-宝塔站点 (Nginx)
-  ├── 官网/用户入口 -> frontend-user-v3-www/dist 静态资源
-  ├── 用户控制台   -> frontend-user-v4-console/dist 静态资源
-  ├── 管理端站点   -> frontend-admin-v3/dist 静态资源
-  └── 后端 API 站点 -> backend/public (PHP-FPM)
-                       │
-                       ├── MySQL 8      (本机或独立实例)
-                       ├── Redis        (缓存)
-                       ├── 宝塔计划任务   每分钟执行一次 schedule:run
-                       └── 宝塔守护进程   常驻 php artisan vnc:relay
+```text
+Nginx Sites
+  ├── frontend-user-v3-www/dist     # Official website / user portal static assets
+  ├── frontend-user-v4-console/dist # User console static assets
+  ├── frontend-admin-v3/dist        # Admin panel static assets
+  └── backend/public (PHP-FPM)      # Backend API site (PHP 8.6+)
+       ├── MySQL 8                  # Local or dedicated instance
+       ├── Redis / Valkey           # Cache and recommended default queue
+       ├── schedule:run             # Runs every minute (scheduler:heartbeat)
+       ├── turaidc-queue-worker@    # Recommended: Redis queue + resident systemd Workers
+       └── turaidc-edge vnc-relay   # Recommended: Go VNC Relay daemon
 ```
 
 Production environment characteristics:
 
-- **Four independently deployed BaoTa sites**: the browser reaches the API domain directly from the three frontend sites; the frontend Nginx does not reverse-proxy the API
-- **The backend entry runs through PHP-FPM**; neither `php artisan serve` nor `app:serve` is used
-- **No resident Queue Worker**: a per-minute `schedule:run` drives three entry points: `scheduler:heartbeat` (the single clock source, dispatching scheduled tasks deduplicated by 15-minute slot), `queue:drain` (background subprocesses consuming the queue, creating one Worker per queue group across the three groups `provision`, the business group `referral,notification,coupon,default`, and the timing group `automation`; the drain lock guarantees the same queue is not consumed concurrently, and Workers exit automatically when idle), and `scheduler:liveness` (the heartbeat liveness probe, which can still raise alerts when the heartbeat is unhealthy)
-- **VNC Relay runs independently as a resident process**: restarting the Relay does not block heartbeat, payments, new purchases, or renewals
-- **Fulfillment runs synchronously after new-purchase and renewal payments**: the payment callback calls upstream provisioning/renewal directly, so it takes effect immediately after the user pays; only when the synchronous call fails does it fall back to the `provision` queue, where the per-minute heartbeat Worker retries — it no longer depends on queue polling latency
+- **Four independently deployed sites**: the browser reaches the API domain directly from the three frontend sites; the frontend Nginx does not reverse-proxy the API
+- **The backend entry runs through PHP-FPM (PHP 8.6+)**; neither `php artisan serve` nor `app:serve` is used
+- **Recommended queue & scheduling mode (Redis + resident `systemd` Workers)**: configure `QUEUE_CONNECTION=redis` and `TURAIDC_EXTERNAL_QUEUE_WORKER=true`, and supervise per-queue resident workers with `deploy/systemd/turaidc-queue-worker@.service`; per-minute `schedule:run` drives `scheduler:heartbeat` (the single clock source dispatching scheduled tasks deduplicated by 15-minute slot) and `scheduler:liveness` (recommended on an independent timer). The legacy `QUEUE_CONNECTION=database` + per-minute `queue:drain` mode is marked `@deprecated` and retained only for legacy single-node/BaoTa compatibility transitions; never consume the same queue with both `queue:drain` and resident workers
+- **VNC Relay runs independently as a resident process**: the recommended default is the in-repo Go subsystem `/usr/local/bin/turaidc-edge vnc-relay` (`deploy/systemd/turaidc-vnc-relay.service` + `/etc/turaidc/edge.env`), while legacy PHP `php artisan vnc:relay` is marked `@deprecated`; restarting the Relay does not block heartbeat, payments, new purchases, or renewals
+- **Fulfillment runs synchronously after new-purchase and renewal payments**: the payment callback calls upstream provisioning/renewal directly, so it takes effect immediately after the user pays; only when the synchronous call fails does it fall back to the `provision` queue for Worker retries, no longer depending on queue polling latency
 
 ## 2. Scheduled Task Configuration
 
@@ -58,22 +58,22 @@ php artisan schedule:run >> /dev/null 2>&1
 
 Notes:
 
-- This schedule fires three things every minute at the same time: heartbeat dispatch (deduplicated by 15-minute slot), queue consumption (`queue:drain` spawning Workers by queue group in the background), and the liveness probe; while any queue is still being consumed, the drain lock only skips the duplicate Worker for that queue, and the remaining queue groups keep consuming every minute
+- This schedule drives heartbeat dispatch (`scheduler:heartbeat`, deduplicated per 15-minute slot) and the built-in liveness probe every minute. Under the recommended **Redis queue + resident `systemd` Worker** mode (`QUEUE_CONNECTION=redis`, `TURAIDC_EXTERNAL_QUEUE_WORKER=true`), queues are consumed by `deploy/systemd/turaidc-queue-worker@.service` and `schedule:run` automatically skips `queue:drain`. Only under the `@deprecated` legacy `database` queue compatibility mode (`TURAIDC_EXTERNAL_QUEUE_WORKER=false`) does `schedule:run` spawn short-lived background workers per queue group via `queue:drain`
 - **Independent liveness probe**: although `scheduler:liveness` is also registered inside `schedule:run` by default, if cron stops or a broken `PATH` prevents `schedule:run` from running at all, the in-schedule probe stops with it. In production, configure an independent cron entry or systemd timer per [Bare-Metal Source Deployment](bare-metal.md) to run `php artisan scheduler:liveness --max-age=180` every 2 minutes (with `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` in `backend/.env` to avoid duplicate runs), or poll `/api/ready` from external monitoring
-- Do not configure another resident `queue:work` that covers the same queue, to avoid duplicate consumption; when low latency is required, evaluate it separately along queue boundaries
+- Never run resident `queue:work` alongside `queue:drain` without setting `TURAIDC_EXTERNAL_QUEUE_WORKER=true`, to avoid duplicate consumption on the same queue
 - Hard-killing timed-out task executions (converged through `--timeout` and `JobTimedOut`) depends on Linux `pcntl`/`SIGALRM` and has no effect in Windows development environments; timeout issues must be verified in a Linux environment, and on Windows long-running tasks are never terminated automatically
 - Missed 15-minute heartbeat slots are not replayed automatically by default; recovery depends on the task's own idempotent compensation or a manual trigger from the admin console
 
 ### 2.2 VNC Relay Daemon
 
-Add a resident command in the BaoTa process daemon or another process manager:
+In production, use the in-repo Go subsystem `turaidc-edge vnc-relay` (supervised by `deploy/systemd/turaidc-vnc-relay.service` with minimal-privilege `/etc/turaidc/edge.env`; see [Bare-Metal Source Deployment](bare-metal.md) and [Advanced Operations](generic-more.md)). If you temporarily use the `@deprecated` legacy PHP single-process relay compatibility mode on a BaoTa panel or similar host, configure the resident command:
 
 ```bash
 cd /www/wwwroot/你的项目/backend
 php artisan vnc:relay
 ```
 
-Before going live, confirm that `127.0.0.1:8100` is listening; when the Relay fails, the daemon restarts it automatically. `vnc:ensure-relay` is kept only as a manual health-check/troubleshooting command and is no longer registered in the heartbeat task.
+Before going live, confirm that `127.0.0.1:8100` is listening; when the Relay fails, the daemon restarts it automatically. Both `vnc:ensure-relay` and legacy PHP `vnc:relay` are marked `@deprecated`, kept only for manual troubleshooting or emergency rollback, and are no longer registered in the heartbeat task.
 
 ### 2.3 Backend Schedule Content
 
@@ -85,7 +85,7 @@ The actual scheduling capability is defined by the real commands and route regis
 
 Typical tasks (the code is authoritative):
 
-- `scheduler:heartbeat` / `queue:drain` / `scheduler:liveness`: every minute, the scheduling and queue backbone
+- `scheduler:heartbeat` / `scheduler:liveness`: every minute, the scheduling and liveness backbone (`queue:drain` is only invoked in the `@deprecated` legacy `database` queue mode with `TURAIDC_EXTERNAL_QUEUE_WORKER=false`)
 - `tickets:cleanup-unused-upstream-uploads`: every minute, deletes upstream upload files that are past the retention period and no longer referenced by any ticket reply
 - `open-api:prune-usage-logs`: weekly, purges API usage logs according to `open_api.usage_log_retention_days` (90 days by default)
 - Automatic renewal checks, bill overdue handling, service expiry suspension and termination, upstream status sync, and the various log cleanups: dispatched by the heartbeat according to slot rules; see "Schedule Overview" in the admin console for the list
@@ -217,14 +217,16 @@ The minimal `.env` entries to verify:
 - `REDIS_*`: Redis connection
 - `CACHE_STORE=redis`
 - `SESSION_DRIVER=file` (current production policy)
-- `QUEUE_CONNECTION=database` (current production policy)
+- `QUEUE_CONNECTION=redis` (recommended production mode; pair with `TURAIDC_EXTERNAL_QUEUE_WORKER=true` and resident `systemd` workers via `deploy/systemd/turaidc-queue-worker@.service`; legacy `QUEUE_CONNECTION=database` + per-minute `queue:drain` is marked `@deprecated` and retained only for compatibility transitions)
+- `TURAIDC_EXTERNAL_QUEUE_WORKER=true` (enable when running resident `systemd` workers so `schedule:run` skips built-in `queue:drain`; set to `false` only in legacy `database` queue compatibility mode)
+- `INTERNAL_SUBSYSTEM_SECRET` (at least 32 random bytes; required when enabling in-repo Go `turaidc-edge` subsystems, matching `/etc/turaidc/edge.env`; empty values fail closed)
 - `TURAIDC_PROVISION_QUEUES=provision` (provisioning queue group; Worker timeout can reach 1200 seconds)
 - `TURAIDC_BUSINESS_QUEUES=referral,notification,coupon,default` (business queue group; if an existing `.env` still contains `provision`, it is removed automatically at runtime, so nothing is consumed twice)
 - `TURAIDC_SCHEDULE_QUEUE=automation` (scheduled task queue group)
 
 All four public addresses may uniformly use HTTP or HTTPS; an HTTPS frontend cannot point at an HTTP API. CORS generates a precise allowlist automatically from the three frontend URLs, so no additional proxy is needed in the frontend Nginx.
 
-Redis currently serves as the cache; do not switch sessions or queues to Redis without a dedicated plan and verification.
+Redis/Valkey is recommended for both caching and queues (`CACHE_STORE=redis` + `QUEUE_CONNECTION=redis` + resident `systemd` workers; isolate logical DBs via `REDIS_DB=0`, `REDIS_CACHE_DB=1`, `REDIS_VOLATILE_DB=2` or separate instances). Keep sessions on `SESSION_DRIVER=file`, and do not switch sessions to Redis without a dedicated plan and verification. The legacy `QUEUE_CONNECTION=database` + per-minute `queue:drain` mode is marked `@deprecated` and retained only for legacy site transitions.
 
 ### 3.4 Trusted Proxy and Source IP Contract
 
@@ -493,37 +495,36 @@ gunzip -c /path/to/backup.sql.gz | mysql -u用户名 -p密码 数据库名
 
 ## 10. Production OPcache Configuration
 
-Enabling OPcache with a tuned configuration is strongly recommended for Laravel production environments. In BaoTa Panel → PHP → configuration file, add or modify:
+PHP 8.6 bundles OPcache natively (no separate `php-opcache` package is needed). Enabling OPcache + Preloading is strongly recommended for production (JIT disabled by default for stability and CentOS Stream 10 SELinux least privilege); see `deploy/php/turaidc-opcache-jit.ini` and `backend/preload.php` for the complete production template. In BaoTa Panel → PHP → configuration file, you can also tune the baseline settings:
 
 ```ini
 [opcache]
 opcache.enable=1
 opcache.enable_cli=1
-; 根据项目大小调整，建议 256MB
+; Adjust for project size; 256MB recommended
 opcache.memory_consumption=256
-; Laravel 项目约 8000+ 文件，建议 20000
+; Laravel projects have ~8000+ files; 20000 recommended
 opcache.max_accelerated_files=20000
-; 生产环境关闭时间戳验证，部署后需手动重启 PHP-FPM 或清除 OPcache
+; Disable timestamp validation in production; restart PHP-FPM or clear OPcache after deploys
 opcache.validate_timestamps=0
-; 禁用文件保存，减少 I/O
+; Preserve DocBlock comments
 opcache.save_comments=1
-opcache.fast_shutdown=1
-; 仅缓存项目文件，排除 vendor 中不常用的文件
-opcache.blacklist_filename=/www/server/php/82/etc/opcache_blacklist.txt
+; Cache only project files and exclude unused vendor files
+opcache.blacklist_filename=/www/server/php/86/etc/opcache_blacklist.txt
 ```
 
 **PHP-FPM must be restarted after deployment** for OPcache and the route/config caches to take effect:
 
 ```bash
-# 宝塔面板 → PHP → 重启
-# 或命令行
-sudo systemctl restart php-fpm-82
+# BaoTa Panel -> PHP -> Restart
+# Or CLI (php-fpm on CentOS Stream 10; php8.6-fpm on Debian 13)
+sudo systemctl restart php-fpm
 ```
 
 **OPcache blacklist file** (optional, excludes files that do not need caching):
 
 ```text
-# /www/server/php/82/etc/opcache_blacklist.txt
+# /www/server/php/86/etc/opcache_blacklist.txt
 /vendor/phpunit/
 /vendor/mockery/
 /vendor/phpspec/

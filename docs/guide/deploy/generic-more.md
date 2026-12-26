@@ -78,31 +78,33 @@ curl -s -A 'Mozilla/5.0 (compatible; Googlebot/2.1)' https://www.你的域名.co
 
 ## VNC Relay 进程驻守（控制台远程桌面）
 
-若要启用 VNC 远程桌面功能，需运行 `vnc:relay` 进程，并将对外 WebSocket 路径（默认 `/ws/vnc`）反代到 `127.0.0.1:8100`。下面两种守护方式按实际环境二选一。
+若要启用 VNC 远程桌面功能，推荐使用同仓 Go 子系统 `/usr/local/bin/turaidc-edge vnc-relay`（由 `go-subsystems/` 编译，支持高并发 goroutine 双向中转与 `Dialer.Control` 防 SSRF/DNS Rebinding），并将对外 WebSocket 路径（默认 `/ws/vnc`）反代到 `127.0.0.1:8100`。`turaidc-edge` 通过独立最小权限环境文件 `/etc/turaidc/edge.env`（复制自 `deploy/systemd/edge.env.example`，权限 `0640`）读取 `INTERNAL_SUBSYSTEM_SECRET`（与 `backend/.env` 一致，至少 32 字节随机值，留空 fail-closed）与 `VNC_RELAY_INTERNAL_API_BASE`（裸机内部 Nginx 回环拓扑下设为 `http://127.0.0.1:8080`）。旧 PHP 命令 `php artisan vnc:relay` 已标记 `@deprecated`，仅保留用于紧急回退或本地兼容。下面两种守护方式按实际环境二选一。
 
 ### 1. supervisor 常驻
 
 ```ini
-[program:finance-vnc-relay]
-directory=/path/to/TuraIDC/backend
-command=php artisan vnc:relay --host=127.0.0.1 --port=8100
+[program:turaidc-vnc-relay]
+directory=/opt/turaidc
+command=/usr/local/bin/turaidc-edge vnc-relay
+environment=INTERNAL_SUBSYSTEM_SECRET="<your-32-plus-byte-secret>",VNC_RELAY_HOST="127.0.0.1",VNC_RELAY_PORT="8100",VNC_RELAY_INTERNAL_API_BASE="http://127.0.0.1:8080"
 autostart=true
 autorestart=true
 user=www-data
 ```
 
-也可使用 `php artisan app:serve --with-schedule` 同时托管多个服务，但生产环境建议拆分进程。
+生产环境建议拆分独立进程并优先采用下方 `systemd` 强沙箱单元（加载 `/etc/turaidc/edge.env`，避免密钥写入 Supervisor 公共配置）。
 
 ### 2. systemd 常驻（裸机）
 
-以下内容与仓库 `deploy/systemd/turaidc-vnc-relay.service` 保持一致（默认用户 `nginx:nginx` 对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 `www-data`）。
+以下内容与仓库 `deploy/systemd/turaidc-vnc-relay.service` 保持一致（默认用户 `nginx:nginx` 对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 `www-data`，`/etc/turaidc/edge.env` 同步设为 `root:www-data` `0640`）。启动前先完成 `/usr/local/bin/turaidc-edge` 编译安装与 `/etc/turaidc/edge.env` 初始化（完整命令见 [裸机源码部署](bare-metal.md)）。
 
 `/etc/systemd/system/turaidc-vnc-relay.service`：
 
 ```ini
 [Unit]
-Description=TuraIDC VNC Relay (php artisan vnc:relay)
-After=network.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
+Description=TuraIDC Go VNC Relay (turaidc-edge vnc-relay)
+After=network-online.target nginx.service php-fpm.service
+Wants=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -111,21 +113,34 @@ Type=simple
 # 默认对齐 CentOS Stream 10 / RHEL；如在 Debian 13 / Ubuntu 部署，请改为 www-data。
 User=nginx
 Group=nginx
-WorkingDirectory=/opt/turaidc/backend
-# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.4 模块流），请改为 /usr/bin/php84。
-ExecStart=/usr/bin/php artisan vnc:relay --host=127.0.0.1
+WorkingDirectory=/opt/turaidc
+# 仅加载最小权限 Go 边车环境文件（见 deploy/systemd/edge.env.example，0640 root:nginx），
+# 严禁挂载完整 backend/.env 避免暴露 APP_KEY / DB_PASSWORD 等核心业务密钥。
+EnvironmentFile=/etc/turaidc/edge.env
+# 由同仓 go-subsystems 构建：
+#   cd /opt/turaidc/go-subsystems && go build -trimpath -o /usr/local/bin/turaidc-edge ./cmd/turaidc-edge
+# 若需紧急回退至已废弃的旧 PHP 单进程中转，可临时改为：
+#   /usr/bin/php /opt/turaidc/backend/artisan vnc:relay --host=127.0.0.1
+ExecStart=/usr/local/bin/turaidc-edge vnc-relay
 Restart=always
 RestartSec=3
-LimitNOFILE=8192
+LimitNOFILE=65535
+UMask=0027
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/turaidc/backend/storage
 ProtectHome=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
 CapabilityBoundingSet=
 RestrictSUIDSGID=yes
 LockPersonality=yes
@@ -139,3 +154,5 @@ systemctl daemon-reload
 systemctl enable --now turaidc-vnc-relay
 ss -tlnp | grep 8100   # 确认 127.0.0.1:8100 已监听
 ```
+
+如需启用同仓其他 Go 边车模块，可按相同方式复用 `/etc/turaidc/edge.env` 安装仓库中的 `deploy/systemd/turaidc-egress-gateway.service` 与 `deploy/systemd/turaidc-ops-agent.service`。

@@ -1,0 +1,960 @@
+package egressgateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/caokai674/TuraIDC/go-subsystems/pkg/internalauth"
+	"github.com/caokai674/TuraIDC/go-subsystems/pkg/logx"
+)
+
+const testGatewaySecret = "test-egress-gateway-secret-32bytes"
+
+func newTestLogger() *slog.Logger {
+	return logx.NewLogger(io.Discard, slog.LevelDebug)
+}
+
+func signedPost(t *testing.T, signer *internalauth.Signer, baseURL, path string, payload any) (*http.Response, []byte) {
+	t.Helper()
+	rawBody, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(rawBody))
+	if err != nil {
+		t.Fatalf("http.NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := signer.SignRequest(req, rawBody); err != nil {
+		t.Fatalf("SignRequest: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do(%s): %v", path, err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	return resp, respBody
+}
+
+func freeTCPAddr(t *testing.T) (string, int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	addr := ln.Addr().(*net.TCPAddr)
+	_ = ln.Close()
+	return addr.IP.String(), addr.Port
+}
+
+func TestConfig_DefaultsFallbackAndFailClosed(t *testing.T) {
+	t.Parallel()
+
+	// Fail closed when neither secret is set.
+	if _, err := LoadConfig(nil, func(string) (string, bool) { return "", false }); !errors.Is(err, ErrEmptyInternalSecret) {
+		t.Fatalf("LoadConfig without secret = %v, want ErrEmptyInternalSecret", err)
+	}
+
+	// Fallback to INTERNAL_SUBSYSTEM_SECRET.
+	cfg, err := LoadConfig(nil, func(key string) (string, bool) {
+		if key == "INTERNAL_SUBSYSTEM_SECRET" {
+			return "shared-fallback-secret", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig fallback failed: %v", err)
+	}
+	if cfg.InternalSecret != "shared-fallback-secret" {
+		t.Fatalf("InternalSecret = %q, want shared-fallback-secret", cfg.InternalSecret)
+	}
+	if cfg.Host != DefaultHost || cfg.Port != DefaultPort || cfg.MetricsAddr != DefaultMetricsAddr {
+		t.Fatalf("unexpected default bind config: %+v", cfg)
+	}
+	if cfg.MaxConcurrency != DefaultMaxConcurrency || cfg.MaxBodyBytes != DefaultMaxBodyBytes {
+		t.Fatalf("unexpected default limits: %+v", cfg)
+	}
+	if cfg.AllowPrivate || cfg.AllowHTTP {
+		t.Fatalf("production defaults must forbid private IPs and plain HTTP: allowPrivate=%v allowHTTP=%v", cfg.AllowPrivate, cfg.AllowHTTP)
+	}
+
+	// Specific EGRESS_GATEWAY_INTERNAL_SECRET takes precedence and empty metrics disables metrics.
+	cfg2, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "EGRESS_GATEWAY_INTERNAL_SECRET":
+			return "specific-secret", true
+		case "INTERNAL_SUBSYSTEM_SECRET":
+			return "fallback-secret", true
+		case "EGRESS_GATEWAY_METRICS_ADDR":
+			return "", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig specific failed: %v", err)
+	}
+	if cfg2.InternalSecret != "specific-secret" {
+		t.Fatalf("InternalSecret = %q, want specific-secret", cfg2.InternalSecret)
+	}
+	if cfg2.MetricsAddr != "" {
+		t.Fatalf("MetricsAddr = %q, want empty when disabled", cfg2.MetricsAddr)
+	}
+
+	// NonceTTL below 2*DefaultMaxSkew+10s must be rejected by Validate().
+	for _, badTTL := range []string{"0s", "30s", "120s", "129s"} {
+		if _, err := LoadConfig(nil, func(key string) (string, bool) {
+			switch key {
+			case "EGRESS_GATEWAY_INTERNAL_SECRET":
+				return testGatewaySecret, true
+			case "EGRESS_GATEWAY_NONCE_TTL":
+				return badTTL, true
+			default:
+				return "", false
+			}
+		}); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("LoadConfig with EGRESS_GATEWAY_NONCE_TTL=%s = %v, want ErrInvalidConfig", badTTL, err)
+		}
+	}
+
+	// EGRESS_GATEWAY_TIMEOUT fallback when EGRESS_GATEWAY_DEFAULT_TIMEOUT is unset.
+	cfgFallbackTimeout, err := LoadConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "EGRESS_GATEWAY_INTERNAL_SECRET":
+			return testGatewaySecret, true
+		case "EGRESS_GATEWAY_TIMEOUT":
+			return "25s", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with EGRESS_GATEWAY_TIMEOUT fallback failed: %v", err)
+	}
+	if cfgFallbackTimeout.DefaultTimeout != 25*time.Second {
+		t.Fatalf("DefaultTimeout = %s, want 25s", cfgFallbackTimeout.DefaultTimeout)
+	}
+}
+
+func TestGateway_HMACAndNonceReplayProtection(t *testing.T) {
+	t.Parallel()
+
+	var nowMu sync.Mutex
+	curTime := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		curTime = curTime.Add(d)
+		nowMu.Unlock()
+	}
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Upstream", "ok")
+		_, _ = w.Write([]byte("hello-tls"))
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+	cfg.NonceTTL = MinNonceTTL
+
+	srv, err := NewServer(cfg, newTestLogger(), WithClock(clock))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+
+	payload := FetchRequest{Method: http.MethodGet, URL: upstream.URL}
+	rawBody, _ := json.Marshal(payload)
+
+	// 1. Unsigned request -> 401.
+	resp, err := http.Post(gw.URL+EndpointFetch, "application/json", bytes.NewReader(rawBody))
+	if err != nil {
+		t.Fatalf("unsigned POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unsigned status = %d, want 401", resp.StatusCode)
+	}
+
+	// 2. Wrong secret -> 401.
+	wrongSigner, _ := internalauth.NewSigner("wrong-secret-value", internalauth.WithClock(clock))
+	respWrong, _ := signedPost(t, wrongSigner, gw.URL, EndpointFetch, payload)
+	if respWrong.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong secret status = %d, want 401", respWrong.StatusCode)
+	}
+
+	// 3. Valid signed request with fixed nonce -> 200.
+	fixedNonce := "deadbeef00112233445566778899aabb"
+	signer, _ := internalauth.NewSigner(
+		testGatewaySecret,
+		internalauth.WithClock(clock),
+		internalauth.WithNonceGenerator(func() (string, error) { return fixedNonce, nil }),
+	)
+	respOK, bodyOK := signedPost(t, signer, gw.URL, EndpointFetch, payload)
+	if respOK.StatusCode != http.StatusOK {
+		t.Fatalf("valid signed status = %d, want 200; body=%s", respOK.StatusCode, bodyOK)
+	}
+	var fetchRes FetchResponse
+	if err := json.Unmarshal(bodyOK, &fetchRes); err != nil {
+		t.Fatalf("unmarshal fetchRes: %v", err)
+	}
+	if fetchRes.StatusCode != http.StatusOK || fetchRes.Body != "hello-tls" || fetchRes.Error != "" {
+		t.Fatalf("unexpected fetchRes: %+v", fetchRes)
+	}
+
+	// 4. Replay exact same nonce within TTL -> 401.
+	respReplay, bodyReplay := signedPost(t, signer, gw.URL, EndpointFetch, payload)
+	if respReplay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed nonce status = %d, want 401; body=%s", respReplay.StatusCode, bodyReplay)
+	}
+	if !strings.Contains(string(bodyReplay), "replayed nonce") {
+		t.Fatalf("expected replayed nonce message, got %s", bodyReplay)
+	}
+
+	// 5. After TTL expires and purge runs, nonce store evicts entry and accepts fresh timestamp.
+	advance(MinNonceTTL + time.Second)
+	if purged := srv.nonces.Purge(); purged != 1 {
+		t.Fatalf("Purge() = %d, want 1", purged)
+	}
+	respAfterTTL, _ := signedPost(t, signer, gw.URL, EndpointFetch, payload)
+	if respAfterTTL.StatusCode != http.StatusOK {
+		t.Fatalf("status after TTL expiry = %d, want 200", respAfterTTL.StatusCode)
+	}
+
+	if got := srv.Metrics().AuthRejectedTotal(); got != 3 {
+		t.Fatalf("AuthRejectedTotal = %d, want 3", got)
+	}
+}
+
+func TestGateway_DefaultDeniesHTTPAndAllowsHTTPS(t *testing.T) {
+	t.Parallel()
+
+	var httpHit atomic.Bool
+	httpUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHit.Store(true)
+		_, _ = w.Write([]byte("plain-http"))
+	}))
+	defer httpUpstream.Close()
+
+	httpsUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Custom") != "yes" {
+			http.Error(w, "missing header", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte("secure-https"))
+	}))
+	defer httpsUpstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.AllowHTTP = false // Default: strictly HTTPS only.
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	// Plain HTTP must be rejected without touching upstream.
+	resp, raw := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method: http.MethodGet,
+		URL:    httpUpstream.URL + "/test",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("gateway HTTP status = %d, want 200", resp.StatusCode)
+	}
+	var httpRes FetchResponse
+	_ = json.Unmarshal(raw, &httpRes)
+	if httpRes.Error == "" || !strings.Contains(httpRes.Error, "only https is allowed") {
+		t.Fatalf("expected https-only error, got %+v", httpRes)
+	}
+	if httpHit.Load() {
+		t.Fatalf("plain HTTP upstream was contacted despite AllowHTTP=false")
+	}
+	if srv.Metrics().SchemeBlockedTotal() != 1 {
+		t.Fatalf("SchemeBlockedTotal = %d, want 1", srv.Metrics().SchemeBlockedTotal())
+	}
+
+	// Non-HTTP scheme (file://) must also be rejected.
+	_, rawFile := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method: http.MethodGet,
+		URL:    "file:///etc/passwd",
+	})
+	var fileRes FetchResponse
+	_ = json.Unmarshal(rawFile, &fileRes)
+	if fileRes.Error == "" {
+		t.Fatalf("expected file:// scheme to be rejected, got %+v", fileRes)
+	}
+
+	// HTTPS succeeds.
+	_, rawHTTPS := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method:  http.MethodGet,
+		URL:     httpsUpstream.URL + "/ok",
+		Headers: map[string]string{"X-Custom": "yes"},
+	})
+	var httpsRes FetchResponse
+	_ = json.Unmarshal(rawHTTPS, &httpsRes)
+	if httpsRes.Error != "" || httpsRes.StatusCode != http.StatusOK || httpsRes.Body != "secure-https" {
+		t.Fatalf("expected HTTPS fetch success, got %+v", httpsRes)
+	}
+}
+
+func TestGateway_SSRFBlocksPrivateAndLoopbackByDefault(t *testing.T) {
+	t.Parallel()
+
+	var upstreamHit atomic.Bool
+	localSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit.Store(true)
+		_, _ = w.Write([]byte("secret-internal-data"))
+	}))
+	defer localSrv.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = false // Strict SSRF protection (default).
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	blockedTargets := []string{
+		localSrv.URL,
+		"https://127.0.0.1:443/admin",
+		"https://localhost/internal",
+		"https://[::1]/secret",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://10.0.0.5/api",
+		"https://192.168.1.1/status",
+	}
+
+	for _, target := range blockedTargets {
+		_, raw := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+			Method: http.MethodGet,
+			URL:    target,
+		})
+		var res FetchResponse
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatalf("unmarshal for %s: %v", target, err)
+		}
+		if res.Error == "" {
+			t.Fatalf("expected SSRF block for %s, got success: %+v", target, res)
+		}
+	}
+
+	if upstreamHit.Load() {
+		t.Fatalf("SSRF guard failed: local TLS server was contacted")
+	}
+	if got := srv.Metrics().SSRFBlockedTotal(); got != uint64(len(blockedTargets)) {
+		t.Fatalf("SSRFBlockedTotal = %d, want %d", got, len(blockedTargets))
+	}
+}
+
+func TestGateway_FollowRedirectsAlwaysForcedFalse(t *testing.T) {
+	t.Parallel()
+
+	var targetHit atomic.Bool
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/final-secret", http.StatusFound)
+			return
+		}
+		targetHit.Store(true)
+		_, _ = w.Write([]byte("should-never-be-followed"))
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	// Explicitly attempt to enable follow_redirects=true; gateway must force false.
+	_, raw := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method:          http.MethodGet,
+		URL:             upstream.URL + "/redirect",
+		FollowRedirects: true,
+	})
+	var res FetchResponse
+	_ = json.Unmarshal(raw, &res)
+
+	if res.Error != "" {
+		t.Fatalf("unexpected error on 302 response: %s", res.Error)
+	}
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("StatusCode = %d, want 302", res.StatusCode)
+	}
+	if targetHit.Load() {
+		t.Fatalf("redirect target was contacted; follow_redirects was not forced false")
+	}
+}
+
+func TestGateway_MaxBodyBytesEnforced(t *testing.T) {
+	t.Parallel()
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("A"), 2048))
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+	cfg.MaxBodyBytes = 1024
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	_, raw := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method: http.MethodGet,
+		URL:    upstream.URL,
+	})
+	var res FetchResponse
+	_ = json.Unmarshal(raw, &res)
+	if !strings.Contains(res.Error, "max_body_bytes") {
+		t.Fatalf("expected max_body_bytes error, got %+v", res)
+	}
+	if res.Body != "" {
+		t.Fatalf("expected empty body on size overflow, got len=%d", len(res.Body))
+	}
+}
+
+func TestGateway_BatchFetchOrderConcurrencyAndIsolation(t *testing.T) {
+	t.Parallel()
+
+	var inflight atomic.Int64
+	var peakInflight atomic.Int64
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inflight.Add(1)
+		for {
+			peak := peakInflight.Load()
+			if cur <= peak || peakInflight.CompareAndSwap(peak, cur) {
+				break
+			}
+		}
+		defer inflight.Add(-1)
+
+		switch r.URL.Path {
+		case "/slow-timeout":
+			select {
+			case <-time.After(500 * time.Millisecond):
+				_, _ = w.Write([]byte("too-late"))
+			case <-r.Context().Done():
+			}
+			return
+		case "/error-500":
+			http.Error(w, "upstream failure", http.StatusInternalServerError)
+			return
+		default:
+			// Vary latencies inversely to index so goroutines finish out-of-order.
+			idxStr := r.URL.Query().Get("idx")
+			if idxStr == "0" || idxStr == "1" {
+				time.Sleep(60 * time.Millisecond)
+			} else {
+				time.Sleep(15 * time.Millisecond)
+			}
+			_, _ = w.Write([]byte("item-" + idxStr))
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+	cfg.MaxConcurrency = 3
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	// Reject empty batch and >100 batch.
+	respEmpty, _ := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{})
+	if respEmpty.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty batch status = %d, want 400", respEmpty.StatusCode)
+	}
+	tooMany := make([]FetchRequest, MaxBatchSize+1)
+	for i := range tooMany {
+		tooMany[i] = FetchRequest{URL: upstream.URL}
+	}
+	respTooMany, _ := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{Requests: tooMany})
+	if respTooMany.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized batch status = %d, want 400", respTooMany.StatusCode)
+	}
+
+	// Build mixed batch: ordered items, one isolated timeout, one 500, one plain-HTTP rejection.
+	reqs := []FetchRequest{
+		{Method: http.MethodGet, URL: upstream.URL + "/ok?idx=0"},
+		{Method: http.MethodGet, URL: upstream.URL + "/ok?idx=1"},
+		{Method: http.MethodGet, URL: upstream.URL + "/slow-timeout", TimeoutMS: 80},
+		{Method: http.MethodGet, URL: upstream.URL + "/error-500"},
+		{Method: http.MethodGet, URL: "http://example.com/disallowed"},
+		{Method: http.MethodGet, URL: upstream.URL + "/ok?idx=5"},
+		{Method: http.MethodGet, URL: upstream.URL + "/ok?idx=6"},
+		{Method: http.MethodGet, URL: upstream.URL + "/ok?idx=7"},
+		{Method: http.MethodGet, URL: upstream.URL + "/ok?idx=8"},
+	}
+
+	resp, raw := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{Requests: reqs})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch status = %d, want 200; body=%s", resp.StatusCode, raw)
+	}
+	var batchRes BatchFetchResponse
+	if err := json.Unmarshal(raw, &batchRes); err != nil {
+		t.Fatalf("unmarshal batchRes: %v", err)
+	}
+	if len(batchRes.Results) != len(reqs) {
+		t.Fatalf("len(Results) = %d, want %d", len(batchRes.Results), len(reqs))
+	}
+
+	// Verify exact ordering and isolation.
+	for _, idx := range []int{0, 1, 5, 6, 7, 8} {
+		want := fmt.Sprintf("item-%d", idx)
+		r := batchRes.Results[idx]
+		if r.Error != "" || r.StatusCode != http.StatusOK || r.Body != want {
+			t.Fatalf("result[%d] = %+v, want body=%q status=200", idx, r, want)
+		}
+	}
+	if batchRes.Results[2].Error == "" {
+		t.Fatalf("expected isolated timeout error at index 2, got %+v", batchRes.Results[2])
+	}
+	if batchRes.Results[3].StatusCode != http.StatusInternalServerError {
+		t.Fatalf("result[3] status = %d, want 500", batchRes.Results[3].StatusCode)
+	}
+	if !strings.Contains(batchRes.Results[4].Error, "only https is allowed") {
+		t.Fatalf("result[4] expected scheme block error, got %+v", batchRes.Results[4])
+	}
+
+	// Concurrency semaphore must cap concurrent upstream requests at MaxConcurrency=3.
+	if peak := peakInflight.Load(); peak > 3 {
+		t.Fatalf("peak upstream concurrency = %d, exceeded MaxConcurrency=3", peak)
+	}
+	if srv.Metrics().TimeoutsTotal() < 1 {
+		t.Fatalf("TimeoutsTotal = %d, want >= 1", srv.Metrics().TimeoutsTotal())
+	}
+	if srv.Metrics().FanoutConcurrency() != 0 {
+		t.Fatalf("FanoutConcurrency after completion = %d, want 0", srv.Metrics().FanoutConcurrency())
+	}
+}
+
+func TestGateway_RunHealthReadyMetricsAndGracefulShutdown(t *testing.T) {
+	t.Parallel()
+
+	host, port := freeTCPAddr(t)
+	mHost, mPort := freeTCPAddr(t)
+
+	cfg := DefaultConfig()
+	cfg.Host = host
+	cfg.Port = port
+	cfg.MetricsAddr = fmt.Sprintf("%s:%d", mHost, mPort)
+	cfg.InternalSecret = testGatewaySecret
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx)
+	}()
+
+	metricsBase := fmt.Sprintf("http://%s:%d", mHost, mPort)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(metricsBase + "/readyz")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	respH, err := http.Get(metricsBase + "/healthz")
+	if err != nil || respH.StatusCode != http.StatusOK {
+		t.Fatalf("/healthz failed: resp=%v err=%v", respH, err)
+	}
+	_ = respH.Body.Close()
+
+	respM, err := http.Get(metricsBase + "/metrics")
+	if err != nil || respM.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics failed: resp=%v err=%v", respM, err)
+	}
+	metricsBody, _ := io.ReadAll(respM.Body)
+	_ = respM.Body.Close()
+
+	text := string(metricsBody)
+	for _, want := range []string{
+		"turaidc_egress_gateway_requests_total",
+		"turaidc_egress_gateway_ssrf_blocked_total",
+		"turaidc_egress_gateway_timeouts_total",
+		"turaidc_egress_gateway_fanout_concurrency",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("/metrics missing %q:\n%s", want, text)
+		}
+	}
+
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("Run returned unexpected error: %v", runErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("egress-gateway did not shut down cleanly within timeout")
+	}
+}
+
+func TestGateway_RejectsURLUserinfo(t *testing.T) {
+	t.Parallel()
+
+	var upstreamHit atomic.Bool
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit.Store(true)
+		_, _ = w.Write([]byte("should-not-reach"))
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	hostPort := strings.TrimPrefix(upstream.URL, "https://")
+	for _, target := range []string{
+		"https://admin:secret@" + hostPort + "/api",
+		"https://onlyuser@" + hostPort + "/api",
+	} {
+		_, raw := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+			Method: http.MethodGet,
+			URL:    target,
+		})
+		var res FetchResponse
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if res.Error == "" || !strings.Contains(res.Error, "userinfo") {
+			t.Fatalf("expected userinfo rejection for %q, got %+v", target, res)
+		}
+	}
+	if upstreamHit.Load() {
+		t.Fatalf("upstream was contacted despite embedded URL userinfo")
+	}
+}
+
+func TestGateway_BatchResponseMemoryBudget(t *testing.T) {
+	t.Parallel()
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("X"), 1000))
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+	cfg.MaxBodyBytes = 1024
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	srv.maxBatchResponseBytes = 2500
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	reqs := make([]FetchRequest, 5)
+	for i := range reqs {
+		reqs[i] = FetchRequest{Method: http.MethodGet, URL: fmt.Sprintf("%s/item-%d", upstream.URL, i)}
+	}
+
+	resp, raw := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{
+		Requests:       reqs,
+		MaxConcurrency: 2,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch status = %d, want 200; body=%s", resp.StatusCode, raw)
+	}
+	var batchRes BatchFetchResponse
+	if err := json.Unmarshal(raw, &batchRes); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	var totalBytes int
+	var okCount, budgetErrCount int
+	for _, r := range batchRes.Results {
+		totalBytes += len(r.Body)
+		if r.Error == "" {
+			okCount++
+		} else if strings.Contains(r.Error, "memory budget") {
+			budgetErrCount++
+		} else {
+			t.Fatalf("unexpected non-budget error: %+v", r)
+		}
+	}
+	if totalBytes > 2500 {
+		t.Fatalf("total retained batch response bytes = %d, exceeded budget 2500", totalBytes)
+	}
+	if okCount != 2 || budgetErrCount != 3 {
+		t.Fatalf("okCount=%d budgetErrCount=%d, want 2 ok and 3 budget-exceeded", okCount, budgetErrCount)
+	}
+}
+
+func TestGateway_RejectsQueryStringsOnInternalEndpoints(t *testing.T) {
+	t.Parallel()
+
+	var upstreamHit atomic.Bool
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit.Store(true)
+		_, _ = w.Write([]byte("should-not-reach"))
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	for _, tc := range []struct {
+		path    string
+		payload any
+	}{
+		{EndpointFetch + "?unsigned=1", FetchRequest{Method: http.MethodGet, URL: upstream.URL}},
+		{EndpointFetch + "?", FetchRequest{Method: http.MethodGet, URL: upstream.URL}},
+		{EndpointBatchFetch + "?foo=bar", BatchFetchRequest{Requests: []FetchRequest{{Method: http.MethodGet, URL: upstream.URL}}}},
+	} {
+		resp, body := signedPost(t, signer, gw.URL, tc.path, tc.payload)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST %s status = %d, want 400; body=%s", tc.path, resp.StatusCode, body)
+		}
+		if !strings.Contains(string(body), "query parameters") {
+			t.Fatalf("POST %s body = %s, want query rejection error", tc.path, body)
+		}
+	}
+	if upstreamHit.Load() {
+		t.Fatalf("upstream was contacted despite query parameters on internal endpoint")
+	}
+}
+
+func TestGateway_SanitizesURLErrorsInFetchResponse(t *testing.T) {
+	t.Parallel()
+
+	// Closed local port so httpClient.Do fails with *url.Error containing the full target URL.
+	host, port := freeTCPAddr(t)
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	target := fmt.Sprintf("https://%s:%d/api/v1/resource?api_key=TopSecretApiKey999&token=HiddenBearerTok#fragSec", host, port)
+	resp, raw := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method: http.MethodGet,
+		URL:    target,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("gateway status = %d, want 200; body=%s", resp.StatusCode, raw)
+	}
+	var fetchRes FetchResponse
+	if err := json.Unmarshal(raw, &fetchRes); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if fetchRes.Error == "" {
+		t.Fatalf("expected transport error against closed port")
+	}
+	for _, leak := range []string{"TopSecretApiKey999", "HiddenBearerTok", "api_key=", "token=", "fragSec"} {
+		if strings.Contains(fetchRes.Error, leak) {
+			t.Fatalf("FetchResponse.Error leaked %q: %s", leak, fetchRes.Error)
+		}
+	}
+	if !strings.Contains(fetchRes.Error, "/api/v1/resource") {
+		t.Fatalf("expected sanitized URL path in error, got: %s", fetchRes.Error)
+	}
+}
+
+func TestGateway_StreamingBatchBudgetAbortsMidStream(t *testing.T) {
+	t.Parallel()
+
+	// 1. Deterministic unit check on streamingBudgetReader: verify reads stop immediately
+	// once the cumulative budget is exhausted without draining the underlying source.
+	budget := &batchResponseBudget{limit: 96 * 1024}
+	source := bytes.NewReader(bytes.Repeat([]byte("Z"), 2*1024*1024))
+	br := &streamingBudgetReader{r: source, budget: budget}
+	_, readErr := io.ReadAll(br)
+	if !errors.Is(readErr, errBatchBudgetExceeded) {
+		t.Fatalf("streamingBudgetReader err = %v, want errBatchBudgetExceeded", readErr)
+	}
+	bytesReadFromSource := int64(2*1024*1024 - source.Len())
+	if bytesReadFromSource > budget.limit+budgetReadChunkSize {
+		t.Fatalf("streamingBudgetReader read %d bytes from source, want <= %d", bytesReadFromSource, budget.limit+budgetReadChunkSize)
+	}
+	br.releaseAll()
+	if rem := budget.remaining(); rem != budget.limit {
+		t.Fatalf("budget remaining after releaseAll = %d, want %d", rem, budget.limit)
+	}
+
+	// 2. End-to-end batch-fetch check: 4 concurrent 2 MiB streams against a 96 KiB budget
+	// all abort with memory budget errors and empty response bodies.
+	chunk := bytes.Repeat([]byte("Z"), 32*1024)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 64; i++ { // 64 * 32 KiB = 2 MiB
+			if r.Context().Err() != nil {
+				return
+			}
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+	cfg.MaxBodyBytes = 4 << 20 // 4 MiB per request
+	cfg.MaxConcurrency = 8
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	srv.maxBatchResponseBytes = 96 * 1024 // 96 KiB cumulative budget across 4 concurrent 2 MiB streams
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	reqs := make([]FetchRequest, 4)
+	for i := range reqs {
+		reqs[i] = FetchRequest{Method: http.MethodGet, URL: fmt.Sprintf("%s/stream-%d", upstream.URL, i)}
+	}
+
+	resp, raw := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{
+		Requests:       reqs,
+		MaxConcurrency: 4,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch status = %d, want 200; body=%s", resp.StatusCode, raw)
+	}
+	var batchRes BatchFetchResponse
+	if err := json.Unmarshal(raw, &batchRes); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	for i, r := range batchRes.Results {
+		if !strings.Contains(r.Error, "memory budget") {
+			t.Fatalf("result[%d] = %+v, want streaming memory budget error", i, r)
+		}
+		if r.Body != "" {
+			t.Fatalf("result[%d] should have empty body on budget exceed, got len=%d", i, len(r.Body))
+		}
+	}
+}

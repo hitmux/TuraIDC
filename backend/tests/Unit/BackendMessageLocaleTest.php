@@ -238,7 +238,6 @@ class BackendMessageLocaleTest extends TestCase
     private function resolveLocale(SetLocale $middleware, Request $request): string
     {
         $method = new \ReflectionMethod(SetLocale::class, 'resolve');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($middleware, $request);
     }

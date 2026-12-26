@@ -361,7 +361,6 @@ class ProductSyncServiceProvisionTest extends TestCase
         // 1. HostingPanelApi 目录归一化：上游缺省 ontrial 键时省略全部 7 个 ontrial* 键
         $transportProbe = new HostingPanelApiTransport;
         $normalizeMethod = new \ReflectionMethod($transportProbe, 'normalizeProductCatalog');
-        $normalizeMethod->setAccessible(true);
 
         $omittedCatalog = $normalizeMethod->invoke($transportProbe, [
             'data' => [
@@ -397,7 +396,6 @@ class ProductSyncServiceProvisionTest extends TestCase
         $zjmfCatalogReflection = new \ReflectionClass(ZjmfCatalogService::class);
         $zjmfCatalog = $zjmfCatalogReflection->newInstanceWithoutConstructor();
         $extractTrial = new \ReflectionMethod($zjmfCatalog, 'extractTrialFromResponse');
-        $extractTrial->setAccessible(true);
 
         $this->assertSame([], $extractTrial->invoke($zjmfCatalog, [
             'data' => [

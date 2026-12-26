@@ -61,7 +61,7 @@ class ZjmfUpstreamService
      * @param  string  $ip  调用方 IP，用于白名单判定（与鉴权中间件同一口径）
      * @return array<string, mixed> 失败返回 {status:400,msg}，成功返回 {jwt,status:200,msg}
      */
-    public function login(string $username, string $password, string $ip = ''): array
+    public function login(string $username, #[\SensitiveParameter] string $password, string $ip = ''): array
     {
         if (! $this->enabled()) {
             return ['status' => 400, 'msg' => '上游 API 未开放'];

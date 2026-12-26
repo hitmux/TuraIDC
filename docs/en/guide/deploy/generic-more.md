@@ -1,7 +1,7 @@
 ---
 source: guide/deploy/generic-more.md
-sourceHash: 255d2129c47578fbedf893d3ae49a0d8ce31a82950d6b1f2424718f542d2e415
-translatedAt: 2026-11-28
+sourceHash: 80fac7b6275aba03aa2bc690ba39707106c84e2d0a725015706f475b757344d4
+translatedAt: 2026-12-26
 ---
 
 # Advanced Operations
@@ -84,31 +84,33 @@ curl -s -A 'Mozilla/5.0 (compatible; Googlebot/2.1)' https://www.你的域名.co
 
 ## VNC Relay Process (Console Remote Desktop)
 
-To enable the VNC remote desktop feature, run the `vnc:relay` process and reverse proxy the public WebSocket path (default `/ws/vnc`) to `127.0.0.1:8100`. Choose one of the two supervision methods below based on your environment.
+To enable the VNC remote desktop feature, use the in-repo Go subsystem `/usr/local/bin/turaidc-edge vnc-relay` (compiled from `go-subsystems/`, providing high-concurrency goroutine bidirectional relaying and `Dialer.Control` SSRF/DNS-rebinding protection) and reverse proxy the public WebSocket path (default `/ws/vnc`) to `127.0.0.1:8100`. `turaidc-edge` reads `INTERNAL_SUBSYSTEM_SECRET` (matching `backend/.env`, at least 32 random bytes, fail-closed when empty) and `VNC_RELAY_INTERNAL_API_BASE` (`http://127.0.0.1:8080` under the bare-metal internal Nginx loopback topology) from a dedicated minimal-privilege environment file `/etc/turaidc/edge.env` (copied from `deploy/systemd/edge.env.example`, mode `0640`). The legacy PHP command `php artisan vnc:relay` is marked `@deprecated` and retained only for emergency rollback or local compatibility. Choose one of the two supervision methods below based on your environment.
 
 ### 1. Supervisor
 
 ```ini
-[program:finance-vnc-relay]
-directory=/path/to/TuraIDC/backend
-command=php artisan vnc:relay --host=127.0.0.1 --port=8100
+[program:turaidc-vnc-relay]
+directory=/opt/turaidc
+command=/usr/local/bin/turaidc-edge vnc-relay
+environment=INTERNAL_SUBSYSTEM_SECRET="<your-32-plus-byte-secret>",VNC_RELAY_HOST="127.0.0.1",VNC_RELAY_PORT="8100",VNC_RELAY_INTERNAL_API_BASE="http://127.0.0.1:8080"
 autostart=true
 autorestart=true
 user=www-data
 ```
 
-You can also use `php artisan app:serve --with-schedule` to host multiple services at once, but in production it is recommended to split processes.
+In production, run processes separately and prefer the hardened `systemd` unit below (loading `/etc/turaidc/edge.env` instead of placing secrets in shared Supervisor configs).
 
 ### 2. systemd (bare metal)
 
-The unit below matches `deploy/systemd/turaidc-vnc-relay.service` (defaulting to `nginx:nginx` for CentOS Stream 10 / RHEL; change to `www-data` on Debian 13 / Ubuntu).
+The unit below matches `deploy/systemd/turaidc-vnc-relay.service` (defaulting to `nginx:nginx` for CentOS Stream 10 / RHEL; on Debian 13 / Ubuntu, change to `www-data` and set `/etc/turaidc/edge.env` to `root:www-data` `0640`). Before starting the service, compile/install `/usr/local/bin/turaidc-edge` and initialize `/etc/turaidc/edge.env` (see [Bare-Metal Source Deployment](bare-metal.md) for the complete commands).
 
 `/etc/systemd/system/turaidc-vnc-relay.service`:
 
 ```ini
 [Unit]
-Description=TuraIDC VNC Relay (php artisan vnc:relay)
-After=network.target mysqld.service mariadb.service mysql.service valkey.service redis.service redis-server.service
+Description=TuraIDC Go VNC Relay (turaidc-edge vnc-relay)
+After=network-online.target nginx.service php-fpm.service
+Wants=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -117,21 +119,34 @@ Type=simple
 # Defaults to CentOS Stream 10 / RHEL; change to www-data on Debian 13 / Ubuntu.
 User=nginx
 Group=nginx
-WorkingDirectory=/opt/turaidc/backend
-# For Remi SCL side-by-side installs (non php:remi-8.4 module stream), change to /usr/bin/php84.
-ExecStart=/usr/bin/php artisan vnc:relay --host=127.0.0.1
+WorkingDirectory=/opt/turaidc
+# Load only the minimal-privilege Go sidecar env file (see deploy/systemd/edge.env.example, 0640 root:nginx);
+# never mount the full backend/.env so APP_KEY / DB_PASSWORD and other core secrets are not exposed.
+EnvironmentFile=/etc/turaidc/edge.env
+# Built from in-repo go-subsystems:
+#   cd /opt/turaidc/go-subsystems && go build -trimpath -o /usr/local/bin/turaidc-edge ./cmd/turaidc-edge
+# For emergency rollback to the deprecated legacy PHP single-process relay, temporarily switch to:
+#   /usr/bin/php /opt/turaidc/backend/artisan vnc:relay --host=127.0.0.1
+ExecStart=/usr/local/bin/turaidc-edge vnc-relay
 Restart=always
 RestartSec=3
-LimitNOFILE=8192
+LimitNOFILE=65535
+UMask=0027
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/turaidc/backend/storage
 ProtectHome=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
 CapabilityBoundingSet=
 RestrictSUIDSGID=yes
 LockPersonality=yes
@@ -145,3 +160,5 @@ systemctl daemon-reload
 systemctl enable --now turaidc-vnc-relay
 ss -tlnp | grep 8100   # Confirm 127.0.0.1:8100 is listening
 ```
+
+To enable the other optional in-repo Go sidecar modules, reuse `/etc/turaidc/edge.env` and install `deploy/systemd/turaidc-egress-gateway.service` and `deploy/systemd/turaidc-ops-agent.service` from the repository.

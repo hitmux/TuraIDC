@@ -82,7 +82,7 @@ class AuthService
     /**
      * 客户登录
      */
-    public function clientLogin(string $account, string $password, string $ip, ?string $userAgent = null): array
+    public function clientLogin(string $account, #[\SensitiveParameter] string $password, string $ip, ?string $userAgent = null): array
     {
         $passwordDigest = null;
         ['user' => $user, 'login_at' => $loginAt, 'result' => $token] = $this->authenticateClientPassword(
@@ -126,7 +126,7 @@ class AuthService
      *
      * @return array{user_id: int, api_version: int, credential: string}
      */
-    public function clientIntegrationPasswordLogin(string $account, string $password, string $ip, ?string $userAgent = null): array
+    public function clientIntegrationPasswordLogin(string $account, #[\SensitiveParameter] string $password, string $ip, ?string $userAgent = null): array
     {
         $login = $this->authenticateClientPassword($account, $password, $ip, $userAgent, static function (User $lockedUser): array {
             app(ApiAccessService::class)->assertApproved($lockedUser);
@@ -147,7 +147,7 @@ class AuthService
      * @param  callable(User): T  $onVerified
      * @return array{user: User, login_at: string, result: T}
      */
-    private function authenticateClientPassword(string $account, string $password, string $ip, ?string $userAgent, callable $onVerified): array
+    private function authenticateClientPassword(string $account, #[\SensitiveParameter] string $password, string $ip, ?string $userAgent, callable $onVerified): array
     {
         $accountType = AccountIdentifier::detectType($account);
         if (! $accountType) {
@@ -232,7 +232,7 @@ class AuthService
     /**
      * 客户验证码登录
      */
-    public function clientLoginByCode(string $account, string $code, string $ip, ?string $userAgent = null, ?string $expectedPasswordHash = null): array
+    public function clientLoginByCode(string $account, #[\SensitiveParameter] string $code, string $ip, ?string $userAgent = null, #[\SensitiveParameter] ?string $expectedPasswordHash = null): array
     {
         $accountType = AccountIdentifier::detectType($account);
         if (! $accountType) {
@@ -325,7 +325,7 @@ class AuthService
         string $ip,
         ?string $userAgent = null,
         ?array $pendingSocialBind = null,
-        ?string $expectedPasswordDigest = null,
+        #[\SensitiveParameter] ?string $expectedPasswordDigest = null,
     ): array {
         if (trim((string) ($user->email ?? '')) !== '') {
             $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
@@ -441,7 +441,7 @@ class AuthService
         User $user,
         string $ip,
         ?string $userAgent,
-        string $token,
+        #[\SensitiveParameter] string $token,
         CarbonInterface $loginAt,
     ): array {
         $this->finishClientLoginAfterResponse(
@@ -476,7 +476,7 @@ class AuthService
         string $loginMethod,
         string $ip,
         ?string $userAgent,
-        ?string $passwordDigest = null,
+        #[\SensitiveParameter] ?string $passwordDigest = null,
         ?array $pendingSocialBind = null,
         ?string $loginAccount = null,
     ): array {
@@ -502,7 +502,7 @@ class AuthService
         string $loginMethod,
         string $ip,
         ?string $userAgent,
-        ?string $passwordDigest = null,
+        #[\SensitiveParameter] ?string $passwordDigest = null,
         ?array $pendingSocialBind = null,
         ?string $loginAccount = null,
     ): array {
@@ -540,7 +540,7 @@ class AuthService
     /**
      * 客户注册
      */
-    public function clientRegister(array $data, string $ip): array
+    public function clientRegister(#[\SensitiveParameter] array $data, string $ip): array
     {
         $accountType = AccountIdentifier::detectType((string) ($data['account'] ?? ''));
         if (! $accountType) {
@@ -738,7 +738,7 @@ class AuthService
      * 语句，中间的窗口比 updateClientPassword 更宽。与登录侧的 lockForUpdate 配对后，
      * 「改密 + 吊销」成为一个不可分割的临界区，并发登录无法在吊销之后签出新 token。
      */
-    public function resetClientPassword(User $user, string $password): void
+    public function resetClientPassword(User $user, #[\SensitiveParameter] string $password): void
     {
         if (trim((string) ($user->email ?? '')) !== '') {
             $this->emailPolicy()->assertNotBanned((string) $user->email);
@@ -884,10 +884,10 @@ class AuthService
         User $user,
         string $channel,
         string $oldValue,
-        ?string $password,
-        ?string $twoFactorCode,
-        ?string $recoveryCode,
-        ?string $oldCode,
+        #[\SensitiveParameter] ?string $password,
+        #[\SensitiveParameter] ?string $twoFactorCode,
+        #[\SensitiveParameter] ?string $recoveryCode,
+        #[\SensitiveParameter] ?string $oldCode,
         string $ip,
         ?TwoFactorService $twoFactorService = null,
     ): void {
@@ -1235,7 +1235,7 @@ class AuthService
         return $freshUser;
     }
 
-    public function updateClientPassword(User $user, string $oldPassword, string $newPassword, array $context = []): void
+    public function updateClientPassword(User $user, #[\SensitiveParameter] string $oldPassword, #[\SensitiveParameter] string $newPassword, array $context = []): void
     {
         $ip = $this->resolveContextIpAddress($context) ?? '';
         $lockAccount = AccountIdentifier::normalizeAccount((string) ($user->email ?: ($user->phone ?: 'user#'.$user->id)));
@@ -1322,7 +1322,7 @@ class AuthService
     /**
      * 管理员登录
      */
-    public function adminLogin(string $username, string $password, string $ip, ?string $userAgent = null): array
+    public function adminLogin(string $username, #[\SensitiveParameter] string $password, string $ip, ?string $userAgent = null): array
     {
         if (! AdminUser::query()->exists()) {
             throw new BusinessException('后台管理员未初始化，请先执行数据初始化', 42200, 422);
@@ -1457,7 +1457,7 @@ class AuthService
      *
      * @return array{token: string, admin: array<string, mixed>}
      */
-    private function recordAdminLoginAndFormat(AdminUser $lockedAdmin, string $token, string $ip, string $loginMethod = 'password'): array
+    private function recordAdminLoginAndFormat(AdminUser $lockedAdmin, #[\SensitiveParameter] string $token, string $ip, string $loginMethod = 'password'): array
     {
         $this->operationLogService->write(
             userId: (int) $lockedAdmin->id,
@@ -1495,9 +1495,9 @@ class AuthService
      */
     public function verifyTwoFactorLogin(
         string $userType,
-        string $challengeToken,
-        ?string $code,
-        ?string $recoveryCode,
+        #[\SensitiveParameter] string $challengeToken,
+        #[\SensitiveParameter] ?string $code,
+        #[\SensitiveParameter] ?string $recoveryCode,
         string $ip,
         ?string $userAgent = null,
     ): array {
@@ -1823,7 +1823,7 @@ class AuthService
         return $scheme.'://'.$host.($port > 0 ? ':'.$port : '');
     }
 
-    public function exchangeAdminLoginAsCode(string $code, string $ip, ?string $userAgent = null): array
+    public function exchangeAdminLoginAsCode(#[\SensitiveParameter] string $code, string $ip, ?string $userAgent = null): array
     {
         $code = trim($code);
         if ($code === '') {
@@ -1930,7 +1930,7 @@ class AuthService
         ];
     }
 
-    private function verifyPassword(string $plaintext, string $stored, bool &$needsPasswordRehash = false): bool
+    private function verifyPassword(#[\SensitiveParameter] string $plaintext, #[\SensitiveParameter] string $stored, bool &$needsPasswordRehash = false): bool
     {
         // 非 bcrypt 格式（旧站迁移密码等）一律视为无效，绝不交给 Hash::check，避免 500。
         if (! $this->isBcryptHash($stored)) {
@@ -1948,7 +1948,7 @@ class AuthService
     /**
      * 判断是否为可用密码哈希（bcrypt 或 argon2）。
      */
-    private function isUsablePasswordHash(string $stored): bool
+    private function isUsablePasswordHash(#[\SensitiveParameter] string $stored): bool
     {
         return $this->isBcryptHash($stored) || str_starts_with($stored, '$argon2');
     }
@@ -1956,7 +1956,7 @@ class AuthService
     /**
      * 判断是否为 bcrypt 哈希。旧站迁移密码（###+MD5 等）不属于 bcrypt，直接登录一律拒绝。
      */
-    private function isBcryptHash(string $stored): bool
+    private function isBcryptHash(#[\SensitiveParameter] string $stored): bool
     {
         return str_starts_with($stored, '$2y$')
             || str_starts_with($stored, '$2a$')
@@ -2310,7 +2310,7 @@ class AuthService
         return $ipAddress !== '' ? $ipAddress : null;
     }
 
-    private function buildAdminLoginAsCacheKey(string $code): string
+    private function buildAdminLoginAsCacheKey(#[\SensitiveParameter] string $code): string
     {
         return 'auth:admin_login_as:'.hash('sha256', $code);
     }

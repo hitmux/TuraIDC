@@ -738,7 +738,6 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
 
             $realProvisionService = new ProvisionService($resolver, new SettingService, $bindingResolver);
             $realMethod = new ReflectionMethod($realProvisionService, 'provisionViaUpstream');
-            $realMethod->setAccessible(true);
 
             $result = $realMethod->invoke($realProvisionService, $staleOrder, $staleService);
 
@@ -1049,7 +1048,6 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
 
             $logArchiveService = app(LogArchiveService::class);
             $resolveMethod = new ReflectionMethod($logArchiveService, 'resolveSettings');
-            $resolveMethod->setAccessible(true);
 
             $resolved = $resolveMethod->invoke($logArchiveService, [
                 'pt_archiver_binary' => '/bin/sh',
@@ -1262,13 +1260,11 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
 
         // 1) articleDetailPage 对 notices 必须返回 notice_detail
         $detailMethod = new ReflectionMethod($seoService, 'articleDetailPage');
-        $detailMethod->setAccessible(true);
         $noticePage = $detailMethod->invoke($seoService, 'notices', ContentArticle::TYPE_NOTICE, 42);
         $this->assertSame('notice_detail', $noticePage['type']);
 
         // 2) structuredData 必须同时包含 Organization 和 WebSite（无论是否有 logoUrl）
         $structuredMethod = new ReflectionMethod($seoService, 'structuredData');
-        $structuredMethod->setAccessible(true);
         $blocks = $structuredMethod->invoke($seoService, $noticePage, [], 'TuraIDC', 'https://example.com', 'https://example.com/notices/42', '');
         $types = array_column($blocks, '@type');
         $this->assertContains('Organization', $types);
@@ -1277,7 +1273,6 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
 
         // 3) absoluteAssetUrl 拒绝危险 scheme（javascript:/data://）
         $assetMethod = new ReflectionMethod($seoService, 'absoluteAssetUrl');
-        $assetMethod->setAccessible(true);
         $this->assertSame('', $assetMethod->invoke($seoService, 'https://example.com', 'javascript:alert(1)'));
         $this->assertSame('', $assetMethod->invoke($seoService, 'https://example.com', 'data:text/html,<script>'));
         $this->assertSame('', $assetMethod->invoke($seoService, 'https://example.com', '//evil.example/a.png'));
@@ -1291,7 +1286,6 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
             Setting::setValue('basic', 'site_logo', 'https://cdn.example.com/a.png" onmouseover="alert(1)');
 
             $headMethod = new ReflectionMethod($seoService, 'renderHead');
-            $headMethod->setAccessible(true);
             $headHtml = $headMethod->invoke($seoService, [
                 'type' => 'about',
                 'title' => '关于我们',
@@ -1342,7 +1336,6 @@ class ConsoleLifecycleAuditRemediationTest extends TestCase
 
         $command = new SyncUpstreamsCommand;
         $method = new ReflectionMethod($command, 'decryptDesKey');
-        $method->setAccessible(true);
 
         $this->assertSame($plainKey, $method->invoke($command, $encryptedBase64));
         $this->assertNull($method->invoke($command, 'not-valid-base64!!!'));

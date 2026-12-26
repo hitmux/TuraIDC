@@ -1,7 +1,7 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: c85a4550a14a85bd7784df8e865994bd1331842e363b0cdcbb86395ebc2dff77
-translatedAt: 2026-12-20
+sourceHash: ef73237484499c764ef800c3f32a80e9abaa99efe5a29de4bb07c3a2b05cd951
+translatedAt: 2026-12-26
 ---
 
 # Bare-Metal Source Deployment
@@ -13,7 +13,8 @@ For servers that do not use a control panel: a complete walkthrough of deploying
 | Software              | CentOS Stream 10 (Primary) | Notes                                                                                                                                                                    |
 | --------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | nginx                 | AppStream / distro repo    | 1.26+                                                                                                                                                                    |
-| PHP 8.4-FPM + CLI     | Remi 10 (`php:remi-8.4`)   | Requires EPEL 10 and Remi 10; Remi SCL (`php84`) is available for side-by-side runs                                                                                      |
+| PHP 8.6-FPM + CLI     | Remi 10 (`php:remi-8.6`)   | Requires EPEL 10 and Remi 10 (PHP 8.6 bundles OPcache natively; no separate `php-opcache` package); Remi SCL (`php86`) is available for side-by-side runs                |
+| Go 1.24+              | AppStream / official build | Build machine only: compiles `/usr/local/bin/turaidc-edge` from `go-subsystems/` (powers `vnc-relay` / `egress-gateway` / `ops-agent`)                                   |
 | MySQL 8.4 LTS         | AppStream (`mysql-server`) | Ships MySQL 8.4 LTS; compatible with both MySQL 5.7.44 and 8.x                                                                                                           |
 | Valkey (Redis compat) | AppStream / EPEL           | Bind `127.0.0.1:6379` only and set a strong password; service name is `valkey`                                                                                           |
 | Composer              | EPEL / official installer  | 2.8+                                                                                                                                                                     |
@@ -80,12 +81,12 @@ dnf -y config-manager --set-enabled crb
 dnf -y install epel-release || \
   dnf -y install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm"
 
-# Install Remi 10 and enable the PHP 8.4 module stream
+# Install Remi 10 and enable the PHP 8.6 module stream (OPcache is built into PHP 8.6; no separate php-opcache package)
 dnf -y install https://rpms.remirepo.net/enterprise/remi-release-10.rpm
 dnf -y module reset php
-dnf -y module enable php:remi-8.4
+dnf -y module enable php:remi-8.6
 dnf -y install php-fpm php-cli php-mysqlnd php-gd php-zip php-intl \
-  php-bcmath php-mbstring php-curl php-xml php-opcache php-pecl-redis6
+  php-bcmath php-mbstring php-curl php-xml php-sodium php-pecl-redis6
 
 # MySQL 8.4 LTS (shipped natively in CentOS Stream 10 AppStream)
 dnf -y install mysql-server
@@ -111,7 +112,8 @@ systemctl enable --now mysqld valkey php-fpm nginx firewalld
 Notes:
 
 - Confirm the PHP extensions exist: `php -m | grep -iE "pdo_mysql|redis|gd|zip|intl|bcmath|mbstring|opcache|fileinfo|sodium"`. `putenv`/`proc_open`/`symlink` are available by default.
-- If using **Remi SCL side-by-side packages** (without module streams), PHP is at `/usr/bin/php84` and the PHP-FPM socket is `/var/opt/remi/php84/run/php-fpm/www.sock`; update Nginx `fastcgi_pass`, cron, and systemd `ExecStart=` accordingly.
+- If using **Remi SCL side-by-side packages** (without module streams), PHP is at `/usr/bin/php86` and the PHP-FPM socket is `/var/opt/remi/php86/run/php-fpm/www.sock`; update Nginx `fastcgi_pass`, cron, and systemd `ExecStart=` accordingly.
+- To enable OPcache + Preloading (JIT disabled by default for stability and SELinux least privilege), see `deploy/php/turaidc-opcache-jit.ini` and `backend/preload.php`.
 - Edit `/etc/php-fpm.d/www.conf` to set the runtime user and socket below, and comment out `listen.acl_users` so it does not override socket ownership:
 
 ```ini
@@ -237,7 +239,8 @@ REDIS_CACHE_CONNECTION=cache
 CLIENT_SESSION_COOKIE_DOMAIN=.example.com
 SESSION_DOMAIN=.example.com
 SESSION_DRIVER=file
-QUEUE_CONNECTION=database
+QUEUE_CONNECTION=redis
+TURAIDC_EXTERNAL_QUEUE_WORKER=true
 SESSION_SECURE_COOKIE=true
 SESSION_HTTP_ONLY=true
 SESSION_SAME_SITE=lax
@@ -251,7 +254,9 @@ chown nginx:nginx .env && chmod 600 .env
 ```
 
 > [!IMPORTANT] Note
-> Use a distinct domain for each URL; these values are used when building the frontends. For multi-subdomain deployments, `production_preflight.mjs` strictly validates `CLIENT_SESSION_COOKIE_DOMAIN` (e.g., `.example.com`), `SESSION_DOMAIN` (must match exactly), `SESSION_DRIVER=file`, `QUEUE_CONNECTION=database`, `SESSION_SECURE_COOKIE=true`, `SESSION_HTTP_ONLY=true`, and `SESSION_SAME_SITE=lax`.
+> Use a distinct domain for each URL; these values are used when building the frontends. For multi-subdomain deployments, `production_preflight.mjs` strictly validates `CLIENT_SESSION_COOKIE_DOMAIN` (e.g., `.example.com`), `SESSION_DOMAIN` (must match exactly), `SESSION_DRIVER=file`, `QUEUE_CONNECTION=redis` (recommended with `TURAIDC_EXTERNAL_QUEUE_WORKER=true` and resident `systemd` workers; the `@deprecated` legacy `database` driver is also accepted for compatibility), `SESSION_SECURE_COOKIE=true`, `SESSION_HTTP_ONLY=true`, and `SESSION_SAME_SITE=lax`.
+>
+> When running the in-repo Go subsystems (`turaidc-edge`), also set a random `INTERNAL_SUBSYSTEM_SECRET` (at least 32 bytes) in `backend/.env` matching `/etc/turaidc/edge.env` in section 8.2 (empty values fail closed and reject startup/verification).
 >
 > Leave `APP_KEY` empty; `install_db.py` generates and writes it back when it detects an empty value.
 >
@@ -704,43 +709,63 @@ ausearch -m avc -ts recent | audit2why
 * * * * * nginx cd /opt/turaidc/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
 ```
 
-### 8.2 Independent Scheduler Liveness Probe (Detecting Whole-Cron / schedule:run Outages)
+### 8.2 Independent Scheduler Liveness Probe, Queue Workers, and Go Subsystems (`turaidc-edge`)
 
-`scheduler:liveness` runs inside `schedule:run` by default; if cron stops or a broken `PATH` prevents `schedule:run` from executing, the in-schedule probe stops with it. In production, trigger the probe from a **separate path independent of `schedule:run`** (copy `deploy/systemd/turaidc-scheduler-liveness.service`, `deploy/systemd/turaidc-scheduler-liveness.timer`, `deploy/systemd/turaidc-vnc-relay.service`, and `deploy/systemd/turaidc-queue-worker@.service`, which default to `nginx`) and set `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` in `backend/.env` to disable the duplicate in-schedule run:
+`scheduler:liveness` runs inside `schedule:run` by default; if cron stops or a broken `PATH` prevents `schedule:run` from executing, the in-schedule probe stops with it. In production, trigger the probe from a **separate path independent of `schedule:run`**, and set `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` in `backend/.env` to disable the duplicate in-schedule run.
+
+Meanwhile, VNC Relay is powered by the in-repo Go subsystem `/usr/local/bin/turaidc-edge vnc-relay` (legacy PHP `php artisan vnc:relay` is marked `@deprecated`) and loads a **minimal-privilege environment file `/etc/turaidc/edge.env`** (never pass the full `backend/.env` containing `APP_KEY` or `DB_PASSWORD` into Go sidecar processes):
 
 ```bash
+# 1) Build and install the Go multi-subcommand binary /usr/local/bin/turaidc-edge (can be compiled on a build machine)
+cd /opt/turaidc/go-subsystems
+go build -trimpath -o /usr/local/bin/turaidc-edge ./cmd/turaidc-edge
+chmod 0755 /usr/local/bin/turaidc-edge
+
+# 2) Initialize the minimal-privilege Go sidecar env file (group nginx on CentOS Stream 10; www-data on Debian 13)
+install -d -m 0750 /etc/turaidc
+install -m 0640 -o root -g nginx /opt/turaidc/deploy/systemd/edge.env.example /etc/turaidc/edge.env
+# Edit /etc/turaidc/edge.env and verify at least these two values:
+#   INTERNAL_SUBSYSTEM_SECRET (set to the same 32+ byte random value as backend/.env)
+#   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8080
+# (Under bare-metal loopback topology, internal API Nginx listens on 127.0.0.1:8080; if ops-agent is enabled,
+#  also point OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL to http://127.0.0.1:8080)
+
+# 3) Install and start systemd units (default user/group is nginx:nginx for CentOS Stream 10)
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.service /etc/systemd/system/
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-scheduler-liveness.timer /etc/systemd/system/
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-vnc-relay.service /etc/systemd/system/
 install -m 644 /opt/turaidc/deploy/systemd/turaidc-queue-worker@.service /etc/systemd/system/
+# Optionally install additional Go sidecar units (egress gateway / ops agent):
+# install -m 644 /opt/turaidc/deploy/systemd/turaidc-egress-gateway.service /etc/systemd/system/
+# install -m 644 /opt/turaidc/deploy/systemd/turaidc-ops-agent.service /etc/systemd/system/
 
 systemctl daemon-reload
-# By default cron schedule:run drives built-in queue:drain; do not start external workers without the mutual-exclusion flag!
 systemctl enable --now \
   turaidc-scheduler-liveness.timer \
   turaidc-vnc-relay.service
-systemctl status turaidc-scheduler-liveness.timer
+systemctl status turaidc-scheduler-liveness.timer turaidc-vnc-relay.service
 
-# [Optional, mutually exclusive with queue:drain] To switch to external systemd workers:
-#   1. Set TURAIDC_EXTERNAL_QUEUE_WORKER=true in backend/.env first;
-#   2. Enable all required queues (default, provision, referral, notification, coupon,
-#      automation, automation-fast, automation-heavy; for long-running queues such as
-#      automation-heavy, use systemctl edit to raise --timeout=3600 and TimeoutStopSec=3660):
-# systemctl enable --now \
-#   turaidc-queue-worker@default.service \
-#   turaidc-queue-worker@provision.service \
-#   turaidc-queue-worker@referral.service \
-#   turaidc-queue-worker@notification.service \
-#   turaidc-queue-worker@coupon.service \
-#   turaidc-queue-worker@automation.service \
-#   turaidc-queue-worker@automation-fast.service \
-#   turaidc-queue-worker@automation-heavy.service
+# 4) [Recommended production mode] Enable resident Redis queue systemd workers (set QUEUE_CONNECTION=redis
+#    and TURAIDC_EXTERNAL_QUEUE_WORKER=true in backend/.env first; enable all required queues, and for
+#    long-running queues like automation-heavy use systemctl edit to raise --timeout=3600 and TimeoutStopSec=3660):
+systemctl enable --now \
+  turaidc-queue-worker@default.service \
+  turaidc-queue-worker@provision.service \
+  turaidc-queue-worker@referral.service \
+  turaidc-queue-worker@notification.service \
+  turaidc-queue-worker@coupon.service \
+  turaidc-queue-worker@automation.service \
+  turaidc-queue-worker@automation-fast.service \
+  turaidc-queue-worker@automation-heavy.service
+
+# [Optional Go sidecars] Enable after verifying matching settings in /etc/turaidc/edge.env and backend/.env:
+# systemctl enable --now turaidc-egress-gateway.service turaidc-ops-agent.service
 ```
 
 > [!IMPORTANT] Log Rotation and Queue Mutual Exclusion
 >
 > - **Log rotation**: under SELinux Enforcing, `logrotate_t` accessing `httpd_sys_rw_content_t` triggers AVC denials, so **do not** install `/etc/logrotate.d/turaidc` by default. Set `LOG_CHANNEL=daily` and `LOG_DAILY_DAYS=14` in `backend/.env` instead (`deploy/logrotate/turaidc` is only a fallback for non-SELinux hosts).
-> - **Queue mutual exclusion**: set `TURAIDC_EXTERNAL_QUEUE_WORKER=true` in `backend/.env` before enabling `turaidc-queue-worker@.service`, and run `su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"` after upgrades to reload workers gracefully.
+> - **Queue mutual exclusion**: the recommended setup is `QUEUE_CONNECTION=redis` + `TURAIDC_EXTERNAL_QUEUE_WORKER=true` + the resident `turaidc-queue-worker@.service` units above; after upgrades, run `su -s /bin/bash nginx -c "cd /opt/turaidc/backend && /usr/bin/php artisan queue:restart"` to reload workers gracefully. If you still run the `@deprecated` legacy `QUEUE_CONNECTION=database` + per-minute `queue:drain` compatibility mode, keep `TURAIDC_EXTERNAL_QUEUE_WORKER=false` and **never** start `turaidc-queue-worker@.service` concurrently.
 
 Alerting criteria:
 
@@ -750,7 +775,7 @@ Alerting criteria:
 
 ### 8.3 Resident VNC Relay
 
-See [Advanced Operations - systemd](generic-more.md#_2-systemd-bare-metal) (`deploy/systemd/turaidc-vnc-relay.service` defaults to `nginx:nginx` for CentOS Stream 10; on Debian 13, replace it with `www-data`).
+`deploy/systemd/turaidc-vnc-relay.service` runs `/usr/local/bin/turaidc-edge vnc-relay` with `/etc/turaidc/edge.env` (defaulting to `nginx:nginx` for CentOS Stream 10; on Debian 13, replace it with `www-data`). See [Advanced Operations - systemd](generic-more.md#_2-systemd-bare-metal) for the complete unit example.
 
 ## 9. Deployment Verification
 
@@ -787,19 +812,19 @@ Back up the database before upgrading; rollback guidance is in the [Deployment a
 
 CI runs `deploy/ci/verify-native-deploy.sh` on both **CentOS Stream 10** and **Debian 13 (trixie)**. When deploying on Debian 13, apply these equivalents:
 
-| Item                | CentOS Stream 10 (Primary)                                                     | Debian 13 (trixie)                                                                                                                                     |
-| ------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Packages / PHP      | `dnf` + EPEL 10 + Remi 10 (`php:remi-8.4`)                                     | `apt-get` (distro ships PHP 8.4)                                                                                                                       |
-| Redis-compatible    | `valkey` (`valkey-server` / `valkey-cli`)                                      | `redis-server` (`redis-cli`)                                                                                                                           |
-| MySQL service       | `mysqld` (AppStream `mysql-server`, ships MySQL 8.4 LTS)                       | `mysql` (MySQL 8.4 LTS official APT repo)                                                                                                              |
-| Runtime user/group  | `nginx:nginx`                                                                  | `www-data:www-data`                                                                                                                                    |
-| PHP-FPM socket      | `/run/php-fpm/www.sock` (Remi SCL: `/var/opt/remi/php84/run/php-fpm/www.sock`) | `/run/php/php8.4-fpm.sock`                                                                                                                             |
-| PHP-FPM service     | `php-fpm`                                                                      | `php8.4-fpm`                                                                                                                                           |
-| Nginx site dir      | `/etc/nginx/conf.d/*.conf` (remove default server in `nginx.conf`)             | `/etc/nginx/sites-available/` symlinked to `sites-enabled/`                                                                                            |
-| Nginx snippet dir   | `/etc/nginx/turaidc/`                                                          | `/etc/nginx/snippets/`                                                                                                                                 |
-| systemd / logrotate | Use repository defaults `User=nginx` / `su nginx nginx`                        | Use a systemd drop-in (`turaidc-*.service.d/debian.conf`) overriding `User=www-data` / `Group=www-data`; replace logrotate with `su www-data www-data` |
-| MAC                 | SELinux (Enforcing, `semanage` / `setsebool` / `restorecon`)                   | AppArmor by default (SELinux commands not applicable)                                                                                                  |
-| Firewall            | `firewalld` (ipset allowing only Cloudflare origin ranges)                     | `nftables` / `ufw` (allow only Cloudflare origin ranges)                                                                                               |
+| Item                | CentOS Stream 10 (Primary)                                                     | Debian 13 (trixie)                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Packages / PHP      | `dnf` + EPEL 10 + Remi 10 (`php:remi-8.6`, OPcache built in)                   | `apt-get` + Sury PHP repo (`packages.sury.org/php`, install `php8.6-*`)                                                                                                                            |
+| Redis-compatible    | `valkey` (`valkey-server` / `valkey-cli`)                                      | `redis-server` (`redis-cli`)                                                                                                                                                                       |
+| MySQL service       | `mysqld` (AppStream `mysql-server`, ships MySQL 8.4 LTS)                       | `mysql` (MySQL 8.4 LTS official APT repo)                                                                                                                                                          |
+| Runtime user/group  | `nginx:nginx`                                                                  | `www-data:www-data`                                                                                                                                                                                |
+| PHP-FPM socket      | `/run/php-fpm/www.sock` (Remi SCL: `/var/opt/remi/php86/run/php-fpm/www.sock`) | `/run/php/php8.6-fpm.sock`                                                                                                                                                                         |
+| PHP-FPM service     | `php-fpm`                                                                      | `php8.6-fpm`                                                                                                                                                                                       |
+| Nginx site dir      | `/etc/nginx/conf.d/*.conf` (remove default server in `nginx.conf`)             | `/etc/nginx/sites-available/` symlinked to `sites-enabled/`                                                                                                                                        |
+| Nginx snippet dir   | `/etc/nginx/turaidc/`                                                          | `/etc/nginx/snippets/`                                                                                                                                                                             |
+| systemd / logrotate | Use repository defaults `User=nginx` / `/etc/turaidc/edge.env` as `root:nginx` | Use a systemd drop-in (`turaidc-*.service.d/debian.conf`) overriding `User=www-data` / `Group=www-data`; `/etc/turaidc/edge.env` as `root:www-data`; replace logrotate with `su www-data www-data` |
+| MAC                 | SELinux (Enforcing, `semanage` / `setsebool` / `restorecon`)                   | AppArmor by default (SELinux commands not applicable)                                                                                                                                              |
+| Firewall            | `firewalld` (ipset allowing only Cloudflare origin ranges)                     | `nftables` / `ufw` (allow only Cloudflare origin ranges)                                                                                                                                           |
 
 ## Related Documentation
 

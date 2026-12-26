@@ -4,18 +4,17 @@
 
 ## 1. 环境要求
 
-- Linux（推荐 Ubuntu 22.04+ / Debian 12）或 Windows Server
-- PHP 8.3 +
-- MySQL 8.0 +
-- Redis 6.0 +
+- Linux（推荐 CentOS Stream 10 / Debian 13 / Ubuntu 24.04+）或 Windows Server
+- PHP 8.6+
+- MySQL 8.0+
+- Redis 6.0+（或 Valkey）
 - Composer 2.x
-- Node.js 20+（构建前端）
+- Node.js 20.19+（构建前端）
+- Go 1.24+（可选，仅在从源码编译 `go-subsystems/` 下的 `turaidc-edge` 子系统时需要）
 - Nginx（或任意静态服务器 + 反代）
 
-> [!WARNING] 警告：对于 PHP 8.3 用户
-> 请使用**已修补 [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/cve-2026-109618) / [CVE-2026-109619](https://nvd.nist.gov/vuln/detail/cve-2026-109619) 的版本**
->
-> 若无法立刻应用补丁，请将 `session.upload_progress.enabled=0` 写入 php.ini / FPM 池并重启全部 worker，并择日升级PHP
+> [!WARNING] 警告：遗留 PHP 8.3/8.4 环境升级提示
+> 当前版本（Laravel 13）要求 **PHP 8.6+**。若存量环境仍处于 PHP 8.3 过渡期，请确保使用**已修补 [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/cve-2026-109618) / [CVE-2026-109619](https://nvd.nist.gov/vuln/detail/cve-2026-109619) 的版本**（或临时写入 `session.upload_progress.enabled=0` 并重启全部 worker），并尽快升级至 PHP 8.6+。
 
 > [!TIP] 注意
 > 该系统最低兼容MySQL 5.7.8。MySQL5.7 已 EOL，仅做兼容性支持。
@@ -134,8 +133,8 @@ App\Models\AdminUser::create([
 * * * * * cd /TuraIDC根目录/backend && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-> [!CAUTION] 警告：禁止配置多个Cron任务
-> 禁止多次配置常驻 `queue:work`，否则可能出现重复账单等问题；如需排查队列堆积，详见 [部署与调度指南](scheduling.md) 的手动消费命令。
+> [!CAUTION] 警告：禁止对同一队列混跑重复 Worker
+> 生产推荐采用 `QUEUE_CONNECTION=redis` + `TURAIDC_EXTERNAL_QUEUE_WORKER=true` + 常驻 `systemd` Worker（`deploy/systemd/turaidc-queue-worker@.service`）；切勿在未开启 `TURAIDC_EXTERNAL_QUEUE_WORKER=true` 的情况下同时混跑遗留 `queue:drain`（已标记 `@deprecated`）与常驻 `queue:work`，否则可能出现重复账单等问题。队列运维与手动消费命令详见 [部署与调度指南](scheduling.md)。
 
 ### 3.5 缓存清理
 
@@ -200,7 +199,7 @@ server {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         fastcgi_param HTTP_PROXY "";
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:/run/php/php8.6-fpm.sock;  # CentOS Stream 10 默认为 unix:/run/php-fpm/www.sock
         fastcgi_read_timeout 120s;
     }
 
@@ -229,7 +228,7 @@ server {
 
 ## 6. 计划任务、存活探针与进程守护
 
-1. **每分钟调度（必填）**：在系统 cron 配置 `php artisan schedule:run` 驱动心跳、队列消费（`queue:drain`）与定时任务，**无需**常驻 `queue:work`：
+1. **每分钟调度（必填）与常驻队列 Worker（推荐）**：在系统 cron 配置 `php artisan schedule:run` 驱动 `scheduler:heartbeat` 与定时任务；队列推荐采用 **Redis + 常驻 `systemd` Worker**（`QUEUE_CONNECTION=redis`、`TURAIDC_EXTERNAL_QUEUE_WORKER=true`，见 `deploy/systemd/turaidc-queue-worker@.service`）。旧的 `QUEUE_CONNECTION=database` + `queue:drain` 模式已标记 `@deprecated`，仅作存量单机兼容保留：
 
 ```txt
 * * * * * www-data cd /path/to/TuraIDC/backend && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
@@ -242,7 +241,7 @@ server {
 /usr/bin/php /path/to/TuraIDC/backend/artisan scheduler:liveness --max-age=180
 ```
 
-3. **VNC Relay 守护（可选）**：启用控制台远程桌面时配置 [VNC Relay](generic-more.md#vnc-relay进程驻守-控制台远程桌面) 常驻进程。
+3. **VNC Relay 守护（可选）**：启用控制台远程桌面时配置同仓 Go 子系统 `turaidc-edge vnc-relay`（见 [VNC Relay](generic-more.md#vnc-relay进程驻守-控制台远程桌面) 常驻配置）。
 
 ## 7. 备份
 

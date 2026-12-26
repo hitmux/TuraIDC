@@ -140,7 +140,6 @@ class BrandThemeTokensTest extends TestCase
     private function normalizeColor(string $value): string
     {
         $method = new ReflectionMethod(SiteConfigPayload::class, 'normalizeColor');
-        $method->setAccessible(true);
 
         return (string) $method->invoke(null, $value);
     }
@@ -148,7 +147,6 @@ class BrandThemeTokensTest extends TestCase
     private function normalizeRadius(string $value): int
     {
         $method = new ReflectionMethod(SiteConfigPayload::class, 'normalizeRadius');
-        $method->setAccessible(true);
 
         return (int) $method->invoke(null, $value);
     }

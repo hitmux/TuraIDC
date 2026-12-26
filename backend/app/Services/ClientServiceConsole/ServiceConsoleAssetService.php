@@ -417,7 +417,7 @@ final class ServiceConsoleAssetService
         $error = curl_error($curl);
         $errorNumber = curl_errno($curl);
         $httpCode = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-        curl_close($curl);
+        unset($curl);
 
         if ($result === false || $errorNumber !== 0) {
             return [false, $headers, $httpCode, ['message' => $error !== '' ? $error : '网络请求失败']];

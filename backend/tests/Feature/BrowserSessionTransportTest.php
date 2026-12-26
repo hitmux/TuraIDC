@@ -15,7 +15,7 @@ use App\Services\Auth\BrowserSessionService;
 use App\Services\Auth\GeeTestService;
 use App\Services\Auth\SocialLoginPluginResolver;
 use App\Services\Auth\SocialLoginService;
-use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -323,8 +323,8 @@ class BrowserSessionTransportTest extends TestCase
     public function test_standard_stateful_api_requests_have_csrf_protection(): void
     {
         config(['sanctum.stateful' => ['console.example.test']]);
-        $this->app->bind(ValidateCsrfToken::class, static function ($app) {
-            return new class($app, $app['encrypter']) extends ValidateCsrfToken
+        $this->app->bind(PreventRequestForgery::class, static function ($app) {
+            return new class($app, $app['encrypter']) extends PreventRequestForgery
             {
                 protected function runningUnitTests(): bool
                 {

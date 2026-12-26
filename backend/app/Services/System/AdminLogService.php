@@ -1322,8 +1322,8 @@ class AdminLogService
     private function resolveTaskKeyFromMessage(string $message): ?string
     {
         foreach (self::TASK_META as $taskKey => $meta) {
-            foreach ((array) ($meta['log_keywords'] ?? []) as $keyword) {
-                if ($keyword !== '' && str_contains($message, $keyword)) {
+            foreach ($meta['log_keywords'] as $keyword) {
+                if (str_contains($message, $keyword)) {
                     return $taskKey;
                 }
             }

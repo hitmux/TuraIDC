@@ -162,7 +162,6 @@ class IntegrationDtoTest extends TestCase
     {
         $reflection = new ReflectionClass($instance);
         $methodRef = $reflection->getMethod($method);
-        $methodRef->setAccessible(true);
 
         return $methodRef->invokeArgs($instance, $args);
     }
@@ -171,7 +170,6 @@ class IntegrationDtoTest extends TestCase
     {
         $reflection = new ReflectionClass($instance);
         $propertyRef = $reflection->getProperty($property);
-        $propertyRef->setAccessible(true);
         $propertyRef->setValue($instance, $value);
     }
 

@@ -14,6 +14,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -99,9 +100,7 @@ class SupplierBalanceSyncTest extends TestCase
         );
     }
 
-    /**
-     * @dataProvider centsConversions
-     */
+    #[DataProvider('centsConversions')]
     public function test_amounts_convert_to_cents_without_floating_point(string $amount, int $expected): void
     {
         // 金额换算全程走字符串解析：本仓无 bcmath 依赖（宝塔部署的扩展清单里也没有），
@@ -133,7 +132,6 @@ class SupplierBalanceSyncTest extends TestCase
     {
         $service = new SupplierBalanceService(Mockery::mock(AdminSupplierBalanceNotifier::class));
         $method = new \ReflectionMethod($service, 'normalizeBalanceString');
-        $method->setAccessible(true);
 
         // 上游以 JSON 字符串返回：原样保留，这是唯一不掉精度的路径
         $this->assertSame('1234.56', $method->invoke($service, '1234.56'));
@@ -251,9 +249,7 @@ class SupplierBalanceSyncTest extends TestCase
         $this->assertTrue((bool) $record->low_balance_alert_enabled);
     }
 
-    /**
-     * @dataProvider insufficientBalanceMessages
-     */
+    #[DataProvider('insufficientBalanceMessages')]
     public function test_insufficient_balance_messages_are_recognized(string $message, bool $expected): void
     {
         $service = new SupplierBalanceService(Mockery::mock(AdminSupplierBalanceNotifier::class));
@@ -282,7 +278,6 @@ class SupplierBalanceSyncTest extends TestCase
         ?string $previousBalance
     ): bool {
         $method = new \ReflectionMethod($service, 'handleThreshold');
-        $method->setAccessible(true);
 
         return (bool) $method->invoke($service, $supplier, $record, $previousBalance);
     }

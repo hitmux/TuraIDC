@@ -162,7 +162,6 @@ class PowerStatusRuntimeDegradationTest extends TestCase
     private function callPrivate(object $target, string $method, array $arguments): mixed
     {
         $callable = (new ReflectionClass($target))->getMethod($method);
-        $callable->setAccessible(true);
 
         return $callable->invokeArgs($target, $arguments);
     }

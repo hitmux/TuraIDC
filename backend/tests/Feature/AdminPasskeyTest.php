@@ -508,7 +508,6 @@ class AdminPasskeyTest extends TestCase
 
         // 同时验证全零、ByteBuffer、大写 UUID 与非法二进制的规范化口径
         $normalizer = new \ReflectionMethod(WebAuthnService::class, 'normalizeAaguid');
-        $normalizer->setAccessible(true);
         $service = app(WebAuthnService::class);
 
         $this->assertNull($normalizer->invoke($service, str_repeat("\x00", 16)));

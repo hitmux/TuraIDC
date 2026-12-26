@@ -24,7 +24,6 @@ class VncRelayCommandSecurityTest extends TestCase
     {
         $command = new VncRelayCommand;
         $method = new ReflectionMethod($command, 'applyMask');
-        $method->setAccessible(true);
 
         $maskKey = "\x12\x34\x56\x78";
         foreach (['', 'a', 'ab', 'abc', 'abcd', 'hello world! vnc relay frame', random_bytes(1025)] as $payload) {
@@ -101,7 +100,6 @@ class VncRelayCommandSecurityTest extends TestCase
             $command = new class extends VncRelayCommand {};
             $reflection = new ReflectionClass(VncRelayCommand::class);
             $connectionsProp = $reflection->getProperty('connections');
-            $connectionsProp->setAccessible(true);
 
             $connId = (int) $serverSide;
             // 放入大于常见 socket 写测试或验证 partial flush 场景：直接检测 writeSocketBuffer 后的关闭与数据完整。
@@ -122,7 +120,6 @@ class VncRelayCommandSecurityTest extends TestCase
             ]);
 
             $closeMethod = new ReflectionMethod(VncRelayCommand::class, 'closeWithReason');
-            $closeMethod->setAccessible(true);
             $closeMethod->invoke($command, $connId, 1011, '上游关闭测试');
 
             $received = '';
@@ -165,7 +162,6 @@ class VncRelayCommandSecurityTest extends TestCase
             $command = new VncRelayCommand;
             $reflection = new ReflectionClass(VncRelayCommand::class);
             $connectionsProp = $reflection->getProperty('connections');
-            $connectionsProp->setAccessible(true);
 
             // 使用超过内核写缓冲的大 pending payload，强制 fwrite 只写出部分字节
             $largePending = str_repeat('X', 4 * 1024 * 1024);
@@ -187,7 +183,6 @@ class VncRelayCommandSecurityTest extends TestCase
             ]);
 
             $closeMethod = new ReflectionMethod(VncRelayCommand::class, 'closeWithReason');
-            $closeMethod->setAccessible(true);
             $closeMethod->invoke($command, $connId, 1011, '待刷完');
 
             $connections = $connectionsProp->getValue($command);
@@ -208,7 +203,6 @@ class VncRelayCommandSecurityTest extends TestCase
     {
         $command = new VncRelayCommand;
         $method = new ReflectionMethod($command, 'connectUpstream');
-        $method->setAccessible(true);
 
         $cases = [
             [
@@ -241,7 +235,6 @@ class VncRelayCommandSecurityTest extends TestCase
         }
 
         $parseHeaders = new ReflectionMethod($command, 'parseHttpHeaders');
-        $parseHeaders->setAccessible(true);
         $headers = $parseHeaders->invoke($command, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: abc123\r\n");
         $this->assertSame('abc123', $headers['sec-websocket-accept']);
     }

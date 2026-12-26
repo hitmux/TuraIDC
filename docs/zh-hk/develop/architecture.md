@@ -1,9 +1,9 @@
 ---
 status: current
-updated: 2026-09-13
+updated: 2026-12-26
 owner: backend-platform
 source: develop/architecture.md
-sourceHash: de9689f0c91ef395d9cfc3156493a18591b334de7df4b20cee79e22fbd22e369
+sourceHash: c9db682f4bd91f2372072f3aa001a98010028e093ee2f2916c4c7dd6a3f1cff8
 generated: zh-hk
 ---
 
@@ -16,16 +16,17 @@ generated: zh-hk
 
 ```text
 turaidc/
-├── backend/                  Laravel 12 后端
-├── frontend-admin-v3/        当前管理端，Vue 3 + TDesign
-├── frontend-user-v3-www/     官网与用户入口，Vue 3 + Element Plus
-├── frontend-user-v4-console/ 新版用户控制台，Vue 3 + TDesign
-├── shared/                   跨前端共享包
-├── site-web/                 Astro 开源宣传官网（www.turaidc.com）
-├── docs-web/                 VitePress 多语言文档站（docs.turaidc.com）
-├── deploy/                   部署模板与运维辅助脚本
-├── demo/                     演示站点与快速试用配置
-└── docs/                     项目长期开发文档
+├── backend/                  # Laravel 13 后端（PHP 8.6+）
+├── go-subsystems/            # 同仓 Go 模块化子系统（turaidc-edge：vnc-relay / egress-gateway / ops-agent）
+├── frontend-admin-v3/        # 当前管理端，Vue 3 + TDesign
+├── frontend-user-v3-www/     # 官网与用户入口，Vue 3 + Element Plus
+├── frontend-user-v4-console/ # 新版用户控制台，Vue 3 + TDesign
+├── shared/                   # 跨前端共享包
+├── site-web/                 # Astro 开源宣传官网（www.turaidc.com）
+├── docs-web/                 # VitePress 多语言文档站（docs.turaidc.com）
+├── deploy/                   # 部署模板与运维辅助脚本
+├── demo/                     # 演示站点与快速试用配置
+└── docs/                     # 项目长期开发文档
 ```
 
 當前不存在 `frontend-admin`、`frontend-client`、`frontend-user-v3-console`、`frontend-www-v2`、`frontend-console-v2`。文檔或腳本中若出現這些路徑，先按歷史引用處理並核對真實目錄。
@@ -34,19 +35,21 @@ turaidc/
 
 技術基線：
 
-- PHP 8.3+
-- Laravel 12
+- PHP 8.6+（全倉 `declare(strict_types=1)` 硬門禁；OPcache + Preloading 推薦開啟，JIT 默認關閉）
+- Laravel 13
 - Sanctum 4 Token 鑑權
 - MySQL 5.7.44 / 8.x 雙版本兼容
-- Redis 快取
-- `database` 隊列驅動
+- Redis 快取與推薦默認隊列驅動（常駐 `systemd` Worker；舊 `database` 隊列 + `queue:drain` 模式已標記廢棄歸檔）
+- 同倉 Go 1.24+ 模塊化子系統（`go-subsystems/`，單一多子命令二進制 `turaidc-edge` 承載長連接、安全出站扇出與低開銷運維守護）
 - 本地統一入口：`php artisan app:serve`
 
 主要目錄：
 
 - `app/Http/Controllers/Admin/V2/`：管理端 API 控制器。
 - `app/Http/Controllers/Client/V2/`：用戶端 API 控制器。
+- `app/Http/Controllers/Internal/V1/`：同倉 Go 子系統本地環回控制面薄控制器（受 `internal.subsystem` 中間件 HMAC-SHA256 + Nonce 防重放保護）。
 - `app/Http/Controllers/`：基類控制器與公共入口（如 `SecureAssetController`）；公開站點 API 在 `Controllers/Site/V2/` 下。
+- `app/Enums/`、`app/ValueObjects/`：核心強類型 Backed Enum 狀態機與不可變金額值對象（`Money`，強制 PHPStan Level 8 零基線）。
 - `app/Http/Requests/Admin/V2|Client/V2/`：管理端和用戶端 FormRequest。
 - `app/Http/Resources/Admin/V2|Client/V2/`：管理端和用戶端 API Resource；其餘 Resource 按公共業務域組織。
 - `app/Services/`：業務主層，已按 `Finance`、`Order`、`ProductCatalog`、`ClientServiceConsole`、`Provisioning`、`Upstream`、`Supplier`、`Integrations`、`OpenApi`、`ZjmfUpstream`、`Notification`、`Ticket` 等領域收斂。
@@ -63,7 +66,8 @@ turaidc/
 - `routes/v2-client.php`：用戶端 V2 API，走 `auth:sanctum` + `ensure.client`，支付/實名/VNC token 等回調或公開入口有獨立簽名/限流。
 - `routes/v2-open.php`：開放 API（`/api/v2/open/*`），API Key 認證（`api.key:{domain},{action}` 中間件，scope 授權 + IP 白名單）+ `throttle:open-api` 限流，供系統間對接與轉售鏈調用。
 - `routes/v2-zjmf-upstream.php`：ZJMF 上游協議入口（`/api/v2/zjmf/*`），供魔方財務把本系統作為上游服務商對接；`/zjmf_api_login` 換 JWT 後走 `zjmf.upstream` 中間件。
-- `routes/console.php`：調度任務（心跳、隊列消費、探針與週期清理）。
+- `routes/internal-v1.php`：同倉 Go 子系統內部控制面入口（`/api/internal/v1/*`），僅允許本機環回並經 `internal.subsystem` 中間件驗籤（空密鑰 fail-closed）與 Nonce 防重放。
+- `routes/console.php`：調度任務（心跳、探針與週期清理）。
 - `routes/web.php`：非 API 入口（安裝嚮導、SEO 動態渲染、robots/sitemap）與靜態兼容。
 
 API 直接重構路由口徑：
@@ -169,10 +173,12 @@ pnpm run dev:user-v4-console
 
 ## 5. 生產運行
 
-- 後端生產入口：PHP-FPM 指向 `backend/public`。
-- 調度與隊列：由寶塔每分鐘 `php artisan schedule:run` 驅動三個常駐入口——`scheduler:heartbeat`（唯一時鐘源，按 15 分鐘槽位去重派發定時任務，不內聯消費隊列）、`queue:drain`（後台子進程消費隊列，按 `provision`、業務組 `referral,notification,coupon,default`、定時組 `automation` 三個隊列組分別建 Worker，drain 鎖保證同一隊列不併發）、`scheduler:liveness`（心跳存活探針）。另有每分鐘的工單上傳文件清理與每週的開放 API 用量日誌清理。
+- 後端生產入口：PHP-FPM 指向 `backend/public`（推薦配置 OPcache + Preloading，默認關閉 JIT 以兼顧穩定性與 CentOS Stream 10 SELinux 最小權限，模板見 `deploy/php/turaidc-opcache-jit.ini`）。
+- 調度與隊列：默認推薦 **Redis 隊列 + 常駐 `systemd` Worker**（`QUEUE_CONNECTION=redis`、`TURAIDC_EXTERNAL_QUEUE_WORKER=true`，按 `deploy/systemd/turaidc-queue-worker@.service` 為 `provision` / 業務隊列 / `automation*` 分別託管常駐 Worker）；`scheduler:heartbeat` 仍由每分鐘 `php artisan schedule:run` 作為唯一時鐘源按 15 分鐘槽位去重派發。舊的 `database` 隊列 + 每分鐘 `queue:drain` 派生模式已保留代碼並標記 `@deprecated`，退出默認維護主線。
 - 隊列分組由 `TURAIDC_PROVISION_QUEUES` / `TURAIDC_BUSINESS_QUEUES` / `TURAIDC_SCHEDULE_QUEUE` 配置；開通類任務 Worker 超時可達 1200 秒，錯過的 15 分鐘槽位默認不自動回放。
-- VNC Relay：獨立運行 `php artisan vnc:relay`，由寶塔守護或進程管理器自動重啟，不由心跳任務拉起。
+- Go 模塊化子系統（`go-subsystems/` 編譯產出 `turaidc-edge`）：
+  - VNC Relay：由 `deploy/systemd/turaidc-vnc-relay.service` 託管 `turaidc-edge vnc-relay`（高併發 goroutine 雙向中轉 + `Dialer.Control` 防 SSRF/DNS Rebinding，經 `/api/internal/v1/vnc/*` 與 Laravel 控制面交互；舊 PHP `php artisan vnc:relay` 已標記 `@deprecated`）。
+  - 安全出站邊車與運維守護：按需啟用 `turaidc-edge egress-gateway`（`deploy/systemd/turaidc-egress-gateway.service`）與 `turaidc-edge ops-agent`（`deploy/systemd/turaidc-ops-agent.service`），分別承接上游高併發批量拉取與秒級健康探針、IP 封禁計數刷盤和冷日誌流式歸檔。
 - 異步任務可能有 0-60 秒延遲。
 - 前端分別構建後按站點靜態發佈：
   - `frontend-admin-v3/dist`

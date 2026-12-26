@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\System;
 
 use App\Models\ScheduleRunLog;
@@ -822,7 +824,7 @@ class ScheduleRunLogService
                 'total_runs_24h' => (int) $task->total_runs,
                 'failed_count_24h' => (int) $task->failed_count,
                 'skipped_count_24h' => (int) ($task->skipped_count ?? 0),
-                'avg_duration_ms' => (int) round($task->avg_duration_ms),
+                'avg_duration_ms' => (int) round((float) ($task->avg_duration_ms ?? 0)),
             ];
         })->all();
     }

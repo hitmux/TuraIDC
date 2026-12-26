@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use App\Constants\BillingCycle;
@@ -22,13 +24,17 @@ class Service extends Model
 {
     use EnsuresTraceId, NormalizesTraceId, SoftDeletes;
 
+    protected $table = 'services';
+
     /**
      * The live database may predate the services soft-delete migration.
      * Register the scope only when the column is available.
      */
     protected static function bootSoftDeletes(): void
     {
-        $model = new static;
+        // Laravel 13 禁止在 Model booting 期间重入 new static（触发 bootIfNotBooted），
+        // 用无构造反射安全读取表名与软删除列名。
+        $model = (new \ReflectionClass(static::class))->newInstanceWithoutConstructor();
 
         if (DatabaseSchema::hasColumn($model->getTable(), $model->getDeletedAtColumn())) {
             static::addGlobalScope(new SoftDeletingScope);

@@ -19,26 +19,26 @@
     "sync:data": "node scripts/fetch-github.mjs"
   },
   "dependencies": {
-    "@astrojs/sitemap": "3.7.5",
-    "@astrojs/vue": "7.1.6",
-    "astro": "7.4.12",
-    "tdesign-icons-vue-next": "^0.4.4"
+    "@astrojs/sitemap": "3.7.8",
+    "@astrojs/vue": "7.1.7",
+    "astro": "7.5.2",
+    "tdesign-icons-vue-next": "^0.4.12"
   },
   "devDependencies": {
     "ultrahtml": "1.7.0",
-    "vue": "3.5.45"
+    "vue": "3.5.47"
   },
   "overrides": {
-    "vue": "3.5.45",
-    "@vue/runtime-core": "3.5.45",
-    "@vue/runtime-dom": "3.5.45",
-    "@vue/reactivity": "3.5.45",
-    "@vue/shared": "3.5.45",
-    "@vue/server-renderer": "3.5.45",
-    "@vue/compiler-core": "3.5.45",
-    "@vue/compiler-dom": "3.5.45",
-    "@vue/compiler-sfc": "3.5.45",
-    "@vue/compiler-ssr": "3.5.45",
+    "vue": "3.5.47",
+    "@vue/runtime-core": "3.5.47",
+    "@vue/runtime-dom": "3.5.47",
+    "@vue/reactivity": "3.5.47",
+    "@vue/shared": "3.5.47",
+    "@vue/server-renderer": "3.5.47",
+    "@vue/compiler-core": "3.5.47",
+    "@vue/compiler-dom": "3.5.47",
+    "@vue/compiler-sfc": "3.5.47",
+    "@vue/compiler-ssr": "3.5.47",
     "css-select": "7.0.0",
     "css-what": "8.1.0",
     "domutils": "4.1.2"

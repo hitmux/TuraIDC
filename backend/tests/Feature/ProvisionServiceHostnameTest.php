@@ -609,7 +609,6 @@ class ProvisionServiceHostnameTest extends TestCase
         );
 
         $method = new \ReflectionMethod($provisionService, 'supplierCartLockTtl');
-        $method->setAccessible(true);
 
         $this->assertSame(1260, $method->invoke($provisionService));
     }
@@ -622,7 +621,6 @@ class ProvisionServiceHostnameTest extends TestCase
             new class extends SettingService {},
         );
         $method = new \ReflectionMethod($provisionService, 'supplierCartLockKey');
-        $method->setAccessible(true);
 
         $first = (new Supplier)->forceFill([
             'id' => 1001,
@@ -1189,7 +1187,6 @@ class ProvisionServiceHostnameTest extends TestCase
     private function invokeResolveProvisionHostname(ProvisionService $service, Order $order): string
     {
         $method = new \ReflectionMethod($service, 'resolveProvisionHostname');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($service, $order);
     }
@@ -1197,7 +1194,6 @@ class ProvisionServiceHostnameTest extends TestCase
     private function invokeResolveUpstreamProvisionHostnameRule(ProvisionService $service, Order $order): array
     {
         $method = new \ReflectionMethod($service, 'resolveUpstreamProvisionHostnameRule');
-        $method->setAccessible(true);
 
         return (array) $method->invoke($service, $order);
     }
@@ -1205,7 +1201,6 @@ class ProvisionServiceHostnameTest extends TestCase
     private function invokeEnsureLocalService(ProvisionService $service, Order $order): Service
     {
         $method = new \ReflectionMethod($service, 'ensureLocalService');
-        $method->setAccessible(true);
 
         return $method->invoke($service, $order);
     }

@@ -32,6 +32,7 @@ class ApiSmokeTest extends TestCase
         parent::setUp();
 
         config()->set('idc.verification.key', 'api-smoke-callback-key');
+        config()->set('idc.internal_subsystem.secret', 'api-smoke-internal-subsystem-secret');
 
         $suffix = bin2hex(random_bytes(4));
         $role = Role::query()->create([

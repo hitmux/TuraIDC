@@ -606,7 +606,9 @@ final class ZjmfFinanceTransport
                 ->attach('file', $handle, basename($absolutePath))
                 ->post($prepared['url']);
         } finally {
-            fclose($handle);
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
         }
 
         $payload = is_array($response->json()) ? $response->json() : [];

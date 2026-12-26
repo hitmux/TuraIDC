@@ -4,11 +4,12 @@
 
 ## 1. 环境要求
 
-- PHP 8.3+
+- PHP 8.6+
 - Composer
 - MySQL 8
 - Redis
 - Node.js 20.19+（`frontend-admin-v3` 与 `frontend-user-v4-console` 的 package 约束）
+- Go 1.24+（仅开发或构建 `go-subsystems/` 下的 `turaidc-edge` 子系统时需要）
 
 本地联调统一使用 `127.0.0.1`，不要混用 `localhost`。
 
@@ -50,7 +51,7 @@ php artisan vnc:relay
 
 带调度时，`app:serve --with-schedule --without-vnc` 不再另起业务队列 Worker；每分钟 `schedule:run` 驱动心跳派发（15 分钟槽位去重）与 `queue:drain` 后台消费，队列按 `provision`、业务组、`automation` 三个队列组分别建 Worker，drain 锁保证同一队列不并发。Relay 单独进程退出不会影响 HTTP 和调度入口。
 
-生产环境不使用 `app:serve` 常驻，PHP-FPM 指向 `backend/public`，宝塔每分钟执行：
+生产环境不使用 `app:serve` 常驻，PHP-FPM 指向 `backend/public`；推荐采用 **Redis 队列 + 常驻 `systemd` Worker** 与同仓 Go `turaidc-edge vnc-relay`（旧 `php artisan vnc:relay` 与 `queue:drain` 已标记 `@deprecated`），并通过每分钟 cron 执行 `schedule:run` 驱动心跳调度：
 
 ```bash
 cd backend

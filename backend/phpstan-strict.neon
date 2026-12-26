@@ -1,0 +1,22 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+
+    # 现代化模块与拆解后的 Action 实行 Level 8 零基线硬门禁（绝不引入 phpstan-baseline.neon）
+    level: 8
+
+    paths:
+        - app/Enums
+        - app/ValueObjects
+        - app/Support/Data
+        - app/Support/GoEgressGatewayClient.php
+        - app/Support/InternalHmacSigner.php
+        - app/Support/SecretSigner.php
+        - app/Http/Controllers/Internal
+        - app/Http/Middleware/VerifyInternalSubsystemSignature.php
+        - app/Services/Finance/Actions
+        - app/Services/Provisioning/Actions
+        - app/Services/ProductCatalog/Actions
+
+    checkModelProperties: true

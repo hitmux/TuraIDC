@@ -1,25 +1,13 @@
 parameters:
 	ignoreErrors:
 		-
-			message: '#^Call to function is_object\(\) with Illuminate\\Database\\Eloquent\\Model will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: app/Casts/LegacyEncrypted.php
-
-		-
-			message: '#^Call to function method_exists\(\) with Illuminate\\Database\\Eloquent\\Model and ''getTable'' will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: app/Casts/LegacyEncrypted.php
-
-		-
-			message: '#^Offset ''name'' on array\{name\: string, type\: string, type_name\: string, nullable\: bool, default\: mixed, auto_increment\: bool, comment\: string\|null, generation\: array\{type\: string, expression\: string\|null\}\|null\} on left side of \?\? always exists and is not nullable\.$#'
+			message: '#^Offset ''name'' on array\{name\: string, type\: string, type_name\: string, collation\: string\|null, nullable\: bool, default\: mixed, auto_increment\: bool, comment\: string\|null, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
 			path: app/Casts/LegacyEncrypted.php
 
 		-
-			message: '#^Offset ''type'' on array\{name\: string, type\: string, type_name\: string, nullable\: bool, default\: mixed, auto_increment\: bool, comment\: string\|null, generation\: array\{type\: string, expression\: string\|null\}\|null\} on left side of \?\? always exists and is not nullable\.$#'
+			message: '#^Offset ''type'' on array\{name\: string, type\: string, type_name\: string, collation\: string\|null, nullable\: bool, default\: mixed, auto_increment\: bool, comment\: string\|null, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
 			path: app/Casts/LegacyEncrypted.php
@@ -88,6 +76,12 @@ parameters:
 			message: '#^Strict comparison using \=\=\= between non\-falsy\-string and '''' will always evaluate to false\.$#'
 			identifier: identical.alwaysFalse
 			count: 3
+			path: app/Console/Commands/ServeBackendStackCommand.php
+
+		-
+			message: '#^Using nullsafe method call on non\-nullable type Symfony\\Component\\Process\\Process\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
 			path: app/Console/Commands/ServeBackendStackCommand.php
 
 		-
@@ -195,7 +189,7 @@ parameters:
 		-
 			message: '#^Relation ''user'' is not found in App\\Models\\ApiKey model\.$#'
 			identifier: larastan.relationExistence
-			count: 1
+			count: 2
 			path: app/Http/Controllers/Admin/V2/OpenApiAdminController.php
 
 		-
@@ -1507,6 +1501,12 @@ parameters:
 			path: app/Models/AutomationLog.php
 
 		-
+			message: '#^Offset ''product_display_name'' on array\{product_display_name\: string, product_spec_display\: string, custom_display_name\: string, cpu_memory_display\: string, combined_display_name\: string, instance_spec_text\: string, cpu_display\: string, memory_display\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Models/Concerns/HandlesProductSnapshot.php
+
+		-
 			message: '#^Strict comparison using \=\=\= between string and null will always evaluate to false\.$#'
 			identifier: identical.alwaysFalse
 			count: 1
@@ -1543,12 +1543,6 @@ parameters:
 			path: app/Models/Invoice.php
 
 		-
-			message: '#^Offset ''product_display_name'' on array\{product_display_name\: string, product_spec_display\: string, custom_display_name\: string, cpu_memory_display\: string, combined_display_name\: string, instance_spec_text\: string, cpu_display\: string, memory_display\: string\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Models/Invoice.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>discount" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -1569,12 +1563,6 @@ parameters:
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$product_type\.$#'
 			identifier: property.notFound
-			count: 1
-			path: app/Models/Order.php
-
-		-
-			message: '#^Offset ''product_display_name'' on array\{product_display_name\: string, product_spec_display\: string, custom_display_name\: string, cpu_memory_display\: string, combined_display_name\: string, instance_spec_text\: string, cpu_display\: string, memory_display\: string\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
 			count: 1
 			path: app/Models/Order.php
 
@@ -1615,31 +1603,31 @@ parameters:
 			path: app/Models/Product.php
 
 		-
-			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: Illuminate\\Database\\Eloquent\\Builder\)\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: void\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''leaf\.is_visible'' given\.$#'
+			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Query\\Builder\)\: mixed\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''leaf\.is_visible'' given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Models/Product.php
 
 		-
-			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: Illuminate\\Database\\Eloquent\\Builder\)\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: void\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''parent\.is_visible'' given\.$#'
+			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Query\\Builder\)\: mixed\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''parent\.is_visible'' given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Models/Product.php
 
 		-
-			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: Illuminate\\Database\\Eloquent\\Builder\)\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: void\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''root\.code'' given\.$#'
+			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Query\\Builder\)\: mixed\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''root\.code'' given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Models/Product.php
 
 		-
-			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: Illuminate\\Database\\Eloquent\\Builder\)\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: void\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''root\.is_visible'' given\.$#'
+			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Query\\Builder\)\: mixed\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''root\.is_visible'' given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Models/Product.php
 
 		-
-			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: Illuminate\\Database\\Eloquent\\Builder\)\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: void\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''root\.product_type'' given\.$#'
+			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:where\(\) expects array\<int\|model property of Illuminate\\Database\\Eloquent\\Model, mixed\>\|\(Closure\(Illuminate\\Database\\Query\\Builder\)\: mixed\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of Illuminate\\Database\\Eloquent\\Model, ''root\.product_type'' given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Models/Product.php
@@ -1655,12 +1643,6 @@ parameters:
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Models/ReferralWithdrawal.php
-
-		-
-			message: '#^Unsafe usage of new static\(\)\.$#'
-			identifier: new.static
-			count: 1
-			path: app/Models/Service.php
 
 		-
 			message: '#^Access to an undefined property App\\Models\\ServiceInstance\:\:\$billing_cycle\.$#'
@@ -1729,7 +1711,7 @@ parameters:
 			path: app/Services/Admin/Rbac/AdminRoleService.php
 
 		-
-			message: '#^Strict comparison using \!\=\= between int and null will always evaluate to true\.$#'
+			message: '#^Strict comparison using \!\=\= between int\<0, max\> and null will always evaluate to true\.$#'
 			identifier: notIdentical.alwaysTrue
 			count: 1
 			path: app/Services/Admin/Rbac/AdminStaffService.php
@@ -1747,13 +1729,13 @@ parameters:
 			path: app/Services/Admin/Rbac/PermissionCatalogService.php
 
 		-
-			message: '#^Parameter \#4 \$target of method App\\Services\\Admin\\V2\\AdminCatalogActionV2Service\:\:statusResult\(\) expects array\{id\: int, status\: int\}, array\{id\: int, lifecycle_status\: ''deleted''\} given\.$#'
+			message: '#^Parameter \#4 \$target of method App\\Services\\Admin\\V2\\AdminCatalogActionV2Service\:\:statusResult\(\) expects array\{id\: int, status\: int\}, array\{id\: int, lifecycle_status\: ''purged''\} given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Admin/V2/AdminCatalogActionV2Service.php
 
 		-
-			message: '#^Parameter \#4 \$target of method App\\Services\\Admin\\V2\\AdminCatalogActionV2Service\:\:statusResult\(\) expects array\{id\: int, status\: int\}, array\{id\: int, lifecycle_status\: ''purged''\} given\.$#'
+			message: '#^Parameter \#4 \$target of method App\\Services\\Admin\\V2\\AdminCatalogActionV2Service\:\:statusResult\(\) expects array\{id\: int, status\: int\}, array\{id\: int\<0, max\>, lifecycle_status\: ''deleted''\} given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Admin/V2/AdminCatalogActionV2Service.php
@@ -1778,6 +1760,12 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\Supplier\>\:\:create\(\) expects array\<model property of App\\Models\\Supplier, mixed\>, array\<string, mixed\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Admin/V2/AdminConfigurationV2QueryService.php
+
+		-
+			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Model\:\:forceFill\(\) expects array\<model property of App\\Models\\SupplierBalance, mixed\>, array\<string, mixed\> given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Admin/V2/AdminConfigurationV2QueryService.php
@@ -2023,12 +2011,6 @@ parameters:
 			path: app/Services/Auth/VerificationService.php
 
 		-
-			message: '#^Offset ''amount'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Auth/VerificationService.php
-
-		-
 			message: '#^Offset ''charge_enabled'' on array\{free_attempts\: int, retry_fee\: float, charge_enabled\: bool, amount\: float\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
@@ -2269,28 +2251,40 @@ parameters:
 			path: app/Services/Client/V2/ClientActionV2Service.php
 
 		-
-			message: '#^Negated boolean expression is always true\.$#'
-			identifier: booleanNot.alwaysTrue
-			count: 2
-			path: app/Services/ClientServiceConsole/ClientServiceConsoleService.php
-
-		-
-			message: '#^Offset ''value'' on non\-empty\-array\<mixed, mixed\> on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/ClientServiceConsole/ClientServiceConsoleService.php
-
-		-
 			message: '#^Parameter \#1 \$array \(non\-empty\-list\<array\<mixed, mixed\>\>\) of array_values is already a list, call has no effect\.$#'
 			identifier: arrayValues.list
 			count: 1
 			path: app/Services/ClientServiceConsole/ClientServiceConsoleService.php
 
 		-
+			message: '#^Negated boolean expression is always true\.$#'
+			identifier: booleanNot.alwaysTrue
+			count: 2
+			path: app/Services/ClientServiceConsole/Concerns/HandlesClientServiceConsoleMonitoring.php
+
+		-
+			message: '#^Offset ''value'' on non\-empty\-array\<mixed, mixed\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/ClientServiceConsole/Concerns/HandlesClientServiceConsoleMonitoring.php
+
+		-
+			message: '#^Result of && is always false\.$#'
+			identifier: booleanAnd.alwaysFalse
+			count: 1
+			path: app/Services/ClientServiceConsole/Concerns/HandlesClientServiceConsoleMonitoring.php
+
+		-
 			message: '#^Right side of && is always true\.$#'
 			identifier: booleanAnd.rightAlwaysTrue
 			count: 2
-			path: app/Services/ClientServiceConsole/ClientServiceConsoleService.php
+			path: app/Services/ClientServiceConsole/Concerns/HandlesClientServiceConsoleMonitoring.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between array\{\} and array\{\} will always evaluate to false\.$#'
+			identifier: notIdentical.alwaysFalse
+			count: 1
+			path: app/Services/ClientServiceConsole/Concerns/HandlesClientServiceConsoleMonitoring.php
 
 		-
 			message: '#^Strict comparison using \!\=\= between ''/vendor/console…'' and ''/media/console\-panel'' will always evaluate to true\.$#'
@@ -2608,12 +2602,6 @@ parameters:
 			message: '#^Method App\\Services\\ClientServiceConsole\\ServiceTrafficPackageService\:\:resolvePreviewOriginalAmount\(\) is unused\.$#'
 			identifier: method.unused
 			count: 1
-			path: app/Services/ClientServiceConsole/ServiceTrafficPackageService.php
-
-		-
-			message: '#^Offset ''combined_display…'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 2
 			path: app/Services/ClientServiceConsole/ServiceTrafficPackageService.php
 
 		-
@@ -2959,6 +2947,12 @@ parameters:
 			path: app/Services/Content/ContentArticleService.php
 
 		-
+			message: '#^Relation ''articles'' is not found in App\\Models\\ContentCategory model\.$#'
+			identifier: larastan.relationExistence
+			count: 1
+			path: app/Services/Content/ContentArticleService.php
+
+		-
 			message: '#^Using nullsafe property access "\?\-\>content_category_id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -3010,6 +3004,12 @@ parameters:
 			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Model\:\:update\(\) expects array\<model property of App\\Models\\ContentCategory, mixed\>, array\<string, mixed\> given\.$#'
 			identifier: argument.type
 			count: 1
+			path: app/Services/Content/ContentCategoryService.php
+
+		-
+			message: '#^Relation ''articles'' is not found in App\\Models\\ContentCategory model\.$#'
+			identifier: larastan.relationExistence
+			count: 2
 			path: app/Services/Content/ContentCategoryService.php
 
 		-
@@ -3181,12 +3181,6 @@ parameters:
 			path: app/Services/Finance/AdminFinanceQueryService.php
 
 		-
-			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:whereGatewayKeyIn\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: app/Services/Finance/AdminFinanceQueryService.php
-
-		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:gatewayKey\(\)\.$#'
 			identifier: method.notFound
 			count: 2
@@ -3205,18 +3199,6 @@ parameters:
 			path: app/Services/Finance/AdminFinanceQueryService.php
 
 		-
-			message: '#^Offset ''product_display_name'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Finance/AdminFinanceQueryService.php
-
-		-
-			message: '#^Offset ''product_spec_display'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Finance/AdminFinanceQueryService.php
-
-		-
 			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) contains unresolvable type\.$#'
 			identifier: argument.unresolvableType
 			count: 1
@@ -3224,24 +3206,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:filter\(\) expects \(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: bool\)\|null, Closure\(App\\Models\\Payment\)\: bool given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Finance/AdminFinanceQueryService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\Order\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\Order\>, Illuminate\\Support\\Collection\<int, array\> given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Finance/AdminFinanceQueryService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\Order\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\Order\>, Illuminate\\Support\\Collection\<int, non\-empty\-array\> given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Finance/AdminFinanceQueryService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\Payment\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\Payment\>, Illuminate\\Support\\Collection\<int, array\> given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Finance/AdminFinanceQueryService.php
@@ -3304,18 +3268,6 @@ parameters:
 			message: '#^Offset ''actor_user_id'' on non\-empty\-array on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
-			path: app/Services/Finance/CheckoutService.php
-
-		-
-			message: '#^Offset 0 on non\-empty\-list\<string\> in isset\(\) always exists and is not nullable\.$#'
-			identifier: isset.offset
-			count: 1
-			path: app/Services/Finance/CheckoutService.php
-
-		-
-			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 2
 			path: app/Services/Finance/CheckoutService.php
 
 		-
@@ -3583,27 +3535,21 @@ parameters:
 			path: app/Services/Finance/CouponService.php
 
 		-
-			message: '#^Call to function in_array\(\) with arguments ''new''\|''renew'', array\{''new'', ''renew''\} and true will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: app/Services/Finance/CouponService.php
-
-		-
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
-			count: 14
+			count: 13
 			path: app/Services/Finance/CouponService.php
 
 		-
 			message: '#^Cannot call method gt\(\) on string\.$#'
 			identifier: method.nonObject
-			count: 5
+			count: 4
 			path: app/Services/Finance/CouponService.php
 
 		-
 			message: '#^Cannot call method lt\(\) on string\.$#'
 			identifier: method.nonObject
-			count: 5
+			count: 4
 			path: app/Services/Finance/CouponService.php
 
 		-
@@ -3651,12 +3597,6 @@ parameters:
 		-
 			message: '#^Offset ''product_spec_display'' on array\{product_display_name\: string, product_spec_display\: string, custom_display_name\: string, cpu_memory_display\: string, combined_display_name\: string, instance_spec_text\: string, cpu_display\: string, memory_display\: string\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Finance/CouponService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>agent_group_id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Services/Finance/CouponService.php
 
@@ -4009,25 +3949,13 @@ parameters:
 			path: app/Services/Finance/InvoiceService.php
 
 		-
-			message: '#^Offset ''product_display_name'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 2
-			path: app/Services/Finance/InvoiceService.php
-
-		-
-			message: '#^Offset ''product_spec_display'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Finance/InvoiceService.php
-
-		-
 			message: '#^Offset ''product_spec_display'' on array\{product_display_name\: string, product_spec_display\: string, custom_display_name\: string, cpu_memory_display\: string, combined_display_name\: string, instance_spec_text\: string, cpu_display\: string, memory_display\: string\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
 			path: app/Services/Finance/InvoiceService.php
 
 		-
-			message: '#^Offset ''value'' on array\{label\: ''优惠抵扣''\|''已付金额''\|''应付金额''\|''支付方式''\|''支付状态''\|''数量''\|''计费周期''\|''订单编号''\|''账单编号''\|''账单金额''\|''配置名称'', value\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			message: '#^Offset ''value'' on array\{label\: ''优惠抵扣''\|''已付金额''\|''应付金额''\|''账单金额'', value\: numeric\-string\}\|array\{label\: ''支付方式''\|''支付状态''\|''计费周期''\|''订单编号''\|''账单编号''\|''配置名称'', value\: string\}\|array\{label\: ''数量'', value\: decimal\-int\-string\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
 			path: app/Services/Finance/InvoiceService.php
@@ -4035,12 +3963,6 @@ parameters:
 		-
 			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,App\\Models\\OperationLog\>\:\:map\(\) contains unresolvable type\.$#'
 			identifier: argument.unresolvableType
-			count: 1
-			path: app/Services/Finance/InvoiceService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\Invoice\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\Invoice\>, Illuminate\\Support\\Collection\<int, array\> given\.$#'
-			identifier: argument.type
 			count: 1
 			path: app/Services/Finance/InvoiceService.php
 
@@ -4123,12 +4045,6 @@ parameters:
 			path: app/Services/Finance/InvoiceService.php
 
 		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\Invoice\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\Invoice\>, Illuminate\\Support\\Collection\<int, array\> given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Finance/InvoiceV2QueryService.php
-
-		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$display_product_name\.$#'
 			identifier: property.notFound
 			count: 1
@@ -4185,7 +4101,25 @@ parameters:
 		-
 			message: '#^Offset ''trace_id'' on non\-empty\-array on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
-			count: 16
+			count: 12
+			path: app/Services/Finance/PaymentService.php
+
+		-
+			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Model\:\:forceFill\(\) expects array\<model property of App\\Models\\Payment, mixed\>, array\<string, array\|Illuminate\\Support\\Carbon\|int\|string\> given\.$#'
+			identifier: argument.type
+			count: 3
+			path: app/Services/Finance/PaymentService.php
+
+		-
+			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Model\:\:forceFill\(\) expects array\<model property of App\\Models\\Payment, mixed\>, array\<string, array\|Illuminate\\Support\\Carbon\|int\|string\|null\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Finance/PaymentService.php
+
+		-
+			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Model\:\:forceFill\(\) expects array\<model property of App\\Models\\Payment, mixed\>, array\<string, mixed\> given\.$#'
+			identifier: argument.type
+			count: 1
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -4221,7 +4155,7 @@ parameters:
 		-
 			message: '#^Ternary operator condition is always false\.$#'
 			identifier: ternary.alwaysFalse
-			count: 2
+			count: 1
 			path: app/Services/Finance/PaymentService.php
 
 		-
@@ -4268,6 +4202,12 @@ parameters:
 
 		-
 			message: '#^Using nullsafe property access "\?\-\>user_id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/Finance/PaymentService.php
+
+		-
+			message: '#^Using nullsafe property access on non\-nullable type App\\Models\\Order\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Services/Finance/PaymentService.php
@@ -4489,18 +4429,6 @@ parameters:
 			path: app/Services/Order/ClientOrderQueryService.php
 
 		-
-			message: '#^Offset ''hostname'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Order/ClientOrderQueryService.php
-
-		-
-			message: '#^Offset ''instance_id'' on \*NEVER\* on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/Order/ClientOrderQueryService.php
-
-		-
 			message: '#^Strict comparison using \!\=\= between \*NEVER\* and array\{\} will always evaluate to true\.$#'
 			identifier: notIdentical.alwaysTrue
 			count: 1
@@ -4567,6 +4495,18 @@ parameters:
 			path: app/Services/Order/ClientOrderQueryService.php
 
 		-
+			message: '#^Offset 0 on non\-empty\-list\<string\> in isset\(\) always exists and is not nullable\.$#'
+			identifier: isset.offset
+			count: 1
+			path: app/Services/Order/Concerns/HandlesOrderCalculation.php
+
+		-
+			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: app/Services/Order/Concerns/HandlesOrderCalculation.php
+
+		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$email\.$#'
 			identifier: property.notFound
 			count: 1
@@ -4600,18 +4540,6 @@ parameters:
 			message: '#^Offset ''actor_user_id'' on non\-empty\-array on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
-			path: app/Services/Order/OrderService.php
-
-		-
-			message: '#^Offset 0 on non\-empty\-list\<string\> in isset\(\) always exists and is not nullable\.$#'
-			identifier: isset.offset
-			count: 1
-			path: app/Services/Order/OrderService.php
-
-		-
-			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 2
 			path: app/Services/Order/OrderService.php
 
 		-
@@ -5257,12 +5185,6 @@ parameters:
 			path: app/Services/ProductCatalog/ProductSyncService.php
 
 		-
-			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 2
-			path: app/Services/ProductCatalog/ProductSyncService.php
-
-		-
 			message: '#^Constant App\\Services\\ProductCatalog\\ProductSyncService\:\:SITE_CHILD_GROUPS_CACHE_KEY is unused\.$#'
 			identifier: classConstant.unused
 			count: 1
@@ -5335,25 +5257,13 @@ parameters:
 			path: app/Services/ProductCatalog/ProductSyncService.php
 
 		-
-			message: '#^Method App\\Services\\ProductCatalog\\ProductSyncService\:\:resolveImportedChildGroupName\(\) is unused\.$#'
-			identifier: method.unused
-			count: 1
-			path: app/Services/ProductCatalog/ProductSyncService.php
-
-		-
 			message: '#^Offset ''product_display_name'' on array\{product_display_name\: string, product_spec_display\: string, custom_display_name\: string, cpu_memory_display\: string, combined_display_name\: string, instance_spec_text\: string, cpu_display\: string, memory_display\: string\} on left side of \?\? always exists and is not nullable\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
 			path: app/Services/ProductCatalog/ProductSyncService.php
 
 		-
-			message: '#^Offset 3 on array\{non\-falsy\-string, non\-empty\-string, non\-empty\-string, non\-empty\-string\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/ProductCatalog/ProductSyncService.php
-
-		-
-			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\Product\>\:\:where\(\) expects array\<int\|model property of App\\Models\\Product, mixed\>\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\Product\>\)\: Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\Product\>\)\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\Product\>\)\: void\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of App\\Models\\Product, ''spb\.supplier_id'' given\.$#'
+			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\Product\>\:\:where\(\) expects array\<int\|model property of App\\Models\\Product, mixed\>\|\(Closure\(Illuminate\\Database\\Query\\Builder\)\: mixed\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of App\\Models\\Product, ''spb\.supplier_id'' given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/ProductCatalog/ProductSyncService.php
@@ -5381,6 +5291,12 @@ parameters:
 			identifier: nullsafe.neverNull
 			count: 3
 			path: app/Services/ProductCatalog/ProductSyncService.php
+
+		-
+			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Model\:\:forceFill\(\) expects array\<model property of App\\Models\\FirstProductGroup, mixed\>, array\<string, mixed\> given\.$#'
+			identifier: argument.type
+			count: 2
+			path: app/Services/ProductCatalog/ProductTypeService.php
 
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$config_snapshot\.$#'
@@ -5571,7 +5487,7 @@ parameters:
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$name\.$#'
 			identifier: property.notFound
-			count: 2
+			count: 1
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
@@ -5587,8 +5503,8 @@ parameters:
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
-			message: '#^Offset 0 on array\{non\-empty\-string\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
+			message: '#^Method App\\Services\\Provisioning\\ProvisionService\:\:resolveUpstreamProvisionHostnameRule\(\) is unused\.$#'
+			identifier: method.unused
 			count: 1
 			path: app/Services/Provisioning/ProvisionService.php
 
@@ -5619,7 +5535,7 @@ parameters:
 		-
 			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:resolveProductSupplierId\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 7
+			count: 4
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
@@ -5637,7 +5553,7 @@ parameters:
 		-
 			message: '#^Parameter \#1 \$product of method App\\Services\\Provisioning\\ProvisionService\:\:resolveUpstreamProductId\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 9
+			count: 6
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
@@ -5671,12 +5587,6 @@ parameters:
 			path: app/Services/Provisioning/ProvisionService.php
 
 		-
-			message: '#^Parameter \#2 \$product of method App\\Services\\Integrations\\Plugins\\ServiceUpstreamBindingWriter\:\:recordProvisionAttempt\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
-			identifier: argument.type
-			count: 2
-			path: app/Services/Provisioning/ProvisionService.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -5694,7 +5604,6 @@ parameters:
 			count: 1
 			path: app/Services/Provisioning/ProvisionService.php
 
-
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$display_name\.$#'
 			identifier: property.notFound
@@ -5705,12 +5614,6 @@ parameters:
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$email\.$#'
 			identifier: property.notFound
 			count: 1
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$pricing\.$#'
-			identifier: property.notFound
-			count: 4
 			path: app/Services/Provisioning/ServiceRenewService.php
 
 		-
@@ -5786,18 +5689,6 @@ parameters:
 			path: app/Services/Provisioning/ServiceRenewService.php
 
 		-
-			message: '#^Parameter \#1 \$array \(list\<array\<string, mixed\>\>\) of array_values is already a list, call has no effect\.$#'
-			identifier: arrayValues.list
-			count: 1
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
-			message: '#^Parameter \#2 \$effectiveProduct of method App\\Services\\Provisioning\\ServiceRenewService\:\:filterCyclesByUpstreamRenewable\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
 			message: '#^Parameter \#2 \$product of method App\\Services\\Integrations\\Plugins\\ServiceUpstreamBindingWriter\:\:syncServiceState\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
 			count: 3
@@ -5830,7 +5721,7 @@ parameters:
 		-
 			message: '#^Parameter \#2 \$product of method App\\Services\\Provisioning\\ServiceRenewService\:\:supportsUpstreamRenew\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
-			count: 2
+			count: 1
 			path: app/Services/Provisioning/ServiceRenewService.php
 
 		-
@@ -5867,12 +5758,6 @@ parameters:
 			message: '#^Using nullsafe property access "\?\-\>invoice_no" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
-			path: app/Services/Provisioning/ServiceRenewService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>pricing" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 2
 			path: app/Services/Provisioning/ServiceRenewService.php
 
 		-
@@ -6266,25 +6151,19 @@ parameters:
 			path: app/Services/Referral/ReferralService.php
 
 		-
-			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: App\\Models\\User, Closure\(App\\Models\\User\)\: App\\Models\\User given\.$#'
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: App\\Models\\User, Closure\(App\\Models\\User\)\: App\\Models\\User given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Referral/ReferralService.php
 
 		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, Illuminate\\Database\\Eloquent\\Model\>, Illuminate\\Support\\Collection\<int, App\\Models\\User\> given\.$#'
+			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\User\>\:\:where\(\) expects array\<int\|model property of App\\Models\\User, mixed\>\|\(Closure\(Illuminate\\Database\\Query\\Builder\)\: mixed\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of App\\Models\\User, ''referral_profiles…'' given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Referral/ReferralService.php
 
 		-
-			message: '#^Parameter \#1 \$column of method Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\User\>\:\:where\(\) expects array\<int\|model property of App\\Models\\User, mixed\>\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\User\>\)\: Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\User\>\)\|\(Closure\(Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\User\>\)\: void\)\|Illuminate\\Contracts\\Database\\Query\\Expression\|model property of App\\Models\\User, ''referral_profiles…'' given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Referral/ReferralService.php
-
-		-
-			message: '#^Parameter \#1 \$relations of method Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\UserReferral\>\:\:with\(\) expects array\<array\|\(Closure\(Illuminate\\Database\\Eloquent\\Relations\\Relation\<\*, \*, \*\>\)\: mixed\)\|string\>\|string, array\{user\: Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\} given\.$#'
+			message: '#^Parameter \#1 \$relations of method Illuminate\\Database\\Eloquent\\Builder\<App\\Models\\UserReferral\>\:\:with\(\) expects array\<TEagerLoad of int\|string, array\<mixed\>\|\(Closure\(relation\-of\<App\\Models\\UserReferral, TEagerLoad\>\)\: mixed\)\|string\>\|string, array\{user\: Closure\(Illuminate\\Database\\Eloquent\\Builder\)\: Illuminate\\Database\\Eloquent\\Builder\} given\.$#'
 			identifier: argument.type
 			count: 1
 			path: app/Services/Referral/ReferralService.php
@@ -6524,12 +6403,6 @@ parameters:
 			path: app/Services/System/AdminLogService.php
 
 		-
-			message: '#^Offset ''log_keywords'' on array\{title\: ''上游产品配置同步'', log_keywords\: array\{''上游产品配置同步执行完成'', ''product\-upstream…''\}\}\|array\{title\: ''优惠券活动发放'', log_keywords\: array\{''优惠券活动自动发放执行完成'', ''coupon\-campaign…''\}\}\|array\{title\: ''工单自动关闭'', log_keywords\: array\{''工单自动关闭执行完成'', ''ticket\-auto\-close''\}\}\|array\{title\: ''接口认证刷新'', log_keywords\: array\{''JWT刷新'', ''接口认证刷新'', ''refresh\-hosting…''\}\}\|array\{title\: ''推荐奖励释放'', log_keywords\: array\{''推荐奖励释放执行完成'', ''推荐奖励'', ''referral\-release…''\}\}\|array\{title\: ''智简魔方财务认证刷新'', log_keywords\: array\{''智简魔方财务认证刷新'', ''refresh\-zjmf…''\}\}\|array\{title\: ''服务生命周期维护'', log_keywords\: array\{''服务生命周期维护执行完成'', ''service\-lifecycle…''\}\}\|array\{title\: ''服务自动续费'', log_keywords\: array\{''自动续费执行完成'', ''\[自动续费\]'', ''service\-auto\-renew''\}\}\|array\{title\: ''用户产品状态同步'', log_keywords\: array\{''用户产品状态同步执行完成'', ''service\-status\-sync''\}\}\|array\{title\: ''账单与充值清理'', log_keywords\: array\{''账单与充值清理执行完成'', ''订单与充值清理执行完成'', ''order\-cleanup''\}\}\|array\{title\: ''账单自动化维护'', log_keywords\: array\{''账单自动化维护执行完成'', ''billing\-maintenance''\}\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 2
-			path: app/Services/System/AdminLogService.php
-
-		-
 			message: '#^Offset ''summary'' on array\{\} on left side of \?\? does not exist\.$#'
 			identifier: nullCoalesce.offset
 			count: 1
@@ -6548,6 +6421,12 @@ parameters:
 			path: app/Services/System/AdminLogService.php
 
 		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,App\\Models\\AdminUser\>\:\:map\(\) contains unresolvable type\.$#'
+			identifier: argument.unresolvableType
+			count: 1
+			path: app/Services/System/AdminLogService.php
+
+		-
 			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,App\\Models\\ScheduleRunLog\>\:\:map\(\) contains unresolvable type\.$#'
 			identifier: argument.unresolvableType
 			count: 1
@@ -6560,26 +6439,8 @@ parameters:
 			path: app/Services/System/AdminLogService.php
 
 		-
-			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,App\\Models\\AdminUser\>\:\:map\(\) contains unresolvable type\.$#'
+			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\AdminUser\>\:\:setCollection\(\) contains unresolvable type\.$#'
 			identifier: argument.unresolvableType
-			count: 1
-			path: app/Services/System/AdminLogService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\AdminUser\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\AdminUser\>, Illuminate\\Support\\Collection\<int, array\{id\: int, user_id\: int, user_type\: string, actor_name\: string, admin_username\: string, admin_nickname\: string, role_name\: string, ip_address\: string, \.\.\.\}\> given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/System/AdminLogService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\OperationLog\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\OperationLog\>, Illuminate\\Support\\Collection\<\(int\|string\), array\> given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/System/AdminLogService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\OperationLog\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\OperationLog\>, Illuminate\\Support\\Collection\<\(int\|string\), non\-empty\-array\> given\.$#'
-			identifier: argument.type
 			count: 1
 			path: app/Services/System/AdminLogService.php
 
@@ -6587,12 +6448,6 @@ parameters:
 			message: '#^Parameter \#1 \$paginator of method App\\Services\\System\\AdminLogService\:\:buildPaginatorPayload\(\) expects Illuminate\\Pagination\\LengthAwarePaginator, Illuminate\\Contracts\\Pagination\\LengthAwarePaginator given\.$#'
 			identifier: argument.type
 			count: 7
-			path: app/Services/System/AdminLogService.php
-
-		-
-			message: '#^Strict comparison using \!\=\= between ''\[自动续费\]''\|''billing\-maintenance''\|''coupon\-campaign…''\|''JWT刷新''\|''order\-cleanup''\|''product\-upstream…''\|''referral\-release…''\|''refresh\-hosting…''\|''refresh\-zjmf…''\|''service\-auto\-renew''\|''service\-lifecycle…''\|''service\-status\-sync''\|''ticket\-auto\-close''\|''上游产品配置同步执行完成''\|''优惠券活动自动发放执行完成''\|''工单自动关闭执行完成''\|''接口认证刷新''\|''推荐奖励''\|''推荐奖励释放执行完成''\|''智简魔方财务认证刷新''\|''服务生命周期维护执行完成''\|''用户产品状态同步执行完成''\|''自动续费执行完成''\|''订单与充值清理执行完成''\|''账单与充值清理执行完成''\|''账单自动化维护执行完成'' and '''' will always evaluate to true\.$#'
-			identifier: notIdentical.alwaysTrue
-			count: 2
 			path: app/Services/System/AdminLogService.php
 
 		-
@@ -6684,6 +6539,18 @@ parameters:
 			identifier: method.nonObject
 			count: 2
 			path: app/Services/System/AdminLogV2QueryService.php
+
+		-
+			message: '#^Offset ''log_keywords'' on array\{title\: ''上游产品配置同步'', log_keywords\: array\{''上游产品配置同步执行完成'', ''product\-upstream…''\}\}\|array\{title\: ''优惠券活动发放'', log_keywords\: array\{''优惠券活动自动发放执行完成'', ''coupon\-campaign…''\}\}\|array\{title\: ''工单自动关闭'', log_keywords\: array\{''工单自动关闭执行完成'', ''ticket\-auto\-close''\}\}\|array\{title\: ''接口认证刷新'', log_keywords\: array\{''JWT刷新'', ''接口认证刷新'', ''refresh\-hosting…''\}\}\|array\{title\: ''推荐奖励释放'', log_keywords\: array\{''推荐奖励释放执行完成'', ''推荐奖励'', ''referral\-release…''\}\}\|array\{title\: ''智简魔方财务认证刷新'', log_keywords\: array\{''智简魔方财务认证刷新'', ''refresh\-zjmf…''\}\}\|array\{title\: ''服务生命周期维护'', log_keywords\: array\{''服务生命周期维护执行完成'', ''service\-lifecycle…''\}\}\|array\{title\: ''服务自动续费'', log_keywords\: array\{''自动续费执行完成'', ''\[自动续费\]'', ''service\-auto\-renew''\}\}\|array\{title\: ''用户产品状态同步'', log_keywords\: array\{''用户产品状态同步执行完成'', ''service\-status\-sync''\}\}\|array\{title\: ''账单与充值清理'', log_keywords\: array\{''账单与充值清理执行完成'', ''订单与充值清理执行完成'', ''order\-cleanup''\}\}\|array\{title\: ''账单自动化维护'', log_keywords\: array\{''账单自动化维护执行完成'', ''billing\-maintenance''\}\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/System/Concerns/HandlesAdminLogCleanup.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between ''\[自动续费\]''\|''billing\-maintenance''\|''coupon\-campaign…''\|''JWT刷新''\|''order\-cleanup''\|''product\-upstream…''\|''referral\-release…''\|''refresh\-hosting…''\|''refresh\-zjmf…''\|''service\-auto\-renew''\|''service\-lifecycle…''\|''service\-status\-sync''\|''ticket\-auto\-close''\|''上游产品配置同步执行完成''\|''优惠券活动自动发放执行完成''\|''工单自动关闭执行完成''\|''接口认证刷新''\|''推荐奖励''\|''推荐奖励释放执行完成''\|''智简魔方财务认证刷新''\|''服务生命周期维护执行完成''\|''用户产品状态同步执行完成''\|''自动续费执行完成''\|''订单与充值清理执行完成''\|''账单与充值清理执行完成''\|''账单自动化维护执行完成'' and '''' will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Services/System/Concerns/HandlesAdminLogCleanup.php
 
 		-
 			message: '#^Access to an undefined property App\\Models\\Invoice\:\:\$count\.$#'
@@ -6896,14 +6763,20 @@ parameters:
 			path: app/Services/System/GatewayLogService.php
 
 		-
+			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Model\:\:forceFill\(\) expects array\<model property of App\\Models\\ArchiveAuditLog, mixed\>, array\<string, mixed\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/System/LogArchiveService.php
+
+		-
 			message: '#^Strict comparison using \=\=\= between non\-empty\-list\<numeric\-string\> and array\{\} will always evaluate to false\.$#'
 			identifier: identical.alwaysFalse
 			count: 1
 			path: app/Services/System/LogArchiveService.php
 
 		-
-			message: '#^Negated boolean expression is always true\.$#'
-			identifier: booleanNot.alwaysTrue
+			message: '#^Call to function str_contains\(\) with non\-falsy\-string and ''edg'' will always evaluate to false\.$#'
+			identifier: function.impossibleType
 			count: 1
 			path: app/Services/System/NotificationService.php
 
@@ -7002,12 +6875,6 @@ parameters:
 			identifier: return.type
 			count: 1
 			path: app/Services/System/RedisStatusService.php
-
-		-
-			message: '#^Access to an undefined property App\\Models\\ScheduleRunLog\:\:\$avg_duration_ms\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Services/System/ScheduleRunLogService.php
 
 		-
 			message: '#^Access to an undefined property App\\Models\\ScheduleRunLog\:\:\$failed_count\.$#'
@@ -7220,6 +7087,12 @@ parameters:
 			path: app/Services/Ticket/TicketDeliveryService.php
 
 		-
+			message: '#^Parameter \#1 \$ticket of method App\\Services\\Ticket\\TicketDeliveryService\:\:supplierForBinding\(\) expects App\\Models\\Ticket, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Ticket/TicketDeliveryService.php
+
+		-
 			message: '#^Parameter \#2 \$service of method App\\Services\\Ticket\\TicketDeliveryService\:\:registerTicketCallbackRequest\(\) expects App\\Models\\Service, Illuminate\\Database\\Eloquent\\Model given\.$#'
 			identifier: argument.type
 			count: 2
@@ -7322,12 +7195,6 @@ parameters:
 			path: app/Services/Ticket/TicketService.php
 
 		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\TicketReply\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\TicketReply\>, Illuminate\\Support\\Collection\<int, array\> given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/Ticket/TicketService.php
-
-		-
 			message: '#^Parameter \#1 \$service of method App\\Services\\Ticket\\TicketService\:\:resolveLinkedServicePayload\(\) expects App\\Models\\Service, Illuminate\\Database\\Eloquent\\Model given\.$#'
 			identifier: argument.type
 			count: 1
@@ -7424,6 +7291,18 @@ parameters:
 			path: app/Services/Ticket/TicketUpstreamCallbackService.php
 
 		-
+			message: '#^Offset ''onetime'' on array\{hour\?\: numeric\-string, day\?\: numeric\-string, ontrial\?\: numeric\-string, monthly\?\: numeric\-string, quarterly\?\: numeric\-string, semiannually\?\: numeric\-string, annually\?\: numeric\-string, biennially\?\: numeric\-string, \.\.\.\} in isset\(\) does not exist\.$#'
+			identifier: isset.offset
+			count: 1
+			path: app/Services/Upstream/Drivers/HostingPanelApi/Concerns/HandlesApiConfigOptions.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between ''cpu''\|''ip''\|''ip个数''\|''ip数量''\|''memory''\|''ram''\|''上行''\|''下行''\|''内存''\|''处理器''\|''存储''\|''带宽''\|''操作系统''\|''数据中心''\|''数据盘''\|''机房''\|''核心''\|''流量''\|''硬盘''\|''系统''\|''系统盘'' and '''' will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Services/Upstream/Drivers/HostingPanelApi/Concerns/HandlesApiConfigOptions.php
+
+		-
 			message: '#^Instanceof between App\\Services\\Upstream\\Drivers\\HostingPanelApi\\HostingPanelApiTransport and ''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleAccess''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleCatalog''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleNetwork''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleRuntime''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleSecurity''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesHostSuspension''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesScheduledAuthRefresh''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesSupplierBalance'' will always evaluate to true\.$#'
 			identifier: instanceof.alwaysTrue
 			count: 1
@@ -7460,18 +7339,6 @@ parameters:
 			path: app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php
 
 		-
-			message: '#^Offset ''onetime'' on array\{hour\?\: numeric\-string, day\?\: numeric\-string, ontrial\?\: numeric\-string, monthly\?\: numeric\-string, quarterly\?\: numeric\-string, semiannually\?\: numeric\-string, annually\?\: numeric\-string, biennially\?\: numeric\-string, \.\.\.\} in isset\(\) does not exist\.$#'
-			identifier: isset.offset
-			count: 1
-			path: app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php
-
-		-
-			message: '#^Strict comparison using \!\=\= between ''cpu''\|''ip''\|''ip个数''\|''ip数量''\|''memory''\|''ram''\|''上行''\|''下行''\|''内存''\|''处理器''\|''存储''\|''带宽''\|''操作系统''\|''数据中心''\|''数据盘''\|''机房''\|''核心''\|''流量''\|''硬盘''\|''系统''\|''系统盘'' and '''' will always evaluate to true\.$#'
-			identifier: notIdentical.alwaysTrue
-			count: 1
-			path: app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php
-
-		-
 			message: '#^Strict comparison using \!\=\= between string and null will always evaluate to true\.$#'
 			identifier: notIdentical.alwaysTrue
 			count: 1
@@ -7482,6 +7349,36 @@ parameters:
 			identifier: nullCoalesce.variable
 			count: 3
 			path: app/Services/Upstream/Drivers/HostingPanelApi/HostingPanelApiTransport.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Invoice and App\\Models\\Invoice will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: app/Services/User/Concerns/HandlesAdminUserServices.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between NAN\|float\<5\.0E\-324, max\> and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Services/User/Concerns/HandlesAdminUserServices.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/User/Concerns/HandlesAdminUserServices.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 2
+			path: app/Services/User/Concerns/HandlesAdminUserServices.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>pricing" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/User/Concerns/HandlesAdminUserServices.php
 
 		-
 			message: '#^Access to an undefined property App\\Models\\Invoice\:\:\$unpaid_amount\.$#'
@@ -7630,7 +7527,7 @@ parameters:
 		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$invoice\.$#'
 			identifier: property.notFound
-			count: 1
+			count: 2
 			path: app/Services/User/UserService.php
 
 		-
@@ -7682,12 +7579,6 @@ parameters:
 			path: app/Services/User/UserService.php
 
 		-
-			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:whereGatewayKeyIn\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: app/Services/User/UserService.php
-
-		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:gatewayKey\(\)\.$#'
 			identifier: method.notFound
 			count: 1
@@ -7697,12 +7588,6 @@ parameters:
 			message: '#^Cannot call method format\(\) on string\.$#'
 			identifier: method.nonObject
 			count: 7
-			path: app/Services/User/UserService.php
-
-		-
-			message: '#^Instanceof between App\\Models\\Invoice and App\\Models\\Invoice will always evaluate to true\.$#'
-			identifier: instanceof.alwaysTrue
-			count: 1
 			path: app/Services/User/UserService.php
 
 		-
@@ -7754,6 +7639,12 @@ parameters:
 			path: app/Services/User/UserService.php
 
 		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: array, Closure\(App\\Models\\Invoice\)\: array given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/User/UserService.php
+
+		-
 			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:filter\(\) expects \(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: bool\)\|null, Closure\(App\\Models\\Payment\)\: bool given\.$#'
 			identifier: argument.type
 			count: 2
@@ -7763,24 +7654,6 @@ parameters:
 			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:first\(\) expects \(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: bool\)\|null, Closure\(App\\Models\\Payment\)\: bool given\.$#'
 			identifier: argument.type
 			count: 2
-			path: app/Services/User/UserService.php
-
-		-
-			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: array, Closure\(App\\Models\\Invoice\)\: array given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/User/UserService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, Illuminate\\Database\\Eloquent\\Model\>, Illuminate\\Support\\Collection\<int, array\> given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Services/User/UserService.php
-
-		-
-			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, Illuminate\\Database\\Eloquent\\Model\>, Illuminate\\Support\\Collection\<int, non\-empty\-array\<mixed\>\> given\.$#'
-			identifier: argument.type
-			count: 1
 			path: app/Services/User/UserService.php
 
 		-
@@ -7805,12 +7678,6 @@ parameters:
 			message: '#^Parameter \#2 \$product of method App\\Services\\Integrations\\Plugins\\ServiceUpstreamBindingWriter\:\:syncServiceState\(\) expects App\\Models\\Product\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
 			identifier: argument.type
 			count: 2
-			path: app/Services/User/UserService.php
-
-		-
-			message: '#^Strict comparison using \!\=\= between float and null will always evaluate to true\.$#'
-			identifier: notIdentical.alwaysTrue
-			count: 1
 			path: app/Services/User/UserService.php
 
 		-
@@ -7850,18 +7717,6 @@ parameters:
 			path: app/Services/User/UserService.php
 
 		-
-			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 5
-			path: app/Services/User/UserService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>invoice_no" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 3
-			path: app/Services/User/UserService.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>invoice_paid" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -7886,18 +7741,6 @@ parameters:
 			path: app/Services/User/UserService.php
 
 		-
-			message: '#^Using nullsafe property access "\?\-\>name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 2
-			path: app/Services/User/UserService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>order_no" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 5
-			path: app/Services/User/UserService.php
-
-		-
 			message: '#^Using nullsafe property access "\?\-\>order_pending" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
@@ -7905,12 +7748,6 @@ parameters:
 
 		-
 			message: '#^Using nullsafe property access "\?\-\>order_total" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
-			identifier: nullsafe.neverNull
-			count: 1
-			path: app/Services/User/UserService.php
-
-		-
-			message: '#^Using nullsafe property access "\?\-\>pricing" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Services/User/UserService.php
@@ -8066,6 +7903,12 @@ parameters:
 			path: app/Services/ZjmfUpstream/UpstreamApiCredentialService.php
 
 		-
+			message: '#^Parameter \#1 \$attributes of method Illuminate\\Database\\Eloquent\\Model\:\:forceFill\(\) expects array\<model property of App\\Models\\User, mixed\>, array\<string, mixed\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/ZjmfUpstream/UpstreamApiCredentialService.php
+
+		-
 			message: '#^Call to function is_array\(\) with string\|null will always evaluate to false\.$#'
 			identifier: function.impossibleType
 			count: 1
@@ -8174,13 +8017,1069 @@ parameters:
 			path: app/Support/ServiceHostname.php
 
 		-
-			message: '#^If condition is always false\.$#'
-			identifier: if.alwaysFalse
-			count: 1
-			path: app/Support/Waf/PayloadScanner.php
-
-		-
 			message: '#^Trait App\\Traits\\HasUuid is used zero times and is not analysed\.$#'
 			identifier: trait.unused
 			count: 1
 			path: app/Traits/HasUuid.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between string and false will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: plugins/addons/auto_refund/logic/autoload.php
+
+		-
+			message: '#^Call to function array_is_list\(\) with array\<string, mixed\> will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 1
+			path: plugins/addons/auto_refund/src/Data/AutoRefundApiResult.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\<mixed\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/addons/auto_refund/src/Data/AutoRefundApiResult.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$channel\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Models/AutoRefundApplication.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$refund_type\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Models/AutoRefundApplication.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$status\.$#'
+			identifier: property.notFound
+			count: 5
+			path: plugins/addons/auto_refund/src/Models/AutoRefundApplication.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundProductRule\:\:\$refund_rule\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Models/AutoRefundProductRule.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundProductRule\:\:\$refund_type\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Models/AutoRefundProductRule.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundProductRule\:\:\$requirement\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Models/AutoRefundProductRule.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundProductRule\:\:\$window_hours\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Models/AutoRefundProductRule.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$billing_cycle\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundPolicy.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundProductRule\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundPolicy.php
+
+		-
+			message: '#^Property TuraIDC\\Plugins\\Addons\\AutoRefund\\Services\\AutoRefundPolicy\:\:\$settings is never read, only written\.$#'
+			identifier: property.onlyWritten
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundPolicy.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>invoice" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundPolicy.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundProductRule\:\:\$product_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundProductRuleService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$domain\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$email\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$invoice_no\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$name\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$nickname\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$supplier_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$upstream_service_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$application_no\.$#'
+			identifier: property.notFound
+			count: 21
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$cancelled_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$channel\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$created_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$estimated_amount\.$#'
+			identifier: property.notFound
+			count: 3
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 33
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$invoice_id\.$#'
+			identifier: property.notFound
+			count: 6
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$operator_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$order_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$policy_snapshot\.$#'
+			identifier: property.notFound
+			count: 3
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$reason\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$refund_type\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$response_meta\.$#'
+			identifier: property.notFound
+			count: 8
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$service_id\.$#'
+			identifier: property.notFound
+			count: 15
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$settled_amount\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$settled_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$status\.$#'
+			identifier: property.notFound
+			count: 10
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$submitted_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$ticket_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$trace_id\.$#'
+			identifier: property.notFound
+			count: 3
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$updated_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$upstream_code\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$upstream_product_id\.$#'
+			identifier: property.notFound
+			count: 7
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\AutoRefund\\Models\\AutoRefundApplication\:\:\$user_id\.$#'
+			identifier: property.notFound
+			count: 9
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 3
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Offset ''product_display_name'' on array\{product_display_name\: string, product_spec_display\: string, custom_display_name\: string, cpu_memory_display\: string, combined_display_name\: string, instance_spec_text\: string, cpu_display\: string, memory_display\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Parameter \#1 \$admin of method TuraIDC\\Plugins\\Addons\\AutoRefund\\Services\\AutoRefundService\:\:adminName\(\) expects App\\Models\\AdminUser\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
+			identifier: argument.type
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>domain" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>email" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>invoice_no" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>nickname" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>supplier_id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>upstream_service_id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/auto_refund/src/Services/AutoRefundService.php
+
+		-
+			message: '#^Called ''env'' outside of the config directory which returns null when the config is cached, use ''config''\.$#'
+			identifier: larastan.noEnvCallsOutsideOfConfig
+			count: 13
+			path: plugins/addons/zjmf_bridge/config/zjmf_bridge.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$code\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/addons/zjmf_bridge/logic/ZjmfBridge.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/addons/zjmf_bridge/logic/ZjmfBridge.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$name\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/addons/zjmf_bridge/logic/ZjmfBridge.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\ZjmfBridge\\Models\\AgentApplication\:\:\$api_access_version\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/logic/ZjmfBridge.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\ZjmfBridge\\Models\\AgentApplication\:\:\$api_key_hash\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/logic/ZjmfBridge.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\ZjmfBridge\\Models\\AgentApplication\:\:\$user_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/logic/ZjmfBridge.php
+
+		-
+			message: '#^Cannot call method format\(\) on string\.$#'
+			identifier: method.nonObject
+			count: 2
+			path: plugins/addons/zjmf_bridge/logic/ZjmfBridge.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\ZjmfBridge\\Models\\AgentApplication\:\:\$api_access_version\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/addons/zjmf_bridge/src/Services/AgentCredentialService.php
+
+		-
+			message: '#^Access to an undefined property TuraIDC\\Plugins\\Addons\\ZjmfBridge\\Models\\AgentApplication\:\:\$status\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/addons/zjmf_bridge/src/Services/AgentCredentialService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$invoice_no\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$status\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Cannot call method format\(\) on string\.$#'
+			identifier: method.nonObject
+			count: 5
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\AccountTransaction and App\\Models\\AccountTransaction will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Invoice and App\\Models\\Invoice will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Payment and App\\Models\\Payment will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>invoice_no" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfFinanceService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\FirstProductGroup\:\:\$legacy_product_type\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfProductCatalogService.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: array\<string, mixed\>, Closure\(App\\Models\\SecondProductGroup\)\: array\<string, mixed\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfProductCatalogService.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: array\<string, mixed\>, Closure\(App\\Models\\ThirdProductGroup\)\: array\<string, mixed\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfProductCatalogService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>code" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfProductCatalogService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>legacy_product_type" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfProductCatalogService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>product_type" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 2
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfProductCatalogService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>service_type_code" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfProductCatalogService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfReconcileService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$invoice_no\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfReconcileService.php
+
+		-
+			message: '#^Cannot call method format\(\) on string\.$#'
+			identifier: method.nonObject
+			count: 2
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfReconcileService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Invoice and App\\Models\\Invoice will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfReconcileService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Payment and App\\Models\\Payment will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfReconcileService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfReconcileService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>invoice_no" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfReconcileService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$invoice_no\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfServiceService.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$product_type\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfServiceService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Service and App\\Models\\Service will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfServiceService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>invoice_no" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfServiceService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>product_type" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/addons/zjmf_bridge/src/Services/ZjmfServiceService.php
+
+		-
+			message: '#^Call to function is_array\(\) with non\-empty\-array\<mixed\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/captcha/geetest/lib/GeetestCaptchaService.php
+
+		-
+			message: '#^Method TuraIDC\\Plugins\\Certification\\BaiduFace\\Logic\\BaiduFaceClient\:\:scoreThreshold\(\) is unused\.$#'
+			identifier: method.unused
+			count: 1
+			path: plugins/certification/baidu_face/logic/BaiduFaceClient.php
+
+		-
+			message: '#^Call to an undefined method TuraIDC\\Plugins\\Gateways\\AliPay\\AliPayPlugin\:\:buildNotifyResponse\(\)\.$#'
+			identifier: method.notFound
+			count: 1
+			path: plugins/gateways/ali_pay/controller/IndexController.php
+
+		-
+			message: '#^Call to an undefined method TuraIDC\\Plugins\\Gateways\\AliPay\\AliPayPlugin\:\:verifyNotify\(\)\.$#'
+			identifier: method.notFound
+			count: 2
+			path: plugins/gateways/ali_pay/controller/IndexController.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/kanghostx/logic/KangHostx.php
+
+		-
+			message: '#^Call to function method_exists\(\) with App\\Models\\Order and ''product'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/servers/kanghostx/logic/KangHostx.php
+
+		-
+			message: '#^Instanceof between \$this\(TuraIDC\\Plugins\\Servers\\KangHostx\\Logic\\KangHostx\) and ''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesBatchStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleCatalog''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleRuntime''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesInvoiceRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesLocalProductStock''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesOrderProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewalRecovery''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesStatusSync'' will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/servers/kanghostx/logic/KangHostx.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 2
+			path: plugins/servers/kanghostx/logic/KangHostx.php
+
+		-
+			message: '#^Method TuraIDC\\Plugins\\Servers\\MofangCloud\\Lib\\LegacyCloudOperations\:\:systemDiskId\(\) is unused\.$#'
+			identifier: method.unused
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/LegacyCloudOperations.php
+
+		-
+			message: '#^Offset ''id'' on array\{id\: int, size\: float, type\: ''system''\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/LegacyCloudOperations.php
+
+		-
+			message: '#^Offset ''id'' on array\{id\: int, size\: float, type\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/LegacyCloudOperations.php
+
+		-
+			message: '#^Offset ''type'' on array\{id\: int, size\: float, type\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/LegacyCloudOperations.php
+
+		-
+			message: '#^Offset 0 on non\-empty\-list\<int\<0, max\>\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/LegacyCloudOperations.php
+
+		-
+			message: '#^Parameter \#2 \$item of method TuraIDC\\Plugins\\Servers\\MofangCloud\\Lib\\LegacyCloudOperations\:\:statisticsPoint\(\) expects array\<int, mixed\>, array\<string, mixed\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/LegacyCloudOperations.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between non\-empty\-string and '''' will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/LegacyCloudOperations.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$upstream_service_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/MofangCloudAdapter.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/MofangCloudAdapter.php
+
+		-
+			message: '#^Call to function is_string\(\) with int will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/MofangCloudAdapter.php
+
+		-
+			message: '#^Offset ''id'' on array\{id\: int\|string, name\: string, group\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/MofangCloudAdapter.php
+
+		-
+			message: '#^Offset ''name'' on array\{id\: int\|string, name\: string, group\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/MofangCloudAdapter.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between array\<mixed\>\|int\|string and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/MofangCloudAdapter.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>upstream_service_id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/servers/mofang_cloud/lib/MofangCloudAdapter.php
+
+		-
+			message: '#^Offset ''message'' on array\{mode\: string\|null, ok\: bool, message\: string, probe\: array\<string, string\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: plugins/servers/mofang_cloud/logic/MofangCloud.php
+
+		-
+			message: '#^Offset ''ok'' on array\{mode\: string\|null, ok\: bool, message\: string, probe\: array\<string, string\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: plugins/servers/mofang_cloud/logic/MofangCloud.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$domain\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunBinding.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$plugin_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunBinding.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$slug\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunBinding.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$supplier_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunBinding.php
+
+		-
+			message: '#^Using nullsafe property access on non\-nullable type Illuminate\\Database\\Eloquent\\Model\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunBinding.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_key\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunClient.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_url\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunClient.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$config_options\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunLifecycle.php
+
+		-
+			message: '#^Parameter \#1 \$product of method App\\Services\\Integrations\\Plugins\\PluginBindingResolver\:\:upstreamProductIdForProduct\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model given\.$#'
+			identifier: argument.type
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunLifecycle.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>config_options" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: plugins/servers/rainyun_rcs/lib/RainyunLifecycle.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$product_type\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/servers/rainyun_rcs/lib/RainyunPurchases.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_key\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/rainyun_rcs/logic/RainyunRcs.php
+
+		-
+			message: '#^Instanceof between \$this\(TuraIDC\\Plugins\\Servers\\RainyunRcs\\Logic\\RainyunRcs\) and ''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesBatchStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesBrowserConsole''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleAccess''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleCatalog''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsolePurchaseFulfillment''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleRuntime''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesHostTermination''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesInvoiceRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesLocalConsoleActions''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesOrderProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesReinstallTimeout''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewableCycleFiltering''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesSupplierBalance'' will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/servers/rainyun_rcs/logic/RainyunRcs.php
+
+		-
+			message: '#^Offset 1 on array\{non\-falsy\-string, numeric\-string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/rainyun_rcs/logic/RainyunRcs.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$config_options\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\<int, array\<int, string\>\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Instanceof between \$this\(TuraIDC\\Plugins\\Servers\\TuraOpenApi\\Logic\\TuraOpenApi\) and ''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesBatchStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesCheckoutStock''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleCatalog''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleRuntime''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesInvoiceRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesOrderProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewableCycleFiltering''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewalRecovery''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesSupplierBalance''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesUpstreamQuoting''\|\(''flow_packet''&class\-string\)\|\(''host_upgrade''&class\-string\) will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Method TuraIDC\\Plugins\\Servers\\TuraOpenApi\\Logic\\TuraOpenApi\:\:capabilities\(\) should return array\<int, class\-string\> but returns array\<int, string\>\.$#'
+			identifier: return.type
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Method TuraIDC\\Plugins\\Servers\\TuraOpenApi\\Logic\\TuraOpenApi\:\:fetchBatchProductConfigOptions\(\) should return array\<int, array\<string, mixed\>\> but returns array\<int\<1, max\>, array\<int, mixed\>\>\.$#'
+			identifier: return.type
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Parameter \#1 \$product of method App\\Services\\Integrations\\Plugins\\PluginBindingResolver\:\:upstreamProductIdForProduct\(\) expects App\\Models\\Product, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
+			identifier: argument.type
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Parameter \#3 \$config \(array\<string, mixed\>\) of method TuraIDC\\Plugins\\Servers\\TuraOpenApi\\Logic\\TuraOpenApi\:\:quoteUpstreamProduct\(\) should be compatible with parameter \$config \(array\<int, mixed\>\) of method App\\Services\\Upstream\\Contracts\\ProvidesUpstreamQuoting\:\:quoteUpstreamProduct\(\)$#'
+			identifier: method.childParameterType
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between non\-empty\-array\<int\<1, max\>, array\<int, mixed\>\> and array\{\} will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: plugins/servers/tura_open_api/logic/TuraOpenApi.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_key\.$#'
+			identifier: property.notFound
+			count: 2
+			path: plugins/servers/zjmf_finance/lib/ZjmfAuthManager.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_url\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfAuthManager.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_username\.$#'
+			identifier: property.notFound
+			count: 3
+			path: plugins/servers/zjmf_finance/lib/ZjmfAuthManager.php
+
+		-
+			message: '#^Anonymous function has an unused use \$summary\.$#'
+			identifier: closure.unusedUse
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfBillingRestoreService.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\{group_sort\: array\<int, int\>, group_name_sort\: array\<string, int\>, group_name_id\: array\<string, int\>, group_name_ambiguous\: array\<string, bool\>, product_sort\: array\<int, int\>, product_group\: array\<int, int\>\} will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfCatalogService.php
+
+		-
+			message: '#^Method TuraIDC\\Plugins\\Servers\\ZjmfFinance\\Lib\\ZjmfCatalogService\:\:resolveCatalogMonthlyPrice\(\) is unused\.$#'
+			identifier: method.unused
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfCatalogService.php
+
+		-
+			message: '#^Offset ''onetime'' on array\{hour\?\: numeric\-string, day\?\: numeric\-string, ontrial\?\: numeric\-string, monthly\?\: numeric\-string, quarterly\?\: numeric\-string, semiannually\?\: numeric\-string, annually\?\: numeric\-string, biennially\?\: numeric\-string, \.\.\.\} in isset\(\) does not exist\.$#'
+			identifier: isset.offset
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfCatalogService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between ''cpu''\|''ip''\|''ip个数''\|''ip数量''\|''memory''\|''ram''\|''上行''\|''下行''\|''内存''\|''处理器''\|''存储''\|''带宽''\|''操作系统''\|''数据中心''\|''数据盘''\|''机房''\|''核心''\|''流量''\|''硬盘''\|''系统''\|''系统盘'' and '''' will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfCatalogService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$provider_config\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfCompatibilityProfile.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_url\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfConsoleService.php
+
+		-
+			message: '#^Instanceof between \$this\(TuraIDC\\Plugins\\Servers\\ZjmfFinance\\Lib\\ZjmfFinanceDriver\) and ''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesBatchStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesCheckoutStock''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesCheckpointedInvoiceRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleAccess''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleCatalog''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleNetwork''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleRuntime''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleSecurity''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesContextualRenewalRecovery''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesHostSuspension''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesHostTermination''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesInvoiceRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesOrderProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewableCycleFiltering''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesScheduledAuthRefresh''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesSupplierBalance''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesTicketDelivery'' will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfFinanceDriver.php
+
+		-
+			message: '#^Instanceof between TuraIDC\\Plugins\\Servers\\ZjmfFinance\\Lib\\ZjmfFinanceAdapter and ''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesBatchStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesCheckoutStock''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesCheckpointedInvoiceRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleAccess''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleCatalog''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleNetwork''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleRuntime''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesConsoleSecurity''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesContextualRenewalRecovery''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesHostSuspension''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesHostTermination''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesInvoiceRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesOrderProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesProvisioning''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewableCycleFiltering''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesRenewal''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesScheduledAuthRefresh''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesStatusSync''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesSupplierBalance''\|''App\\\\Services\\\\Upstream\\\\Contracts\\\\ProvidesTicketDelivery'' will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 2
+			path: plugins/servers/zjmf_finance/lib/ZjmfFinanceDriver.php
+
+		-
+			message: '#^Result of \|\| is always true\.$#'
+			identifier: booleanOr.alwaysTrue
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfFinanceDriver.php
+
+		-
+			message: '#^Unreachable statement \- code above always terminates\.$#'
+			identifier: deadCode.unreachable
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfFinanceDriver.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 3
+			path: plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php
+
+		-
+			message: '#^Offset ''http_code'' on array\{response\: array, headers\: array\<int, string\>, http_code\: int, content_type\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php
+
+		-
+			message: '#^Offset ''response'' on array\{response\: array, headers\: array\<int, string\>, http_code\: int, content_type\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 4
+			path: plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php
+
+		-
+			message: '#^Variable \$checkoutResponse on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.variable
+			count: 2
+			path: plugins/servers/zjmf_finance/lib/ZjmfNetworkService.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfProductConfigGateway.php
+
+		-
+			message: '#^Offset ''headers'' on array\{response\: array, headers\: array\<int, string\>, http_code\: int, content_type\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfProductConfigGateway.php
+
+		-
+			message: '#^Offset ''response'' on array\{response\: array, headers\: array\<int, string\>, http_code\: int, content_type\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfProductConfigGateway.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_url\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfProvisionService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_username\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfProvisionService.php
+
+		-
+			message: '#^Offset ''headers'' on array\{response\: array, headers\: array\<int, string\>, http_code\: int, content_type\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfProvisionService.php
+
+		-
+			message: '#^Offset ''id'' on array\{token\: null, id\: null\} on left side of \?\? always exists and is always null\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: plugins/servers/zjmf_finance/lib/ZjmfProvisionService.php
+
+		-
+			message: '#^Offset ''token'' on array\{token\: null, id\: null\} on left side of \?\? always exists and is always null\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: plugins/servers/zjmf_finance/lib/ZjmfProvisionService.php
+
+		-
+			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfProvisionService.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfRenewService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Supplier\:\:\$api_url\.$#'
+			identifier: property.notFound
+			count: 1
+			path: plugins/servers/zjmf_finance/lib/ZjmfSecurityService.php
+
+		-
+			message: '#^Parameter \#3 \$value of function curl_setopt expects bool, int given\.$#'
+			identifier: argument.type
+			count: 2
+			path: plugins/sms/aliyun/lib/AliyunSmsClient.php
+
+		-
+			message: '#^Offset ''message'' on array\{success\: bool, request_id\?\: string, raw\?\: array\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: plugins/sms/aliyun/lib/AliyunSmsService.php
+
+		-
+			message: '#^Offset ''success'' on array\{success\: bool, request_id\?\: string, raw\?\: array\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 4
+			path: plugins/sms/aliyun/lib/AliyunSmsService.php
+
+		-
+			message: '#^Offset 1 on array\{1\: array\{\}\}\|array\{list\<string\>, list\<non\-empty\-string\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: plugins/sms/aliyun_sms/lib/AliyunSmsApiService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(array\{0\: non\-falsy\-string, 1\?\: non\-falsy\-string\}\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: plugins/sms/aliyun_sms/lib/AliyunSmsApiService.php

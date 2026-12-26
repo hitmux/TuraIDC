@@ -175,9 +175,14 @@ function resolveGroup(string $uri): string
         '/api/secure-assets/view' => '公共 / 安全资源',
     ];
 
+    $internalGroups = [
+        '/api/internal/v1' => '内部 / 子系统',
+    ];
+
     return matchApiGroup($uri, $adminGroups)
         ?? matchApiGroup($uri, $clientGroups)
         ?? matchApiGroup($uri, $siteGroups)
+        ?? matchApiGroup($uri, $internalGroups)
         ?? match (true) {
             str_starts_with($uri, '/api/v2/admin/') => '管理端 / 其他',
             str_starts_with($uri, '/api/v2/client/') => '客户端 / 其他',
@@ -220,6 +225,10 @@ function resolveAuth(array $middleware): string
 
     if (in_array('ensure.client', $aliases, true)) {
         return 'client';
+    }
+
+    if (in_array('internal.subsystem', $aliases, true)) {
+        return 'internal';
     }
 
     if (array_intersect($aliases, [

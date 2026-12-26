@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Services\ProductCatalog;
 
-use App\Constants\BillingCycle;
 use App\Constants\ProductType;
 use App\Exceptions\BusinessException;
 use App\Jobs\RunHeartbeatTaskJob;
@@ -17,12 +16,13 @@ use App\Models\ThirdProductGroup;
 use App\Services\Automation\Heartbeat\HeartbeatTaskRegistry;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
+use App\Services\ProductCatalog\Actions\NormalizeSyncedProductPayloadAction;
+use App\Services\ProductCatalog\Actions\SyncSupplierProductPricingAction;
 use App\Services\ProductCatalog\Concerns\HandlesProductCatalogHelpers;
 use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesLocalProductStock;
 use App\Services\Upstream\ProviderResolver;
-use App\Support\ProductGroupHierarchyFields;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\StockReservation;
 use App\Support\TextSanitizer;
@@ -38,8 +38,6 @@ use Illuminate\Support\Str;
 class ProductSyncService
 {
     use HandlesProductCatalogHelpers;
-
-    private const IMPORT_PRICING_MONTHS = BillingCycle::RENEWABLE_MONTHS;
 
     /** 上游商品库存同步（核心心跳任务，见 CoreScheduledTaskProvider） */
     private const STOCK_SYNC_TASK_KEY = 'supplier-product-stock-sync';
@@ -67,6 +65,10 @@ class ProductSyncService
 
     /** 上游库存三层缓存（新鲜 / 陈旧 / 失败退避），键与 TTL 见 App\Support\UpstreamStockCache */
     private ?UpstreamStockCache $upstreamStockCache = null;
+
+    private ?SyncSupplierProductPricingAction $pricingAction = null;
+
+    private ?NormalizeSyncedProductPayloadAction $normalizePayloadAction = null;
 
     public function __construct(
         private readonly ProviderResolver $providerResolver,
@@ -273,40 +275,11 @@ class ProductSyncService
     /**
      * 归一前端传来的分组载荷。
      *
-     * 载荷来自 HTTP，字段可能缺失或类型不保证，这里只保留「有名字且至少一个有效商品」的分组。
-     *
      * @return list<array{group_name:string, product_ids:list<int>}>
      */
     private function normalizeBulkConnectGroups(mixed $groups): array
     {
-        if (! is_array($groups)) {
-            return [];
-        }
-
-        $normalized = [];
-        foreach ($groups as $group) {
-            if (! is_array($group)) {
-                continue;
-            }
-
-            $name = trim((string) ($group['group_name'] ?? ''));
-            $ids = [];
-            foreach ((array) ($group['product_ids'] ?? []) as $rawId) {
-                $id = (int) $rawId;
-                if ($id > 0) {
-                    $ids[$id] = $id;
-                }
-            }
-
-            $productIds = array_values($ids);
-            if ($name === '' || $productIds === []) {
-                continue;
-            }
-
-            $normalized[] = ['group_name' => $name, 'product_ids' => $productIds];
-        }
-
-        return $normalized;
+        return $this->normalizePayloadAction()->normalizeBulkConnectGroups($groups);
     }
 
     /**
@@ -2172,100 +2145,18 @@ class ProductSyncService
     /**
      * 「同步上游定价」路径下搬运本地 markup。
      *
-     * 该路径按语义会用远端配置整体替换本地定价（含 pricing），但 markup 是商家
-     * 在后台手工配置的加价策略、与上游定价无关，必须保留，否则同步一次就清空。
-     *
      * @param  array<int, array<string, mixed>>  $localConfigOptions
      * @param  array<int, array<string, mixed>>  $remoteConfigOptions
      * @return array<int, array<string, mixed>>
      */
     private function carryOverLocalMarkup(array $localConfigOptions, array $remoteConfigOptions): array
     {
-        $localMap = collect($localConfigOptions)
-            ->filter(fn ($item) => is_array($item))
-            ->keyBy(fn (array $item, int $index) => $this->resolveConfigOptionKey($item, $index));
-
-        return collect($remoteConfigOptions)
-            ->filter(fn ($item) => is_array($item))
-            ->map(function (array $remoteOption, int $index) use ($localMap) {
-                $localOption = $localMap->get($this->resolveConfigOptionKey($remoteOption, $index));
-
-                if (is_array($localOption) && array_key_exists('markup', $localOption)) {
-                    $remoteOption['markup'] = $localOption['markup'];
-                }
-
-                return $remoteOption;
-            })
-            ->values()
-            ->all();
+        return $this->normalizePayloadAction()->carryOverLocalMarkup($localConfigOptions, $remoteConfigOptions);
     }
 
     private function mergeConfigOptionsPreservingPricing(array $localConfigOptions, array $remoteConfigOptions): array
     {
-        $localMap = collect($localConfigOptions)
-            ->filter(fn ($item) => is_array($item))
-            ->keyBy(fn (array $item, int $index) => $this->resolveConfigOptionKey($item, $index));
-
-        return collect($remoteConfigOptions)
-            ->filter(fn ($item) => is_array($item))
-            ->map(function (array $remoteOption, int $index) use ($localMap) {
-                $key = $this->resolveConfigOptionKey($remoteOption, $index);
-                $localOption = $localMap->get($key);
-
-                if (! is_array($localOption)) {
-                    return $remoteOption;
-                }
-
-                $mergedOption = $remoteOption;
-
-                if (array_key_exists('pricing', $localOption)) {
-                    $mergedOption['pricing'] = $localOption['pricing'];
-                }
-
-                if (array_key_exists('default_value', $localOption)) {
-                    $mergedOption['default_value'] = $localOption['default_value'];
-                }
-
-                // markup 是商家在本地后台配置的加价策略，上游目录不提供，
-                // 不同步就会被远端配置覆盖清空，导致商家加价静默失效。
-                if (array_key_exists('markup', $localOption)) {
-                    $mergedOption['markup'] = $localOption['markup'];
-                }
-
-                // hidden=1 是商家在后台把某个配置项下架（不展示、不计价）的运营决定，
-                // 上游目录里没有本地运营状态。不保留它，每晚的配置同步都会把
-                // 已下架的配置项重新放出来，连带其加价重新参与计价。
-                // 只做「本地已下架则保持下架」的单向合并：上游自行下架的配置项
-                // 仍按远端走，商家取消下架后也不会被这条规则拦回去。
-                if ((int) ($localOption['hidden'] ?? 0) === 1) {
-                    $mergedOption['hidden'] = 1;
-                }
-
-                $localSubMap = collect($localOption['sub'] ?? [])
-                    ->filter(fn ($sub) => is_array($sub))
-                    ->keyBy(fn (array $sub, int $subIndex) => $this->resolveConfigSubOptionKey($sub, $subIndex));
-
-                $mergedOption['sub'] = collect($remoteOption['sub'] ?? [])
-                    ->filter(fn ($sub) => is_array($sub))
-                    ->map(function (array $remoteSub, int $subIndex) use ($localSubMap) {
-                        $localSub = $localSubMap->get($this->resolveConfigSubOptionKey($remoteSub, $subIndex));
-                        if (! is_array($localSub)) {
-                            return $remoteSub;
-                        }
-
-                        if (array_key_exists('pricing', $localSub)) {
-                            $remoteSub['pricing'] = $localSub['pricing'];
-                        }
-
-                        return $remoteSub;
-                    })
-                    ->values()
-                    ->all();
-
-                return $mergedOption;
-            })
-            ->values()
-            ->all();
+        return $this->normalizePayloadAction()->mergeConfigOptionsPreservingPricing($localConfigOptions, $remoteConfigOptions);
     }
 
     /**
@@ -2296,24 +2187,11 @@ class ProductSyncService
     }
 
     /**
-     * 全周期零价矩阵：上游把价格全放在配置项里（弹性商品）时用。
-     *
-     * 返回零价而不是空数组，是为了让商品仍能导入与同步；起始价由
-     * ProductStartingPriceResolver 回落到配置项推导（它会跳过 0 值）。
-     * 不要在这里写「配置合计」——那个数字会被当成商品基础价，
-     * 与明细里的配置项重复相加（上游 2.00 的成本会被报成 3.10）。
-     *
      * @return array<string, string>
      */
     private function buildZeroPricing(): array
     {
-        $pricing = [];
-
-        foreach (array_keys(self::IMPORT_PRICING_MONTHS) as $cycle) {
-            $pricing[$cycle] = '0.00';
-        }
-
-        return $pricing;
+        return $this->pricingAction()->buildZeroPricing();
     }
 
     private function startingPriceResolver(): ProductStartingPriceResolver
@@ -2323,124 +2201,7 @@ class ProductSyncService
 
     private function buildImportedPricing(array $supplierProduct): array
     {
-        $monthlyBasePrice = $this->resolveMonthlyBaseAmount(
-            $supplierProduct['monthly_price'] ?? null,
-            $supplierProduct['product_price'] ?? null,
-            $supplierProduct['billingcycle'] ?? ''
-        );
-
-        if ($monthlyBasePrice === null) {
-            return [];
-        }
-
-        // 上游金额是两位小数字符串（如 '19.99'）。周期换算先转为“分”整数再相乘，
-        // 避免浮点乘法（如 19.99 * 12 = 239.87999...）在边界产生一分钱误差。
-        $monthlyBaseCents = (int) round(((float) $monthlyBasePrice) * 100);
-        $pricing = [];
-
-        foreach (self::IMPORT_PRICING_MONTHS as $cycle => $months) {
-            $pricing[$cycle] = number_format($monthlyBaseCents * $months / 100, 2, '.', '');
-        }
-
-        return $pricing;
-    }
-
-    private function resolveConfigOptionKey(array $option, int $index): string
-    {
-        $field = trim((string) ($option['field'] ?? ''));
-        if ($field !== '') {
-            return 'field:'.$field;
-        }
-
-        $name = trim((string) ($option['name'] ?? ''));
-        if ($name !== '') {
-            return 'name:'.$name;
-        }
-
-        return 'index:'.$index;
-    }
-
-    private function resolveConfigSubOptionKey(array $subOption, int $index): string
-    {
-        $id = (int) ($subOption['id'] ?? 0);
-        if ($id > 0) {
-            return 'id:'.$id;
-        }
-
-        $value = trim((string) ($subOption['option_name_first'] ?? $subOption['option_name'] ?? ''));
-        if ($value !== '') {
-            return 'value:'.$value;
-        }
-
-        return 'index:'.$index;
-    }
-
-    private function normalizeImportedAmount(mixed $value): ?string
-    {
-        if ($value === null || $value === '') {
-            return null;
-        }
-
-        if (! is_numeric($value)) {
-            return null;
-        }
-
-        $amount = (float) $value;
-
-        return $amount > 0 ? number_format($amount, 2, '.', '') : null;
-    }
-
-    private function resolveMonthlyBaseAmount(mixed $monthlyCandidate, mixed $productPriceCandidate, mixed $billingCycle): ?float
-    {
-        $monthlyAmount = $this->normalizeImportedAmount($monthlyCandidate);
-        if ($monthlyAmount !== null) {
-            return (float) $monthlyAmount;
-        }
-
-        $productPrice = $this->normalizeImportedAmount($productPriceCandidate);
-        if ($productPrice === null) {
-            return null;
-        }
-
-        $months = $this->resolveBillingCycleMonths($billingCycle);
-        if ($months <= 0) {
-            return null;
-        }
-
-        return round(((float) $productPrice) / $months, 2);
-    }
-
-    private function mapSupplierBillingCycle(mixed $billingCycle): string
-    {
-        return match (strtolower(trim((string) $billingCycle))) {
-            'free', 'monthly' => 'monthly',
-            'quarterly' => 'quarterly',
-            'semiannually', 'semi-annually', 'semi_annual', 'semi' => 'semiannually',
-            'annually', 'yearly' => 'annually',
-            'biennially', 'biennial' => 'biennially',
-            'triennially', 'triennial' => 'triennially',
-            'onetime', 'one_time', 'once' => 'onetime',
-            default => 'monthly',
-        };
-    }
-
-    private function resolveBillingCycleMonths(mixed $billingCycle): int
-    {
-        $cycle = $this->mapSupplierBillingCycle($billingCycle);
-
-        return self::IMPORT_PRICING_MONTHS[$cycle] ?? 1;
-    }
-
-    private function resolveImportedChildGroupName(array $supplierProduct): string
-    {
-        foreach (['group_label', 'group_name', 'first_group_name'] as $key) {
-            $value = trim((string) ($supplierProduct[$key] ?? ''));
-            if ($value !== '') {
-                return mb_substr($value, 0, 100);
-            }
-        }
-
-        return '默认子菜单';
+        return $this->pricingAction()->buildImportedPricing($supplierProduct);
     }
 
     private function resolveImportedConfigOptions(Supplier $supplier, array $supplierProduct, array $fallback = []): array
@@ -2477,185 +2238,7 @@ class ProductSyncService
 
     private function normalizeImportedConfigOptions(mixed $configOptions): array
     {
-        $items = $this->normalizeConfigOptions($configOptions);
-
-        return collect($items)
-            ->map(function (array $item, int $index) {
-                $normalized = $item;
-                $normalized['sort_order'] = (int) ($item['sort_order'] ?? $item['order'] ?? ($index + 1));
-                $normalized['required'] = (int) ($item['required'] ?? 0);
-                $normalized['hidden'] = (int) ($item['hidden'] ?? 0);
-                $normalized['allow_upgrade'] = (int) ($item['allow_upgrade'] ?? 0);
-                $normalized['allow_promo_code'] = array_key_exists('allow_promo_code', $item)
-                    ? (int) $item['allow_promo_code']
-                    : 1;
-                $normalized['parameter'] = trim((string) ($item['parameter'] ?? $this->buildImportedConfigParameter($item)));
-                $normalized['sub'] = $this->normalizeImportedConfigSubOptions($item['sub'] ?? []);
-
-                return $normalized;
-            })
-            ->values()
-            ->all();
-    }
-
-    private function normalizeImportedConfigSubOptions(mixed $subOptions): array
-    {
-        if (! is_array($subOptions)) {
-            return [];
-        }
-
-        return collect($subOptions)
-            ->filter(fn ($sub) => is_array($sub))
-            ->map(function (array $sub, int $index) {
-                $pricing = $this->normalizeImportedSubPricing($sub['pricing'] ?? $sub['pricings'] ?? []);
-                $optionName = trim((string) ($sub['option_name'] ?? $sub['version'] ?? ''));
-                $optionNameFirst = trim((string) ($sub['option_name_first'] ?? ''));
-
-                if ($optionNameFirst === '') {
-                    $optionNameFirst = $optionName !== '' ? $optionName : (string) ($sub['id'] ?? '');
-                }
-
-                return array_merge($sub, [
-                    'option_name' => $optionName,
-                    'option_name_first' => $optionNameFirst,
-                    'hidden' => (int) ($sub['hidden'] ?? 0),
-                    'sort_order' => (int) ($sub['sort_order'] ?? $sub['order'] ?? $index),
-                    'qty_minimum' => (int) ($sub['qty_minimum'] ?? 0),
-                    'qty_maximum' => (int) ($sub['qty_maximum'] ?? 0),
-                    'pricing' => $pricing,
-                ]);
-            })
-            ->values()
-            ->all();
-    }
-
-    private function normalizeImportedSubPricing(mixed $pricing): array
-    {
-        $pricingData = [];
-
-        if (is_array($pricing)) {
-            $pricingData = isset($pricing[0]) && is_array($pricing[0])
-                ? (array) $pricing[0]
-                : $pricing;
-        }
-
-        $cyclePrices = $this->normalizeImportedPricingKeys($pricingData);
-        $explicitZeroPrices = [];
-        foreach ($cyclePrices as $cycle => $amount) {
-            if (is_numeric($amount) && (float) $amount === 0.0) {
-                $explicitZeroPrices[$cycle] = '0.00';
-            }
-        }
-
-        // 选配可在某个周期明确免费，其余周期仍沿用已有回填规则。
-        $directPricing = $this->normalizePricing($cyclePrices);
-        if ($directPricing !== []) {
-            return array_replace($directPricing, $explicitZeroPrices);
-        }
-
-        $monthlyBasePrice = $this->resolveMonthlyBaseAmount(
-            $pricingData['monthly'] ?? null,
-            $this->resolveFirstAvailablePricingValue($pricingData),
-            $this->resolveFirstAvailablePricingCycle($pricingData)
-        );
-
-        if ($monthlyBasePrice === null) {
-            return $explicitZeroPrices;
-        }
-
-        $normalized = [];
-        foreach (self::IMPORT_PRICING_MONTHS as $cycle => $months) {
-            $normalized[$cycle] = number_format($monthlyBasePrice * $months, 2, '.', '');
-        }
-
-        return array_replace($normalized, $explicitZeroPrices);
-    }
-
-    private function normalizeImportedPricingKeys(array $pricingData): array
-    {
-        $normalized = [];
-        $cycleMap = [
-            'hour' => 'hour',
-            'day' => 'day',
-            'ontrial' => 'ontrial',
-            'monthly' => 'monthly',
-            'quarterly' => 'quarterly',
-            'semiannually' => 'semiannually',
-            'annually' => 'annually',
-            'biennially' => 'biennially',
-            'triennially' => 'triennially',
-            'fourly' => 'fourly',
-            'fively' => 'fively',
-            'sixly' => 'sixly',
-            'sevenly' => 'sevenly',
-            'eightly' => 'eightly',
-            'ninely' => 'ninely',
-            'tenly' => 'tenly',
-            'onetime' => 'one_time',
-            'one_time' => 'one_time',
-        ];
-
-        foreach ($cycleMap as $source => $target) {
-            if (! array_key_exists($source, $pricingData)) {
-                continue;
-            }
-
-            $normalized[$target] = $pricingData[$source];
-        }
-
-        return $normalized;
-    }
-
-    private function resolveFirstAvailablePricingValue(array $pricingData): mixed
-    {
-        foreach (array_keys(self::IMPORT_PRICING_MONTHS) as $cycle) {
-            if (($pricingData[$cycle] ?? null) !== null && $pricingData[$cycle] !== '') {
-                return $pricingData[$cycle];
-            }
-        }
-
-        foreach (['biennially', 'triennially', 'onetime', 'onetime_fee', 'yearly'] as $cycle) {
-            if (($pricingData[$cycle] ?? null) !== null && $pricingData[$cycle] !== '') {
-                return $pricingData[$cycle];
-            }
-        }
-
-        return null;
-    }
-
-    private function resolveFirstAvailablePricingCycle(array $pricingData): string
-    {
-        foreach (array_keys(self::IMPORT_PRICING_MONTHS) as $cycle) {
-            if (($pricingData[$cycle] ?? null) !== null && $pricingData[$cycle] !== '') {
-                return $cycle;
-            }
-        }
-
-        foreach (['biennially', 'triennially', 'onetime', 'onetime_fee', 'yearly'] as $cycle) {
-            if (($pricingData[$cycle] ?? null) !== null && $pricingData[$cycle] !== '') {
-                return $cycle;
-            }
-        }
-
-        return 'monthly';
-    }
-
-    private function buildImportedConfigParameter(array $item): string
-    {
-        if (! is_array($item['sub'] ?? null)) {
-            return '';
-        }
-
-        return collect($item['sub'])
-            ->filter(fn ($sub) => is_array($sub) && (int) ($sub['hidden'] ?? 0) !== 1)
-            ->map(function (array $sub) {
-                $value = trim((string) ($sub['option_name_first'] ?? $sub['option_name'] ?? $sub['id'] ?? ''));
-                $label = trim((string) ($sub['version'] ?? $sub['option_name'] ?? $sub['option_name_first'] ?? $sub['id'] ?? ''));
-
-                return $value !== '' ? "{$value}|{$label}" : '';
-            })
-            ->filter()
-            ->implode(',');
+        return $this->normalizePayloadAction()->normalizeImportedConfigOptions($configOptions);
     }
 
     private function resolveImportedFirstProductGroup(string $productType, int $firstProductGroupId): FirstProductGroup
@@ -2760,207 +2343,33 @@ class ProductSyncService
         int $defaultAutoSetup,
         array $configOptions
     ): array {
-        $name = TextSanitizer::nullable((string) ($supplierProduct['name'] ?? ''));
-        throw_if($name === null, new BusinessException('上游商品名称不能为空'));
-        $purchaseRequires = $this->buildImportedPurchaseRequires($name);
         $this->upstreamBindingWriter()->syncSupplierBinding($supplier);
         $providerKey = $this->providerResolver->resolveForSupplier($supplier)->key();
 
-        $payload = [
-            'name' => $name,
-            // products 表没有 name 列，Product::setNameAttribute() 会把 name 原样丢掉。
-            // 不同步到 custom_display_name 的话，导入出来的商品在列表里只会显示
-            // 「未配置规格 #ID」（ProductDisplayNameResolver 派生不出 CPU/内存时的兜底文案）。
-            'custom_display_name' => $name,
-            'product_type' => ProductType::normalizeBusinessValue($productType),
-            'service_type_code' => (string) $targetHierarchy['service_type_code'],
-            'product_group_id' => (int) $targetHierarchy['product_group_id'],
-            'pricing' => $pricing,
-            'setup_fee' => $this->normalizeImportedAmount($supplierProduct['setup_fee'] ?? null) ?? '0.00',
-            'config_options' => $configOptions,
-            'purchase_requires' => $purchaseRequires,
-            // 上游商品描述（HTML 片段）在此之前从未导入，前台只能按规格猜一段描述，
-            // 与上游商品页文案不一致。这里解码实体、补列表容器并过白名单后落库；
-            // 之后同步只补空描述，不覆盖商家在后台改过的描述。
-            'description' => app(ProductDescriptionService::class)->normalizeUpstreamHtml($supplierProduct['description'] ?? null) ?: null,
-            'status' => $defaultStatus,
-            'sort_order' => 0,
-            'auto_setup' => $defaultAutoSetup,
-            // 上游试用：catalog 里 ontrial=1 才视为可试用，时长按天/小时归一——
-            // 本地只支持按天（trial_days），上游按小时给的最小折算 1 天。
-            ...$this->buildImportedTrialPayload($supplierProduct),
-            'upstream_binding' => [
-                'provider_key' => $providerKey !== null && trim($providerKey) !== '' ? trim($providerKey) : null,
-                'supplier_id' => (int) $supplier->id,
-                'upstream_product_id' => (int) ($supplierProduct['id'] ?? 0),
-            ],
-        ];
-
-        $stock = UpstreamStockValue::fromProduct($supplierProduct);
-        if ($stock !== null) {
-            $payload['stock'] = $stock;
-        }
-
-        return $payload;
+        return $this->normalizePayloadAction()->buildBulkConnectProductPayload(
+            $supplier,
+            $targetHierarchy,
+            $supplierProduct,
+            $productType,
+            $pricing,
+            $defaultStatus,
+            $defaultAutoSetup,
+            $configOptions,
+            $providerKey,
+        );
     }
 
     /**
-     * 上游试用 → 本地 trial_* 列（对齐魔方 pay_type 的试用口径）。
-     *
-     * 上游用 ontrial / ontrial_cycle / ontrial_cycle_type / ontrial_price /
-     * ontrial_max_per_user / ontrial_conditions 表达试用，本地逐项落库：
-     *   - 时长保留上游单位（day / hour），不再折算成天；
-     *   - 台数与资格条件一并带下来，拿不到时按魔方默认「每人 1 台、无额外条件」；
-     *   - 上游没给 ontrial=1 时一律关闭，不在导入时「猜」试用。
-     *
-     * @param  array<string, mixed>  $supplierProduct
-     * @return array<string, mixed>
-     */
-    /**
      * 上游「每人试用台数」归一（对齐魔方 pay_ontrial_num）。
-     *
-     * 语义与本地一致：-1 = 不限、0 = 不允许试用、1..上限 = 每人上限。
-     * 上游常用极大值（本家实测 9999999999）表达「不限」，直接透传会超出
-     * products.trial_max_per_user（int，管理端校验上限 1000）触发
-     * SQLSTATE[22003]/1264，整批同步中断。超上限一律归一为 -1（不限）。
      */
     public static function normalizeImportedTrialMaxPerUser(mixed $raw): int
     {
-        if (! is_numeric($raw)) {
-            return 1;
-        }
-
-        $value = (int) $raw;
-
-        if ($value > self::TRIAL_MAX_PER_USER_CAP) {
-            return -1;
-        }
-
-        // 小于 -1 的负数没有语义，按「默认 1 台/人」处理，避免意外放开
-        return $value < -1 ? 1 : $value;
+        return (new NormalizeSyncedProductPayloadAction)->normalizeImportedTrialMaxPerUser($raw);
     }
 
     private function buildImportedTrialPayload(array $supplierProduct): array
     {
-        $enabled = (int) ($supplierProduct['ontrial'] ?? 0) === 1;
-        $duration = max((int) ($supplierProduct['ontrial_cycle'] ?? 0), 0);
-        $cycleType = strtolower(trim((string) ($supplierProduct['ontrial_cycle_type'] ?? 'day')));
-        $cycleType = $cycleType === 'hour' ? 'hour' : 'day';
-        $days = $duration;
-        $price = $this->normalizeImportedAmount($supplierProduct['ontrial_price'] ?? null) ?? '0.00';
-        // 台数：上游给了 max_per_user 就按它（-1 不限），否则按魔方默认 1 台/人。
-        // 必须归一：上游常用极大值（生产实测 9999999999）表达「不限」，原样落库会
-        // 撑爆 products.trial_max_per_user（int）→ SQLSTATE 1264，整批同步中断。
-        $maxPerUser = self::normalizeImportedTrialMaxPerUser(
-            $supplierProduct['ontrial_max_per_user'] ?? null
-        );
-        $countAll = (int) ($supplierProduct['ontrial_num_rule'] ?? 0) === 0;
-        // 保留上游下发的全部非空小写条件名（已知项保持规范顺序），避免落库前静默剔除未知条件绕过 CheckoutService fail-closed 拦截
-        $normalizedConditions = array_values(array_unique(array_filter(
-            array_map(
-                static fn (mixed $item): string => mb_substr(strtolower(trim((string) $item)), 0, 64),
-                (array) ($supplierProduct['ontrial_conditions'] ?? [])
-            ),
-            static fn (string $item): bool => $item !== ''
-        )));
-        $knownConditions = ['email', 'phone', 'wechat', 'realname'];
-        $conditions = array_merge(
-            array_intersect($knownConditions, $normalizedConditions),
-            array_diff($normalizedConditions, $knownConditions)
-        );
-
-        return [
-            'trial_enabled' => $enabled && $days > 0 ? 1 : 0,
-            'trial_days' => $enabled && $days > 0 ? min($days, $cycleType === 'hour' ? 8760 : 365) : 0,
-            'trial_price' => $enabled && $days > 0 ? $price : '0.00',
-            'trial_once_per_user' => $enabled && $days > 0 && $maxPerUser === 1 ? 1 : 0,
-            'trial_cycle_type' => $cycleType,
-            'trial_max_per_user' => $enabled && $days > 0 ? $maxPerUser : 0,
-            'trial_num_rule' => $countAll ? 0 : 1,
-            'trial_conditions' => $conditions,
-        ];
-    }
-
-    private function buildImportedPurchaseRequires(string $name): array
-    {
-        [$cpu, $memory] = $this->extractCpuMemoryDefaultsFromName($name);
-        if ($cpu === null && $memory === null) {
-            return [];
-        }
-
-        $defaultConfig = [];
-        if ($cpu !== null) {
-            $defaultConfig['cpu'] = $cpu;
-        }
-        if ($memory !== null) {
-            $defaultConfig['memory'] = $memory;
-        }
-
-        return [
-            'upstream_default_config' => $defaultConfig,
-        ];
-    }
-
-    /**
-     * @return array{0: ?string, 1: ?string}
-     */
-    private function extractCpuMemoryDefaultsFromName(string $name): array
-    {
-        $normalizedName = trim($name);
-        if ($normalizedName === '') {
-            return [null, null];
-        }
-
-        $patterns = [
-            '/(\d+(?:\.\d+)?)\s*(?:v?cpu|核|c|h)\s*[-_\/ ]*(\d+(?:\.\d+)?)\s*(g|gb|m|mb)\b/iu',
-            '/(\d+(?:\.\d+)?)\s*(?:c|h|核)\s*(\d+(?:\.\d+)?)\s*(g|gb|m|mb)\b/iu',
-        ];
-
-        foreach ($patterns as $pattern) {
-            if (preg_match($pattern, $normalizedName, $matches) !== 1) {
-                continue;
-            }
-
-            $cpu = $this->normalizeImportedConfigNumeric($matches[1]);
-            $memory = $this->normalizeImportedMemoryConfigValue($matches[2], $matches[3] ?? '');
-
-            return [$cpu, $memory];
-        }
-
-        return [null, null];
-    }
-
-    private function normalizeImportedConfigNumeric(string $value): ?string
-    {
-        $number = (float) $value;
-        if ($number <= 0) {
-            return null;
-        }
-
-        if (floor($number) === $number) {
-            return (string) ((int) $number);
-        }
-
-        return rtrim(rtrim(number_format($number, 2, '.', ''), '0'), '.');
-    }
-
-    private function normalizeImportedMemoryConfigValue(string $number, string $unit): ?string
-    {
-        $numeric = (float) $number;
-        if ($numeric <= 0) {
-            return null;
-        }
-
-        $normalizedUnit = strtolower(trim($unit));
-        if (in_array($normalizedUnit, ['g', 'gb'], true)) {
-            return $this->normalizeImportedConfigNumeric($number);
-        }
-
-        if (in_array($normalizedUnit, ['m', 'mb'], true)) {
-            return (string) ((int) round($numeric));
-        }
-
-        return $this->normalizeImportedConfigNumeric($number);
+        return $this->normalizePayloadAction()->buildImportedTrialPayload($supplierProduct);
     }
 
     private function buildBulkConnectImportedItem(
@@ -2969,29 +2378,13 @@ class ProductSyncService
         array $supplierProduct,
         string $action
     ): array {
-        $hierarchyFields = ProductGroupHierarchyFields::fromProduct($product);
-        $groupNameSegments = array_values(array_filter([
-            trim((string) ($hierarchyFields['first_product_group_name'] ?? '')),
-            trim((string) ($hierarchyFields['second_product_group_name'] ?? '')),
-            trim((string) ($hierarchyFields['third_product_group_name'] ?? '')),
-        ], static fn (string $name): bool => $name !== ''));
-
-        return [
-            'action' => $action,
-            'product_id' => (int) $product->id,
-            'upstream_product_id' => $supplierProductId,
-            'supplier_display_name' => (string) ($supplierProduct['name'] ?? ''),
-            'local_display_name' => $this->resolveProductDisplayName($product),
-            'first_product_group_id' => $hierarchyFields['first_product_group_id'],
-            'first_product_group_name' => $hierarchyFields['first_product_group_name'],
-            'second_product_group_id' => $hierarchyFields['second_product_group_id'],
-            'second_product_group_name' => $hierarchyFields['second_product_group_name'],
-            'third_product_group_id' => $hierarchyFields['third_product_group_id'],
-            'third_product_group_name' => $hierarchyFields['third_product_group_name'],
-            'effective_product_group_id' => $hierarchyFields['effective_product_group_id'],
-            'effective_product_group_level' => $hierarchyFields['effective_product_group_level'],
-            'effective_product_group_full_name' => implode(' / ', $groupNameSegments),
-        ];
+        return $this->normalizePayloadAction()->buildBulkConnectImportedItem(
+            $product,
+            $supplierProductId,
+            $supplierProduct,
+            $action,
+            $this->resolveProductDisplayName($product),
+        );
     }
 
     private function buildBulkConnectSkippedItem(int $supplierProductId, ?array $supplierProduct, string $reason): array
@@ -3270,6 +2663,18 @@ class ProductSyncService
         }
 
         return 0;
+    }
+
+    private function pricingAction(): SyncSupplierProductPricingAction
+    {
+        return $this->pricingAction ??= new SyncSupplierProductPricingAction;
+    }
+
+    private function normalizePayloadAction(): NormalizeSyncedProductPayloadAction
+    {
+        return $this->normalizePayloadAction ??= new NormalizeSyncedProductPayloadAction(
+            $this->pricingAction(),
+        );
     }
 
     private function upstreamBindingWriter(): UpstreamBindingWriter

@@ -9,6 +9,9 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
+ * @deprecated 遗留 PHP VNC Relay 拉起命令（已归档留存，不再作为默认维护主线）。
+ *             生产环境请使用 `deploy/systemd/turaidc-vnc-relay.service` 托管 Go `turaidc-edge vnc-relay`。
+ *
  * 确保 VNC Relay 进程在运行。
  *
  * 设计意图：
