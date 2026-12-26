@@ -719,7 +719,7 @@ chmod 0755 /usr/local/bin/turaidc-edge
 install -d -m 0750 /etc/turaidc
 install -m 0640 -o root -g nginx /opt/turaidc/deploy/systemd/edge.env.example /etc/turaidc/edge.env
 # 编辑 /etc/turaidc/edge.env，至少确认以下两项：
-#   INTERNAL_SUBSYSTEM_SECRET=<与 backend/.env 一致的 >=32 字节随机值>
+#   INTERNAL_SUBSYSTEM_SECRET（填入与 backend/.env 一致的 >=32 字节随机密钥）
 #   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8080
 # （裸机回环拓扑下内部 API Nginx 监听 127.0.0.1:8080；若启用 ops-agent，同步将
 #   OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL 指向 http://127.0.0.1:8080）

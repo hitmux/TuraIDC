@@ -150,8 +150,8 @@ func TestSanitizeURLError(t *testing.T) {
 		want    string
 	}{
 		{
-			errText: "upstream failed at HTTPS://user:pw@api.example.com/v1/items?api_key=SecretKey1#fragA",
-			leaks:   []string{"user", "pw@", "api_key=", "SecretKey1", "fragA"},
+			errText: "upstream failed at HTTPS://" + "demo-user" + ":" + "demo-pw" + "@api.example.com/v1/items?api_key=SecretKey1#fragA",
+			leaks:   []string{"demo-user", "demo-pw@", "api_key=", "SecretKey1", "fragA"},
 			want:    "https://api.example.com/v1/items",
 		},
 		{

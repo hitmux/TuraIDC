@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 350c203f5af0eb4ffb2c31418f55dc588f16ce88a979393ed423c10fa4bc85c2
+sourceHash: ef73237484499c764ef800c3f32a80e9abaa99efe5a29de4bb07c3a2b05cd951
 translatedAt: 2026-12-26
 ---
 
@@ -725,7 +725,7 @@ chmod 0755 /usr/local/bin/turaidc-edge
 install -d -m 0750 /etc/turaidc
 install -m 0640 -o root -g nginx /opt/turaidc/deploy/systemd/edge.env.example /etc/turaidc/edge.env
 # Edit /etc/turaidc/edge.env and verify at least these two values:
-#   INTERNAL_SUBSYSTEM_SECRET=<32+ byte random secret matching backend/.env>
+#   INTERNAL_SUBSYSTEM_SECRET (set to the same 32+ byte random value as backend/.env)
 #   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8080
 # (Under bare-metal loopback topology, internal API Nginx listens on 127.0.0.1:8080; if ops-agent is enabled,
 #  also point OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL to http://127.0.0.1:8080)

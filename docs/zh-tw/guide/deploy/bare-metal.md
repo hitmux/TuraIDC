@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/bare-metal.md
-sourceHash: 350c203f5af0eb4ffb2c31418f55dc588f16ce88a979393ed423c10fa4bc85c2
+sourceHash: ef73237484499c764ef800c3f32a80e9abaa99efe5a29de4bb07c3a2b05cd951
 generated: zh-tw
 ---
 
@@ -14,8 +14,8 @@ generated: zh-tw
 | 軟體                  | CentOS Stream 10（主基線） | 說明                                                                                                                            |
 | --------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | nginx                 | AppStream / 發行版倉庫     | 1.26+                                                                                                                           |
-| PHP 8.6-FPM + CLI     | Remi 10（`php:remi-8.6`）  | 需安裝 EPEL 10 與 Remi 10（PHP 8.6 已內建 OPcache，無需單獨安裝 `php-opcache`）；多版本並行可選 Remi SCL（`php86`）                  |
-| Go 1.24+              | AppStream / 官方二進位制     | 僅構建機需要：從 `go-subsystems/` 編譯 `/usr/local/bin/turaidc-edge`（承載 `vnc-relay` / `egress-gateway` / `ops-agent`）           |
+| PHP 8.6-FPM + CLI     | Remi 10（`php:remi-8.6`）  | 需安裝 EPEL 10 與 Remi 10（PHP 8.6 已內建 OPcache，無需單獨安裝 `php-opcache`）；多版本並行可選 Remi SCL（`php86`）             |
+| Go 1.24+              | AppStream / 官方二進位制     | 僅構建機需要：從 `go-subsystems/` 編譯 `/usr/local/bin/turaidc-edge`（承載 `vnc-relay` / `egress-gateway` / `ops-agent`）       |
 | MySQL 8.4 LTS         | AppStream (`mysql-server`) | 自帶 MySQL 8.4 LTS，相容 MySQL 5.7.44 與 8.x                                                                                    |
 | Valkey（Redis 相容）  | AppStream / EPEL           | 僅監聽 `127.0.0.1:6379`，生產務必設定強密碼；服務名 `valkey`                                                                    |
 | Composer              | EPEL / 官方安裝器          | 2.8+                                                                                                                            |
@@ -726,7 +726,7 @@ chmod 0755 /usr/local/bin/turaidc-edge
 install -d -m 0750 /etc/turaidc
 install -m 0640 -o root -g nginx /opt/turaidc/deploy/systemd/edge.env.example /etc/turaidc/edge.env
 # 编辑 /etc/turaidc/edge.env，至少确认以下两项：
-#   INTERNAL_SUBSYSTEM_SECRET=<与 backend/.env 一致的 >=32 字节随机值>
+#   INTERNAL_SUBSYSTEM_SECRET（填入与 backend/.env 一致的 >=32 字节随机密钥）
 #   VNC_RELAY_INTERNAL_API_BASE=http://127.0.0.1:8080
 # （裸机回环拓扑下内部 API Nginx 监听 127.0.0.1:8080；若启用 ops-agent，同步将
 #   OPS_AGENT_HEALTH_URL / OPS_AGENT_READY_URL / OPS_AGENT_FLUSH_IP_BAN_URL 指向 http://127.0.0.1:8080）
@@ -813,19 +813,19 @@ systemctl status turaidc-vnc-relay   # relay 由 systemd 自动守护，一般�
 
 CI 同時在 **CentOS Stream 10** 與 **Debian 13（trixie）** 執行 `deploy/ci/verify-native-deploy.sh` 原生部署整合驗收。如使用 Debian 13，按以下對照調整即可：
 
-| 專案                | CentOS Stream 10（主基線）                                                        | Debian 13（trixie）                                                                                                                   |
-| ------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| 包管理器 / PHP      | `dnf` + EPEL 10 + Remi 10（`php:remi-8.6`，OPcache 已內建）                       | `apt-get` + Sury PHP 倉庫（`packages.sury.org/php`，安裝 `php8.6-*`）                                                                                     |
-| Redis 相容服務      | `valkey`（`valkey-server` / `valkey-cli`）                                        | `redis-server`（`redis-cli`）                                                                                                                             |
-| MySQL 服務名        | `mysqld`（AppStream `mysql-server`，自帶 MySQL 8.4 LTS）                          | `mysql`（MySQL 8.4 LTS 官方 APT 源）                                                                                                                      |
-| 執行使用者/屬組       | `nginx:nginx`                                                                     | `www-data:www-data`                                                                                                                                       |
-| PHP-FPM socket      | `/run/php-fpm/www.sock`（Remi SCL 為 `/var/opt/remi/php86/run/php-fpm/www.sock`） | `/run/php/php8.6-fpm.sock`                                                                                                                                |
-| PHP-FPM 服務名      | `php-fpm`                                                                         | `php8.6-fpm`                                                                                                                                              |
-| Nginx 站點目錄      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 預設塊）                            | `/etc/nginx/sites-available/` 軟鏈至 `sites-enabled/`                                                                                                     |
-| Nginx 片段目錄      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                                                                                                                    |
+| 專案                | CentOS Stream 10（主基線）                                                        | Debian 13（trixie）                                                                                                                                                               |
+| ------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 包管理器 / PHP      | `dnf` + EPEL 10 + Remi 10（`php:remi-8.6`，OPcache 已內建）                       | `apt-get` + Sury PHP 倉庫（`packages.sury.org/php`，安裝 `php8.6-*`）                                                                                                             |
+| Redis 相容服務      | `valkey`（`valkey-server` / `valkey-cli`）                                        | `redis-server`（`redis-cli`）                                                                                                                                                     |
+| MySQL 服務名        | `mysqld`（AppStream `mysql-server`，自帶 MySQL 8.4 LTS）                          | `mysql`（MySQL 8.4 LTS 官方 APT 源）                                                                                                                                              |
+| 執行使用者/屬組       | `nginx:nginx`                                                                     | `www-data:www-data`                                                                                                                                                               |
+| PHP-FPM socket      | `/run/php-fpm/www.sock`（Remi SCL 為 `/var/opt/remi/php86/run/php-fpm/www.sock`） | `/run/php/php8.6-fpm.sock`                                                                                                                                                        |
+| PHP-FPM 服務名      | `php-fpm`                                                                         | `php8.6-fpm`                                                                                                                                                                      |
+| Nginx 站點目錄      | `/etc/nginx/conf.d/*.conf`（清理 `nginx.conf` 預設塊）                            | `/etc/nginx/sites-available/` 軟鏈至 `sites-enabled/`                                                                                                                             |
+| Nginx 片段目錄      | `/etc/nginx/turaidc/`                                                             | `/etc/nginx/snippets/`                                                                                                                                                            |
 | systemd / logrotate | 直接使用倉庫預設 `User=nginx` / `/etc/turaidc/edge.env` 為 `root:nginx`           | 推薦通過 drop-in（`turaidc-*.service.d/debian.conf`）覆蓋 `User=www-data` / `Group=www-data`；`/etc/turaidc/edge.env` 為 `root:www-data`；logrotate 替換為 `su www-data www-data` |
-| 強制訪問控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 預設 AppArmor（通常無需上述 SELinux 命令）                                                                                            |
-| 防火牆              | `firewalld`（ipset 僅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（僅放行 Cloudflare 回源段）                                                                                        |
+| 強制訪問控制        | SELinux（Enforcing，`semanage`/`setsebool`/`restorecon`）                         | 預設 AppArmor（通常無需上述 SELinux 命令）                                                                                                                                        |
+| 防火牆              | `firewalld`（ipset 僅放行 Cloudflare 回源段）                                     | `nftables` / `ufw`（僅放行 Cloudflare 回源段）                                                                                                                                    |
 
 ## 關聯文件
 

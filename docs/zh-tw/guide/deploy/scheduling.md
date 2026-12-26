@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/scheduling.md
-sourceHash: 548fb7183c5cb8aa8d37651321a56e50c1603e89d97fc1a2d5c67c25e1d2f486
+sourceHash: e4082ae3ed830d2bfaba15df36cdb4fe8ca586e0d30c30c9787163e0960ab530
 generated: zh-tw
 ---
 
@@ -218,7 +218,7 @@ node backend/scripts/build_frontends.mjs --print-env
 - `SESSION_DRIVER=file`（當前生產口徑）
 - `QUEUE_CONNECTION=redis`（推薦生產模式，須配合 `TURAIDC_EXTERNAL_QUEUE_WORKER=true` 與常駐 `systemd` Worker `deploy/systemd/turaidc-queue-worker@.service`；舊的 `QUEUE_CONNECTION=database` + 每分鐘 `queue:drain` 模式已標記 `@deprecated`，僅作存量站點相容過渡保留）
 - `TURAIDC_EXTERNAL_QUEUE_WORKER=true`（使用常駐 `systemd` Worker 時開啟，自動跳過 `schedule:run` 內的 `queue:drain`；僅在遺留 `database` 佇列相容模式下設為 `false`）
-- `INTERNAL_SUBSYSTEM_SECRET=<至少 32 字节随机值>`（啟用同倉 Go `turaidc-edge` 子系統時必填，與 `/etc/turaidc/edge.env` 保持一致；留空 fail-closed）
+- `INTERNAL_SUBSYSTEM_SECRET`（至少 32 位元組隨機值，啟用同倉 Go `turaidc-edge` 子系統時必填，與 `/etc/turaidc/edge.env` 保持一致；留空 fail-closed）
 - `TURAIDC_PROVISION_QUEUES=provision`（開通佇列組，Worker 超時可達 1200 秒）
 - `TURAIDC_BUSINESS_QUEUES=referral,notification,coupon,default`（業務佇列組；若存量 `.env` 仍含 `provision`，執行時會自動剔除，不會重複消費）
 - `TURAIDC_SCHEDULE_QUEUE=automation`（定時任務佇列組）

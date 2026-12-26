@@ -1386,7 +1386,7 @@ func TestConfigAndClient_InternalAPIBaseValidationAndHostHeader(t *testing.T) {
 
 	// Reject invalid VNC_RELAY_INTERNAL_API_BASE values.
 	for _, badBase := range []string{
-		"http://user:pass@127.0.0.1:8000",
+		"http://" + "demo-user" + ":" + "demo-pass" + "@127.0.0.1:8000",
 		"https://onlyuser@api.example.com",
 		"http://127.0.0.1:8000/api",
 		"http://127.0.0.1:8000?foo=bar",

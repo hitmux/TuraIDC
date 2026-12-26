@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/scheduling.md
-sourceHash: 548fb7183c5cb8aa8d37651321a56e50c1603e89d97fc1a2d5c67c25e1d2f486
+sourceHash: e4082ae3ed830d2bfaba15df36cdb4fe8ca586e0d30c30c9787163e0960ab530
 translatedAt: 2026-12-26
 ---
 
@@ -219,7 +219,7 @@ The minimal `.env` entries to verify:
 - `SESSION_DRIVER=file` (current production policy)
 - `QUEUE_CONNECTION=redis` (recommended production mode; pair with `TURAIDC_EXTERNAL_QUEUE_WORKER=true` and resident `systemd` workers via `deploy/systemd/turaidc-queue-worker@.service`; legacy `QUEUE_CONNECTION=database` + per-minute `queue:drain` is marked `@deprecated` and retained only for compatibility transitions)
 - `TURAIDC_EXTERNAL_QUEUE_WORKER=true` (enable when running resident `systemd` workers so `schedule:run` skips built-in `queue:drain`; set to `false` only in legacy `database` queue compatibility mode)
-- `INTERNAL_SUBSYSTEM_SECRET=<32+ byte random secret>` (required when enabling in-repo Go `turaidc-edge` subsystems, matching `/etc/turaidc/edge.env`; empty values fail closed)
+- `INTERNAL_SUBSYSTEM_SECRET` (at least 32 random bytes; required when enabling in-repo Go `turaidc-edge` subsystems, matching `/etc/turaidc/edge.env`; empty values fail closed)
 - `TURAIDC_PROVISION_QUEUES=provision` (provisioning queue group; Worker timeout can reach 1200 seconds)
 - `TURAIDC_BUSINESS_QUEUES=referral,notification,coupon,default` (business queue group; if an existing `.env` still contains `provision`, it is removed automatically at runtime, so nothing is consumed twice)
 - `TURAIDC_SCHEDULE_QUEUE=automation` (scheduled task queue group)

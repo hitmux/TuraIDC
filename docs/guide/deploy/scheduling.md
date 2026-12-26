@@ -211,7 +211,7 @@ node backend/scripts/build_frontends.mjs --print-env
 - `SESSION_DRIVER=file`（当前生产口径）
 - `QUEUE_CONNECTION=redis`（推荐生产模式，须配合 `TURAIDC_EXTERNAL_QUEUE_WORKER=true` 与常驻 `systemd` Worker `deploy/systemd/turaidc-queue-worker@.service`；旧的 `QUEUE_CONNECTION=database` + 每分钟 `queue:drain` 模式已标记 `@deprecated`，仅作存量站点兼容过渡保留）
 - `TURAIDC_EXTERNAL_QUEUE_WORKER=true`（使用常驻 `systemd` Worker 时开启，自动跳过 `schedule:run` 内的 `queue:drain`；仅在遗留 `database` 队列兼容模式下设为 `false`）
-- `INTERNAL_SUBSYSTEM_SECRET=<至少 32 字节随机值>`（启用同仓 Go `turaidc-edge` 子系统时必填，与 `/etc/turaidc/edge.env` 保持一致；留空 fail-closed）
+- `INTERNAL_SUBSYSTEM_SECRET`（至少 32 字节随机值，启用同仓 Go `turaidc-edge` 子系统时必填，与 `/etc/turaidc/edge.env` 保持一致；留空 fail-closed）
 - `TURAIDC_PROVISION_QUEUES=provision`（开通队列组，Worker 超时可达 1200 秒）
 - `TURAIDC_BUSINESS_QUEUES=referral,notification,coupon,default`（业务队列组；若存量 `.env` 仍含 `provision`，运行时会自动剔除，不会重复消费）
 - `TURAIDC_SCHEDULE_QUEUE=automation`（定时任务队列组）
