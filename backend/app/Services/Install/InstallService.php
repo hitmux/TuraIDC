@@ -18,7 +18,6 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use PDO;
 use Redis;
-use RedisException;
 use RuntimeException;
 use Throwable;
 
@@ -217,7 +216,7 @@ class InstallService
                 return ['ok' => false, 'message' => 'Redis 密码认证失败'];
             }
             $pong = (string) $redis->ping();
-        } catch (RedisException|Throwable $exception) {
+        } catch (Throwable $exception) {
             // 详细原因仅写日志（对外回显由 InstallController 固定文案，避免内网探测）。
             Log::debug('安装向导 Redis 连接测试失败', [
                 'host' => (string) $config['host'],

@@ -66,7 +66,7 @@ class PermissionCatalogService
             return 'system';
         }
 
-        $module = explode('.', $permission)[0] ?? 'system';
+        $module = explode('.', $permission)[0];
 
         return $module !== '' ? $module : 'system';
     }

@@ -184,4 +184,63 @@ final class InternalOpsAndEgressClientTest extends TestCase
             $this->assertNotContains('throttle:600,1', $middlewares);
         }
     }
+
+    public function test_internal_subsystem_middleware_rejects_non_loopback_remote_addr_even_with_spoofed_xff(): void
+    {
+        $signingMaterial = 'ops-spoof-fixture-'.bin2hex(random_bytes(8));
+        config([
+            'idc.internal_subsystem.secret' => $signingMaterial,
+            'idc.internal_subsystem.max_skew_seconds' => 60,
+            'idc.internal_subsystem.allowed_ips' => ['127.0.0.1', '::1'],
+            'trustedproxy.proxies' => '*',
+        ]);
+
+        $signer = new InternalHmacSigner($signingMaterial);
+        $signed = $signer->signHeaders('POST', '/api/internal/v1/ops/flush-ip-ban-hits', '');
+
+        $serverHeaders = [
+            'REMOTE_ADDR' => '203.0.113.42',
+            'HTTP_X_FORWARDED_FOR' => '127.0.0.1',
+            'HTTP_ACCEPT' => 'application/json',
+            'HTTP_X_TURAIDC_TIMESTAMP' => $signed[InternalHmacSigner::HEADER_TIMESTAMP],
+            'HTTP_X_TURAIDC_NONCE' => $signed[InternalHmacSigner::HEADER_NONCE],
+            'HTTP_X_TURAIDC_SIGNATURE' => $signed[InternalHmacSigner::HEADER_SIGNATURE],
+        ];
+
+        $this->call('POST', '/api/internal/v1/ops/flush-ip-ban-hits', [], [], [], $serverHeaders, '')
+            ->assertForbidden();
+    }
+
+    public function test_egress_client_roundtrips_non_utf8_payloads_losslessly_via_base64(): void
+    {
+        $signingMaterial = 'egress-gbk-fixture-'.bin2hex(random_bytes(8));
+        $gbkRequestBytes = "\xB0\xA1\x81\xFF";
+        $gbkResponseBytes = "\xD6\xD0\xCE\xC4\xFF\xFE\x00\x80";
+
+        Http::preventStrayRequests()->fake([
+            'http://127.0.0.1:8110/v1/egress/fetch' => function (HttpClientRequest $request) use ($gbkRequestBytes, $gbkResponseBytes) {
+                $decoded = json_decode($request->body(), true, 512, JSON_THROW_ON_ERROR);
+                $this->assertSame('base64', $decoded['body_encoding'] ?? null);
+                $this->assertSame(base64_encode($gbkRequestBytes), $decoded['body'] ?? null);
+
+                return Http::response([
+                    'status_code' => 200,
+                    'headers' => ['Content-Type' => ['text/plain; charset=gbk']],
+                    'body' => base64_encode($gbkResponseBytes),
+                    'body_encoding' => 'base64',
+                    'duration_ms' => 9,
+                ], 200);
+            },
+        ]);
+
+        $client = new GoEgressGatewayClient('http://127.0.0.1:8110', $signingMaterial);
+        $response = $client->fetch(new EgressFetchRequest(
+            method: 'POST',
+            url: 'https://legacy-upstream.example.com/notify',
+            body: $gbkRequestBytes,
+        ));
+
+        $this->assertTrue($response->successful());
+        $this->assertSame($gbkResponseBytes, $response->body);
+    }
 }

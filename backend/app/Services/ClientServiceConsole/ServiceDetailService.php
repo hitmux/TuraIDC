@@ -45,8 +45,6 @@ class ServiceDetailService
 
     private const SERVICE_CONFIG_CACHE_TTL_SECONDS = 120; // 2分钟：服务配置
 
-    private const PRODUCT_CONFIG_OPTIONS_CACHE_TTL_SECONDS = 604800; // 1周：产品配置选项 rarely change
-
     private const MONITOR_MODULE_CACHE_TTL_SECONDS = 600; // 10分钟：监控模块
 
     private readonly PluginBindingResolver $bindingResolver;
@@ -626,7 +624,7 @@ class ServiceDetailService
 
         return [
             'host' => is_array($detailPayload['host'] ?? null) ? $detailPayload['host'] : [],
-            'runtime' => is_array($statusPayload) ? $statusPayload : [],
+            'runtime' => $statusPayload,
             'nat' => $natPayload,
             'jwt' => $resolvedJwt,
             'area_html' => $this->shouldFetchAreaFragments($service)
@@ -651,7 +649,7 @@ class ServiceDetailService
      */
     private function shouldFetchAreaFragments(Service $service): bool
     {
-        $template = strtolower(trim((string) ($service->product?->console_template ?? '')));
+        $template = strtolower(trim((string) ($service->product->console_template ?? '')));
 
         return $template !== Product::CONSOLE_TEMPLATE_COMPUTE;
     }
@@ -674,7 +672,7 @@ class ServiceDetailService
             return true;
         }
 
-        return strtolower(trim((string) ($service->product?->console_template ?? '')))
+        return strtolower(trim((string) ($service->product->console_template ?? '')))
             === Product::CONSOLE_TEMPLATE_PORT_MAPPING;
     }
 
@@ -738,7 +736,7 @@ class ServiceDetailService
         return $fragments;
     }
 
-    private function fetchWebServiceDetailPayload(ProvidesConsoleRuntime $runtime, Supplier $supplier, int $hostId): array
+    private function fetchWebServiceDetailPayload(object $runtime, Supplier $supplier, int $hostId): array
     {
         $headers = $this->buildSupplierWebSessionHeaders($supplier);
         throw_if($headers === [], new BusinessException('供应商 API 登录失败，且未配置网页登录会话 Cookie', 42200));
@@ -1226,7 +1224,7 @@ class ServiceDetailService
             || trim((string) ($provisionData['connection_cached_at'] ?? '')) !== '';
         $hasConnectionCache = trim((string) ($provisionData['connection_cached_at'] ?? '')) !== '';
         $hasHostConfigOption = is_array($provisionData['host_config_option'] ?? null)
-            && (array) ($provisionData['host_config_option'] ?? []) !== [];
+            && $provisionData['host_config_option'] !== [];
         $hasUpstreamProductId = (int) (($provisionData['upstream_product_id'] ?? 0) ?: 0) > 0;
 
         if ($hasRemoteSnapshot) {
@@ -1371,12 +1369,14 @@ class ServiceDetailService
             $buyLink = $xpath->query(".//a[contains(@class, 'buy_flowpacket')]", $row);
             if ($buyLink && $buyLink->length > 0) {
                 $linkNode = $buyLink->item(0);
-                $flowPacketId = $this->extractFlowPacketIdFromAttributes([
-                    $linkNode?->getAttribute('data-id') ?: '',
-                    $linkNode?->getAttribute('data-flow-packet-id') ?: '',
-                    $linkNode?->getAttribute('href') ?: '',
-                    $linkNode?->getAttribute('onclick') ?: '',
-                ]);
+                if ($linkNode instanceof \DOMElement) {
+                    $flowPacketId = $this->extractFlowPacketIdFromAttributes([
+                        $linkNode->getAttribute('data-id'),
+                        $linkNode->getAttribute('data-flow-packet-id'),
+                        $linkNode->getAttribute('href'),
+                        $linkNode->getAttribute('onclick'),
+                    ]);
+                }
             }
 
             $sortOrder++;
@@ -1403,7 +1403,7 @@ class ServiceDetailService
         $sortOrder = 0;
 
         foreach ($rows as $rowMatch) {
-            $rowHtml = (string) ($rowMatch[1] ?? '');
+            $rowHtml = $rowMatch[1];
             if (preg_match_all('/<td\b[^>]*>(.*?)<\/td>/isu', $rowHtml, $cellMatches) === 0) {
                 continue;
             }
@@ -1417,9 +1417,9 @@ class ServiceDetailService
                 continue;
             }
 
-            $nameText = (string) ($cells[0] ?? '');
-            $sizeText = (string) ($cells[1] ?? $nameText);
-            $priceText = (string) ($cells[2] ?? '');
+            $nameText = $cells[0];
+            $sizeText = $cells[1];
+            $priceText = $cells[2];
 
             $targetValue = $this->extractFlowPacketTargetValue($sizeText !== '' ? $sizeText : $nameText);
             if ($targetValue <= 0) {
@@ -1482,7 +1482,7 @@ class ServiceDetailService
                 '/buy_flowpacket\s*\(\s*["\']?(\d+)/iu',
             ] as $pattern) {
                 if (preg_match($pattern, $text, $matches) === 1) {
-                    return (int) ($matches[1] ?? 0);
+                    return (int) $matches[1];
                 }
             }
         }
@@ -1664,7 +1664,7 @@ class ServiceDetailService
         }
 
         if (preg_match('/id\s*=\s*[\'"]nat_aclBox[\'"][^>]*>([^<]+)/iu', $html, $matches) === 1) {
-            return $this->normalizeNatRemoteAddressCandidate((string) ($matches[1] ?? ''));
+            return $this->normalizeNatRemoteAddressCandidate($matches[1]);
         }
 
         $patterns = [
@@ -1675,7 +1675,7 @@ class ServiceDetailService
 
         foreach ($patterns as $pattern) {
             if (preg_match($pattern, $html, $matches) === 1) {
-                $candidate = $this->normalizeNatRemoteAddressCandidate((string) ($matches[1] ?? ''));
+                $candidate = $this->normalizeNatRemoteAddressCandidate($matches[1]);
                 if ($candidate !== '') {
                     return $candidate;
                 }
@@ -1693,7 +1693,7 @@ class ServiceDetailService
         }
 
         if (preg_match('/^(.*):(\d{1,5})$/', $value, $matches) === 1) {
-            return [trim((string) ($matches[1] ?? '')), trim((string) ($matches[2] ?? ''))];
+            return [trim($matches[1]), trim($matches[2])];
         }
 
         return [$value, ''];
@@ -1800,7 +1800,7 @@ class ServiceDetailService
         }
 
         if (preg_match('/((?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?|(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d{1,5})?)/iu', $value, $matches) === 1) {
-            return trim((string) ($matches[1] ?? ''));
+            return trim($matches[1]);
         }
 
         return '';

@@ -5,7 +5,12 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $paid_at
+ * @property Carbon|null $processed_at
+ */
 class ReferralWithdrawal extends Model
 {
     public const METHOD_BALANCE = 'balance';
@@ -67,7 +72,7 @@ class ReferralWithdrawal extends Model
             return $accountName;
         }
 
-        return $this->user?->display_name ?? '';
+        return $this->user->display_name ?? '';
     }
 
     public function user()

@@ -6,7 +6,11 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $captured_at
+ */
 class ServiceRemoteSnapshot extends Model
 {
     protected $table = 'service_remote_snapshots';
@@ -28,6 +32,9 @@ class ServiceRemoteSnapshot extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<ServiceInstance, $this>
+     */
     public function serviceInstance(): BelongsTo
     {
         return $this->belongsTo(ServiceInstance::class, 'service_instance_id');

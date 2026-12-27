@@ -180,17 +180,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
 
     public function supports(string $capability): bool
     {
-        if (! in_array($capability, self::CAPABILITIES, true)) {
-            return false;
-        }
-
-        // 能力清单里既有契约接口（Provides*），也有本驱动私有的能力名
-        // （host_upgrade / flow_packet）。前者必须靠 instanceof 复核，后者是字符串标记。
-        if (! interface_exists($capability) && ! class_exists($capability)) {
-            return true;
-        }
-
-        return $this instanceof $capability;
+        return in_array($capability, self::CAPABILITIES, true);
     }
 
     public function resolve(string $capability): ?object
@@ -441,10 +431,6 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
         $grouped = [];
 
         foreach ($list as $item) {
-            if (! is_array($item)) {
-                continue;
-            }
-
             $product = $this->catalogProduct($item, $sitePaths[(int) ($item['id'] ?? 0)] ?? null);
             if ((int) ($product['id'] ?? 0) <= 0) {
                 continue;
@@ -489,7 +475,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
             return [];
         }
 
-        return is_array($paths) ? $paths : [];
+        return $paths;
     }
 
     /**
@@ -781,7 +767,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
     {
         $parts = explode('@', $alias);
 
-        return [(int) ($parts[0] ?? 0), (string) ($parts[1] ?? '')];
+        return [(int) $parts[0], (string) ($parts[1] ?? '')];
     }
 
     /**
@@ -818,7 +804,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
      * 上游慢时宁可少拉几个，也要在任务时间预算内收尾。
      *
      * @param  array<int, mixed>  $productIds
-     * @return array<int, array<string, mixed>>
+     * @return array<int, array<int, array<string, mixed>>>
      */
     public function fetchBatchProductConfigOptions(
         Supplier $supplier,
@@ -869,7 +855,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
                     continue;
                 }
 
-                if ($deadline !== null && $items !== [] && microtime(true) >= $deadline) {
+                if ($deadline !== null && microtime(true) >= $deadline) {
                     break 2;
                 }
 
@@ -984,7 +970,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
             return null;
         }
 
-        return is_array($detail) && $detail !== [] ? $detail : null;
+        return $detail !== [] ? $detail : null;
     }
 
     /**
@@ -1002,7 +988,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
      * 把站点商品详情归一化为 config_options 列表。
      *
      * @param  array<string, mixed>|null  $siteProduct  data['product']；null 表示未取到
-     * @return array<int, mixed>
+     * @return array<int, array<string, mixed>>
      */
     private function normalizeFetchedSiteProductConfig(?array $siteProduct): array
     {
@@ -1132,10 +1118,10 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
             return '';
         }
 
-        $firstPair = trim((string) (explode(',', $parameter)[0] ?? ''));
+        $firstPair = trim(explode(',', $parameter)[0]);
         $parts = explode('|', $firstPair, 2);
 
-        return trim((string) ($parts[1] ?? $parts[0] ?? ''));
+        return trim($parts[1] ?? $parts[0]);
     }
 
     /**
@@ -2453,7 +2439,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
      * 该接口面向官网访客、无需密钥，直接走公开客户端。返回的 data 含 base_amount /
      * config_amount / items / total_amount 等，调用方按需取用（报价逻辑只覆盖 config 加价）。
      *
-     * @param  array<string, mixed>  $config
+     * @param  array<int|string, mixed>  $config
      * @return array<string, mixed> 上游解包后的 data；失败返回空数组
      */
     public function quoteUpstreamProduct(Supplier $supplier, int $upstreamProductId, array $config, string $billingCycle, int $quantity): array
@@ -2486,7 +2472,7 @@ class TuraOpenApi implements ProvidesBatchStatusSync, ProvidesCheckoutStock, Pro
                 return [];
             }
 
-            return is_array($data) ? $data : [];
+            return $data;
         });
     }
 

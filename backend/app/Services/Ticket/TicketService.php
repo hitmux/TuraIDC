@@ -82,7 +82,7 @@ class TicketService
 
     public function __construct(
         private UploadedAssetReferenceService $uploadedAssetReferenceService,
-        private NotificationService $notificationService,
+        protected readonly NotificationService $notificationService,
         private ServiceTransformService $serviceTransformService,
         private UserNotificationService $userNotificationService,
         private TicketDeliveryService $ticketDeliveryService,
@@ -737,7 +737,7 @@ class TicketService
                 'id' => (int) $service->id,
                 'name' => $this->resolveServiceDisplayName($service),
                 'service_name' => trim((string) $service->name),
-                'product_name' => trim((string) ($service->product?->name ?? '')),
+                'product_name' => trim((string) ($service->product->name ?? '')),
                 'domain' => ServiceHostname::resolveDisplayDomain($service, $this->serviceProvisionData($service)),
                 'status' => (int) $service->status,
                 'status_label' => ServiceStatus::$labels[(int) $service->status] ?? (string) $service->status,
@@ -830,7 +830,7 @@ class TicketService
     {
         $ticket->loadMissing('user:id,email,nickname');
 
-        $email = trim((string) ($ticket->user?->email ?? ''));
+        $email = trim((string) ($ticket->user->email ?? ''));
         if ($email === '') {
             return;
         }
@@ -852,11 +852,11 @@ class TicketService
         ], [
             'scene' => 'ticket_staff_reply',
             'ticket_id' => (int) $ticket->id,
-            'recipient_user_id' => (int) ($ticket->user?->id ?? 0),
+            'recipient_user_id' => (int) ($ticket->user->id ?? 0),
         ]);
 
         $this->userNotificationService->create(
-            (int) ($ticket->user?->id ?? 0),
+            (int) ($ticket->user->id ?? 0),
             UserNotificationType::TICKET_STAFF_REPLY,
             '工单收到回复',
             "工单「{$ticket->subject}」{$staffName} 回复：{$preview}",
@@ -873,13 +873,13 @@ class TicketService
         $ticket->loadMissing('user:id,email,nickname');
 
         $userId = (int) ($ticket->user_id ?? 0);
-        $email = trim((string) ($ticket->user?->email ?? ''));
+        $email = trim((string) ($ticket->user->email ?? ''));
 
         if ($userId <= 0 && $email === '') {
             return;
         }
 
-        $status = self::STATUS_LABELS[self::STATUS_CLOSED] ?? '已关闭';
+        $status = self::STATUS_LABELS[self::STATUS_CLOSED];
         $clientName = $ticket->user?->display_name ?: '客户';
         $ticketsUrl = $this->clientTicketsUrl();
 
@@ -1130,7 +1130,7 @@ class TicketService
                     'name' => null,
                 ];
             })
-            ->filter(fn ($item) => is_array($item) && is_string($item['token'] ?? null) && trim((string) $item['token']) !== '')
+            ->filter(fn (array $item) => is_string($item['token'] ?? null) && trim((string) $item['token']) !== '')
             ->map(function (array $item) use ($ownerType, $ownerId) {
                 return $this->buildStoredAttachmentMeta(
                     $this->uploadedAssetReferenceService->resolve(
@@ -1209,7 +1209,7 @@ class TicketService
     private function resolveServiceDisplayName(Service $service): string
     {
         $serviceName = trim((string) $service->name);
-        $productName = trim((string) ($service->product?->name ?? ''));
+        $productName = trim((string) ($service->product->name ?? ''));
 
         if ($serviceName !== '' && $productName !== '' && $serviceName !== $productName) {
             return $productName.' / '.$serviceName;
@@ -1341,7 +1341,8 @@ class TicketService
                     $admin = AdminUser::query()->find((int) $quoted->user_id);
                     $quotedSenderName = $admin?->nickname ?: $admin?->username ?: '员工';
                 } else {
-                    $quotedSenderName = $quoted->ticket?->user?->display_name ?: '客户';
+                    $quotedTicket = $quoted->ticket;
+                    $quotedSenderName = $quotedTicket instanceof Ticket ? ($quotedTicket->user?->display_name ?: '客户') : '客户';
                 }
                 $quote = [
                     'id' => (int) $quoted->id,

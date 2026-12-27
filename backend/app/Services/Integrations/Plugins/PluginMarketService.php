@@ -725,7 +725,7 @@ class PluginMarketService
     /**
      * 校验索引条目字段并补齐默认值。
      *
-     * @param  list<array<string, mixed>>  $entries
+     * @param  array<mixed>  $entries
      * @return list<array<string, mixed>>
      */
     private function normalizeEntries(array $entries): array

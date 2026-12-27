@@ -151,7 +151,7 @@ class BackfillServiceUpstreamBindingsCommand extends Command
 
     /**
      * @param  array<int, int>  $legacyHostIdMap
-     * @param  array<int, array<int, int>>  $hostIndexBySupplier
+     * @param  array<int, array<int|string, int>>  $hostIndexBySupplier
      */
     private function resolveUpstreamHostId(Service $service, array $legacyHostIdMap, PluginBindingResolver $bindingResolver, HostingPanelApiTransport $transport, array &$hostIndexBySupplier): ?int
     {

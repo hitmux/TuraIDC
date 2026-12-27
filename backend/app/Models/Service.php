@@ -414,51 +414,81 @@ class Service extends Model
         return number_format($value, 2, '.', '');
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * @return BelongsTo<Product, $this>
+     */
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
     }
 
+    /**
+     * @return BelongsTo<Order, $this>
+     */
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class);
     }
 
+    /**
+     * @return BelongsTo<Invoice, $this>
+     */
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class);
     }
 
+    /**
+     * @return HasMany<Invoice, $this>
+     */
     public function invoices(): HasMany
     {
         return $this->hasMany(Invoice::class);
     }
 
+    /**
+     * @return HasMany<Ticket, $this>
+     */
     public function tickets(): HasMany
     {
         return $this->hasMany(Ticket::class);
     }
 
+    /**
+     * @return HasOne<ServiceUpstreamBinding, $this>
+     */
     public function upstreamBinding(): HasOne
     {
         return $this->hasOne(ServiceUpstreamBinding::class, 'service_id');
     }
 
+    /**
+     * @return HasOne<ServiceRuntimeSnapshot, $this>
+     */
     public function runtimeSnapshot(): HasOne
     {
         return $this->hasOne(ServiceRuntimeSnapshot::class, 'service_id');
     }
 
+    /**
+     * @return HasMany<ServiceConnectionSnapshot, $this>
+     */
     public function connectionSnapshots(): HasMany
     {
         return $this->hasMany(ServiceConnectionSnapshot::class, 'service_id');
     }
 
+    /**
+     * @return HasMany<ServiceProvisionAttempt, $this>
+     */
     public function provisionAttempts(): HasMany
     {
         return $this->hasMany(ServiceProvisionAttempt::class, 'service_id');

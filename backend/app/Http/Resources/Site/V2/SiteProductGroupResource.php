@@ -25,7 +25,7 @@ class SiteProductGroupResource extends JsonResource
         $firstGroup = $this->firstGroup();
         $secondGroup = $this->secondGroup();
         $thirdGroup = $this->thirdGroup();
-        $firstGroupCode = (string) ($firstGroup?->code ?? '');
+        $firstGroupCode = (string) ($firstGroup->code ?? '');
         $productType = ProductType::businessValueForFirstGroup($firstGroup, $firstGroupCode);
         $directProductCount = (int) ($this->resource->direct_products_count ?? 0);
         $childProductCount = (int) ($this->resource->child_products_count ?? 0);
@@ -41,7 +41,7 @@ class SiteProductGroupResource extends JsonResource
             'first_product_group_id' => $firstGroup?->id ? (int) $firstGroup->id : null,
             'first_product_group_code' => $firstGroupCode,
             // 前台地址用的类型段：/products/{slug}/...
-            'first_product_group_slug' => trim((string) ($firstGroup?->slug ?? '')) !== ''
+            'first_product_group_slug' => trim((string) ($firstGroup->slug ?? '')) !== ''
                 ? (string) $firstGroup->slug
                 : (Str::slug($firstGroupCode) ?: $firstGroupCode),
             'first_product_group_name' => $firstGroup?->name,

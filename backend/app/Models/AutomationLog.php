@@ -5,8 +5,13 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
+/**
+ * @property array<string, mixed>|null $meta
+ * @property Carbon|null $executed_at
+ */
 class AutomationLog extends Model
 {
     /**

@@ -153,7 +153,7 @@ class SiteProductQuoteService
         $effectiveCostAmount = $exemptConfigAmount > 0
             ? Money::add((string) $pricing['cost_amount'], (string) $exemptConfigAmount)
             : (float) $pricing['cost_amount'];
-        $userId = (int) ($user?->id ?? ($requestContext['user_id'] ?? 0));
+        $userId = (int) ($user->id ?? ($requestContext['user_id'] ?? 0));
         $coupon = $userId > 0
             ? $this->couponService->previewOwnedCoupon(
                 isset($validated['user_coupon_id']) ? (int) $validated['user_coupon_id'] : null,
@@ -204,6 +204,9 @@ class SiteProductQuoteService
         ));
     }
 
+    /**
+     * @return Builder<Product>
+     */
     private function saleProductQuery(): Builder
     {
         $visibleProductTypes = ProductType::visibleValues();

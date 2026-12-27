@@ -245,8 +245,8 @@ func TestArchiver_StreamingGzipDryRunAndReal(t *testing.T) {
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
 		t.Fatalf("mkdir workers: %v", err)
 	}
-	bigPath := filepath.Join(subDir, "queue.log")
-	bigContent := bytes.Repeat([]byte("2026-12-26 worker-job-payload-line-0123456789abcdef\n"), 2000) // ~104 KiB
+	bigPath := filepath.Join(subDir, "queue-2026-12-24.log")
+	bigContent := bytes.Repeat([]byte("2026-12-24 worker-job-payload-line-0123456789abcdef\n"), 2000) // ~104 KiB
 	if err := os.WriteFile(bigPath, bigContent, 0o600); err != nil {
 		t.Fatalf("write big.log: %v", err)
 	}
@@ -317,12 +317,12 @@ func TestArchiver_StreamingGzipDryRunAndReal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open %s: %v", gzPath, err)
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		gr, err := gzip.NewReader(f)
 		if err != nil {
 			t.Fatalf("gzip.NewReader(%s): %v", gzPath, err)
 		}
-		defer gr.Close()
+		defer func() { _ = gr.Close() }()
 		got, err := io.ReadAll(gr)
 		if err != nil {
 			t.Fatalf("read gzip %s: %v", gzPath, err)
@@ -582,15 +582,15 @@ func TestArchiver_MinColdAgeAndExclusiveDestProtection(t *testing.T) {
 	rootDir := t.TempDir()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 
-	// Active oversized log modified only 1 minute ago (< default 5m MinColdAge).
-	activePath := filepath.Join(rootDir, "active.log")
+	// Historical dated oversized log modified only 1 minute ago (< default 5m MinColdAge).
+	activePath := filepath.Join(rootDir, "laravel-2026-12-25.log")
 	activeContent := bytes.Repeat([]byte("active-log-line-0123456789\n"), 100)
 	if err := os.WriteFile(activePath, activeContent, 0o600); err != nil {
-		t.Fatalf("write active.log: %v", err)
+		t.Fatalf("write laravel-2026-12-25.log: %v", err)
 	}
 	recentTime := now.Add(-1 * time.Minute)
 	if err := os.Chtimes(activePath, recentTime, recentTime); err != nil {
-		t.Fatalf("chtimes active.log: %v", err)
+		t.Fatalf("chtimes laravel-2026-12-25.log: %v", err)
 	}
 
 	// Pre-create active.log.gz to verify exclusive destination never overwrites existing archive.
@@ -750,10 +750,10 @@ func TestArchiver_SkipsDotfilesNonLogAndCleansOrphanTmp(t *testing.T) {
 	freshTime := now.Add(-10 * time.Minute)
 	_ = os.Chtimes(freshTmp, freshTime, freshTime)
 
-	// One eligible .log file.
-	validLog := filepath.Join(rootDir, "app.log")
+	// One eligible historical .log file.
+	validLog := filepath.Join(rootDir, "app-2026-12-16.log")
 	if err := os.WriteFile(validLog, []byte("old log line\n"), 0o600); err != nil {
-		t.Fatalf("write app.log: %v", err)
+		t.Fatalf("write app-2026-12-16.log: %v", err)
 	}
 	_ = os.Chtimes(validLog, oldTime, oldTime)
 
@@ -812,11 +812,11 @@ func TestArchiver_ConcurrentAppendAbortsUnlinkAndRemovesPartialArchive(t *testin
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	oldTime := now.Add(-10 * 24 * time.Hour)
 
-	logPath := filepath.Join(rootDir, "appending.log")
+	logPath := filepath.Join(rootDir, "appending-2026-12-16.log")
 	initialContent := "line-1-before-archive\n"
 	appendedLine := "line-2-appended-mid-compression\n"
 	if err := os.WriteFile(logPath, []byte(initialContent), 0o600); err != nil {
-		t.Fatalf("write appending.log: %v", err)
+		t.Fatalf("write appending-2026-12-16.log: %v", err)
 	}
 	_ = os.Chtimes(logPath, oldTime, oldTime)
 
@@ -958,6 +958,72 @@ func TestAgent_InternalAPIHostOverrideAndSanitizedLogs(t *testing.T) {
 	for _, leak := range []string{"SecretHealthTok1", "SecretReadyTok2", "probe_token="} {
 		if strings.Contains(logged, leak) {
 			t.Fatalf("sensitive query secret %q leaked into opsagent logs:\n%s", leak, logged)
+		}
+	}
+}
+
+func TestArchiver_SkipsActiveAndTodayLogsEvenWhenOverMaxBytes(t *testing.T) {
+	t.Parallel()
+
+	rootDir := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	coldTime := now.Add(-15 * time.Minute)
+	oversized := bytes.Repeat([]byte("active-worker-log-line-0123456789\n"), 100)
+
+	// Fixed-name active log and today's daily log MUST NOT be unlinked even when oversized & cold.
+	keepFiles := []string{
+		"laravel.log",
+		"laravel-2026-12-26.log",
+	}
+	for _, name := range keepFiles {
+		p := filepath.Join(rootDir, name)
+		if err := os.WriteFile(p, oversized, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		_ = os.Chtimes(p, coldTime, coldTime)
+	}
+
+	// Yesterday's daily log and an already-rotated file (.log.1) ARE safe to archive.
+	archiveFiles := []string{
+		"laravel-2026-12-25.log",
+		"laravel.log.1",
+	}
+	for _, name := range archiveFiles {
+		p := filepath.Join(rootDir, name)
+		if err := os.WriteFile(p, oversized, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		_ = os.Chtimes(p, coldTime, coldTime)
+	}
+
+	archiver, err := NewLogArchiver(rootDir, 7, 512, false, logx.NewLogger(io.Discard, slog.LevelWarn), NewMetrics(), func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("NewLogArchiver: %v", err)
+	}
+	report, err := archiver.ArchiveOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ArchiveOnce: %v", err)
+	}
+	if len(report.Entries) != 2 || report.Errors != 0 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+
+	for _, name := range keepFiles {
+		p := filepath.Join(rootDir, name)
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("active log %s was unexpectedly unlinked: %v", name, err)
+		}
+		if _, err := os.Stat(p + ".gz"); !os.IsNotExist(err) {
+			t.Fatalf("active log %s must not be archived", name)
+		}
+	}
+	for _, name := range archiveFiles {
+		p := filepath.Join(rootDir, name)
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("historical/rotated log %s should have been archived and removed", name)
+		}
+		if _, err := os.Stat(p + ".gz"); err != nil {
+			t.Fatalf("expected %s.gz to exist: %v", name, err)
 		}
 	}
 }

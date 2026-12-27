@@ -25,6 +25,9 @@ class TicketDeliveryRule extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<Supplier, $this>
+     */
     public function supplier(): BelongsTo
     {
         return $this->belongsTo(Supplier::class);
@@ -39,6 +42,9 @@ class TicketDeliveryRule extends Model
         return $productId !== null && $this->products()->whereKey($productId)->exists();
     }
 
+    /**
+     * @return BelongsToMany<Product, $this>
+     */
     public function products(): BelongsToMany
     {
         return $this->belongsToMany(Product::class, 'ticket_delivery_rule_products', 'rule_id', 'product_id');

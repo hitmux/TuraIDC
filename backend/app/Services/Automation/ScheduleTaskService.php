@@ -213,11 +213,9 @@ class ScheduleTaskService
         foreach ([$this->legacyScheduleHookTaskProvider, $this->pluginScheduledTaskProvider] as $provider) {
             try {
                 foreach ($provider->tasks() as $task) {
-                    if ($task instanceof ScheduledTask) {
-                        $taskKey = trim($task->key());
-                        if ($taskKey !== '') {
-                            $keys[$taskKey] = true;
-                        }
+                    $taskKey = trim($task->key());
+                    if ($taskKey !== '') {
+                        $keys[$taskKey] = true;
                     }
                 }
             } catch (Throwable $exception) {

@@ -79,7 +79,7 @@ class VncRelayEnsureCommand extends Command
 
     private function spawnRelay(string $host, int $port): void
     {
-        $phpBinary = PHP_BINARY ?: 'php';
+        $phpBinary = PHP_BINARY;
         $artisan = base_path('artisan');
         $logFile = storage_path('logs/vnc-relay.log');
 

@@ -7,11 +7,15 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
 /**
  * 支付渠道对账差异行。
  *
  * 只记录对不上的行，语义见 migration 注释与 ChannelReconciliationService。
+ *
+ * @property Carbon|null $paid_at
+ * @property Carbon|null $resolved_at
  */
 class PaymentReconciliationItem extends Model
 {

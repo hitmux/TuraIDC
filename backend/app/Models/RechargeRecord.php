@@ -56,41 +56,65 @@ class RechargeRecord extends Model
         return 'RR'.now()->format('YmdHis').Str::upper(Str::random(8));
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * @return BelongsTo<Order, $this>
+     */
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class);
     }
 
+    /**
+     * @return BelongsTo<Invoice, $this>
+     */
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class);
     }
 
+    /**
+     * @return BelongsTo<Payment, $this>
+     */
     public function payment(): BelongsTo
     {
         return $this->belongsTo(Payment::class);
     }
 
+    /**
+     * @return BelongsTo<AccountTransaction, $this>
+     */
     public function accountTransaction(): BelongsTo
     {
         return $this->belongsTo(AccountTransaction::class);
     }
 
+    /**
+     * @return BelongsTo<Refund, $this>
+     */
     public function refund(): BelongsTo
     {
         return $this->belongsTo(Refund::class);
     }
 
+    /**
+     * @return BelongsTo<self, $this>
+     */
     public function originRechargeRecord(): BelongsTo
     {
         return $this->belongsTo(self::class, 'origin_recharge_record_id');
     }
 
+    /**
+     * @return HasMany<self, $this>
+     */
     public function offsetRecords(): HasMany
     {
         return $this->hasMany(self::class, 'origin_recharge_record_id');

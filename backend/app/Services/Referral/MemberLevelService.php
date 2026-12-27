@@ -170,11 +170,11 @@ class MemberLevelService
     {
         $hasReferralProfilesTable = DatabaseSchema::hasTable('user_referrals');
         $profile = $hasReferralProfilesTable ? UserReferral::query()->find($user->id) : null;
-        $salesAmount = round((float) ($profile?->total_sales_amount ?? $user->total_sales_amount), 2);
+        $salesAmount = round((float) ($profile->total_sales_amount ?? $user->total_sales_amount), 2);
         $level = $this->resolveLevelBySales($salesAmount);
         $referralCode = $profile?->referral_code ?: $this->resolveReferralCodeForSync($user);
-        $referrerUserId = $profile?->referrer_user_id ?? $user->referrer_user_id;
-        $referredAt = $profile?->referred_at ?? $user->referred_at;
+        $referrerUserId = $profile->referrer_user_id ?? $user->referrer_user_id;
+        $referredAt = $profile->referred_at ?? $user->referred_at;
 
         if ($hasReferralProfilesTable) {
             UserReferral::query()->updateOrCreate(
@@ -255,7 +255,7 @@ class MemberLevelService
         // 既可能撞上区间重叠校验报错，也会静默改掉等级的销售门槛与返利比例。
         $salesMin = array_key_exists('sales_amount_min', $data)
             ? round((float) $data['sales_amount_min'], 2)
-            : round((float) ($level?->sales_amount_min ?? 0), 2);
+            : round((float) ($level->sales_amount_min ?? 0), 2);
         $salesMax = array_key_exists('sales_amount_max', $data)
             ? ($data['sales_amount_max'] !== null && $data['sales_amount_max'] !== ''
                 ? round((float) $data['sales_amount_max'], 2)
@@ -265,7 +265,7 @@ class MemberLevelService
                 : null);
         $rewardRate = array_key_exists('reward_rate', $data)
             ? round((float) $data['reward_rate'], 2)
-            : round((float) ($level?->reward_rate ?? 0), 2);
+            : round((float) ($level->reward_rate ?? 0), 2);
 
         throw_if($salesMin < 0, new BusinessException('销售金额门槛不能小于 0'));
         throw_if($salesMax !== null && $salesMax < $salesMin, new BusinessException('销售金额上限不能小于下限'));
@@ -321,8 +321,8 @@ class MemberLevelService
             'sales_amount_min' => $salesMin,
             'sales_amount_max' => $salesMax,
             'reward_rate' => $rewardRate,
-            'status' => (int) (($data['status'] ?? $level?->status ?? 1) ? 1 : 0),
-            'sort_order' => max((int) ($data['sort_order'] ?? $level?->sort_order ?? 0), 0),
+            'status' => (int) (($data['status'] ?? $level->status ?? 1) ? 1 : 0),
+            'sort_order' => max((int) ($data['sort_order'] ?? $level->sort_order ?? 0), 0),
             'remark' => $this->normalizeNullableString($data['remark'] ?? $level?->remark),
         ];
     }

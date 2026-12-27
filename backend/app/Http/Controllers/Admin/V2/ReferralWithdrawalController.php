@@ -16,6 +16,7 @@ use App\Services\Admin\V2\AdminReferralWithdrawalActionV2Service;
 use App\Services\Referral\ReferralService;
 use App\Support\AdminPrivacy;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Pagination\LengthAwarePaginator;
 
 class ReferralWithdrawalController extends Controller
 {
@@ -29,10 +30,12 @@ class ReferralWithdrawalController extends Controller
         $privacy = AdminPrivacy::fromRequest($request);
         $paginator = $this->referrals->adminWithdrawalList($request->filters(), $request->pageSize());
 
-        $paginator->setCollection(collect($paginator->items())
-            ->filter(fn (mixed $item): bool => $item instanceof ReferralWithdrawal)
-            ->map(fn (ReferralWithdrawal $item): array => $this->referrals->adminWithdrawalProjection($item, $privacy))
-            ->values());
+        if ($paginator instanceof LengthAwarePaginator) {
+            $paginator->setCollection(collect($paginator->items())
+                ->filter(fn (mixed $item): bool => $item instanceof ReferralWithdrawal)
+                ->map(fn (ReferralWithdrawal $item): array => $this->referrals->adminWithdrawalProjection($item, $privacy))
+                ->values());
+        }
 
         return $this->paginate($paginator, ReferralWithdrawalListItemResource::class);
     }

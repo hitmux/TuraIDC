@@ -88,7 +88,7 @@ class ProductController extends Controller
             $product,
             $request->validated(),
             [
-                'user_id' => (int) ($user?->id ?? 0),
+                'user_id' => (int) ($user->id ?? 0),
                 'request_id' => (string) $request->header('X-Request-Id', ''),
                 'ip_address' => (string) $request->ip(),
                 'user' => $user,

@@ -423,7 +423,7 @@ class IntegrationPluginService
 
         $outTradeNo = 'TEST'.date('YmdHis').substr(bin2hex(random_bytes(4)), 0, 6);
         $result = $this->paymentGatewayOperationService->precreate(
-            gateway: (string) ($plugin->plugin_key ?? $plugin->key),
+            gateway: (string) ($plugin->plugin_key ?? $plugin->getAttribute('key') ?? ''),
             outTradeNo: $outTradeNo,
             amount: 0.01,
             subject: '插件测试订单',
@@ -488,8 +488,8 @@ class IntegrationPluginService
 
         $manifest = $this->scanner->find((string) $plugin->domain, (string) $plugin->slug);
         $capabilities = array_values(array_filter(
-            (array) ($manifest?->capabilities ?? []),
-            static fn (mixed $value): bool => is_string($value) && trim($value) !== ''
+            (array) ($manifest->capabilities ?? []),
+            static fn (string $value): bool => trim($value) !== ''
         ));
 
         if ($capabilities === []) {
@@ -615,7 +615,7 @@ class IntegrationPluginService
             'risk_warning' => $isDemo ? '示例插件存在生产安全风险，严禁在生产环境启用，请尽快停用并卸载' : null,
             'can_enable' => $plugin instanceof IntegrationPlugin && ! $plugin->isEnabled() && $enableDisabledReason === null,
             'enable_disabled_reason' => $enableDisabledReason,
-            'status' => (int) ($plugin?->status ?? IntegrationPlugin::STATUS_DISABLED),
+            'status' => (int) ($plugin->status ?? IntegrationPlugin::STATUS_DISABLED),
             'installed_at' => $plugin?->installed_at?->format('Y-m-d H:i:s'),
             'updated_at' => $plugin?->updated_at?->format('Y-m-d H:i:s'),
             'binding_counts' => $referenceCounts,
@@ -745,7 +745,7 @@ class IntegrationPluginService
      */
     private function pluginReferenceCounts(?IntegrationPlugin $plugin, array $tables): array
     {
-        $pluginId = (int) ($plugin?->id ?? 0);
+        $pluginId = (int) ($plugin->id ?? 0);
         if ($pluginId <= 0) {
             return [];
         }
@@ -853,7 +853,7 @@ class IntegrationPluginService
      */
     private function resolvedPluginReferenceCounts(?IntegrationPlugin $plugin, array $referenceCountsByPluginId): array
     {
-        $pluginId = (int) ($plugin?->id ?? 0);
+        $pluginId = (int) ($plugin->id ?? 0);
         if ($pluginId <= 0) {
             return [];
         }
@@ -870,7 +870,7 @@ class IntegrationPluginService
      */
     private function resolvedLatestRuntimeLog(?IntegrationPlugin $plugin, array $latestRuntimeLogsByPluginId): ?array
     {
-        $pluginId = (int) ($plugin?->id ?? 0);
+        $pluginId = (int) ($plugin->id ?? 0);
         if ($pluginId <= 0) {
             return null;
         }
@@ -887,7 +887,7 @@ class IntegrationPluginService
      */
     private function latestRuntimeLog(?IntegrationPlugin $plugin): ?array
     {
-        $pluginId = (int) ($plugin?->id ?? 0);
+        $pluginId = (int) ($plugin->id ?? 0);
         if ($pluginId <= 0 || ! Schema::hasTable('integration_plugin_runtime_logs')) {
             return null;
         }

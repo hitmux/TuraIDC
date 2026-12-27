@@ -5,7 +5,12 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $started_at
+ * @property Carbon|null $finished_at
+ */
 class ScheduleRunLog extends Model
 {
     protected $fillable = [

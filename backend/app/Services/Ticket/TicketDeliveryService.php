@@ -181,7 +181,7 @@ class TicketDeliveryService
             'upstream_department_id' => $binding?->upstream_department_id,
             'upstream_service_id' => $binding?->upstream_service_id,
             'upstream_ticket_id' => $binding?->upstream_ticket_id,
-            'attempts' => (int) ($binding?->attempts ?? 0),
+            'attempts' => (int) ($binding->attempts ?? 0),
             'last_attempt_at' => $binding?->last_attempt_at?->format('Y-m-d H:i:s'),
             'delivered_at' => $binding?->delivered_at?->format('Y-m-d H:i:s'),
             'last_error' => $binding?->last_error,
@@ -572,7 +572,7 @@ class TicketDeliveryService
                     'binding_id' => $binding->id,
                     'operation' => 'ticket.create',
                     'event' => 'late_success',
-                    'status' => (string) ($binding->fresh()?->status ?? 'unknown'),
+                    'status' => (string) ($binding->fresh()->status ?? 'unknown'),
                     'reason_code' => 'stale_claim_completed',
                     'provider_key' => $binding->provider_key,
                     'supplier_id' => $binding->supplier_id,
@@ -738,8 +738,9 @@ class TicketDeliveryService
         $delivery->refresh();
         $delivery->loadMissing('reply.ticket.upstreamBinding');
 
-        $binding = $reply->ticket->upstreamBinding;
-        $this->recordLog($reply->ticket, [
+        $ticket = $reply->ticket;
+        $binding = $ticket->upstreamBinding;
+        $this->recordLog($ticket, [
             'ticket_reply_id' => $reply->id,
             'delivery_id' => $delivery->id,
             'binding_id' => $binding->id,
@@ -751,12 +752,12 @@ class TicketDeliveryService
             'attempt' => (int) $delivery->attempts + 1,
             'message' => '开始提交工单回复到上游',
         ]);
-        $this->attemptReply($delivery, function () use ($reply, $binding, $delivery): void {
-            $supplier = $this->supplierForBinding($reply->ticket);
+        $this->attemptReply($delivery, function () use ($reply, $ticket, $binding, $delivery): void {
+            $supplier = $this->supplierForBinding($ticket);
             $attachments = $this->uploadAttachments($supplier, (array) $reply->attachments);
             $response = $this->ticketDelivery($supplier)->postTicketEndpoint($supplier, '/ticket/reply', [
                 'tid' => $binding->upstream_ticket_id,
-                'content' => (string) ($reply->delivery?->content_prefix ?? '').ltrim((string) $reply->content),
+                'content' => (string) ($reply->delivery->content_prefix ?? '').ltrim((string) $reply->content),
                 'attachment' => $attachments,
                 'is_api' => 1,
                 'request_id' => (string) ($delivery->idempotency_key ?? 'ticket-reply:'.$reply->id),
@@ -900,15 +901,18 @@ class TicketDeliveryService
             return;
         }
 
-        $this->recordLog($reply->ticket, [
+        $ticket = $reply->ticket instanceof Ticket ? $reply->ticket : null;
+        $binding = $ticket?->upstreamBinding;
+
+        $this->recordLog($ticket, [
             'ticket_reply_id' => $reply->id,
             'delivery_id' => $delivery->id,
-            'binding_id' => $reply->ticket->upstreamBinding?->id,
+            'binding_id' => $binding?->id,
             'operation' => 'ticket.reply',
             'event' => 'queued',
             'status' => 'pending',
-            'provider_key' => $reply->ticket->upstreamBinding?->provider_key,
-            'supplier_id' => $reply->ticket->upstreamBinding?->supplier_id,
+            'provider_key' => $binding?->provider_key,
+            'supplier_id' => $binding?->supplier_id,
             'message' => '工单回复已进入上游投递队列',
         ]);
         DeliverTicketReplyToUpstreamJob::dispatch((int) $reply->id)->afterCommit();
@@ -990,7 +994,7 @@ class TicketDeliveryService
                         'delivery_id' => $delivery->id,
                         'operation' => 'ticket.reply',
                         'event' => 'late_success',
-                        'status' => (string) ($delivery->fresh()?->status ?? 'unknown'),
+                        'status' => (string) ($delivery->fresh()->status ?? 'unknown'),
                         'reason_code' => 'stale_claim_completed',
                         'message' => '回复投递返回成功，但本地记录已由其他任务处理',
                     ]);
@@ -1066,7 +1070,7 @@ class TicketDeliveryService
             : null;
         throw_if($supplier === null, new BusinessException('工单上游供应商未配置', 42200));
 
-        $providerKey = trim((string) ($ticket->upstreamBinding?->provider_key ?? ''));
+        $providerKey = trim((string) $ticket->upstreamBinding->provider_key);
         $supplier = $this->bindings->supplierWithRuntimeCredentials(
             $supplier,
             true,
@@ -1079,6 +1083,9 @@ class TicketDeliveryService
         return $supplier;
     }
 
+    /**
+     * @return Builder<TicketUpstreamDeliveryLog>
+     */
     private function logsQuery(Ticket $ticket): Builder
     {
         return TicketUpstreamDeliveryLog::query()
@@ -1093,15 +1100,40 @@ class TicketDeliveryService
             return;
         }
 
+        $payload = [
+            'ticket_id' => $ticket->id,
+            'direction' => self::DIRECTION_OUTBOUND,
+            'operation' => 'ticket.create',
+            'event' => 'info',
+            'status' => 'pending',
+            'occurred_at' => now(),
+        ];
+
+        foreach ([
+            'ticket_id',
+            'ticket_reply_id',
+            'binding_id',
+            'delivery_id',
+            'direction',
+            'operation',
+            'event',
+            'status',
+            'reason_code',
+            'provider_key',
+            'supplier_id',
+            'attempt',
+            'http_status',
+            'duration_ms',
+            'message',
+            'occurred_at',
+        ] as $field) {
+            if (array_key_exists($field, $data)) {
+                $payload[$field] = $data[$field];
+            }
+        }
+
         try {
-            TicketUpstreamDeliveryLog::query()->create(array_merge([
-                'ticket_id' => $ticket->id,
-                'direction' => self::DIRECTION_OUTBOUND,
-                'operation' => 'ticket.create',
-                'event' => 'info',
-                'status' => 'pending',
-                'occurred_at' => now(),
-            ], $data));
+            TicketUpstreamDeliveryLog::query()->create($payload);
         } catch (\Throwable $e) {
             Log::warning('写入工单上游投递日志失败', [
                 'ticket_id' => $ticket->id,

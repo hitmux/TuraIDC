@@ -18,7 +18,7 @@ class UpdateEmailRequest extends ClientFormRequest
 
     public function rules(): array
     {
-        $hasBoundEmail = trim((string) ($this->user()?->email ?? '')) !== '';
+        $hasBoundEmail = trim((string) ($this->user()->email ?? '')) !== '';
 
         return [
             'email' => 'required|email|max:100|unique:users,email,'.$this->user()?->id,

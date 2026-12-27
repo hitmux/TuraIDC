@@ -19,7 +19,7 @@ class UpdatePhoneRequest extends ClientFormRequest
 
     public function rules(): array
     {
-        $hasBoundPhone = trim((string) ($this->user()?->phone ?? '')) !== '';
+        $hasBoundPhone = trim((string) ($this->user()->phone ?? '')) !== '';
 
         return [
             'phone' => ['required', 'string', 'max:20', function (string $attribute, mixed $value, Closure $fail) {

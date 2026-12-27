@@ -93,7 +93,7 @@ final readonly class AdjustUserBalanceAction
             ): array {
                 /** @var User $lockedUser */
                 $lockedUser = User::query()->lockForUpdate()->findOrFail($userId);
-                $currentBalanceMoney = self::toMoney($this->accountService->cashBalance($lockedUser, true));
+                $currentBalanceMoney = Money::parseOrZero($this->accountService->cashBalance($lockedUser, true));
                 $newBalanceMoney = $currentBalanceMoney->add($targetMoney);
 
                 if ($newBalanceMoney->isNegative()) {
@@ -182,7 +182,7 @@ final readonly class AdjustUserBalanceAction
             return null;
         }
 
-        $invoiceAmountMoney = self::toMoney($invoice->amount);
+        $invoiceAmountMoney = Money::parseOrZero($invoice->amount);
         if (! $invoiceAmountMoney->equals($targetMoney->abs())) {
             throw new BusinessException('该幂等标识已用于另一笔余额调整，请刷新页面后重试');
         }
@@ -218,14 +218,5 @@ final readonly class AdjustUserBalanceAction
             'transaction' => $transaction,
             'recharge_record' => $rechargeRecord,
         ];
-    }
-
-    private static function toMoney(mixed $value): Money
-    {
-        if (! is_numeric($value)) {
-            return Money::zero();
-        }
-
-        return Money::fromNumeric($value);
     }
 }

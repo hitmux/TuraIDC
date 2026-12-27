@@ -88,14 +88,14 @@ class ClientOrderQueryService
             ->sum('amount');
 
         return [
-            'total' => (int) ($row?->total ?? 0),
-            'pending' => (int) ($row?->pending ?? 0),
-            'paid' => (int) ($row?->paid ?? 0),
-            'processing' => (int) ($row?->processing ?? 0),
-            'completed' => (int) ($row?->completed ?? 0),
-            'cancelled' => (int) ($row?->cancelled ?? 0),
-            'refunded' => (int) ($row?->refunded ?? 0),
-            'unpaid_amount' => number_format((float) ($row?->unpaid_amount ?? 0), 2, '.', ''),
+            'total' => (int) ($row->total ?? 0),
+            'pending' => (int) ($row->pending ?? 0),
+            'paid' => (int) ($row->paid ?? 0),
+            'processing' => (int) ($row->processing ?? 0),
+            'completed' => (int) ($row->completed ?? 0),
+            'cancelled' => (int) ($row->cancelled ?? 0),
+            'refunded' => (int) ($row->refunded ?? 0),
+            'unpaid_amount' => number_format((float) ($row->unpaid_amount ?? 0), 2, '.', ''),
             'month_amount' => number_format((float) $monthAmount, 2, '.', ''),
         ];
     }
@@ -155,7 +155,7 @@ class ClientOrderQueryService
             'quantity' => (int) ($order->quantity ?? 1),
             'product_name' => (string) ($order->display_product_name ?? $order->product_spec_snapshot ?? ''),
             'product_full_path' => $this->productFullPathResolver->pathForOrder($order),
-            'service_name' => (string) ($order->service?->name ?? ''),
+            'service_name' => (string) ($order->service->name ?? ''),
             'invoice' => $order->invoice ? [
                 'id' => (int) $order->invoice->id,
                 'invoice_no' => (string) $order->invoice->invoice_no,
@@ -214,7 +214,7 @@ class ClientOrderQueryService
     {
         $order->loadMissing('invoice.payments');
 
-        $payment = PaymentChannelProjection::primaryThirdPartyPayment($order->invoice?->payments ?? []);
+        $payment = PaymentChannelProjection::primaryThirdPartyPayment($order->invoice->payments ?? []);
 
         if ($payment instanceof Payment) {
             return PaymentChannelProjection::fromPayment($payment);
@@ -259,7 +259,7 @@ class ClientOrderQueryService
      */
     private function serviceSnapshot(Order $order): ?array
     {
-        $snapshot = $order->service_snapshot;
+        $snapshot = $order->getAttribute('service_snapshot');
 
         if (is_array($snapshot) && $snapshot !== []) {
             return [

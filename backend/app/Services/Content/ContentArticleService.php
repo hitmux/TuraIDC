@@ -246,7 +246,7 @@ class ContentArticleService
     }
 
     /**
-     * @return array<int, string>
+     * @return Collection<int, ContentCategory>
      */
     public function publishedCategories(string $type): Collection
     {
@@ -291,11 +291,30 @@ class ContentArticleService
 
     /**
      * @param  array<string, mixed>  $data
-     * @return array<string, mixed>
+     * @return array{
+     *     content_type: string,
+     *     category_id: int,
+     *     title: string,
+     *     slug: string,
+     *     summary: string|null,
+     *     content: string,
+     *     category_name: string|null,
+     *     keywords: string|null,
+     *     cover_image: string|null,
+     *     status: int,
+     *     is_pinned: int,
+     *     is_recommended: int,
+     *     sort_order: int,
+     *     publish_at: Carbon|null,
+     *     last_published_at: Carbon|null,
+     *     operator: string|null,
+     *     remark: string|null,
+     *     trace_id: string|null,
+     * }
      */
     private function preparePayload(array $data, ?ContentArticle $article = null): array
     {
-        $type = trim((string) ($data['content_type'] ?? $data['type'] ?? $article?->type ?? ''));
+        $type = trim((string) ($data['content_type'] ?? $data['type'] ?? $article->type ?? ''));
         throw_if(! in_array($type, [ContentArticle::TYPE_NOTICE, ContentArticle::TYPE_HELP], true), new BusinessException('内容类型不正确'));
 
         $title = trim((string) ($data['title'] ?? ''));
@@ -304,7 +323,7 @@ class ContentArticleService
         $content = trim((string) ($data['content'] ?? ''));
         throw_if($content === '', new BusinessException('内容不能为空'));
 
-        $contentCategoryId = (int) ($data['category_id'] ?? $data['content_category_id'] ?? $article?->content_category_id ?? 0);
+        $contentCategoryId = (int) ($data['category_id'] ?? $data['content_category_id'] ?? $article->content_category_id ?? 0);
         throw_if($contentCategoryId <= 0, new BusinessException('请选择分类'));
 
         $contentCategory = ContentCategory::query()->find($contentCategoryId);
@@ -313,7 +332,7 @@ class ContentArticleService
 
         $status = array_key_exists('status', $data)
             ? (int) $data['status']
-            : (int) ($article?->status ?? ContentArticle::STATUS_DRAFT);
+            : (int) ($article->status ?? ContentArticle::STATUS_DRAFT);
 
         $publishAt = $this->resolvePublishAt(
             value: $data['publish_at'] ?? $article?->publish_at,
@@ -322,7 +341,7 @@ class ContentArticleService
 
         $lastPublishedAt = $article?->last_published_at;
         if ($status === ContentArticle::STATUS_PUBLISHED) {
-            $lastPublishedAt = $article?->status === ContentArticle::STATUS_PUBLISHED && $article?->last_published_at
+            $lastPublishedAt = $article?->status === ContentArticle::STATUS_PUBLISHED && $article->last_published_at
                 ? $article->last_published_at
                 : now();
         }
@@ -342,9 +361,9 @@ class ContentArticleService
             'keywords' => $this->normalizeNullableString($data['keywords'] ?? null),
             'cover_image' => $this->normalizeNullableString($data['cover_image'] ?? $article?->cover_image),
             'status' => $status,
-            'is_pinned' => (int) (($data['is_pinned'] ?? $article?->is_pinned ?? 0) ? 1 : 0),
-            'is_recommended' => (int) (($data['is_recommended'] ?? $article?->is_recommended ?? 0) ? 1 : 0),
-            'sort_order' => max((int) ($data['sort_order'] ?? $article?->sort_order ?? 0), 0),
+            'is_pinned' => (int) (($data['is_pinned'] ?? $article->is_pinned ?? 0) ? 1 : 0),
+            'is_recommended' => (int) (($data['is_recommended'] ?? $article->is_recommended ?? 0) ? 1 : 0),
+            'sort_order' => max((int) ($data['sort_order'] ?? $article->sort_order ?? 0), 0),
             'publish_at' => $publishAt,
             'last_published_at' => $lastPublishedAt,
             'operator' => $this->normalizeNullableString($data['operator'] ?? $article?->operator),

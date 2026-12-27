@@ -279,15 +279,18 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
      */
     public function loginResponse(Supplier $supplier): array
     {
+        $apiUsername = (string) $supplier->getAttribute('api_username');
+        $apiKey = (string) $supplier->getAttribute('api_key');
+
         // 密钥缺省即拒绝：账号或密钥为空时上游登录必然失败，与其等上游返回
         // 认证错误再转译，不如在出口处直接给出可定位的中文提示。
-        if (trim((string) $supplier->api_username) === '' || trim((string) $supplier->api_key) === '') {
+        if (trim($apiUsername) === '' || trim($apiKey) === '') {
             throw new BusinessException('供应商接口账号或密钥未配置，请先补全供应商凭据', 42200);
         }
 
         return $this->request($supplier, 'POST', '/v1/login_api', [
-            'account' => (string) $supplier->api_username,
-            'password' => (string) $supplier->api_key,
+            'account' => $apiUsername,
+            'password' => $apiKey,
         ]);
     }
 
@@ -624,7 +627,7 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
                 $error = '并发请求未返回有效响应';
             }
 
-            if ($status === 401 && $jwt !== null && trim($jwt) !== '') {
+            if ($status === 401 && trim($jwt) !== '') {
                 $this->forgetJwtCache($supplier);
             }
 
@@ -717,13 +720,12 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         $startedAt = microtime(true);
         $context = stream_context_create($this->buildContextOptions($method, $requestHeaders, $body, $connection['host']));
         error_clear_last();
+        http_clear_last_response_headers();
         $output = @file_get_contents($url, false, $context);
         $lastError = error_get_last();
-        // $http_response_header 只在 HTTP 包装器真正建立连接后于当前作用域生成；
-        // 连接被拒、DNS 解析失败、超时等情况下它根本不存在，裸 is_array() 会触发
-        // "Undefined variable" 警告并被 Laravel 错误处理器转成 ErrorException，
-        // 从而把真实网络错误（如 Could not resolve host）整个吞掉。
-        $responseHeaders = is_array($http_response_header ?? null) ? $http_response_header : [];
+        // 连接被拒、DNS 解析失败、超时等情况下无响应头，使用 http_get_last_response_headers()
+        // 并在请求前清空上一次响应头，避免访问未定义变量或串读旧响应头。
+        $responseHeaders = http_get_last_response_headers() ?? [];
         $httpCode = $this->resolveHttpCode($responseHeaders);
 
         if ($output === false) {
@@ -868,10 +870,11 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
         $startedAt = microtime(true);
         $context = stream_context_create($this->buildContextOptions($method, $requestHeaders, $body, $connection['host']));
         error_clear_last();
+        http_clear_last_response_headers();
         $output = @file_get_contents($url, false, $context);
         $lastError = error_get_last();
-        // 连接失败时 $http_response_header 不存在，用 ?? null 兜住，理由同 requestText()。
-        $responseHeaders = is_array($http_response_header ?? null) ? $http_response_header : [];
+        // 连接失败时无响应头，理由同 requestText()。
+        $responseHeaders = http_get_last_response_headers() ?? [];
         $httpCode = $this->resolveHttpCode($responseHeaders);
         $contentType = $this->resolveHeaderValue($responseHeaders, 'Content-Type');
 
@@ -906,8 +909,9 @@ class HostingPanelApiTransport implements ProvidesBoundedCustomModulePage, Provi
                 $retryHeaders = [...$requestHeaders, 'Cookie: '.$challengeCookie];
                 $retryContext = stream_context_create($this->buildContextOptions($method, $retryHeaders, $body, $connection['host']));
                 error_clear_last();
+                http_clear_last_response_headers();
                 $retryOutput = @file_get_contents($url, false, $retryContext);
-                $retryHeadersRaw = is_array($http_response_header ?? null) ? $http_response_header : [];
+                $retryHeadersRaw = http_get_last_response_headers() ?? [];
 
                 if ($retryOutput !== false) {
                     $output = $retryOutput;
@@ -1869,20 +1873,6 @@ PHP;
             || str_starts_with($prefix, '<body');
     }
 
-    private function sanitizeLogPayload(array|string $payload): array
-    {
-        if (is_array($payload)) {
-            return $this->sanitizeLogArray($payload);
-        }
-
-        $decoded = json_decode($payload, true);
-        if (is_array($decoded)) {
-            return ['raw' => $this->sanitizeLogArray($decoded)];
-        }
-
-        return ['raw' => $this->sanitizeLogValue($payload)];
-    }
-
     private function sanitizeLogArray(array $data): array
     {
         if (array_is_list($data)) {
@@ -1995,18 +1985,6 @@ PHP;
     private function elapsedMilliseconds(float $startedAt): int
     {
         return (int) round((microtime(true) - $startedAt) * 1000);
-    }
-
-    private function resolveResponseDurationMs(mixed $response): ?int
-    {
-        if (! $response || ! method_exists($response, 'handlerStats')) {
-            return null;
-        }
-
-        $stats = (array) $response->handlerStats();
-        $seconds = $stats['total_time'] ?? null;
-
-        return is_numeric($seconds) ? (int) round(((float) $seconds) * 1000) : null;
     }
 
     /**

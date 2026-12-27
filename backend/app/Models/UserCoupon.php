@@ -7,7 +7,16 @@ namespace App\Models;
 use App\Constants\UserCouponStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $claimed_at
+ * @property Carbon|null $used_at
+ * @property Carbon|null $revoked_at
+ * @property Carbon|null $reserved_until
+ * @property Carbon|null $granted_at
+ * @property Carbon|null $last_used_at
+ */
 class UserCoupon extends Model
 {
     protected $fillable = [
@@ -50,11 +59,17 @@ class UserCoupon extends Model
         });
     }
 
+    /**
+     * @return BelongsTo<Coupon, $this>
+     */
     public function coupon(): BelongsTo
     {
         return $this->belongsTo(Coupon::class);
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);

@@ -42,13 +42,13 @@ final class ProductDescriptionSyncService
         try {
             Log::info('[商品描述同步] 执行完成', [
                 'overwrite' => $overwrite,
-                'summary' => $result['summary'] ?? [],
+                'summary' => $result['summary'],
                 'items' => array_map(static fn (array $item): array => [
                     'id' => $item['id'] ?? null,
                     'status' => $item['status'] ?? '',
                     'changed' => $item['changed'] ?? null,
                     'message' => $item['message'] ?? '',
-                ], $result['items'] ?? []),
+                ], $result['items']),
             ]);
         } catch (\Throwable) {
             // 日志失败不影响同步结果

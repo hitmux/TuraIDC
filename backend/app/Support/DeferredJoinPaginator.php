@@ -6,7 +6,6 @@ namespace App\Support;
 
 use Illuminate\Contracts\Pagination\LengthAwarePaginator as LengthAwarePaginatorContract;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Pagination\Paginator;
 
@@ -111,7 +110,7 @@ final class DeferredJoinPaginator
             }
         }
 
-        return new LengthAwarePaginator($items instanceof Collection ? $items : $model->newCollection(), $total, $perPage, $page, [
+        return new LengthAwarePaginator($items, $total, $perPage, $page, [
             'path' => Paginator::resolveCurrentPath(),
             'pageName' => $pageName,
         ]);

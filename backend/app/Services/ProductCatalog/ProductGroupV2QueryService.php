@@ -14,6 +14,7 @@ use App\Support\SiteProductGroupQuery;
 use App\Support\SqlLike;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 
@@ -58,9 +59,9 @@ class ProductGroupV2QueryService
     /**
      * @param  array<string, mixed>  $filters
      * @return array{
-     *     roots: Collection<int, FirstProductGroup>,
-     *     seconds_by_first: Collection<int, Collection<int, SecondProductGroup>>,
-     *     thirds_by_second: Collection<int, Collection<int, ThirdProductGroup>>
+     *     roots: EloquentCollection<int, FirstProductGroup>,
+     *     seconds_by_first: Collection<int|string, EloquentCollection<int, SecondProductGroup>>,
+     *     thirds_by_second: Collection<int|string, EloquentCollection<int, ThirdProductGroup>>
      * }
      */
     public function listAdminTreeGroups(array $filters): array
@@ -85,10 +86,15 @@ class ProductGroupV2QueryService
             ->get();
 
         if ($roots->isEmpty()) {
+            /** @var Collection<int|string, EloquentCollection<int, SecondProductGroup>> $emptySeconds */
+            $emptySeconds = collect();
+            /** @var Collection<int|string, EloquentCollection<int, ThirdProductGroup>> $emptyThirds */
+            $emptyThirds = collect();
+
             return [
                 'roots' => $roots,
-                'seconds_by_first' => collect(),
-                'thirds_by_second' => collect(),
+                'seconds_by_first' => $emptySeconds,
+                'thirds_by_second' => $emptyThirds,
             ];
         }
 
@@ -107,10 +113,13 @@ class ProductGroupV2QueryService
             ->get();
 
         if ($seconds->isEmpty()) {
+            /** @var Collection<int|string, EloquentCollection<int, ThirdProductGroup>> $emptyThirds */
+            $emptyThirds = collect();
+
             return [
                 'roots' => $roots,
                 'seconds_by_first' => $seconds->groupBy('first_product_group_id'),
-                'thirds_by_second' => collect(),
+                'thirds_by_second' => $emptyThirds,
             ];
         }
 
@@ -225,7 +234,7 @@ class ProductGroupV2QueryService
             )
             ->orderBy('second_product_groups.sort_order')
             ->orderBy('second_product_groups.id')
-            ->paginate($this->perPage($filters, 20, 50), ['second_product_groups.*'], 'page', $this->page($filters));
+            ->paginate($this->perPage($filters, 20, 50), ['*'], 'page', $this->page($filters));
     }
 
     /**
@@ -243,7 +252,10 @@ class ProductGroupV2QueryService
             ->where('is_visible', 1)
             ->with(['secondProductGroup.firstProductGroup'])
             ->withCount([
-                'products as product_count' => fn (Builder $query) => $query->onSale(),
+                'products as product_count' => function (Builder $query): void {
+                    /** @var Builder<Product> $query */
+                    $query->onSale();
+                },
             ])
             ->orderBy('sort_order')
             ->orderBy('id')

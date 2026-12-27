@@ -300,7 +300,7 @@ final class PanelAccessExtractor
      * 但不会覆盖商家明确给出的字段。
      *
      * @param  array<string, string>  $panel  extract() 的结果
-     * @param  array<int, string>  $htmlFragments
+     * @param  array<int, mixed>  $htmlFragments
      * @return array<string, string>
      */
     public static function mergeHtmlSources(array $panel, array $htmlFragments): array

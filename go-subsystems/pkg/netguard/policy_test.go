@@ -184,7 +184,7 @@ func TestSafeDialer_BlocksLoopbackAndAllowsWhenPermitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to start loopback listener: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	go func() {
 		for {

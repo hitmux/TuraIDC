@@ -15,12 +15,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
  * @property array|null $setup_fees 每周期独立初装费（JSON 列，casts array）
  * @property string|null $pay_type 付款类型（recurring/free/onetime/day/hour）
+ * @property Carbon|null $description_synced_at
  */
 class Product extends Model
 {
@@ -270,7 +272,7 @@ class Product extends Model
             // 改用容器单例后同一商品只查一次。
             $display = app(ProductDisplayNameResolver::class)->resolveForProduct($this);
 
-            return trim((string) ($display['product_display_name'] ?? ''));
+            return trim($display['product_display_name']);
         } catch (\Throwable) {
             return '';
         }
@@ -279,6 +281,8 @@ class Product extends Model
     /**
      * 商品所属分组。product_group_id 物理指向三级分组表 third_product_groups.id
      * （一级/二级表仅作分类导航层），列名沿用历史约定以保持 API 与数据兼容。
+     *
+     * @return BelongsTo<ThirdProductGroup, $this>
      */
     public function productGroup(): BelongsTo
     {
@@ -296,16 +300,25 @@ class Product extends Model
         return $this->belongsTo(ProductDiscountGroup::class, 'product_discount_group_id');
     }
 
+    /**
+     * @return HasOne<Supplier, $this>
+     */
     public function supplier(): HasOne
     {
         return $this->hasOne(Supplier::class, 'id', 'id')->whereRaw('1 = 0');
     }
 
+    /**
+     * @return HasMany<Order, $this>
+     */
     public function orders(): HasMany
     {
         return $this->hasMany(Order::class);
     }
 
+    /**
+     * @return HasMany<Service, $this>
+     */
     public function services(): HasMany
     {
         return $this->hasMany(Service::class);
@@ -399,13 +412,14 @@ class Product extends Model
         }
 
         return $query->whereIn('product_group_id', self::rootProductGroupSubquery()
-            ->when($code !== '', fn (Builder $builder) => $builder->where('root.code', $code))
-            ->when($productType !== '', fn (Builder $builder) => $builder->where('root.product_type', ProductType::normalizeBusinessValue($productType))));
+            ->when($code !== '', fn (QueryBuilder $builder) => $builder->where('root.code', $code))
+            ->when($productType !== '', fn (QueryBuilder $builder) => $builder->where('root.product_type', ProductType::normalizeBusinessValue($productType))));
     }
 
-    private static function rootProductGroupSubquery(): Builder
+    private static function rootProductGroupSubquery(): QueryBuilder
     {
         return ThirdProductGroup::query()
+            ->toBase()
             ->select('leaf.id')
             ->from('third_product_groups as leaf')
             ->join('second_product_groups as parent', 'parent.id', '=', 'leaf.second_product_group_id')
@@ -655,7 +669,7 @@ class Product extends Model
 
     public static function optionalSelectColumns(array $columns): array
     {
-        $connectionName = (new static)->getConnectionName() ?: config('database.default', 'default');
+        $connectionName = (new self)->getConnectionName() ?: config('database.default', 'default');
 
         try {
             $available = self::cachedProductColumns($connectionName);

@@ -68,9 +68,7 @@ final class TicketDeliveryController extends Controller
 
             return DB::transaction(function () use ($data): TicketDeliveryRule {
                 $products = $data['product_ids'] ?? [];
-                unset($data['product_ids']);
-                $data['provider_key'] = ProviderKey::ZJMF_FINANCE_API;
-                $rule = TicketDeliveryRule::create($data);
+                $rule = TicketDeliveryRule::create($this->extractRuleAttributes($data));
                 $rule->products()->sync($products);
 
                 return $rule->load('products:id');
@@ -89,8 +87,7 @@ final class TicketDeliveryController extends Controller
             $products = $data['product_ids'] ?? [];
             unset($data['product_ids']);
             DB::transaction(function () use ($rule, $data, $products): void {
-                $data['provider_key'] = ProviderKey::ZJMF_FINANCE_API;
-                $rule->update($data);
+                $rule->update($this->extractRuleAttributes($data));
                 $rule->products()->sync($products);
             });
         });
@@ -188,7 +185,7 @@ final class TicketDeliveryController extends Controller
 
             // 配置写入成功后记录管理员操作审计，便于追踪上传防护白名单/限流的变更。
             $this->operationLogService->write(
-                userId: (int) ($request->user()?->id ?? 0),
+                userId: (int) ($request->user()->id ?? 0),
                 userType: 'admin',
                 action: 'ticket.upload_guard.update',
                 module: 'ticket',
@@ -197,7 +194,7 @@ final class TicketDeliveryController extends Controller
                     'title' => '工单传递上传防护配置更新',
                     'before' => $before,
                     'after' => $payload,
-                    'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? ''),
+                    'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? ''),
                     'trace_id' => (string) $request->header('X-Request-Id', ''),
                 ],
                 ipAddress: (string) $request->ip(),
@@ -253,6 +250,46 @@ final class TicketDeliveryController extends Controller
         );
 
         return filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array{
+     *     name: mixed,
+     *     department: mixed,
+     *     supplier_id: int,
+     *     provider_key: string,
+     *     product_scope_mode: mixed,
+     *     upstream_department_id: mixed,
+     *     enabled?: mixed,
+     *     sync_admin_replies?: mixed,
+     *     mask_keywords?: mixed
+     * }
+     */
+    private function extractRuleAttributes(array $data): array
+    {
+        $attributes = [
+            'name' => $data['name'],
+            'department' => $data['department'],
+            'supplier_id' => (int) $data['supplier_id'],
+            'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+            'product_scope_mode' => $data['product_scope_mode'],
+            'upstream_department_id' => $data['upstream_department_id'],
+        ];
+
+        if (array_key_exists('enabled', $data)) {
+            $attributes['enabled'] = $data['enabled'];
+        }
+
+        if (array_key_exists('sync_admin_replies', $data)) {
+            $attributes['sync_admin_replies'] = $data['sync_admin_replies'];
+        }
+
+        if (array_key_exists('mask_keywords', $data)) {
+            $attributes['mask_keywords'] = $data['mask_keywords'];
+        }
+
+        return $attributes;
     }
 
     private function ensureRuleTarget(array $data, ?TicketDeliveryRule $existing = null): void

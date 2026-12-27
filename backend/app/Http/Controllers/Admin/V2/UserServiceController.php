@@ -605,11 +605,11 @@ class UserServiceController extends Controller
     private function adminContext(Request $request): array
     {
         return [
-            'operator_id' => (int) ($request->user()?->id ?? 0),
-            'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? $request->user()?->email ?? 'admin'),
+            'operator_id' => (int) ($request->user()->id ?? 0),
+            'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
             'actor_type' => 'admin',
-            'actor_user_id' => (int) ($request->user()?->id ?? 0),
-            'actor_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? $request->user()?->email ?? 'admin'),
+            'actor_user_id' => (int) ($request->user()->id ?? 0),
+            'actor_name' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
             'trace_id' => (string) ($request->header('X-Request-Id', '')),
             'ip_address' => (string) $request->ip(),
         ];

@@ -260,7 +260,7 @@ class Setting extends Model
 
     private static function settingsTableExists(): bool
     {
-        $connectionName = (new static)->getConnectionName() ?: config('database.default', 'default');
+        $connectionName = (new self)->getConnectionName() ?: config('database.default', 'default');
 
         if (array_key_exists($connectionName, self::$tableExistsCache)) {
             return self::$tableExistsCache[$connectionName];
@@ -285,7 +285,7 @@ class Setting extends Model
 
     private static function reportSettingsReadFailure(QueryException $exception, string $group): void
     {
-        $connectionName = (new static)->getConnectionName() ?: config('database.default', 'default');
+        $connectionName = (new self)->getConnectionName() ?: config('database.default', 'default');
         unset(self::$tableExistsCache[$connectionName]);
 
         Log::warning('[settings] 读取 settings 表失败', [

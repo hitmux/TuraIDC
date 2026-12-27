@@ -691,8 +691,8 @@ class ServiceConsoleController extends Controller
 
         return [
             'actor_type' => $actorType,
-            'actor_user_id' => (int) ($user?->id ?? 0),
-            'actor_name' => (string) ($user?->display_name ?? $user?->nickname ?? $user?->email ?? ''),
+            'actor_user_id' => (int) ($user->id ?? 0),
+            'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
             'ip_address' => (string) $request->ip(),
             'trace_id' => (string) $request->header('X-Request-Id', ''),
             'request_origin' => $this->resolveRequestOrigin($request),
@@ -731,7 +731,7 @@ class ServiceConsoleController extends Controller
 
     private function executeLockedServiceAction(Request $request, int $serviceId, string $action, callable $callback): mixed
     {
-        $userId = (int) ($request->user()?->id ?? 0);
+        $userId = (int) ($request->user()->id ?? 0);
         $lockKey = sprintf('lock:client:service:%d:%d:%s', $userId, $serviceId, sha1($action));
 
         try {

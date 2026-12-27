@@ -340,10 +340,10 @@ class CouponService
             return collect($productsByGroup->get($effectiveGroupId, collect()))
                 ->map(function (Product $product) use ($fullName) {
                     $displayPayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product);
-                    $customDisplayName = trim((string) ($displayPayload['custom_display_name'] ?? ''));
-                    $productSpecDisplay = trim((string) ($displayPayload['product_spec_display'] ?? ''));
-                    $cpuMemoryDisplay = trim((string) ($displayPayload['cpu_memory_display'] ?? ''));
-                    $combinedDisplayName = trim((string) ($displayPayload['combined_display_name'] ?? ''));
+                    $customDisplayName = trim($displayPayload['custom_display_name']);
+                    $productSpecDisplay = trim($displayPayload['product_spec_display']);
+                    $cpuMemoryDisplay = trim($displayPayload['cpu_memory_display']);
+                    $combinedDisplayName = trim($displayPayload['combined_display_name']);
                     $defaultDisplayName = '未配置规格 #'.(int) $product->id;
                     $displayName = $customDisplayName
                         ?: ($productSpecDisplay ?: ($cpuMemoryDisplay ?: ($combinedDisplayName ?: $defaultDisplayName)));
@@ -1004,66 +1004,6 @@ class CouponService
             });
     }
 
-    private function buildOwnedCouponItems(User $user, array $filters = []): Collection
-    {
-        if (! $this->hasUserCouponsTable()) {
-            return collect();
-        }
-
-        $keyword = trim((string) ($filters['keyword'] ?? ''));
-        $statusFilter = trim((string) ($filters['status'] ?? 'all'));
-        $hasPlacedOrder = $this->hasUserPlacedOrder((int) $user->id);
-
-        $userCoupons = UserCoupon::query()
-            ->with('coupon')
-            ->where('user_id', $user->id)
-            ->whereHas('coupon')
-            ->when($keyword !== '', function ($query) use ($keyword) {
-                $query->whereHas('coupon', function ($couponQuery) use ($keyword) {
-                    $couponQuery->where(function ($builder) use ($keyword) {
-                        $builder
-                            ->where('name', 'like', SqlLike::contains($keyword))
-                            ->orWhere('description', 'like', SqlLike::contains($keyword));
-                    });
-                });
-            })
-            ->orderByDesc('id')
-            ->get();
-
-        if ($userCoupons->isEmpty()) {
-            return collect();
-        }
-
-        $couponIds = $userCoupons->pluck('coupon_id')->map(fn ($id) => (int) $id)->unique()->all();
-        $userUsedCounts = Invoice::query()
-            ->selectRaw('coupon_id, COUNT(*) as used_count')
-            ->where('user_id', $user->id)
-            ->whereNotNull('coupon_id')
-            ->where('status', '!=', InvoiceStatus::CANCELLED)
-            ->whereIn('coupon_id', $couponIds)
-            ->groupBy('coupon_id')
-            ->pluck('used_count', 'coupon_id');
-
-        $productNameMap = $this->resolveProductNameMapFromCoupons(
-            $userCoupons->map(fn (UserCoupon $userCoupon) => $userCoupon->coupon)->filter()
-        );
-
-        $items = $userCoupons->map(function (UserCoupon $userCoupon) use ($userUsedCounts, $productNameMap, $hasPlacedOrder) {
-            return $this->transformOwnedCouponForUser(
-                $userCoupon,
-                (int) ($userUsedCounts[(int) $userCoupon->coupon_id] ?? 0),
-                $hasPlacedOrder,
-                $productNameMap
-            );
-        });
-
-        if (in_array($statusFilter, ['available', 'used_up', 'expired'], true)) {
-            $items = $items->where('status', $statusFilter)->values();
-        }
-
-        return $items->values();
-    }
-
     private function buildOwnedCouponPageQuery(User $user, array $filters = [], bool $applyStatusFilter = true)
     {
         $userId = (int) $user->id;
@@ -1109,47 +1049,6 @@ class CouponService
                 $productNameMap
             );
         });
-    }
-
-    private function buildClaimablePublicCouponItems(User $user, array $filters = []): Collection
-    {
-        $keyword = trim((string) ($filters['keyword'] ?? ''));
-        $statusFilter = trim((string) ($filters['status'] ?? 'all'));
-        $ownedCouponIds = $this->hasUserCouponsTable()
-            ? UserCoupon::query()
-                ->where('user_id', $user->id)
-                ->pluck('coupon_id')
-                ->map(fn ($id) => (int) $id)
-                ->all()
-            : [];
-
-        $coupons = Coupon::query()
-            ->where('distribution_type', 'public')
-            ->when($ownedCouponIds !== [], fn ($query) => $query->whereNotIn('id', $ownedCouponIds))
-            ->when($keyword !== '', function ($query) use ($keyword) {
-                $query->where(function ($builder) use ($keyword) {
-                    $builder
-                        ->where('name', 'like', SqlLike::contains($keyword))
-                        ->orWhere('description', 'like', SqlLike::contains($keyword));
-                });
-            })
-            ->withCount('userCoupons')
-            ->orderByDesc('sort_order')
-            ->orderByDesc('id')
-            ->get();
-
-        if ($coupons->isEmpty()) {
-            return collect();
-        }
-
-        $productNameMap = $this->resolveProductNameMapFromCoupons($coupons);
-        $items = $coupons->map(fn (Coupon $coupon) => $this->transformPublicCouponForUser($coupon, $productNameMap));
-
-        if (in_array($statusFilter, ['available', 'used_up', 'expired'], true)) {
-            $items = $items->where('status', $statusFilter)->values();
-        }
-
-        return $items->values();
     }
 
     private function buildPublicClaimableCouponQuery(User $user, array $filters = [], bool $applyStatusFilter = true)
@@ -1387,7 +1286,7 @@ class CouponService
         return [
             'id' => (int) $coupon->id,
             'coupon_campaign_id' => (int) ($coupon->coupon_campaign_id ?? 0),
-            'coupon_campaign_name' => (string) ($coupon->couponCampaign?->name ?? ''),
+            'coupon_campaign_name' => (string) ($coupon->couponCampaign->name ?? ''),
             'name' => (string) $coupon->name,
             'description' => (string) ($coupon->description ?? ''),
             'distribution_type' => (string) ($coupon->distribution_type ?? 'public'),
@@ -2232,7 +2131,7 @@ class CouponService
 
     private function shouldKeepFirstOrderUserCouponUsed(UserCoupon $userCoupon): bool
     {
-        return (bool) ($userCoupon->coupon?->first_order_only ?? false)
+        return (bool) ($userCoupon->coupon->first_order_only ?? false)
             && $userCoupon->used_at !== null;
     }
 
@@ -2254,7 +2153,7 @@ class CouponService
             ->whereIn('id', $productIds)
             ->get()
             ->mapWithKeys(function (Product $product) {
-                $displayName = (string) ($this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name'] ?? '');
+                $displayName = $this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name'];
 
                 return [
                     (int) $product->id => $displayName !== '' ? $displayName : '未配置规格 #'.(int) $product->id,
@@ -2265,7 +2164,7 @@ class CouponService
 
     /**
      * @param  array<int, int>  $productIds
-     * @return array<int, array{id: int, name: string, type_label: string, parent_group_name: string, group_name: string}>
+     * @return array<int, array<string, mixed>>
      */
     private function resolveProductHierarchyList(array $productIds): array
     {
@@ -2302,8 +2201,8 @@ class CouponService
                 $displayNamePayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product, [
                     'instance_spec_text' => $instanceSpecText,
                 ]);
-                $combinedName = trim((string) ($displayNamePayload['combined_display_name'] ?? ''));
-                $productName = trim((string) ($displayNamePayload['product_display_name'] ?? ''));
+                $combinedName = trim($displayNamePayload['combined_display_name']);
+                $productName = trim($displayNamePayload['product_display_name']);
 
                 return [
                     'id' => (int) $product->id,

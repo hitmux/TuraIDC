@@ -119,7 +119,7 @@ class AliyunSmsApiService
         if (preg_match_all('/\$\{\s*([A-Za-z0-9_]+)\s*\}/', $templateContent, $matches) === false) {
             $matches = [1 => []];
         }
-        $declaredVariables = array_values(array_unique($matches[1] ?? []));
+        $declaredVariables = array_values(array_unique($matches[1]));
 
         if ($declaredVariables !== [] && ! in_array($codeVariable, $declaredVariables, true)) {
             return $this->unhealthy(
@@ -153,7 +153,7 @@ class AliyunSmsApiService
         }
 
         // 模板里还有未被填充的变量：发送时同样会被阿里云判为参数缺失
-        $providedVariables = array_values(array_filter([$codeVariable, $expireVariable !== '' ? $expireVariable : null]));
+        $providedVariables = $expireVariable !== '' ? [$codeVariable, $expireVariable] : [$codeVariable];
         $missingVariables = array_values(array_diff($declaredVariables, $providedVariables));
         if ($missingVariables !== []) {
             return $this->unhealthy(

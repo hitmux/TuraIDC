@@ -7,7 +7,6 @@ namespace App\Services\ClientServiceConsole;
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
 use App\Models\FirstProductGroup;
-use App\Models\SecondProductGroup;
 use App\Models\Service;
 use App\Models\ThirdProductGroup;
 use App\Models\User;
@@ -238,7 +237,7 @@ class ServiceOverviewService
         $codeByBusinessType = $menuGroups
             ->groupBy(fn (FirstProductGroup $group): string => ProductType::businessValueForFirstGroup($group, $group->code))
             ->filter(fn ($group) => $group->count() === 1)
-            ->map(fn ($group): string => (string) ($group->first()?->code ?? ''));
+            ->map(fn ($group): string => (string) ($group->first()->code ?? ''));
 
         $groupedByMenu = $services->groupBy(
             fn (Service $service): string => $this->resolveGroupedOverviewMenuCode($service, $menuCodes, $codeByBusinessType)
@@ -302,7 +301,7 @@ class ServiceOverviewService
                 ...ProductGroupIcon::payload(null, true, ProductType::iconOf(ProductType::OTHER)),
                 'count' => $otherServices->count(),
             ])
-            ->filter(fn (array $item): bool => (int) ($item['count'] ?? 0) > 0)
+            ->filter(fn (array $item): bool => $item['count'] > 0)
             ->values()
             ->all();
 
@@ -341,7 +340,7 @@ class ServiceOverviewService
      */
     private function resolveGroupedOverviewMenuCode(Service $service, array $menuCodes, Collection $codeByBusinessType): string
     {
-        $firstCode = trim((string) ($this->resolverService->resolveServiceRootGroup($service)?->code ?? ''));
+        $firstCode = trim((string) ($this->resolverService->resolveServiceRootGroup($service)->code ?? ''));
 
         if ($firstCode !== '' && in_array($firstCode, $menuCodes, true)) {
             return $firstCode;
@@ -448,7 +447,7 @@ class ServiceOverviewService
             'pending_count' => $pendingCount,
             'expiring_count' => $expiringCount,
             'children' => $children,
-            'primary_service_id' => (int) ($children[0]['primary_service_id'] ?? ($firstService?->id ?? 0)),
+            'primary_service_id' => (int) ($children[0]['primary_service_id'] ?? ($firstService->id ?? 0)),
             'console_mode' => $consoleMode,
             'is_nat_console' => $consoleMode === 'nat',
             'sort_order' => $sortOrder,
@@ -462,13 +461,13 @@ class ServiceOverviewService
 
                 return [
                     'id' => (int) $service->id,
-                    'name' => $serviceName !== '' ? $serviceName : (trim((string) ($service->product?->name ?? '')) ?: ('服务 #'.$service->id)),
+                    'name' => $serviceName !== '' ? $serviceName : (trim((string) ($service->product->name ?? '')) ?: ('服务 #'.$service->id)),
                     // 主机名是实例的主唯一标识（与实例 ID 同级）：列表徽标要与 ID 并列展示，
                     // 客户对上游报障报的就是它。
                     'domain' => (string) ($service->domain ?? ''),
-                    'product_name' => (string) ($service->product?->name ?? ''),
-                    'group_name' => (string) ($group?->name ?? ''),
-                    'root_group_name' => (string) ($rootGroup?->name ?? ''),
+                    'product_name' => (string) ($service->product->name ?? ''),
+                    'group_name' => (string) ($group->name ?? ''),
+                    'root_group_name' => (string) ($rootGroup->name ?? ''),
                     'group_path' => $groupPath,
                     'group_path_text' => ProductGroupHierarchyFields::pathText($groupPath),
                     'status' => (int) $service->status,
@@ -490,11 +489,11 @@ class ServiceOverviewService
         $firstService = $services->first();
         $leafGroup = $firstService ? $this->resolveServiceLeafGroup($firstService) : null;
         $secondGroup = $leafGroup?->secondProductGroup;
-        $leafLevel = $leafGroup instanceof ThirdProductGroup ? 3 : ($leafGroup instanceof SecondProductGroup ? 2 : 0);
+        $leafLevel = $leafGroup instanceof ThirdProductGroup ? 3 : 0;
         $groupPath = ProductGroupHierarchyFields::path($rootGroup, $secondGroup, $leafGroup);
-        $groupName = trim((string) ($leafGroup?->name ?? '')) ?: (trim((string) ($rootGroup?->name ?? '')) ?: '未分类');
+        $groupName = trim((string) ($leafGroup->name ?? '')) ?: (trim((string) ($rootGroup->name ?? '')) ?: '未分类');
         $groupTitle = $groupName;
-        $groupDescription = trim((string) ($leafGroup?->description ?? $rootGroup?->description ?? ''));
+        $groupDescription = trim((string) ($leafGroup->description ?? $rootGroup->description ?? ''));
         $activeCount = $services->where('status', ServiceStatus::ACTIVE)->count();
         $pendingCount = $services->filter(
             fn (Service $service) => in_array((int) $service->status, [ServiceStatus::PENDING, ServiceStatus::SUSPENDED], true)
@@ -506,7 +505,7 @@ class ServiceOverviewService
         $previewNames = $services->map(function (Service $service) {
             $serviceName = trim((string) $service->name);
 
-            return $serviceName !== '' ? $serviceName : (trim((string) ($service->product?->name ?? '')) ?: ('服务 #'.$service->id));
+            return $serviceName !== '' ? $serviceName : (trim((string) ($service->product->name ?? '')) ?: ('服务 #'.$service->id));
         })->filter(fn (?string $name) => $name !== null && $name !== '')->take(2)->values()->all();
 
         $consoleMode = $firstService ? $this->resolverService->resolveConsoleMode($firstService) : 'default';
@@ -531,14 +530,14 @@ class ServiceOverviewService
             'expiring_count' => $expiringCount,
             'status_label' => $activeCount > 0 ? '已开通' : '未开通',
             'status_tone' => $activeCount > 0 ? 'success' : 'muted',
-            'primary_service_id' => (int) ($firstService?->id ?? 0),
+            'primary_service_id' => (int) ($firstService->id ?? 0),
             'preview_names' => $previewNames,
             'console_mode' => $consoleMode,
             'is_nat_console' => $consoleMode === 'nat',
         ];
     }
 
-    private function resolveServiceLeafGroup(Service $service): SecondProductGroup|ThirdProductGroup|null
+    private function resolveServiceLeafGroup(Service $service): ?ThirdProductGroup
     {
         $service->loadMissing([
             'product.productGroup.secondProductGroup.firstProductGroup',
@@ -547,15 +546,13 @@ class ServiceOverviewService
         return $service->product?->productGroup;
     }
 
-    private function resolveGroupedOverviewGroupKey(SecondProductGroup|ThirdProductGroup|null $group, string $fallback = 'ungrouped'): string
+    private function resolveGroupedOverviewGroupKey(?ThirdProductGroup $group, string $fallback = 'ungrouped'): string
     {
         if (! $group?->id) {
             return $fallback;
         }
 
-        $level = $group instanceof ThirdProductGroup ? 3 : 2;
-
-        return 'group_'.$level.':'.(int) $group->id;
+        return 'group_3:'.(int) $group->id;
     }
 
     private function buildGroupedOverviewCacheKey(int $userId): string

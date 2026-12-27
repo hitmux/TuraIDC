@@ -1432,9 +1432,7 @@ class ServiceConsoleAreaService
         // 顺序颠倒的话，一份只引用 /vendor/... 的完整文档会被判为「没带 jQuery」，
         // 于是我们再注入一份 —— 同一页面加载两次 jQuery，后一份会把前一份注册的
         // 插件冲掉，症状同样是按钮静默失效。
-        if ($legacyRuntimeBase !== $runtimeBase) {
-            $html = str_replace($legacyRuntimeBase, $runtimeBase, $html);
-        }
+        $html = str_replace($legacyRuntimeBase, $runtimeBase, $html);
 
         // 完整文档若自带 jQuery，就不再注入我们这份，避免二次加载把前一份的插件注册冲掉。
         // 检测排在 legacy 路径改写之后：改写前写死 /vendor/... 的引用是坏路径，改写后已是

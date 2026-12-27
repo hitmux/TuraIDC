@@ -144,7 +144,7 @@ class AutoRenewService
                                     (int) $service->id,
                                     $ruleKey,
                                     [
-                                        'amount' => (float) ($reusedPaidOrder->invoice?->amount ?? $payableAmount),
+                                        'amount' => (float) ($reusedPaidOrder->invoice->amount ?? $payableAmount),
                                         'expires_at' => $expiresAt->format('Y-m-d H:i:s'),
                                         'reused_order_id' => (int) $reusedPaidOrder->id,
                                     ]
@@ -170,7 +170,7 @@ class AutoRenewService
                                 $autoRenewContext
                             );
 
-                            if (! $order instanceof Order || ! $order->invoice) {
+                            if (! $order->invoice) {
                                 $summary['skipped']++;
                                 // 未真正生成可支付账单时释放占位，允许后续调度重试
                                 AutomationLog::forgetRecord('auto_renew', 'charge', 'service', (int) $service->id, $ruleKey);
@@ -185,12 +185,6 @@ class AutoRenewService
                             }
 
                             $owner = $service->user;
-                            if (! $owner instanceof User) {
-                                $summary['skipped']++;
-                                AutomationLog::forgetRecord('auto_renew', 'charge', 'service', (int) $service->id, $ruleKey);
-
-                                return true;
-                            }
 
                             $this->paymentService->payByBalance(
                                 $invoice,

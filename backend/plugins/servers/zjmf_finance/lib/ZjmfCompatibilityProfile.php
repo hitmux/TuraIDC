@@ -57,7 +57,7 @@ final class ZjmfCompatibilityProfile
     {
         $config = [];
         if ($supplier instanceof Supplier) {
-            $raw = $supplier->provider_config;
+            $raw = $supplier->getAttribute('provider_config');
             $config = is_array($raw) ? $raw : [];
         }
 

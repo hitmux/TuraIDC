@@ -17,11 +17,11 @@ class CouponProductResource extends JsonResource
     {
         $displayName = app(ProductDisplayNameResolver::class)->resolveForProduct($this->resource);
         $productDisplayName = $this->firstFilled([
-            $displayName['custom_display_name'] ?? '',
-            $displayName['product_spec_display'] ?? '',
-            $displayName['cpu_memory_display'] ?? '',
-            $displayName['product_display_name'] ?? '',
-            $displayName['combined_display_name'] ?? '',
+            $displayName['custom_display_name'],
+            $displayName['product_spec_display'],
+            $displayName['cpu_memory_display'],
+            $displayName['product_display_name'],
+            $displayName['combined_display_name'],
             '未配置规格 #'.(int) $this->id,
         ]);
         $hierarchyFields = ProductGroupHierarchyFields::fromProduct($this->resource);
@@ -34,10 +34,10 @@ class CouponProductResource extends JsonResource
             'node_type' => 'product',
             'label' => $productDisplayName,
             'product_display_name' => $productDisplayName,
-            'custom_display_name' => (string) ($displayName['custom_display_name'] ?? ''),
-            'cpu_memory_display' => (string) ($displayName['cpu_memory_display'] ?? ''),
-            'product_spec_display' => (string) ($displayName['product_spec_display'] ?? ''),
-            'combined_display_name' => (string) ($displayName['combined_display_name'] ?? ''),
+            'custom_display_name' => $displayName['custom_display_name'],
+            'cpu_memory_display' => $displayName['cpu_memory_display'],
+            'product_spec_display' => $displayName['product_spec_display'],
+            'combined_display_name' => $displayName['combined_display_name'],
             'product_type' => $productType,
             'service_type_code' => $productType,
             'category_full_name' => $groupPath,

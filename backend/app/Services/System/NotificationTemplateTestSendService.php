@@ -35,7 +35,7 @@ class NotificationTemplateTestSendService
 
         $successCount = count(array_filter(
             $results,
-            static fn (array $result): bool => ($result['status'] ?? '') === 'success'
+            static fn (array $result): bool => $result['status'] === 'success'
         ));
         $failedCount = count($results) - $successCount;
 
@@ -118,8 +118,8 @@ class NotificationTemplateTestSendService
 
         return array_values(array_unique(array_filter(array_merge(
             $variables,
-            array_map('strval', $doubleBraceMatches[1] ?? []),
-            array_map('strval', $singleBraceMatches[1] ?? [])
+            array_map('strval', $doubleBraceMatches[1]),
+            array_map('strval', $singleBraceMatches[1])
         ), static fn (string $variable): bool => trim($variable) !== '')));
     }
 

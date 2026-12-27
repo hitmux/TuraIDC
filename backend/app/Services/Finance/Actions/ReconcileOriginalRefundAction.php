@@ -179,8 +179,8 @@ final readonly class ReconcileOriginalRefundAction
                     $user = User::query()->lockForUpdate()->findOrFail((int) $payment->user_id);
 
                     // 冲回冻结余额：使用 Money 精确换算避免浮点漂移
-                    $releaseMoney = self::toMoney($hold->change_amount)->negate();
-                    $currentBalanceMoney = self::toMoney($this->accountService->cashBalance($user, true));
+                    $releaseMoney = Money::parseOrZero($hold->change_amount)->negate();
+                    $currentBalanceMoney = Money::parseOrZero($this->accountService->cashBalance($user, true));
                     $balanceAfter = $this->accountService->setCashBalance(
                         $user,
                         $currentBalanceMoney->add($releaseMoney)->toYuanString()
@@ -303,7 +303,7 @@ final readonly class ReconcileOriginalRefundAction
     public function getRechargeRefundCashHold(Payment $payment, array $snapshot): AccountTransaction
     {
         $hold = AccountTransaction::query()->find((int) ($snapshot['cash_hold_id'] ?? 0));
-        $expectedHoldMoney = self::toMoney($snapshot['refund_amount'] ?? 0)->negate();
+        $expectedHoldMoney = Money::parseOrZero($snapshot['refund_amount'] ?? 0)->negate();
 
         if (! $hold instanceof AccountTransaction
             || (int) $hold->user_id !== (int) $payment->user_id
@@ -311,7 +311,7 @@ final readonly class ReconcileOriginalRefundAction
             || $hold->event_type !== FinanceLedgerEventType::RECHARGE_REFUND
             || $hold->source_type !== 'payment'
             || (int) $hold->source_id !== (int) $payment->id
-            || ! self::toMoney($hold->change_amount)->equals($expectedHoldMoney)) {
+            || ! Money::parseOrZero($hold->change_amount)->equals($expectedHoldMoney)) {
             throw new BusinessException('充值退款占用流水缺失或不一致，需人工核对');
         }
 
@@ -359,14 +359,5 @@ final readonly class ReconcileOriginalRefundAction
         if ($invoiceId > 0) {
             Invoice::query()->whereKey($invoiceId)->lockForUpdate()->first();
         }
-    }
-
-    private static function toMoney(mixed $value): Money
-    {
-        if (! is_numeric($value)) {
-            return Money::zero();
-        }
-
-        return Money::fromNumeric($value);
     }
 }

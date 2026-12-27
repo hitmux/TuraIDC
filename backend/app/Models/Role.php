@@ -22,6 +22,9 @@ class Role extends Model
         ];
     }
 
+    /**
+     * @return HasMany<AdminUser, $this>
+     */
     public function adminUsers(): HasMany
     {
         return $this->hasMany(AdminUser::class);

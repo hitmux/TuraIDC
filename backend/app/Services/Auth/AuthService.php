@@ -2273,7 +2273,7 @@ class AuthService
             throw new BusinessException('该客户邮箱已被永久封禁，无法代登录', EmailPolicyService::BANNED_ERROR_CODE, 403);
         }
 
-        if (method_exists($user, 'trashed') && $user->trashed()) {
+        if ($user->trashed()) {
             throw new BusinessException('该客户账号不可用，无法代登录', 40300, 403);
         }
     }

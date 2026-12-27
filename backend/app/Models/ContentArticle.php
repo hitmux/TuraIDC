@@ -9,7 +9,13 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $publish_at
+ * @property Carbon|null $last_published_at
+ * @property Carbon|null $require_reread_at
+ */
 class ContentArticle extends Model
 {
     use HasFactory, SoftDeletes;
@@ -93,8 +99,8 @@ class ContentArticle extends Model
                 return; // 物理删除无需处理
             }
 
-            $originalSlug = $article->slug;
-            if ($originalSlug === null || $originalSlug === '') {
+            $originalSlug = $article->getAttribute('slug');
+            if (! is_string($originalSlug) || $originalSlug === '') {
                 return;
             }
 
@@ -117,16 +123,25 @@ class ContentArticle extends Model
         });
     }
 
+    /**
+     * @return BelongsTo<AdminUser, $this>
+     */
     public function creator(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'created_by');
     }
 
+    /**
+     * @return BelongsTo<ContentCategory, $this>
+     */
     public function contentCategory(): BelongsTo
     {
         return $this->belongsTo(ContentCategory::class, 'category_id');
     }
 
+    /**
+     * @return BelongsTo<AdminUser, $this>
+     */
     public function updater(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'updated_by');

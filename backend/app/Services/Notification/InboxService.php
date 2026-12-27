@@ -160,12 +160,15 @@ class InboxService
                 ?? $notice->publish_at
                 ?? $notice->created_at;
 
-            return [
+            /** @var array<string, mixed> $mapped */
+            $mapped = [
                 'article' => $notice,
                 'read' => $isRead,
                 'read_at' => $readAt,
                 'sort_at' => $sortAt instanceof Carbon ? $sortAt : ($sortAt ? Carbon::parse($sortAt) : now()),
             ];
+
+            return $mapped;
         });
     }
 
@@ -187,7 +190,8 @@ class InboxService
             /** @var ContentArticle $article */
             $article = $item['article'];
 
-            return [
+            /** @var array<string, mixed> $mapped */
+            $mapped = [
                 'id' => 'notice-'.$article->id,
                 'source' => 'notice',
                 'type' => 'notice',
@@ -199,6 +203,8 @@ class InboxService
                 'created_at' => optional($item['sort_at'])->toDateTimeString(),
                 'sort_at' => $item['sort_at'],
             ];
+
+            return $mapped;
         });
     }
 
@@ -209,7 +215,8 @@ class InboxService
     private function mapPersonal(Collection $notifications): Collection
     {
         return $notifications->map(function (UserNotification $item) {
-            return [
+            /** @var array<string, mixed> $mapped */
+            $mapped = [
                 'id' => 'msg-'.$item->id,
                 'raw_id' => $item->id,
                 'source' => 'message',
@@ -222,6 +229,8 @@ class InboxService
                 'created_at' => optional($item->created_at)->toDateTimeString(),
                 'sort_at' => $item->created_at ?? now(),
             ];
+
+            return $mapped;
         });
     }
 

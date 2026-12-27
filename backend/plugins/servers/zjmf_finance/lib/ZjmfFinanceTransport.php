@@ -128,8 +128,8 @@ final class ZjmfFinanceTransport
             throw $exception;
         }
 
-        $response = is_array($meta['response'] ?? null) ? $meta['response'] : [];
-        $httpCode = (int) ($meta['http_code'] ?? 0);
+        $response = $meta['response'];
+        $httpCode = $meta['http_code'];
         $status = (int) ($response['status'] ?? 0);
         $message = trim((string) ($response['msg'] ?? $response['message'] ?? ''));
 
@@ -245,8 +245,8 @@ final class ZjmfFinanceTransport
                 throw $exception;
             }
 
-            $response = is_array($meta['response'] ?? null) ? $meta['response'] : [];
-            $httpCode = (int) ($meta['http_code'] ?? 0);
+            $response = $meta['response'];
+            $httpCode = $meta['http_code'];
             $status = (int) ($response['status'] ?? 0);
 
             if ($httpCode >= 500) {
@@ -364,7 +364,7 @@ final class ZjmfFinanceTransport
                 'source' => 'API',
             ]
         );
-        $meta['response'] = $this->normalizeHostDetailResponse((array) ($meta['response'] ?? []));
+        $meta['response'] = $this->normalizeHostDetailResponse($meta['response']);
 
         return $meta;
     }
@@ -765,10 +765,10 @@ final class ZjmfFinanceTransport
             $this->handleV1Failure($supplier, $uri, $exception);
         }
 
-        $response = is_array($meta['response'] ?? null) ? $meta['response'] : [];
+        $response = $meta['response'];
         $this->authManager->forgetIfUnauthorizedResponse(
             $supplier,
-            (int) ($meta['http_code'] ?? 0),
+            $meta['http_code'],
             $response,
             $resolvedJwt
         );

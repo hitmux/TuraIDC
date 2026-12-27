@@ -17,9 +17,15 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
+/**
+ * @property Carbon|null $due_date
+ * @property Carbon|null $paid_at
+ * @property Carbon|null $refunded_at
+ */
 class Invoice extends Model
 {
     use EnsuresTraceId, HandlesProductSnapshot, NormalizesTraceId, SoftDeletes;
@@ -105,6 +111,9 @@ class Invoice extends Model
         });
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
@@ -116,52 +125,81 @@ class Invoice extends Model
      * Invoice 是财务主体；Order 是开通侧的内部投影，
      * 充值/扣款/返利类账单（type=recharge/deduction/referral_credit）不产生 Order，
      * 此关联对这类账单返回 null，查询前请先判断 invoice->order_id 是否非空。
+     *
+     * @return BelongsTo<Order, $this>
      */
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class);
     }
 
+    /**
+     * @return BelongsTo<self, $this>
+     */
     public function originInvoice(): BelongsTo
     {
         return $this->belongsTo(self::class, 'origin_invoice_id');
     }
 
+    /**
+     * @return HasMany<self, $this>
+     */
     public function refundInvoices(): HasMany
     {
         return $this->hasMany(self::class, 'origin_invoice_id');
     }
 
+    /**
+     * @return HasMany<RechargeRecord, $this>
+     */
     public function rechargeRecords(): HasMany
     {
         return $this->hasMany(RechargeRecord::class);
     }
 
+    /**
+     * @return HasMany<Refund, $this>
+     */
     public function refunds(): HasMany
     {
         return $this->hasMany(Refund::class);
     }
 
+    /**
+     * @return BelongsTo<Product, $this>
+     */
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
     }
 
+    /**
+     * @return BelongsTo<Service, $this>
+     */
     public function service(): BelongsTo
     {
         return $this->belongsTo(Service::class);
     }
 
+    /**
+     * @return BelongsTo<Coupon, $this>
+     */
     public function coupon(): BelongsTo
     {
         return $this->belongsTo(Coupon::class);
     }
 
+    /**
+     * @return HasMany<Payment, $this>
+     */
     public function payments(): HasMany
     {
         return $this->hasMany(Payment::class);
     }
 
+    /**
+     * @return HasMany<InvoiceItem, $this>
+     */
     public function items(): HasMany
     {
         return $this->hasMany(InvoiceItem::class, 'invoice_id');
@@ -292,12 +330,12 @@ class Invoice extends Model
             $itemName = $this->normalizeInvoiceItemName($this->display_product_name);
             if ($itemName === '') {
                 $this->loadMissing('order.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires');
-                $itemName = $this->normalizeInvoiceItemName((string) ($this->order?->display_product_name ?? ''));
+                $itemName = $this->normalizeInvoiceItemName((string) ($this->order->display_product_name ?? ''));
             }
-            $quantity = max((int) ($this->quantity ?? $this->order?->quantity ?? 1), 1);
+            $quantity = max((int) ($this->quantity ?? $this->order->quantity ?? 1), 1);
             $grossAmount = (float) ($this->amount ?? 0) + (float) ($this->discount ?? 0);
-            $discountAmount = (float) ($this->discount ?? $this->order?->discount ?? 0);
-            $unitPrice = $quantity > 0 ? $grossAmount / $quantity : $grossAmount;
+            $discountAmount = (float) ($this->discount ?? $this->order->discount ?? 0);
+            $unitPrice = $grossAmount / $quantity;
 
             DB::table('invoice_items')->insert([
                 'invoice_id' => (int) $this->id,

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caokai674/TuraIDC/go-subsystems/pkg/internalauth"
 	"github.com/caokai674/TuraIDC/go-subsystems/pkg/logx"
@@ -32,6 +34,8 @@ const (
 
 	maxInboundBatchBytes         = 32 << 20 // 32 MiB hard cap for batch envelope
 	defaultMaxBatchResponseBytes = 32 << 20 // 32 MiB cumulative response body budget per batch
+	defaultMaxBatchTimeout       = 310 * time.Second
+	defaultServerWriteTimeout    = 320 * time.Second
 )
 
 var validTargetURLPattern = regexp.MustCompile(`^https?://[A-Za-z0-9.\-:\[\]]+(?:[/?#][^\s\x00-\x1f\x7f]*)?$`)
@@ -65,17 +69,19 @@ type FetchRequest struct {
 	URL             string            `json:"url"`
 	Headers         map[string]string `json:"headers,omitempty"`
 	Body            string            `json:"body,omitempty"`
+	BodyEncoding    string            `json:"body_encoding,omitempty"`
 	TimeoutMS       int               `json:"timeout_ms,omitempty"`
 	FollowRedirects bool              `json:"follow_redirects,omitempty"`
 }
 
 // FetchResponse is the structured result returned for a single outbound fetch.
 type FetchResponse struct {
-	StatusCode int                 `json:"status_code"`
-	Headers    map[string][]string `json:"headers,omitempty"`
-	Body       string              `json:"body"`
-	DurationMS int64               `json:"duration_ms"`
-	Error      string              `json:"error,omitempty"`
+	StatusCode   int                 `json:"status_code"`
+	Headers      map[string][]string `json:"headers,omitempty"`
+	Body         string              `json:"body"`
+	BodyEncoding string              `json:"body_encoding,omitempty"`
+	DurationMS   int64               `json:"duration_ms"`
+	Error        string              `json:"error,omitempty"`
 }
 
 // BatchFetchRequest executes up to MaxBatchSize concurrent outbound fetches.
@@ -117,6 +123,7 @@ type Server struct {
 	transport             *http.Transport
 	sem                   chan struct{}
 	maxBatchResponseBytes int64
+	maxBatchTimeout       time.Duration
 }
 
 // NewServer validates cfg and constructs a ready-to-run egress-gateway Server.
@@ -223,6 +230,7 @@ func (s *Server) Run(ctx context.Context) error {
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      defaultServerWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -389,6 +397,13 @@ func (s *Server) handleBatchFetch(w http.ResponseWriter, r *http.Request) {
 
 	s.metrics.IncBatchRequests()
 	start := time.Now()
+	batchTimeout := s.maxBatchTimeout
+	if batchTimeout <= 0 {
+		batchTimeout = defaultMaxBatchTimeout
+	}
+	batchCtx, batchCancel := context.WithTimeout(r.Context(), batchTimeout)
+	defer batchCancel()
+
 	results := make([]FetchResponse, len(req.Requests))
 	budgetLimit := s.maxBatchResponseBytes
 	if budgetLimit <= 0 {
@@ -421,15 +436,15 @@ func (s *Server) handleBatchFetch(w http.ResponseWriter, r *http.Request) {
 				select {
 				case batchSem <- struct{}{}:
 					defer func() { <-batchSem }()
-				case <-r.Context().Done():
+				case <-batchCtx.Done():
 					s.metrics.IncRequests()
 					s.metrics.IncErrors()
-					results[idx] = FetchResponse{Error: r.Context().Err().Error()}
+					results[idx] = FetchResponse{Error: batchCtx.Err().Error()}
 					return
 				}
 			}
 
-			results[idx] = s.executeFetchWithBudget(r.Context(), fetchReq, budget)
+			results[idx] = s.executeFetchWithBudget(batchCtx, fetchReq, budget)
 		}()
 	}
 	wg.Wait()
@@ -625,14 +640,35 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 
 	var bodyReader io.Reader
 	if req.Body != "" {
-		if int64(len(req.Body)) > s.cfg.MaxBodyBytes {
+		var bodyBytes []byte
+		switch strings.ToLower(strings.TrimSpace(req.BodyEncoding)) {
+		case "", "utf8":
+			bodyBytes = []byte(req.Body)
+		case "base64":
+			decoded, decErr := base64.StdEncoding.DecodeString(req.Body)
+			if decErr != nil {
+				s.metrics.IncErrors()
+				return FetchResponse{
+					DurationMS: time.Since(start).Milliseconds(),
+					Error:      "invalid base64 request body",
+				}
+			}
+			bodyBytes = decoded
+		default:
+			s.metrics.IncErrors()
+			return FetchResponse{
+				DurationMS: time.Since(start).Milliseconds(),
+				Error:      fmt.Sprintf("unsupported body_encoding %q", req.BodyEncoding),
+			}
+		}
+		if int64(len(bodyBytes)) > s.cfg.MaxBodyBytes {
 			s.metrics.IncErrors()
 			return FetchResponse{
 				DurationMS: time.Since(start).Milliseconds(),
 				Error:      "request body exceeds max_body_bytes limit",
 			}
 		}
-		bodyReader = bytes.NewReader([]byte(req.Body))
+		bodyReader = bytes.NewReader(bodyBytes)
 	}
 
 	parsedURL.Scheme = scheme
@@ -677,7 +713,7 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 			Error:      logx.SanitizeURLError(err),
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if budget != nil && budget.remaining() <= 0 {
 		s.metrics.IncErrors()
@@ -689,7 +725,7 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 		}
 	}
 
-	var reader io.Reader = io.LimitReader(resp.Body, s.cfg.MaxBodyBytes+1)
+	reader := io.LimitReader(resp.Body, s.cfg.MaxBodyBytes+1)
 	var bReader *streamingBudgetReader
 	if budget != nil {
 		bReader = &streamingBudgetReader{r: reader, budget: budget}
@@ -698,7 +734,6 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 
 	respBytes, readErr := io.ReadAll(reader)
 	if readErr != nil {
-		respBytes = nil
 		bReader.releaseAll()
 		if errors.Is(readErr, errBatchBudgetExceeded) {
 			s.metrics.IncErrors()
@@ -718,7 +753,6 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 		}
 	}
 	if int64(len(respBytes)) > s.cfg.MaxBodyBytes {
-		respBytes = nil
 		bReader.releaseAll()
 		s.metrics.IncErrors()
 		return FetchResponse{
@@ -729,11 +763,19 @@ func (s *Server) executeFetchWithBudget(parentCtx context.Context, req FetchRequ
 		}
 	}
 
+	respBody := string(respBytes)
+	respEncoding := ""
+	if !utf8.Valid(respBytes) {
+		respBody = base64.StdEncoding.EncodeToString(respBytes)
+		respEncoding = "base64"
+	}
+
 	return FetchResponse{
-		StatusCode: resp.StatusCode,
-		Headers:    cloneHeaders(resp.Header),
-		Body:       string(respBytes),
-		DurationMS: time.Since(start).Milliseconds(),
+		StatusCode:   resp.StatusCode,
+		Headers:      cloneHeaders(resp.Header),
+		Body:         respBody,
+		BodyEncoding: respEncoding,
+		DurationMS:   time.Since(start).Milliseconds(),
 	}
 }
 
@@ -769,12 +811,12 @@ func cloneHeaders(h http.Header) map[string][]string {
 func buildTLSConfig(sslVerify bool, caBundle string) (*tls.Config, error) {
 	tlsCfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: !sslVerify,
+		InsecureSkipVerify: !sslVerify, //nolint:gosec // G402: operator-controlled TLS verification flag, defaults to true
 	}
 	if caBundle == "" {
 		return tlsCfg, nil
 	}
-	pemBytes, err := os.ReadFile(caBundle)
+	pemBytes, err := os.ReadFile(caBundle) //nolint:gosec // G304: caBundle path is supplied via trusted operator config
 	if err != nil {
 		return nil, fmt.Errorf("egressgateway: read ca-bundle %q: %w", caBundle, err)
 	}

@@ -56,7 +56,7 @@ class SettingController extends Controller
 
         // 密钥 reveal 统一审计：记录谁在何时查看了哪个敏感字段。
         $this->operationLogService->write(
-            userId: (int) ($request->user()?->id ?? 0),
+            userId: (int) ($request->user()->id ?? 0),
             userType: 'admin',
             action: 'secret.reveal',
             module: 'secret',
@@ -65,7 +65,7 @@ class SettingController extends Controller
                 'secret_type' => 'setting',
                 'secret_key' => $key,
                 'group' => $group,
-                'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? ''),
+                'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? ''),
                 'trace_id' => (string) $request->header('X-Request-Id', ''),
             ],
             ipAddress: (string) $request->ip(),

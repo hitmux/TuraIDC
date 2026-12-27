@@ -605,7 +605,7 @@ final class LegacyCloudOperations implements CloudOperations
         if ($diskId > 0) {
             // 校验指定磁盘归属当前实例，防止跨实例借 /disks/{diskId}/snapshots 越权创建快照
             $ownedDiskIds = array_values(array_filter(
-                array_map(static fn (array $disk): int => (int) ($disk['id'] ?? 0), $ownedDisks),
+                array_map(static fn (array $disk): int => $disk['id'], $ownedDisks),
                 static fn (int $id): bool => $id > 0
             ));
 
@@ -615,8 +615,8 @@ final class LegacyCloudOperations implements CloudOperations
         } else {
             // 没指定磁盘就落到系统盘（契约 §3.8 的 `disks/{diskId}/snapshots` 是磁盘维度）
             foreach ($ownedDisks as $disk) {
-                if (($disk['type'] ?? '') === 'system' && (int) ($disk['id'] ?? 0) > 0) {
-                    $diskId = (int) $disk['id'];
+                if ($disk['type'] === 'system' && $disk['id'] > 0) {
+                    $diskId = $disk['id'];
                     break;
                 }
             }
@@ -1170,7 +1170,7 @@ final class LegacyCloudOperations implements CloudOperations
 
         $parts = array_map(static fn (string $part): int => max((int) trim($part), 0), explode(',', $value));
 
-        $payload[$scope.'_read_bytes_sec'] = $parts[0] ?? 0;
+        $payload[$scope.'_read_bytes_sec'] = $parts[0];
         $payload[$scope.'_write_bytes_sec'] = $parts[1] ?? 0;
         $payload[$scope.'_read_iops_sec'] = $parts[2] ?? 0;
         $payload[$scope.'_write_iops_sec'] = $parts[3] ?? 0;
@@ -1335,7 +1335,7 @@ final class LegacyCloudOperations implements CloudOperations
 
         $ips = array_values(array_unique(array_filter(
             $ips,
-            static fn (string $value): bool => $value !== '' && $value !== $mainIp
+            static fn (string $value): bool => $value !== $mainIp
         )));
 
         return $ips;
@@ -1443,7 +1443,7 @@ final class LegacyCloudOperations implements CloudOperations
     /**
      * 监控行的取值列（契约 §4.3）：cpu→[0][1]、disk/network→[1][2]、memory→[2][3]。
      *
-     * @param  array<int, mixed>  $item
+     * @param  array<int|string, mixed>  $item
      * @return array{time:int, value:float, value2?:float}
      */
     private function statisticsPoint(string $type, array $item): array
@@ -1749,26 +1749,6 @@ final class LegacyCloudOperations implements CloudOperations
         }
 
         return $isos;
-    }
-
-    /**
-     * 从实例详情里挑系统盘 ID（0 = 没找到）。
-     */
-    private function systemDiskId(int $hostId): int
-    {
-        $detail = $this->client->request('GET', '/clouds/'.$hostId);
-
-        foreach ((array) ($detail['disk'] ?? []) as $disk) {
-            if (! is_array($disk)) {
-                continue;
-            }
-
-            if ($this->string($disk['type'] ?? '') === 'system') {
-                return (int) ($disk['id'] ?? 0);
-            }
-        }
-
-        return 0;
     }
 
     /**

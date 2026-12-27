@@ -7,7 +7,12 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $last_attempt_at
+ * @property Carbon|null $delivered_at
+ */
 class TicketUpstreamBinding extends Model
 {
     protected $fillable = [
@@ -24,11 +29,17 @@ class TicketUpstreamBinding extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<Ticket, $this>
+     */
     public function ticket(): BelongsTo
     {
         return $this->belongsTo(Ticket::class);
     }
 
+    /**
+     * @return HasMany<TicketUpstreamDeliveryLog, $this>
+     */
     public function deliveryLogs(): HasMany
     {
         return $this->hasMany(TicketUpstreamDeliveryLog::class, 'binding_id');

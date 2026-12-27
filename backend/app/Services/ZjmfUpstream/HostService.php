@@ -528,7 +528,7 @@ class HostService
             'billingcycle_desc' => $billingCycle !== ''
                 ? (BillingCycle::LABELS[$billingCycle] ?? $billingCycle)
                 : '',
-            'group' => (string) ($product?->productGroup?->name ?? ''),
+            'group' => (string) ($product?->productGroup->name ?? ''),
         ];
     }
 
@@ -537,7 +537,7 @@ class HostService
      */
     private function resolvePaymentGateway(?Order $order): string
     {
-        $invoiceId = (int) ($order?->invoice?->id ?? 0);
+        $invoiceId = (int) ($order?->invoice->id ?? 0);
         if ($invoiceId <= 0) {
             return '';
         }
@@ -550,7 +550,7 @@ class HostService
             ->orderByDesc('id')
             ->first();
 
-        return trim((string) ($payment?->gateway ?? ''));
+        return trim((string) ($payment->gateway ?? ''));
     }
 
     /**

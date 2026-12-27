@@ -138,7 +138,7 @@ class ReferralService
 
         $referralCode = strtoupper(trim((string) $referralCode));
         $userProfile = $this->hasReferralProfilesTable() ? $this->ensureReferralProfile($user) : null;
-        $currentReferrerUserId = $userProfile?->referrer_user_id ?? $user->referrer_user_id;
+        $currentReferrerUserId = $userProfile->referrer_user_id ?? $user->referrer_user_id;
 
         if ($referralCode === '' || $currentReferrerUserId) {
             return;
@@ -514,7 +514,8 @@ class ReferralService
         $user = $this->ensureUserLevel($user)->loadMissing(['memberLevel']);
 
         $levels = $this->memberLevelService->list(true);
-        $currentLevel = $user->memberLevel;
+        $memberLevel = $user->memberLevel;
+        $currentLevel = $memberLevel instanceof MemberLevel ? $memberLevel : null;
         $nextLevel = $levels->first(function (MemberLevel $level) use ($user) {
             return (float) $level->sales_amount_min > (float) $user->total_sales_amount;
         });
@@ -570,8 +571,8 @@ class ReferralService
             'referral_withdrawing_amount' => number_format((float) $user->referral_withdrawing_amount, 2, '.', ''),
             'referral_withdrawn_amount' => number_format((float) $user->referral_withdrawn_amount, 2, '.', ''),
             'direct_referral_count' => $directReferralCount,
-            'rewarded_orders_count' => (int) ($summary?->rewarded_orders_count ?? 0),
-            'total_reward_amount' => number_format((float) ($summary?->total_reward_amount ?? 0), 2, '.', ''),
+            'rewarded_orders_count' => (int) ($summary->rewarded_orders_count ?? 0),
+            'total_reward_amount' => number_format((float) ($summary->total_reward_amount ?? 0), 2, '.', ''),
             'recent_referrals' => $recentReferrals
                 ->map(function (User $referredUser) {
                     return [
@@ -856,25 +857,27 @@ class ReferralService
 
     public function resolveRewardProductDisplayName(ReferralReward $reward): string
     {
-        if ($reward->order instanceof Order) {
-            $fullPath = app(ProductFullPathResolver::class)->pathForOrder($reward->order);
+        $order = $reward->getRelationValue('order');
+        if ($order instanceof Order) {
+            $fullPath = app(ProductFullPathResolver::class)->pathForOrder($order);
             if ($fullPath !== '') {
                 return $fullPath;
             }
         }
 
-        $orderDisplayName = trim((string) ($reward->order?->display_product_name ?? ''));
+        $orderDisplayName = $order instanceof Order ? trim((string) ($order->display_product_name ?? '')) : '';
         if ($orderDisplayName !== '') {
             return $orderDisplayName;
         }
 
-        if ($reward->product instanceof Product) {
+        $product = $reward->getRelationValue('product');
+        if ($product instanceof Product) {
             $resolved = $this->resolveProductDisplayNameResolver()->resolveForProduct(
-                $reward->product,
-                (array) ($reward->order?->config_snapshot ?? [])
+                $product,
+                $order instanceof Order ? (array) ($order->config_snapshot ?? []) : []
             );
 
-            return trim((string) ($resolved['product_display_name'] ?? ''));
+            return trim($resolved['product_display_name']);
         }
 
         return '';
@@ -943,6 +946,11 @@ class ReferralService
     {
         $privacy ??= AdminPrivacy::current();
 
+        $referrer = $item->getRelationValue('referrer');
+        $referredUser = $item->getRelationValue('referredUser');
+        $order = $item->getRelationValue('order');
+        $product = $item->getRelationValue('product');
+
         return [
             'id' => (int) $item->id,
             'status' => (int) $item->status,
@@ -953,16 +961,16 @@ class ReferralService
             'released_at' => $item->released_at?->format('Y-m-d H:i:s'),
             'rewarded_at' => $item->rewarded_at?->format('Y-m-d H:i:s'),
             'remark' => $item->remark,
-            'referrer' => $this->adminReferralUserProjection($item->referrer, $privacy),
-            'referred_user' => $this->adminReferralUserProjection($item->referredUser, $privacy),
-            'order' => $item->order ? [
-                'id' => (int) $item->order->id,
-                'order_no' => (string) $item->order->order_no,
+            'referrer' => $this->adminReferralUserProjection($referrer instanceof User ? $referrer : null, $privacy),
+            'referred_user' => $this->adminReferralUserProjection($referredUser instanceof User ? $referredUser : null, $privacy),
+            'order' => $order instanceof Order ? [
+                'id' => (int) $order->id,
+                'order_no' => (string) $order->order_no,
                 'product_display_name' => $this->resolveRewardProductDisplayName($item),
             ] : null,
-            'product' => $item->product ? [
-                'id' => (int) $item->product->id,
-                'name' => (string) $item->product->name,
+            'product' => $product instanceof Product ? [
+                'id' => (int) $product->id,
+                'name' => (string) $product->name,
                 'display_name' => $this->resolveRewardProductDisplayName($item),
             ] : null,
         ];
@@ -974,6 +982,7 @@ class ReferralService
     public function adminWithdrawalProjection(ReferralWithdrawal $item, ?AdminPrivacy $privacy = null): array
     {
         $privacy ??= AdminPrivacy::current();
+        $user = $item->getRelationValue('user');
 
         return [
             'id' => (int) $item->id,
@@ -989,7 +998,7 @@ class ReferralService
             'paid_at' => $item->paid_at?->format('Y-m-d H:i:s'),
             'created_at' => $item->created_at?->format('Y-m-d H:i:s'),
             'processed_at' => $item->processed_at?->format('Y-m-d H:i:s'),
-            'user' => $this->adminReferralUserProjection($item->user, $privacy),
+            'user' => $this->adminReferralUserProjection($user instanceof User ? $user : null, $privacy),
         ];
     }
 
@@ -1101,7 +1110,7 @@ class ReferralService
             $rewardAmount = max(0.0, round((float) $reward->reward_amount - $this->alreadyReversedReward($reward), 2));
             $previousStatus = (int) $reward->status;
             $rawAvailableAt = $reward->available_at;
-            $availableAt = $rawAvailableAt !== null && $rawAvailableAt !== ''
+            $availableAt = $rawAvailableAt !== null
                 ? Carbon::parse($rawAvailableAt)
                 : null;
             $previousAvailableAt = $availableAt?->toIso8601String();
@@ -1627,7 +1636,7 @@ class ReferralService
             $salesAmount = round((float) $user->total_sales_amount, 2);
             $level = $this->memberLevelService->resolveLevelBySales($salesAmount);
 
-            if ((int) ($user->member_level_id ?? 0) !== (int) ($level?->id ?? 0)) {
+            if ((int) ($user->member_level_id ?? 0) !== (int) ($level->id ?? 0)) {
                 $user->forceFill([
                     'member_level_id' => $level?->id,
                 ])->save();
@@ -1640,7 +1649,7 @@ class ReferralService
         $salesAmount = round((float) $profile->total_sales_amount, 2);
         $level = $this->memberLevelService->resolveLevelBySales($salesAmount);
 
-        if ((int) ($profile->member_level_id ?? 0) !== (int) ($level?->id ?? 0)) {
+        if ((int) ($profile->member_level_id ?? 0) !== (int) ($level->id ?? 0)) {
             $profile->forceFill([
                 'member_level_id' => $level?->id,
             ])->save();
@@ -1832,7 +1841,7 @@ class ReferralService
             ->limit($limit)
             ->get()
             ->filter(function (Product $product) use ($keyword): bool {
-                $displayName = trim((string) ($this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name'] ?? ''));
+                $displayName = trim($this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name']);
 
                 return $displayName !== '' && mb_stripos($displayName, $keyword) !== false;
             })
@@ -1960,6 +1969,9 @@ class ReferralService
             ->whereIn('event_type', self::ACCOUNT_LOG_EVENT_TYPES);
     }
 
+    /**
+     * @return Builder<User>
+     */
     private function buildDirectReferralUserQuery(int $referrerUserId, bool $withReadAggregates = false): Builder
     {
         $query = User::query();
@@ -1982,7 +1994,7 @@ class ReferralService
             ->selectRaw('COALESCE(referral_profiles.total_sales_amount, users.total_sales_amount) as total_sales_amount')
             ->where(function (Builder $builder) use ($referrerUserId) {
                 $builder
-                    ->where('referral_profiles.referrer_user_id', $referrerUserId)
+                    ->whereRaw('referral_profiles.referrer_user_id = ?', [$referrerUserId])
                     ->orWhere(function (Builder $nested) use ($referrerUserId) {
                         $nested
                             ->whereNull('referral_profiles.referrer_user_id')
@@ -2047,7 +2059,7 @@ class ReferralService
                 ->where('referral_code', $referralCode)
                 ->where('user_id', '!=', $excludeUserId)
                 ->whereHas('user', fn (Builder $query) => $query->active())
-                ->with(['user' => fn (Builder $query) => $query->select(['id', 'status', 'last_login_ip'])])
+                ->with(['user' => fn ($query) => $query->select(['id', 'status', 'last_login_ip'])])
                 ->first();
 
             return $referrerProfile?->user;
@@ -2085,11 +2097,6 @@ class ReferralService
             ->value('referrer_user_id');
 
         return $profileReferrerUserId !== null ? (int) $profileReferrerUserId : null;
-    }
-
-    private function createUserAccount(int $userId): UserAccount
-    {
-        return $this->accounts()->ensureAccount($userId);
     }
 
     private function accounts(): AccountService

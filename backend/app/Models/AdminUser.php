@@ -11,9 +11,13 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\HasApiTokens;
 
+/**
+ * @property Carbon|null $last_login_at
+ */
 class AdminUser extends Authenticatable
 {
     use HasApiTokens, HasFactory;
@@ -37,11 +41,17 @@ class AdminUser extends Authenticatable
         ];
     }
 
+    /**
+     * @return BelongsTo<Role, $this>
+     */
     public function role(): BelongsTo
     {
         return $this->belongsTo(Role::class);
     }
 
+    /**
+     * @return BelongsToMany<Role, $this>
+     */
     public function roles(): BelongsToMany
     {
         return $this->belongsToMany(Role::class, 'admin_user_roles');
@@ -127,7 +137,7 @@ class AdminUser extends Authenticatable
             return trim((string) ($primary->label ?? $primary->name ?? ''));
         }
 
-        return trim((string) ($this->role?->label ?? $this->role?->name ?? ''));
+        return trim((string) ($this->role->label ?? $this->role->name ?? ''));
     }
 
     private function resolvePrimaryRoleForRead(): ?Role

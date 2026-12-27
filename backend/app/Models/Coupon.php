@@ -7,7 +7,12 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $starts_at
+ * @property Carbon|null $expires_at
+ */
 class Coupon extends Model
 {
     protected $fillable = [
@@ -60,21 +65,33 @@ class Coupon extends Model
         ];
     }
 
+    /**
+     * @return HasMany<Order, $this>
+     */
     public function orders(): HasMany
     {
         return $this->hasMany(Order::class);
     }
 
+    /**
+     * @return HasMany<Invoice, $this>
+     */
     public function invoices(): HasMany
     {
         return $this->hasMany(Invoice::class);
     }
 
+    /**
+     * @return BelongsTo<CouponCampaign, $this>
+     */
     public function couponCampaign(): BelongsTo
     {
         return $this->belongsTo(CouponCampaign::class);
     }
 
+    /**
+     * @return HasMany<UserCoupon, $this>
+     */
     public function userCoupons(): HasMany
     {
         return $this->hasMany(UserCoupon::class);

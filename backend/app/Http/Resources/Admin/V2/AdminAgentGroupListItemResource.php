@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Admin\V2;
 
+use App\Models\AgentGroup;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
+/**
+ * @mixin AgentGroup
+ */
 class AdminAgentGroupListItemResource extends JsonResource
 {
     public function toArray(Request $request): array

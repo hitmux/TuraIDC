@@ -763,7 +763,7 @@ class VncRelayCommand extends Command
             return null;
         }
 
-        $target = trim((string) ($matches[2] ?? ''));
+        $target = trim($matches[2]);
         $headers = [];
 
         foreach ($lines as $line) {

@@ -24,9 +24,14 @@ final class VerifyInternalSubsystemSignature
 {
     public function handle(Request $request, Closure $next): Response
     {
+        // 同时校验传输层 REMOTE_ADDR 与经 TrustProxies 解析后的 $request->ip()，
+        // 防止 TRUSTED_PROXIES=* 时外部攻击者伪造 X-Forwarded-For: 127.0.0.1 绕过回环门禁。
+        $rawRemoteAddr = $request->server('REMOTE_ADDR');
+        $remoteAddr = is_string($rawRemoteAddr) ? trim($rawRemoteAddr) : '';
         $clientIp = trim((string) $request->ip());
-        if (! $this->isAllowedIp($clientIp)) {
+        if (! $this->isAllowedIp($remoteAddr) || ! $this->isAllowedIp($clientIp)) {
             Log::warning('[InternalAPI] 拒绝非环回来源访问内部子系统接口', [
+                'remote_addr' => $remoteAddr,
                 'ip' => $clientIp,
                 'path' => $request->path(),
             ]);

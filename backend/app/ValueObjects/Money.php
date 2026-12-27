@@ -147,6 +147,64 @@ final readonly class Money implements JsonSerializable, Stringable
     }
 
     /**
+     * 容错解析任意金额输入为不可变 `Money` 值对象；无法识别、空值或非有限值时安全返回零元。
+     *
+     * 兼容历史库表与上游回调中合法的 PHP 数值字符串（标准十进制、前导/尾随小数点如 `.50`/`5.`、
+     * 以及科学计数法如 `0E-8`/`1e-5`），同时对标准十进制继续走纯字符串定标路径不经浮点。
+     */
+    public static function parseOrZero(mixed $value, bool $allowRounding = true): self
+    {
+        if ($value instanceof self) {
+            return $value;
+        }
+
+        if (is_int($value)) {
+            return self::fromYuan($value, $allowRounding);
+        }
+
+        if (is_float($value)) {
+            if (! is_finite($value)) {
+                return self::zero();
+            }
+
+            return self::fromNumeric($value, $allowRounding);
+        }
+
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed === '') {
+                return self::zero();
+            }
+
+            if (preg_match('/\A[+-]?\d+(?:\.\d+)?\z/', $trimmed) === 1) {
+                return self::fromYuan($trimmed, $allowRounding);
+            }
+
+            // 前导小数点（如 ".50"、"-.25"）与尾随小数点（如 "5."、"+10."）纯字符串规范化
+            if (preg_match('/\A([+-])?\.(\d+)\z/', $trimmed, $m) === 1) {
+                return self::fromYuan(($m[1] !== '' ? $m[1] : '').'0.'.$m[2], $allowRounding);
+            }
+
+            if (preg_match('/\A([+-])?(\d+)\.\z/', $trimmed, $m) === 1) {
+                return self::fromYuan(($m[1] !== '' ? $m[1] : '').$m[2], $allowRounding);
+            }
+
+            if (is_numeric($trimmed)) {
+                $asFloat = (float) $trimmed;
+                if (! is_finite($asFloat)) {
+                    return self::zero();
+                }
+
+                return self::fromNumeric($asFloat, $allowRounding);
+            }
+
+            return self::zero();
+        }
+
+        return self::zero();
+    }
+
+    /**
      * 获取底层整数分值。
      */
     public function cents(): int

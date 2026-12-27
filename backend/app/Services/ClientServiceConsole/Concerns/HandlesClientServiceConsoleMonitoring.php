@@ -48,16 +48,12 @@ trait HandlesClientServiceConsoleMonitoring
             }
         }
 
-        if (! $fresh && $this->canManageService($service)) {
+        if (! $fresh) {
             [$cachedSupplier, $cachedHostId] = $this->resolveManagedSupplierAndHost($service);
             $cachedChartOptions = $selectedType !== ''
                 ? $this->getCachedMonitorChartOptions($cachedSupplier, $cachedHostId)
                 : [];
             $cachedSelectedType = $selectedType;
-
-            if ($cachedSelectedType === '' && $cachedChartOptions !== []) {
-                $cachedSelectedType = (string) ($cachedChartOptions[0]['value'] ?? '');
-            }
 
             if ($cachedSelectedType !== '') {
                 $cachedChart = $this->getCachedMonitorChart($cachedSupplier, $cachedHostId, $cachedSelectedType, $range['start'], $range['end']);
@@ -77,9 +73,7 @@ trait HandlesClientServiceConsoleMonitoring
                         'summary' => $summary,
                     ];
 
-                    if (! $fresh) {
-                        Cache::put($responseCacheKey, $response, now()->addSeconds(self::MONITOR_RESPONSE_CACHE_TTL_SECONDS));
-                    }
+                    Cache::put($responseCacheKey, $response, now()->addSeconds(self::MONITOR_RESPONSE_CACHE_TTL_SECONDS));
 
                     return $response;
                 }
@@ -213,7 +207,7 @@ trait HandlesClientServiceConsoleMonitoring
             }
         }
 
-        if (! $fresh && $this->canManageService($service)) {
+        if (! $fresh) {
             [$cachedSupplier, $cachedHostId] = $this->resolveManagedSupplierAndHost($service);
             $cachedChartOptions = $this->getCachedMonitorChartOptions($cachedSupplier, $cachedHostId);
             $cachedAvailableTypes = $requestedTypes === []
@@ -262,9 +256,7 @@ trait HandlesClientServiceConsoleMonitoring
                         })->values()->all(),
                     ];
 
-                    if (! $fresh) {
-                        Cache::put($responseCacheKey, $response, now()->addSeconds(self::MONITOR_RESPONSE_CACHE_TTL_SECONDS));
-                    }
+                    Cache::put($responseCacheKey, $response, now()->addSeconds(self::MONITOR_RESPONSE_CACHE_TTL_SECONDS));
 
                     return $response;
                 }
@@ -993,7 +985,7 @@ trait HandlesClientServiceConsoleMonitoring
 
         $values = $list->pluck('value')->filter(fn ($value) => $value !== null)->values();
         $latest = $list->last();
-        $latestValue = $latest['value'] ?? null;
+        $latestValue = $latest['value'];
         $label = trim((string) ($series['name'] ?? ''));
         $key = trim((string) ($series['key'] ?? $label));
 
@@ -1113,7 +1105,7 @@ trait HandlesClientServiceConsoleMonitoring
 
         ksort($pickedIndexes);
 
-        return array_values(array_map(fn (int $index) => $points[$index], array_keys($pickedIndexes)));
+        return array_map(fn (int $index) => $points[$index], array_keys($pickedIndexes));
     }
 
     private function parseMonitorValue(mixed $value): ?float

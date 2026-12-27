@@ -23,8 +23,8 @@ class AdminInvoiceActionV2Service
         if ((int) $invoice->status !== InvoiceStatus::CANCELLED) {
             $invoice = $this->checkout->cancel($invoice, [
                 'actor_type' => 'admin',
-                'actor_user_id' => (int) ($request->user()?->id ?? 0),
-                'actor_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? $request->user()?->email ?? 'admin'),
+                'actor_user_id' => (int) ($request->user()->id ?? 0),
+                'actor_name' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
                 'trace_id' => (string) $request->header('X-Request-Id', ''),
                 'ip_address' => (string) $request->ip(),
                 'reason' => 'admin_manual_cancel',

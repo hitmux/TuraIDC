@@ -35,6 +35,9 @@ class FirstProductGroup extends Model
         ];
     }
 
+    /**
+     * @return HasMany<SecondProductGroup, $this>
+     */
     public function secondProductGroups(): HasMany
     {
         return $this->hasMany(SecondProductGroup::class, 'first_product_group_id');

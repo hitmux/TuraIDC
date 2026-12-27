@@ -63,7 +63,7 @@ class BackfillInvoiceItemProjectionsCommand extends Command
         if ($typeCounts->isNotEmpty()) {
             $this->line('候选账单类型分布:');
             foreach ($typeCounts as $type => $count) {
-                $this->line('  - '.($type !== null && $type !== '' ? $type : '未分类').': '.(int) $count);
+                $this->line('  - '.($type !== '' ? $type : '未分类').': '.(int) $count);
             }
         }
 

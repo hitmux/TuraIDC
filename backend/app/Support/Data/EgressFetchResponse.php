@@ -40,12 +40,28 @@ final readonly class EgressFetchResponse
             }
         }
 
+        $rawBody = (string) ($raw['body'] ?? '');
+        $encoding = strtolower(trim((string) ($raw['body_encoding'] ?? '')));
+        $error = trim((string) ($raw['error'] ?? ''));
+
+        if ($encoding === 'base64' && $rawBody !== '') {
+            $decodedBody = base64_decode($rawBody, true);
+            if ($decodedBody === false) {
+                $rawBody = '';
+                if ($error === '') {
+                    $error = 'invalid base64 response body from egress gateway';
+                }
+            } else {
+                $rawBody = $decodedBody;
+            }
+        }
+
         return new self(
             statusCode: (int) ($raw['status_code'] ?? 0),
             headers: $headers,
-            body: (string) ($raw['body'] ?? ''),
+            body: $rawBody,
             durationMs: (int) ($raw['duration_ms'] ?? 0),
-            error: trim((string) ($raw['error'] ?? '')),
+            error: $error,
         );
     }
 

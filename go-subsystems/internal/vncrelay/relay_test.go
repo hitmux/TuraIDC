@@ -237,7 +237,7 @@ func TestRelay_EndToEndBidirectionalBinaryForwarding(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 
 		ctx := r.Context()
 		// Send initial RFB banner so first-frame watchdog disarms.
@@ -326,7 +326,7 @@ func TestRelay_EndToEndBidirectionalBinaryForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client websocket.Dial failed: %v (resp=%v)", err, resp)
 	}
-	defer clientConn.CloseNow()
+	defer func() { _ = clientConn.CloseNow() }()
 
 	if clientConn.Subprotocol() != "binary" {
 		t.Fatalf("negotiated subprotocol = %q, want binary", clientConn.Subprotocol())
@@ -395,7 +395,7 @@ func TestRelay_FirstFrameTimeoutReturns1011(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		_, _, _ = conn.Read(r.Context())
 	}))
 	defer silentUpstream.Close()
@@ -440,7 +440,7 @@ func TestRelay_FirstFrameTimeoutReturns1011(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client dial failed: %v", err)
 	}
-	defer clientConn.CloseNow()
+	defer func() { _ = clientConn.CloseNow() }()
 
 	_, _, err = clientConn.Read(ctx)
 	if err == nil {
@@ -469,7 +469,7 @@ func TestRelay_UpstreamFailureTriggersSingleRefreshAndReconnect(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
 		_, _, _ = conn.Read(r.Context())
 	}))
@@ -542,7 +542,7 @@ func TestRelay_UpstreamFailureTriggersSingleRefreshAndReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected reconnect after refresh to succeed, got: %v", err)
 	}
-	defer clientConn.CloseNow()
+	defer func() { _ = clientConn.CloseNow() }()
 
 	_, data, err := clientConn.Read(ctx)
 	if err != nil {
@@ -762,7 +762,7 @@ func TestRelay_MaxConnectionsAndIdleTimeout(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
 		_, _, _ = conn.Read(r.Context())
 	}))
@@ -809,7 +809,7 @@ func TestRelay_MaxConnectionsAndIdleTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first dial failed: %v", err)
 	}
-	defer conn1.CloseNow()
+	defer func() { _ = conn1.CloseNow() }()
 
 	// Read first frame so session is fully active.
 	if _, _, err := conn1.Read(ctx); err != nil {
@@ -1028,7 +1028,7 @@ func TestRelay_WriteTimeoutBoundsAndGracefulShutdownNoRace(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
 		_, _, _ = conn.Read(r.Context())
 	}))
@@ -1098,7 +1098,7 @@ func TestRelay_WriteTimeoutBoundsAndGracefulShutdownNoRace(t *testing.T) {
 		runCancel()
 		t.Fatalf("failed to connect to relay server on port %d", freePort)
 	}
-	defer firstConn.CloseNow()
+	defer func() { _ = firstConn.CloseNow() }()
 
 	// Fire concurrent handshakes right as shutdown begins to stress WaitGroup Add/Wait gating.
 	var dialWg sync.WaitGroup
@@ -1142,7 +1142,7 @@ func TestRelay_UnresponsiveClientBoundedCloseReleasesSlot(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte("RFB 003.008\n"))
 		time.Sleep(30 * time.Millisecond)
 		_ = conn.Close(websocket.StatusNormalClosure, "upstream done")
@@ -1191,7 +1191,7 @@ func TestRelay_UnresponsiveClientBoundedCloseReleasesSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial failed: %v", err)
 	}
-	defer stuckClient.CloseNow()
+	defer func() { _ = stuckClient.CloseNow() }()
 
 	// Despite 300s IdleTimeout and an unresponsive client, relay must release ActiveConnections
 	// and connSlots within bounded closeTimeout (<< 2s).
@@ -1484,5 +1484,35 @@ func TestConfigAndClient_InternalAPIBaseValidationAndHostHeader(t *testing.T) {
 	_, _ = relaySrv.apiClient.Consume(context.Background(), "valid-relay-token-123456", "https://console.example.com")
 	if got, _ := gotHost.Load().(string); got != "api.turaidc.internal:443" {
 		t.Fatalf("internal API request Host = %q, want api.turaidc.internal:443", got)
+	}
+}
+
+func TestExtractClientIP_PrefersXFFOverSpoofedXRealIPOnLoopback(t *testing.T) {
+	t.Parallel()
+
+	// Multi-hop loopback proxy: spoofed X-Real-IP must NOT override trusted rightmost X-Forwarded-For.
+	req := httptest.NewRequest(http.MethodGet, "/ws/vnc", nil)
+	req.RemoteAddr = "127.0.0.1:45678"
+	req.Header.Set("X-Real-IP", "198.51.100.99")
+	req.Header.Set("X-Forwarded-For", "203.0.113.1, 198.51.100.10")
+	if got := extractClientIP(req); got != "198.51.100.10" {
+		t.Fatalf("extractClientIP() = %q, want 198.51.100.10", got)
+	}
+
+	// Falls back to X-Real-IP only when X-Forwarded-For is absent.
+	reqFallback := httptest.NewRequest(http.MethodGet, "/ws/vnc", nil)
+	reqFallback.RemoteAddr = "127.0.0.1:45678"
+	reqFallback.Header.Set("X-Real-IP", "198.51.100.22")
+	if got := extractClientIP(reqFallback); got != "198.51.100.22" {
+		t.Fatalf("extractClientIP() fallback = %q, want 198.51.100.22", got)
+	}
+
+	// Non-loopback peer ignores both proxy headers.
+	reqDirect := httptest.NewRequest(http.MethodGet, "/ws/vnc", nil)
+	reqDirect.RemoteAddr = "203.0.113.55:45678"
+	reqDirect.Header.Set("X-Forwarded-For", "198.51.100.10")
+	reqDirect.Header.Set("X-Real-IP", "198.51.100.22")
+	if got := extractClientIP(reqDirect); got != "203.0.113.55" {
+		t.Fatalf("extractClientIP() direct = %q, want 203.0.113.55", got)
 	}
 }

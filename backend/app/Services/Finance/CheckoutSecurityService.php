@@ -222,7 +222,7 @@ class CheckoutSecurityService
         $createdAt = $record->created_at;
         $base = $createdAt instanceof \DateTimeInterface
             ? CarbonImmutable::instance($createdAt)
-            : ($createdAt ? CarbonImmutable::parse((string) $createdAt) : CarbonImmutable::now());
+            : CarbonImmutable::now();
 
         return $base->addSeconds(self::PAYMENT_SESSION_TTL_SECONDS);
     }
@@ -249,7 +249,7 @@ class CheckoutSecurityService
         $createdAt = $payment->created_at;
         $base = $createdAt instanceof \DateTimeInterface
             ? CarbonImmutable::instance($createdAt)
-            : ($createdAt ? CarbonImmutable::parse((string) $createdAt) : CarbonImmutable::now());
+            : CarbonImmutable::now();
 
         return $base->addSeconds(self::PAYMENT_SESSION_TTL_SECONDS);
     }

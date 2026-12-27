@@ -64,9 +64,9 @@ class CouponProductGroupResource extends JsonResource
     private function secondGroupPayload(SecondProductGroup $group): array
     {
         $firstGroup = $group->firstProductGroup;
-        $firstGroupCode = (string) ($firstGroup?->code ?? '');
+        $firstGroupCode = (string) ($firstGroup->code ?? '');
         $productType = ProductType::businessValueForFirstGroup($firstGroup, $firstGroupCode);
-        $firstGroupName = (string) ($firstGroup?->name ?? '');
+        $firstGroupName = (string) ($firstGroup->name ?? '');
         $groupPath = collect([$firstGroupName, (string) $group->name])->filter()->implode(' / ');
 
         return [
@@ -106,10 +106,10 @@ class CouponProductGroupResource extends JsonResource
     {
         $secondGroup = $group->secondProductGroup;
         $firstGroup = $secondGroup?->firstProductGroup;
-        $firstGroupCode = (string) ($firstGroup?->code ?? '');
+        $firstGroupCode = (string) ($firstGroup->code ?? '');
         $productType = ProductType::businessValueForFirstGroup($firstGroup, $firstGroupCode);
-        $firstGroupName = (string) ($firstGroup?->name ?? '');
-        $secondGroupName = (string) ($secondGroup?->name ?? '');
+        $firstGroupName = (string) ($firstGroup->name ?? '');
+        $secondGroupName = (string) ($secondGroup->name ?? '');
         $groupPath = collect([$firstGroupName, $secondGroupName, (string) $group->name])->filter()->implode(' / ');
 
         return [
@@ -125,7 +125,7 @@ class CouponProductGroupResource extends JsonResource
             'product_type_label' => ProductType::businessLabelOf($productType),
             'service_type_code' => $productType,
             'service_type_label' => ProductType::businessLabelOf($productType),
-            'first_product_group_id' => (int) ($secondGroup?->first_product_group_id ?? 0),
+            'first_product_group_id' => (int) ($secondGroup->first_product_group_id ?? 0),
             'first_product_group_code' => $firstGroupCode,
             'first_product_group_name' => $firstGroupName,
             'second_product_group_id' => (int) $group->second_product_group_id,

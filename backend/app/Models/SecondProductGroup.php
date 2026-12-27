@@ -31,11 +31,17 @@ class SecondProductGroup extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<FirstProductGroup, $this>
+     */
     public function firstProductGroup(): BelongsTo
     {
         return $this->belongsTo(FirstProductGroup::class, 'first_product_group_id');
     }
 
+    /**
+     * @return HasMany<ThirdProductGroup, $this>
+     */
     public function thirdProductGroups(): HasMany
     {
         return $this->hasMany(ThirdProductGroup::class, 'second_product_group_id');

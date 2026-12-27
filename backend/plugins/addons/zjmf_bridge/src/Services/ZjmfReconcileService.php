@@ -35,7 +35,6 @@ class ZjmfReconcileService
 
         return [
             'list' => collect($paginator->items())
-                ->filter(fn (mixed $payment): bool => $payment instanceof Payment)
                 ->map(fn (Payment $payment): array => $this->paymentPayload($payment))
                 ->values()
                 ->all(),
@@ -67,7 +66,6 @@ class ZjmfReconcileService
 
         return [
             'list' => collect($paginator->items())
-                ->filter(fn (mixed $invoice): bool => $invoice instanceof Invoice)
                 ->map(fn (Invoice $invoice): array => $this->invoicePayload($invoice))
                 ->values()
                 ->all(),
@@ -125,8 +123,8 @@ class ZjmfReconcileService
             'amount' => $this->money($payment->amount ?? 0),
             'status' => (int) $payment->status,
             'status_label' => PaymentStatus::$labels[(int) $payment->status] ?? '未知',
-            'invoice_id' => (int) ($payment->invoice?->id ?? 0),
-            'invoice_no' => (string) ($payment->invoice?->invoice_no ?? ''),
+            'invoice_id' => (int) ($payment->invoice->id ?? 0),
+            'invoice_no' => (string) ($payment->invoice->invoice_no ?? ''),
             'paid_at' => $payment->paid_at?->format('Y-m-d H:i:s'),
             'created_at' => $payment->created_at?->format('Y-m-d H:i:s'),
         ];

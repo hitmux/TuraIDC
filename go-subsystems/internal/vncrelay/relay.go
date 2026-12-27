@@ -831,12 +831,12 @@ func buildUpstreamURLAndOrigin(params *UpstreamParams, defaultOrigin string, all
 func buildUpstreamTLSConfig(sslVerify bool, caBundle string) (*tls.Config, error) {
 	tlsCfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: !sslVerify,
+		InsecureSkipVerify: !sslVerify, //nolint:gosec // G402: operator-controlled upstream TLS verification flag, defaults to true
 	}
 	if caBundle == "" {
 		return tlsCfg, nil
 	}
-	pemBytes, err := os.ReadFile(caBundle)
+	pemBytes, err := os.ReadFile(caBundle) //nolint:gosec // G304: caBundle path is supplied via trusted operator config
 	if err != nil {
 		return nil, fmt.Errorf("vncrelay: read ca-bundle %q: %w", caBundle, err)
 	}
@@ -893,7 +893,10 @@ func isValidRelayToken(token string) bool {
 	}
 	for i := 0; i < len(token); i++ {
 		c := token[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+		isLower := c >= 'a' && c <= 'z'
+		isUpper := c >= 'A' && c <= 'Z'
+		isDigit := c >= '0' && c <= '9'
+		if !isLower && !isUpper && !isDigit && c != '_' && c != '-' {
 			return false
 		}
 	}
@@ -907,11 +910,8 @@ func extractClientIP(r *http.Request) string {
 	}
 	remoteIP := net.ParseIP(strings.Trim(remoteHost, "[]"))
 	if remoteIP != nil && remoteIP.IsLoopback() {
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			if parsed := net.ParseIP(strings.Trim(realIP, "[]")); parsed != nil {
-				return parsed.String()
-			}
-		}
+		// 多跳代理链路下优先从右向左解析受控代理追加的 X-Forwarded-For，
+		// 仅在缺失或无合法 IP 时回退到单值 X-Real-IP，避免漏洗 X-Real-IP 导致限流绕过。
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {
@@ -919,6 +919,11 @@ func extractClientIP(r *http.Request) string {
 				if parsed := net.ParseIP(strings.Trim(cand, "[]")); parsed != nil {
 					return parsed.String()
 				}
+			}
+		}
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if parsed := net.ParseIP(strings.Trim(realIP, "[]")); parsed != nil {
+				return parsed.String()
 			}
 		}
 	}

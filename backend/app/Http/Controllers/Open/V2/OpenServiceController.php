@@ -297,12 +297,15 @@ class OpenServiceController extends Controller
         return $result;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     private function present(Service $service): array
     {
         return [
             'id' => (int) $service->id,
             'name' => (string) $service->name,
-            'product_name' => (string) ($service->product?->name ?? ''),
+            'product_name' => (string) ($service->product->name ?? ''),
             'status' => (int) $service->status,
             'expires_at' => $service->expires_at?->format('Y-m-d H:i:s'),
             'created_at' => $service->created_at?->format('Y-m-d H:i:s'),

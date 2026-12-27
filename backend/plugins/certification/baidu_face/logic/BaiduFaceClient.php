@@ -584,13 +584,6 @@ class BaiduFaceClient
         return $version === 'v3' ? 'v3' : 'v4';
     }
 
-    private function scoreThreshold(): float
-    {
-        $threshold = (float) ($this->config['score_threshold'] ?? 80);
-
-        return max(0.0, min(100.0, $threshold));
-    }
-
     private function endpoint(string $key, string $default): string
     {
         $endpoint = trim((string) ($this->config[$key] ?? ''));

@@ -101,7 +101,7 @@ final class RainyunLifecycle
     private function orderConfig(Order $order): array
     {
         $config = [];
-        foreach ((array) ($order->product?->config_options ?? []) as $option) {
+        foreach ((array) ($order->product->config_options ?? []) as $option) {
             if (! is_array($option) || empty($option['field'])) {
                 continue;
             }

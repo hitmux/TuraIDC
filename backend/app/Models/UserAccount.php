@@ -60,6 +60,7 @@ class UserAccount extends Model
         if (count($dirty) > 0) {
             $updated = $this->setKeysForSaveQuery($query)
                 ->where($this->qualifyColumn('version'), $expectedVersion)
+                ->toBase()
                 ->update($dirty);
 
             if ($updated !== 1) {

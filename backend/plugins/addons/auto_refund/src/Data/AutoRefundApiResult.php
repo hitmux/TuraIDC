@@ -29,7 +29,7 @@ final class AutoRefundApiResult
     /**
      * @param  array<string, mixed>  $request  脱敏后的请求摘要
      * @param  array<string, mixed>  $response  脱敏后的响应摘要
-     * @param  array<string, mixed>  $data  解析出的 data 段（不做落库）
+     * @param  array<int|string, mixed>  $data  解析出的 data 段（不做落库）
      */
     public function __construct(
         public readonly string $outcome,
@@ -126,10 +126,6 @@ final class AutoRefundApiResult
                     break;
                 }
             }
-        }
-
-        if (! is_array($rows)) {
-            return [];
         }
 
         $hosts = [];

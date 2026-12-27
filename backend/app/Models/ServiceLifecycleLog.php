@@ -7,7 +7,11 @@ namespace App\Models;
 use App\Models\Concerns\NormalizesTraceId;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $happened_at
+ */
 class ServiceLifecycleLog extends Model
 {
     use NormalizesTraceId;
@@ -39,6 +43,9 @@ class ServiceLifecycleLog extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<ServiceInstance, $this>
+     */
     public function serviceInstance(): BelongsTo
     {
         return $this->belongsTo(ServiceInstance::class, 'service_instance_id');

@@ -177,7 +177,7 @@ final class ZjmfCatalogService
             return $this->emptySortMap();
         }
 
-        return is_array($sortMap) ? array_replace($this->emptySortMap(), $sortMap) : $this->emptySortMap();
+        return array_replace($this->emptySortMap(), $sortMap);
     }
 
     /**
@@ -1378,7 +1378,7 @@ final class ZjmfCatalogService
             $normalized[$targetKey] = number_format((float) $pricingData[$sourceKey], 2, '.', '');
         }
 
-        if (isset($normalized['one_time']) && ! isset($normalized['onetime'])) {
+        if (isset($normalized['one_time'])) {
             $normalized['onetime'] = $normalized['one_time'];
         }
 
@@ -1450,22 +1450,12 @@ final class ZjmfCatalogService
         // 表现为「自选 CPU 和内存对接不过来」。改成按已知字段同义词匹配，
         // 匹配不到时保留原样交给上游语义，不再产出拼音垃圾值。
         foreach (self::CONFIG_OPTION_FIELD_ALIASES as $keyword => $field) {
-            if ($keyword !== '' && str_contains($lowerDisplayName, (string) $keyword)) {
+            if (str_contains($lowerDisplayName, $keyword)) {
                 return $field;
             }
         }
 
         return $normalizedDisplayName;
-    }
-
-    private function resolveCatalogMonthlyPrice(array $product): ?string
-    {
-        $billingCycle = strtolower(trim((string) ($product['billingcycle'] ?? '')));
-        if ($billingCycle !== '' && $billingCycle !== 'monthly') {
-            return null;
-        }
-
-        return $this->normalizeCatalogAmount($product['product_price'] ?? null);
     }
 
     private function normalizeCatalogAmount(mixed $value): ?string

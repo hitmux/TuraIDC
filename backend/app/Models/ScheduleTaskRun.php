@@ -7,6 +7,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
 /**
  * @property int $id
@@ -16,6 +17,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string $status
  * @property array<string, mixed>|null $summary
  * @property-read ScheduleTaskRun|null $parentRun
+ * @property Carbon|null $queued_at
+ * @property Carbon|null $started_at
+ * @property Carbon|null $finished_at
+ * @property Carbon|null $manual_retry_at
  */
 class ScheduleTaskRun extends Model
 {
@@ -87,11 +92,17 @@ class ScheduleTaskRun extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<self, $this>
+     */
     public function parentRun(): BelongsTo
     {
         return $this->belongsTo(self::class, 'parent_run_id');
     }
 
+    /**
+     * @return HasMany<self, $this>
+     */
     public function childRuns(): HasMany
     {
         return $this->hasMany(self::class, 'parent_run_id');

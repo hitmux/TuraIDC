@@ -6,6 +6,8 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ContentCategory extends Model
 {
@@ -39,17 +41,26 @@ class ContentCategory extends Model
 
     protected static function booted(): void {}
 
-    public function articles()
+    /**
+     * @return HasMany<ContentArticle, $this>
+     */
+    public function articles(): HasMany
     {
         return $this->hasMany(ContentArticle::class, 'category_id');
     }
 
-    public function creator()
+    /**
+     * @return BelongsTo<AdminUser, $this>
+     */
+    public function creator(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'created_by');
     }
 
-    public function updater()
+    /**
+     * @return BelongsTo<AdminUser, $this>
+     */
+    public function updater(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'updated_by');
     }

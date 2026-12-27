@@ -85,7 +85,7 @@ class AdminOrderNotificationService
                     'site_name' => $this->siteName(),
                     'recipient_name' => $admin->display_name,
                     'user_name' => $order->user?->display_name ?: '客户',
-                    'user_email' => (string) ($order->user?->email ?? '未绑定'),
+                    'user_email' => (string) ($order->user->email ?? '未绑定'),
                     'order_no' => (string) $order->order_no,
                     'invoice_no' => '',
                     'product_name' => $this->resolveOrderProductDisplayText($order),
@@ -122,14 +122,14 @@ class AdminOrderNotificationService
                     'site_name' => $this->siteName(),
                     'recipient_name' => $admin->display_name,
                     'user_name' => $order->user?->display_name ?: '客户',
-                    'user_email' => (string) ($order->user?->email ?? '未绑定'),
+                    'user_email' => (string) ($order->user->email ?? '未绑定'),
                     'order_no' => (string) $order->order_no,
                     'invoice_no' => $invoice instanceof Invoice ? (string) $invoice->invoice_no : '',
                     'product_name' => $this->resolveOrderProductDisplayText($order),
                     'billing_cycle_label' => $this->resolveBillingCycleLabel((string) $order->billing_cycle),
                     'paid_amount' => number_format((float) ($order->paid_amount ?? $order->amount ?? 0), 2, '.', ''),
                     'payment_method' => $this->resolvePaymentGatewayLabel($payment?->gatewayKey() ?? ''),
-                    'trade_no' => (string) ($payment?->trade_no ?? ''),
+                    'trade_no' => (string) ($payment->trade_no ?? ''),
                     'paid_at' => $order->paid_at?->format('Y-m-d H:i:s')
                         ?? $order->invoice?->paid_at?->format('Y-m-d H:i:s')
                         ?? $payment?->paid_at?->format('Y-m-d H:i:s')
@@ -260,7 +260,7 @@ class AdminOrderNotificationService
                         'site_name' => $this->siteName(),
                         'recipient_name' => $admin->display_name,
                         'user_name' => $invoice->user?->display_name ?: $order->user?->display_name ?: '客户',
-                        'user_email' => (string) ($invoice->user?->email ?? $order->user?->email ?? '未绑定'),
+                        'user_email' => (string) ($invoice->user->email ?? $order->user->email ?? '未绑定'),
                         'order_no' => $orderNo,
                         'invoice_no' => (string) ($invoice->invoice_no ?? ''),
                         'product_name' => $productName,
@@ -352,14 +352,14 @@ class AdminOrderNotificationService
                         'site_name' => $this->siteName(),
                         'recipient_name' => $admin->display_name,
                         'user_name' => $invoice->user?->display_name ?: '客户',
-                        'user_email' => (string) ($invoice->user?->email ?? '未绑定'),
+                        'user_email' => (string) ($invoice->user->email ?? '未绑定'),
                         'order_no' => (string) ($invoice->invoice_no ?? ''),
                         'invoice_no' => (string) ($invoice->invoice_no ?? ''),
                         'product_name' => $this->resolveInvoiceProductDisplayText($invoice, $invoice->order),
                         'billing_cycle_label' => $this->resolveBillingCycleLabel((string) ($invoice->billing_cycle ?? '')),
                         'paid_amount' => number_format((float) ($invoice->paid_amount ?? $invoice->amount ?? 0), 2, '.', ''),
                         'payment_method' => $this->resolvePaymentGatewayLabel($payment?->gatewayKey() ?? ''),
-                        'trade_no' => (string) ($payment?->trade_no ?? ''),
+                        'trade_no' => (string) ($payment->trade_no ?? ''),
                         'paid_at' => $invoice->paid_at?->format('Y-m-d H:i:s')
                             ?? $payment?->paid_at?->format('Y-m-d H:i:s')
                             ?? now()->format('Y-m-d H:i:s'),
@@ -422,7 +422,7 @@ class AdminOrderNotificationService
             ->where(function ($query) use ($order) {
                 $query->where('order_id', $order->id);
 
-                $invoiceId = (int) ($order->invoice?->id ?? 0);
+                $invoiceId = (int) ($order->invoice->id ?? 0);
                 if ($invoiceId > 0) {
                     $query->orWhere('invoice_id', $invoiceId);
                 }

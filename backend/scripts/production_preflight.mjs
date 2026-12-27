@@ -322,6 +322,7 @@ export function validateProductionEnv(values) {
   validateRequiredValue(values, failures, "REDIS_HOST");
   validateCredential(values, failures, "DB_PASSWORD", 12);
   validateCredential(values, failures, "REDIS_PASSWORD", 12);
+  validateCredential(values, failures, "INTERNAL_SUBSYSTEM_SECRET", 32);
 
   if (!isLaravelAppKey(values.APP_KEY)) {
     addFailure(
@@ -996,7 +997,7 @@ export function isReadyPayload(payload) {
     payload?.data?.status === "ready" &&
     typeof checks === "object" &&
     checks !== null &&
-    ["database", "cache", "storage", "scheduler"].every(
+    ["database", "cache", "storage", "scheduler", "queue"].every(
       (name) => checks[name] === true,
     )
   );
@@ -1264,6 +1265,7 @@ export function loadEnvValues(envPath, runtimeEnvironment = process.env) {
     "DB_HOST",
     "DB_PASSWORD",
     "DB_USERNAME",
+    "INTERNAL_SUBSYSTEM_SECRET",
     "QUEUE_CONNECTION",
     "REDIS_HOST",
     "REDIS_PASSWORD",

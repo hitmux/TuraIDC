@@ -118,8 +118,8 @@ final readonly class ValidateCouponEligibilityAction
             throw new BusinessException('当前计费周期不可使用此优惠券');
         }
 
-        $orderMoney = self::toMoney($amount);
-        $minAmountMoney = self::toMoney($coupon->min_amount);
+        $orderMoney = Money::parseOrZero($amount);
+        $minAmountMoney = Money::parseOrZero($coupon->min_amount);
         if ($orderMoney->lessThan($minAmountMoney)) {
             throw new BusinessException('未达到优惠券最低消费门槛');
         }
@@ -166,13 +166,13 @@ final readonly class ValidateCouponEligibilityAction
             'discount_scope' => $discountScope,
             'discount_scope_label' => $this->resolveDiscountScopeLabel($discountScope),
             'discount_type' => (string) $coupon->discount_type,
-            'discount_value' => self::toMoney($coupon->discount_value)->toYuanString(),
+            'discount_value' => Money::parseOrZero($coupon->discount_value)->toYuanString(),
             'discount_label' => $this->buildDiscountLabel($coupon),
             'discount_amount' => $discountMoney->toYuanString(),
             'final_amount' => $finalMoney->toYuanString(),
             'min_amount' => $minAmountMoney->toYuanString(),
             'max_discount_amount' => $coupon->max_discount_amount !== null
-                ? self::toMoney($coupon->max_discount_amount)->toYuanString()
+                ? Money::parseOrZero($coupon->max_discount_amount)->toYuanString()
                 : null,
             'first_order_only' => (bool) $coupon->first_order_only,
             'per_user_limit' => $coupon->per_user_limit !== null && (int) $coupon->per_user_limit > 0
@@ -200,7 +200,7 @@ final readonly class ValidateCouponEligibilityAction
         $discountValue = self::toFloat($coupon->discount_value);
 
         if ($discountType === 'fixed') {
-            $discountMoney = self::toMoney($coupon->discount_value)->max(Money::zero());
+            $discountMoney = Money::parseOrZero($coupon->discount_value)->max(Money::zero());
         } elseif ($discountType === 'percentage') {
             // 折扣值按“折率百分比”语义存储（如 80 表示 8 折，即减免 20% = 2000 基点）
             $discountRate = max(min($discountValue, 100.0), 0.0);
@@ -209,7 +209,7 @@ final readonly class ValidateCouponEligibilityAction
         }
 
         if ($coupon->max_discount_amount !== null) {
-            $maxDiscountMoney = self::toMoney($coupon->max_discount_amount);
+            $maxDiscountMoney = Money::parseOrZero($coupon->max_discount_amount);
             if ($maxDiscountMoney->isPositive()) {
                 $discountMoney = $discountMoney->min($maxDiscountMoney);
             }
@@ -335,7 +335,7 @@ final readonly class ValidateCouponEligibilityAction
         $discountValue = self::toFloat($coupon->discount_value);
 
         if ($discountType === 'fixed') {
-            return '立减 ¥'.self::toMoney($coupon->discount_value)->toYuanString();
+            return '立减 ¥'.Money::parseOrZero($coupon->discount_value)->toYuanString();
         }
 
         if ($discountType === 'percentage') {
@@ -447,14 +447,5 @@ final readonly class ValidateCouponEligibilityAction
     private static function toFloat(mixed $value): float
     {
         return is_numeric($value) ? (float) $value : 0.0;
-    }
-
-    private static function toMoney(mixed $value): Money
-    {
-        if (! is_numeric($value)) {
-            return Money::zero();
-        }
-
-        return Money::fromNumeric($value);
     }
 }

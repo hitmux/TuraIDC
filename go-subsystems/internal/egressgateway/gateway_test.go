@@ -3,6 +3,7 @@ package egressgateway
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,7 +46,7 @@ func signedPost(t *testing.T, signer *internalauth.Signer, baseURL, path string,
 	if err != nil {
 		t.Fatalf("Do(%s): %v", path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("ReadAll: %v", err)
@@ -956,5 +957,97 @@ func TestGateway_StreamingBatchBudgetAbortsMidStream(t *testing.T) {
 		if r.Body != "" {
 			t.Fatalf("result[%d] should have empty body on budget exceed, got len=%d", i, len(r.Body))
 		}
+	}
+}
+
+func TestEgressGateway_NonUTF8LosslessBase64AndBatchTimeout(t *testing.T) {
+	t.Parallel()
+
+	// GBK bytes for "中文测试" plus arbitrary non-UTF-8 binary tail.
+	gbkPayload := []byte{0xD6, 0xD0, 0xCE, 0xC4, 0xB2, 0xE2, 0xCA, 0xD4, 0xFF, 0xFE, 0x00, 0x80}
+	var gotReqBody []byte
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(2 * time.Second):
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		}
+		body, _ := io.ReadAll(r.Body)
+		gotReqBody = body
+		w.Header().Set("Content-Type", "text/plain; charset=gbk")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(gbkPayload)
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.InternalSecret = testGatewaySecret
+	cfg.AllowPrivate = true
+	cfg.SSLVerify = false
+
+	srv, err := NewServer(cfg, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	gw := httptest.NewServer(srv.Handler())
+	defer gw.Close()
+	signer, _ := internalauth.NewSigner(testGatewaySecret)
+
+	// 1. Non-UTF-8 request (base64) and non-UTF-8 response (auto base64) preserve exact bytes.
+	reqBodyRaw := []byte{0xB0, 0xA1, 0x81, 0xFF}
+	resp, raw := signedPost(t, signer, gw.URL, EndpointFetch, FetchRequest{
+		Method:       http.MethodPost,
+		URL:          upstream.URL + "/gbk",
+		Body:         base64.StdEncoding.EncodeToString(reqBodyRaw),
+		BodyEncoding: "base64",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, raw)
+	}
+	var res FetchResponse
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if res.Error != "" {
+		t.Fatalf("unexpected error: %s", res.Error)
+	}
+	if !bytes.Equal(gotReqBody, reqBodyRaw) {
+		t.Fatalf("upstream received %x, want %x", gotReqBody, reqBodyRaw)
+	}
+	if res.BodyEncoding != "base64" {
+		t.Fatalf("BodyEncoding = %q, want base64", res.BodyEncoding)
+	}
+	decodedResp, decErr := base64.StdEncoding.DecodeString(res.Body)
+	if decErr != nil {
+		t.Fatalf("base64 decode response: %v", decErr)
+	}
+	if !bytes.Equal(decodedResp, gbkPayload) {
+		t.Fatalf("decoded response = %x, want %x", decodedResp, gbkPayload)
+	}
+
+	// 2. Server-side batch timeout cancels slow batch requests cleanly.
+	srv.maxBatchTimeout = 150 * time.Millisecond
+	batchResp, batchRaw := signedPost(t, signer, gw.URL, EndpointBatchFetch, BatchFetchRequest{
+		Requests: []FetchRequest{
+			{Method: http.MethodGet, URL: upstream.URL + "/slow", TimeoutMS: 5000},
+		},
+		MaxConcurrency: 1,
+	})
+	if batchResp.StatusCode != http.StatusOK {
+		t.Fatalf("batch status = %d, want 200; body=%s", batchResp.StatusCode, batchRaw)
+	}
+	var batchRes BatchFetchResponse
+	if err := json.Unmarshal(batchRaw, &batchRes); err != nil {
+		t.Fatalf("unmarshal batch: %v", err)
+	}
+	if len(batchRes.Results) != 1 || batchRes.Results[0].Error == "" {
+		t.Fatalf("expected timeout error from server batch deadline, got %+v", batchRes.Results)
 	}
 }

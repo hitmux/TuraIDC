@@ -338,30 +338,7 @@ final class CalculateServiceRenewPricingAction
      */
     public function parseMoneyOrZero(mixed $value): Money
     {
-        if ($value instanceof Money) {
-            return $value;
-        }
-
-        if (is_int($value)) {
-            return Money::fromYuan($value);
-        }
-
-        if (is_string($value)) {
-            $trimmed = trim($value);
-            if ($trimmed === '') {
-                return Money::zero();
-            }
-
-            if (preg_match('/\A[+-]?\d+(?:\.\d+)?\z/', $trimmed) === 1) {
-                return Money::fromYuan($trimmed, allowRounding: true);
-            }
-        }
-
-        if (is_numeric($value)) {
-            return Money::fromYuan(number_format((float) $value, 2, '.', ''));
-        }
-
-        return Money::zero();
+        return Money::parseOrZero($value, allowRounding: true);
     }
 
     /**

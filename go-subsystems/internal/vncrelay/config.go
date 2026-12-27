@@ -94,7 +94,7 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("VNC_RELAY_PORT")); v != "" {
 		p, err := strconv.Atoi(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_PORT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_PORT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.Port = p
 	}
@@ -118,48 +118,48 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("VNC_RELAY_MAX_CONNECTIONS")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_MAX_CONNECTIONS=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_MAX_CONNECTIONS=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.MaxConnections = n
 	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_HANDSHAKE_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_HANDSHAKE_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_HANDSHAKE_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.HandshakeTimeout = d
 	} else if v := strings.TrimSpace(getenv("VNC_RELAY_CONNECT_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_CONNECT_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_CONNECT_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.HandshakeTimeout = d
 	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_IDLE_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_IDLE_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_IDLE_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.IdleTimeout = d
 	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_FIRST_FRAME_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_FIRST_FRAME_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_FIRST_FRAME_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.FirstFrameTimeout = d
 	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_MAX_MESSAGE_BYTES")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_MAX_MESSAGE_BYTES=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_MAX_MESSAGE_BYTES=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.MaxMessageBytes = n
 	}
 	if v := strings.TrimSpace(getenv("VNC_RELAY_SSL_VERIFY")); v != "" {
 		b, err := parseBoolFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_SSL_VERIFY=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_SSL_VERIFY=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.SSLVerify = b
 	}
@@ -169,7 +169,7 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("VNC_RELAY_ALLOW_PRIVATE_UPSTREAM")); v != "" {
 		b, err := parseBoolFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: VNC_RELAY_ALLOW_PRIVATE_UPSTREAM=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: VNC_RELAY_ALLOW_PRIVATE_UPSTREAM=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.AllowPrivateUpstream = b
 	}
@@ -239,7 +239,7 @@ func (c *Config) Validate() error {
 		c.Path = "/" + c.Path
 	}
 	if err := validateInternalAPIBase(c.InternalAPIBase); err != nil {
-		return fmt.Errorf("%w: internal API base URL %q: %v", ErrInvalidConfig, c.InternalAPIBase, err)
+		return fmt.Errorf("%w: internal API base URL %q: %w", ErrInvalidConfig, c.InternalAPIBase, err)
 	}
 	if c.InternalAPIHost != "" && hasInvalidHostHeader(c.InternalAPIHost) {
 		return fmt.Errorf("%w: internal API host header %q must not contain whitespace or control characters", ErrInvalidConfig, c.InternalAPIHost)

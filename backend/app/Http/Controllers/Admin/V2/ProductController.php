@@ -110,8 +110,8 @@ class ProductController extends Controller
     public function copyPricing(CopyProductPricingRequest $request, Product $product): JsonResponse
     {
         $result = $this->pricingSync->copy($product, $request->validated(), [
-            'operator_id' => (int) ($request->user()?->id ?? 0),
-            'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? $request->user()?->email ?? 'admin'),
+            'operator_id' => (int) ($request->user()->id ?? 0),
+            'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
             'ip_address' => (string) $request->ip(),
             'trace_id' => (string) $request->header('X-Request-Id', ''),
         ]);
@@ -224,8 +224,8 @@ class ProductController extends Controller
     {
         return $this->success(
             AdminProductOperationPayloadResource::make($this->actions->batchUpdateProvisionHostname($request->validated(), [
-                'operator_id' => (int) ($request->user()?->id ?? 0),
-                'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? $request->user()?->email ?? 'admin'),
+                'operator_id' => (int) ($request->user()->id ?? 0),
+                'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
                 'trace_id' => (string) $request->header('X-Request-Id', ''),
                 'ip_address' => (string) $request->ip(),
             ]))->resolve(),

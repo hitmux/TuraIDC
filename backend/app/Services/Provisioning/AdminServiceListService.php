@@ -70,7 +70,7 @@ class AdminServiceListService
 
         // 状态筛选
         $status = $filters['status'] ?? '';
-        if ($status !== '' && $status !== null) {
+        if ($status !== '') {
             $query->where('status', (int) $status);
         }
 
@@ -98,12 +98,6 @@ class AdminServiceListService
         ];
     }
 
-    private function transform(Service $service): array
-    {
-        // 单条渲染（详情页等）仍各自开作用域；列表走上面整页共享的那个。
-        return $this->bindingResolver()->withReadScope(fn (): array => $this->buildRow($service));
-    }
-
     /**
      * @return array<string, mixed>
      */
@@ -112,7 +106,7 @@ class AdminServiceListService
         $provisionData = $this->serviceProvisionData($service, includeSecrets: true);
         $connection = $this->resolveConnection($provisionData);
         $hostIps = $this->resolveHostIps($provisionData, $connection);
-        $statusLabels = ServiceStatus::$labels ?? [];
+        $statusLabels = ServiceStatus::$labels;
         $invoice = $this->resolvePrimaryInvoice($service);
         $order = $invoice ? null : $service->order;
         $productDisplayName = $this->resolveProductDisplayName($service);
@@ -150,25 +144,25 @@ class AdminServiceListService
             ],
             'os' => (string) ($provisionData['os'] ?? ''),
             'user' => [
-                'id' => (int) ($service->user?->id ?? 0),
-                'username' => (string) ($service->user?->nickname ?? ''),
-                'email' => (string) ($service->user?->email ?? ''),
-                'phone' => (string) ($service->user?->phone ?? ''),
-                'status' => (int) ($service->user?->status ?? 0),
+                'id' => (int) ($service->user->id ?? 0),
+                'username' => (string) ($service->user->nickname ?? ''),
+                'email' => (string) ($service->user->email ?? ''),
+                'phone' => (string) ($service->user->phone ?? ''),
+                'status' => (int) ($service->user->status ?? 0),
             ],
             'product' => [
-                'id' => (int) ($service->product?->id ?? 0),
-                'name' => (string) ($service->product?->name ?? ''),
-                'type' => (string) ($service->product?->product_type ?? ''),
+                'id' => (int) ($service->product->id ?? 0),
+                'name' => (string) ($service->product->name ?? ''),
+                'type' => (string) ($service->product->product_type ?? ''),
             ],
             'order' => [
-                'id' => (int) ($order?->id ?? 0),
-                'order_no' => (string) ($order?->order_no ?? ''),
+                'id' => (int) ($order->id ?? 0),
+                'order_no' => (string) ($order->order_no ?? ''),
             ],
             'invoice' => [
-                'id' => (int) ($invoice?->id ?? 0),
-                'invoice_no' => (string) ($invoice?->invoice_no ?? ''),
-                'status' => (int) ($invoice?->status ?? 0),
+                'id' => (int) ($invoice->id ?? 0),
+                'invoice_no' => (string) ($invoice->invoice_no ?? ''),
+                'status' => (int) ($invoice->status ?? 0),
                 'paid_at' => $invoice?->paid_at?->format('Y-m-d H:i:s'),
             ],
         ];
@@ -384,9 +378,9 @@ class AdminServiceListService
         $leafGroup = $service->product?->productGroup;
         $clean = [];
         foreach ([
-            trim((string) ($leafGroup?->secondProductGroup?->firstProductGroup?->name ?? '')),
-            trim((string) ($leafGroup?->secondProductGroup?->name ?? '')),
-            trim((string) ($leafGroup?->name ?? '')),
+            trim((string) ($leafGroup?->secondProductGroup?->firstProductGroup->name ?? '')),
+            trim((string) ($leafGroup?->secondProductGroup->name ?? '')),
+            trim((string) ($leafGroup->name ?? '')),
             trim((string) $productDisplayName),
         ] as $segment) {
             $segment = trim((string) $segment);
@@ -401,12 +395,12 @@ class AdminServiceListService
 
     private function resolveProductDisplayName(Service $service): string
     {
-        $invoiceDisplayName = trim((string) ($this->resolvePrimaryInvoice($service)?->product_spec_snapshot ?? ''));
+        $invoiceDisplayName = trim((string) ($this->resolvePrimaryInvoice($service)->product_spec_snapshot ?? ''));
         if ($invoiceDisplayName !== '') {
             return $invoiceDisplayName;
         }
 
-        $orderDisplayName = trim((string) ($service->order?->display_product_name ?? ''));
+        $orderDisplayName = trim((string) ($service->order->display_product_name ?? ''));
         if ($orderDisplayName !== '' && $orderDisplayName !== '未配置规格') {
             return $orderDisplayName;
         }
@@ -414,10 +408,10 @@ class AdminServiceListService
         if ($service->product instanceof Product) {
             $resolved = $this->resolveProductDisplayNameResolver()->resolveForProduct(
                 $service->product,
-                (array) ($service->order?->config_snapshot ?? [])
+                (array) ($service->order->config_snapshot ?? [])
             );
 
-            return trim((string) ($resolved['product_display_name'] ?? ''));
+            return trim($resolved['product_display_name']);
         }
 
         return '';

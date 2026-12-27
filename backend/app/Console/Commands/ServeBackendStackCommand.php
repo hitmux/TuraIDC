@@ -11,11 +11,7 @@ class ServeBackendStackCommand extends Command
 {
     private const DEFAULT_INTERNAL_HTTP_HOST = '127.0.0.1';
 
-    private const DEFAULT_INTERNAL_HTTP_PORT = 18000;
-
     private const DEFAULT_INTERNAL_RELAY_HOST = '127.0.0.1';
-
-    private const DEFAULT_INTERNAL_RELAY_PORT = 8100;
 
     private const MAX_HEADER_BYTES = 65536;
 
@@ -55,19 +51,19 @@ class ServeBackendStackCommand extends Command
         $internalRelayHost = trim((string) $this->option('internal-relay-host')) ?: self::DEFAULT_INTERNAL_RELAY_HOST;
         $internalRelayPort = (int) $this->option('internal-relay-port');
 
-        if ($publicHost === '' || $publicPort <= 0 || $publicPort > 65535) {
+        if ($publicPort <= 0 || $publicPort > 65535) {
             $this->error('对外监听地址或端口无效。');
 
             return self::INVALID;
         }
 
-        if ($internalHttpHost === '' || $internalHttpPort <= 0 || $internalHttpPort > 65535) {
+        if ($internalHttpPort <= 0 || $internalHttpPort > 65535) {
             $this->error('内部 HTTP 地址或端口无效。');
 
             return self::INVALID;
         }
 
-        if ($internalRelayHost === '' || $internalRelayPort <= 0 || $internalRelayPort > 65535) {
+        if ($internalRelayPort <= 0 || $internalRelayPort > 65535) {
             $this->error('内部 Relay 地址或端口无效。');
 
             return self::INVALID;
@@ -132,7 +128,7 @@ class ServeBackendStackCommand extends Command
             $this->stopWorkers();
         }
 
-        if (! $this->httpProcess?->isSuccessful()) {
+        if (! $this->httpProcess->isSuccessful()) {
             $this->error('Laravel HTTP 服务已退出。');
 
             return self::FAILURE;
@@ -489,7 +485,7 @@ class ServeBackendStackCommand extends Command
             return ['', 0];
         }
 
-        $target = (string) ($matches[1] ?? '');
+        $target = $matches[1];
         $parsed = parse_url($target);
         $path = (string) ($parsed['path'] ?? '/');
         $relayPath = $this->normalizeRelayPath((string) config('idc.vnc_relay.path', '/ws/vnc'));
@@ -693,7 +689,7 @@ class ServeBackendStackCommand extends Command
     private function resolveLoadedPhpIniFile(): string
     {
         $loadedFile = php_ini_loaded_file();
-        if (is_string($loadedFile) && $loadedFile !== '') {
+        if (is_string($loadedFile)) {
             return $loadedFile;
         }
 

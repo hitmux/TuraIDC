@@ -262,9 +262,10 @@ class AdminConfigurationV2QueryService
     public function createSupplier(array $supplierPayload, array $bindingPayload, array $balanceSettings = []): array
     {
         $supplierPayload['code'] = $this->generateSupplierInternalCode((string) ($bindingPayload['provider_key'] ?? ''));
+        $supplierAttributes = $this->extractSupplierAttributes($supplierPayload);
 
-        $supplier = DB::transaction(function () use ($supplierPayload, $bindingPayload, $balanceSettings): Supplier {
-            $supplier = Supplier::query()->create($supplierPayload);
+        $supplier = DB::transaction(function () use ($supplierAttributes, $bindingPayload, $balanceSettings): Supplier {
+            $supplier = Supplier::query()->create($supplierAttributes);
             app(UpstreamBindingWriter::class)->syncSupplierBinding($supplier, $bindingPayload);
             $this->applySupplierBalanceSettings($supplier, $balanceSettings);
 
@@ -292,9 +293,10 @@ class AdminConfigurationV2QueryService
             (string) ($bindingPayload['provider_key'] ?? ''),
             (int) $supplier->id
         );
+        $supplierAttributes = $this->extractSupplierAttributes($supplierPayload);
 
-        $updated = DB::transaction(function () use ($supplier, $supplierPayload, $bindingPayload, $balanceSettings): bool {
-            $updated = $supplier->update($supplierPayload);
+        $updated = DB::transaction(function () use ($supplier, $supplierAttributes, $bindingPayload, $balanceSettings): bool {
+            $updated = $supplier->update($supplierAttributes);
             $bindingPayload['import_notes_cookie'] = $supplier->wasChanged('notes');
             app(UpstreamBindingWriter::class)->syncSupplierBinding($supplier, $bindingPayload);
             $this->applySupplierBalanceSettings($supplier, $balanceSettings);
@@ -329,9 +331,64 @@ class AdminConfigurationV2QueryService
         // 即便本次没提交阈值也要建台账行：新接入的上游立刻带着默认阈值进入定时同步，
         // 不必等管理员先去编辑一次。
         $record = app(SupplierBalanceService::class)->recordFor($supplier);
-        if ($settings !== []) {
-            $record->forceFill($settings)->save();
+        $balanceAttributes = $this->extractSupplierBalanceAttributes($settings);
+        if ($balanceAttributes !== []) {
+            $record->forceFill($balanceAttributes)->save();
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<'name'|'code'|'contact_name'|'contact_phone'|'contact_email'|'website'|'status'|'sort_order'|'notes', mixed>
+     */
+    private function extractSupplierAttributes(array $payload): array
+    {
+        $attributes = [];
+        foreach ([
+            'name',
+            'code',
+            'contact_name',
+            'contact_phone',
+            'contact_email',
+            'website',
+            'status',
+            'sort_order',
+            'notes',
+        ] as $field) {
+            if (array_key_exists($field, $payload)) {
+                $attributes[$field] = $payload[$field];
+            }
+        }
+
+        return $attributes;
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings
+     * @return array<'supplier_id'|'provider_key'|'balance'|'currency'|'low_balance_threshold'|'low_balance_alert_enabled'|'last_synced_at'|'last_attempted_at'|'last_sync_status'|'last_sync_error'|'low_balance_notified_at', mixed>
+     */
+    private function extractSupplierBalanceAttributes(array $settings): array
+    {
+        $attributes = [];
+        foreach ([
+            'supplier_id',
+            'provider_key',
+            'balance',
+            'currency',
+            'low_balance_threshold',
+            'low_balance_alert_enabled',
+            'last_synced_at',
+            'last_attempted_at',
+            'last_sync_status',
+            'last_sync_error',
+            'low_balance_notified_at',
+        ] as $field) {
+            if (array_key_exists($field, $settings)) {
+                $attributes[$field] = $settings[$field];
+            }
+        }
+
+        return $attributes;
     }
 
     /**
@@ -649,7 +706,7 @@ class AdminConfigurationV2QueryService
             'status' => $status,
             'message' => $message,
             'detail' => $detail,
-        ], static fn (mixed $value): bool => $value !== null && $value !== []);
+        ], static fn (mixed $value): bool => $value !== []);
     }
 
     /**
@@ -818,15 +875,15 @@ class AdminConfigurationV2QueryService
         $mapProduct = function (array $item) use ($localProducts): array {
             $localProduct = $localProducts->get((int) ($item['id'] ?? 0));
             $displayName = $localProduct instanceof Product
-                ? trim((string) (app(ProductDisplayNameResolver::class)->resolveForProduct($localProduct)['product_display_name'] ?? ''))
+                ? trim(app(ProductDisplayNameResolver::class)->resolveForProduct($localProduct)['product_display_name'])
                 : '';
             $thirdGroup = $localProduct?->productGroup;
             $secondGroup = $thirdGroup?->secondProductGroup;
             $firstGroup = $secondGroup?->firstProductGroup;
             $groupNameSegments = array_values(array_filter([
-                trim((string) ($firstGroup?->name ?? '')),
-                trim((string) ($secondGroup?->name ?? '')),
-                trim((string) ($thirdGroup?->name ?? '')),
+                trim((string) ($firstGroup->name ?? '')),
+                trim((string) ($secondGroup->name ?? '')),
+                trim((string) ($thirdGroup->name ?? '')),
             ], static fn (string $name): bool => $name !== ''));
 
             return array_merge($item, [

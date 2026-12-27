@@ -87,6 +87,9 @@ case " ${DISTRO_ID} ${DISTRO_ID_LIKE} " in
 esac
 
 VNC_PID=""
+QUEUE_WORKER_PID=""
+OPS_AGENT_PID=""
+EGRESS_PID=""
 TMP_ROOT="$(mktemp -d)"
 BACKUP_VERIFY_DIR=""
 PROXY_PROBE_DIR=""
@@ -105,6 +108,15 @@ cleanup() {
     fi
     if [ -n "$VNC_PID" ] && kill -0 "$VNC_PID" 2>/dev/null; then
         kill "$VNC_PID" 2>/dev/null || true
+    fi
+    if [ -n "$QUEUE_WORKER_PID" ] && kill -0 "$QUEUE_WORKER_PID" 2>/dev/null; then
+        kill "$QUEUE_WORKER_PID" 2>/dev/null || true
+    fi
+    if [ -n "$OPS_AGENT_PID" ] && kill -0 "$OPS_AGENT_PID" 2>/dev/null; then
+        kill "$OPS_AGENT_PID" 2>/dev/null || true
+    fi
+    if [ -n "$EGRESS_PID" ] && kill -0 "$EGRESS_PID" 2>/dev/null; then
+        kill "$EGRESS_PID" 2>/dev/null || true
     fi
     if [ -n "$NGINX_LOOPBACK_CONF" ] && [ -e "$NGINX_LOOPBACK_CONF" ]; then
         rm -f "$NGINX_LOOPBACK_CONF"
@@ -323,8 +335,8 @@ DB_PASSWORD="${DB_PASS_ENV_ESCAPED}"
 # connection encrypted while disabling certificate verification for this fixture.
 MYSQL_SSL_VERIFY_SERVER_CERT=false
 CACHE_STORE=redis
-QUEUE_CONNECTION=database
-TURAIDC_EXTERNAL_QUEUE_WORKER=false
+QUEUE_CONNECTION=redis
+TURAIDC_EXTERNAL_QUEUE_WORKER=true
 REDIS_CLIENT=phpredis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
@@ -651,12 +663,12 @@ else
     NGINX_LOOPBACK_CONF="/etc/nginx/sites-enabled/turaidc-api-loopback-verify.conf"
 fi
 
-# 复用模板中的通用 fastcgi_param（如 REMOTE_ADDR / HTTP_X_FORWARDED_FOR / HTTP_PROXY），
+# 复用模板主 :443 块中的通用 fastcgi_param（排除第二个 127.0.0.1:8080 内部块），
 # 并按 backend-api.conf.example 倒置 WAF 回环模式注释段显式固定协议/端口/HTTPS。
-BACKEND_FASTCGI_PARAMS="$(grep -E '^[[:space:]]*fastcgi_param[[:space:]]+' "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" | grep -vE 'SCRIPT_FILENAME|PATH_INFO|HTTP_X_FORWARDED_PROTO|HTTP_X_FORWARDED_PORT|HTTPS[[:space:]]')"
+BACKEND_FASTCGI_PARAMS="$(awk '/^# =+$/ && NR>20 {exit} /^[[:space:]]*fastcgi_param[[:space:]]+/ {print}' "$DEPLOY_DIR/deploy/nginx/backend-api.conf.example" | grep -vE 'SCRIPT_FILENAME|PATH_INFO|HTTP_X_FORWARDED_PROTO|HTTP_X_FORWARDED_PORT|HTTPS[[:space:]]')"
 cat > "$NGINX_LOOPBACK_CONF" <<EOF
 server {
-    listen 127.0.0.1:8080;
+    listen 127.0.0.1:18080;
     server_name ${API_DOMAIN};
     set_real_ip_from 127.0.0.1;
     real_ip_header X-Real-IP;
@@ -678,19 +690,19 @@ EOF
 nginx -t
 nginx -s reload
 for _ in $(seq 1 20); do
-    if ss -tln | grep -q '127\.0\.0\.1:8080'; then
+    if ss -tln | grep -q '127\.0\.0\.1:18080'; then
         break
     fi
     sleep 0.25
 done
-ss -tln | grep -q '127\.0\.0\.1:8080' || fail "Nginx 回环验收端口 127.0.0.1:8080 未监听"
+ss -tln | grep -q '127\.0\.0\.1:18080' || fail "Nginx 回环验收端口 127.0.0.1:18080 未监听"
 PROXY_PROBE_BODY="$TMP_ROOT/proxy_probe.body"
 PROXY_PROBE_CODE="$(curl -s -o "$PROXY_PROBE_BODY" -w '%{http_code}' \
     -H "Host: ${API_DOMAIN}" \
     -H "X-Real-IP: 198.51.100.10" \
     -H "X-Forwarded-For: 203.0.113.99" \
     -H "X-Forwarded-Proto: https" \
-    "http://127.0.0.1:8080/__turaidc_proxy_probe")"
+    "http://127.0.0.1:18080/__turaidc_proxy_probe")"
 [ "$PROXY_PROBE_CODE" = "200" ] || { cat "$PROXY_PROBE_BODY" >&2; fail "回环反代探针返回 HTTP ${PROXY_PROBE_CODE}"; }
 jq -e '.remote_addr == "127.0.0.1" and .client_ip == "198.51.100.10" and .is_secure == true' "$PROXY_PROBE_BODY" >/dev/null || {
     cat "$PROXY_PROBE_BODY" >&2
@@ -704,10 +716,20 @@ nginx -t
 nginx -s reload
 log "倒置 WAF 回环反代冒烟校验通过（REMOTE_ADDR=127.0.0.1, ip=198.51.100.10, isSecure=true）"
 
+# 校验公网 :443 显式封堵内部子系统前缀（/api/internal/* 返回 404）
+PUBLIC_INTERNAL_CODE="$(api_curl -X POST -o /dev/null -w '%{http_code}' "https://${API_DOMAIN}/api/internal/v1/vnc/consume")"
+[ "$PUBLIC_INTERNAL_CODE" = "404" ] || fail "公网 :443 未封堵 /api/internal/ 前缀，实际 HTTP ${PUBLIC_INTERNAL_CODE}"
+
+# 启动常驻 Redis 队列 Worker 验证新默认 QUEUE_CONNECTION=redis 运行链路
+su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && exec /usr/bin/php artisan queue:work redis --queue=default,provision --sleep=1 --tries=1 --max-time=120" >"$TMP_ROOT/queue-worker.log" 2>&1 &
+QUEUE_WORKER_PID=$!
+sleep 1
+kill -0 "$QUEUE_WORKER_PID" 2>/dev/null || { cat "$TMP_ROOT/queue-worker.log" >&2; fail "常驻 Redis 队列 Worker 启动失败"; }
+
 READY_BODY="$TMP_ROOT/ready.body"
 READY_CODE="$(api_curl -o "$READY_BODY" -w '%{http_code}' "https://${API_DOMAIN}/api/ready")"
 [ "$READY_CODE" = "200" ] || { cat "$READY_BODY" >&2; fail "/api/ready 返回 HTTP ${READY_CODE}"; }
-jq -e '.code == 0 and .data.status == "ready" and .data.checks.database == true and .data.checks.cache == true and .data.checks.storage == true and .data.checks.scheduler == true' "$READY_BODY" >/dev/null || {
+jq -e '.code == 0 and .data.status == "ready" and .data.checks.database == true and .data.checks.cache == true and .data.checks.storage == true and .data.checks.scheduler == true and .data.checks.queue == true' "$READY_BODY" >/dev/null || {
     cat "$READY_BODY" >&2
     fail "/api/ready 检查项未全部为 true"
 }
@@ -780,79 +802,33 @@ grep -iq '^x-frame-options:[[:space:]]*SAMEORIGIN' "$WWW_HEADERS" || fail "官�
 grep -iq '^x-content-type-options:[[:space:]]*nosniff' "$WWW_HEADERS" || fail "官网缺少 X-Content-Type-Options 响应头"
 
 if [ "$EDGE_REAL_BIN" = "1" ]; then
-    log "10. 启动真实 Go turaidc-edge vnc-relay（${WEB_USER}）并验收经由 Nginx /ws/vnc -> 回环控制面 /api/internal/v1/vnc/consume 鉴权链路"
-    if [ "$DISTRO_FAMILY" = "rhel" ]; then
-        NGINX_LOOPBACK_CONF="/etc/nginx/conf.d/turaidc-api-internal-loopback.conf"
-    else
-        NGINX_LOOPBACK_CONF="/etc/nginx/sites-enabled/turaidc-api-internal-loopback.conf"
-    fi
-    cat > "$NGINX_LOOPBACK_CONF" <<EOF
-server {
-    listen 127.0.0.1:8080;
-    server_name 127.0.0.1 localhost ${API_DOMAIN};
-    server_tokens off;
-    root ${DEPLOY_DIR}/backend/public;
-    index index.php;
-
-    allow 127.0.0.1;
-    deny all;
-
-    location = /api/health {
-        try_files \$uri /index.php?\$query_string;
-    }
-
-    location = /api/ready {
-        try_files \$uri /index.php?\$query_string;
-    }
-
-    location ^~ /api/internal/v1/ {
-        try_files \$uri /index.php?\$query_string;
-    }
-
-    location ~ ^/index\.php(/|$) {
-        fastcgi_pass unix:${PHP_FPM_SOCK};
-        fastcgi_split_path_info ^(.+\.php)(/.*)$;
-        include fastcgi_params;
-        fastcgi_param REMOTE_ADDR 127.0.0.1;
-        fastcgi_param HTTP_X_FORWARDED_FOR 127.0.0.1;
-        fastcgi_param HTTP_X_FORWARDED_PROTO https;
-        fastcgi_param HTTP_X_FORWARDED_PORT 443;
-        fastcgi_param HTTPS on;
-        fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
-        fastcgi_param PATH_INFO \$fastcgi_path_info;
-        fastcgi_param HTTP_PROXY "";
-        fastcgi_index index.php;
-    }
-
-    location / {
-        return 404;
-    }
-}
-EOF
-    nginx -t
-    nginx -s reload
-    for _ in $(seq 1 20); do
-        if ss -tln | grep -q '127\.0\.0\.1:8080'; then
-            break
-        fi
-        sleep 0.25
-    done
-    ss -tln | grep -q '127\.0\.0\.1:8080' || fail "内部回环 Nginx 端口 127.0.0.1:8080 未监听"
+    log "10. 验收模板默认 127.0.0.1:8080 内部回环块 + 真实 Go turaidc-edge（vnc-relay / egress-gateway / ops-agent）端到端链路"
+    ss -tln | grep -q '127\.0\.0\.1:8080' || fail "backend-api.conf.example 默认内部回环端口 127.0.0.1:8080 未监听"
 
     su -s /bin/bash "$WEB_USER" -c "set -a && . /etc/turaidc/edge.env && set +a && exec /usr/local/bin/turaidc-edge vnc-relay" >"$TMP_ROOT/vnc-relay.log" 2>&1 &
     VNC_PID=$!
+    su -s /bin/bash "$WEB_USER" -c "set -a && . /etc/turaidc/edge.env && set +a && exec /usr/local/bin/turaidc-edge egress-gateway" >"$TMP_ROOT/egress-gateway.log" 2>&1 &
+    EGRESS_PID=$!
+    su -s /bin/bash "$WEB_USER" -c "set -a && . /etc/turaidc/edge.env && set +a && exec /usr/local/bin/turaidc-edge ops-agent" >"$TMP_ROOT/ops-agent.log" 2>&1 &
+    OPS_AGENT_PID=$!
     for _ in $(seq 1 30); do
-        if ss -tln | grep -q '127\.0\.0\.1:8100' && ss -tln | grep -q '127\.0\.0\.1:8101'; then
+        if ss -tln | grep -q '127\.0\.0\.1:8100' && ss -tln | grep -q '127\.0\.0\.1:8101' && ss -tln | grep -q '127\.0\.0\.1:8110' && ss -tln | grep -q '127\.0\.0\.1:8121'; then
             break
         fi
         sleep 0.25
     done
     ss -tln | grep -q '127\.0\.0\.1:8100' || { cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay 未监听 127.0.0.1:8100"; }
     ss -tln | grep -q '127\.0\.0\.1:8101' || { cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay 指标/探活端口 127.0.0.1:8101 未监听"; }
+    ss -tln | grep -q '127\.0\.0\.1:8110' || { cat "$TMP_ROOT/egress-gateway.log" >&2; fail "Go Egress Gateway 未监听 127.0.0.1:8110"; }
+    ss -tln | grep -q '127\.0\.0\.1:8121' || { cat "$TMP_ROOT/ops-agent.log" >&2; fail "Go Ops Agent 指标/探活端口 127.0.0.1:8121 未监听"; }
 
     EDGE_HEALTHZ_BODY="$TMP_ROOT/edge_healthz.body"
     EDGE_HEALTHZ_CODE="$(curl -s -o "$EDGE_HEALTHZ_BODY" -w '%{http_code}' "http://127.0.0.1:8101/healthz")"
     [ "$EDGE_HEALTHZ_CODE" = "200" ] || { cat "$EDGE_HEALTHZ_BODY" >&2; cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay /healthz 返回 HTTP ${EDGE_HEALTHZ_CODE}"; }
+    EGRESS_HEALTHZ_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8110/healthz")"
+    [ "$EGRESS_HEALTHZ_CODE" = "200" ] || { cat "$TMP_ROOT/egress-gateway.log" >&2; fail "Go Egress Gateway /healthz 返回 HTTP ${EGRESS_HEALTHZ_CODE}"; }
+    OPS_HEALTHZ_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8121/healthz")"
+    [ "$OPS_HEALTHZ_CODE" = "200" ] || { cat "$TMP_ROOT/ops-agent.log" >&2; fail "Go Ops Agent /healthz 返回 HTTP ${OPS_HEALTHZ_CODE}"; }
 
     WS_NO_TOKEN_BODY="$TMP_ROOT/ws_no_token.body"
     WS_NO_TOKEN_CODE="$(api_curl --http1.1 \
@@ -885,12 +861,7 @@ EOF
         cat "$WS_INVALID_TOKEN_BODY" >&2
         fail "/ws/vnc 无效 token 响应体未命中 Laravel 内部控制面 410 返回"
     }
-    log "Go turaidc-edge vnc-relay 端到端链路验收通过（/healthz=200，无 token=400，未知 token 经 HMAC 内部控制面=410）"
-
-    rm -f "$NGINX_LOOPBACK_CONF"
-    NGINX_LOOPBACK_CONF=""
-    nginx -t
-    nginx -s reload
+    log "Go turaidc-edge 全三子系统（vnc-relay / egress-gateway / ops-agent）与 Redis 队列验收通过"
 else
     log "10. 警告：未安装真实 turaidc-edge 二进制，回退启动已废弃的 PHP vnc:relay 验证 /ws/vnc 代理"
     su -s /bin/bash "$WEB_USER" -c "cd '$DEPLOY_DIR/backend' && exec /usr/bin/php artisan vnc:relay --host=127.0.0.1 --port=8100" >"$TMP_ROOT/vnc-relay.log" 2>&1 &

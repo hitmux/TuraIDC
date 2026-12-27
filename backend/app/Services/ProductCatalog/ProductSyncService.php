@@ -58,8 +58,6 @@ class ProductSyncService
     /** 单个供应商拉取配置的时间预算（秒），防止单个慢供应商拖垮整批。 */
     private const UPSTREAM_SUPPLIER_BUDGET_SECONDS = 240;
 
-    private readonly ProductGroupHierarchyService $hierarchyService;
-
     /** `products.stock_synced_at` 列存在性缓存，避免逐商品重复查元数据 */
     private ?bool $hasStockSyncedAtColumn = null;
 
@@ -72,14 +70,11 @@ class ProductSyncService
 
     public function __construct(
         private readonly ProviderResolver $providerResolver,
-        ?ProductGroupHierarchyService $hierarchyService = null,
         private readonly ?ProductDisplayNameResolver $productDisplayNameResolver = null,
         private ?UpstreamBindingWriter $upstreamBindingWriter = null,
         private ?PluginBindingResolver $bindingResolver = null,
         private ?ProductStartingPriceResolver $startingPriceResolver = null,
-    ) {
-        $this->hierarchyService = $hierarchyService ?? app(ProductGroupHierarchyService::class);
-    }
+    ) {}
 
     /** 每人试用台数的业务上限，与管理端 StoreProductRequest 的 max:1000 对齐 */
     public const TRIAL_MAX_PER_USER_CAP = 1000;
@@ -514,7 +509,7 @@ class ProductSyncService
                 $supplier,
                 $supplierProduct,
                 $syncConfigOptions,
-                $existingProducts->get($supplierProductId)?->config_options ?? []
+                $existingProducts->get($supplierProductId)->config_options ?? []
             );
 
             $payload = $this->buildBulkConnectProductPayload(
@@ -604,7 +599,7 @@ class ProductSyncService
             fn (Product $product) => $forceAll || $this->productNeedsUpstreamFinalize($product, $syncConfigOptions)
         );
 
-        foreach ($eligibleProducts->groupBy(fn (Product $product) => (int) ($this->resolveProductSupplier($product)?->id ?? 0)) as $supplierProducts) {
+        foreach ($eligibleProducts->groupBy(fn (Product $product) => (int) ($this->resolveProductSupplier($product)->id ?? 0)) as $supplierProducts) {
             $firstProduct = $supplierProducts->first();
             $supplier = $firstProduct instanceof Product ? $this->resolveProductSupplier($firstProduct) : null;
 
@@ -734,7 +729,7 @@ class ProductSyncService
 
         $hasChanges = false;
 
-        foreach ($products->groupBy(fn (Product $product) => (int) ($this->resolveProductSupplier($product)?->id ?? 0)) as $supplierProducts) {
+        foreach ($products->groupBy(fn (Product $product) => (int) ($this->resolveProductSupplier($product)->id ?? 0)) as $supplierProducts) {
             $firstProduct = $supplierProducts->first();
             $supplier = $firstProduct instanceof Product ? $this->resolveProductSupplier($firstProduct) : null;
 
@@ -832,7 +827,7 @@ class ProductSyncService
                 );
 
                 if ($normalizedRemoteConfigOptions !== []) {
-                    $localConfigOptions = is_array($product->config_options) ? $product->config_options : [];
+                    $localConfigOptions = $product->config_options;
                     $mergedConfigOptions = $this->mergeConfigOptionsPreservingPricing(
                         $localConfigOptions,
                         $normalizedRemoteConfigOptions
@@ -1142,7 +1137,7 @@ class ProductSyncService
 
         $hasChanges = false;
 
-        foreach ($products->groupBy(fn (Product $product) => (int) ($this->resolveProductSupplier($product)?->id ?? 0)) as $supplierProducts) {
+        foreach ($products->groupBy(fn (Product $product) => (int) ($this->resolveProductSupplier($product)->id ?? 0)) as $supplierProducts) {
             $firstProduct = $supplierProducts->first();
             $supplier = $firstProduct instanceof Product ? $this->resolveProductSupplier($firstProduct) : null;
 
@@ -1366,7 +1361,9 @@ class ProductSyncService
      * $strict=true（下单校验）：跳过已缓存的库存，上游不可用时须拒绝下单，
      * 放行会让用户付完款才发现开不出来。
      *
+     * @param  Collection<int, Product>  $products
      * @param  array<int, string>|null  $sources  出参：供应商 id → 本次库存值来源（见 UpstreamStockCache::SOURCE_*）
+     * @return Collection<int, Product>
      */
     public function applyLiveStockToProducts(Collection $products, bool $strict = false, ?array &$sources = null): Collection
     {
@@ -1397,10 +1394,6 @@ class ProductSyncService
         $productsBySupplier = [];
 
         foreach ($products as $product) {
-            if (! $product instanceof Product) {
-                continue;
-            }
-
             $supplier = $this->resolveProductSupplierCached($product, $supplierByProduct);
 
             if (! $supplier instanceof Supplier) {
@@ -2399,7 +2392,7 @@ class ProductSyncService
     private function resolveProductDisplayName(Product $product): string
     {
         $resolver = $this->productDisplayNameResolver ?? new ProductDisplayNameResolver;
-        $displayName = trim((string) ($resolver->resolveForProduct($product)['product_display_name'] ?? ''));
+        $displayName = trim($resolver->resolveForProduct($product)['product_display_name']);
 
         return $displayName !== '' ? $displayName : ('未配置规格 #'.(int) $product->id);
     }
@@ -2634,7 +2627,7 @@ class ProductSyncService
                 ->select('products.*', 'pub.upstream_product_id as binding_upstream_product_id')
                 ->join('product_upstream_bindings as pub', 'pub.product_id', '=', 'products.id')
                 ->join('supplier_plugin_bindings as spb', 'spb.id', '=', 'pub.supplier_plugin_binding_id')
-                ->where('spb.supplier_id', (int) $supplier->id)
+                ->whereRaw('spb.supplier_id = ?', [(int) $supplier->id])
                 ->whereIn('pub.upstream_product_id', array_map(static fn (int $id): string => (string) $id, $normalizedIds))
                 ->orderByDesc('pub.status')
                 ->orderByDesc('pub.id')
@@ -2687,6 +2680,9 @@ class ProductSyncService
         return $this->bindingResolver ??= app(PluginBindingResolver::class);
     }
 
+    /**
+     * @return Builder<Product>
+     */
     private function saleProductQuery(): Builder
     {
         $visibleProductTypes = ProductType::visibleValues();

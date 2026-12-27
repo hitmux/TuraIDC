@@ -43,7 +43,7 @@ class AdminOrderDetailResource extends AdminOrderSummaryResource
                 'id' => (int) ($order->product_id ?? 0),
                 'name' => $this->productName($order),
                 'full_path' => $this->productPath($order),
-                'type' => (string) ($order->product_type_snapshot ?? $order->product?->product_type ?? ''),
+                'type' => (string) ($order->product_type_snapshot ?? $order->product->product_type ?? ''),
             ],
             'service' => $this->service($order),
             'coupon' => $this->coupon($order),
@@ -74,7 +74,7 @@ class AdminOrderDetailResource extends AdminOrderSummaryResource
     {
         $snapshot = $this->stripSensitiveKeys((array) ($order->coupon_snapshot ?? []));
         $coupon = $order->coupon;
-        $code = trim((string) ($order->coupon_code ?? $coupon?->code ?? ''));
+        $code = trim((string) ($order->coupon_code ?? $coupon->code ?? ''));
 
         if (! $coupon && $code === '' && $snapshot === []) {
             return null;
@@ -83,9 +83,9 @@ class AdminOrderDetailResource extends AdminOrderSummaryResource
         return [
             'id' => $coupon ? (int) $coupon->id : null,
             'code' => $code,
-            'name' => (string) ($coupon?->name ?? ($snapshot['name'] ?? '')),
-            'type' => (string) ($coupon?->type ?? ($snapshot['type'] ?? '')),
-            'value' => (string) ($coupon?->value ?? ($snapshot['value'] ?? '')),
+            'name' => (string) ($coupon->name ?? ($snapshot['name'] ?? '')),
+            'type' => (string) ($coupon->type ?? ($snapshot['type'] ?? '')),
+            'value' => (string) ($coupon->value ?? ($snapshot['value'] ?? '')),
         ];
     }
 

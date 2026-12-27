@@ -48,8 +48,8 @@ final readonly class SettleZeroAmountInvoiceAction
             return false;
         }
 
-        $amount = self::toMoney($invoice->amount);
-        $paidAmount = self::toMoney($invoice->paid_amount);
+        $amount = Money::parseOrZero($invoice->amount);
+        $paidAmount = Money::parseOrZero($invoice->paid_amount);
 
         return ! $amount->isPositive() && ! $paidAmount->isPositive();
     }
@@ -294,14 +294,5 @@ final readonly class SettleZeroAmountInvoiceAction
     private static function asArray(mixed $value): array
     {
         return is_array($value) ? $value : [];
-    }
-
-    private static function toMoney(mixed $value): Money
-    {
-        if (! is_numeric($value)) {
-            return Money::zero();
-        }
-
-        return Money::fromNumeric($value);
     }
 }

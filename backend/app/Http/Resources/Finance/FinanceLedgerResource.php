@@ -96,7 +96,7 @@ class FinanceLedgerResource extends JsonResource
             };
         }
 
-        $type = InvoiceType::normalize((string) ($invoice->type ?: ($invoice?->order?->type ?? '')));
+        $type = InvoiceType::normalize((string) ($invoice->type ?: ($invoice?->order->type ?? '')));
         $scene = match ($type) {
             InvoiceType::RENEW => $this->isAutoRenew($invoice, $payment)
                 ? ['key' => 'auto_renew', 'label' => '自动续费']
@@ -120,7 +120,7 @@ class FinanceLedgerResource extends JsonResource
 
     private function isAutoRenew(mixed $invoice, mixed $payment): bool
     {
-        $config = is_array($invoice?->config_snapshot ?? null) ? (array) $invoice->config_snapshot : [];
+        $config = is_array($invoice->config_snapshot ?? null) ? (array) $invoice->config_snapshot : [];
         if ((int) ($config['auto_renew'] ?? 0) === 1) {
             return true;
         }
@@ -134,9 +134,9 @@ class FinanceLedgerResource extends JsonResource
             $this->remark ?? '',
             $config['created_by'] ?? '',
             $config['auto_renew_trace_id'] ?? '',
-            $invoice?->order?->operator ?? '',
-            $invoice?->order?->trace_id ?? '',
-            $invoice?->order?->remark ?? '',
+            $invoice?->order->operator ?? '',
+            $invoice?->order->trace_id ?? '',
+            $invoice?->order->remark ?? '',
             $paymentRaw['source'] ?? '',
             $paymentRaw['trace_id'] ?? '',
         ];

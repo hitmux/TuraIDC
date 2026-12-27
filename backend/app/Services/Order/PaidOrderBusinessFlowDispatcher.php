@@ -17,7 +17,7 @@ class PaidOrderBusinessFlowDispatcher
 
     public function dispatchPaidInvoice(Invoice $invoice, ?string $traceId = null): void
     {
-        $orderId = (int) ($invoice->order?->id ?? 0);
+        $orderId = (int) ($invoice->order->id ?? 0);
 
         if ($orderId <= 0) {
             return;
@@ -68,7 +68,7 @@ class PaidOrderBusinessFlowDispatcher
 
     private function shouldDispatchReferralReward(Invoice $invoice): bool
     {
-        return (string) ($invoice->order?->type ?? $invoice->type ?? '') === 'new';
+        return (string) ($invoice->order->type ?? $invoice->type ?? '') === 'new';
     }
 
     private function shouldUseQueue(): bool

@@ -637,7 +637,7 @@ final class ZjmfConsoleService
 
     private function resolveSupplierRootUrl(Supplier $supplier): string
     {
-        $baseUrl = trim((string) $supplier->api_url);
+        $baseUrl = trim((string) $supplier->getAttribute('api_url'));
         $parts = parse_url($baseUrl);
 
         if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {

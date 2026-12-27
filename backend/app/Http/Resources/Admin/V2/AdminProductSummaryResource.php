@@ -36,8 +36,8 @@ class AdminProductSummaryResource extends JsonResource
             'product_spec_display' => (string) $display['product_spec_display'],
             'custom_display_name' => (string) $display['custom_display_name'],
             'product_display_name' => (string) $display['product_display_name'],
-            'cpu_memory_display' => (string) ($display['cpu_memory_display'] ?? ''),
-            'combined_display_name' => (string) ($display['combined_display_name'] ?? ''),
+            'cpu_memory_display' => $display['cpu_memory_display'],
+            'combined_display_name' => $display['combined_display_name'],
             'product_type' => $productType,
             'type' => $productType,
             'product_type_label' => ProductType::businessLabelOf($productType),
@@ -74,7 +74,7 @@ class AdminProductSummaryResource extends JsonResource
             'cpu_model' => (string) ($product->cpu_model ?? ''),
             'cpu_turbo' => (string) ($product->cpu_turbo ?? ''),
             'product_discount_group_id' => $product->product_discount_group_id !== null ? (int) $product->product_discount_group_id : null,
-            'product_discount_group_name' => (string) ($product->productDiscountGroup?->name ?? ''),
+            'product_discount_group_name' => (string) ($product->productDiscountGroup->name ?? ''),
             'product_discount_group_min_discount_rate' => $product->productDiscountGroup?->min_discount_rate !== null
                 ? (string) $product->productDiscountGroup->min_discount_rate
                 : null,

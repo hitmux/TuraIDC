@@ -1398,7 +1398,7 @@ trait HandlesOrderCalculation
         $source = (string) ($item['option_name'] ?? $item['spec_key'] ?? '');
         $parts = explode('|', $source);
 
-        return trim((string) ($parts[0] ?? ''));
+        return trim($parts[0]);
     }
 
     /**
@@ -1623,7 +1623,7 @@ trait HandlesOrderCalculation
         $source = trim((string) ($item['option_name'] ?? $item['spec_key'] ?? ''));
         if ($source !== '') {
             $parts = explode('|', $source, 2);
-            $resolved = trim((string) ($parts[1] ?? $parts[0] ?? ''));
+            $resolved = trim($parts[1] ?? $parts[0]);
             if ($resolved !== '') {
                 return $resolved;
             }
@@ -1776,7 +1776,7 @@ trait HandlesOrderCalculation
             }
 
             $parts = array_map('trim', explode(',', $value));
-            if (isset($parts[0]) && is_numeric($parts[0])) {
+            if (is_numeric($parts[0])) {
                 return $this->normalizeNumericString($parts[0]).'G';
             }
         }

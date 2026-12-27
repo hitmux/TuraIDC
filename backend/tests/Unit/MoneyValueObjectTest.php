@@ -89,6 +89,35 @@ final class MoneyValueObjectTest extends TestCase
         $this->assertSame(0, Money::fromNumeric(-0.0, false)->cents());
     }
 
+    public function test_parse_or_zero_handles_scientific_leading_trailing_dot_and_invalid_inputs(): void
+    {
+        // 标准十进制（大额不经浮点）
+        $this->assertSame(9_999_999_999_999_999, Money::parseOrZero('99999999999999.99')->cents());
+        $this->assertSame(1235, Money::parseOrZero(' 12.345 ')->cents());
+
+        // 合法 PHP 数值字符串边界：科学计数法、前导/尾随小数点
+        $this->assertSame(0, Money::parseOrZero('0E-8')->cents());
+        $this->assertSame(0, Money::parseOrZero('1e-5')->cents());
+        $this->assertSame(15000, Money::parseOrZero('1.5E2')->cents());
+        $this->assertSame(50, Money::parseOrZero('.50')->cents());
+        $this->assertSame(-25, Money::parseOrZero('-.25')->cents());
+        $this->assertSame(500, Money::parseOrZero('5.')->cents());
+        $this->assertSame(1000, Money::parseOrZero('+10.')->cents());
+
+        // Money 实例直通
+        $existing = Money::fromCents(420);
+        $this->assertSame($existing, Money::parseOrZero($existing));
+
+        // 非法或非有限输入安全降级为零元，绝不抛未捕获异常
+        $this->assertSame(0, Money::parseOrZero(null)->cents());
+        $this->assertSame(0, Money::parseOrZero('')->cents());
+        $this->assertSame(0, Money::parseOrZero('abc')->cents());
+        $this->assertSame(0, Money::parseOrZero(INF)->cents());
+        $this->assertSame(0, Money::parseOrZero(-INF)->cents());
+        $this->assertSame(0, Money::parseOrZero(NAN)->cents());
+        $this->assertSame(0, Money::parseOrZero('1e9999')->cents());
+    }
+
     #[DataProvider('invalidNumericProvider')]
     public function test_from_numeric_rejects_non_finite_and_invalid_values(mixed $invalid, bool $allowRounding): void
     {

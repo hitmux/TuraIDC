@@ -52,7 +52,7 @@ class IntegrationPluginController extends Controller
 
         // 密钥 reveal 统一审计：记录谁在何时查看了哪个敏感字段。
         $this->operationLogService->write(
-            userId: (int) ($request->user()?->id ?? 0),
+            userId: (int) ($request->user()->id ?? 0),
             userType: 'admin',
             action: 'secret.reveal',
             module: 'secret',
@@ -62,7 +62,7 @@ class IntegrationPluginController extends Controller
                 'secret_key' => (string) $request->secretKey(),
                 'plugin_id' => (int) $plugin->id,
                 'plugin_name' => (string) ($plugin->name ?? ''),
-                'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? ''),
+                'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? ''),
                 'trace_id' => (string) $request->header('X-Request-Id', ''),
             ],
             ipAddress: (string) $request->ip(),

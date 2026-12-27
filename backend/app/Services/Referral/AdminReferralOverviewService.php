@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Referral;
 
+use App\Models\MemberLevel;
 use App\Models\ReferralReward;
 use App\Models\ReferralWithdrawal;
 use App\Models\User;
@@ -75,34 +76,38 @@ class AdminReferralOverviewService
 
         return [
             'summary' => [
-                'rewards_total' => (int) ($rewardSummary?->rewards_total ?? 0),
-                'total_sales_amount' => (float) ($rewardSummary?->total_sales_amount ?? 0),
-                'total_reward_amount' => (float) ($rewardSummary?->total_reward_amount ?? 0),
-                'frozen_amount' => (float) ($rewardSummary?->frozen_amount ?? 0),
-                'released_amount' => (float) ($rewardSummary?->released_amount ?? 0),
-                'withdrawals_total' => (int) ($withdrawSummary?->withdrawals_total ?? 0),
-                'withdrawing_amount' => (float) ($withdrawSummary?->withdrawing_amount ?? 0),
-                'withdrawn_amount' => (float) ($withdrawSummary?->withdrawn_amount ?? 0),
-                'rejected_amount' => (float) ($withdrawSummary?->rejected_amount ?? 0),
+                'rewards_total' => (int) ($rewardSummary->rewards_total ?? 0),
+                'total_sales_amount' => (float) ($rewardSummary->total_sales_amount ?? 0),
+                'total_reward_amount' => (float) ($rewardSummary->total_reward_amount ?? 0),
+                'frozen_amount' => (float) ($rewardSummary->frozen_amount ?? 0),
+                'released_amount' => (float) ($rewardSummary->released_amount ?? 0),
+                'withdrawals_total' => (int) ($withdrawSummary->withdrawals_total ?? 0),
+                'withdrawing_amount' => (float) ($withdrawSummary->withdrawing_amount ?? 0),
+                'withdrawn_amount' => (float) ($withdrawSummary->withdrawn_amount ?? 0),
+                'rejected_amount' => (float) ($withdrawSummary->rejected_amount ?? 0),
                 'direct_referral_users' => $this->directReferralUsers(),
             ],
-            'top_referrers' => $topReferrers->map(fn (User $user) => [
-                'id' => (int) $user->id,
-                'email' => $privacy->email($user->email),
-                'nickname' => (string) $user->nickname,
-                'display_name' => $privacy->displayName($user->display_name, $user->email, $user->phone, $user->real_name),
-                'member_level' => $user->memberLevel ? [
-                    'id' => (int) $user->memberLevel->id,
-                    'name' => (string) $user->memberLevel->name,
-                    'code' => (string) $user->memberLevel->code,
-                    'reward_rate' => $user->memberLevel->reward_rate,
-                ] : null,
-                'total_sales_amount' => (float) $user->total_sales_amount,
-                'referral_frozen_amount' => (float) $user->referral_frozen_amount,
-                'referral_available_amount' => (float) $user->referral_available_amount,
-                'referral_withdrawing_amount' => (float) $user->referral_withdrawing_amount,
-                'referral_withdrawn_amount' => (float) $user->referral_withdrawn_amount,
-            ])->values()->all(),
+            'top_referrers' => $topReferrers->map(function (User $user) use ($privacy): array {
+                $memberLevel = $user->memberLevel;
+
+                return [
+                    'id' => (int) $user->id,
+                    'email' => $privacy->email($user->email),
+                    'nickname' => (string) $user->nickname,
+                    'display_name' => $privacy->displayName($user->display_name, $user->email, $user->phone, $user->real_name),
+                    'member_level' => $memberLevel instanceof MemberLevel ? [
+                        'id' => (int) $memberLevel->id,
+                        'name' => (string) $memberLevel->name,
+                        'code' => (string) $memberLevel->code,
+                        'reward_rate' => $memberLevel->reward_rate,
+                    ] : null,
+                    'total_sales_amount' => (float) $user->total_sales_amount,
+                    'referral_frozen_amount' => (float) $user->referral_frozen_amount,
+                    'referral_available_amount' => (float) $user->referral_available_amount,
+                    'referral_withdrawing_amount' => (float) $user->referral_withdrawing_amount,
+                    'referral_withdrawn_amount' => (float) $user->referral_withdrawn_amount,
+                ];
+            })->values()->all(),
         ];
     }
 

@@ -152,7 +152,7 @@ class ZjmfBillingRestoreService
 
         $summary['overwrite_forced'] = false;
 
-        DB::transaction(function () use ($invoicePayload, $balanceLogPayload, $clientBalances, &$summary): void {
+        DB::transaction(function () use ($invoicePayload, $balanceLogPayload, $clientBalances): void {
             // 非空检查与恢复写入放在同一事务内：事务外计数后线上仍可能写入新账单，
             // 此处于写入前重新计数并立即拒绝，降低“计数后、写入前”并发窗口。
             // （本工具按单实例停机式运维恢复使用，未引入 GET_LOCK 多实例互斥，如需并发恢复请另行加锁）

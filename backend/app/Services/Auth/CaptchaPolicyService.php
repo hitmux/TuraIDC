@@ -179,7 +179,7 @@ final class CaptchaPolicyService
         foreach (self::SCENE_CONFIG_KEYS as $scene => $ignoredConfigKey) {
             $scenes[] = [
                 'scene' => $scene,
-                'label' => self::SCENE_LABELS[$scene] ?? $scene,
+                'label' => self::SCENE_LABELS[$scene],
                 'enabled' => $this->isSceneEnabled($scene),
                 'mandatory' => self::isMandatory($scene),
             ];

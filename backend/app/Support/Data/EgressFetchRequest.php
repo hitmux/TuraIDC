@@ -71,7 +71,12 @@ final readonly class EgressFetchRequest
         }
 
         if ($this->body !== '') {
-            $payload['body'] = $this->body;
+            if (! mb_check_encoding($this->body, 'UTF-8')) {
+                $payload['body'] = base64_encode($this->body);
+                $payload['body_encoding'] = 'base64';
+            } else {
+                $payload['body'] = $this->body;
+            }
         }
 
         return $payload;

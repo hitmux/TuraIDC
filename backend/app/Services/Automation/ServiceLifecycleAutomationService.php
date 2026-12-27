@@ -166,7 +166,7 @@ class ServiceLifecycleAutomationService
             ->orderBy('id')
             ->chunkById(200, function ($services) use (&$count, $siteName): void {
                 foreach ($services as $service) {
-                    $email = trim((string) ($service->user?->email ?? ''));
+                    $email = trim((string) ($service->user->email ?? ''));
                     $userId = (int) ($service->user_id ?? 0);
                     $expiryDate = $service->expires_at?->format('Y-m-d') ?? 'unknown';
                     $ruleKey = "expiry:{$expiryDate}";
@@ -177,7 +177,7 @@ class ServiceLifecycleAutomationService
                         continue;
                     }
 
-                    $displayName = $service->user?->display_name ?? '客户';
+                    $displayName = $service->user->display_name ?? '客户';
                     $expiryStr = $service->expires_at?->format('Y-m-d H:i') ?? '-';
 
                     try {

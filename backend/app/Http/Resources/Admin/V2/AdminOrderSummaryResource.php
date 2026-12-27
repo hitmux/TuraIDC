@@ -35,7 +35,7 @@ class AdminOrderSummaryResource extends JsonResource
             'product_id' => (int) ($order->product_id ?? 0),
             'product_name' => $this->productName($order),
             'product_full_path' => $this->productPath($order),
-            'product_type' => (string) ($order->product_type_snapshot ?? $order->product?->product_type ?? ''),
+            'product_type' => (string) ($order->product_type_snapshot ?? $order->product->product_type ?? ''),
             'service' => $this->service($order),
             'type' => (string) $order->type,
             'type_label' => OrderType::label((string) $order->type),
@@ -133,7 +133,7 @@ class AdminOrderSummaryResource extends JsonResource
      */
     protected function payments(Order $order): array
     {
-        $payments = $order->invoice?->payments ?? collect();
+        $payments = $order->invoice->payments ?? collect();
 
         $rows = collect($payments)
             ->filter(fn (Payment $payment): bool => $payment->isThirdPartyGateway())

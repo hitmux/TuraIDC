@@ -43,7 +43,7 @@ class ProductionReadinessService
 
         $ready = true;
         foreach ($blockingChecks as $name) {
-            if (($checks[$name] ?? false) === false) {
+            if ($checks[$name] === false) {
                 $ready = false;
                 break;
             }
@@ -177,11 +177,25 @@ class ProductionReadinessService
         if ($driver === 'redis') {
             $redisConfig = (array) config("queue.connections.{$connectionName}", []);
             $redisConnection = trim((string) ($redisConfig['connection'] ?? '')) ?: 'default';
+            $maxPending = max(1, (int) config('health.queue_max_pending_jobs', 10000));
 
             try {
-                $pong = Redis::connection($redisConnection)->ping();
+                $redis = Redis::connection($redisConnection);
+                $pong = $redis->ping();
+                if (! ($pong === true || strtoupper((string) $pong) === 'PONG' || strtoupper((string) $pong) === '+PONG')) {
+                    return false;
+                }
 
-                return $pong === true || strtoupper((string) $pong) === 'PONG' || strtoupper((string) $pong) === '+PONG';
+                // 汇总核心业务与调度队列积压长度，避免常驻 Worker 全部停摆时 /api/ready 假阳性。
+                $totalPending = 0;
+                foreach ($this->configuredRedisQueueNames($redisConfig) as $queueName) {
+                    $totalPending += max(0, (int) $redis->llen('queues:'.$queueName));
+                    if ($totalPending > $maxPending) {
+                        return false;
+                    }
+                }
+
+                return true;
             } catch (Throwable) {
                 return false;
             }
@@ -207,5 +221,33 @@ class ProductionReadinessService
         } catch (Throwable) {
             return false;
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $redisConfig
+     * @return list<string>
+     */
+    private function configuredRedisQueueNames(array $redisConfig): array
+    {
+        $rawLists = [
+            (string) ($redisConfig['queue'] ?? 'default'),
+            (string) config('queue.turaidc_provision_queues', 'provision'),
+            (string) config('queue.turaidc_business_queues', 'referral,notification,coupon,default'),
+            (string) config('queue.turaidc_schedule_queue', 'automation'),
+            (string) config('queue.turaidc_schedule_fast_queue', 'automation-fast'),
+            (string) config('queue.turaidc_schedule_heavy_queue', 'automation-heavy'),
+        ];
+
+        $names = [];
+        foreach ($rawLists as $list) {
+            foreach (explode(',', $list) as $segment) {
+                $trimmed = trim($segment);
+                if ($trimmed !== '') {
+                    $names[$trimmed] = true;
+                }
+            }
+        }
+
+        return array_keys($names);
     }
 }

@@ -70,8 +70,7 @@ class KangHostx implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Prov
 
     public function supports(string $capability): bool
     {
-        return in_array($capability, self::CAPABILITIES, true)
-            && $this instanceof $capability;
+        return in_array($capability, self::CAPABILITIES, true);
     }
 
     public function resolve(string $capability): ?object
@@ -820,7 +819,7 @@ class KangHostx implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Prov
 
     private function resolveHostId(Order $order, ?Service $existingService): int
     {
-        $serviceId = (int) ($existingService?->id ?? $order->service?->id ?? 0);
+        $serviceId = (int) ($existingService->id ?? $order->service->id ?? 0);
         if ($serviceId > 0) {
             return $serviceId;
         }
@@ -1068,10 +1067,6 @@ class KangHostx implements ProvidesBatchStatusSync, ProvidesConsoleCatalog, Prov
     {
         if ($order->relationLoaded('product')) {
             return $order->product instanceof Product ? $order->product : null;
-        }
-
-        if (! method_exists($order, 'product')) {
-            return null;
         }
 
         $product = $order->product()->first();

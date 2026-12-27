@@ -16,7 +16,7 @@ final class RainyunBinding
         $binding = ServiceUpstreamBinding::query()->with(['plugin', 'supplierPluginBinding'])
             ->where('service_id', $service->id)->latest('id')->first();
         throw_if($binding === null || $binding->provider_key !== 'rainyun_rcs'
-            || $binding->plugin?->slug !== 'rainyun_rcs' || $binding->plugin?->domain !== 'upstream'
+            || $binding->plugin?->slug !== 'rainyun_rcs' || $binding->plugin->domain !== 'upstream'
             || (int) $binding->upstream_service_id !== $hostId
             || (int) $binding->supplierPluginBinding?->supplier_id !== (int) $supplier->id
             || (int) $binding->supplierPluginBinding?->plugin_id !== (int) $binding->plugin_id,

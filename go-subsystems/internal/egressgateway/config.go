@@ -92,7 +92,7 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_PORT")); v != "" {
 		p, err := strconv.Atoi(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_PORT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_PORT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.Port = p
 	}
@@ -107,35 +107,35 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_MAX_CONCURRENCY")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_MAX_CONCURRENCY=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_MAX_CONCURRENCY=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.MaxConcurrency = n
 	}
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_MAX_BODY_BYTES")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_MAX_BODY_BYTES=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_MAX_BODY_BYTES=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.MaxBodyBytes = n
 	}
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_ALLOW_PRIVATE")); v != "" {
 		b, err := parseBoolFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_ALLOW_PRIVATE=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_ALLOW_PRIVATE=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.AllowPrivate = b
 	}
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_ALLOW_HTTP")); v != "" {
 		b, err := parseBoolFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_ALLOW_HTTP=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_ALLOW_HTTP=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.AllowHTTP = b
 	}
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_SSL_VERIFY")); v != "" {
 		b, err := parseBoolFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_SSL_VERIFY=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_SSL_VERIFY=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.SSLVerify = b
 	}
@@ -145,27 +145,27 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_DEFAULT_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_DEFAULT_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_DEFAULT_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.DefaultTimeout = d
 	} else if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.DefaultTimeout = d
 	}
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_MAX_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_MAX_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_MAX_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.MaxTimeout = d
 	}
 	if v := strings.TrimSpace(getenv("EGRESS_GATEWAY_NONCE_TTL")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_NONCE_TTL=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: EGRESS_GATEWAY_NONCE_TTL=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.NonceTTL = d
 	}

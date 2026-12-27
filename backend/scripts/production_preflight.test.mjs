@@ -45,6 +45,7 @@ function validProductionEnv() {
     DB_PASSWORD: ["database", "credential", "987!"].join("-"),
     REDIS_HOST: "127.0.0.1",
     REDIS_PASSWORD: ["redis", "credential", "987!"].join("-"),
+    INTERNAL_SUBSYSTEM_SECRET: ["internal", "subsystem", "hmac", "secret", "0123456789abcdef"].join("-"),
     CACHE_STORE: "redis",
     SESSION_DRIVER: "file",
     QUEUE_CONNECTION: "database",
@@ -649,10 +650,27 @@ test("requires the API readiness response contract", () => {
           cache: true,
           storage: true,
           scheduler: true,
+          queue: true,
         },
       },
     }),
     true,
+  );
+  assert.equal(
+    isReadyPayload({
+      code: 0,
+      data: {
+        status: "ready",
+        checks: {
+          database: true,
+          cache: true,
+          storage: true,
+          scheduler: true,
+          queue: false,
+        },
+      },
+    }),
+    false,
   );
   assert.equal(
     isReadyPayload({ code: 0, data: { status: "alive", checks: {} } }),
@@ -668,10 +686,33 @@ test("requires the API readiness response contract", () => {
           cache: false,
           storage: true,
           scheduler: true,
+          queue: true,
         },
       },
     }),
     false,
+  );
+});
+
+test("rejects missing or short INTERNAL_SUBSYSTEM_SECRET", () => {
+  const missingSecret = {
+    ...validProductionEnv(),
+    INTERNAL_SUBSYSTEM_SECRET: "",
+  };
+  assert.ok(
+    validateProductionEnv(missingSecret).some(
+      (item) => item.check === "INTERNAL_SUBSYSTEM_SECRET",
+    ),
+  );
+
+  const shortSecret = {
+    ...validProductionEnv(),
+    INTERNAL_SUBSYSTEM_SECRET: "too-short-secret",
+  };
+  assert.ok(
+    validateProductionEnv(shortSecret).some(
+      (item) => item.check === "INTERNAL_SUBSYSTEM_SECRET",
+    ),
   );
 });
 

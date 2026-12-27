@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Models\Ticket;
 use App\Models\TicketReply;
 use App\Models\TicketReplyDelivery;
 use App\Services\Ticket\TicketDeliveryService;
@@ -72,12 +73,14 @@ final class DeliverTicketReplyToUpstreamJob implements ShouldBeUnique, ShouldQue
 
         $delivery = TicketReplyDelivery::query()->where('ticket_reply_id', $this->replyId)->first();
         $reply = TicketReply::query()->with('ticket.upstreamBinding')->find($this->replyId);
+        $ticket = $reply?->ticket;
+        $binding = $ticket instanceof Ticket ? $ticket->upstreamBinding : null;
         Log::warning('工单回复同步到上游失败', [
             'reply_id' => $this->replyId,
             'delivery_id' => $delivery?->id,
-            'binding_id' => $reply?->ticket?->upstreamBinding?->id,
-            'provider_key' => $reply?->ticket?->upstreamBinding?->provider_key,
-            'supplier_id' => $reply?->ticket?->upstreamBinding?->supplier_id,
+            'binding_id' => $binding?->id,
+            'provider_key' => $binding?->provider_key,
+            'supplier_id' => $binding?->supplier_id,
             'attempt' => $delivery?->attempts,
             'operation' => 'ticket.reply',
             'message' => $exception->getMessage(),

@@ -800,40 +800,6 @@ class SettingService
         };
     }
 
-    /**
-     * 将配置文件中的默认值首次写入数据库，后续统一走数据库配置。
-     *
-     * @param  array<string, mixed>  $fallbackSettingMap
-     * @param  Collection<string, SystemSetting>  $storedSettings
-     */
-    private function syncFallbackSettingsToDatabase(string $group, array $fallbackSettingMap, Collection $storedSettings): void
-    {
-        $pending = [];
-
-        foreach ($fallbackSettingMap as $key => $value) {
-            if ($storedSettings->has($key)) {
-                continue;
-            }
-
-            if ($value === null) {
-                continue;
-            }
-
-            if (is_string($value) && trim($value) === '' && ! $this->shouldPersistEmptyFallback($group, $key)) {
-                continue;
-            }
-
-            $pending[$key] = $value;
-        }
-
-        Setting::setValues($group, $pending);
-    }
-
-    private function shouldPersistEmptyFallback(string $group, string $key): bool
-    {
-        return false;
-    }
-
     private function resolveSettingValue(string $group, string $key, mixed $fallbackValue = ''): mixed
     {
         if (trim($group) === 'log_archive' && in_array($key, self::LOG_ARCHIVE_SERVER_ONLY_KEYS, true)) {

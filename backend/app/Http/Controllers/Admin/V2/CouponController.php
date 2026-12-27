@@ -83,7 +83,7 @@ class CouponController extends Controller
     private function context(Request $request): array
     {
         return [
-            'operator' => (string) ($request->user()?->username ?? $request->user()?->name ?? $request->user()?->email ?? 'admin'),
+            'operator' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
             'trace_id' => (string) $request->header('X-Request-Id', ''),
         ];
     }

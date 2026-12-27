@@ -9,8 +9,6 @@ use App\Exceptions\BusinessException;
 use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\Service;
 use App\Models\User;
-use App\Services\Integrations\Plugins\PluginBindingResolver;
-use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\System\OperationLogService;
 use App\Services\Upstream\Contracts\ProvidesHostSuspension;
 use App\Services\Upstream\Contracts\ProvidesHostTermination;
@@ -33,8 +31,6 @@ class ServiceSuspensionService
         private readonly OperationLogService $operationLogService,
         private readonly ServiceDetailService $detailService,
         private readonly ServiceTransformService $transformService,
-        private ?PluginBindingResolver $bindingResolver = null,
-        private ?ServiceUpstreamBindingWriter $bindingWriter = null,
     ) {}
 
     public function suspendForUser(User $user, int $serviceId, array $data = [], array $context = []): array
@@ -218,16 +214,6 @@ class ServiceSuspensionService
 
             return false;
         }
-    }
-
-    private function bindingResolver(): PluginBindingResolver
-    {
-        return $this->bindingResolver ??= app(PluginBindingResolver::class);
-    }
-
-    private function bindingWriter(): ServiceUpstreamBindingWriter
-    {
-        return $this->bindingWriter ??= app(ServiceUpstreamBindingWriter::class);
     }
 
     /**

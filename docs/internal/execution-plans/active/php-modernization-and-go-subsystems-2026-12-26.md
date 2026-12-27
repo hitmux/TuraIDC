@@ -30,10 +30,10 @@ owner: backend-platform
 ## 范围与验收
 
 - [x] **Phase 0（串行门禁）**：完成 **PHP 8.6 + Laravel 13** 依赖、扩展与宿主机/CI 兼容性验证，确立最终版本锚点与性能基线（VNC 并发吞吐/延迟、OPcache JIT 开启前后对比、PHPStan 错误分布、核心队列延迟）。
-- [ ] **Track A1（PHP 现代基线 — 部分完成，存量 baseline 清零转后续专项）**：`composer.json`、`composer.lock`、`.github/workflows/ci.yml` 与部署模板已切至 PHP 8.6 + Laravel 13；100% 文件覆盖 `declare(strict_types=1)` 并由 `check_architecture.mjs` 规则 12 强制拦截回退；`plugins/` 已纳入 `phpstan.neon.dist` 且新增零基线 Level 8 门禁 `phpstan-strict.neon`（`composer analyse:strict`）。**剩余后续项**：存量全仓 `phpstan-baseline.neon` 彻底归零及主配置 `phpstan.neon.dist` 从 Level 5 升至 Level 6/8。
+- [x] **Track A1（PHP 现代基线与全仓零基线静态门禁）**：`composer.json`、`composer.lock`、`.github/workflows/ci.yml` 与部署模板已切至 PHP 8.6 + Laravel 13；100% 文件覆盖 `declare(strict_types=1)` 并由 `check_architecture.mjs` 规则 12 强制拦截回退；`plugins/` 已纳入 `phpstan.neon.dist` 并彻底清零删除历史 `phpstan-baseline.neon`（2,298 条历史豁免 → 0），同时保留零基线 Level 8 门禁 `phpstan-strict.neon`（`composer analyse:strict`）与架构规则 13（禁止新增 `App\Support\Money` 引用）。**后续迭代**：主配置 `phpstan.neon.dist` 渐进升阶至 Level 6/8。
 - [x] **Track A2（领域建模、安全加固与大类拆解）**：核心状态机迁为 Backed Enum；引入不可变 `Money` 与关键业务 `readonly` DTO；收口 `SigningKey`/`SecretSigner`、`OutboundHttpClient`、`#[\SensitiveParameter]` 与资金幂等锁范式；拆解 `PaymentService`、`CouponService`、`ProvisionService`、`ServiceRenewService`、`ProductSyncService`。
-- [ ] **Track B1（Go 底座 + `vnc-relay` 落地 — 主体完成，CI 安全工具转后续专项）**：已建立 `go-subsystems/` 与 CI（`go vet`、`go test -race`、`go build`）；已实现 `turaidc-edge vnc-relay` 对齐全部 VNC 安全与协议契约（一次性令牌消费、Origin 白名单、`net.Dialer.Control` 防 SSRF/DNS Rebinding、首帧超时、连接/缓冲防 DoS、优雅退出、`/healthz` + `/metrics`）；旧 PHP `VncRelayCommand` / `VncRelayEnsureCommand` 已标记 `@deprecated`。**剩余后续项**：在 CI 中补齐 `golangci-lint` 与 `govulncheck` 检查。
-- [x] **Track B2（Go 扩展子系统）**：落地 `egress-gateway`（统一出站安全边车与上游高并发状态/库存扇出同步）与 `ops-agent`（常驻健康探针、IP 封禁热点计数刷盘与日志流式归档）。
+- [x] **Track B1（Go 底座 + `vnc-relay` 落地与 CI 质量安全门禁）**：已建立 `go-subsystems/` 与 CI（Go 1.26、`go vet`、`golangci-lint` v2.16.0、`govulncheck` v1.11.0、`go test -race`、`go build`）；已实现 `turaidc-edge vnc-relay` 对齐全部 VNC 安全与协议契约（一次性令牌消费、Origin 白名单、`net.Dialer.Control` 防 SSRF/DNS Rebinding、首帧超时、连接/缓冲防 DoS、多跳代理 `X-Forwarded-For` 优先限流 IP 解析、优雅退出、`/healthz` + `/metrics`）；旧 PHP `VncRelayCommand` / `VncRelayEnsureCommand` 已标记 `@deprecated`。
+- [x] **Track B2（Go 扩展子系统基础组件与客户端就绪）**：落地 `egress-gateway`（统一出站安全边车，支持非 UTF-8 载荷 `base64` 无损透传与服务端整批硬超时，基础组件与 `GoEgressGatewayClient` 客户端已就绪、待后续分批接入上游插件驱动）与 `ops-agent`（常驻健康探针、IP 封禁热点计数刷盘与跳过活跃/当日日志的流式历史冷归档）。
 - [x] **Track C（运行时、OPcache JIT 与队列切换）**：推荐生产配置切至 **Redis 队列 + 常驻 `systemd` Worker + Go 子系统**；提供可开关的 PHP 8.6 **OPcache Tracing JIT + Preloading** 生产模板（含 CentOS Stream 10 SELinux `httpd_execmem` 兼容说明与压测基线）；`queue:drain` 与 `database` 队列驱动标记废弃/归档并移出默认 CI 维护矩阵。
 - [x] **全量回归与门禁**：`pnpm run check:architecture`、`pnpm run test:architecture`、`pnpm run docs:check`（含 `--strict-i18n`）、后端测试、Go 测试与竞态检测全部通过，四语言运维与开发文档已完成同步。
 
@@ -153,7 +153,11 @@ flowchart LR
 - [x] PR #69 全量综合复审与定向修复轮（2026-12-26）：
   - 针对 Go 子系统（`vnc-relay` / `egress-gateway` / `ops-agent`）、PHP 8.6 + Laravel 13 现代化代码与 `preload.php`、财务与鉴权路径、CI 供应链与工作流以及四语言文档开展了并行专项审查与修复。
   - 文档全量对齐（`zh-CN` / `en` / `zh-tw` / `zh-hk`）：修复 `docs/en/develop/architecture.md` 仓库目录树未翻译说明；同步 `backend.md`、`local-development.md`、`bare-metal.md`、`scheduling.md`、`generic.md`、`generic-more.md` 至 PHP 8.6 + Laravel 13、`turaidc-edge` + `/etc/turaidc/edge.env`（`INTERNAL_SUBSYSTEM_SECRET` 与内部回环 `http://127.0.0.1:8080`）及 Redis 队列 + 常驻 `systemd` Worker 推荐口径；通过 `docs:check` 与 `--strict-i18n` 校验。
-  - 后续遗留跟踪（不阻断 PR #69 合入）：存量全仓 `phpstan-baseline.neon` 彻底清零及主配置 Level 5 → 6/8 升阶、CI 引入 `golangci-lint` 与 `govulncheck` 将作为独立后续技术债专项推进。
+  - 后续遗留跟踪（不阻断 PR #69 合入）：主配置 `phpstan.neon.dist` Level 5 → 6/8 升阶以及上游插件驱动分批接入 `GoEgressGatewayClient` 将作为独立后续技术债专项推进。
+- [x] PR #69 终审阻塞与技术债彻底清零轮（2026-12-27）：
+  - **全仓 PHPStan 零基线**：补齐 70 个 Eloquent 模型关联泛型与 `datetime` 属性标注、4 个 Resource `@mixin`，清零全部 2,298 条历史豁免并移除 `backend/phpstan-baseline.neon`（同步修复 `AliPay\Controller\IndexController` 未定义方法与 `ProductSiteService::siteCatalog()` 返回集合类型缺陷）。
+  - **Go CI 质量与安全门禁**：`go-subsystems` 任务升级 Go 1.26，新增 `golangci-lint`（v2.16.0，`gosec`/`errorlint`/`bodyclose`/`misspell`）与 `govulncheck`（v1.11.0）零错误/零漏洞门禁。
+  - **审查 P1/P2/P3 全部闭环**：公网 Nginx 封堵 `/api/internal/` + 独立 TLS 默认启用 `127.0.0.1:8080` + `VerifyInternalSubsystemSignature` 双重强校验 `REMOTE_ADDR` 与 `$request->ip()`（P1-1）；`opsagent/archiver.go` 跳过固定名活跃日志与当日日期日志防孤儿 fd 丢日志（P1-2）；`ProductionReadinessService` 补齐 Redis 队列积压校验、`production_preflight.mjs` 补齐 `queue` 与 `INTERNAL_SUBSYSTEM_SECRET` 校验、`verify-native-deploy.sh` 切换至 `QUEUE_CONNECTION=redis` 与全三 Go 子系统验收（P2-1）；`egress-gateway` 与 PHP DTO 支持非 UTF-8 `base64` 无损透传与服务端整批超时（P2-2）；统一 `Money::parseOrZero()` 并新增架构规则 13 禁止新增 `App\Support\Money` 引用（P2-3）；`vncrelay` 回环代理优先从右向左解析 `X-Forwarded-For`（P3-1）。
 
 ## 决策日志
 

@@ -217,12 +217,12 @@ func (c *InternalClient) Consume(ctx context.Context, token, origin string) (*Up
 		Origin: origin,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: marshal consume request: %v", ErrInternalAPI, err)
+		return nil, fmt.Errorf("%w: marshal consume request: %w", ErrInternalAPI, err)
 	}
 
 	status, body, err := c.doSignedPost(ctx, consumeEndpoint, payload)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInternalAPI, err)
+		return nil, fmt.Errorf("%w: %w", ErrInternalAPI, err)
 	}
 
 	switch status {
@@ -250,7 +250,7 @@ func (c *InternalClient) Refresh(ctx context.Context, current *UpstreamParams) (
 		var err error
 		rawParams, err = json.Marshal(current)
 		if err != nil {
-			return nil, fmt.Errorf("%w: marshal refresh params: %v", ErrInternalAPI, err)
+			return nil, fmt.Errorf("%w: marshal refresh params: %w", ErrInternalAPI, err)
 		}
 	}
 
@@ -260,12 +260,12 @@ func (c *InternalClient) Refresh(ctx context.Context, current *UpstreamParams) (
 		Params: rawParams,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: marshal refresh request: %v", ErrInternalAPI, err)
+		return nil, fmt.Errorf("%w: marshal refresh request: %w", ErrInternalAPI, err)
 	}
 
 	status, body, err := c.doSignedPost(ctx, refreshEndpoint, payload)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInternalAPI, err)
+		return nil, fmt.Errorf("%w: %w", ErrInternalAPI, err)
 	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("%w: refresh returned status %d", ErrInternalAPI, status)
@@ -291,7 +291,7 @@ func (c *InternalClient) doSignedPost(ctx context.Context, endpoint string, body
 	if err != nil {
 		return 0, nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIRespBytes))
 	if err != nil {
@@ -303,7 +303,7 @@ func (c *InternalClient) doSignedPost(ctx context.Context, endpoint string, body
 func decodeUpstreamParams(body []byte) (*UpstreamParams, error) {
 	var env apiEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
-		return nil, fmt.Errorf("%w: invalid response JSON: %v", ErrInternalAPI, err)
+		return nil, fmt.Errorf("%w: invalid response JSON: %w", ErrInternalAPI, err)
 	}
 	if env.Code != 0 {
 		return nil, fmt.Errorf("%w: API code %d", ErrInternalAPI, env.Code)
@@ -315,7 +315,7 @@ func decodeUpstreamParams(body []byte) (*UpstreamParams, error) {
 
 	var params UpstreamParams
 	if err := json.Unmarshal(trimmedData, &params); err != nil {
-		return nil, fmt.Errorf("%w: invalid upstream params: %v", ErrInternalAPI, err)
+		return nil, fmt.Errorf("%w: invalid upstream params: %w", ErrInternalAPI, err)
 	}
 	params.Raw = append(json.RawMessage(nil), trimmedData...)
 

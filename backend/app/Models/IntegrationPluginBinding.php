@@ -40,6 +40,9 @@ class IntegrationPluginBinding extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<IntegrationPlugin, $this>
+     */
     public function plugin(): BelongsTo
     {
         return $this->belongsTo(IntegrationPlugin::class, 'plugin_id');

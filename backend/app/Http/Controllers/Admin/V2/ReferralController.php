@@ -14,6 +14,7 @@ use App\Services\Referral\AdminReferralOverviewService;
 use App\Services\Referral\ReferralService;
 use App\Support\AdminPrivacy;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Pagination\LengthAwarePaginator;
 
 class ReferralController extends Controller
 {
@@ -34,10 +35,12 @@ class ReferralController extends Controller
         $privacy = AdminPrivacy::fromRequest($request);
         $paginator = $this->referrals->adminRewardLogs($request->filters(), $request->pageSize());
 
-        $paginator->setCollection(collect($paginator->items())
-            ->filter(fn (mixed $item): bool => $item instanceof ReferralReward)
-            ->map(fn (ReferralReward $item): array => $this->referrals->adminRewardProjection($item, $privacy))
-            ->values());
+        if ($paginator instanceof LengthAwarePaginator) {
+            $paginator->setCollection(collect($paginator->items())
+                ->filter(fn (mixed $item): bool => $item instanceof ReferralReward)
+                ->map(fn (ReferralReward $item): array => $this->referrals->adminRewardProjection($item, $privacy))
+                ->values());
+        }
 
         return $this->paginate($paginator, ReferralRewardListItemResource::class);
     }

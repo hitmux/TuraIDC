@@ -49,12 +49,12 @@ class ServiceResolverService
     {
         $service->loadMissing('product.productGroup.secondProductGroup.firstProductGroup');
 
-        $productType = trim((string) ($service->product?->product_type ?? ''));
+        $productType = trim((string) ($service->product->product_type ?? ''));
         if ($productType !== '') {
             return ProductType::normalizeBusinessValue($productType);
         }
 
-        $serviceTypeCode = trim((string) ($service->product?->service_type_code ?? ''));
+        $serviceTypeCode = trim((string) ($service->product->service_type_code ?? ''));
         if ($serviceTypeCode !== '') {
             return ProductType::normalizeBusinessValue($serviceTypeCode);
         }
@@ -95,16 +95,16 @@ class ServiceResolverService
         $secondGroup = $thirdGroup?->secondProductGroup;
 
         foreach ([
-            (string) ($service->product?->name ?? ''),
-            (string) ($service->product?->product_type ?? ''),
-            (string) ($service->product?->service_type_code ?? ''),
-            (string) ($firstGroup?->name ?? ''),
-            (string) ($firstGroup?->description ?? ''),
-            (string) ($secondGroup?->name ?? ''),
-            (string) ($secondGroup?->description ?? ''),
-            (string) ($thirdGroup?->name ?? ''),
-            (string) ($thirdGroup?->description ?? ''),
-            (string) ($firstGroup?->code ?? ''),
+            (string) ($service->product->name ?? ''),
+            (string) ($service->product->product_type ?? ''),
+            (string) ($service->product->service_type_code ?? ''),
+            (string) ($firstGroup->name ?? ''),
+            (string) ($firstGroup->description ?? ''),
+            (string) ($secondGroup->name ?? ''),
+            (string) ($secondGroup->description ?? ''),
+            (string) ($thirdGroup->name ?? ''),
+            (string) ($thirdGroup->description ?? ''),
+            (string) ($firstGroup->code ?? ''),
             (string) ($provisionData['upstream_product_name'] ?? ''),
         ] as $candidateText) {
             if ($this->containsNatConsoleKeyword($candidateText)) {

@@ -210,7 +210,7 @@ class PaymentService
                 $this->assertOrderOwner($lockedOrder, $user);
                 throw_if($lockedOrder->requiresPaymentReconciliation(), new BusinessException('历史订单仍在对账，暂不能支付'));
                 $lockedOrder->setRelation('invoice', $lockedInvoice);
-                $invoiceIdForPayments = (int) ($lockedInvoice?->id ?? 0);
+                $invoiceIdForPayments = (int) ($lockedInvoice->id ?? 0);
                 Payment::query()
                     ->where('status', PaymentStatus::PENDING)
                     ->where(function ($query) use ($lockedOrder, $invoiceIdForPayments): void {
@@ -889,7 +889,7 @@ class PaymentService
                     $payment = Payment::query()->create($this->paymentCreatePayload([
                         'payment_no' => Payment::generatePaymentNo(),
                         'user_id' => $user->id,
-                        'order_id' => (int) ($lockedInvoice->order?->id ?? 0) ?: null,
+                        'order_id' => (int) ($lockedInvoice->order->id ?? 0) ?: null,
                         'invoice_id' => $lockedInvoice->id,
                         'gateway' => PaymentGatewayCode::ALIPAY,
                         'amount' => $amount,
@@ -983,7 +983,7 @@ class PaymentService
                     $payment = Payment::query()->create($this->paymentCreatePayload([
                         'payment_no' => Payment::generatePaymentNo(),
                         'user_id' => $user->id,
-                        'order_id' => (int) ($lockedInvoice->order?->id ?? 0) ?: null,
+                        'order_id' => (int) ($lockedInvoice->order->id ?? 0) ?: null,
                         'invoice_id' => $lockedInvoice->id,
                         'gateway' => $gateway,
                         'amount' => $amount,
@@ -1088,7 +1088,7 @@ class PaymentService
                         'payment_no' => Payment::generatePaymentNo(),
                         'user_id' => $user->id,
                         'order_id' => (int) $lockedOrder->id,
-                        'invoice_id' => (int) ($lockedOrder->invoice?->id ?? 0) ?: null,
+                        'invoice_id' => (int) ($lockedOrder->invoice->id ?? 0) ?: null,
                         'gateway' => $gateway,
                         'amount' => $amount,
                         'status' => PaymentStatus::PENDING,
@@ -1218,7 +1218,7 @@ class PaymentService
                 $payment = Payment::query()->create($this->paymentCreatePayload([
                     'payment_no' => Payment::generatePaymentNo(),
                     'user_id' => $user->id,
-                    'order_id' => (int) ($lockedInvoice->order?->id ?? 0) ?: null,
+                    'order_id' => (int) ($lockedInvoice->order->id ?? 0) ?: null,
                     'invoice_id' => $lockedInvoice->id,
                     'gateway' => $gateway,
                     'amount' => $remainingAmount,
@@ -1334,7 +1334,7 @@ class PaymentService
                         'payment_no' => Payment::generatePaymentNo(),
                         'user_id' => $user->id,
                         'order_id' => (int) $lockedOrder->id,
-                        'invoice_id' => (int) ($lockedOrder->invoice?->id ?? 0) ?: null,
+                        'invoice_id' => (int) ($lockedOrder->invoice->id ?? 0) ?: null,
                         'gateway' => PaymentGatewayCode::ALIPAY,
                         'amount' => $amount,
                         'status' => PaymentStatus::PENDING,
@@ -1550,7 +1550,7 @@ class PaymentService
                         $this->restoreReservedMixBalance($lockedPayment, [
                             'closed_reason' => 'cancelled_invoice_captured',
                             'mark_payment_failed' => false,
-                            'trace_id' => (string) ($params['trace_id'] ?? ''),
+                            'trace_id' => (string) $params['trace_id'],
                         ]);
                         $lockedPayment->refresh();
                         $this->creditCapturedPaymentToBalance($lockedPayment, $invoice, $tradeNo, $params, 'cancelled_invoice');
@@ -1568,7 +1568,7 @@ class PaymentService
                         $this->restoreReservedMixBalance($lockedPayment, [
                             'closed_reason' => 'payment_window_expired_captured',
                             'mark_payment_failed' => false,
-                            'trace_id' => (string) ($params['trace_id'] ?? ''),
+                            'trace_id' => (string) $params['trace_id'],
                         ]);
                         $lockedPayment->refresh();
                         $this->creditCapturedPaymentToBalance($lockedPayment, $invoice, $tradeNo, $params, 'payment_window_expired');
@@ -1599,7 +1599,7 @@ class PaymentService
                         $this->restoreReservedMixBalance($lockedPayment, [
                             'closed_reason' => 'payable_amount_mismatch_captured',
                             'mark_payment_failed' => false,
-                            'trace_id' => (string) ($params['trace_id'] ?? ''),
+                            'trace_id' => (string) $params['trace_id'],
                         ]);
                         $lockedPayment->refresh();
                         $this->creditCapturedPaymentToBalance($lockedPayment, $invoice, $tradeNo, $params, 'payable_amount_mismatch');
@@ -1619,7 +1619,7 @@ class PaymentService
                         'status' => PaymentStatus::SUCCESS,
                         'callback_raw' => $params,
                         'paid_at' => now(),
-                        'trace_id' => (string) ($params['trace_id'] ?? $lockedPayment->trace_id),
+                        'trace_id' => (string) $params['trace_id'],
                         ...$this->callbackFeeColumns($params, $lockedPayment),
                     ])->save();
                     $this->syncProjection($lockedPayment);
@@ -1628,7 +1628,7 @@ class PaymentService
                         'status' => InvoiceStatus::PAID,
                         'paid_amount' => $invoice->amount,
                         'paid_at' => now(),
-                        'trace_id' => (string) ($params['trace_id'] ?? $invoice->trace_id),
+                        'trace_id' => (string) $params['trace_id'],
                     ])->save();
 
                     $invoice->order?->forceFill([
@@ -1854,7 +1854,7 @@ class PaymentService
                         $this->restoreReservedMixBalance($lockedPayment, [
                             'closed_reason' => 'cancelled_invoice_captured',
                             'mark_payment_failed' => false,
-                            'trace_id' => (string) ($params['trace_id'] ?? ''),
+                            'trace_id' => (string) $params['trace_id'],
                         ]);
                         $lockedPayment->refresh();
                         $this->creditCapturedPaymentToBalance($lockedPayment, $invoice, $tradeNo, $params, 'cancelled_invoice');
@@ -1876,7 +1876,7 @@ class PaymentService
                         $this->restoreReservedMixBalance($lockedPayment, [
                             'closed_reason' => 'payment_window_expired_captured',
                             'mark_payment_failed' => false,
-                            'trace_id' => (string) ($params['trace_id'] ?? ''),
+                            'trace_id' => (string) $params['trace_id'],
                         ]);
                         $lockedPayment->refresh();
                         $this->creditCapturedPaymentToBalance($lockedPayment, $invoice, $tradeNo, $params, 'payment_window_expired');
@@ -1911,7 +1911,7 @@ class PaymentService
                         $this->restoreReservedMixBalance($lockedPayment, [
                             'closed_reason' => 'payable_amount_mismatch_captured',
                             'mark_payment_failed' => false,
-                            'trace_id' => (string) ($params['trace_id'] ?? ''),
+                            'trace_id' => (string) $params['trace_id'],
                         ]);
                         $lockedPayment->refresh();
                         $this->creditCapturedPaymentToBalance($lockedPayment, $invoice, $tradeNo, $params, 'payable_amount_mismatch');
@@ -1935,7 +1935,7 @@ class PaymentService
                         'status' => PaymentStatus::SUCCESS,
                         'callback_raw' => $params,
                         'paid_at' => now(),
-                        'trace_id' => (string) ($params['trace_id'] ?? $lockedPayment->trace_id),
+                        'trace_id' => (string) $params['trace_id'],
                         ...$this->callbackFeeColumns($params, $lockedPayment),
                     ])->save();
                     $this->syncProjection($lockedPayment);
@@ -1944,7 +1944,7 @@ class PaymentService
                         'status' => InvoiceStatus::PAID,
                         'paid_amount' => $invoice->amount,
                         'paid_at' => now(),
-                        'trace_id' => (string) ($params['trace_id'] ?? $invoice->trace_id),
+                        'trace_id' => (string) $params['trace_id'],
                     ])->save();
 
                     $invoice->order?->forceFill([
@@ -2151,7 +2151,7 @@ class PaymentService
                     $lockedPayment = Payment::query()->lockForUpdate()->find($payment->id);
 
                     if (! $lockedPayment || in_array((int) $lockedPayment->status, [PaymentStatus::SUCCESS, PaymentStatus::REFUNDED, PaymentStatus::CANCELLED], true)) {
-                        return ['dispatch' => false, 'invoice' => $lockedPayment?->invoice, 'payment_no' => (string) ($lockedPayment?->payment_no ?? '')];
+                        return ['dispatch' => false, 'invoice' => $lockedPayment?->invoice, 'payment_no' => (string) ($lockedPayment->payment_no ?? '')];
                     }
 
                     if (! $invoice || (int) $lockedPayment->invoice_id !== (int) $invoice->id) {
@@ -2187,7 +2187,7 @@ class PaymentService
                         $this->restoreReservedMixBalance($lockedPayment, [
                             'closed_reason' => 'cancelled_invoice_captured',
                             'mark_payment_failed' => false,
-                            'trace_id' => (string) ($queryPayload['trace_id'] ?? ''),
+                            'trace_id' => (string) $queryPayload['trace_id'],
                         ]);
                         $lockedPayment->refresh();
                         $this->creditCapturedPaymentToBalance($lockedPayment, $invoice, $tradeNo, $queryPayload, 'cancelled_invoice');
@@ -2199,7 +2199,7 @@ class PaymentService
                         $this->restoreReservedMixBalance($lockedPayment, [
                             'closed_reason' => 'payment_window_expired_captured',
                             'mark_payment_failed' => false,
-                            'trace_id' => (string) ($queryPayload['trace_id'] ?? ''),
+                            'trace_id' => (string) $queryPayload['trace_id'],
                         ]);
                         $lockedPayment->refresh();
                         $this->creditCapturedPaymentToBalance($lockedPayment, $invoice, $tradeNo, $queryPayload, 'payment_window_expired');
@@ -2650,7 +2650,7 @@ class PaymentService
             throw_if(
                 ($isRecharge
                     ? $invoice->type !== InvoiceType::RECHARGE || (int) $invoice->order_id > 0
-                    : (int) $lockedOrder?->invoice?->id !== (int) $invoice->id)
+                    : (int) $lockedOrder->invoice?->id !== (int) $invoice->id)
                     || (int) $payment->invoice_id !== (int) $invoice->id
                     || (int) $payment->user_id !== (int) $invoice->user_id
                     || (int) $payment->order_id !== (int) $snapshot['order_id'],
@@ -3087,7 +3087,7 @@ class PaymentService
                     'refund_method_label' => $refundMethodLabel,
                     'refund_amount' => number_format($refundAmount, 2, '.', ''),
                     'refund_reason' => $refundReason,
-                    'trade_no' => (string) ($payment?->trade_no ?? ''),
+                    'trade_no' => (string) ($payment->trade_no ?? ''),
                     'original_gateway' => $payment?->gatewayKey() ?? 'balance',
                     'original_gateway_label' => $payment instanceof Payment
                         ? $this->resolvePaymentGatewayLabel($payment->gatewayKey())
@@ -3172,7 +3172,7 @@ class PaymentService
                 return [
                     'already_refunded' => false,
                     'invoice_id' => (int) $lockedInvoice->id,
-                    'payment_id' => (int) ($payment?->id ?? 0),
+                    'payment_id' => (int) ($payment->id ?? 0),
                     'refund_id' => (int) $documents['refund']->id,
                     'refund_invoice_id' => (int) $documents['refund_invoice']->id,
                     'recharge_record_id' => $documents['recharge_record']?->id,
@@ -3220,8 +3220,8 @@ class PaymentService
             return;
         }
 
-        $orderId = (int) ($invoice->order?->id ?? 0);
-        $invoiceType = (string) ($invoice->type ?? $invoice->order?->type ?? '');
+        $orderId = (int) ($invoice->order->id ?? 0);
+        $invoiceType = (string) ($invoice->type ?? $invoice->order->type ?? '');
 
         $latency = [
             'coupon_sync_schedule_ms' => 0,
@@ -3584,7 +3584,7 @@ class PaymentService
                 return true;
             }
 
-            if ((int) ($order->fresh()?->status ?? $order->status) !== OrderStatus::COMPLETED) {
+            if ((int) ($order->fresh()->status ?? $order->status) !== OrderStatus::COMPLETED) {
                 $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
 
                 // 上游开通已失败（含结果未确认）：自动重试只会把同一笔购买在上游再开一遍
@@ -3635,7 +3635,7 @@ class PaymentService
             return;
         }
 
-        $type = InvoiceType::normalize((string) ($invoice->order?->type ?? $invoice->type ?? ''));
+        $type = InvoiceType::normalize((string) ($invoice->order->type ?? $invoice->type ?? ''));
         if (! in_array($type, [InvoiceType::NEW_PURCHASE, InvoiceType::RENEW, InvoiceType::UPGRADE], true)
             || ($type === InvoiceType::NEW_PURCHASE && ! ($invoice->order_id || $invoice->product_id))) {
             return;
@@ -3756,19 +3756,19 @@ class PaymentService
      */
     private function notifyOrderPaid(Invoice $invoice, string $orderType): void
     {
-        $userId = (int) ($invoice->user_id ?? $invoice->order?->user_id ?? 0);
+        $userId = (int) ($invoice->user_id ?? $invoice->order->user_id ?? 0);
         if ($userId <= 0) {
             return;
         }
 
-        $productName = (string) ($invoice->order?->display_product_name ?? '您的服务');
+        $productName = (string) ($invoice->order->display_product_name ?? '您的服务');
         $title = match ($orderType) {
             'renew' => '续费成功',
             'upgrade' => '升级/加购成功',
             default => '开通成功',
         };
 
-        $serviceId = (int) ($invoice->order?->service_id ?? $invoice->service?->id ?? 0);
+        $serviceId = (int) ($invoice->order->service_id ?? $invoice->service->id ?? 0);
         $link = $serviceId > 0 ? '/client/services/'.$serviceId : '/client/services';
 
         app(UserNotificationService::class)->create(
@@ -3779,7 +3779,7 @@ class PaymentService
             $link,
             [
                 'invoice_id' => (int) $invoice->id,
-                'order_id' => (int) ($invoice->order?->id ?? 0),
+                'order_id' => (int) ($invoice->order->id ?? 0),
                 'order_type' => $orderType,
             ]
         );
@@ -3877,31 +3877,6 @@ class PaymentService
             ])->save();
             $this->syncProjection($pendingPayment);
         }
-    }
-
-    private function markExpiredInvoicePaymentFailed(Invoice $invoice, Payment $payment, string $tradeNo, array $raw): void
-    {
-        if (! $this->restoreReservedMixBalance($payment, [
-            'closed_reason' => 'payment_window_expired',
-            'suppress_logs' => true,
-        ])) {
-            $payment->forceFill([
-                'trade_no' => $tradeNo,
-                'status' => PaymentStatus::FAILED,
-                'callback_raw' => array_merge($raw, [
-                    'payment_window_expired' => true,
-                    'ignored_business_update' => true,
-                ]),
-            ])->save();
-            $this->syncProjection($payment);
-        }
-
-        $invoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
-        $wasInFlight = $this->cancelLinkedPendingOrderForInvoice($invoice);
-        $this->couponService->releaseInvoiceCoupon($invoice);
-        $this->restoreStockForCancelledInvoice($invoice, $wasInFlight);
-        // 账单作废：兄弟支付预扣的余额没换到任何服务，必须退回用户。
-        $this->closeOtherPendingPayments($invoice, (int) $payment->id, 'payment_window_expired', true);
     }
 
     private function cancelExpiredInvoiceAfterCapturedPayment(Invoice $invoice, Payment $payment): void
@@ -4055,7 +4030,7 @@ class PaymentService
 
     private function cancelLinkedPendingOrderForInvoice(Invoice $invoice): bool
     {
-        $orderId = (int) ($invoice->order_id ?? $invoice->order?->id ?? 0);
+        $orderId = (int) ($invoice->order_id ?? $invoice->order->id ?? 0);
         $order = $orderId > 0 ? Order::query()->lockForUpdate()->find($orderId) : null;
 
         if ($order instanceof Order && (int) $order->status === OrderStatus::PENDING) {
@@ -4266,7 +4241,7 @@ class PaymentService
         $createdAt = $order->created_at;
         $base = $createdAt instanceof \DateTimeInterface
             ? CarbonImmutable::instance($createdAt)
-            : ($createdAt ? CarbonImmutable::parse((string) $createdAt) : CarbonImmutable::now());
+            : CarbonImmutable::now();
 
         return $base->addSeconds(CheckoutSecurityService::paymentSessionTtlSeconds());
     }
@@ -5134,7 +5109,7 @@ class PaymentService
      * 异常值会污染净利润口径，宁可留 NULL 让报表标注覆盖率。
      *
      * @param  array<string, mixed>  $payload
-     * @return array<string, string>
+     * @return array{fee_amount?: string, settled_amount?: string}
      */
     private function callbackFeeColumns(array $payload, Payment $payment): array
     {

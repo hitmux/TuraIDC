@@ -17,6 +17,7 @@ use App\Models\AccountTransaction;
 use App\Models\AgentGroup;
 use App\Models\CustomerGroup;
 use App\Models\Invoice;
+use App\Models\MemberLevel;
 use App\Models\MessageLog;
 use App\Models\OperationLog;
 use App\Models\Order;
@@ -160,9 +161,21 @@ class UserService
      */
     public function update(User $user, array $data): User
     {
-        $baseUpdateData = collect($data)->only([
-            'phone', 'status', 'nickname', 'company', 'qq', 'admin_note', 'agent_group_id', 'customer_group_id',
-        ])->toArray();
+        $baseUpdateData = [];
+        foreach ([
+            'phone',
+            'status',
+            'nickname',
+            'company',
+            'qq',
+            'admin_note',
+            'agent_group_id',
+            'customer_group_id',
+        ] as $field) {
+            if (array_key_exists($field, $data)) {
+                $baseUpdateData[$field] = $data[$field];
+            }
+        }
 
         foreach (['nickname', 'company', 'qq'] as $field) {
             if (array_key_exists($field, $baseUpdateData)) {
@@ -335,10 +348,10 @@ class UserService
                 'invoices as invoice_paid' => fn ($query) => $query->where('status', 1),
             ])
             ->first();
-        $orderTotal = (int) ($countStats?->order_total ?? 0);
-        $orderPending = (int) ($countStats?->order_pending ?? 0);
-        $invoiceUnpaid = (int) ($countStats?->invoice_unpaid ?? 0);
-        $invoicePaid = (int) ($countStats?->invoice_paid ?? 0);
+        $orderTotal = (int) ($countStats->order_total ?? 0);
+        $orderPending = (int) ($countStats->order_pending ?? 0);
+        $invoiceUnpaid = (int) ($countStats->invoice_unpaid ?? 0);
+        $invoicePaid = (int) ($countStats->invoice_paid ?? 0);
 
         if ($orderTotal === 0 && ($invoiceUnpaid > 0 || $invoicePaid > 0)) {
             $orderTotal = $invoiceUnpaid + $invoicePaid;
@@ -366,26 +379,26 @@ class UserService
         return [
             'user' => $user,
             'stats' => [
-                'service_active' => (int) ($countStats?->service_active ?? 0),
-                'service_total' => (int) ($countStats?->service_total ?? 0),
+                'service_active' => (int) ($countStats->service_active ?? 0),
+                'service_total' => (int) ($countStats->service_total ?? 0),
                 'order_total' => $orderTotal,
                 'order_pending' => $orderPending,
                 'total_income' => (float) ($balanceSummary['total_in'] ?? 0),
                 'total_expense' => (float) ($balanceSummary['total_out'] ?? 0),
-                'unpaid_amount' => (float) ($invoiceSummary?->unpaid_amount ?? 0),
-                'ticket_open' => (int) ($countStats?->ticket_open ?? 0),
-                'ticket_closed' => (int) ($countStats?->ticket_closed ?? 0),
-                'ticket_total' => (int) ($countStats?->ticket_total ?? 0),
+                'unpaid_amount' => (float) ($invoiceSummary->unpaid_amount ?? 0),
+                'ticket_open' => (int) ($countStats->ticket_open ?? 0),
+                'ticket_closed' => (int) ($countStats->ticket_closed ?? 0),
+                'ticket_total' => (int) ($countStats->ticket_total ?? 0),
                 'invoice_unpaid' => $invoiceUnpaid,
                 'invoice_paid' => $invoicePaid,
                 'direct_referral_count' => $directReferralCount,
-                'rewarded_orders_count' => (int) ($referralSummary?->rewarded_orders_count ?? 0),
-                'total_referral_reward' => (float) ($referralSummary?->total_reward_amount ?? 0),
+                'rewarded_orders_count' => (int) ($referralSummary->rewarded_orders_count ?? 0),
+                'total_referral_reward' => (float) ($referralSummary->total_reward_amount ?? 0),
             ],
             'referral' => [
                 'referral_code' => $user->referral_code,
                 'referrer_user_id' => $user->referrer_user_id,
-                'member_level' => $memberLevel ? [
+                'member_level' => $memberLevel instanceof MemberLevel ? [
                     'id' => $memberLevel->id,
                     'name' => $memberLevel->name,
                     'code' => $memberLevel->code,
@@ -394,8 +407,8 @@ class UserService
                 'total_sales_amount' => (float) $user->total_sales_amount,
                 'referral_frozen_amount' => (float) $user->referral_frozen_amount,
                 'referral_available_amount' => (float) $user->referral_available_amount,
-                'referral_withdrawing_amount' => (float) ($withdrawSummary?->withdrawing_amount ?? $user->referral_withdrawing_amount),
-                'referral_withdrawn_amount' => (float) ($withdrawSummary?->withdrawn_amount ?? $user->referral_withdrawn_amount),
+                'referral_withdrawing_amount' => (float) ($withdrawSummary->withdrawing_amount ?? $user->referral_withdrawing_amount),
+                'referral_withdrawn_amount' => (float) ($withdrawSummary->withdrawn_amount ?? $user->referral_withdrawn_amount),
                 'recent_referrals' => $recentReferrals->map(fn (User $item) => [
                     'id' => $item->id,
                     'email' => $item->email,
@@ -509,14 +522,14 @@ class UserService
             'notice_title' => $isPaidInvoice ? '账单支付确认' : '账单支付提醒',
             'invoice_no' => (string) $invoice->invoice_no,
             'order_no' => $invoice->order !== null ? (string) $invoice->order->order_no : '',
-            'product_name' => (string) ($invoice->order?->display_product_name ?? ''),
+            'product_name' => (string) ($invoice->order->display_product_name ?? ''),
             'amount' => number_format((float) $invoice->amount, 2, '.', ''),
-            'paid_amount' => number_format((float) ($latestPayment?->amount ?? $invoice->amount), 2, '.', ''),
+            'paid_amount' => number_format((float) ($latestPayment->amount ?? $invoice->amount), 2, '.', ''),
             'status_label' => (string) (InvoiceStatus::$labels[$invoice->status] ?? (string) $invoice->status),
-            'due_at' => $invoice->due_date ? ($invoice->due_date?->format('Y-m-d H:i:s') ?? $invoice->due_date?->format('Y-m-d')) : '',
+            'due_at' => $invoice->due_date ? $invoice->due_date->format('Y-m-d H:i:s') : '',
             'paid_at' => $invoice->paid_at ? $invoice->paid_at->format('Y-m-d H:i:s') : '',
             'payment_method' => $latestPayment ? $this->resolvePaymentGatewayLabel($latestPayment->gatewayKey()) : '',
-            'trade_no' => (string) ($latestPayment?->trade_no ?? ''),
+            'trade_no' => (string) ($latestPayment->trade_no ?? ''),
             'notice_message' => $isPaidInvoice
                 ? '该账单已支付完成，如有疑问请联系管理员。'
                 : '该账单当前仍待支付，请尽快完成付款。',
@@ -725,10 +738,10 @@ class UserService
         return [
             'paginator' => $paginator,
             'summary' => [
-                'this_month' => (int) ($summary?->this_month ?? 0),
-                'last_month' => (int) ($summary?->last_month ?? 0),
-                'this_year' => (int) ($summary?->this_year ?? 0),
-                'last_year' => (int) ($summary?->last_year ?? 0),
+                'this_month' => (int) ($summary->this_month ?? 0),
+                'last_month' => (int) ($summary->last_month ?? 0),
+                'this_year' => (int) ($summary->this_year ?? 0),
+                'last_year' => (int) ($summary->last_year ?? 0),
             ],
         ];
     }
@@ -839,7 +852,7 @@ class UserService
                 'referral_withdraw_approved' => 'referral_credit_cash',
                 default => $eventType !== '' ? $eventType : null,
             },
-        ], static fn ($value) => $value !== null && $value !== '');
+        ], static fn ($value) => $value !== null);
     }
 
     private function assertUniquePhone(?string $phone, ?int $ignoreUserId = null): void
@@ -1114,21 +1127,6 @@ class UserService
             ?? $collection->first($isRefundablePayment);
     }
 
-    private function resolveInvoiceDisplayStatus(Invoice $invoice, ?array $paymentSummary): array
-    {
-        if (($paymentSummary['status'] ?? null) === PaymentStatus::REFUNDED || (int) $invoice->status === InvoiceStatus::REFUNDED) {
-            return [
-                'status' => InvoiceStatus::REFUNDED,
-                'status_label' => '已退款',
-            ];
-        }
-
-        return [
-            'status' => (int) $invoice->status,
-            'status_label' => InvoiceStatus::$labels[$invoice->status] ?? (string) $invoice->status,
-        ];
-    }
-
     private function resolveInvoiceRefundActions(Invoice $invoice, ?array $paymentSummary): array
     {
         $paymentGateway = PaymentGatewayCode::normalize((string) ($paymentSummary['gateway_key'] ?? $paymentSummary['gateway'] ?? ''));
@@ -1210,294 +1208,5 @@ class UserService
             PaymentStatus::CANCELLED => '已取消',
             default => '未支付',
         };
-    }
-
-    private function resolveInvoiceTypeLabel(string $type, Invoice $invoice): string
-    {
-        return match ($type) {
-            'new' => '新购账单',
-            'normal' => '新购账单',
-            'renew' => '续费账单',
-            'recharge' => '充值账单',
-            'deduction' => '扣款账单',
-            'refund' => '退款红字账单',
-            'referral_credit' => '推荐奖励账单',
-            'manual' => '手工账单',
-            default => ($invoice->order?->display_product_name ?? '') !== '' ? '产品账单' : '普通账单',
-        };
-    }
-
-    private function resolveInvoiceScene(Invoice $invoice): array
-    {
-        $type = InvoiceType::normalize((string) $invoice->type);
-        $remark = trim((string) ($invoice->config_snapshot['remark'] ?? $invoice->coupon_snapshot['remark'] ?? ''));
-        $productName = trim((string) ($invoice->order?->display_product_name ?? ''));
-        $billingCycle = trim((string) ($invoice->billing_cycle ?? $invoice->order?->billing_cycle ?? ''));
-        $refundScene = $this->resolveRefundScene($invoice);
-
-        if ($refundScene !== null) {
-            return $refundScene;
-        }
-
-        return match ($type) {
-            InvoiceType::NEW_PURCHASE => [
-                'kind' => 'new_purchase',
-                'headline' => '新购账单',
-                'subheadline' => '首次购买产生的账单，通常包含产品价格、配置附加费与优惠信息。',
-                'badge' => '新购',
-                'highlight' => $productName !== '' ? $productName : ($invoice->order !== null ? (string) $invoice->order->order_no : ''),
-                'items' => $this->buildOrderBasedSceneItems($invoice),
-            ],
-            InvoiceType::RENEW => [
-                'kind' => 'renew',
-                'headline' => '续费账单',
-                'subheadline' => '用于延长现有服务周期，通常与已有实例关联。',
-                'badge' => '续费',
-                'highlight' => $billingCycle !== '' ? $billingCycle : ($invoice->order !== null ? (string) $invoice->order->order_no : ''),
-                'items' => $this->buildOrderBasedSceneItems($invoice),
-            ],
-            InvoiceType::RECHARGE => [
-                'kind' => 'recharge',
-                'headline' => '充值账单',
-                'subheadline' => '余额充值到账后生成，通常直接完成支付。',
-                'badge' => '充值',
-                'highlight' => $remark !== '' ? $remark : '资金到账',
-                'items' => [[
-                    'description' => '账户充值入账',
-                    'amount' => $invoice->amount,
-                ]],
-            ],
-            InvoiceType::DEDUCTION => [
-                'kind' => 'deduction',
-                'headline' => '扣款账单',
-                'subheadline' => '管理员或系统发起的余额扣减记录。',
-                'badge' => '扣款',
-                'highlight' => $remark !== '' ? $remark : '余额扣减',
-                'items' => [[
-                    'description' => '账户扣款',
-                    'amount' => $invoice->amount,
-                ]],
-            ],
-            InvoiceType::REFUND => [
-                'kind' => 'refund',
-                'headline' => '退款红字账单',
-                'subheadline' => '用于冲抵原账单的退款单据。',
-                'badge' => '退款',
-                'highlight' => (string) ($invoice->originInvoice !== null ? $invoice->originInvoice->invoice_no : ($invoice->config_snapshot['origin_invoice_no'] ?? '')),
-                'items' => [[
-                    'description' => '退款冲抵',
-                    'amount' => $invoice->amount,
-                ]],
-            ],
-            InvoiceType::REFERRAL_CREDIT => [
-                'kind' => 'referral_credit',
-                'headline' => '推荐奖励账单',
-                'subheadline' => '推荐返利结算到账后生成，金额通常直接入账到余额。',
-                'badge' => '推荐奖励',
-                'highlight' => $remark !== '' ? $remark : '推广返利入账',
-                'items' => [[
-                    'description' => '推荐奖励入账',
-                    'amount' => $invoice->amount,
-                ]],
-            ],
-            InvoiceType::MANUAL => [
-                'kind' => 'manual',
-                'headline' => '手工账单',
-                'subheadline' => '后台人工创建或修正的账单。',
-                'badge' => '手工',
-                'highlight' => $remark !== '' ? $remark : '人工账单',
-            ],
-            default => [
-                'kind' => 'default',
-                'headline' => '账单详情',
-                'subheadline' => '',
-                'badge' => $this->resolveInvoiceTypeLabel((string) $invoice->type, $invoice),
-                'highlight' => $remark !== '' ? $remark : '',
-            ],
-        };
-    }
-
-    private function resolveRefundScene(Invoice $invoice): ?array
-    {
-        $payment = null;
-        if ($invoice->relationLoaded('payments')) {
-            $payment = collect($invoice->payments)
-                ->filter(fn (Payment $item) => $item->isThirdPartyGateway())
-                ->first(fn (Payment $item) => (int) $item->status === PaymentStatus::REFUNDED
-                    || is_array(data_get((array) ($item->callback_raw ?? []), 'refund')));
-        }
-
-        if (! $payment instanceof Payment && (int) $invoice->status !== InvoiceStatus::REFUNDED) {
-            return null;
-        }
-
-        $refund = (array) data_get((array) ($payment?->callback_raw ?? []), 'refund', []);
-        $refundAmount = (float) ($refund['total_refund_amount']
-            ?? $refund['refund_amount']
-            ?? $payment?->amount
-            ?? $invoice->amount
-            ?? 0);
-        $originalAmount = (float) ($payment?->amount ?? $invoice->amount ?? 0);
-        $refundMethodLabel = trim((string) ($refund['refund_method_label'] ?? ''));
-
-        if ($refundMethodLabel === '') {
-            $refundMethod = trim((string) ($refund['refund_method'] ?? ''));
-            $refundMethodLabel = match ($refundMethod) {
-                'balance' => '退回余额',
-                'original' => '原路退款',
-                default => '已退款',
-            };
-        }
-
-        $refundReason = trim((string) ($refund['refund_reason'] ?? ''));
-        $refundedAt = trim((string) ($refund['refunded_at'] ?? ($refund['gmt_refund_pay'] ?? '')));
-
-        return [
-            'kind' => 'refund',
-            'headline' => '退款账单',
-            'subheadline' => $refundedAt !== '' ? "退款时间：{$refundedAt}" : '该账单已完成退款。',
-            'badge' => '退款',
-            'highlight' => $refundMethodLabel !== '' ? $refundMethodLabel : '已退款',
-            'remark' => $refundReason,
-            'items' => [
-                [
-                    'description' => '原支付金额',
-                    'amount' => $originalAmount,
-                ],
-                [
-                    'description' => '退款金额',
-                    'amount' => -1 * ($refundAmount > 0 ? $refundAmount : $originalAmount),
-                ],
-            ],
-        ];
-    }
-
-    private function buildInvoiceSummary(Invoice $invoice, array $scene): array
-    {
-        $remark = trim((string) ($invoice->config_snapshot['remark'] ?? $invoice->coupon_snapshot['remark'] ?? ''));
-
-        return [
-            'headline' => (string) ($scene['headline'] ?? $this->resolveInvoiceTypeLabel((string) $invoice->type, $invoice)),
-            'subheadline' => (string) ($scene['subheadline'] ?? ''),
-            'badge' => (string) ($scene['badge'] ?? $this->resolveInvoiceTypeLabel((string) $invoice->type, $invoice)),
-            'highlight' => (string) ($scene['highlight'] ?? $remark),
-            'remark' => $remark,
-        ];
-    }
-
-    private function buildOrderBasedSceneItems(Invoice $invoice): array
-    {
-        $items = [];
-        $productName = trim((string) ($invoice->order?->display_product_name ?? ''));
-        $billingCycle = trim((string) ($invoice->billing_cycle ?? $invoice->order?->billing_cycle ?? ''));
-        $grossAmount = (float) ($invoice->amount ?? 0) + (float) ($invoice->discount ?? 0);
-
-        if ($productName !== '') {
-            $items[] = [
-                'description' => $billingCycle !== '' ? "{$productName} / {$billingCycle}" : $productName,
-                'amount' => $grossAmount,
-            ];
-        }
-
-        if ((float) ($invoice->discount ?? 0) > 0) {
-            $items[] = [
-                'description' => '优惠抵扣',
-                'amount' => -1 * (float) $invoice->discount,
-            ];
-        }
-
-        return $items;
-    }
-
-    private function buildSceneInvoiceItems(Invoice $invoice, array $scene): array
-    {
-        if (($scene['kind'] ?? '') === 'refund' && ! empty($scene['items']) && is_array($scene['items'])) {
-            return collect($scene['items'])->map(function ($item, $index) use ($invoice) {
-                return [
-                    'id' => (int) ($invoice->id * 100 + $index + 1),
-                    'description' => (string) ($item['description'] ?? ''),
-                    'amount' => number_format((float) ($item['amount'] ?? 0), 2, '.', ''),
-                ];
-            })->values()->all();
-        }
-
-        if (empty($scene['items']) || ! is_array($scene['items'])) {
-            return [[
-                'id' => (int) $invoice->id,
-                'description' => $this->resolveInvoiceItemDescription($invoice),
-                'amount' => number_format((float) $invoice->amount, 2, '.', ''),
-            ]];
-        }
-
-        return collect($scene['items'])->map(function ($item, $index) use ($invoice) {
-            return [
-                'id' => (int) ($invoice->id * 100 + $index + 1),
-                'description' => (string) ($item['description'] ?? ''),
-                'amount' => number_format((float) ($item['amount'] ?? 0), 2, '.', ''),
-            ];
-        })->values()->all();
-    }
-
-    private function resolveInvoiceItemDescription(Invoice $invoice): string
-    {
-        $productName = trim((string) ($invoice->order?->display_product_name ?? ''));
-        $billingCycle = trim((string) ($invoice->order?->billing_cycle ?? ''));
-        $typeLabel = $this->resolveInvoiceTypeLabel((string) $invoice->type, $invoice);
-
-        if ($productName === '') {
-            return $typeLabel;
-        }
-
-        if ($billingCycle === '') {
-            return $productName;
-        }
-
-        return "{$productName} / {$billingCycle}";
-    }
-
-    private function resolveInvoiceLogs(Invoice $invoice): array
-    {
-        if (! $invoice->order_id) {
-            return [];
-        }
-
-        return OperationLog::query()
-            ->where('module', 'order')
-            ->where('subject_id', $invoice->order_id)
-            ->orderByDesc('id')
-            ->limit(50)
-            ->get()
-            ->map(fn (OperationLog $log) => [
-                'id' => (int) $log->id,
-                'created_at' => $log->created_at?->format('Y-m-d H:i:s'),
-                'action' => $log->action,
-                'detail' => $this->stringifyOperationDetail((array) ($log->detail ?? [])),
-                'ip_address' => $log->ip_address,
-            ])
-            ->values()
-            ->all();
-    }
-
-    private function stringifyOperationDetail(array $detail): string
-    {
-        if ($detail === []) {
-            return '-';
-        }
-
-        $pairs = [];
-
-        foreach ($detail as $key => $value) {
-            if (is_array($value)) {
-                $value = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            } elseif (is_bool($value)) {
-                $value = $value ? 'true' : 'false';
-            } elseif ($value === null) {
-                $value = '';
-            }
-
-            $pairs[] = "{$key}: {$value}";
-        }
-
-        return implode(' | ', $pairs);
     }
 }

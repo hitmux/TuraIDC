@@ -22,6 +22,13 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\HasApiTokens;
 
+/**
+ * @property Carbon|null $last_login_at
+ * @property Carbon|null $referred_at
+ * @property Carbon|null $verified_at
+ * @property Carbon|null $api_expires_at
+ * @property Carbon|null $api_last_used_at
+ */
 class User extends Authenticatable
 {
     use HasApiTokens, HasFactory, Notifiable, SoftDeletes;
@@ -344,6 +351,7 @@ class User extends Authenticatable
         return $this->hasOne(UserReferral::class, 'user_id');
     }
 
+    /** @return BelongsTo<MemberLevel, $this> */
     public function memberLevel(): BelongsTo
     {
         return $this->belongsTo(MemberLevel::class, 'member_level_id');
@@ -365,76 +373,121 @@ class User extends Authenticatable
         return $this->belongsTo(CustomerGroup::class, 'customer_group_id');
     }
 
+    /**
+     * @return HasOne<UserAccount, $this>
+     */
     public function account(): HasOne
     {
         return $this->hasOne(UserAccount::class, 'user_id');
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function referrer(): BelongsTo
     {
         return $this->belongsTo(User::class, 'referrer_user_id');
     }
 
+    /**
+     * @return HasMany<User, $this>
+     */
     public function referrals(): HasMany
     {
         return $this->hasMany(User::class, 'referrer_user_id');
     }
 
+    /**
+     * @return HasMany<ReferralReward, $this>
+     */
     public function referralRewards(): HasMany
     {
         return $this->hasMany(ReferralReward::class, 'referrer_user_id');
     }
 
+    /**
+     * @return HasMany<ReferralReward, $this>
+     */
     public function referredRewards(): HasMany
     {
         return $this->hasMany(ReferralReward::class, 'referred_user_id');
     }
 
+    /**
+     * @return HasMany<ReferralWithdrawal, $this>
+     */
     public function referralWithdrawals(): HasMany
     {
         return $this->hasMany(ReferralWithdrawal::class);
     }
 
+    /**
+     * @return HasMany<Service, $this>
+     */
     public function services(): HasMany
     {
         return $this->hasMany(Service::class);
     }
 
+    /**
+     * @return HasMany<UserCoupon, $this>
+     */
     public function userCoupons(): HasMany
     {
         return $this->hasMany(UserCoupon::class);
     }
 
+    /**
+     * @return HasMany<Invoice, $this>
+     */
     public function invoices(): HasMany
     {
         return $this->hasMany(Invoice::class);
     }
 
+    /**
+     * @return HasMany<Payment, $this>
+     */
     public function payments(): HasMany
     {
         return $this->hasMany(Payment::class);
     }
 
+    /**
+     * @return HasMany<AccountTransaction, $this>
+     */
     public function accountTransactions(): HasMany
     {
         return $this->hasMany(AccountTransaction::class, 'user_id');
     }
 
+    /**
+     * @return HasMany<RechargeRecord, $this>
+     */
     public function rechargeRecords(): HasMany
     {
         return $this->hasMany(RechargeRecord::class);
     }
 
+    /**
+     * @return HasMany<Refund, $this>
+     */
     public function refunds(): HasMany
     {
         return $this->hasMany(Refund::class);
     }
 
+    /**
+     * @return HasMany<Ticket, $this>
+     */
     public function tickets(): HasMany
     {
         return $this->hasMany(Ticket::class);
     }
 
+    /**
+     * @return HasMany<VerificationHistory, $this>
+     */
     public function verificationHistories(): HasMany
     {
         return $this->hasMany(VerificationHistory::class);
@@ -494,13 +547,6 @@ class User extends Authenticatable
         }
 
         return preg_replace('/[\s\?？\x{FFFD}]+/u', '', $nickname) !== '';
-    }
-
-    private function nullableValue(mixed $value): ?string
-    {
-        $normalized = trim((string) $value);
-
-        return $normalized === '' ? null : $normalized;
     }
 
     private function normalizeNullableInt(mixed $value): ?int

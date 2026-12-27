@@ -78,7 +78,7 @@ class VerificationController extends Controller
 
         $adminUser = $request->user();
         $adminUserId = $adminUser?->id;
-        $adminName = $adminUser?->name ?? $adminUser?->username;
+        $adminName = $adminUser->name ?? $adminUser?->username;
 
         $result = $this->verificationService->unbind(
             $user,
@@ -116,7 +116,7 @@ class VerificationController extends Controller
 
         $adminUser = $request->user();
         $adminUserId = $adminUser?->id;
-        $adminName = $adminUser?->name ?? $adminUser?->username;
+        $adminName = $adminUser->name ?? $adminUser?->username;
 
         $result = $this->verificationService->updateVerificationByAdmin(
             $user,

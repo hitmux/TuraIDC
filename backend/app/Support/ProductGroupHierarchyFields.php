@@ -72,7 +72,7 @@ class ProductGroupHierarchyFields
     public static function pathText(array $path): string
     {
         return collect($path)
-            ->map(static fn (array $node): string => (string) ($node['name'] ?? ''))
+            ->map(static fn (array $node): string => $node['name'])
             ->filter(static fn (string $name): bool => $name !== '')
             ->implode(' / ');
     }
@@ -86,13 +86,13 @@ class ProductGroupHierarchyFields
         $thirdId = $third instanceof ThirdProductGroup ? (int) $third->id : null;
         $fallbackType = trim((string) ($product->getRawOriginal('product_type') ?: ''));
         $productType = ProductType::businessValueForFirstGroup($first, $fallbackType);
-        $firstCode = trim((string) ($first?->code ?? ''));
-        $firstSlug = trim((string) ($first?->slug ?? ''));
-        $firstName = trim((string) ($first?->name ?? ProductType::labelOf($firstCode)));
-        $secondName = trim((string) ($second?->name ?? ''));
-        $thirdName = $thirdId !== null ? trim((string) ($third?->name ?? '')) : null;
-        $secondDescription = trim((string) ($second?->description ?? ''));
-        $thirdDescription = $thirdId !== null ? trim((string) ($third?->description ?? '')) : null;
+        $firstCode = trim((string) ($first->code ?? ''));
+        $firstSlug = trim((string) ($first->slug ?? ''));
+        $firstName = trim((string) ($first->name ?? ProductType::labelOf($firstCode)));
+        $secondName = trim((string) ($second->name ?? ''));
+        $thirdName = $third instanceof ThirdProductGroup ? trim((string) $third->name) : null;
+        $secondDescription = trim((string) ($second->description ?? ''));
+        $thirdDescription = $thirdId !== null ? trim((string) ($third->description ?? '')) : null;
         $effectiveLevel = $thirdId !== null ? 3 : ($secondId !== null ? 2 : null);
         $groupPath = self::path($first, $second, $third);
 
@@ -118,27 +118,6 @@ class ProductGroupHierarchyFields
             'product_type' => $productType,
             'product_type_label' => ProductType::businessLabelWithFallback($productType, $firstName),
             'service_type_code' => $productType,
-        ];
-    }
-
-    private static function empty(): array
-    {
-        return [
-            'first_product_group_id' => null,
-            'first_product_group_code' => '',
-            'first_product_group_slug' => '',
-            'first_product_group_name' => '',
-            'second_product_group_id' => null,
-            'second_product_group_name' => '',
-            'second_product_group_parent_id' => null,
-            'second_product_group_parent_name' => '',
-            'third_product_group_id' => null,
-            'third_product_group_name' => null,
-            'effective_product_group_id' => null,
-            'effective_product_group_level' => null,
-            'group_level_label' => self::levelLabel(0),
-            'group_path' => [],
-            'group_path_text' => '',
         ];
     }
 }

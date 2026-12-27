@@ -13,12 +13,14 @@ class AdminRoleListItemResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
+        $storedPermissions = $this->getAttribute('permissions');
+
         return [
             'id' => (int) $this->id,
             'name' => (string) $this->name,
             'label' => (string) ($this->label ?? $this->name),
             'permissions' => $this->resolvedPermissions(),
-            'stored_permissions' => array_values((array) ($this->permissions ?? [])),
+            'stored_permissions' => array_values((array) ($storedPermissions ?? [])),
             'admin_count' => (int) ($this->admin_users_count ?? 0),
             'is_builtin' => $this->isBuiltIn(),
             'is_locked' => $this->isLocked(),

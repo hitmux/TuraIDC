@@ -37,6 +37,9 @@ class Supplier extends Model
         return $query->where('status', 1);
     }
 
+    /**
+     * @return HasMany<SupplierPluginBinding, $this>
+     */
     public function pluginBindings(): HasMany
     {
         return $this->hasMany(SupplierPluginBinding::class, 'supplier_id');
@@ -65,6 +68,8 @@ class Supplier extends Model
 
     /**
      * 上游余额台账（每供应商至多一行），供列表接口预加载以避免 N+1。
+     *
+     * @return HasOne<SupplierBalance, $this>
      */
     public function balanceRecord(): HasOne
     {

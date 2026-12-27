@@ -333,7 +333,7 @@ class PluginScanner
     }
 
     /**
-     * @param  array<string, mixed>  $definitions
+     * @param  array<mixed>  $definitions
      * @return array<int, array<string, mixed>>
      */
     private function configDefinitionsToSchema(array $definitions): array

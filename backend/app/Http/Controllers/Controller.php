@@ -21,6 +21,7 @@ class Controller extends BaseController
             return $default;
         }
 
+        /** @var mixed $value */
         $value = $request->query($key);
 
         if (is_bool($value)) {

@@ -135,7 +135,7 @@ class OrderService
         }, 3);
 
         $actorType = trim((string) ($context['actor_type'] ?? 'system')) ?: 'system';
-        $actorUserId = isset($context['actor_user_id']) ? (int) ($context['actor_user_id'] ?? 0) : 0;
+        $actorUserId = isset($context['actor_user_id']) ? (int) $context['actor_user_id'] : 0;
 
         if ($actorType === 'client' && $actorUserId <= 0) {
             $actorUserId = (int) $updatedOrder->user_id;
@@ -150,8 +150,8 @@ class OrderService
             detail: [
                 'order_no' => (string) $updatedOrder->order_no,
                 'order_type' => (string) $updatedOrder->type,
-                'invoice_id' => (int) ($updatedOrder->invoice?->id ?? 0),
-                'invoice_no' => (string) ($updatedOrder->invoice?->invoice_no ?? ''),
+                'invoice_id' => (int) ($updatedOrder->invoice->id ?? 0),
+                'invoice_no' => (string) ($updatedOrder->invoice->invoice_no ?? ''),
                 'product_id' => (int) ($updatedOrder->product_id ?? 0),
                 'product_name' => (string) $updatedOrder->display_product_name,
                 'actor_name' => (string) ($context['actor_name'] ?? ''),
@@ -230,12 +230,7 @@ class OrderService
 
     private function isAdminManualOrder(Order $order): bool
     {
-        $snapshot = $order->config_snapshot;
-        if (! is_array($snapshot)) {
-            return false;
-        }
-
-        return filter_var($snapshot['admin_manual'] ?? false, FILTER_VALIDATE_BOOL);
+        return filter_var($order->config_snapshot['admin_manual'] ?? false, FILTER_VALIDATE_BOOL);
     }
 
     /**
@@ -537,7 +532,7 @@ class OrderService
                 targetId: $updatedOrder->id,
                 detail: [
                     'order_no' => $updatedOrder->order_no,
-                    'invoice_id' => (int) ($updatedOrder->invoice?->id ?? 0),
+                    'invoice_id' => (int) ($updatedOrder->invoice->id ?? 0),
                     'payment_id' => (int) ($result['payment_id'] ?? 0),
                     'refund_method' => (string) ($refund['refund_method'] ?? ''),
                     'refund_method_label' => (string) ($refund['refund_method_label'] ?? ''),
@@ -611,22 +606,6 @@ class OrderService
         return "manual:{$suffix}:order:{$order->id}";
     }
 
-    private function buildAutoPaidTraceId(Order $order, array $context): string
-    {
-        $traceId = trim((string) ($context['trace_id'] ?? ''));
-
-        if ($traceId !== '') {
-            return "free:{$traceId}";
-        }
-
-        return "free:order:{$order->id}";
-    }
-
-    private function elapsedMilliseconds(float $startedAt): int
-    {
-        return (int) round((microtime(true) - $startedAt) * 1000);
-    }
-
     private function safeLog(string $level, string $message, array $context = []): void
     {
         try {
@@ -639,8 +618,8 @@ class OrderService
     {
         $order->loadMissing(['user', 'invoice']);
 
-        $email = trim((string) ($order->user?->email ?? ''));
-        $invoiceNo = trim((string) ($order->invoice?->invoice_no ?? ''));
+        $email = trim((string) ($order->user->email ?? ''));
+        $invoiceNo = trim((string) ($order->invoice->invoice_no ?? ''));
 
         if ($email === '' || $invoiceNo === '') {
             return;

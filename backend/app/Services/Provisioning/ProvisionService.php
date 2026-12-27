@@ -565,7 +565,7 @@ class ProvisionService
                 'hostname' => $hostname,
             ]),
             trim((string) ($order->display_product_name ?? '')),
-            trim((string) ($order->product_spec_snapshot ?? $order->display_product_name ?? $order->product?->name ?? ''))
+            trim((string) ($order->product_spec_snapshot ?? $order->display_product_name ?? $order->product->name ?? ''))
         );
 
         // 服务金额记录续费原价（未打代理折扣、未减优惠券）：续费计价会在此之上再叠加
@@ -582,7 +582,7 @@ class ProvisionService
         $lockedPricing = (string) $order->billing_cycle === BillingCycle::ON_TRIAL && $order->product instanceof Product
             ? $this->buildTrialLockedPricing($order->product, (array) ($order->config_snapshot ?? []))
             : Service::buildDefaultRenewPricing(
-                is_array($order->product?->pricing ?? null) ? $order->product->pricing : [],
+                is_array($order->product->pricing ?? null) ? $order->product->pricing : [],
                 (string) $order->billing_cycle,
                 $renewBaseAmount
             );
@@ -590,7 +590,7 @@ class ProvisionService
         return DB::transaction(function () use ($order, $hostname, $instanceName, $renewBaseAmount, $lockedPricing): Service {
             $service = Service::create([
                 'user_id' => $order->user_id,
-                'product_id' => (int) ($order->product?->id ?? $order->product_id),
+                'product_id' => (int) ($order->product->id ?? $order->product_id),
                 'order_id' => $order->id,
                 'name' => $instanceName !== '' ? $instanceName : '未命名服务',
                 'domain' => $hostname,
@@ -1241,7 +1241,7 @@ class ProvisionService
         $source = (string) ($item['option_name'] ?? $item['spec_key'] ?? '');
         $parts = explode('|', $source);
 
-        return trim((string) ($parts[0] ?? ''));
+        return trim($parts[0]);
     }
 
     private function resolveGateway(array $cartPayload): string
@@ -1456,7 +1456,7 @@ class ProvisionService
         return $this->resolveProvisionHostnameAction()->execute($order);
     }
 
-    private function resolveUpstreamProvisionHostnameRule(Order $order): array
+    protected function resolveUpstreamProvisionHostnameRule(Order $order): array
     {
         return $this->resolveProvisionHostnameAction()->resolveUpstreamHostnameRule($order);
     }

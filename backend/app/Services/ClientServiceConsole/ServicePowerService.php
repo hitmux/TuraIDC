@@ -407,7 +407,7 @@ class ServicePowerService
                 'category' => 'reinstall',
                 'summary' => '提交重装系统任务',
                 'host_id' => $hostId,
-                'os_id' => (string) ($payload['os_id'] ?? ''),
+                'os_id' => $payload['os_id'],
                 'message' => $message,
                 'second_verify_required' => $this->detailService->extractSecondVerify($response) !== [],
             ], $context);

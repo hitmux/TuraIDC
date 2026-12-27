@@ -54,8 +54,6 @@ class ServiceRenewService
 
     private const RENEW_FULFILLMENT_STATUS_KEY = 'renew_fulfillment_status';
 
-    private const RENEW_FULFILLMENT_PENDING = 'pending';
-
     private const RENEW_FULFILLMENT_PROCESSING = 'processing';
 
     private const RENEW_FULFILLMENT_SUCCEEDED = 'succeeded';
@@ -330,7 +328,7 @@ class ServiceRenewService
                 }
 
                 $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($effectiveProduct);
-                $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
+                $productSpecDisplay = $displayPayload['product_spec_display'];
                 $couponPayload = $this->couponService->reserveOwnedCouponForInvoice(
                     $userCouponId > 0 ? $userCouponId : null,
                     (int) $user->id,
@@ -586,8 +584,8 @@ class ServiceRenewService
                     'amount' => number_format(max($amount - $expectedDiscount, 0), 2, '.', ''),
                     'order_id' => (int) $reusedOrder->id,
                     'order_no' => (string) $reusedOrder->order_no,
-                    'invoice_id' => (int) ($reusedInvoice?->id ?? 0),
-                    'invoice_no' => (string) ($reusedInvoice?->invoice_no ?? ''),
+                    'invoice_id' => (int) ($reusedInvoice->id ?? 0),
+                    'invoice_no' => (string) ($reusedInvoice->invoice_no ?? ''),
                     'reused_order' => true,
                 ], $context);
 
@@ -698,7 +696,7 @@ class ServiceRenewService
                 $user = $lockedUser;
 
                 $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($effectiveProduct);
-                $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? '');
+                $productSpecDisplay = $displayPayload['product_spec_display'];
                 $couponPayload = $this->couponService->reserveOwnedCouponForOrder(
                     $userCouponId > 0 ? $userCouponId : null,
                     (int) $user->id,
@@ -792,9 +790,9 @@ class ServiceRenewService
         }
 
         $invoice = $order->invoice;
-        $discountAmount = round((float) ($invoice?->discount ?? $order->discount ?? 0), 2);
+        $discountAmount = round((float) ($invoice->discount ?? $order->discount ?? 0), 2);
         // 订单金额即应付价，兜底直取；不再按旧「目录价 − 折扣」语义二次扣减折扣
-        $payableAmount = round((float) ($invoice?->amount ?? $order->amount), 2);
+        $payableAmount = round((float) ($invoice->amount ?? $order->amount), 2);
 
         $this->operationLogService->writeServiceConsoleLog($service, 'service.console.renew.order.create', [
             'category' => 'renew',
@@ -1142,12 +1140,7 @@ class ServiceRenewService
                     $existingUpstreamInvoiceId = $this->resolveInvoiceUpstreamRenewId($currentService, $invoice);
                     $recoveryError = '';
 
-                    if (
-                        $existingUpstreamInvoiceId > 0
-                        && isset($supplier)
-                        && $supplier instanceof Supplier
-                        && $hostId > 0
-                    ) {
+                    if ($existingUpstreamInvoiceId > 0) {
                         try {
                             $renewal = $this->resolveRenewalCapability($currentService, $effectiveProduct);
 
@@ -1167,8 +1160,6 @@ class ServiceRenewService
                             }
 
                             if ($recovery !== null) {
-                                throw_if(! is_array($recovery), new BusinessException('上游续费账单状态尚未确认，请稍后重试'));
-
                                 $recoveryErrorMessage = trim((string) ($recovery['fund_error'] ?? ''));
                                 throw_if(
                                     ($recovery['payment_completed'] ?? true) !== true,
@@ -1319,10 +1310,10 @@ class ServiceRenewService
                     if ($existingUpstreamInvoiceId > 0) {
                         $failure['upstream_invoice_id'] = $existingUpstreamInvoiceId;
                     }
-                    $service = $this->markRenewFulfillment($currentService ?? $service, $invoice, self::RENEW_FULFILLMENT_FAILED, $failure);
+                    $service = $this->markRenewFulfillment($currentService, $invoice, self::RENEW_FULFILLMENT_FAILED, $failure);
                     $failureProvisionData = $this->serviceProvisionData($service);
                     $this->recordRenewInvoiceAttempt($service, $effectiveProduct, $invoice, $failureProvisionData, 'failed', $message, [
-                        'upstream_host_id' => $hostId > 0 ? $hostId : null,
+                        'upstream_host_id' => $hostId,
                         'upstream_invoice_id' => (int) ($failureProvisionData['upstream_invoice_id'] ?? 0) > 0
                             ? (int) $failureProvisionData['upstream_invoice_id']
                             : null,
@@ -1444,20 +1435,6 @@ class ServiceRenewService
         return $updatedService;
     }
 
-    private function completeLocalRenewal(Service $service, Order $order): Service
-    {
-        $nextExpiresAt = $this->resolveRenewedExpiry($service, (string) $order->billing_cycle);
-        $provisionData = $this->serviceProvisionData($service);
-        $provisionData['last_renewed_at'] = now()->format('Y-m-d H:i:s');
-        $provisionData['last_renew_billing_cycle'] = (string) $order->billing_cycle;
-        $provisionData['last_renew_order_id'] = (int) $order->id;
-        $provisionData['last_renew_order_no'] = (string) $order->order_no;
-        $provisionData['last_renew_source'] = 'local';
-        $provisionData['renew_error'] = null;
-
-        return $this->finalizeRenewSuccess($service, $order, $provisionData, $nextExpiresAt);
-    }
-
     private function isNonRenewableService(Service $service, ?Product $effectiveProduct): bool
     {
         return $this->calculateRenewPricingAction()->isNonRenewableService($service, $effectiveProduct);
@@ -1485,12 +1462,12 @@ class ServiceRenewService
         $this->calculateRenewPricingAction()->assertLegacyPromoPayable($renewConfig, $baseAmount, $payableAmount);
     }
 
-    private function resolveRenewedExpiry(Service $service, string $billingCycle, array $hostDetail = []): ?Carbon
+    private function resolveRenewedExpiry(Service $service, string $billingCycle, array $hostDetail = []): Carbon
     {
         return $this->calculateRenewPricingAction()->resolveRenewedExpiry($service, $billingCycle, $hostDetail);
     }
 
-    private function resolveInvoiceRenewedExpiry(object $renewal, Invoice $invoice, Service $service, string $billingCycle, array $hostDetail): ?Carbon
+    private function resolveInvoiceRenewedExpiry(object $renewal, Invoice $invoice, Service $service, string $billingCycle, array $hostDetail): Carbon
     {
         if (! $renewal instanceof ProvidesCheckpointedInvoiceRenewal) {
             return $this->resolveRenewedExpiry($service, $billingCycle, $hostDetail);
@@ -1516,58 +1493,6 @@ class ServiceRenewService
         return $this->calculateRenewPricingAction()->resolveRenewedStatus($status)->value;
     }
 
-    private function finalizeRenewSuccess(Service $service, Order $order, array $provisionData, ?Carbon $nextExpiresAt): Service
-    {
-        $previousStatus = (int) $service->status;
-        $resolvedStatus = $this->resolveRenewedStatus($previousStatus);
-        unset($provisionData[self::EXPIRED_SUSPENDED_AT_KEY]);
-
-        // 同 finalizeRenewInvoiceSuccess：服务金额写回续费原价，避免下一轮被二次叠加折扣。
-        $renewBaseAmount = Service::resolveRenewBaseAmount(
-            $order->amount,
-            $order->discount ?? 0,
-            [],
-            is_array($order->config_snapshot ?? null) ? $order->config_snapshot : []
-        );
-
-        DB::transaction(function () use ($service, $order, $provisionData, $nextExpiresAt, $resolvedStatus, $previousStatus, $renewBaseAmount) {
-            $service->forceFill([
-                'product_id' => (int) ($order->product_id ?: $service->product_id),
-                'order_id' => (int) $order->id,
-                'billing_cycle' => (string) $order->billing_cycle,
-                'amount' => $renewBaseAmount,
-                'expires_at' => $nextExpiresAt,
-                'status' => $resolvedStatus,
-                'provision_data' => $provisionData,
-                'suspended_reason' => in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true) ? null : $service->suspended_reason,
-            ])->save();
-
-            $order->forceFill([
-                'service_id' => (int) $service->id,
-                'status' => OrderStatus::COMPLETED,
-            ])->save();
-        });
-
-        $updatedService = $service->fresh(['product.supplier', 'order']) ?? $service;
-        $this->serviceBindingWriter()->syncServiceState($updatedService, $updatedService->product, $provisionData);
-        $this->recordRenewOrderAttempt($updatedService, $updatedService->product, $order, $provisionData, 'success', null, [
-            'expires_at' => $nextExpiresAt?->format('Y-m-d H:i:s'),
-            'service_status' => (int) $updatedService->status,
-        ]);
-        $this->sendUnsuspendNotificationIfNeeded($updatedService, $previousStatus);
-
-        // 旁路通知魔方财务下游续费结果（未登记回推目标时自动跳过）
-        PushServiceToZjmfDownstreamJob::dispatch(
-            (int) $updatedService->id,
-            ZjmfDownstreamPushService::TYPE_RENEW
-        );
-
-        // 续费后自动解除上游暂停：本地状态已恢复 ACTIVE，上游若仍暂停则主动 unsuspend
-        $this->unsuspendUpstreamAfterRenew($updatedService, $previousStatus);
-
-        return $updatedService;
-    }
-
     private function unsuspendUpstreamAfterRenew(Service $updatedService, int $previousStatus): void
     {
         $pendingSuspend = data_get($updatedService->provision_data, ServiceLifecycleAutomationService::EXPIRED_SUSPEND_PENDING_KEY);
@@ -1582,17 +1507,6 @@ class ServiceRenewService
                 }
             });
         }
-    }
-
-    private function isRenewOrderAlreadyCompleted(Order $order, Service $service): bool
-    {
-        if ((int) $order->status === OrderStatus::COMPLETED) {
-            return true;
-        }
-
-        $provisionData = $this->serviceProvisionData($service);
-
-        return (int) ($provisionData['last_renew_order_id'] ?? 0) === (int) $order->id;
     }
 
     public function isRenewInvoiceFulfilled(Invoice $invoice, ?Service $service = null): bool
@@ -1926,7 +1840,7 @@ class ServiceRenewService
                 'invoice_no' => (string) $invoice->invoice_no,
                 'service_id' => (int) $service->id,
                 'upstream_invoice_id' => $upstreamInvoiceId,
-                'expires_at' => $nextExpiresAt?->format('Y-m-d H:i:s'),
+                'expires_at' => $nextExpiresAt->format('Y-m-d H:i:s'),
             ]);
 
             return true;
@@ -2179,35 +2093,6 @@ class ServiceRenewService
         );
     }
 
-    private function recordRenewOrderAttempt(
-        Service $service,
-        ?Product $product,
-        Order $order,
-        array $provisionData,
-        string $attemptStatus,
-        ?string $errorMessage = null,
-        array $responseMeta = []
-    ): void {
-        $this->serviceBindingWriter()->recordProvisionAttempt(
-            $service,
-            $product,
-            $provisionData,
-            $attemptStatus,
-            $errorMessage,
-            $this->filterAttemptMeta([
-                'order_id' => (int) $order->id,
-                'order_no' => (string) $order->order_no,
-                'billing_cycle' => (string) ($order->billing_cycle ?? ''),
-                'source' => (string) ($provisionData['last_renew_source'] ?? ''),
-                'trace_id' => (string) ($order->trace_id ?? ''),
-            ]),
-            $this->filterAttemptMeta(array_merge([
-                'last_renewed_at' => $provisionData['last_renewed_at'] ?? null,
-            ], $responseMeta)),
-            self::RENEW_ATTEMPT_ACTION
-        );
-    }
-
     private function filterAttemptMeta(array $payload): array
     {
         return array_filter($payload, static fn (mixed $value): bool => $value !== null && $value !== '' && $value !== []);
@@ -2325,15 +2210,6 @@ class ServiceRenewService
         return BillingCycle::label($billingCycle, $billingCycle);
     }
 
-    private function normalizeAmount(mixed $value): ?float
-    {
-        if ($value === null || $value === '' || ! is_numeric($value)) {
-            return null;
-        }
-
-        return round((float) $value, 2);
-    }
-
     private function calculateRenewPricingAction(): CalculateServiceRenewPricingAction
     {
         return $this->calculateRenewPricingAction ??= new CalculateServiceRenewPricingAction(
@@ -2432,14 +2308,14 @@ class ServiceRenewService
         }
 
         $service->loadMissing('user:id,email,nickname');
-        $email = trim((string) ($service->user?->email ?? ''));
+        $email = trim((string) ($service->user->email ?? ''));
         if ($email === '') {
             return;
         }
 
         try {
             $this->notificationService->sendTemplateEmail($email, NotificationService::TEMPLATE_SERVICE_RESTORED, [
-                'display_name' => (string) ($service->user?->display_name ?? '客户'),
+                'display_name' => (string) ($service->user->display_name ?? '客户'),
                 'service_name' => (string) $service->name,
                 'expires_at' => $service->expires_at?->format('Y-m-d H:i:s') ?? '-',
             ]);

@@ -101,11 +101,11 @@ class LegacyEncrypted implements CastsAttributes
             $type = '';
 
             foreach ($columns as $column) {
-                if (strtolower((string) ($column['name'] ?? '')) !== strtolower($key)) {
+                if (strtolower($column['name']) !== strtolower($key)) {
                     continue;
                 }
 
-                $type = (string) ($column['type'] ?? '');
+                $type = $column['type'];
 
                 break;
             }

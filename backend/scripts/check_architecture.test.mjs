@@ -541,6 +541,45 @@ final class OkStrictTypesService {}
   const strictHits = rStrict.violations?.filter((v) => v.rule === 'php-strict-types') ?? [];
   assert(strictHits.some((v) => v.file.includes('BadNoStrictTypesService')), '缺少 declare(strict_types=1) 的 PHP 文件被判定为违规');
   assert(!strictHits.some((v) => v.file.includes('OkStrictTypesService')), '带 declare(strict_types=1) 的 PHP 文件被放过');
+
+  // -------------------------------------------------------------------------
+  console.log('[13] 禁止新增对旧浮点 App\\Support\\Money 的引用');
+
+  writeFixture(
+    'app/Services/BadLegacyMoneyService.php',
+    `<?php
+
+declare(strict_types=1);
+
+namespace App\\Services;
+
+use App\\Support\\Money;
+
+final class BadLegacyMoneyService {
+    public function calc(): float { return Money::add(1, 2); }
+}
+`,
+  );
+  writeFixture(
+    'app/Services/OkValueObjectMoneyService.php',
+    `<?php
+
+declare(strict_types=1);
+
+namespace App\\Services;
+
+use App\\ValueObjects\\Money;
+
+final class OkValueObjectMoneyService {
+    public function calc(): Money { return Money::zero(); }
+}
+`,
+  );
+
+  const rMoney = runCheck(sandbox);
+  const moneyHits = rMoney.violations?.filter((v) => v.rule === 'no-new-legacy-support-money') ?? [];
+  assert(moneyHits.some((v) => v.file.includes('BadLegacyMoneyService')), '新增引用 App\\Support\\Money 的文件被判定为违规');
+  assert(!moneyHits.some((v) => v.file.includes('OkValueObjectMoneyService')), '使用 App\\ValueObjects\\Money 的文件被放过');
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

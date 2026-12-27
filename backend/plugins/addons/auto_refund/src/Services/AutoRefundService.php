@@ -1031,8 +1031,8 @@ final class AutoRefundService
             'ticket_id' => $application->ticket_id === null ? null : (int) $application->ticket_id,
             'upstream_ticket_id' => $this->upstreamTicketIdOf($application),
             'service_id' => (int) $application->service_id,
-            'service_name' => (string) ($application->service?->name ?? ''),
-            'domain' => (string) ($application->service?->domain ?? ''),
+            'service_name' => (string) ($application->service->name ?? ''),
+            'domain' => (string) ($application->service->domain ?? ''),
             'upstream_product_id' => (string) $application->upstream_product_id,
             'reason' => (string) $application->reason,
             'estimated_amount' => number_format((float) $application->estimated_amount, 2, '.', ''),
@@ -1064,13 +1064,13 @@ final class AutoRefundService
 
         return array_merge($row, [
             'user_id' => (int) $application->user_id,
-            'user_email' => (string) ($application->user?->email ?? ''),
-            'user_nickname' => (string) ($application->user?->nickname ?? ''),
+            'user_email' => (string) ($application->user->email ?? ''),
+            'user_nickname' => (string) ($application->user->nickname ?? ''),
             'order_id' => $application->order_id === null ? null : (int) $application->order_id,
             'invoice_id' => $application->invoice_id === null ? null : (int) $application->invoice_id,
-            'invoice_no' => (string) ($application->invoice?->invoice_no ?? ''),
+            'invoice_no' => (string) ($application->invoice->invoice_no ?? ''),
             'operator_id' => $application->operator_id === null ? null : (int) $application->operator_id,
-            'operator_name' => $this->adminName($application->operator),
+            'operator_name' => $this->adminName($application->operator instanceof AdminUser ? $application->operator : null),
             // 管理端不做脱敏：上游原始摘要整段给出，排错要看到真实内容
             'response_meta' => $application->response_meta ?? [],
         ]);
@@ -1654,12 +1654,12 @@ final class AutoRefundService
             return true;
         }
 
-        $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+        $provisionData = $service->provision_data;
         if ((int) ($provisionData['supplier_id'] ?? 0) > 0) {
             return true;
         }
 
-        return (int) ($service->product?->supplier_id ?? 0) > 0;
+        return (int) ($service->product->supplier_id ?? 0) > 0;
     }
 
     /**
@@ -2248,15 +2248,12 @@ final class AutoRefundService
      */
     private function resolveUpstreamHostId(Service $service): string
     {
-        $bindingId = trim((string) ($service->upstreamBinding?->upstream_service_id ?? ''));
+        $bindingId = trim((string) ($service->upstreamBinding->upstream_service_id ?? ''));
         if ($bindingId !== '') {
             return $bindingId;
         }
 
         $provisionData = $service->provision_data;
-        if (! is_array($provisionData)) {
-            return '';
-        }
 
         foreach (['upstream_host_id', 'host_id', 'server_id'] as $key) {
             $value = $provisionData[$key] ?? null;
@@ -2381,7 +2378,7 @@ final class AutoRefundService
         array $evaluation,
         ?AutoRefundApplication $application,
     ): array {
-        $provisionData = is_array($service->provision_data) ? $service->provision_data : [];
+        $provisionData = $service->provision_data;
         $assignedIps = $provisionData['assigned_ips'] ?? [];
 
         return [
@@ -2451,7 +2448,7 @@ final class AutoRefundService
         try {
             $resolved = $this->displayNames->resolveForProduct($product);
 
-            return (string) ($resolved['product_display_name'] ?? '');
+            return $resolved['product_display_name'];
         } catch (Throwable) {
             // 商品规格残缺时不能让候选列表整体 500，退回商品自定义名
             return trim((string) ($product->custom_display_name ?? ''));

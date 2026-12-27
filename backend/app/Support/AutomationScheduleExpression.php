@@ -117,7 +117,7 @@ final class AutomationScheduleExpression
         $parts = explode(':', self::normalizeTime($time));
 
         return [
-            max(0, min(23, (int) ($parts[0] ?? 0))),
+            max(0, min(23, (int) $parts[0])),
             max(0, min(59, (int) ($parts[1] ?? 0))),
         ];
     }

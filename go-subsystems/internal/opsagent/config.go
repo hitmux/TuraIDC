@@ -92,21 +92,21 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("OPS_AGENT_PROBE_INTERVAL")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_PROBE_INTERVAL=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_PROBE_INTERVAL=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.ProbeInterval = d
 	}
 	if v := strings.TrimSpace(getenv("OPS_AGENT_PROBE_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_PROBE_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_PROBE_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.ProbeTimeout = d
 	}
 	if v := strings.TrimSpace(getenv("OPS_AGENT_ALERT_THRESHOLD")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_ALERT_THRESHOLD=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_ALERT_THRESHOLD=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.AlertThreshold = n
 	}
@@ -127,14 +127,14 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("OPS_AGENT_FLUSH_IP_BAN_INTERVAL")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_FLUSH_IP_BAN_INTERVAL=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_FLUSH_IP_BAN_INTERVAL=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.FlushIPBanInterval = d
 	}
 	if v := strings.TrimSpace(getenv("OPS_AGENT_FLUSH_IP_BAN_TIMEOUT")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_FLUSH_IP_BAN_TIMEOUT=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_FLUSH_IP_BAN_TIMEOUT=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.FlushIPBanTimeout = d
 	}
@@ -144,28 +144,28 @@ func LoadConfig(args []string, lookupEnv func(string) (string, bool)) (Config, e
 	if v := strings.TrimSpace(getenv("OPS_AGENT_LOG_ARCHIVE_INTERVAL")); v != "" {
 		d, err := parseDurationFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_LOG_ARCHIVE_INTERVAL=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_LOG_ARCHIVE_INTERVAL=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.LogArchiveInterval = d
 	}
 	if v := strings.TrimSpace(getenv("OPS_AGENT_LOG_RETENTION_DAYS")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_LOG_RETENTION_DAYS=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_LOG_RETENTION_DAYS=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.LogRetentionDays = n
 	}
 	if v := strings.TrimSpace(getenv("OPS_AGENT_LOG_MAX_BYTES")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_LOG_MAX_BYTES=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_LOG_MAX_BYTES=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.LogMaxBytes = n
 	}
 	if v := strings.TrimSpace(getenv("OPS_AGENT_LOG_ARCHIVE_DRY_RUN")); v != "" {
 		b, err := parseBoolFlex(v)
 		if err != nil {
-			return cfg, fmt.Errorf("%w: OPS_AGENT_LOG_ARCHIVE_DRY_RUN=%q: %v", ErrInvalidConfig, v, err)
+			return cfg, fmt.Errorf("%w: OPS_AGENT_LOG_ARCHIVE_DRY_RUN=%q: %w", ErrInvalidConfig, v, err)
 		}
 		cfg.LogArchiveDryRun = b
 	}
@@ -221,7 +221,7 @@ func (c *Config) Validate() error {
 
 	if c.FlushIPBanURL != "" {
 		if err := validateLoopbackHTTPURL(c.FlushIPBanURL); err != nil {
-			return fmt.Errorf("%w: flush-ip-ban-url %q: %v", ErrInvalidConfig, c.FlushIPBanURL, err)
+			return fmt.Errorf("%w: flush-ip-ban-url %q: %w", ErrInvalidConfig, c.FlushIPBanURL, err)
 		}
 		if c.InternalSecret == "" {
 			return fmt.Errorf("%w: flush-ip-ban-url requires OPS_AGENT_INTERNAL_SECRET or INTERNAL_SUBSYSTEM_SECRET", ErrInvalidConfig)
@@ -236,12 +236,12 @@ func (c *Config) Validate() error {
 
 	if c.HealthURL != "" {
 		if err := validateHTTPURL(c.HealthURL); err != nil {
-			return fmt.Errorf("%w: health-url %q: %v", ErrInvalidConfig, c.HealthURL, err)
+			return fmt.Errorf("%w: health-url %q: %w", ErrInvalidConfig, c.HealthURL, err)
 		}
 	}
 	if c.ReadyURL != "" {
 		if err := validateHTTPURL(c.ReadyURL); err != nil {
-			return fmt.Errorf("%w: ready-url %q: %v", ErrInvalidConfig, c.ReadyURL, err)
+			return fmt.Errorf("%w: ready-url %q: %w", ErrInvalidConfig, c.ReadyURL, err)
 		}
 	}
 	if c.ProbeInterval <= 0 {

@@ -1012,7 +1012,7 @@ class ServiceSecurityGroupService
 
         $normalized = [];
         foreach ($options as $option) {
-            $value = trim((string) ($option->attributes?->getNamedItem('value')?->nodeValue ?? ''));
+            $value = trim((string) ($option->attributes?->getNamedItem('value')->nodeValue ?? ''));
             if ($value === '') {
                 continue;
             }
@@ -1050,7 +1050,7 @@ class ServiceSecurityGroupService
             $deleteId = 0;
             $deleteButton = $xpath->query(".//*[contains(concat(' ', normalize-space(@class), ' '), ' delete-fw ')]", $row);
             if ($deleteButton && $deleteButton->length > 0) {
-                $deleteId = (int) (($deleteButton->item(0)?->attributes?->getNamedItem('data-id')?->nodeValue ?? 0) ?: 0);
+                $deleteId = (int) (($deleteButton->item(0)?->attributes?->getNamedItem('data-id')->nodeValue ?? 0) ?: 0);
             }
 
             $directionText = $this->normalizeHtmlNodeText($cells->item(0));
@@ -1183,7 +1183,7 @@ class ServiceSecurityGroupService
     private function extractSecurityGroupEndpoint(string $html): string
     {
         if (preg_match('/url\s*:\s*[\'"]([^\'"]*\/provision\/custom\/[^\'"]+)[\'"]/iu', $html, $matches) === 1) {
-            return trim((string) ($matches[1] ?? ''));
+            return trim($matches[1]);
         }
 
         return '';
@@ -1192,7 +1192,7 @@ class ServiceSecurityGroupService
     private function extractSecurityGroupHostType(string $html): string
     {
         if (preg_match('/var\s+host_type\s*=\s*[\'"]([^\'"]+)[\'"]/iu', $html, $matches) === 1) {
-            return trim((string) ($matches[1] ?? '')) ?: 'host';
+            return trim($matches[1]) ?: 'host';
         }
 
         return 'host';
@@ -1212,13 +1212,13 @@ class ServiceSecurityGroupService
 
         $normalized = [];
         foreach ($options as $option) {
-            $value = trim((string) ($option->attributes?->getNamedItem('value')?->nodeValue ?? ''));
+            $value = trim((string) ($option->attributes?->getNamedItem('value')->nodeValue ?? ''));
             if ($value === '') {
                 continue;
             }
 
             $item = ['value' => $value, 'label' => $this->normalizeHtmlNodeText($option)];
-            $port = trim((string) ($option->attributes?->getNamedItem('data-port')?->nodeValue ?? ''));
+            $port = trim((string) ($option->attributes?->getNamedItem('data-port')->nodeValue ?? ''));
             if ($port !== '') {
                 $item['port'] = $port;
             }
@@ -1243,7 +1243,7 @@ class ServiceSecurityGroupService
 
         $groups = [];
         foreach ($rows as $row) {
-            $rowClass = strtolower(trim((string) ($row->attributes?->getNamedItem('class')?->nodeValue ?? '')));
+            $rowClass = strtolower(trim((string) ($row->attributes?->getNamedItem('class')->nodeValue ?? '')));
             if ($rowClass !== '' && str_contains($rowClass, 'expandline')) {
                 continue;
             }
@@ -1464,14 +1464,14 @@ class ServiceSecurityGroupService
         }
 
         foreach ($buttons as $button) {
-            $dataId = (int) (($button->attributes?->getNamedItem('data-id')?->nodeValue ?? 0) ?: 0);
+            $dataId = (int) (($button->attributes?->getNamedItem('data-id')->nodeValue ?? 0) ?: 0);
             if ($dataId > 0 && $state['id'] === 0) {
                 $state['id'] = $dataId;
             }
 
-            $class = strtolower(trim((string) ($button->attributes?->getNamedItem('class')?->nodeValue ?? '')));
+            $class = strtolower(trim((string) ($button->attributes?->getNamedItem('class')->nodeValue ?? '')));
             $text = $this->normalizeHtmlNodeText($button);
-            $disabled = strtolower(trim((string) ($button->attributes?->getNamedItem('data-disabled')?->nodeValue ?? ''))) === 'true'
+            $disabled = strtolower(trim((string) ($button->attributes?->getNamedItem('data-disabled')->nodeValue ?? ''))) === 'true'
                 || $button->attributes?->getNamedItem('disabled') !== null;
 
             if ($class !== '' && str_contains($class, 'trview') || str_contains($text, '查看')) {
@@ -1500,7 +1500,7 @@ class ServiceSecurityGroupService
 
             if (str_contains($text, '策略')) {
                 $state['can_add_rule'] = true;
-                $state['add_rule_text'] = $text !== '' ? $text : '新增规则';
+                $state['add_rule_text'] = $text;
             }
         }
 

@@ -13,8 +13,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+)
+
+var (
+	dailyLogDatePattern  = regexp.MustCompile(`(?i)-(\d{4}-\d{2}-\d{2})\.log$`)
+	rotatedLogFileSuffix = regexp.MustCompile(`(?i)\.log\.\d+$`)
 )
 
 const (
@@ -124,7 +130,7 @@ func ValidatePathWithinRoot(rootDir, candidate string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 
 	rel, err := relPathWithinRoot(realRoot, candidate)
 	if err != nil {
@@ -160,7 +166,7 @@ func relPathWithinRoot(realRoot, candidate string) (string, error) {
 
 	rel, err := filepath.Rel(realRoot, absCandidate)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrPathEscape, err)
+		return "", fmt.Errorf("%w: %w", ErrPathEscape, err)
 	}
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("%w: %q", ErrPathEscape, candidate)
@@ -215,7 +221,7 @@ func (a *LogArchiver) ArchiveFile(ctx context.Context, candidate string, reason 
 	if err != nil {
 		return ArchiveEntry{}, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 
 	relSrc, err := relPathWithinRoot(realRoot, candidate)
 	if err != nil {
@@ -329,6 +335,31 @@ func (a *LogArchiver) pickDestRelPath(root *os.Root, relSrc string) (string, err
 	return relDst, nil
 }
 
+// isArchivableLogFilename allows only rotated (*.log.<N>) or historical daily
+// (*-YYYY-MM-DD.log strictly earlier than today in both local and UTC time) logs.
+// Fixed-name active logs (e.g. laravel.log) and today's daily log are intentionally
+// skipped to prevent unlinking an inode still held open by long-lived PHP workers.
+func isArchivableLogFilename(name string, now time.Time) bool {
+	if strings.HasPrefix(name, ".") {
+		return false
+	}
+	if rotatedLogFileSuffix.MatchString(name) {
+		return true
+	}
+	m := dailyLogDatePattern.FindStringSubmatch(name)
+	if len(m) != 2 {
+		return false
+	}
+	parsedDate, err := time.Parse("2006-01-02", m[1])
+	if err != nil {
+		return false
+	}
+	dateKey := parsedDate.Format("2006-01-02")
+	todayLocal := now.Format("2006-01-02")
+	todayUTC := now.UTC().Format("2006-01-02")
+	return dateKey < todayLocal && dateKey < todayUTC
+}
+
 // ArchiveOnce walks rootDir via os.OpenRoot and archives eligible log files
 // according to retention age, size, and MinColdAge quiet window.
 func (a *LogArchiver) ArchiveOnce(ctx context.Context) (ArchiveReport, error) {
@@ -352,7 +383,7 @@ func (a *LogArchiver) ArchiveOnce(ctx context.Context) (ArchiveReport, error) {
 		}
 		return report, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 
 	now := a.now()
 	retentionCutoff := time.Duration(a.retentionDays) * 24 * time.Hour
@@ -410,8 +441,9 @@ func (a *LogArchiver) ArchiveOnce(ctx context.Context) (ArchiveReport, error) {
 			report.SkippedFiles++
 			return nil
 		}
-		// Skip dotfiles and non-.log files (including already compressed .gz files).
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".log") {
+		// Skip dotfiles, non-log files, and active/today log files so long-lived workers
+		// (php-fpm / queue:work --max-time=3600) never write into an unlinked orphan inode.
+		if !isArchivableLogFilename(name, now) {
 			report.SkippedFiles++
 			return nil
 		}
@@ -539,7 +571,7 @@ func (a *LogArchiver) streamGzipInRoot(
 	if err != nil {
 		return "", 0, nil, fmt.Errorf("opsagent: open source %q: %w", relSrc, err)
 	}
-	defer srcFile.Close()
+	defer func() { _ = srcFile.Close() }()
 
 	fdInfo, err := srcFile.Stat()
 	if err != nil {

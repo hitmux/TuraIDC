@@ -183,7 +183,7 @@ trait HandlesAdminUserServices
         }
 
         $productPricing = Service::extractSupportedRenewPricing(
-            is_array($service->product?->pricing ?? null) ? $service->product->pricing : []
+            is_array($service->product->pricing ?? null) ? $service->product->pricing : []
         );
         $currentRenewPricing = $service->resolveRenewPricingConfig($productPricing);
 
@@ -218,7 +218,7 @@ trait HandlesAdminUserServices
                 }
 
                 $newLockedPricing[$cycle] = [
-                    'enabled' => (bool) ($enabled && $effectiveAmount !== null && $effectiveAmount > 0),
+                    'enabled' => $enabled,
                     'base_amount' => $baseAmount !== null && $baseAmount > 0 ? number_format($baseAmount, 2, '.', '') : null,
                     'manual_amount' => $manualAmount !== null && $manualAmount > 0 ? number_format($manualAmount, 2, '.', '') : null,
                 ];
@@ -1103,7 +1103,7 @@ trait HandlesAdminUserServices
                 ])->save();
             }
 
-            if ($deductBalance && $invoice instanceof Invoice) {
+            if ($deductBalance) {
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -1202,7 +1202,7 @@ trait HandlesAdminUserServices
             Log::warning('[管理员添加服务] 操作日志写入失败', [
                 'user_id' => $user->id,
                 'service_id' => $service->id,
-                'order_id' => (int) ($service->order?->id ?? 0),
+                'order_id' => (int) ($service->order->id ?? 0),
                 'message' => $exception->getMessage(),
                 'exception' => $exception::class,
             ]);
@@ -1364,9 +1364,9 @@ trait HandlesAdminUserServices
 
         $product = $service->product;
         $order = $service->order;
-        $serviceName = trim((string) ($service->name ?: ($product?->name ?? '')));
+        $serviceName = trim((string) ($service->name ?: ($product->name ?? '')));
         $orderNo = $order !== null ? trim((string) $order->order_no) : '';
-        $productDisplayName = trim((string) ($product?->name ?? ''));
+        $productDisplayName = trim((string) ($product->name ?? ''));
         $operatorId = (int) (($context['operator_id'] ?? 0) ?: 0);
         $operatorName = trim((string) ($context['operator_name'] ?? ''));
         $traceId = trim((string) ($context['trace_id'] ?? ''));

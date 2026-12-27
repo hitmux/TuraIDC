@@ -10,7 +10,12 @@ use App\Support\UserBalanceCache;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
+ */
 class AccountTransaction extends Model
 {
     use EnsuresTraceId, NormalizesTraceId;
@@ -46,11 +51,17 @@ class AccountTransaction extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
     }
 
+    /**
+     * @return HasOne<RechargeRecord, $this>
+     */
     public function rechargeRecord(): HasOne
     {
         return $this->hasOne(RechargeRecord::class);

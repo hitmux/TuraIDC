@@ -126,6 +126,34 @@ class HealthEndpointTest extends TestCase
         $this->getJson('/api/ready')->assertOk()->assertHeader('X-RateLimit-Remaining', '28');
     }
 
+    public function test_redis_queue_readiness_rejects_excessive_backlog_and_accepts_healthy_queues(): void
+    {
+        config([
+            'queue.default' => 'redis',
+            'queue.connections.redis.driver' => 'redis',
+            'queue.connections.redis.connection' => 'default',
+            'queue.connections.redis.queue' => 'default',
+            'health.queue_max_pending_jobs' => 10,
+        ]);
+
+        $healthyRedis = \Mockery::mock();
+        $healthyRedis->shouldReceive('ping')->once()->andReturn('PONG');
+        $healthyRedis->shouldReceive('llen')->andReturn(1);
+        Redis::shouldReceive('connection')->with('default')->once()->andReturn($healthyRedis);
+
+        $healthy = app(ProductionReadinessService::class)->check();
+        $this->assertTrue($healthy['checks']['queue']);
+
+        $backloggedRedis = \Mockery::mock();
+        $backloggedRedis->shouldReceive('ping')->once()->andReturn('PONG');
+        $backloggedRedis->shouldReceive('llen')->andReturn(20);
+        Redis::shouldReceive('connection')->with('default')->once()->andReturn($backloggedRedis);
+
+        $unhealthy = app(ProductionReadinessService::class)->check();
+        $this->assertFalse($unhealthy['checks']['queue']);
+        $this->assertFalse($unhealthy['ready']);
+    }
+
     private function fakeReadiness(bool $ready): ProductionReadinessService
     {
         return new class($ready) extends ProductionReadinessService

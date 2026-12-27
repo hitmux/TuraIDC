@@ -92,7 +92,7 @@ func sanitizeErrorDepth(err error, depth int) string {
 	}
 
 	var directUE *url.Error
-	if ue, ok := err.(*url.Error); ok {
+	if ue, ok := err.(*url.Error); ok { //nolint:errorlint // intentionally checking direct *url.Error; wrapped errors are traversed below
 		directUE = ue
 	}
 	if directUE != nil {
@@ -119,7 +119,7 @@ func collectURLErrors(err error, out *[]*url.Error, depth int) {
 	if err == nil || depth > 16 {
 		return
 	}
-	if ue, ok := err.(*url.Error); ok {
+	if ue, ok := err.(*url.Error); ok { //nolint:errorlint // intentionally checking current node during recursive Unwrap traversal
 		*out = append(*out, ue)
 		collectURLErrors(ue.Err, out, depth+1)
 		return

@@ -6,12 +6,16 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
 /**
  * 两步验证恢复码。
  *
  * 只保存 bcrypt 哈希；验证时逐条 Hash::check 匹配，
  * 命中后用 used_at 的 CAS 更新保证「一次性」。
+ *
+ * @property Carbon|null $used_at
+ * @property Carbon|null $created_at
  */
 class UserTwoFactorRecoveryCode extends Model
 {

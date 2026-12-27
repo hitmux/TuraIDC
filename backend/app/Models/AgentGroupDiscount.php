@@ -22,11 +22,17 @@ class AgentGroupDiscount extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<AgentGroup, $this>
+     */
     public function agentGroup(): BelongsTo
     {
         return $this->belongsTo(AgentGroup::class);
     }
 
+    /**
+     * @return BelongsTo<ProductDiscountGroup, $this>
+     */
     public function productDiscountGroup(): BelongsTo
     {
         return $this->belongsTo(ProductDiscountGroup::class);

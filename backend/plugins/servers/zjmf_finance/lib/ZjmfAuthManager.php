@@ -95,14 +95,17 @@ final class ZjmfAuthManager
 
     public function loginResponse(Supplier $supplier): array
     {
+        $apiUsername = (string) $supplier->getAttribute('api_username');
+        $apiKey = (string) $supplier->getAttribute('api_key');
+
         // 密钥缺省即拒绝：账号或密钥为空时上游登录必然失败，直接给出可定位的中文提示
-        if (trim((string) $supplier->api_username) === '' || trim((string) $supplier->api_key) === '') {
+        if (trim($apiUsername) === '' || trim($apiKey) === '') {
             throw new BusinessException('供应商接口账号或密钥未配置，请先补全供应商凭据', 42200);
         }
 
         return $this->transport->request($supplier, 'POST', '/zjmf_api_login', [
-            'username' => (string) $supplier->api_username,
-            'password' => (string) $supplier->api_key,
+            'username' => $apiUsername,
+            'password' => $apiKey,
         ]);
     }
 
@@ -125,7 +128,7 @@ final class ZjmfAuthManager
 
     public function jwtCacheKey(Supplier $supplier): string
     {
-        $context = trim((string) $supplier->api_url)."\0".trim((string) $supplier->api_username);
+        $context = trim((string) $supplier->getAttribute('api_url'))."\0".trim((string) $supplier->getAttribute('api_username'));
 
         return 'upstream:'.ProviderKey::ZJMF_FINANCE_API.':jwt:'.$supplier->id.':'.hash('sha256', $context);
     }

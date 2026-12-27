@@ -944,6 +944,42 @@ for (const file of trackedFiles(['backend/app', 'backend/plugins'])) {
 }
 
 // ---------------------------------------------------------------------------
+// 规则 13：禁止新增对旧浮点 App\Support\Money 的引用（新代码必须使用 App\ValueObjects\Money）
+// ---------------------------------------------------------------------------
+const LEGACY_SUPPORT_MONEY_ALLOWLIST = new Set([
+  'backend/app/Support/Money.php',
+  'backend/app/Http/Resources/Site/V2/Concerns/ResolvesSiteAgentDiscount.php',
+  'backend/app/Http/Resources/Site/V2/SiteProductCardResource.php',
+  'backend/app/Http/Resources/Site/V2/SiteProductDetailResource.php',
+  'backend/app/Models/Invoice.php',
+  'backend/app/Services/Finance/AgentDiscountService.php',
+  'backend/app/Services/Finance/CheckoutService.php',
+  'backend/app/Services/Finance/ClientFinanceQueryService.php',
+  'backend/app/Services/Order/Concerns/HandlesOrderCalculation.php',
+  'backend/app/Services/ProductCatalog/ProductPricingSyncService.php',
+  'backend/app/Services/Provisioning/ProvisionService.php',
+  'backend/app/Services/Site/SiteProductQuoteService.php',
+  'backend/app/Services/System/DashboardService.php',
+  'backend/plugins/gateways/epay/lib/EpayClient.php',
+]);
+
+for (const file of trackedFiles(['backend/app', 'backend/plugins'])) {
+  if (!file.endsWith('.php') || isTestOrFixtureFile(file)) continue;
+  const normalized = normalizeRepoPath(file);
+  if (LEGACY_SUPPORT_MONEY_ALLOWLIST.has(normalized)) continue;
+  const content = read(file);
+  const match = /\b(?:use\s+App\\Support\\Money\b|\\?App\\Support\\Money::)/.exec(content);
+  if (match) {
+    report(
+      'no-new-legacy-support-money',
+      file,
+      lineNumberAt(content, match.index),
+      '禁止新增对旧浮点 App\\Support\\Money 的引用，请改用不可变整数分值对象 App\\ValueObjects\\Money',
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 规则 9：前端改动必须带 e2e 改动（--changed 或 --changed-base=<sha> 模式）
 // ---------------------------------------------------------------------------
 function resolveChangedBaseArg(argv) {

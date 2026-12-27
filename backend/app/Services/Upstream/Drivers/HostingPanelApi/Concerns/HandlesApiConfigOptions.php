@@ -513,7 +513,7 @@ trait HandlesApiConfigOptions
             $normalized[$targetKey] = number_format((float) $pricingData[$sourceKey], 2, '.', '');
         }
 
-        if (isset($normalized['one_time']) && ! isset($normalized['onetime'])) {
+        if (isset($normalized['one_time'])) {
             $normalized['onetime'] = $normalized['one_time'];
         }
 
@@ -583,7 +583,7 @@ trait HandlesApiConfigOptions
         // "处理器核心" 会变成 "_chu_l_i_he_xin"，与 field==='cpu' 的取值失配，
         // 表现为自选 CPU / 内存对接不过来。改为按已知同义词匹配。
         foreach (self::CONFIG_OPTION_FIELD_ALIASES as $keyword => $field) {
-            if ($keyword !== '' && str_contains($lowerDisplayName, (string) $keyword)) {
+            if (str_contains($lowerDisplayName, (string) $keyword)) {
                 return $field;
             }
         }

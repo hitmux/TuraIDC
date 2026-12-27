@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Admin\V2;
 
+use App\Models\TicketUpstreamDeliveryLog;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
+/**
+ * @mixin TicketUpstreamDeliveryLog
+ */
 final class TicketUpstreamDeliveryLogResource extends JsonResource
 {
     /** @return array<string, mixed> */

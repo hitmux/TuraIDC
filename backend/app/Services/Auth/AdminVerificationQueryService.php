@@ -77,11 +77,11 @@ class AdminVerificationQueryService
 
         return [
             'stats' => [
-                'total' => (int) ($stats?->total ?? 0),
-                'verified' => (int) ($stats?->verified ?? 0),
-                'pending' => (int) ($stats?->pending ?? 0),
-                'failed' => (int) ($stats?->failed ?? 0),
-                'unbound' => (int) ($stats?->unbound ?? 0),
+                'total' => (int) ($stats->total ?? 0),
+                'verified' => (int) ($stats->verified ?? 0),
+                'pending' => (int) ($stats->pending ?? 0),
+                'failed' => (int) ($stats->failed ?? 0),
+                'unbound' => (int) ($stats->unbound ?? 0),
             ],
             'config' => $this->verificationService->getConfigSummary(),
         ];

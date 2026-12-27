@@ -149,7 +149,7 @@ class ServiceUpgradeService
                         $existingInvoice->loadMissing('order');
                         if (! $existingInvoice->order instanceof Order) {
                             $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product);
-                            $productSpecDisplay = (string) ($existingInvoice->product_spec_snapshot ?: ($displayPayload['product_spec_display'] ?? ''));
+                            $productSpecDisplay = (string) ($existingInvoice->product_spec_snapshot ?: $displayPayload['product_spec_display']);
                             $this->createHostUpgradeOrderForInvoice($existingInvoice, $lockedService, $product, $productSpecDisplay);
                         }
 
@@ -514,7 +514,7 @@ class ServiceUpgradeService
                 $this->filterAttemptMeta([
                     'upstream_host_id' => $resolvedHostId > 0 ? $resolvedHostId : null,
                     'upstream_invoice_id' => $invoiceId > 0 ? $invoiceId : null,
-                    'last_upgraded_at' => $provisionData['last_upgraded_at'] ?? null,
+                    'last_upgraded_at' => $provisionData['last_upgraded_at'],
                 ]),
                 self::UPGRADE_ATTEMPT_ACTION
             );
@@ -562,7 +562,7 @@ class ServiceUpgradeService
                 $service->product,
                 $provisionData,
                 'failed',
-                (string) ($provisionData['upgrade_error'] ?? ''),
+                (string) $provisionData['upgrade_error'],
                 $attemptRequestMeta,
                 $this->filterAttemptMeta([
                     'upstream_host_id' => $resolvedHostId > 0 ? $resolvedHostId : null,

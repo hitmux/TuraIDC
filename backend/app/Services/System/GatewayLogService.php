@@ -33,7 +33,7 @@ class GatewayLogService
         $context = $payment instanceof Payment
             ? $this->paymentGatewayBindingResolver->contextForPayment($payment)
             : $this->paymentGatewayBindingResolver->contextForGateway($gateway);
-        $resolvedTraceId = trim((string) ($traceId ?? $payment?->trace_id ?? ''));
+        $resolvedTraceId = trim((string) ($traceId ?? $payment->trace_id ?? ''));
 
         $payload = [
             'gateway' => $gateway,

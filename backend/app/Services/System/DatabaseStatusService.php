@@ -167,7 +167,7 @@ class DatabaseStatusService
                 targetId: null,
                 detail: [
                     'status' => $status,
-                    'requested_tables' => array_values($tables),
+                    'requested_tables' => $tables,
                     'selection_mode' => $selectionMode,
                     'candidate_tables' => $selected,
                     'optimized_tables' => $optimized,
@@ -178,7 +178,7 @@ class DatabaseStatusService
             );
 
             if ($status === 'failed') {
-                throw new RuntimeException($failed[0]['message'] ?? $message);
+                throw new RuntimeException($failed[0]['message']);
             }
 
             return [
@@ -304,7 +304,7 @@ class DatabaseStatusService
     }
 
     /**
-     * @param  list<string>  $tables
+     * @param  array<mixed>  $tables
      * @return list<string>
      */
     private function resolveBaseTables(array $tables): array
@@ -359,7 +359,7 @@ class DatabaseStatusService
     private function resolveMysqldumpBinary(): string
     {
         $candidates = array_values(array_filter([
-            env('MYSQLDUMP_PATH'),
+            config('database.mysqldump_path'),
             'D:\\BtSoft\\mysql\\MySQL8.0\\bin\\mysqldump.exe',
             'D:\\BtSoft\\mysql\\MySQL5.7\\bin\\mysqldump.exe',
             '/usr/bin/mysqldump',

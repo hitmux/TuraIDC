@@ -142,12 +142,12 @@ class ServiceTransformService
         ]);
         $leafGroup = $service->product?->productGroup;
         $rootGroup = $this->resolverService->resolveServiceRootGroup($service);
-        $rootGroupName = trim((string) ($rootGroup?->name ?? ''));
-        $leafGroupName = trim((string) ($leafGroup?->name ?? ''));
+        $rootGroupName = trim((string) ($rootGroup->name ?? ''));
+        $leafGroupName = trim((string) ($leafGroup->name ?? ''));
         $catalogProductType = $this->resolverService->resolveGroupedOverviewTypeValue($service);
         $catalogProductTypeLabel = ProductType::businessLabelWithFallback($catalogProductType, $rootGroupName);
         $consoleMode = $this->resolverService->resolveConsoleMode($service);
-        $productConfigOptions = is_array($service->product?->config_options ?? null)
+        $productConfigOptions = is_array($service->product->config_options ?? null)
             ? $service->product->config_options
             : [];
         $productDisplayName = $this->resolveProductDisplayName($service);
@@ -172,9 +172,9 @@ class ServiceTransformService
             'created_at' => $service->created_at?->format('Y-m-d H:i:s'),
             'auto_renew' => (int) $service->auto_renew,
             'product' => [
-                'name' => $service->product?->name ?? '',
+                'name' => $service->product->name ?? '',
                 'display_name' => $productDisplayName,
-                'type' => $service->product?->product_type ?? '',
+                'type' => $service->product->product_type ?? '',
                 'type_label' => $catalogProductTypeLabel,
                 'catalog_type' => $catalogProductType,
                 'console_template' => $service->product?->console_template,
@@ -183,8 +183,8 @@ class ServiceTransformService
                 'menu_name' => $catalogProductTypeLabel,
             ],
             'invoice' => [
-                'id' => (int) ($service->invoice?->id ?? 0),
-                'invoice_no' => $service->invoice?->invoice_no ?? '',
+                'id' => (int) ($service->invoice->id ?? 0),
+                'invoice_no' => $service->invoice->invoice_no ?? '',
             ],
             'custom_service_name' => (string) ($provisionData['custom_service_name'] ?? ''),
             'has_custom_service_name' => trim((string) ($provisionData['custom_service_name'] ?? '')) !== '',
@@ -238,12 +238,12 @@ class ServiceTransformService
         $specConfigOptions = $this->resolveSpecConfigOptions($service, $host, $provisionData);
         $canExecuteConsoleActions = $this->canExecuteConsoleActions($service, $serviceStatus, $runtimeState);
         $rootGroup = $this->resolverService->resolveServiceRootGroup($service);
-        $rootGroupName = trim((string) ($rootGroup?->name ?? ''));
+        $rootGroupName = trim((string) ($rootGroup->name ?? ''));
         $catalogProductType = $this->resolverService->resolveGroupedOverviewTypeValue($service);
         $catalogProductTypeLabel = ProductType::businessLabelWithFallback($catalogProductType, $rootGroupName);
         $consoleMode = $this->resolverService->resolveConsoleMode($service);
         $productPricing = Service::extractSupportedRenewPricing(
-            is_array($service->product?->pricing ?? null) ? $service->product->pricing : []
+            is_array($service->product->pricing ?? null) ? $service->product->pricing : []
         );
         $renewPricingConfig = $service->resolveRenewPricingConfig($productPricing);
         $trafficPayload = $this->buildTrafficPayload($host, $provisionData);
@@ -289,18 +289,18 @@ class ServiceTransformService
             'machine_category' => $this->resolveMachineCategory($service, $catalogProductType, $consoleMode),
             'product' => [
                 'id' => $service->product_id,
-                'name' => $service->product?->name ?? '',
+                'name' => $service->product->name ?? '',
                 'display_name' => $productDisplayName,
-                'type' => $service->product?->product_type ?? '',
+                'type' => $service->product->product_type ?? '',
                 'type_label' => $catalogProductTypeLabel,
                 'catalog_type' => $catalogProductType,
                 'console_template' => $service->product?->console_template,
             ],
             'invoice' => [
-                'id' => (int) ($service->invoice?->id ?? 0),
-                'invoice_no' => $service->invoice?->invoice_no ?? '',
+                'id' => (int) ($service->invoice->id ?? 0),
+                'invoice_no' => $service->invoice->invoice_no ?? '',
                 'order_no' => $service->order?->order_no ?: $service->invoice?->order?->order_no ?: '',
-                'status' => (int) ($service->invoice?->status ?? 0),
+                'status' => (int) ($service->invoice->status ?? 0),
                 'paid_at' => $service->invoice?->paid_at?->format('Y-m-d H:i:s'),
             ],
             'upstream' => [
@@ -332,7 +332,7 @@ class ServiceTransformService
                 'port' => (int) (($host['port'] ?? ($cachedConnection['port'] ?? 0)) ?: 0),
                 'dedicated_ip' => $dedicatedIp,
                 'internal_ip' => trim((string) ($host['internalip'] ?? $host['privateip'] ?? ($cachedConnection['internal_ip'] ?? ''))),
-                'assigned_ips' => array_values(array_filter(array_map('strval', $assignedIps))),
+                'assigned_ips' => $assignedIps,
                 'nat_remote_address' => $natRemote['remote_address'],
                 'nat_remote_host' => $natRemote['host'],
                 'nat_remote_port' => $natRemote['port'],
@@ -403,7 +403,7 @@ class ServiceTransformService
      */
     private function isPanelProduct(Service $service): bool
     {
-        return in_array(trim((string) ($service->product?->product_type ?? '')), self::PANEL_PRODUCT_TYPES, true);
+        return in_array(trim((string) ($service->product->product_type ?? '')), self::PANEL_PRODUCT_TYPES, true);
     }
 
     /**
@@ -794,7 +794,7 @@ class ServiceTransformService
 
     public function resolveSpecConfigOptions(Service $service, array $host, array $provisionData): array
     {
-        $localConfigOptions = is_array($service->product?->config_options ?? null) ? $service->product->config_options : [];
+        $localConfigOptions = is_array($service->product->config_options ?? null) ? $service->product->config_options : [];
         $upstreamProductId = (int) (($host['product_id'] ?? ($provisionData['upstream_product_id'] ?? 0)) ?: 0);
         $supplier = $service->product instanceof Product ? $this->resolveProductSupplier($service->product) : null;
 
@@ -806,15 +806,14 @@ class ServiceTransformService
             return $localConfigOptions;
         }
 
-        if ($service->product instanceof Product
-            && $this->resolveProductUpstreamProductId($service->product) === $upstreamProductId
+        if ($this->resolveProductUpstreamProductId($service->product) === $upstreamProductId
             && $localConfigOptions !== []
         ) {
             return $localConfigOptions;
         }
 
         $cached = $this->getCachedProductConfigOptions($supplier, $upstreamProductId);
-        if (is_array($cached) && $cached !== []) {
+        if ($cached !== []) {
             return $cached;
         }
 
@@ -957,19 +956,19 @@ class ServiceTransformService
 
         return $this->settingService->getTrafficPackageCatalogForCategory(
             $categoryId,
-            (string) ($service->product?->product_type ?? ''),
+            (string) ($service->product->product_type ?? ''),
             (int) ($service->product_id ?? 0)
         ) !== [];
     }
 
     private function effectiveProductGroupId(Service $service): int
     {
-        $thirdGroupId = (int) ($service->product?->third_product_group_id ?? 0);
+        $thirdGroupId = (int) ($service->product->third_product_group_id ?? 0);
         if ($thirdGroupId > 0) {
             return $thirdGroupId;
         }
 
-        return (int) ($service->product?->second_product_group_id ?? 0);
+        return (int) ($service->product->second_product_group_id ?? 0);
     }
 
     private function resolveTrafficPackageConfig(): array
@@ -1080,14 +1079,14 @@ class ServiceTransformService
 
         $textPool = strtolower(implode(' ', array_filter([
             $service->name,
-            $service->product?->name ?? '',
-            $service->product?->service_type_code ?? '',
-            $service->product?->productGroup?->secondProductGroup?->firstProductGroup?->name ?? '',
-            $service->product?->productGroup?->secondProductGroup?->firstProductGroup?->description ?? '',
-            $service->product?->productGroup?->secondProductGroup?->name ?? '',
-            $service->product?->productGroup?->secondProductGroup?->description ?? '',
-            $service->product?->name ?? '',
-            $service->product?->productGroup?->description ?? '',
+            $service->product->name ?? '',
+            $service->product->service_type_code ?? '',
+            $service->product?->productGroup?->secondProductGroup?->firstProductGroup->name ?? '',
+            $service->product?->productGroup?->secondProductGroup?->firstProductGroup->description ?? '',
+            $service->product?->productGroup?->secondProductGroup->name ?? '',
+            $service->product?->productGroup?->secondProductGroup->description ?? '',
+            $service->product->name ?? '',
+            $service->product?->productGroup->description ?? '',
         ])));
         $keywordMap = [
             'cloud_server' => ['云服务器', 'vps', 'ecs', 'cvm', '轻量'],
@@ -1283,7 +1282,7 @@ class ServiceTransformService
                         ->values()->all(),
                 ];
             })
-            ->filter(fn ($item) => is_array($item) && trim((string) ($item['label'] ?? '')) !== '')
+            ->filter(fn ($item) => is_array($item) && trim($item['label']) !== '')
             ->sort(fn (array $left, array $right) => [$left['sort_order'], $left['display_index']] <=> [$right['sort_order'], $right['display_index']])
             ->values()->all();
     }
@@ -1825,9 +1824,9 @@ class ServiceTransformService
         $rootGroup = $this->resolverService->resolveServiceRootGroup($service);
         $clean = [];
         foreach ([
-            trim((string) ($rootGroup?->name ?? '')),
-            trim((string) ($leafGroup?->secondProductGroup?->name ?? '')),
-            trim((string) ($leafGroup?->name ?? '')),
+            trim((string) ($rootGroup->name ?? '')),
+            trim((string) ($leafGroup?->secondProductGroup->name ?? '')),
+            trim((string) ($leafGroup->name ?? '')),
             trim((string) $productDisplayName),
         ] as $segment) {
             $segment = trim((string) $segment);
@@ -1848,17 +1847,17 @@ class ServiceTransformService
             $resolver = $this->displayNameResolver();
             $resolved = $resolver->resolveForProduct(
                 $service->product,
-                (array) ($service->order?->config_snapshot ?? [])
+                (array) ($service->order->config_snapshot ?? [])
             );
 
-            $current = trim((string) ($resolved['product_display_name'] ?? ''));
+            $current = trim($resolved['product_display_name']);
             if ($current !== '') {
                 return $current;
             }
         }
 
         // 商品已删除或解析不出名字时，退回下单时的快照名，至少能看出买的是什么。
-        $orderDisplayName = trim((string) ($service->order?->display_product_name ?? ''));
+        $orderDisplayName = trim((string) ($service->order->display_product_name ?? ''));
 
         return $orderDisplayName === '未配置规格' ? '' : $orderDisplayName;
     }
@@ -1869,10 +1868,10 @@ class ServiceTransformService
             $resolver = $this->displayNameResolver();
             $resolved = $resolver->resolveForProduct(
                 $service->product,
-                (array) ($service->order?->config_snapshot ?? [])
+                (array) ($service->order->config_snapshot ?? [])
             );
 
-            return trim((string) ($resolved['combined_display_name'] ?? ''));
+            return trim($resolved['combined_display_name']);
         }
 
         return '';
