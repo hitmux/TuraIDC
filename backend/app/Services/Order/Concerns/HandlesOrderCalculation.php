@@ -133,6 +133,8 @@ trait HandlesOrderCalculation
         $isTrial = $billingCycle === BillingCycle::ON_TRIAL;
         $isFreeClaim = $billingCycle === BillingCycle::FREE && $product->payType() === ProductPayType::FREE;
         $isZeroCycle = $isTrial || $isFreeClaim;
+        // 试用必须有正试用价：未开放试用（或历史上被写成 0 元的假试用）不接受报价。
+        throw_if($isTrial && ! $product->hasTrial(), new BusinessException('该商品未开放试用'));
         // free 周期只属于 pay_type=free 的「免费领取」商品，付费商品严禁通过 free 周期获得 0 元报价。
         throw_if(
             $billingCycle === BillingCycle::FREE && ! $isFreeClaim,

@@ -6148,6 +6148,8 @@
     "codePatternInvalid": "标识仅支持小写字母、数字、下划线或横线，需以字母或数字开头且不超过 32 位",
     "nameRequired": "请填写名称",
     "driverRequired": "请选择协议",
-    "httpsUrlInvalid": "请输入合法的 https:// 地址"
+    "httpsUrlInvalid": "请输入合法的 https:// 地址",
+    "fieldEmailClaim": "信任邮箱已验证声明",
+    "fieldEmailClaimHelp": "关闭时不会按邮箱认领本地账号或自动注册；仅对确实返回 email_verified=true 的服务商开启。"
   }
 }

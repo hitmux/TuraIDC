@@ -6148,6 +6148,8 @@
     "codePatternInvalid": "識別碼僅支援小寫字母、數字、底線或連字號，須以字母或數字開頭且不超過 32 字元",
     "nameRequired": "請填寫名稱",
     "driverRequired": "請選擇協定",
-    "httpsUrlInvalid": "請輸入合法的 https:// 位址"
+    "httpsUrlInvalid": "請輸入合法的 https:// 位址",
+    "fieldEmailClaim": "信任電子郵件已驗證聲明",
+    "fieldEmailClaimHelp": "關閉時不會按電子郵件認領本地帳號或自動註冊；僅對確實回傳 email_verified=true 的服務商開啟。"
   }
 }

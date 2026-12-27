@@ -316,11 +316,14 @@ final class NormalizeSyncedProductPayloadAction
      */
     public function buildImportedTrialPayload(array $supplierProduct): array
     {
-        $enabled = (int) ($supplierProduct['ontrial'] ?? 0) === 1;
+        $rawPrice = $this->pricingAction->normalizeImportedAmount($supplierProduct['ontrial_price'] ?? null);
+        $price = $rawPrice ?? '0.00';
+        // 上游未填正试用价（如 -1 或 0）时不导入 0 元假试用；仅当试用价 > 0 才开启试用。
+        $hasPrice = $rawPrice !== null && (float) $rawPrice > 0;
+        $enabled = (int) ($supplierProduct['ontrial'] ?? 0) === 1 && $hasPrice;
         $duration = max((int) ($supplierProduct['ontrial_cycle'] ?? 0), 0);
         $cycleType = strtolower(trim((string) ($supplierProduct['ontrial_cycle_type'] ?? 'day')));
         $cycleType = $cycleType === 'hour' ? 'hour' : 'day';
-        $price = $this->pricingAction->normalizeImportedAmount($supplierProduct['ontrial_price'] ?? null) ?? '0.00';
         $maxPerUser = $this->normalizeImportedTrialMaxPerUser($supplierProduct['ontrial_max_per_user'] ?? null);
         $countAll = (int) ($supplierProduct['ontrial_num_rule'] ?? 0) === 0;
 
