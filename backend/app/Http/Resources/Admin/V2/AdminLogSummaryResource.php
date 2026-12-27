@@ -173,7 +173,7 @@ class AdminLogSummaryResource extends JsonResource
 
     private function sanitizeField(string $key, mixed $value, bool $raw = false): mixed
     {
-        if ($raw) {
+        if ($raw || $key === 'id') {
             return $value;
         }
 

@@ -126,7 +126,7 @@ class AdminOperationalActionV2Service
                     'created' => $result['created'],
                     'skipped' => $result['skipped'],
                     'total' => $result['total'],
-                    'unrecognized' => $result['unrecognized'],
+                    'unrecognized' => (array) ($result['unrecognized'] ?? []),
                 ],
             ],
         ];

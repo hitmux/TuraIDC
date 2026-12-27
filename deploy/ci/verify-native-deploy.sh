@@ -812,7 +812,7 @@ if [ "$EDGE_REAL_BIN" = "1" ]; then
     su -s /bin/bash "$WEB_USER" -c "set -a && . /etc/turaidc/edge.env && set +a && exec /usr/local/bin/turaidc-edge ops-agent" >"$TMP_ROOT/ops-agent.log" 2>&1 &
     OPS_AGENT_PID=$!
     for _ in $(seq 1 30); do
-        if ss -tln | grep -q '127\.0\.0\.1:8100' && ss -tln | grep -q '127\.0\.0\.1:8101' && ss -tln | grep -q '127\.0\.0\.1:8110' && ss -tln | grep -q '127\.0\.0\.1:8121'; then
+        if ss -tln | grep -q '127\.0\.0\.1:8100' && ss -tln | grep -q '127\.0\.0\.1:8101' && ss -tln | grep -q '127\.0\.0\.1:8110' && ss -tln | grep -q '127\.0\.0\.1:8120'; then
             break
         fi
         sleep 0.25
@@ -820,14 +820,14 @@ if [ "$EDGE_REAL_BIN" = "1" ]; then
     ss -tln | grep -q '127\.0\.0\.1:8100' || { cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay 未监听 127.0.0.1:8100"; }
     ss -tln | grep -q '127\.0\.0\.1:8101' || { cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay 指标/探活端口 127.0.0.1:8101 未监听"; }
     ss -tln | grep -q '127\.0\.0\.1:8110' || { cat "$TMP_ROOT/egress-gateway.log" >&2; fail "Go Egress Gateway 未监听 127.0.0.1:8110"; }
-    ss -tln | grep -q '127\.0\.0\.1:8121' || { cat "$TMP_ROOT/ops-agent.log" >&2; fail "Go Ops Agent 指标/探活端口 127.0.0.1:8121 未监听"; }
+    ss -tln | grep -q '127\.0\.0\.1:8120' || { cat "$TMP_ROOT/ops-agent.log" >&2; fail "Go Ops Agent 指标/探活端口 127.0.0.1:8120 未监听"; }
 
     EDGE_HEALTHZ_BODY="$TMP_ROOT/edge_healthz.body"
     EDGE_HEALTHZ_CODE="$(curl -s -o "$EDGE_HEALTHZ_BODY" -w '%{http_code}' "http://127.0.0.1:8101/healthz")"
     [ "$EDGE_HEALTHZ_CODE" = "200" ] || { cat "$EDGE_HEALTHZ_BODY" >&2; cat "$TMP_ROOT/vnc-relay.log" >&2; fail "Go VNC Relay /healthz 返回 HTTP ${EDGE_HEALTHZ_CODE}"; }
     EGRESS_HEALTHZ_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8110/healthz")"
     [ "$EGRESS_HEALTHZ_CODE" = "200" ] || { cat "$TMP_ROOT/egress-gateway.log" >&2; fail "Go Egress Gateway /healthz 返回 HTTP ${EGRESS_HEALTHZ_CODE}"; }
-    OPS_HEALTHZ_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8121/healthz")"
+    OPS_HEALTHZ_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8120/healthz")"
     [ "$OPS_HEALTHZ_CODE" = "200" ] || { cat "$TMP_ROOT/ops-agent.log" >&2; fail "Go Ops Agent /healthz 返回 HTTP ${OPS_HEALTHZ_CODE}"; }
 
     WS_NO_TOKEN_BODY="$TMP_ROOT/ws_no_token.body"

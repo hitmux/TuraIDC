@@ -291,7 +291,7 @@ class MediaFileService
     }
 
     /**
-     * @return array{created: int, skipped: int, total: int, unrecognized: array<int, string>}
+     * @return array{created: int, skipped: int, total: int, unrecognized?: array<int, string>}
      */
     public function reindexMediaDirectory(int $adminId): array
     {
