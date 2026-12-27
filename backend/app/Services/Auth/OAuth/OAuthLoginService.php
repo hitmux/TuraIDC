@@ -231,7 +231,6 @@ class OAuthLoginService
                         'avatar' => $profile['avatar'],
                     ]
                 );
-
                 return [
                     'action' => 'register',
                     'code' => $this->issueExchangeCode([
@@ -369,7 +368,7 @@ class OAuthLoginService
     }
 
     /**
-     * @param  array{uid: string, nickname: string, email: string, avatar: string}  $profile
+     * @param  array{uid: string, nickname: string, email: string, email_verified: bool, avatar: string}  $profile
      */
     private function registerFromProfile(OAuthProvider $provider, array $profile, string $ip): User
     {

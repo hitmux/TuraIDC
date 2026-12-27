@@ -147,6 +147,13 @@ class CheckoutService
                     // 同一商品的其他用户全部阻塞在这把行锁上，超过
                     // innodb_lock_wait_timeout（默认 50 秒）直接 SQLSTATE 1205 → 下单 500。
 
+                    // free 周期只属于 pay_type=free 的免费领取商品；付费商品带 free 进来
+                    // 不能借零元豁免绕过金额校验（quote() 内同样拦截，这里是结算入口的兜底）。
+                    throw_if(
+                        $billingCycle === BillingCycle::FREE && $product->payType() !== ProductPayType::FREE,
+                        new BusinessException('无效的计费周期')
+                    );
+
                     $normalizedConfig = $preflight['config'];
                     $fingerprint = $this->checkoutSecurityService->buildCheckoutFingerprint(
                         $product->id, $billingCycle, $quantity, $normalizedConfig, $userCouponId

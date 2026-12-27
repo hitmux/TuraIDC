@@ -644,6 +644,8 @@ final class LegacyCloudOperations implements CloudOperations
     /** {@inheritDoc} */
     public function deleteSnapshot(int $hostId, int $snapshotId): array
     {
+        $this->assertOwnedSnapshot($hostId, $snapshotId);
+
         $body = $this->client->request('DELETE', '/snapshots/'.$snapshotId);
         $this->assertLooseSuccess($body, '删除快照失败');
 
@@ -657,6 +659,8 @@ final class LegacyCloudOperations implements CloudOperations
     /** {@inheritDoc} */
     public function restoreSnapshot(int $hostId, int $snapshotId): array
     {
+        $this->assertOwnedSnapshot($hostId, $snapshotId);
+
         // hostid 放 query：上游靠它校验快照归属（契约 §3.8）
         $body = $this->client->request('POST', '/snapshots/'.$snapshotId.'/restore', [], ['hostid' => $hostId]);
         $this->assertLooseSuccess($body, '回滚实例失败');
@@ -1649,6 +1653,25 @@ final class LegacyCloudOperations implements CloudOperations
 
         if (! in_array($groupId, $ownedIds, true)) {
             throw new CloudApiException('安全组不属于该实例归属的客户', null, CloudApiMode::Legacy);
+        }
+    }
+
+    /**
+     * 快照归属校验：快照必须在该实例自己的快照列表里。
+     *
+     * 上游用的是转售账号的管理凭据，`DELETE /snapshots/{id}` 只看快照 ID（自增），
+     * 不校验它属于哪台实例；不先比对，任何租户都能按 ID 删别人的快照。
+     * 列表拉取失败时 snapshots() 返回空列表，这里按「不属于」处理（失败即拒绝）。
+     */
+    private function assertOwnedSnapshot(int $hostId, int $snapshotId): void
+    {
+        $ownedIds = array_map(
+            static fn (array $item): int => (int) ($item['id'] ?? 0),
+            $this->snapshots($hostId)
+        );
+
+        if ($snapshotId <= 0 || ! in_array($snapshotId, $ownedIds, true)) {
+            throw new CloudApiException('快照不属于该实例', null, CloudApiMode::Legacy);
         }
     }
 

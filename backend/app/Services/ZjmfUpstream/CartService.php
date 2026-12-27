@@ -14,6 +14,7 @@ use App\Models\ZjmfUpstreamBinding;
 use App\Services\Finance\CheckoutService;
 use App\Services\Site\SiteProductQuoteService;
 use App\Support\OutboundEndpointPolicy;
+use App\Support\PublicHttpUrl;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -294,6 +295,22 @@ class CartService
     {
         $url = trim((string) ($downstream['downstream_url'] ?? ''));
         if ($url === '') {
+            return;
+        }
+
+        // SSRF 防线：此前这里连 scheme 都不校验，任意注册用户可把下游地址登记成
+        // 内网地址，后续 host/sync 就会 POST 过去。地址不合法只跳过登记并记日志，
+        // 绝不阻断下单主流程（与下面写库失败的既有处理保持一致）。
+        try {
+            PublicHttpUrl::assertPublicTarget($url);
+        } catch (BusinessException $exception) {
+            Log::warning('[zjmf-upstream] 下游回推地址被拒绝', [
+                'user_id' => (int) $user->id,
+                'invoice_id' => $invoiceId,
+                'url' => $url,
+                'error' => $exception->getMessage(),
+            ]);
+
             return;
         }
 

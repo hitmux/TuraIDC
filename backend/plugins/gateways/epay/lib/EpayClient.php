@@ -115,7 +115,7 @@ class EpayClient
             'out_trade_no' => $outTradeNo,
             'notify_url' => $this->notifyUrl,
             'return_url' => $this->returnUrl,
-            'name' => mb_substr($subject !== '' ? $subject : $outTradeNo, 0, 100),
+            'name' => mb_substr(str_replace(['&', '='], ' ', $subject !== '' ? $subject : $outTradeNo), 0, 100),
             'money' => number_format($amount, 2, '.', ''),
             'clientip' => $this->resolveClientIp(),
             'device' => 'pc',
@@ -570,6 +570,11 @@ class EpayClient
             return false;
         }
 
+        // 签名串无转义，带 & / = 的字段可被用来重新切分参数，必须先于验签拒绝
+        if ($this->hasAmbiguousSignedField($payload)) {
+            return false;
+        }
+
         if ($signType === self::SIGN_TYPE_MD5) {
             return $this->merchantKey !== '' && hash_equals(strtolower($sign), $this->sign($payload, self::SIGN_TYPE_MD5));
         }
@@ -953,6 +958,37 @@ class EpayClient
         }
 
         return in_array($scheme, ['weixin', 'alipays', 'alipay'], true) || trim((string) ($parts['host'] ?? '')) !== '';
+    }
+
+    /**
+     * 通知验签串是 `k=v&k=v` 直接拼接、不做转义，所以任何参与签名的键或值里只要带 `&` 或 `=`，
+     * 同一条签名串就能被重新切分成另一组参数（例如把 param 改成 `x&pid=10001`，再删掉 pid，
+     * 签名串字节不变）。RSA 模式下平台公钥对平台上的所有商户通用，这会让同平台另一个商户的
+     * 合法回调被改写成本站的回调。出现这类字符的通知一律按验签失败处理。
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function hasAmbiguousSignedField(array $payload): bool
+    {
+        unset($payload['sign'], $payload['sign_type']);
+
+        foreach ($payload as $key => $value) {
+            // 空值在 canonicalString() 里同样被跳过，保持原有语义
+            if ($value === null || $value === '') {
+                continue;
+            }
+
+            // 签名字段必须是标量：数组/对象不被签名串覆盖，却会被下游当标量消费，一律拒绝
+            if (is_array($value) || is_object($value)) {
+                return true;
+            }
+
+            if (preg_match('/[&=]/', (string) $key) === 1 || preg_match('/[&=]/', (string) $value) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

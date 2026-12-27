@@ -133,6 +133,11 @@ trait HandlesOrderCalculation
         $isTrial = $billingCycle === BillingCycle::ON_TRIAL;
         $isFreeClaim = $billingCycle === BillingCycle::FREE && $product->payType() === ProductPayType::FREE;
         $isZeroCycle = $isTrial || $isFreeClaim;
+        // free 周期只属于 pay_type=free 的「免费领取」商品，付费商品严禁通过 free 周期获得 0 元报价。
+        throw_if(
+            $billingCycle === BillingCycle::FREE && ! $isFreeClaim,
+            new BusinessException('无效的计费周期')
+        );
         $quantity = max($quantity, 1);
 
         $quote = $this->buildQuoteBreakdown($product, $billingCycle, $config);

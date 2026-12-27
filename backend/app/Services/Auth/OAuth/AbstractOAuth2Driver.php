@@ -127,8 +127,8 @@ abstract class AbstractOAuth2Driver implements OAuthDriverInterface
         }
 
         $email = strtolower(trim($this->pickFirst($data, $this->emailFields())));
-        // Default-deny：仅当上游明确返回布尔 true 时才视为已验证邮箱，缺失或非布尔 true 一律判未验证，阻断 Pre-Account Takeover
-        $emailVerified = $email !== '' && (($data['email_verified'] ?? null) === true);
+        // Default-deny：仅当上游明确声明已验证邮箱时才视为已验证，缺失或非白名单值一律判未验证，阻断 Pre-Account Takeover
+        $emailVerified = $email !== '' && $this->isEmailVerified($data);
 
         return [
             'uid' => $uid,
@@ -303,6 +303,29 @@ abstract class AbstractOAuth2Driver implements OAuthDriverInterface
         }
 
         return '';
+    }
+
+    /**
+     * 上游是否声明邮箱已验证：只认 email_verified 为 true / 1 / '1' / 'true'（大小写不敏感）。
+     *
+     * 字段缺失或写法不在此列（如 'yes'）一律按未验证处理——误判为已验证，
+     * 就等于允许任何人用上游注册的别人邮箱接管对应的本地账号。
+     *
+     * @param  array<string, mixed>  $data
+     */
+    protected function isEmailVerified(array $data): bool
+    {
+        $value = $data['email_verified'] ?? null;
+
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value)) {
+            return $value === 1;
+        }
+
+        return is_string($value) && in_array(strtolower(trim($value)), ['1', 'true'], true);
     }
 
     /** PKCE 的 S256 challenge：base64url(sha256(verifier)) */
