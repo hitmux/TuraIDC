@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import type { ClientTwoFactorStatus, ClientUpdateEmailPayload, ClientUpdatePhonePayload } from '@/api/auth';
-import { clientAuthApi, clientTwoFactorApi } from '@/api/auth';
+import { clientAuthApi, clientPasskeyApi, clientTwoFactorApi } from '@/api/auth';
 import { useGeeTestCaptcha } from '@/composables/useGeeTestCaptcha';
 import {
   agentGroup,
@@ -38,6 +38,13 @@ export function useProfile() {
   const emailDialogVisible = ref(false);
   const twoFactorDialogVisible = ref(false);
   const twoFactorStatus = ref<ClientTwoFactorStatus | null>(null);
+
+  // Passkey 管理：列表与弹窗状态放在这里，安全页那一条只读它
+  const passkeyDialogVisible = ref(false);
+  const passkeyList = ref<Array<{ id: number; label: string; created_at: string | null; last_used_at: string | null }>>(
+    [],
+  );
+  const passkeyLoaded = ref(false);
   const notificationLoading = ref(false);
   const phoneForm = reactive({
     phone: '',
@@ -154,15 +161,18 @@ export function useProfile() {
       action: () => openTwoFactorDialog(),
     },
     {
-      // Passkey / WebAuthn 属于第二期，这里先占位：入口可见但不做任何承诺，
-      // 免得用户找不到，也免得我们把未完成的能力说成已上线。
       key: 'passkey',
       name: t('profile.passkeyName'),
-      desc: t('profile.passkeyDesc'),
-      theme: 'default' as TagTheme,
-      tag: t('profile.passkeyHint'),
-      actionLabel: t('profile.passkeyHint'),
-      action: () => MessagePlugin.info(t('profile.passkeyDesc')),
+      desc: passkeyLoaded.value
+        ? t('profile.passkeyBoundDesc', { count: passkeyList.value.length })
+        : t('profile.passkeyDesc'),
+      theme: (passkeyList.value.length > 0 ? 'success' : 'warning') as TagTheme,
+      tag:
+        passkeyList.value.length > 0
+          ? t('profile.passkeyBoundTag', { count: passkeyList.value.length })
+          : t('profile.statusUnbound'),
+      actionLabel: passkeyList.value.length > 0 ? t('profile.passkeyManage') : t('profile.passkeyAdd'),
+      action: () => openPasskeyDialog(),
     },
   ]);
 
@@ -226,6 +236,26 @@ export function useProfile() {
     } catch {
       twoFactorStatus.value = null;
     }
+  }
+
+  /**
+   * 拉取已绑定的通行密钥（只读）：安全页那条要显示「已绑定 N 个 / 未绑定」，
+   * 而状态来自后端，不能靠前端猜。失败时按「未绑定」展示——入口仍然可用，
+   * 用户点进去能在弹窗里看到真实错误。
+   */
+  async function loadPasskeyStatus() {
+    try {
+      const response = await clientPasskeyApi.list();
+      passkeyList.value = Array.isArray(response?.data?.items) ? response.data.items : [];
+      passkeyLoaded.value = true;
+    } catch {
+      passkeyList.value = [];
+      passkeyLoaded.value = false;
+    }
+  }
+
+  function openPasskeyDialog() {
+    passkeyDialogVisible.value = true;
   }
 
   function togglePasswordMode() {
@@ -606,6 +636,10 @@ export function useProfile() {
     profileForm.qq = String(info.qq || '');
     profileForm.cash_balance = String(info.cash_balance || '0.00');
     profileForm.createdAt = String(info.created_at || '');
+    profileForm.lastLoginAt = String(info.last_login_at || '');
+    profileForm.lastLoginIp = String(info.last_login_ip || '');
+    profileForm.avatar = String(info.avatar || '');
+    profileForm.memberLevelName = String(info.member_level?.name || '');
     profileForm.is_verified = Number(info.is_verified || 0);
     profileForm.real_name = String(info.real_name || '');
     profileForm.id_card_masked = String(info.id_card_masked || '');
@@ -758,10 +792,12 @@ export function useProfile() {
     }
 
     setProfileDataLoaded(true);
-    void Promise.all([loadProfile(), loadNotificationPreferences(), loadTwoFactorStatus()]).catch(() => {
-      // 拉取失败时复位标记，下次进入页面会自动重试，不会停在空状态
-      setProfileDataLoaded(false);
-    });
+    void Promise.all([loadProfile(), loadNotificationPreferences(), loadTwoFactorStatus(), loadPasskeyStatus()]).catch(
+      () => {
+        // 拉取失败时复位标记，下次进入页面会自动重试，不会停在空状态
+        setProfileDataLoaded(false);
+      },
+    );
   });
 
   onBeforeUnmount(() => {
@@ -784,6 +820,9 @@ export function useProfile() {
     twoFactorStatus,
     openTwoFactorDialog,
     loadTwoFactorStatus,
+    passkeyDialogVisible,
+    passkeyList,
+    loadPasskeyStatus,
     passwordMode,
     profileForm,
     agentGroup,

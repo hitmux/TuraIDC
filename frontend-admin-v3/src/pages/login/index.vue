@@ -66,6 +66,9 @@
           <t-button block theme="primary" size="large" type="submit" :loading="loading || captchaLoading">
             {{ $t('login.submit') }}
           </t-button>
+          <div class="login-passkey-divider">
+            <span>{{ $t('login.passkeyOr') }}</span>
+          </div>
           <t-button
             block
             variant="outline"
@@ -76,6 +79,7 @@
           >
             {{ $t('login.passkeyLogin') }}
           </t-button>
+          <p class="login-passkey-hint">{{ $t('login.passkeyHint') }}</p>
           <span class="sr-only" role="alert" aria-live="assertive">{{ errorMessage }}</span>
         </t-form-item>
       </t-form>
@@ -142,7 +146,12 @@ import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import { resolveAdminHomePath } from '@/utils/route/adminHome';
 import { errorMessage as resolveErrorMessage } from '@/utils/userMessage';
-import { bufferToBase64Url, isWebAuthnCancelError, isWebAuthnSupported, prepareRequestOptions } from '@/utils/webauthn';
+import {
+  bufferToBase64Url,
+  classifyWebAuthnFailure,
+  isWebAuthnSupported,
+  prepareRequestOptions,
+} from '@/utils/webauthn';
 
 const router = useRouter();
 const userStore = useUserStore();
@@ -322,15 +331,13 @@ async function handlePasskeyLogin() {
     MessagePlugin.success(t('login.loginSuccess'));
     goAfterLogin();
   } catch (error) {
-    if (isWebAuthnCancelError(error)) {
-      const msg = t('login.passkeyCancelled');
-      errorMessage.value = msg;
-      MessagePlugin.info(msg);
-      return;
-    }
-    const msg = resolveErrorMessage(error, t('login.passkeyFailed'));
+    // 后端业务错误优先保留服务端提示；浏览器 WebAuthn 异常收敛为可诊断本地化原因，避免直接泄漏英文规范链接
+    const hasServerError = typeof error === 'object' && error !== null && 'response' in error;
+    const msg = hasServerError
+      ? resolveErrorMessage(error, t('login.passkeyError.unknown'))
+      : t(`login.passkeyError.${classifyWebAuthnFailure(error)}`);
     errorMessage.value = msg;
-    MessagePlugin.error(msg);
+    MessagePlugin.error({ content: msg, duration: 6000 });
   } finally {
     passkeyLoading.value = false;
   }
@@ -485,6 +492,40 @@ async function handleTwoFactorSubmit() {
   :deep(.t-form__label) {
     display: none;
   }
+
+  /*
+   * TDesign 的 .t-form__controls-content 是 display:flex 横向排列，
+   * 两个 block 按钮会各占一半并排——「登录」和「用 Passkey 登录」挤在同一行，
+   * 既分不清主次，也让人以为 Passkey 是并列的第二种按钮。这里改成纵向堆叠。
+   */
+  :deep(.t-form__controls-content) {
+    display: block;
+  }
+}
+
+.login-passkey-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0 12px;
+  color: var(--td-text-color-placeholder);
+  font-size: 12px;
+
+  &::before,
+  &::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--td-component-stroke);
+  }
+}
+
+.login-passkey-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--td-text-color-placeholder);
+  text-align: center;
 }
 
 /* 验证组件落点：常驻占位，组件未就绪时用等高骨架块撑住布局 */
