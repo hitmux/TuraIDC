@@ -1267,6 +1267,7 @@ import { sanitizeRenderedHtml } from "@turaidc/shared/content";
 import siteApi from "@/api/site";
 import { t } from "@/locales";
 import { useUserStore } from "@/stores/user";
+import { useSiteBrandingStore } from "@/app/stores/siteBranding";
 import { isLoggedIn } from "@/utils/auth";
 import {
   resolveMissingPurchaseRequirements,
@@ -1605,6 +1606,8 @@ function goBack() {
   router.push(directoryPath);
 }
 const userStore = useUserStore();
+/** 标题后缀跟站点名走，与服务端 SEO 渲染的「商品名 - 站点名」保持一致 */
+const siteBranding = useSiteBrandingStore();
 
 const loading = ref(false);
 const submitting = ref(false);
@@ -2632,6 +2635,15 @@ function syncProductMeta(nextProduct) {
   const title =
     resolveProductDisplayName(nextProduct) ||
     t("product.detail.cloudProductTitle");
+  // 标题后缀必须和服务端 SEO 渲染一致（那边是「商品名 - 站点名」）：
+  // 站点名优先，未配置时退回原文案。
+  const siteName = String(
+    siteBranding.siteName || siteBranding.browserTitle || "",
+  ).trim();
+  const windowTitle =
+    siteName && !title.includes(siteName)
+      ? `${title} - ${siteName}`
+      : t("product.detail.windowTitle", { title });
   const descriptionCandidates = [
     nextProduct.description_html,
     nextProduct.description,
@@ -2660,7 +2672,7 @@ function syncProductMeta(nextProduct) {
       : "";
 
   updatePageMeta({
-    title: t("product.detail.windowTitle", { title }),
+    title: windowTitle,
     description,
     keywords: [title, nextProduct.type_label, nextProduct.group?.full_name]
       .filter(Boolean)

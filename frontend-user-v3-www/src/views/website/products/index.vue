@@ -1893,7 +1893,9 @@ import MobileOptionPicker from "@/components/MobileOptionPicker.vue";
 import MobileRangePicker from "@/components/MobileRangePicker.vue";
 import MobileSheet from "@/components/MobileSheet.vue";
 import { t } from "@/locales";
+import { updatePageMeta } from "@/utils/pageMeta";
 import { resolveProductDisplayName } from "@/utils/websiteProductConfig";
+import { useSiteBrandingStore } from "@/app/stores/siteBranding";
 import CatalogNavToggle from "./CatalogNavToggle.vue";
 import DisplayModeSwitch from "./DisplayModeSwitch.vue";
 import MobileCatalogPicker from "./MobileCatalogPicker.vue";
@@ -1931,6 +1933,8 @@ import {
  * 卡片式读 description_html 填卡片描述。
  */
 const { displayMode, setDisplayMode } = useProductDisplayMode();
+/** 分类页标题后缀跟站点名走，与服务端 SEO 渲染同一口径 */
+const siteBranding = useSiteBrandingStore();
 
 // 版心：站点默认值兜底，访客可选固定宽度（含档位）或撑满；面板在 PageWidthControl 内
 const { isContained, contentMaxWidthVar, cardShowStock } =
@@ -2217,6 +2221,62 @@ onBeforeUnmount(() => {
 
 watch([isMobile, selectedProduct], () => {
   nextTick(setupAllocationFooterObserver);
+});
+
+/**
+ * 分类页 meta：与服务端 SEO 渲染同一套标题规则（SeoRenderService::categoryPage）。
+ *
+ * 分类页现在服务端也渲染了（/products/{类型}、/{类型}/{二级}、/{类型}/{二级}/{三级}），
+ * 客户端接管后如果还让路由 meta 的通用标题「商品与服务」盖上去，同一个 URL 在
+ * 执行 JS 前后就是两个标题，搜索引擎按渲染后的那个算，等于白渲染。
+ * 这里按当前分组层级拼出与 SSR 完全一致的标题，并清掉可能残留的 robots noindex。
+ */
+function syncCatalogMeta() {
+  // 层级必须按地址判断，不能按「当前选中项」：目录页可能自动选中了某个三级分组/
+  // 商品，选中项一变标题就会跑到更深的层级（实测 /products/cdn 因此显示成了
+  // 「亚太普防型 - CNMCDN 配置与价格」）。SSR 是按路径层级出标题的，这里必须对齐。
+  const pathParts = window.location.pathname.split("/").filter(Boolean);
+  const depth = pathParts[0] === "products" ? pathParts.length - 1 : 0;
+  // /products 本身走路由 meta，商品页（四段）由商品页自己同步，这里都不插手
+  if (depth < 1 || depth > 3) return;
+
+  const typeLabel = String(activeTypeLabel.value || "").trim();
+  if (!typeLabel) return;
+
+  const groupName = String(activeGroupName.value || "").trim();
+  const childName = String(activeChildName.value || "").trim();
+
+  const pageTitle =
+    depth === 1
+      ? `${typeLabel} 全部配置与价格`
+      : depth === 2
+        ? groupName
+          ? `${groupName} - ${typeLabel} 配置与价格`
+          : ""
+        : groupName && childName
+          ? `${childName} - ${groupName} 配置与价格`
+          : "";
+  // 名字还没加载到就先不写，等下一次 watch 触发（写半截标题比不写更糟）
+  if (pageTitle === "") return;
+
+  const siteName = String(
+    siteBranding.siteName || siteBranding.browserTitle || "",
+  ).trim();
+  const title =
+    siteName && !pageTitle.includes(siteName)
+      ? `${pageTitle} - ${siteName}`
+      : pageTitle;
+  // canonical 用当前路径（与 SSR 的 canonical 同一口径）：分类页的规范地址就是它自己
+  const canonicalBase = String(
+    import.meta.env.VITE_PUBLIC_SITE_URL || window.location.origin,
+  ).replace(/\/+$/, "");
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+
+  updatePageMeta({ title, canonical: `${canonicalBase}${path}`, robots: "" });
+}
+
+watch([activeTypeLabel, activeGroupName, activeChildName], syncCatalogMeta, {
+  immediate: true,
 });
 
 function normalizeInstanceSpecNote(value) {
