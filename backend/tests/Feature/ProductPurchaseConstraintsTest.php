@@ -338,7 +338,7 @@ class ProductPurchaseConstraintsTest extends TestCase
         $product->forceFill([
             'trial_enabled' => 1,
             'trial_days' => 7,
-            'trial_price' => '0.00',
+            'trial_price' => '1.00',
             'trial_max_per_user' => 2,
             'trial_num_rule' => 0,
         ])->save();

@@ -182,7 +182,7 @@ final class OutboundEndpointPolicyTest extends TestCase
 
     public function test_allowed_hosts_skips_public_ip_check_while_enforcing_https_and_no_userinfo(): void
     {
-        $allowed = OutboundEndpointPolicy::parseAllowedHosts('10.0.0.5, *.internal.test');
+        $allowed = OutboundEndpointPolicy::parseAllowedHosts('10.0.0.5, *.example.test, example.test');
 
         $result = OutboundEndpointPolicy::validate('https://10.0.0.5:8443/callback', httpsOnly: true, allowedHosts: $allowed);
         $this->assertSame('10.0.0.5', $result['host']);
@@ -196,7 +196,7 @@ final class OutboundEndpointPolicyTest extends TestCase
         }
 
         try {
-            OutboundEndpointPolicy::validate('https://user:pass@10.0.0.5/callback', httpsOnly: true, allowedHosts: $allowed);
+            OutboundEndpointPolicy::validate('https://user:placeholder@10.0.0.5/callback', httpsOnly: true, allowedHosts: $allowed);
             $this->fail('userinfo should still be rejected even when host is allowlisted');
         } catch (BusinessException $exception) {
             $this->assertSame(42200, $exception->getErrorCode());

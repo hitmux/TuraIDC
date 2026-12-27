@@ -248,6 +248,7 @@ class OAuthSecurityHardeningTest extends TestCase
             'token_url' => 'https://idp.example.test/token',
             'userinfo_url' => 'https://idp.example.test/userinfo',
             'auto_register' => true,
+            'email_claim_enabled' => true,
         ]);
 
         // 未登录调用 bind 意图必须返回 401
@@ -374,6 +375,7 @@ class OAuthSecurityHardeningTest extends TestCase
             'token_url' => 'https://idp.example.test/token',
             'userinfo_url' => 'https://idp.example.test/userinfo',
             'auto_register' => false,
+            'email_claim_enabled' => true,
         ]);
 
         $victim = $this->createClientUser('victim-'.bin2hex(random_bytes(3)).'@example.test');
@@ -493,6 +495,7 @@ class OAuthSecurityHardeningTest extends TestCase
             'token_url' => 'https://idp.example.test/token',
             'userinfo_url' => 'https://idp.example.test/userinfo',
             'auto_register' => true,
+            'email_claim_enabled' => true,
         ]);
 
         $user = $this->createClientUser('oauth-2fa-'.bin2hex(random_bytes(3)).'@example.test');
@@ -595,6 +598,7 @@ class OAuthSecurityHardeningTest extends TestCase
             'token_url' => 'https://idp.example.test/token',
             'userinfo_url' => 'https://idp.example.test/userinfo',
             'auto_register' => true,
+            'email_claim_enabled' => true,
         ]);
 
         $newVerifiedEmail = 'autoreg-verified-'.bin2hex(random_bytes(3)).'@example.test';
@@ -905,6 +909,7 @@ class OAuthSecurityHardeningTest extends TestCase
             'token_url' => 'https://idp.example.test/token',
             'userinfo_url' => 'https://idp.example.test/userinfo',
             'auto_register' => false,
+            'email_claim_enabled' => true,
         ]);
 
         $user = $this->createClientUser('oauth-pwd-win-'.bin2hex(random_bytes(3)).'@example.test');

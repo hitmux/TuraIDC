@@ -251,8 +251,13 @@ final class ZjmfProvisionService
                 $latency['apply_credit_ms'] = $this->elapsedMilliseconds($stepStartedAt);
                 $this->assertUpstreamSuccess($creditResponse, [200, 1001], '使用供应商余额支付上游账单');
 
+                // `/apply_credit` 扣完余额返回 1001 即已付（与 `/check_order` 中 1001=支付失败 口径不同）；
+                // 仅返回 200 且未带已付状态时才回查上游账单状态。
+                $creditPaid = $this->extractResponseStatus($creditResponse) === 1001
+                    || ZjmfUpstreamResponse::isInvoicePaid($creditResponse);
+
                 throw_if(
-                    ! ZjmfUpstreamResponse::isInvoicePaid($creditResponse)
+                    ! $creditPaid
                         && $this->transport->readInvoicePaymentStatus($supplier, $invoiceId, $jwt) !== 'paid',
                     new ProvisionRetryNotAllowedException('供应商尚未确认原账单已付款')
                 );

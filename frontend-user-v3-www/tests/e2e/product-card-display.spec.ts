@@ -1308,7 +1308,7 @@ test.describe("选购页统一路由与展示方式", () => {
     ).toHaveText("NAT服务器");
   });
 
-  test("4 段无三级分类商品 URL 动态切换 robots 为 index,follow，三级分类目录维持 noindex,nofollow（P1-11）", async ({
+  test("3 段无三级分类商品 URL 动态切换 robots 为 index,follow，合法三级分类目录放开收录（清除 noindex）", async ({
     page,
   }) => {
     const directProduct = {
@@ -1319,14 +1319,11 @@ test.describe("选购页统一路由与展示方式", () => {
       effective_product_group_level: 2,
     };
 
-    // 用例 1：三级分类目录页维持 noindex,nofollow
+    // 用例 1：合法三级分类目录页允许收录（清除 index.html 默认的 noindex）
     await mockSiteApi(page, "card");
     await page.goto(childPath);
     await expect(page.locator(".product-card").first()).toBeVisible();
-    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
-      "content",
-      "noindex,nofollow",
-    );
+    await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
 
     // 用例 2：二级分组无三级分类且 thirdId 命中真实商品 ID（列表式直达 4 段商品 URL）时放开 index,follow
     await page.unroute("**/api/v2/site/**");

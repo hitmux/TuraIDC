@@ -747,9 +747,9 @@ class ZjmfUpstreamApiTest extends TestCase
         $this->postJson('/api/v2/zjmf/host/setdownstream', [
             'id' => (int) $service->id,
             'pid' => 100,
-            // 公网字面 IP：回推地址守卫会解析域名并要求每个地址都属公网，
+            // 公网 HTTPS 字面 IP：回推地址守卫会强制 HTTPS 并要求每个地址都属公网，
             // .example.test 解析不出 IP 会被判为不可用
-            'downstream_url' => 'http://93.184.216.34',
+            'downstream_url' => 'https://93.184.216.34',
             'downstream_token' => str_repeat('a', 32),
             'downstream_id' => 4567,
         ], ['Authorization' => 'Bearer '.$jwt])
@@ -762,7 +762,7 @@ class ZjmfUpstreamApiTest extends TestCase
             ->first();
 
         $this->assertNotNull($binding, '应登记下游回推绑定');
-        $this->assertSame('http://93.184.216.34', (string) $binding->downstream_url);
+        $this->assertSame('https://93.184.216.34', (string) $binding->downstream_url);
         $this->assertSame(4567, (int) $binding->downstream_id);
 
         // 非法协议必须拒绝，避免登记出不可用的推送目标

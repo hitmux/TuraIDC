@@ -181,9 +181,10 @@ export function useWebsiteProductsCatalog({
   }
 
   /**
-   * 仅在 4 段路径（/products/:typeSlug/:groupId/:thirdId）且当前二级分组无三级分类、
-   * thirdId 命中真实商品 ID 时放开 index,follow；三级分组目录态维持 noindex,nofollow，
-   * 不修改 routes.ts 中 WwwProductsChild 的默认 noindex,nofollow 策略。
+   * 3 段路径（/products/:typeSlug/:groupId/:thirdId）的 robots 策略：
+   * - 二级分组无三级分类且 thirdId 命中真实商品 ID：显式放开 index,follow；
+   * - 命中真实三级分类目录：清空 robots（允许收录，与 SSR 分类页及 sitemap 对齐）；
+   * - 两者皆未命中（未知/无效 thirdId）：保留 noindex,nofollow，防止软 404 被收录。
    */
   function syncCatalogRobotsMeta(overrideIsDirectFallback) {
     const routePayload = readWebsiteProductRouteParams(route);
@@ -203,8 +204,16 @@ export function useWebsiteProductsCatalog({
             (item) => Number(item?.id) === routePayload.thirdId,
           );
 
+    if (isDirectProduct) {
+      updatePageMeta({ robots: "index,follow" });
+      return;
+    }
+
+    const isKnownChildGroup = childGroups.value.some(
+      (item) => Number(item?.id) === routePayload.thirdId,
+    );
     updatePageMeta({
-      robots: isDirectProduct ? "index,follow" : "noindex,nofollow",
+      robots: isKnownChildGroup ? "" : "noindex,nofollow",
     });
   }
 
