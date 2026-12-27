@@ -1514,4 +1514,21 @@ test.describe("选购页统一路由与展示方式", () => {
       "index,follow",
     );
   });
+
+  test("分类页按路径层级同步与 SSR 一致的标题、规范链接并清除 robots noindex", async ({
+    page,
+  }) => {
+    await mockSiteApi(page, "card");
+    await page.goto(`/products/${TYPE_SLUG}/${GROUP_ID}/${CHILD_GROUP_ID}`);
+    await expect(page.locator(".product-card").first()).toBeVisible({ timeout: 15000 });
+
+    // 三级分类页标题对齐 SeoRenderService::categoryPage：{三级} - {二级} 配置与价格 - {站点名}
+    await expect(page).toHaveTitle("高防 - 美国 配置与价格 - 测试站点");
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+      "href",
+      new RegExp(`/products/${TYPE_SLUG}/${GROUP_ID}/${CHILD_GROUP_ID}$`),
+    );
+    // 分类页允许搜索引擎收录，不再残留 noindex
+    await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
+  });
 });
