@@ -266,7 +266,7 @@ class ProductSpecSummaryBuilder
 
         foreach ($tokenMatches as $token) {
             $number = (float) $token[1];
-            $unit = strtolower(trim($token[2] ?? ''));
+            $unit = strtolower(trim($token[2]));
 
             if ($unit === '') {
                 continue;
@@ -441,7 +441,7 @@ class ProductSpecSummaryBuilder
         }
 
         foreach ($matches as $match) {
-            $unit = strtolower(trim($match[2] ?? ''));
+            $unit = strtolower(trim($match[2]));
             if ($unit === '') {
                 continue;
             }

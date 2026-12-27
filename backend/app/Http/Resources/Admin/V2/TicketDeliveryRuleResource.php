@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Admin\V2;
 
+use App\Models\TicketDeliveryRule;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
+/**
+ * @mixin TicketDeliveryRule
+ */
 final class TicketDeliveryRuleResource extends JsonResource
 {
     /** @return array<string, mixed> */

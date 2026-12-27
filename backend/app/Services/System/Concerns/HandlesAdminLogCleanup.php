@@ -306,8 +306,8 @@ trait HandlesAdminLogCleanup
     private function isTaskLogLine(string $line): bool
     {
         foreach (self::TASK_META as $meta) {
-            foreach ((array) ($meta['log_keywords'] ?? []) as $keyword) {
-                if ($keyword !== '' && str_contains($line, $keyword)) {
+            foreach ($meta['log_keywords'] as $keyword) {
+                if (str_contains($line, $keyword)) {
                     return true;
                 }
             }

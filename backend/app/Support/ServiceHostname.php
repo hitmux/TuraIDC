@@ -21,9 +21,9 @@ class ServiceHostname
         }
 
         $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product, $configSnapshot);
-        $instanceSpecText = trim((string) ($displayPayload['instance_spec_text'] ?? ''));
-        $productSpecDisplay = trim((string) ($displayPayload['product_spec_display'] ?? ''));
-        $combinedDisplayName = trim((string) ($displayPayload['combined_display_name'] ?? ''));
+        $instanceSpecText = trim($displayPayload['instance_spec_text']);
+        $productSpecDisplay = trim($displayPayload['product_spec_display']);
+        $combinedDisplayName = trim($displayPayload['combined_display_name']);
 
         $specText = trim($preferredSpecText);
         if ($specText === '') {
@@ -51,7 +51,7 @@ class ServiceHostname
             return $defaultServiceName;
         }
 
-        return trim((string) ($service?->name ?? ''));
+        return trim((string) ($service->name ?? ''));
     }
 
     public static function custom(array $provisionData = []): string
@@ -76,7 +76,7 @@ class ServiceHostname
             return $remoteHostname;
         }
 
-        $serviceDomain = trim((string) ($service?->domain ?? ''));
+        $serviceDomain = trim((string) ($service->domain ?? ''));
         if ($serviceDomain !== '') {
             return $serviceDomain;
         }

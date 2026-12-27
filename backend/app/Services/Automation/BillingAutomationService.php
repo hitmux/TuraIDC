@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Automation;
 
 use App\Constants\BillingCycle;
@@ -81,7 +83,7 @@ class BillingAutomationService
             ])
             ->chunkById(200, function ($services) use (&$count, $resolvedNow, $renewNoticeDays, $siteName): void {
                 foreach ($services as $service) {
-                    $email = trim((string) ($service->user?->email ?? ''));
+                    $email = trim((string) ($service->user->email ?? ''));
                     if ($email === '') {
                         continue;
                     }
@@ -102,7 +104,7 @@ class BillingAutomationService
                         continue;
                     }
 
-                    $displayName = $service->user?->display_name ?? '客户';
+                    $displayName = $service->user->display_name ?? '客户';
                     $expiryStr = $expiresAt->format('Y-m-d H:i');
 
                     $urgencyLine = $days === 0
@@ -191,7 +193,7 @@ class BillingAutomationService
             ])
             ->chunkById(200, function ($services) use (&$count, $autoRenewDays, $noticeDay, $siteName): void {
                 foreach ($services as $service) {
-                    $email = trim((string) ($service->user?->email ?? ''));
+                    $email = trim((string) ($service->user->email ?? ''));
                     if ($email === '') {
                         continue;
                     }
@@ -207,7 +209,7 @@ class BillingAutomationService
                         continue;
                     }
 
-                    $displayName = $service->user?->display_name ?? '客户';
+                    $displayName = $service->user->display_name ?? '客户';
                     $expiryStr = $expiresAt->format('Y-m-d H:i');
                     $autoRenewDate = $expiresAt->copy()->subDays($autoRenewDays)->format('Y-m-d');
                     $cycleLabel = $this->resolveCycleLabel((string) $service->billing_cycle);
@@ -543,12 +545,12 @@ class BillingAutomationService
 
     private function sendInvoiceReminderEmail(Invoice $invoice, string $siteName, string $templateCode, string $tailText): bool
     {
-        $email = trim((string) ($invoice->user?->email ?? ''));
+        $email = trim((string) ($invoice->user->email ?? ''));
         if ($email === '') {
             return false;
         }
 
-        $displayName = $invoice->user?->display_name ?? '客户';
+        $displayName = $invoice->user->display_name ?? '客户';
         $dueDate = Carbon::parse($invoice->due_date)->format('Y-m-d');
 
         try {
@@ -556,14 +558,14 @@ class BillingAutomationService
                 'site_name' => $siteName,
                 'display_name' => $displayName,
                 'invoice_no' => (string) $invoice->invoice_no,
-                'order_no' => (string) ($invoice->order?->order_no ?? ''),
-                'product_name' => (string) ($invoice->order?->display_product_name ?? ''),
+                'order_no' => (string) ($invoice->order->order_no ?? ''),
+                'product_name' => (string) ($invoice->order->display_product_name ?? ''),
                 'amount' => number_format((float) $invoice->amount, 2, '.', ''),
                 'due_date' => $dueDate,
                 'notice_message' => $tailText,
             ]);
 
-            $userId = (int) ($invoice->user_id ?? $invoice->user?->id ?? 0);
+            $userId = (int) ($invoice->user_id ?? $invoice->user->id ?? 0);
             if ($userId > 0) {
                 $isOverdue = $templateCode === NotificationService::TEMPLATE_INVOICE_OVERDUE_REMINDER;
                 $this->userNotificationService->create(

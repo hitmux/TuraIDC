@@ -15,7 +15,7 @@ final class RainyunClient
     public function request(Supplier $supplier, string $method, string $path, array $payload = [], array $query = [], int|float $timeout = 30): mixed
     {
         $method = strtoupper($method);
-        $key = trim((string) $supplier->api_key);
+        $key = trim((string) $supplier->getAttribute('api_key'));
         throw_if($key === '', new BusinessException('请先配置 API 密钥', 42200));
         throw_if(! in_array($method, ['GET', 'POST', 'PATCH', 'DELETE'], true), new BusinessException('请求方法无效', 42200));
         throw_if(! str_starts_with($path, '/product/rcs/') && $path !== '/user/', new BusinessException('接口路径无效', 42200));
@@ -75,7 +75,7 @@ final class RainyunClient
 
     public function baseUrl(Supplier $supplier): string
     {
-        $url = rtrim(trim((string) $supplier->api_url), '/');
+        $url = rtrim(trim((string) $supplier->getAttribute('api_url')), '/');
         $parts = parse_url($url);
         throw_if(! is_array($parts) || empty($parts['host']) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment']), new BusinessException('API 地址格式不正确', 42200));

@@ -315,7 +315,8 @@ class CouponCampaignService
         $rawBillingCycles = (array) ($campaign->billing_cycles ?? []);
         $billingCycles = $this->normalizeBillingCycles($rawBillingCycles);
         $productIds = $this->normalizeProductIds((array) ($campaign->product_ids ?? []));
-        $coupon = $campaign->lastCoupon;
+        $lastCoupon = $campaign->getRelationValue('lastCoupon');
+        $coupon = $lastCoupon instanceof Coupon ? $lastCoupon : null;
         $generatedCouponCount = (int) ($campaign->coupons_count ?? 0);
         $canUpdate = $generatedCouponCount === 0;
         $canDelete = $canUpdate;
@@ -362,8 +363,8 @@ class CouponCampaignService
             'next_run_at' => $this->resolveNextRunAt($weekdays, $this->normalizeTimeValue($campaign->trigger_time)),
             'last_dispatched_at' => $campaign->last_dispatched_at?->format('Y-m-d H:i:s'),
             'last_coupon_id' => (int) ($campaign->last_coupon_id ?? 0),
-            'last_coupon_name' => (string) ($coupon?->name ?? ''),
-            'last_coupon_code' => (string) ($coupon?->code ?? ''),
+            'last_coupon_name' => (string) ($coupon->name ?? ''),
+            'last_coupon_code' => (string) ($coupon->code ?? ''),
             'remark' => (string) ($campaign->remark ?? ''),
             'operator' => (string) ($campaign->operator ?? ''),
             'trace_id' => (string) ($campaign->trace_id ?? ''),
@@ -431,7 +432,7 @@ class CouponCampaignService
             'product_ids' => $this->normalizeProductIds((array) ($payload['product_ids'] ?? [])),
             'first_order_only' => (bool) ($payload['first_order_only'] ?? false),
             'per_user_limit' => $this->normalizePositiveInteger($payload['per_user_limit'] ?? null),
-            'status' => (int) ($payload['status'] ?? ($campaign?->status ?? CouponStatus::ACTIVE)),
+            'status' => (int) ($payload['status'] ?? ($campaign->status ?? CouponStatus::ACTIVE)),
             'sort_order' => max((int) ($payload['sort_order'] ?? 0), 0),
             'remark' => trim((string) ($payload['remark'] ?? '')) ?: null,
             'operator' => (string) ($context['operator'] ?? ''),
@@ -468,7 +469,7 @@ class CouponCampaignService
             'expires_at' => $campaign->valid_duration_hours
                 ? $dispatchAt->addHours((int) $campaign->valid_duration_hours)->format('Y-m-d H:i:s')
                 : null,
-            'remark' => $remarkParts === [] ? null : implode(' / ', $remarkParts),
+            'remark' => implode(' / ', $remarkParts),
         ];
     }
 
@@ -504,9 +505,7 @@ class CouponCampaignService
             return false;
         }
 
-        $lastCarbon = $lastDispatchedAt instanceof \DateTimeInterface
-            ? CarbonImmutable::instance($lastDispatchedAt)->setTimezone(config('app.timezone'))
-            : CarbonImmutable::parse((string) $lastDispatchedAt, config('app.timezone'));
+        $lastCarbon = CarbonImmutable::instance($lastDispatchedAt)->setTimezone(config('app.timezone'));
 
         return $lastCarbon->isSameDay($day);
     }

@@ -125,7 +125,7 @@ class SupplierPluginCardRenderer
                 'label' => $label,
                 'value' => $field['value'] ?? '',
                 'theme' => trim((string) ($field['theme'] ?? '')),
-            ], static fn (mixed $value): bool => $value !== null && $value !== '');
+            ], static fn (mixed $value): bool => $value !== '');
         }, $fields)));
     }
 
@@ -159,7 +159,7 @@ class SupplierPluginCardRenderer
                 'variant' => trim((string) ($action['variant'] ?? '')),
                 'disabled' => (bool) ($action['disabled'] ?? false),
                 'disabled_reason' => trim((string) ($action['disabled_reason'] ?? '')),
-            ], static fn (mixed $value): bool => $value !== null && $value !== '');
+            ], static fn (mixed $value): bool => $value !== '');
         }, $actions)));
     }
 
@@ -181,7 +181,7 @@ class SupplierPluginCardRenderer
             'label' => $label,
             'theme' => trim((string) ($status['theme'] ?? '')),
             'variant' => trim((string) ($status['variant'] ?? 'light')),
-        ], static fn (mixed $value): bool => $value !== null && $value !== '');
+        ], static fn (mixed $value): bool => $value !== '');
     }
 
     /**

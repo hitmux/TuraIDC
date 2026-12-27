@@ -8,6 +8,10 @@ use App\Services\Automation\Heartbeat\QueueDrainService;
 use Illuminate\Console\Command;
 
 /**
+ * @deprecated 遗留 `database` 队列每分钟 cron 派生消费模式（已归档留存，不再作为默认维护与测试主线）。
+ *             生产环境推荐切换至 `QUEUE_CONNECTION=redis` + `TURAIDC_EXTERNAL_QUEUE_WORKER=true` +
+ *             `deploy/systemd/turaidc-queue-worker@.service` 常驻 Worker。
+ *
  * 独立的队列消费入口：由 schedule:run 以 runInBackground() 每分钟后台触发，
  * 与心跳派发解耦，避免长任务阻塞心跳进程。drain 锁保证同一队列不并发消费。
  */

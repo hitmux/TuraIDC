@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\System;
 
 use App\Models\MessageLog;
@@ -421,7 +423,7 @@ class NotificationService
             throw new \InvalidArgumentException('邮箱变更提醒邮箱不能为空');
         }
 
-        $resolvedDisplayName = trim($displayName) !== '' ? trim($displayName) : ($recipients[0] ?? '');
+        $resolvedDisplayName = trim($displayName) !== '' ? trim($displayName) : $recipients[0];
 
         foreach ($recipients as $recipient) {
             $this->sendTemplateEmail($recipient, self::TEMPLATE_EMAIL_CHANGED_ALERT, [
@@ -506,7 +508,7 @@ class NotificationService
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array{plugin_id: int|null, driver_key: string, trace_id: string}
      */
     private function mailAuditPayload(string $traceId): array
     {
@@ -595,8 +597,8 @@ class NotificationService
 
         $browser = match (true) {
             str_contains($ua, 'edg') => 'Edge',
-            str_contains($ua, 'chrome') && ! str_contains($ua, 'edg') => 'Chrome',
-            str_contains($ua, 'safari') && ! str_contains($ua, 'chrome') => 'Safari',
+            str_contains($ua, 'chrome') => 'Chrome',
+            str_contains($ua, 'safari') => 'Safari',
             str_contains($ua, 'firefox') => 'Firefox',
             str_contains($ua, 'micromessenger') => '微信',
             default => '未知浏览器',
@@ -717,18 +719,18 @@ class NotificationService
         $rendered = preg_replace_callback(
             '/\{\{#([a-zA-Z0-9_]+)\}\}(.*?)\{\{\/\1\}\}/su',
             function (array $matches) use ($params) {
-                $key = (string) ($matches[1] ?? '');
+                $key = $matches[1];
                 $value = $params[$key] ?? '';
 
-                return $this->hasTemplateValue($value) ? (string) ($matches[2] ?? '') : '';
+                return $this->hasTemplateValue($value) ? $matches[2] : '';
             },
             $template
         ) ?? $template;
 
         $rendered = preg_replace_callback(
             '/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/u',
-            fn (array $matches) => (string) $resolver((string) ($matches[1] ?? '')),
-            $rendered ?? $template
+            fn (array $matches) => (string) $resolver($matches[1]),
+            $rendered
         );
 
         if (! $this->looksLikeHtml($template)) {

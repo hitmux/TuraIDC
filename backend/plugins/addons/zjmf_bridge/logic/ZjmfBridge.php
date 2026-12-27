@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Addons\ZjmfBridge\Logic;
 
 use App\Exceptions\BusinessException;
+use App\Models\MemberLevel;
 use App\Models\User;
 use App\Services\Auth\AuthService;
 use App\Services\OpenApi\ApiAccessService;
@@ -458,7 +459,7 @@ class ZjmfBridge
             'credit_limit' => (string) $user->credit_limit,
             'referral_code' => (string) ($user->referral_code ?? ''),
             'member_level_id' => $user->member_level_id,
-            'member_level' => $memberLevel ? [
+            'member_level' => $memberLevel instanceof MemberLevel ? [
                 'id' => (int) $memberLevel->id,
                 'name' => (string) $memberLevel->name,
                 'code' => (string) $memberLevel->code,
@@ -493,7 +494,7 @@ class ZjmfBridge
             'credit_limit' => (string) $user->credit_limit,
             'referral_code' => (string) ($user->referral_code ?? ''),
             'member_level_id' => $user->member_level_id,
-            'member_level' => $memberLevel ? [
+            'member_level' => $memberLevel instanceof MemberLevel ? [
                 'id' => (int) $memberLevel->id,
                 'name' => (string) $memberLevel->name,
                 'code' => (string) $memberLevel->code,

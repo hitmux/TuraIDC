@@ -109,7 +109,6 @@ class VncRelayPrivateIpGuardTest extends TestCase
     private function isPrivateOrReservedIp(string $ip): bool
     {
         $method = new ReflectionMethod(VncRelayCommand::class, 'isPrivateOrReservedIp');
-        $method->setAccessible(true);
 
         return (bool) $method->invoke(app(VncRelayCommand::class), $ip);
     }

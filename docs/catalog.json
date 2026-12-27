@@ -478,6 +478,12 @@
       "review_by": "2027-01-14"
     },
     {
+      "path": "internal/execution-plans/active/php-modernization-and-go-subsystems-2026-12-26.md",
+      "status": "active",
+      "summary": "最新 PHP 升级加固、PHPStan 升阶清零、核心大类拆解、同仓 Go 模块化子系统（vnc-relay/egress-gateway/ops-agent）与 Redis 常驻队列演进计划。",
+      "review_by": "2027-06-26"
+    },
+    {
       "path": "internal/execution-plans/active/pr3-checkout-nat-regressions-2026-11-21.md",
       "status": "active",
       "summary": "修复有效规格范围校验及 NAT 探测预算与去重。",

@@ -347,7 +347,7 @@ class AdminStaffService
             throw new BusinessException('尝试次数过多，请稍后再试', 42900, 429);
         }
 
-        $currentTokenId = $staff->currentAccessToken()?->id;
+        $currentTokenId = data_get($staff->currentAccessToken(), 'id');
 
         try {
             DB::transaction(function () use ($staff, $currentPassword, $password, $currentTokenId): void {

@@ -470,15 +470,15 @@ class ProductDisplayNameResolver
             }
 
             foreach ($this->parseParameterOptions((string) ($option['parameter'] ?? '')) as $parameterOption) {
-                $label = trim((string) ($parameterOption['label'] ?? ''));
+                $label = trim($parameterOption['label']);
                 if ($label === '') {
                     continue;
                 }
 
                 foreach ([
-                    $parameterOption['id'] ?? '',
-                    $parameterOption['value'] ?? '',
-                    $parameterOption['label'] ?? '',
+                    $parameterOption['id'],
+                    $parameterOption['value'],
+                    $parameterOption['label'],
                 ] as $candidate) {
                     $key = Str::lower(trim((string) $candidate));
                     if ($key !== '' && ! isset($context['labels'][$field][$key])) {
@@ -614,13 +614,13 @@ class ProductDisplayNameResolver
 
             foreach ($this->parseParameterOptions((string) ($option['parameter'] ?? '')) as $parameterOption) {
                 $candidates = array_filter([
-                    Str::lower(trim((string) ($parameterOption['id'] ?? ''))),
-                    Str::lower(trim((string) ($parameterOption['value'] ?? ''))),
-                    Str::lower(trim((string) ($parameterOption['label'] ?? ''))),
+                    Str::lower(trim($parameterOption['id'])),
+                    Str::lower(trim($parameterOption['value'])),
+                    Str::lower(trim($parameterOption['label'])),
                 ], static fn (string $candidate): bool => $candidate !== '');
 
                 if (in_array($normalizedSelectedValue, $candidates, true)) {
-                    return trim((string) ($parameterOption['label'] ?? $selectedValue));
+                    return trim($parameterOption['label']);
                 }
             }
         }
@@ -1042,7 +1042,7 @@ class ProductDisplayNameResolver
         $source = (string) ($item['option_name'] ?? $item['spec_key'] ?? '');
         $parts = explode('|', $source);
 
-        return $this->normalizeConfigField((string) ($parts[0] ?? ''));
+        return $this->normalizeConfigField($parts[0]);
     }
 
     private function normalizeConfigField(string $field): string

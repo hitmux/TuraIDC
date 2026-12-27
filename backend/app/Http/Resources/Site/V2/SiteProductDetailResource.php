@@ -65,8 +65,8 @@ class SiteProductDetailResource extends JsonResource
             'product_spec_display' => (string) $display['product_spec_display'],
             'combined_display_name' => (string) $display['combined_display_name'],
             'cpu_memory_display' => (string) $display['cpu_memory_display'],
-            'cpu_display' => (string) ($display['cpu_display'] ?? ''),
-            'memory_display' => (string) ($display['memory_display'] ?? ''),
+            'cpu_display' => $display['cpu_display'],
+            'memory_display' => $display['memory_display'],
             ...$cpuModelPayload,
             'product_type' => $productType,
             'type' => $productType,
@@ -302,7 +302,6 @@ class SiteProductDetailResource extends JsonResource
         $configOptions = ProductConfigOptionPresenter::present($configOptions);
 
         return collect($configOptions)
-            ->filter(fn (mixed $item): bool => is_array($item))
             ->map(function (array $item, int $index): array {
                 $clean = $this->removeSensitiveKeys($item);
 

@@ -149,10 +149,6 @@ final class ZjmfRenewService
     private function extractUpstreamAmount(array $response, array $payload): string
     {
         foreach ([$payload, $response, $this->extractPayload($response)] as $candidate) {
-            if (! is_array($candidate)) {
-                continue;
-            }
-
             foreach (['total', 'total_fee', 'amount', 'money', 'subtotal', 'order_amount'] as $key) {
                 if (isset($candidate[$key]) && is_numeric($candidate[$key])) {
                     return number_format((float) $candidate[$key], 2, '.', '');

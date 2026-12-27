@@ -251,7 +251,7 @@ class RedisStatusService
         $rows = [];
 
         foreach ($raw as $key => $value) {
-            if (! is_string($key) || ! str_starts_with($key, 'db') || ! is_string($value)) {
+            if (! str_starts_with($key, 'db') || ! is_string($value)) {
                 continue;
             }
 
@@ -283,7 +283,7 @@ class RedisStatusService
     }
 
     /**
-     * @return array<string, float>
+     * @return array<string, float|string>
      */
     private function memoryInfo(): array
     {

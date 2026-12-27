@@ -87,9 +87,6 @@ class HeartbeatTaskRegistry
         foreach (self::PROVIDERS as $providerClass) {
             try {
                 $provider = $this->container->make($providerClass);
-                if (! $provider instanceof ScheduledTaskProvider) {
-                    throw new InvalidArgumentException('定时任务 Provider 未实现约定接口');
-                }
 
                 $providerTasks = $provider->tasks();
             } catch (\Throwable $exception) {

@@ -1,11 +1,12 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\System;
 
 use App\Models\MessageLog;
 use App\Models\Setting;
 use App\Services\Integrations\Plugins\IntegrationDriverBindingResolver;
-use App\Services\Integrations\Plugins\PluginConfigRepository;
 use App\Services\Sms\Contracts\ProvidesVerifyCodeTemplate;
 use App\Services\Sms\Contracts\SmsDriver;
 use App\Services\Sms\Data\SmsMessageRequest;
@@ -24,7 +25,6 @@ class SmsService
     public function __construct(
         SmsDriverManager $driverManager,
         private ?IntegrationDriverBindingResolver $driverBindingResolver = null,
-        private ?PluginConfigRepository $pluginConfigRepository = null,
         private ?NotificationTemplateService $notificationTemplateService = null,
     ) {
         $this->driverManager = $driverManager;
@@ -307,7 +307,7 @@ class SmsService
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array{plugin_id: int|null, driver_key: string, trace_id: string}
      */
     private function smsAuditPayload(string $traceId, string $driverKey): array
     {
@@ -372,7 +372,7 @@ class SmsService
     }
 
     /**
-     * @param  array<string, mixed>  $params
+     * @param  array<mixed>  $params
      * @return array<string, string>
      */
     private function stringifyParams(array $params): array
@@ -415,23 +415,23 @@ class SmsService
         $rendered = preg_replace_callback(
             '/\{\{#([a-zA-Z0-9_]+)\}\}(.*?)\{\{\/\1\}\}/su',
             function (array $matches) use ($params) {
-                $key = (string) ($matches[1] ?? '');
+                $key = $matches[1];
                 $value = $params[$key] ?? '';
 
-                return $this->hasTemplateValue($value) ? (string) ($matches[2] ?? '') : '';
+                return $this->hasTemplateValue($value) ? $matches[2] : '';
             },
             $template
         );
 
         $rendered = preg_replace_callback(
             '/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/u',
-            static fn (array $matches): string => (string) ($params[(string) ($matches[1] ?? '')] ?? ''),
+            static fn (array $matches): string => (string) ($params[$matches[1]] ?? ''),
             $rendered ?? $template
         );
 
         $rendered = preg_replace_callback(
             '/(?<!\{)\{([a-zA-Z0-9_]+)\}(?!\})/u',
-            static fn (array $matches): string => (string) ($params[(string) ($matches[1] ?? '')] ?? ''),
+            static fn (array $matches): string => (string) ($params[$matches[1]] ?? ''),
             (string) $rendered
         );
 

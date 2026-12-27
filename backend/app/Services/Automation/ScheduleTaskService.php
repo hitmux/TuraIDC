@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Automation;
 
 use App\Models\ScheduleRunLog;
@@ -211,11 +213,9 @@ class ScheduleTaskService
         foreach ([$this->legacyScheduleHookTaskProvider, $this->pluginScheduledTaskProvider] as $provider) {
             try {
                 foreach ($provider->tasks() as $task) {
-                    if ($task instanceof ScheduledTask) {
-                        $taskKey = trim($task->key());
-                        if ($taskKey !== '') {
-                            $keys[$taskKey] = true;
-                        }
+                    $taskKey = trim($task->key());
+                    if ($taskKey !== '') {
+                        $keys[$taskKey] = true;
                     }
                 }
             } catch (Throwable $exception) {

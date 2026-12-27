@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\System;
 
 use App\Models\ActivityLog;
@@ -68,7 +70,7 @@ class OperationLogService
         ]);
 
         $actorType = trim((string) ($context['actor_type'] ?? 'client')) ?: 'client';
-        $actorUserId = isset($context['actor_user_id']) ? (int) ($context['actor_user_id'] ?? 0) : 0;
+        $actorUserId = isset($context['actor_user_id']) ? (int) $context['actor_user_id'] : 0;
 
         if ($actorUserId <= 0 && $actorType === 'client') {
             $actorUserId = (int) $service->user_id;
@@ -77,8 +79,8 @@ class OperationLogService
         $payload = $this->filterDetail(array_merge([
             'service_id' => (int) $service->id,
             'service_name' => trim((string) $service->name),
-            'product_name' => trim((string) ($service->product?->name ?? '')),
-            'order_no' => trim((string) ($service->order?->order_no ?? '')),
+            'product_name' => trim((string) ($service->product->name ?? '')),
+            'order_no' => trim((string) ($service->order->order_no ?? '')),
             'actor_type' => $actorType,
             'actor_name' => trim((string) ($context['actor_name'] ?? '')),
             'trace_id' => trim((string) ($context['trace_id'] ?? '')),

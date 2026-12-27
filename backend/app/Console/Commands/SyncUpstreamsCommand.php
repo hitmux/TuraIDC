@@ -178,7 +178,7 @@ class SyncUpstreamsCommand extends Command
     }
 
     /**
-     * @return array<string, string>
+     * @return array<int|string, string>
      */
     private function loadDecryptedKeys(string $filePath): array
     {

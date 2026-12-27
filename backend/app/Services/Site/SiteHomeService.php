@@ -192,7 +192,6 @@ class SiteHomeService
     private function transformArticles(iterable $articles): array
     {
         return collect($articles)
-            ->filter(fn ($article) => $article instanceof ContentArticle)
             ->map(function (ContentArticle $article): array {
                 $excerpt = $article->summary ?: Str::limit(
                     preg_replace(

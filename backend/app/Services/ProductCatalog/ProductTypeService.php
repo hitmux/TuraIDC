@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\ProductCatalog;
 
 use App\Constants\ProductType;
@@ -239,6 +241,7 @@ class ProductTypeService
         // （不依赖下一次目录同步的时序）。
         $firstGroup = FirstProductGroup::query()->where('code', $normalizedValue)->first();
         if ($firstGroup instanceof FirstProductGroup) {
+            /** @var array{icon_text?: ?string, slug?: string} $firstGroupPayload */
             $firstGroupPayload = ProductGroupIcon::fromInput($groupIcon);
 
             if ($normalizedSlug !== null) {
@@ -262,6 +265,7 @@ class ProductTypeService
      */
     private function persistFirstGroupIcon(string $code, array $groupIcon): void
     {
+        /** @var array{icon_text?: ?string} $payload */
         $payload = ProductGroupIcon::fromInput($groupIcon);
         if ($payload === []) {
             return;

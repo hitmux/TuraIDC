@@ -196,7 +196,7 @@ class DatabaseEngineeringService
     }
 
     /**
-     * @return array<string, int>
+     * @return array<string, int|string>
      */
     public function normalizeCoreRelations(bool $execute = false): array
     {
@@ -690,37 +690,6 @@ class DatabaseEngineeringService
         }
 
         return DB::table($table)->where($column, 0)->count();
-    }
-
-    private function deleteOrphans(string $table, string $column, string $parentTable, string $parentColumn, string $primaryColumn = 'id'): int
-    {
-        $this->assertSafeIdentifier($table, 'table');
-        $this->assertSafeIdentifier($column, 'column');
-        $this->assertSafeIdentifier($parentTable, 'parentTable');
-        $this->assertSafeIdentifier($parentColumn, 'parentColumn');
-        $this->assertSafeIdentifier($primaryColumn, 'primaryColumn');
-
-        if (! Schema::hasTable($table) || ! Schema::hasTable($parentTable) || ! Schema::hasColumn($table, $column)) {
-            return 0;
-        }
-
-        $affected = 0;
-
-        DB::table($table)
-            ->leftJoin($parentTable.' as parent', "{$table}.{$column}", '=', "parent.{$parentColumn}")
-            ->whereNotNull("{$table}.{$column}")
-            ->whereNull("parent.{$parentColumn}")
-            ->select("{$table}.{$primaryColumn} as chunk_primary_id")
-            ->chunkById(500, function ($rows) use ($table, $primaryColumn, &$affected): void {
-                $batchIds = $rows->pluck('chunk_primary_id')->all();
-                if ($batchIds === []) {
-                    return;
-                }
-
-                $affected += DB::table($table)->whereIn($primaryColumn, $batchIds)->delete();
-            }, "{$table}.{$primaryColumn}", 'chunk_primary_id');
-
-        return $affected;
     }
 
     private function clearOrphansToNull(string $table, string $column, string $parentTable, string $parentColumn): int

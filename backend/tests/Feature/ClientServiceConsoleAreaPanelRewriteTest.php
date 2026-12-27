@@ -485,7 +485,6 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
         $js = 'var icon = "../img/icon_arrow_down.png"; new Image().src = "../img/a.png";';
 
         $method = new ReflectionMethod(ServiceConsoleAssetService::class, 'prepareResponse');
-        $method->setAccessible(true);
 
         $out = $method->invoke(
             new ServiceConsoleAssetService,
@@ -537,7 +536,6 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
     private function rewriteCss(string $css, string $resourcePath): string
     {
         $method = new ReflectionMethod(ServiceConsoleAssetService::class, 'rewriteCssRelativeUrls');
-        $method->setAccessible(true);
 
         return (string) $method->invoke(
             new ServiceConsoleAssetService,
@@ -556,7 +554,6 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
             ->getMock();
 
         $method = new ReflectionMethod(ServiceConsoleAreaService::class, 'assetProxyUrl');
-        $method->setAccessible(true);
 
         return (string) $method->invoke(
             new ServiceConsoleAreaService($detailService, new ServiceConsoleAssetService),
@@ -570,7 +567,6 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
     private function assertSafeAssetPath(string $path): string
     {
         $method = new ReflectionMethod(ServiceConsoleAssetService::class, 'assertSafePath');
-        $method->setAccessible(true);
 
         return (string) $method->invoke(new ServiceConsoleAssetService, $path);
     }
@@ -579,7 +575,6 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
     private function assertSafeUpstreamUrl(string $url, string $expectedHost = '', string $expectedScheme = '', int $expectedPort = 0): array
     {
         $method = new ReflectionMethod(ServiceConsoleAssetService::class, 'assertSafeUpstreamUrl');
-        $method->setAccessible(true);
 
         /** @var array{host: string, port: int, ip: string, is_ip: bool} $target */
         $target = $method->invoke(new ServiceConsoleAssetService, $url, $expectedHost, $expectedScheme, $expectedPort);
@@ -591,7 +586,6 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
     private function resolveRedirectUrl(string $baseUrl, string $location): string
     {
         $method = new ReflectionMethod(ServiceConsoleAssetService::class, 'resolveRedirectUrl');
-        $method->setAccessible(true);
 
         return (string) $method->invoke(new ServiceConsoleAssetService, $baseUrl, $location);
     }
@@ -624,7 +618,6 @@ class ClientServiceConsoleAreaPanelRewriteTest extends TestCase
         $supplier = (new ReflectionClass(Supplier::class))->newInstanceWithoutConstructor();
 
         $method = new ReflectionMethod(ServiceConsoleAreaService::class, 'rewriteModulePage');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($service, $fragment, 68873, $supplier, 'TESTTICKET');
     }

@@ -12,6 +12,10 @@ use Illuminate\Support\Facades\Log;
 use Symfony\Component\Process\Process;
 use Throwable;
 
+/**
+ * @deprecated 遗留 PHP 单进程 stream_select 中转实现（已归档留存，不再作为默认维护与测试主线）。
+ *             生产环境请迁移至同仓 Go 模块化子系统 `go-subsystems` 编译产出的 `turaidc-edge vnc-relay`。
+ */
 class VncRelayCommand extends Command
 {
     protected $signature = 'vnc:relay
@@ -759,7 +763,7 @@ class VncRelayCommand extends Command
             return null;
         }
 
-        $target = trim((string) ($matches[2] ?? ''));
+        $target = trim($matches[2]);
         $headers = [];
 
         foreach ($lines as $line) {

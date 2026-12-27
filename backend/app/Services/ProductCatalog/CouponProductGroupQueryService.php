@@ -147,8 +147,8 @@ class CouponProductGroupQueryService
         $idsByLevel = [1 => [], 2 => [], 3 => []];
 
         foreach ($groups as $group) {
-            $groupId = (int) ($group['id'] ?? 0);
-            $level = (int) ($group['level'] ?? 0);
+            $groupId = (int) $group['id'];
+            $level = (int) $group['level'];
 
             if ($groupId <= 0 || ! in_array($level, [1, 2, 3], true)) {
                 continue;

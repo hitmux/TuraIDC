@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use App\Constants\BillingCycle;
@@ -22,13 +24,17 @@ class Service extends Model
 {
     use EnsuresTraceId, NormalizesTraceId, SoftDeletes;
 
+    protected $table = 'services';
+
     /**
      * The live database may predate the services soft-delete migration.
      * Register the scope only when the column is available.
      */
     protected static function bootSoftDeletes(): void
     {
-        $model = new static;
+        // Laravel 13 禁止在 Model booting 期间重入 new static（触发 bootIfNotBooted），
+        // 用无构造反射安全读取表名与软删除列名。
+        $model = (new \ReflectionClass(static::class))->newInstanceWithoutConstructor();
 
         if (DatabaseSchema::hasColumn($model->getTable(), $model->getDeletedAtColumn())) {
             static::addGlobalScope(new SoftDeletingScope);
@@ -408,51 +414,81 @@ class Service extends Model
         return number_format($value, 2, '.', '');
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * @return BelongsTo<Product, $this>
+     */
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
     }
 
+    /**
+     * @return BelongsTo<Order, $this>
+     */
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class);
     }
 
+    /**
+     * @return BelongsTo<Invoice, $this>
+     */
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class);
     }
 
+    /**
+     * @return HasMany<Invoice, $this>
+     */
     public function invoices(): HasMany
     {
         return $this->hasMany(Invoice::class);
     }
 
+    /**
+     * @return HasMany<Ticket, $this>
+     */
     public function tickets(): HasMany
     {
         return $this->hasMany(Ticket::class);
     }
 
+    /**
+     * @return HasOne<ServiceUpstreamBinding, $this>
+     */
     public function upstreamBinding(): HasOne
     {
         return $this->hasOne(ServiceUpstreamBinding::class, 'service_id');
     }
 
+    /**
+     * @return HasOne<ServiceRuntimeSnapshot, $this>
+     */
     public function runtimeSnapshot(): HasOne
     {
         return $this->hasOne(ServiceRuntimeSnapshot::class, 'service_id');
     }
 
+    /**
+     * @return HasMany<ServiceConnectionSnapshot, $this>
+     */
     public function connectionSnapshots(): HasMany
     {
         return $this->hasMany(ServiceConnectionSnapshot::class, 'service_id');
     }
 
+    /**
+     * @return HasMany<ServiceProvisionAttempt, $this>
+     */
     public function provisionAttempts(): HasMany
     {
         return $this->hasMany(ServiceProvisionAttempt::class, 'service_id');

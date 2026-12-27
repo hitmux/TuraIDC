@@ -208,8 +208,8 @@ final class MofangCloud
             'title' => trim((string) ($supplier->name ?? '')) ?: $this->label(),
             'subtitle' => $this->label(),
             'status' => [
-                'label' => ($diagnosis['ok'] ?? false) ? '连接正常' : '连接异常',
-                'theme' => ($diagnosis['ok'] ?? false) ? 'success' : 'danger',
+                'label' => $diagnosis['ok'] ? '连接正常' : '连接异常',
+                'theme' => $diagnosis['ok'] ? 'success' : 'danger',
                 'variant' => 'light',
             ],
             'fields' => [
@@ -229,7 +229,7 @@ final class MofangCloud
                     'value' => now()->format('Y-m-d H:i:s'),
                 ],
             ],
-            'message' => (string) ($diagnosis['message'] ?? ''),
+            'message' => $diagnosis['message'],
             'actions' => [
                 [
                     'key' => 'refresh_card',
@@ -275,7 +275,7 @@ final class MofangCloud
         return [
             'success' => true,
             'action' => $action,
-            'message' => (string) ($diagnosis['message'] ?? ''),
+            'message' => $diagnosis['message'],
             'data' => [
                 'remote' => $diagnosis,
                 'card' => $this->renderCard($supplier),

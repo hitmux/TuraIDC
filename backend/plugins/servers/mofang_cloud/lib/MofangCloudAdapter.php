@@ -140,8 +140,8 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
         $os = [];
         $groups = [];
         foreach ($options as $option) {
-            $osId = trim((string) ($option['id'] ?? ''));
-            $name = trim((string) ($option['name'] ?? ''));
+            $osId = trim((string) $option['id']);
+            $name = trim($option['name']);
             if ($osId === '' || $name === '') {
                 continue;
             }
@@ -193,7 +193,7 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
     }
 
     /**
-     * @param  array<int, array<string, mixed>>  $queries
+     * @param  array<int|string, array<string, mixed>>  $queries
      * @return array<string, mixed>
      */
     public function getMonitorCharts(Supplier $supplier, int $hostId, array $queries, ?string $jwt = null): array
@@ -202,10 +202,7 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
         $charts = [];
 
         foreach ($queries as $key => $query) {
-            $charts[is_string($key) ? $key : (string) $key] = $operations->trafficChart(
-                $hostId,
-                is_array($query) ? $query : []
-            );
+            $charts[(string) $key] = $operations->trafficChart($hostId, $query);
         }
 
         return $this->ok(['charts' => $charts]);
@@ -606,7 +603,7 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
         // 幂等：本地已经绑定过上游实例时只核实其存在，绝不重复下单。
         $existingHostId = (int) ($existingService?->provision_data['upstream_host_id'] ?? 0);
         if ($existingService instanceof Service && $existingHostId <= 0) {
-            $existingHostId = (int) ($existingService->upstreamBinding?->upstream_service_id ?? 0);
+            $existingHostId = (int) ($existingService->upstreamBinding->upstream_service_id ?? 0);
         }
 
         if ($existingHostId > 0) {
@@ -722,7 +719,7 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
             'client_username' => $userId > 0 ? $prefix.$userId : '',
             'client_user_id' => $userId,
             'config_options' => $snapshot,
-        ], static fn (mixed $value): bool => $value !== null && $value !== '' && $value !== 0 && $value !== []);
+        ], static fn (mixed $value): bool => $value !== '' && $value !== 0 && $value !== []);
     }
 
     private function resolveUpstreamProductId(Product $product, Supplier $supplier): int

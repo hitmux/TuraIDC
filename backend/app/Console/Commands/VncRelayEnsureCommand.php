@@ -9,6 +9,9 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
+ * @deprecated 遗留 PHP VNC Relay 拉起命令（已归档留存，不再作为默认维护主线）。
+ *             生产环境请使用 `deploy/systemd/turaidc-vnc-relay.service` 托管 Go `turaidc-edge vnc-relay`。
+ *
  * 确保 VNC Relay 进程在运行。
  *
  * 设计意图：
@@ -76,7 +79,7 @@ class VncRelayEnsureCommand extends Command
 
     private function spawnRelay(string $host, int $port): void
     {
-        $phpBinary = PHP_BINARY ?: 'php';
+        $phpBinary = PHP_BINARY;
         $artisan = base_path('artisan');
         $logFile = storage_path('logs/vnc-relay.log');
 

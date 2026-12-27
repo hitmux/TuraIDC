@@ -29,6 +29,8 @@ class AdminRbacActionV2Service
             $staff = $staff->fresh(['role']) ?? $staff;
         }
 
+        $roleId = $staff->getAttribute('role_id');
+
         return [
             'id' => (int) $staff->id,
             'status' => 'completed',
@@ -40,7 +42,7 @@ class AdminRbacActionV2Service
                 'staff' => [
                     'id' => (int) $staff->id,
                     'status' => (int) $staff->status,
-                    'role_id' => $staff->role_id !== null ? (int) $staff->role_id : null,
+                    'role_id' => $roleId !== null ? (int) $roleId : null,
                 ],
             ],
         ];

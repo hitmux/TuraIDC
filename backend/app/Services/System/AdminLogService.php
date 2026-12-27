@@ -100,11 +100,11 @@ class AdminLogService
             return $this->buildPaginatorPayload($this->emptyPaginator($perPage));
         }
 
-        $logs = DeferredJoinPaginator::paginate(clone $query, $perPage);
+        $logs = $this->paginateWithDeferredJoin(clone $query, $perPage);
         $logs->setCollection($logs->getCollection()->map(function ($log) {
             $item = $log->toArray();
             $item['params_json'] = $this->normalizeNotificationParams($item['params_json'] ?? []);
-            $item['params'] = $item['params_json'] ?? [];
+            $item['params'] = $item['params_json'];
             unset($item['params_json']);
 
             return $item;
@@ -137,10 +137,10 @@ class AdminLogService
                     ->first();
 
                 return [
-                    'total' => (int) ($summary?->total ?? 0),
-                    'success' => (int) ($summary?->success ?? 0),
-                    'failed' => (int) ($summary?->failed ?? 0),
-                    'pending' => (int) ($summary?->pending ?? 0),
+                    'total' => (int) ($summary->total ?? 0),
+                    'success' => (int) ($summary->success ?? 0),
+                    'failed' => (int) ($summary->failed ?? 0),
+                    'pending' => (int) ($summary->pending ?? 0),
                 ];
             }
         );
@@ -153,7 +153,7 @@ class AdminLogService
             return $this->buildPaginatorPayload($this->emptyPaginator($perPage));
         }
 
-        $logs = DeferredJoinPaginator::paginate(clone $query, $perPage);
+        $logs = $this->paginateWithDeferredJoin(clone $query, $perPage);
         $logs->setCollection($logs->getCollection()->map(function ($log) {
             return $log->toArray();
         }));
@@ -185,10 +185,10 @@ class AdminLogService
                     ->first();
 
                 return [
-                    'total' => (int) ($summary?->total ?? 0),
-                    'success' => (int) ($summary?->success ?? 0),
-                    'failed' => (int) ($summary?->failed ?? 0),
-                    'pending' => (int) ($summary?->pending ?? 0),
+                    'total' => (int) ($summary->total ?? 0),
+                    'success' => (int) ($summary->success ?? 0),
+                    'failed' => (int) ($summary->failed ?? 0),
+                    'pending' => (int) ($summary->pending ?? 0),
                 ];
             }
         );
@@ -268,9 +268,9 @@ class AdminLogService
                     ->first();
 
                 return [
-                    'total' => (int) ($row?->total ?? 0),
-                    'errors' => (int) ($row?->errors ?? 0),
-                    'admin_count' => (int) ($row?->admin_count ?? 0),
+                    'total' => (int) ($row->total ?? 0),
+                    'errors' => (int) ($row->errors ?? 0),
+                    'admin_count' => (int) ($row->admin_count ?? 0),
                 ];
             }
         );
@@ -416,7 +416,7 @@ class AdminLogService
         $message = (string) ($item['message'] ?? '');
 
         foreach (['上游工单附件上传', '上游附件上传', '清理上游未使用上传文件'] as $keyword) {
-            if ($keyword !== '' && str_contains($message, $keyword)) {
+            if (str_contains($message, $keyword)) {
                 return true;
             }
         }
@@ -488,7 +488,7 @@ class AdminLogService
 
         $this->applyDateFilter($query, $filters);
 
-        $logs = DeferredJoinPaginator::paginate(clone $query, $perPage, $page);
+        $logs = $this->paginateWithDeferredJoin(clone $query, $perPage, $page);
 
         $rows = $this->mapOperationLogs($logs->getCollection(), false)->map(function (array $item) {
             $detail = is_array($item['detail'] ?? null) ? $item['detail'] : [];
@@ -582,6 +582,23 @@ class AdminLogService
         ]);
     }
 
+    /**
+     * @template TModel of \Illuminate\Database\Eloquent\Model
+     *
+     * @param  Builder<TModel>  $query
+     * @return LengthAwarePaginator<int, TModel>
+     */
+    private function paginateWithDeferredJoin(Builder $query, int $perPage, ?int $page = null): LengthAwarePaginator
+    {
+        $paginator = DeferredJoinPaginator::paginate($query, $perPage, $page);
+        if (! $paginator instanceof LengthAwarePaginator) {
+            throw new \RuntimeException('Unexpected paginator implementation returned by DeferredJoinPaginator.');
+        }
+
+        /** @var LengthAwarePaginator<int, TModel> $paginator */
+        return $paginator;
+    }
+
     private function buildSmsLogQuery(array $filters): ?Builder
     {
         if (! DatabaseSchema::hasTableOrView('message_logs')) {
@@ -649,7 +666,7 @@ class AdminLogService
         }
 
         if (! empty($filters['keyword'])) {
-            $keyword = trim((string) ($filters['keyword'] ?? ''));
+            $keyword = trim((string) $filters['keyword']);
             $query->where(function ($builder) use ($keyword, $tableName) {
                 $builder->where('template_code', 'like', SqlLike::contains($keyword));
                 $this->matchNonVerificationEmailBody($builder, $keyword);
@@ -674,7 +691,6 @@ class AdminLogService
         $tableName = 'message_logs';
         $query = MessageLog::query()->where('channel', $channel);
         $recipientColumn = 'recipient';
-        $hasRequestId = true;
 
         $this->applyPluginLogFilters($query, $tableName, $filters, 'driver_key');
 
@@ -688,13 +704,10 @@ class AdminLogService
 
         if (! empty($filters['keyword'])) {
             $keyword = trim((string) $filters['keyword']);
-            $query->where(function ($builder) use ($channel, $hasRequestId, $keyword, $tableName) {
+            $query->where(function ($builder) use ($channel, $keyword, $tableName) {
                 if ($channel === 'sms') {
-                    $builder->where('template_code', 'like', SqlLike::contains($keyword));
-
-                    if ($hasRequestId) {
-                        $builder->orWhere('request_id', 'like', SqlLike::contains($keyword));
-                    }
+                    $builder->where('template_code', 'like', SqlLike::contains($keyword))
+                        ->orWhere('request_id', 'like', SqlLike::contains($keyword));
 
                     $this->applyOptionalKeywordColumns($builder, $tableName, $keyword, ['driver_key', 'trace_id']);
 
@@ -703,10 +716,7 @@ class AdminLogService
 
                 $builder->where('template_code', 'like', SqlLike::contains($keyword));
                 $this->matchNonVerificationEmailBody($builder, $keyword);
-
-                if ($hasRequestId) {
-                    $builder->orWhere('request_id', 'like', SqlLike::contains($keyword));
-                }
+                $builder->orWhere('request_id', 'like', SqlLike::contains($keyword));
 
                 $this->applyOptionalKeywordColumns($builder, $tableName, $keyword, ['driver_key', 'trace_id']);
             });
@@ -885,7 +895,8 @@ class AdminLogService
             ->get()
             ->map(function (ScheduleRunLog $log) {
                 $taskKey = trim((string) $log->task_name);
-                $summary = is_array($log->summary) ? SensitiveDataSanitizer::sanitize($log->summary) : null;
+                $rawSummary = $log->getAttribute('summary');
+                $summary = is_array($rawSummary) ? SensitiveDataSanitizer::sanitize($rawSummary) : null;
                 $errorMessage = trim((string) ($log->error_msg ?? ''));
                 $message = $errorMessage !== ''
                     ? $errorMessage
@@ -948,7 +959,8 @@ class AdminLogService
             ->limit(1000)
             ->get()
             ->map(function (ActivityLog $log) {
-                $context = is_array($log->context) ? SensitiveDataSanitizer::sanitize($log->context) : [];
+                $rawContext = $log->getAttribute('context');
+                $context = is_array($rawContext) ? SensitiveDataSanitizer::sanitize($rawContext) : [];
                 $taskKey = trim((string) ($context['task_key'] ?? ''));
                 $status = trim((string) $log->action);
 
@@ -1175,7 +1187,8 @@ class AdminLogService
                 ->keyBy('id');
 
         return $logs->map(function (OperationLog $log) use ($admins, $roles, $clients, $includeMessageFields, $privacy) {
-            $detail = is_array($log->detail) ? $log->detail : [];
+            $rawDetail = $log->getAttribute('detail');
+            $detail = is_array($rawDetail) ? $rawDetail : [];
             $actorName = '';
             $roleName = '';
 
@@ -1322,8 +1335,8 @@ class AdminLogService
     private function resolveTaskKeyFromMessage(string $message): ?string
     {
         foreach (self::TASK_META as $taskKey => $meta) {
-            foreach ((array) ($meta['log_keywords'] ?? []) as $keyword) {
-                if ($keyword !== '' && str_contains($message, $keyword)) {
+            foreach ($meta['log_keywords'] as $keyword) {
+                if (str_contains($message, $keyword)) {
                     return $taskKey;
                 }
             }
@@ -1386,7 +1399,7 @@ class AdminLogService
 
         $this->applyDateFilter($query, $filters);
 
-        $logs = DeferredJoinPaginator::paginate(clone $query, $perPage, $page);
+        $logs = $this->paginateWithDeferredJoin(clone $query, $perPage, $page);
 
         if (! $withSummary) {
             return $this->buildPaginatorPayload($logs);
@@ -1399,9 +1412,9 @@ class AdminLogService
             ->first();
 
         return $this->buildPaginatorPayload($logs, [
-            'total' => (int) ($summary?->total ?? 0),
-            'success' => (int) ($summary?->success ?? 0),
-            'failed' => (int) ($summary?->failed ?? 0),
+            'total' => (int) ($summary->total ?? 0),
+            'success' => (int) ($summary->success ?? 0),
+            'failed' => (int) ($summary->failed ?? 0),
         ]);
     }
 
@@ -1506,12 +1519,12 @@ class AdminLogService
             ->first();
 
         return [
-            'total' => (int) ($summary?->total ?? 0),
-            'failed' => (int) ($summary?->failed ?? 0),
-            'delivered' => (int) ($summary?->delivered ?? 0),
-            'skipped' => (int) ($summary?->skipped ?? 0),
-            'pending' => (int) ($summary?->pending ?? 0),
-            'sending' => (int) ($summary?->sending ?? 0),
+            'total' => (int) ($summary->total ?? 0),
+            'failed' => (int) ($summary->failed ?? 0),
+            'delivered' => (int) ($summary->delivered ?? 0),
+            'skipped' => (int) ($summary->skipped ?? 0),
+            'pending' => (int) ($summary->pending ?? 0),
+            'sending' => (int) ($summary->sending ?? 0),
         ];
     }
 
@@ -1702,7 +1715,7 @@ class AdminLogService
         $query = ActivityLog::query();
         $this->applyActivityLogFilters($query, $filters);
 
-        $logs = DeferredJoinPaginator::paginate(clone $query, $perPage, $page);
+        $logs = $this->paginateWithDeferredJoin(clone $query, $perPage, $page);
 
         $privacy = AdminPrivacy::current();
         $logs->setCollection($logs->getCollection()->map(function (ActivityLog $log) use ($privacy) {
@@ -1727,8 +1740,8 @@ class AdminLogService
             ->first();
 
         return $this->buildPaginatorPayload($logs, [
-            'total' => (int) ($summary?->total ?? 0),
-            'modules' => (int) ($summary?->modules ?? 0),
+            'total' => (int) ($summary->total ?? 0),
+            'modules' => (int) ($summary->modules ?? 0),
             'source' => 'activity_logs',
         ]);
     }
@@ -1762,8 +1775,8 @@ class AdminLogService
                 ->first();
 
             return [
-                'total' => (int) ($summary?->total ?? 0),
-                'modules' => (int) ($summary?->modules ?? 0),
+                'total' => (int) ($summary->total ?? 0),
+                'modules' => (int) ($summary->modules ?? 0),
                 'source' => 'activity_logs',
             ];
         }
@@ -1787,8 +1800,8 @@ class AdminLogService
             ->first();
 
         return [
-            'total' => (int) ($summary?->total ?? 0),
-            'modules' => (int) ($summary?->modules ?? 0),
+            'total' => (int) ($summary->total ?? 0),
+            'modules' => (int) ($summary->modules ?? 0),
             'source' => 'operation_logs',
         ];
     }
@@ -1876,8 +1889,8 @@ class AdminLogService
             ->first();
 
         return $this->buildPaginatorPayload($logs, [
-            'total' => (int) ($summary?->total ?? 0),
-            'modules' => (int) ($summary?->modules ?? 0),
+            'total' => (int) ($summary->total ?? 0),
+            'modules' => (int) ($summary->modules ?? 0),
             'source' => 'operation_logs',
         ]);
     }

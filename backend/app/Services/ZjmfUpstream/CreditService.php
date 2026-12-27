@@ -256,7 +256,7 @@ class CreditService
             return $serviceId;
         }
 
-        $orderId = (int) ($invoice->order?->id ?? 0);
+        $orderId = (int) ($invoice->order->id ?? 0);
         if ($orderId <= 0) {
             return 0;
         }

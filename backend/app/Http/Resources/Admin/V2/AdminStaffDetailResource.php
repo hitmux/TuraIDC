@@ -16,6 +16,7 @@ class AdminStaffDetailResource extends JsonResource
     {
         $privacy = AdminPrivacy::fromRequest($request);
         $role = $this->resource->relationLoaded('role') ? $this->resource->getRelation('role') : null;
+        $roleId = $this->getAttribute('role_id');
 
         return [
             'id' => (int) $this->id,
@@ -23,7 +24,7 @@ class AdminStaffDetailResource extends JsonResource
             'nickname' => (string) ($this->nickname ?? ''),
             'email' => $privacy->email($this->email),
             'status' => (int) ($this->status ?? 0),
-            'role_id' => $this->role_id !== null ? (int) $this->role_id : null,
+            'role_id' => $roleId !== null ? (int) $roleId : null,
             'role' => $role ? [
                 'id' => (int) $role->id,
                 'name' => (string) ($role->name ?? ''),

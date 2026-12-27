@@ -142,7 +142,7 @@ class ProductService
     {
         return $this->catalogCache->remember(
             'infos',
-            ['pids' => array_values($pids)],
+            ['pids' => $pids],
             fn (): array => $this->buildInfos($pids)
         );
     }
@@ -180,7 +180,7 @@ class ProductService
     {
         return $this->catalogCache->remember(
             'details',
-            ['pids' => array_values($pids)],
+            ['pids' => $pids],
             fn (): array => $this->buildDetails($pids)
         );
     }
@@ -511,17 +511,6 @@ class ProductService
     private function stockControlFlag(Product $product): int
     {
         return (int) $product->stock >= 0 ? 1 : 0;
-    }
-
-    private function groupName(int $groupId): string
-    {
-        if ($groupId <= 0) {
-            return '未分组';
-        }
-
-        $group = ThirdProductGroup::query()->find($groupId);
-
-        return $group ? trim((string) $group->name) ?: '未分组' : '未分组';
     }
 
     /**

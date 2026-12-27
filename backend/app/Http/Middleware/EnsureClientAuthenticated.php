@@ -41,7 +41,7 @@ class EnsureClientAuthenticated
             return ApiResponseBuilder::error(EmailPolicyService::BANNED_ERROR_CODE, '该邮箱已被永久封禁，无法访问', null, 403);
         }
 
-        if (method_exists($user, 'trashed') && $user->trashed()) {
+        if ($user->trashed()) {
             return ApiResponseBuilder::error(40300, '当前账号不可用');
         }
 

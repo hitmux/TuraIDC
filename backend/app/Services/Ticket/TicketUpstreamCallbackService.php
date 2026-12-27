@@ -40,7 +40,7 @@ final class TicketUpstreamCallbackService
         $hasAttachments = $rawAttachments !== [];
         if ($rawAttachments === []) {
             Log::info('上游工单回调未识别到附件', [
-                'payload_keys' => array_values(array_keys($payload)),
+                'payload_keys' => array_keys($payload),
                 'attachment_types' => $this->attachmentFieldTypes($payload),
             ]);
         }
@@ -56,7 +56,7 @@ final class TicketUpstreamCallbackService
             ->first();
         throw_if($binding === null, new BusinessException('未找到对应的本地工单', 40400));
         if ($zjmf) {
-            throw_if((int) ($payload['id'] ?? 0) !== (int) ($binding->ticket?->service_id ?? 0), new BusinessException('回调服务与工单不匹配', 40300));
+            throw_if((int) ($payload['id'] ?? 0) !== (int) ($binding->ticket->service_id ?? 0), new BusinessException('回调服务与工单不匹配', 40300));
         }
         $this->verifySignature($payload, $binding, $zjmf, $v2);
         $supplierEnabled = DB::table('suppliers')->where('id', $binding->supplier_id)->where('status', 1)->exists()

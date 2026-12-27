@@ -224,7 +224,6 @@ class ServiceVncTokenSecurityTest extends TestCase
 
         $transformService = new ServiceTransformService($resolver);
         $method = (new \ReflectionClass($transformService))->getMethod('sanitizeRemoteErrorMessage');
-        $method->setAccessible(true);
 
         $message = $method->invoke(
             $transformService,

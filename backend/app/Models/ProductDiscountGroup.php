@@ -23,11 +23,17 @@ class ProductDiscountGroup extends Model
         ];
     }
 
+    /**
+     * @return HasMany<Product, $this>
+     */
     public function products(): HasMany
     {
         return $this->hasMany(Product::class, 'product_discount_group_id');
     }
 
+    /**
+     * @return HasMany<AgentGroupDiscount, $this>
+     */
     public function agentGroupDiscounts(): HasMany
     {
         return $this->hasMany(AgentGroupDiscount::class);

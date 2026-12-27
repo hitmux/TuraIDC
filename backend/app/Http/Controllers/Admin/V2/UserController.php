@@ -89,8 +89,8 @@ class UserController extends Controller
     {
         // 资产保护：无在用服务、未付账单且余额为 0 才允许删除。
         $this->users->deleteUser($user, [
-            'operator_id' => (int) ($request->user()?->id ?? 0),
-            'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? $request->user()?->email ?? 'admin'),
+            'operator_id' => (int) ($request->user()->id ?? 0),
+            'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
             'trace_id' => (string) $request->header('X-Request-Id', ''),
             'ip_address' => (string) $request->ip(),
         ]);
@@ -116,8 +116,8 @@ class UserController extends Controller
             $payload['remark'] ?? '管理员手动调整',
             [
                 'operator_type' => 'admin',
-                'operator_id' => (int) ($request->user()?->id ?? 0),
-                'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? $request->user()?->email ?? 'admin'),
+                'operator_id' => (int) ($request->user()->id ?? 0),
+                'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? $request->user()->email ?? 'admin'),
                 'trace_id' => (string) $request->header('X-Request-Id', ''),
                 'idempotency_key' => trim((string) ($payload['idempotency_key'] ?? '')),
             ],
@@ -150,7 +150,7 @@ class UserController extends Controller
     public function loginAs(LoginAsUserRequest $request, User $user): JsonResponse
     {
         $payload = $this->auth->issueAdminLoginAsCode($user, [
-            'admin_id' => (int) ($request->user()?->id ?? 0),
+            'admin_id' => (int) ($request->user()->id ?? 0),
             'ip_address' => (string) $request->ip(),
             'user_agent' => (string) ($request->userAgent() ?? ''),
         ]);

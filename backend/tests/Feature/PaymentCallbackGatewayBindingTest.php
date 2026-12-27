@@ -488,7 +488,6 @@ class PaymentCallbackGatewayBindingTest extends TestCase
     private function paymentBelongsToGateway(Payment $payment, string $gateway): bool
     {
         $method = new ReflectionMethod(PaymentService::class, 'paymentBelongsToGateway');
-        $method->setAccessible(true);
 
         return (bool) $method->invoke($this->makePaymentService(), $payment, $gateway);
     }

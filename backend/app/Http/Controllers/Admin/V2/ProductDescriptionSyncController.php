@@ -160,7 +160,7 @@ class ProductDescriptionSyncController extends Controller
      */
     private function outcome(array $result): string
     {
-        $summary = $result['summary'] ?? [];
+        $summary = $result['summary'];
         $synced = (int) ($summary['synced'] ?? 0);
         $changed = (int) ($summary['changed'] ?? 0);
         $skipped = (int) ($summary['skipped'] ?? 0);
@@ -191,7 +191,7 @@ class ProductDescriptionSyncController extends Controller
      */
     private function message(array $result): string
     {
-        $summary = $result['summary'] ?? [];
+        $summary = $result['summary'];
         $synced = (int) ($summary['synced'] ?? 0);
         $changed = (int) ($summary['changed'] ?? 0);
         $skipped = (int) ($summary['skipped'] ?? 0);
@@ -236,11 +236,7 @@ class ProductDescriptionSyncController extends Controller
      */
     private function firstReason(array $result): string
     {
-        foreach ((array) ($result['items'] ?? []) as $item) {
-            if (! is_array($item)) {
-                continue;
-            }
-
+        foreach ($result['items'] as $item) {
             $status = (string) ($item['status'] ?? '');
             if ($status === 'skipped' || $status === 'failed') {
                 return trim((string) ($item['message'] ?? ''));

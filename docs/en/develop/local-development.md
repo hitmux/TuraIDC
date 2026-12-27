@@ -1,7 +1,7 @@
 ---
 source: develop/local-development.md
-sourceHash: 00b81c5067122087b5fac9cd387c1039fb9f75d801ee7cf44f4829e94a69b78b
-translatedAt: 2026-10-26
+sourceHash: 4d75882622690df4f3ffd8085364f6d7614e1c97f70aa9dc5a5b4db1dfc431ef
+translatedAt: 2026-12-26
 ---
 
 # Local Development Guide
@@ -10,11 +10,12 @@ This document covers starting the backend and the three frontends locally, initi
 
 ## 1. Requirements
 
-- PHP 8.3+
+- PHP 8.6+
 - Composer
 - MySQL 8
 - Redis
 - Node.js 20.19+ (the package.json constraint of `frontend-admin-v3` and `frontend-user-v4-console`)
+- Go 1.24+ (only required when developing or building the `turaidc-edge` subsystems under `go-subsystems/`)
 
 Use `127.0.0.1` consistently for local integration; do not mix in `localhost`.
 
@@ -56,7 +57,7 @@ php artisan vnc:relay
 
 With scheduling enabled, `app:serve --with-schedule --without-vnc` no longer starts a separate business queue Worker; every minute `schedule:run` drives heartbeat dispatch (deduplicated per 15-minute slot) and background consumption through `queue:drain`. Workers are created separately for the three queue groups `provision`, business group, and `automation`, and the drain lock keeps the same queue from running concurrently. The Relay process exiting on its own does not affect the HTTP and scheduling entry points.
 
-Production does not run `app:serve` as a persistent process: PHP-FPM points at `backend/public`, and BaoTa Panel runs the following every minute:
+Production does not run `app:serve` as a persistent process: PHP-FPM points at `backend/public`; the recommended production setup uses **Redis queues + resident `systemd` Workers** and the in-repo Go `turaidc-edge vnc-relay` (legacy `php artisan vnc:relay` and `queue:drain` are marked `@deprecated`), with per-minute cron invoking `schedule:run` to drive heartbeat scheduling:
 
 ```bash
 cd backend

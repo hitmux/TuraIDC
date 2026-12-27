@@ -183,7 +183,7 @@ trait HandlesAdminUserServices
         }
 
         $productPricing = Service::extractSupportedRenewPricing(
-            is_array($service->product?->pricing ?? null) ? $service->product->pricing : []
+            is_array($service->product->pricing ?? null) ? $service->product->pricing : []
         );
         $currentRenewPricing = $service->resolveRenewPricingConfig($productPricing);
 
@@ -218,7 +218,7 @@ trait HandlesAdminUserServices
                 }
 
                 $newLockedPricing[$cycle] = [
-                    'enabled' => (bool) ($enabled && $effectiveAmount !== null && $effectiveAmount > 0),
+                    'enabled' => $enabled,
                     'base_amount' => $baseAmount !== null && $baseAmount > 0 ? number_format($baseAmount, 2, '.', '') : null,
                     'manual_amount' => $manualAmount !== null && $manualAmount > 0 ? number_format($manualAmount, 2, '.', '') : null,
                 ];
@@ -554,12 +554,14 @@ trait HandlesAdminUserServices
     {
         $order = $this->renewService()->createRenewOrderForUser($user, $serviceId, $billingCycle, 0, $context);
 
+        $orderInvoice = $order->invoice;
+
         return [
             'order_id' => (int) $order->id,
             'order_no' => (string) $order->order_no,
             'amount' => round((float) $order->amount, 2),
-            'invoice_id' => (int) ($order->invoice?->id ?? 0),
-            'invoice_no' => (string) ($order->invoice?->invoice_no ?? ''),
+            'invoice_id' => $orderInvoice !== null ? (int) $orderInvoice->id : 0,
+            'invoice_no' => $orderInvoice !== null ? (string) $orderInvoice->invoice_no : '',
         ];
     }
 
@@ -1101,7 +1103,7 @@ trait HandlesAdminUserServices
                 ])->save();
             }
 
-            if ($deductBalance && $invoice instanceof Invoice) {
+            if ($deductBalance) {
                 $lockedUser = User::query()
                     ->lockForUpdate()
                     ->findOrFail($user->id);
@@ -1168,17 +1170,18 @@ trait HandlesAdminUserServices
         }
 
         try {
-            $invoice = $service->invoice ?? $service->order?->invoice;
+            $serviceOrder = $service->order;
+            $invoice = $service->invoice ?? ($serviceOrder !== null ? $serviceOrder->invoice : null);
             $this->operationLogService->write(
                 userId: $operatorId > 0 ? $operatorId : null,
                 userType: 'admin',
                 action: 'order.service.manual_create',
-                module: $service->order ? 'order' : 'service',
-                targetId: (int) ($service->order?->id ?? $service->id),
+                module: $serviceOrder !== null ? 'order' : 'service',
+                targetId: $serviceOrder !== null ? (int) $serviceOrder->id : (int) $service->id,
                 detail: [
-                    'order_no' => $service->order?->order_no ?? '',
-                    'invoice_id' => (int) ($invoice?->id ?? 0),
-                    'invoice_no' => $invoice?->invoice_no ?? '',
+                    'order_no' => $serviceOrder !== null ? (string) $serviceOrder->order_no : '',
+                    'invoice_id' => $invoice !== null ? (int) $invoice->id : 0,
+                    'invoice_no' => $invoice !== null ? (string) $invoice->invoice_no : '',
                     'service_id' => (int) $service->id,
                     'source_type' => $sourceType,
                     'service_status' => $status,
@@ -1199,7 +1202,7 @@ trait HandlesAdminUserServices
             Log::warning('[管理员添加服务] 操作日志写入失败', [
                 'user_id' => $user->id,
                 'service_id' => $service->id,
-                'order_id' => (int) ($service->order?->id ?? 0),
+                'order_id' => (int) ($service->order->id ?? 0),
                 'message' => $exception->getMessage(),
                 'exception' => $exception::class,
             ]);
@@ -1361,9 +1364,9 @@ trait HandlesAdminUserServices
 
         $product = $service->product;
         $order = $service->order;
-        $serviceName = trim((string) ($service->name ?: ($product?->name ?? '')));
-        $orderNo = trim((string) ($order?->order_no ?? ''));
-        $productDisplayName = trim((string) ($product?->name ?? ''));
+        $serviceName = trim((string) ($service->name ?: ($product->name ?? '')));
+        $orderNo = $order !== null ? trim((string) $order->order_no) : '';
+        $productDisplayName = trim((string) ($product->name ?? ''));
         $operatorId = (int) (($context['operator_id'] ?? 0) ?: 0);
         $operatorName = trim((string) ($context['operator_name'] ?? ''));
         $traceId = trim((string) ($context['trace_id'] ?? ''));

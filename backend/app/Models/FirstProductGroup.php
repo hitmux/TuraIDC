@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
@@ -33,6 +35,9 @@ class FirstProductGroup extends Model
         ];
     }
 
+    /**
+     * @return HasMany<SecondProductGroup, $this>
+     */
     public function secondProductGroups(): HasMany
     {
         return $this->hasMany(SecondProductGroup::class, 'first_product_group_id');

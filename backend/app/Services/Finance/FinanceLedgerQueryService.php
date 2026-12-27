@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Finance;
 
 use App\Constants\FinanceLedgerEventType;
@@ -175,16 +177,16 @@ class FinanceLedgerQueryService
 
         $result = [
             'cash_balance' => number_format((float) ($balance ?? 0), 2, '.', ''),
-            'total_in' => number_format((float) ($summaryRow?->total_in ?? 0), 2, '.', ''),
-            'total_out' => number_format((float) ($summaryRow?->total_out ?? 0), 2, '.', ''),
-            'total_count' => (int) ($summaryRow?->total_count ?? 0),
-            'recharge_in' => number_format((float) ($summaryRow?->recharge_in ?? 0), 2, '.', ''),
-            'invoice_payment_out' => number_format((float) ($summaryRow?->invoice_payment_out ?? 0), 2, '.', ''),
-            'refund_in' => number_format((float) ($summaryRow?->refund_in ?? 0), 2, '.', ''),
-            'manual_adjust_out' => number_format((float) ($summaryRow?->manual_adjust_out ?? 0), 2, '.', ''),
-            'unpaid_amount' => number_format((float) ($invoiceSummary?->unpaid_amount ?? 0), 2, '.', ''),
-            'unpaid_count' => (int) ($invoiceSummary?->unpaid_count ?? 0),
-            'total_invoices' => (int) ($invoiceSummary?->total_invoices ?? 0),
+            'total_in' => number_format((float) ($summaryRow->total_in ?? 0), 2, '.', ''),
+            'total_out' => number_format((float) ($summaryRow->total_out ?? 0), 2, '.', ''),
+            'total_count' => (int) ($summaryRow->total_count ?? 0),
+            'recharge_in' => number_format((float) ($summaryRow->recharge_in ?? 0), 2, '.', ''),
+            'invoice_payment_out' => number_format((float) ($summaryRow->invoice_payment_out ?? 0), 2, '.', ''),
+            'refund_in' => number_format((float) ($summaryRow->refund_in ?? 0), 2, '.', ''),
+            'manual_adjust_out' => number_format((float) ($summaryRow->manual_adjust_out ?? 0), 2, '.', ''),
+            'unpaid_amount' => number_format((float) ($invoiceSummary->unpaid_amount ?? 0), 2, '.', ''),
+            'unpaid_count' => (int) ($invoiceSummary->unpaid_count ?? 0),
+            'total_invoices' => (int) ($invoiceSummary->total_invoices ?? 0),
             'recent_30d_recharge' => number_format((float) $recharge30Days, 2, '.', ''),
             'recent_30d_refund' => number_format((float) $refund30Days, 2, '.', ''),
         ];
@@ -214,6 +216,9 @@ class FinanceLedgerQueryService
         ));
     }
 
+    /**
+     * @return Builder<AccountTransaction>
+     */
     private function buildQuery(array $filters, bool $withRelations = true, bool $includeCallbacks = false): Builder
     {
         $query = AccountTransaction::query()
@@ -287,7 +292,7 @@ class FinanceLedgerQueryService
             };
         }
 
-        if (isset($filters['status']) && $filters['status'] !== '' && $filters['status'] !== null) {
+        if (isset($filters['status']) && $filters['status'] !== '') {
             $status = (int) $filters['status'];
             $query->where(function (Builder $builder) use ($status): void {
                 $builder->where(function (Builder $inner) use ($status): void {
@@ -553,7 +558,7 @@ class FinanceLedgerQueryService
                 ->whereIn('id', $invoiceIds)
                 ->get()
                 ->map(function (Invoice $invoice) {
-                    $invoice->type_label = InvoiceType::label((string) $invoice->type);
+                    $invoice->setAttribute('type_label', InvoiceType::label((string) $invoice->type));
 
                     return $invoice;
                 })
@@ -620,19 +625,19 @@ class FinanceLedgerQueryService
     private function buildRelatedServicePayload(?Invoice $invoice, ?Order $order): ?array
     {
         $service = $invoice?->service;
-        $serviceId = (int) (($service?->id ?? ($invoice?->service_id ?? $order?->service_id ?? 0)) ?: 0);
+        $serviceId = (int) (($service->id ?? ($invoice->service_id ?? $order->service_id ?? 0)) ?: 0);
 
-        $configSnapshot = is_array($invoice?->config_snapshot ?? null)
+        $configSnapshot = is_array($invoice->config_snapshot ?? null)
             ? (array) $invoice->config_snapshot
-            : (is_array($order?->config_snapshot ?? null) ? (array) $order->config_snapshot : []);
+            : (is_array($order->config_snapshot ?? null) ? (array) $order->config_snapshot : []);
         $configSnapshot = VersionedJson::withoutMeta($configSnapshot) ?? [];
 
-        $pricingSnapshot = is_array($invoice?->config_pricing_snapshot ?? null)
+        $pricingSnapshot = is_array($invoice->config_pricing_snapshot ?? null)
             ? (array) $invoice->config_pricing_snapshot
-            : (is_array($order?->config_pricing_snapshot ?? null) ? (array) $order->config_pricing_snapshot : []);
+            : (is_array($order->config_pricing_snapshot ?? null) ? (array) $order->config_pricing_snapshot : []);
         $pricingSnapshot = VersionedJson::withoutMeta($pricingSnapshot) ?? [];
 
-        $productDisplayName = trim((string) ($invoice?->display_product_name ?? $order?->display_product_name ?? $invoice?->product_spec_snapshot ?? $order?->product_spec_snapshot ?? ''));
+        $productDisplayName = trim((string) ($invoice->display_product_name ?? $order->display_product_name ?? $invoice->product_spec_snapshot ?? $order->product_spec_snapshot ?? ''));
         if ($serviceId <= 0 && $productDisplayName === '' && $configSnapshot === [] && $pricingSnapshot === []) {
             return null;
         }
@@ -651,7 +656,7 @@ class FinanceLedgerQueryService
 
         $totalAmount = trim((string) data_get($pricingSnapshot, 'total_amount', ''));
         if ($totalAmount === '') {
-            $totalAmount = number_format((float) ($invoice?->amount ?? $order?->amount ?? 0), 2, '.', '');
+            $totalAmount = number_format((float) ($invoice->amount ?? $order->amount ?? 0), 2, '.', '');
         }
 
         return [
@@ -659,8 +664,8 @@ class FinanceLedgerQueryService
             'service_name' => ServiceHostname::resolveInstanceName($service, $provisionData),
             'hostname' => ServiceHostname::resolveDisplayDomain($service, $provisionData),
             'product_display_name' => $productDisplayName,
-            'billing_cycle' => (string) ($invoice?->billing_cycle ?? $order?->billing_cycle ?? ''),
-            'quantity' => (int) data_get($pricingSnapshot, 'quantity', $invoice?->quantity ?? $order?->quantity ?? 1),
+            'billing_cycle' => (string) ($invoice->billing_cycle ?? $order->billing_cycle ?? ''),
+            'quantity' => (int) data_get($pricingSnapshot, 'quantity', $invoice->quantity ?? $order->quantity ?? 1),
             'base_amount' => trim((string) data_get($pricingSnapshot, 'base_amount', '')),
             'config_amount' => trim((string) data_get($pricingSnapshot, 'config_amount', '')),
             'setup_fee' => trim((string) data_get($pricingSnapshot, 'setup_fee', '')),
@@ -802,7 +807,7 @@ class FinanceLedgerQueryService
                 'occurred_at' => (string) ($callback['received_at'] ?? ''),
                 'source' => trim((string) ($callback['gateway_trade_no'] ?? '')) !== ''
                     ? (string) $callback['gateway_trade_no']
-                    : ($payment?->payment_no ?? ('CALLBACK-'.(int) ($callback['id'] ?? 0))),
+                    : ($payment->payment_no ?? ('CALLBACK-'.(int) ($callback['id'] ?? 0))),
                 'description' => trim((string) ($callback['summary'] ?? '')),
             ]);
         }

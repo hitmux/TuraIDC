@@ -212,6 +212,6 @@ class AdminSupplierResource extends JsonResource
             return '';
         }
 
-        return app(ProviderRegistry::class)->descriptor($providerKey)?->label ?? $providerKey;
+        return app(ProviderRegistry::class)->descriptor($providerKey)->label ?? $providerKey;
     }
 }

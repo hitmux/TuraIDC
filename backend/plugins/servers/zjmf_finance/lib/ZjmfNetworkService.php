@@ -229,7 +229,7 @@ final class ZjmfNetworkService
             $this->assertUpstreamSuccess($checkoutResponse, [200, 1001], '生成产品升降级账单');
         }
 
-        $invoiceId = $this->extractInvoiceId($checkoutResponse ?? [], $this->extractPayload($checkoutResponse ?? []));
+        $invoiceId = $this->extractInvoiceId($checkoutResponse, $this->extractPayload($checkoutResponse));
         throw_if($invoiceId <= 0, new BusinessException('上游未返回产品升降级账单 ID', 42200));
         // fundInvoice 内部已是候选链（/v1 404 时走 /apply_credit），3.8.0 站点天然可用
         $fundResponse = $this->fundInvoice($supplier, $invoiceId, $resolvedJwt, '使用供应商余额支付产品升降级账单');

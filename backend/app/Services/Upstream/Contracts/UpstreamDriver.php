@@ -11,9 +11,9 @@ interface UpstreamDriver
     public function label(): string;
 
     /**
-     * 返回当前 provider 明确声明支持的能力接口。
+     * 返回当前 provider 明确声明支持的能力接口或能力标识。
      *
-     * @return array<int, class-string>
+     * @return array<int, string>
      */
     public function capabilities(): array;
 

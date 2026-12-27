@@ -21,7 +21,8 @@ class AdminUserOperationLogResource extends JsonResource
     public function toArray(Request $request): array
     {
         $privacy = AdminPrivacy::fromRequest($request);
-        $context = is_array($this->context ?? null) ? $this->context : (is_array($this->detail ?? null) ? $this->detail : []);
+        $rawContext = $this->getAttribute('context');
+        $context = is_array($rawContext) ? $rawContext : $this->detail;
 
         return [
             'id' => (int) $this->id,

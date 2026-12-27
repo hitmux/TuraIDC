@@ -253,6 +253,23 @@ class CorptchaCaptchaService
         return $scheme === 'https';
     }
 
+    private function isHttpUrl(string $url): bool
+    {
+        if ($url === '') {
+            return false;
+        }
+
+        $parsed = parse_url($url);
+        if (! is_array($parsed)) {
+            return false;
+        }
+
+        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
+        $host = trim((string) ($parsed['host'] ?? ''));
+
+        return in_array($scheme, ['http', 'https'], true) && $host !== '';
+    }
+
     /**
      * @param  array<string, mixed>  $payload
      * @param  array<int, string>  $keys

@@ -22,11 +22,17 @@ class CustomerGroupDiscount extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<CustomerGroup, $this>
+     */
     public function customerGroup(): BelongsTo
     {
         return $this->belongsTo(CustomerGroup::class);
     }
 
+    /**
+     * @return BelongsTo<ProductDiscountGroup, $this>
+     */
     public function productDiscountGroup(): BelongsTo
     {
         return $this->belongsTo(ProductDiscountGroup::class);

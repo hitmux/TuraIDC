@@ -298,7 +298,7 @@ class AdminCatalogActionV2Service
     }
 
     /**
-     * @param  array{id: int, status: int}  $target
+     * @param  array{id: int, status?: int, lifecycle_status?: string}  $target
      * @return array<string, mixed>
      */
     private function statusResult(int $id, string $message, string $targetType, array $target, bool $enabled): array

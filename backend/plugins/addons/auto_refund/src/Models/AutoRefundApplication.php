@@ -13,6 +13,7 @@ use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
 /**
  * 自助退款申请（本地台账）。
@@ -28,6 +29,35 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  *   created --网络超时------> uncertain         （结果未知，占住幂等闸门）
  *   uncertain/pending_review --管理员作废--> closed
  * ```
+ *
+ * @property int $id
+ * @property string $application_no
+ * @property int $user_id
+ * @property int $service_id
+ * @property int|null $order_id
+ * @property int|null $invoice_id
+ * @property string|null $upstream_product_id
+ * @property string $status
+ * @property string $refund_type
+ * @property string $channel
+ * @property int|null $ticket_id
+ * @property string|null $upstream_ticket_id
+ * @property array<string, mixed>|null $policy_snapshot
+ * @property int|null $active_service_id
+ * @property string|null $reason
+ * @property string|null $estimated_amount
+ * @property string|null $settled_amount
+ * @property int|null $upstream_code
+ * @property string|null $upstream_msg
+ * @property string|null $trace_id
+ * @property array<string, mixed>|null $response_meta
+ * @property Carbon|null $submitted_at
+ * @property Carbon|null $cancelled_at
+ * @property Carbon|null $settled_at
+ * @property int|null $operator_id
+ * @property string|null $settle_remark
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
  */
 class AutoRefundApplication extends Model
 {
@@ -198,6 +228,8 @@ class AutoRefundApplication extends Model
 
     /**
      * `api_ticket` 通道生成的承载工单。
+     *
+     * @return BelongsTo<Ticket, $this>
      */
     public function ticket(): BelongsTo
     {

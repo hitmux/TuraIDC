@@ -129,7 +129,6 @@ class UpstreamStockFailureMessageTest extends TestCase
     private function failureMessageFor(ProductSyncService $service, \Throwable $exception): string
     {
         $method = new \ReflectionMethod(ProductSyncService::class, 'buildUpstreamStockFailureMessage');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($service, $exception);
     }

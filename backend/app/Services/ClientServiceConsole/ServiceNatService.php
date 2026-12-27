@@ -502,7 +502,7 @@ class ServiceNatService
             $deleteButton = $xpath->query(".//*[contains(concat(' ', normalize-space(@class), ' '), ' delete-nat ')]", $row);
             if ($deleteButton && $deleteButton->length > 0) {
                 $button = $deleteButton->item(0);
-                $deleteId = (int) (($button?->attributes?->getNamedItem('data-id')?->nodeValue ?? 0) ?: 0);
+                $deleteId = (int) (($button?->attributes?->getNamedItem('data-id')->nodeValue ?? 0) ?: 0);
             }
 
             [$externalHost, $externalPort] = $this->splitNatAclExternalAddress($externalAddress);
@@ -636,7 +636,7 @@ class ServiceNatService
 
         $list = [];
         foreach ($options as $option) {
-            $value = trim((string) ($option->attributes?->getNamedItem('value')?->nodeValue ?? ''));
+            $value = trim((string) ($option->attributes?->getNamedItem('value')->nodeValue ?? ''));
             $label = $this->normalizeHtmlNodeText($option);
 
             if ($value === '' || $label === '') {
@@ -688,7 +688,7 @@ class ServiceNatService
 
             if ($deleteButton && $deleteButton->length > 0) {
                 $button = $deleteButton->item(0);
-                $deleteId = (int) (($button?->attributes?->getNamedItem('data-id')?->nodeValue ?? 0) ?: 0);
+                $deleteId = (int) (($button?->attributes?->getNamedItem('data-id')->nodeValue ?? 0) ?: 0);
             }
 
             [$externalHost, $externalPort] = $this->splitNatAclExternalAddress($externalAddress);
@@ -718,7 +718,7 @@ class ServiceNatService
         }
 
         if (preg_match('/^(.*):(\d{1,5})$/', $value, $matches) === 1) {
-            return [trim((string) ($matches[1] ?? '')), trim((string) ($matches[2] ?? ''))];
+            return [trim($matches[1]), trim($matches[2])];
         }
 
         return [$value, ''];
@@ -727,7 +727,7 @@ class ServiceNatService
     private function extractSecurityGroupEndpoint(string $html): string
     {
         if (preg_match('/url\s*:\s*[\'"]([^\'"]*\/provision\/custom\/[^\'"]+)[\'"]/iu', $html, $matches) === 1) {
-            return trim((string) ($matches[1] ?? ''));
+            return trim($matches[1]);
         }
 
         return '';

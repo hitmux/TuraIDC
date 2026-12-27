@@ -36,7 +36,7 @@ Type=simple
 User=nginx
 Group=nginx
 WorkingDirectory=/opt/turaidc/backend
-# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.4 模块流），请改为 /usr/bin/php84。
+# 如使用 Remi SCL 多版本并行安装（非 php:remi-8.6 模块流），请改为 /usr/bin/php86。
 ExecStart=/usr/bin/php artisan queue:work --queue=%i --sleep=3 --tries=3 --timeout=1200 --max-time=3600
 Restart=always
 RestartSec=5

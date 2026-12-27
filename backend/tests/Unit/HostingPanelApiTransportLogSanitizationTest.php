@@ -14,7 +14,6 @@ class HostingPanelApiTransportLogSanitizationTest extends TestCase
     {
         $transport = new HostingPanelApiTransport;
         $method = (new ReflectionClass($transport))->getMethod('summarizeLogResponse');
-        $method->setAccessible(true);
 
         $summary = $method->invoke($transport, [
             'status' => 200,

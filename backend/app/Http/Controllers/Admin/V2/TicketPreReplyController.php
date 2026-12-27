@@ -50,7 +50,7 @@ final class TicketPreReplyController extends Controller
         Setting::setValues(TicketPreReplyService::SETTINGS_GROUP, $merged);
 
         $this->operationLogService->write(
-            userId: (int) ($request->user()?->id ?? 0),
+            userId: (int) ($request->user()->id ?? 0),
             userType: 'admin',
             action: 'ticket.pre_reply.update',
             module: 'ticket',
@@ -59,7 +59,7 @@ final class TicketPreReplyController extends Controller
                 'title' => '工单预回复设置更新',
                 'before' => $baseline,
                 'after' => $merged,
-                'operator_name' => (string) ($request->user()?->username ?? $request->user()?->name ?? ''),
+                'operator_name' => (string) ($request->user()->username ?? $request->user()->name ?? ''),
                 'trace_id' => (string) $request->header('X-Request-Id', ''),
             ],
             ipAddress: (string) $request->ip(),

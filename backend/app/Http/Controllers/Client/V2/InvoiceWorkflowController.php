@@ -120,8 +120,8 @@ class InvoiceWorkflowController extends Controller
 
         return [
             'actor_type' => 'client',
-            'actor_user_id' => (int) ($user?->id ?? 0),
-            'actor_name' => (string) ($user?->display_name ?? $user?->nickname ?? $user?->email ?? ''),
+            'actor_user_id' => (int) ($user->id ?? 0),
+            'actor_name' => (string) ($user->display_name ?? $user->nickname ?? $user->email ?? ''),
             'ip_address' => (string) $request->ip(),
             'trace_id' => (string) $request->header('X-Request-Id', ''),
         ];

@@ -184,7 +184,7 @@ class AdminUserActionV2Service
 
         return [
             'service_id' => $serviceId,
-            'preview' => is_array($preview) ? $preview : [],
+            'preview' => $preview,
         ];
     }
 
@@ -225,8 +225,8 @@ class AdminUserActionV2Service
 
         return [
             'actor_type' => 'admin',
-            'actor_user_id' => (int) ($operator?->id ?? 0),
-            'actor_name' => (string) ($operator?->username ?? $operator?->name ?? $operator?->email ?? 'admin'),
+            'actor_user_id' => (int) ($operator->id ?? 0),
+            'actor_name' => (string) ($operator->username ?? $operator->name ?? $operator->email ?? 'admin'),
             'ip_address' => (string) $request->ip(),
             'trace_id' => (string) $request->header('X-Request-Id', ''),
         ];
@@ -241,8 +241,8 @@ class AdminUserActionV2Service
 
         return [
             'operator_type' => 'admin',
-            'operator_id' => (int) ($operator?->id ?? 0),
-            'operator_name' => (string) ($operator?->username ?? $operator?->name ?? $operator?->email ?? 'admin'),
+            'operator_id' => (int) ($operator->id ?? 0),
+            'operator_name' => (string) ($operator->username ?? $operator->name ?? $operator->email ?? 'admin'),
             'trace_id' => (string) $request->header('X-Request-Id', ''),
             'ip_address' => (string) $request->ip(),
         ];

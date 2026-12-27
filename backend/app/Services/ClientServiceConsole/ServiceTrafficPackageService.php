@@ -189,7 +189,7 @@ class ServiceTrafficPackageService
                         'service_id' => (int) $service->id,
                         'service_name' => (string) $service->name,
                         'product_id' => (int) ($service->product_id ?? 0),
-                        'product_name' => (string) ($service->product?->name ?? ''),
+                        'product_name' => (string) ($service->product->name ?? ''),
                         'supplier_id' => (int) $supplier->id,
                         'supplier_name' => (string) ($supplier->name ?? ''),
                         'upstream_host_id' => $hostId,
@@ -222,7 +222,7 @@ class ServiceTrafficPackageService
                     'service_id' => (int) $service->id,
                     'service_name' => (string) $service->name,
                     'product_id' => (int) ($service->product_id ?? 0),
-                    'product_name' => (string) ($service->product?->name ?? ''),
+                    'product_name' => (string) ($service->product->name ?? ''),
                     'supplier_id' => (int) $supplier->id,
                     'supplier_name' => (string) ($supplier->name ?? ''),
                     'upstream_host_id' => $hostId,
@@ -258,7 +258,7 @@ class ServiceTrafficPackageService
 
             if ($sameKind && $sameConfigOption && $sameAmount) {
                 $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product, (array) ($existingInvoice->config_snapshot ?? []));
-                $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? $displayPayload['combined_display_name'] ?? '');
+                $productSpecDisplay = $displayPayload['product_spec_display'];
                 $this->ensureTrafficPackageOrderForInvoice($existingInvoice, $service, $product, $productSpecDisplay, $context);
                 $existingInvoice = $existingInvoice->fresh(['product:id,product_type,product_group_id,service_type_code,config_options,purchase_requires', 'service', 'order']) ?? $existingInvoice;
 
@@ -285,7 +285,7 @@ class ServiceTrafficPackageService
 
         $invoice = DB::transaction(function () use ($service, $product, $quote, $context) {
             $displayPayload = (new ProductDisplayNameResolver)->resolveForProduct($product);
-            $productSpecDisplay = (string) ($displayPayload['product_spec_display'] ?? $displayPayload['combined_display_name'] ?? '');
+            $productSpecDisplay = $displayPayload['product_spec_display'];
             $orderNo = Order::generateOrderNo();
             $invoice = Invoice::query()->create([
                 'invoice_no' => Invoice::generateInvoiceNoFromOrderNo($orderNo),
@@ -737,7 +737,7 @@ class ServiceTrafficPackageService
         $productCategoryId = $this->effectiveProductGroupId($service);
         $configuredPackages = $this->settingService->getTrafficPackageCatalogForCategory(
             $productCategoryId,
-            (string) ($service->product?->product_type ?? ''),
+            (string) ($service->product->product_type ?? ''),
             (int) ($service->product_id ?? 0)
         );
         throw_if($configuredPackages === [], new BusinessException('当前商品分类未配置可售流量包'));
@@ -1412,53 +1412,6 @@ class ServiceTrafficPackageService
         return '0.00';
     }
 
-    private function buildTrafficOptionPayload(array $option, array $host): array
-    {
-        $mode = $this->isRangeTrafficOption($option) ? 'quantity' : 'choice';
-        $currentLimit = $this->normalizeTrafficNumeric($host['bwlimit'] ?? null);
-        $currentQty = $this->normalizeTrafficNumeric($option['current_qty'] ?? null);
-        $effectiveCurrent = $currentLimit > 0 ? $currentLimit : $currentQty;
-        $currentLabel = trim((string) ($option['current_label'] ?? ''));
-        if ($currentLabel === '' && $effectiveCurrent > 0) {
-            $currentLabel = $this->formatTrafficAmount($effectiveCurrent);
-        }
-
-        $choices = collect($option['sub'] ?? [])
-            ->filter(fn ($item) => is_array($item))
-            ->map(function (array $item) use ($effectiveCurrent, $option) {
-                $rawValue = $this->extractTrafficRawValue(
-                    (string) ($item['option_name_first'] ?? $item['option_name'] ?? $item['version'] ?? '')
-                );
-                $label = $this->resolveTrafficSubOptionLabel($item, $rawValue);
-                $delta = $rawValue > 0 && $effectiveCurrent > 0 ? max($rawValue - $effectiveCurrent, 0) : 0;
-
-                return [
-                    'id' => (int) ($item['id'] ?? 0),
-                    'label' => $label,
-                    'value' => trim((string) (($item['option_name_first'] ?? null) ?: ($item['id'] ?? ''))),
-                    'raw_value' => $rawValue > 0 ? $rawValue : null,
-                    'is_current' => (int) ($item['id'] ?? 0) === (int) (($option['current_sub_id'] ?? null) ?: 0),
-                    'delta_label' => $delta > 0 ? '+'.$this->formatTrafficAmount($delta) : '',
-                ];
-            })
-            ->values()
-            ->all();
-
-        return [
-            'id' => (int) ($option['id'] ?? 0),
-            'field' => (string) ($option['field'] ?? 'flow_limit'),
-            'name' => (string) ($option['name'] ?? '流量'),
-            'mode' => $mode,
-            'unit' => trim((string) ($option['unit'] ?? 'G')) ?: 'G',
-            'current_qty' => $currentQty > 0 ? $currentQty : null,
-            'current_limit' => $currentLimit > 0 ? $currentLimit : null,
-            'current_label' => $currentLabel !== '' ? $currentLabel : '--',
-            'min_qty' => (int) ($option['qty_minimum'] ?? 0),
-            'max_qty' => (int) ($option['qty_maximum'] ?? 0),
-            'choices' => $choices,
-        ];
-    }
-
     private function buildTrafficUsagePayload(array $host): array
     {
         $usage = $this->normalizeTrafficFloat($host['bwusage'] ?? null);
@@ -1484,10 +1437,7 @@ class ServiceTrafficPackageService
     {
         $currentLimit = $this->normalizeTrafficNumeric($host['bwlimit'] ?? null);
         $currentRaw = $currentLimit;
-        $currentLabel = '';
-        if ($currentLabel === '' && $currentRaw > 0) {
-            $currentLabel = $this->formatTrafficAmount($currentRaw);
-        }
+        $currentLabel = $currentRaw > 0 ? $this->formatTrafficAmount($currentRaw) : '';
 
         $targetValue = (int) ($selection['target_value'] ?? 0);
         $matchedPackage = collect($packages)
@@ -1530,19 +1480,6 @@ class ServiceTrafficPackageService
         }
 
         throw new BusinessException('上游未返回有效的流量包报价');
-    }
-
-    private function resolvePreviewOriginalAmount(array $payload, float $fallback): float
-    {
-        foreach ([$payload['subtotal'] ?? null, $payload['amount_total'] ?? null, $payload['total'] ?? null] as $candidate) {
-            if ($candidate === null || $candidate === '' || ! is_numeric($candidate)) {
-                continue;
-            }
-
-            return round(max((float) $candidate, 0), 2);
-        }
-
-        return $fallback;
     }
 
     private function assertNoInflightTrafficAttempt(Service $service): void
@@ -1733,7 +1670,7 @@ class ServiceTrafficPackageService
 
     private function effectiveProductGroupId(Service $service): int
     {
-        return (int) ($service->product?->product_group_id ?? 0);
+        return (int) ($service->product->product_group_id ?? 0);
     }
 
     /**

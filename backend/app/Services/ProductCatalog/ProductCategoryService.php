@@ -106,9 +106,11 @@ class ProductCategoryService
                 $code = trim((string) ($data['first_product_group_code'] ?? $data['code'] ?? ''));
                 throw_if($code === '', new BusinessException('请输入一级分组编码'));
 
+                /** @var array{icon_text?: ?string} $iconPayload */
+                $iconPayload = ProductGroupIcon::fromInput($data);
                 $group = FirstProductGroup::query()->create([
                     ...$payload,
-                    ...ProductGroupIcon::fromInput($data),
+                    ...$iconPayload,
                     'code' => $code,
                     'slug' => $this->generateUniqueSlug(FirstProductGroup::query(), $data['slug'] ?? $name),
                     'is_system' => (int) (($data['is_system'] ?? 0) ? 1 : 0),
@@ -307,6 +309,7 @@ class ProductCategoryService
             ->filter(fn (int $id): bool => $id > 0)
             ->values();
 
+        /** @var array{console_template?: string, product_discount_group_id?: int|null, cpu_model?: string|null, cpu_turbo?: string} $update */
         $update = $this->buildProductBatchUpdatePayload($data);
         if ($update === [] || $productIds->isEmpty()) {
             return [
@@ -515,7 +518,7 @@ class ProductCategoryService
     /**
      * 校验分组下不存在未删除商品（软删除商品由 forceDeleteSoftDeletedProductsInGroup 清理）。
      *
-     * @param  \Closure(Builder): Builder  $scopeQuery
+     * @param  \Closure(Builder<Product>): Builder<Product>  $scopeQuery
      */
     private function assertNoActiveProductsInGroup(int $groupId, \Closure $scopeQuery): void
     {
@@ -532,7 +535,7 @@ class ProductCategoryService
      * 物理删除分组下已软删除的商品，避免其外键引用阻塞分组删除。
      * 软删除商品的上游绑定（product_upstream_bindings）一并清除。
      *
-     * @param  \Closure(Builder): Builder  $scopeQuery
+     * @param  \Closure(Builder<Product>): Builder<Product>  $scopeQuery
      */
     private function forceDeleteSoftDeletedProductsInGroup(int $groupId, \Closure $scopeQuery): void
     {
@@ -722,8 +725,8 @@ class ProductCategoryService
         return [
             'id' => (int) $group->id,
             'first_product_group_id' => (int) $group->first_product_group_id,
-            'first_product_group_code' => (string) ($firstGroup?->code ?? ''),
-            'first_product_group_name' => (string) ($firstGroup?->name ?? ''),
+            'first_product_group_code' => (string) ($firstGroup->code ?? ''),
+            'first_product_group_name' => (string) ($firstGroup->name ?? ''),
             'second_product_group_id' => (int) $group->id,
             'second_product_group_name' => (string) $group->name,
             'second_product_group_parent_id' => (int) $group->first_product_group_id,
@@ -741,7 +744,7 @@ class ProductCategoryService
             'is_visible' => (int) $group->is_visible,
             'status' => (int) $group->is_visible,
             'parent_id' => (int) $group->first_product_group_id,
-            'parent_name' => (string) ($firstGroup?->name ?? ''),
+            'parent_name' => (string) ($firstGroup->name ?? ''),
             'products_count' => (int) ($group->products_count ?? 0),
             'products_with_trashed_count' => (int) ($group->products_with_trashed_count ?? 0),
             'children_count' => (int) ($group->third_product_groups_count ?? $children->count()),
@@ -762,11 +765,11 @@ class ProductCategoryService
 
         return [
             'id' => (int) $group->id,
-            'first_product_group_id' => (int) ($secondGroup?->first_product_group_id ?? 0),
-            'first_product_group_code' => (string) ($firstGroup?->code ?? ''),
-            'first_product_group_name' => (string) ($firstGroup?->name ?? ''),
+            'first_product_group_id' => (int) ($secondGroup->first_product_group_id ?? 0),
+            'first_product_group_code' => (string) ($firstGroup->code ?? ''),
+            'first_product_group_name' => (string) ($firstGroup->name ?? ''),
             'second_product_group_id' => (int) $group->second_product_group_id,
-            'second_product_group_name' => (string) ($secondGroup?->name ?? ''),
+            'second_product_group_name' => (string) ($secondGroup->name ?? ''),
             'third_product_group_id' => (int) $group->id,
             'third_product_group_name' => (string) $group->name,
             'effective_product_group_id' => (int) $group->id,
@@ -783,7 +786,7 @@ class ProductCategoryService
             'is_visible' => (int) $group->is_visible,
             'status' => (int) $group->is_visible,
             'parent_id' => (int) $group->second_product_group_id,
-            'parent_name' => (string) ($secondGroup?->name ?? ''),
+            'parent_name' => (string) ($secondGroup->name ?? ''),
             'products_count' => (int) ($group->products_count ?? 0),
             'products_with_trashed_count' => (int) ($group->products_with_trashed_count ?? 0),
             'children_count' => 0,
@@ -811,6 +814,10 @@ class ProductCategoryService
         return [$group, ...$children];
     }
 
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array{name?: string, description?: ?string, banner_image?: ?string, sort_order?: int, is_visible?: int}
+     */
     private function sharedGroupPayload(array $data, ?string $name): array
     {
         $payload = [];

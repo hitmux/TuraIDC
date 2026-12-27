@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Content;
 
 use App\Exceptions\BusinessException;
@@ -126,9 +128,7 @@ class MediaFileService
         $filename = sprintf('%s_%s_%s.%s', $media['prefix'], now()->format('His'), Str::random(8), $media['extension']);
         $originalName = UploadedImage::originalName($file, $filename);
 
-        if (! $file->move($directory, $filename)) {
-            throw new BusinessException('上传文件保存失败，请检查上传目录权限与磁盘空间');
-        }
+        $file->move($directory, $filename);
 
         $relativePath = self::relativePath($filename);
         $fullPath = $directory.DIRECTORY_SEPARATOR.$filename;
@@ -291,7 +291,7 @@ class MediaFileService
     }
 
     /**
-     * @return array{created: int, skipped: int, total: int, unrecognized: array<int, string>}
+     * @return array{created: int, skipped: int, total: int, unrecognized?: array<int, string>}
      */
     public function reindexMediaDirectory(int $adminId): array
     {

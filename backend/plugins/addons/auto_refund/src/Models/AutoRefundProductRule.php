@@ -9,6 +9,7 @@ use App\Models\Product;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
 /**
  * 商品级退款策略（`auto_refund_product_rules`，一行一个商品）。
@@ -24,6 +25,17 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * - `within`：上游存**小时**，本站列名 `window_hours`，只在 `within_hours` 下生效。
  *
  * 状态码保留本站字符串而不是 1/2/3/4：前端已经按字符串渲染，改成数字要动三端。
+ *
+ * @property int $id
+ * @property int $product_id
+ * @property string $refund_type
+ * @property string $refund_rule
+ * @property string $requirement
+ * @property int $window_hours
+ * @property bool $enabled
+ * @property int|null $operator_id
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
  */
 class AutoRefundProductRule extends Model
 {
@@ -104,11 +116,17 @@ class AutoRefundProductRule extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<Product, $this>
+     */
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class, 'product_id');
     }
 
+    /**
+     * @return BelongsTo<AdminUser, $this>
+     */
     public function operator(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'operator_id');

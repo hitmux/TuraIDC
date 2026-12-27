@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Requests\Client\V2\Auth;
 
 use App\Http\Requests\Client\V2\Common\ClientFormRequest;
@@ -16,7 +18,7 @@ class UpdateEmailRequest extends ClientFormRequest
 
     public function rules(): array
     {
-        $hasBoundEmail = trim((string) ($this->user()?->email ?? '')) !== '';
+        $hasBoundEmail = trim((string) ($this->user()->email ?? '')) !== '';
 
         return [
             'email' => 'required|email|max:100|unique:users,email,'.$this->user()?->id,

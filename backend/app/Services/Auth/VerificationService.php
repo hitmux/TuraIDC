@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Auth;
 
 use App\Constants\FinanceLedgerEventType;
@@ -34,13 +36,9 @@ class VerificationService
 {
     private const API_STATUS_SUCCESS = 200;
 
-    private const API_STATUS_FAILED = 400;
-
     private const API_STATUS_NETWORK_ERROR = 500;
 
     private const RESULT_STATUS_SUCCESS = 1;
-
-    private const RESULT_STATUS_FAILED = 2;
 
     private const RESULT_STATUS_NETWORK_ERROR = 3;
 
@@ -743,7 +741,7 @@ class VerificationService
             }
         }
 
-        $driverKey = trim((string) ($context['driver_key'] ?? ''));
+        $driverKey = trim($context['driver_key']);
         if ($driverKey === '') {
             return null;
         }
@@ -783,12 +781,12 @@ class VerificationService
     private function chargeVerificationIfNeeded(User $user, string $traceId): float
     {
         $feeConfig = $this->safeFeeConfig();
-        if (! (bool) ($feeConfig['charge_enabled'] ?? false)) {
+        if (! $feeConfig['charge_enabled']) {
             return 0.0;
         }
 
-        $freeAttempts = max((int) ($feeConfig['free_attempts'] ?? 0), 0);
-        $feeAmount = round(max((float) ($feeConfig['retry_fee'] ?? $feeConfig['amount'] ?? 0), 0), 2);
+        $freeAttempts = max($feeConfig['free_attempts'], 0);
+        $feeAmount = round(max($feeConfig['retry_fee'], 0), 2);
         if ($feeAmount <= 0) {
             return 0.0;
         }
@@ -925,16 +923,6 @@ class VerificationService
         }
 
         return mb_substr($name, 0, 1).str_repeat('*', $len - 2).mb_substr($name, -1);
-    }
-
-    private function maskIdCard(string $idcard): string
-    {
-        $len = strlen($idcard);
-        if ($len < 8) {
-            return str_repeat('*', $len);
-        }
-
-        return substr($idcard, 0, 4).str_repeat('*', $len - 8).substr($idcard, -4);
     }
 
     /**

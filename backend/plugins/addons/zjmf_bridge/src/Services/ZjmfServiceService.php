@@ -26,7 +26,6 @@ class ZjmfServiceService
 
         return [
             'list' => collect($paginator->items())
-                ->filter(fn (mixed $service): bool => $service instanceof Service)
                 ->map(fn (Service $service): array => $this->servicePayload($service))
                 ->values()
                 ->all(),
@@ -74,8 +73,8 @@ class ZjmfServiceService
             'product_id' => (int) ($service->product_id ?? 0),
             'order_id' => (int) ($service->order_id ?? 0),
             'invoice_id' => (int) ($service->invoice_id ?? 0),
-            'invoice_no' => (string) ($service->invoice?->invoice_no ?? ''),
-            'product_type' => (string) ($service->product?->product_type ?? ''),
+            'invoice_no' => (string) ($service->invoice->invoice_no ?? ''),
+            'product_type' => (string) ($service->product->product_type ?? ''),
             'billing_cycle' => (string) ($service->billing_cycle ?? ''),
             'amount' => $this->money($service->amount ?? 0),
             'status' => (int) $service->status,

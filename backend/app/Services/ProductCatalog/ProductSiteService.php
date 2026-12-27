@@ -27,6 +27,24 @@ class ProductSiteService
 {
     use HandlesProductCatalogHelpers;
 
+    private const SITE_PRODUCT_TYPES_CACHE_KEY = 'catalog:site:types';
+
+    private const SITE_ROOT_GROUPS_CACHE_KEY = 'catalog:site:root_groups';
+
+    private const SITE_CHILD_GROUPS_CACHE_KEY = 'catalog:site:children';
+
+    private const SITE_GROUP_CATALOG_CACHE_KEY = 'catalog:site:group_catalog';
+
+    private const SITE_PRODUCT_DETAIL_CACHE_KEY = 'catalog:site:product_detail';
+
+    private const SITE_PRODUCT_TYPES_CACHE_TTL_SECONDS = 900; // 优化：从 300s 提升到 900s（15分钟）
+
+    private const SITE_GROUPS_CACHE_TTL_SECONDS = 900; // 优化：从 300s 提升到 900s（15分钟）
+
+    private const SITE_PRODUCTS_CACHE_TTL_SECONDS = 600; // 优化：从 120s 提升到 600s（10分钟）
+
+    private const SITE_PRODUCT_DETAIL_CACHE_TTL_SECONDS = 600; // 优化：从 120s 提升到 600s（10分钟）
+
     private const SITE_CATALOG_CACHE_TTL_SECONDS = 900; // 优化：从 300s 提升到 900s（15分钟）
 
     /**
@@ -218,7 +236,10 @@ class ProductSiteService
                     ->where('second_product_group_id', (int) $secondGroup->id)
                     ->with(['secondProductGroup.firstProductGroup'])
                     ->withCount([
-                        'products as product_count' => fn (Builder $query) => $query->onSale(),
+                        'products as product_count' => function (Builder $query): void {
+                            /** @var Builder<Product> $query */
+                            $query->onSale();
+                        },
                     ])
                     ->orderBy('sort_order')
                     ->orderBy('id')
@@ -390,7 +411,7 @@ class ProductSiteService
         $visibleProductTypes = ProductType::visibleValues();
 
         if ($visibleProductTypes === []) {
-            return collect();
+            return new Collection;
         }
 
         return Cache::remember(
@@ -415,6 +436,9 @@ class ProductSiteService
         );
     }
 
+    /**
+     * @return Builder<Product>
+     */
     private function saleProductQuery(): Builder
     {
         $visibleProductTypes = ProductType::visibleValues();
@@ -475,10 +499,10 @@ class ProductSiteService
         $directProductCount = (int) ($group->direct_product_count ?? 0);
         $childProductCount = (int) ($group->child_product_count ?? 0);
         $firstGroup = $group->firstProductGroup;
-        $firstGroupCode = trim((string) ($firstGroup?->code ?? ''));
+        $firstGroupCode = trim((string) ($firstGroup->code ?? ''));
         $productType = ProductType::businessValueForFirstGroup($firstGroup, $firstGroupCode);
         $productTypeId = $firstGroup instanceof FirstProductGroup ? (int) $firstGroup->id : ProductType::routeIdOf($firstGroupCode);
-        $firstGroupName = (string) ($firstGroup?->name ?? ProductType::labelOf($firstGroupCode));
+        $firstGroupName = (string) ($firstGroup->name ?? ProductType::labelOf($firstGroupCode));
         $groupPath = ProductGroupHierarchyFields::path($firstGroup, $group, null);
 
         return [
@@ -516,10 +540,10 @@ class ProductSiteService
     {
         $secondGroup = $group->secondProductGroup;
         $firstGroup = $secondGroup?->firstProductGroup;
-        $firstGroupCode = trim((string) ($firstGroup?->code ?? ''));
+        $firstGroupCode = trim((string) ($firstGroup->code ?? ''));
         $productType = ProductType::businessValueForFirstGroup($firstGroup, $firstGroupCode);
         $productTypeId = $firstGroup instanceof FirstProductGroup ? (int) $firstGroup->id : ProductType::routeIdOf($firstGroupCode);
-        $firstGroupName = (string) ($firstGroup?->name ?? ProductType::labelOf($firstGroupCode));
+        $firstGroupName = (string) ($firstGroup->name ?? ProductType::labelOf($firstGroupCode));
         $groupPath = ProductGroupHierarchyFields::path($firstGroup, $secondGroup, $group);
 
         return [
@@ -534,7 +558,7 @@ class ProductSiteService
             // 一级分组图标（图片 / 文字 / 内置图标 / 名称缩写）
             ...ProductGroupIcon::payload($firstGroup, true),
             'second_product_group_id' => $secondGroup instanceof SecondProductGroup ? (int) $secondGroup->id : null,
-            'second_product_group_name' => (string) ($secondGroup?->name ?? ''),
+            'second_product_group_name' => (string) ($secondGroup->name ?? ''),
             'second_product_group_parent_id' => $firstGroup instanceof FirstProductGroup ? (int) $firstGroup->id : null,
             'second_product_group_parent_name' => $firstGroupName,
             'third_product_group_id' => (int) $group->id,
@@ -562,12 +586,12 @@ class ProductSiteService
         $displayNamePayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product, [
             'instance_spec_text' => (string) ($instanceSpec['instance_spec_text'] ?? ''),
         ]);
-        $displayName = trim((string) ($displayNamePayload['product_display_name'] ?? ''));
-        $combinedDisplayName = trim((string) ($displayNamePayload['combined_display_name'] ?? ''));
-        $cpuMemoryDisplay = trim((string) ($displayNamePayload['cpu_memory_display'] ?? ''));
-        $instanceSpecText = trim((string) ($displayNamePayload['instance_spec_text'] ?? ''));
-        $cpuDisplay = trim((string) ($displayNamePayload['cpu_display'] ?? ''));
-        $memoryDisplay = trim((string) ($displayNamePayload['memory_display'] ?? ''));
+        $displayName = trim($displayNamePayload['product_display_name']);
+        $combinedDisplayName = trim($displayNamePayload['combined_display_name']);
+        $cpuMemoryDisplay = trim($displayNamePayload['cpu_memory_display']);
+        $instanceSpecText = trim($displayNamePayload['instance_spec_text']);
+        $cpuDisplay = trim($displayNamePayload['cpu_display']);
+        $memoryDisplay = trim($displayNamePayload['memory_display']);
 
         [$primaryCycle, $primaryPrice] = $this->resolvePrimaryPrice($product, $pricing, $primaryCycle, $primaryPrice);
 
@@ -613,18 +637,18 @@ class ProductSiteService
         $displayNamePayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product, [
             'instance_spec_text' => (string) ($instanceSpecItem['instance_spec_text'] ?? ''),
         ]);
-        $displayName = trim((string) ($displayNamePayload['product_display_name'] ?? ''));
-        $combinedDisplayName = trim((string) ($displayNamePayload['combined_display_name'] ?? ''));
-        $cpuMemoryDisplay = trim((string) ($displayNamePayload['cpu_memory_display'] ?? ''));
-        $instanceSpecText = trim((string) ($displayNamePayload['instance_spec_text'] ?? ''));
-        $cpuDisplay = trim((string) ($displayNamePayload['cpu_display'] ?? ''));
-        $memoryDisplay = trim((string) ($displayNamePayload['memory_display'] ?? ''));
+        $displayName = trim($displayNamePayload['product_display_name']);
+        $combinedDisplayName = trim($displayNamePayload['combined_display_name']);
+        $cpuMemoryDisplay = trim($displayNamePayload['cpu_memory_display']);
+        $instanceSpecText = trim($displayNamePayload['instance_spec_text']);
+        $cpuDisplay = trim($displayNamePayload['cpu_display']);
+        $memoryDisplay = trim($displayNamePayload['memory_display']);
 
         [, $secondGroup, $thirdGroup] = $product->resolvedProductGroupHierarchy();
         $effectiveGroup = $thirdGroup ?? $secondGroup;
         $parentGroup = $thirdGroup ? $secondGroup : $product->resolvedProductGroupHierarchy()[0];
-        $groupSlogan = trim((string) ($effectiveGroup?->description ?? ''));
-        $parentSlogan = trim((string) ($parentGroup?->description ?? ''));
+        $groupSlogan = trim((string) ($effectiveGroup->description ?? ''));
+        $parentSlogan = trim((string) ($parentGroup->description ?? ''));
 
         [$primaryCycle, $primaryPrice] = $this->resolvePrimaryPrice($product, $pricing, $primaryCycle, $primaryPrice);
 
@@ -703,9 +727,9 @@ class ProductSiteService
                     $resolved = $this->resolveProductDisplayNameResolver()->resolveForProduct($item, [
                         'instance_spec_text' => (string) ($itemSpecItem['instance_spec_text'] ?? ''),
                     ]);
-                    $displayName = trim((string) ($resolved['product_display_name'] ?? ''));
-                    $combinedDisplayName = trim((string) ($resolved['combined_display_name'] ?? ''));
-                    $instanceSpecText = trim((string) ($resolved['instance_spec_text'] ?? ''));
+                    $displayName = trim($resolved['product_display_name']);
+                    $combinedDisplayName = trim($resolved['combined_display_name']);
+                    $instanceSpecText = trim($resolved['instance_spec_text']);
 
                     return [
                         'id' => (int) $item->id,
@@ -736,9 +760,15 @@ class ProductSiteService
             ->all();
     }
 
+    /**
+     * @return Builder<SecondProductGroup>
+     */
     private function visibleSecondProductGroupQuery(?string $firstGroupCode = null): Builder
     {
-        return SiteProductGroupQuery::visibleSecondGroups($firstGroupCode);
+        /** @var Builder<SecondProductGroup> $query */
+        $query = SiteProductGroupQuery::visibleSecondGroups($firstGroupCode);
+
+        return $query;
     }
 
     private function resolveVisibleSecondProductGroup(int $groupId): ?SecondProductGroup
@@ -811,7 +841,6 @@ class ProductSiteService
         $configOptions = ProductConfigOptionPresenter::present($configOptions);
 
         return collect($configOptions)
-            ->filter(fn ($item) => is_array($item))
             ->map(function (array $item, int $index) {
                 return [
                     'id' => isset($item['id']) ? (int) $item['id'] : 0,

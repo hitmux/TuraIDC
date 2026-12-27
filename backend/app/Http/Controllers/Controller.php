@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers;
 
 use App\Traits\ApiResponse;
@@ -19,6 +21,7 @@ class Controller extends BaseController
             return $default;
         }
 
+        /** @var mixed $value */
         $value = $request->query($key);
 
         if (is_bool($value)) {

@@ -9,8 +9,12 @@ use App\Models\Concerns\NormalizesTraceId;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 
+/**
+ * @property Carbon|null $refunded_at
+ */
 class Refund extends Model
 {
     use EnsuresTraceId, NormalizesTraceId;
@@ -57,26 +61,41 @@ class Refund extends Model
         return 'RFD'.now()->format('YmdHis').Str::upper(Str::random(8));
     }
 
+    /**
+     * @return BelongsTo<Payment, $this>
+     */
     public function payment(): BelongsTo
     {
         return $this->belongsTo(Payment::class);
     }
 
+    /**
+     * @return BelongsTo<Invoice, $this>
+     */
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class);
     }
 
+    /**
+     * @return BelongsTo<Invoice, $this>
+     */
     public function refundInvoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class, 'refund_invoice_id');
     }
 
+    /**
+     * @return HasMany<RechargeRecord, $this>
+     */
     public function rechargeRecords(): HasMany
     {
         return $this->hasMany(RechargeRecord::class);
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);

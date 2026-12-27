@@ -1,6 +1,6 @@
 ---
 source: guide/deploy/scheduling.md
-sourceHash: 7aff0172e74d0059cf3527e4dad7e2414f4f9239db5c758c50cc1b9b7e62d546
+sourceHash: e4082ae3ed830d2bfaba15df36cdb4fe8ca586e0d30c30c9787163e0960ab530
 generated: zh-hk
 ---
 
@@ -10,7 +10,7 @@ generated: zh-hk
 ## 文檔用途
 
 - 描述當前生產環境真實的部署拓撲與調度模型
-- 對齊時間：`2026-09-13`
+- 對齊時間：`2026-12-26`
 - **全新伺服器部署**先看 `docs/guide/deploy/bare-metal.md`（無面板原生服務部署）或 `docs/guide/deploy/bt-panel.md`（寶塔面板）
 - 配套文檔：
   - `docs/README.md`（文檔入口）
@@ -21,26 +21,26 @@ generated: zh-hk
 
 項目跑在單台寶塔伺服器上，結構如下：
 
-```
-宝塔站点 (Nginx)
-  ├── 官网/用户入口 -> frontend-user-v3-www/dist 静态资源
-  ├── 用户控制台   -> frontend-user-v4-console/dist 静态资源
-  ├── 管理端站点   -> frontend-admin-v3/dist 静态资源
-  └── 后端 API 站点 -> backend/public (PHP-FPM)
-                       │
-                       ├── MySQL 8      (本机或独立实例)
-                       ├── Redis        (缓存)
-                       ├── 宝塔计划任务   每分钟执行一次 schedule:run
-                       └── 宝塔守护进程   常驻 php artisan vnc:relay
+```text
+Nginx Sites
+  ├── frontend-user-v3-www/dist     # 官网/用户入口静态资源
+  ├── frontend-user-v4-console/dist # 用户控制台静态资源
+  ├── frontend-admin-v3/dist        # 管理端静态资源
+  └── backend/public (PHP-FPM)      # 后端 API 站点（PHP 8.6+）
+       ├── MySQL 8                  # 本机或独立实例
+       ├── Redis / Valkey           # 缓存与推荐默认队列
+       ├── schedule:run             # 每分钟执行一次（scheduler:heartbeat）
+       ├── turaidc-queue-worker@    # 推荐：Redis 队列 + 常驻 systemd Worker
+       └── turaidc-edge vnc-relay   # 推荐：Go VNC Relay 守护进程
 ```
 
 生產環境特徵：
 
-- **四端各自獨立寶塔站點**，瀏覽器從三個前端站點直接訪問 API 域名；前端 Nginx 不反代 API
-- **後端入口走 PHP-FPM**，不使用 `php artisan serve` 或 `app:serve`
-- **沒有常駐 Queue Worker**，每分鐘 `schedule:run` 驅動三個入口：`scheduler:heartbeat`（唯一時鐘源，按 15 分鐘槽位去重派發定時任務）、`queue:drain`（後台子進程消費隊列，按 `provision`、業務組 `referral,notification,coupon,default`、定時組 `automation` 三個隊列組分別建 Worker，drain 鎖保證同一隊列不併發，空閒時自動退出）、`scheduler:liveness`（心跳存活探針，心跳異常時仍能告警）
-- **VNC Relay 獨立常駐**：Relay 重啟不會阻塞心跳、支付、新購或續費
-- **新購、續費支付後同步履約**：支付回調內直接調用上游開通/續費，用戶付款後立即生效；同步失敗才回退 `provision` 隊列，由每分鐘心跳 Worker 重試，不再依賴隊列輪詢延遲
+- **四端各自獨立站點**，瀏覽器從三個前端站點直接訪問 API 域名；前端 Nginx 不反代 API
+- **後端入口走 PHP-FPM（PHP 8.6+）**，不使用 `php artisan serve` 或 `app:serve`
+- **推薦隊列與調度模式（Redis + 常駐 `systemd` Worker）**：配置 `QUEUE_CONNECTION=redis` 與 `TURAIDC_EXTERNAL_QUEUE_WORKER=true`，由 `deploy/systemd/turaidc-queue-worker@.service` 為各隊列託管常駐 Worker；每分鐘 `schedule:run` 驅動 `scheduler:heartbeat`（唯一時鐘源，按 15 分鐘槽位去重派發定時任務）與 `scheduler:liveness`（建議獨立 timer 運行）。舊的 `QUEUE_CONNECTION=database` + 每分鐘 `queue:drain` 派生消費模式已標記 `@deprecated`，僅作存量單機/寶塔站點兼容過渡保留，且嚴禁與外部常駐 Worker 同時消費同一隊列
+- **VNC Relay 獨立常駐**：默認推薦同倉 Go 子系統 `/usr/local/bin/turaidc-edge vnc-relay`（`deploy/systemd/turaidc-vnc-relay.service` + `/etc/turaidc/edge.env`），舊 PHP `php artisan vnc:relay` 已標記 `@deprecated`；Relay 重啟不會阻塞心跳、支付、新購或續費
+- **新購、續費支付後同步履約**：支付回調內直接調用上游開通/續費，用戶付款後立即生效；同步失敗才回退 `provision` 隊列由 Worker 重試，不再依賴隊列輪詢延遲
 
 ## 2. 計劃任務配置
 
@@ -59,22 +59,22 @@ php artisan schedule:run >> /dev/null 2>&1
 
 説明：
 
-- 這條計劃每分鐘同時觸發：心跳派發（15 分鐘槽位去重）、隊列消費（`queue:drain` 後台按隊列組建 Worker）與存活探針；任一隊列仍在消費時，drain 鎖只跳過該隊列的重複 Worker，其餘隊列組繼續按分鐘消費
+- 這條計劃每分鐘驅動心跳派發（`scheduler:heartbeat`，按 15 分鐘槽位去重）與內置存活探針；在推薦的 **Redis 隊列 + 常駐 `systemd` Worker** 模式下（`QUEUE_CONNECTION=redis`、`TURAIDC_EXTERNAL_QUEUE_WORKER=true`），隊列由 `deploy/systemd/turaidc-queue-worker@.service` 常駐消費，`schedule:run` 會自動跳過 `queue:drain`。僅在遺留的 `@deprecated` `database` 隊列兼容模式（`TURAIDC_EXTERNAL_QUEUE_WORKER=false`）下，`schedule:run` 才會通過 `queue:drain` 在後台按隊列組拉起短生命週期 Worker
 - **獨立存活探針**：`scheduler:liveness` 雖然默認也掛在 `schedule:run` 中，但如果 cron 服務異常或 PATH 缺失導致 `schedule:run` 整體停跑，內置探針會一併失效。生產環境建議按 [裸機源碼部署 - 獨立調度存活探針](bare-metal.md) 在獨立 cron 任務或 systemd timer 中每 2 分鐘執行一次 `php artisan scheduler:liveness --max-age=180`（並在 `backend/.env` 中配置 `TURAIDC_EXTERNAL_LIVENESS_LOOP=true` 避免重複執行），或由外部監控輪詢 `/api/ready`
-- 不要再配置覆蓋同一隊列的常駐 `queue:work`，避免重複消費；需要低延遲時應按隊列邊界單獨評估
+- 切勿在未開啟 `TURAIDC_EXTERNAL_QUEUE_WORKER=true` 時並行運行常駐 `queue:work` 與 `queue:drain`，避免同一隊列重複消費
 - 任務執行超時強殺（`--timeout` 與 `JobTimedOut` 收斂）依賴 Linux `pcntl`/`SIGALRM`，Windows 開發環境不生效；超時類問題必須在 Linux 環境驗證，Windows 上長任務不會被自動終止
 - 錯過的 15 分鐘心跳槽位默認不自動回放，需依賴任務自身冪等補償或管理端手動觸發
 
 ### 2.2 VNC Relay 守護
 
-在寶塔進程守護或其他進程管理器中增加常駐命令：
+生產環境推薦使用同倉 Go 子系統 `turaidc-edge vnc-relay`（通過 `deploy/systemd/turaidc-vnc-relay.service` 與最小權限 `/etc/turaidc/edge.env` 託管，詳見 [裸機源碼部署](bare-metal.md) 與 [進階操作](generic-more.md)）。若在寶塔面板等環境臨時使用已標記 `@deprecated` 的舊 PHP 單進程中轉兼容模式，可在進程守護中配置：
 
 ```bash
 cd /www/wwwroot/你的项目/backend
 php artisan vnc:relay
 ```
 
-上線前確認 `127.0.0.1:8100` 已監聽；Relay 異常時由守護進程自動重啟。`vnc:ensure-relay` 僅保留為手工健康檢查/故障修復命令，不再註冊到心跳任務。
+上線前確認 `127.0.0.1:8100` 已監聽；Relay 異常時由守護進程自動重啟。`vnc:ensure-relay` 與舊 PHP `vnc:relay` 均已標記 `@deprecated`，僅保留用於手工故障排查或緊急回退，不再註冊到心跳任務。
 
 ### 2.3 後端調度內容
 
@@ -86,7 +86,7 @@ php artisan vnc:relay
 
 典型任務（以代碼為準）：
 
-- `scheduler:heartbeat` / `queue:drain` / `scheduler:liveness`：每分鐘，調度與隊列主幹
+- `scheduler:heartbeat` / `scheduler:liveness`：每分鐘，調度與存活主幹（僅在遺留 `@deprecated` `database` 隊列兼容且 `TURAIDC_EXTERNAL_QUEUE_WORKER=false` 時附帶執行 `queue:drain`）
 - `tickets:cleanup-unused-upstream-uploads`：每分鐘，刪除超保留期未被工單回覆引用的上游上傳文件
 - `open-api:prune-usage-logs`：每週，按 `open_api.usage_log_retention_days`（默認 90 天）清理 API 用量日誌
 - 自動續費檢查、賬單逾期處理、服務到期停用與終止、上游狀態同步、各類日誌清理：由心跳按槽位規則派發，清單見管理端「調度總覽」
@@ -216,14 +216,16 @@ node backend/scripts/build_frontends.mjs --print-env
 - `REDIS_*`：Redis 連接
 - `CACHE_STORE=redis`
 - `SESSION_DRIVER=file`（當前生產口徑）
-- `QUEUE_CONNECTION=database`（當前生產口徑）
+- `QUEUE_CONNECTION=redis`（推薦生產模式，須配合 `TURAIDC_EXTERNAL_QUEUE_WORKER=true` 與常駐 `systemd` Worker `deploy/systemd/turaidc-queue-worker@.service`；舊的 `QUEUE_CONNECTION=database` + 每分鐘 `queue:drain` 模式已標記 `@deprecated`，僅作存量站點兼容過渡保留）
+- `TURAIDC_EXTERNAL_QUEUE_WORKER=true`（使用常駐 `systemd` Worker 時開啟，自動跳過 `schedule:run` 內的 `queue:drain`；僅在遺留 `database` 隊列兼容模式下設為 `false`）
+- `INTERNAL_SUBSYSTEM_SECRET`（至少 32 字節隨機值，啟用同倉 Go `turaidc-edge` 子系統時必填，與 `/etc/turaidc/edge.env` 保持一致；留空 fail-closed）
 - `TURAIDC_PROVISION_QUEUES=provision`（開通隊列組，Worker 超時可達 1200 秒）
 - `TURAIDC_BUSINESS_QUEUES=referral,notification,coupon,default`（業務隊列組；若存量 `.env` 仍含 `provision`，運行時會自動剔除，不會重複消費）
 - `TURAIDC_SCHEDULE_QUEUE=automation`（定時任務隊列組）
 
 四個公開地址可統一使用 HTTP 或 HTTPS；HTTPS 前端不能指向 HTTP API。CORS 會從三個前端 URL 自動生成精確 allowlist，無需在前端 Nginx 增加代理。
 
-Redis 當前用於快取；不要在沒有專項方案和驗證的情況下把會話或隊列切到 Redis。
+Redis/Valkey 推薦同時用於快取與隊列（`CACHE_STORE=redis` + `QUEUE_CONNECTION=redis` + 常駐 `systemd` Worker，建議按 `REDIS_DB=0`、`REDIS_CACHE_DB=1`、`REDIS_VOLATILE_DB=2` 邏輯隔離或拆分獨立實例）；會話保持 `SESSION_DRIVER=file`，不要在沒有專項方案和驗證的情況下把會話切到 Redis。舊的 `QUEUE_CONNECTION=database` + 每分鐘 `queue:drain` 模式已標記 `@deprecated`，僅保留給存量站點兼容過渡。
 
 ### 3.4 受信代理與來源 IP 契約
 
@@ -484,7 +486,7 @@ gunzip -c /path/to/backup.sql.gz | mysql -u用户名 -p密码 数据库名
 
 ## 10. OPcache 生產配置
 
-Laravel 生產環境強烈建議啟用 OPcache 並優化配置。在寶塔面板 → PHP → 配置文件中添加或修改：
+PHP 8.6 已內置 OPcache（無需額外安裝 `php-opcache` 擴展包）。生產環境強烈建議啟用 OPcache + Preloading（默認關閉 JIT 以兼顧穩定性與 CentOS Stream 10 SELinux 最小權限），完整生產模板見 `deploy/php/turaidc-opcache-jit.ini` 與 `backend/preload.php`。在寶塔面板 → PHP → 配置文件中也可按如下基礎項調整：
 
 ```ini
 [opcache]
@@ -496,25 +498,24 @@ opcache.memory_consumption=256
 opcache.max_accelerated_files=20000
 ; 生产环境关闭时间戳验证，部署后需手动重启 PHP-FPM 或清除 OPcache
 opcache.validate_timestamps=0
-; 禁用文件保存，减少 I/O
+; 保留 DocBlock 注释
 opcache.save_comments=1
-opcache.fast_shutdown=1
 ; 仅缓存项目文件，排除 vendor 中不常用的文件
-opcache.blacklist_filename=/www/server/php/82/etc/opcache_blacklist.txt
+opcache.blacklist_filename=/www/server/php/86/etc/opcache_blacklist.txt
 ```
 
 **部署後必須重啟 PHP-FPM** 使 OPcache 和路由/配置快取生效：
 
 ```bash
 # 宝塔面板 → PHP → 重启
-# 或命令行
-sudo systemctl restart php-fpm-82
+# 或命令行（CentOS Stream 10 为 php-fpm，Debian 13 为 php8.6-fpm）
+sudo systemctl restart php-fpm
 ```
 
 **OPcache 黑名單文件**（可選，排除不需要快取的文件）：
 
 ```text
-# /www/server/php/82/etc/opcache_blacklist.txt
+# /www/server/php/86/etc/opcache_blacklist.txt
 /vendor/phpunit/
 /vendor/mockery/
 /vendor/phpspec/

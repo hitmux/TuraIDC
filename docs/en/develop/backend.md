@@ -1,15 +1,15 @@
 ---
 status: current
-updated: 2026-09-13
+updated: 2026-12-26
 owner: backend-platform
 source: develop/backend.md
-sourceHash: c72f52e4e161b7ec14f7f8a41e29c50be5293943502c06b94555aa59703166cb
-translatedAt: 2026-10-26
+sourceHash: deafa287b54f3cd4405a4503d006f31ce0bd65a838cf32a9d545bedaabc6907d
+translatedAt: 2026-12-26
 ---
 
 # Backend Engineering Standards
 
-This document defines the long-term standard for subsequent manual development, review, refactoring, and third-party integration governance of the TuraIDC Laravel 12 backend. The goal is to make backend code readable, testable, replaceable, and traceable, and to reduce the cost of subsequent manual maintenance.
+This document defines the long-term standard for subsequent manual development, review, refactoring, and third-party integration governance of the TuraIDC Laravel 13 (PHP 8.6+) backend. The goal is to make backend code readable, testable, replaceable, and traceable, and to reduce the cost of subsequent manual maintenance.
 
 Important constraint: the current development documents, development standards, and other binding documents are not completely truthful and are not guaranteed to be entirely accurate. Subsequent governance must be based primarily on current code inspection, real routes, observable runtime behavior, and necessary controlled verification; when a document is found to conflict with the current code, record the conflict first, and then update or supplement the document according to the inspection conclusions.
 

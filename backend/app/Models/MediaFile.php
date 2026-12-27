@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
@@ -29,6 +31,9 @@ class MediaFile extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<AdminUser, $this>
+     */
     public function uploader(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'uploaded_by');

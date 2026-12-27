@@ -5,7 +5,12 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $received_at
+ * @property Carbon|null $processed_at
+ */
 final class ZjmfHostSyncEvent extends Model
 {
     protected $table = 'zjmf_host_sync_events';

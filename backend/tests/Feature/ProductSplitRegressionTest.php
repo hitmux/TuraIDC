@@ -468,7 +468,6 @@ class ProductSplitRegressionTest extends TestCase
         );
 
         $method = new \ReflectionMethod($service, 'buildUpstreamCartPayload');
-        $method->setAccessible(true);
         $payload = (array) $method->invoke($service, $order);
 
         $this->assertSame(9001, $payload['product_id'] ?? null);

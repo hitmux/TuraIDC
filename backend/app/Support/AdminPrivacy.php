@@ -163,7 +163,7 @@ class AdminPrivacy
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
             $segments = explode('.', $ip);
 
-            return ($segments[0] ?? '*').'.'.($segments[1] ?? '*').'.*.*';
+            return $segments[0].'.'.($segments[1] ?? '*').'.*.*';
         }
 
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {

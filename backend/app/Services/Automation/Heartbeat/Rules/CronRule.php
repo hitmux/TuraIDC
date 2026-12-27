@@ -27,7 +27,7 @@ final readonly class CronRule implements TriggerRule
         return $this->expression;
     }
 
-    public function nextDueAfter(CarbonInterface $time): ?CarbonImmutable
+    public function nextDueAfter(CarbonInterface $time): CarbonImmutable
     {
         $next = CronExpression::factory($this->expression)
             ->getNextRunDate($time, 0, false, (string) config('app.timezone', date_default_timezone_get()));

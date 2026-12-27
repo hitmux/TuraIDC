@@ -6,11 +6,15 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
 /**
  * 支付渠道对账批次。
  *
  * 一批 = 一次导入的渠道结算单 + 与本地 payments 的比对结果。
+ *
+ * @property Carbon|null $period_start
+ * @property Carbon|null $period_end
  */
 class PaymentReconciliation extends Model
 {

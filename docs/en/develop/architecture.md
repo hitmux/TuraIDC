@@ -1,10 +1,10 @@
 ---
 status: current
-updated: 2026-09-13
+updated: 2026-12-26
 owner: backend-platform
 source: develop/architecture.md
-sourceHash: de9689f0c91ef395d9cfc3156493a18591b334de7df4b20cee79e22fbd22e369
-translatedAt: 2026-10-26
+sourceHash: c9db682f4bd91f2372072f3aa001a98010028e093ee2f2916c4c7dd6a3f1cff8
+translatedAt: 2026-12-26
 ---
 
 # Current Architecture
@@ -15,16 +15,17 @@ This document is the current source of truth for the system architecture. It is 
 
 ```text
 turaidc/
-├── backend/                  Laravel 12 后端
-├── frontend-admin-v3/        当前管理端，Vue 3 + TDesign
-├── frontend-user-v3-www/     官网与用户入口，Vue 3 + Element Plus
-├── frontend-user-v4-console/ 新版用户控制台，Vue 3 + TDesign
-├── shared/                   跨前端共享包
-├── site-web/                 Astro 开源宣传官网（www.turaidc.com）
-├── docs-web/                 VitePress 多语言文档站（docs.turaidc.com）
-├── deploy/                   部署模板与运维辅助脚本
-├── demo/                     演示站点与快速试用配置
-└── docs/                     项目长期开发文档
+├── backend/                  # Laravel 13 backend (PHP 8.6+)
+├── go-subsystems/            # In-repo Go modular subsystems (turaidc-edge: vnc-relay / egress-gateway / ops-agent)
+├── frontend-admin-v3/        # Current admin panel, Vue 3 + TDesign
+├── frontend-user-v3-www/     # Official website and user portal, Vue 3 + Element Plus
+├── frontend-user-v4-console/ # New user console, Vue 3 + TDesign
+├── shared/                   # Cross-frontend shared package
+├── site-web/                 # Astro open-source marketing site (www.turaidc.com)
+├── docs-web/                 # VitePress multilingual documentation site (docs.turaidc.com)
+├── deploy/                   # Deployment templates and ops helper scripts
+├── demo/                     # Demo site and quick-trial configuration
+└── docs/                     # Long-term project development documentation
 ```
 
 The paths `frontend-admin`, `frontend-client`, `frontend-user-v3-console`, `frontend-www-v2`, and `frontend-console-v2` do not exist. If these paths appear in documentation or scripts, treat them as historical references first and verify them against the real directories.
@@ -33,19 +34,21 @@ The paths `frontend-admin`, `frontend-client`, `frontend-user-v3-console`, `fron
 
 Technology baseline:
 
-- PHP 8.3+
-- Laravel 12
+- PHP 8.6+ (repo-wide `declare(strict_types=1)` architecture gate; OPcache + Preloading recommended, JIT disabled by default)
+- Laravel 13
 - Sanctum 4 token authentication
 - MySQL 5.7.44 / 8.x dual-version compatible
-- Redis cache
-- `database` queue driver
+- Redis cache and recommended default queue driver (resident `systemd` workers; legacy `database` queue + `queue:drain` mode is marked `@deprecated`)
+- In-repo Go 1.24+ modular subsystems (`go-subsystems/`, single multi-subcommand binary `turaidc-edge` for long-lived connections, SSRF-hardened concurrent egress, and lightweight ops daemons)
 - Local unified entry point: `php artisan app:serve`
 
 Main directories:
 
 - `app/Http/Controllers/Admin/V2/`: admin-side API controllers.
 - `app/Http/Controllers/Client/V2/`: client-side API controllers.
+- `app/Http/Controllers/Internal/V1/`: thin loopback control-plane controllers for in-repo Go subsystems (guarded by `internal.subsystem` HMAC-SHA256 + Nonce replay middleware).
 - `app/Http/Controllers/`: the base controller and public entry points (such as `SecureAssetController`); public site APIs live under `Controllers/Site/V2/`.
+- `app/Enums/`, `app/ValueObjects/`: strongly typed Backed Enum state machines and immutable `Money` value object (enforced at PHPStan Level 8 with zero baseline).
 - `app/Http/Requests/Admin/V2|Client/V2/`: admin-side and client-side FormRequests.
 - `app/Http/Resources/Admin/V2|Client/V2/`: admin-side and client-side API Resources; the remaining Resources are organized by public business domain.
 - `app/Services/`: the main business layer, already consolidated by domain into `Finance`, `Order`, `ProductCatalog`, `ClientServiceConsole`, `Provisioning`, `Upstream`, `Supplier`, `Integrations`, `OpenApi`, `ZjmfUpstream`, `Notification`, `Ticket`, and others.
@@ -62,7 +65,8 @@ Route responsibilities:
 - `routes/v2-client.php`: client-side V2 API, passing through `auth:sanctum` + `ensure.client`; callbacks and public entry points such as payment, real-name verification, and VNC token have their own signature verification and rate limiting.
 - `routes/v2-open.php`: open API (`/api/v2/open/*`), API Key authentication (`api.key:{domain},{action}` middleware, scope authorization + IP allowlist) plus `throttle:open-api` rate limiting, for system-to-system integration and resale-chain calls.
 - `routes/v2-zjmf-upstream.php`: ZJMF upstream protocol entry (`/api/v2/zjmf/*`), allowing ZJMF Finance to connect to this system as an upstream provider; `/zjmf_api_login` exchanges for a JWT and then passes through the `zjmf.upstream` middleware.
-- `routes/console.php`: scheduled tasks (heartbeat, queue consumption, probes, and periodic cleanup).
+- `routes/internal-v1.php`: internal control-plane endpoints (`/api/internal/v1/*`) for in-repo Go subsystems, restricted to loopback with fail-closed HMAC-SHA256 verification and Nonce anti-replay (`internal.subsystem`).
+- `routes/console.php`: scheduled tasks (heartbeat, probes, and periodic cleanup).
 - `routes/web.php`: non-API entry points (installation wizard, SEO dynamic rendering, robots/sitemap) and static compatibility.
 
 Direct API refactor route conventions:
@@ -168,10 +172,12 @@ Do not use `php artisan serve` in place of `app:serve`.
 
 ## 5. Production Runtime
 
-- Backend production entry: PHP-FPM pointing at `backend/public`.
-- Scheduling and queues: driven by BaoTa Panel's per-minute `php artisan schedule:run`, which runs three resident entry points — `scheduler:heartbeat` (the only clock source, dispatching scheduled tasks deduplicated by 15-minute slot, without consuming the queue inline), `queue:drain` (background subprocesses consuming the queue, creating one Worker per queue group across the three groups `provision`, the business group `referral,notification,coupon,default`, and the schedule group `automation`; the drain lock guarantees the same queue is not consumed concurrently), and `scheduler:liveness` (the heartbeat liveness probe). There is also a per-minute cleanup of uploaded ticket files and a weekly cleanup of open API usage logs.
+- Backend production entry: PHP-FPM pointing at `backend/public` (OPcache + Preloading recommended; JIT disabled by default for stability and CentOS Stream 10 SELinux least-privilege compatibility, see `deploy/php/turaidc-opcache-jit.ini`).
+- Scheduling and queues: recommended default is **Redis queue + resident `systemd` Workers** (`QUEUE_CONNECTION=redis`, `TURAIDC_EXTERNAL_QUEUE_WORKER=true`, managed per queue via `deploy/systemd/turaidc-queue-worker@.service`); `scheduler:heartbeat` remains the sole clock source driven by per-minute `php artisan schedule:run` for 15-minute slot dispatch. The legacy `database` queue + per-minute `queue:drain` mode is retained as `@deprecated` and removed from the primary maintenance path.
 - Queue groups are configured by `TURAIDC_PROVISION_QUEUES` / `TURAIDC_BUSINESS_QUEUES` / `TURAIDC_SCHEDULE_QUEUE`; provision-type task Workers can time out at up to 1200 seconds, and missed 15-minute slots are not replayed automatically by default.
-- VNC Relay: runs independently via `php artisan vnc:relay`, auto-restarted by the BaoTa daemon or a process manager, and not launched by the heartbeat task.
+- Go modular subsystems (`turaidc-edge` built from `go-subsystems/`):
+  - VNC Relay: managed by `deploy/systemd/turaidc-vnc-relay.service` running `turaidc-edge vnc-relay` (high-concurrency goroutine bidirectional relay + `Dialer.Control` SSRF/DNS-rebinding protection, coordinating with Laravel over `/api/internal/v1/vnc/*`; legacy PHP `php artisan vnc:relay` is `@deprecated`).
+  - Egress gateway & ops agent: optionally enable `turaidc-edge egress-gateway` (`deploy/systemd/turaidc-egress-gateway.service`) and `turaidc-edge ops-agent` (`deploy/systemd/turaidc-ops-agent.service`) for concurrent upstream fan-out, continuous health probing, signed IP-ban hit flushing, and streaming gzip log archiving.
 - Asynchronous tasks may have a 0-60 second delay.
 - Frontends are built separately and published as site statics:
   - `frontend-admin-v3/dist`

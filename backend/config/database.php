@@ -1,7 +1,10 @@
 <?php
 
+use Pdo\Mysql;
+
 return [
     'default' => env('DB_CONNECTION', 'mysql'),
+    'mysqldump_path' => env('MYSQLDUMP_PATH'),
     'connections' => [
         'mysql' => [
             'driver' => 'mysql',
@@ -20,7 +23,7 @@ return [
             'strict' => true,
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
-                PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+                Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
             ]) : [],
         ],
     ],

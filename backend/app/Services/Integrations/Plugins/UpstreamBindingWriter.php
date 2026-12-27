@@ -43,14 +43,14 @@ class UpstreamBindingWriter
     private function persistSupplierBinding(Supplier $supplier, array $bindingPayload): ?int
     {
         $existingBinding = $this->existingSupplierBinding((int) $supplier->id);
-        $providerKey = trim((string) ($bindingPayload['provider_key'] ?? $existingBinding?->provider_key ?? ''));
+        $providerKey = trim((string) ($bindingPayload['provider_key'] ?? $existingBinding->provider_key ?? ''));
         $pluginId = $this->pluginIdForProvider($providerKey);
         if ($providerKey === '' || $pluginId === null) {
             return null;
         }
 
         $environment = $this->nullableString(
-            $bindingPayload['environment'] ?? $existingBinding?->environment ?? null,
+            $bindingPayload['environment'] ?? $existingBinding->environment ?? null,
             60
         ) ?? 'production';
         $identity = [
@@ -96,13 +96,13 @@ class UpstreamBindingWriter
             'plugin_id' => $pluginId,
             'provider_key' => $providerKey,
             'environment' => $environment,
-            'status' => (int) ($bindingPayload['status'] ?? $existingBinding?->status ?? $supplier->status ?? 0),
+            'status' => (int) ($bindingPayload['status'] ?? $existingBinding->status ?? $supplier->status ?? 0),
             'ticket_delivery_enabled' => $providerKey === ProviderKey::ZJMF_FINANCE_API
-                ? (int) ($bindingPayload['ticket_delivery_enabled'] ?? $existingRow?->ticket_delivery_enabled ?? 0)
+                ? (int) ($bindingPayload['ticket_delivery_enabled'] ?? $existingRow->ticket_delivery_enabled ?? 0)
                 : 0,
-            'priority' => (int) ($bindingPayload['priority'] ?? $existingBinding?->priority ?? $supplier->sort_order ?? 0),
-            'base_url' => $this->nullableString($bindingPayload['base_url'] ?? $existingRow?->base_url ?? null, 255),
-            'account_name' => $this->nullableString($bindingPayload['account_name'] ?? $existingRow?->account_name ?? null, 120),
+            'priority' => (int) ($bindingPayload['priority'] ?? $existingBinding->priority ?? $supplier->sort_order ?? 0),
+            'base_url' => $this->nullableString($bindingPayload['base_url'] ?? $existingRow->base_url ?? null, 255),
+            'account_name' => $this->nullableString($bindingPayload['account_name'] ?? $existingRow->account_name ?? null, 120),
             'config_json' => $this->encodeJson([
                 'legacy_supplier_code' => $this->nullableString($supplier->code ?? null, 120),
                 'provider_config_present' => $providerConfig !== [],
@@ -300,22 +300,6 @@ class UpstreamBindingWriter
         }
 
         return json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    }
-
-    /**
-     * @param  array<string, mixed>  $secrets
-     * @return array<string, bool>|null
-     */
-    private function hasSecretMap(array $secrets): ?array
-    {
-        $map = [];
-        foreach ($secrets as $key => $value) {
-            if ($value !== null && $value !== '' && $value !== []) {
-                $map[$key] = true;
-            }
-        }
-
-        return $map === [] ? null : $map;
     }
 
     /**

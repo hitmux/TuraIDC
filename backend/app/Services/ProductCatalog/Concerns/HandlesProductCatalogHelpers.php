@@ -11,26 +11,6 @@ use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 
 trait HandlesProductCatalogHelpers
 {
-    private const SITE_PRODUCT_TYPES_CACHE_KEY = 'catalog:site:types';
-
-    private const SITE_ROOT_GROUPS_CACHE_KEY = 'catalog:site:root_groups';
-
-    private const SITE_CHILD_GROUPS_CACHE_KEY = 'catalog:site:children';
-
-    private const SITE_GROUP_CATALOG_CACHE_KEY = 'catalog:site:group_catalog';
-
-    private const SITE_PRODUCTS_CACHE_KEY = 'catalog:site:products';
-
-    private const SITE_PRODUCT_DETAIL_CACHE_KEY = 'catalog:site:product_detail';
-
-    private const SITE_PRODUCT_TYPES_CACHE_TTL_SECONDS = 900; // 优化：从 300s 提升到 900s（15分钟）
-
-    private const SITE_GROUPS_CACHE_TTL_SECONDS = 900; // 优化：从 300s 提升到 900s（15分钟）
-
-    private const SITE_PRODUCTS_CACHE_TTL_SECONDS = 600; // 优化：从 120s 提升到 600s（10分钟）
-
-    private const SITE_PRODUCT_DETAIL_CACHE_TTL_SECONDS = 600; // 优化：从 120s 提升到 600s（10分钟）
-
     private function forgetSiteCatalogCache(): void
     {
         app(SiteCatalogCacheInvalidator::class)->flush();

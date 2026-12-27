@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
@@ -28,11 +30,17 @@ class ThirdProductGroup extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<SecondProductGroup, $this>
+     */
     public function secondProductGroup(): BelongsTo
     {
         return $this->belongsTo(SecondProductGroup::class, 'second_product_group_id');
     }
 
+    /**
+     * @return HasMany<Product, $this>
+     */
     public function products(): HasMany
     {
         return $this->hasMany(Product::class, 'product_group_id');

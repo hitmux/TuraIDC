@@ -266,7 +266,7 @@ class GeetestCaptchaService
                 'action' => $action,
                 'message' => '',
                 'data' => ['verified' => true],
-                'raw' => is_array($data) ? $data : [],
+                'raw' => $data,
             ];
         } catch (\Throwable $exception) {
             Log::warning('[captcha:geetest] validate exception', [

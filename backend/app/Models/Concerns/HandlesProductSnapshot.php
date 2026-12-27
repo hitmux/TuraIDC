@@ -31,7 +31,7 @@ trait HandlesProductSnapshot
         $product = $this->product ?? null;
         if ($product instanceof Product) {
             // 同 Product::getNameAttribute()：走容器单例，避免每次访问都新建解析器而丢掉其内部缓存
-            $displayName = trim((string) (app(ProductDisplayNameResolver::class)->resolveForProduct($product)['product_display_name'] ?? ''));
+            $displayName = trim(app(ProductDisplayNameResolver::class)->resolveForProduct($product)['product_display_name']);
 
             return $displayName !== '' ? $displayName : null;
         }

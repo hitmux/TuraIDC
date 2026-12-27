@@ -1,15 +1,11 @@
 includes:
     - vendor/larastan/larastan/extension.neon
-    - phpstan-baseline.neon
 
 parameters:
 
     paths:
         - app
-
-    scanFiles:
-        - plugins/gateways/epay/lib/EpayClient.php
-        - plugins/servers/zjmf_finance/lib/ZjmfFinanceTransport.php
+        - plugins
 
     # The level 9 is the highest level
     level: 5
@@ -19,6 +15,9 @@ parameters:
         - storage (?)
         - vendor
         - tests (?)
+        - plugins/*/*/tests (?)
+        - plugins/*/*/Tests (?)
+        - plugins/*/*/config (?)
         - scripts
         - config
         - database/migrations

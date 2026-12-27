@@ -144,7 +144,7 @@ class AdminRoleService
     }
 
     /**
-     * @param  string[]  $permissions
+     * @param  array<mixed>  $permissions
      * @return string[]
      */
     private function normalizePermissions(array $permissions, ?AdminUser $operator = null): array

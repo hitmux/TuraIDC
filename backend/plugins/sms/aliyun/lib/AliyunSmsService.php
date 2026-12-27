@@ -93,9 +93,9 @@ class AliyunSmsService
         );
 
         return [
-            'success' => $result['success'] ?? false,
+            'success' => $result['success'],
             'action' => $action,
-            'message' => ($result['success'] ?? false) ? '测试短信发送成功' : ($result['message'] ?? '发送失败'),
+            'message' => $result['success'] ? '测试短信发送成功' : ($result['message'] ?? '发送失败'),
             'data' => $result,
         ];
     }
@@ -116,7 +116,7 @@ class AliyunSmsService
         );
 
         return [
-            'success' => $result['success'] ?? false,
+            'success' => $result['success'],
             'action' => $action,
             'message' => $result['message'] ?? '',
             'data' => $result,
@@ -154,7 +154,7 @@ class AliyunSmsService
         );
 
         return [
-            'success' => $result['success'] ?? false,
+            'success' => $result['success'],
             'action' => $action,
             'message' => $result['message'] ?? '',
             'data' => $result,

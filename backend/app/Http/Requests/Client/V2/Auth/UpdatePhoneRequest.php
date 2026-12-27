@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Requests\Client\V2\Auth;
 
 use App\Http\Requests\Client\V2\Common\ClientFormRequest;
@@ -17,7 +19,7 @@ class UpdatePhoneRequest extends ClientFormRequest
 
     public function rules(): array
     {
-        $hasBoundPhone = trim((string) ($this->user()?->phone ?? '')) !== '';
+        $hasBoundPhone = trim((string) ($this->user()->phone ?? '')) !== '';
 
         return [
             'phone' => ['required', 'string', 'max:20', function (string $attribute, mixed $value, Closure $fail) {

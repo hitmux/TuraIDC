@@ -87,6 +87,25 @@ return [
         'allow_private_upstream' => (bool) env('VNC_RELAY_ALLOW_PRIVATE_UPSTREAM', env('APP_ENV') === 'local'),
     ],
 
+    // 同仓 Go 模块化子系统（turaidc-edge）内部控制面通信配置
+    'internal_subsystem' => [
+        // 留空时一律 fail-closed（返回 503 拒服），绝不降级为空密钥计算 HMAC
+        'secret' => trim((string) env('INTERNAL_SUBSYSTEM_SECRET', '')),
+        'max_skew_seconds' => (int) env('INTERNAL_SUBSYSTEM_MAX_SKEW_SECONDS', 60),
+        'allowed_ips' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('INTERNAL_SUBSYSTEM_ALLOWED_IPS', '127.0.0.1,::1')),
+        ))),
+    ],
+
+    // 同仓 Go 安全出站与并发扇出边车（turaidc-edge egress-gateway）
+    'egress_gateway' => [
+        'enabled' => (bool) env('EGRESS_GATEWAY_ENABLED', false),
+        'base_url' => trim((string) env('EGRESS_GATEWAY_BASE_URL', 'http://127.0.0.1:8110')),
+        'timeout' => (int) env('EGRESS_GATEWAY_TIMEOUT', 30),
+        'max_concurrency' => (int) env('EGRESS_GATEWAY_MAX_CONCURRENCY', 32),
+    ],
+
     // 官网 SEO 动态渲染（Laravel 生成完整 HTML，解决 SPA 无 SEO 问题）
     'seo' => [
         // 前端构建产物 shell（index.html）地址。

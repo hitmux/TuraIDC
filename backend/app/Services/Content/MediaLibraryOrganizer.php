@@ -102,8 +102,8 @@ class MediaLibraryOrganizer
         if (! $dryRun) {
             foreach ($mediaRowTargets as $mediaId => $plan) {
                 $sourcePath = $plan['source'] ?? null;
-                $targetPath = $plan['target'] ?? null;
-                if (! is_string($sourcePath) || ! is_string($targetPath) || ($readyPathMap[$sourcePath] ?? null) !== $targetPath) {
+                $targetPath = $plan['target'];
+                if (! is_string($sourcePath) || ($readyPathMap[$sourcePath] ?? null) !== $targetPath) {
                     continue;
                 }
 
@@ -544,7 +544,7 @@ class MediaLibraryOrganizer
             return null;
         }
 
-        $candidate = MediaFileService::relativePath(($matches[1] ?? '').($matches[2] ?? ''));
+        $candidate = MediaFileService::relativePath($matches[1].$matches[2]);
 
         return @is_file(public_path(ltrim($candidate, '/'))) ? $candidate : null;
     }
@@ -592,7 +592,7 @@ class MediaLibraryOrganizer
 
         return array_values(array_unique(array_map(
             fn (string $path) => '/'.ltrim(str_replace('\\', '/', $path), '/'),
-            $matches[0] ?? []
+            $matches[0]
         )));
     }
 }

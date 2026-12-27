@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Content;
 
 use App\Exceptions\BusinessException;
@@ -97,11 +99,18 @@ class ContentCategoryService
 
     /**
      * @param  array<string, mixed>  $data
-     * @return array<string, mixed>
+     * @return array{
+     *     content_type: string,
+     *     name: string,
+     *     slug: string,
+     *     description: string|null,
+     *     status: int,
+     *     sort_order: int,
+     * }
      */
     private function preparePayload(array $data, ?ContentCategory $category = null): array
     {
-        $contentType = trim((string) ($data['content_type'] ?? $data['type'] ?? $category?->type ?? ''));
+        $contentType = trim((string) ($data['content_type'] ?? $data['type'] ?? $category->type ?? ''));
         throw_if(! in_array($contentType, [ContentArticle::TYPE_NOTICE, ContentArticle::TYPE_HELP], true), new BusinessException('分类类型不正确'));
 
         $name = trim((string) ($data['name'] ?? ''));
@@ -123,8 +132,8 @@ class ContentCategoryService
                 ignoreId: $category?->id,
             ),
             'description' => $this->normalizeNullableString($data['description'] ?? null),
-            'status' => (int) (($data['status'] ?? $category?->status ?? 1) ? 1 : 0),
-            'sort_order' => max((int) ($data['sort_order'] ?? $category?->sort_order ?? 0), 0),
+            'status' => (int) (($data['status'] ?? $category->status ?? 1) ? 1 : 0),
+            'sort_order' => max((int) ($data['sort_order'] ?? $category->sort_order ?? 0), 0),
         ];
     }
 

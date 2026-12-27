@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Support;
 
 use InvalidArgumentException;
+use SensitiveParameter;
 
 /**
  * 上游服务商 API 专用 HS256 JWT（自签自验）。
@@ -28,12 +29,12 @@ final class UpstreamJwt
     /**
      * APP_KEY 是上游 JWT 的唯一签名密钥。空值、短值或示例占位符都不能参与 HMAC。
      */
-    public static function isUsableKey(string $key): bool
+    public static function isUsableKey(#[SensitiveParameter] string $key): bool
     {
         return self::keyMaterial($key) !== null;
     }
 
-    public static function encode(array $claims, string $key): string
+    public static function encode(array $claims, #[SensitiveParameter] string $key): string
     {
         $key = self::keyMaterial($key);
         if ($key === null) {
@@ -55,7 +56,7 @@ final class UpstreamJwt
     /**
      * @return array<string, mixed>|null 验签或有效期不通过时返回 null
      */
-    public static function decode(string $token, string $key): ?array
+    public static function decode(#[SensitiveParameter] string $token, #[SensitiveParameter] string $key): ?array
     {
         $key = self::keyMaterial($key);
         if ($key === null) {
@@ -148,7 +149,7 @@ final class UpstreamJwt
         return $issuer !== '' ? $issuer : trim((string) config('app.url', ''));
     }
 
-    private static function signature(string $header, string $payload, string $key): string
+    private static function signature(string $header, string $payload, #[SensitiveParameter] string $key): string
     {
         return self::base64UrlEncode(hash_hmac(self::SIGNING_ALGO, $header.'.'.$payload, $key, true));
     }
@@ -165,7 +166,7 @@ final class UpstreamJwt
         return (string) base64_decode($padded, true);
     }
 
-    private static function keyMaterial(string $key): ?string
+    private static function keyMaterial(#[SensitiveParameter] string $key): ?string
     {
         $key = trim($key);
         if ($key === '' || self::isExampleKey($key)) {
@@ -188,7 +189,7 @@ final class UpstreamJwt
         return $key;
     }
 
-    private static function isExampleKey(string $key): bool
+    private static function isExampleKey(#[SensitiveParameter] string $key): bool
     {
         $normalized = strtolower(trim($key));
         $placeholders = [

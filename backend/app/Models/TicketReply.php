@@ -1,12 +1,19 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 
-/** @property array<int, array<string, mixed>> $attachments */
+/**
+ * @property array<int, array<string, mixed>> $attachments
+ * @property Carbon|null $created_at
+ * @property Carbon|null $recalled_at
+ */
 class TicketReply extends Model
 {
     public $timestamps = false;

@@ -81,7 +81,6 @@ HTML;
     private function invoke(string $method, array $args): mixed
     {
         $reflection = new ReflectionMethod(ServiceNatService::class, $method);
-        $reflection->setAccessible(true);
 
         return $reflection->invokeArgs(app(ServiceNatService::class), $args);
     }

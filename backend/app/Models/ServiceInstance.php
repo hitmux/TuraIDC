@@ -10,7 +10,18 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property string|null $billing_cycle
+ * @property string|null $renewal_price
+ * @property array<string, mixed>|null $pricing_snapshot_json
+ * @property array<string, mixed>|null $provision_snapshot_json
+ * @property Carbon|null $opened_at
+ * @property Carbon|null $expires_at
+ * @property Carbon|null $suspended_at
+ * @property Carbon|null $terminated_at
+ */
 class ServiceInstance extends Model
 {
     use NormalizesTraceId;
@@ -81,31 +92,49 @@ class ServiceInstance extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * @return BelongsTo<Product, $this>
+     */
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
     }
 
+    /**
+     * @return BelongsTo<Supplier, $this>
+     */
     public function supplier(): BelongsTo
     {
         return $this->belongsTo(Supplier::class);
     }
 
+    /**
+     * @return BelongsTo<Server, $this>
+     */
     public function server(): BelongsTo
     {
         return $this->belongsTo(Server::class);
     }
 
+    /**
+     * @return BelongsTo<Invoice, $this>
+     */
     public function sourceInvoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class, 'source_invoice_id');
     }
 
+    /**
+     * @return HasOne<Invoice, $this>
+     */
     public function invoice(): HasOne
     {
         $invoice = new Invoice;
@@ -116,11 +145,17 @@ class ServiceInstance extends Model
         return $this->hasOne(Invoice::class, $foreignKey);
     }
 
+    /**
+     * @return HasOne<Order, $this>
+     */
     public function order(): HasOne
     {
         return $this->hasOne(Order::class, 'service_id');
     }
 
+    /**
+     * @return HasMany<Invoice, $this>
+     */
     public function invoices(): HasMany
     {
         $invoice = new Invoice;
@@ -131,21 +166,33 @@ class ServiceInstance extends Model
         return $this->hasMany(Invoice::class, $foreignKey);
     }
 
+    /**
+     * @return HasMany<ServiceLifecycleLog, $this>
+     */
     public function lifecycleLogs(): HasMany
     {
         return $this->hasMany(ServiceLifecycleLog::class, 'service_instance_id');
     }
 
+    /**
+     * @return HasMany<ServiceOperationLog, $this>
+     */
     public function operationLogs(): HasMany
     {
         return $this->hasMany(ServiceOperationLog::class, 'service_instance_id');
     }
 
+    /**
+     * @return HasMany<ServiceRemoteSnapshot, $this>
+     */
     public function remoteSnapshots(): HasMany
     {
         return $this->hasMany(ServiceRemoteSnapshot::class, 'service_instance_id');
     }
 
+    /**
+     * @return HasMany<Ticket, $this>
+     */
     public function tickets(): HasMany
     {
         return $this->hasMany(Ticket::class, 'service_instance_id');

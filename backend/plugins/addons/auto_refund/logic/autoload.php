@@ -20,7 +20,7 @@ spl_autoload_register(static function (string $class): void {
     }
 
     $relative = substr($class, strlen($prefix));
-    if ($relative === false || $relative === '') {
+    if ($relative === '') {
         return;
     }
 

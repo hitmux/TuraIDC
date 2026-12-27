@@ -474,7 +474,6 @@ class ServiceUpstreamBindingWriter
 
     /**
      * @param  array<string, mixed>  $provisionData
-     * @return array<string, mixed>
      */
     private function callbackTokenForService(Service $service, array $provisionData): ?string
     {

@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\System;
 
 use App\Models\ScheduleRunLog;
@@ -811,7 +813,8 @@ class ScheduleRunLogService
             ->get();
 
         return $tasks->map(function ($task) {
-            $lastRun = $task->last_run_at ? Carbon::parse($task->last_run_at) : null;
+            $lastRunAt = $task->getAttribute('last_run_at');
+            $lastRun = $lastRunAt ? Carbon::parse($lastRunAt) : null;
             $minutesSinceLastRun = $lastRun ? (int) $lastRun->diffInMinutes(now()) : null;
 
             return [
@@ -819,10 +822,10 @@ class ScheduleRunLogService
                 'last_run_at' => $lastRun?->toDateTimeString(),
                 'minutes_since_last_run' => $minutesSinceLastRun,
                 'health' => $this->evaluateHealth($minutesSinceLastRun),
-                'total_runs_24h' => (int) $task->total_runs,
-                'failed_count_24h' => (int) $task->failed_count,
-                'skipped_count_24h' => (int) ($task->skipped_count ?? 0),
-                'avg_duration_ms' => (int) round($task->avg_duration_ms),
+                'total_runs_24h' => (int) $task->getAttribute('total_runs'),
+                'failed_count_24h' => (int) $task->getAttribute('failed_count'),
+                'skipped_count_24h' => (int) ($task->getAttribute('skipped_count') ?? 0),
+                'avg_duration_ms' => (int) round((float) ($task->getAttribute('avg_duration_ms') ?? 0)),
             ];
         })->all();
     }

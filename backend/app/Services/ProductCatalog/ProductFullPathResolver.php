@@ -122,7 +122,7 @@ class ProductFullPathResolver
     {
         $resolved = $this->resolveDisplayNameResolver()->resolveForProduct($product, $configSnapshot);
         foreach (['combined_display_name', 'product_spec_display', 'product_display_name'] as $key) {
-            $value = trim((string) ($resolved[$key] ?? ''));
+            $value = trim($resolved[$key]);
             if ($value !== '') {
                 return $value;
             }

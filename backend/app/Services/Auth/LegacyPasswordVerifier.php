@@ -15,7 +15,7 @@ final class LegacyPasswordVerifier
         private readonly iterable $verifiers = [],
     ) {}
 
-    public function verify(string $plaintext, string $stored, bool &$needsPasswordRehash = false): ?bool
+    public function verify(#[\SensitiveParameter] string $plaintext, #[\SensitiveParameter] string $stored, bool &$needsPasswordRehash = false): ?bool
     {
         foreach ($this->verifiers as $verifier) {
             $matched = $verifier->verify($plaintext, $stored, $needsPasswordRehash);

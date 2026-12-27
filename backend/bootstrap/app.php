@@ -20,6 +20,7 @@ use App\Http\Middleware\SetLocale;
 use App\Http\Middleware\TicketUpstreamUploadThrottle;
 use App\Http\Middleware\VerifyAlipayCallbackSignature;
 use App\Http\Middleware\VerifyCallbackSignature;
+use App\Http\Middleware\VerifyInternalSubsystemSignature;
 use App\Http\Middleware\VerifyPaymentCallbackSignature;
 use App\Http\Middleware\VerifyTicketUpstreamCallbackSignature;
 use App\Http\Middleware\VerifyTicketUpstreamUploadToken;
@@ -62,6 +63,10 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::middleware('api')
                 ->prefix('api/v2/zjmf')
                 ->group(base_path('routes/v2-zjmf-upstream.php'));
+
+            Route::middleware(['internal.subsystem'])
+                ->prefix('api/internal/v1')
+                ->group(base_path('routes/internal-v1.php'));
 
         },
     )
@@ -109,7 +114,7 @@ return Application::configure(basePath: dirname(__DIR__))
             return '/';
         });
 
-        $middleware->validateCsrfTokens(except: [
+        $middleware->preventRequestForgery(except: [
             'upload_image',
             // 安装向导运行于全新站点，session/cookie 域名与 HTTPS 可能尚未就绪，
             // 豁免 CSRF；防重放依赖安装锁（storage/app/install.lock）与限流。
@@ -128,6 +133,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'verify.alipay.callback' => VerifyAlipayCallbackSignature::class,
             'verify.payment.callback' => VerifyPaymentCallbackSignature::class,
             'verify.callback' => VerifyCallbackSignature::class,
+            'internal.subsystem' => VerifyInternalSubsystemSignature::class,
             'verify.ticket.upstream.callback' => VerifyTicketUpstreamCallbackSignature::class,
             'verify.ticket.upstream.upload' => VerifyTicketUpstreamUploadToken::class,
             'ticket.upstream.upload.throttle' => TicketUpstreamUploadThrottle::class,

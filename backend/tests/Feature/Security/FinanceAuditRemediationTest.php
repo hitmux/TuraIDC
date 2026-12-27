@@ -165,7 +165,6 @@ class FinanceAuditRemediationTest extends TestCase
         $balanceBefore = (float) $user->fresh()->balance;
         $paymentService = app(PaymentService::class);
         $method = new ReflectionMethod($paymentService, 'creditCapturedPaymentToBalance');
-        $method->setAccessible(true);
         $method->invoke($paymentService, $payment, $invoice, 'ALI-REF-1', ['trace_id' => 't1'], 'invoice_already_paid');
 
         $this->assertEqualsWithDelta($balanceBefore, (float) $user->fresh()->balance, 0.001);
@@ -381,7 +380,6 @@ class FinanceAuditRemediationTest extends TestCase
         // ZjmfProvisionService::resolveSubId 不得匹配 hidden 子项或透传任意数字 ID
         $zjmfService = (new \ReflectionClass(ZjmfProvisionService::class))->newInstanceWithoutConstructor();
         $resolveSubId = new ReflectionMethod($zjmfService, 'resolveSubId');
-        $resolveSubId->setAccessible(true);
         $item = $product->config_options[0];
         $this->assertSame(1001, $resolveSubId->invoke($zjmfService, $item, 'bgp'));
         $this->assertNull($resolveSubId->invoke($zjmfService, $item, '1002'));
@@ -545,7 +543,6 @@ class FinanceAuditRemediationTest extends TestCase
 
         // 不应把 invoice1 的余额扣款误算到 invoice2 上
         $hasBalanceMethod = new ReflectionMethod(PaymentService::class, 'invoiceHasBalancePayment');
-        $hasBalanceMethod->setAccessible(true);
         $this->assertFalse($hasBalanceMethod->invoke(app(PaymentService::class), $invoice2));
 
         // FinanceDocumentService::recordThirdPartyPayment 不应因串单把余额 50 计入 invoice2 而报金额不一致
@@ -648,7 +645,6 @@ class FinanceAuditRemediationTest extends TestCase
 
         $paymentService = app(PaymentService::class);
         $method = new ReflectionMethod($paymentService, 'provisionPaidOrder');
-        $method->setAccessible(true);
 
         $result = $method->invoke($paymentService, $invoice->fresh(['order']));
         $this->assertFalse($result);
@@ -715,7 +711,6 @@ class FinanceAuditRemediationTest extends TestCase
         ])->save();
 
         $grantMethod = new ReflectionMethod($couponService, 'grantCouponToUsers');
-        $grantMethod->setAccessible(true);
         $grantMethod->invoke($couponService, $coupon, [(int) $user->id], ['operator' => 'admin'], true);
 
         $this->assertSame(UserCouponStatus::USED, (int) $userCoupon->fresh()->status);
@@ -743,7 +738,6 @@ class FinanceAuditRemediationTest extends TestCase
 
         $orderService = app(OrderService::class);
         $method = new ReflectionMethod($orderService, 'markUnpaidManually');
-        $method->setAccessible(true);
 
         $this->expectException(BusinessException::class);
         $method->invoke($orderService, $order->fresh('invoice'), ['remark' => '尝试清零'], ['operator_name' => 'admin']);

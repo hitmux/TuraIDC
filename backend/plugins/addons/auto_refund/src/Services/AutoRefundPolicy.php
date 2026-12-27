@@ -107,10 +107,6 @@ final class AutoRefundPolicy
         self::REASON_UNPAID => '该服务的首购账单尚未支付，不支持申请退款',
     ];
 
-    public function __construct(
-        private readonly AutoRefundSettings $settings,
-    ) {}
-
     /**
      * 评估一台服务实例（`/candidates` 与提交前的唯一判定入口）。
      *
@@ -327,7 +323,7 @@ final class AutoRefundPolicy
     {
         $order = $service->order instanceof Order ? $service->order : null;
 
-        $invoice = $order?->invoice ?? $service->invoice;
+        $invoice = $order->invoice ?? $service->invoice;
 
         return $invoice instanceof Invoice
             && InvoiceType::normalize((string) $invoice->type) === InvoiceType::NEW_PURCHASE

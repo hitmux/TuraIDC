@@ -13,7 +13,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $paid_at
+ */
 class Order extends Model
 {
     use HandlesProductSnapshot, SoftDeletes;
@@ -73,7 +77,7 @@ class Order extends Model
             return $resolved;
         }
 
-        $productType = trim((string) ($this->product?->product_type ?? ''));
+        $productType = trim((string) ($this->product->product_type ?? ''));
 
         return $productType !== '' ? $productType : null;
     }
@@ -129,26 +133,41 @@ class Order extends Model
         );
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * @return BelongsTo<Product, $this>
+     */
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
     }
 
+    /**
+     * @return BelongsTo<Coupon, $this>
+     */
     public function coupon(): BelongsTo
     {
         return $this->belongsTo(Coupon::class);
     }
 
+    /**
+     * @return BelongsTo<UserCoupon, $this>
+     */
     public function userCoupon(): BelongsTo
     {
         return $this->belongsTo(UserCoupon::class);
     }
 
+    /**
+     * @return BelongsTo<Service, $this>
+     */
     public function service(): BelongsTo
     {
         return $this->belongsTo(Service::class);
@@ -167,16 +186,25 @@ class Order extends Model
         return $this->hasOne(Invoice::class);
     }
 
+    /**
+     * @return HasMany<Payment, $this>
+     */
     public function payments(): HasMany
     {
         return $this->hasMany(Payment::class);
     }
 
+    /**
+     * @return HasMany<RechargeRecord, $this>
+     */
     public function rechargeRecords(): HasMany
     {
         return $this->hasMany(RechargeRecord::class);
     }
 
+    /**
+     * @return HasOne<ReferralReward, $this>
+     */
     public function referralReward(): HasOne
     {
         return $this->hasOne(ReferralReward::class);

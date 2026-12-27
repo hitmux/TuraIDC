@@ -92,20 +92,20 @@ class DashboardService
 
         return [
             'counts' => [
-                'total_users' => (int) ($userStats?->total_users ?? 0),
-                'total_invoices' => (int) ($invoiceCountStats?->total_invoices ?? 0),
-                'active_services' => (int) ($serviceStats?->active_services ?? 0),
-                'open_tickets' => (int) ($ticketStats?->open_tickets ?? 0),
+                'total_users' => (int) ($userStats->total_users ?? 0),
+                'total_invoices' => (int) ($invoiceCountStats->total_invoices ?? 0),
+                'active_services' => (int) ($serviceStats->active_services ?? 0),
+                'open_tickets' => (int) ($ticketStats->open_tickets ?? 0),
             ],
             'today' => [
-                'new_users' => (int) ($userStats?->today_new_users ?? 0),
-                'new_invoices' => (int) ($invoiceCountStats?->today_new_invoices ?? 0),
-                'income' => (float) ($invoiceIncomeStats?->today_income ?? 0),
+                'new_users' => (int) ($userStats->today_new_users ?? 0),
+                'new_invoices' => (int) ($invoiceCountStats->today_new_invoices ?? 0),
+                'income' => (float) ($invoiceIncomeStats->today_income ?? 0),
             ],
             'month' => [
-                'income' => (float) ($invoiceIncomeStats?->month_income ?? 0),
-                'new_users' => (int) ($userStats?->month_new_users ?? 0),
-                'new_invoices' => (int) ($invoiceCountStats?->month_new_invoices ?? 0),
+                'income' => (float) ($invoiceIncomeStats->month_income ?? 0),
+                'new_users' => (int) ($userStats->month_new_users ?? 0),
+                'new_invoices' => (int) ($invoiceCountStats->month_new_invoices ?? 0),
             ],
         ];
     }
@@ -144,8 +144,8 @@ class DashboardService
                     'type' => (string) ($invoice->type ?? ''),
                     'created_at' => $invoice->created_at?->format('Y-m-d H:i:s'),
                     'user' => [
-                        'nickname' => (string) ($invoice->user?->nickname ?? ''),
-                        'email' => $privacy->email($invoice->user?->email ?? ''),
+                        'nickname' => (string) ($invoice->user->nickname ?? ''),
+                        'email' => $privacy->email($invoice->user->email ?? ''),
                     ],
                 ];
             })
@@ -188,18 +188,18 @@ class DashboardService
                 ->groupBy('product_spec_snapshot')
                 ->get() as $row
         ) {
-            $label = (string) ($row->product_name ?: '未知产品');
+            $label = (string) ($row->getAttribute('product_name') ?: '未知产品');
 
             $rowsByLabel[$label] = [
                 'label' => $label,
-                'amount' => Money::add($rowsByLabel[$label]['amount'] ?? 0, $row->total_amount),
-                'count' => (int) ($rowsByLabel[$label]['count'] ?? 0) + (int) $row->count,
+                'amount' => Money::add($rowsByLabel[$label]['amount'] ?? 0, $row->getAttribute('total_amount')),
+                'count' => (int) ($rowsByLabel[$label]['count'] ?? 0) + (int) $row->getAttribute('count'),
             ];
         }
 
         usort($rowsByLabel, static fn (array $a, array $b): int => $b['amount'] <=> $a['amount']);
 
-        $sortedProducts = array_values($rowsByLabel);
+        $sortedProducts = $rowsByLabel;
         $topProducts = array_slice($sortedProducts, 0, 8);
         $restProducts = array_slice($sortedProducts, 8);
 

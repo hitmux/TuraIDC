@@ -9,6 +9,7 @@ use App\Models\ScheduleTick;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
@@ -42,7 +43,7 @@ class ProductionReadinessService
 
         $ready = true;
         foreach ($blockingChecks as $name) {
-            if (($checks[$name] ?? false) === false) {
+            if ($checks[$name] === false) {
                 $ready = false;
                 break;
             }
@@ -131,10 +132,11 @@ class ProductionReadinessService
                 return false;
             }
 
+            $connectionName = trim((string) config('queue.default', 'sync')) ?: 'sync';
             $leaseSeconds = max(
                 60,
                 (int) config('queue.turaidc_worker_max_timeout', 3600) + 60,
-                (int) config('queue.connections.database.retry_after', 3900) + 60,
+                (int) config("queue.connections.{$connectionName}.retry_after", 3900) + 60,
             );
 
             return ! ScheduleTaskRun::query()
@@ -162,17 +164,49 @@ class ProductionReadinessService
 
     private function queueIsReady(): bool
     {
-        $driver = (string) config('queue.default', 'sync');
+        $connectionName = trim((string) config('queue.default', 'sync'));
+        if ($connectionName === '') {
+            return true;
+        }
+
+        $driver = trim((string) config("queue.connections.{$connectionName}.driver", $connectionName));
         if ($driver === '' || $driver === 'sync') {
             return true;
         }
 
+        if ($driver === 'redis') {
+            $redisConfig = (array) config("queue.connections.{$connectionName}", []);
+            $redisConnection = trim((string) ($redisConfig['connection'] ?? '')) ?: 'default';
+            $maxPending = max(1, (int) config('health.queue_max_pending_jobs', 10000));
+
+            try {
+                $redis = Redis::connection($redisConnection);
+                $pong = $redis->ping();
+                if (! ($pong === true || strtoupper((string) $pong) === 'PONG' || strtoupper((string) $pong) === '+PONG')) {
+                    return false;
+                }
+
+                // 汇总核心业务与调度队列积压长度，避免常驻 Worker 全部停摆时 /api/ready 假阳性。
+                $totalPending = 0;
+                foreach ($this->configuredRedisQueueNames($redisConfig) as $queueName) {
+                    $totalPending += max(0, (int) $redis->llen('queues:'.$queueName));
+                    if ($totalPending > $maxPending) {
+                        return false;
+                    }
+                }
+
+                return true;
+            } catch (Throwable) {
+                return false;
+            }
+        }
+
         if ($driver !== 'database') {
-            // Redis/其他驱动的连通性由其连接层和 Worker 负责；这里不伪造“积压为零”。
+            // 其他外部驱动的连通性由其连接层和 Worker 负责；这里不伪造“积压为零”。
             return true;
         }
 
-        $config = (array) config('queue.connections.database', []);
+        $config = (array) config("queue.connections.{$connectionName}", []);
         $connection = trim((string) ($config['connection'] ?? '')) ?: (string) config('database.default');
         $table = trim((string) ($config['table'] ?? 'jobs'));
 
@@ -187,5 +221,33 @@ class ProductionReadinessService
         } catch (Throwable) {
             return false;
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $redisConfig
+     * @return list<string>
+     */
+    private function configuredRedisQueueNames(array $redisConfig): array
+    {
+        $rawLists = [
+            (string) ($redisConfig['queue'] ?? 'default'),
+            (string) config('queue.turaidc_provision_queues', 'provision'),
+            (string) config('queue.turaidc_business_queues', 'referral,notification,coupon,default'),
+            (string) config('queue.turaidc_schedule_queue', 'automation'),
+            (string) config('queue.turaidc_schedule_fast_queue', 'automation-fast'),
+            (string) config('queue.turaidc_schedule_heavy_queue', 'automation-heavy'),
+        ];
+
+        $names = [];
+        foreach ($rawLists as $list) {
+            foreach (explode(',', $list) as $segment) {
+                $trimmed = trim($segment);
+                if ($trimmed !== '') {
+                    $names[$trimmed] = true;
+                }
+            }
+        }
+
+        return array_keys($names);
     }
 }

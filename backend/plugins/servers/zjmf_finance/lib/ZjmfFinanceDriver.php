@@ -78,8 +78,7 @@ final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, ProvidesTic
 
     public function supports(string $capability): bool
     {
-        return in_array($capability, self::CAPABILITIES, true)
-            && ($this->adapter instanceof $capability || $this instanceof $capability);
+        return in_array($capability, self::CAPABILITIES, true);
     }
 
     public function resolve(string $capability): ?object
@@ -88,11 +87,11 @@ final class ZjmfFinanceDriver implements ProvidesSupplierFormSchema, ProvidesTic
             return null;
         }
 
-        if ($this->adapter instanceof $capability) {
-            return $this->adapter;
+        if ($capability === ProvidesTicketDelivery::class) {
+            return $this;
         }
 
-        return $this instanceof $capability ? $this : null;
+        return $this->adapter;
     }
 
     public function getTicketDepartments(Supplier $supplier, ?string $jwt = null): array

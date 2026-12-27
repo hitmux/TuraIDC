@@ -416,9 +416,9 @@ class AuthController extends Controller
         );
 
         return $this->success([
-            'nickname' => $freshUser?->nickname,
-            'display_name' => $freshUser?->display_name,
-            'qq' => (string) ($freshUser?->qq ?? ''),
+            'nickname' => $freshUser->nickname,
+            'display_name' => $freshUser->display_name,
+            'qq' => $freshUser->qq,
         ], '资料更新成功');
     }
 
@@ -476,9 +476,9 @@ class AuthController extends Controller
         );
 
         return $this->success([
-            'real_name' => $freshUser?->alipay_real_name,
-            'account' => $freshUser?->alipay_account,
-            'is_bound' => $freshUser ? $this->hasBoundAlipayAccount($freshUser) : true,
+            'real_name' => $freshUser->alipay_real_name,
+            'account' => $freshUser->alipay_account,
+            'is_bound' => $this->hasBoundAlipayAccount($freshUser),
         ], '支付宝资料保存成功');
     }
 

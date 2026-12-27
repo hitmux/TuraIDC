@@ -44,11 +44,11 @@ class ClientInvoicePaymentWorkflowService
             ->first();
 
         return [
-            'total' => (int) ($row?->total ?? 0),
-            'unpaid' => (int) ($row?->unpaid ?? 0),
-            'paid' => (int) ($row?->paid ?? 0),
-            'overdue' => (int) ($row?->overdue ?? 0),
-            'unpaid_amount' => number_format((float) ($row?->unpaid_amount ?? 0), 2, '.', ''),
+            'total' => (int) ($row->total ?? 0),
+            'unpaid' => (int) ($row->unpaid ?? 0),
+            'paid' => (int) ($row->paid ?? 0),
+            'overdue' => (int) ($row->overdue ?? 0),
+            'unpaid_amount' => number_format((float) ($row->unpaid_amount ?? 0), 2, '.', ''),
         ];
     }
 
@@ -305,7 +305,7 @@ class ClientInvoicePaymentWorkflowService
             'can_cancel' => $canCancel,
             'payable_amount' => $payableAmount,
             'product' => array_merge(is_array($detail['product'] ?? null) ? $detail['product'] : [], [
-                'config_options' => (array) ($invoice->product?->config_options ?? $invoice->order?->product?->config_options ?? []),
+                'config_options' => (array) ($invoice->product->config_options ?? $invoice->order?->product->config_options ?? []),
             ]),
             'config_snapshot' => $configSnapshot,
             'config_pricing_snapshot' => $configPricingSnapshot,

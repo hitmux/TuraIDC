@@ -704,17 +704,17 @@ class ZjmfProductCatalogService
 
     private function businessProductType(?FirstProductGroup $firstGroup, ?Product $product = null): string
     {
-        $candidate = trim((string) ($firstGroup?->product_type ?? ''));
+        $candidate = trim((string) ($firstGroup->product_type ?? ''));
         if ($candidate !== '') {
             return ProductType::normalizeBusinessValue($candidate);
         }
 
-        $candidate = trim((string) ($product?->product_type ?? ''));
+        $candidate = trim((string) ($product->product_type ?? ''));
         if ($candidate !== '') {
             return ProductType::normalizeBusinessValue($candidate);
         }
 
-        $code = trim((string) ($firstGroup?->legacy_product_type ?? $firstGroup?->code ?? $product?->service_type_code ?? ''));
+        $code = trim((string) ($firstGroup->legacy_product_type ?? $firstGroup->code ?? $product->service_type_code ?? ''));
 
         return ProductType::normalizeBusinessValueFromMenuCode($code);
     }

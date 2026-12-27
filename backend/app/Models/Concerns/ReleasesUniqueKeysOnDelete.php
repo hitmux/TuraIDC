@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Models\Concerns;
 
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -27,8 +26,8 @@ trait ReleasesUniqueKeysOnDelete
 {
     public static function bootReleasesUniqueKeysOnDelete(): void
     {
-        static::deleting(function (Model $model): void {
-            if (method_exists($model, 'isForceDeleting') && $model->isForceDeleting()) {
+        static::deleting(function (self $model): void {
+            if ($model->isForceDeleting()) {
                 return;
             }
 

@@ -68,7 +68,7 @@ final class ZjmfSecurityService
             return $endpoint;
         }
 
-        $configuredEndpoint = parse_url(trim((string) $supplier->api_url));
+        $configuredEndpoint = parse_url(trim((string) $supplier->getAttribute('api_url')));
         if (! is_array($configuredEndpoint)
             || ! isset($parsedEndpoint['scheme'], $parsedEndpoint['host'])
             || $this->normalizedOrigin($parsedEndpoint) !== $this->normalizedOrigin($configuredEndpoint)) {

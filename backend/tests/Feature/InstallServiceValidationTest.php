@@ -177,7 +177,6 @@ class InstallServiceValidationTest extends TestCase
     public function test_env_value_formatting_round_trips_special_characters_without_expansion(): void
     {
         $method = new ReflectionMethod(InstallService::class, 'formatEnvValue');
-        $method->setAccessible(true);
         $service = app(InstallService::class);
 
         $samples = [
@@ -198,7 +197,6 @@ class InstallServiceValidationTest extends TestCase
     public function test_env_value_formatting_rejects_newlines_and_null_bytes(): void
     {
         $method = new ReflectionMethod(InstallService::class, 'formatEnvValue');
-        $method->setAccessible(true);
         $service = app(InstallService::class);
 
         foreach (["line1\nAPP_DEBUG=true", "line1\rAPP_DEBUG=true", "abc\0def"] as $bad) {

@@ -38,8 +38,6 @@ class HomeHeroService
 
     private const MEDIA_LIBRARY_HERO_VIDEO_PREFIX = '/uploads/media/videos/hero-videos/';
 
-    private const FLAT_MEDIA_PREFIX = '/media/';
-
     /**
      * 返回前台与管理端均可直接消费的 hero 内容。
      *
@@ -356,7 +354,7 @@ class HomeHeroService
         $path = '/'.ltrim(str_replace('\\', '/', $path), '/');
 
         // 拒绝向上穿越的路径，避免把任意本地文件暴露成背景图
-        if ($path === '' || str_contains($path, '..')) {
+        if (str_contains($path, '..')) {
             return '';
         }
 

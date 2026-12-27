@@ -7,7 +7,11 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $last_checked_at
+ */
 class SupplierPluginBinding extends Model
 {
     protected $fillable = [
@@ -43,16 +47,25 @@ class SupplierPluginBinding extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<Supplier, $this>
+     */
     public function supplier(): BelongsTo
     {
         return $this->belongsTo(Supplier::class, 'supplier_id');
     }
 
+    /**
+     * @return BelongsTo<IntegrationPlugin, $this>
+     */
     public function plugin(): BelongsTo
     {
         return $this->belongsTo(IntegrationPlugin::class, 'plugin_id');
     }
 
+    /**
+     * @return HasMany<ProductUpstreamBinding, $this>
+     */
     public function productBindings(): HasMany
     {
         return $this->hasMany(ProductUpstreamBinding::class, 'supplier_plugin_binding_id');

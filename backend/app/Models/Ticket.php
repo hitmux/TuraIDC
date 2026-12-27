@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
@@ -14,31 +16,49 @@ class Ticket extends Model
         'status', 'service_id', 'assignee_id', 'close_reason',
     ];
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * @return BelongsTo<Service, $this>
+     */
     public function service(): BelongsTo
     {
         return $this->belongsTo(Service::class);
     }
 
+    /**
+     * @return HasMany<TicketReply, $this>
+     */
     public function replies(): HasMany
     {
         return $this->hasMany(TicketReply::class);
     }
 
+    /**
+     * @return BelongsTo<AdminUser, $this>
+     */
     public function assignee(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'assignee_id');
     }
 
+    /**
+     * @return HasOne<TicketUpstreamBinding, $this>
+     */
     public function upstreamBinding(): HasOne
     {
         return $this->hasOne(TicketUpstreamBinding::class);
     }
 
+    /**
+     * @return HasMany<TicketUpstreamDeliveryLog, $this>
+     */
     public function upstreamDeliveryLogs(): HasMany
     {
         return $this->hasMany(TicketUpstreamDeliveryLog::class);

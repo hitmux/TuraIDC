@@ -123,9 +123,9 @@ class AdminOperationalActionV2Service
             'detail' => [
                 'type' => 'media_reindex',
                 'media' => [
-                    'created' => (int) ($result['created'] ?? 0),
-                    'skipped' => (int) ($result['skipped'] ?? 0),
-                    'total' => (int) ($result['total'] ?? 0),
+                    'created' => $result['created'],
+                    'skipped' => $result['skipped'],
+                    'total' => $result['total'],
                     'unrecognized' => (array) ($result['unrecognized'] ?? []),
                 ],
             ],

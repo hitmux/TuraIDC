@@ -1,10 +1,17 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $read_at
+ * @property Carbon|null $created_at
+ */
 class NoticeRead extends Model
 {
     public $timestamps = false;
@@ -25,11 +32,17 @@ class NoticeRead extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * @return BelongsTo<ContentArticle, $this>
+     */
     public function article(): BelongsTo
     {
         return $this->belongsTo(ContentArticle::class, 'article_id');

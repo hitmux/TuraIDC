@@ -22,6 +22,9 @@ class IntegrationPluginConfig extends Model
         'has_secret_json' => 'array',
     ];
 
+    /**
+     * @return BelongsTo<IntegrationPlugin, $this>
+     */
     public function plugin(): BelongsTo
     {
         return $this->belongsTo(IntegrationPlugin::class, 'plugin_id');

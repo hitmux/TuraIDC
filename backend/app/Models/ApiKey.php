@@ -6,10 +6,14 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
 /**
  * @property-read User|null $user
+ * @property Carbon|null $expires_at
+ * @property Carbon|null $last_used_at
  */
 class ApiKey extends Model
 {
@@ -36,7 +40,10 @@ class ApiKey extends Model
         'last_used_at' => 'datetime',
     ];
 
-    public function user()
+    /**
+     * @return BelongsTo<User, $this>
+     */
+    public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }

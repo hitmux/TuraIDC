@@ -77,7 +77,7 @@ class RainyunRcs implements ProvidesBatchStatusSync, ProvidesBoundedCustomModule
 
     public function supports(string $capability): bool
     {
-        return in_array($capability, self::CAPABILITIES, true) && $this instanceof $capability;
+        return in_array($capability, self::CAPABILITIES, true);
     }
 
     public function resolve(string $capability): ?object
@@ -126,7 +126,7 @@ class RainyunRcs implements ProvidesBatchStatusSync, ProvidesBoundedCustomModule
 
     public function login(Supplier $supplier): string
     {
-        throw_if(trim((string) $supplier->api_key) === '', new BusinessException('API 密钥未配置', 42200));
+        throw_if(trim((string) $supplier->getAttribute('api_key')) === '', new BusinessException('API 密钥未配置', 42200));
 
         return 'rainyun_rcs:'.(int) $supplier->id;
     }
@@ -348,7 +348,7 @@ class RainyunRcs implements ProvidesBatchStatusSync, ProvidesBoundedCustomModule
     public function submitCustomModuleAction(Supplier $supplier, string $endpoint, array $data, ?string $jwt = null): array
     {
         throw_if(preg_match('~/provision/custom/(\d+)$~D', $endpoint, $m) !== 1
-            || $endpoint !== $this->getCustomModuleActionEndpoint($supplier, (int) ($m[1] ?? 0)), new BusinessException('插件动作实例地址无效', 42200));
+            || $endpoint !== $this->getCustomModuleActionEndpoint($supplier, (int) $m[1]), new BusinessException('插件动作实例地址无效', 42200));
 
         return (new RainyunActions($this->client))->execute($supplier, (int) $m[1], $data);
     }

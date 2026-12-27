@@ -58,10 +58,10 @@ class AdminUserDetailResource extends JsonResource
             ? $user->getRelation('customerGroup')
             : (DatabaseSchema::hasTable('customer_groups') ? $user->customerGroup : null);
         $profile = $user->relationLoaded('profile') ? $user->getRelation('profile') : null;
-        $nickname = trim((string) ($profile?->nickname ?? $user->getRawOriginal('nickname') ?? ''));
-        $company = trim((string) ($profile?->company ?? $user->getRawOriginal('company') ?? ''));
-        $qq = trim((string) ($profile?->qq ?? $user->getRawOriginal('qq') ?? ''));
-        $adminNote = trim((string) ($profile?->admin_note ?? $user->getRawOriginal('admin_note') ?? ''));
+        $nickname = trim((string) ($profile->nickname ?? $user->getRawOriginal('nickname') ?? ''));
+        $company = trim((string) ($profile->company ?? $user->getRawOriginal('company') ?? ''));
+        $qq = trim((string) ($profile->qq ?? $user->getRawOriginal('qq') ?? ''));
+        $adminNote = trim((string) ($profile->admin_note ?? $user->getRawOriginal('admin_note') ?? ''));
         $email = (string) ($user->email ?? '');
         $phone = (string) ($user->phone ?? '');
         $realName = (string) ($user->real_name ?? '');

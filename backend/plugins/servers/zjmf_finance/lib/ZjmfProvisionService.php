@@ -118,8 +118,8 @@ final class ZjmfProvisionService
                     'upstream_host_ids' => $existingProvisionData['upstream_host_ids'] ?? [$existingHostId],
                     'upstream_host_id' => $existingHostId,
                     'host_detail' => $hostDetail,
-                    'downstream_token' => $callback['token'] ?? null,
-                    'downstream_id' => $callback['id'] ?? null,
+                    'downstream_token' => $callback['token'],
+                    'downstream_id' => $callback['id'],
                 ];
             } catch (\Throwable $exception) {
                 Log::warning('[ZJMF 财务开通] 上游 host 幂等回查失败，已停止重复开通', [
@@ -302,8 +302,8 @@ final class ZjmfProvisionService
                 'upstream_host_ids' => $hostIds,
                 'upstream_host_id' => $hostId,
                 'host_detail' => $hostDetail,
-                'downstream_token' => $callback['token'] ?? null,
-                'downstream_id' => $callback['id'] ?? null,
+                'downstream_token' => $callback['token'],
+                'downstream_id' => $callback['id'],
             ];
         } catch (\Throwable $exception) {
             $errorMessage = $exception->getMessage();
@@ -588,8 +588,8 @@ final class ZjmfProvisionService
     private function supplierAccountHash(Supplier $supplier): string
     {
         return hash('sha256', json_encode([
-            rtrim(trim((string) $supplier->api_url), '/'),
-            trim((string) $supplier->api_username),
+            rtrim(trim((string) $supplier->getAttribute('api_url')), '/'),
+            trim((string) $supplier->getAttribute('api_username')),
         ], JSON_THROW_ON_ERROR));
     }
 
@@ -758,7 +758,7 @@ final class ZjmfProvisionService
         $source = (string) ($item['option_name'] ?? $item['spec_key'] ?? '');
         $parts = explode('|', $source);
 
-        return trim((string) ($parts[0] ?? ''));
+        return trim($parts[0]);
     }
 
     private function addProductToCart(Supplier $supplier, string $jwt, array $payload, array &$cookieJar): array
@@ -829,7 +829,7 @@ final class ZjmfProvisionService
             $query
         );
 
-        $this->mergeResponseCookies($cookieJar, (array) ($meta['headers'] ?? []));
+        $this->mergeResponseCookies($cookieJar, $meta['headers']);
 
         return $this->responseWithHttpCode($meta);
     }

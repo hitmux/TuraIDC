@@ -6,7 +6,6 @@ namespace App\Services\ProductCatalog;
 
 use App\Models\Product;
 use App\Models\Setting;
-use App\Services\ProductCatalog\Concerns\HandlesProductCatalogHelpers;
 use App\Support\ProductConfigOptionPresenter;
 use Illuminate\Support\Str;
 
@@ -21,8 +20,6 @@ use Illuminate\Support\Str;
  */
 class ProductSpecHighlightService
 {
-    use HandlesProductCatalogHelpers;
-
     private const OVERRIDES_GROUP = 'product';
 
     private const OVERRIDES_KEY = 'spec_highlight_overrides';
@@ -156,7 +153,7 @@ class ProductSpecHighlightService
             json_encode($all, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
         );
 
-        $this->forgetSiteCatalogCache();
+        app(SiteCatalogCacheInvalidator::class)->flush();
     }
 
     /**
@@ -550,7 +547,7 @@ class ProductSpecHighlightService
                 $segments = array_values(array_filter(array_map('trim', explode('^', $version))));
                 $label = end($segments);
 
-                return $label !== false && $label !== '' ? $label : $version;
+                return $label !== false ? $label : $version;
             }
 
             return $version;

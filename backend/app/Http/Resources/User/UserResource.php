@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Resources\User;
 
 use App\Models\User;
@@ -15,10 +17,10 @@ class UserResource extends JsonResource
         $privacy = AdminPrivacy::fromRequest($request);
         $memberLevel = $this->resource->relationLoaded('memberLevel') ? $this->resource->getRelation('memberLevel') : null;
         $profile = $this->resource->relationLoaded('profile') ? $this->resource->getRelation('profile') : null;
-        $nickname = trim((string) ($profile?->nickname ?? $this->resource->getRawOriginal('nickname') ?? ''));
-        $company = trim((string) ($profile?->company ?? $this->resource->getRawOriginal('company') ?? ''));
-        $qq = trim((string) ($profile?->qq ?? $this->resource->getRawOriginal('qq') ?? ''));
-        $adminNote = trim((string) ($profile?->admin_note ?? $this->resource->getRawOriginal('admin_note') ?? ''));
+        $nickname = trim((string) ($profile->nickname ?? $this->resource->getRawOriginal('nickname') ?? ''));
+        $company = trim((string) ($profile->company ?? $this->resource->getRawOriginal('company') ?? ''));
+        $qq = trim((string) ($profile->qq ?? $this->resource->getRawOriginal('qq') ?? ''));
+        $adminNote = trim((string) ($profile->admin_note ?? $this->resource->getRawOriginal('admin_note') ?? ''));
         $email = (string) ($this->email ?? '');
         $phone = (string) ($this->phone ?? '');
         $realName = (string) ($this->real_name ?? '');

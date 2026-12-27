@@ -82,11 +82,11 @@ class ClientPaymentQueryService
             ->first();
 
         return [
-            'total' => (int) ($row?->total ?? 0),
-            'pending' => (int) ($row?->pending ?? 0),
-            'success' => (int) ($row?->success ?? 0),
-            'refunded' => (int) ($row?->refunded ?? 0),
-            'cancelled' => (int) ($row?->cancelled ?? 0),
+            'total' => (int) ($row->total ?? 0),
+            'pending' => (int) ($row->pending ?? 0),
+            'success' => (int) ($row->success ?? 0),
+            'refunded' => (int) ($row->refunded ?? 0),
+            'cancelled' => (int) ($row->cancelled ?? 0),
         ];
     }
 
@@ -144,9 +144,9 @@ class ClientPaymentQueryService
             'amount' => number_format((float) $payment->amount, 2, '.', ''),
             'status' => (int) $payment->status,
             'status_label' => PaymentStatus::$labels[(int) $payment->status] ?? '未知',
-            'invoice_id' => (int) ($payment->invoice?->id ?? 0),
-            'invoice_no' => (string) ($payment->invoice?->invoice_no ?? ''),
-            'invoice_type' => (string) ($payment->invoice?->type ?? ''),
+            'invoice_id' => (int) ($payment->invoice->id ?? 0),
+            'invoice_no' => (string) ($payment->invoice->invoice_no ?? ''),
+            'invoice_type' => (string) ($payment->invoice->type ?? ''),
             'invoice_status' => $payment->invoice ? (int) $payment->invoice->status : null,
             'paid_at' => $payment->paid_at?->format('Y-m-d H:i:s'),
             'created_at' => $payment->created_at?->format('Y-m-d H:i:s'),

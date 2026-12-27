@@ -328,9 +328,9 @@ class LocalProductSimulateCommand extends Command
 
         app(UpstreamBindingWriter::class)->syncSupplierBinding($this->supplier, [
             'provider_key' => 'demo_servers',
-            'base_url' => (string) $this->supplier->api_url,
-            'account_name' => (string) $this->supplier->api_username,
-            'api_key' => (string) $this->supplier->api_key,
+            'base_url' => (string) ($this->supplier->getAttribute('api_url') ?? ''),
+            'account_name' => (string) ($this->supplier->getAttribute('api_username') ?? ''),
+            'api_key' => (string) ($this->supplier->getAttribute('api_key') ?? ''),
             'status' => 1,
         ]);
         app(UpstreamBindingWriter::class)->syncProductBinding($this->product, $this->supplier, '1001');

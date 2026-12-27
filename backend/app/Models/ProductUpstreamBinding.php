@@ -7,8 +7,12 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
-/** @property array<string, mixed>|null $upstream_product_snapshot_json */
+/**
+ * @property array<string, mixed>|null $upstream_product_snapshot_json
+ * @property Carbon|null $last_synced_at
+ */
 class ProductUpstreamBinding extends Model
 {
     protected $fillable = [
@@ -39,21 +43,33 @@ class ProductUpstreamBinding extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<Product, $this>
+     */
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class, 'product_id');
     }
 
+    /**
+     * @return BelongsTo<SupplierPluginBinding, $this>
+     */
     public function supplierPluginBinding(): BelongsTo
     {
         return $this->belongsTo(SupplierPluginBinding::class, 'supplier_plugin_binding_id');
     }
 
+    /**
+     * @return BelongsTo<IntegrationPlugin, $this>
+     */
     public function plugin(): BelongsTo
     {
         return $this->belongsTo(IntegrationPlugin::class, 'plugin_id');
     }
 
+    /**
+     * @return HasMany<ServiceUpstreamBinding, $this>
+     */
     public function serviceBindings(): HasMany
     {
         return $this->hasMany(ServiceUpstreamBinding::class, 'product_upstream_binding_id');

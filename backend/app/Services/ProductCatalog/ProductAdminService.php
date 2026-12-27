@@ -35,17 +35,12 @@ class ProductAdminService
 {
     use HandlesProductCatalogHelpers;
 
-    private readonly ProductGroupHierarchyService $hierarchyService;
-
     public function __construct(
         private readonly SettingService $settingService,
         private readonly OperationLogService $operationLogService,
-        ?ProductGroupHierarchyService $hierarchyService = null,
         private readonly ?ProductDisplayNameResolver $productDisplayNameResolver = null,
         private ?UpstreamBindingWriter $upstreamBindingWriter = null,
-    ) {
-        $this->hierarchyService = $hierarchyService ?? app(ProductGroupHierarchyService::class);
-    }
+    ) {}
 
     public function adminProductList(array $filters, int $perPage = 20)
     {
@@ -444,7 +439,7 @@ class ProductAdminService
             userType: 'admin',
             action: 'product.provision_hostname.batch_update',
             module: 'product',
-            targetId: $orderedProducts->count() === 1 ? (int) ($orderedProducts->first()?->id ?? 0) : null,
+            targetId: $orderedProducts->count() === 1 ? (int) ($orderedProducts->first()->id ?? 0) : null,
             detail: [
                 'updated_count' => $orderedProducts->count(),
                 'product_ids' => $orderedProducts->map(fn (Product $product) => (int) $product->id)->all(),
@@ -506,7 +501,7 @@ class ProductAdminService
 
         $sourceScopeMap = [];
         foreach ($orderedProducts as $product) {
-            if (! $product instanceof Product || $this->productMatchesHierarchy($product, $targetHierarchy)) {
+            if ($this->productMatchesHierarchy($product, $targetHierarchy)) {
                 continue;
             }
 
@@ -560,6 +555,7 @@ class ProductAdminService
     {
         $productIds = $this->normalizeProductIdList($data);
 
+        /** @var array{console_template?: string, product_discount_group_id?: int|null, cpu_model?: string|null, cpu_turbo?: string} $update */
         $update = $this->buildProductBatchUpdatePayload($data);
         throw_if($update === [], new BusinessException('请选择要更新的字段'));
 
@@ -725,7 +721,7 @@ class ProductAdminService
                     $result['skipped_count']++;
                     $result['items'][] = [
                         'source_product_id' => (int) $source->id,
-                        'source_display_name' => (string) ($this->resolveProductDisplayNameResolver()->resolveForProduct($source)['product_display_name'] ?? ''),
+                        'source_display_name' => $this->resolveProductDisplayNameResolver()->resolveForProduct($source)['product_display_name'],
                         'action' => 'skipped',
                         'reason' => '未找到可拆分的 CPU 或内存子选项',
                     ];
@@ -757,9 +753,9 @@ class ProductAdminService
 
                     $result['items'][] = [
                         'source_product_id' => (int) $source->id,
-                        'source_display_name' => (string) ($this->resolveProductDisplayNameResolver()->resolveForProduct($source)['product_display_name'] ?? ''),
+                        'source_display_name' => $this->resolveProductDisplayNameResolver()->resolveForProduct($source)['product_display_name'],
                         'product_id' => (int) $product->id,
-                        'display_name' => (string) ($this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name'] ?? ''),
+                        'display_name' => $this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name'],
                         'variant_key' => (string) $variant['variant_key'],
                         'action' => $action,
                     ];
@@ -840,11 +836,11 @@ class ProductAdminService
                     : $this->findExistingSplitProduct($source, (string) $variant['variant_key']);
                 $previewVariants[] = [
                     'product_id' => $existing instanceof Product ? (int) $existing->id : null,
-                    'display_name' => (string) ($this->resolveProductDisplayNameResolver()->resolveForProduct(
+                    'display_name' => $this->resolveProductDisplayNameResolver()->resolveForProduct(
                         $previewProduct,
                         $previewSnapshot
-                    )['product_display_name'] ?? ''),
-                    'source_display_name' => (string) ($this->resolveProductDisplayNameResolver()->resolveForProduct($source)['product_display_name'] ?? ''),
+                    )['product_display_name'],
+                    'source_display_name' => $this->resolveProductDisplayNameResolver()->resolveForProduct($source)['product_display_name'],
                     'variant_key' => (string) $variant['variant_key'],
                     'cpu' => (string) (($variant['defaults'] ?? [])['cpu'] ?? ''),
                     'memory' => (string) (($variant['defaults'] ?? [])['memory'] ?? ''),
@@ -856,7 +852,7 @@ class ProductAdminService
 
             $items[] = [
                 'source_product_id' => (int) $source->id,
-                'source_display_name' => (string) ($this->resolveProductDisplayNameResolver()->resolveForProduct($source)['product_display_name'] ?? ''),
+                'source_display_name' => $this->resolveProductDisplayNameResolver()->resolveForProduct($source)['product_display_name'],
                 'action' => 'preview',
                 'variants' => $previewVariants,
             ];
@@ -929,6 +925,11 @@ class ProductAdminService
         return $product->refresh()->load(['productGroup.secondProductGroup.firstProductGroup', 'supplier']);
     }
 
+    /**
+     * @param  Builder<Product>  $query
+     * @param  array<string, mixed>  $filters
+     * @return Builder<Product>
+     */
     private function applyAdminProductFilters(Builder $query, array $filters): Builder
     {
         $lifecycleStatus = $this->normalizeLifecycleStatus($filters['lifecycle_status'] ?? null);
@@ -1026,7 +1027,7 @@ class ProductAdminService
             ->select(['id', 'product_type', 'purchase_requires', 'config_options', 'custom_display_name'])
             ->get()
             ->filter(function (Product $product) use ($keyword): bool {
-                $displayName = trim((string) ($this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name'] ?? ''));
+                $displayName = trim($this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name']);
 
                 return $displayName !== '' && mb_stripos($displayName, $keyword) !== false;
             })
@@ -1036,6 +1037,10 @@ class ProductAdminService
             ->all();
     }
 
+    /**
+     * @param  Builder<Product>  $query
+     * @return Builder<Product>
+     */
     private function applyLifecycleScope(Builder $query, string $lifecycleStatus): Builder
     {
         return match ($lifecycleStatus) {
@@ -1125,7 +1130,7 @@ class ProductAdminService
                 );
                 $variant['config_options'] = $this->buildSplitVariantConfigOptions(
                     (array) ($source->config_options ?? []),
-                    (array) ($variant['defaults'] ?? [])
+                    $variant['defaults']
                 );
 
                 return $variant;
@@ -1454,13 +1459,6 @@ class ProductAdminService
         }
 
         return $pricing;
-    }
-
-    private function removeSplitConfigOptions(array $configOptions): array
-    {
-        return array_values(array_filter($configOptions, function ($option): bool {
-            return $this->parseSplitOptionField((array) $option) === '';
-        }));
     }
 
     private function buildSplitVariantConfigOptions(array $configOptions, array $variantDefaults): array
@@ -1968,7 +1966,7 @@ class ProductAdminService
         $resolved = $this->resolveProductDisplayNameResolver()->resolveForProduct($temporaryProduct, $upstreamDefaults);
 
         foreach ([
-            $resolved['product_spec_display'] ?? '',
+            $resolved['product_spec_display'],
         ] as $candidate) {
             $normalized = trim((string) $candidate);
             if ($normalized !== '') {
@@ -2058,6 +2056,10 @@ class ProductAdminService
         ];
     }
 
+    /**
+     * @param  array<string, mixed>  $targetHierarchy
+     * @return array{product_type: string, product_group_id: int, service_type_code: string}
+     */
     private function hierarchyProductPayload(array $targetHierarchy): array
     {
         $serviceTypeCode = (string) $targetHierarchy['service_type_code'];

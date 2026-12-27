@@ -6,7 +6,11 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $checked_at
+ */
 class ServiceConnectionSnapshot extends Model
 {
     protected $fillable = [
@@ -35,16 +39,25 @@ class ServiceConnectionSnapshot extends Model
         ];
     }
 
+    /**
+     * @return BelongsTo<Service, $this>
+     */
     public function service(): BelongsTo
     {
         return $this->belongsTo(Service::class, 'service_id');
     }
 
+    /**
+     * @return BelongsTo<ServiceUpstreamBinding, $this>
+     */
     public function upstreamBinding(): BelongsTo
     {
         return $this->belongsTo(ServiceUpstreamBinding::class, 'service_upstream_binding_id');
     }
 
+    /**
+     * @return BelongsTo<IntegrationPlugin, $this>
+     */
     public function plugin(): BelongsTo
     {
         return $this->belongsTo(IntegrationPlugin::class, 'plugin_id');

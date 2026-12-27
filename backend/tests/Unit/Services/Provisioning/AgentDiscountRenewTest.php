@@ -65,7 +65,6 @@ class AgentDiscountRenewTest extends TestCase
         );
 
         $method = new ReflectionMethod($renewService, 'buildRenewConfig');
-        $method->setAccessible(true);
         $config = $method->invoke($renewService, $user, $service);
 
         $monthly = collect($config['cycles'])->firstWhere('billing_cycle', 'monthly');

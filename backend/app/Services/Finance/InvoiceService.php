@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services\Finance;
 
 use App\Constants\InvoiceStatus;
@@ -626,7 +628,7 @@ class InvoiceService
             $subheadline = $this->resolveInvoiceSceneFallbackSubheadline($invoice);
         }
         if ($highlight === '') {
-            $highlight = $remark !== '' ? $remark : (string) ($invoice->order?->order_no ?? '');
+            $highlight = $remark !== '' ? $remark : (string) ($invoice->order->order_no ?? '');
         }
 
         return [
@@ -645,7 +647,7 @@ class InvoiceService
             return $productName;
         }
 
-        $orderProductName = trim((string) ($invoice->order?->display_product_name ?? ''));
+        $orderProductName = trim((string) ($invoice->order->display_product_name ?? ''));
         if ($orderProductName !== '') {
             return $orderProductName;
         }
@@ -657,8 +659,8 @@ class InvoiceService
     {
         $type = InvoiceType::normalize((string) $invoice->type);
         $remark = trim((string) ($invoice->config_snapshot['remark'] ?? $invoice->coupon_snapshot['remark'] ?? ''));
-        $productName = trim((string) ($invoice->order?->display_product_name ?? ''));
-        $billingCycle = trim((string) ($invoice->billing_cycle ?? $invoice->order?->billing_cycle ?? ''));
+        $productName = trim((string) ($invoice->order->display_product_name ?? ''));
+        $billingCycle = trim((string) ($invoice->billing_cycle ?? $invoice->order->billing_cycle ?? ''));
         $paymentSummary = $this->resolveInvoicePaymentSummary($invoice);
         $refundScene = $this->resolveRefundScene($invoice);
 
@@ -672,7 +674,7 @@ class InvoiceService
                 'headline' => '新购账单',
                 'subheadline' => '首次购买产生的账单，通常包含产品价格、配置附加费与优惠信息。',
                 'badge' => '新购',
-                'highlight' => $productName !== '' ? $productName : (string) ($invoice->order?->order_no ?? ''),
+                'highlight' => $productName !== '' ? $productName : (string) ($invoice->order->order_no ?? ''),
                 'remark' => $remark !== '' ? $remark : '新购订单已生成',
                 'fields' => $this->buildPurchaseLikeSceneFields($invoice, $paymentSummary),
                 'items' => $this->buildOrderBasedSceneItems($invoice),
@@ -682,7 +684,7 @@ class InvoiceService
                 'headline' => '续费账单',
                 'subheadline' => '用于延长现有服务周期，通常与已有实例关联。',
                 'badge' => '续费',
-                'highlight' => $billingCycle !== '' ? $billingCycle : (string) ($invoice->order?->order_no ?? ''),
+                'highlight' => $billingCycle !== '' ? $billingCycle : (string) ($invoice->order->order_no ?? ''),
                 'remark' => $remark !== '' ? $remark : '续费订单已生成',
                 'fields' => $this->buildPurchaseLikeSceneFields($invoice, $paymentSummary),
                 'items' => $this->buildOrderBasedSceneItems($invoice),
@@ -728,10 +730,10 @@ class InvoiceService
                 'headline' => '退款红字账单',
                 'subheadline' => '用于冲抵原账单的退款单据，可通过原账单编号追溯退款来源。',
                 'badge' => '退款',
-                'highlight' => (string) ($invoice->originInvoice?->invoice_no ?? $invoice->config_snapshot['origin_invoice_no'] ?? ''),
+                'highlight' => (string) ($invoice->originInvoice->invoice_no ?? $invoice->config_snapshot['origin_invoice_no'] ?? ''),
                 'remark' => $remark !== '' ? $remark : '退款冲抵',
                 'fields' => [
-                    ['label' => '原账单', 'value' => (string) ($invoice->originInvoice?->invoice_no ?? $invoice->config_snapshot['origin_invoice_no'] ?? '--')],
+                    ['label' => '原账单', 'value' => (string) ($invoice->originInvoice->invoice_no ?? $invoice->config_snapshot['origin_invoice_no'] ?? '--')],
                     ['label' => '退款金额', 'value' => number_format((float) $invoice->amount, 2, '.', '')],
                     ['label' => '退款时间', 'value' => $invoice->paid_at?->format('Y-m-d H:i:s') ?: '--'],
                 ],
@@ -791,9 +793,9 @@ class InvoiceService
     {
         return array_values(array_filter([
             ['label' => '账单编号', 'value' => (string) $invoice->invoice_no],
-            ['label' => '订单编号', 'value' => (string) ($invoice->order?->order_no ?? '')],
+            ['label' => '订单编号', 'value' => (string) ($invoice->order->order_no ?? '')],
             ['label' => '配置名称', 'value' => $this->resolveInvoiceProductDisplayName($invoice)],
-            ['label' => '计费周期', 'value' => trim((string) ($invoice->billing_cycle ?? $invoice->order?->billing_cycle ?? ''))],
+            ['label' => '计费周期', 'value' => trim((string) ($invoice->billing_cycle ?? $invoice->order->billing_cycle ?? ''))],
             ['label' => '账单金额', 'value' => number_format((float) $invoice->amount, 2, '.', '')],
             ['label' => '已付金额', 'value' => number_format((float) ($invoice->paid_amount ?? 0), 2, '.', '')],
             ['label' => '应付金额', 'value' => number_format(max((float) $invoice->amount - (float) ($invoice->paid_amount ?? 0), 0), 2, '.', '')],
@@ -801,7 +803,7 @@ class InvoiceService
             ['label' => '支付方式', 'value' => (string) ($paymentSummary['gateway_label'] ?? '')],
             ['label' => '支付状态', 'value' => (string) ($paymentSummary['status_label'] ?? '')],
             ['label' => '优惠抵扣', 'value' => number_format((float) ($invoice->discount ?? 0), 2, '.', '')],
-        ], static fn (array $item): bool => trim((string) ($item['value'] ?? '')) !== ''));
+        ], static fn (array $item): bool => trim($item['value']) !== ''));
     }
 
     private function resolveInvoicePaymentSummary(Invoice $invoice): ?array
@@ -946,13 +948,13 @@ class InvoiceService
             return null;
         }
 
-        $refund = (array) data_get((array) ($payment?->callback_raw ?? []), 'refund', []);
+        $refund = (array) data_get((array) ($payment->callback_raw ?? []), 'refund', []);
         $refundAmount = (float) ($refund['total_refund_amount']
             ?? $refund['refund_amount']
-            ?? $payment?->amount
+            ?? $payment->amount
             ?? $invoice->amount
             ?? 0);
-        $originalAmount = (float) ($payment?->amount ?? $invoice->amount ?? 0);
+        $originalAmount = (float) ($payment->amount ?? $invoice->amount ?? 0);
         $refundMethodLabel = trim((string) ($refund['refund_method_label'] ?? ''));
 
         if ($refundMethodLabel === '') {
@@ -968,13 +970,13 @@ class InvoiceService
         $refundedAt = trim((string) ($refund['refunded_at'] ?? ($refund['gmt_refund_pay'] ?? '')));
 
         return [
-            'highlight' => $refundMethodLabel !== '' ? $refundMethodLabel : '已退款',
+            'highlight' => $refundMethodLabel,
             'remark' => $refundReason,
             'subheadline' => $refundedAt !== '' ? "退款时间：{$refundedAt}" : '该账单已完成退款。',
             'refund_amount' => $refundAmount > 0 ? $refundAmount : $originalAmount,
             'original_amount' => $originalAmount,
             'refunded_at' => $refundedAt,
-            'method_label' => $refundMethodLabel !== '' ? $refundMethodLabel : '已退款',
+            'method_label' => $refundMethodLabel,
         ];
     }
 
@@ -982,7 +984,7 @@ class InvoiceService
     {
         $items = [];
         $productName = $this->resolveInvoiceProductDisplayName($invoice);
-        $billingCycle = trim((string) ($invoice->billing_cycle ?? $invoice->order?->billing_cycle ?? ''));
+        $billingCycle = trim((string) ($invoice->billing_cycle ?? $invoice->order->billing_cycle ?? ''));
         $grossAmount = (float) ($invoice->amount ?? 0) + (float) ($invoice->discount ?? 0);
 
         if ($productName !== '') {
@@ -1025,7 +1027,7 @@ class InvoiceService
             InvoiceType::REFUND => '退款红字账单',
             InvoiceType::REFERRAL_CREDIT => '推荐奖励账单',
             InvoiceType::MANUAL => '手工账单',
-            default => ($invoice->order?->display_product_name ?? '') !== '' ? '产品账单' : '普通账单',
+            default => ($invoice->order->display_product_name ?? '') !== '' ? '产品账单' : '普通账单',
         };
     }
 
@@ -1095,7 +1097,7 @@ class InvoiceService
 
     private function resolveInvoiceProductDisplayName(Invoice $invoice): string
     {
-        $orderDisplayName = trim((string) ($invoice->order?->display_product_name ?? ''));
+        $orderDisplayName = trim((string) ($invoice->order->display_product_name ?? ''));
         if ($orderDisplayName !== '') {
             return $orderDisplayName;
         }
@@ -1110,7 +1112,7 @@ class InvoiceService
                 $invoice->product,
                 (array) ($invoice->config_snapshot ?? [])
             );
-            $productDisplayName = trim((string) ($resolved['product_spec_display'] ?? $resolved['product_display_name'] ?? ''));
+            $productDisplayName = trim($resolved['product_spec_display']);
             if ($productDisplayName !== '') {
                 return $productDisplayName;
             }
@@ -1131,7 +1133,7 @@ class InvoiceService
                 $order->product,
                 (array) ($order->config_snapshot ?? [])
             );
-            $name = trim((string) ($resolved['combined_display_name'] ?? $resolved['product_spec_display'] ?? $resolved['product_display_name'] ?? ''));
+            $name = trim($resolved['combined_display_name']);
             if ($name !== '') {
                 return $name;
             }
@@ -1154,15 +1156,15 @@ class InvoiceService
         $firstGroup = $secondGroup?->relationLoaded('firstProductGroup')
             ? $secondGroup->firstProductGroup
             : null;
-        $productType = trim((string) ($order->product_type_snapshot ?? $product?->product_type ?? $product?->service_type_code ?? ''));
+        $productType = trim((string) ($order->product_type_snapshot ?? $product->product_type ?? $product->service_type_code ?? ''));
         $productType = $productType !== ''
             ? ProductType::normalizeBusinessValue($productType)
             : ProductType::businessValueForFirstGroup($firstGroup, $firstGroup?->code);
 
         $segments = [
             ProductType::businessLabelOf($productType),
-            trim((string) ($secondGroup?->name ?? '')),
-            trim((string) ($thirdGroup?->name ?? '')),
+            trim((string) ($secondGroup->name ?? '')),
+            trim((string) ($thirdGroup->name ?? '')),
             $this->resolveOrderProductName($order),
         ];
 
@@ -1230,7 +1232,7 @@ class InvoiceService
             (array) ($invoice->config_snapshot ?? [])
         );
 
-        $combinedDisplayName = trim((string) ($resolved['combined_display_name'] ?? ''));
+        $combinedDisplayName = trim($resolved['combined_display_name']);
 
         return $combinedDisplayName !== '' ? $combinedDisplayName : $fallbackDisplayName;
     }

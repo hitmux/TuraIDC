@@ -1,9 +1,17 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $available_at
+ * @property Carbon|null $released_at
+ * @property Carbon|null $rewarded_at
+ */
 class ReferralReward extends Model
 {
     public const STATUS_FROZEN = 0;

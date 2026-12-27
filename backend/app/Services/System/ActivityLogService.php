@@ -30,7 +30,7 @@ class ActivityLogService
             'subject_type' => $subjectType,
             'subject_id' => $subjectId,
             'context' => $context !== [] ? $context : null,
-            'ip_address' => request()?->ip(),
+            'ip_address' => request()->ip(),
         ]);
     }
 
@@ -56,7 +56,7 @@ class ActivityLogService
             'subject_type' => $subjectType,
             'subject_id' => $subjectId,
             'context' => $context !== [] ? $context : null,
-            'ip_address' => request()?->ip(),
+            'ip_address' => request()->ip(),
         ]);
     }
 
@@ -84,7 +84,7 @@ class ActivityLogService
 
     private function resolveActor(): array
     {
-        $user = request()?->user();
+        $user = request()->user();
 
         if ($user instanceof AdminUser) {
             return ['admin', (int) $user->id, trim((string) ($user->nickname ?: $user->username))];

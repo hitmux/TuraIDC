@@ -70,7 +70,8 @@ final class UpstreamCredentialPolicy
      */
     public function ipAllowlist(User $user): array
     {
-        $allowlist = is_array($user->api_ip_allowlist) ? $user->api_ip_allowlist : [];
+        $rawAllowlist = $user->getAttribute('api_ip_allowlist');
+        $allowlist = is_array($rawAllowlist) ? $rawAllowlist : [];
 
         return $this->normalizeAllowlist($allowlist);
     }
@@ -82,7 +83,7 @@ final class UpstreamCredentialPolicy
      * 语义边界与 ApiKeyService::update() 一致：缺失=保留，显式空=清空。
      *
      * @param  array<string, mixed>  $payload
-     * @return array<string, mixed>
+     * @return array<'api_ip_allowlist'|'api_expires_at', mixed>
      */
     public function fillableAttributes(array $payload): array
     {

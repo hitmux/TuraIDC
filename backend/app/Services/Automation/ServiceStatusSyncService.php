@@ -191,6 +191,9 @@ class ServiceStatusSyncService
         $query->where($eligibleActive);
     }
 
+    /**
+     * @param  EloquentCollection<int, Service>  $services
+     */
     public function syncServices(
         EloquentCollection $services,
         int $supplierRequestChunkSize = self::DEFAULT_SUPPLIER_REQUEST_CHUNK_SIZE,
@@ -218,6 +221,9 @@ class ServiceStatusSyncService
         return $summary;
     }
 
+    /**
+     * @param  EloquentCollection<int, Service>  $services
+     */
     private function syncChunk(EloquentCollection $services, int $supplierRequestChunkSize, array &$summary): void
     {
         $serviceIds = $services->pluck('id')->all();
@@ -259,9 +265,7 @@ class ServiceStatusSyncService
 
                 if (! $supplier instanceof Supplier) {
                     foreach ($group as $service) {
-                        if ($service instanceof Service) {
-                            $this->recordSyncFailure($summary, $service, (int) $supplierId, '供应商不可用或已停用');
-                        }
+                        $this->recordSyncFailure($summary, $service, (int) $supplierId, '供应商不可用或已停用');
                     }
 
                     Log::warning('[定时任务] 用户产品状态同步跳过：供应商不可用', [

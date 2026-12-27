@@ -8,7 +8,13 @@ use App\Services\Integrations\Plugins\PluginProviderRegistry;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property Carbon|null $installed_at
+ * @property Carbon|null $enabled_at
+ * @property Carbon|null $disabled_at
+ */
 class IntegrationPlugin extends Model
 {
     public const STATUS_DISABLED = 0;
@@ -62,11 +68,17 @@ class IntegrationPlugin extends Model
         return $this->hasOne(IntegrationPluginConfig::class, 'plugin_id');
     }
 
+    /**
+     * @return HasMany<IntegrationPluginBinding, $this>
+     */
     public function bindings(): HasMany
     {
         return $this->hasMany(IntegrationPluginBinding::class, 'plugin_id');
     }
 
+    /**
+     * @return HasMany<SupplierPluginBinding, $this>
+     */
     public function supplierBindings(): HasMany
     {
         return $this->hasMany(SupplierPluginBinding::class, 'plugin_id');

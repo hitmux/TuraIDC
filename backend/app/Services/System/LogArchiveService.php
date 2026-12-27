@@ -722,7 +722,7 @@ class LogArchiveService
 
     private function parseDeletedRows(string $output): ?int
     {
-        if (! preg_match_all('/^\s*DELETE\s+(\d+)(?:\s|$)/mi', $output, $matches) || $matches[1] === []) {
+        if (! preg_match_all('/^\s*DELETE\s+(\d+)(?:\s|$)/mi', $output, $matches)) {
             return null;
         }
 
@@ -802,6 +802,27 @@ class LogArchiveService
     /** @param array<string, mixed> $attributes */
     private function finishAuditLog(ArchiveAuditLog $auditLog, array $attributes): void
     {
-        $auditLog->forceFill(array_merge($attributes, ['finished_at' => now()]))->save();
+        $payload = [];
+        foreach ([
+            'batch_id',
+            'table_name',
+            'mode',
+            'row_count',
+            'file_path',
+            'file_size',
+            'checksum_sha256',
+            'status',
+            'error_message',
+            'started_at',
+            'finished_at',
+            'created_at',
+        ] as $field) {
+            if (array_key_exists($field, $attributes)) {
+                $payload[$field] = $attributes[$field];
+            }
+        }
+        $payload['finished_at'] = now();
+
+        $auditLog->forceFill($payload)->save();
     }
 }

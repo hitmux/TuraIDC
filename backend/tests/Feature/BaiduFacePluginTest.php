@@ -1109,7 +1109,6 @@ class BaiduFacePluginTest extends TestCase
     private function invokeClientMethod(BaiduFaceClient $client, string $method, array $args = []): mixed
     {
         $reflection = new \ReflectionMethod($client, $method);
-        $reflection->setAccessible(true);
 
         return $reflection->invoke($client, ...$args);
     }

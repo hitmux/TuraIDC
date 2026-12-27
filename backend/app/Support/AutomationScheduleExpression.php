@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Support;
 
 final class AutomationScheduleExpression
@@ -115,7 +117,7 @@ final class AutomationScheduleExpression
         $parts = explode(':', self::normalizeTime($time));
 
         return [
-            max(0, min(23, (int) ($parts[0] ?? 0))),
+            max(0, min(23, (int) $parts[0])),
             max(0, min(59, (int) ($parts[1] ?? 0))),
         ];
     }

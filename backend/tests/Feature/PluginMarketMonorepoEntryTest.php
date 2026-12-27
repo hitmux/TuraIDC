@@ -84,7 +84,6 @@ class PluginMarketMonorepoEntryTest extends TestCase
         ]);
 
         $download = (new ReflectionClass(PluginMarketService::class))->getMethod('downloadArchive');
-        $download->setAccessible(true);
         $sha = str_repeat('a', 40);
         $body = 'zip-content';
         $path = $download->invoke($service, [
@@ -159,7 +158,6 @@ class PluginMarketMonorepoEntryTest extends TestCase
         Http::fake();
 
         $download = (new ReflectionClass(PluginMarketService::class))->getMethod('downloadArchive');
-        $download->setAccessible(true);
 
         $thrown = null;
         try {
@@ -211,7 +209,6 @@ class PluginMarketMonorepoEntryTest extends TestCase
     private function locate(PluginMarketService $service, string $extractDir, string $path): string
     {
         $method = (new ReflectionClass($service))->getMethod('locatePluginRoot');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($service, $extractDir, $path);
     }

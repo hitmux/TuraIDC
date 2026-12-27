@@ -71,7 +71,7 @@ final class ZjmfSyncSignature
      * @param  array<string, mixed>  $params  业务载荷（不含 sign 相关字段）
      * @return array{signature: string, signature_version: string, timestamp: int, nonce: string, rand_str: string}
      */
-    public static function signV2(array $params, string $token): array
+    public static function signV2(array $params, #[\SensitiveParameter] string $token): array
     {
         return self::signFullPayload($params, $token, self::VERSION_V2);
     }
@@ -82,7 +82,7 @@ final class ZjmfSyncSignature
      * @param  array<string, mixed>  $params
      * @return array{signature: string, signature_version: string, timestamp: int, nonce: string, rand_str: string, event_id: string}
      */
-    public static function signLegacyFull(array $params, string $token, ?string $eventId = null): array
+    public static function signLegacyFull(array $params, #[\SensitiveParameter] string $token, ?string $eventId = null): array
     {
         return self::signFullPayload($params, $token, self::VERSION_LEGACY_FULL, $eventId);
     }
@@ -91,7 +91,7 @@ final class ZjmfSyncSignature
      * @param  array<string, mixed>  $params
      * @return array{signature: string, signature_version: string, timestamp: int, nonce: string, rand_str: string, event_id: string}
      */
-    private static function signFullPayload(array $params, string $token, string $version, ?string $eventId = null): array
+    private static function signFullPayload(array $params, #[\SensitiveParameter] string $token, string $version, ?string $eventId = null): array
     {
         $token = trim($token);
         if ($token === '') {
@@ -126,7 +126,7 @@ final class ZjmfSyncSignature
      * @param  array<string, mixed>  $params
      * @return array{signature: string, rand_str: string}
      */
-    public static function signLegacy(array $params, string $token): array
+    public static function signLegacy(array $params, #[\SensitiveParameter] string $token): array
     {
         $token = trim($token);
         if ($token === '') {
@@ -148,19 +148,19 @@ final class ZjmfSyncSignature
      *
      * @param  array<string, mixed>  $params  接收到的完整参数（含 signature 与 nonce 等）
      */
-    public static function verifyV2(array $params, string $token): bool
+    public static function verifyV2(array $params, #[\SensitiveParameter] string $token): bool
     {
         return self::verifyFullPayload($params, $token, self::VERSION_V2);
     }
 
     /** 校验完整载荷兼容签名，拒绝旧 identity-only legacy 签名。 */
-    public static function verifyLegacyFull(array $params, string $token): bool
+    public static function verifyLegacyFull(array $params, #[\SensitiveParameter] string $token): bool
     {
         return self::verifyFullPayload($params, $token, self::VERSION_LEGACY_FULL);
     }
 
     /** @param array<string, mixed> $params */
-    private static function verifyFullPayload(array $params, string $token, string $version): bool
+    private static function verifyFullPayload(array $params, #[\SensitiveParameter] string $token, string $version): bool
     {
         foreach (['signature', 'signature_version', 'timestamp', 'nonce', 'event_id'] as $field) {
             if (isset($params[$field]) && ! is_scalar($params[$field])) {

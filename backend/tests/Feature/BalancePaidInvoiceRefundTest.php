@@ -485,9 +485,7 @@ class BalancePaidInvoiceRefundTest extends TestCase
         $reflection = new \ReflectionClass($service);
 
         $summaryMethod = $reflection->getMethod('buildInvoicePaymentSummary');
-        $summaryMethod->setAccessible(true);
         $actionsMethod = $reflection->getMethod('resolveInvoiceRefundActions');
-        $actionsMethod->setAccessible(true);
 
         return (array) $actionsMethod->invoke(
             $service,

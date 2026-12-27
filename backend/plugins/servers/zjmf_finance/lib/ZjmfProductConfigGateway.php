@@ -350,9 +350,9 @@ final class ZjmfProductConfigGateway
             ['pid' => $productId]
         );
 
-        $this->mergeResponseCookies($cookieJar, (array) ($meta['headers'] ?? []));
+        $this->mergeResponseCookies($cookieJar, $meta['headers']);
 
-        return is_array($meta['response'] ?? null) ? $meta['response'] : [];
+        return $meta['response'];
     }
 
     /**

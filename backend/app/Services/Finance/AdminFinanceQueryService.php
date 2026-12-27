@@ -181,7 +181,7 @@ class AdminFinanceQueryService
                 $grouped[$productId] = [
                     'product_id' => $productId,
                     'product_name' => $this->resolveProductName($product, $productId),
-                    'product_type' => (string) ($product?->product_type ?? ''),
+                    'product_type' => (string) ($product->product_type ?? ''),
                     'new_income' => '0.00',
                     'new_quantity' => 0,
                     'renew_income' => '0.00',
@@ -191,8 +191,8 @@ class AdminFinanceQueryService
                 ];
             }
 
-            $amount = round((float) $row->income_amount, 2);
-            $quantity = (int) $row->quantity_total;
+            $amount = round((float) $row->getAttribute('income_amount'), 2);
+            $quantity = (int) $row->getAttribute('quantity_total');
             $grouped[$productId]["{$bucket}_income"] = $this->money((float) $grouped[$productId]["{$bucket}_income"] + $amount);
             $grouped[$productId]["{$bucket}_quantity"] += $quantity;
             $grouped[$productId]['total_amount'] = $this->money((float) $grouped[$productId]['total_amount'] + $amount);
@@ -617,7 +617,7 @@ class AdminFinanceQueryService
             'product_id' => (int) ($order->product_id ?? 0),
             'product_name' => $this->productFullPathResolver()->nameForOrder($order),
             'product_full_path' => $this->productFullPathResolver()->pathForOrder($order),
-            'product_type' => (string) ($order->product_type_snapshot ?? $order->product?->product_type ?? ''),
+            'product_type' => (string) ($order->product_type_snapshot ?? $order->product->product_type ?? ''),
             'service' => $order->service ? [
                 'id' => (int) $order->service->id,
                 'name' => (string) $order->service->name,
@@ -706,7 +706,7 @@ class AdminFinanceQueryService
     {
         if ($product instanceof Product) {
             $resolved = $this->productDisplayNameResolver->resolveForProduct($product);
-            $name = trim((string) ($resolved['combined_display_name'] ?? $resolved['product_spec_display'] ?? $resolved['product_display_name'] ?? ''));
+            $name = trim($resolved['combined_display_name']);
             if ($name !== '') {
                 return $name;
             }

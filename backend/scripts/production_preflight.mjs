@@ -295,7 +295,23 @@ export function validateProductionEnv(values) {
   validateExactValue(values, failures, "DB_CONNECTION", "mysql");
   validateExactValue(values, failures, "CACHE_STORE", "redis");
   validateExactValue(values, failures, "SESSION_DRIVER", "file");
-  validateExactValue(values, failures, "QUEUE_CONNECTION", "database");
+  const queueConnection = String(values.QUEUE_CONNECTION ?? "").trim().toLowerCase();
+  if (queueConnection !== "redis" && queueConnection !== "database") {
+    addFailure(
+      failures,
+      "QUEUE_CONNECTION",
+      "QUEUE_CONNECTION 必须为 redis（推荐，配合常驻 Worker）或兼容值 database。",
+    );
+  } else if (queueConnection === "redis") {
+    const extWorker = String(values.TURAIDC_EXTERNAL_QUEUE_WORKER ?? "").trim().toLowerCase();
+    if (extWorker !== "" && extWorker !== "true" && extWorker !== "1") {
+      addFailure(
+        failures,
+        "TURAIDC_EXTERNAL_QUEUE_WORKER",
+        "使用 QUEUE_CONNECTION=redis 时必须启用常驻队列 Worker（TURAIDC_EXTERNAL_QUEUE_WORKER=true）。",
+      );
+    }
+  }
   validateExactValue(values, failures, "SESSION_SECURE_COOKIE", "true");
   validateExactValue(values, failures, "SESSION_HTTP_ONLY", "true");
   validateExactValue(values, failures, "SESSION_SAME_SITE", "lax");
@@ -306,6 +322,7 @@ export function validateProductionEnv(values) {
   validateRequiredValue(values, failures, "REDIS_HOST");
   validateCredential(values, failures, "DB_PASSWORD", 12);
   validateCredential(values, failures, "REDIS_PASSWORD", 12);
+  validateCredential(values, failures, "INTERNAL_SUBSYSTEM_SECRET", 32);
 
   if (!isLaravelAppKey(values.APP_KEY)) {
     addFailure(
@@ -980,7 +997,7 @@ export function isReadyPayload(payload) {
     payload?.data?.status === "ready" &&
     typeof checks === "object" &&
     checks !== null &&
-    ["database", "cache", "storage", "scheduler"].every(
+    ["database", "cache", "storage", "scheduler", "queue"].every(
       (name) => checks[name] === true,
     )
   );
@@ -1233,7 +1250,7 @@ export function parseArguments(argv) {
   return options;
 }
 
-function loadEnvValues(envPath) {
+export function loadEnvValues(envPath, runtimeEnvironment = process.env) {
   const fileValues = parseEnv(readFileSync(path.resolve(envPath), "utf8"));
   const values = { ...fileValues };
   const relevantKeys = [
@@ -1248,6 +1265,7 @@ function loadEnvValues(envPath) {
     "DB_HOST",
     "DB_PASSWORD",
     "DB_USERNAME",
+    "INTERNAL_SUBSYSTEM_SECRET",
     "QUEUE_CONNECTION",
     "REDIS_HOST",
     "REDIS_PASSWORD",
@@ -1256,11 +1274,12 @@ function loadEnvValues(envPath) {
     "SESSION_HTTP_ONLY",
     "SESSION_SAME_SITE",
     "SESSION_SECURE_COOKIE",
+    "TURAIDC_EXTERNAL_QUEUE_WORKER",
   ];
 
   for (const key of relevantKeys) {
-    if (process.env[key] !== undefined) {
-      values[key] = process.env[key];
+    if (runtimeEnvironment[key] !== undefined) {
+      values[key] = runtimeEnvironment[key];
     }
   }
   return values;

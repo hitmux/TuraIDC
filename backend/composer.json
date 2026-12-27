@@ -1,7 +1,7 @@
 {
   "name": "idc/finance",
   "type": "project",
-  "description": "图拉云业务/财务系统 - 新一代的IDC云服务经营系统 (Laravel 12)",
+  "description": "图拉云业务/财务系统 - 新一代的IDC云服务经营系统 (Laravel 13)",
   "keywords": [
     "idc",
     "cloud",
@@ -25,23 +25,23 @@
     }
   ],
   "require": {
-    "php": "^8.3",
-    "laravel/framework": "^12.0",
-    "laravel/sanctum": "^4.0",
-    "laravel/tinker": "^2.9",
+    "php": "^8.6",
+    "laravel/framework": "^13.0",
+    "laravel/sanctum": "^4.3",
+    "laravel/tinker": "^3.0",
     "lbuchs/webauthn": "^2.2",
-    "predis/predis": "^3.7.1",
-    "sentry/sentry-laravel": "^4.26"
+    "predis/predis": "^3.8.2",
+    "sentry/sentry-laravel": "^4.31"
   },
   "require-dev": {
-    "fakerphp/faker": "^1.23",
-    "larastan/larastan": "^3.0",
-    "laravel/pint": "^1.13",
-    "laravel/sail": "^1.26",
+    "fakerphp/faker": "^1.24",
+    "larastan/larastan": "^3.10",
+    "laravel/pint": "^1.30",
+    "laravel/sail": "^1.70",
     "mockery/mockery": "^1.6",
-    "nunomaduro/collision": "^8.1",
-    "phpstan/phpstan": "^2.1",
-    "phpunit/phpunit": "^11.0"
+    "nunomaduro/collision": "^8.9",
+    "phpstan/phpstan": "^2.4",
+    "phpunit/phpunit": "^12.0"
   },
   "autoload": {
     "psr-4": {
@@ -67,6 +67,9 @@
     ],
     "analyse": [
       "@php vendor/bin/phpstan analyse --memory-limit=1G"
+    ],
+    "analyse:strict": [
+      "@php vendor/bin/phpstan analyse -c phpstan-strict.neon --no-progress --memory-limit=512M"
     ],
     "post-autoload-dump": [
       "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",

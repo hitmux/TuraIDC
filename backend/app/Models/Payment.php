@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
 use App\Constants\PaymentGatewayCode;
@@ -16,10 +18,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 
+/**
+ * @property Carbon|null $paid_at
+ */
 class Payment extends Model
 {
     use EnsuresTraceId, NormalizesTraceId, SoftDeletes;
@@ -162,7 +168,7 @@ class Payment extends Model
 
         /** @var Collection<int, PaymentCallback> $callbacks */
         $callbacks = $this->getRelation('callbacks');
-        $payload = $callbacks->firstWhere('callback_type', $callbackType)?->payload_json;
+        $payload = $callbacks->firstWhere('callback_type', $callbackType)?->getAttribute('payload_json');
 
         return is_array($payload)
             ? VersionedJson::paymentCallback($payload, $callbackType)
@@ -174,36 +180,57 @@ class Payment extends Model
         return $this->callbackPayload('refund');
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
+    /**
+     * @return BelongsTo<Order, $this>
+     */
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class);
     }
 
+    /**
+     * @return BelongsTo<Invoice, $this>
+     */
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class);
     }
 
+    /**
+     * @return HasOne<RechargeRecord, $this>
+     */
     public function rechargeRecord(): HasOne
     {
         return $this->hasOne(RechargeRecord::class);
     }
 
+    /**
+     * @return HasMany<Refund, $this>
+     */
     public function refunds(): HasMany
     {
         return $this->hasMany(Refund::class);
     }
 
+    /**
+     * @return BelongsTo<IntegrationPlugin, $this>
+     */
     public function plugin(): BelongsTo
     {
         return $this->belongsTo(IntegrationPlugin::class, 'plugin_id');
     }
 
+    /**
+     * @return HasMany<PaymentCallback, $this>
+     */
     public function callbacks(): HasMany
     {
         return $this->hasMany(PaymentCallback::class, 'payment_id');
@@ -277,11 +304,11 @@ class Payment extends Model
         }
 
         $paymentPayload = VersionedJson::paymentCallback(
-            $callbacks->firstWhere('callback_type', 'payment')?->payload_json ?? [],
+            $callbacks->firstWhere('callback_type', 'payment')->payload_json ?? [],
             'payment'
         );
         $refundPayload = VersionedJson::paymentCallback(
-            $callbacks->firstWhere('callback_type', 'refund')?->payload_json ?? [],
+            $callbacks->firstWhere('callback_type', 'refund')->payload_json ?? [],
             'refund'
         );
 

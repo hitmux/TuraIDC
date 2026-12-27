@@ -313,7 +313,6 @@ class PaidOrderBusinessFlowDispatcherTest extends TestCase
     private function runAsWebRequest(callable $callback): void
     {
         $consoleFlag = new \ReflectionProperty(app(), 'isRunningInConsole');
-        $consoleFlag->setAccessible(true);
         $originalConsoleFlag = $consoleFlag->getValue(app());
         $consoleFlag->setValue(app(), false);
 

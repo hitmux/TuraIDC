@@ -77,7 +77,7 @@ class AliyunSmsClient
     private ?array $lastCurlError = null;
 
     /**
-     * @return array{success: bool, request_id?: string, raw?: array}
+     * @return array{success: bool, message?: string, request_id?: string|null, biz_id?: string|null, template_code?: string, template_params?: array<string, string>, raw?: array<string, mixed>}
      */
     public function sendVerifyCode(string $phone, string $code, array $options = []): array
     {
@@ -145,7 +145,7 @@ class AliyunSmsClient
 
     /**
      * @param  array<string, mixed>  $options
-     * @return array{success: bool, request_id?: string, raw?: array}
+     * @return array{success: bool, message?: string, request_id?: string|null, raw?: array<string, mixed>}
      */
     public function sendMessage(string $phone, string $templateCode, string $content, array $options = []): array
     {
@@ -209,12 +209,12 @@ class AliyunSmsClient
         Log::info('[短信] 请求阿里云短信接口', $logContext);
 
         $ch = curl_init();
-        curl_setopt($ch, CURLOPT_POST, 1);
+        curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_TIMEOUT, 10);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_HTTPHEADER, ['x-sdk-client: php/2.0.0']);
         curl_setopt($ch, CURLOPT_RESOLVE, $target['curl_resolve']);
         curl_setopt($ch, CURLOPT_PROXY, '');
@@ -236,7 +236,7 @@ class AliyunSmsClient
                 return false;
             }
         } finally {
-            curl_close($ch);
+            unset($ch);
         }
 
         return json_decode($result, true) ?: false;
