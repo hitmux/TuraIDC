@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
+use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
@@ -157,6 +159,27 @@ class ZeroAmountInvoiceSettlementTest extends TestCase
         $this->assertIsArray($summary);
         $this->assertSame(PaymentGatewayCode::ALIPAY, (string) $summary['gateway']);
         $this->assertFalse((bool) $summary['derived']);
+    }
+
+    public function test_negative_recharge_and_trial_invoices_are_excluded_from_zero_amount_settlement(): void
+    {
+        [, , $negativeInvoice] = $this->createOrderInvoice('zero-neg', '-10.00');
+        [, , $rechargeInvoice] = $this->createOrderInvoice('zero-recharge', '0.00');
+        $rechargeInvoice->forceFill(['type' => InvoiceType::RECHARGE])->save();
+        [, , $trialInvoice] = $this->createOrderInvoice('zero-trial', '0.00');
+        $trialInvoice->forceFill(['billing_cycle' => BillingCycle::ON_TRIAL])->save();
+
+        $service = app(PaymentService::class);
+
+        $this->assertFalse($service->needsZeroAmountSettlement($negativeInvoice->refresh()));
+        $this->assertFalse($service->needsZeroAmountSettlement($rechargeInvoice->refresh()));
+        $this->assertFalse($service->needsZeroAmountSettlement($trialInvoice->refresh()));
+
+        $service->settleZeroAmountInvoices();
+
+        $this->assertSame(InvoiceStatus::UNPAID, (int) $negativeInvoice->refresh()->status);
+        $this->assertSame(InvoiceStatus::UNPAID, (int) $rechargeInvoice->refresh()->status);
+        $this->assertSame(InvoiceStatus::UNPAID, (int) $trialInvoice->refresh()->status);
     }
 
     /**

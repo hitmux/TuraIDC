@@ -117,4 +117,40 @@ final class PluginSeoIndexNowClientTest extends TestCase
 
         $this->assertTrue($result['ok']);
     }
+
+    public function test_invalid_key_format_disables_submission(): void
+    {
+        Http::fake();
+
+        foreach (['short', 'bad key!', "valid1234\ninjected"] as $invalidKey) {
+            $client = new IndexNowClient($this->config(['key' => $invalidKey]));
+            $this->assertSame('', $client->key());
+            $this->assertFalse($client->enabled());
+
+            $result = $client->submit(['https://idc.25y.cn/products']);
+            $this->assertFalse($result['ok']);
+            $this->assertSame(0, $result['submitted']);
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_relative_and_non_http_urls_are_dropped(): void
+    {
+        Http::fake(['api.indexnow.org/*' => Http::response('', 200)]);
+
+        $result = (new IndexNowClient($this->config()))->submit([
+            '/products',
+            'javascript:alert(1)',
+            'ftp://idc.25y.cn/products',
+            'https://idc.25y.cn/products/valid',
+        ]);
+
+        $this->assertSame(1, $result['submitted']);
+        $this->assertTrue($result['ok']);
+
+        Http::assertSent(static function (Request $request): bool {
+            return ($request->data()['urlList'] ?? []) === ['https://idc.25y.cn/products/valid'];
+        });
+    }
 }

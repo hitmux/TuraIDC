@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 客户端 Passkey（WebAuthn）。
  *
@@ -18,14 +20,14 @@ const PASSKEY_ITEM = {
   last_used_at: null as string | null,
 };
 
-async function seedClientSession(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'passkey-e2e-token');
-  });
-}
-
-async function mockClientApi(page: Page, items: Array<Record<string, unknown>> = [PASSKEY_ITEM]) {
+async function mockClientApi(
+  page: Page,
+  options: { authenticated?: boolean; items?: Array<Record<string, unknown>> } = {},
+) {
+  const { authenticated = false, items = [PASSKEY_ITEM] } = options;
   const calls: string[] = [];
+
+  await mockClientBrowserSession(page, authenticated);
 
   await page.route('**/api/v2/site/**', async (route: Route) => {
     await route.fulfill({
@@ -35,7 +37,7 @@ async function mockClientApi(page: Page, items: Array<Record<string, unknown>> =
     });
   });
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const pathname = new URL(route.request().url()).pathname;
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
@@ -53,7 +55,6 @@ async function mockClientApi(page: Page, items: Array<Record<string, unknown>> =
           userVerification: 'required',
         },
         challenge_token: 'login-challenge-token',
-        user_id: 9,
       });
     }
 
@@ -94,8 +95,7 @@ test.describe('客户端 Passkey', () => {
   });
 
   test('安全设置页展示已绑定的通行密钥数量并打开管理弹窗', async ({ page }) => {
-    await seedClientSession(page);
-    const calls = await mockClientApi(page);
+    const calls = await mockClientApi(page, { authenticated: true });
     await page.goto('/client/security', { waitUntil: 'domcontentloaded' });
 
     // 安全页那一条读真实列表：有 1 个绑定就显示「已绑定 1 个」

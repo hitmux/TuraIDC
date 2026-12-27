@@ -2795,6 +2795,19 @@ async function refreshProductStock(id) {
 }
 
 watch(
+  [
+    () => route.path,
+    () => siteBranding.siteName,
+    () => siteBranding.browserTitle,
+  ],
+  () => {
+    if (product.value) {
+      syncProductMeta(product.value);
+    }
+  },
+);
+
+watch(
   () => routeProductId.value,
   (v) => {
     if (v) loadProduct();

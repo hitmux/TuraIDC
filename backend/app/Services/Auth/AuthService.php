@@ -320,11 +320,33 @@ class AuthService
             throw new BusinessException('账号不存在', 40400, 404);
         }
 
-        if ((int) $user->status !== 1) {
-            throw new BusinessException('账号已被禁用', 40300, 403);
+        if (trim((string) ($user->email ?? '')) !== '') {
+            $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
         }
 
-        return $this->issueClientSessionToken($user, $ip, $userAgent);
+        [$lockedUser, $token, $loginAt] = DB::transaction(function () use ($userId, $ip): array {
+            $lockedUser = User::query()->lockForUpdate()->find($userId);
+
+            if (! $lockedUser instanceof User || (int) $lockedUser->status !== 1 || $lockedUser->trashed()) {
+                throw new BusinessException('账号已被禁用', 40300, 403);
+            }
+
+            if (trim((string) ($lockedUser->email ?? '')) !== '') {
+                $this->emailPolicy()->assertNotBanned((string) $lockedUser->email, $ip);
+            }
+
+            $token = $lockedUser->createToken('client-token')->plainTextToken;
+
+            return [$lockedUser, $token, now()];
+        });
+
+        return $this->finalizeClientLogin(
+            user: $lockedUser,
+            ip: $ip,
+            userAgent: $userAgent,
+            token: $token,
+            loginAt: $loginAt,
+        );
     }
 
     /**

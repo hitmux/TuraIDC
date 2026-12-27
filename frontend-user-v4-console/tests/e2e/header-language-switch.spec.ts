@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 顶栏语言切换回归（用户控制台）。
  *
@@ -13,11 +15,11 @@ import { expect, test } from '@playwright/test';
 async function mockConsoleShell(page: Page) {
   await page.addInitScript(() => {
     window.localStorage.removeItem('turaidc-locale:console');
-    window.localStorage.setItem('client_token', 'header-language-test-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
   });
 
-  await page.route('**/api/v2/client/**', async (route) => {
+  await mockClientBrowserSession(page, true);
+
+  await page.route(clientApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

@@ -279,6 +279,7 @@ async function toggleEnabled(row: OAuthProviderRecord, value: boolean) {
         scopes: row.scopes,
         issuer: row.issuer,
         auto_register: row.auto_register,
+        email_claim_enabled: row.email_claim_enabled,
         sort_order: row.sort_order,
         icon: row.icon ?? '',
         enabled: value,

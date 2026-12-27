@@ -1,6 +1,8 @@
 import type { Locator, Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 商品目录四处拖动排序的回归：
  * - 实时让位后指针底下往往就是被拖行自己，松手必须提交预览顺序（以前 drop 落回自身被忽略，刷新就还原）。
@@ -126,10 +128,9 @@ function buildCategoryTree(state: DragSortState) {
 async function mockAdminApi(page: Page) {
   const state = createState();
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'product-catalog-drag-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
+  await mockAdminBrowserSession(page, true);
 
+  await page.addInitScript(() => {
     // 记录换位动画的调用：测试直接读这个数组断言「真的播了动画」，不依赖 220ms 的时序。
     const flipCalls: FlipCall[] = [];
     (window as unknown as { __flipCalls: FlipCall[] }).__flipCalls = flipCalls;
@@ -149,7 +150,7 @@ async function mockAdminApi(page: Page) {
     };
   });
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const respond = (data: unknown) =>

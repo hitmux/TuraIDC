@@ -257,9 +257,7 @@ class CheckoutService
                         new BusinessException('无效的计费周期')
                     );
                     throw_if(
-                        ! $isFreeClaim
-                        && $billingCycle !== BillingCycle::ON_TRIAL
-                        && $amount <= 0,
+                        ! $isFreeClaim && $amount <= 0,
                         new BusinessException('无效的计费周期')
                     );
 
@@ -499,9 +497,9 @@ class CheckoutService
             return $freshInvoice;
         }
 
-        // 0 元账单不该被当成「超时未付」取消：改走 0 元收口链路；收口失败再保留原账单交由定时清理重试。
-        if (round((float) $freshInvoice->amount, 2) <= 0
-            && round((float) ($freshInvoice->paid_amount ?? 0), 2) <= 0) {
+        // 合法 0 元账单（不含负金额、充值单与试用单）在支付窗口过期时走 0 元收口，避免被误取消；
+        // 非法或负金额账单不走 0 元自动履约。
+        if ($this->paymentService->needsZeroAmountSettlement($freshInvoice)) {
             $user = User::query()->find((int) $freshInvoice->user_id);
             if ($user instanceof User) {
                 try {

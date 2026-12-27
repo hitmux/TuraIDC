@@ -28,14 +28,24 @@ final class IndexNowClient
 
     public const MAX_URLS_PER_REQUEST = 10000;
 
+    /** IndexNow 规范要求 key 为 8-128 位字母、数字或连字符 */
+    public const KEY_PATTERN = '/\A[A-Za-z0-9-]{8,128}\z/';
+
     /**
      * @param  array<string, mixed>  $config  插件配置（config.php 里声明的字段）
      */
     public function __construct(private readonly array $config) {}
 
+    public static function isValidKey(string $key): bool
+    {
+        return preg_match(self::KEY_PATTERN, $key) === 1;
+    }
+
     public function key(): string
     {
-        return trim((string) ($this->config['key'] ?? ''));
+        $key = trim((string) ($this->config['key'] ?? ''));
+
+        return self::isValidKey($key) ? $key : '';
     }
 
     public function endpoint(): string
@@ -102,8 +112,12 @@ final class IndexNowClient
             if ($url === '') {
                 continue;
             }
+            $scheme = strtolower((string) (parse_url($url, PHP_URL_SCHEME) ?? ''));
             $urlHost = parse_url($url, PHP_URL_HOST);
-            if (is_string($urlHost) && $urlHost !== '' && strcasecmp($urlHost, $host) !== 0) {
+            if (! in_array($scheme, ['http', 'https'], true)
+                || ! is_string($urlHost)
+                || $urlHost === ''
+                || strcasecmp($urlHost, $host) !== 0) {
                 continue;
             }
             $accepted[] = $url;

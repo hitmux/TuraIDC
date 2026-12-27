@@ -2275,9 +2275,18 @@ function syncCatalogMeta() {
   updatePageMeta({ title, canonical: `${canonicalBase}${path}`, robots: "" });
 }
 
-watch([activeTypeLabel, activeGroupName, activeChildName], syncCatalogMeta, {
-  immediate: true,
-});
+watch(
+  [
+    activeTypeLabel,
+    activeGroupName,
+    activeChildName,
+    () => route.path,
+    () => siteBranding.siteName,
+    () => siteBranding.browserTitle,
+  ],
+  syncCatalogMeta,
+  { immediate: true },
+);
 
 function normalizeInstanceSpecNote(value) {
   return String(value || "").trim();

@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 零元账单的支付入口回归。
  *
@@ -59,12 +61,9 @@ interface MockHandle {
 async function mockInvoiceApi(page: Page): Promise<MockHandle> {
   const handle: MockHandle = { balancePosts: [] };
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'zero-invoice-e2e-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page, true);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const ok = (data: unknown) =>

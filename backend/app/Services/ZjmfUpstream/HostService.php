@@ -22,6 +22,7 @@ use App\Services\ClientServiceConsole\ServiceTransformService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Support\OutboundEndpointPolicy;
 use App\Support\PublicHttpUrl;
+use App\Support\SecretLogData;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 
@@ -402,10 +403,13 @@ class HostService
             return ['status' => 400, 'msg' => '下游回推地址不能为空'];
         }
 
+        $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
+
         try {
             // 下游地址随后会接收服务状态、凭据和操作回调，只允许经过统一
-            // 公网 HTTPS 校验的 endpoint，避免把管理面/云元数据地址持久化为推送目标。
-            OutboundEndpointPolicy::validate($url, httpsOnly: true);
+            // 公网 HTTPS 校验的 endpoint（显式白名单 host 仍须满足 HTTPS 与连接层固定），
+            // 避免把管理面/云元数据地址持久化为推送目标。
+            OutboundEndpointPolicy::validate($url, httpsOnly: true, allowedHosts: $allowedHosts);
         } catch (\Throwable) {
             return ['status' => 400, 'msg' => '下游回推地址必须是可访问的公网 HTTPS 地址'];
         }
@@ -418,8 +422,8 @@ class HostService
         } catch (BusinessException $exception) {
             Log::warning('[zjmf-upstream] 下游回推地址被拒绝', [
                 'service_id' => (int) $service->id,
-                'url' => $url,
-                'error' => $exception->getMessage(),
+                'url' => OutboundEndpointPolicy::maskUrl($url),
+                'error' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return ['status' => 400, 'msg' => $exception->getMessage()];

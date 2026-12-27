@@ -95,21 +95,19 @@ class ServiceConsoleAreaService
      * 新增「带共享子资源 ID」的 func 时必须同步扩这张表，否则新的提权口子不会被封住。
      */
     private const RESERVED_AREA_FUNCS = [
-        // 安全组（ServiceSecurityGroupService::resolveNativeSecurityGroupCall 的 func 字面量）
-        'showSecurityRules',
-        'createSecurityGroup',
-        'delSecurityGroup',
-        'createSecurityRule',
-        'delSecurityRule',
-        'linkSecurityGroup',
-        // 安全组（qzmf 模板：动作写在 func 里，见 createSecurityRuleForUser / deleteSecurityRuleForUser）
-        'AddFirewallRule',
-        'DeleteFirewallRule',
+        // 安全组（ServiceSecurityGroupService::resolveNativeSecurityGroupCall 的 func 字面量，统一小写做大小写不敏感匹配）
+        'showsecurityrules',
+        'createsecuritygroup',
+        'delsecuritygroup',
+        'createsecurityrule',
+        'delsecurityrule',
+        'linksecuritygroup',
+        // 安全组（qzmf 模板：动作写在 func 里）
+        'addfirewallrule',
+        'deletefirewallrule',
         // NAT / 端口转发（ServiceNatService::buildNatCreatePayload / buildNatDeletePayload）
-        'addNatAcl',
-        'AddNatAcl',
-        'delNatAcl',
-        'DelNatAcl',
+        'addnatacl',
+        'delnatacl',
     ];
 
     /**
@@ -1034,9 +1032,8 @@ class ServiceConsoleAreaService
             return;
         }
 
-        // trim 后再比：上游不认带空白的 func，但攻击者正是靠这种变体试探；
-        // 宁可拒绝一个本就不会生效的请求，也不放过任何命中保留集合的形态。
-        if (in_array(trim($func), self::RESERVED_AREA_FUNCS, true)) {
+        // 上游 PHP 模块方法名大小写不敏感：trim 并转小写后再匹配保留集合，防止大小写变体绕过黑名单。
+        if (in_array(strtolower(trim($func)), self::RESERVED_AREA_FUNCS, true)) {
             throw new BusinessException('该操作只能在对应的管理页面发起', 40300);
         }
     }

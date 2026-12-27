@@ -779,14 +779,21 @@ async function handlePasskeyLogin() {
     MessagePlugin.success(t('pages.login.loginSuccess'));
     await router.push(redirectPath.value);
   } catch (error: unknown) {
+    // 服务端返回的业务错误（如「该账号未绑定 Passkey」或限流错误）优先提取文本，
+    // 不误判为浏览器 WebAuthn 异常。
+    const rawMessage = error instanceof Error ? error.message : asRuntimeLoginError(error).message || '';
+    const isServerError = typeof error === 'object' && error !== null && 'response' in error;
+    if (isServerError) {
+      MessagePlugin.error(toUserMessage(rawMessage, t('clientAuth.passkeyError.unknown')));
+      return;
+    }
+
     // 浏览器把「没有匹配的通行密钥 / 取消 / 超时」都塞进 NotAllowedError，
     // 直接抛英文原文等于没提示；这里按原因给可执行的中文说明。
     const failure = classifyWebAuthnFailure(error);
-    // unknown 一类多半是后端返回的业务错误（如「该账号未绑定 Passkey」），
-    // 那种要原样透出后端口径，不再套浏览器侧文案。
     const message =
       failure === 'unknown'
-        ? toUserMessage(error, t('clientAuth.passkeyError.unknown'))
+        ? toUserMessage(rawMessage, t('clientAuth.passkeyError.unknown'))
         : t(`clientAuth.passkeyError.${failure}`);
     MessagePlugin.error(message);
   } finally {

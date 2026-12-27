@@ -164,10 +164,16 @@ class AlipayClient
      */
     public function precreate(string $outTradeNo, float $amount, string $subject, ?string $timeoutExpress = null): array
     {
+        // 出站标题清洗 & / =，避免支付宝原样回传 subject 后触发 verifyNotify 的签名串歧义拒单。
+        $sanitizedSubject = trim(str_replace(['&', '='], ' ', $subject));
+        if ($sanitizedSubject === '') {
+            $sanitizedSubject = $outTradeNo;
+        }
+
         $bizContent = [
             'out_trade_no' => $outTradeNo,
             'total_amount' => number_format($amount, 2, '.', ''),
-            'subject' => $subject,
+            'subject' => $sanitizedSubject,
             'timeout_express' => $timeoutExpress ?: $this->timeout,
         ];
 
@@ -370,6 +376,10 @@ class AlipayClient
     private function hasAmbiguousSignedField(array $payload): bool
     {
         foreach ($payload as $key => $value) {
+            if (preg_match('/[&=]/', (string) $key) === 1) {
+                return true;
+            }
+
             if ($value === null || $value === '') {
                 continue;
             }
@@ -378,7 +388,7 @@ class AlipayClient
                 return true;
             }
 
-            if (preg_match('/[&=]/', (string) $key) === 1 || preg_match('/[&=]/', (string) $value) === 1) {
+            if (preg_match('/[&=]/', (string) $value) === 1) {
                 return true;
             }
         }
@@ -742,7 +752,7 @@ class AlipayClient
         ksort($params);
         $pairs = [];
         foreach ($params as $key => $value) {
-            if ($value !== null) {
+            if ($value !== null && $value !== '') {
                 $pairs[] = $key.'='.(is_bool($value) ? (int) $value : $value);
             }
         }

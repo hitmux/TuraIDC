@@ -14,14 +14,18 @@ use App\Exceptions\BusinessException;
  */
 final class OutboundEndpointPolicy
 {
-    /** HTTP 插件使用相同准入及 cURL 连接固定，不跟随跳转或环境代理。 */
-    public static function httpOptions(string $url, bool $httpsOnly = true): array
+    /**
+     * HTTP 插件使用相同准入及 cURL 连接固定，不跟随跳转或环境代理。
+     *
+     * @param  list<string>  $allowedHosts  显式允许解析到内网/保留地址的受信任 host 白名单（支持 *.example.com）
+     */
+    public static function httpOptions(string $url, bool $httpsOnly = true, array $allowedHosts = []): array
     {
         if (! extension_loaded('curl')) {
             throw new BusinessException('安全外部请求需要 cURL 扩展', 50000);
         }
 
-        $target = self::validate($url, httpsOnly: $httpsOnly);
+        $target = self::validate($url, httpsOnly: $httpsOnly, allowedHosts: $allowedHosts);
 
         return [
             'curl' => [CURLOPT_RESOLVE => $target['curl_resolve']],
@@ -31,9 +35,60 @@ final class OutboundEndpointPolicy
     }
 
     /**
+     * 解析逗号分隔或数组形式的 host 白名单配置。
+     *
+     * @return list<string>
+     */
+    public static function parseAllowedHosts(mixed $raw): array
+    {
+        if (is_string($raw)) {
+            $raw = explode(',', $raw);
+        }
+
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $hosts = [];
+        foreach ($raw as $entry) {
+            if (! is_string($entry)) {
+                continue;
+            }
+
+            $entry = rtrim(strtolower(trim($entry)), '.');
+            if ($entry === '') {
+                continue;
+            }
+
+            $hosts[] = $entry;
+        }
+
+        return array_values(array_unique($hosts));
+    }
+
+    /**
+     * 脱敏外部 URL，仅保留 scheme、host、port 与脱敏路径，避免日志泄露凭据或查询参数。
+     */
+    public static function maskUrl(string $url): string
+    {
+        $parts = parse_url(trim($url));
+        if (! is_array($parts) || empty($parts['host'])) {
+            return '[endpoint]';
+        }
+
+        $scheme = isset($parts['scheme']) ? strtolower((string) $parts['scheme']).'://' : '';
+        $host = (string) $parts['host'];
+        $port = isset($parts['port']) ? ':'.(int) $parts['port'] : '';
+        $path = ! empty($parts['path']) ? '/***' : '';
+
+        return $scheme.$host.$port.$path;
+    }
+
+    /**
+     * @param  list<string>  $allowedHosts  显式允许解析到内网/保留地址的受信任 host 白名单（支持 *.example.com）
      * @return array{url: string, host: string, port: int, addresses: list<string>, curl_resolve: list<string>}
      */
-    public static function validate(string $url, bool $httpsOnly = true): array
+    public static function validate(string $url, bool $httpsOnly = true, array $allowedHosts = []): array
     {
         $url = trim($url);
         $parts = parse_url($url);
@@ -71,9 +126,12 @@ final class OutboundEndpointPolicy
             throw new BusinessException('无法解析外部接口地址', 42200);
         }
 
-        foreach ($addresses as $address) {
-            if (! PublicIpPolicy::allows($address)) {
-                throw new BusinessException('外部接口地址禁止解析到内网或保留地址', 42200);
+        $skipPublicIpCheck = self::isExplicitlyAllowedHost($host, $allowedHosts);
+        if (! $skipPublicIpCheck) {
+            foreach ($addresses as $address) {
+                if (! PublicIpPolicy::allows($address)) {
+                    throw new BusinessException('外部接口地址禁止解析到内网或保留地址', 42200);
+                }
             }
         }
 
@@ -84,6 +142,35 @@ final class OutboundEndpointPolicy
             'addresses' => $addresses,
             'curl_resolve' => $isIp ? [] : self::curlResolveForValidatedAddresses($host, $port, $addresses),
         ];
+    }
+
+    /**
+     * @param  list<string>  $allowedHosts
+     */
+    private static function isExplicitlyAllowedHost(string $host, array $allowedHosts): bool
+    {
+        if ($allowedHosts === []) {
+            return false;
+        }
+
+        $normalizedHost = rtrim(strtolower(trim($host, '[]')), '.');
+        foreach ($allowedHosts as $pattern) {
+            $normalizedPattern = rtrim(strtolower(trim($pattern, '[]')), '.');
+            if ($normalizedPattern === '') {
+                continue;
+            }
+            if ($normalizedPattern === $normalizedHost) {
+                return true;
+            }
+            if (str_starts_with($normalizedPattern, '*.')) {
+                $suffix = substr($normalizedPattern, 1);
+                if ($normalizedHost !== substr($suffix, 1) && str_ends_with($normalizedHost, $suffix)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

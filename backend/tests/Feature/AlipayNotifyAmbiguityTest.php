@@ -6,6 +6,8 @@ namespace Tests\Feature;
 
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 use TuraIDC\Plugins\Gateways\AliPay\Lib\AlipayClient;
 
@@ -100,5 +102,46 @@ class AlipayNotifyAmbiguityTest extends TestCase
         $withArray = $payload;
         $withArray['total_amount'] = ['12.30'];
         $this->assertFalse($client->verifyNotify($withArray), '数组字段必须拒绝');
+
+        $withAmbiguousEmptyKey = $payload;
+        $withAmbiguousEmptyKey['foo&app_id=evil'] = '';
+        $this->assertFalse($client->verifyNotify($withAmbiguousEmptyKey), '键名含 & 且值为空的字段也必须拒绝');
+    }
+
+    public function test_precreate_sanitizes_sign_separators_in_subject(): void
+    {
+        $keys = $this->rsaKeyPair();
+        $rawPrivateKey = (string) preg_replace('/-----[^-]+-----|\s+/', '', $keys['private_key']);
+        config(['alipay.gateway' => 'https://openapi.alipay.example.test/gateway.do']);
+
+        $client = new AlipayClient([
+            'app_id' => '2026000000000001',
+            'private_key' => $rawPrivateKey,
+            'alipay_public_key' => $keys['public_key'],
+        ]);
+
+        Http::fake([
+            'openapi.alipay.example.test/*' => Http::response([
+                'alipay_trade_precreate_response' => [
+                    'code' => '10000',
+                    'msg' => 'Success',
+                    'qr_code' => 'https://qr.alipay.com/bax123456',
+                ],
+            ], 200),
+        ]);
+
+        $client->precreate(
+            'PAY202612240002',
+            19.90,
+            'VPS & Cloud = Pro',
+            '30m'
+        );
+
+        Http::assertSent(static function (Request $request): bool {
+            $bizContent = json_decode((string) ($request->data()['biz_content'] ?? ''), true);
+            $subject = (string) ($bizContent['subject'] ?? '');
+
+            return $subject !== '' && ! str_contains($subject, '&') && ! str_contains($subject, '=');
+        });
     }
 }

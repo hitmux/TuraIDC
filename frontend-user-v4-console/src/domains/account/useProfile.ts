@@ -781,8 +781,9 @@ export function useProfile() {
       if (userStore.info) {
         hydrateProfile(userStore.info as ClientUserInfo);
       }
-      // 缓存命中时仍刷新两步验证状态，避免状态标签与绑定弹窗核验口径陈旧
+      // 缓存命中时仍刷新两步验证与通行密钥状态，避免状态标签与绑定弹窗核验口径陈旧
       void loadTwoFactorStatus();
+      void loadPasskeyStatus();
       return;
     }
 

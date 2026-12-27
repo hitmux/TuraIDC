@@ -620,6 +620,8 @@ export function useInvoiceDetail() {
    * 不建支付单、不动余额，只推进状态并触发履约。
    */
   async function handleSettleZeroAmount() {
+    if (paying.value) return;
+
     const sessionToken = String(paySecurity.value.session_token || '');
     if (!invoiceId.value || !sessionToken) {
       MessagePlugin.warning(t('finance.invoice.sessionExpired'));

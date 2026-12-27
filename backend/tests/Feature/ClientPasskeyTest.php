@@ -113,6 +113,19 @@ class ClientPasskeyTest extends TestCase
         $this->assertSame(0, WebAuthnCredential::query()->forIdentity(UserTwoFactor::TYPE_CLIENT, (int) $owner->id)->count());
     }
 
+    public function test_disabled_user_cannot_request_login_options(): void
+    {
+        $user = $this->createUser();
+        $this->bindCredential($user);
+        $user->forceFill(['status' => 0])->save();
+
+        $this->postJson(
+            '/api/v2/client/auth/passkey/login/options',
+            ['username' => (string) $user->email],
+            ['Origin' => 'http://console.example.test'],
+        )->assertStatus(422)->assertJsonPath('code', 42200);
+    }
+
     private function createUser(): User
     {
         $suffix = bin2hex(random_bytes(4));

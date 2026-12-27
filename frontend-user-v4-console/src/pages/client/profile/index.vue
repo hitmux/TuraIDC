@@ -116,13 +116,13 @@
           <div class="account-summary__banner">
             <!-- 填了 QQ 就有官方头像；没填或加载失败退回昵称首字母占位 -->
             <t-avatar
-              v-if="profileForm.avatar"
+              v-if="profileForm.avatar && !avatarFailed"
               size="56px"
               class="account-summary__avatar"
               :image="profileForm.avatar"
               @error="avatarFailed = true"
             />
-            <t-avatar v-if="!profileForm.avatar || avatarFailed" size="56px" class="account-summary__avatar">
+            <t-avatar v-else size="56px" class="account-summary__avatar">
               {{ avatarText }}
             </t-avatar>
             <div class="account-summary__identity">
@@ -524,6 +524,12 @@ const avatarText = computed(() => {
 
 // QQ 头像偶尔会 404（号没设头像 / 接口限流），失败后退回首字母占位，别留个破图
 const avatarFailed = ref(false);
+watch(
+  () => profileForm.avatar,
+  () => {
+    avatarFailed.value = false;
+  },
+);
 
 /** 注册天数：拿不到注册时间时退回一句中性文案，不显示「第 0 天」 */
 const joinedDaysText = computed(() => {

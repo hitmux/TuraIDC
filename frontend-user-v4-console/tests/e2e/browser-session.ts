@@ -7,7 +7,7 @@ export function clientApiExceptBrowserSession(url: URL) {
   return url.pathname.startsWith('/api/v2/client/') && url.pathname !== browserSessionPath;
 }
 
-export async function mockClientBrowserSession(page: Page) {
+export async function mockClientBrowserSession(page: Page, authenticated = true) {
   await page.route(
     (url) => url.pathname === browserSessionPath,
     (route) => {
@@ -15,7 +15,7 @@ export async function mockClientBrowserSession(page: Page) {
       expect(route.request().headers()['x-browser-session']).toBe('v1');
       expect(route.request().headers().authorization).toBeUndefined();
       return route.fulfill({
-        json: { code: 0, data: { authenticated: true, csrf_token: 'client-fixture-csrf' } },
+        json: { code: 0, data: { authenticated, csrf_token: authenticated ? 'client-fixture-csrf' : null } },
       });
     },
   );

@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Services\Integrations\Plugins\PluginRuntimeRegistry;
 use App\Services\Site\SeoRenderService;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * 官网 SEO 渲染出口。
@@ -62,16 +63,18 @@ class SeoController extends Controller
      */
     public function indexNowKey(): Response
     {
-        $key = '';
+        $key = (string) Cache::remember('seo:indexnow:key', 60, function (): string {
+            try {
+                $result = $this->pluginRuntimeRegistry->execute('addons', 'seo', 'seo.indexnow.key');
 
-        try {
-            $result = $this->pluginRuntimeRegistry->execute('addons', 'seo', 'seo.indexnow.key');
-            $key = trim((string) ($result['data']['key'] ?? ''));
-        } catch (\Throwable) {
-            // 插件未安装或未启用：交给下面的 404
-        }
+                return trim((string) ($result['data']['key'] ?? ''));
+            } catch (\Throwable) {
+                // 插件未安装或未启用：交给下面的 404
+                return '';
+            }
+        });
 
-        if ($key === '') {
+        if ($key === '' || preg_match('/\A[A-Za-z0-9-]{8,128}\z/', $key) !== 1) {
             abort(404);
         }
 

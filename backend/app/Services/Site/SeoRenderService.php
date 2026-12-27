@@ -766,7 +766,7 @@ class SeoRenderService
                     continue;
                 }
                 $groupId = (int) ($group['id'] ?? 0);
-                if ($groupId <= 0) {
+                if ($groupId <= 0 || (int) ($group['product_count'] ?? 0) <= 0) {
                     continue;
                 }
 
@@ -2127,12 +2127,17 @@ HTML;
         $siteUrl = $this->siteUrl();
         $urls = [];
 
-        $products = Product::query()
-            ->onSale()
-            ->where('updated_at', '>=', $since)
-            ->orderByDesc('updated_at')
-            ->limit(500)
-            ->get(['id', 'updated_at']);
+        $visibleProductTypes = ProductType::visibleValues();
+        $products = $visibleProductTypes === []
+            ? collect()
+            : Product::query()
+                ->onSale()
+                ->whereNotNull('product_group_id')
+                ->withVisibleProductGroupPath($visibleProductTypes)
+                ->where('updated_at', '>=', $since)
+                ->orderByDesc('updated_at')
+                ->limit(500)
+                ->get(['id', 'updated_at']);
 
         if ($products->isNotEmpty()) {
             $paths = $this->productCanonicalPaths($products->pluck('id')->all());

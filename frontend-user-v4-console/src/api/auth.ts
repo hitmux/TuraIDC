@@ -170,11 +170,7 @@ export const clientPasskeyApi = {
   remove: (credentialId: number) =>
     request.delete(`/v2/client/auth/passkey/${credentialId}`) as Promise<ApiEnvelope<null>>,
   loginOptions: (username: string) =>
-    postEnvelope<ClientPasskeyChallenge & { user_id?: number }>(
-      '/v2/client/auth/passkey/login/options',
-      { username },
-      SILENT_ERROR_CONFIG,
-    ),
+    postEnvelope<ClientPasskeyChallenge>('/v2/client/auth/passkey/login/options', { username }, SILENT_ERROR_CONFIG),
   login: (data: {
     challenge_token: string;
     credential_id: string;

@@ -57,7 +57,7 @@ class ServiceConsoleAreaReservedFuncTest extends TestCase
     #[Test]
     public function ticket_entry_rejects_reserved_funcs_without_touching_upstream(): void
     {
-        foreach (['delNatAcl', 'delSecurityGroup', 'DeleteFirewallRule', 'linkSecurityGroup'] as $func) {
+        foreach (['delNatAcl', 'delnatacl', 'delSecurityGroup', 'DELSECURITYGROUP', 'DeleteFirewallRule', 'deletefirewallrule', 'linkSecurityGroup'] as $func) {
             [$user, $service] = $this->makeUserAndService();
             $runtime = $this->makeFakeRuntime();
             $area = $this->makeAreaService($runtime);
@@ -124,7 +124,7 @@ class ServiceConsoleAreaReservedFuncTest extends TestCase
     #[Test]
     public function zjmf_entry_rejects_reserved_funcs_without_touching_upstream(): void
     {
-        foreach (['delNatAcl', 'DelNatAcl', 'delSecurityGroup'] as $func) {
+        foreach (['delNatAcl', 'DelNatAcl', 'delnatacl', 'delSecurityGroup', 'DELSECURITYGROUP', 'deletefirewallrule'] as $func) {
             [$user, $service] = $this->makeUserAndService();
             $runtime = $this->makeFakeRuntime();
             $push = new PushService($this->makeAreaService($runtime));

@@ -43,12 +43,12 @@
 </template>
 <script setup lang="ts">
 import { MessagePlugin } from 'tdesign-vue-next';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 
 import type { ClientPasskeyCredential } from '@/api/auth';
 import { clientPasskeyApi } from '@/api/auth';
 import { t } from '@/locales';
-import { toUserMessage } from '@/utils/userMessage';
+import { isHandledRequestError, reportRequestError } from '@/utils/error';
 import {
   bufferToBase64Url,
   classifyWebAuthnFailure,
@@ -84,7 +84,7 @@ async function load() {
     const response = await clientPasskeyApi.list();
     items.value = Array.isArray(response?.data?.items) ? response.data.items : [];
   } catch (error) {
-    MessagePlugin.error(toUserMessage(error, t('profile.passkeyLoadFailed')));
+    reportRequestError(error, t('profile.passkeyLoadFailed'));
   } finally {
     loading.value = false;
   }
@@ -125,12 +125,19 @@ async function add() {
     await load();
     emit('changed');
   } catch (error: unknown) {
+    const isServerError =
+      isHandledRequestError(error) || (typeof error === 'object' && error !== null && 'response' in error);
+    if (isServerError) {
+      reportRequestError(error, t('profile.passkeyAddFailed'));
+      return;
+    }
+
     const failure = classifyWebAuthnFailure(error);
-    MessagePlugin.error(
-      failure === 'unknown'
-        ? toUserMessage(error, t('profile.passkeyAddFailed'))
-        : t(`profile.passkeyError.${failure}`),
-    );
+    if (failure === 'unknown') {
+      reportRequestError(error, t('profile.passkeyAddFailed'));
+    } else {
+      MessagePlugin.error(t(`profile.passkeyError.${failure}`));
+    }
   } finally {
     registering.value = false;
   }
@@ -144,7 +151,7 @@ async function remove(id: number) {
     await load();
     emit('changed');
   } catch (error) {
-    MessagePlugin.error(toUserMessage(error, t('profile.passkeyDeleteFailed')));
+    reportRequestError(error, t('profile.passkeyDeleteFailed'));
   } finally {
     deletingId.value = null;
   }
@@ -154,8 +161,17 @@ function resetState() {
   items.value = [];
 }
 
+watch(
+  visible,
+  (open) => {
+    if (open) {
+      void load();
+    }
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
-  void load();
   if (supported) {
     void hasPlatformAuthenticator().then((available) => {
       platformAvailable.value = available;

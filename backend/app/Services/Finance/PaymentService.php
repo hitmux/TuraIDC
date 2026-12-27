@@ -358,11 +358,19 @@ class PaymentService
     }
 
     /**
+     * 该账单是否满足「0 元直接收口」条件（供下单取消保护、测试与收口流程统一口径）。
+     */
+    public function needsZeroAmountSettlement(Invoice $invoice): bool
+    {
+        return $this->settleZeroAmountInvoiceAction()->needsZeroAmountSettlement($invoice);
+    }
+
+    /**
      * 该账单是否该走「0 元直接收口」。
      */
     private function invoiceNeedsZeroAmountSettlement(Invoice $invoice): bool
     {
-        return $this->settleZeroAmountInvoiceAction()->needsZeroAmountSettlement($invoice);
+        return $this->needsZeroAmountSettlement($invoice);
     }
 
     /**

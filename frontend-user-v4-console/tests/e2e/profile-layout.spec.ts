@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 控制台个人中心的版式（个人资料页改版）。
  *
@@ -29,9 +31,7 @@ const PROFILE_INFO = {
 };
 
 async function seedClientSession(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'profile-e2e-token');
-  });
+  await mockClientBrowserSession(page, true);
 }
 
 async function mockClientApi(page: Page, infoOverrides: Partial<typeof PROFILE_INFO> = {}): Promise<void> {
@@ -43,7 +43,7 @@ async function mockClientApi(page: Page, infoOverrides: Partial<typeof PROFILE_I
     });
   });
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const pathname = new URL(route.request().url()).pathname;
     const ok = (data: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });

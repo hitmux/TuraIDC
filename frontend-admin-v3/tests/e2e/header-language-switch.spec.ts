@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 顶栏语言切换回归（管理端）。
  *
@@ -13,9 +15,9 @@ import { expect, test } from '@playwright/test';
 async function mockAdminShell(page: Page) {
   await page.addInitScript(() => {
     window.localStorage.removeItem('turaidc-locale:admin');
-    window.localStorage.setItem('admin_token', 'header-language-test-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
   });
+
+  await mockAdminBrowserSession(page, true);
 
   await page.route('**/api/v2/site/config**', async (route) => {
     await route.fulfill({
@@ -24,7 +26,7 @@ async function mockAdminShell(page: Page) {
     });
   });
 
-  await page.route('**/api/v2/admin/**', async (route) => {
+  await page.route(adminApiExceptBrowserSession, async (route) => {
     const url = new URL(route.request().url());
     const respond = (data: unknown) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
