@@ -32,6 +32,7 @@ use App\Services\ZjmfUpstream\ProductService as UpstreamProductService;
 use App\Support\AdminPermissions;
 use App\Support\ProductPayType;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Cache;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -480,7 +481,7 @@ class V2ProductTrialTest extends TestCase
         $this->assertSame(0, Service::query()->where('user_id', (int) $user->id)->count());
 
         // 清除指纹复用缓存（volatile store），模拟绕过短窗指纹去重后再下第二张待付试用单：必须被名额校验拦截
-        \Illuminate\Support\Facades\Cache::store('redis_volatile')->flush();
+        Cache::store('redis_volatile')->flush();
         $this->expectExceptionMessage('每人最多试用 1 台');
         app(CheckoutService::class)->create((int) $user->id, [
             'product_id' => (int) $product->id,

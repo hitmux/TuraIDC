@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Addons\Seo\Lib;
 
 use App\Support\OutboundEndpointPolicy;
-use App\Support\SecretLogData;
+use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Http;
 
 /**
@@ -159,7 +159,7 @@ final class IndexNowClient
                 'count' => count($urls),
                 'ok' => false,
                 'status' => 0,
-                'message' => mb_substr(SecretLogData::sanitizeMessage($exception->getMessage()), 0, 200),
+                'message' => mb_substr(SensitiveDataSanitizer::sanitizeText($exception->getMessage()), 0, 200),
             ];
         }
 

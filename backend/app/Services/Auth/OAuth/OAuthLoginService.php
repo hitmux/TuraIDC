@@ -132,7 +132,7 @@ class OAuthLoginService
         $driver = $this->driverFactory->make($provider);
         $token = $driver->exchangeCode($provider, $code, $this->callbackUrl(), $codeVerifier);
         $profile = $driver->fetchProfile($provider, $token);
-        $emailVerified = ($profile['email_verified'] ?? false) === true;
+        $emailVerified = $profile['email_verified'] === true;
 
         $intent = $statePayload['intent'];
 
@@ -236,6 +236,7 @@ class OAuthLoginService
                         'avatar' => $profile['avatar'],
                     ]
                 );
+
                 return [
                     'action' => 'register',
                     'code' => $this->issueExchangeCode([

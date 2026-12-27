@@ -9,7 +9,6 @@
           :theme="catalogFilters.product_type === item.value ? 'primary' : 'default'"
           :variant="catalogFilters.product_type === item.value ? 'base' : 'outline'"
           :aria-pressed="catalogFilters.product_type === item.value ? 'true' : 'false'"
-          :data-flip-id="`type-${item.value}`"
           :class="{
             'type-dragging': productTypeDragKey === String(item.value),
             'type-drag-over': Boolean(productTypeDragKey) && productTypeDragKey !== String(item.value),

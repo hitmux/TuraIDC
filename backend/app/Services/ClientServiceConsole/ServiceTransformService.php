@@ -341,7 +341,7 @@ class ServiceTransformService
                     $host['internalip'] ?? ($host['privateip'] ?? null),
                     $cachedConnection['internal_ip'] ?? ''
                 ),
-                'assigned_ips' => array_values(array_filter(array_map('strval', $assignedIps))),
+                'assigned_ips' => $assignedIps,
                 'nat_remote_address' => $natRemote['remote_address'],
                 'nat_remote_host' => $natRemote['host'],
                 'nat_remote_port' => $natRemote['port'],

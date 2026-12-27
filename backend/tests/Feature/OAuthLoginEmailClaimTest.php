@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\OAuthProvider;
 use App\Models\User;
 use App\Models\UserSocialBinding;
@@ -80,7 +81,7 @@ class OAuthLoginEmailClaimTest extends TestCase
         try {
             $this->runLogin($service, $provider);
             $this->fail('未验证邮箱不得自动关联已有本地账号');
-        } catch (\App\Exceptions\BusinessException $exception) {
+        } catch (BusinessException $exception) {
             $this->assertStringContainsString('邮箱尚未验证', $exception->getMessage());
         }
 
@@ -264,7 +265,7 @@ class OAuthLoginEmailClaimTest extends TestCase
         try {
             $this->runLogin($service, $provider);
             $this->fail('未开启邮箱可信开关时不得自动关联已有本地账号');
-        } catch (\App\Exceptions\BusinessException $exception) {
+        } catch (BusinessException $exception) {
             $this->assertStringContainsString('邮箱尚未验证', $exception->getMessage());
         }
 

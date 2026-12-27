@@ -31,7 +31,7 @@ const BUDGETS = {
   // 复用 shared/content（线上同款），走动态导入不进首屏；四语言包 12 键。
   // 2026-12-20 +40KB：个人中心按 TDesign 官方版式重排（问候条 + 左主栏 + 右账号卡）
   // 并补 Passkey 失败原因与资料页四语言包 28 键。
-  'frontend-admin-v3': { total: 6150, js: 5150 },
+  'frontend-admin-v3': { total: 6060, js: 5090 },
 }
 
 // 本脚本位于 shared/scripts/，仓库根在上两级（Windows 下 pathname 形如 /E:/TuraIDC/，去掉前导斜杠）
