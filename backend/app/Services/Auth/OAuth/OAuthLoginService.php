@@ -132,7 +132,7 @@ class OAuthLoginService
         $driver = $this->driverFactory->make($provider);
         $token = $driver->exchangeCode($provider, $code, $this->callbackUrl(), $codeVerifier);
         $profile = $driver->fetchProfile($provider, $token);
-        $emailVerified = ($profile['email_verified'] ?? false) === true;
+        $emailVerified = $profile['email_verified'] === true;
 
         $intent = $statePayload['intent'];
 
@@ -180,7 +180,12 @@ class OAuthLoginService
         $pendingSocialBind = null;
 
         if (! $boundUser instanceof User) {
-            // 没绑过：查本地是否有同邮箱账号
+            // 没绑过：只有上游确认「邮箱已验证」且站长显式开启该服务商的「邮箱可信」开关，
+            // 才能按邮箱认领本地账号或自动注册（默认关闭，防不可靠 IdP 导致账号接管）。
+            $emailTrusted = (bool) ($provider->email_claim_enabled ?? false);
+            $emailVerified = $emailTrusted && $emailVerified;
+
+            // 查本地是否有同邮箱账号
             $existingByEmail = $profile['email'] !== ''
                 ? User::query()->where('email', $profile['email'])->first()
                 : null;
@@ -369,7 +374,7 @@ class OAuthLoginService
     }
 
     /**
-     * @param  array{uid: string, nickname: string, email: string, avatar: string}  $profile
+     * @param  array{uid: string, nickname: string, email: string, email_verified: bool, avatar: string}  $profile
      */
     private function registerFromProfile(OAuthProvider $provider, array $profile, string $ip): User
     {

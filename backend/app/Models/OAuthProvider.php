@@ -59,6 +59,7 @@ class OAuthProvider extends Model
         'scopes',
         'issuer',
         'auto_register',
+        'email_claim_enabled',
         'sort_order',
         'icon',
     ];
@@ -75,6 +76,7 @@ class OAuthProvider extends Model
             'client_secret_cipher' => StrictEncrypted::class,
             'enabled' => 'boolean',
             'auto_register' => 'boolean',
+            'email_claim_enabled' => 'boolean',
             'sort_order' => 'integer',
         ];
     }

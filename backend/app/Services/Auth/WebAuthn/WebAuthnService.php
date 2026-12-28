@@ -41,6 +41,13 @@ class WebAuthnService
     /** 与 2FA / OAuth PKCE 保持一致，落到 redis_volatile 防止业务缓存清理误伤 */
     private const CHALLENGE_STORE = 'redis_volatile';
 
+    /**
+     * 浏览器侧认证器弹窗的超时（秒）。
+     *
+     * 与 challenge 缓存时长分开：避免系统认证弹窗挂满 5 分钟；服务端一次性 challenge 保留 300 秒。
+     */
+    private const AUTHENTICATOR_TIMEOUT_SECONDS = 60;
+
     /** Passkey 允许的 attestation 传输格式：我们不做 attestation 白名单校验 */
     private const ATTESTATION_FORMATS = ['none', 'android-key', 'android-safetynet', 'apple', 'fido-u2f', 'packed', 'tpm'];
 
@@ -77,7 +84,7 @@ class WebAuthnService
             $userId.':'.$username,
             $username,
             $displayName !== '' ? $displayName : $username,
-            self::CHALLENGE_TTL_SECONDS,
+            self::AUTHENTICATOR_TIMEOUT_SECONDS,
             true,   // resident key：支持无用户名登录
             true,   // 要求用户验证（生物识别 / PIN）
             null,
@@ -221,7 +228,7 @@ class WebAuthnService
                 ->filter()
                 ->values()
                 ->all(),
-            self::CHALLENGE_TTL_SECONDS,
+            self::AUTHENTICATOR_TIMEOUT_SECONDS,
             true,
             true,
             true,

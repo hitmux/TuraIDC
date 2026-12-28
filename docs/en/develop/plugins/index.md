@@ -1,6 +1,6 @@
 ---
 source: develop/plugins/index.md
-sourceHash: 87b68781aa0eb3c711253f172fa7a80631018de36b61159ccacae0895ddf7c55
+sourceHash: 43bcd5ee3bef5c716c265ce586185c4f284ce26f33db68226f46752243ef5063
 translatedAt: 2026-10-26
 ---
 
@@ -683,6 +683,26 @@ The following plugins are placed directly under `backend/plugins/{能力域}/` a
 | Feature extension             | `backend/plugins/addons/auto_refund`              | Self-service refunds: console applications, upstream AutoRefund integration, ledger settlement and voiding |
 | Feature extension             | `backend/plugins/addons/demo_style`               | Addon, scheduled task, and hook example plugin                                                             |
 | Feature extension             | `backend/plugins/addons/zjmf_bridge`              | ZJMF Bridge compatibility interface plugin                                                                 |
+| Feature extension             | `backend/plugins/addons/seo`                      | SEO indexing accelerator: incremental IndexNow submission (key file served by the core)                    |
+
+### SEO plugin (IndexNow)
+
+`addons/seo` pushes "this content changed" straight to the IndexNow participating engines
+(Bing / Yandex / Seznam and others) instead of waiting for their sitemap polling. The plugin
+only owns timing and quota; _which URLs_ get pushed is decided by the core
+`SeoRenderService::indexableUrls()` / `recentlyChangedUrls()` — sitemap and active submission
+share one source of truth, so disabling the plugin cannot make the two diverge.
+
+- Actions: `seo.indexnow.submit` (`mode=recent|all`, or explicit `urls`), `seo.indexnow.status`,
+  `seo.indexnow.key` (used by the core key-file endpoint)
+- Schedule: `info.extra.scheduled_tasks` declares `addons-seo-indexnow`, which pushes an
+  incremental batch every 4 heartbeats (about one hour); disabling the plugin makes the task
+  disappear and the core never needs to know
+- Key file: plugins cannot register routes, so the core serves it at
+  `GET /seo/indexnow-key.txt` and Nginx forwards the site-root `/indexnow-key.txt` there; a
+  missing plugin, a disabled plugin or an empty key all return 404
+- Configuration: enable switch, key, submission endpoint, batch size, per-run cap (maintained on
+  the admin plugin configuration page)
 
 Every demo package contains:
 

@@ -77,6 +77,7 @@ class UpstreamJwtTest extends TestCase
             ['iss' => 'https://other.example.test'],
             ['aud' => 'other-audience'],
             ['uid' => 0],
+            ['exp' => 'never'],
         ] as $override) {
             $claims = array_merge($this->claims(), $override);
             $this->assertNull(UpstreamJwt::decode(UpstreamJwt::encode($claims, $this->key), $this->key));

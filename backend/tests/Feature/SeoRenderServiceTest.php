@@ -532,6 +532,8 @@ HTML);
     public function test_product_detail_supports_case_insensitive_slug_and_four_segment_fallback(): void
     {
         $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productTypes')
+            ->andReturn(['list' => []]);
         $readService->shouldReceive('productDetail')
             ->with(9991)
             ->andReturn([
@@ -582,16 +584,19 @@ HTML);
         $content = (string) file_get_contents($confPath);
         $this->assertSame(
             1,
-            preg_match('/location\s+~\s+(\^\/products\/[^\s{]+)/', $content, $matches),
-            'rewrite conf 应声明 /products/ 的 location 正则'
+            preg_match('/location\s+~\s+(\^\/products[^\s{]+)/', $content, $matches),
+            'rewrite conf 应声明 /products 的 location 正则'
         );
 
         $pattern = '#'.$matches[1].'#';
+        $this->assertSame(1, preg_match($pattern, '/products'));
+        $this->assertSame(1, preg_match($pattern, '/products/vps'));
+        $this->assertSame(1, preg_match($pattern, '/products/vps/101'));
         $this->assertSame(1, preg_match($pattern, '/products/9991'));
         $this->assertSame(1, preg_match($pattern, '/products/vps/101/9991'));
         $this->assertSame(1, preg_match($pattern, '/products/vps/101/202/9992'));
         $this->assertSame(1, preg_match($pattern, '/products/vps/101/9991/'));
-        $this->assertSame(0, preg_match($pattern, '/products/vps/101/202/9992/extra'));
+        $this->assertStringContainsString('location = /indexnow-key.txt', $content);
     }
 
     public function test_not_found_path_uses_short_ttl_negative_cache_and_does_not_cache_exceptions(): void
@@ -666,7 +671,7 @@ HTML);
         $this->assertStringNotContainsString("script-src 'self';", $actualCsp);
     }
 
-    public function test_four_segment_visible_third_group_returns_200_noindex_shell_and_prevents_product_id_collision(): void
+    public function test_four_segment_visible_third_group_returns_200_category_page_and_prevents_product_id_collision(): void
     {
         Cache::flush();
         $this->flushVolatileCache();
@@ -676,8 +681,33 @@ HTML);
         $secondId = (int) $hierarchy['second']->id;
         $typeSegment = $hierarchy['type_segment'];
 
-        // 即使存在同 ID 商品，4 段路径也必须优先匹配可见三级分组，不触发 productDetail 查询
+        // 即使存在同 ID 商品，4 段路径也必须优先匹配可见三级分类页，不触发 productDetail 查询
         $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productTypes')->andReturn([
+            'list' => [[
+                'slug' => $typeSegment,
+                'value' => $hierarchy['service_type_code'],
+                'code' => 'vps',
+                'product_type_label' => '云服务器',
+            ]],
+        ]);
+        $readService->shouldReceive('productGroups')->with($hierarchy['service_type_code'])->andReturn([
+            'list' => [[
+                'id' => $secondId,
+                'name' => $hierarchy['second']->name,
+                'description' => '',
+                'product_count' => 1,
+            ]],
+        ]);
+        $readService->shouldReceive('groupCatalog')->with($secondId)->andReturn([
+            'children' => [[
+                'id' => $thirdId,
+                'name' => $hierarchy['third']->name,
+                'description' => '',
+                'product_count' => 1,
+            ]],
+            'items_by_group' => [],
+        ]);
         $readService->shouldNotReceive('productDetail');
 
         try {
@@ -685,10 +715,10 @@ HTML);
             $rendered = $service->render("products/{$typeSegment}/{$secondId}/{$thirdId}");
 
             $this->assertSame(200, $rendered['status']);
-            $this->assertStringContainsString('content="noindex,nofollow"', $rendered['html']);
+            $this->assertStringNotContainsString('content="noindex,nofollow"', $rendered['html']);
             $this->assertStringContainsString($hierarchy['third']->name, $rendered['html']);
             $this->assertStringContainsString("/products/{$typeSegment}/{$secondId}/{$thirdId}", $rendered['html']);
-            $this->assertStringContainsString('<div id="app"></div>', $rendered['html']);
+            $this->assertStringContainsString('seo-breadcrumb', $rendered['html']);
         } finally {
             $this->cleanupVisibleGroupHierarchy($hierarchy);
             Cache::flush();
@@ -702,6 +732,8 @@ HTML);
         $this->flushVolatileCache();
 
         $readService = $this->mock(SiteProductReadService::class);
+        $readService->shouldReceive('productTypes')
+            ->andReturn(['list' => []]);
         $readService->shouldReceive('productDetail')
             ->once()
             ->with(9998)

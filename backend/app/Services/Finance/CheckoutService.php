@@ -147,6 +147,13 @@ class CheckoutService
                     // 同一商品的其他用户全部阻塞在这把行锁上，超过
                     // innodb_lock_wait_timeout（默认 50 秒）直接 SQLSTATE 1205 → 下单 500。
 
+                    // free 周期只属于 pay_type=free 的免费领取商品；付费商品带 free 进来
+                    // 不能借零元豁免绕过金额校验（quote() 内同样拦截，这里是结算入口的兜底）。
+                    throw_if(
+                        $billingCycle === BillingCycle::FREE && $product->payType() !== ProductPayType::FREE,
+                        new BusinessException('无效的计费周期')
+                    );
+
                     $normalizedConfig = $preflight['config'];
                     $fingerprint = $this->checkoutSecurityService->buildCheckoutFingerprint(
                         $product->id, $billingCycle, $quantity, $normalizedConfig, $userCouponId
@@ -250,9 +257,7 @@ class CheckoutService
                         new BusinessException('无效的计费周期')
                     );
                     throw_if(
-                        ! $isFreeClaim
-                        && $billingCycle !== BillingCycle::ON_TRIAL
-                        && $amount <= 0,
+                        ! $isFreeClaim && $amount <= 0,
                         new BusinessException('无效的计费周期')
                     );
 
@@ -489,6 +494,30 @@ class CheckoutService
         $freshInvoice = $invoice->fresh() ?? $invoice;
 
         if (! in_array((int) $freshInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true)) {
+            return $freshInvoice;
+        }
+
+        // 合法 0 元账单（不含负金额、充值单与试用单）在支付窗口过期时走 0 元收口，避免被误取消；
+        // 非法或负金额账单不走 0 元自动履约。
+        if ($this->paymentService->needsZeroAmountSettlement($freshInvoice)) {
+            $user = User::query()->find((int) $freshInvoice->user_id);
+            if ($user instanceof User) {
+                try {
+                    return $this->paymentService->settleZeroAmountInvoice($freshInvoice, $user, array_merge([
+                        'operator' => 'system',
+                        'operator_name' => 'payment-window-expired',
+                        'reason' => 'zero_amount_settlement',
+                    ], $context));
+                } catch (\Throwable $exception) {
+                    Log::warning('[账务] 0 元账单在支付窗口过期时收口失败，保留待支付', [
+                        'invoice_id' => (int) $freshInvoice->id,
+                        'invoice_no' => (string) $freshInvoice->invoice_no,
+                        'message' => $exception->getMessage(),
+                        'exception' => $exception::class,
+                    ]);
+                }
+            }
+
             return $freshInvoice;
         }
 

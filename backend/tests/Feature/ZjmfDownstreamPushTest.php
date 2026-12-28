@@ -55,6 +55,7 @@ class ZjmfDownstreamPushTest extends TestCase
     #[Test]
     public function pushes_signed_payload_to_downstream_host_sync(): void
     {
+        config()->set('services.zjmf_upstream.downstream_allowed_hosts', '*.example.test');
         Http::preventStrayRequests()->fake(function (Request $request, array $options) {
             $host = $request->toPsrRequest()->getUri()->getHost();
             $this->assertSame('', $options['proxy']);
@@ -110,6 +111,7 @@ class ZjmfDownstreamPushTest extends TestCase
     #[Test]
     public function retries_with_legacy_signature_when_downstream_rejects_v2(): void
     {
+        config()->set('services.zjmf_upstream.downstream_allowed_hosts', '*.example.test');
         config()->set('zjmf_upstream.allow_outbound_legacy_sync_fallback', true);
         Http::fake([
             '*' => Http::sequence()
@@ -221,6 +223,7 @@ class ZjmfDownstreamPushTest extends TestCase
         $binding = ZjmfUpstreamBinding::query()->create([
             'user_id' => (int) $user->id,
             'service_id' => (int) $service->id,
+            // 使用测试域名（配合 downstream_allowed_hosts 与 OutboundEndpointPolicy DNS pinning 断言）
             'downstream_url' => $withBinding ? 'https://downstream-'.$suffix.'.example.test' : '',
             'downstream_token' => $token,
             'downstream_id' => random_int(1000, 9999),

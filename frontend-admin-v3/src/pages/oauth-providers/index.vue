@@ -95,6 +95,13 @@
         <t-form-item :label="t('oauthProviders.fieldAutoRegister')" name="auto_register">
           <t-switch v-model="form.auto_register" />
         </t-form-item>
+        <t-form-item
+          :label="t('oauthProviders.fieldEmailClaim')"
+          :help="t('oauthProviders.fieldEmailClaimHelp')"
+          name="email_claim_enabled"
+        >
+          <t-switch v-model="form.email_claim_enabled" />
+        </t-form-item>
         <t-form-item :label="t('oauthProviders.fieldSortOrder')" name="sort_order">
           <t-input-number v-model="form.sort_order" :min="0" :max="65535" />
         </t-form-item>
@@ -144,6 +151,7 @@ const emptyForm = () => ({
   scopes: 'openid profile email',
   issuer: '',
   auto_register: true,
+  email_claim_enabled: false,
   sort_order: 0,
   icon: '',
 });
@@ -227,6 +235,7 @@ function openEdit(row: OAuthProviderRecord) {
     scopes: row.scopes,
     issuer: row.issuer,
     auto_register: row.auto_register,
+    email_claim_enabled: row.email_claim_enabled,
     sort_order: row.sort_order,
     icon: row.icon ?? '',
   };
@@ -270,6 +279,7 @@ async function toggleEnabled(row: OAuthProviderRecord, value: boolean) {
         scopes: row.scopes,
         issuer: row.issuer,
         auto_register: row.auto_register,
+        email_claim_enabled: row.email_claim_enabled,
         sort_order: row.sort_order,
         icon: row.icon ?? '',
         enabled: value,

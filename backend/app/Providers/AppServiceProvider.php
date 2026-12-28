@@ -227,7 +227,11 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(5)->by('admin-2fa:'.$request->ip());
         });
 
-        // 管理端 Passkey 无密码登录独立分桶（15/分钟/IP），避免与 admin-auth-2fa 互挤。
+        // 客户端与管理端 Passkey 无密码登录均使用独立分桶（15/分钟/IP），避免与 2FA 登录互挤。
+        RateLimiter::for('client-auth-passkey', function (Request $request) {
+            return Limit::perMinute(15)->by('client-passkey:'.$request->ip());
+        });
+
         RateLimiter::for('admin-auth-passkey', function (Request $request) {
             return Limit::perMinute(15)->by('admin-passkey:'.$request->ip());
         });

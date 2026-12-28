@@ -67,6 +67,7 @@ class OAuthProviderService
                     'scopes' => $provider->scopes,
                     'issuer' => $provider->issuer,
                     'auto_register' => (bool) $provider->auto_register,
+                    'email_claim_enabled' => (bool) $provider->email_claim_enabled,
                     'sort_order' => (int) $provider->sort_order,
                     'icon' => $provider->icon,
                     'callback_url' => $callbackUrl,
@@ -277,6 +278,7 @@ class OAuthProviderService
         $provider->scopes = trim((string) ($data['scopes'] ?? ''));
         $provider->issuer = trim((string) ($data['issuer'] ?? ''));
         $provider->auto_register = (bool) ($data['auto_register'] ?? true);
+        $provider->email_claim_enabled = (bool) ($data['email_claim_enabled'] ?? false);
         $provider->sort_order = (int) ($data['sort_order'] ?? 0);
 
         // 编辑时未显式传 icon 字段则保留原值，避免局部更新误清图标；新建未传则置空串

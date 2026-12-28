@@ -181,11 +181,8 @@ class ServiceNatService
 
         [$runtime, $supplier, $hostId, $jwt, $natContext] = $this->resolveNatAclContext($service, true);
 
-        // 严格校验规则归属当前实例，防止通过任意 forwarding_id 越权删除其他主机的 NAT 转发规则。
-        $forwardingOwned = collect((array) ($natContext['list'] ?? []))->contains(
-            static fn ($item): bool => is_array($item) && (int) ($item['id'] ?? 0) === $forwardingId
-        );
-        throw_if(! $forwardingOwned, new BusinessException('端口转发规则不存在或不属于当前实例', 40400, 404));
+        // 归属校验必须发生在任何删除请求之前（严格 default-deny，不允许空规则集放行跨实例越权删除）。
+        $this->assertNatForwardingOwned(is_array($natContext) ? $natContext : [], (int) $forwardingId);
 
         if ($this->isNativeNatContext($natContext)) {
             throw_if(
@@ -447,6 +444,46 @@ class ServiceNatService
         throw_if(
             $allowed === [] || ! in_array($protocol, $allowed, true),
             new BusinessException('NAT 转发协议不在当前上游允许范围内', 42200)
+        );
+    }
+
+    /**
+     * 端口转发规则必须属于当前实例：上游的删除端点只看规则 ID，
+     * 不校验它挂在哪台机器上（同族 DELETE 的注释见 LegacyCloudOperations）。
+     *
+     * 少了这道断言，任意名下有 mofang_cloud 实例的用户，凭自己的 service_id 加他人的
+     * forwardingId（上游自增整数）就能删掉别人的端口转发规则。
+     *
+     * @param  array<string, mixed>  $natContext
+     */
+    private function assertNatForwardingOwned(array $natContext, int $forwardingId): void
+    {
+        if ($forwardingId <= 0) {
+            throw new BusinessException('端口转发规则不存在或不属于当前实例', 40400, 404);
+        }
+
+        // 规则项可能是数组、也可能不是；只有带数字 id 的数组才算数，
+        // 顺手把 id <= 0 的占位行（模板没给 data-id）过滤掉。
+        $resolveRuleId = static function (mixed $item): int {
+            if (! is_array($item)) {
+                return 0;
+            }
+
+            $id = $item['id'] ?? 0;
+
+            return is_numeric($id) ? (int) $id : 0;
+        };
+
+        $ownedIds = array_values(array_filter(
+            array_map($resolveRuleId, is_array($natContext['list'] ?? null) ? $natContext['list'] : []),
+            static fn (int $id): bool => $id > 0
+        ));
+
+        // 严格 default-deny：实例当前无任何可识别规则或 ID 不在归属列表内一律拒绝，
+        // 防止空规则实例借任意 forwarding_id 越权删除其他主机的转发规则。
+        throw_if(
+            ! in_array($forwardingId, $ownedIds, true),
+            new BusinessException('端口转发规则不存在或不属于当前实例', 40400, 404)
         );
     }
 

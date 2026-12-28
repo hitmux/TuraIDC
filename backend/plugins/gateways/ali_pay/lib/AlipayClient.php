@@ -164,10 +164,16 @@ class AlipayClient
      */
     public function precreate(string $outTradeNo, float $amount, string $subject, ?string $timeoutExpress = null): array
     {
+        // 出站标题清洗 & / =，避免支付宝原样回传 subject 后触发 verifyNotify 的签名串歧义拒单。
+        $sanitizedSubject = trim(str_replace(['&', '='], ' ', $subject));
+        if ($sanitizedSubject === '') {
+            $sanitizedSubject = $outTradeNo;
+        }
+
         $bizContent = [
             'out_trade_no' => $outTradeNo,
             'total_amount' => number_format($amount, 2, '.', ''),
-            'subject' => $subject,
+            'subject' => $sanitizedSubject,
             'timeout_express' => $timeoutExpress ?: $this->timeout,
         ];
 
@@ -365,6 +371,32 @@ class AlipayClient
     }
 
     /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function hasAmbiguousSignedField(array $payload): bool
+    {
+        foreach ($payload as $key => $value) {
+            if (preg_match('/[&=]/', (string) $key) === 1) {
+                return true;
+            }
+
+            if ($value === null || $value === '') {
+                continue;
+            }
+
+            if (is_array($value) || is_object($value)) {
+                return true;
+            }
+
+            if (preg_match('/[&=]/', (string) $value) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * 验证异步通知签名
      */
     public function verifyNotify(array $params): bool
@@ -384,6 +416,13 @@ class AlipayClient
         }
 
         unset($params['sign'], $params['sign_type']);
+
+        // 与易支付/GorixPay 同一道防线：验签串是 urldecode(http_build_query()) 拼出来的，
+        // 键或值里带 & / = 就能让同一串被重新切分成另一组参数；数组/对象不被签名串覆盖。
+        if ($this->hasAmbiguousSignedField($params)) {
+            return false;
+        }
+
         // 缺少签名或未配置支付宝公钥时直接判定失败，避免 openssl_verify 抛出 PHP 警告导致 500。
         if (! is_string($sign) || $sign === '' || trim((string) $this->alipayPublicKey) === '') {
             return false;
@@ -713,7 +752,7 @@ class AlipayClient
         ksort($params);
         $pairs = [];
         foreach ($params as $key => $value) {
-            if ($value !== null) {
+            if ($value !== null && $value !== '') {
                 $pairs[] = $key.'='.(is_bool($value) ? (int) $value : $value);
             }
         }

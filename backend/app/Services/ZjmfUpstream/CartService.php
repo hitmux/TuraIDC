@@ -14,6 +14,8 @@ use App\Models\ZjmfUpstreamBinding;
 use App\Services\Finance\CheckoutService;
 use App\Services\Site\SiteProductQuoteService;
 use App\Support\OutboundEndpointPolicy;
+use App\Support\PublicHttpUrl;
+use App\Support\SecretLogData;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -297,12 +299,31 @@ class CartService
             return;
         }
 
+        // SSRF 防线：此前这里连 scheme 都不校验，任意注册用户可把下游地址登记成
+        // 内网地址，后续 host/sync 就会 POST 过去。地址不合法只跳过登记并记日志，
+        // 绝不阻断下单主流程（与下面写库失败的既有处理保持一致）。
+        $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
+
         try {
-            OutboundEndpointPolicy::validate($url, httpsOnly: true);
+            PublicHttpUrl::assertPublicTarget($url);
+        } catch (BusinessException $exception) {
+            Log::warning('[zjmf-upstream] 下游回推地址被拒绝', [
+                'user_id' => (int) $user->id,
+                'invoice_id' => $invoiceId,
+                'url' => OutboundEndpointPolicy::maskUrl($url),
+                'error' => SecretLogData::text($exception->getMessage()),
+            ]);
+
+            return;
+        }
+
+        try {
+            OutboundEndpointPolicy::validate($url, httpsOnly: true, allowedHosts: $allowedHosts);
         } catch (\Throwable) {
             Log::warning('[zjmf-upstream] 拒绝保存无效下游回推地址', [
                 'user_id' => (int) $user->id,
                 'invoice_id' => $invoiceId,
+                'url' => OutboundEndpointPolicy::maskUrl($url),
             ]);
 
             return;

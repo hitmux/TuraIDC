@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services\Finance\Actions;
 
+use App\Constants\BillingCycle;
+use App\Constants\InvoiceType;
 use App\Enums\InvoiceStatusEnum;
 use App\Enums\OrderStatusEnum;
 use App\Enums\PaymentStatusEnum;
@@ -43,6 +45,14 @@ final readonly class SettleZeroAmountInvoiceAction
             return false;
         }
 
+        // 充值单与已禁止 0 元的试用单严禁走 0 元直接收口
+        if (in_array((string) $invoice->type, [InvoiceType::RECHARGE], true)) {
+            return false;
+        }
+        if ((string) $invoice->billing_cycle === BillingCycle::ON_TRIAL) {
+            return false;
+        }
+
         $status = InvoiceStatusEnum::tryFromLegacy($invoice->status);
         if ($status === null || ! $status->canTransitionTo(InvoiceStatusEnum::Paid)) {
             return false;
@@ -51,7 +61,8 @@ final readonly class SettleZeroAmountInvoiceAction
         $amount = Money::parseOrZero($invoice->amount);
         $paidAmount = Money::parseOrZero($invoice->paid_amount);
 
-        return ! $amount->isPositive() && ! $paidAmount->isPositive();
+        // 严格要求金额与已付均为 0.00，拒绝负金额异常账单自动履约
+        return $amount->isZero() && $paidAmount->isZero();
     }
 
     /**
@@ -175,8 +186,16 @@ final readonly class SettleZeroAmountInvoiceAction
 
         $invoiceIds = Invoice::query()
             ->whereIn('status', [InvoiceStatusEnum::Unpaid->value, InvoiceStatusEnum::Overdue->value])
-            ->where('amount', '<=', 0)
-            ->where('paid_amount', '<=', 0)
+            ->where('amount', 0)
+            ->where('paid_amount', 0)
+            ->where(static function ($query): void {
+                $query->whereNull('type')
+                    ->orWhere('type', '!=', InvoiceType::RECHARGE);
+            })
+            ->where(static function ($query): void {
+                $query->whereNull('billing_cycle')
+                    ->orWhere('billing_cycle', '!=', BillingCycle::ON_TRIAL);
+            })
             ->withReconciledPaymentState()
             ->orderBy('id')
             ->limit($limit)

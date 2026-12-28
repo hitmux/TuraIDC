@@ -6,6 +6,7 @@ namespace App\Services\ZjmfUpstream;
 
 use App\Constants\InvoiceStatus;
 use App\Constants\InvoiceType;
+use App\Exceptions\BusinessException;
 use App\Jobs\ProcessPaidOrderFulfillmentJob;
 use App\Models\Invoice;
 use App\Models\Order;
@@ -14,6 +15,8 @@ use App\Models\User;
 use App\Models\ZjmfUpstreamBinding;
 use App\Services\Finance\PaymentService;
 use App\Support\OutboundEndpointPolicy;
+use App\Support\PublicHttpUrl;
+use App\Support\SecretLogData;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -292,12 +295,31 @@ class CreditService
             return;
         }
 
+        // SSRF 防线：回推地址是后续状态推送的 POST 目标，不能指向内网/回环/保留地址。
+        // 该调用位于 apply_credit 的支付成功分支里，绝不能抛出——抛了会被外层
+        // 「余额支付失败」分支接住并返回 400，把已成功的支付说成失败。
+        $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
+
         try {
-            OutboundEndpointPolicy::validate($url, httpsOnly: true);
+            PublicHttpUrl::assertPublicTarget($url);
+        } catch (BusinessException $exception) {
+            Log::warning('[zjmf-upstream] 下游回推地址被拒绝', [
+                'user_id' => (int) $invoice->user_id,
+                'invoice_id' => (int) $invoice->id,
+                'url' => OutboundEndpointPolicy::maskUrl($url),
+                'error' => SecretLogData::text($exception->getMessage()),
+            ]);
+
+            return;
+        }
+
+        try {
+            OutboundEndpointPolicy::validate($url, httpsOnly: true, allowedHosts: $allowedHosts);
         } catch (\Throwable) {
             Log::warning('[zjmf-upstream] 拒绝保存无效下游回推地址', [
                 'user_id' => (int) $invoice->user_id,
                 'invoice_id' => (int) $invoice->id,
+                'url' => OutboundEndpointPolicy::maskUrl($url),
             ]);
 
             return;

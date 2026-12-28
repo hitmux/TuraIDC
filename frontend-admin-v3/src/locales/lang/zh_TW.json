@@ -4962,7 +4962,17 @@
     "passkeyNeedAccount": "請先填寫帳號，再用 Passkey 登入",
     "passkeyUnsupported": "目前瀏覽器不支援 Passkey",
     "passkeyFailed": "Passkey 登入失敗",
-    "passkeyCancelled": "已取消 Passkey 登入"
+    "passkeyCancelled": "已取消 Passkey 登入",
+    "passkeyOr": "或",
+    "passkeyHint": "通行金鑰保存在這台裝置的系統裡（Windows Hello / 觸控 ID / 安全金鑰），不用輸入密碼",
+    "passkeyError": {
+      "insecure": "目前位址不是安全連線（https），瀏覽器禁止使用通行金鑰；請用密碼登入",
+      "unsupported": "目前瀏覽器或系統不支援通行金鑰；請用密碼登入，或換用新版 Chrome / Edge",
+      "noCredential": "這台裝置上找不到可用的通行金鑰（可能換過裝置、系統重設或金鑰已失效）。請用密碼登入，到「個人中心」刪掉舊金鑰再重新綁定",
+      "cancelled": "已取消通行金鑰驗證",
+      "timeout": "通行金鑰驗證逾時，請重試或改用密碼登入",
+      "unknown": "通行金鑰登入失敗，請改用密碼登入"
+    }
   },
   "orders": {
     "index": {
@@ -5425,7 +5435,16 @@
       "usernameReadonly": "使用者名稱不可修改",
       "nicknameRequired": "請輸入暱稱",
       "nicknameMaxLength": "暱稱最多 30 個字元",
-      "updated": "資料已更新"
+      "updated": "資料已更新",
+      "greeting": "你好，{name}",
+      "greetingSub": "這是你在管理後台的第 {days} 天",
+      "greetingFallback": "歡迎回到管理後台",
+      "accountId": "帳號 ID",
+      "joinedAt": "加入時間",
+      "lastLogin": "最近登入",
+      "lastLoginIp": "登入 IP",
+      "emptyValue": "--",
+      "editTitle": "編輯資料"
     },
     "security": {
       "title": "帳號安全",
@@ -6129,6 +6148,8 @@
     "codePatternInvalid": "識別碼僅支援小寫字母、數字、底線或連字號，須以字母或數字開頭且不超過 32 字元",
     "nameRequired": "請填寫名稱",
     "driverRequired": "請選擇協定",
-    "httpsUrlInvalid": "請輸入合法的 https:// 位址"
+    "httpsUrlInvalid": "請輸入合法的 https:// 位址",
+    "fieldEmailClaim": "信任電子郵件已驗證聲明",
+    "fieldEmailClaimHelp": "關閉時不會按電子郵件認領本地帳號或自動註冊；僅對確實回傳 email_verified=true 的服務商開啟。"
   }
 }

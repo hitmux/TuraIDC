@@ -358,11 +358,19 @@ class PaymentService
     }
 
     /**
+     * 该账单是否满足「0 元直接收口」条件（供下单取消保护、测试与收口流程统一口径）。
+     */
+    public function needsZeroAmountSettlement(Invoice $invoice): bool
+    {
+        return $this->settleZeroAmountInvoiceAction()->needsZeroAmountSettlement($invoice);
+    }
+
+    /**
      * 该账单是否该走「0 元直接收口」。
      */
     private function invoiceNeedsZeroAmountSettlement(Invoice $invoice): bool
     {
-        return $this->settleZeroAmountInvoiceAction()->needsZeroAmountSettlement($invoice);
+        return $this->needsZeroAmountSettlement($invoice);
     }
 
     /**
@@ -1417,7 +1425,7 @@ class PaymentService
             return false;
         }
 
-        // 按网关白名单映射商户号参数名，禁止跨字段回退猜测
+        // 按网关白名单映射商户号参数名，禁止跨字段回退猜测；缺失、空串、纯空白或非标量一律拒绝入账。
         $normalizedGateway = PaymentGatewayCode::normalize($gateway);
         $merchantParamKey = match ($normalizedGateway) {
             PaymentGatewayCode::ALIPAY => 'app_id',
@@ -1425,8 +1433,17 @@ class PaymentService
             'demo_pay' => 'merchant_id',
             default => '',
         };
-        $merchantId = $merchantParamKey !== '' ? ($params[$merchantParamKey] ?? '') : '';
-        if (! is_string($merchantId) || trim($merchantId) === '' || ! $resolvedGateway->matchesMerchantId($merchantId)) {
+        $rawMerchantId = $merchantParamKey !== '' ? ($params[$merchantParamKey] ?? '') : '';
+        $merchantId = is_scalar($rawMerchantId) ? trim((string) $rawMerchantId) : '';
+        if ($merchantId === '') {
+            Log::warning("[{$gatewayLabel}回调] 商户号缺失，已拒绝入账", [
+                'payment_no' => $paymentNo,
+            ]);
+
+            return false;
+        }
+
+        if (! $resolvedGateway->matchesMerchantId($merchantId)) {
             Log::warning("[{$gatewayLabel}回调] 商户号不匹配", [
                 'payment_no' => $paymentNo,
                 'merchant_id' => $merchantId,

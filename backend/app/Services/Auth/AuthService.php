@@ -304,6 +304,52 @@ class AuthService
     }
 
     /**
+     * Passkey（WebAuthn）断言通过后的客户登录。
+     *
+     * 与管理员侧同口径：断言本身就意味着「持有私钥 + 完成用户验证」，是强因子，
+     * 不再叠加 TOTP——否则用户绑了通行密钥反而还得多掏一次验证码，等于把更安全
+     * 的方式做成更麻烦的方式。已开 2FA 的账号仍可用密码 + 验证码登录。
+     *
+     * @return array<string, mixed>
+     */
+    public function clientLoginWithPasskey(int $userId, string $ip, ?string $userAgent = null): array
+    {
+        $user = User::query()->find($userId);
+
+        if (! $user instanceof User) {
+            throw new BusinessException('账号不存在', 40400, 404);
+        }
+
+        if (trim((string) ($user->email ?? '')) !== '') {
+            $this->emailPolicy()->assertNotBanned((string) $user->email, $ip);
+        }
+
+        [$lockedUser, $token, $loginAt] = DB::transaction(function () use ($userId, $ip): array {
+            $lockedUser = User::query()->lockForUpdate()->find($userId);
+
+            if (! $lockedUser instanceof User || (int) $lockedUser->status !== 1 || $lockedUser->trashed()) {
+                throw new BusinessException('账号已被禁用', 40300, 403);
+            }
+
+            if (trim((string) ($lockedUser->email ?? '')) !== '') {
+                $this->emailPolicy()->assertNotBanned((string) $lockedUser->email, $ip);
+            }
+
+            $token = $lockedUser->createToken('client-token')->plainTextToken;
+
+            return [$lockedUser, $token, now()];
+        });
+
+        return $this->finalizeClientLogin(
+            user: $lockedUser,
+            ip: $ip,
+            userAgent: $userAgent,
+            token: $token,
+            loginAt: $loginAt,
+        );
+    }
+
+    /**
      * 第三方登录通过后的签发。
      *
      * 与 clientLoginByCode 的尾部完全一致：都走 finishClientLoginAfterResponse

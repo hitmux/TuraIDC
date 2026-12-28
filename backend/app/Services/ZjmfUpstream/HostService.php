@@ -9,6 +9,7 @@ use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\Order;
 use App\Models\Payment;
@@ -20,6 +21,8 @@ use App\Services\ClientServiceConsole\ServiceConsoleAreaService;
 use App\Services\ClientServiceConsole\ServiceTransformService;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Support\OutboundEndpointPolicy;
+use App\Support\PublicHttpUrl;
+use App\Support\SecretLogData;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 
@@ -400,12 +403,30 @@ class HostService
             return ['status' => 400, 'msg' => '下游回推地址不能为空'];
         }
 
+        $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
+
         try {
             // 下游地址随后会接收服务状态、凭据和操作回调，只允许经过统一
-            // 公网 HTTPS 校验的 endpoint，避免把管理面/云元数据地址持久化为推送目标。
-            OutboundEndpointPolicy::validate($url, httpsOnly: true);
+            // 公网 HTTPS 校验的 endpoint（显式白名单 host 仍须满足 HTTPS 与连接层固定），
+            // 避免把管理面/云元数据地址持久化为推送目标。
+            OutboundEndpointPolicy::validate($url, httpsOnly: true, allowedHosts: $allowedHosts);
         } catch (\Throwable) {
             return ['status' => 400, 'msg' => '下游回推地址必须是可访问的公网 HTTPS 地址'];
+        }
+
+        // SSRF 防线：该地址是后续 host/sync 的 POST 目标，必须确认它指向公网主机，
+        // 不能是内网/回环/保留地址（见 PublicHttpUrl）。失败沿用本协议的 {status,msg}
+        // 约定返回，不让异常冒到中间件层被渲染成 HTTP 错误响应。
+        try {
+            PublicHttpUrl::assertPublicTarget($url);
+        } catch (BusinessException $exception) {
+            Log::warning('[zjmf-upstream] 下游回推地址被拒绝', [
+                'service_id' => (int) $service->id,
+                'url' => OutboundEndpointPolicy::maskUrl($url),
+                'error' => SecretLogData::text($exception->getMessage()),
+            ]);
+
+            return ['status' => 400, 'msg' => $exception->getMessage()];
         }
 
         try {

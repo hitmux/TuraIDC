@@ -268,8 +268,11 @@ class SeoRenderService
             return [
                 'type' => 'products',
                 'cache_key' => 'products',
-                'title' => '产品与服务',
-                'description' => '浏览云服务器、独立服务器、云电脑与 IDC 产品方案。',
+                // 与前端路由 meta（locales 的 seo.products.*）保持同一文案：
+                // 服务端先把标题写进 HTML，客户端接管后又会按路由 meta 重写，
+                // 两边不一致时同一 URL 会出现两个标题。
+                'title' => '商品与服务',
+                'description' => '浏览云服务器、独立服务器、云电脑与 IDC 商品方案。',
                 'keywords' => '产品,云服务器,独立服务器,高防服务器,云电脑',
                 'canonical' => '/products',
                 'robots' => '',
@@ -281,8 +284,8 @@ class SeoRenderService
             ];
         }
 
-        if ($segmentCount === 2) {
-            if (! ctype_digit($segments[1]) || (int) $segments[1] <= 0) {
+        if ($segmentCount === 2 && ctype_digit($segments[1])) {
+            if ((int) $segments[1] <= 0) {
                 return null;
             }
 
@@ -304,9 +307,21 @@ class SeoRenderService
             );
         }
 
+        // 分类页优先：/{type}、/{type}/{二级}、/{type}/{二级}/{三级}。
+        // 必须排在商品之前：分组 ID 与商品 ID 都是数字，先按商品解析会把分类页误判成商品详情。
+        if ($segmentCount >= 2 && $segmentCount <= 4) {
+            $category = $this->categoryPage($segments);
+            if ($category !== null) {
+                return $category;
+            }
+        }
+
+        if ($segmentCount === 2) {
+            return null;
+        }
+
         // 4 段路径 /products/{typeSlug}/{groupId}/{thirdId}：
-        // 优先匹配该二级分组下可见的三级分组（返回 HTTP 200 noindex,nofollow SPA 壳），
-        // 再回退匹配缺失三级分组的直挂商品（要求 third_product_group_id === 0），避免 ID 碰撞。
+        // 已先尝试匹配可见三级分类页；未命中时仅回退匹配缺失三级分组的直挂商品（要求 third_product_group_id === 0），避免 ID 碰撞。
         if ($segmentCount === 4) {
             $typeSlug = trim((string) $segments[1]);
             if ($typeSlug === ''
@@ -323,11 +338,6 @@ class SeoRenderService
             }
 
             $normalizedInputSlug = strtolower($typeSlug);
-
-            $childGroupShell = $this->resolveVisibleThirdGroupShellPage($normalizedInputSlug, $groupId, $thirdId);
-            if ($childGroupShell !== null) {
-                return $childGroupShell;
-            }
 
             $product = $this->siteProductReadService->productDetail($thirdId);
             if ($product === null) {
@@ -406,73 +416,262 @@ class SeoRenderService
     }
 
     /**
-     * 匹配二级分组下可见的三级分组，返回 HTTP 200 + noindex,nofollow 的 SPA 壳页面描述。
+     * 分类浏览页：/products/{typeSlug}、/products/{typeSlug}/{二级}、/products/{typeSlug}/{二级}/{三级}。
+     *
+     * @param  array<int, string>  $segments
+     * @return array<string, mixed>|null null 表示这条路径不是有效分类页（由上游落 404）
+     */
+    private function categoryPage(array $segments): ?array
+    {
+        $depth = count($segments);
+        if ($depth < 2 || $depth > 4) {
+            return null;
+        }
+
+        if ($depth >= 3 && (! ctype_digit($segments[2]) || (int) $segments[2] <= 0)) {
+            return null;
+        }
+
+        if ($depth === 4 && (! ctype_digit($segments[3]) || (int) $segments[3] <= 0)) {
+            return null;
+        }
+
+        $type = $this->findSiteProductType(strtolower(trim((string) $segments[1])));
+        if ($type === null) {
+            return null;
+        }
+
+        $typeSlug = trim((string) ($type['slug'] ?? ''));
+        if ($typeSlug === '') {
+            $typeSlug = (string) ($type['value'] ?? '');
+        }
+        if ($typeSlug === '') {
+            return null;
+        }
+
+        $typeLabel = trim((string) ($type['product_type_label'] ?? $type['label'] ?? ''));
+        if ($typeLabel === '') {
+            $typeLabel = $typeSlug;
+        }
+
+        $breadcrumb = [
+            ['label' => '产品与服务', 'href' => '/products'],
+            ['label' => $typeLabel, 'href' => "/products/{$typeSlug}"],
+        ];
+        $subGroups = [];
+        $cards = [];
+        $heading = $typeLabel;
+        $summary = trim((string) ($type['product_type_label'] ?? ''));
+        $canonical = "/products/{$typeSlug}";
+        $cacheKey = "category:{$typeSlug}";
+        $title = "{$typeLabel} 全部配置与价格";
+
+        // 一级：类型页 —— 列出该类型下的二级分组
+        if ($depth === 2) {
+            $typeGroups = (array) ($this->siteProductReadService->productGroups((string) ($type['value'] ?? ''))['list'] ?? []);
+            foreach ($typeGroups as $group) {
+                if (! is_array($group) || (int) ($group['id'] ?? 0) <= 0) {
+                    continue;
+                }
+                $subGroups[] = [
+                    'name' => trim((string) ($group['name'] ?? '')),
+                    'href' => "/products/{$typeSlug}/".(int) $group['id'],
+                    'count' => (int) ($group['product_count'] ?? 0),
+                ];
+            }
+
+            if ($subGroups === []) {
+                return null;
+            }
+
+            foreach ($typeGroups as $group) {
+                $groupId = is_array($group) ? (int) ($group['id'] ?? 0) : 0;
+                if ($groupId <= 0) {
+                    continue;
+                }
+                foreach ((array) ($this->siteProductReadService->groupCatalog($groupId)['items_by_group'] ?? []) as $bucket) {
+                    foreach ((array) ($bucket['products'] ?? []) as $card) {
+                        if (is_array($card)) {
+                            $cards[] = $card;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 二级 / 三级：按分组渲染
+        if ($depth >= 3) {
+            $groupId = (int) $segments[2];
+            $group = null;
+            foreach ((array) ($this->siteProductReadService->productGroups((string) ($type['value'] ?? ''))['list'] ?? []) as $candidate) {
+                if (is_array($candidate) && (int) ($candidate['id'] ?? 0) === $groupId) {
+                    $group = $candidate;
+                    break;
+                }
+            }
+
+            if ($group === null) {
+                return null;
+            }
+
+            $groupName = trim((string) ($group['name'] ?? ''));
+            $groupDescription = trim((string) ($group['description'] ?? ''));
+            $canonical = "/products/{$typeSlug}/{$groupId}";
+            $cacheKey = "category:{$typeSlug}:{$groupId}";
+            $heading = $groupName !== '' ? $groupName : $typeLabel;
+            $summary = $groupDescription;
+            $breadcrumb[] = ['label' => $heading, 'href' => $canonical];
+            $title = "{$heading} - {$typeLabel} 配置与价格";
+
+            $catalog = $this->siteProductReadService->groupCatalog($groupId);
+            $children = (array) ($catalog['children'] ?? []);
+            // items_by_group 是列表（每项带 effective_product_group_id），按分组 ID 建索引。
+            $itemsByGroup = [];
+            foreach ((array) ($catalog['items_by_group'] ?? []) as $bucket) {
+                if (! is_array($bucket)) {
+                    continue;
+                }
+                $bucketKey = (int) ($bucket['effective_product_group_id'] ?? 0);
+                if ($bucketKey > 0) {
+                    $itemsByGroup[$bucketKey] = $bucket;
+                }
+            }
+            $childId = $depth === 4 ? (int) $segments[3] : 0;
+
+            if ($childId > 0) {
+                $child = null;
+                foreach ($children as $candidate) {
+                    if (is_array($candidate) && (int) ($candidate['id'] ?? 0) === $childId) {
+                        $child = $candidate;
+                        break;
+                    }
+                }
+
+                if ($child === null) {
+                    return null;
+                }
+
+                $childName = trim((string) ($child['name'] ?? ''));
+                $canonical = "/products/{$typeSlug}/{$groupId}/{$childId}";
+                $cacheKey = "category:{$typeSlug}:{$groupId}:{$childId}";
+                $heading = $childName !== '' ? $childName : $heading;
+                $summary = trim((string) ($child['description'] ?? '')) ?: $summary;
+                $breadcrumb[] = ['label' => $heading, 'href' => $canonical];
+                $title = "{$heading} - {$groupName} 配置与价格";
+                $cards = (array) ($itemsByGroup[$childId]['products'] ?? []);
+            } else {
+                foreach ($children as $candidate) {
+                    if (! is_array($candidate) || (int) ($candidate['id'] ?? 0) <= 0) {
+                        continue;
+                    }
+                    $subGroups[] = [
+                        'name' => trim((string) ($candidate['name'] ?? '')),
+                        'href' => "/products/{$typeSlug}/{$groupId}/".(int) $candidate['id'],
+                        'count' => (int) ($candidate['product_count'] ?? 0),
+                    ];
+                }
+                foreach ($itemsByGroup as $bucket) {
+                    foreach ((array) ($bucket['products'] ?? []) as $card) {
+                        if (is_array($card)) {
+                            $cards[] = $card;
+                        }
+                    }
+                }
+            }
+        }
+
+        $productLinks = $this->categoryProductLinks($cards);
+        $count = count($productLinks);
+        $description = $summary !== ''
+            ? $summary
+            : "{$heading}全部配置与价格，共 {$count} 款在售，支持在线下单与自动交付。";
+        $keywords = implode(',', array_values(array_filter([
+            $heading,
+            $typeLabel,
+            ...array_slice(array_column($subGroups, 'name'), 0, 6),
+        ])));
+
+        return [
+            'type' => 'category',
+            'cache_key' => $cacheKey,
+            'title' => $title,
+            'description' => $description,
+            'keywords' => $keywords,
+            'canonical' => $canonical,
+            'robots' => '',
+            'data' => [
+                'heading' => $heading,
+                'type_label' => $typeLabel,
+                'breadcrumb' => $breadcrumb,
+                'sub_groups' => $subGroups,
+                'products' => $productLinks,
+            ],
+        ];
+    }
+
+    /**
+     * 分类页的商品卡片 → 带规范地址的链接项。
+     *
+     * @param  array<int, mixed>  $cards  siteProductsByGroupIds 下发的卡片载荷
+     * @return array<int, array{id: int, name: string, path: string, price: string}>
+     */
+    private function categoryProductLinks(array $cards): array
+    {
+        $ids = [];
+        foreach ($cards as $card) {
+            $id = is_array($card) ? (int) ($card['id'] ?? 0) : 0;
+            if ($id > 0) {
+                $ids[] = $id;
+            }
+        }
+
+        $paths = $this->productCanonicalPaths($ids);
+        $links = [];
+
+        foreach ($cards as $card) {
+            if (! is_array($card)) {
+                continue;
+            }
+            $id = (int) ($card['id'] ?? 0);
+            if ($id <= 0) {
+                continue;
+            }
+            $name = trim((string) ($card['combined_display_name'] ?? $card['display_name'] ?? $card['name'] ?? ''));
+            if ($name === '') {
+                continue;
+            }
+            $links[] = [
+                'id' => $id,
+                'name' => $name,
+                'path' => $paths[$id] ?? "/products/{$id}",
+                'price' => (string) ($card['primary_price'] ?? ''),
+            ];
+        }
+
+        return $links;
+    }
+
+    /**
+     * 按路径段里的类型标识找商品类型：slug 优先，兼容旧 code（vps / type_xo7hkf）。
      *
      * @return array<string, mixed>|null
      */
-    private function resolveVisibleThirdGroupShellPage(string $normalizedTypeSlug, int $secondGroupId, int $thirdGroupId): ?array
+    private function findSiteProductType(string $segment): ?array
     {
-        $visibleProductTypes = ProductType::visibleValues();
-        if ($visibleProductTypes === []) {
+        if ($segment === '') {
             return null;
         }
 
-        $row = DB::table('third_product_groups as t')
-            ->join('second_product_groups as s', 's.id', '=', 't.second_product_group_id')
-            ->join('first_product_groups as f', 'f.id', '=', 's.first_product_group_id')
-            ->where('t.id', $thirdGroupId)
-            ->where('s.id', $secondGroupId)
-            ->where('t.is_visible', 1)
-            ->where('s.is_visible', 1)
-            ->where('f.is_visible', 1)
-            ->whereIn('f.code', $visibleProductTypes)
-            ->first([
-                't.id as third_id',
-                't.name as third_name',
-                't.description as third_description',
-                's.id as second_id',
-                's.name as second_name',
-                'f.code as first_code',
-                'f.slug as first_slug',
-                'f.name as first_name',
-            ]);
-
-        if ($row === null) {
-            return null;
+        $types = (array) ($this->siteProductReadService->productTypes()['list'] ?? []);
+        foreach (['slug', 'value', 'code'] as $key) {
+            foreach ($types as $type) {
+                if (is_array($type) && strtolower(trim((string) ($type[$key] ?? ''))) === $segment) {
+                    return $type;
+                }
+            }
         }
 
-        $firstSlug = trim((string) ($row->first_slug ?? ''));
-        $firstCode = trim((string) ($row->first_code ?? ''));
-        $slugMatched = ($firstSlug !== '' && $normalizedTypeSlug === strtolower($firstSlug))
-            || ($firstCode !== '' && $normalizedTypeSlug === strtolower($firstCode));
-        if (! $slugMatched) {
-            return null;
-        }
-
-        $canonicalTypeSlug = $firstSlug !== '' ? $firstSlug : $firstCode;
-        $firstName = trim((string) ($row->first_name ?? ''));
-        $secondName = trim((string) ($row->second_name ?? ''));
-        $thirdName = trim((string) ($row->third_name ?? ''));
-        $titleParts = array_values(array_filter(
-            [$thirdName, $secondName, $firstName],
-            static fn (string $value): bool => $value !== ''
-        ));
-        $title = $titleParts !== [] ? implode(' - ', $titleParts) : '产品与服务';
-        $description = trim((string) ($row->third_description ?? ''));
-        if ($description === '') {
-            $description = ($titleParts !== [] ? implode(' / ', $titleParts).' - ' : '').'浏览可选产品与实时配置。';
-        }
-
-        return [
-            'type' => 'product_group_shell',
-            'cache_key' => "product_group:{$canonicalTypeSlug}:{$secondGroupId}:{$thirdGroupId}",
-            'title' => $title,
-            'description' => $description,
-            'keywords' => implode(',', $titleParts !== [] ? $titleParts : ['产品与服务']),
-            'canonical' => "/products/{$canonicalTypeSlug}/{$secondGroupId}/{$thirdGroupId}",
-            'robots' => 'noindex,nofollow',
-            'data' => null,
-        ];
+        return null;
     }
 
     /**
@@ -518,6 +717,74 @@ class SeoRenderService
                 'canonical' => $canonicalPath,
             ],
         ];
+    }
+
+    /**
+     * 分类页的规范地址清单（类型 / 二级 / 三级），只含有在售商品的分组。
+     *
+     * 判空靠分组自带的计数（child_product_count / product_count）：空分组页面会
+     * 被 categoryPage 判成 404，写进 sitemap 就是给自己制造抓取错误。
+     *
+     * @return array<int, string>
+     */
+    private function categoryCanonicalPaths(): array
+    {
+        $paths = [];
+
+        foreach ((array) ($this->siteProductReadService->productTypes()['list'] ?? []) as $type) {
+            if (! is_array($type)) {
+                continue;
+            }
+
+            $typeSlug = trim((string) ($type['slug'] ?? ''));
+            if ($typeSlug === '') {
+                $typeSlug = (string) ($type['value'] ?? '');
+            }
+            if ($typeSlug === '') {
+                continue;
+            }
+
+            $groups = (array) ($this->siteProductReadService->productGroups((string) ($type['value'] ?? ''))['list'] ?? []);
+            $typeHasProducts = false;
+            foreach ($groups as $group) {
+                // 二级分组的在售数在接口里叫 product_count（child_product_count 只是 SQL 别名，
+                // transform 之后改名了；用旧名会永远判成 0，整批分类页都进不了 sitemap）
+                if (is_array($group) && (int) ($group['product_count'] ?? 0) > 0) {
+                    $typeHasProducts = true;
+                    break;
+                }
+            }
+
+            if (! $typeHasProducts) {
+                continue;
+            }
+
+            $paths[] = "/products/{$typeSlug}";
+
+            foreach ($groups as $group) {
+                if (! is_array($group)) {
+                    continue;
+                }
+                $groupId = (int) ($group['id'] ?? 0);
+                if ($groupId <= 0 || (int) ($group['product_count'] ?? 0) <= 0) {
+                    continue;
+                }
+
+                $paths[] = "/products/{$typeSlug}/{$groupId}";
+
+                foreach ((array) ($this->siteProductReadService->childGroups($groupId)['list'] ?? []) as $child) {
+                    if (! is_array($child)) {
+                        continue;
+                    }
+                    $childId = (int) ($child['id'] ?? 0);
+                    if ($childId > 0 && (int) ($child['product_count'] ?? 0) > 0) {
+                        $paths[] = "/products/{$typeSlug}/{$groupId}/{$childId}";
+                    }
+                }
+            }
+        }
+
+        return $paths;
     }
 
     /**
@@ -1114,7 +1381,7 @@ HTML;
             'notice_detail', 'help_detail' => $this->renderArticleDetailBody($page['data'] ?? []),
             'product_detail' => $this->renderProductDetailBody($page['data'] ?? []),
             'solution_detail' => $this->renderSolutionDetailBody($page['data'] ?? []),
-            'product_group_shell' => '',
+            'category' => $this->renderCategoryBody($page['data'] ?? []),
             default => $this->renderStaticBody($page),
         };
     }
@@ -1156,6 +1423,73 @@ HTML;
         }
 
         $html .= '<section><h2>相关入口</h2><p><a href="/products">浏览产品与配置</a> · <a href="/solutions">全部解决方案</a> · <a href="/help">帮助中心</a></p></section>';
+
+        return $html.'</article>';
+    }
+
+    /**
+     * 分类页正文快照：面包屑 + 子分类入口 + 商品清单。
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function renderCategoryBody(array $data): string
+    {
+        $heading = (string) ($data['heading'] ?? '');
+        $typeLabel = (string) ($data['type_label'] ?? '');
+        $breadcrumb = (array) ($data['breadcrumb'] ?? []);
+        $subGroups = (array) ($data['sub_groups'] ?? []);
+        $products = (array) ($data['products'] ?? []);
+
+        $html = '<article class="seo-content">';
+
+        if ($breadcrumb !== []) {
+            $html .= '<nav><ol class="seo-breadcrumb">';
+            foreach ($breadcrumb as $crumb) {
+                $label = (string) ($crumb['label'] ?? '');
+                $href = (string) ($crumb['href'] ?? '');
+                if ($label === '') {
+                    continue;
+                }
+                $html .= '<li>'.($href !== '' ? '<a href="'.e($href).'">'.e($label).'</a>' : e($label)).'</li>';
+            }
+            $html .= '</ol></nav>';
+        }
+
+        $html .= '<header><h1>'.e($heading !== '' ? $heading : $typeLabel).'</h1>';
+        if ($typeLabel !== '' && $typeLabel !== $heading) {
+            $html .= '<p>'.e($typeLabel).'分类下的全部配置与实时价格，支持在线下单与自动交付。</p>';
+        }
+        $html .= '</header>';
+
+        if ($subGroups !== []) {
+            $html .= '<section><h2>子分类</h2><ul>';
+            foreach ($subGroups as $group) {
+                $name = (string) ($group['name'] ?? '');
+                $href = (string) ($group['href'] ?? '');
+                if ($name === '' || $href === '') {
+                    continue;
+                }
+                $count = (int) ($group['count'] ?? 0);
+                $html .= '<li><a href="'.e($href).'">'.e($name).'</a>'
+                    .($count > 0 ? '（'.$count.' 款配置）' : '').'</li>';
+            }
+            $html .= '</ul></section>';
+        }
+
+        if ($products !== []) {
+            $html .= '<section><h2>在售配置</h2><ul>';
+            foreach ($products as $item) {
+                $name = (string) ($item['name'] ?? '');
+                $href = (string) ($item['path'] ?? '');
+                if ($name === '' || $href === '') {
+                    continue;
+                }
+                $price = (string) ($item['price'] ?? '');
+                $html .= '<li><a href="'.e($href).'">'.e($name).'</a>'
+                    .($price !== '' ? '：'.e($price).' 元起' : '').'</li>';
+            }
+            $html .= '</ul></section>';
+        }
 
         return $html.'</article>';
     }
@@ -1749,6 +2083,89 @@ HTML;
 
     private function buildSitemapXml(): string
     {
+        $xml = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
+        foreach ($this->sitemapEntries() as $url) {
+            $xml .= '<url>'
+                .'<loc>'.e((string) $url['loc']).'</loc>'
+                .(isset($url['lastmod']) ? '<lastmod>'.e((string) $url['lastmod']).'</lastmod>' : '')
+                .'<changefreq>'.e((string) $url['changefreq']).'</changefreq>'
+                .'<priority>'.e((string) $url['priority']).'</priority>'
+                .'</url>';
+        }
+
+        return $xml.'</urlset>';
+    }
+
+    /**
+     * 可索引页面的规范 URL 清单。
+     *
+     * sitemap 与 IndexNow 必须共用这一份真源：两处各算一遍，早晚会出现「sitemap 里有、
+     * 主动提交里没有」的地址，而这种差异没人会去对数。
+     *
+     * @return array<int, string> 带协议与域名的绝对地址
+     */
+    public function indexableUrls(): array
+    {
+        return array_values(array_map(
+            static fn (array $entry): string => (string) ($entry['loc'] ?? ''),
+            $this->sitemapEntries()
+        ));
+    }
+
+    /**
+     * 自 $since 以来内容发生变化的规范地址（IndexNow 增量提交用）。
+     *
+     * 只挑「真的改过」的地址：IndexNow 会按提交量计入抓取配额，每次心跳把 900 多条
+     * 全推一遍既浪费配额也会被限流。商品按 updated_at 取，文章按发布时间/更新时间取；
+     * 只要商品有变动，目录页本身也算变过。
+     *
+     * @return array<int, string>
+     */
+    public function recentlyChangedUrls(?Carbon $since = null): array
+    {
+        $since ??= now()->subDay();
+        $siteUrl = $this->siteUrl();
+        $urls = [];
+
+        $visibleProductTypes = ProductType::visibleValues();
+        $products = $visibleProductTypes === []
+            ? collect()
+            : Product::query()
+                ->onSale()
+                ->whereNotNull('product_group_id')
+                ->withVisibleProductGroupPath($visibleProductTypes)
+                ->where('updated_at', '>=', $since)
+                ->orderByDesc('updated_at')
+                ->limit(500)
+                ->get(['id', 'updated_at']);
+
+        if ($products->isNotEmpty()) {
+            $paths = $this->productCanonicalPaths($products->pluck('id')->all());
+            foreach ($products as $product) {
+                $urls[] = $siteUrl.($paths[(int) $product->id] ?? '/products/'.(int) $product->id);
+            }
+            // 目录页随商品增减/改序而变化
+            $urls[] = $siteUrl.'/products';
+        }
+
+        foreach ([ContentArticle::TYPE_NOTICE, ContentArticle::TYPE_HELP] as $articleType) {
+            $prefix = $articleType === ContentArticle::TYPE_NOTICE ? 'notices' : 'help';
+            foreach ($this->contentArticleService->publishedList($articleType, [], 200)->items() as $article) {
+                $changedAt = $article->updated_at ?? $article->publish_at;
+                if ($changedAt !== null && $changedAt->greaterThanOrEqualTo($since)) {
+                    $urls[] = $siteUrl.'/'.$prefix.'/'.(int) $article->id;
+                }
+            }
+        }
+
+        return array_values(array_unique($urls));
+    }
+
+    /**
+     * @return array<int, array<string, string>>
+     */
+    public function sitemapEntries(): array
+    {
         $siteUrl = $this->siteUrl();
         $now = now()->toDateString();
         $urls = [];
@@ -1788,6 +2205,16 @@ HTML;
             ];
         }
 
+        // 分类浏览页（类型 / 二级 / 三级）：只列有在售商品的分组，空分组不提交，
+        // 否则等于往 sitemap 里塞一批 404。这些是「香港高防 CDN」这类分类词的落地页。
+        foreach ($this->categoryCanonicalPaths() as $path) {
+            $urls[] = [
+                'loc' => $siteUrl.$path,
+                'changefreq' => 'weekly',
+                'priority' => '0.7',
+            ];
+        }
+
         // 商品详情页才是 IDC 这类站点的真正获客落地页：只列 /products 浏览页等于
         // 把最值钱的长尾词全部排除在索引之外，因此按在售状态逐个列出。
         $products = $this->onSaleProducts();
@@ -1817,17 +2244,7 @@ HTML;
             }
         }
 
-        $xml = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
-        foreach ($urls as $url) {
-            $xml .= '<url>'
-                .'<loc>'.e((string) $url['loc']).'</loc>'
-                .(isset($url['lastmod']) ? '<lastmod>'.e((string) $url['lastmod']).'</lastmod>' : '')
-                .'<changefreq>'.e((string) $url['changefreq']).'</changefreq>'
-                .'<priority>'.e((string) $url['priority']).'</priority>'
-                .'</url>';
-        }
-
-        return $xml.'</urlset>';
+        return $urls;
     }
 
     /**

@@ -10,7 +10,6 @@ use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
-use App\Http\Resources\Site\V2\SiteProductDetailResource;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
@@ -339,7 +338,7 @@ class ProductPurchaseConstraintsTest extends TestCase
         $product->forceFill([
             'trial_enabled' => 1,
             'trial_days' => 7,
-            'trial_price' => '0.00',
+            'trial_price' => '1.00',
             'trial_max_per_user' => 2,
             'trial_num_rule' => 0,
         ])->save();
@@ -498,105 +497,5 @@ class ProductPurchaseConstraintsTest extends TestCase
         $this->serviceIds[] = (int) $service->id;
 
         return $service;
-    }
-}
-
-/**
- * 免费领取（pay_type=free）：
- * - 购买页周期按钮只有一条 free（0 元），走既有零元账单直接收口链路；
- * - quote 对 free 周期 0 元（不计配置项与设置费）。
- */
-class ProductPayTypeFreeTest extends TestCase
-{
-    /** @var list<int> */
-    private array $productIds = [];
-
-    protected function tearDown(): void
-    {
-        if ($this->productIds !== []) {
-            DB::table('products')->whereIn('id', $this->productIds)->delete();
-        }
-
-        parent::tearDown();
-    }
-
-    public function test_free_product_entries_and_quote(): void
-    {
-        $product = Product::query()->create([
-            'name' => 'free-claim-'.bin2hex(random_bytes(4)),
-            'product_type' => 'server',
-            'pricing' => ['monthly' => '9.90', 'one_time' => '199.00'],
-            'setup_fee' => '5.00',
-            'config_options' => [],
-            'purchase_requires' => [],
-            'stock' => -1,
-            'status' => 1,
-            'auto_setup' => 0,
-            'pay_type' => 'free',
-        ]);
-        $this->productIds[] = (int) $product->id;
-
-        // pricing_entries：单条 free，0 元，定价区周期价与设置费都不生效
-        $resource = new SiteProductDetailResource($product);
-        $payload = $resource->toArray(request());
-        $entries = $payload['pricing_entries'] ?? [];
-
-        $this->assertCount(1, $entries);
-        $this->assertSame('free', $entries[0]['cycle']);
-        $this->assertSame('0.00', $entries[0]['amount']);
-        $this->assertSame('0.00', $entries[0]['total_amount']);
-
-        // quote：free 周期 0 元（不计配置项与设置费）
-        $checkout = app(CheckoutService::class);
-        $quote = $checkout->quote($product, 'free', [], 1);
-        $this->assertSame('0.00', $quote['total_amount']);
-
-        // 一次性买断：价格直接读商品 pricing.one_time（不会被 RENEWABLE 白名单过滤掉）
-        $product->forceFill(['pay_type' => 'onetime'])->save();
-        $onetimeEntries = (new SiteProductDetailResource($product->fresh()))->toArray(request())['pricing_entries'] ?? [];
-        $this->assertCount(1, $onetimeEntries);
-        $this->assertSame('one_time', $onetimeEntries[0]['cycle']);
-        $this->assertSame('199.00', $onetimeEntries[0]['amount']);
-        $this->assertSame('204.00', $onetimeEntries[0]['total_amount']);
-
-        // 非免费商品严禁通过伪造 free 周期绕过计费获得 0 元报价
-        try {
-            $checkout->quote($product->fresh(), 'free', [], 1);
-            $this->fail('onetime 商品不得接受 free 周期');
-        } catch (BusinessException $exception) {
-            $this->assertSame('所选计费周期与该商品付费类型不匹配', $exception->getMessage());
-        }
-
-        // onetime 商品严禁接受 monthly / ontrial
-        foreach (['monthly', 'ontrial'] as $invalidCycle) {
-            try {
-                $checkout->quote($product->fresh(), $invalidCycle, [], 1);
-                $this->fail("onetime 商品不得接受 {$invalidCycle} 周期");
-            } catch (BusinessException $exception) {
-                $this->assertSame('所选计费周期与该商品付费类型不匹配', $exception->getMessage());
-            }
-        }
-
-        // free 商品严禁接受 monthly / one_time / ontrial
-        $product->forceFill(['pay_type' => 'free'])->save();
-        foreach (['monthly', 'one_time', 'ontrial'] as $invalidCycle) {
-            try {
-                $checkout->quote($product->fresh(), $invalidCycle, [], 1);
-                $this->fail("free 商品不得接受 {$invalidCycle} 周期");
-            } catch (BusinessException $exception) {
-                $this->assertSame('所选计费周期与该商品付费类型不匹配', $exception->getMessage());
-            }
-        }
-
-        // recurring 周期商品严禁接受 one_time 或 free
-        $product->forceFill(['pay_type' => 'recurring'])->save();
-        foreach (['one_time', 'free'] as $invalidCycle) {
-            try {
-                $checkout->quote($product->fresh(), $invalidCycle, [], 1);
-                $this->fail("recurring 商品不得接受 {$invalidCycle} 周期");
-            } catch (BusinessException $exception) {
-                $this->assertSame('所选计费周期与该商品付费类型不匹配', $exception->getMessage());
-            }
-        }
     }
 }

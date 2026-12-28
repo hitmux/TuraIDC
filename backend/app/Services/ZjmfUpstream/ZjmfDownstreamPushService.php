@@ -9,6 +9,8 @@ use App\Exceptions\BusinessException;
 use App\Models\Service;
 use App\Models\ZjmfUpstreamBinding;
 use App\Support\OutboundEndpointPolicy;
+use App\Support\PublicHttpUrl;
+use App\Support\SecretLogData;
 use GuzzleHttp\Handler\CurlHandler;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
@@ -170,8 +172,27 @@ class ZjmfDownstreamPushService
      */
     private function send(string $url, array $payload): array
     {
+        $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
+
+        // 出口再校验一次：库里可能躺着历史脏数据（改防线之前登记的私网地址），
+        // 写入口的校验只约束新登记。失败按本方法既有约定记日志并返回失败，
+        // 绝不抛给 Job，否则一条脏绑定就会把整个推送任务炸掉、影响其它绑定。
         try {
-            $options = OutboundEndpointPolicy::httpOptions($url, httpsOnly: true);
+            PublicHttpUrl::assertPublicTarget($url);
+        } catch (BusinessException $exception) {
+            Log::warning('[zjmf-upstream] 下游状态推送地址被拒绝', [
+                'url' => OutboundEndpointPolicy::maskUrl($url),
+                'error' => SecretLogData::text($exception->getMessage()),
+            ]);
+
+            return ['ok' => false, 'http_status' => 0, 'body' => []];
+        }
+
+        try {
+            $options = array_merge(
+                OutboundEndpointPolicy::httpOptions($url, httpsOnly: true, allowedHosts: $allowedHosts),
+                ['allow_redirects' => false]
+            );
             $response = Http::asForm()
                 ->setHandler(new CurlHandler)
                 ->withOptions($options)
@@ -180,8 +201,8 @@ class ZjmfDownstreamPushService
                 ->post($url, $payload);
         } catch (\Throwable $exception) {
             Log::warning('[zjmf-upstream] 下游状态推送失败', [
-                'url' => $this->maskEndpoint($url),
-                'error' => $exception->getMessage(),
+                'url' => OutboundEndpointPolicy::maskUrl($url),
+                'error' => SecretLogData::text($exception->getMessage()),
             ]);
 
             return ['ok' => false, 'http_status' => 0, 'body' => []];
@@ -195,21 +216,6 @@ class ZjmfDownstreamPushService
             'http_status' => $response->status(),
             'body' => $body,
         ];
-    }
-
-    private function maskEndpoint(string $url): string
-    {
-        $parts = parse_url($url);
-        if (! is_array($parts) || empty($parts['host'])) {
-            return '[endpoint]';
-        }
-
-        $scheme = isset($parts['scheme']) ? strtolower((string) $parts['scheme']).'://' : '';
-        $host = (string) $parts['host'];
-        $port = isset($parts['port']) ? ':'.(int) $parts['port'] : '';
-        $path = ! empty($parts['path']) ? '/***' : '';
-
-        return $scheme.$host.$port.$path;
     }
 
     /**

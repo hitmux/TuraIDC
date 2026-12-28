@@ -133,6 +133,13 @@ trait HandlesOrderCalculation
         $isTrial = $billingCycle === BillingCycle::ON_TRIAL;
         $isFreeClaim = $billingCycle === BillingCycle::FREE && $product->payType() === ProductPayType::FREE;
         $isZeroCycle = $isTrial || $isFreeClaim;
+        // 试用必须有正试用价：未开放试用（或历史上被写成 0 元的假试用）不接受报价。
+        throw_if($isTrial && ! $product->hasTrial(), new BusinessException('该商品未开放试用'));
+        // free 周期只属于 pay_type=free 的「免费领取」商品，付费商品严禁通过 free 周期获得 0 元报价。
+        throw_if(
+            $billingCycle === BillingCycle::FREE && ! $isFreeClaim,
+            new BusinessException('无效的计费周期')
+        );
         $quantity = max($quantity, 1);
 
         $quote = $this->buildQuoteBreakdown($product, $billingCycle, $config);
@@ -942,10 +949,10 @@ trait HandlesOrderCalculation
         $rangeMin = (int) ($option['qty_minimum'] ?? 0);
 
         if ($rangeMin <= 0) {
-            return (int) ceil($value / $rangeStep);
+            return $this->guardChargeSteps(ceil($value / $rangeStep));
         }
 
-        return (int) floor(max($value - $rangeMin, 0) / $rangeStep) + 1;
+        return $this->guardChargeSteps(floor(max($value - $rangeMin, 0) / $rangeStep) + 1);
     }
 
     /**
@@ -1220,7 +1227,7 @@ trait HandlesOrderCalculation
                 // 上游魔方对 judgeQuantityStage 为 false 的类型走 Cart.php 的
                 // `单价 × qty`：流量 step=1，10G 就是 10 步（1.00）；
                 // 数据盘 step=10，90GB 就是 ceil(90/10)=9 步（27.00）。
-                : (int) ceil($value / $rangeStep);
+                : $this->guardChargeSteps(ceil($value / $rangeStep));
 
             return [
                 'amount' => Money::multiply($stepPrice, $steps),
@@ -1603,14 +1610,33 @@ trait HandlesOrderCalculation
         }
 
         if ($subMin <= 0) {
-            return (int) ceil($value / $rangeStep);
+            return $this->guardChargeSteps(ceil($value / $rangeStep));
         }
 
         // 与上游魔方 common.php::quantityStagePrice 一致：阶梯型按「区间内数量」计费，
         // 数量 = 选中值 - 区间起点 + 1（131G 落在 131~1024 档就是 1 个台阶，收 0.8）。
         // 注意：这只适用于阶梯型；非阶梯数量型（如流量）走「单价 × 数量」，
         // 由调用方按 option_type 分流，不能共用这一条公式。
-        return (int) floor(max($value - $subMin, 0) / $rangeStep) + 1;
+        return $this->guardChargeSteps(floor(max($value - $subMin, 0) / $rangeStep) + 1);
+    }
+
+    /**
+     * 计费步数转 int 前的溢出护栏。
+     *
+     * 区间配置项的值来自用户提交：PHP 会把超大的数字字符串饱和成 PHP_INT_MAX，
+     * 此后 ceil($value / $rangeStep) 的浮点结果再强转 int 会溢出成负数
+     * （PHP_INT_MAX / 1 → PHP_INT_MIN），乘上档位价后总价变负。正常下总价检查
+     * 会拦下，但与其靠下游兜底，不如在这里直接拒绝明显离谱的步数。
+     *
+     * @throws BusinessException
+     */
+    private function guardChargeSteps(float $steps): int
+    {
+        if (! is_finite($steps) || $steps >= (float) PHP_INT_MAX) {
+            throw new BusinessException('配置项数量过大，超出可选范围');
+        }
+
+        return (int) $steps;
     }
 
     private function resolveConfigLabel(array $item, string $field): string

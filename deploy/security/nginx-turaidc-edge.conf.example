@@ -163,8 +163,8 @@ server {
         proxy_pass http://127.0.0.1:10080;
     }
 
-    # 认证、2FA 校验/恢复校验、第三方社交 redirect/callback、OAuth start/callback/exchange、ZJMF 登录与管理员 Passkey 登录 Nginx 层二次兜底限流
-    location ~ ^/api/v2/(?:client/(?:login(?:/2fa)?|register|auth/(?:login-by-code|reset-password|login-as/exchange|2fa/recover/(?:email|phone)/verify|social/(?:oauth/(?:[^/]+/start|callback|exchange)|[^/]+/(?:redirect|callback))))|admin/(?:login(?:/2fa)?|auth/passkey/login(?:/options)?)|zjmf/zjmf_api_login)/?$ {
+    # 认证、2FA 校验/恢复校验、第三方社交 redirect/callback、OAuth start/callback/exchange、ZJMF 登录与客户/管理员 Passkey 登录 Nginx 层二次兜底限流
+    location ~ ^/api/v2/(?:client/(?:login(?:/2fa)?|register|auth/(?:login-by-code|reset-password|login-as/exchange|passkey/login(?:/options)?|2fa/recover/(?:email|phone)/verify|social/(?:oauth/(?:[^/]+/start|callback|exchange)|[^/]+/(?:redirect|callback))))|admin/(?:login(?:/2fa)?|auth/passkey/login(?:/options)?)|zjmf/zjmf_api_login)/?$ {
         # limit_req zone=tura_auth burst=5 nodelay;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;

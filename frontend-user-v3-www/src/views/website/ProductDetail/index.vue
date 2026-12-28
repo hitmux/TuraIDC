@@ -104,8 +104,16 @@
             <h2 class="pd-desc-title">
               {{ $t("product.detail.description") }}
             </h2>
-            <!-- eslint-disable-next-line vue/no-v-html -- 描述入库前已过 RichHtmlSanitizer 白名单消毒 -->
-            <div class="pd-desc-body" v-html="productDescription" />
+            <!--
+              描述排版与选购页卡片、列表式商品介绍共用 ProductDescriptionBlock：
+              此前这里自己写了一份 v-html 容器，同一个商品在卡片上和配置页上是两种字号、
+              两种列表样式，看起来像两个产品。
+            -->
+            <!-- pd-desc-body 这个类名是既有 e2e 与站点样式的锚点，保留在同一个节点上 -->
+            <ProductDescriptionBlock
+              class="pd-desc-body"
+              :html="productDescription"
+            />
           </section>
 
           <!--
@@ -927,164 +935,59 @@
                   </button>
                 </div>
 
-                <div
-                  class="cost-total"
-                  :class="{ 'cost-total--loading': quoteLoading }"
-                >
-                  <span class="cost-total-label">{{
-                    $t("product.detail.totalCost")
-                  }}</span>
-                  <div class="cost-price-wrap">
-                    <span
-                      v-if="!quoteLoading && isTrialCycle"
-                      class="cost-cycle"
-                      >{{
-                        trialIsHour
-                          ? $t("product.price.trialBadgeHour", {
-                              days: trialCycleDays,
-                            })
-                          : $t("product.price.trialBadgeDay", {
-                              days: trialCycleDays,
-                            })
-                      }}</span
-                    >
-                    <template v-if="quoteLoading">
-                      <span class="cost-currency">¥</span>
-                      <span class="cost-amount cost-amount--loading">{{
-                        $t("product.detail.calculating")
-                      }}</span>
-                    </template>
-                    <!-- 命中代理折扣：原价划线 + 折扣标签 + 折后应付 -->
-                    <template v-else-if="hasAgentDiscount">
-                      <span class="cost-currency">¥</span>
-                      <span class="cost-amount">{{ totalAmount }}</span>
-                      <span class="agent-price-meta">
-                        <em v-if="agentDiscountPercent" class="discount-tag">{{
-                          agentDiscountPercent
-                        }}</em>
-                        <span class="cost-amount cost-amount--original"
-                          >¥{{ agentOriginalAmount }}</span
-                        >
-                      </span>
-                    </template>
-                    <template v-else>
-                      <span class="cost-currency">¥</span>
-                      <span class="cost-amount">{{ totalAmount }}</span>
-                    </template>
-                    <span v-if="!isTrialCycle" class="cost-cycle"
-                      >/{{
-                        selectedCycleLabel || $t("product.list.monthly")
-                      }}</span
-                    >
-                  </div>
-                </div>
-
-                <button
-                  class="buy-btn"
-                  :disabled="!canSubmit || submitting || quoteLoading"
-                  :class="{ loading: submitting, 'is-sold-out': soldOut }"
-                  @click="submitOrder"
-                >
-                  <span>{{ submitButtonText }}</span>
-                </button>
+                <!-- 结算栏与选购页（列表式/卡片式）共用同一个组件 -->
+                <ProductCheckoutBar
+                  v-if="!isMobile"
+                  variant="rail"
+                  :label="$t('product.detail.totalCost')"
+                  :loading="quoteLoading"
+                  :amount="totalAmount"
+                  :agent-amount="totalAmount"
+                  :agent-original-amount="agentOriginalAmount"
+                  :has-discount="hasAgentDiscount"
+                  :discount-percent="agentDiscountPercent"
+                  :trial-badge="isTrialCycle ? trialBadgeLabel : ''"
+                  :cycle-suffix="isTrialCycle ? '' : cycleSuffixLabel"
+                  :discount-note="hasAgentDiscount ? discountLabel : ''"
+                  :meta-chips="checkoutMetaChips"
+                  :coupon-label="checkoutCouponLabel"
+                  :action-label="$t('product.list.buyNow')"
+                  :action-disabled="!canSubmit || submitting || quoteLoading"
+                  :action-loading="submitting"
+                  :sold-out="soldOut"
+                  @action="submitOrder"
+                  @coupon="mobileCouponSheet = true"
+                />
               </div>
             </aside>
           </div>
           <!-- /pd-body -->
 
-          <div class="allocation-footer">
-            <div class="allocation-footer-inner">
-              <div class="allocation-footer-main">
-                <div class="allocation-footer-label">
-                  {{ $t("product.detail.totalCost") }}
-                </div>
-                <div class="allocation-footer-price">
-                  <span
-                    v-if="!quoteLoading && isTrialCycle"
-                    class="allocation-footer-cycle"
-                    >{{
-                      trialIsHour
-                        ? $t("product.price.trialBadgeHour", {
-                            days: trialCycleDays,
-                          })
-                        : $t("product.price.trialBadgeDay", {
-                            days: trialCycleDays,
-                          })
-                    }}</span
-                  >
-                  <template v-if="quoteLoading">
-                    <span class="allocation-footer-symbol">¥</span>
-                    <span class="allocation-footer-num">…</span>
-                  </template>
-                  <template v-else-if="hasAgentDiscount">
-                    <span class="allocation-footer-symbol">¥</span>
-                    <span class="allocation-footer-num">{{ totalAmount }}</span>
-                    <span class="agent-price-meta">
-                      <em v-if="agentDiscountPercent" class="discount-tag">{{
-                        agentDiscountPercent
-                      }}</em>
-                      <span class="allocation-footer-original"
-                        >¥{{ agentOriginalAmount }}</span
-                      >
-                    </span>
-                  </template>
-                  <template v-else>
-                    <span class="allocation-footer-symbol">¥</span>
-                    <span class="allocation-footer-num">{{ totalAmount }}</span>
-                  </template>
-                </div>
-                <!-- 只说明折扣来源，不重复 9折 tag：价格行已带折扣标签，
-                     两个 9折 并排是冗余（真机反馈）。 -->
-                <div
-                  v-if="isMobile && hasAgentDiscount"
-                  class="allocation-footer-discount-note"
-                >
-                  {{ discountLabel }}
-                </div>
-                <div class="allocation-footer-meta">
-                  <span v-if="stockLabel">{{ stockLabel }}</span>
-                  <span v-if="selectedCycleLabel">{{
-                    selectedCycleLabel
-                  }}</span>
-                  <span v-if="selectedRegionLabel">{{
-                    selectedRegionLabel
-                  }}</span>
-                  <span v-if="currentOsVerLabel">{{ currentOsVerLabel }}</span>
-                  <button
-                    v-if="isMobile"
-                    type="button"
-                    class="allocation-footer-coupon-btn"
-                    @click="mobileCouponSheet = true"
-                  >
-                    {{
-                      appliedCoupon
-                        ? $t("product.detail.couponUsed", {
-                            amount: appliedCoupon.discount_amount,
-                          })
-                        : $t("product.detail.coupon")
-                    }}
-                  </button>
-                  <!-- 手机端没有右侧栏：费用明细收在底栏抽屉里，与列表式同一个表 -->
-                  <button
-                    v-if="isMobile"
-                    type="button"
-                    class="allocation-footer-coupon-btn"
-                    @click="mobileCostSheet = true"
-                  >
-                    {{ $t("product.detail.costBreakdown") }}
-                  </button>
-                </div>
-              </div>
-              <button
-                class="allocation-footer-action"
-                :disabled="!canSubmit || submitting || quoteLoading"
-                :class="{ loading: submitting, 'is-sold-out': soldOut }"
-                @click="submitOrder"
-              >
-                <span>{{ submitButtonText }}</span>
-              </button>
-            </div>
-          </div>
+          <!-- 手机吸底：与选购页（列表式）同一份结算栏 -->
+          <ProductCheckoutBar
+            v-if="isMobile"
+            variant="anchored"
+            :label="$t('product.detail.totalCost')"
+            :loading="quoteLoading"
+            :amount="totalAmount"
+            :agent-amount="totalAmount"
+            :agent-original-amount="agentOriginalAmount"
+            :has-discount="hasAgentDiscount"
+            :discount-percent="agentDiscountPercent"
+            :trial-badge="isTrialCycle ? trialBadgeLabel : ''"
+            :cycle-suffix="isTrialCycle ? '' : cycleSuffixLabel"
+            :discount-note="hasAgentDiscount ? discountLabel : ''"
+            :meta-chips="checkoutMetaChips"
+            :coupon-label="checkoutCouponLabel"
+            :links="checkoutLinks"
+            :action-label="$t('product.list.buyNow')"
+            :action-disabled="!canSubmit || submitting || quoteLoading"
+            :action-loading="submitting"
+            :sold-out="soldOut"
+            @action="submitOrder"
+            @coupon="mobileCouponSheet = true"
+            @link="handleCheckoutLink"
+          />
         </div>
 
         <!--
@@ -1267,6 +1170,7 @@ import { sanitizeRenderedHtml } from "@turaidc/shared/content";
 import siteApi from "@/api/site";
 import { t } from "@/locales";
 import { useUserStore } from "@/stores/user";
+import { useSiteBrandingStore } from "@/app/stores/siteBranding";
 import { isLoggedIn } from "@/utils/auth";
 import {
   resolveMissingPurchaseRequirements,
@@ -1292,6 +1196,8 @@ import { formatProductListPrice } from "@/views/website/products/productPrice";
 import CatalogNavToggle from "@/views/website/products/CatalogNavToggle.vue";
 import PageWidthControl from "@/views/website/products/PageWidthControl.vue";
 import ProductCostTable from "@/views/website/products/ProductCostTable.vue";
+import ProductCheckoutBar from "@/views/website/products/ProductCheckoutBar.vue";
+import ProductDescriptionBlock from "@/views/website/products/ProductDescriptionBlock.vue";
 import { buildProductCostRows } from "@/views/website/products/productCostRows";
 import ProductCatalogNav from "@/views/website/products/ProductCatalogNav.vue";
 import ProductConfigSkeleton from "@/views/website/products/ProductConfigSkeleton.vue";
@@ -1605,6 +1511,8 @@ function goBack() {
   router.push(directoryPath);
 }
 const userStore = useUserStore();
+/** 标题后缀跟站点名走，与服务端 SEO 渲染的「商品名 - 站点名」保持一致 */
+const siteBranding = useSiteBrandingStore();
 
 const loading = ref(false);
 const submitting = ref(false);
@@ -1619,6 +1527,45 @@ const productDetailRef = computed(() => product.value);
 const productDescription = computed(() =>
   sanitizeRenderedHtml(String(product.value?.description_html || "")),
 );
+
+// ---- 结算栏（ProductCheckoutBar）入参：与选购页同一套口径 ----
+const trialBadgeLabel = computed(() =>
+  trialIsHour.value
+    ? t("product.price.trialBadgeHour", { days: trialCycleDays.value })
+    : t("product.price.trialBadgeDay", { days: trialCycleDays.value }),
+);
+
+const cycleSuffixLabel = computed(
+  () => "/" + (selectedCycleLabel.value || t("product.list.monthly")),
+);
+
+const checkoutMetaChips = computed(() =>
+  [
+    stockLabel.value,
+    selectedCycleLabel.value,
+    selectedRegionLabel.value,
+    currentOsVerLabel.value,
+  ].filter(Boolean),
+);
+
+const checkoutCouponLabel = computed(() =>
+  appliedCoupon.value
+    ? t("product.detail.couponUsed", {
+        amount: appliedCoupon.value.discount_amount,
+      })
+    : t("product.detail.coupon"),
+);
+
+/** 手机端没有右侧栏：费用明细只能从底栏进，商品介绍就在正文里，不必再给入口 */
+const checkoutLinks = computed(() => [
+  { key: "cost", label: t("product.detail.costBreakdown") },
+]);
+
+function handleCheckoutLink(key) {
+  if (key === "cost") {
+    mobileCostSheet.value = true;
+  }
+}
 const configurator = useWebsiteProductConfigurator(productDetailRef);
 const configForm = configurator.configForm;
 const quoteResult = ref(null);
@@ -2197,11 +2144,6 @@ const canSubmit = computed(() => {
     stock !== 0
   );
 });
-const submitButtonText = computed(() => {
-  if (submitting.value) return t("product.list.submitting");
-  if (soldOut.value) return t("product.card.soldOut");
-  return t("product.list.buyNow");
-});
 
 function buildOrderPayload() {
   const payload = {
@@ -2632,6 +2574,15 @@ function syncProductMeta(nextProduct) {
   const title =
     resolveProductDisplayName(nextProduct) ||
     t("product.detail.cloudProductTitle");
+  // 标题后缀必须和服务端 SEO 渲染一致（那边是「商品名 - 站点名」）：
+  // 站点名优先，未配置时退回原文案。
+  const siteName = String(
+    siteBranding.siteName || siteBranding.browserTitle || "",
+  ).trim();
+  const windowTitle =
+    siteName && !title.includes(siteName)
+      ? `${title} - ${siteName}`
+      : t("product.detail.windowTitle", { title });
   const descriptionCandidates = [
     nextProduct.description_html,
     nextProduct.description,
@@ -2660,7 +2611,7 @@ function syncProductMeta(nextProduct) {
       : "";
 
   updatePageMeta({
-    title: t("product.detail.windowTitle", { title }),
+    title: windowTitle,
     description,
     keywords: [title, nextProduct.type_label, nextProduct.group?.full_name]
       .filter(Boolean)
@@ -2783,6 +2734,19 @@ async function refreshProductStock(id) {
 }
 
 watch(
+  [
+    () => route.path,
+    () => siteBranding.siteName,
+    () => siteBranding.browserTitle,
+  ],
+  () => {
+    if (product.value) {
+      syncProductMeta(product.value);
+    }
+  },
+);
+
+watch(
   () => routeProductId.value,
   (v) => {
     if (v) loadProduct();
@@ -2864,8 +2828,7 @@ onBeforeUnmount(() => {
   }
 
   .agent-price-original,
-  .cost-amount--original,
-  .allocation-footer-original {
+  .cost-amount--original {
     color: rgba(0, 0, 0, 0.4);
     font-size: 12px;
     text-decoration: line-through;
@@ -3970,142 +3933,6 @@ onBeforeUnmount(() => {
   }
 }
 
-.allocation-footer {
-  display: none;
-
-  @media (max-width: 900px) {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 30;
-    display: block;
-    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
-    background: rgba(247, 248, 250, 0.94);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    border-top: 1px solid rgba(208, 211, 217, 0.78);
-  }
-}
-
-.allocation-footer-inner {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid #e8e8e8;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.98);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
-}
-
-.allocation-footer-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.allocation-footer-label {
-  font-size: 11px;
-  line-height: 1;
-  color: #86909c;
-}
-
-.allocation-footer-price {
-  /* 窄屏（支付宝内嵌 WebView ~360px）下原价与折扣标签不折行：
-     单字竖排比整体换行更难读，宁可用省略号。 */
-  .allocation-footer-original,
-  .discount-tag {
-    white-space: nowrap;
-  }
-
-  display: flex;
-  align-items: baseline;
-  gap: 2px;
-  margin-top: 6px;
-  color: #165dff;
-}
-
-.allocation-footer-symbol {
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.allocation-footer-num {
-  font-size: 24px;
-  line-height: 1;
-  font-weight: 700;
-}
-
-.allocation-footer-cycle {
-  font-size: 12px;
-  color: #86909c;
-}
-
-/* 折扣说明独占一行贴在价格下方：塞进 meta 行会在 390px 下与
-   库存 / 周期 / 优惠券入口挤成两三行。 */
-.allocation-footer-discount-note {
-  margin-top: 6px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: #e37318;
-  font-weight: 600;
-
-  .discount-tag {
-    margin-left: 4px;
-  }
-}
-
-.allocation-footer-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin-top: 6px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: #4e5969;
-
-  span {
-    min-width: 0;
-  }
-}
-
-.allocation-footer-action {
-  flex-shrink: 0;
-  width: 112px;
-  height: 44px;
-  border: none;
-  border-radius: 3px;
-  background: #165dff;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background 0.15s,
-    opacity 0.15s;
-
-  &:hover:not(:disabled) {
-    background: #0e4ee0;
-  }
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  &.loading {
-    opacity: 0.7;
-  }
-
-  &.is-sold-out {
-    background: linear-gradient(135deg, #b91c1c 0%, #ef4444 100%);
-    box-shadow: 0 0 0 0 rgba(#ef4444, 0.34);
-    animation: soldOutPulse 1.7s ease-in-out infinite;
-  }
-
-  &.is-sold-out:hover {
-    background: linear-gradient(135deg, #b91c1c 0%, #ef4444 100%);
-  }
-}
-
 @keyframes costLoadingSweep {
   0% {
     background-position: 100% 0;
@@ -4411,35 +4238,6 @@ button.sku-row {
   flex-shrink: 0;
 }
 
-.allocation-footer-original {
-  font-size: 13px;
-  line-height: 1.2;
-  font-weight: 500;
-  color: #b7bcc5;
-  text-decoration: line-through;
-  margin-right: 2px;
-}
-
-.allocation-footer-coupon-btn {
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: none;
-  color: $color-primary;
-  font-size: 12px;
-  line-height: 1.2;
-  font-weight: 600;
-  cursor: pointer;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-
-  &:disabled {
-    color: #b7bcc5;
-    font-weight: 500;
-    cursor: default;
-  }
-}
-
 /* 移动端优惠券抽屉 */
 .mobile-coupon-sheet {
   display: flex;
@@ -4590,6 +4388,13 @@ button.sku-row {
     .cpu-brand-badge__icon {
       background: #0071c5;
     }
+  }
+}
+
+/* 统一结算栏（手机吸底）是 fixed 元素，本身不占位：给页面尾部留出等高安全区。 */
+@media (max-width: 900px) {
+  .pd-shell {
+    padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
   }
 }
 </style>

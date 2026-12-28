@@ -1153,6 +1153,35 @@ test.describe("选购页统一路由与展示方式", () => {
     await page.screenshot({ path: shot("mobile-catalog-drawer") });
   });
 
+  /**
+   * 一致性守卫：卡片式与列表式必须是同一份结算栏、同一份商品描述。
+   * 过去三处各写一套（列表式右侧栏只有按钮、卡片式配置页自带价格、手机吸底又是第三份），
+   * 同一个「立即购买」在不同入口排版不同，所以这条用同一组类名锁住两种形态。
+   */
+  test("两种形态共用同一份结算栏与商品描述", async ({ page }) => {
+    test.skip(
+      test.info().project.name === "mobile",
+      "断言桌面侧栏布局，窄屏形态不同，由窄视口巡检覆盖",
+    );
+
+    await mockSiteApi(page, "list");
+    await page.goto(productPath);
+    await expect(page.locator(".desktop-machine-table")).toBeVisible();
+    await expect(page.locator(".cost-footer .checkout-bar--rail")).toBeVisible();
+    await expect(page.locator(".cost-footer .checkout-bar-price")).toBeVisible();
+    await expect(page.locator(".desc-block")).toHaveCount(1);
+    // 旧的 allocation-footer 结算栏已彻底下线（类名与样式一起删掉），别再被加回来
+    await expect(page.locator(".allocation-footer")).toHaveCount(0);
+
+    await page.unroute("**/api/v2/site/**");
+    await mockSiteApi(page, "card");
+    await page.goto(productPath);
+    await expect(page.locator(".pd-desc .desc-block")).toBeVisible();
+    await expect(page.locator(".pd-aside .checkout-bar--rail")).toBeVisible();
+    await expect(page.locator(".pd-aside .checkout-bar-action")).toBeVisible();
+    await expect(page.locator(".allocation-footer")).toHaveCount(0);
+  });
+
   test("列表式：点二级分组一次即出商品，快速连续切换不错位", async ({ page }) => {
       test.skip(test.info().project.name === "mobile", "断言桌面列表式/网格布局与卡片形态，窄屏形态不同，由窄视口巡检覆盖");
     await mockSiteApi(page, "list", {}, { extraRootGroup: true, catalogDelayMs: 300 });
@@ -1308,7 +1337,7 @@ test.describe("选购页统一路由与展示方式", () => {
     ).toHaveText("NAT服务器");
   });
 
-  test("4 段无三级分类商品 URL 动态切换 robots 为 index,follow，三级分类目录维持 noindex,nofollow（P1-11）", async ({
+  test("3 段无三级分类商品 URL 动态切换 robots 为 index,follow，合法三级分类目录放开收录（清除 noindex）", async ({
     page,
   }) => {
     const directProduct = {
@@ -1319,14 +1348,11 @@ test.describe("选购页统一路由与展示方式", () => {
       effective_product_group_level: 2,
     };
 
-    // 用例 1：三级分类目录页维持 noindex,nofollow
+    // 用例 1：合法三级分类目录页允许收录（清除 index.html 默认的 noindex）
     await mockSiteApi(page, "card");
     await page.goto(childPath);
     await expect(page.locator(".product-card").first()).toBeVisible();
-    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
-      "content",
-      "noindex,nofollow",
-    );
+    await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
 
     // 用例 2：二级分组无三级分类且 thirdId 命中真实商品 ID（列表式直达 4 段商品 URL）时放开 index,follow
     await page.unroute("**/api/v2/site/**");
@@ -1513,5 +1539,22 @@ test.describe("选购页统一路由与展示方式", () => {
       "content",
       "index,follow",
     );
+  });
+
+  test("分类页按路径层级同步与 SSR 一致的标题、规范链接并清除 robots noindex", async ({
+    page,
+  }) => {
+    await mockSiteApi(page, "card");
+    await page.goto(`/products/${TYPE_SLUG}/${GROUP_ID}/${CHILD_GROUP_ID}`);
+    await expect(page.locator(".product-card").first()).toBeVisible({ timeout: 15000 });
+
+    // 三级分类页标题对齐 SeoRenderService::categoryPage：{三级} - {二级} 配置与价格 - {站点名}
+    await expect(page).toHaveTitle("高防 - 美国 配置与价格 - 测试站点");
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+      "href",
+      new RegExp(`/products/${TYPE_SLUG}/${GROUP_ID}/${CHILD_GROUP_ID}$`),
+    );
+    // 分类页允许搜索引擎收录，不再残留 noindex
+    await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
   });
 });
