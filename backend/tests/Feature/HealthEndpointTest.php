@@ -117,11 +117,14 @@ class HealthEndpointTest extends TestCase
         $this->freezeTime();
         $this->getJson('/api/ready')->assertOk()->assertHeader('X-RateLimit-Remaining', '29');
 
-        $temporary = $this->limiterDirectory.'/requests.json.tmp';
-        File::makeDirectory($temporary);
-        $this->getJson('/api/ready')->assertStatus(503)->assertJsonPath('data.checks.rate_limit', false);
-        File::deleteDirectory($temporary);
-        File::put($temporary, '{');
+        // 模拟限流目录权限被篡改导致 fail-closed，随后恢复权限并遗留半截临时文件，验证状态完整恢复。
+        chmod($this->limiterDirectory, 0722);
+        try {
+            $this->getJson('/api/ready')->assertStatus(503)->assertJsonPath('data.checks.rate_limit', false);
+        } finally {
+            chmod($this->limiterDirectory, 0700);
+        }
+        File::put($this->limiterDirectory.'/.private-interrupted', '{');
 
         $this->getJson('/api/ready')->assertOk()->assertHeader('X-RateLimit-Remaining', '28');
     }
