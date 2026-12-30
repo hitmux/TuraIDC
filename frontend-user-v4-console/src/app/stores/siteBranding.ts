@@ -33,7 +33,7 @@ function normalizeBrandAsset(raw: unknown, fallback: string) {
 
   const normalized = value.replace(/\\/g, '/');
 
-  if (/^https?:\/\//i.test(normalized) || normalized.startsWith('//') || normalized.startsWith('data:')) {
+  if (normalized.startsWith('data:')) {
     return normalized;
   }
 
@@ -44,8 +44,15 @@ function normalizeBrandAsset(raw: unknown, fallback: string) {
     return DEFAULT_SITE_LOGO;
   }
 
-  if (/(?:^|\/)branding\/logo1\.svg(?:[?#].*)?$/i.test(normalized)) {
+  if (
+    /(?:^|\/)branding\/logo1\.svg(?:[?#].*)?$/i.test(normalized) ||
+    /(?:^|\/)branding\/favicon-(?:16|32)\.png(?:[?#].*)?$/i.test(normalized)
+  ) {
     return DEFAULT_FAVICON;
+  }
+
+  if (/^https?:\/\//i.test(normalized) || normalized.startsWith('//')) {
+    return normalized;
   }
 
   const managedAssetUrl = resolveApiManagedAssetUrl(normalized, import.meta.env.VITE_API_BASE_URL);
@@ -88,9 +95,11 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
   );
   const siteName = ref(String(cachedSplashBranding.site_name || ''));
   const browserTitle = ref(String(cachedSplashBranding.browser_title || ''));
-  const siteLogo = ref(String(cachedSplashBranding.site_logo || ''));
-  const siteFavicon = ref(String(cachedSplashBranding.site_favicon || ''));
-  const clientConsoleIcon = ref(String(cachedSplashBranding.site_favicon || cachedSplashBranding.site_logo || ''));
+  const siteLogo = ref(normalizeBrandAsset(cachedSplashBranding.site_logo, ''));
+  const siteFavicon = ref(normalizeBrandAsset(cachedSplashBranding.site_favicon, ''));
+  const clientConsoleIcon = ref(
+    normalizeBrandAsset(cachedSplashBranding.site_favicon || cachedSplashBranding.site_logo, ''),
+  );
   const serviceQqGroup = ref<string>(DEFAULT_SUPPORT_CONTACTS.qqGroup);
   const serviceEmail = ref<string>(DEFAULT_SUPPORT_CONTACTS.email);
   const serviceHours = ref<string>(DEFAULT_SUPPORT_CONTACTS.hours);
@@ -100,6 +109,7 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
   const supportGroupLink = ref<string>('');
   const termsUrl = ref<string>('');
   const privacyUrl = ref<string>('');
+  const refundPolicyUrl = ref<string>('');
   const frontendUrl = ref<string>('');
   // 备案与许可：登录/注册/忘记密码这些页面也要显示，属于合规硬要求
   const icpRecord = ref<string>('');
@@ -186,6 +196,11 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
     supportGroupLink.value = pick(data, ['support_group_link', 'supportGroupLink'], supportGroupLink.value || '');
     termsUrl.value = pick(data, ['terms_url'], termsUrl.value || '');
     privacyUrl.value = pick(data, ['privacy_url'], privacyUrl.value || '');
+    refundPolicyUrl.value = pick(
+      data,
+      ['refund_policy_url', 'refundPolicyUrl', 'refund_url'],
+      refundPolicyUrl.value || '',
+    );
     frontendUrl.value = pick(data, ['frontend_url'], frontendUrl.value || '');
     icpRecord.value = pick(data, ['icp_record', 'icpRecord'], icpRecord.value || '');
     icpRecordUrl.value = pick(data, ['icp_record_url', 'icpRecordUrl'], icpRecordUrl.value || '');
@@ -285,6 +300,7 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
     supportGroupLink,
     termsUrl,
     privacyUrl,
+    refundPolicyUrl,
     frontendUrl,
     icpRecord,
     icpFilingLink,

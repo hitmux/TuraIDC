@@ -29,10 +29,6 @@
       <div class="container">
         <div class="about-grid">
           <article class="about-card">
-            <h2>{{ $t("content.about.openSourceTitle") }}</h2>
-            <p>{{ $t("content.about.openSourceDesc") }}</p>
-          </article>
-          <article class="about-card">
             <h2>{{ $t("content.about.opsCommitmentTitle") }}</h2>
             <p>{{ $t("content.about.opsCommitmentDesc") }}</p>
           </article>
@@ -196,6 +192,20 @@
             </p>
           </article>
         </div>
+      </div>
+    </section>
+
+    <section class="about-section about-attribution">
+      <div class="container">
+        <p class="about-attribution__text">
+          The core system is built on
+          <a
+            href="https://github.com/25Cloud/TuraIDC"
+            target="_blank"
+            rel="noopener noreferrer"
+            >TuraIDC</a
+          >.
+        </p>
       </div>
     </section>
   </div>
@@ -390,7 +400,7 @@ h1 {
 
 .about-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
 
   & + .about-grid {
@@ -403,11 +413,13 @@ h1 {
   grid-template-columns: 1fr;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 900px) {
   .about-grid {
     grid-template-columns: 1fr;
   }
+}
 
+@media (max-width: 768px) {
   .about-timeline__year {
     width: 64px;
   }
@@ -546,5 +558,23 @@ h1 {
 .about-pending-value {
   display: inline-block;
   vertical-align: -2px;
+}
+
+.about-attribution {
+  padding: 24px 0 40px;
+  border-top: 1px solid #e5eaf3;
+}
+
+.about-attribution__text {
+  margin: 0;
+  color: #64748b;
+  font-size: 14px;
+  line-height: 1.7;
+
+  a {
+    color: $color-primary;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
 }
 </style>

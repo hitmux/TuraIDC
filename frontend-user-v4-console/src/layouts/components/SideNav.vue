@@ -25,6 +25,7 @@
                 :class="collapsed ? 'client-side-brand__logo--collapsed' : 'client-side-brand__logo--expanded'"
                 :src="brandLogoSrc"
                 :alt="siteBranding.siteName"
+                @error="handleLogoError"
               />
             </span>
           </span>
@@ -45,6 +46,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { useSiteBrandingStore } from '@/app/stores/siteBranding';
+import hitmuxLogoUrl from '@/assets/hitmux-logo.svg?url';
 import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { prefix } from '@/config/global';
 import { getActive } from '@/router';
@@ -89,7 +91,19 @@ const siteBranding = useSiteBrandingStore();
 const { isMobile, isTablet } = useDeviceLayout();
 const collapsed = computed(() => (isMobile.value ? false : settingStore.isSidebarCompact));
 const menuAutoCollapsed = computed(() => settingStore.menuAutoCollapsed);
-const brandLogoSrc = computed(() => siteBranding.clientConsoleIcon || siteBranding.siteLogo);
+const configuredLogoSrc = computed(() => siteBranding.clientConsoleIcon || siteBranding.siteLogo);
+const logoLoadFailed = ref(false);
+const brandLogoSrc = computed(() => (logoLoadFailed.value ? hitmuxLogoUrl : configuredLogoSrc.value || hitmuxLogoUrl));
+
+function handleLogoError() {
+  if (!logoLoadFailed.value && configuredLogoSrc.value) {
+    logoLoadFailed.value = true;
+  }
+}
+
+watch(configuredLogoSrc, () => {
+  logoLoadFailed.value = false;
+});
 
 const active = computed(() => getActive());
 

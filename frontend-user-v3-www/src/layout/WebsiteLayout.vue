@@ -11,14 +11,23 @@
       @focusout="handleHeaderFocusOut"
     >
       <div class="container header-bar">
-        <router-link to="/" class="logo" :aria-label="appStore.siteName">
-          <img
-            v-if="logoSrc"
-            :src="logoSrc"
-            :alt="appStore.siteName"
-            class="logo-image"
-            @error="handleLogoError"
-          />
+        <router-link
+          to="/"
+          class="logo"
+          :aria-label="appStore.siteName || 'Hitmux Cloud'"
+        >
+          <template v-if="logoSrc && !logoLoadFailed">
+            <img
+              :src="logoSrc"
+              :alt="appStore.siteName || 'Hitmux Cloud'"
+              class="logo-image"
+              :class="{ 'logo-image--square': usingDefaultLogo }"
+              @error="handleLogoError"
+            />
+            <span v-if="usingDefaultLogo" class="logo-brand-text">{{
+              appStore.siteName || "Hitmux Cloud"
+            }}</span>
+          </template>
           <!-- 品牌配置未解析前用骨架占位：此前是空白 span，顶部会先空一块再出现 logo -->
           <SkeletonBlock
             v-else-if="!appStore.brandingResolved"
@@ -28,7 +37,7 @@
             :radius="3"
           />
           <span v-else-if="logoLoadFailed" class="logo-fallback">{{
-            appStore.siteName
+            appStore.siteName || "Hitmux Cloud"
           }}</span>
         </router-link>
 
@@ -1047,13 +1056,18 @@
         <div class="footer-top">
           <div class="footer-brand">
             <div class="footer-logo">
-              <img
-                v-if="logoSrc"
-                :src="logoSrc"
-                :alt="appStore.siteName"
-                class="footer-logo-image"
-                @error="handleFooterLogoError"
-              />
+              <template v-if="logoSrc && !footerLogoLoadFailed">
+                <img
+                  :src="logoSrc"
+                  :alt="appStore.siteName || 'Hitmux Cloud'"
+                  class="footer-logo-image"
+                  :class="{ 'footer-logo-image--square': usingDefaultLogo }"
+                  @error="handleFooterLogoError"
+                />
+                <span v-if="usingDefaultLogo" class="footer-logo-brand-text">{{
+                  appStore.siteName || "Hitmux Cloud"
+                }}</span>
+              </template>
               <SkeletonBlock
                 v-else-if="!appStore.brandingResolved"
                 :width="148"
@@ -1063,7 +1077,7 @@
               <span
                 v-else-if="footerLogoLoadFailed"
                 class="footer-logo-fallback"
-                >{{ appStore.siteName }}</span
+                >{{ appStore.siteName || "Hitmux Cloud" }}</span
               >
             </div>
             <p class="footer-brand__desc">
@@ -1163,19 +1177,15 @@
               }}</a>
             </div>
 
-            <!-- 开源入口：AGPL 第 13 条要求向网络用户提供源码获取途径，
-                 未修改部署指回官方仓库即可，修改版须在本站提供对应源码。 -->
             <div class="footer-col">
-              <h2>{{ $t("openSource.kicker") }}</h2>
-              <router-link to="/open-source">{{
-                $t("openSource.footer.version")
+              <h2>{{ $t("layout.footer.legal") }}</h2>
+              <router-link to="/terms">{{ $t("seo.terms.title") }}</router-link>
+              <router-link to="/refund-policy">{{
+                $t("seo.refundPolicy.title")
               }}</router-link>
-              <a
-                :href="repositoryUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                >{{ $t("openSource.footer.repository") }}</a
-              >
+              <router-link to="/privacy">{{
+                $t("seo.privacy.title")
+              }}</router-link>
             </div>
           </div>
         </div>
@@ -1194,9 +1204,8 @@
               {{ item.content }}
             </button>
           </div>
-          <p>
-            &copy; {{ new Date().getFullYear() }} {{ appStore.siteName }}. All
-            rights reserved.
+          <p class="footer-bottom__copyright">
+            Copyright (c) 2026 Hitmux LLC<br />All rights reserved.
           </p>
           <p
             v-if="
@@ -1278,6 +1287,7 @@ import SkeletonBlock from "@/components/common/SkeletonBlock.vue";
 import CookieConsentBanner from "@/components/common/CookieConsentBanner.vue";
 import RouteLoadingFallback from "@/components/common/RouteLoadingFallback.vue";
 import { isLoggedIn } from "@/utils/auth";
+import hitmuxLogoUrl from "@/assets/hitmux-logo.svg";
 
 const route = useRoute();
 const appStore = useAppStore();
@@ -1286,8 +1296,6 @@ const userStore = useUserStore();
 const userInfoPending = ref(
   typeof window !== "undefined" && Boolean(isLoggedIn()),
 );
-// 开源仓库地址：页脚「开源仓库」外链，与 README、/open-source 页面保持同一口径
-const repositoryUrl = "https://github.com/25Cloud/TuraIDC";
 
 // 首页判定：仅首页的 Hero 会与头部拼接，其他页面保持常规白底头部。
 // 首页是 "/" 下的子路由（name=WwwHome，path=""），fullPath 即 "/"。
@@ -1728,8 +1736,18 @@ const aboutQuickLinks = computed(() => [
   },
 ]);
 
+const isBuiltinHitmuxLogo = (value) =>
+  /(?:^|\/)branding\/hitmux-logo\.svg(?:[?#].*)?$/i.test(
+    String(value || "").trim(),
+  );
+
+const usingDefaultLogo = computed(
+  () =>
+    appStore.brandingResolved &&
+    (!appStore.siteLogo || isBuiltinHitmuxLogo(appStore.siteLogo)),
+);
 const logoSrc = computed(() =>
-  appStore.brandingResolved ? appStore.siteLogo || "/branding/logo.png" : "",
+  appStore.brandingResolved ? appStore.siteLogo || hitmuxLogoUrl : "",
 );
 // 页脚联系方式的固定三行：配置未到时按这三行画骨架，行数与真实联系人一致
 const footerContactLabelKeys = [
@@ -1912,10 +1930,10 @@ onBeforeUnmount(() => {
 .logo {
   display: inline-flex;
   align-items: center;
+  gap: 10px;
   text-decoration: none;
   flex-shrink: 0;
   min-width: 0;
-  width: 148px;
   height: 64px;
 }
 
@@ -1926,6 +1944,25 @@ onBeforeUnmount(() => {
   height: 32px;
   object-fit: contain;
   object-position: left center;
+}
+
+.logo-image--square {
+  width: 34px;
+  height: 34px;
+  max-width: 34px;
+  border-radius: 6px;
+}
+
+.logo-brand-text {
+  color: #0f172a;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.site-header.is-overlay:not(.scrolled) .logo-brand-text {
+  color: #fff;
 }
 
 .logo-fallback {
@@ -2980,6 +3017,7 @@ onBeforeUnmount(() => {
 .footer-logo {
   display: flex;
   align-items: center;
+  gap: 10px;
   min-height: 40px;
   min-width: 148px;
 }
@@ -2991,6 +3029,19 @@ onBeforeUnmount(() => {
   max-width: 100%;
   object-fit: contain;
   object-position: left center;
+}
+
+.footer-logo-image--square {
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+}
+
+.footer-logo-brand-text {
+  color: #0f172a;
+  font-size: 18px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .footer-logo-fallback {

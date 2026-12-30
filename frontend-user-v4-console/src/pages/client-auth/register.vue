@@ -140,12 +140,16 @@
       <!-- inline 形态（Turnstile）的验证组件落点：点击时就地加载，无感通过时不占位 -->
       <div v-show="renderMode === 'inline'" ref="captchaContainer" class="client-auth-captcha"></div>
 
-      <!-- 注册必须显式同意服务条款与隐私政策：既是最低合规要求，也是出事时的举证依据 -->
+      <!-- 注册必须显式同意服务条款、退款协议与隐私政策 -->
       <t-form-item>
         <t-checkbox v-model="form.agreed" class="client-auth-agree">
           <span>
             {{ t('clientAuth.register.agreePrefix') }}
             <a :href="termsLink" target="_blank" rel="noopener noreferrer">{{ t('clientAuth.register.termsName') }}</a>
+            {{ t('clientAuth.register.agreeSep') }}
+            <a :href="refundPolicyLink" target="_blank" rel="noopener noreferrer">{{
+              t('clientAuth.register.refundPolicyName')
+            }}</a>
             {{ t('clientAuth.register.agreeAnd') }}
             <a :href="privacyLink" target="_blank" rel="noopener noreferrer">{{
               t('clientAuth.register.privacyName')
@@ -293,6 +297,11 @@ const termsLink = computed(
   () =>
     sanitizeHttpUrl(siteBranding.termsUrl, { allowRelative: true }) ||
     (officialBase.value ? `${officialBase.value}/terms` : '/terms'),
+);
+const refundPolicyLink = computed(
+  () =>
+    sanitizeHttpUrl(siteBranding.refundPolicyUrl, { allowRelative: true }) ||
+    (officialBase.value ? `${officialBase.value}/refund-policy` : '/refund-policy'),
 );
 const privacyLink = computed(
   () =>

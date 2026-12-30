@@ -838,7 +838,7 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             type: 'image',
             default: '',
             maxlength: 255,
-            placeholder: '/branding/logo.png',
+            placeholder: '/branding/hitmux-logo.svg',
             help: t('settings.index.siteLogoHint'),
           },
           {
@@ -847,7 +847,7 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             type: 'image',
             default: '',
             maxlength: 255,
-            placeholder: '/branding/favicon-32.png',
+            placeholder: '/branding/hitmux-logo.svg',
             help: t('settings.index.siteFaviconHint'),
           },
           {
@@ -856,7 +856,7 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
             type: 'image',
             default: '',
             maxlength: 255,
-            placeholder: '/branding/logo.png',
+            placeholder: '/branding/hitmux-logo.svg',
             help: t('settings.index.consoleIconHint'),
           },
           {
@@ -992,6 +992,26 @@ const configs: Record<Exclude<SettingsTab, 'site_hero'>, SettingsConfig> = {
           {
             key: 'terms_content',
             label: t('settings.index.termsContent'),
+            type: 'textarea',
+            default: '',
+            maxlength: 40000,
+            rows: 14,
+            wide: true,
+            placeholder: LEGAL_CONTENT_PLACEHOLDER,
+            help: t('settings.index.legalContentHint'),
+          },
+          {
+            key: 'refund_policy_url',
+            label: t('settings.index.refundPolicyUrl'),
+            type: 'input',
+            default: '',
+            maxlength: 255,
+            placeholder: 'https://your-domain.com/refund-policy',
+            help: t('settings.index.legalUrlHint'),
+          },
+          {
+            key: 'refund_policy_content',
+            label: t('settings.index.refundPolicyContent'),
             type: 'textarea',
             default: '',
             maxlength: 40000,

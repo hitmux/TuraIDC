@@ -340,7 +340,8 @@
       "productHongKongServer": "Hong Kong servers",
       "productUsServer": "US servers",
       "productHighDefenseServer": "High-defense servers",
-      "productCloudPc": "Cloud PCs"
+      "productCloudPc": "Cloud PCs",
+      "legal": "Legal"
     },
     "navContent": {
       "uncategorized": "Uncategorized"
@@ -396,7 +397,7 @@
       "serviceHoursFallback": "Subject to on-site notices",
       "officialGroupLabel": "Official group: ",
       "notConfigured": "Not configured yet",
-      "platformIntro": "Built on TuraIDC, an AGPL-3.0-or-later open-source IDC management system, this platform covers the full journey from catalog and checkout to unified billing, automated provisioning, after-sales support and an instance console — making server purchasing as simple and transparent as buying utilities.",
+      "platformIntro": "This platform delivers a complete workflow covering product catalog, online ordering, unified billing, automated provisioning, support tickets, and an instance console — making cloud infrastructure simple and transparent.",
       "openSourceTitle": "Open source & transparency",
       "openSourceDesc": "The entire system is publicly auditable under community oversight. Branding, licensing and source links live in the footer and on the Open Source page; authoritative terms are the LICENSE and commercial license documents.",
       "opsCommitmentTitle": "Operations commitment",
@@ -409,7 +410,8 @@
       "documentUrlMissing": "The address of this document is not configured on the site yet",
       "termsDescription": "Read the platform terms of service, usage rules and related notes.",
       "privacyDescription": "Read the platform privacy policy and how personal data is handled.",
-      "builtinZhOnlyNotice": "The built-in legal text on this page is currently available in Simplified Chinese only."
+      "builtinZhOnlyNotice": "The built-in legal text on this page is currently available in Simplified Chinese only.",
+      "refundDescription": "Review the eligibility, scope, and processing rules for service refunds."
     },
     "detail": {
       "tableOfContents": "Table of Contents",
@@ -508,6 +510,10 @@
     },
     "helpDetail": {
       "title": "Help details"
+    },
+    "refundPolicy": {
+      "title": "Refund Policy",
+      "description": "View the refund policy and refund processing rules."
     }
   },
   "seoLanding": {

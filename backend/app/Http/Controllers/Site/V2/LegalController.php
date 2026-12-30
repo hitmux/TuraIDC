@@ -29,6 +29,7 @@ class LegalController extends Controller
     private const KINDS = [
         'terms' => 'terms_content',
         'privacy' => 'privacy_content',
+        'refund' => 'refund_policy_content',
     ];
 
     /** 正文支持的占位符 → 站点配置键 */

@@ -1,5 +1,5 @@
 <template>
-  <div :class="`${prefix}-footer`">Copyright © 2021-{{ new Date().getFullYear() }} Tencent. All Rights Reserved</div>
+  <div :class="`${prefix}-footer`">Copyright (c) 2026 Hitmux LLC<br />All rights reserved.</div>
 </template>
 <script setup lang="ts">
 import { prefix } from '@/config/global';

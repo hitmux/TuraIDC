@@ -12,6 +12,7 @@ use App\Services\Content\ContentArticleService;
 use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 use App\Support\BrandThemeTokens;
 use App\Support\ContentPublishedCacheVersion;
+use App\Support\PublicUrl;
 use App\Support\RichHtmlSanitizer;
 use App\Support\Seo\ProductCanonicalPath;
 use App\Support\Seo\SeoLandingPages;
@@ -43,6 +44,68 @@ class SeoRenderService
         private readonly ContentArticleService $contentArticleService,
         private readonly SiteProductReadService $siteProductReadService,
     ) {}
+
+    /**
+     * 解析旧站兼容路径与已下线单段路径的服务端重定向，避免 Nginx 转发到 SEO 渲染后落入 404。
+     *
+     * 同站目标返回相对路径（保留外部 Host，不泄露内网反代 Host）并给 301；
+     * 控制台目标按 PublicUrl::console 解析并给 302。
+     *
+     * @param  array<string, mixed>  $query
+     * @return array{location: string, status: int}|null
+     */
+    public function resolveRedirect(string $path, array $query = []): ?array
+    {
+        $normalized = trim($path, '/');
+        if ($normalized === '' || str_contains($normalized, '/')) {
+            return null;
+        }
+
+        $slug = strtolower($normalized);
+
+        $rawArticleId = $query['id'] ?? '';
+        $articleId = is_scalar($rawArticleId) ? trim((string) $rawArticleId) : '';
+
+        $siteTarget = match ($slug) {
+            'open-source' => '/about',
+            'cart' => '/products',
+            'knowledgebase' => '/help',
+            'news' => '/notices',
+            'knowledgebaseview' => match ($articleId) {
+                '1' => '/terms',
+                '2' => '/refund-policy',
+                '3' => '/privacy',
+                default => '/help',
+            },
+            default => null,
+        };
+
+        if ($siteTarget !== null) {
+            return ['location' => $siteTarget, 'status' => 301];
+        }
+
+        $consoleTarget = match ($slug) {
+            'clientarea' => '/client/dashboard',
+            'login' => '/client/login',
+            'register' => '/client/register',
+            'pwreset' => '/client/forgot-password',
+            'submitticket', 'supporttickets' => '/client/tickets',
+            'billing', 'viewbilling' => '/client/invoices',
+            default => null,
+        };
+
+        if ($consoleTarget === null) {
+            return null;
+        }
+
+        try {
+            $location = PublicUrl::console($consoleTarget);
+        } catch (\LogicException) {
+            $location = '/console'.$consoleTarget;
+        }
+
+        return ['location' => $location, 'status' => 302];
+    }
 
     /**
      * 渲染指定公开路径的完整 HTML 文档。
@@ -216,9 +279,8 @@ class SeoRenderService
             // 解决方案与 products/about 同级：支持 /solutions 概览及 /solutions/{key} 行业详情
             'solutions' => $this->solutionsPage($segments),
             'about' => count($segments) === 1 ? $this->staticPage('about', '关于我们', '了解 IDC 服务能力、节点覆盖和平台优势。') : null,
-            // 开源与商业许可：AGPL 强制源码提供入口，页脚有链接，必须可被渲染与索引
-            'open-source' => count($segments) === 1 ? $this->staticPage('open-source', '开源版本与商业许可', '查看 AGPL-3.0-or-later 开源义务、源码获取方式与商业授权说明。') : null,
             'terms' => count($segments) === 1 ? $this->staticPage('terms', '服务条款', '查看服务条款。') : null,
+            'refund-policy' => count($segments) === 1 ? $this->staticPage('refund-policy', '退款协议', '查看退款协议与退款处理规则。') : null,
             'privacy' => count($segments) === 1 ? $this->staticPage('privacy', '隐私政策', '查看隐私政策。') : null,
             'notices' => $this->articleListPage('notices', '官方公告', '查看平台公告和服务通知。', ContentArticle::TYPE_NOTICE, $segments),
             'help' => $this->articleListPage('help', '帮助中心', '查看产品购买、账单支付和服务管理帮助。', ContentArticle::TYPE_HELP, $segments),
@@ -1919,12 +1981,12 @@ HTML;
                 ['我们提供什么', $siteName.'提供云服务器、独立服务器、高防服务器与云电脑等 IDC 产品，覆盖香港、美国与国内多地节点。'],
                 ['节点与网络', '多地域节点可选，线路包含 CN2 与优化回国线路，可按业务所在地区就近选择，降低访问延迟。'],
                 ['交付与服务', '自助下单后自动交付，控制台可完成重启、重装、重置密码与流量查看；遇到问题可通过工单获得技术支持。'],
-                ['合规与开源', '本平台基于 AGPL-3.0-or-later 许可的开源项目构建，源码获取方式与商业授权说明见开源版本页面。'],
             ],
-            'open-source' => [
-                ['开源许可', $siteName.'基于 AGPL-3.0-or-later 许可发布。通过本平台向用户提供服务时，需向这些用户提供对应的完整源码（含自身改动）。'],
-                ['获取源码', '源码托管在公开仓库，可自行获取、部署与二次开发；商业闭源使用需另行取得商业授权。'],
-                ['保留署名', '二次分发或提供服务时需保留许可证与版权声明，不得将本平台包装为自研产品对外宣传。'],
+            'refund-policy' => [
+                ['适用范围', '本退款协议适用于在本平台购买的云服务器、独立服务器及相关周期性托管服务，特殊商品以商品页明示规则为准。'],
+                ['可申请退款', '付款后因平台或上游原因无法开通的可申请全额退款；支持退款的已开通服务按规则核算退还，一次性与已消耗资源费用不退。'],
+                ['不予退款', '违反服务条款或法律法规被暂停/终止的服务、明确不支持退款的特惠商品及账户充值余额原则上不支持退款。'],
+                ['退款方式', '审核通过后优先按原渠道或退回账户余额处理，具体以控制台账单及支付渠道能力为准。'],
             ],
             'terms' => [
                 ['服务内容', '本平台提供云服务器、独立服务器与相关 IDC 服务，具体规格、价格与计费周期以下单页面展示为准。'],
@@ -1945,6 +2007,10 @@ HTML;
 
         foreach ($sections as [$heading, $paragraph]) {
             $html .= '<section><h2>'.e($heading).'</h2><p>'.e($paragraph).'</p></section>';
+        }
+
+        if ($slug === 'about') {
+            $html .= '<section><p>The core system is built on <a href="https://github.com/25Cloud/TuraIDC">TuraIDC</a>.</p></section>';
         }
 
         if ($sections === []) {
@@ -2190,9 +2256,9 @@ HTML;
         foreach (array_keys($this->industrySolutionsCatalog()) as $solutionKey) {
             $urls[] = ['loc' => $siteUrl.'/solutions/'.$solutionKey, 'changefreq' => 'monthly', 'priority' => '0.6'];
         }
-        $urls[] = ['loc' => $siteUrl.'/open-source', 'changefreq' => 'monthly', 'priority' => '0.5'];
         $urls[] = ['loc' => $siteUrl.'/about', 'changefreq' => 'monthly', 'priority' => '0.6'];
         $urls[] = ['loc' => $siteUrl.'/terms', 'changefreq' => 'yearly', 'priority' => '0.3'];
+        $urls[] = ['loc' => $siteUrl.'/refund-policy', 'changefreq' => 'yearly', 'priority' => '0.3'];
         $urls[] = ['loc' => $siteUrl.'/privacy', 'changefreq' => 'yearly', 'priority' => '0.3'];
         $urls[] = ['loc' => $siteUrl.'/notices', 'changefreq' => 'weekly', 'priority' => '0.6'];
         $urls[] = ['loc' => $siteUrl.'/help', 'changefreq' => 'weekly', 'priority' => '0.6'];

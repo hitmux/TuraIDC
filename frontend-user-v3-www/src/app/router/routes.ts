@@ -143,21 +143,12 @@ export const clientRoutes: RouteRecordRaw[] = [
           title: () => t("seo.about.title"),
           description: () => t("seo.about.description"),
           canonical: "/about",
+          robots: "index,follow",
         },
       },
       {
-        // 开源与商业许可：AGPL 免费路径的强制义务、源码获取入口与商业授权说明。
-        // 页脚「开源版本」入口指向这里，AGPL 第 13 条的源码提供入口也由本页承载。
         path: "open-source",
-        name: "WwwOpenSource",
-        component: lazyRouteView(
-          () => import("@/views/website/OpenSource/index.vue"),
-        ),
-        meta: {
-          title: () => t("openSource.title"),
-          description: () => t("openSource.subtitle"),
-          canonical: "/open-source",
-        },
+        redirect: () => ({ path: "/about", query: {} }),
       },
       {
         path: "terms",
@@ -169,7 +160,22 @@ export const clientRoutes: RouteRecordRaw[] = [
           title: () => t("seo.terms.title"),
           description: () => t("seo.terms.description"),
           canonical: "/terms",
+          robots: "index,follow",
           documentKey: "terms",
+        },
+      },
+      {
+        path: "refund-policy",
+        name: "WwwRefundPolicy",
+        component: lazyRouteView(
+          () => import("@/pages/website/legal-document/index.vue"),
+        ),
+        meta: {
+          title: () => t("seo.refundPolicy.title"),
+          description: () => t("seo.refundPolicy.description"),
+          canonical: "/refund-policy",
+          robots: "index,follow",
+          documentKey: "refund",
         },
       },
       {
@@ -182,7 +188,135 @@ export const clientRoutes: RouteRecordRaw[] = [
           title: () => t("seo.privacy.title"),
           description: () => t("seo.privacy.description"),
           canonical: "/privacy",
+          robots: "index,follow",
           documentKey: "privacy",
+        },
+      },
+      // 旧站（ZJMF / Hitmux Cloud）URL 跳转兼容
+      {
+        path: "cart",
+        redirect: () => ({ path: "/products", query: {} }),
+      },
+      {
+        path: "knowledgebase",
+        redirect: () => ({ path: "/help", query: {} }),
+      },
+      {
+        path: "knowledgebaseview",
+        redirect: (to) => {
+          const id = String(to.query?.id ?? "").trim();
+          if (id === "1") return { path: "/terms", query: {} };
+          if (id === "2") return { path: "/refund-policy", query: {} };
+          if (id === "3") return { path: "/privacy", query: {} };
+          return { path: "/help", query: {} };
+        },
+      },
+      {
+        path: "news",
+        redirect: () => ({ path: "/notices", query: {} }),
+      },
+      {
+        path: "clientarea",
+        name: "WwwLegacyClientArea",
+        component: lazyRouteView(
+          () => import("@/pages/website/legacy-redirect/index.vue"),
+        ),
+        meta: {
+          title: "",
+          robots: "noindex,nofollow",
+          noSitemap: true,
+          consoleTarget: "/client/dashboard",
+        },
+      },
+      {
+        path: "login",
+        name: "WwwLegacyLogin",
+        component: lazyRouteView(
+          () => import("@/pages/website/legacy-redirect/index.vue"),
+        ),
+        meta: {
+          title: "",
+          robots: "noindex,nofollow",
+          noSitemap: true,
+          consoleTarget: "/client/login",
+        },
+      },
+      {
+        path: "register",
+        name: "WwwLegacyRegister",
+        component: lazyRouteView(
+          () => import("@/pages/website/legacy-redirect/index.vue"),
+        ),
+        meta: {
+          title: "",
+          robots: "noindex,nofollow",
+          noSitemap: true,
+          consoleTarget: "/client/register",
+        },
+      },
+      {
+        path: "pwreset",
+        name: "WwwLegacyPwReset",
+        component: lazyRouteView(
+          () => import("@/pages/website/legacy-redirect/index.vue"),
+        ),
+        meta: {
+          title: "",
+          robots: "noindex,nofollow",
+          noSitemap: true,
+          consoleTarget: "/client/forgot-password",
+        },
+      },
+      {
+        path: "submitticket",
+        name: "WwwLegacySubmitTicket",
+        component: lazyRouteView(
+          () => import("@/pages/website/legacy-redirect/index.vue"),
+        ),
+        meta: {
+          title: "",
+          robots: "noindex,nofollow",
+          noSitemap: true,
+          consoleTarget: "/client/tickets",
+        },
+      },
+      {
+        path: "supporttickets",
+        name: "WwwLegacySupportTickets",
+        component: lazyRouteView(
+          () => import("@/pages/website/legacy-redirect/index.vue"),
+        ),
+        meta: {
+          title: "",
+          robots: "noindex,nofollow",
+          noSitemap: true,
+          consoleTarget: "/client/tickets",
+        },
+      },
+      {
+        path: "billing",
+        name: "WwwLegacyBilling",
+        component: lazyRouteView(
+          () => import("@/pages/website/legacy-redirect/index.vue"),
+        ),
+        meta: {
+          title: "",
+          robots: "noindex,nofollow",
+          noSitemap: true,
+          consoleTarget: "/client/invoices",
+        },
+      },
+      {
+        path: "viewbilling",
+        name: "WwwLegacyViewBilling",
+        component: lazyRouteView(
+          () => import("@/pages/website/legacy-redirect/index.vue"),
+        ),
+        meta: {
+          title: "",
+          robots: "noindex,nofollow",
+          noSitemap: true,
+          consoleTarget: "/client/invoices",
         },
       },
       {

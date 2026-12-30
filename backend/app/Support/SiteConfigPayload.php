@@ -17,11 +17,11 @@ class SiteConfigPayload
 
     public const DEFAULT_SITE_NAME = '图拉云';
 
-    // 默认品牌资源必须指向 public/branding 下实际存在的文件（该目录只有 PNG）；
-    // 历史默认值 logo.svg / logo1.svg 并不存在，og:image 与 favicon 会 404。
-    public const DEFAULT_SITE_LOGO = '/branding/logo.png';
+    // 默认品牌资源必须指向 public/branding 下实际存在的文件（www 与 console 均有副本）；
+    // 历史默认值 logo.png / logo.svg 属于旧品牌或不存在，会导致回退到旧 Logo 或 404。
+    public const DEFAULT_SITE_LOGO = '/branding/hitmux-logo.svg';
 
-    public const DEFAULT_SITE_FAVICON = '/branding/favicon-32.png';
+    public const DEFAULT_SITE_FAVICON = '/branding/hitmux-logo.svg';
 
     public const DEFAULT_SERVICE_QQ_GROUP = '待补充群号';
 
@@ -89,6 +89,7 @@ class SiteConfigPayload
             'support_group_qr' => self::resolveManagedAsset(self::read(self::SETTING_GROUP_BASIC, 'support_group_qr', self::DEFAULT_SUPPORT_GROUP_QR)),
             'support_group_link' => self::read(self::SETTING_GROUP_BASIC, 'support_group_link', self::DEFAULT_SUPPORT_GROUP_LINK),
             'terms_url' => self::read(self::SETTING_GROUP_BASIC, 'terms_url', ''),
+            'refund_policy_url' => self::read(self::SETTING_GROUP_BASIC, 'refund_policy_url', ''),
             'privacy_url' => self::read(self::SETTING_GROUP_BASIC, 'privacy_url', ''),
             'icp_record' => self::read(self::SETTING_GROUP_BASIC, 'icp_record', ''),
             'icp_record_url' => self::read(self::SETTING_GROUP_BASIC, 'icp_record_url', ''),

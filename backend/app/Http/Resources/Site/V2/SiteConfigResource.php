@@ -24,6 +24,7 @@ class SiteConfigResource extends JsonResource
         'support_group_qr',
         'support_group_link',
         'terms_url',
+        'refund_policy_url',
         'privacy_url',
         'icp_record',
         'icp_record_url',

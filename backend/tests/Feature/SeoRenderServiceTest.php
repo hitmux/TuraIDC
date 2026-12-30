@@ -126,8 +126,9 @@ HTML);
             $this->assertStringContainsString($expectedPath, $xml);
             // 缺失可见分组路径的孤儿商品不得进 sitemap
             $this->assertStringNotContainsString('/products/'.(int) $orphanProduct->id, $xml);
-            // 补充 /open-source 与全部 /solutions/{key}
-            $this->assertStringContainsString('/open-source</loc>', $xml);
+            // 补充 /refund-policy 与全部 /solutions/{key}；商业许可不再收录 /open-source
+            $this->assertStringContainsString('/refund-policy</loc>', $xml);
+            $this->assertStringNotContainsString('/open-source</loc>', $xml);
             $this->assertStringContainsString('/solutions/ecommerce</loc>', $xml);
             $this->assertStringContainsString('/solutions/government</loc>', $xml);
         } finally {
@@ -250,15 +251,72 @@ HTML);
         return null;
     }
 
-    public function test_open_source_page_is_rendered_and_indexable(): void
+    public function test_about_page_is_rendered_indexable_and_contains_turaidc_attribution(): void
     {
         $service = $this->app->make(SeoRenderService::class);
-        $rendered = $service->render('open-source');
+        $rendered = $service->render('about');
 
-        // AGPL 源码提供入口必须可渲染、可索引：页脚有链接，404 壳会让爬虫判定为死链
+        // 商业许可要求关于我们页面可索引且底部展示 TuraIDC 署名及官方仓库链接
         $this->assertSame(200, $rendered['status']);
         $this->assertStringNotContainsString('content="noindex"', $rendered['html']);
         $this->assertStringContainsString('rel="canonical" href=', $rendered['html']);
+        $this->assertStringContainsString(
+            'The core system is built on <a href="https://github.com/25Cloud/TuraIDC">TuraIDC</a>.',
+            $rendered['html'],
+        );
+    }
+
+    public function test_legacy_and_open_source_paths_return_http_redirects(): void
+    {
+        config(['app.client_console_url' => 'https://console.hitmux.example']);
+
+        $this->get('/seo/www/open-source')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/about');
+
+        $this->get('/seo/www/cart?fid=2')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/products');
+
+        $this->get('/seo/www/knowledgebase')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/help');
+
+        $this->get('/seo/www/knowledgebaseview?id=1')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/terms');
+
+        $this->get('/seo/www/knowledgebaseview?id=2')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/refund-policy');
+
+        $this->get('/seo/www/knowledgebaseview?id=3')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/privacy');
+
+        $this->get('/seo/www/knowledgebaseview?id=999')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/help');
+
+        $this->get('/seo/www/knowledgebaseview?id[]=2')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/help');
+
+        $this->get('/seo/www/news')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/notices');
+
+        $this->get('/seo/www/login')
+            ->assertStatus(302)
+            ->assertHeader('Location', 'https://console.hitmux.example/client/login');
+
+        $this->get('/seo/www/pwreset')
+            ->assertStatus(302)
+            ->assertHeader('Location', 'https://console.hitmux.example/client/forgot-password');
+
+        $this->get('/seo/www/viewbilling')
+            ->assertStatus(302)
+            ->assertHeader('Location', 'https://console.hitmux.example/client/invoices');
     }
 
     public function test_remote_shell_cache_is_refreshed_when_the_deployment_address_changes(): void
@@ -315,7 +373,7 @@ HTML);
     {
         $service = $this->app->make(SeoRenderService::class);
 
-        foreach (['about', 'terms', 'privacy', 'solutions', 'open-source'] as $path) {
+        foreach (['about', 'terms', 'refund-policy', 'privacy', 'solutions'] as $path) {
             $rendered = $service->render($path);
             $this->assertSame(200, $rendered['status'], $path.' 应可渲染');
 

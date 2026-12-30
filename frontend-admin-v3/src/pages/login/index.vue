@@ -128,7 +128,7 @@
         </div>
       </t-form>
       <div class="login-footer">
-        <span>© {{ currentYear }} {{ $t('login.consoleTitle') }}</span>
+        <span>Copyright (c) 2026 Hitmux LLC<br />All rights reserved.</span>
       </div>
     </div>
   </div>
@@ -159,7 +159,6 @@ const formRef = ref<FormInstanceFunctions>();
 const loading = ref(false);
 const passkeyLoading = ref(false);
 const errorMessage = ref('');
-const currentYear = computed(() => new Date().getFullYear());
 
 // 管理员登录的人机验证：是否要求由后端场景开关决定（验证码插件配置里的「管理员登录」）。
 //

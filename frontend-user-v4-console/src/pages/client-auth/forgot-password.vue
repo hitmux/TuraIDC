@@ -110,7 +110,7 @@
 import { LockOnIcon } from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule, FormValidateMessage, SubmitContext } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { clientAuthApi } from '@/api/auth';
@@ -162,11 +162,20 @@ const loginLink = computed(() => ({
 }));
 
 const form = reactive<ResetPasswordForm>({
-  account: '',
+  account: typeof route.query.account === 'string' ? normalizeAccountValue(route.query.account) : '',
   code: '',
   password: '',
   password_confirmation: '',
 });
+
+watch(
+  () => route.query.account,
+  (value) => {
+    if (typeof value === 'string' && value.trim() && !form.account) {
+      form.account = normalizeAccountValue(value);
+    }
+  },
+);
 
 const rules: Record<keyof ResetPasswordForm, FormRule[]> = {
   account: [

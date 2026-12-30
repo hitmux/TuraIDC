@@ -135,9 +135,9 @@ interface HomeSectionConfig {
 const DEFAULT_SECTIONS: HomeSectionConfig[] = [
   { key: "hero", enabled: true, variant: "", order: 1 },
   { key: "products", enabled: true, variant: "tabs", order: 2 },
-  { key: "ai_skill", enabled: true, variant: "", order: 3 },
-  { key: "solutions", enabled: true, variant: "tabs", order: 4 },
-  { key: "partners", enabled: true, variant: "", order: 5 },
+  { key: "ai_skill", enabled: false, variant: "", order: 3 },
+  { key: "solutions", enabled: false, variant: "tabs", order: 4 },
+  { key: "partners", enabled: false, variant: "", order: 5 },
   { key: "news", enabled: true, variant: "", order: 6 },
   { key: "register", enabled: true, variant: "", order: 7 },
 ];
