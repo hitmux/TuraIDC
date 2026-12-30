@@ -7,8 +7,13 @@ import (
 
 const defaultMaxNonceEntries = 100000
 
-// NonceStore tracks recently accepted HMAC nonces in memory to prevent replay
-// attacks within the timestamp skew window, with periodic TTL eviction.
+// NonceStore tracks recently accepted HMAC nonces in process-local memory to
+// prevent replay attacks within the timestamp skew window (±60s), with periodic
+// TTL eviction.
+//
+// Deployment constraint: because state is held in-process, egress-gateway must
+// run as a single loopback instance per backend host. Multi-replica deployments
+// must replace this store with a shared backend (e.g. Redis SET NX EX).
 type NonceStore struct {
 	mu      sync.Mutex
 	entries map[string]time.Time

@@ -252,6 +252,38 @@ class TuraOpenApiDriverTest extends TestCase
         $this->assertSame(['balance' => '1.00'], (new TuraOpenApiClient)->get($supplier, '/api/v2/open/balance'));
     }
 
+    public function test_cross_origin_absolute_uri_is_rejected_before_sending_bearer_token(): void
+    {
+        Http::fake();
+        $supplier = (new Supplier)->forceFill([
+            'api_url' => 'https://upstream-open.example.test',
+            'api_key' => 'secret-supplier-bearer-token',
+        ]);
+
+        try {
+            (new TuraOpenApiClient)->get($supplier, 'https://attacker.example.test/steal');
+            $this->fail('跨源绝对 HTTPS URI 必须在携带 Bearer 令牌发送前被拒绝');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_same_origin_absolute_uri_remains_accepted(): void
+    {
+        $supplier = (new Supplier)->forceFill([
+            'api_url' => 'https://upstream-open.example.test',
+            'api_key' => 'fixture-key',
+        ]);
+
+        Http::fake(['*' => Http::response(['code' => 0, 'data' => ['balance' => '2.00']])]);
+        $this->assertSame(
+            ['balance' => '2.00'],
+            (new TuraOpenApiClient)->get($supplier, 'https://upstream-open.example.test/api/v2/open/balance')
+        );
+    }
+
     public function test_catalog_lists_products_and_hydrates_selected_pricing(): void
     {
         $this->fakeUpstream(function (string $url): array {

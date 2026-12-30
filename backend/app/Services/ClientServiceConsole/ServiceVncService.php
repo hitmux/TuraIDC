@@ -475,11 +475,30 @@ class ServiceVncService
         }
     }
 
+    /** @var array<int, int> */
+    private static array $localRefreshCooldowns = [];
+
     private function acquireVncRefreshCooldown(int $serviceId): bool
     {
         try {
             return (bool) Cache::store('redis_volatile')->add('vnc:refresh:cooldown:'.$serviceId, time(), 5);
         } catch (\Throwable) {
+            // Redis 故障时退化为进程内本地冷却限流，避免无限刷新打爆上游控制面。
+            $now = time();
+            if (count(self::$localRefreshCooldowns) >= 1024) {
+                self::$localRefreshCooldowns = array_filter(
+                    self::$localRefreshCooldowns,
+                    static fn (int $expiresAt): bool => $expiresAt > $now
+                );
+                if (count(self::$localRefreshCooldowns) >= 1024) {
+                    return false;
+                }
+            }
+            if ((self::$localRefreshCooldowns[$serviceId] ?? 0) > $now) {
+                return false;
+            }
+            self::$localRefreshCooldowns[$serviceId] = $now + 5;
+
             return true;
         }
     }

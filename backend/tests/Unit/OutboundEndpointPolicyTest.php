@@ -89,6 +89,7 @@ final class OutboundEndpointPolicyTest extends TestCase
             '十六进制' => ['0x08080808'],
             '混合进制' => ['0x08.8.0x08.010'],
             '带根标签的数值形式' => ['8.8.8.8.'],
+            '尾随点域名' => ['example.test.'],
         ];
     }
 

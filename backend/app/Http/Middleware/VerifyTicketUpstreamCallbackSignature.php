@@ -230,7 +230,7 @@ final class VerifyTicketUpstreamCallbackSignature
 
         $nonce = trim((string) $nonceValue);
         $tid = trim((string) ($payload['tid'] ?? ''));
-        $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', $request->path().'|'.$tid.'|'.$nonce);
+        $nonceKey = 'ticket_upstream:modern_nonce:'.hash('sha256', (string) json_encode([$request->path(), $tid, $nonce], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         if (! Cache::add($nonceKey, 1, 600)) {
             $this->delivery->recordInboundCallbackFailure(
                 $tid,

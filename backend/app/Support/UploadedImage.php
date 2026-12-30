@@ -63,12 +63,19 @@ class UploadedImage
         if ($lastSlash !== false) {
             $name = substr($name, $lastSlash + 1);
         }
-        // 先剥离危险字符再将连续点号折叠为单个点号，避免 `a.".".b` 剥掉引号后重组出 `..`
+        // 先剥离危险字符、Unicode 双向/格式控制符与控制字符，再将连续点号折叠为单个点号，避免重组出 `..` 或扩展名视觉欺骗
+        $name = preg_replace('/[\p{Cf}\p{Cc}]+/u', '', $name) ?? '';
         $name = str_replace(['/', '\\', '<', '>', '"', "'", '`', ';'], '', $name);
         $name = preg_replace('/\.{2,}/', '.', $name) ?? '';
         $name = trim(preg_replace('/\s+/u', ' ', $name) ?? '');
 
         if ($name === '' || $name === '.' || str_starts_with($name, '.')) {
+            return $fallback;
+        }
+
+        // 拦截 Windows 保留设备名（含带扩展名形式，如 CON.png / NUL）
+        $stem = explode('.', $name, 2)[0];
+        if (preg_match('/\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $stem) === 1) {
             return $fallback;
         }
 

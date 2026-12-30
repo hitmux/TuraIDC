@@ -234,6 +234,7 @@ done
 [ -n "$CACHE_CLI_BIN" ] || fail "未找到 valkey-cli 或 redis-cli"
 
 log "2. 复制源码到标准原生目录 $DEPLOY_DIR"
+[[ -n "$DEPLOY_DIR" && "$DEPLOY_DIR" != "/" ]] || fail "DEPLOY_DIR 非法：${DEPLOY_DIR}"
 rm -rf "$DEPLOY_DIR"
 mkdir -p "$DEPLOY_DIR"
 tar -C "$SOURCE_DIR" \
@@ -296,6 +297,7 @@ VALKEYCLI_AUTH="$REDIS_PASS" REDISCLI_AUTH="$REDIS_PASS" "$CACHE_CLI_BIN" -h 127
 # 用 SQL 字符串与 dotenv 规则分别转义含特殊字符的数据库密码
 DB_PASS_SQL="$(python3 -c 'import sys; s=sys.argv[1]; print(s.replace("\\", "\\\\").replace("\x27", "\\\x27"))' "$DB_PASS_RAW")"
 DB_PASS_ENV_ESCAPED="$(python3 -c 'import sys; s=sys.argv[1]; print(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$"))' "$DB_PASS_RAW")"
+REDIS_PASS_ENV_ESCAPED="$(python3 -c 'import sys; s=sys.argv[1]; print(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$"))' "$REDIS_PASS")"
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h"$MYSQL_HOST" -P"$MYSQL_PORT" -uroot <<SQL
 DROP DATABASE IF EXISTS \`${DB_NAME}\`;
 DROP DATABASE IF EXISTS \`${RESTORE_DB_NAME}\`;
@@ -340,7 +342,7 @@ TURAIDC_EXTERNAL_QUEUE_WORKER=true
 REDIS_CLIENT=phpredis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
-REDIS_PASSWORD="${REDIS_PASS}"
+REDIS_PASSWORD="${REDIS_PASS_ENV_ESCAPED}"
 TURAIDC_EXTERNAL_LIVENESS_LOOP=true
 INTERNAL_SUBSYSTEM_SECRET=${INTERNAL_SUBSYSTEM_SECRET_VAL}
 INTERNAL_SUBSYSTEM_MAX_SKEW_SECONDS=60
