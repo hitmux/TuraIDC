@@ -30,6 +30,20 @@
       >（已自动填好，直接点登录）
     </div>
 
+    <!-- 迁移老用户首次登录引导：旧站密码格式不支持直接校验，需通过原邮箱重置密码 -->
+    <t-alert
+      v-if="!DEMO_MODE && !twoFactorChallenge && loginMode === 'password'"
+      theme="info"
+      class="client-auth-migration-alert"
+    >
+      <template #message>
+        <span>{{ $t('clientAuth.login.legacyMigrationGuide') }}</span>
+        <router-link class="client-auth-migration-alert__link" :to="forgotPasswordLink">
+          {{ $t('clientAuth.login.legacyMigrationAction') }}
+        </router-link>
+      </template>
+    </t-alert>
+
     <!-- 密码登录 -->
     <t-form
       v-if="!twoFactorChallenge && loginMode === 'password'"
@@ -79,7 +93,7 @@
       </t-form-item>
 
       <div class="client-auth-form__links">
-        <router-link to="/client/forgot-password">{{ $t('auth.forgetPasswordLink') }}</router-link>
+        <router-link :to="forgotPasswordLink">{{ $t('auth.forgetPasswordLink') }}</router-link>
       </div>
 
       <!-- inline 形态（Turnstile）的验证组件落点：点击登录时就地加载，无感通过时不占位 -->
@@ -693,6 +707,21 @@ const registerLink = computed(() => ({
   path: '/client/register',
   query: authEntryQuery(route.query),
 }));
+
+const forgotPasswordLink = computed(() => {
+  const query: Record<string, string> = {};
+  if (typeof route.query.redirect === 'string' && route.query.redirect) {
+    query.redirect = route.query.redirect;
+  }
+  const account = normalizeAccountValue(form.account);
+  if (account) {
+    query.account = account;
+  }
+  return {
+    path: '/client/forgot-password',
+    query,
+  };
+});
 
 const heroTitle = t('clientAuth.login.heroTitle');
 
@@ -1430,6 +1459,21 @@ onBeforeUnmount(() => {
   &:disabled {
     cursor: not-allowed;
     opacity: 0.55;
+  }
+}
+
+.client-auth-migration-alert {
+  margin-bottom: 1rem;
+
+  &__link {
+    margin-left: 0.375rem;
+    color: var(--td-brand-color);
+    font-weight: 500;
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+    }
   }
 }
 </style>

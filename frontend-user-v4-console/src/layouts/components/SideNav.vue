@@ -45,6 +45,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { useSiteBrandingStore } from '@/app/stores/siteBranding';
+import hitmuxLogoUrl from '@/assets/hitmux-logo.svg?url';
 import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { prefix } from '@/config/global';
 import { getActive } from '@/router';
@@ -89,7 +90,7 @@ const siteBranding = useSiteBrandingStore();
 const { isMobile, isTablet } = useDeviceLayout();
 const collapsed = computed(() => (isMobile.value ? false : settingStore.isSidebarCompact));
 const menuAutoCollapsed = computed(() => settingStore.menuAutoCollapsed);
-const brandLogoSrc = computed(() => siteBranding.clientConsoleIcon || siteBranding.siteLogo);
+const brandLogoSrc = computed(() => siteBranding.clientConsoleIcon || siteBranding.siteLogo || hitmuxLogoUrl);
 
 const active = computed(() => getActive());
 

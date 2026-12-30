@@ -67,7 +67,7 @@
       </section>
 
       <footer class="auth-shell__footer">
-        <p class="auth-shell__copyright">Copyright © {{ currentYear }} {{ siteBranding.siteName }}</p>
+        <p class="auth-shell__copyright">Copyright (c) 2026 Hitmux LLC<br />All rights reserved.</p>
         <!-- 备案与许可：登录/注册/忘记密码等所有认证页都要露出，属于合规硬要求 -->
         <p
           v-if="siteBranding.icpRecord || siteBranding.valueAddedLicense || siteBranding.publicSecurityRecord"
@@ -104,6 +104,7 @@ import type { RouteLocationRaw } from 'vue-router';
 import { useRouter } from 'vue-router';
 
 import { useSiteBrandingStore } from '@/app/stores/siteBranding';
+import hitmuxLogoUrl from '@/assets/hitmux-logo.svg?url';
 
 withDefaults(
   defineProps<{
@@ -129,9 +130,8 @@ withDefaults(
 
 const siteBranding = useSiteBrandingStore();
 const router = useRouter();
-const currentYear = computed(() => new Date().getFullYear());
 const logoLoadFailed = ref(false);
-const authLogoSrc = computed(() => siteBranding.clientConsoleIcon || siteBranding.siteLogo);
+const authLogoSrc = computed(() => siteBranding.clientConsoleIcon || siteBranding.siteLogo || hitmuxLogoUrl);
 const showLogo = computed(() => Boolean(authLogoSrc.value) && !logoLoadFailed.value);
 
 function handleLogoError() {

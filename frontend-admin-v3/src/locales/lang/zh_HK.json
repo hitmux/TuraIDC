@@ -9,8 +9,8 @@
   "common": {
     "print": "列印",
     "localeLoadFailed": "語言包載入失敗，請重試",
-    "appName": "TuraIDC",
-    "copyright": "Copyright © TuraIDC 貢獻者 · AGPL-3.0-or-later",
+    "appName": "Hitmux Cloud",
+    "copyright": "Copyright (c) 2026 Hitmux LLC. All rights reserved.",
     "repository": "開源倉庫",
     "conjunction": "和",
     "admin": "admin",
@@ -812,7 +812,7 @@
         "title": "瀏覽器不兼容",
         "subtitle": "抱歉，您正在使用的瀏覽器版本過低，無法打開當前網頁。",
         "back": "回到首頁",
-        "recommend": "TuraIDC 推薦以下主流瀏覽器"
+        "recommend": "Hitmux Cloud 推薦以下主流瀏覽器"
       },
       "networkError": {
         "title": "網絡異常",
@@ -5515,7 +5515,7 @@
     }
   },
   "footer": {
-    "copyright": "© {year} TuraIDC",
+    "copyright": "Copyright (c) 2026 Hitmux LLC. All rights reserved.",
     "repository": "開源倉庫"
   },
   "notifications": {

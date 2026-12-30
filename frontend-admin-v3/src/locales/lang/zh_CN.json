@@ -9,8 +9,8 @@
   "common": {
     "print": "打印",
     "localeLoadFailed": "语言包加载失败，请重试",
-    "appName": "TuraIDC",
-    "copyright": "Copyright © TuraIDC 贡献者 · AGPL-3.0-or-later",
+    "appName": "Hitmux Cloud",
+    "copyright": "Copyright (c) 2026 Hitmux LLC. All rights reserved.",
     "repository": "开源仓库",
     "conjunction": "和",
     "admin": "admin",
@@ -812,7 +812,7 @@
         "title": "浏览器不兼容",
         "subtitle": "抱歉，您正在使用的浏览器版本过低，无法打开当前网页。",
         "back": "回到首页",
-        "recommend": "TuraIDC 推荐以下主流浏览器"
+        "recommend": "Hitmux Cloud 推荐以下主流浏览器"
       },
       "networkError": {
         "title": "网络异常",
@@ -5515,7 +5515,7 @@
     }
   },
   "footer": {
-    "copyright": "© {year} TuraIDC",
+    "copyright": "Copyright (c) 2026 Hitmux LLC. All rights reserved.",
     "repository": "开源仓库"
   },
   "notifications": {

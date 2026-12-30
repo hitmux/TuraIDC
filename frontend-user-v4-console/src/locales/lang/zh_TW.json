@@ -9,8 +9,8 @@
   "common": {
     "print": "列印",
     "localeLoadFailed": "語言包載入失敗，請重試",
-    "appName": "TuraIDC",
-    "copyright": "Copyright {'@'} TuraIDC 貢獻者 · AGPL-3.0-or-later",
+    "appName": "Hitmux Cloud",
+    "copyright": "Copyright (c) 2026 Hitmux LLC. All rights reserved.",
     "conjunction": "和",
     "admin": "admin",
     "cancel": "取消",
@@ -788,7 +788,7 @@
         "title": "瀏覽器不相容",
         "subtitle": "抱歉，您正在使用的瀏覽器版本過低，無法開啟當前網頁。",
         "back": "回到首頁",
-        "recommend": "TuraIDC 推薦以下主流瀏覽器"
+        "recommend": "Hitmux Cloud 推薦以下主流瀏覽器"
       },
       "networkError": {
         "title": "網路異常",
@@ -1524,7 +1524,9 @@
       "failed": "註冊失敗",
       "socialSessionExpired": "第三方登入工作階段已失效，請重新發起第三方登入綁定，或直接完成一般註冊。",
       "socialBindingHint": "完成註冊後將自動綁定剛才授權的第三方帳號。",
-      "cancelSocialBinding": "改用一般註冊"
+      "cancelSocialBinding": "改用一般註冊",
+      "agreeSep": "、",
+      "refundPolicyName": "退款協議"
     },
     "forgotPassword": {
       "captchaRequired": "請先完成人機驗證",
@@ -1585,7 +1587,9 @@
       "twoFactorUseRecovery": "用恢復碼登入",
       "twoFactorSubmit": "驗證並登入",
       "twoFactorBack": "返回重新登入",
-      "twoFactorExpired": "驗證會話已過期，請重新登入"
+      "twoFactorExpired": "驗證會話已過期，請重新登入",
+      "legacyMigrationGuide": "原站遷移的老用戶首次登入請先使用原註冊信箱重設密碼，即可恢復登入並保留原有餘額與服務。",
+      "legacyMigrationAction": "立即重設密碼"
     },
     "codeSentSms": "簡訊驗證碼已傳送",
     "codeSentEmail": "電子郵件驗證碼已傳送",

@@ -9,8 +9,8 @@
   "common": {
     "print": "Print",
     "localeLoadFailed": "Failed to load the language pack. Please try again.",
-    "appName": "TuraIDC",
-    "copyright": "Copyright {'@'} TuraIDC contributors · AGPL-3.0-or-later",
+    "appName": "Hitmux Cloud",
+    "copyright": "Copyright (c) 2026 Hitmux LLC. All rights reserved.",
     "conjunction": "and",
     "admin": "admin",
     "cancel": "Cancel",
@@ -788,7 +788,7 @@
         "title": "Browser Incompatible",
         "subtitle": "The browser version you are using is too outdated to open the current page.",
         "back": "Back to homepage",
-        "recommend": "TuraIDC recommend the following browser"
+        "recommend": "Hitmux Cloud recommends the following browsers"
       },
       "networkError": {
         "title": "Network Error",
@@ -1524,7 +1524,9 @@
       "failed": "Sign-up failed",
       "socialSessionExpired": "Your third-party sign-in session expired. Please restart authorization to link it, or continue with standard sign-up.",
       "socialBindingHint": "Your authorized third-party account will be linked automatically after sign-up.",
-      "cancelSocialBinding": "Switch to standard sign-up"
+      "cancelSocialBinding": "Switch to standard sign-up",
+      "agreeSep": ", ",
+      "refundPolicyName": "Refund Policy"
     },
     "forgotPassword": {
       "captchaRequired": "Please Complete the CAPTCHA First",
@@ -1585,7 +1587,9 @@
       "twoFactorUseRecovery": "Use a recovery code",
       "twoFactorSubmit": "Verify and sign in",
       "twoFactorBack": "Back to sign in",
-      "twoFactorExpired": "The verification session has expired, please sign in again"
+      "twoFactorExpired": "The verification session has expired, please sign in again",
+      "legacyMigrationGuide": "Migrated users from the previous site: please reset your password via your original email before your first sign-in to keep your existing balance and services.",
+      "legacyMigrationAction": "Reset password"
     },
     "codeSentSms": "SMS code sent",
     "codeSentEmail": "Email code sent",

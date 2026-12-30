@@ -43,7 +43,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { sanitizeHttpUrl } from "@turaidc/shared/runtime";
 import { useAppStore } from "@/stores/app";
@@ -51,25 +51,46 @@ import SkeletonBlock from "@/components/common/SkeletonBlock.vue";
 import siteApi from "@/api/site";
 import { t } from "@/locales";
 import { useLocale } from "@/locales/useLocale";
-import { buildLegalSections } from "@/content/legalDocuments";
+import { buildLegalSections, type LegalKind } from "@/content/legalDocuments";
 
 const route = useRoute();
 const router = useRouter();
 const appStore = useAppStore();
 
-const documentKey = computed(() => String(route.meta?.documentKey || "terms"));
-const isPrivacy = computed(() => documentKey.value === "privacy");
-const targetUrl = computed(() =>
-  sanitizeHttpUrl(isPrivacy.value ? appStore.privacyUrl : appStore.termsUrl),
-);
-const pageTitle = computed(() =>
-  isPrivacy.value ? t("seo.privacy.title") : t("seo.terms.title"),
-);
-const pageDescription = computed(() =>
-  isPrivacy.value
-    ? t("content.legal.privacyDescription")
-    : t("content.legal.termsDescription"),
-);
+const documentKey = computed<LegalKind>(() => {
+  const raw = String(route.meta?.documentKey || "terms");
+  if (raw === "privacy" || raw === "refund") {
+    return raw;
+  }
+  return "terms";
+});
+const targetUrl = computed(() => {
+  if (documentKey.value === "privacy") {
+    return sanitizeHttpUrl(appStore.privacyUrl);
+  }
+  if (documentKey.value === "refund") {
+    return sanitizeHttpUrl(appStore.refundPolicyUrl);
+  }
+  return sanitizeHttpUrl(appStore.termsUrl);
+});
+const pageTitle = computed(() => {
+  if (documentKey.value === "privacy") {
+    return t("seo.privacy.title");
+  }
+  if (documentKey.value === "refund") {
+    return t("seo.refundPolicy.title");
+  }
+  return t("seo.terms.title");
+});
+const pageDescription = computed(() => {
+  if (documentKey.value === "privacy") {
+    return t("content.legal.privacyDescription");
+  }
+  if (documentKey.value === "refund") {
+    return t("content.legal.refundDescription");
+  }
+  return t("content.legal.termsDescription");
+});
 
 // 后台可维护的正文；接口不可用或后台没填时回落内置文案，页面不会开天窗
 const remoteSections = ref<Array<{
@@ -78,7 +99,7 @@ const remoteSections = ref<Array<{
 }> | null>(null);
 
 const fallbackSections = computed(() =>
-  buildLegalSections(documentKey.value === "privacy" ? "privacy" : "terms", {
+  buildLegalSections(documentKey.value, {
     siteName: appStore.siteName,
     serviceEmail: appStore.serviceEmail,
     icpRecord: appStore.icpRecord,
@@ -96,18 +117,26 @@ const sections = computed(() =>
 // 法务正文（后台维护与内置兜底）只有简体中文一份：非简体语言下明示语言限制，避免用户以为看到了母语条款。
 const { locale } = useLocale();
 const showLanguageNotice = computed(() => locale.value !== "zh_CN");
-onMounted(async () => {
+
+async function loadRemoteLegal(kind: LegalKind) {
+  remoteSections.value = null;
   try {
-    const list = await siteApi.legal(
-      documentKey.value === "privacy" ? "privacy" : "terms",
-    );
-    if (Array.isArray(list) && list.length > 0) {
+    const list = await siteApi.legal(kind);
+    if (documentKey.value === kind && Array.isArray(list) && list.length > 0) {
       remoteSections.value = list;
     }
   } catch {
     // 接口不可用时保持内置文案，不做任何可见报错
   }
-});
+}
+
+watch(
+  documentKey,
+  (kind) => {
+    void loadRemoteLegal(kind);
+  },
+  { immediate: true },
+);
 
 function openDocument() {
   if (!targetUrl.value) {

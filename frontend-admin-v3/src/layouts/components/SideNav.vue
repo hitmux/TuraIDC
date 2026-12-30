@@ -25,22 +25,15 @@
             @click="goHome"
           >
             <img :src="logoImg" :class="logoCls" :style="logoStyle" alt="" />
+            <span v-if="!collapsed" class="side-nav-brand-name">{{ t('common.appName') }}</span>
           </button>
         </template>
         <menu-content :nav-data="menu" />
         <template #operations>
-          <a
-            :class="versionCls"
-            :href="repositoryUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            :title="t('common.repository')"
-          >
-            <!-- 名称后面带一个不换行空格：侧栏是 flex 布局，光靠 gap 一旦被覆盖
-                 就会粘成「TuraIDCv0.5.3」，文字之间必须本身有间隔 -->
+          <span :class="versionCls">
             <span v-if="!collapsed">{{ t('common.appName') }}&nbsp;</span>
             <span>v{{ appVersion }}</span>
-          </a>
+          </span>
         </template>
       </t-menu>
       <div :class="`${prefix}-side-nav-placeholder${collapsed ? '-hidden' : ''}`"></div>
@@ -53,8 +46,7 @@ import type { CSSProperties, PropType } from 'vue';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import logoFull from '@/assets/logo.png';
-import logoMini from '@/assets/logo-mini.png';
+import hitmuxLogoUrl from '@/assets/hitmux-logo.svg?url';
 import { prefix } from '@/config/global';
 import { t } from '@/locales';
 import { getActive } from '@/router';
@@ -99,9 +91,6 @@ const { menu, showLogo, isFixed, layout, theme, isCompact } = defineProps({
  * package.json 只作为 define 缺失时的兜底（例如被别的工具直接加载本组件）。
  */
 const appVersion = (typeof __APP_VERSION__ === 'string' && __APP_VERSION__) || pgk.version;
-
-/** 项目开源仓库：侧栏底部的版本号链接到这里，方便使用者找到源码与更新。 */
-const repositoryUrl = 'https://github.com/25Cloud/TuraIDC';
 import MenuContent from './MenuContent.vue';
 
 const MIN_POINT = 992 - 1;
@@ -222,12 +211,14 @@ const goHome = () => {
   router.push('/admin/dashboard');
 };
 
-const logoImg = computed(() => (collapsed.value ? logoMini : logoFull));
+const logoImg = computed(() => hitmuxLogoUrl);
 const logoStyle = computed<CSSProperties>(() => ({
-  height: collapsed.value ? '24px' : '28px',
-  width: 'auto',
+  height: collapsed.value ? '26px' : '28px',
+  width: collapsed.value ? '26px' : '28px',
+  borderRadius: '6px',
   objectFit: 'contain',
   display: 'block',
+  flexShrink: 0,
 }));
 
 /**
@@ -328,4 +319,12 @@ function handleMenuChange() {
   closeMobileSidebar();
 }
 </script>
-<style lang="less" scoped></style>
+<style lang="less" scoped>
+.side-nav-brand-name {
+  margin-left: 10px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--td-text-color-primary);
+  white-space: nowrap;
+}
+</style>

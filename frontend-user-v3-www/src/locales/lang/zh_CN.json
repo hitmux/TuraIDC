@@ -340,7 +340,8 @@
       "productHongKongServer": "香港服务器",
       "productUsServer": "美国服务器",
       "productHighDefenseServer": "高防服务器",
-      "productCloudPc": "云电脑"
+      "productCloudPc": "云电脑",
+      "legal": "服务协议"
     },
     "navContent": {
       "uncategorized": "未分类"
@@ -396,7 +397,7 @@
       "serviceHoursFallback": "以站内通知为准",
       "officialGroupLabel": "官方群号：",
       "notConfigured": "暂无配置",
-      "platformIntro": "本平台基于 AGPL-3.0-or-later 开源的 TuraIDC 系统搭建，覆盖商品展示、在线购买、统一账单、自动开通、售后支持与实例控制台的完整链路，让买服务器像买水电一样简单透明。",
+      "platformIntro": "本平台提供商品展示、在线购买、统一账单、自动开通、售后支持与实例控制台的完整链路，让选购和管理云服务更加简单透明。",
       "openSourceTitle": "开源与透明",
       "openSourceDesc": "整套系统的源码公开可查，接受社区监督；品牌、许可与源码链接在页脚与「开源与商业许可」页面维护，正式条款以 LICENSE 与商业授权文件为准。",
       "opsCommitmentTitle": "运维承诺",
@@ -409,7 +410,8 @@
       "documentUrlMissing": "站点暂未配置该文档地址",
       "termsDescription": "查看平台的服务条款、使用约定与相关说明。",
       "privacyDescription": "查看平台的隐私政策与个人信息处理说明。",
-      "builtinZhOnlyNotice": "本页内置条款文本仅提供简体中文版本。"
+      "builtinZhOnlyNotice": "本页内置条款文本仅提供简体中文版本。",
+      "refundDescription": "查看平台的退款适用范围、处理方式与相关说明。"
     },
     "detail": {
       "tableOfContents": "目录结构",
@@ -508,6 +510,10 @@
     },
     "helpDetail": {
       "title": "帮助详情"
+    },
+    "refundPolicy": {
+      "title": "退款协议",
+      "description": "查看退款协议与退款处理规则。"
     }
   },
   "seoLanding": {

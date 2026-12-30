@@ -208,6 +208,13 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
   );
   const termsUrl = ref(pick(initialSiteConfig, ["terms_url"], ""));
   const privacyUrl = ref(pick(initialSiteConfig, ["privacy_url"], ""));
+  const refundPolicyUrl = ref(
+    pick(
+      initialSiteConfig,
+      ["refund_policy_url", "refundPolicyUrl", "refund_url"],
+      "",
+    ),
+  );
   const icpRecord = ref(
     pick(
       initialSiteConfig,
@@ -411,6 +418,11 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
     );
     termsUrl.value = pick(data, ["terms_url"], termsUrl.value || "");
     privacyUrl.value = pick(data, ["privacy_url"], privacyUrl.value || "");
+    refundPolicyUrl.value = pick(
+      data,
+      ["refund_policy_url", "refundPolicyUrl", "refund_url"],
+      refundPolicyUrl.value || "",
+    );
     icpRecord.value = pick(
       data,
       ["icp_record", "icpRecord"],
@@ -600,6 +612,7 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
     supportGroupLink,
     termsUrl,
     privacyUrl,
+    refundPolicyUrl,
     icpRecord,
     icpRecordUrl,
     icpFilingLink,

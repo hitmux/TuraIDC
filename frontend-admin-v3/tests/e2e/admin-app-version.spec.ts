@@ -70,5 +70,5 @@ test('侧栏版本号跟随变更记录，且系统名与版本号之间有间�
 
   // 名称与版本之间至少有空白：\s 覆盖普通空格与不换行空格
   const text = (await versionLink.textContent())?.replace(/\u00A0/g, ' ') ?? '';
-  expect(text.trim()).toMatch(/^TuraIDC\s+v\d+\.\d+\.\d+$/);
+  expect(text.trim()).toMatch(/^Hitmux Cloud\s+v\d+\.\d+\.\d+$/);
 });

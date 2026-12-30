@@ -100,6 +100,7 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
   const supportGroupLink = ref<string>('');
   const termsUrl = ref<string>('');
   const privacyUrl = ref<string>('');
+  const refundPolicyUrl = ref<string>('');
   const frontendUrl = ref<string>('');
   // 备案与许可：登录/注册/忘记密码这些页面也要显示，属于合规硬要求
   const icpRecord = ref<string>('');
@@ -186,6 +187,11 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
     supportGroupLink.value = pick(data, ['support_group_link', 'supportGroupLink'], supportGroupLink.value || '');
     termsUrl.value = pick(data, ['terms_url'], termsUrl.value || '');
     privacyUrl.value = pick(data, ['privacy_url'], privacyUrl.value || '');
+    refundPolicyUrl.value = pick(
+      data,
+      ['refund_policy_url', 'refundPolicyUrl', 'refund_url'],
+      refundPolicyUrl.value || '',
+    );
     frontendUrl.value = pick(data, ['frontend_url'], frontendUrl.value || '');
     icpRecord.value = pick(data, ['icp_record', 'icpRecord'], icpRecord.value || '');
     icpRecordUrl.value = pick(data, ['icp_record_url', 'icpRecordUrl'], icpRecordUrl.value || '');
@@ -285,6 +291,7 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
     supportGroupLink,
     termsUrl,
     privacyUrl,
+    refundPolicyUrl,
     frontendUrl,
     icpRecord,
     icpFilingLink,

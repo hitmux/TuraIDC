@@ -9,8 +9,8 @@
   "common": {
     "print": "Print",
     "localeLoadFailed": "Failed to load the language pack. Please try again.",
-    "appName": "TuraIDC",
-    "copyright": "Copyright © TuraIDC contributors · AGPL-3.0-or-later",
+    "appName": "Hitmux Cloud",
+    "copyright": "Copyright (c) 2026 Hitmux LLC. All rights reserved.",
     "repository": "Source repository",
     "conjunction": "and",
     "admin": "admin",
@@ -812,7 +812,7 @@
         "title": "Browser is incompatible",
         "subtitle": "The browser version you are using is too outdated to open the current webpage.",
         "back": "Back to homepage",
-        "recommend": "TuraIDC recommends the following browsers"
+        "recommend": "Hitmux Cloud recommends the following browsers"
       },
       "networkError": {
         "title": "Network Error",
@@ -5515,7 +5515,7 @@
     }
   },
   "footer": {
-    "copyright": "© {year} TuraIDC",
+    "copyright": "Copyright (c) 2026 Hitmux LLC. All rights reserved.",
     "repository": "Source repository"
   },
   "notifications": {
