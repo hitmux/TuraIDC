@@ -266,6 +266,59 @@ HTML);
         );
     }
 
+    public function test_legacy_and_open_source_paths_return_http_redirects(): void
+    {
+        config(['app.client_console_url' => 'https://console.hitmux.example']);
+
+        $this->get('/seo/www/open-source')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/about');
+
+        $this->get('/seo/www/cart?fid=2')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/products');
+
+        $this->get('/seo/www/knowledgebase')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/help');
+
+        $this->get('/seo/www/knowledgebaseview?id=1')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/terms');
+
+        $this->get('/seo/www/knowledgebaseview?id=2')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/refund-policy');
+
+        $this->get('/seo/www/knowledgebaseview?id=3')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/privacy');
+
+        $this->get('/seo/www/knowledgebaseview?id=999')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/help');
+
+        $this->get('/seo/www/knowledgebaseview?id[]=2')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/help');
+
+        $this->get('/seo/www/news')
+            ->assertStatus(301)
+            ->assertHeader('Location', '/notices');
+
+        $this->get('/seo/www/login')
+            ->assertStatus(302)
+            ->assertHeader('Location', 'https://console.hitmux.example/client/login');
+
+        $this->get('/seo/www/pwreset')
+            ->assertStatus(302)
+            ->assertHeader('Location', 'https://console.hitmux.example/client/forgot-password');
+
+        $this->get('/seo/www/viewbilling')
+            ->assertStatus(302)
+            ->assertHeader('Location', 'https://console.hitmux.example/client/invoices');
+    }
+
     public function test_remote_shell_cache_is_refreshed_when_the_deployment_address_changes(): void
     {
         $url = 'https://www.first.example/index.html';

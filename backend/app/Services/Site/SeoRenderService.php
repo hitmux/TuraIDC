@@ -12,6 +12,7 @@ use App\Services\Content\ContentArticleService;
 use App\Services\ProductCatalog\SiteCatalogCacheInvalidator;
 use App\Support\BrandThemeTokens;
 use App\Support\ContentPublishedCacheVersion;
+use App\Support\PublicUrl;
 use App\Support\RichHtmlSanitizer;
 use App\Support\Seo\ProductCanonicalPath;
 use App\Support\Seo\SeoLandingPages;
@@ -43,6 +44,68 @@ class SeoRenderService
         private readonly ContentArticleService $contentArticleService,
         private readonly SiteProductReadService $siteProductReadService,
     ) {}
+
+    /**
+     * 解析旧站兼容路径与已下线单段路径的服务端重定向，避免 Nginx 转发到 SEO 渲染后落入 404。
+     *
+     * 同站目标返回相对路径（保留外部 Host，不泄露内网反代 Host）并给 301；
+     * 控制台目标按 PublicUrl::console 解析并给 302。
+     *
+     * @param  array<string, mixed>  $query
+     * @return array{location: string, status: int}|null
+     */
+    public function resolveRedirect(string $path, array $query = []): ?array
+    {
+        $normalized = trim($path, '/');
+        if ($normalized === '' || str_contains($normalized, '/')) {
+            return null;
+        }
+
+        $slug = strtolower($normalized);
+
+        $rawArticleId = $query['id'] ?? '';
+        $articleId = is_scalar($rawArticleId) ? trim((string) $rawArticleId) : '';
+
+        $siteTarget = match ($slug) {
+            'open-source' => '/about',
+            'cart' => '/products',
+            'knowledgebase' => '/help',
+            'news' => '/notices',
+            'knowledgebaseview' => match ($articleId) {
+                '1' => '/terms',
+                '2' => '/refund-policy',
+                '3' => '/privacy',
+                default => '/help',
+            },
+            default => null,
+        };
+
+        if ($siteTarget !== null) {
+            return ['location' => $siteTarget, 'status' => 301];
+        }
+
+        $consoleTarget = match ($slug) {
+            'clientarea' => '/client/dashboard',
+            'login' => '/client/login',
+            'register' => '/client/register',
+            'pwreset' => '/client/forgot-password',
+            'submitticket', 'supporttickets' => '/client/tickets',
+            'billing', 'viewbilling' => '/client/invoices',
+            default => null,
+        };
+
+        if ($consoleTarget === null) {
+            return null;
+        }
+
+        try {
+            $location = PublicUrl::console($consoleTarget);
+        } catch (\LogicException) {
+            $location = '/console'.$consoleTarget;
+        }
+
+        return ['location' => $location, 'status' => 302];
+    }
 
     /**
      * 渲染指定公开路径的完整 HTML 文档。

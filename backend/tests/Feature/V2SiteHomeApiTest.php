@@ -51,6 +51,7 @@ class V2SiteHomeApiTest extends TestCase
             'support_group_qr',
             'support_group_link',
             'terms_url',
+            'refund_policy_url',
             'privacy_url',
             'icp_record',
             'icp_record_url',
@@ -81,6 +82,26 @@ class V2SiteHomeApiTest extends TestCase
         ], array_keys($response->json('data')));
         $this->assertNoSensitiveKeys($response->json());
         $this->assertLessThan(50 * 1024, strlen((string) $response->getContent()));
+    }
+
+    public function test_site_config_and_legal_endpoint_support_refund_policy(): void
+    {
+        Setting::setValue('basic', 'site_name', 'Hitmux Cloud');
+        Setting::setValue('basic', 'refund_policy_url', 'https://cloud.hitmux.com/refund-policy');
+        Setting::setValue('basic', 'refund_policy_content', "## 适用范围\n适用于 {{site_name}} 购买的实例服务。");
+
+        $this->getJson('/api/v2/site/config')
+            ->assertOk()
+            ->assertJsonPath('data.refund_policy_url', 'https://cloud.hitmux.com/refund-policy')
+            ->assertJsonPath('data.site_logo', '/branding/hitmux-logo.svg')
+            ->assertJsonPath('data.site_favicon', '/branding/hitmux-logo.svg')
+            ->assertJsonPath('data.client_console_icon', '/branding/hitmux-logo.svg');
+
+        $this->getJson('/api/v2/site/legal/refund')
+            ->assertOk()
+            ->assertJsonPath('data.kind', 'refund')
+            ->assertJsonPath('data.sections.0.title', '适用范围')
+            ->assertJsonPath('data.sections.0.paragraphs.0', '适用于 Hitmux Cloud 购买的实例服务。');
     }
 
     public function test_site_config_exposes_product_display_mode(): void

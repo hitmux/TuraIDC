@@ -16,7 +16,7 @@
           class="logo"
           :aria-label="appStore.siteName || 'Hitmux Cloud'"
         >
-          <template v-if="logoSrc">
+          <template v-if="logoSrc && !logoLoadFailed">
             <img
               :src="logoSrc"
               :alt="appStore.siteName || 'Hitmux Cloud'"
@@ -1056,7 +1056,7 @@
         <div class="footer-top">
           <div class="footer-brand">
             <div class="footer-logo">
-              <template v-if="logoSrc">
+              <template v-if="logoSrc && !footerLogoLoadFailed">
                 <img
                   :src="logoSrc"
                   :alt="appStore.siteName || 'Hitmux Cloud'"
@@ -1736,8 +1736,15 @@ const aboutQuickLinks = computed(() => [
   },
 ]);
 
+const isBuiltinHitmuxLogo = (value) =>
+  /(?:^|\/)branding\/hitmux-logo\.svg(?:[?#].*)?$/i.test(
+    String(value || "").trim(),
+  );
+
 const usingDefaultLogo = computed(
-  () => appStore.brandingResolved && !appStore.siteLogo,
+  () =>
+    appStore.brandingResolved &&
+    (!appStore.siteLogo || isBuiltinHitmuxLogo(appStore.siteLogo)),
 );
 const logoSrc = computed(() =>
   appStore.brandingResolved ? appStore.siteLogo || hitmuxLogoUrl : "",

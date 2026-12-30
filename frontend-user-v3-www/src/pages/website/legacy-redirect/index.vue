@@ -15,7 +15,7 @@ const route = useRoute();
 
 onMounted(() => {
   const consolePath = String(route.meta?.consoleTarget || "/client/dashboard");
-  navigateToConsole(consolePath);
+  navigateToConsole(consolePath, {}, { replace: true });
 });
 </script>
 

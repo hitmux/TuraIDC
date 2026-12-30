@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Site;
 use App\Http\Controllers\Controller;
 use App\Services\Integrations\Plugins\PluginRuntimeRegistry;
 use App\Services\Site\SeoRenderService;
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
 
@@ -30,8 +31,17 @@ class SeoController extends Controller
         private readonly PluginRuntimeRegistry $pluginRuntimeRegistry,
     ) {}
 
-    public function render(string $path = ''): Response
+    public function render(Request $request, string $path = ''): Response
     {
+        $redirect = $this->seoRenderService->resolveRedirect($path, $request->query());
+
+        if ($redirect !== null) {
+            return response('', $redirect['status'], [
+                'Location' => $redirect['location'],
+                'X-Content-Type-Options' => 'nosniff',
+            ]);
+        }
+
         $rendered = $this->seoRenderService->render($path);
 
         return response($rendered['html'], $rendered['status'], [

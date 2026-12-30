@@ -70,6 +70,19 @@ function normalizePageMaxWidth(value, fallback = 1280) {
   return Math.min(Math.max(Math.round(width), 960), 1920);
 }
 
+function normalizeLegacyBrandAsset(value) {
+  const normalized = String(value || "").trim();
+  if (
+    !normalized ||
+    /(?:^|\/)branding\/(?:logo\.(?:png|svg)|favicon-(?:16|32)\.png)(?:[?#].*)?$/i.test(
+      normalized,
+    )
+  ) {
+    return "";
+  }
+  return normalized;
+}
+
 function pick(raw, keys, fallback) {
   for (const key of keys) {
     const value = raw?.[key];
@@ -149,19 +162,23 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
     String(initialSiteConfig.browser_title || "").trim(),
   );
   const siteLogo = ref(
-    String(
-      resolveApiAssetUrl(
-        String(initialSiteConfig.site_logo || "").trim(),
-        API_BASE_URL,
-      ) || "",
+    normalizeLegacyBrandAsset(
+      String(
+        resolveApiAssetUrl(
+          String(initialSiteConfig.site_logo || "").trim(),
+          API_BASE_URL,
+        ) || "",
+      ),
     ),
   );
   const siteFavicon = ref(
-    String(
-      resolveApiAssetUrl(
-        String(initialSiteConfig.site_favicon || "").trim(),
-        API_BASE_URL,
-      ) || "",
+    normalizeLegacyBrandAsset(
+      String(
+        resolveApiAssetUrl(
+          String(initialSiteConfig.site_favicon || "").trim(),
+          API_BASE_URL,
+        ) || "",
+      ),
     ),
   );
   const serviceQqGroup = ref(
@@ -368,13 +385,17 @@ export const useSiteBrandingStore = defineStore("site-branding", () => {
       ["browser_title"],
       siteName.value || DEFAULT_SITE_NAME(),
     );
-    siteLogo.value = resolveApiAssetUrl(
-      pick(data, ["site_logo"], siteLogo.value || ""),
-      API_BASE_URL,
+    siteLogo.value = normalizeLegacyBrandAsset(
+      resolveApiAssetUrl(
+        pick(data, ["site_logo"], siteLogo.value || ""),
+        API_BASE_URL,
+      ),
     );
-    siteFavicon.value = resolveApiAssetUrl(
-      pick(data, ["site_favicon"], siteFavicon.value || ""),
-      API_BASE_URL,
+    siteFavicon.value = normalizeLegacyBrandAsset(
+      resolveApiAssetUrl(
+        pick(data, ["site_favicon"], siteFavicon.value || ""),
+        API_BASE_URL,
+      ),
     );
     serviceQqGroup.value = pick(
       data,

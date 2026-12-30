@@ -220,6 +220,7 @@ const listInvalidation = useListInvalidation();
 import { useRoute, useRouter } from 'vue-router';
 
 import { adminApi } from '@/api/admin';
+import hitmuxLogoUrl from '@/assets/hitmux-logo.svg?url';
 import { t } from '@/locales';
 import { resolveApiAssetUrl } from '@/utils/apiAssetUrl';
 import { buildEmailPreviewDoc, escapePreviewHtml } from '@/utils/emailPreview';
@@ -266,8 +267,8 @@ const testSendVisible = ref(false);
 const testSending = ref(false);
 const testSendRecipient = ref('');
 const testSendResult = ref<TestSendResult | null>(null);
-const DEFAULT_SITE_NAME = '图拉云';
-const DEFAULT_SITE_LOGO = '/branding/logo.png';
+const DEFAULT_SITE_NAME = 'Hitmux Cloud';
+const DEFAULT_SITE_LOGO = hitmuxLogoUrl;
 const siteName = ref(DEFAULT_SITE_NAME);
 const siteLogo = ref(DEFAULT_SITE_LOGO);
 const templateDefinitions = ref<NotificationTemplate[]>([]);

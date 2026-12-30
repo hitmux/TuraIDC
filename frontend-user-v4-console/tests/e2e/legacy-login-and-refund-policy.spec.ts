@@ -16,6 +16,9 @@ async function mockAuthEndpoints(page: Page) {
         code: 0,
         data: {
           site_name: 'Hitmux Cloud',
+          site_logo: '/branding/logo.png',
+          site_favicon: '/branding/favicon-32.png',
+          client_console_icon: '/branding/favicon-32.png',
           frontend_url: 'https://cloud.hitmux.com',
         },
       }),
@@ -44,6 +47,12 @@ test('登录页展示 Hitmux 版权与老用户迁移重置密码引导并透传
   const footer = page.locator('.auth-shell__footer');
   await expect(footer).toContainText('Copyright (c) 2026 Hitmux LLC');
   await expect(footer).toContainText('All rights reserved.');
+
+  // 旧默认 /branding/logo.png 与 /branding/favicon-32.png 必须被清洗，回退至内置 Hitmux Logo 且无破图
+  const authLogo = page.locator('.auth-brand__logo');
+  await expect(authLogo).toBeVisible();
+  await expect(authLogo).not.toHaveAttribute('src', /\/branding\/(?:logo\.png|favicon-32\.png)/);
+  expect(await authLogo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
 
   const migrationAlert = page.locator('.client-auth-migration-alert');
   await expect(migrationAlert).toBeVisible();

@@ -23,8 +23,10 @@ async function mockSiteApi(page: Page) {
     if (pathname === "/v2/site/config") {
       return respond({
         site_name: "Hitmux Cloud",
-        service_email: "caokai674@gmail.com",
-        service_qq_group: "1093738858",
+        site_logo: "/branding/hitmux-logo.svg",
+        site_favicon: "/branding/hitmux-logo.svg",
+        service_email: "support@hitmux.example",
+        service_qq_group: "100000000",
       });
     }
     if (pathname === "/v2/site/home") {
@@ -52,6 +54,8 @@ test("首页隐藏多余板块、展示 Hitmux 版权与法务入口", async ({ 
 
   const footer = page.locator("footer.site-footer");
   await expect(footer).toBeVisible({ timeout: 15000 });
+  await expect(page.locator("header .logo-image--square")).toBeVisible();
+  await expect(page.locator("header .logo-brand-text")).toHaveText("Hitmux Cloud");
   await expect(footer).toContainText("Copyright (c) 2026 Hitmux LLC");
   await expect(footer).toContainText("All rights reserved.");
   await expect(footer.locator('a[href="/refund-policy"]')).toBeVisible();

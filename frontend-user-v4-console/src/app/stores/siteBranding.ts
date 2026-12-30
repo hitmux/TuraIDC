@@ -33,7 +33,7 @@ function normalizeBrandAsset(raw: unknown, fallback: string) {
 
   const normalized = value.replace(/\\/g, '/');
 
-  if (/^https?:\/\//i.test(normalized) || normalized.startsWith('//') || normalized.startsWith('data:')) {
+  if (normalized.startsWith('data:')) {
     return normalized;
   }
 
@@ -44,8 +44,15 @@ function normalizeBrandAsset(raw: unknown, fallback: string) {
     return DEFAULT_SITE_LOGO;
   }
 
-  if (/(?:^|\/)branding\/logo1\.svg(?:[?#].*)?$/i.test(normalized)) {
+  if (
+    /(?:^|\/)branding\/logo1\.svg(?:[?#].*)?$/i.test(normalized) ||
+    /(?:^|\/)branding\/favicon-(?:16|32)\.png(?:[?#].*)?$/i.test(normalized)
+  ) {
     return DEFAULT_FAVICON;
+  }
+
+  if (/^https?:\/\//i.test(normalized) || normalized.startsWith('//')) {
+    return normalized;
   }
 
   const managedAssetUrl = resolveApiManagedAssetUrl(normalized, import.meta.env.VITE_API_BASE_URL);
@@ -88,9 +95,11 @@ export const useSiteBrandingStore = defineStore('site-branding', () => {
   );
   const siteName = ref(String(cachedSplashBranding.site_name || ''));
   const browserTitle = ref(String(cachedSplashBranding.browser_title || ''));
-  const siteLogo = ref(String(cachedSplashBranding.site_logo || ''));
-  const siteFavicon = ref(String(cachedSplashBranding.site_favicon || ''));
-  const clientConsoleIcon = ref(String(cachedSplashBranding.site_favicon || cachedSplashBranding.site_logo || ''));
+  const siteLogo = ref(normalizeBrandAsset(cachedSplashBranding.site_logo, ''));
+  const siteFavicon = ref(normalizeBrandAsset(cachedSplashBranding.site_favicon, ''));
+  const clientConsoleIcon = ref(
+    normalizeBrandAsset(cachedSplashBranding.site_favicon || cachedSplashBranding.site_logo, ''),
+  );
   const serviceQqGroup = ref<string>(DEFAULT_SUPPORT_CONTACTS.qqGroup);
   const serviceEmail = ref<string>(DEFAULT_SUPPORT_CONTACTS.email);
   const serviceHours = ref<string>(DEFAULT_SUPPORT_CONTACTS.hours);
