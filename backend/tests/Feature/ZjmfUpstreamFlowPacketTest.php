@@ -217,7 +217,7 @@ class ZjmfUpstreamFlowPacketTest extends TestCase
                 $this->isInstanceOf(User::class),
                 (int) $service->id,
                 ['target_value' => 100],
-                $this->isType('array')
+                $this->isArray()
             )
             ->willReturn($invoice);
         $this->swap(ServiceTrafficPackageService::class, $traffic);

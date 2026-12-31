@@ -32,9 +32,9 @@
     "tdesign-icons-vue-next": "^0.4.12",
     "tdesign-vue-next": "^1.20.6",
     "tvision-color": "^1.6.0",
-    "vue": "^3.5.45",
+    "vue": "^3.5.48",
     "vue-i18n": "^11.4.25",
-    "vue-router": "^5.2.0"
+    "vue-router": "^5.7.7"
   },
   "devDependencies": {
     "@antfu/eslint-config": "^9.3.0",
@@ -46,11 +46,11 @@
     "@types/qs": "^6.15.1",
     "@vitejs/plugin-vue": "^6.0.8",
     "@vitejs/plugin-vue-jsx": "^5.1.6",
-    "@vue/compiler-sfc": "~3.5.45",
-    "commitizen": "^4.3.2",
+    "@vue/compiler-sfc": "~3.5.48",
+    "commitizen": "^6.1.0",
     "cz-conventional-changelog": "^3.3.0",
     "eslint": "^10.17.0",
-    "eslint-config-prettier": "^10.1.8",
+    "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-prettier": "^5.5.6",
     "eslint-plugin-simple-import-sort": "^14.0.0",
     "eslint-plugin-vue-scoped-css": "^3.1.3",
