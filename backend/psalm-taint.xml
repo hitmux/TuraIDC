@@ -1,0 +1,50 @@
+<?xml version="1.0"?>
+<psalm
+    errorLevel="8"
+    resolveFromConfigFile="true"
+    autoloader="vendor/autoload.php"
+    cacheDirectory="storage/framework/cache/psalm"
+    findUnusedBaselineEntry="false"
+    findUnusedCode="false"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns="https://getpsalm.org/schema/config"
+>
+    <projectFiles>
+        <directory name="app/Http/Controllers" />
+        <directory name="app/Http/Middleware" />
+        <directory name="app/Services/Auth" />
+        <directory name="app/Services/Finance" />
+        <directory name="app/Services/Integrations" />
+        <directory name="app/Services/Security" />
+        <directory name="app/Support" />
+        <directory name="plugins" />
+        <ignoreFiles>
+            <directory name="vendor" />
+            <directory name="storage" />
+            <directory name="tests" />
+            <directory name="plugins/addons/auto_refund/tests" />
+            <directory name="plugins/addons/zjmf_bridge/tests" />
+        </ignoreFiles>
+    </projectFiles>
+
+    <stubs>
+        <file name="psalm-stubs/laravel-taint-sources.php" />
+    </stubs>
+
+    <issueHandlers>
+        <TaintedSql errorLevel="error" />
+        <TaintedShell errorLevel="error" />
+        <TaintedFile errorLevel="error" />
+        <TaintedInclude errorLevel="error" />
+        <TaintedEval errorLevel="error" />
+        <TaintedUnserialize errorLevel="error" />
+        <TaintedSSRF errorLevel="error" />
+        <TaintedHeader errorLevel="error" />
+        <TaintedCookie errorLevel="error" />
+        <TaintedRedirect errorLevel="error" />
+        <TaintedTimingComparison errorLevel="error" />
+        <TaintedHardcodedSecret errorLevel="error" />
+        <TaintedHtml errorLevel="info" />
+        <TaintedTextWithQuotes errorLevel="info" />
+    </issueHandlers>
+</psalm>

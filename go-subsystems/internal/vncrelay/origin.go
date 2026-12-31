@@ -2,11 +2,13 @@ package vncrelay
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
-// NormalizeOrigin normalizes an Origin URL into lowercase scheme://host[:port],
+// NormalizeOrigin normalizes an HTTP(S) Origin URL into lowercase scheme://host[:port],
 // stripping default ports (80 for http, 443 for https). Matches VncRelayCommand::normalizeOrigin.
 func NormalizeOrigin(raw string) string {
 	trimmed := strings.TrimSpace(raw)
@@ -18,17 +20,36 @@ func NormalizeOrigin(raw string) string {
 		return ""
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if scheme == "" || host == "" {
+	if host == "" {
 		return ""
 	}
 
 	formattedHost := host
 	if strings.Contains(host, ":") {
+		addr, parseErr := netip.ParseAddr(host)
+		if parseErr != nil || !addr.Is6() || addr.Zone() != "" {
+			return ""
+		}
+		host = addr.String()
 		formattedHost = "[" + host + "]"
+	} else if !isValidOriginHost(host) {
+		return ""
 	}
 
-	port := strings.TrimSpace(u.Port())
+	rawPort := strings.TrimSpace(u.Port())
+	port := ""
+	if rawPort != "" {
+		portNum, parseErr := strconv.Atoi(rawPort)
+		if parseErr != nil || portNum < 1 || portNum > 65535 {
+			return ""
+		}
+		port = strconv.Itoa(portNum)
+	}
+
 	defaultPort := "80"
 	if scheme == "https" {
 		defaultPort = "443"
@@ -37,6 +58,20 @@ func NormalizeOrigin(raw string) string {
 		return scheme + "://" + net.JoinHostPort(host, port)
 	}
 	return scheme + "://" + formattedHost
+}
+
+func isValidOriginHost(host string) bool {
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c <= 0x20 || c >= 0x7f {
+			return false
+		}
+		switch c {
+		case '/', '\\', '?', '#', '@', '[', ']', '%', ':':
+			return false
+		}
+	}
+	return true
 }
 
 // IsAllowedOrigin performs fail-closed defense-in-depth Origin comparison.

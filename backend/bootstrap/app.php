@@ -34,6 +34,8 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\SubstituteBindings;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
@@ -138,6 +140,29 @@ return Application::configure(basePath: dirname(__DIR__))
             'verify.ticket.upstream.upload' => VerifyTicketUpstreamUploadToken::class,
             'ticket.upstream.upload.throttle' => TicketUpstreamUploadThrottle::class,
         ]);
+
+        // 1. ZJMF 上游 JWT 认证早于 ThrottleRequests（按已认证账号限流，未认证请求不消耗配额）
+        // 与 SubstituteBindings 执行。
+        $middleware->prependToPriorityList(
+            ThrottleRequests::class,
+            EnsureZjmfUpstreamAuthenticated::class,
+        );
+
+        // 2. 身份边界、Open API Key 与权限中间件位于 ThrottleRequests 之后（保留 Open API 入口限流防爆破）
+        // 且早于路由模型绑定（SubstituteBindings）执行，防止越权/未认证请求借由 404 vs 401/403 差异枚举资源 ID；
+        // EnsureAdminAuthenticated 位于 CheckPermission 之前，保证普通用户越权返回 403。
+        foreach ([
+            VerifyInternalSubsystemSignature::class,
+            AuthenticateApiKey::class,
+            EnsureAdminAuthenticated::class,
+            EnsureClientAuthenticated::class,
+            CheckPermission::class,
+        ] as $authorizationMiddleware) {
+            $middleware->prependToPriorityList(
+                SubstituteBindings::class,
+                $authorizationMiddleware,
+            );
+        }
     })
     ->withExceptions(function (Exceptions $exceptions) {
         SentryIntegration::handles($exceptions);

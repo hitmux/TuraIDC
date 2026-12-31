@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # 已钉死 v4.39.7 40 位 Commit SHA（init 与 analyze 必须同主版本），避免浮动标签漂移。
       - name: Initialize CodeQL

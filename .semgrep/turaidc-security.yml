@@ -1,0 +1,316 @@
+# TuraIDC 自定义 Semgrep 安全规则集（含 SAST 污点追踪 + 安全不变量模式）
+# 补齐 CodeQL（不支持 PHP）与正则门禁无法覆盖的 AST 与数据流漏洞检测。
+# 本地运行：semgrep scan --config .semgrep/turaidc-security.yml --error --metrics=off .
+rules:
+  # ---------------------------------------------------------------------------
+  # 1. PHP / Laravel 污点追踪规则（SQLi / 路径穿越 / 开放重定向）
+  # ---------------------------------------------------------------------------
+  - id: turaidc-php-tainted-raw-sql
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: >-
+      检测到外部请求输入未经净化直接流入原始 SQL 方法（SQL 注入风险）。请使用参数绑定 `?` 或先经由 `SqlIdentifier::assertSafe()` 白名单校验。
+    metadata:
+      category: security
+      cwe: "CWE-89: SQL Injection"
+      confidence: HIGH
+    pattern-sources:
+      - pattern: $REQ->input(...)
+      - pattern: $REQ->query($KEY, ...)
+      - pattern: $REQ->post(...)
+      - pattern: $REQ->header($KEY, ...)
+      - pattern: $REQ->cookie($KEY, ...)
+      - pattern: $REQ->route($KEY, ...)
+      - pattern: request()->all(...)
+      - pattern: $_GET[$K]
+      - pattern: $_POST[$K]
+      - pattern: $_REQUEST[$K]
+      - pattern: $_COOKIE[$K]
+    pattern-sanitizers:
+      - pattern: (int) $X
+      - pattern: intval($X)
+      - pattern: (float) $X
+      - pattern: floatval($X)
+      - pattern: App\Support\SqlIdentifier::assertSafe($X, ...)
+      - pattern: SqlIdentifier::assertSafe($X, ...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: DB::raw($SINK)
+              - pattern: DB::statement($SINK, ...)
+              - pattern: DB::unprepared($SINK)
+              - pattern: DB::select($SINK, ...)
+              - pattern: $Q->whereRaw($SINK, ...)
+              - pattern: $Q->orWhereRaw($SINK, ...)
+              - pattern: $Q->selectRaw($SINK, ...)
+              - pattern: $Q->orderByRaw($SINK, ...)
+              - pattern: $Q->havingRaw($SINK, ...)
+              - pattern: $Q->groupByRaw($SINK, ...)
+          - focus-metavariable: $SINK
+    paths:
+      include:
+        - backend/app/
+        - backend/plugins/
+
+  - id: turaidc-php-tainted-file-path
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: >-
+      检测到外部请求输入直接流入文件系统读写或删除操作（路径穿越 / 任意文件访问风险）。请先执行路径归一化与目录前缀白名单校验。
+    metadata:
+      category: security
+      cwe: "CWE-22: Path Traversal"
+      confidence: HIGH
+    pattern-sources:
+      - pattern: $REQ->input(...)
+      - pattern: $REQ->query($KEY, ...)
+      - pattern: $REQ->post(...)
+      - pattern: $REQ->header($KEY, ...)
+      - pattern: $_GET[$K]
+      - pattern: $_POST[$K]
+    pattern-sanitizers:
+      - pattern: basename($X)
+      - pattern: (int) $X
+      - pattern: intval($X)
+      - pattern: hash($ALGO, $X)
+      - pattern: sha1($X)
+      - pattern: md5($X)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: file_get_contents($SINK, ...)
+              - pattern: file_put_contents($SINK, ...)
+              - pattern: unlink($SINK)
+              - pattern: readfile($SINK)
+              - pattern: fopen($SINK, ...)
+          - focus-metavariable: $SINK
+    paths:
+      include:
+        - backend/app/
+        - backend/plugins/
+
+  - id: turaidc-php-tainted-open-redirect
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: >-
+      检测到外部请求输入直接流入 redirect()/Redirect::to()（开放重定向风险）。请先校验目标为站内相对路径或受信域名白名单。
+    metadata:
+      category: security
+      cwe: "CWE-601: URL Redirection to Untrusted Site"
+      confidence: HIGH
+    pattern-sources:
+      - pattern: $REQ->input(...)
+      - pattern: $REQ->query($KEY, ...)
+      - pattern: $REQ->post(...)
+      - pattern: $_GET[$K]
+      - pattern: $_POST[$K]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: redirect($SINK)
+              - pattern: redirect()->to($SINK)
+              - pattern: Redirect::to($SINK)
+          - focus-metavariable: $SINK
+    paths:
+      include:
+        - backend/app/
+        - backend/plugins/
+
+  # ---------------------------------------------------------------------------
+  # 2. PHP / Laravel 高置信度安全不变量规则
+  # ---------------------------------------------------------------------------
+  - id: turaidc-php-mass-assignment-request-all
+    languages: [php]
+    severity: ERROR
+    message: >-
+      禁止直接将 $request->all() 传入模型 create()/update()/fill()/forceFill()，防止批量赋值越权（Mass Assignment）。请改用 FormRequest::validated() 或显式白名单字段。
+    metadata:
+      category: security
+      cwe: "CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes"
+      confidence: HIGH
+    pattern-either:
+      - pattern: $MODEL::create($REQ->all())
+      - pattern: $MODEL::query()->create($REQ->all())
+      - pattern: $OBJ->update($REQ->all())
+      - pattern: $OBJ->fill($REQ->all())
+      - pattern: $OBJ->forceFill($REQ->all())
+    paths:
+      include:
+        - backend/app/
+        - backend/plugins/
+
+  - id: turaidc-php-tls-verification-disabled
+    languages: [php]
+    severity: ERROR
+    message: >-
+      禁止禁用出站 HTTP 请求的 TLS 证书校验（易受中间人攻击）。仅允许由默认开启的显式运维配置项控制且经过安全审计。
+    metadata:
+      category: security
+      cwe: "CWE-295: Improper Certificate Validation"
+      confidence: HIGH
+    pattern-either:
+      - pattern: $HTTP->withoutVerifying()
+      - pattern: Http::withoutVerifying()
+      - pattern: "['verify' => false]"
+      - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYPEER, false)
+      - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYPEER, 0)
+      - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYHOST, 0)
+    paths:
+      include:
+        - backend/app/
+        - backend/plugins/
+      exclude:
+        # 已审计：仅当运维显式将内网 SafeLine 管理端 verify_tls 配为 false（默认 true）时启用
+        - backend/app/Services/Security/EdgeWafSyncService.php
+
+  - id: turaidc-php-extract-or-unsafe-parse-str
+    languages: [php]
+    severity: ERROR
+    message: >-
+      禁止调用 extract()（变量覆盖风险）或不带第二个目标数组参数的 parse_str()。
+    metadata:
+      category: security
+      cwe: "CWE-621: Variable Extraction Error"
+      confidence: HIGH
+    pattern-either:
+      - pattern: extract(...)
+      - pattern: parse_str($STR)
+    paths:
+      include:
+        - backend/app/
+        - backend/plugins/
+
+  - id: turaidc-php-debug-dump-in-prod
+    languages: [php]
+    severity: ERROR
+    message: >-
+      禁止在业务代码中保留 dd()/dump()/var_dump()/phpinfo()，避免生产环境泄露敏感内存与配置信息。
+    metadata:
+      category: security
+      cwe: "CWE-200: Exposure of Sensitive Information"
+      confidence: HIGH
+    pattern-either:
+      - pattern: dd(...)
+      - pattern: dump(...)
+      - pattern: var_dump(...)
+      - pattern: phpinfo(...)
+    paths:
+      include:
+        - backend/app/
+        - backend/plugins/
+
+  - id: turaidc-php-insecure-random-for-token
+    languages: [php]
+    severity: WARNING
+    message: >-
+      禁止使用 rand()/mt_rand()/uniqid() 生成凭据或令牌，请改用 random_bytes()/random_int()/Str::random()。
+    metadata:
+      category: security
+      cwe: "CWE-338: Use of Cryptographically Weak PRNG"
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: md5(uniqid(...))
+      - pattern: sha1(uniqid(...))
+      - pattern: md5(rand(...))
+      - pattern: md5(mt_rand(...))
+      - pattern: sha1(mt_rand(...))
+    paths:
+      include:
+        - backend/app/
+        - backend/plugins/
+
+  # ---------------------------------------------------------------------------
+  # 3. TypeScript / JavaScript 前端 XSS 与代码注入规则
+  # ---------------------------------------------------------------------------
+  - id: turaidc-ts-no-eval-or-document-write
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      前端代码中禁止使用 eval()、new Function() 或 document.write()，防止 DOM XSS 与代码注入。
+    metadata:
+      category: security
+      cwe: "CWE-95: Eval Injection"
+      confidence: HIGH
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: document.write(...)
+      - pattern: document.writeln(...)
+    paths:
+      include:
+        - frontend-admin-v3/src/
+        - frontend-user-v3-www/src/
+        - frontend-user-v4-console/src/
+        - shared/
+        - site-web/src/
+
+  - id: turaidc-ts-no-direct-innerhtml
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      禁止直接写入 innerHTML / outerHTML / insertAdjacentHTML，请使用 textContent 或先经由 sanitizeRenderedHtml 净化后由 Vue 模板受控渲染。
+    metadata:
+      category: security
+      cwe: "CWE-79: Cross-site Scripting"
+      confidence: HIGH
+    pattern-either:
+      - pattern: $EL.innerHTML = $VAL
+      - pattern: $EL.outerHTML = $VAL
+      - pattern: $EL.insertAdjacentHTML($POS, $VAL)
+    paths:
+      include:
+        - frontend-admin-v3/src/
+        - frontend-user-v3-www/src/
+        - frontend-user-v4-console/src/
+        - shared/
+        - site-web/src/
+      exclude:
+        # 已审计：仅在公开官网使用惰性 <template> 解析超级管理员配置的站点统计代码并重建脚本节点
+        - shared/runtime/analytics.ts
+
+  # ---------------------------------------------------------------------------
+  # 4. Go 子系统（turaidc-edge）SSRF 与密码学边界规则
+  # ---------------------------------------------------------------------------
+  - id: turaidc-go-no-default-http-client
+    languages: [go]
+    severity: ERROR
+    message: >-
+      go-subsystems 中禁止使用 http.Get/Post/Head 或 http.DefaultClient（会绕过 netguard.SafeDialContext 与 Proxy: nil 的 SSRF 边界）。
+    metadata:
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery"
+      confidence: HIGH
+    pattern-either:
+      - pattern: http.Get(...)
+      - pattern: http.Post(...)
+      - pattern: http.PostForm(...)
+      - pattern: http.Head(...)
+      - pattern: http.DefaultClient.Do(...)
+    paths:
+      include:
+        - go-subsystems/
+
+  - id: turaidc-go-no-weak-crypto-imports
+    languages: [go]
+    severity: ERROR
+    message: >-
+      go-subsystems 中禁止引入弱密码学包（crypto/md5、crypto/sha1、crypto/des、crypto/rc4）。
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      confidence: HIGH
+    pattern-either:
+      - pattern: |
+          import "crypto/md5"
+      - pattern: |
+          import "crypto/sha1"
+      - pattern: |
+          import "crypto/des"
+      - pattern: |
+          import "crypto/rc4"
+    paths:
+      include:
+        - go-subsystems/
