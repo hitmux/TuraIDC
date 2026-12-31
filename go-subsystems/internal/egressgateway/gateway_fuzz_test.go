@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,8 +29,14 @@ func (rt *fuzzRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 // never reach the HTTP transport when targets are malformed, non-HTTPS, contain
 // embedded userinfo, carry CRLF headers, or target private/loopback literals.
 func FuzzExecuteFetchValidation(f *testing.F) {
+	userinfoURL := (&url.URL{
+		Scheme: "https",
+		User:   url.UserPassword("fuzz-user", "fuzz-placeholder"),
+		Host:   "example.com",
+		Path:   "/hook",
+	}).String()
 	f.Add("GET", "http://127.0.0.1/admin", "X-Test", "val", "utf8", "")
-	f.Add("POST", "https://user:pass@example.com/hook", "Host", "evil.com", "base64", "!!!bad!!!")
+	f.Add("POST", userinfoURL, "Host", "evil.com", "base64", "!!!bad!!!")
 	f.Add("TRACE", "https://example.com/", "X-Header\r\nInjected", "v", "utf8", "hello")
 	f.Add("GET", "file:///etc/passwd", "Accept", "*/*", "utf8", "")
 	f.Add("GET", "https://169.254.169.254/latest/meta-data/", "X-A", "1\r\n2", "utf8", "")

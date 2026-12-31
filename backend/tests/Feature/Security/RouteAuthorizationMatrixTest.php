@@ -373,7 +373,7 @@ class RouteAuthorizationMatrixTest extends TestCase
             'username' => 'matrix_client_'.$suffix,
             'email' => "matrix_client_{$suffix}@example.test",
             'phone' => '139'.random_int(10000000, 99999999),
-            'password' => Hash::make('MatrixPass@123456'),
+            'password' => Hash::make(Str::random(24)),
             'status' => 1,
             'balance' => '0.00',
         ]);
@@ -392,7 +392,7 @@ class RouteAuthorizationMatrixTest extends TestCase
         return AdminUser::query()->create([
             'username' => 'matrix_admin_'.$suffix,
             'nickname' => 'Matrix Zero Admin',
-            'password' => Hash::make('MatrixAdmin@123456'),
+            'password' => Hash::make(Str::random(24)),
             'role_id' => (int) $role->id,
             'status' => 1,
         ]);

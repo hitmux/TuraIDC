@@ -95,7 +95,6 @@ jobs:
       security-events: write
     env:
       APP_ENV: testing
-      APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       DB_CONNECTION: sqlite
       DB_DATABASE: ':memory:'
     steps:
@@ -142,6 +141,9 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/psalm-tool"
           composer --working-dir="${RUNNER_TEMP}/psalm-tool" require vimeo/psalm:^7.60 --no-interaction --no-progress
 
+      - name: Generate ephemeral APP_KEY for Psalm bootstrap
+        run: echo "APP_KEY=base64:$(openssl rand -base64 32 | tr -d '\n')" >> "$GITHUB_ENV"
+
       - name: Run Psalm taint analysis gate
         env:
           PSALM_BIN: ${{ runner.temp }}/psalm-tool/vendor/bin/psalm
@@ -175,6 +177,7 @@ jobs:
           scan-ref: .
           scanners: vuln,misconfig
           severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
           skip-dirs: backend/vendor,node_modules,frontend-admin-v3/node_modules,frontend-user-v3-www/node_modules,frontend-user-v4-console/node_modules,site-web/node_modules,docs-web,backend/storage,.codegraph
           format: sarif
           output: trivy-results.sarif
