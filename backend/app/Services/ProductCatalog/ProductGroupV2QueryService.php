@@ -432,6 +432,10 @@ class ProductGroupV2QueryService
 
     private function directProductCountSubquery(string $outerColumn, int $level): Builder
     {
+        if ($level !== 3) {
+            return Product::query()->selectRaw('COUNT(*)')->whereRaw('1 = 0');
+        }
+
         return Product::query()
             ->selectRaw('COUNT(*)')
             ->whereColumn('products.product_group_id', $outerColumn);

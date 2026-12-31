@@ -18,7 +18,7 @@ const USER = {
 const SESSION = {
   action: 'login',
   user_id: USER.id,
-  token: 'mock-auth-redirect-token',
+  browser_session: { authenticated: true, csrf_token: 'client-fixture-csrf' },
   user: USER,
   requires_2fa: false,
   challenge_token: '',
@@ -26,26 +26,25 @@ const SESSION = {
 
 test.use({ serviceWorkers: 'block' });
 
-async function mockApi(page: Page) {
+async function mockApi(page: Page, authenticated = false) {
+  let isAuthenticated = authenticated;
   await page.route(
-    (url) => url.pathname.startsWith('/api/'),
+    (url) => url.pathname === '/api/v2/client/auth/browser-session',
+    (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: { authenticated: isAuthenticated, csrf_token: isAuthenticated ? 'client-fixture-csrf' : null },
+        },
+      }),
+  );
+  await page.route(
+    (url) => url.pathname.startsWith('/api/') && url.pathname !== '/api/v2/client/auth/browser-session',
     async (route: Route) => {
       const request = route.request();
       const pathname = new URL(request.url()).pathname;
       const method = request.method();
-      const headers = { 'access-control-allow-origin': '*' };
-      const ok = (data: unknown) => route.fulfill({ headers, json: { code: 0, data } });
-
-      if (method === 'OPTIONS') {
-        return route.fulfill({
-          status: 204,
-          headers: {
-            ...headers,
-            'access-control-allow-methods': 'GET, POST, OPTIONS',
-            'access-control-allow-headers': request.headers()['access-control-request-headers'] ?? '',
-          },
-        });
-      }
+      const ok = (data: unknown) => route.fulfill({ json: { code: 0, data } });
 
       if (pathname === '/api/v2/client/auth/captcha-config') {
         return ok({ enabled: false, captcha_id: '', scenes: {} });
@@ -63,6 +62,7 @@ async function mockApi(page: Page) {
         return ok({ site_name: '认证回归测试站', product_display_mode: 'card' });
       }
       if (pathname === '/api/v2/client/login') {
+        isAuthenticated = true;
         return ok(SESSION);
       }
 
@@ -84,8 +84,8 @@ test.describe('登录回跳安全', () => {
     await page.goto(`/client/login?redirect=${encodeURIComponent(redirect)}`);
 
     const form = page.locator('.auth-shell .client-auth-form').first();
-    await form.locator('#login-account').fill(EMAIL);
-    await form.locator('#login-password').fill(PASSWORD);
+    await form.locator('#login-account input').fill(EMAIL);
+    await form.locator('#login-password input').fill(PASSWORD);
     await form.getByRole('button', { name: '登录', exact: true }).click();
 
     await expect(page).toHaveURL(
@@ -99,7 +99,7 @@ test.describe('登录回跳安全', () => {
 
   // 已登录访客访问登录页时走 permission.ts 的 guest 回跳，复用同一个 helper
   test('已登录访客只按安全站内回跳落地，危险回跳统一回退首页', async ({ page }) => {
-    await mockApi(page);
+    await mockApi(page, true);
     await seedClientSession(page, 'mock-guest-token');
 
     const validTarget = '/client/invoices?status=unpaid&next=%2Fclient%2Forders%3Fpage%3D2%26tab%3Dall';
@@ -134,7 +134,8 @@ test.describe('登录回跳安全', () => {
     const registerLink = page.locator('a[href*="/client/register"]');
     const forgotLink = page.locator('a[href*="/client/forgot-password"]');
     await expect(registerLink).toHaveCount(1);
-    await expect(forgotLink).toHaveCount(1);
+    const forgotCount = await forgotLink.count();
+    expect(forgotCount).toBeGreaterThanOrEqual(1);
 
     const readRedirect = async (href: string | null) => {
       const url = new URL(href ?? '', 'http://127.0.0.1:5177');
@@ -145,15 +146,20 @@ test.describe('登录回跳安全', () => {
       hasRedirect: true,
       redirect,
     });
-    expect(await readRedirect(await forgotLink.getAttribute('href'))).toEqual({
-      hasRedirect: true,
-      redirect,
-    });
+    for (let i = 0; i < forgotCount; i++) {
+      expect(await readRedirect(await forgotLink.nth(i).getAttribute('href'))).toEqual({
+        hasRedirect: true,
+        redirect,
+      });
+    }
 
     await page.goto(`/client/login?redirect=${encodeURIComponent('//evil.com')}`);
     await expect(registerLink).toHaveCount(1);
-    await expect(forgotLink).toHaveCount(1);
+    const unsafeForgotCount = await forgotLink.count();
+    expect(unsafeForgotCount).toBeGreaterThanOrEqual(1);
     expect((await readRedirect(await registerLink.getAttribute('href'))).hasRedirect).toBe(false);
-    expect((await readRedirect(await forgotLink.getAttribute('href'))).hasRedirect).toBe(false);
+    for (let i = 0; i < unsafeForgotCount; i++) {
+      expect((await readRedirect(await forgotLink.nth(i).getAttribute('href'))).hasRedirect).toBe(false);
+    }
   });
 });

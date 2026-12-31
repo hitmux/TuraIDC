@@ -40,6 +40,7 @@ class ProductStockSyncServiceTest extends TestCase
     protected function tearDown(): void
     {
         foreach ([
+            'invoices',
             'orders',
             'services',
             'product_upstream_bindings',
@@ -291,6 +292,14 @@ class ProductStockSyncServiceTest extends TestCase
             $table->integer('status');
             $table->integer('quantity')->default(1);
             $table->softDeletes();
+        });
+        Schema::connection('sqlite')->create('invoices', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('order_id')->nullable();
+            $table->string('type', 32)->default('new');
+            $table->unsignedTinyInteger('status')->default(0);
+            $table->softDeletes();
+            $table->timestamps();
         });
         Schema::connection('sqlite')->create('services', function (Blueprint $table): void {
             $table->id();

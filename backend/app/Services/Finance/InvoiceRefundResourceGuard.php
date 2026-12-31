@@ -180,7 +180,7 @@ final class InvoiceRefundResourceGuard
         return false;
     }
 
-    private function failedDirectUpgradeNotDelivered(Invoice $invoice, ?Order $order, Service $service): bool
+    public static function isFailedDirectUpgradeNotDelivered(Invoice $invoice, ?Order $order, Service $service): bool
     {
         if ($invoice->type !== OrderType::UPGRADE || ! $order instanceof Order || $order->type !== OrderType::UPGRADE) {
             return false;
@@ -190,8 +190,8 @@ final class InvoiceRefundResourceGuard
             || (int) $service->status === ServiceStatus::CANCELLED) {
             return false;
         }
-        $invoiceSnapshot = $this->configSnapshot($invoice);
-        $orderSnapshot = $this->configSnapshot($order);
+        $invoiceSnapshot = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
+        $orderSnapshot = is_array($order->config_snapshot ?? null) ? $order->config_snapshot : [];
         $serviceData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
         $invoiceReconcile = is_array($invoiceSnapshot['direct_upgrade_reconciliation'] ?? null)
             ? $invoiceSnapshot['direct_upgrade_reconciliation'] : [];
@@ -218,6 +218,11 @@ final class InvoiceRefundResourceGuard
         $targetProductId = (int) ($meta['product_id'] ?? 0);
 
         return $targetProductId > 0 && (int) $service->product_id !== $targetProductId;
+    }
+
+    private function failedDirectUpgradeNotDelivered(Invoice $invoice, ?Order $order, Service $service): bool
+    {
+        return self::isFailedDirectUpgradeNotDelivered($invoice, $order, $service);
     }
 
     private function renewBlockedReason(Invoice $invoice, Service $service): ?string

@@ -845,7 +845,8 @@ final class KuaikuaiEcsTest extends TestCase
         Sanctum::actingAs($service->user);
         $base = "/api/v2/client/services/{$service->id}";
         $this->getJson($base)->assertOk()->assertJsonPath('data.service.actions.upgrade', true)
-            ->assertJsonPath('data.service.upstream.host_id', self::INSTANCE);
+            ->assertJsonMissingPath('data.service.upstream.host_id');
+        $this->assertSame(self::INSTANCE, app(PluginBindingResolver::class)->upstreamServiceIdForService($service));
         $this->getJson("$base/upgrades")->assertOk()->assertJsonPath('data.options.0.requires_restart', true);
         $this->postJson("$base/upgrades/quotes", ['product_id' => $target->id, 'billing_cycle' => 'monthly'])
             ->assertOk()->assertJsonPath('data.quote.amount_total', '26.80');
@@ -1511,23 +1512,24 @@ final class KuaikuaiEcsTest extends TestCase
         }
         $this->assertNotSame((int) $managedProducts[0]->id, (int) $managedProducts[1]->id);
 
-        // 二级分组一旦有直属普通商品，即使底下仍有托管线路商品也不得输出线路聚合。
+        // 二级分组下混入未绑定上游的普通商品时，即使底下仍有托管线路商品也不得输出线路聚合。
         $directGroupId = (int) $managedLines[0]['id'];
-        DB::statement('SET FOREIGN_KEY_CHECKS=0');
-        try {
-            DB::table('products')->insert([
-                'custom_display_name' => '直属普通商品', 'product_type' => 'cloud_server', 'product_group_id' => $directGroupId,
-                'pricing' => json_encode(['monthly' => '55.00'], JSON_THROW_ON_ERROR), 'setup_fee' => '0.00',
-                'config_options' => '[]', 'purchase_requires' => '[]', 'stock' => -1, 'status' => 1, 'auto_setup' => 0,
-                'created_at' => now(), 'updated_at' => now(),
-            ]);
-        } finally {
-            DB::statement('SET FOREIGN_KEY_CHECKS=1');
-        }
+        $mixedThird = ThirdProductGroup::query()->create([
+            'second_product_group_id' => $directGroupId,
+            'name' => '混入普通机型',
+            'slug' => 'mixed-ordinary-model',
+            'is_visible' => 1,
+        ]);
+        Product::query()->create([
+            'custom_display_name' => '混入普通商品', 'product_type' => 'cloud_server', 'product_group_id' => $mixedThird->id,
+            'pricing' => ['monthly' => '55.00'], 'setup_fee' => '0.00',
+            'config_options' => [], 'purchase_requires' => [], 'stock' => -1, 'status' => 1, 'auto_setup' => 0,
+        ]);
         $afterDirect = collect($this->getJson('/api/v2/site/product-groups?first_product_group_code=vps&page=1&page_size=50')
             ->assertOk()->json('data.list'))->firstWhere('id', $directGroupId);
         $this->assertIsArray($afterDirect);
-        $this->assertSame(1, (int) ($afterDirect['direct_product_count'] ?? 0));
+        $this->assertSame(0, (int) ($afterDirect['direct_product_count'] ?? 0));
+        $this->assertSame(2, (int) ($afterDirect['product_count'] ?? 0));
         $this->assertArrayNotHasKey('purchase_lines', $afterDirect);
     }
 
@@ -1956,7 +1958,7 @@ final class KuaikuaiEcsTest extends TestCase
         $this->postJson("$url/13/restore")->assertOk();
         $foreign = true;
         $this->deleteJson("$url/13")->assertStatus(422);
-        $this->deleteJson("$url/14")->assertStatus(422);
+        $this->deleteJson("$url/14")->assertStatus(404);
         Http::assertNotSent(fn (Request $r) => $this->endpoint($r) === 'snapshot/delete');
         $foreign = false;
         $this->deleteJson("$url/13")->assertOk();

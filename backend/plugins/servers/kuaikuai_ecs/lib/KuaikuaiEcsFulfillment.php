@@ -74,7 +74,7 @@ final readonly class KuaikuaiEcsFulfillment
 
         $config = array_diff_key(VersionedJson::withoutMeta($order->config_snapshot) ?? [], array_flip([
             'product_full_path', 'product_path_segments', 'first_product_group_name', 'second_product_group_name',
-            'third_product_group_name', 'stock_reserved',
+            'third_product_group_name', 'stock_reserved', 'stock_unlimited_at_reserve',
         ]));
         $purchaseBinding = $this->purchaseBinding($supplier, $order->product, (string) $order->billing_cycle, $config, (int) $order->quantity);
         throw_if(($order->config_pricing_snapshot['upstream_purchase_fingerprint'] ?? null) !== $purchaseBinding['fingerprint'],

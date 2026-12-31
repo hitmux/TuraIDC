@@ -204,7 +204,8 @@ async function mockSiteApi(page: Page) {
 }
 
 test.describe("独立配置页数据盘摘要", () => {
-  test("0G 数据盘不展示，调整为正数后展示，再次归零后隐藏", async ({ page }) => {
+  test("0G 数据盘不展示，调整为正数后展示，再次归零后隐藏", async ({ page, isMobile }) => {
+    test.skip(isMobile, "桌面端独立配置页数据盘输入框交互用例，移动端走抽屉选择器");
     await mockSiteApi(page);
     await page.goto(DETAIL_PATH);
     await expect(page.locator(".pd-body")).toBeVisible();

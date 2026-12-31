@@ -62,7 +62,7 @@ final class CalculateServiceRenewPricingAction
      */
     public function hasValidLockedPricingCycle(array $lockedPricing): bool
     {
-        foreach (Service::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $_label) {
+        foreach (BillingCycle::EXTENDED_LABELS as $cycle => $_label) {
             $entry = $lockedPricing[$cycle] ?? null;
             if (! is_array($entry)) {
                 continue;
@@ -122,8 +122,12 @@ final class CalculateServiceRenewPricingAction
         $localPricing = $hasTrialLockedPricing
             ? []
             : Service::extractSupportedRenewPricing(is_array($rawProductPricing) ? $rawProductPricing : []);
+        $supportedCycles = array_intersect_key(
+            BillingCycle::EXTENDED_LABELS,
+            $service->resolveRenewPricingConfig($localPricing),
+        );
 
-        foreach (Service::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach ($supportedCycles as $cycle => $label) {
             $cycleConfig = $service->getRenewPricingCycle($cycle, $localPricing);
             if (! is_array($cycleConfig) || empty($cycleConfig['enabled'])) {
                 continue;

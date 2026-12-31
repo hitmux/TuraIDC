@@ -139,7 +139,8 @@ final readonly class KuaikuaiEcsUpgrade
             new BusinessException('升级支付或实例绑定信息不符'));
         throw_if(! empty($order->config_snapshot['direct_upgrade_submitted_at']), new BusinessException('升级结果待核实，请勿重复扣费'));
         $target = $this->targets($service, $supplier, $id, $productId)[$productId] ?? throw new BusinessException('目标配置已变化');
-        throw_if(($meta['quote']['binding_hash'] ?? null) !== $target['hash'], new BusinessException('升级商品或实例绑定已变化'));
+        $quotedHash = $meta['quote']['binding_hash'] ?? null;
+        throw_if(! is_string($quotedHash) || ! hash_equals((string) $target['hash'], $quotedHash), new BusinessException('升级商品或实例绑定已变化'));
         $price = $this->price($supplier, $target);
         throw_if($this->catalog->positiveMoney($price, '升级差价') > $this->catalog->positiveMoney($order->amount, '升级账单金额'),
             new BusinessException('最新升级差价已超账单金额，已停止扣费'));
@@ -206,7 +207,8 @@ final readonly class KuaikuaiEcsUpgrade
             $productGroupId = (int) $currentProduct->product_group_id;
         }
         $target = $this->reconcileTarget($service, $supplier, $id, $productId, $originProductId, $current, $productGroupId);
-        throw_if(($meta['quote']['binding_hash'] ?? null) !== $target['hash'],
+        $quotedHash = $meta['quote']['binding_hash'] ?? null;
+        throw_if(! is_string($quotedHash) || ! hash_equals((string) $target['hash'], $quotedHash),
             new BusinessException('升级单目标规格/价格/绑定已变化，禁止确认成功'));
         $quoteAmount = $this->catalog->formatMoney($this->catalog->positiveMoney($meta['quote']['amount_total'] ?? null, '升级单报价'));
         $orderAmount = $this->catalog->formatMoney($this->catalog->positiveMoney($order->amount, '升级单金额'));

@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { adminApiExceptBrowserSession, mockAdminBrowserSession } from './browser-session';
+
 /**
  * 管理端「开放接口 → API 监控」标签回归。
  *
@@ -120,12 +122,9 @@ async function mockAdminApi(
 ): Promise<{ monitorRequests: MonitorRequest[] }> {
   const monitorRequests: MonitorRequest[] = [];
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('admin_token', 'open-api-monitor-e2e-token');
-    window.localStorage.setItem('admin_last_active_at', String(Date.now()));
-  });
+  await mockAdminBrowserSession(page);
 
-  await page.route('**/api/v2/admin/**', async (route: Route) => {
+  await page.route(adminApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const reply = (data: unknown) =>

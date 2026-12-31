@@ -267,8 +267,8 @@ const loginLink = computed(() => {
   return {
     path: '/client/login',
     query: {
-      ...(entry.ref ? { ref: entry.ref } : {}),
       ...authRedirectQuery(route.query.redirect),
+      ...(entry.ref ? { ref: entry.ref } : {}),
     },
   };
 });

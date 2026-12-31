@@ -7,6 +7,7 @@ namespace App\Services\Order\Concerns;
 use App\Constants\BillingCycle;
 use App\Exceptions\BusinessException;
 use App\Models\Product;
+use App\Models\Service;
 use App\Models\Supplier;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Upstream\Contracts\ProvidesManagedProductImport;
@@ -120,8 +121,10 @@ trait HandlesOrderCalculation
             return;
         }
 
+        $allowedCycles = array_keys(Service::supportedRenewCyclesForPricing($this->normalizePricing($product->pricing)));
+
         throw_if(
-            ! in_array($billingCycle, BillingCycle::RENEWABLE, true),
+            ! in_array($billingCycle, $allowedCycles, true),
             new BusinessException('所选计费周期与该商品付费类型不匹配')
         );
     }

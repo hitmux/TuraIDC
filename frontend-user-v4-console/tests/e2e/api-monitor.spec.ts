@@ -1,6 +1,8 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
+import { clientApiExceptBrowserSession, mockClientBrowserSession } from './browser-session';
+
 /**
  * 客户端「API 监控」分区回归。
  *
@@ -189,12 +191,9 @@ type MonitorResponder = (context: { route: Route; params: URLSearchParams; index
 async function mockClientApi(page: Page, monitor?: MonitorResponder): Promise<{ monitorRequests: MonitorRequest[] }> {
   const monitorRequests: MonitorRequest[] = [];
 
-  await page.addInitScript(() => {
-    window.localStorage.setItem('client_token', 'api-monitor-e2e-token');
-    window.localStorage.setItem('client_last_active_at', String(Date.now()));
-  });
+  await mockClientBrowserSession(page, true);
 
-  await page.route('**/api/v2/client/**', async (route: Route) => {
+  await page.route(clientApiExceptBrowserSession, async (route: Route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     const reply = (data: unknown) =>
@@ -202,6 +201,7 @@ async function mockClientApi(page: Page, monitor?: MonitorResponder): Promise<{ 
 
     if (url.pathname.endsWith('/auth/info')) return reply(USER_INFO);
     if (url.pathname.endsWith('/auth/notification-preferences')) return reply({});
+    if (url.pathname.endsWith('/api-access')) return reply({ status: 'approved', reason: '测试批准' });
     if (url.pathname.endsWith('/api-keys') && method === 'GET') return reply(API_KEYS);
     if (url.pathname.endsWith('/api-keys/monitor') && method === 'GET') {
       const index = monitorRequests.length;
@@ -312,7 +312,7 @@ test.describe('客户端 API 监控', () => {
     expect(monitorRequests[2].params.has('user_id')).toBe(false);
 
     // 刷新沿用当前筛选
-    await page.getByRole('button', { name: '刷新' }).click();
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
     await expect.poll(() => monitorRequests.length).toBe(4);
     expect(monitorRequests[3].params.get('days')).toBe('7');
     expect(monitorRequests[3].params.get('status')).toBe('500');

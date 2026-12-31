@@ -707,8 +707,8 @@ const redirectPath = computed(() => resolveRedirectPath(route.query.redirect));
 const authQuery = computed(() => {
   const entry = authEntryQuery(route.query);
   return {
-    ...(entry.ref ? { ref: entry.ref } : {}),
     ...authRedirectQuery(route.query.redirect),
+    ...(entry.ref ? { ref: entry.ref } : {}),
   };
 });
 
