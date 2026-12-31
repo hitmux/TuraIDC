@@ -141,23 +141,19 @@ return Application::configure(basePath: dirname(__DIR__))
             'ticket.upstream.upload.throttle' => TicketUpstreamUploadThrottle::class,
         ]);
 
-        // 1. 自定义认证中间件（Open API Key、ZJMF JWT）与 auth:sanctum 同属认证层，
-        // 必须早于 ThrottleRequests（按已认证账号限流，且未认证请求不消耗配额）和 SubstituteBindings 执行。
-        foreach ([
-            AuthenticateApiKey::class,
+        // 1. ZJMF 上游 JWT 认证早于 ThrottleRequests（按已认证账号限流，未认证请求不消耗配额）
+        // 与 SubstituteBindings 执行。
+        $middleware->prependToPriorityList(
+            ThrottleRequests::class,
             EnsureZjmfUpstreamAuthenticated::class,
-        ] as $authMiddleware) {
-            $middleware->prependToPriorityList(
-                ThrottleRequests::class,
-                $authMiddleware,
-            );
-        }
+        );
 
-        // 2. 身份边界与权限中间件必须早于路由模型绑定（SubstituteBindings）执行，
-        // 防止越权用户借由 404 vs 401/403 响应差异枚举资源 ID；
-        // 且 EnsureAdminAuthenticated 必须位于 CheckPermission 之前，保证普通用户越权返回 403。
+        // 2. 身份边界、Open API Key 与权限中间件位于 ThrottleRequests 之后（保留 Open API 入口限流防爆破）
+        // 且早于路由模型绑定（SubstituteBindings）执行，防止越权/未认证请求借由 404 vs 401/403 差异枚举资源 ID；
+        // EnsureAdminAuthenticated 位于 CheckPermission 之前，保证普通用户越权返回 403。
         foreach ([
             VerifyInternalSubsystemSignature::class,
+            AuthenticateApiKey::class,
             EnsureAdminAuthenticated::class,
             EnsureClientAuthenticated::class,
             CheckPermission::class,
