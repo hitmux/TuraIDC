@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Servers\MofangCloud\Lib;
 
 use App\Exceptions\BusinessException;
+use App\Exceptions\ProvisionRetryNotAllowedException;
+use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductUpstreamBinding;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\SupplierPluginBinding;
+use App\Models\ZjmfUpstreamBinding;
+use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
 use App\Services\Upstream\Contracts\ProvidesConsoleAccess;
 use App\Services\Upstream\Contracts\ProvidesConsoleNetwork;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
@@ -19,6 +23,9 @@ use App\Services\Upstream\Contracts\ProvidesHostSuspension;
 use App\Services\Upstream\Contracts\ProvidesHostTermination;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
+use App\Services\Upstream\Contracts\UsesLocalRenewalBilling;
+use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
@@ -28,7 +35,7 @@ use Throwable;
  * 一切代际差异（老版 `/v1` 与新版的字段、状态串、错误语义）都收敛在
  * `CloudOperations` 的两套实现里，本类不出现任何分支判断路径/字段。
  */
-final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesHostSuspension, ProvidesHostTermination, ProvidesOrderProvisioning, ProvidesStatusSync
+final class MofangCloudAdapter implements ProvidesBatchStatusSync, ProvidesConsoleAccess, ProvidesConsoleNetwork, ProvidesConsoleRuntime, ProvidesConsoleSecurity, ProvidesHostSuspension, ProvidesHostTermination, ProvidesOrderProvisioning, ProvidesStatusSync, UsesLocalRenewalBilling
 {
     /** 控制台协议串 → 老接口的协议码（契约 §5.4：1=tcp、2=udp、3=tcp+udp） */
     private const NAT_PROTOCOLS = [
@@ -92,7 +99,7 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
      */
     public function getHostDetail(Supplier $supplier, int $hostId, ?string $jwt = null): array
     {
-        return $this->ok($this->operations($supplier)->hostDetail($hostId));
+        return $this->ok(['host' => $this->readHostForSync($this->operations($supplier), $hostId)]);
     }
 
     /**
@@ -100,7 +107,42 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
      */
     public function getModuleStatus(Supplier $supplier, int $hostId, string $type = 'host', ?string $jwt = null): array
     {
-        return $this->ok($this->operations($supplier)->hostStatus($hostId));
+        $status = $this->operations($supplier)->hostStatus($hostId);
+
+        // 老版接口只提供当前任务，任务消失不能证明本次重装已完成。
+        if ($type === 'reinstall' && array_key_exists('reinstalling', $status)) {
+            if ($status['reinstalling']) {
+                return $this->ok(['scope' => 'reinstall_task', 'status' => 'running', 'des' => '重装系统中']);
+            }
+
+            return $status['status'] === 'unknown'
+                ? $this->ok(['scope' => 'reinstall_task', 'status' => 'unknown', 'des' => '主控暂未返回重装状态'])
+                : $this->ok(['scope' => 'reinstall_task', 'status' => 'idle', 'des' => '主控当前没有正在执行的重装任务']);
+        }
+
+        if ($type === 'host' && ($status['reinstalling'] ?? false)) {
+            $status['status'] = 'task';
+            $status['des'] = '重装系统中';
+        }
+
+        unset($status['raw']);
+
+        return $this->ok($status);
+    }
+
+    public function confirmedProvisionDetail(Supplier $supplier, int $hostId): array
+    {
+        return $this->operations($supplier)->confirmedProvisionDetail($hostId);
+    }
+
+    public function idlePower(Supplier $supplier, int $hostId): ?string
+    {
+        return $this->operations($supplier)->idlePower($hostId);
+    }
+
+    public function canSubmitDownstreamReinstall(Supplier $supplier, int $hostId): bool
+    {
+        return $this->operations($supplier)->idlePower($hostId) !== null;
     }
 
     /**
@@ -125,6 +167,96 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
     public function resetPassword(Supplier $supplier, int $hostId, string $password, ?string $jwt = null): array
     {
         return $this->ok($this->operations($supplier)->resetPassword($hostId, $password));
+    }
+
+    public function requiresReinstallPassword(Supplier $supplier): bool
+    {
+        return $this->operations($supplier)->mode() === CloudApiMode::Dcims;
+    }
+
+    /** 本地代理重装：旧主控只收 os/port/format_data_disk=0，由主控生成新密码，避免把请求密码当回执。 */
+    public function submitDownstreamReinstall(Supplier $supplier, int $hostId, int $osId, int $port, #[\SensitiveParameter] ?string $password): array
+    {
+        $operations = $this->operations($supplier);
+        $legacy = $operations->mode() === CloudApiMode::Legacy;
+        throw_if($osId < 1 || $port < 1 || $port > 65535
+            || ($legacy && $password !== null)
+            || (! $legacy && trim((string) $password) === ''),
+            new BusinessException('重装参数与主控不匹配', 42200));
+        $receipt = $operations->reinstall($hostId, $legacy
+            ? ['os_id' => $osId, 'port' => $port, 'format_data_disk' => 0]
+            : ['os_id' => $osId, 'port' => $port, 'password' => $password, 'format_type' => 'first_partition']);
+        $accepted = $legacy && ($receipt['async_accepted'] ?? null) === true;
+        throw_unless($accepted || $this->confirmedSystemReceipt($receipt, $legacy, true),
+            new CloudApiException('主控未确认重装受理', null, $legacy ? CloudApiMode::Legacy : CloudApiMode::Dcims));
+
+        return $this->ok(array_intersect_key($receipt, ['password' => true, 'username' => true]));
+    }
+
+    public function submitDownstreamPasswordReset(Supplier $supplier, int $hostId, #[\SensitiveParameter] string $password): array
+    {
+        $operations = $this->operations($supplier);
+        $receipt = $operations instanceof LegacyCloudOperations
+            ? $operations->resetPassword($hostId, $password, allowPending: true)
+            : $operations->resetPassword($hostId, $password);
+        if ($operations instanceof LegacyCloudOperations && ($receipt['ok'] ?? null) === true && isset($receipt['password_pending'])) {
+            return $this->ok(['password_pending' => (bool) $receipt['password_pending']]);
+        }
+        throw_unless($this->confirmedSystemReceipt($receipt, $operations->mode() === CloudApiMode::Legacy, false),
+            new CloudApiException('主控未确认改密受理', null, $operations->mode()));
+
+        return $this->ok([]);
+    }
+
+    private function confirmedSystemReceipt(#[\SensitiveParameter] array $receipt, bool $legacy, bool $reinstall): bool
+    {
+        $raw = $receipt['raw'] ?? [];
+        if (($receipt['ok'] ?? null) !== true || ! is_array($raw)
+            || ! empty($raw['error']) || ! empty($raw['data']['error'])
+            || ! empty($raw['second_verify']) || ! empty($raw['data']['second_verify'])) {
+            return false;
+        }
+        $status = $raw['status'] ?? '';
+        $code = $raw['code'] ?? '';
+        if (! in_array($status, ['', 'success', 200, '200'], true) || ! in_array($code, ['', 200, '200'], true)) {
+            return false;
+        }
+
+        return $status !== '' || $code !== '' || ($legacy && ! $reinstall);
+    }
+
+    /**
+     * 主架自动生成临时密码的救援入口；生成的密码只放 data，不进入日志/消息。
+     *
+     * @return array<string, mixed>
+     */
+    public function rescue(Supplier $supplier, int $hostId, string $system = 'linux', ?string $jwt = null): array
+    {
+        $result = $this->legacyRescueOperations($supplier)->rescue($hostId, $system);
+        $password = trim((string) ($result['password'] ?? ''));
+
+        return $this->ok(
+            $password !== '' ? ['temporary_password' => $password] : [],
+            $password !== '' ? '救援模式指令已提交' : '发起救援系统成功'
+        );
+    }
+
+    public function rescueWithTemporaryPassword(Supplier $supplier, int $hostId, int $system, #[\SensitiveParameter] string $temporaryPassword): array
+    {
+        return $this->ok($this->legacyRescueOperations($supplier)->rescue($hostId, (string) $system, $temporaryPassword));
+    }
+
+    public function exitRescue(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        return $this->ok($this->legacyRescueOperations($supplier)->rescue($hostId, 'exit'));
+    }
+
+    private function legacyRescueOperations(Supplier $supplier): LegacyCloudOperations
+    {
+        $operations = $this->operations($supplier);
+        throw_unless($operations instanceof LegacyCloudOperations, new BusinessException('当前上游不支持该救援操作', 42200));
+
+        return $operations;
     }
 
     /**
@@ -169,7 +301,19 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
      */
     public function reinstall(Supplier $supplier, int $hostId, string $osId, ?string $jwt = null): array
     {
-        $result = $this->operations($supplier)->reinstall($hostId, ['os_id' => $osId]);
+        return $this->submitReinstall($supplier, $hostId, ['os_id' => $osId]);
+    }
+
+    public function reinstallWithPort(Supplier $supplier, int $hostId, string $osId, int $port, ?string $jwt = null): array
+    {
+        throw_if($port < 1 || $port > 65535, new BusinessException('远程端口不合法', 42200));
+
+        return $this->submitReinstall($supplier, $hostId, ['os_id' => $osId, 'port' => $port, 'format_data_disk' => 0]);
+    }
+
+    private function submitReinstall(Supplier $supplier, int $hostId, array $params): array
+    {
+        $result = $this->operations($supplier)->reinstall($hostId, $params);
 
         $data = [];
         if (isset($result['password']) && trim((string) $result['password']) !== '') {
@@ -182,30 +326,92 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
         return $this->ok($data, trim((string) ($result['message'] ?? '')) ?: '重装系统指令已提交');
     }
 
+    public function getSupportedModules(Supplier $supplier, int $hostId, ?string $jwt = null): array
+    {
+        // 两代都能读取流量曲线；新版没有 CPU、内存统计端点。
+        $modules = [[
+            'type' => 'default',
+            'function' => 'charts',
+            'name' => '监控',
+            'select' => [['value' => 'flow', 'label' => '流量']],
+        ]];
+        // 旧版魔方云有原生 /nat_acl 能力；新版接口不提供，不能对用户展示端口转发入口。
+        if ($this->operations($supplier) instanceof LegacyCloudOperations) {
+            $modules[] = [
+                'type' => 'custom',
+                'function' => 'nat_acl',
+                'name' => 'NAT 转发',
+                'select' => 'client_area',
+            ];
+        }
+
+        return $this->ok(['list' => $modules]);
+    }
+
     /**
      * @return array<string, mixed>
      */
     public function getMonitorChart(Supplier $supplier, int $hostId, array $query, ?string $jwt = null): array
     {
+        throw_if(($query['type'] ?? 'flow') !== 'flow', new BusinessException('当前上游仅提供流量曲线', 42200));
+        $operations = $this->operations($supplier);
+        foreach (['start', 'end'] as $bound) {
+            if (is_numeric($query[$bound] ?? null) && (int) $query[$bound] >= 1_000_000_000_000) {
+                $query[$bound] = intdiv((int) $query[$bound], 1000);
+            }
+        }
+        // 老版本用数值类型 2 查询 GB 数据；新版本曲线不提供单位，不猜测。
+        $rows = $operations->trafficChart($hostId, [...$query, 'type' => 2, 'unit' => 'GB']);
+
         return $this->ok([
-            'list' => $this->operations($supplier)->trafficChart($hostId, $query),
+            'unit' => $operations instanceof LegacyCloudOperations ? 'GB' : '',
+            'label' => ['流入', '流出'],
+            'list' => [
+                array_map(fn (array $row) => ['time' => $row['time'], 'value' => $row['in']], $rows),
+                array_map(fn (array $row) => ['time' => $row['time'], 'value' => $row['out']], $rows),
+            ],
         ]);
     }
 
+    /** 实例性能使用毫秒时间和网卡采样，不能拿按 GB 汇总的用量当作带宽。 */
+    public function getHostStatistics(Supplier $supplier, int $hostId, string $type, int $start, int $end): array
+    {
+        return $this->operations($supplier)->statistics($hostId, $type, ['start' => $start, 'end' => $end]);
+    }
+
+    public function getLocalProxyResource(
+        Supplier $supplier,
+        int $hostId,
+        string $action,
+        array $query = [],
+        ?string $jwt = null,
+    ): array {
+        $operations = $this->operations($supplier);
+        throw_unless(
+            $operations instanceof LegacyCloudOperations,
+            new BusinessException('当前主控不支持旧版财务监控接口', 42200),
+        );
+
+        return match ($action) {
+            'chart' => $operations->localProxyChart($hostId, $query),
+            'flow' => $operations->localProxyFlow($hostId),
+            'flow_data' => $operations->localProxyFlowData($hostId, $query),
+            default => throw new BusinessException('不支持的本地代理监控接口', 42200),
+        };
+    }
+
     /**
-     * @param  array<int|string, array<string, mixed>>  $queries
-     * @return array<string, mixed>
+     * @param  array<array-key, mixed>  $queries
+     * @return array<array-key, array{status_code:int, response:array<string, mixed>}>
      */
     public function getMonitorCharts(Supplier $supplier, int $hostId, array $queries, ?string $jwt = null): array
     {
-        $operations = $this->operations($supplier);
         $charts = [];
-
         foreach ($queries as $key => $query) {
-            $charts[(string) $key] = $operations->trafficChart($hostId, $query);
+            $charts[$key] = ['status_code' => 200, 'response' => $this->getMonitorChart($supplier, $hostId, is_array($query) ? $query : [], $jwt)];
         }
 
-        return $this->ok(['charts' => $charts]);
+        return $charts;
     }
 
     /**
@@ -254,9 +460,15 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
             }
 
             try {
-                $host = $operations->hostDetail($hostId);
+                $host = $this->readHostForSync($operations, $hostId);
             } catch (Throwable $exception) {
                 $results[$serviceId] = ['error' => $exception->getMessage()];
+
+                continue;
+            }
+
+            if (($host['domainstatus'] ?? '') === 'deleted') {
+                $results[$serviceId] = ['host' => $host];
 
                 continue;
             }
@@ -283,6 +495,42 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
         }
 
         return ['services' => $results];
+    }
+
+    /**
+     * 同步时只把明确确认的「实例不存在」当作已删除；空字段/上游占位值不往下发。
+     *
+     * @return array<string, mixed>
+     */
+    private function readHostForSync(CloudOperations $operations, int $hostId): array
+    {
+        try {
+            $host = $operations->hostDetail($hostId);
+        } catch (CloudApiException $exception) {
+            if (! $exception->confirmsMissingInstance()) {
+                throw $exception;
+            }
+
+            return ['id' => $hostId, 'domainstatus' => 'deleted'];
+        }
+
+        if (($host['domainstatus'] ?? '') === 'deleted') {
+            if ((int) ($host['id'] ?? 0) !== $hostId) {
+                throw new CloudApiException('主控返回的实例编号与绑定不一致，请核对绑定');
+            }
+
+            return ['id' => $hostId, 'domainstatus' => 'deleted'];
+        }
+
+        // 详情缺少登录信息时驱动会填空串和 0。同步时省略占位值，保留重装回执中的账号和端口。
+        if (trim((string) ($host['username'] ?? '')) === '') {
+            unset($host['username']);
+        }
+        if ((int) ($host['port'] ?? 0) === 0) {
+            unset($host['port']);
+        }
+
+        return $host;
     }
 
     /**
@@ -601,13 +849,16 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
         $operations = $this->operations($supplier);
 
         // 幂等：本地已经绑定过上游实例时只核实其存在，绝不重复下单。
+        $localPurchase = $order->invoice && DownstreamOrderIdentity::isLocalPurchase($order->invoice);
         $existingHostId = (int) ($existingService?->provision_data['upstream_host_id'] ?? 0);
         if ($existingService instanceof Service && $existingHostId <= 0) {
             $existingHostId = (int) ($existingService->upstreamBinding->upstream_service_id ?? 0);
         }
 
         if ($existingHostId > 0) {
-            $detail = $operations->hostDetail($existingHostId);
+            $detail = $localPurchase
+                ? $this->localProvisionDetail($operations, $existingHostId)
+                : $operations->hostDetail($existingHostId);
 
             return [
                 'requested_host' => (string) (($existingService?->provision_data['requested_host'] ?? '') ?: ''),
@@ -618,8 +869,45 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
         }
 
         $params = $this->buildProvisionParams($order, $product, $supplier);
+        $snapshot = is_array($order->config_snapshot ?? null) ? $order->config_snapshot : [];
+        $isolated = $this->isIsolatedLocalOrder($existingService, $order, $snapshot);
+        if ($isolated && $operations->mode() !== CloudApiMode::Legacy) {
+            throw new BusinessException('当前主控不支持本地代理独立客户隔离开通，已停止开通', 42200);
+        }
+        // 下游本地代理订单没有供魔方云去重的请求号。发出创建请求前先写未确认标记，
+        // 防止进程中断/丢响应后重启再次创建；只有人工核对后才能清除。
+        $checkpoint = $localPurchase && $existingService instanceof Service && $existingService->exists;
+        if ($checkpoint) {
+            $state = is_array($existingService->provision_data ?? null) ? $existingService->provision_data : [];
+            throw_if(! empty($state['upstream_provision_uncertain_at']),
+                new ProvisionRetryNotAllowedException('上次魔方云开通结果未确认，请先人工核对'));
+            if (! $isolated) {
+                $state['upstream_provision_uncertain_at'] = now()->toDateTimeString();
+                $state['upstream_provision_uncertain_reason'] = '魔方云创建请求尚未取得实例编号';
+                $existingService->forceFill(['provision_data' => $state])->saveOrFail();
+            }
+        }
+        if ($isolated && $existingService instanceof Service) {
+            $name = $this->prepareIsolatedLocalClient($params, $existingService, $order, $snapshot, $supplier);
+            $params['require_new_client'] = true;
+            $params['client_username'] = $name;
+            $params['client_ready_callback'] = function (int $clientId, string $username) use ($existingService, $order, $name): void {
+                if ($username !== $name) {
+                    throw new BusinessException('独立 VPC 客户名与订单不一致，已停止开通', 42200);
+                }
+                $this->saveIsolatedLocalClient($existingService, $order, $username, $clientId);
+            };
+        }
+        $params['local_purchase'] = $localPurchase;
 
-        $result = $operations->provision($params);
+        try {
+            $result = $operations->provision($params);
+        } catch (Throwable $exception) {
+            if ($isolated && $this->isExplicitRejection($exception)) {
+                $this->clearHostUncertainCheckpoint($existingService, $order);
+            }
+            throw $exception;
+        }
         if (($result['ok'] ?? false) !== true) {
             throw new BusinessException($this->messageOf($result), 42200);
         }
@@ -630,11 +918,20 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
         }
 
         $hostId = (int) $hostId;
+        if ($checkpoint) {
+            $freshService = $existingService->fresh();
+            $state = is_array($freshService->provision_data ?? null) ? $freshService->provision_data : $state;
+            $state['upstream_host_id'] = $hostId;
+            unset($state['upstream_provision_uncertain_at'], $state['upstream_provision_uncertain_reason']);
+            $existingService->forceFill(['provision_data' => $state])->saveOrFail();
+        }
         $detail = [];
 
         try {
             // 刚开通的实例可能还在装系统，详情读不到不影响开通结果。
-            $detail = $operations->hostDetail($hostId);
+            $detail = $localPurchase
+                ? $this->localProvisionDetail($operations, $hostId)
+                : $operations->hostDetail($hostId);
         } catch (Throwable) {
             $detail = [];
         }
@@ -645,6 +942,28 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
             'upstream_host_id' => $hostId,
             'host_detail' => $detail,
         ];
+    }
+
+    /**
+     * 本地代理尚未确认的自动开通只接受主控明确稳定且已开机的实例；off/task/unknown
+     * 或实例号不一致都返回空，由只读复查任务继续核对，避免把关机或创建中误判为已开通。
+     *
+     * @return array<string, mixed>
+     */
+    private function localProvisionDetail(CloudOperations $operations, int $hostId): array
+    {
+        try {
+            $detail = $operations->confirmedProvisionDetail($hostId);
+        } catch (Throwable) {
+            return [];
+        }
+        if ($detail === []
+            || (int) ($detail['id'] ?? 0) !== $hostId
+            || ! in_array(strtolower(trim((string) ($detail['domainstatus'] ?? ''))), ['on', 'active'], true)) {
+            return [];
+        }
+
+        return $detail;
     }
 
     /**
@@ -689,6 +1008,183 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
     }
 
     /**
+     * 只有已开启独立 VPC 开关的本地代理 VPC/固定 NAT 订单才拆分独立客户。
+     * 校验原单/订单/发票/绑定归属，防止用其它订单的客户或伪造开通参数。
+     *
+     * @param  array<string, mixed>  $snapshot
+     */
+    private function isIsolatedLocalOrder(?Service $existingService, Order $order, array $snapshot): bool
+    {
+        if (! $existingService instanceof Service || ! $existingService->exists) {
+            return false;
+        }
+        $invoice = $order->invoice;
+        if (! $invoice instanceof Invoice || ! DownstreamOrderIdentity::isLocalPurchase($invoice)) {
+            return false;
+        }
+        $fixedNat = (int) ($snapshot['nat_acl_limit'] ?? 0) > 0 || ! empty($snapshot['default_nat_acl']);
+        $vpc = ($snapshot['network_type'] ?? '') === 'vpc';
+        if (! $vpc && ! $fixedNat) {
+            return false;
+        }
+        if (config('services.zjmf_upstream.local_purchase_enabled') !== true
+            || config('services.zjmf_upstream.local_vpc_enabled') !== true) {
+            throw new BusinessException('本地代理 VPC/固定 NAT 开通未开启，已停止开通', 42200);
+        }
+        if ((int) $invoice->user_id !== (int) $order->user_id || (int) $invoice->order_id !== (int) $order->id
+            || (int) $invoice->product_id !== (int) $order->product_id
+            || (int) $invoice->service_id !== (int) $existingService->id
+            || (int) $existingService->order_id !== (int) $order->id
+            || (int) $existingService->user_id !== (int) $order->user_id) {
+            throw new BusinessException('本地代理独立 VPC 订单归属不一致，已停止开通', 42200);
+        }
+        $binding = ZjmfUpstreamBinding::query()->where('invoice_id', (int) $invoice->id)
+            ->where('service_id', (int) $existingService->id)->first();
+        if (! $binding instanceof ZjmfUpstreamBinding || ! $binding->isFinanceLocal()
+            || ! DownstreamOrderIdentity::bindingMatches($invoice, $binding)) {
+            throw new BusinessException('本地代理独立 VPC 原购买绑定不一致，已停止开通', 42200);
+        }
+        if (array_intersect(['client', 'client_id', 'vpc'], array_keys($snapshot)) !== []) {
+            throw new BusinessException('本地代理独立 VPC 订单禁止指定固定客户或网络', 42200);
+        }
+        if ($fixedNat) {
+            if (! empty($snapshot['vpc_name'])) {
+                throw new BusinessException('固定 NAT 订单必须由主控自动规划网络，不接受指定 vpc_name', 42200);
+            }
+        } elseif ($vpc && (! is_string($snapshot['vpc_name'] ?? null)
+            || preg_match('/\AVPC-[a-f0-9]{16}\z/D', (string) $snapshot['vpc_name']) !== 1)) {
+            throw new BusinessException('本地代理 VPC 缺少本站独立网络名称，已停止开通', 42200);
+        }
+
+        return true;
+    }
+
+    /** @return string 本订单唯一且稳定的独立客户名 */
+    private function prepareIsolatedLocalClient(
+        array &$params,
+        Service $service,
+        Order $order,
+        array $snapshot,
+        Supplier $supplier,
+    ): string {
+        $invoice = $order->invoice;
+        if (! $invoice instanceof Invoice || ! DownstreamOrderIdentity::isLocalPurchase($invoice)) {
+            throw new BusinessException('本地代理独立 VPC 原单不存在', 42200);
+        }
+        $username = $this->isolatedLocalClientUsername($order, $invoice, $supplier);
+        $freshService = $service->fresh();
+        $state = is_array($freshService->provision_data ?? null) ? $freshService->provision_data : [];
+        $marker = $state['local_upstream_client'] ?? null;
+        if ($marker !== null) {
+            if (! is_array($marker)
+                || ! is_int($marker['client_id'] ?? null) || $marker['client_id'] < 1
+                || ($marker['username'] ?? null) !== $username
+                || (int) ($marker['order_id'] ?? 0) !== (int) $order->id
+                || (int) ($marker['invoice_id'] ?? 0) !== (int) $invoice->id) {
+                throw new BusinessException('原订单独立客户归属不一致，未继续开通', 42200);
+            }
+            $params['isolated_client_id'] = $marker['client_id'];
+        }
+
+        return $username;
+    }
+
+    private function isolatedLocalClientUsername(Order $order, Invoice $invoice, Supplier $supplier): string
+    {
+        $suffix = 'v'.substr(hash('sha256', (string) $invoice->idempotency_key.':'.(int) $order->id), 0, 16);
+        $prefix = (string) $this->client($supplier)->credentials()->userPrefix;
+        $username = substr($prefix, 0, max(0, 64 - strlen($suffix))).$suffix;
+        if (preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $username) !== 1) {
+            throw new BusinessException('无法生成独立 VPC 客户名', 42200);
+        }
+
+        return $username;
+    }
+
+    /** 在购买主机之前保存本订单已创建的独立客户 ID，并写入主机创建未确认 checkpoint。 */
+    private function saveIsolatedLocalClient(
+        Service $existingService,
+        Order $order,
+        #[\SensitiveParameter] string $username,
+        int $clientId,
+    ): void {
+        if ($clientId < 1) {
+            throw new BusinessException('独立 VPC 客户编号无效', 42200);
+        }
+        DB::transaction(function () use ($existingService, $order, $username, $clientId): void {
+            $service = Service::query()->lockForUpdate()->find((int) $existingService->id);
+            $invoice = Invoice::query()->where('order_id', (int) $order->id)
+                ->where('user_id', (int) $order->user_id)->lockForUpdate()->first();
+            if (! $service instanceof Service || ! $invoice instanceof Invoice
+                || ! DownstreamOrderIdentity::isLocalPurchase($invoice)
+                || (int) $invoice->service_id !== (int) $service->id
+                || (int) $invoice->user_id !== (int) $order->user_id
+                || (int) $service->order_id !== (int) $order->id
+                || (int) $service->user_id !== (int) $order->user_id) {
+                throw new BusinessException('独立 VPC 客户与订单绑定不一致，已停止开通', 42200);
+            }
+            $binding = ZjmfUpstreamBinding::query()->where('invoice_id', (int) $invoice->id)
+                ->where('service_id', (int) $service->id)->lockForUpdate()->first();
+            if (! $binding instanceof ZjmfUpstreamBinding || ! $binding->isFinanceLocal()
+                || ! DownstreamOrderIdentity::bindingMatches($invoice, $binding)) {
+                throw new BusinessException('独立 VPC 客户与原购买绑定不一致，已停止开通', 42200);
+            }
+            $state = is_array($service->provision_data ?? null) ? $service->provision_data : [];
+            $marker = [
+                'username' => $username, 'client_id' => $clientId,
+                'order_id' => (int) $order->id, 'invoice_id' => (int) $invoice->id,
+            ];
+            $existingMarker = $state['local_upstream_client'] ?? null;
+            if ($existingMarker !== null) {
+                if (! is_array($existingMarker)
+                    || ($existingMarker['username'] ?? null) !== $username
+                    || (int) ($existingMarker['client_id'] ?? 0) !== $clientId
+                    || (int) ($existingMarker['order_id'] ?? 0) !== (int) $order->id
+                    || (int) ($existingMarker['invoice_id'] ?? 0) !== (int) $invoice->id) {
+                    throw new BusinessException('原订单独立客户归属不一致，未继续开通', 42200);
+                }
+            } else {
+                $state['local_upstream_client'] = $marker;
+            }
+            $state['upstream_provision_uncertain_at'] = now()->toDateTimeString();
+            $state['upstream_provision_uncertain_reason'] = '魔方云创建请求尚未取得实例编号';
+            $service->forceFill(['provision_data' => $state])->saveOrFail();
+        });
+    }
+
+    /** 仅当主控明确拒绝创建主机（无实例副作用）时清除主机 checkpoint，保留本订单客户标记供重试复用。 */
+    private function clearHostUncertainCheckpoint(?Service $existingService, Order $order): void
+    {
+        if (! $existingService instanceof Service || ! $existingService->exists) {
+            return;
+        }
+        try {
+            DB::transaction(function () use ($existingService, $order): void {
+                $service = Service::query()->lockForUpdate()->find((int) $existingService->id);
+                if (! $service instanceof Service || (int) $service->order_id !== (int) $order->id
+                    || (int) $service->user_id !== (int) $order->user_id) {
+                    return;
+                }
+                $state = is_array($service->provision_data ?? null) ? $service->provision_data : [];
+                if (! isset($state['local_upstream_client'])) {
+                    return;
+                }
+                unset($state['upstream_provision_uncertain_at'], $state['upstream_provision_uncertain_reason']);
+                $service->forceFill(['provision_data' => $state])->saveOrFail();
+            });
+        } catch (Throwable) {
+            // 清理失败保留原 unknown checkpoint，安全优先。
+        }
+    }
+
+    private function isExplicitRejection(Throwable $exception): bool
+    {
+        $flags = get_object_vars($exception);
+
+        return ($flags['explicitRejection'] ?? false) === true && ($flags['connectionFailed'] ?? false) !== true;
+    }
+
+    /**
      * 开通入参归一：把订单快照里的配置翻译成两代实现共用的键集合。
      *
      * 值缺失一律不传（`null` / `''` / `0` 视为未指定），避免把默认值当成用户选择发给上游。
@@ -698,6 +1194,8 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
     private function buildProvisionParams(Order $order, Product $product, Supplier $supplier): array
     {
         $snapshot = is_array($order->config_snapshot ?? null) ? (array) $order->config_snapshot : [];
+        // 隐藏的固定项（如「节点id」）下单页不会提交，却是上游开通必填；用户显式提交的值优先。
+        $snapshot += self::hiddenFixedConfigDefaults($product->config_options);
         $userId = (int) ($order->user_id ?? 0);
         $prefix = $this->client($supplier)->credentials()->userPrefix;
 
@@ -706,6 +1204,10 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
             'hostname' => $this->stringValue($snapshot, ['hostname', 'host', 'domain']),
             'password' => $this->stringValue($snapshot, ['password', 'root_password', 'rootpass']),
             'os_id' => $this->stringValue($snapshot, ['os_id', 'os', 'image', 'mirror_os_id']),
+            'os_name' => self::osImageName(
+                $product->config_options,
+                $this->stringValue($snapshot, ['os_id', 'os', 'image', 'mirror_os_id'])
+            ),
             'area_id' => $this->intValue($snapshot, ['area_id', 'area', 'house_id']),
             'cpu' => $this->intValue($snapshot, ['cpu', 'cpu_num', 'cores']),
             'memory' => $this->intValue($snapshot, ['memory', 'memory_mb', 'ram']),
@@ -720,6 +1222,91 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
             'client_user_id' => $userId,
             'config_options' => $snapshot,
         ], static fn (mixed $value): bool => $value !== '' && $value !== 0 && $value !== []);
+    }
+
+    /**
+     * 订单里选中的系统对应的镜像名称（如 `CentOS-7.6.1810-x64`）；对应不上返回空串。
+     *
+     * 迁移来的商品里，系统选项的 value 是旧系统的配置项行号（如 6234872），不是魔方云上的镜像 ID，
+     * 直接提交上游会报「镜像ID错误」。名称才是两边共有的信息，开通时按它去上游镜像列表换出真实 ID。
+     * 配置项里的 version 形如 `CentOS^CentOS-7.6.1810-x64`，取最后一个 `^` 之后的部分。
+     */
+    public static function osImageName(mixed $configOptions, string $selectedValue): string
+    {
+        $selectedValue = trim($selectedValue);
+        if ($selectedValue === '' || ! is_array($configOptions)) {
+            return '';
+        }
+
+        foreach ($configOptions as $group) {
+            if (! is_array($group) || trim((string) ($group['submit_field'] ?? $group['field'] ?? '')) !== 'os') {
+                continue;
+            }
+
+            foreach ((array) ($group['sub_items'] ?? $group['sub'] ?? []) as $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+
+                $matches = trim((string) ($item['value'] ?? '')) === $selectedValue
+                    || trim((string) ($item['id'] ?? '')) === $selectedValue;
+                if (! $matches) {
+                    continue;
+                }
+
+                $label = trim((string) ($item['version'] ?? $item['option_name'] ?? ''));
+                $caret = strrpos($label, '^');
+
+                return trim($caret === false ? $label : substr($label, $caret + 1));
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * 从商品配置项里取出「隐藏且只有一个可选值」的项，作为开通参数的默认值（字段名 => 值）。
+     *
+     * 旧魔方财务用隐藏配置项给商品写死节点/区域等上游参数，下单页不展示也就不会提交。
+     * 只取恰好一个未隐藏子项的分组：多个候选值时无法替用户决定，宁可不补，让上游报缺参。
+     *
+     * @return array<string, string>
+     */
+    public static function hiddenFixedConfigDefaults(mixed $configOptions): array
+    {
+        if (! is_array($configOptions)) {
+            return [];
+        }
+
+        $defaults = [];
+        foreach ($configOptions as $group) {
+            if (! is_array($group) || ! filter_var($group['hidden'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+                continue;
+            }
+
+            $field = trim((string) ($group['submit_field'] ?? $group['field'] ?? ''));
+            if ($field === '') {
+                continue;
+            }
+
+            $candidates = [];
+            foreach ((array) ($group['sub_items'] ?? $group['sub'] ?? []) as $item) {
+                if (is_array($item) && ! filter_var($item['hidden'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+                    $candidates[] = $item;
+                }
+            }
+
+            if (count($candidates) !== 1) {
+                continue;
+            }
+
+            $value = trim((string) ($candidates[0]['value'] ?? ''));
+            if ($value !== '') {
+                $defaults[$field] = $value;
+            }
+        }
+
+        return $defaults;
     }
 
     private function resolveUpstreamProductId(Product $product, Supplier $supplier): int
@@ -912,8 +1499,9 @@ final class MofangCloudAdapter implements ProvidesConsoleAccess, ProvidesConsole
             'internal_port' => trim((string) ($row['int_port'] ?? '')),
             'protocol' => $protocol,
             'protocol_label' => $label,
-            'can_delete' => $id > 0,
-            'is_default' => $name === '默认',
+            'can_delete' => $id > 0 && (! array_key_exists('can_delete', $row) || filter_var($row['can_delete'], FILTER_VALIDATE_BOOL)),
+            // 兼容只提供默认名称的旧主控，同时保护明确标为默认的自定义名称规则。
+            'is_default' => $name === '默认' || filter_var($row['is_default'] ?? false, FILTER_VALIDATE_BOOL),
         ];
     }
 

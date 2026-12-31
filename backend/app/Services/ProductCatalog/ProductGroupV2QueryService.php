@@ -22,6 +22,7 @@ class ProductGroupV2QueryService
 {
     public function __construct(
         private readonly ProductSiteService $siteProducts,
+        private readonly SitePurchaseLineCatalog $purchaseLines,
     ) {}
 
     /**
@@ -214,7 +215,8 @@ class ProductGroupV2QueryService
         $firstGroupCode = trim((string) ($filters['first_product_group_code'] ?? ''));
         $productType = trim((string) ($filters['product_type'] ?? ''));
 
-        return SiteProductGroupQuery::visibleSecondGroups(
+        /** @var LengthAwarePaginator<int, SecondProductGroup> $groups */
+        $groups = SiteProductGroupQuery::visibleSecondGroups(
             $firstGroupCode !== '' ? $firstGroupCode : null,
             $productType !== '' ? $productType : null,
         )
@@ -235,6 +237,10 @@ class ProductGroupV2QueryService
             ->orderBy('second_product_groups.sort_order')
             ->orderBy('second_product_groups.id')
             ->paginate($this->perPage($filters, 20, 50), ['*'], 'page', $this->page($filters));
+
+        $this->purchaseLines->attach($groups->items());
+
+        return $groups;
     }
 
     /**
@@ -426,10 +432,6 @@ class ProductGroupV2QueryService
 
     private function directProductCountSubquery(string $outerColumn, int $level): Builder
     {
-        if ($level !== 3) {
-            return Product::query()->selectRaw('COUNT(*)')->whereRaw('1 = 0');
-        }
-
         return Product::query()
             ->selectRaw('COUNT(*)')
             ->whereColumn('products.product_group_id', $outerColumn);

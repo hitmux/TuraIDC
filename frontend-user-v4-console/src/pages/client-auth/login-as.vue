@@ -27,7 +27,6 @@
   </auth-shell>
 </template>
 <script setup lang="ts">
-import { resolveSafeInternalPath } from '@turaidc/shared/runtime';
 import { CheckCircleIcon, ErrorCircleIcon, LoadingIcon } from 'tdesign-icons-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
@@ -36,6 +35,7 @@ import { useRoute, useRouter } from 'vue-router';
 import AuthShell from '@/components/auth/AuthShell.vue';
 import { t } from '@/locales';
 import { useUserStore } from '@/store';
+import { resolveRedirectPath } from '@/utils/authRedirect';
 import { toUserMessage } from '@/utils/userMessage';
 
 interface RuntimeHandledError {
@@ -55,7 +55,7 @@ const LOGIN_AS_CODE_EVENT = 'turaidc:login-as-code';
 const LOGIN_AS_MESSAGE_TIMEOUT_MS = 10000;
 let messageTimer: number | null = null;
 
-const redirectPath = computed(() => resolveSafeInternalPath(route.query.redirect, '/client/dashboard'));
+const redirectPath = computed(() => resolveRedirectPath(route.query.redirect));
 
 const resultTitle = computed(() => {
   if (status.value === 'success') return t('clientAuth.loginAs.success');

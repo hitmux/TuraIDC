@@ -1726,7 +1726,13 @@ async function loadCustomerGroupOptions() {
 
 function handleTabChange(value: string | number) {
   activeTab.value = String(value) as TabName;
-  router.replace({ query: { ...route.query, tab: activeTab.value === 'basic' ? undefined : activeTab.value } });
+  router.replace({
+    query: {
+      ...route.query,
+      tab: activeTab.value === 'basic' ? undefined : activeTab.value,
+      invoice: activeTab.value === 'invoices' ? route.query.invoice : undefined,
+    },
+  });
   if (activeTab.value === 'services' && !loadedTabs.services) loadServices();
   if (activeTab.value === 'invoices' && !loadedTabs.invoices) loadInvoices();
   if (activeTab.value === 'balance' && !loadedTabs.balance) loadBalance();
@@ -2488,7 +2494,7 @@ async function handleServiceRefund() {
 }
 
 async function openInvoiceDrawer(row: Row) {
-  if (!row?.id) return;
+  if (!isEntityId(row?.id)) return;
   invoiceDrawer.currentId = Number(row.id);
   invoiceDrawer.detail = normalizeInvoiceDetail({ invoice: row }, row);
   invoiceDrawer.visible = true;
@@ -2501,6 +2507,18 @@ function closeInvoiceDrawer() {
   invoiceDrawer.cancelLoading = false;
   invoiceDrawer.currentId = 0;
   invoiceDrawer.detail = { invoice: {}, payments: [], items: [], logs: [] };
+  if (route.query.invoice) {
+    void router.replace({ query: { ...route.query, invoice: undefined } });
+  }
+}
+
+async function openLinkedInvoice() {
+  const { tab, invoice } = route.query;
+  if (tab !== 'invoices' || typeof invoice !== 'string') return;
+  if (!/^[1-9]\d*$/.test(invoice)) return;
+  const id = Number(invoice);
+  if (!Number.isSafeInteger(id) || id === invoiceDrawer.currentId) return;
+  await openInvoiceDrawer({ id });
 }
 
 async function reloadInvoiceDrawer() {
@@ -2965,6 +2983,7 @@ onMounted(() => {
     handleTabChange(activeTab.value);
   }
   loadDetail();
+  void openLinkedInvoice();
 });
 
 // 监听 URL tab 变化（同路由复用时触发）
@@ -2974,7 +2993,15 @@ watch(
     const q = Array.isArray(val) ? val[0] : val;
     if (q && VALID_DETAIL_TABS.includes(q as TabName) && activeTab.value !== q) {
       handleTabChange(q);
+      void openLinkedInvoice();
     }
+  },
+);
+
+watch(
+  () => route.query.invoice,
+  () => {
+    void openLinkedInvoice();
   },
 );
 </script>

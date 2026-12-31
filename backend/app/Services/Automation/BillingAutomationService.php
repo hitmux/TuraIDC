@@ -6,12 +6,14 @@ namespace App\Services\Automation;
 
 use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
+use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Constants\UserNotificationType;
 use App\Models\AutomationLog;
 use App\Models\Invoice;
 use App\Models\Service;
 use App\Services\Finance\PaymentService;
+use App\Services\Finance\ZjmfV10Reservation;
 use App\Services\Notification\UserNotificationService;
 use App\Services\Provisioning\ServiceDeliveryNotification;
 use App\Services\Provisioning\ServiceRenewService;
@@ -19,6 +21,7 @@ use App\Services\System\NotificationService;
 use App\Services\System\SettingService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class BillingAutomationService
@@ -43,8 +46,14 @@ class BillingAutomationService
             'invoices_marked_overdue' => $this->markInvoicesOverdue($config),
         ];
 
-        $results += app(PaymentService::class)->recoverPaidInvoiceFulfillments();
+        // 续费履约补偿：检查已支付但 fulfillment_pending 未清除的续费账单
+        $renewFulfillmentRecovered = $this->recoverStuckFulfillments();
+        $paidRecovery = app(PaymentService::class)->recoverPaidInvoiceFulfillments();
+        $paidRecovery['fulfillment_recovered'] = $renewFulfillmentRecovered + $paidRecovery['fulfillment_recovered'];
+        $results += $paidRecovery;
         $results['delivery_email_requeued'] = app(ServiceDeliveryNotification::class)->recoverPending();
+        // V10 原生新购的已付未开始履约补偿（只拾取尚未进入开通中的原订单，不重复扣款/开通）。
+        $results['zjmf_purchases_queued'] = ZjmfV10Reservation::queueUnstartedPurchases();
 
         return $results;
     }
@@ -615,5 +624,95 @@ class BillingAutomationService
         }
 
         return null;
+    }
+
+    /**
+     * 续费履约补偿恢复
+     *
+     * 扫描已支付但 fulfillment_pending 未清除的续费账单，
+     * 重新触发续费履约流程以修复支付事务提交后 handlePaidInvoice 未完成导致的缺口。
+     */
+    private function recoverStuckFulfillments(): int
+    {
+        $query = Invoice::query()
+            ->with('service')
+            ->where('status', InvoiceStatus::PAID)
+            ->where('type', OrderType::RENEW)
+            ->whereNotNull('config_snapshot');
+
+        if (DB::getDriverName() === 'mysql') {
+            // 兼容 MySQL 5.7.44 与 8.x，避免 JSON_UNQUOTE 将布尔 false 误匹配为真值
+            $query->whereRaw(
+                "JSON_EXTRACT(config_snapshot, '$.fulfillment_pending') IN (CAST('true' AS JSON), CAST('1' AS JSON), CAST('\"1\"' AS JSON), CAST('\"true\"' AS JSON))"
+            );
+        } else {
+            $query->where(function (Builder $sub): void {
+                $sub->where('config_snapshot->fulfillment_pending', true)
+                    ->orWhereIn('config_snapshot->fulfillment_pending', [1, '1', 'true']);
+            });
+        }
+
+        $stuckInvoices = $query->lazyById(100);
+
+        $count = 0;
+
+        foreach ($stuckInvoices as $invoice) {
+            try {
+                $fulfilledDuringRecovery = false;
+                if (! $this->serviceRenewService->isRenewInvoiceFulfilled($invoice)) {
+                    $service = $this->serviceRenewService->processPaidRenewInvoice($invoice);
+                    if (! $this->serviceRenewService->isRenewInvoiceFulfilled($invoice->fresh() ?? $invoice, $service)) {
+                        Log::warning('[定时任务] 续费履约补偿尚未完成，保留 pending 等待后续重试', [
+                            'invoice_id' => $invoice->id,
+                            'invoice_no' => $invoice->invoice_no ?? '',
+                        ]);
+
+                        continue;
+                    }
+                    $fulfilledDuringRecovery = true;
+                }
+
+                if (! app(PaymentService::class)->clearFulfillmentPending($invoice)) {
+                    if (! $fulfilledDuringRecovery) {
+                        continue;
+                    }
+
+                    // 续费事务内已原子清除 fulfillment_pending 时，补清可能残留的 renewal_review 标记。
+                    $this->clearResidualRenewalReviewFlag($invoice);
+                }
+
+                Log::info('[定时任务] 续费履约补偿恢复成功', [
+                    'invoice_id' => $invoice->id,
+                    'invoice_no' => $invoice->invoice_no ?? '',
+                ]);
+                $count++;
+            } catch (\Throwable $exception) {
+                Log::warning('[定时任务] 续费履约补偿恢复失败', [
+                    'invoice_id' => $invoice->id,
+                    'invoice_no' => $invoice->invoice_no ?? '',
+                    'message' => $exception->getMessage(),
+                ]);
+            }
+        }
+
+        return $count;
+    }
+
+    private function clearResidualRenewalReviewFlag(Invoice $invoice): void
+    {
+        DB::transaction(function () use ($invoice): void {
+            $current = Invoice::query()->lockForUpdate()->find($invoice->id);
+            if (! $current instanceof Invoice || (int) $current->status !== InvoiceStatus::PAID) {
+                return;
+            }
+
+            $snapshot = is_array($current->config_snapshot) ? $current->config_snapshot : [];
+            if (empty($snapshot['renewal_review'])) {
+                return;
+            }
+
+            unset($snapshot['renewal_review']);
+            $current->forceFill(['config_snapshot' => $snapshot])->saveQuietly();
+        });
     }
 }

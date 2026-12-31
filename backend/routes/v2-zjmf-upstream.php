@@ -7,11 +7,14 @@ use App\Http\Controllers\ZjmfUpstream\CartController;
 use App\Http\Controllers\ZjmfUpstream\CreditController;
 use App\Http\Controllers\ZjmfUpstream\DcimController;
 use App\Http\Controllers\ZjmfUpstream\HostController;
+use App\Http\Controllers\ZjmfUpstream\LocalProxyController;
 use App\Http\Controllers\ZjmfUpstream\ProductController;
 use App\Http\Controllers\ZjmfUpstream\ProvisionController;
 use App\Http\Controllers\ZjmfUpstream\PushController;
 use App\Http\Controllers\ZjmfUpstream\TicketController;
 use App\Http\Controllers\ZjmfUpstream\UpgradeController;
+use App\Http\Controllers\ZjmfUpstream\V10UpstreamController;
+use App\Http\Middleware\ThrottleLocalProxyLogin;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -26,6 +29,89 @@ use Illuminate\Support\Facades\Route;
 // 登录：换取 JWT（免鉴权，单独限流防爆破）
 Route::post('/zjmf_api_login', [AuthController::class, 'login'])
     ->middleware('throttle:20,1');
+
+// 财务 3.8 选择「智简魔方」并使用 mf_cloud 本地代理：目录/新购/续费、生命周期、电源与只读资源。
+// VNC/重装/改密/救援、NAT、VPC 写均未注册。
+Route::prefix('local')->group(function (): void {
+    Route::post('/zjmf_api_login', [LocalProxyController::class, 'login'])->middleware(ThrottleLocalProxyLogin::class);
+
+    Route::middleware(['zjmf.upstream:required,local', 'throttle:zjmf-upstream-api'])
+        ->controller(LocalProxyController::class)->group(function (): void {
+            Route::get('/console/v1/cart', 'probe');
+            Route::get('/cart/all', 'listing');
+            Route::get('/cart/credit', 'credit');
+            Route::get('/cart/get_product_config', 'configuration');
+            Route::get('/api/product/{id}', 'show')->whereNumber('id');
+            Route::get('/local_proxy/product/{id}/mf_cloud/vpc_network/search', 'networks')->whereNumber('id');
+            Route::post('/local_proxy/product/{id}/mf_cloud/vpc_network', 'createNetwork')->whereNumber('id')
+                ->middleware('throttle:zjmf-upstream-write');
+            Route::delete('/console/v1/cart', 'purchase')->defaults('action', 'clear');
+            Route::post('/console/v1/cart', 'purchase')->defaults('action', 'add');
+            Route::post('/console/v1/cart/settle', 'purchase')->defaults('action', 'settle')->middleware('throttle:zjmf-upstream-write');
+            Route::post('/console/v1/pay', 'purchase')->defaults('action', 'pay')->middleware('throttle:zjmf-upstream-write');
+            Route::get('/host/header', 'host')->defaults('action', 'header');
+            Route::post('/host/renew', 'renew')->middleware('throttle:zjmf-upstream-write');
+            Route::post('/host/cancel', 'lifecycle')->defaults('action', 'cancel')->middleware('throttle:zjmf-upstream-write');
+            Route::get('/console/v1/mf_cloud/{id}', 'host')->defaults('action', 'detail')->whereNumber('id');
+            foreach (['status', 'remote_info', 'ip', 'real_data'] as $action) {
+                Route::get('/console/v1/mf_cloud/{id}/'.$action, 'host')->defaults('action', $action)->whereNumber('id');
+            }
+            Route::get('/console/v1/mf_cloud/{id}/disk', 'resource')->whereNumber('id');
+            foreach (['chart', 'flow', 'flow_data'] as $action) {
+                Route::get('/console/v1/mf_cloud/{id}/'.$action, 'resource')->defaults('action', $action)->whereNumber('id');
+            }
+            Route::get('/console/v1/mf_cloud/{id}/nat_acl', 'nat')->whereNumber('id');
+            Route::post('/console/v1/mf_cloud/{id}/nat_acl', 'nat')->whereNumber('id')
+                ->middleware('throttle:zjmf-upstream-write');
+            Route::delete('/console/v1/mf_cloud/{id}/nat_acl', 'nat')->whereNumber('id')
+                ->middleware('throttle:zjmf-upstream-write');
+            foreach (['on', 'off', 'reboot', 'hard_off', 'hard_reboot'] as $action) {
+                Route::post('/console/v1/mf_cloud/{id}/'.$action, 'power')->defaults('action', $action)->whereNumber('id')
+                    ->middleware('throttle:zjmf-upstream-write');
+            }
+            foreach (['suspend', 'unsuspend'] as $action) {
+                Route::post('/console/v1/mf_cloud/{id}/'.$action, 'lifecycle')->defaults('action', $action)->whereNumber('id')
+                    ->middleware('throttle:zjmf-upstream-write');
+            }
+            foreach (['vnc', 'reset_password', 'reinstall', 'rescue', 'rescue_exit'] as $action) {
+                Route::post('/console/v1/mf_cloud/{id}/'.$action, 'control')->defaults('action', $action)->whereNumber('id')
+                    ->middleware('throttle:zjmf-upstream-write');
+            }
+        });
+});
+
+// 魔方财务选择「V10」供应商时的原生协议（相对基址 /api/v2/zjmf/v10）。
+// 自动新购与余额支付默认关闭（services.zjmf_upstream.v10_purchase_enabled），
+// 目录默认留空关闭；仅显式配置商品范围、购买开关与出口 IP 白名单后才可交易。
+Route::prefix('v10')->group(function (): void {
+    Route::post('/api/v1/auth', [V10UpstreamController::class, 'auth'])->middleware('throttle:20,1');
+
+    // 原版 V10 对公开商品允许匿名读标准价；带认证头时必须完整验签，不能回退匿名。
+    Route::middleware(['throttle:60,1,zjmf-v10-catalog', 'zjmf.upstream:catalog,v10'])->group(function (): void {
+        Route::get('/api/v1/product', [V10UpstreamController::class, 'products']);
+        Route::get('/api/v1/group/product', [V10UpstreamController::class, 'groups']);
+        Route::get('/api/v1/product/{id}', [V10UpstreamController::class, 'show'])->whereNumber('id');
+    });
+
+    Route::prefix('console/v1')->middleware(['zjmf.upstream:required,v10', 'throttle:zjmf-upstream-api'])
+        ->controller(V10UpstreamController::class)->group(function (): void {
+            Route::get('/account', 'account');
+            Route::prefix('product/{id}')->whereNumber('id')->group(function (): void {
+                Route::get('/mf_cloud/order_page', 'orderPage');
+                Route::get('/mf_cloud/image', 'images');
+                Route::get('/mf_cloud/line/{line_id}', 'line')->whereNumber('line_id');
+                Route::get('/mf_cloud/data_center', 'centers');
+                Route::get('/mf_cloud/vpc_network/search', 'networks');
+                Route::get('/self_defined_field/order_page', 'fields');
+                Route::post('/mf_cloud/duration', 'durations');
+                Route::post('/config_option', 'quote');
+            });
+            Route::post('/cart', 'checkCart');
+            Route::delete('/cart', 'clearCart');
+            Route::post('/cart/settle', 'settle')->middleware('throttle:zjmf-upstream-write');
+            Route::post('/pay', 'pay')->middleware('throttle:zjmf-upstream-write');
+        });
+});
 
 // 其余业务接口统一走 zjmf.upstream 鉴权中间件。
 // 限流放在鉴权之后：中间件顺序即数组顺序，先解析 JWT 得到对接账号（限流按账号+IP

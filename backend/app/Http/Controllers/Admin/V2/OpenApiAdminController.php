@@ -7,18 +7,23 @@ namespace App\Http\Controllers\Admin\V2;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\V2\OpenApi\ListOpenApiKeysRequest;
-use App\Http\Requests\Admin\V2\OpenApi\ListOpenApiUsageLogsRequest;
 use App\Http\Requests\Admin\V2\OpenApi\ListUpstreamUsageLogsRequest;
 use App\Http\Requests\Admin\V2\OpenApi\SaveOpenApiConfigRequest;
 use App\Http\Requests\Admin\V2\OpenApi\UpdateOpenApiKeyStatusRequest;
+use App\Http\Requests\OpenApi\UsageReportRequest;
 use App\Http\Resources\Admin\V2\AdminOpenApiKeyResource;
 use App\Http\Resources\Admin\V2\AdminOpenApiUsageLogResource;
 use App\Models\ApiKey;
 use App\Models\ApiKeyUsageLog;
 use App\Models\Setting;
+use App\Services\OpenApi\ApiKeyUsageLogService;
+use App\Services\OpenApi\ApiMonitor;
 use App\Services\OpenApi\OpenApiConfig;
 use App\Support\SqlLike;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 
 class OpenApiAdminController extends Controller
 {
@@ -37,9 +42,15 @@ class OpenApiAdminController extends Controller
     public function saveConfig(SaveOpenApiConfigRequest $request): JsonResponse
     {
         $data = $request->validated();
+        if ($request->has('debug_enabled')) {
+            $debugData = $request->validate([
+                'debug_enabled' => ['in:0,1,true,false'],
+            ]);
+            $data['debug_enabled'] = $debugData['debug_enabled'];
+        }
 
         $values = [];
-        foreach (['enabled', 'require_phone', 'require_verified'] as $booleanKey) {
+        foreach (['enabled', 'debug_enabled', 'require_phone', 'require_verified'] as $booleanKey) {
             if (array_key_exists($booleanKey, $data)) {
                 $values[$booleanKey] = in_array($data[$booleanKey], [1, '1', true, 'true'], true) ? '1' : '0';
             }
@@ -108,19 +119,42 @@ class OpenApiAdminController extends Controller
         return $this->success([], 'API 密钥已删除');
     }
 
-    public function usageLogs(ListOpenApiUsageLogsRequest $request, int $id): JsonResponse
+    /**
+     * 全站开放接口调用监控（只读，权限挂在 OPEN_API_VIEW，限流由路由声明）。
+     */
+    public function monitor(Request $request, ApiMonitor $monitor): JsonResponse
     {
-        $this->findKey($id);
+        $filters = $request->validate([
+            'days' => ['sometimes', 'integer', 'in:1,7,30'],
+            'key_id' => ['sometimes', 'integer', 'min:1'],
+            'status' => ['sometimes', 'integer', 'between:400,599'],
+            'user_id' => ['sometimes', 'integer', 'min:1'],
+        ]);
 
-        $page = $request->pageNumber();
-        $pageSize = $request->pageSize();
+        return $this->success($monitor->forAdmin($filters))
+            ->header('Cache-Control', 'private, no-store');
+    }
 
-        $paginator = ApiKeyUsageLog::query()
-            ->where('api_key_id', $id)
-            ->orderByDesc('created_at')
-            ->paginate($pageSize, ['*'], 'page', $page);
+    public function usageLogs(UsageReportRequest $request, int $id, ApiKeyUsageLogService $logs): JsonResponse|Response
+    {
+        $key = $this->findKey($id);
+        $filters = $request->validated();
+        if (! empty($filters['export'])) {
+            return $this->usageCsvResponse($logs->exportCsv($key, $filters), (int) $key->id);
+        }
 
-        return $this->paginate($paginator, AdminOpenApiUsageLogResource::class);
+        return $this->success($logs->report($key, $filters))
+            ->header('Cache-Control', 'private, no-store');
+    }
+
+    private function usageCsvResponse(string $csv, int $keyId): Response
+    {
+        return response($csv, 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="api-key-'.$keyId.'-usage-logs-'.Carbon::now()->format('YmdHis').'.csv"',
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     /**

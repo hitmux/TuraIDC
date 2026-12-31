@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Services\ClientServiceConsole;
 
+use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Models\Supplier;
 use App\Models\User;
 use App\Services\System\OperationLogService;
+use App\Services\Upstream\Contracts\ProvidesSnapshotPolicies;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -55,9 +58,22 @@ class ServiceSnapshotService
         }
 
         try {
-            $response = $runtime->getSnapshots($supplier, (int) $hostId, $jwt);
+            $response = $runtime->getSnapshots($supplier, $hostId, $jwt);
             $this->detailService->assertSuccess($response, '读取快照列表');
             $payload = $this->detailService->extractPayload($response);
+            $advanced = [];
+            if ($runtime instanceof ProvidesSnapshotPolicies) {
+                $advanced['disks'] = is_array($payload['disks'] ?? null) ? $payload['disks'] : [];
+                try {
+                    $advanced['policies'] = $runtime->snapshotPolicies($service, $supplier, (string) $hostId);
+                } catch (Throwable $exception) {
+                    // 自动策略与手动快照权限独立，策略读取失败时保留磁盘和快照操作。
+                    Log::warning('[服务控制台] 读取自动快照策略失败', [
+                        'service_id' => $serviceId,
+                        'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                    ]);
+                }
+            }
             $rows = is_array($payload['list'] ?? null) ? $payload['list'] : [];
         } catch (Throwable $exception) {
             return $this->failed($service->id, $exception, '读取快照失败，请稍后重试');
@@ -82,8 +98,8 @@ class ServiceSnapshotService
                 'size_gb' => round((float) ($row['size_gb'] ?? 0), 2),
                 'created_at' => (string) ($row['created_at'] ?? ''),
                 'status' => (string) ($row['status'] ?? ''),
-                'can_delete' => $canDelete && (int) ($row['id'] ?? 0) > 0,
-                'can_restore' => $canRestore && (int) ($row['id'] ?? 0) > 0,
+                'can_delete' => $canDelete && ($row['can_delete'] ?? true) && (int) ($row['id'] ?? 0) > 0,
+                'can_restore' => $canRestore && ($row['can_restore'] ?? true) && (int) ($row['id'] ?? 0) > 0,
             ];
 
             if ($item['type'] === 'backup') {
@@ -99,6 +115,7 @@ class ServiceSnapshotService
             'supported' => true,
             'message' => $snapshots === [] && $backups === [] ? '当前暂无快照' : '',
             'error' => '',
+            ...$advanced,
             'can_create' => is_callable([$runtime, 'createSnapshot']),
             'snapshots' => $snapshots,
             'backups' => $backups,
@@ -124,16 +141,32 @@ class ServiceSnapshotService
         throw_if($diskId < 0, new BusinessException('磁盘 ID 不正确', 42200));
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+        $advancedSnapshotData = [];
+        if ($runtime instanceof ProvidesSnapshotPolicies) {
+            throw_if((int) $service->status !== ServiceStatus::ACTIVE, new BusinessException('当前服务不可操作快照'));
+            $rawKeepDays = $data['keep_days'] ?? null;
+            $keepDays = $rawKeepDays === null || $rawKeepDays === '' ? 7 : (int) $rawKeepDays;
+            throw_if($keepDays < 1 || $keepDays > 365, new BusinessException('快照保留天数需在 1 至 365 天之间', 42200));
+            $diskKey = trim((string) ($data['disk_key'] ?? ''));
+            if ($diskKey === '') {
+                $diskKey = $this->resolveDefaultSnapshotDiskKey($runtime, $supplier, $hostId, $jwt);
+            }
+            $advancedSnapshotData = ['keep_days' => $keepDays];
+            if ($diskKey !== '') {
+                $advancedSnapshotData['disk_key'] = $diskKey;
+            }
+        }
         throw_if(! is_callable([$runtime, 'createSnapshot']), new BusinessException('当前上游不提供快照创建能力', 42200));
 
         if ($diskId > 0) {
-            $this->assertDiskOwnedByHost($runtime, $supplier, (int) $hostId, $jwt, $diskId);
+            $this->assertDiskOwnedByHost($runtime, $supplier, $hostId, $jwt, $diskId);
         }
 
-        $response = $runtime->createSnapshot($supplier, (int) $hostId, array_filter([
+        $response = $runtime->createSnapshot($supplier, $hostId, array_filter([
             'name' => $name,
             'type' => $type,
             'disk_id' => $diskId,
+            ...$advancedSnapshotData,
         ], static fn (mixed $value): bool => $value !== 0), $jwt);
         $this->detailService->assertSuccess($response, $type === 'backup' ? '创建备份' : '创建快照');
 
@@ -142,7 +175,7 @@ class ServiceSnapshotService
         $this->operationLogService->writeServiceConsoleLog($service, 'service.console.snapshot.create', [
             'category' => 'snapshot',
             'summary' => ($type === 'backup' ? '创建备份 ' : '创建快照 ').$name,
-            'host_id' => (int) $hostId,
+            'host_id' => $hostId,
             'name' => $name,
             'type' => $type,
             'disk_id' => $diskId,
@@ -150,6 +183,36 @@ class ServiceSnapshotService
         ], $context);
 
         return ['message' => $message];
+    }
+
+    /**
+     * 缺省磁盘安全解析：唯一系统盘优先，其次唯一磁盘，多盘无法唯一确认时交由上游适配器拒绝。
+     */
+    private function resolveDefaultSnapshotDiskKey(object $runtime, Supplier $supplier, int|string $hostId, string $jwt): string
+    {
+        if (! is_callable([$runtime, 'getSnapshots'])) {
+            return '';
+        }
+        try {
+            $response = $runtime->getSnapshots($supplier, $hostId, $jwt);
+            $this->detailService->assertSuccess($response, '读取磁盘列表');
+            $payload = $this->detailService->extractPayload($response);
+        } catch (Throwable) {
+            return '';
+        }
+        $disks = array_values(array_filter(is_array($payload['disks'] ?? null) ? $payload['disks'] : [], 'is_array'));
+        $system = array_values(array_filter(
+            $disks,
+            fn (array $disk): bool => ! empty($disk['is_system']) || str_starts_with((string) ($disk['name'] ?? ''), '系统盘')
+        ));
+        if (count($system) === 1 && ! empty($system[0]['key'])) {
+            return (string) $system[0]['key'];
+        }
+        if (count($disks) === 1 && ! empty($disks[0]['key'])) {
+            return (string) $disks[0]['key'];
+        }
+
+        return '';
     }
 
     /**
@@ -162,12 +225,15 @@ class ServiceSnapshotService
         throw_if($snapshotId <= 0, new BusinessException('快照不存在', 42200));
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+        if ($runtime instanceof ProvidesSnapshotPolicies) {
+            throw_if((int) $service->status !== ServiceStatus::ACTIVE, new BusinessException('当前服务不可操作快照'));
+        }
         throw_if(! is_callable([$runtime, 'deleteSnapshot']), new BusinessException('当前上游不提供快照删除能力', 42200));
 
         // 严格校验快照归属：上游删除端点可能只看 snapshot_id 而不校验 host_id，防止跨租户删除他人快照。
-        $this->assertSnapshotOwnedByHost($runtime, $supplier, (int) $hostId, $jwt, $snapshotId);
+        $this->assertSnapshotOwnedByHost($runtime, $supplier, $hostId, $jwt, $snapshotId);
 
-        $response = $runtime->deleteSnapshot($supplier, (int) $hostId, $snapshotId, $jwt);
+        $response = $runtime->deleteSnapshot($supplier, $hostId, $snapshotId, $jwt);
         $this->detailService->assertSuccess($response, '删除快照');
 
         $message = trim((string) ($response['msg'] ?? '')) ?: '删除任务已提交';
@@ -175,7 +241,7 @@ class ServiceSnapshotService
         $this->operationLogService->writeServiceConsoleLog($service, 'service.console.snapshot.delete', [
             'category' => 'snapshot',
             'summary' => '删除快照 #'.$snapshotId,
-            'host_id' => (int) $hostId,
+            'host_id' => $hostId,
             'snapshot_id' => $snapshotId,
             'message' => $message,
         ], $context);
@@ -193,14 +259,17 @@ class ServiceSnapshotService
         throw_if($snapshotId <= 0, new BusinessException('快照不存在', 42200));
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+        if ($runtime instanceof ProvidesSnapshotPolicies) {
+            throw_if((int) $service->status !== ServiceStatus::ACTIVE, new BusinessException('当前服务不可操作快照'));
+        }
         throw_if(! is_callable([$runtime, 'restoreSnapshot']), new BusinessException('当前上游不提供快照回滚能力', 42200));
 
         // 严格校验快照归属：防止指定其他实例的 snapshot_id 执行越权回滚。
-        $this->assertSnapshotOwnedByHost($runtime, $supplier, (int) $hostId, $jwt, $snapshotId);
+        $this->assertSnapshotOwnedByHost($runtime, $supplier, $hostId, $jwt, $snapshotId);
 
         // 回滚是破坏性操作：上游只受理任务，这里在返回文案里把「数据会被覆盖」说清楚，
         // 前端不用再自己拼提示语，避免不同端说法不一致。
-        $response = $runtime->restoreSnapshot($supplier, (int) $hostId, $snapshotId, $jwt);
+        $response = $runtime->restoreSnapshot($supplier, $hostId, $snapshotId, $jwt);
         $this->detailService->assertSuccess($response, '回滚快照');
 
         $message = trim((string) ($response['msg'] ?? '')) ?: '回滚任务已提交，实例数据将被覆盖，请稍后刷新查看';
@@ -208,7 +277,7 @@ class ServiceSnapshotService
         $this->operationLogService->writeServiceConsoleLog($service, 'service.console.snapshot.restore', [
             'category' => 'snapshot',
             'summary' => '用快照 #'.$snapshotId.' 回滚实例',
-            'host_id' => (int) $hostId,
+            'host_id' => $hostId,
             'snapshot_id' => $snapshotId,
             'message' => $message,
         ], $context);
@@ -219,7 +288,7 @@ class ServiceSnapshotService
     /**
      * 校验快照 ID 确实属于当前实例，未命中时按 404 拒绝（fail-closed）。
      */
-    private function assertSnapshotOwnedByHost(object $runtime, mixed $supplier, int $hostId, ?string $jwt, int $snapshotId): void
+    private function assertSnapshotOwnedByHost(object $runtime, mixed $supplier, int|string $hostId, ?string $jwt, int $snapshotId): void
     {
         throw_if(
             ! is_callable([$runtime, 'getSnapshots']),
@@ -241,7 +310,7 @@ class ServiceSnapshotService
     /**
      * 校验磁盘 ID 确实属于当前实例，防止通过 POST /disks/{diskId}/snapshots 越权为他人磁盘创建快照。
      */
-    private function assertDiskOwnedByHost(object $runtime, mixed $supplier, int $hostId, ?string $jwt, int $diskId): void
+    private function assertDiskOwnedByHost(object $runtime, mixed $supplier, int|string $hostId, ?string $jwt, int $diskId): void
     {
         throw_if(
             ! is_callable([$runtime, 'getHostDetail']),
@@ -263,6 +332,58 @@ class ServiceSnapshotService
         );
 
         throw_if(! $owned, new BusinessException('指定磁盘不存在或不属于当前实例', 42200));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getSnapshotPoliciesForUser(User $user, int $serviceId): array
+    {
+        $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        $empty = ['disks' => [], 'policies' => []];
+        if ((int) $service->status !== ServiceStatus::ACTIVE || ! $this->transformService->canManageService($service)) {
+            return ['supported' => false] + $empty;
+        }
+
+        try {
+            [$runtime, $supplier, $hostId] = $this->detailService->resolveUpstreamContext($service);
+            if (! $runtime instanceof ProvidesSnapshotPolicies || ! is_callable([$runtime, 'snapshotPolicyPanel'])) {
+                return ['supported' => false] + $empty;
+            }
+            $panel = $runtime->snapshotPolicyPanel($service, $supplier, (string) $hostId);
+            if (! is_array($panel['disks'] ?? null) || ! is_array($panel['policies'] ?? null)) {
+                return ['error' => '策略数据不完整'] + $empty;
+            }
+
+            return ['supported' => true, 'disks' => $panel['disks'], 'policies' => $panel['policies']];
+        } catch (Throwable $exception) {
+            Log::warning('[服务控制台] 读取自动快照策略失败', [
+                'service_id' => $serviceId,
+                'exception' => $exception::class,
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+            ]);
+
+            return ['error' => '读取策略失败'] + $empty;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function changeSnapshotPolicyForUser(User $user, int $serviceId, array $data, array $context = []): array
+    {
+        $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        [$runtime, $supplier, $hostId] = $this->detailService->resolveUpstreamContext($service);
+        throw_unless($runtime instanceof ProvidesSnapshotPolicies, new BusinessException('当前上游不支持自动快照策略'));
+        $runtime->changeSnapshotPolicy($service, $supplier, (string) $hostId, $data);
+        $this->operationLogService->writeServiceConsoleLog($service, 'service.console.snapshot.policy', [
+            'category' => 'snapshot',
+            'summary' => '管理自动快照策略',
+            'host_id' => $hostId,
+            'policy' => $data,
+        ], $context);
+
+        return ['message' => '快照策略操作成功'];
     }
 
     /**

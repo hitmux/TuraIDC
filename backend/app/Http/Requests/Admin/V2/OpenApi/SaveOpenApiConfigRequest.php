@@ -10,7 +10,7 @@ class SaveOpenApiConfigRequest extends AdminFormRequest
 {
     protected function prepareForValidation(): void
     {
-        foreach (['enabled', 'require_phone', 'require_verified'] as $key) {
+        foreach (['enabled', 'require_phone', 'require_verified', 'debug_enabled'] as $key) {
             $value = $this->input($key);
             if ($value === 'true' || $value === 'false') {
                 $this->merge([$key => $value === 'true']);
@@ -24,6 +24,7 @@ class SaveOpenApiConfigRequest extends AdminFormRequest
             'enabled' => ['sometimes', 'boolean'],
             'require_phone' => ['sometimes', 'boolean'],
             'require_verified' => ['sometimes', 'boolean'],
+            'debug_enabled' => ['sometimes', 'boolean'],
             'max_keys_per_user' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'rate_limit' => ['sometimes', 'integer', 'min:1', 'max:3600'],
             'write_rate_limit' => ['sometimes', 'integer', 'min:1', 'max:3600'],

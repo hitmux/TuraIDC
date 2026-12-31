@@ -112,7 +112,8 @@ class ServiceNatForwardingDeletionOwnershipTest extends TestCase
     }
 
     /**
-     * 规则集为空时也必须严格拒绝（default-deny），防止无规则实例携带他人 forwardingId 越权删除。
+     * 规则集为空或无法定位规则时严格拒绝（default-deny / fail-closed）：
+     * 防止无规则实例携带他人 forwardingId 越权删除，HTML 通道也绝不能把「不知道归谁」当成放行。
      */
     public function test_it_rejects_delete_when_the_context_has_no_rule_ids(): void
     {
@@ -132,7 +133,7 @@ class ServiceNatForwardingDeletionOwnershipTest extends TestCase
 
         try {
             $natService->deleteNatForwardingForUser(new User, 933, 12);
-            $this->fail('空规则集不得放行任意 forwardingId 删除');
+            $this->fail('空规则集或无法定位规则 ID 时必须拒绝删除');
         } catch (BusinessException $exception) {
             $this->assertSame(40400, $exception->getErrorCode());
             $this->assertSame('端口转发规则不存在或不属于当前实例', $exception->getMessage());

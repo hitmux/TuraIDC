@@ -4,6 +4,7 @@ export * from "./session";
 export * from "./branding";
 export * from "./analytics";
 export * from "./networkHints";
+export * from "./instancePassword";
 export * from "./polling";
 export * from "./http/core";
 export * from "./http/validationErrors";

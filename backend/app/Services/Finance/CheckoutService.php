@@ -28,9 +28,13 @@ use App\Services\ProductCatalog\ProductDisplayNameResolver;
 use App\Services\ProductCatalog\ProductFullPathResolver;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Services\Upstream\Contracts\ProvidesManagedProductImport;
+use App\Services\Upstream\ProviderResolver;
+use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
 use App\Support\DatabaseSchema;
 use App\Support\Money;
 use App\Support\OrderInvoiceNoGenerator;
+use App\Support\ProductConfigOptionPresenter;
 use App\Support\ProductPayType;
 use App\Support\StockReservation;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -63,9 +67,246 @@ class CheckoutService
     ) {}
 
     /**
+     * 只读购买选项：供开放接口/上游协议展示当前商品可售周期与配置项。
+     * 不签发报价、不预占库存、不改变普通下单流程。
+     *
+     * @return array<string, mixed>
+     */
+    public function purchaseOptions(Product $product): array
+    {
+        $cycles = [];
+        foreach (array_keys((array) $product->pricing) as $cycle) {
+            if (BillingCycle::months((string) $cycle) === null
+                || BillingCycle::normalize((string) $cycle) === BillingCycle::ON_TRIAL
+                || $product->getPriceByBillingCycle((string) $cycle) <= 0) {
+                continue;
+            }
+
+            $cycles[] = ['code' => $cycle, 'label' => BillingCycle::label($cycle)];
+        }
+        usort($cycles, fn (array $left, array $right): int => BillingCycle::sortRank((string) $left['code']) <=> BillingCycle::sortRank((string) $right['code']));
+
+        $options = [];
+        foreach ($this->chargeableConfigOptions($product) as $item) {
+            $key = $this->parseField($item);
+            if ($key === '') {
+                continue;
+            }
+
+            $option = [
+                'key' => $key,
+                'name' => $this->resolveConfigLabel($item, $key),
+                'required' => (int) ($item['required'] ?? 0) === 1,
+            ];
+            if (ProductConfigOptionPresenter::isRangeOptionType((int) ($item['option_type'] ?? 0))
+                || ($item['option_mode'] ?? '') === 'range') {
+                $min = max(0, (int) ($item['qty_minimum'] ?? 0));
+                $max = (int) ($item['qty_maximum'] ?? 0);
+                if ($max > 0 && $max >= $min) {
+                    $options[] = [...$option, 'type' => 'range', 'min' => $min, 'max' => $max, 'step' => (int) ($item['qty_step'] ?? 1), 'unit' => (string) ($item['unit'] ?? '')];
+                }
+
+                continue;
+            }
+
+            $choices = $this->purchaseConfigChoices($item, $key);
+            if ($choices !== []) {
+                $options[] = [...$option, 'type' => 'select', 'choices' => $choices];
+            }
+        }
+
+        return [
+            'product_id' => (int) $product->id,
+            'billing_cycles' => $cycles,
+            'config_options' => $options,
+        ];
+    }
+
+    /**
+     * 目录/导入起价使用本地价表：逐周期取每个必选项的最低可选配置价，并按
+     * discount_exempt（管理端 is_discount=false）拆出可打折与豁免金额；子项初装费另计，
+     * 供调用方与 priceQuoteForUser() 同口径计算起价。
+     *
+     * @param  array<int, string>  $cycles
+     * @param  array<int, string>  $optionalFields
+     * @return array<string, array{discountable: float, exempt: float, setup_fee: float}>
+     */
+    public function minimumLocalConfigBreakdown(Product $product, array $cycles, array $optionalFields): array
+    {
+        $amounts = [];
+        foreach ($cycles as $cycle) {
+            $amounts[$cycle] = ['discountable' => 0.0, 'exempt' => 0.0, 'setup_fee' => 0.0];
+        }
+
+        foreach ($this->chargeableConfigOptions($product) as $item) {
+            $field = $this->parseField($item);
+            if ($field === '' || $field === 'os' || (int) ($item['option_type'] ?? 0) === 5
+                || (empty($item['required']) && in_array($field, $optionalFields, true))) {
+                continue;
+            }
+            $range = ProductConfigOptionPresenter::isRangeOptionType((int) ($item['option_type'] ?? 0))
+                || ($item['option_mode'] ?? '') === 'range';
+            $exempt = (bool) ($item['discount_exempt'] ?? false);
+
+            foreach ($cycles as $cycle) {
+                $minimumAmount = INF;
+                $setupAtMinimum = 0.0;
+                foreach ((array) ($item['sub'] ?? []) as $sub) {
+                    if (! empty($sub['hidden'])) {
+                        continue;
+                    }
+                    $subSetup = 0.0;
+                    if ($range) {
+                        // 单个阶梯的增量非负，只需比较各可选阶梯中第一个符合步长的值。
+                        $start = (int) ($item['qty_minimum'] ?? 0);
+                        $step = max((int) ($item['qty_step'] ?? 1), 1);
+                        $value = $start + (int) ceil(max(0, (int) ($sub['qty_minimum'] ?? 0) - $start) / $step) * $step;
+                        if ($value > min((int) ($item['qty_maximum'] ?? 0), (int) ($sub['qty_maximum'] ?? ($item['qty_maximum'] ?? 0)))) {
+                            continue;
+                        }
+                        $amount = (float) $this->calculateRangeOptionExtraDetail($item, $cycle, [$field => $value], $field)['amount'];
+                    } else {
+                        $extra = $this->findSelectedOptionExtra(
+                            $item,
+                            (string) ($sub['option_name_first'] ?? $sub['option_name'] ?? $sub['id'] ?? ''),
+                            $cycle
+                        );
+                        $amount = (float) $extra['amount'];
+                        $subSetup = max((float) $extra['setup_fee'], 0.0);
+                    }
+                    $amount = max(0.0, $amount);
+                    if ($amount < $minimumAmount || ($amount === $minimumAmount && $subSetup < $setupAtMinimum)) {
+                        $minimumAmount = $amount;
+                        $setupAtMinimum = $subSetup;
+                    }
+                }
+                if ($minimumAmount === INF) {
+                    continue;
+                }
+                $bucket = $exempt ? 'exempt' : 'discountable';
+                $amounts[$cycle][$bucket] = Money::add($amounts[$cycle][$bucket], $minimumAmount);
+                $amounts[$cycle]['setup_fee'] = Money::add($amounts[$cycle]['setup_fee'], $setupAtMinimum);
+            }
+        }
+
+        return $amounts;
+    }
+
+    /**
+     * 兼容只加总配置周期价的调用方（不含子项初装费，初装费见 minimumLocalConfigBreakdown）。
+     *
+     * @param  array<int, string>  $cycles
+     * @param  array<int, string>  $optionalFields
+     * @return array<string, float>
+     */
+    public function minimumLocalConfigAmounts(Product $product, array $cycles, array $optionalFields): array
+    {
+        $amounts = [];
+        foreach ($this->minimumLocalConfigBreakdown($product, $cycles, $optionalFields) as $cycle => $breakdown) {
+            $amounts[$cycle] = Money::add($breakdown['discountable'], $breakdown['exempt']);
+        }
+
+        return $amounts;
+    }
+
+    /**
+     * 对 quote() 结果应用与结算一致的折扣拆分：
+     * 折扣基数 = base_amount + setup_fee + discountable_config_amount；
+     * discount_exempt_config_amount（is_discount=false）不参与折扣，折后原样加回。
+     * 标准价（price_basis=standard）或没有登录账号时直接返回原价，
+     * 不调用 AgentDiscountService，避免 null 用户回退到默认客户组折扣。
+     *
+     * @param  array<string, mixed>  $quote  quote() 的返回结构
+     * @return array{amount: float, original_amount: float, discount_base_amount: float, discount_exempt_amount: float, rate: float, standard: bool, pricing: array<string, mixed>}
+     */
+    public function priceQuoteForUser(Product $product, ?User $user, array $quote, bool $standard = false): array
+    {
+        $discountBaseAmount = (float) ($quote['discountable_config_amount'] ?? 0)
+            + (float) ($quote['base_amount'] ?? 0)
+            + (float) ($quote['setup_fee'] ?? 0);
+        $exemptConfigAmount = (float) ($quote['discount_exempt_config_amount'] ?? 0);
+        $originalAmount = (float) ($quote['total_amount'] ?? 0);
+
+        if ($standard || ! $user instanceof User) {
+            $amount = Money::round($originalAmount);
+
+            return [
+                'amount' => $amount,
+                'original_amount' => $amount,
+                'discount_base_amount' => Money::round($discountBaseAmount),
+                'discount_exempt_amount' => Money::round($exemptConfigAmount),
+                'rate' => 1.0,
+                'standard' => true,
+                'pricing' => [
+                    'discount_kind' => 'standard',
+                    'discount_source' => 'standard',
+                    'original_amount' => $amount,
+                    'discounted_amount' => $amount,
+                    'discount_amount' => 0.0,
+                    'discount_rate' => 100.0,
+                    'cost_rate' => 0.0,
+                    'cost_amount' => 0.0,
+                    'agent_group_id' => null,
+                    'agent_group_name' => null,
+                    'product_discount_group_id' => null,
+                    'customer_group_id' => null,
+                    'customer_group_name' => null,
+                ],
+            ];
+        }
+
+        $pricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $discountBaseAmount);
+        $amount = (float) $pricing['discounted_amount'] + $exemptConfigAmount;
+
+        return [
+            'amount' => $amount,
+            'original_amount' => $originalAmount,
+            'discount_base_amount' => Money::round($discountBaseAmount),
+            'discount_exempt_amount' => Money::round($exemptConfigAmount),
+            'rate' => (float) $pricing['discount_rate'] / 100,
+            'standard' => false,
+            'pricing' => $pricing,
+        ];
+    }
+
+    /**
+     * @return array<int, array{value: string, label: string}>
+     */
+    private function purchaseConfigChoices(array $item, string $field): array
+    {
+        // 只有未配置子项的商品才读旧参数串，避免把隐藏子项从参数串重新暴露。
+        $children = ($item['sub'] ?? []) !== [] ? $item['sub'] : $this->parseConfigParameterOptions((string) ($item['parameter'] ?? ''));
+        $choices = [];
+
+        foreach ((array) $children as $child) {
+            if ((int) ($child['hidden'] ?? 0) === 1) {
+                continue;
+            }
+
+            $value = (string) ($child['value'] ?? $child['option_name_first'] ?? $child['id'] ?? '');
+            if ($value === '') {
+                continue;
+            }
+
+            try {
+                if ($this->normalizeConfigValue($item, $field, $value) !== $value) {
+                    continue;
+                }
+            } catch (BusinessException) {
+                continue;
+            }
+
+            $label = trim((string) ($child['version'] ?? $child['label'] ?? $child['option_name'] ?? ''));
+            $choices[$value] ??= ['value' => $value, 'label' => $label === '' ? $value : $label];
+        }
+
+        return array_values($choices);
+    }
+
+    /**
      * 创建新购账单
      */
-    public function create(int $userId, array $data, array $context = []): Invoice
+    public function create(int $userId, array $data, array $context = [], ?\Closure $onCreated = null): Invoice
     {
         $productId = (int) ($data['product_id'] ?? 0);
         $billingCycle = trim((string) ($data['billing_cycle'] ?? ''));
@@ -97,6 +338,7 @@ class CheckoutService
                 $quoteToken,
                 $userCouponId,
                 $idempotencyKey,
+                $onCreated,
                 $context
             ) {
                 $idempotentInvoiceId = $this->checkoutSecurityService->resolveIdempotentInvoiceId($userId, $idempotencyKey)
@@ -119,8 +361,9 @@ class CheckoutService
                     $quoteToken,
                     $userCouponId,
                     $idempotencyKey,
-                    $context,
                     $preflight,
+                    $onCreated,
+                    $context
                 ) {
                     // 统一锁序：User -> Supplier -> Product -> Coupon -> UserCoupon，避免与取消/付款链路发生 AB-BA 死锁
                     $user = User::query()->lockForUpdate()->findOrFail($userId);
@@ -155,9 +398,24 @@ class CheckoutService
                     );
 
                     $normalizedConfig = $preflight['config'];
+                    // V10 报价绑定上游采购指纹；受托管的固定套餐始终冻结绑定身份。
+                    $managedImport = app(ProviderResolver::class)
+                        ->resolveForProduct($product)
+                        ->supports(ProvidesManagedProductImport::class);
+                    $upstreamPurchaseFingerprint = (($context['enforce_upstream_purchase_fingerprint'] ?? false) === true || $managedImport)
+                        ? $this->managedUpstreamPurchaseFingerprint($product)
+                        : null;
+                    $fingerprintConfig = $upstreamPurchaseFingerprint === null
+                        ? $normalizedConfig
+                        : $normalizedConfig + ['_upstream_purchase_fingerprint' => $upstreamPurchaseFingerprint];
                     $fingerprint = $this->checkoutSecurityService->buildCheckoutFingerprint(
-                        $product->id, $billingCycle, $quantity, $normalizedConfig, $userCouponId
+                        $product->id, $billingCycle, $quantity, $fingerprintConfig, $userCouponId
                     );
+                    // 同一对接账号可能代多个下游客户在短时间内购买完全相同的配置；
+                    // 只有同一外部订单（相同幂等键）允许按请求指纹复用未付账单。
+                    if (($context['isolate_external_order'] ?? false) === true) {
+                        $fingerprint = hash('sha256', $idempotencyKey.'|'.$fingerprint);
+                    }
 
                     $recentInvoiceId = $this->checkoutSecurityService->resolveFingerprintInvoiceId($userId, $fingerprint);
                     if ($recentInvoiceId) {
@@ -230,6 +488,15 @@ class CheckoutService
                     $quote['product_discount_group_id'] = $agentPricing['product_discount_group_id'];
                     $quote['cost_rate'] = $this->formatAmount($agentPricing['cost_rate']);
                     $configPricingSnapshot = $preflight['pricing_snapshot'];
+                    if (($context['exclude_setup_fee_from_renewal'] ?? false) === true) {
+                        // 新购总额仍含初装费；另存续费原价，供开通锁价与后续续费折扣使用。
+                        $configPricingSnapshot['renew_base_amount'] = Money::format(
+                            Money::add($quote['base_amount'], $quote['config_amount'])
+                        );
+                    }
+                    if ($upstreamPurchaseFingerprint !== null) {
+                        $configPricingSnapshot['upstream_purchase_fingerprint'] = $upstreamPurchaseFingerprint;
+                    }
                     $displayNamePayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product, $normalizedConfig);
                     $productDisplayName = $this->resolveCheckoutProductDisplayName($displayNamePayload);
                     $invoiceConfigSnapshot = $this->withProductDisplaySnapshot($product, $normalizedConfig, $productDisplayName);
@@ -272,7 +539,8 @@ class CheckoutService
                         $this->formatAmount($amount), $this->formatAmount($payableAmount),
                         $couponPayload['user_coupon_id'] ?? $userCouponId,
                         $agentPricing,
-                        $userId
+                        $userId,
+                        $upstreamPurchaseFingerprint
                     );
 
                     $invoice = Invoice::query()->create([
@@ -315,6 +583,11 @@ class CheckoutService
                         $payableAmount,
                         $couponPayload
                     );
+
+                    // 需与账单原子保存的外部订单关联只在首次建单时写入，失败一起回滚。
+                    if ($onCreated !== null) {
+                        $onCreated($invoice, $product);
+                    }
 
                     // 库存预扣已由 StockReservation::reserve 完成并写入快照（见上方）
                     $this->checkoutSecurityService->rememberCreatedInvoice(
@@ -398,6 +671,11 @@ class CheckoutService
                     // 统一锁序：Invoice -> Order -> Payment -> User -> Product -> Coupon/UserCoupon
                     $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
 
+                    if ((int) $lockedInvoice->status === InvoiceStatus::CANCELLED
+                        && DownstreamOrderIdentity::isPurchaseInvoice($lockedInvoice)) {
+                        return null;
+                    }
+
                     throw_if(
                         ! in_array((int) $lockedInvoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true),
                         new BusinessException('当前账单状态不支持取消')
@@ -438,6 +716,7 @@ class CheckoutService
                         $this->paymentService->syncProjection($pending);
                     }
 
+                    $releasedV10Stock = ZjmfV10Reservation::release($lockedInvoice);
                     $lockedInvoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
 
                     $wasInFlight = false;
@@ -447,7 +726,7 @@ class CheckoutService
                     }
 
                     // 新购账单取消时按快照精确回补库存（先 Product 后 Coupon/UserCoupon）
-                    if (in_array((string) $lockedInvoice->type, [InvoiceType::NEW_PURCHASE, 'normal'], true) && $lockedInvoice->product_id) {
+                    if (! $releasedV10Stock && in_array((string) $lockedInvoice->type, [InvoiceType::NEW_PURCHASE, 'normal'], true) && $lockedInvoice->product_id) {
                         $product = Product::query()->lockForUpdate()->find($lockedInvoice->product_id);
                         if ($product instanceof Product) {
                             StockReservation::restore($product, $lockedInvoice->config_snapshot, (int) ($lockedInvoice->quantity ?? 1), $wasInFlight);
@@ -461,6 +740,10 @@ class CheckoutService
             });
         } catch (LockTimeoutException) {
             throw new BusinessException('账单正在处理中，请稍后重试');
+        }
+
+        if ($updatedInvoice === null) {
+            return $invoice->fresh(['user:id,email,nickname', 'product', 'service']) ?? $invoice;
         }
 
         $actorType = trim((string) ($context['actor_type'] ?? 'system')) ?: 'system';

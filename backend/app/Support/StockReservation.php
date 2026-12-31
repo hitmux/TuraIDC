@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
@@ -11,6 +12,8 @@ use App\Exceptions\BusinessException;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductUpstreamBinding;
+use App\Services\Finance\CheckoutSecurityService;
+use Illuminate\Database\Eloquent\Builder;
 
 /**
  * 库存预扣与恢复对称工具。
@@ -39,6 +42,14 @@ final class StockReservation
             ->where('type', OrderType::NEW)
             ->whereIn('status', self::OPEN_ORDER_STATUSES)
             ->whereNull('config_snapshot->legacy->source_status')
+            // 账单才是付款状态真源；历史订单投影可能仍为待付款，不能永久占用库存。
+            ->whereHas('invoice', function (Builder $invoiceQuery): void {
+                $invoiceQuery->whereIn('status', [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED])
+                    ->orWhere(function (Builder $unpaidQuery): void {
+                        $unpaidQuery->whereIn('status', [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE])
+                            ->where('created_at', '>', now()->subSeconds(CheckoutSecurityService::paymentSessionTtlSeconds()));
+                    });
+            })
             ->where(function ($query): void {
                 // 服务仍处于开通中时，上游尚未确认消耗这份库存。
                 $query->whereNull('service_id')
@@ -105,7 +116,7 @@ final class StockReservation
      *
      * @param  array<string, mixed>|null  $snapshot
      */
-    public static function restore(Product $product, ?array $snapshot, int $quantity, bool $wasInFlight): bool
+    public static function restore(Product $product, ?array $snapshot, int $quantity, bool $wasInFlight = true): bool
     {
         // 已切为不限量时不存在有限计数器，不能把 -1 回补为 0 或正数。
         if ((int) $product->stock < 0) {

@@ -584,6 +584,7 @@ class ProvisionVncLifecycleAuditFixesTest extends TestCase
         $activeTransform = $this->createMock(ServiceTransformService::class);
         $activeTransform->method('canResetPassword')->willReturn(true);
         $activeTransform->method('canExecuteConsoleActions')->willReturn(true);
+        $activeTransform->method('supportsConsoleAction')->willReturn(true);
         $powerLocked = new ServicePowerService(
             $this->createMock(OperationLogService::class),
             $detailService,

@@ -110,9 +110,9 @@ final class TuraOpenApiClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    public function post(Supplier $supplier, string $uri, array $payload = []): array
+    public function post(Supplier $supplier, string $uri, array $payload = [], ?string $idempotencyKey = null): array
     {
-        return $this->request($supplier, 'POST', $uri, [], $payload);
+        return $this->request($supplier, 'POST', $uri, [], $payload, $idempotencyKey);
     }
 
     /**
@@ -303,7 +303,7 @@ final class TuraOpenApiClient
         return $results;
     }
 
-    public function request(Supplier $supplier, string $method, string $uri, array $query = [], array $payload = []): array
+    public function request(Supplier $supplier, string $method, string $uri, array $query = [], array $payload = [], ?string $idempotencyKey = null): array
     {
         $baseUrl = $this->resolveBaseUrl($supplier);
         $apiKey = trim((string) $supplier->getAttribute('api_key'));
@@ -321,6 +321,10 @@ final class TuraOpenApiClient
             ->withOptions($options)
             ->connectTimeout(self::DEFAULT_CONNECT_TIMEOUT_SECONDS)
             ->timeout(self::DEFAULT_TIMEOUT_SECONDS);
+
+        if ($idempotencyKey !== null) {
+            $request = $request->withHeader('Idempotency-Key', $idempotencyKey);
+        }
 
         try {
             $response = $method === 'GET'

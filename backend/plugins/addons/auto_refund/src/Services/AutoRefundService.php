@@ -602,6 +602,7 @@ final class AutoRefundService
                         // 既有链路：UserService::refundService → PaymentService::refundOrder
                         // 原路退款要求在独立事务边界发起，因此放在外层分布式锁内、DB::transaction 之外执行；
                         // 余额退款仍由 PaymentService::refundOrder 自行开启事务并锁账单。
+                        // 本路径在上游退款/人工审核确认后结算，属于内部对账，显式豁免管理端资源守卫。
                         $result = $this->userService->refundService($user, (int) $application->service_id, [
                             'refund_method' => $refundMethod['method'],
                             'amount' => $settleAmount,
@@ -613,7 +614,7 @@ final class AutoRefundService
                             'expected_refund_invoice_id' => $invoiceId,
                             'expected_completed_refund_amount' => $expectedCompletedRefund,
                             'idempotency_key' => $idempotencyKey,
-                        ]));
+                        ]), false);
                         $refundSucceeded = true;
 
                         return DB::transaction(function () use ($admin, $applicationId, $settleAmount, $settleRemark, $refundMethod, $result, $idempotencyKey, &$application): array {
@@ -1536,6 +1537,7 @@ final class AutoRefundService
                     });
 
                     // 放在 DB::transaction 外执行，确保原路退款在独立事务边界发起，不在长锁中阻塞外部 HTTP
+                    // 自动结算属于内部对账链路，显式豁免管理端资源守卫（见 settle() 说明）。
                     $this->userService->refundService($user, (int) $application->service_id, [
                         'refund_method' => $refundMethod['method'],
                         'amount' => $amount,
@@ -1547,7 +1549,7 @@ final class AutoRefundService
                         'expected_refund_invoice_id' => $invoiceId,
                         'expected_completed_refund_amount' => $refundedBefore,
                         'idempotency_key' => $idempotencyKey,
-                    ]);
+                    ], false);
                     $refundSucceeded = true;
 
                     $application = DB::transaction(function () use ($application, $amount, $remarkPrefix, $upstreamTerminated, $refundMethod, $idempotencyKey): AutoRefundApplication {

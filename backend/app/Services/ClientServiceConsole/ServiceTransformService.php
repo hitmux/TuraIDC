@@ -14,11 +14,16 @@ use App\Models\Supplier;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\ProductCatalog\ProductDisplayNameResolver;
+use App\Services\Provisioning\ServiceExpiryService;
 use App\Services\System\SettingService;
+use App\Services\Upstream\Contracts\ProvidesConsoleActionPolicy;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
+use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
+use App\Support\LocalRenewalBillingPolicy;
 use App\Support\PanelAccessExtractor;
 use App\Support\ServiceHostname;
+use App\Support\UpstreamInstanceId;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
@@ -72,6 +77,7 @@ class ServiceTransformService
         'service.console.name.update' => '设置实例名称',
         'service.console.hostname.update' => '设置主机名',
         'service.console.meta.update' => '更新业务信息',
+        'service.console.expiry.extend' => '实例加时',
         'service.console.password.reset' => '重置密码',
         'service.console.reinstall.submit' => '重装系统',
         'service.console.rescue.submit' => '进入救援模式',
@@ -87,7 +93,10 @@ class ServiceTransformService
         'service.console.security_rule.create' => '创建安全组规则',
         'service.console.security_rule.delete' => '删除安全组规则',
         'service.console.vnc.get' => '获取VNC链接',
+        'service.console.host_upgrade.reconcile_success' => '核实升级成功',
+        'service.console.host_upgrade.reconcile_failed' => '核实升级失败',
         'order.service.manual_create' => '管理员创建服务',
+        'service.console.terminate' => '回收魔方云实例',
     ];
 
     public function __construct(
@@ -311,7 +320,7 @@ class ServiceTransformService
                 'provider_key' => (string) ($this->bindingResolver()->providerKeyForService($service) ?? ''),
                 'supplier_id' => $this->resolveManagedSupplierId($service, $provisionData),
                 'upstream_product_id' => $this->resolveUpstreamProductId($service, $provisionData),
-                'host_id' => $this->resolveUpstreamHostId($service, $provisionData),
+                'host_id' => $this->resolveUpstreamHostId($service) ?? 0,
                 'invoice_id' => (int) (($provisionData['upstream_invoice_id'] ?? 0) ?: 0),
                 'status' => $serviceStatus,
                 'status_label' => $this->resolveUpstreamStatusLabel($serviceStatus),
@@ -376,18 +385,25 @@ class ServiceTransformService
         bool $trafficPackageEnabled
     ): array {
         $canManageService = $this->canManageService($service);
+        $allowed = $canManageService ? $this->declaredConsoleActions($service) : null;
+        $supports = static fn (string $action): bool => $allowed === null || in_array($action, $allowed, true);
 
         $actions = [
             'refresh' => true,
             'power' => $canExecuteConsoleActions,
             'module_status' => $canManageService,
             'manual_provision' => $this->canManualProvisionService($service),
+            'extend_expiry' => app(ServiceExpiryService::class)->canExtend($service),
             'upstream_provision' => $this->canAutoProvisionUpstream($service),
-            'password_reset' => $this->canResetPassword($service, $serviceStatus),
-            'reinstall' => $canExecuteConsoleActions,
-            'rescue' => $canExecuteConsoleActions,
-            'traffic_package' => $canManageService && $trafficPackageEnabled,
-            'available' => array_keys(self::POWER_ACTIONS),
+            'password_reset' => $supports('password_reset') && $this->canResetPassword($service, $serviceStatus),
+            'reinstall' => $canExecuteConsoleActions && $supports('reinstall'),
+            'rescue' => $canExecuteConsoleActions && $supports('rescue'),
+            ...($allowed !== null && $supports('upgrade') ? ['upgrade' => $canExecuteConsoleActions] : []),
+            'suspend' => $canManageService && $supports('suspend'),
+            'traffic_package' => $canManageService && $trafficPackageEnabled && $supports('traffic_package'),
+            'available' => $allowed === null || $canExecuteConsoleActions
+                ? array_values(array_filter(array_keys(self::POWER_ACTIONS), $supports))
+                : [],
         ];
 
         if (! $this->isPanelProduct($service)) {
@@ -399,6 +415,7 @@ class ServiceTransformService
         $actions['rescue'] = false;
         $actions['password_reset'] = false;
         $actions['traffic_package'] = false;
+        $actions['suspend'] = false;
         $actions['available'] = [];
 
         return $actions;
@@ -542,8 +559,14 @@ class ServiceTransformService
     private function transformRenewPricingCycles(array $config): array
     {
         $cycles = [];
+        $cycleLabels = Service::SUPPORTED_RENEW_BILLING_CYCLES;
+        foreach (array_keys($config) as $cycle) {
+            if (isset(BillingCycle::EXTENDED_LABELS[$cycle])) {
+                $cycleLabels[$cycle] = BillingCycle::EXTENDED_LABELS[$cycle];
+            }
+        }
 
-        foreach (Service::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach ($cycleLabels as $cycle => $label) {
             $entry = is_array($config[$cycle] ?? null) ? $config[$cycle] : [];
             $baseAmount = $entry['base_amount'] ?? null;
             $manualAmount = $entry['manual_amount'] ?? null;
@@ -567,11 +590,33 @@ class ServiceTransformService
     {
         $provisionData = $this->serviceProvisionData($service);
         $supplierId = $this->resolveManagedSupplierId($service, $provisionData);
-        $hostId = $this->resolveUpstreamHostId($service, $provisionData);
+        $hostId = $this->resolveUpstreamHostId($service);
 
         return app(ProviderResolver::class)->resolveForService($service)->supports(ProvidesConsoleRuntime::class)
-            && $hostId > 0
+            && $hostId !== null
             && $supplierId > 0;
+    }
+
+    public function supportsConsoleAction(Service $service, string $action): bool
+    {
+        $allowed = $this->declaredConsoleActions($service);
+
+        return $allowed === null || in_array($action, $allowed, true);
+    }
+
+    /**
+     * @return list<string>|null null 表示上游未声明动作白名单，沿用平台默认
+     */
+    private function declaredConsoleActions(Service $service): ?array
+    {
+        $provider = app(ProviderResolver::class)->resolveForService($service);
+        if (! $provider->supports(ProvidesConsoleActionPolicy::class)) {
+            return null;
+        }
+
+        $policy = $provider->require(ProvidesConsoleActionPolicy::class);
+
+        return $policy instanceof ProvidesConsoleActionPolicy ? $policy->consoleActions() : [];
     }
 
     public function canExecuteConsoleActions(Service $service, string $upstreamStatus = '', string $runtimeStatus = ''): bool
@@ -635,7 +680,8 @@ class ServiceTransformService
 
         $provisionData = $this->serviceProvisionData($service);
 
-        return (int) ($provisionData['upstream_host_id'] ?? 0) <= 0;
+        return $this->resolveUpstreamHostId($service) === null
+            && UpstreamInstanceId::normalize($provisionData['upstream_host_id'] ?? null) === null;
     }
 
     /**
@@ -706,14 +752,41 @@ class ServiceTransformService
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
-    public function cacheSubmittedPasswordForService(Service $service, string $password): void
+    public function cacheSubmittedPasswordForService(Service $service, string $password, string $username = '', ?int $port = null): void
     {
+        $this->cacheSubmittedConnectionForService($service, $password, $username, $port);
+    }
+
+    /**
+     * 重装/改密后的连接缓存：有可信新密码才覆盖；Provider 已重置但拿不到密码时，
+     * 只更新用户名/端口并让旧密码失效，等待同实例只读回查恢复。NAT 公网映射字段不触碰。
+     */
+    public function cacheSubmittedConnectionForService(
+        Service $service,
+        #[\SensitiveParameter] ?string $password = null,
+        string $username = '',
+        ?int $port = null,
+        bool $invalidatePassword = false,
+    ): void {
         $provisionData = $this->serviceProvisionData($service, includeSecrets: true);
+        // 重装回执可同时更换登录名和内网端口，不改动 NAT 的公网映射。
+        if ($username !== '') {
+            $provisionData['username'] = $username;
+        }
+        if ($port !== null) {
+            $provisionData['port'] = $port;
+        }
         $cachedConnection = $this->readCachedConnection($provisionData);
+        $effectivePassword = $password;
+        if ($effectivePassword === null && $invalidatePassword) {
+            $effectivePassword = '';
+        } elseif ($effectivePassword === null) {
+            $effectivePassword = (string) ($cachedConnection['password'] ?? '');
+        }
         $connection = [
             'hostname' => ServiceHostname::resolveConnectionHostname($service, $provisionData, $cachedConnection),
-            'username' => trim((string) ($cachedConnection['username'] ?? '')),
-            'password' => $password,
+            'username' => trim((string) ($cachedConnection['username'] ?? $provisionData['username'] ?? '')),
+            'password' => $effectivePassword,
             'port' => (int) (($cachedConnection['port'] ?? 0) ?: 0),
             'internal_ip' => trim((string) ($cachedConnection['internal_ip'] ?? '')),
         ];
@@ -721,6 +794,12 @@ class ServiceTransformService
         $provisionData['connection_secret'] = $this->writeCachedConnection($connection);
         $provisionData['connection_cached_at'] = now()->format('Y-m-d H:i:s');
         $provisionData['last_password_reset_requested_at'] = now()->format('Y-m-d H:i:s');
+        if ($password !== null) {
+            unset($provisionData['connection_password_pending'], $provisionData['connection_password_invalid_at']);
+        } elseif ($invalidatePassword) {
+            $provisionData['connection_password_pending'] = true;
+            $provisionData['connection_password_invalid_at'] = now()->format('Y-m-d H:i:s');
+        }
 
         // $provisionData 是 legacy provision_data 与快照投影（includeSecrets 已解密）的合并结果，
         // 直接回写会把明文密码落进 services.provision_data JSON 列。密码只保留在 connection_secret
@@ -766,6 +845,22 @@ class ServiceTransformService
             : (is_array($provisionData['host_config_option'] ?? null) ? $provisionData['host_config_option'] : []);
         $requested = (array) ($provisionData['requested_config'] ?? []);
         $configOptionMap = $this->buildConfigOptionMap($configOptionItems);
+        $isMofangCloud = trim((string) ($provisionData['provider_key'] ?? '')) === ProviderKey::MOFANG_CLOUD_API;
+        if ($isMofangCloud) {
+            // 重装不会修改下单选项。当前镜像名优先；纯数字是主控编号，不能拿它覆盖商品选项。
+            $image = trim((string) ($host['os'] ?? ''));
+            if ($image === '') {
+                $image = trim((string) ($provisionData['os'] ?? ''));
+            }
+            $normalizedImage = $this->normalizeMofangCloudImageLabel($image);
+            if ($normalizedImage !== '' && ! ctype_digit($normalizedImage)) {
+                $configOptionMap['os'] = array_merge(
+                    is_array($configOptionMap['os'] ?? null) ? $configOptionMap['os'] : [],
+                    ['value' => $image]
+                );
+            }
+        }
+
         $definitions = $this->mergeSpecDefinitions(
             $this->buildSpecDefinitions($productConfigOptions),
             $this->buildFallbackSpecDefinitions($configOptionMap, $requested)
@@ -776,7 +871,7 @@ class ServiceTransformService
         }
 
         return collect($definitions)
-            ->map(function (array $definition) use ($requested, $configOptionMap) {
+            ->map(function (array $definition) use ($requested, $configOptionMap, $isMofangCloud) {
                 $field = (string) $definition['field'];
                 $hostValue = $configOptionMap[$field]['value'] ?? null;
                 $requestedValue = array_key_exists($field, $requested) ? $requested[$field] : null;
@@ -790,6 +885,10 @@ class ServiceTransformService
                 if ($value === null) {
                     return null;
                 }
+                if ($isMofangCloud && $field === 'os') {
+                    // 商品标签可能带分组前缀，主控镜像名可能带磁盘文件后缀。
+                    $value = $this->normalizeMofangCloudImageLabel($value);
+                }
 
                 return [
                     'key' => $field,
@@ -799,6 +898,17 @@ class ServiceTransformService
             })
             ->filter(fn ($item) => is_array($item))
             ->values()->all();
+    }
+
+    private function normalizeMofangCloudImageLabel(string $value): string
+    {
+        $value = trim($value);
+        $groupSeparator = strrpos($value, '^');
+        if ($groupSeparator !== false) {
+            $value = trim(substr($value, $groupSeparator + 1));
+        }
+
+        return trim((string) preg_replace('/\.(?:qcow2|qcow|raw|img|vhd|vhdx|vmdk|iso)$/i', '', $value));
     }
 
     public function resolveSpecConfigOptions(Service $service, array $host, array $provisionData): array
@@ -1046,8 +1156,9 @@ class ServiceTransformService
     public function resolveServiceStatusFromUpstream(string $status): int
     {
         return match (strtolower(trim($status))) {
-            'active' => ServiceStatus::ACTIVE,
-            'suspended' => ServiceStatus::SUSPENDED,
+            'active', 'on', 'off', 'task', 'wait_reboot', 'paused' => ServiceStatus::ACTIVE,
+            'suspended', 'suspend' => ServiceStatus::SUSPENDED,
+            'expired' => ServiceStatus::EXPIRED,
             'cancelled', 'deleted' => ServiceStatus::CANCELLED,
             default => ServiceStatus::PENDING,
         };
@@ -1056,11 +1167,21 @@ class ServiceTransformService
     public function resolveExpiry(array $host, Service $service): ?Carbon
     {
         $nextDueDate = $host['nextduedate'] ?? null;
+        $resolved = null;
         if (is_numeric($nextDueDate) && (int) $nextDueDate > 0) {
-            return Carbon::createFromTimestamp((int) $nextDueDate, config('app.timezone'));
+            $resolved = Carbon::createFromTimestamp((int) $nextDueDate, config('app.timezone'));
         }
 
-        return $service->expires_at;
+        // 仅本地自营计费实例保留较晚的本地到期时间；普通上游计费实例必须接受上游
+        // 更早的纠错/退款/降配结果，不能一律取 max。
+        $currentExpiry = $service->expires_at === null ? null : Carbon::parse($service->expires_at);
+        if ($resolved instanceof Carbon && $currentExpiry instanceof Carbon && $currentExpiry->greaterThan($resolved)) {
+            return app(LocalRenewalBillingPolicy::class)->shouldPreserveLaterLocalExpiry($service)
+                ? $currentExpiry
+                : $resolved;
+        }
+
+        return $resolved ?? $currentExpiry;
     }
 
     public function resolveMachineCategory(Service $service, string $catalogProductType, string $consoleMode): array
@@ -1185,17 +1306,9 @@ class ServiceTransformService
         return 0;
     }
 
-    /**
-     * @param  array<string, mixed>  $provisionData
-     */
-    private function resolveUpstreamHostId(Service $service, array $provisionData): int
+    private function resolveUpstreamHostId(Service $service): int|string|null
     {
-        $upstreamServiceId = $this->bindingResolver()->upstreamServiceIdForService($service);
-        if ($upstreamServiceId !== null) {
-            return (int) $upstreamServiceId;
-        }
-
-        return 0;
+        return UpstreamInstanceId::normalize($this->bindingResolver()->upstreamServiceIdForService($service));
     }
 
     private ?PluginBindingResolver $resolvedBindingResolver = null;
@@ -1705,6 +1818,7 @@ class ServiceTransformService
             'service.console.reinstall.submit' => 'reinstall',
             'service.console.renew.order.create', 'service.console.renew.auto_update' => 'renew',
             'service.console.traffic_package.order.create', 'service.console.traffic_package.purchase' => 'upgrade',
+            'service.console.host_upgrade.reconcile_success', 'service.console.host_upgrade.reconcile_failed' => 'upgrade',
             'service.console.nat_forwarding.create', 'service.console.nat_forwarding.delete' => 'nat_forwarding',
             'service.console.security_group.create', 'service.console.security_group.apply', 'service.console.security_group.delete' => 'security_group',
             'service.console.security_rule.create', 'service.console.security_rule.delete' => 'security_rule',
@@ -1723,7 +1837,9 @@ class ServiceTransformService
             'service.console.hostname.update' => trim((string) ($detail['hostname'] ?? '')) !== ''
                 ? '自定义主机名已设置为'.(string) $detail['hostname']
                 : '已清空自定义主机名',
-            'service.console.meta.update' => '管理员已更新实例业务信息',
+            'service.console.meta.update' => ($detail['previous_status_label'] ?? '') !== '' && ($detail['status_label'] ?? '') !== ''
+                ? '实例状态由'.(string) $detail['previous_status_label'].'更新为'.(string) $detail['status_label']
+                : '管理员已更新实例业务信息',
             'service.console.renew.auto_update' => trim((string) ($detail['auto_renew_label'] ?? '')) !== ''
                 ? '自动续费已切换为'.(string) $detail['auto_renew_label']
                 : $actionLabel,
@@ -1766,6 +1882,8 @@ class ServiceTransformService
         $this->pushDetailItem($items, '账单号', $detail['invoice_no'] ?? null);
         $this->pushDetailItem($items, '主机名', $detail['hostname'] ?? null);
         $this->pushDetailItem($items, '原主机名', $detail['previous_hostname'] ?? null);
+        $this->pushDetailItem($items, '原状态', $detail['previous_status_label'] ?? null);
+        $this->pushDetailItem($items, '当前状态', $detail['status_label'] ?? null);
         $this->pushDetailItem($items, '续费周期', isset($detail['billing_cycle']) ? $this->resolveBillingCycleLabel((string) $detail['billing_cycle']) : ($detail['billing_cycle_label'] ?? null));
         $this->pushDetailItem($items, '金额', isset($detail['amount']) ? ('￥'.number_format((float) $detail['amount'], 2, '.', '')) : null);
         $this->pushDetailItem($items, '自动续费', array_key_exists('auto_renew', $detail) ? ((int) $detail['auto_renew'] === 1 ? '已开启' : '已关闭') : ($detail['auto_renew_label'] ?? null));

@@ -49,6 +49,12 @@ interface CloudOperations
      */
     public function hostDetail(int $hostId): array;
 
+    /** 只确认明确返回原实例号且无任务/二次验证的开通详情；无法确认时返回空数组。 */
+    public function confirmedProvisionDetail(int $hostId): array;
+
+    /** 重装前空闲电源预检：仅当主控明确返回 on/off 且没有任务时返回该状态。 */
+    public function idlePower(int $hostId): ?string;
+
     /**
      * 电源/运行状态。
      *
@@ -397,7 +403,8 @@ interface CloudOperations
      * `product_id`(int 上游商品 id)、`hostname`、`password`、`os_id`、`area_id`(int)、
      * `cpu`(int)、`memory`(int MB)、`disk`(int GB)、`bandwidth`(int Mbps)、`flow`(int GB)、
      * `ip_num`(int)、`ipv6_num`(int)、`billing_cycle`、`quantity`(int)、`config_options`(array 原始配置项)、
-     * `client_username`(该实例归属的上游客户用户名 = 配置前缀 + 本地用户 id)、`client_user_id`(本地用户 id)。
+     * `client_username`(该实例归属的上游客户用户名 = 配置前缀 + 本地用户 id)、`client_user_id`(本地用户 id)；
+     * 可选 `os_name`(所选系统的镜像名称，老接口开通时据此换出上游真实镜像 ID，缺省则 `os_id` 原样透传)。
      *
      * 值为 `null` / `''` / `0` 的键一律视为「未指定」，实现不得提交。
      *

@@ -25,7 +25,8 @@ use Illuminate\Support\Facades\Log;
  *     其中 token 是下游在结算/改绑时登记的回推凭据，rand_str 随请求回传供下游复算。
  *
  * 推送是旁路：任何失败都只记日志，绝不影响开通、暂停、续费等主流程——
- * 下游仍可通过 host/header 主动同步兜底。
+ * 下游仍可通过 host/header 主动同步兜底。HTTP 失败按绑定持久化在 binding.payload，
+ * 由队列退避重试与补偿命令继续投递。
  */
 class ZjmfDownstreamPushService
 {
@@ -44,26 +45,67 @@ class ZjmfDownstreamPushService
 
     public const TYPE_RENEW = 'renew';
 
+    public function __construct(private readonly DownstreamDelivery $delivery) {}
+
     /**
      * 按服务推送状态；无绑定或下游地址为空时静默跳过。
      *
      * @return bool 是否成功投递（失败与跳过都返回 false，仅用于测试与观测）
      */
-    public function pushForService(Service $service, string $type = ''): bool
-    {
-        try {
-            $bindings = ZjmfUpstreamBinding::query()
-                ->where('service_id', (int) $service->id)
-                ->where('downstream_url', '!=', '')
-                ->get();
+    public function pushForService(
+        Service $service,
+        string $type = '',
+        ?string $event = null,
+        ?int $bindingId = null,
+        bool $manual = false,
+    ): bool {
+        $event ??= DownstreamDelivery::eventId();
 
-            if ($bindings->isEmpty()) {
+        try {
+            if ($bindingId === null && $type === self::TYPE_CREATE && (int) $service->invoice_id > 0) {
+                // 同步开通或队列先于支付响应执行时，结算绑定还只有账单 ID。
+                ZjmfUpstreamBinding::query()
+                    ->where('user_id', (int) $service->user_id)
+                    ->where('invoice_id', (int) $service->invoice_id)
+                    ->whereNull('service_id')
+                    ->update(['service_id' => (int) $service->id]);
+            }
+
+            $ids = ZjmfUpstreamBinding::query()
+                ->where('service_id', (int) $service->id)
+                ->where('user_id', (int) $service->user_id)
+                ->where('downstream_url', '!=', '')
+                ->when($bindingId !== null, fn ($query) => $query->whereKey($bindingId))
+                ->orderBy('id')
+                ->pluck('id');
+
+            if ($ids->isEmpty()) {
                 return false;
             }
 
             $delivered = false;
-            foreach ($bindings as $binding) {
-                $delivered = $this->pushToBinding($service, $binding, $type) || $delivered;
+            foreach ($ids as $id) {
+                $id = (int) $id;
+                try {
+                    $this->delivery->register($service, $id, $type, $event);
+                    $result = $this->delivery->attempt(
+                        $service,
+                        $id,
+                        $type,
+                        $event,
+                        $manual,
+                        $this->pushToBinding(...)
+                    );
+                    $delivered = (bool) $result['delivered'] || $delivered;
+                } catch (\Throwable $exception) {
+                    Log::warning('[zjmf-upstream] 下游状态投递异常', [
+                        'service_id' => (int) $service->id,
+                        'binding_id' => $id,
+                        'type' => $type,
+                        'event' => $event,
+                        'error' => $exception->getMessage(),
+                    ]);
+                }
             }
 
             return $delivered;
@@ -78,14 +120,43 @@ class ZjmfDownstreamPushService
         }
     }
 
-    private function pushToBinding(Service $service, ZjmfUpstreamBinding $binding, string $type): bool
+    /**
+     * 该事件仍待重试的绑定需要等待的秒数；没有待重试绑定返回 null。
+     */
+    public function retryDelaySeconds(Service $service, string $event, ?int $bindingId = null): ?int
+    {
+        try {
+            return $this->delivery->pendingRetryDelay($service, $event, $bindingId);
+        } catch (\Throwable $exception) {
+            Log::warning('[zjmf-upstream] 计算下游状态重试时间失败', [
+                'service_id' => (int) $service->id,
+                'binding_id' => $bindingId,
+                'event' => $event,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
+     * @return array{ok: bool, http_status: int, body: array<string, mixed>, retryable?: bool}
+     */
+    private function pushToBinding(Service $service, ZjmfUpstreamBinding $binding, string $type): array
     {
         $url = rtrim(trim((string) $binding->downstream_url), '/');
         $token = trim((string) $binding->downstream_token);
         $downstreamId = (int) $binding->downstream_id;
+        $financeV10 = $binding->isFinanceUsingV10();
 
         if ($url === '' || $downstreamId <= 0) {
-            return false;
+            return ['ok' => false, 'http_status' => 0, 'body' => [], 'retryable' => false];
+        }
+        if ($financeV10) {
+            $url = DownstreamOrderIdentity::normalizeSite($url) ?? '';
+            if ($url === '') {
+                return ['ok' => false, 'http_status' => 0, 'body' => ['msg' => '财务 V10 回推地址格式无效'], 'retryable' => false];
+            }
         }
 
         $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
@@ -110,7 +181,11 @@ class ZjmfDownstreamPushService
         ];
 
         if ($service->expires_at !== null) {
-            $payload['nextduedate'] = $service->expires_at->format('Y-m-d');
+            // 财务选择 V10 的回推时间使用 Unix 秒；旧协议保持日期字符串。
+            $expiresAt = $service->getAttribute('expires_at');
+            $payload['nextduedate'] = $financeV10
+                ? ($expiresAt instanceof \DateTimeInterface ? $expiresAt->getTimestamp() : (int) strtotime((string) $expiresAt))
+                : ($expiresAt instanceof \DateTimeInterface ? $expiresAt->format('Y-m-d') : (string) $expiresAt);
         }
 
         if ($type !== '') {
@@ -129,10 +204,15 @@ class ZjmfDownstreamPushService
                 'error' => $exception->getMessage(),
             ]);
 
-            return false;
+            return [
+                'ok' => false,
+                'http_status' => 0,
+                'body' => ['msg' => $exception->getMessage()],
+                'retryable' => false,
+            ];
         }
 
-        $result = $this->send($url.'/api/host/sync', array_merge($payload, $signed));
+        $result = $this->send($url.'/api/host/sync', array_merge($payload, $signed), $token);
 
         if (! $result['ok']
             && (bool) config('zjmf_upstream.allow_outbound_legacy_sync_fallback', false)
@@ -144,9 +224,13 @@ class ZjmfDownstreamPushService
             ]);
 
             $legacy = ZjmfSyncSignature::signLegacy($payload, $token);
+            $legacyPayload = $financeV10
+                ? array_merge($payload, $legacy)
+                : array_merge($payload, $legacy, ['token' => $token]);
             $result = $this->send(
                 $url.'/api/host/sync',
-                array_merge($payload, $legacy, ['token' => $token])
+                $legacyPayload,
+                $token
             );
         }
 
@@ -157,20 +241,18 @@ class ZjmfDownstreamPushService
                 'type' => $type,
                 'http_status' => $result['http_status'],
                 'body_status' => (int) ($result['body']['status'] ?? 0),
-                'msg' => (string) ($result['body']['msg'] ?? ''),
+                'msg' => $this->maskToken((string) ($result['body']['msg'] ?? ''), $token),
             ]);
-
-            return false;
         }
 
-        return true;
+        return $result;
     }
 
     /**
      * @param  array<string, mixed>  $payload
-     * @return array{ok: bool, http_status: int, body: array<string, mixed>}
+     * @return array{ok: bool, http_status: int, body: array<string, mixed>, retryable?: bool}
      */
-    private function send(string $url, array $payload): array
+    private function send(string $url, array $payload, ?string $redactToken = null): array
     {
         $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
 
@@ -179,20 +261,21 @@ class ZjmfDownstreamPushService
         // 绝不抛给 Job，否则一条脏绑定就会把整个推送任务炸掉、影响其它绑定。
         try {
             PublicHttpUrl::assertPublicTarget($url);
-        } catch (BusinessException $exception) {
-            Log::warning('[zjmf-upstream] 下游状态推送地址被拒绝', [
-                'url' => OutboundEndpointPolicy::maskUrl($url),
-                'error' => SecretLogData::text($exception->getMessage()),
-            ]);
-
-            return ['ok' => false, 'http_status' => 0, 'body' => []];
-        }
-
-        try {
             $options = array_merge(
                 OutboundEndpointPolicy::httpOptions($url, httpsOnly: true, allowedHosts: $allowedHosts),
                 ['allow_redirects' => false]
             );
+        } catch (BusinessException $exception) {
+            Log::warning('[zjmf-upstream] 下游状态推送地址被拒绝', [
+                'url' => $this->maskToken(OutboundEndpointPolicy::maskUrl($url), $redactToken),
+                'error' => $this->maskToken(SecretLogData::text($exception->getMessage()), $redactToken),
+            ]);
+
+            // SSRF / 出站协议校验失败属于配置问题，不是可重试的网络故障。
+            return ['ok' => false, 'http_status' => 0, 'body' => [], 'retryable' => false];
+        }
+
+        try {
             $response = Http::asForm()
                 ->setHandler(new CurlHandler)
                 ->withOptions($options)
@@ -201,11 +284,11 @@ class ZjmfDownstreamPushService
                 ->post($url, $payload);
         } catch (\Throwable $exception) {
             Log::warning('[zjmf-upstream] 下游状态推送失败', [
-                'url' => OutboundEndpointPolicy::maskUrl($url),
-                'error' => SecretLogData::text($exception->getMessage()),
+                'url' => $this->maskToken(OutboundEndpointPolicy::maskUrl($url), $redactToken),
+                'error' => $this->maskToken(SecretLogData::text($exception->getMessage()), $redactToken),
             ]);
 
-            return ['ok' => false, 'http_status' => 0, 'body' => []];
+            return ['ok' => false, 'http_status' => 0, 'body' => [], 'retryable' => true];
         }
 
         $body = $response->json();
@@ -216,6 +299,16 @@ class ZjmfDownstreamPushService
             'http_status' => $response->status(),
             'body' => $body,
         ];
+    }
+
+    private function maskToken(string $message, ?string $token): string
+    {
+        $token = trim((string) $token);
+        if ($token === '') {
+            return $message;
+        }
+
+        return str_replace($token, '[redacted]', $message);
     }
 
     /**

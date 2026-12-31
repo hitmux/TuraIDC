@@ -14,15 +14,13 @@ use App\Constants\UserCouponStatus;
 use App\Exceptions\BusinessException;
 use App\Jobs\SyncInvoiceCouponUsageJob;
 use App\Models\Coupon;
-use App\Models\FirstProductGroup;
 use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
 use App\Models\UserCoupon;
 use App\Services\Finance\Actions\ValidateCouponEligibilityAction;
-use App\Services\ProductCatalog\InstanceSpecCatalogService;
-use App\Services\ProductCatalog\ProductDisplayNameResolver;
+use App\Services\ProductCatalog\CouponProductGroupQueryService;
 use App\Support\ProductGroupHierarchyFields;
 use App\Support\SqlLike;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -35,9 +33,11 @@ class CouponService
     private ?ValidateCouponEligibilityAction $validateCouponEligibilityAction = null;
 
     public function __construct(
-        private readonly ?ProductDisplayNameResolver $productDisplayNameResolver = null,
-        private readonly ?InstanceSpecCatalogService $instanceSpecCatalogService = null,
+        private readonly CouponProductGroupQueryService $couponProducts,
     ) {}
+
+    // 大范围券的商品明细仍由商品列表提供，结算和领券提示仅展示适用数量。
+    private const MAX_INLINE_PRODUCT_NAMES = 10;
 
     private const USED_INVOICE_STATUSES = [
         InvoiceStatus::PAID,
@@ -287,213 +287,6 @@ class CouponService
         });
     }
 
-    public function adminProductTree(): array
-    {
-        $groups = FirstProductGroup::query()
-            ->select(['id', 'code', 'name', 'product_type', 'sort_order', 'is_visible'])
-            ->with([
-                'secondProductGroups' => fn ($query) => $query
-                    ->select(['id', 'first_product_group_id', 'name', 'sort_order', 'is_visible'])
-                    ->orderBy('sort_order')
-                    ->orderBy('id'),
-                'secondProductGroups.thirdProductGroups' => fn ($query) => $query
-                    ->select(['id', 'second_product_group_id', 'name', 'sort_order', 'is_visible'])
-                    ->orderBy('sort_order')
-                    ->orderBy('id'),
-            ])
-            ->orderBy('sort_order')
-            ->orderBy('id')
-            ->get();
-
-        $productsByGroup = Product::query()
-            ->select([
-                'id',
-                'product_group_id',
-                'service_type_code',
-                'product_type',
-                'custom_display_name',
-                'pricing',
-                'status',
-                'sort_order',
-                'purchase_requires',
-                'config_options',
-            ])
-            ->orderBy('sort_order')
-            ->orderBy('id')
-            ->get()
-            ->groupBy(fn (Product $product) => (int) ($product->product_group_id ?? 0));
-
-        $firstGroupTypePayload = static function (FirstProductGroup $firstGroup): array {
-            $productType = ProductType::businessValueForFirstGroup($firstGroup, (string) $firstGroup->code);
-            $productTypeLabel = ProductType::businessLabelOf($productType);
-
-            return [
-                'first_product_group_code' => (string) $firstGroup->code,
-                'product_type' => $productType,
-                'product_type_label' => $productTypeLabel,
-                'service_type_code' => $productType,
-                'service_type_label' => $productTypeLabel,
-            ];
-        };
-
-        $buildProductNodes = function (int $effectiveGroupId, string $fullName) use ($productsByGroup): array {
-            return collect($productsByGroup->get($effectiveGroupId, collect()))
-                ->map(function (Product $product) use ($fullName) {
-                    $displayPayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product);
-                    $customDisplayName = trim($displayPayload['custom_display_name']);
-                    $productSpecDisplay = trim($displayPayload['product_spec_display']);
-                    $cpuMemoryDisplay = trim($displayPayload['cpu_memory_display']);
-                    $combinedDisplayName = trim($displayPayload['combined_display_name']);
-                    $defaultDisplayName = '未配置规格 #'.(int) $product->id;
-                    $displayName = $customDisplayName
-                        ?: ($productSpecDisplay ?: ($cpuMemoryDisplay ?: ($combinedDisplayName ?: $defaultDisplayName)));
-
-                    return [
-                        'id' => (int) $product->id,
-                        'label' => $displayName,
-                        'node_type' => 'product',
-                        'leaf' => true,
-                        'disabled' => false,
-                        'product_name' => $displayName,
-                        'display_name' => $displayName,
-                        'product_display_name' => $displayName,
-                        'custom_display_name' => $customDisplayName,
-                        'cpu_memory_display' => $cpuMemoryDisplay,
-                        'product_spec_display' => $productSpecDisplay,
-                        'combined_display_name' => $combinedDisplayName,
-                        'effective_product_group_full_name' => $fullName,
-                        'primary_price' => $this->resolvePrimaryPrice((array) $product->pricing),
-                        'status' => (int) ($product->status ?? 0),
-                        'sort_order' => (int) ($product->sort_order ?? 0),
-                    ];
-                })
-                ->values()
-                ->all();
-        };
-
-        $buildThirdNode = function ($thirdGroup, $firstGroup, $secondGroup, array $path) use ($buildProductNodes, $firstGroupTypePayload): array {
-            $thirdId = (int) ($thirdGroup->id ?? 0);
-            $currentPath = [...$path, trim((string) $thirdGroup->name)];
-            $categoryFullName = implode(' / ', array_values(array_filter($currentPath, fn ($item) => trim((string) $item) !== '')));
-
-            return [
-                'id' => 'group-'.$thirdId,
-                'label' => (string) $thirdGroup->name,
-                'node_type' => 'third_product_group',
-                'first_product_group_id' => (int) $firstGroup->id,
-                'first_product_group_name' => (string) $firstGroup->name,
-                ...$firstGroupTypePayload($firstGroup),
-                'second_product_group_id' => (int) $secondGroup->id,
-                'second_product_group_name' => (string) $secondGroup->name,
-                'third_product_group_id' => $thirdId,
-                'third_product_group_name' => (string) $thirdGroup->name,
-                'effective_product_group_id' => $thirdId,
-                'effective_product_group_level' => 3,
-                'effective_product_group_full_name' => $categoryFullName,
-                'leaf' => false,
-                'disabled' => false,
-                'children' => $buildProductNodes($thirdId, $categoryFullName),
-            ];
-        };
-
-        $buildSecondNode = function ($secondGroup, $firstGroup, array $path) use ($buildThirdNode, $buildProductNodes, $firstGroupTypePayload): array {
-            $secondId = (int) ($secondGroup->id ?? 0);
-            $currentPath = [...$path, trim((string) $secondGroup->name)];
-            $categoryFullName = implode(' / ', array_values(array_filter($currentPath, fn ($item) => trim((string) $item) !== '')));
-            $children = collect($secondGroup->thirdProductGroups ?? [])
-                ->map(fn ($thirdGroup) => $buildThirdNode($thirdGroup, $firstGroup, $secondGroup, $currentPath))
-                ->values()
-                ->all();
-
-            $directProducts = $buildProductNodes($secondId, $categoryFullName);
-
-            if ($children !== [] && $directProducts !== []) {
-                // 有三级分组时，直属产品归入虚拟"其他"分组，避免产品与分类同级显示
-                $otherPath = [...$currentPath, '其他'];
-                $otherFullName = implode(' / ', array_values(array_filter($otherPath, fn ($item) => trim((string) $item) !== '')));
-                $children[] = [
-                    'id' => 'group-'.$secondId.'-other',
-                    'label' => '其他',
-                    'node_type' => 'third_product_group',
-                    'first_product_group_id' => (int) $firstGroup->id,
-                    'first_product_group_name' => (string) $firstGroup->name,
-                    ...$firstGroupTypePayload($firstGroup),
-                    'second_product_group_id' => $secondId,
-                    'second_product_group_name' => (string) $secondGroup->name,
-                    'third_product_group_id' => null,
-                    'third_product_group_name' => '其他',
-                    'effective_product_group_id' => $secondId,
-                    'effective_product_group_level' => 3,
-                    'effective_product_group_full_name' => $otherFullName,
-                    'leaf' => false,
-                    'disabled' => false,
-                    'children' => $directProducts,
-                ];
-            }
-
-            return [
-                'id' => 'group-'.$secondId,
-                'label' => (string) $secondGroup->name,
-                'node_type' => 'second_product_group',
-                'first_product_group_id' => (int) $firstGroup->id,
-                'first_product_group_name' => (string) $firstGroup->name,
-                ...$firstGroupTypePayload($firstGroup),
-                'second_product_group_id' => $secondId,
-                'second_product_group_name' => (string) $secondGroup->name,
-                'third_product_group_id' => null,
-                'third_product_group_name' => null,
-                'effective_product_group_id' => $secondId,
-                'effective_product_group_level' => 2,
-                'effective_product_group_full_name' => $categoryFullName,
-                'leaf' => false,
-                'disabled' => false,
-                'children' => [...$children, ...($children === [] ? $directProducts : [])],
-            ];
-        };
-
-        $buildFirstNode = function (FirstProductGroup $firstGroup) use ($buildSecondNode, $firstGroupTypePayload): array {
-            $path = [trim((string) $firstGroup->name)];
-            $children = collect($firstGroup->secondProductGroups ?? [])
-                ->map(fn ($secondGroup) => $buildSecondNode($secondGroup, $firstGroup, $path))
-                ->values()
-                ->all();
-
-            return [
-                'id' => 'first-'.$firstGroup->id,
-                'label' => (string) $firstGroup->name,
-                'node_type' => 'first_product_group',
-                'first_product_group_id' => (int) $firstGroup->id,
-                'first_product_group_name' => (string) $firstGroup->name,
-                ...$firstGroupTypePayload($firstGroup),
-                'leaf' => false,
-                'disabled' => false,
-                'children' => $children,
-            ];
-        };
-
-        return $groups->map(fn (FirstProductGroup $group) => $buildFirstNode($group))->values()->all();
-    }
-
-    /**
-     * @return array{cycle: string, amount: string}
-     */
-    private function resolvePrimaryPrice(array $pricing): array
-    {
-        foreach ($pricing as $cycle => $amount) {
-            if ((float) $amount > 0) {
-                return [
-                    'cycle' => (string) $cycle,
-                    'amount' => number_format((float) $amount, 2, '.', ''),
-                ];
-            }
-        }
-
-        return [
-            'cycle' => '',
-            'amount' => '0.00',
-        ];
-    }
-
     public function paginateForUser(User $user, array $filters, int $page = 1, int $pageSize = 15): array
     {
         if (! $this->hasCouponsTable()) {
@@ -508,10 +301,11 @@ class CouponService
         $currentPage = max($page, 1);
         $pageSize = max($pageSize, 1);
         $hasPlacedOrder = $this->hasUserPlacedOrder((int) $user->id);
-        $paginator = $this->buildOwnedCouponPageQuery($user, $filters)
+        $isAgent = $this->isAgent((int) $user->id);
+        $paginator = $this->buildOwnedCouponPageQuery($user, $filters, $hasPlacedOrder, $isAgent)
             ->orderByDesc('user_coupons.id')
             ->paginate($pageSize, ['user_coupons.*'], 'page', $currentPage);
-        $items = $this->transformOwnedCouponCollection($paginator->getCollection(), $hasPlacedOrder);
+        $items = $this->transformOwnedCouponCollection($paginator->getCollection(), $hasPlacedOrder, $isAgent);
 
         return [
             'list' => $items->values()->all(),
@@ -533,16 +327,17 @@ class CouponService
         }
 
         $hasPlacedOrder = $this->hasUserPlacedOrder((int) $user->id);
+        $isAgent = $this->isAgent((int) $user->id);
         $baseQuery = $this->buildOwnedCouponPageQuery($user, [
             'keyword' => $filters['keyword'] ?? null,
-        ], false);
+        ], $hasPlacedOrder, $isAgent);
         $userId = (int) $user->id;
 
         return [
             'total' => (clone $baseQuery)->count(),
-            'available' => $this->countOwnedCouponsByStatus(clone $baseQuery, 'available', $hasPlacedOrder, $userId),
-            'used_up' => $this->countOwnedCouponsByStatus(clone $baseQuery, 'used_up', $hasPlacedOrder, $userId),
-            'expired' => $this->countOwnedCouponsByStatus(clone $baseQuery, 'expired', $hasPlacedOrder, $userId),
+            'available' => $this->countOwnedCouponsByStatus(clone $baseQuery, 'available', $hasPlacedOrder, $userId, $isAgent),
+            'used_up' => $this->countOwnedCouponsByStatus(clone $baseQuery, 'used_up', $hasPlacedOrder, $userId, $isAgent),
+            'expired' => $this->countOwnedCouponsByStatus(clone $baseQuery, 'expired', $hasPlacedOrder, $userId, $isAgent),
         ];
     }
 
@@ -620,11 +415,14 @@ class CouponService
             ]);
         });
 
+        $hasPlacedOrder = $this->hasUserPlacedOrder((int) $user->id);
+        $isAgent = $this->isAgent((int) $user->id);
         $ownedItem = $this->transformOwnedCouponCollection(
-            $this->buildOwnedCouponPageQuery($user, [], false)
+            $this->buildOwnedCouponPageQuery($user, [], $hasPlacedOrder, $isAgent)
                 ->where('user_coupons.id', (int) $userCoupon->id)
                 ->get(),
-            $this->hasUserPlacedOrder((int) $user->id)
+            $hasPlacedOrder,
+            $isAgent
         )->first(fn (array $item) => (int) ($item['id'] ?? 0) === (int) $userCoupon->id);
 
         return $ownedItem ?: [
@@ -1004,12 +802,11 @@ class CouponService
             });
     }
 
-    private function buildOwnedCouponPageQuery(User $user, array $filters = [], bool $applyStatusFilter = true)
+    private function buildOwnedCouponPageQuery(User $user, array $filters, bool $hasPlacedOrder, bool $isAgent)
     {
         $userId = (int) $user->id;
         $keyword = trim((string) ($filters['keyword'] ?? ''));
         $statusFilter = trim((string) ($filters['status'] ?? 'all'));
-        $hasPlacedOrder = $this->hasUserPlacedOrder($userId);
 
         $query = UserCoupon::query()
             ->select('user_coupons.*')
@@ -1024,14 +821,14 @@ class CouponService
             })
             ->selectRaw('('.$this->ownedCouponUsageCountSql().') as user_used_count', [$userId, InvoiceStatus::CANCELLED]);
 
-        if ($applyStatusFilter && in_array($statusFilter, ['available', 'used_up', 'expired'], true)) {
-            $this->applyOwnedCouponStatusFilter($query, $statusFilter, $hasPlacedOrder, $userId);
+        if (in_array($statusFilter, ['available', 'used_up', 'expired'], true)) {
+            $this->applyOwnedCouponStatusFilter($query, $statusFilter, $hasPlacedOrder, $userId, $isAgent);
         }
 
         return $query;
     }
 
-    private function transformOwnedCouponCollection(Collection $userCoupons, bool $hasPlacedOrder): Collection
+    private function transformOwnedCouponCollection(Collection $userCoupons, bool $hasPlacedOrder, bool $isAgent): Collection
     {
         if ($userCoupons->isEmpty()) {
             return collect();
@@ -1041,11 +838,12 @@ class CouponService
             $userCoupons->map(fn (UserCoupon $userCoupon) => $userCoupon->coupon)->filter()
         );
 
-        return $userCoupons->map(function (UserCoupon $userCoupon) use ($productNameMap, $hasPlacedOrder) {
+        return $userCoupons->map(function (UserCoupon $userCoupon) use ($productNameMap, $hasPlacedOrder, $isAgent) {
             return $this->transformOwnedCouponForUser(
                 $userCoupon,
                 (int) ($userCoupon->getAttribute('user_used_count') ?? 0),
                 $hasPlacedOrder,
+                $isAgent,
                 $productNameMap
             );
         });
@@ -1059,6 +857,7 @@ class CouponService
 
         $query = Coupon::query()
             ->where('distribution_type', 'public')
+            ->when($this->isAgent($userId), fn ($query) => $query->where('allow_agent', true))
             ->whereNotExists(function ($builder) use ($userId) {
                 $builder->selectRaw('1')
                     ->from('user_coupons')
@@ -1091,19 +890,20 @@ class CouponService
         return $coupons->map(fn (Coupon $coupon) => $this->transformPublicCouponForUser($coupon, $productNameMap));
     }
 
-    private function applyOwnedCouponStatusFilter($query, string $statusFilter, bool $hasPlacedOrder, int $userId): void
+    private function applyOwnedCouponStatusFilter($query, string $statusFilter, bool $hasPlacedOrder, int $userId, bool $isAgent): void
     {
         $now = now();
 
         if ($statusFilter === 'expired') {
             // 已使用（status=2）属于「已用完」分组；过期分组只收已回收（status=3）
             // 与自身失效（停用/未开始/已过期/私发被移除）的持有券
-            $query->where(function ($builder) use ($now) {
+            $query->where(function ($builder) use ($now, $isAgent) {
                 $builder->where('user_coupons.status', UserCouponStatus::REVOKED)
-                    ->orWhere(function ($ownedQuery) use ($now) {
+                    ->orWhere(function ($ownedQuery) use ($now, $isAgent) {
                         $ownedQuery->where('user_coupons.status', UserCouponStatus::OWNED)
-                            ->where(function ($invalidQuery) use ($now) {
+                            ->where(function ($invalidQuery) use ($now, $isAgent) {
                                 $invalidQuery->where('coupons.status', '!=', CouponStatus::ACTIVE)
+                                    ->when($isAgent, fn ($query) => $query->orWhere('coupons.allow_agent', false))
                                     ->orWhere(function ($receiveTypeQuery) {
                                         $receiveTypeQuery->where('coupons.distribution_type', 'private')
                                             ->where(function ($innerQuery) {
@@ -1131,11 +931,12 @@ class CouponService
             // 「已占用」= 预留仍在窗口内或同券存在待支付/已支付账单，与展示层同一判定，
             // 否则预留/挂账期间该券会掉出全部三个分组（分组之和 < total）。
             $firstOrderBlocked = $hasPlacedOrder || $this->hasPendingFirstOrderCouponUsage($userId);
-            $query->where(function ($builder) use ($now, $firstOrderBlocked, $userId) {
+            $query->where(function ($builder) use ($now, $firstOrderBlocked, $userId, $isAgent) {
                 $builder->where('user_coupons.status', UserCouponStatus::USED)
-                    ->orWhere(function ($ownedQuery) use ($now, $firstOrderBlocked, $userId) {
+                    ->orWhere(function ($ownedQuery) use ($now, $firstOrderBlocked, $userId, $isAgent) {
                         $ownedQuery->where('user_coupons.status', UserCouponStatus::OWNED)
                             ->where('coupons.status', CouponStatus::ACTIVE)
+                            ->when($isAgent, fn ($query) => $query->where('coupons.allow_agent', true))
                             ->where(function ($windowQuery) use ($now) {
                                 $windowQuery->whereNull('coupons.starts_at')->orWhere('coupons.starts_at', '<=', $now);
                             })
@@ -1176,6 +977,7 @@ class CouponService
 
         $query->where('user_coupons.status', UserCouponStatus::OWNED)
             ->where('coupons.status', CouponStatus::ACTIVE)
+            ->when($isAgent, fn ($query) => $query->where('coupons.allow_agent', true))
             ->where(function ($builder) use ($now) {
                 $builder->whereNull('coupons.starts_at')->orWhere('coupons.starts_at', '<=', $now);
             })
@@ -1249,9 +1051,9 @@ class CouponService
         });
     }
 
-    private function countOwnedCouponsByStatus($query, string $statusFilter, bool $hasPlacedOrder, int $userId): int
+    private function countOwnedCouponsByStatus($query, string $statusFilter, bool $hasPlacedOrder, int $userId, bool $isAgent): int
     {
-        $this->applyOwnedCouponStatusFilter($query, $statusFilter, $hasPlacedOrder, $userId);
+        $this->applyOwnedCouponStatusFilter($query, $statusFilter, $hasPlacedOrder, $userId, $isAgent);
 
         return (int) $query->count();
     }
@@ -1541,7 +1343,7 @@ class CouponService
         return (int) ($coupon->getAttribute($attribute) ?? 0);
     }
 
-    private function transformOwnedCouponForUser(UserCoupon $userCoupon, int $userUsedCount, bool $hasPlacedOrder, array $productNameMap): array
+    private function transformOwnedCouponForUser(UserCoupon $userCoupon, int $userUsedCount, bool $hasPlacedOrder, bool $isAgent, array $productNameMap): array
     {
         $coupon = $userCoupon->coupon;
         if (! $coupon instanceof Coupon) {
@@ -1589,7 +1391,7 @@ class CouponService
         $productIds = $this->normalizeProductIds((array) ($coupon->product_ids ?? []));
         $rawBillingCycles = (array) ($coupon->billing_cycles ?? []);
         $billingCycles = $this->normalizeBillingCycles($rawBillingCycles);
-        $statusMeta = $this->resolveOwnedCouponStatus($coupon, $userCoupon, $userUsedCount, $hasPlacedOrder);
+        $statusMeta = $this->resolveOwnedCouponStatus($coupon, $userCoupon, $userUsedCount, $hasPlacedOrder, $isAgent);
         $remainingTimes = $coupon->per_user_limit
             ? max((int) $coupon->per_user_limit - $userUsedCount, 0)
             : null;
@@ -1628,7 +1430,7 @@ class CouponService
                 $productIds
             ))),
             'product_scope_text' => $this->formatProductScopeText($productIds, $productNameMap),
-            'products' => $this->resolveProductHierarchyList($productIds),
+            'products' => $this->resolveProductHierarchyList($productIds, $productNameMap),
             'billing_cycles' => $billingCycles,
             'billing_cycle_text' => $this->formatBillingCycleText($rawBillingCycles),
             'validity_text' => $this->formatValidityText($coupon),
@@ -1670,7 +1472,7 @@ class CouponService
                 : null,
             'first_order_only' => (bool) $coupon->first_order_only,
             'product_ids' => $productIds,
-            'products' => $this->resolveProductHierarchyList($productIds),
+            'products' => $this->resolveProductHierarchyList($productIds, $productNameMap),
             'product_scope_text' => $this->formatProductScopeText($productIds, $productNameMap),
             'billing_cycle_text' => $this->formatBillingCycleText($rawBillingCycles),
             'validity_text' => $this->formatValidityText($coupon),
@@ -1688,7 +1490,32 @@ class CouponService
             $userId,
             $orderType,
             $excludeInvoiceId,
-            fn (Coupon $coupon): array => $this->resolveProductNameMapFromCoupons(collect([$coupon])),
+            fn (Coupon $coupon): array => count($this->normalizeProductIds((array) ($coupon->product_ids ?? []))) <= self::MAX_INLINE_PRODUCT_NAMES
+                ? $this->resolveProductNameMapFromCoupons(collect([$coupon]))
+                : [],
+        );
+    }
+
+    private function isAgent(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+
+        return User::query()->whereKey($userId)->where('agent_group_id', '>', 0)->exists();
+    }
+
+    private function couponAllowsAgent(Coupon $coupon): bool
+    {
+        return (bool) ($coupon->allow_agent ?? true);
+    }
+
+    private function assertAgentAllowed(Coupon $coupon, int $userId): void
+    {
+        // 领取与实际抵扣都按当前代理组归属判断，覆盖领券后才成为代理的情况。
+        throw_if(
+            ! $this->couponAllowsAgent($coupon) && $this->isAgent($userId),
+            new BusinessException('代理用户不可使用当前优惠券')
         );
     }
 
@@ -1700,6 +1527,7 @@ class CouponService
 
         throw_if((string) ($coupon->distribution_type ?? 'public') !== 'public', new BusinessException('该优惠券不是公开领取类型'));
         throw_if((int) $coupon->status !== CouponStatus::ACTIVE, new BusinessException('优惠券已停用'));
+        $this->assertAgentAllowed($coupon, $userId);
         throw_if($coupon->starts_at && $coupon->starts_at->gt($now), new BusinessException('优惠券尚未开始领取'));
         throw_if($coupon->expires_at && $coupon->expires_at->lt($now), new BusinessException('优惠券已过期'));
         throw_if(
@@ -1737,6 +1565,15 @@ class CouponService
             ->filter(fn (UserCoupon $userCoupon) => (int) ($userCoupon->status ?? 0) === UserCouponStatus::REVOKED
                 && $userCoupon->last_used_at === null
                 && $userCoupon->used_at === null);
+
+        if (! $this->couponAllowsAgent($coupon)) {
+            // 目标名单里已经持有该券的 OWNED 代理用户也要拦住，否则再次提交含代理的
+            // 发放名单会表面成功，实际却继续保留不可用持有记录。
+            throw_if(
+                User::query()->whereKey($userIds)->where('agent_group_id', '>', 0)->exists(),
+                new BusinessException('当前优惠券不允许发放给代理用户')
+            );
+        }
 
         if ($coupon->total_usage_limit) {
             $receivedCount = UserCoupon::query()->where('coupon_id', $coupon->id)->count();
@@ -1900,7 +1737,7 @@ class CouponService
         return ['status' => 'active', 'label' => '生效中', 'reason' => '当前可正常使用'];
     }
 
-    private function resolveOwnedCouponStatus(Coupon $coupon, UserCoupon $userCoupon, int $userUsedCount, bool $hasPlacedOrder): array
+    private function resolveOwnedCouponStatus(Coupon $coupon, UserCoupon $userCoupon, int $userUsedCount, bool $hasPlacedOrder, bool $isAgent): array
     {
         $now = now();
         if ((int) $userCoupon->status === UserCouponStatus::USED) {
@@ -1926,6 +1763,10 @@ class CouponService
 
         if ($coupon->expires_at && $coupon->expires_at->lt($now)) {
             return ['status' => 'expired', 'label' => '已过期', 'reason' => '有效期已结束'];
+        }
+
+        if ($isAgent && ! $this->couponAllowsAgent($coupon)) {
+            return ['status' => 'expired', 'label' => '不可用', 'reason' => '代理用户不可使用当前优惠券'];
         }
 
         if ($coupon->first_order_only && $hasPlacedOrder) {
@@ -2063,6 +1904,7 @@ class CouponService
             'billing_cycles' => $billingCycles,
             'product_ids' => $productIds,
             'first_order_only' => $firstOrderOnly,
+            'allow_agent' => (bool) ($payload['allow_agent'] ?? $coupon->allow_agent ?? true),
             'total_usage_limit' => $this->normalizePositiveInteger($payload['total_usage_limit'] ?? null),
             'per_user_limit' => $this->normalizePositiveInteger($payload['per_user_limit'] ?? null),
             'status' => (int) ($payload['status'] ?? CouponStatus::ACTIVE),
@@ -2148,65 +1990,41 @@ class CouponService
             return [];
         }
 
-        return Product::query()
-            ->select(['id', 'pricing', 'purchase_requires', 'config_options'])
-            ->whereIn('id', $productIds)
-            ->get()
-            ->mapWithKeys(function (Product $product) {
-                $displayName = $this->resolveProductDisplayNameResolver()->resolveForProduct($product)['product_display_name'];
+        $products = Product::query()
+            ->whereIntegerInRaw('id', $productIds)
+            ->get(['id', 'custom_display_name']);
 
-                return [
-                    (int) $product->id => $displayName !== '' ? $displayName : '未配置规格 #'.(int) $product->id,
-                ];
-            })
-            ->all();
+        $names = [];
+        foreach ($this->couponProducts->productDisplays($products) as $id => $display) {
+            $names[$id] = ($display['product_display_name'] ?? '') !== '' ? $display['product_display_name'] : '未配置规格 #'.$id;
+        }
+
+        return $names;
     }
 
     /**
      * @param  array<int, int>  $productIds
+     * @param  array<int, string>  $productNameMap
      * @return array<int, array<string, mixed>>
      */
-    private function resolveProductHierarchyList(array $productIds): array
+    private function resolveProductHierarchyList(array $productIds, array $productNameMap): array
     {
         if ($productIds === []) {
             return [];
         }
 
-        $products = Product::query()
-            ->select([
-                'id',
-                'product_group_id',
-                'service_type_code',
-                'product_type',
-                'custom_display_name',
-                'pricing',
-                'purchase_requires',
-                'config_options',
-            ])
-            ->whereIn('id', $productIds)
-            ->with([
-                'productGroup.secondProductGroup.firstProductGroup',
-            ])
-            ->get();
-
-        $specMap = $this->instanceSpecCatalogService
-            ? $this->instanceSpecCatalogService->resolveProductSpecMap($productIds)
-            : [];
-
-        return $products
-            ->map(function (Product $product) use ($specMap) {
+        return Product::query()
+            ->select(['id', 'product_group_id', 'service_type_code', 'product_type'])
+            ->whereIntegerInRaw('id', $productIds)
+            ->with('productGroup.secondProductGroup.firstProductGroup')
+            ->get()
+            ->map(function (Product $product) use ($productNameMap) {
                 $hierarchy = ProductGroupHierarchyFields::fromProduct($product);
                 $typeCode = (string) ($hierarchy['product_type'] ?? ProductType::OTHER);
-                $instanceSpecText = (string) (($specMap[(int) $product->id] ?? [])['instance_spec_text'] ?? '');
-                $displayNamePayload = $this->resolveProductDisplayNameResolver()->resolveForProduct($product, [
-                    'instance_spec_text' => $instanceSpecText,
-                ]);
-                $combinedName = trim($displayNamePayload['combined_display_name']);
-                $productName = trim($displayNamePayload['product_display_name']);
 
                 return [
                     'id' => (int) $product->id,
-                    'name' => $combinedName !== '' ? $combinedName : ($productName !== '' ? $productName : '未配置规格 #'.(int) $product->id),
+                    'name' => $productNameMap[$product->id] ?? '未配置规格 #'.$product->id,
                     'product_type' => $typeCode,
                     'product_type_label' => ProductType::businessLabelOf($typeCode),
                     'service_type_code' => $typeCode,
@@ -2333,6 +2151,10 @@ class CouponService
             return '全站商品可用';
         }
 
+        if (count($productIds) > self::MAX_INLINE_PRODUCT_NAMES) {
+            return '指定 '.count($productIds).' 个商品可用';
+        }
+
         $productNames = array_values(array_filter(array_map(
             fn (int $productId) => $productNameMap[$productId] ?? '',
             $productIds
@@ -2402,11 +2224,6 @@ class CouponService
         } while (Coupon::query()->where('code', $code)->exists());
 
         return $code;
-    }
-
-    private function resolveProductDisplayNameResolver(): ProductDisplayNameResolver
-    {
-        return $this->productDisplayNameResolver ?? new ProductDisplayNameResolver;
     }
 
     private function validateCouponEligibilityAction(): ValidateCouponEligibilityAction

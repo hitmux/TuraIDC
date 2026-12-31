@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace App\Services\ZjmfUpstream;
 
 use App\Constants\BillingCycle;
+use App\Constants\InvoiceStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
-use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
@@ -357,6 +357,17 @@ class HostService
                 trim($billingCycle),
             );
 
+            // 续费服务会复用已支付的待履约账单；此时账单虽已付但续期尚未生效，
+            // 不能退回「续费账单已创建」200 让下游误以为可以继续支付/续费完成。
+            if ((int) $invoice->status === InvoiceStatus::PAID
+                && ! $this->renewService->isRenewInvoiceFulfilled($invoice, $service)) {
+                return [
+                    'status' => 400,
+                    'msg' => '该周期已有已支付的续费账单，尚未履约，请勿重复支付',
+                    'data' => ['invoiceid' => (int) $invoice->id],
+                ];
+            }
+
             return [
                 'status' => 200,
                 'msg' => '续费账单已创建',
@@ -467,19 +478,7 @@ class HostService
             return ['status' => 400, 'msg' => '服务不存在'];
         }
 
-        $reason = trim((string) ($data['reason'] ?? ''));
-        $service->forceFill([
-            'status' => ServiceStatus::CANCELLED,
-            'suspended_reason' => $reason !== '' ? $reason : null,
-        ])->save();
-
-        // 下游删单后同步本地 host 为 Deleted（对齐魔方 Host::terminate 成功后的 pushHostInfo）
-        PushServiceToZjmfDownstreamJob::dispatch(
-            (int) $service->id,
-            ZjmfDownstreamPushService::TYPE_TERMINATE
-        );
-
-        return ['status' => 200, 'msg' => '删除成功'];
+        return app(DownstreamLifecycleService::class)->execute($user, (int) $service->id, 'terminate', $data);
     }
 
     private function findUserService(User $user, int $serviceId): ?Service

@@ -173,7 +173,7 @@
   </auth-shell>
 </template>
 <script setup lang="ts">
-import { resolveSafeInternalPath, sanitizeHttpUrl } from '@turaidc/shared/runtime';
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { LockOnIcon } from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule, FormValidateMessage, SubmitContext } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
@@ -188,6 +188,7 @@ import { useGeeTestCaptcha } from '@/composables/useGeeTestCaptcha';
 import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import { buildAccountPayload, detectAccountType, normalizeAccountValue } from '@/utils/account';
+import { authRedirectQuery, resolveRedirectPath } from '@/utils/authRedirect';
 import {
   authEntryQuery,
   normalizeReferralCode,
@@ -261,12 +262,18 @@ watch(
   { immediate: true },
 );
 
-const loginLink = computed(() => ({
-  path: '/client/login',
-  query: authEntryQuery(route.query),
-}));
+const loginLink = computed(() => {
+  const entry = authEntryQuery(route.query);
+  return {
+    path: '/client/login',
+    query: {
+      ...(entry.ref ? { ref: entry.ref } : {}),
+      ...authRedirectQuery(route.query.redirect),
+    },
+  };
+});
 
-const redirectPath = computed(() => resolveSafeInternalPath(route.query.redirect, '/client/dashboard'));
+const redirectPath = computed(() => resolveRedirectPath(route.query.redirect));
 
 /**
  * 条款链接：优先用站点配置的地址，没配就落到官网对应页面。

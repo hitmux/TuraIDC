@@ -59,6 +59,12 @@ if (! (bool) config('queue.external_worker', false)) {
         ->runInBackground();
 }
 
+// 开放接口批处理与 Webhook 使用独立进程，避免阻塞心跳和常规队列。
+$openApiAutomation = Schedule::command('open-api:automation')
+    ->everyMinute()
+    ->name('open-api-automation')
+    ->runInBackground();
+
 // 上游上传文件防滥用：删除超过保留期（默认 5 分钟）且未被工单回复引用的上传文件。
 // 上传即占用磁盘，需高频清理；withoutOverlapping 防止并发重复扫描。
 $cleanupUpstreamUploads = Schedule::command('tickets:cleanup-unused-upstream-uploads')
@@ -87,6 +93,13 @@ $reconcilePendingServices = Schedule::command('services:reconcile-pending --exec
     ->name('services-reconcile-pending')
     ->runInBackground();
 
+// 魔方下游状态回推补偿：队列三次退避后进入 retry 状态。只处理已到时间且尚未
+// 转人工的记录，每 5 分钟补发一次；永久 4xx / SSRF / 签名配置错误仍需人工。
+$retryZjmfDownstreamPush = Schedule::command('zjmf:retry-push')
+    ->everyFiveMinutes()
+    ->name('zjmf-retry-push')
+    ->runInBackground();
+
 // 插件自带命令的调度不在这里登记：由插件清单的 extra.scheduled_tasks 声明，
 // 走 PluginScheduledTaskProvider → 心跳派发（见插件规范第 7 节）。核心去 schedule
 // 插件命令会在插件停用/卸载后留下每天必然「命令不存在」的失败记录，而且核心得额外
@@ -96,11 +109,15 @@ if ($shouldUseScheduleMutex) {
     // 每分钟跑的秒级任务，2 分钟锁足够。
     $cleanupUpstreamUploads->withoutOverlapping(2);
     $flushIpBlockHits->withoutOverlapping(2);
+    // 批处理/投递每次最多运行约数十秒，10 分钟锁防重叠 worker。
+    $openApiAutomation->withoutOverlapping(10);
     // 批量清理可能跑几分钟：锁 TTL 短于实际耗时时，下一轮会拿到已过期锁再起一个实例，
     // 两个进程同时 DELETE 同一批数据只会叠加锁等待。按「最长容忍耗时」而不是「预期耗时」设。
     $pruneOpenApiUsageLogs->withoutOverlapping(30);
     // 对账要跑上游回查，锁按最长耗时给 60 分钟。
     $reconcilePendingServices->withoutOverlapping(60);
+    // 补发任务本身只派发队列 Job，2 分钟锁足够避免重复投递。
+    $retryZjmfDownstreamPush->withoutOverlapping(2);
 }
 
 if ($shouldUseScheduleMutex) {

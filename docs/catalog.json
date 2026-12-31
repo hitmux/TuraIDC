@@ -663,10 +663,34 @@
       "review_by": "2026-12-13"
     },
     {
+      "path": "internal/execution-plans/completed/fork-functional-gap-sync-2026-12-30.md",
+      "status": "completed",
+      "summary": "非前端功能差距深度回流已完成：V10/local代理协议、自动续费、退款守卫/hold、OpenAPI自动化文档调试、控制扩展、快快插件、迁移工具。",
+      "review_by": "2027-06-30"
+    },
+    {
+      "path": "internal/execution-plans/completed/fork-reflow-2026-12-27.md",
+      "status": "completed",
+      "summary": "风尚云 fork 通用缺陷与魔方系协议修复回流：随机密码、库存预占、原生订单隔离、旧主控回执、生命周期与续费守卫。",
+      "review_by": "2027-03-27"
+    },
+    {
+      "path": "internal/execution-plans/completed/fork-reflow-second-batch-2026-12-30.md",
+      "status": "completed",
+      "summary": "第二轮 fork 通用修复/功能回流：开放 API 审计和监控、魔方云控制台、续费价联动、前端回跳及优惠券内存优化。",
+      "review_by": "2027-03-30"
+    },
+    {
       "path": "internal/execution-plans/completed/frontend-quality-round2-2026-12-04.md",
       "status": "completed",
       "summary": "admin/console 走查修复、无障碍两轮审计归零、字包按需与静态缓存优化、构建模块统一、备份可恢复演练与保留策略。",
       "review_by": "2027-06-04"
+    },
+    {
+      "path": "internal/execution-plans/completed/hostname-connection-separation-2026-12-29.md",
+      "status": "completed",
+      "summary": "连接快照连接地址不再回灌实例主机名；管理端主机名展示实例域名，并清理历史 provision_data 脏 IP。",
+      "review_by": "2027-06-29"
     },
     {
       "path": "internal/execution-plans/completed/local-idc-heterogeneous-data-migration-20260722.md",
