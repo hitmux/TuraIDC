@@ -34,6 +34,7 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
@@ -138,6 +139,22 @@ return Application::configure(basePath: dirname(__DIR__))
             'verify.ticket.upstream.upload' => VerifyTicketUpstreamUploadToken::class,
             'ticket.upstream.upload.throttle' => TicketUpstreamUploadThrottle::class,
         ]);
+
+        // 确保认证、身份边界与权限中间件始终早于路由模型绑定（SubstituteBindings）执行，
+        // 防止未认证请求或越权用户借由 404 vs 401/403 响应差异枚举资源 ID。
+        foreach ([
+            CheckPermission::class,
+            EnsureAdminAuthenticated::class,
+            EnsureClientAuthenticated::class,
+            AuthenticateApiKey::class,
+            EnsureZjmfUpstreamAuthenticated::class,
+            VerifyInternalSubsystemSignature::class,
+        ] as $securityMiddleware) {
+            $middleware->prependToPriorityList(
+                SubstituteBindings::class,
+                $securityMiddleware,
+            );
+        }
     })
     ->withExceptions(function (Exceptions $exceptions) {
         SentryIntegration::handles($exceptions);

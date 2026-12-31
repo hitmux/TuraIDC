@@ -1,0 +1,59 @@
+# Gitleaks 密钥与凭据泄露扫描配置
+# 参考：https://github.com/gitleaks/gitleaks
+
+title = "TuraIDC Gitleaks Configuration"
+
+[extend]
+# 继承 Gitleaks 官方内置的高精度凭据规则
+useDefault = true
+
+[[rules]]
+id = "turaidc-internal-hmac-secret"
+description = "硬编码 TuraIDC 内部子系统 HMAC 共享密钥"
+regex = '''(?i)(?:TURAID[C]?_INTERNAL_SECRET|INTERNAL_SUBSYSTEM_SECRET|EGRESS_GATEWAY_SECRET)[ \t]*[:=][ \t]*['"]?[A-Za-z0-9+/=_-]{24,}['"]?'''
+keywords = ["INTERNAL_SECRET", "INTERNAL_SUBSYSTEM_SECRET", "EGRESS_GATEWAY_SECRET"]
+entropy = 3.5
+
+[[rules]]
+id = "turaidc-laravel-app-key"
+description = "硬编码真实 Laravel APP_KEY（非测试全 A 占位值）"
+regex = '''APP_KEY[ \t]*=[ \t]*base64:[A-Za-z0-9+/]{32,}={0,2}'''
+keywords = ["APP_KEY=base64:"]
+entropy = 3.8
+
+[allowlist]
+description = "排除锁定文件、生成产物、本地运行态文件、测试夹具与已审计非密钥片段"
+paths = [
+    '''(^|/)vendor/''',
+    '''(^|/)node_modules/''',
+    '''(^|/)dist/''',
+    '''(^|/)public/assets/''',
+    '''(^|/)composer\.lock$''',
+    '''(^|/)pnpm-lock\.yaml$''',
+    '''(^|/)package-lock\.json$''',
+    '''(^|/)go\.sum$''',
+    '''(^|/)backend/storage/''',
+    '''(^|/)backend/\.env(\.(testing|local|production|staging))?$''',
+    '''(^|/)\.codegraph/''',
+    '''(^|/)backend/tests/''',
+    '''(^|/)backend/scripts/.*\.test\.mjs$''',
+    '''(^|/)go-subsystems/.*_test\.go$''',
+    '''(^|/)frontend-.*/tests/''',
+    '''(^|/)frontend-.*/e2e/''',
+    '''(^|/)site-web/dist/''',
+    '''(^|/)docs-web/\.vitepress/''',
+    # 本地部署验收脚本与 WAF 测试脚本中的合成测试令牌
+    '''^deploy/ci/verify-native-deploy\.sh$''',
+    '''^deploy/security/coraza-waf/verify-staging\.py$''',
+]
+regexes = [
+    # CI / 文档常见占位密钥（全 A / 全 0 / example / placeholder / changeme）
+    '''base64:A{20,}={0,2}''',
+    '''(?i)(?:example|placeholder|changeme|your[_-]?secret|dummy|test[_-]?key|replace[_-]?me)''',
+    # 支付网关客户端动态拼接 PEM 头尾的格式化代码（不含真实密钥内容）
+    '''-----BEGIN (?:RSA )?PRIVATE KEY-----\\n["']\s*\.''',
+    # SecretLogData 注释中的伪造密钥示例
+    '''sk_live_secret_12345''',
+    # 官网公开 star-history.com SVG 图表参数（非私密凭据）
+    '''DLZeeKcw05mIrh2HqJHHcah_CJlwXqq0_AW-LpSPtWsFoVE6Px46XG3BoaMrvOmP-N-Pcp22-B-fQna7PXyJum3iYhdzpsJD0xsfA7tCvxXDdFS3-MSOeg''',
+]

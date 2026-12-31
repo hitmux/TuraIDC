@@ -1,1 +1,8 @@
 npx lint-staged
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact --config .gitleaks.toml
+else
+  echo "[pre-commit] 提示：未检测到本机 gitleaks，已跳过暂存区密钥扫描（CI 中会强制执行）。" >&2
+fi
+

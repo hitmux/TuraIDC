@@ -66,7 +66,11 @@
     "prepare": "husky",
     "check:architecture": "node backend/scripts/check_architecture.mjs",
     "test:architecture": "node backend/scripts/check_architecture.test.mjs",
-    "check:dist": "node backend/scripts/check_frontend_dist.mjs"
+    "check:dist": "node backend/scripts/check_frontend_dist.mjs",
+    "security:semgrep": "semgrep scan --config .semgrep/turaidc-security.yml --error --metrics=off .",
+    "security:gitleaks": "gitleaks dir --config .gitleaks.toml --redact .",
+    "security:trivy": "trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --skip-dirs backend/vendor,node_modules,frontend-admin-v3/node_modules,frontend-user-v3-www/node_modules,frontend-user-v4-console/node_modules,site-web/node_modules,docs-web,backend/storage,.codegraph --exit-code 1 .",
+    "security:zizmor": "zizmor .github/workflows/"
   },
   "lint-staged": {
     "frontend-*/src/**/*.{js,ts,vue}": [
