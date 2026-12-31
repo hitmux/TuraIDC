@@ -18,6 +18,10 @@ func FuzzOriginNormalization(f *testing.F) {
 		{"https://[::1]:8443/path?x=1", "https://[::1]:8443", ""},
 		{"https://evil.com", "https://console.example.com", ""},
 		{"javascript:alert(1)", "https://console.example.com", ""},
+		{"javascript://example.com", "https://console.example.com", ""},
+		{"A://::", "https://console.example.com", ""},
+		{"http://::", "https://console.example.com", ""},
+		{"https://[0::1]:0443", "https://[::1]", ""},
 		{"", "https://console.example.com", ""},
 		{"  HTTPS://Console.Example.COM:443/foo  ", "", "https://console.example.com"},
 	}
