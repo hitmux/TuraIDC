@@ -169,9 +169,11 @@ class PluginFileLoader
 
     private function fileMapCacheKey(PluginManifest $manifest): string
     {
+        clearstatcache(true, $manifest->basePath);
         $mtimes = [(int) (@filemtime($manifest->basePath) ?: 0)];
         foreach (['lib', 'logic', 'controller', 'src', 'vendor'] as $sub) {
             $dir = $manifest->basePath.DIRECTORY_SEPARATOR.$sub;
+            clearstatcache(true, $dir);
             if (is_dir($dir)) {
                 $mtimes[] = (int) (@filemtime($dir) ?: 0);
             }
@@ -189,7 +191,11 @@ class PluginFileLoader
     private function cachedFilesAreCurrent(array $files, array $mtimes): bool
     {
         foreach ($files as $index => $file) {
-            if (! is_string($file) || ! is_file($file)) {
+            if (! is_string($file)) {
+                return false;
+            }
+            clearstatcache(true, $file);
+            if (! is_file($file)) {
                 return false;
             }
             if ((int) ($mtimes[$index] ?? -1) !== (int) (@filemtime($file) ?: 0)) {
@@ -206,6 +212,10 @@ class PluginFileLoader
      */
     private function fileMtimes(array $files): array
     {
-        return array_map(static fn (string $file): int => (int) (@filemtime($file) ?: 0), $files);
+        return array_map(static function (string $file): int {
+            clearstatcache(true, $file);
+
+            return (int) (@filemtime($file) ?: 0);
+        }, $files);
     }
 }

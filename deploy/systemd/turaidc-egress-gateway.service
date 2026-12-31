@@ -13,6 +13,7 @@ Group=nginx
 WorkingDirectory=/opt/turaidc
 # 仅加载最小权限 Go 边车环境文件（见 deploy/systemd/edge.env.example，0640 root:nginx），
 # 严禁挂载完整 backend/.env 避免暴露 APP_KEY / DB_PASSWORD 等核心业务密钥。
+# 单实例约束：防重放 NonceStore 为进程内内存表，请按单机单实例回环部署。
 EnvironmentFile=/etc/turaidc/edge.env
 ExecStart=/usr/local/bin/turaidc-edge egress-gateway
 Restart=always

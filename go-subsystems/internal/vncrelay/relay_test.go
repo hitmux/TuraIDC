@@ -208,6 +208,12 @@ func TestOriginNormalization(t *testing.T) {
 	if IsAllowedOrigin("", "", "https://console.example.com") {
 		t.Fatalf("expected missing client origin to be rejected when default origin is configured")
 	}
+	if IsAllowedOrigin("https://evil.example.com", "", "") {
+		t.Fatalf("expected fail-closed rejection when both allowedOrigin and defaultOrigin are empty")
+	}
+	if IsAllowedOrigin("", "", "") {
+		t.Fatalf("expected fail-closed rejection when all origins are empty")
+	}
 }
 
 func TestRelay_EndToEndBidirectionalBinaryForwarding(t *testing.T) {
@@ -407,10 +413,11 @@ func TestRelay_FirstFrameTimeoutReturns1011(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"host":    upHost,
-				"port":    upPort,
-				"path":    "/websockify",
-				"encrypt": "0",
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
 			},
 		})
 	}))
@@ -436,7 +443,9 @@ func TestRelay_FirstFrameTimeoutReturns1011(t *testing.T) {
 	defer cancel()
 
 	wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=silent-upstream-token"
-	clientConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	clientConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://console.example.com"}},
+	})
 	if err != nil {
 		t.Fatalf("client dial failed: %v", err)
 	}
@@ -492,12 +501,13 @@ func TestRelay_UpstreamFailureTriggersSingleRefreshAndReconnect(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code": 0,
 				"data": map[string]any{
-					"host":       upHost,
-					"port":       upPort,
-					"path":       "/websockify?ticket=stale",
-					"encrypt":    "0",
-					"service_id": 42,
-					"vendor":     "proxmox",
+					"host":           upHost,
+					"port":           upPort,
+					"path":           "/websockify?ticket=stale",
+					"encrypt":        "0",
+					"allowed_origin": "https://console.example.com",
+					"service_id":     42,
+					"vendor":         "proxmox",
 				},
 			})
 		case refreshEndpoint:
@@ -506,12 +516,13 @@ func TestRelay_UpstreamFailureTriggersSingleRefreshAndReconnect(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code": 0,
 				"data": map[string]any{
-					"host":       upHost,
-					"port":       upPort,
-					"path":       "/websockify?ticket=fresh",
-					"encrypt":    "0",
-					"service_id": 42,
-					"vendor":     "proxmox",
+					"host":           upHost,
+					"port":           upPort,
+					"path":           "/websockify?ticket=fresh",
+					"encrypt":        "0",
+					"allowed_origin": "https://console.example.com",
+					"service_id":     42,
+					"vendor":         "proxmox",
 				},
 			})
 		default:
@@ -538,7 +549,9 @@ func TestRelay_UpstreamFailureTriggersSingleRefreshAndReconnect(t *testing.T) {
 	defer cancel()
 
 	wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=refresh-test-token"
-	clientConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	clientConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://console.example.com"}},
+	})
 	if err != nil {
 		t.Fatalf("expected reconnect after refresh to succeed, got: %v", err)
 	}
@@ -716,10 +729,11 @@ func TestRelay_SSRFBlocksPrivateUpstreamByDefault(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"host":    upHost, // 127.0.0.1
-				"port":    upPort,
-				"path":    "/websockify",
-				"encrypt": "0",
+				"host":           upHost, // 127.0.0.1
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
 			},
 		})
 	}))
@@ -740,6 +754,7 @@ func TestRelay_SSRFBlocksPrivateUpstreamByDefault(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=ssrf-probe-token", nil)
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Origin", "https://console.example.com")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("HTTP request failed: %v", err)
@@ -775,10 +790,11 @@ func TestRelay_MaxConnectionsAndIdleTimeout(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"host":    upHost,
-				"port":    upPort,
-				"path":    "/websockify",
-				"encrypt": "0",
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
 			},
 		})
 	}))
@@ -805,7 +821,9 @@ func TestRelay_MaxConnectionsAndIdleTimeout(t *testing.T) {
 	defer cancel()
 
 	wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + "/ws/vnc?token=conn-limit-token"
-	conn1, _, err := websocket.Dial(ctx, wsURL, nil)
+	conn1, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://console.example.com"}},
+	})
 	if err != nil {
 		t.Fatalf("first dial failed: %v", err)
 	}
@@ -869,11 +887,12 @@ func TestRelay_SanitizesUpstreamCredentialsInErrorLogs(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"host":       "127.0.0.1",
-				"port":       closedAddr.Port,
-				"path":       "/websockify?password=TopSecretVncPass&ticket=Ticket999#fragSecret",
-				"encrypt":    "0",
-				"service_id": 77,
+				"host":           "127.0.0.1",
+				"port":           closedAddr.Port,
+				"path":           "/websockify?password=TopSecretVncPass&ticket=Ticket999#fragSecret",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
+				"service_id":     77,
 			},
 		})
 	}))
@@ -896,6 +915,7 @@ func TestRelay_SanitizesUpstreamCredentialsInErrorLogs(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=log-sanitize-token", nil)
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Origin", "https://console.example.com")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
@@ -962,10 +982,11 @@ func TestRelay_DisablesHTTPRedirects(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"host":    upHost,
-				"port":    upPort,
-				"path":    "/websockify",
-				"encrypt": "0",
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
 			},
 		})
 	}))
@@ -985,6 +1006,7 @@ func TestRelay_DisablesHTTPRedirects(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, edgeHTTP.URL+"/ws/vnc?token=redirect-test-token", nil)
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Origin", "https://console.example.com")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
@@ -1041,10 +1063,11 @@ func TestRelay_WriteTimeoutBoundsAndGracefulShutdownNoRace(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"host":    upHost,
-				"port":    upPort,
-				"path":    "/websockify",
-				"encrypt": "0",
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
 			},
 		})
 	}))
@@ -1086,7 +1109,9 @@ func TestRelay_WriteTimeoutBoundsAndGracefulShutdownNoRace(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		dCtx, dCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		c, _, dialErr := websocket.Dial(dCtx, wsURL, nil)
+		c, _, dialErr := websocket.Dial(dCtx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Origin": []string{"https://console.example.com"}},
+		})
 		dCancel()
 		if dialErr == nil {
 			firstConn = c
@@ -1108,7 +1133,9 @@ func TestRelay_WriteTimeoutBoundsAndGracefulShutdownNoRace(t *testing.T) {
 			defer dialWg.Done()
 			dCtx, dCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			defer dCancel()
-			if c, _, err := websocket.Dial(dCtx, wsURL, nil); err == nil {
+			if c, _, err := websocket.Dial(dCtx, wsURL, &websocket.DialOptions{
+				HTTPHeader: http.Header{"Origin": []string{"https://console.example.com"}},
+			}); err == nil {
 				_, _, _ = c.Read(dCtx)
 				_ = c.CloseNow()
 			}
@@ -1155,10 +1182,11 @@ func TestRelay_UnresponsiveClientBoundedCloseReleasesSlot(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"host":    upHost,
-				"port":    upPort,
-				"path":    "/websockify",
-				"encrypt": "0",
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
 			},
 		})
 	}))
@@ -1187,7 +1215,9 @@ func TestRelay_UnresponsiveClientBoundedCloseReleasesSlot(t *testing.T) {
 	defer dialCancel()
 
 	// Connect client and intentionally NEVER call Read() so it never replies to the Close frame.
-	stuckClient, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	stuckClient, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://console.example.com"}},
+	})
 	if err != nil {
 		t.Fatalf("dial failed: %v", err)
 	}
@@ -1326,10 +1356,11 @@ func TestRelay_UpstreamTCPDropBeforeFirstFrameDelivers1011(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"host":    upHost,
-				"port":    upPort,
-				"path":    "/websockify",
-				"encrypt": "0",
+				"host":           upHost,
+				"port":           upPort,
+				"path":           "/websockify",
+				"encrypt":        "0",
+				"allowed_origin": "https://console.example.com",
 			},
 		})
 	}))
@@ -1355,7 +1386,9 @@ func TestRelay_UpstreamTCPDropBeforeFirstFrameDelivers1011(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		wsURL := "ws" + strings.TrimPrefix(edgeHTTP.URL, "http") + fmt.Sprintf("/ws/vnc?token=drop-upstream-test-%02d", i)
-		clientConn, _, err := websocket.Dial(ctx, wsURL, nil)
+		clientConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Origin": []string{"https://console.example.com"}},
+		})
 		if err != nil {
 			cancel()
 			t.Fatalf("round %d dial failed: %v", i, err)

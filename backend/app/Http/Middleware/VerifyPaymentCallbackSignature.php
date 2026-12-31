@@ -28,6 +28,10 @@ class VerifyPaymentCallbackSignature
         if ($gatewayKey === '' || preg_match('/\A[a-z0-9_-]+\z/i', $gatewayKey) !== 1) {
             return response('fail', 200)->header('Content-Type', 'text/plain');
         }
+        if ($this->hasRawParameterNameCollision($request)) {
+            return response('fail', 200)->header('Content-Type', 'text/plain');
+        }
+
         $params = $request->all();
         foreach ($params as $value) {
             if ($value !== null && ! is_scalar($value)) {
@@ -60,6 +64,42 @@ class VerifyPaymentCallbackSignature
         }
 
         return $next($request);
+    }
+
+    /**
+     * 拦截 PHP SAPI 将参数名中的 `.` / 空格 / `[` 静默改写为 `_` 导致的签名字段覆盖或重复键歧义。
+     */
+    private function hasRawParameterNameCollision(Request $request): bool
+    {
+        $sources = [];
+        $queryString = (string) $request->server->get('QUERY_STRING', '');
+        if ($queryString !== '') {
+            $sources[] = $queryString;
+        }
+
+        $contentType = strtolower((string) $request->headers->get('Content-Type', ''));
+        $rawBody = (string) $request->getContent();
+        if ($rawBody !== '' && ($contentType === '' || str_contains($contentType, 'application/x-www-form-urlencoded'))) {
+            $sources[] = $rawBody;
+        }
+
+        $seen = [];
+        foreach ($sources as $raw) {
+            foreach (explode('&', $raw) as $pair) {
+                if ($pair === '') {
+                    continue;
+                }
+                $eqPos = strpos($pair, '=');
+                $rawKey = urldecode($eqPos === false ? $pair : substr($pair, 0, $eqPos));
+                $normalizedKey = preg_replace('/[ .\[]/', '_', ltrim($rawKey, ' ')) ?? $rawKey;
+                if ($rawKey !== $normalizedKey || isset($seen[$normalizedKey])) {
+                    return true;
+                }
+                $seen[$normalizedKey] = true;
+            }
+        }
+
+        return false;
     }
 
     private function failureResponse(PaymentGatewayInterface $gateway): Response

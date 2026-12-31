@@ -301,7 +301,8 @@ class OAuthLoginEmailClaimTest extends TestCase
         });
 
         $driver = new GithubDriver;
-        $provider = new OAuthProvider(['driver' => OAuthProvider::DRIVER_GITHUB, 'userinfo_url' => '']);
+        // 显式指定 .test 端点避免单测依赖外部 api.github.com 实时 DNS 解析（CI 环境可能返回内网/代理地址）
+        $provider = new OAuthProvider(['driver' => OAuthProvider::DRIVER_GITHUB, 'userinfo_url' => 'https://github.example.test']);
         $token = ['access_token' => 'access-token-1', 'raw' => []];
 
         // 公开邮箱：本仓 GithubDriver 始终核对 /user/emails 的 verified=true 才信任

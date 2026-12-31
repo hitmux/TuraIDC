@@ -39,9 +39,9 @@ func NormalizeOrigin(raw string) string {
 	return scheme + "://" + formattedHost
 }
 
-// IsAllowedOrigin performs defense-in-depth Origin comparison.
+// IsAllowedOrigin performs fail-closed defense-in-depth Origin comparison.
 // If neither allowedOrigin nor defaultOrigin is configured (normalizes to empty),
-// returns true because the control plane has already validated the request.
+// returns false so misconfigured callers never silently bypass Origin checks.
 // Otherwise clientOrigin must normalize to the exact same origin (case-insensitive).
 func IsAllowedOrigin(clientOrigin, allowedOrigin, defaultOrigin string) bool {
 	expected := NormalizeOrigin(allowedOrigin)
@@ -49,7 +49,7 @@ func IsAllowedOrigin(clientOrigin, allowedOrigin, defaultOrigin string) bool {
 		expected = NormalizeOrigin(defaultOrigin)
 	}
 	if expected == "" {
-		return true
+		return false
 	}
 	actual := NormalizeOrigin(clientOrigin)
 	if actual == "" {

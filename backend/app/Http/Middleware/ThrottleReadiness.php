@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Support\PrivateFileWriter;
 use Closure;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
@@ -13,7 +14,7 @@ final class ThrottleReadiness
 {
     private const PER_MINUTE = 30;
 
-    // 一个实例最多记录 1024 个来源，满后既有来源继续按各自配额计数。
+    // 一个实例最多记录 1024 个来源，满后按 LRU 淘汰最久未活跃来源以防源表耗尽型 DoS。
     private const MAX_SOURCES = 1024;
 
     private const MAX_STATE_BYTES = 65536;
@@ -44,7 +45,7 @@ final class ThrottleReadiness
 
     private function consume(string $ip): ?int
     {
-        $directory = (string) config('health.readiness_limiter_path');
+        $directory = rtrim((string) config('health.readiness_limiter_path'), DIRECTORY_SEPARATOR);
         if ($directory === '' || (! is_dir($directory) && ! @mkdir($directory, 0700, true) && ! is_dir($directory))) {
             return null;
         }
@@ -98,17 +99,27 @@ final class ThrottleReadiness
             $minute = max($minute, $state['minute']);
             $counts = $state['minute'] === $minute ? $state['counts'] : [];
             $source = substr(hash('sha256', $ip), 0, 32);
-            $count = $counts[$source] ?? 0;
-            if ($count >= self::PER_MINUTE || ($count === 0 && count($counts) >= self::MAX_SOURCES)) {
+            $count = (int) ($counts[$source] ?? 0);
+            if ($count >= self::PER_MINUTE) {
                 return -1;
+            }
+
+            if ($count === 0 && count($counts) >= self::MAX_SOURCES) {
+                unset($counts[array_key_first($counts)]);
+            } else {
+                unset($counts[$source]);
             }
 
             $counts[$source] = $count + 1;
             $updated = json_encode(['minute' => $minute, 'counts' => $counts]);
-            // 原子替换保留上一次完整计数，以便进程中断或写盘失败后恢复。
-            $temporary = $path.'.tmp';
-            if ($updated === false || is_link($temporary) || (file_exists($temporary) && ! is_file($temporary))
-                || @file_put_contents($temporary, $updated) !== strlen($updated) || ! @rename($temporary, $path)) {
+            if ($updated === false) {
+                return null;
+            }
+
+            // 通过 PrivateFileWriter 原子私有落盘，保留上一次完整计数以便进程中断或写盘失败后恢复。
+            try {
+                PrivateFileWriter::write($path, $updated);
+            } catch (\Throwable) {
                 return null;
             }
 

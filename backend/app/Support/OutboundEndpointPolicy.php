@@ -110,8 +110,9 @@ final class OutboundEndpointPolicy
         }
 
         $isIp = filter_var($host, FILTER_VALIDATE_IP) !== false;
-        // cURL 可能把省略分段、八进制或十六进制写法识别为 IP 字面量。
-        if (! $isIp && (filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false
+        // cURL 可能把省略分段、八进制或十六进制写法识别为 IP 字面量；尾随点域名亦一并拒绝以与白名单规范对齐。
+        if (! $isIp && (str_ends_with($host, '.')
+            || filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false
             || preg_match('/\A(?:[0-9]+|0x[0-9a-f]+)(?:\.(?:[0-9]+|0x[0-9a-f]+)){0,3}\.?\z/', $host))) {
             throw new BusinessException('外部接口主机名无效', 42200);
         }

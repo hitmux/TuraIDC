@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Http\Middleware\VerifyAlipayCallbackSignature;
 use App\Services\Integrations\Plugins\PluginFileLoader;
 use App\Services\Integrations\Plugins\PluginScanner;
 use Illuminate\Http\Client\Request;
@@ -143,5 +144,28 @@ class AlipayNotifyAmbiguityTest extends TestCase
 
             return $subject !== '' && ! str_contains($subject, '&') && ! str_contains($subject, '=');
         });
+    }
+
+    public function test_alipay_callback_middleware_rejects_raw_php_key_aliasing_and_duplicate_keys(): void
+    {
+        $middleware = app(VerifyAlipayCallbackSignature::class);
+        $next = static fn () => response('success', 200);
+
+        $aliasedRequest = \Illuminate\Http\Request::create(
+            '/api/v1/payment/alipay/notify?out.trade.no=PAY1&trade_status=TRADE_SUCCESS',
+            'POST'
+        );
+        $this->assertSame(401, $middleware->handle($aliasedRequest, $next)->getStatusCode());
+
+        $duplicateBodyRequest = \Illuminate\Http\Request::create(
+            '/api/v1/payment/alipay/notify',
+            'POST',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'],
+            'out_trade_no=PAY1&out_trade_no=PAY2&trade_status=TRADE_SUCCESS'
+        );
+        $this->assertSame(401, $middleware->handle($duplicateBodyRequest, $next)->getStatusCode());
     }
 }

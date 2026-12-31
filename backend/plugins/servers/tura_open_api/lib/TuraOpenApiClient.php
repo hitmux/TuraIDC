@@ -367,9 +367,42 @@ final class TuraOpenApiClient
      */
     private function outboundOptions(string $baseUrl, string $uri = ''): array
     {
-        $target = $this->isAbsoluteUrl($uri) ? trim($uri) : $baseUrl;
+        if ($this->isAbsoluteUrl($uri)) {
+            $trimmedUri = trim($uri);
+            $this->assertSameOriginEndpoint($baseUrl, $trimmedUri);
 
-        return OutboundEndpointPolicy::httpOptions($target, httpsOnly: true);
+            return OutboundEndpointPolicy::httpOptions($trimmedUri, httpsOnly: true);
+        }
+
+        return OutboundEndpointPolicy::httpOptions($baseUrl, httpsOnly: true);
+    }
+
+    private function assertSameOriginEndpoint(string $baseUrl, string $endpoint): void
+    {
+        $base = parse_url(trim($baseUrl));
+        $target = parse_url(trim($endpoint));
+        if (! is_array($base) || ! is_array($target)) {
+            throw new BusinessException('上游开放接口地址格式不正确', 42200);
+        }
+
+        $baseScheme = strtolower((string) ($base['scheme'] ?? ''));
+        $targetScheme = strtolower((string) ($target['scheme'] ?? ''));
+        $baseHost = strtolower((string) ($base['host'] ?? ''));
+        $targetHost = strtolower((string) ($target['host'] ?? ''));
+        $basePort = (int) ($base['port'] ?? ($baseScheme === 'https' ? 443 : 80));
+        $targetPort = (int) ($target['port'] ?? ($targetScheme === 'https' ? 443 : 80));
+
+        if ($baseScheme === '' || $baseHost === '' || $targetScheme === '' || $targetHost === '') {
+            throw new BusinessException('上游开放接口地址格式不正确', 42200);
+        }
+
+        if ($baseScheme !== $targetScheme || $baseHost !== $targetHost || $basePort !== $targetPort) {
+            throw new BusinessException('上游开放接口请求地址必须与供应商接口同源', 42200);
+        }
+
+        if (isset($target['user']) || isset($target['pass'])) {
+            throw new BusinessException('上游开放接口地址不允许携带用户凭据', 42200);
+        }
     }
 
     private function isAbsoluteUrl(string $uri): bool
