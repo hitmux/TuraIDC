@@ -35,6 +35,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\SubstituteBindings;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
@@ -140,19 +141,30 @@ return Application::configure(basePath: dirname(__DIR__))
             'ticket.upstream.upload.throttle' => TicketUpstreamUploadThrottle::class,
         ]);
 
-        // 确保认证、身份边界与权限中间件始终早于路由模型绑定（SubstituteBindings）执行，
-        // 防止未认证请求或越权用户借由 404 vs 401/403 响应差异枚举资源 ID。
+        // 1. 自定义认证中间件（Open API Key、ZJMF JWT）与 auth:sanctum 同属认证层，
+        // 必须早于 ThrottleRequests（按已认证账号限流，且未认证请求不消耗配额）和 SubstituteBindings 执行。
         foreach ([
-            CheckPermission::class,
-            EnsureAdminAuthenticated::class,
-            EnsureClientAuthenticated::class,
             AuthenticateApiKey::class,
             EnsureZjmfUpstreamAuthenticated::class,
+        ] as $authMiddleware) {
+            $middleware->prependToPriorityList(
+                ThrottleRequests::class,
+                $authMiddleware,
+            );
+        }
+
+        // 2. 身份边界与权限中间件必须早于路由模型绑定（SubstituteBindings）执行，
+        // 防止越权用户借由 404 vs 401/403 响应差异枚举资源 ID；
+        // 且 EnsureAdminAuthenticated 必须位于 CheckPermission 之前，保证普通用户越权返回 403。
+        foreach ([
             VerifyInternalSubsystemSignature::class,
-        ] as $securityMiddleware) {
+            EnsureAdminAuthenticated::class,
+            EnsureClientAuthenticated::class,
+            CheckPermission::class,
+        ] as $authorizationMiddleware) {
             $middleware->prependToPriorityList(
                 SubstituteBindings::class,
-                $securityMiddleware,
+                $authorizationMiddleware,
             );
         }
     })
