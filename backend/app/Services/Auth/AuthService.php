@@ -7,6 +7,7 @@ namespace App\Services\Auth;
 use App\Exceptions\BusinessException;
 use App\Jobs\SendClientLoginEmailAlertJob;
 use App\Jobs\SendClientLoginFailureEmailAlertJob;
+use App\Http\Middleware\EnforceAdminIpAllowlist;
 use App\Models\AdminUser;
 use App\Models\User;
 use App\Models\UserTwoFactor;
@@ -194,8 +195,7 @@ class AuthService
             }
 
             $rehashAfterLock = false;
-            if (! $this->isBcryptHash((string) ($lockedUser->password ?? ''))
-                || ! $this->verifyPassword($password, (string) ($lockedUser->password ?? ''), $rehashAfterLock)) {
+            if (! $this->verifyPassword($password, (string) ($lockedUser->password ?? ''), $rehashAfterLock)) {
                 throw new BusinessException('账号或密码错误', 40100, 422);
             }
 
@@ -1397,6 +1397,10 @@ class AuthService
             throw new BusinessException('账号已被禁用', 40300, 403);
         }
 
+        if (! EnforceAdminIpAllowlist::isAllowedAdminUsername((string) $admin->username)) {
+            throw new BusinessException('当前管理员账号无权登录管理后台', 40300, 403);
+        }
+
         // 与 resetPassword / updateOwnPassword 保持同一行锁序列：持锁后复验密码与启用态再签发令牌，
         // 避免并发改密/停用吊销令牌后，登录事务仍落出旧凭据的新会话。
         try {
@@ -1481,6 +1485,10 @@ class AuthService
 
             if ((int) $lockedAdmin->status !== 1) {
                 throw new BusinessException('账号已被禁用', 40300, 403);
+            }
+
+            if (! EnforceAdminIpAllowlist::isAllowedAdminUsername((string) $lockedAdmin->username)) {
+                throw new BusinessException('当前管理员账号无权登录管理后台', 40300, 403);
             }
 
             $lockedAdmin->update([
@@ -1978,17 +1986,26 @@ class AuthService
 
     private function verifyPassword(#[\SensitiveParameter] string $plaintext, #[\SensitiveParameter] string $stored, bool &$needsPasswordRehash = false): bool
     {
-        // 非 bcrypt 格式（旧站迁移密码等）一律视为无效，绝不交给 Hash::check，避免 500。
-        if (! $this->isBcryptHash($stored)) {
-            return false;
+        if ($this->isBcryptHash($stored)) {
+            if (! Hash::check($plaintext, $stored)) {
+                return false;
+            }
+            if (Hash::needsRehash($stored)) {
+                $needsPasswordRehash = true;
+            }
+
+            return true;
         }
 
         $legacyMatched = $this->legacyPasswordVerifier->verify($plaintext, $stored, $needsPasswordRehash);
-        if ($legacyMatched !== null) {
-            return $legacyMatched;
+        if ($legacyMatched === true) {
+            return true;
         }
 
-        return Hash::check($plaintext, $stored);
+        // 未命中任何旧哈希验证器或验密失败时执行一次 bcrypt 耗时保护，避免时序侧信道。
+        Hash::check($plaintext, self::PASSWORD_TIMING_GUARD_HASH);
+
+        return false;
     }
 
     /**

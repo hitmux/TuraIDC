@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Models\AdminUser;
 use App\Support\ApiResponseBuilder;
 use App\Support\IpAllowlistMatcher;
 use Closure;
@@ -48,13 +49,70 @@ final class EnforceAdminIpAllowlist
     public static function isAllowed(Request $request): bool
     {
         $allowed = self::allowedIps();
+        $enforce = (bool) config('security_access.admin_access.enforce_ip_allowlist', false);
         if ($allowed === []) {
+            if ($enforce) {
+                Log::error('[admin-access] SECURITY_ADMIN_IP_ALLOWLIST_ENFORCE 已开启但白名单为空，按 fail-closed 拒绝管理端访问');
+
+                return false;
+            }
+
             return true;
         }
 
         $ip = trim((string) $request->ip());
 
         return $ip !== '' && IpAllowlistMatcher::matchesAny($ip, $allowed);
+    }
+
+    public static function isAllowedAdminUsername(string $username): bool
+    {
+        $allowed = self::allowedUsernames();
+        if ($allowed === []) {
+            return true;
+        }
+
+        $normalized = mb_strtolower(trim($username));
+
+        return $normalized !== '' && in_array($normalized, $allowed, true);
+    }
+
+    public static function denyIfDisallowedAdminUser(AdminUser $admin, Request $request): ?Response
+    {
+        if (self::isAllowedAdminUsername((string) $admin->username)) {
+            return null;
+        }
+
+        Log::warning('[admin-access] 管理员账号不在允许白名单内，已拦截', [
+            'admin_id' => (int) $admin->id,
+            'username' => (string) $admin->username,
+            'ip' => trim((string) $request->ip()),
+            'method' => $request->method(),
+            'path' => $request->path(),
+        ]);
+
+        return ApiResponseBuilder::error(40300, '当前管理员账号无权访问管理后台', null, 403);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function allowedUsernames(): array
+    {
+        $configured = config('security_access.admin_access.allowed_usernames', []);
+
+        if (is_string($configured)) {
+            $configured = preg_split('/[\s,]+/', $configured) ?: [];
+        }
+
+        if (! is_array($configured)) {
+            return [];
+        }
+
+        return array_values(array_filter(array_map(
+            static fn (mixed $item): string => mb_strtolower(trim((string) $item)),
+            $configured
+        ), static fn (string $item): bool => $item !== ''));
     }
 
     /**

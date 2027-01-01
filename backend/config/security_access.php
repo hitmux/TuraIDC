@@ -92,14 +92,36 @@ return [
     |
     */
     'admin_access' => [
+        'enforce_ip_allowlist' => filter_var(
+            env('SECURITY_ADMIN_IP_ALLOWLIST_ENFORCE', false),
+            FILTER_VALIDATE_BOOLEAN,
+            FILTER_NULL_ON_FAILURE
+        ) ?? false,
         'allowed_ips' => array_values(array_filter(array_map(
             static fn (string $item): string => trim($item),
             preg_split('/[\s,]+/', (string) env('SECURITY_ADMIN_ALLOWED_IPS', '')) ?: []
+        ), static fn (string $item): bool => $item !== '')),
+        'allowed_usernames' => array_values(array_filter(array_map(
+            static fn (string $item): string => mb_strtolower(trim($item)),
+            preg_split('/[\s,]+/', (string) env('SECURITY_ADMIN_ALLOWED_USERNAMES', '')) ?: []
         ), static fn (string $item): bool => $item !== '')),
         'lock_staff_creation' => filter_var(
             env('SECURITY_ADMIN_LOCK_STAFF_CREATION', false),
             FILTER_VALIDATE_BOOLEAN,
             FILTER_NULL_ON_FAILURE
         ) ?? false,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | 旧站迁移密码平滑升级（仅限普通客户登录，管理员始终强制 bcrypt）
+    |--------------------------------------------------------------------------
+    |
+    | 留空表示关闭；填入智简魔方旧站 database.authcode 后，支持老客户以原密码登录
+    | 并在同一事务内自动重哈希为 bcrypt，过渡期结束后清空即可彻底关闭。
+    |
+    */
+    'legacy_password' => [
+        'zjmf_authcode' => (string) env('ZJMF_LEGACY_PASSWORD_AUTHCODE', ''),
     ],
 ];

@@ -34,6 +34,11 @@ class EnsureAdminAuthenticated
             return ApiResponseBuilder::error(40300, '管理员账号已被禁用');
         }
 
+        $disallowedAdmin = EnforceAdminIpAllowlist::denyIfDisallowedAdminUser($user, $request);
+        if ($disallowedAdmin !== null) {
+            return $disallowedAdmin;
+        }
+
         return $next($request);
     }
 }
