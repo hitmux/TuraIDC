@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, minifySync } from 'vite'
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs'
 import {
@@ -11,6 +11,45 @@ import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
+
+function createHtmlHardeningPlugin() {
+  return {
+    name: 'www-production-html-hardening',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        return html
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_match, attrs, css) => {
+            const stripped = css
+              .replace(/\/\*[\s\S]*?\*\//g, '')
+              .replace(/\s*\n\s*/g, ' ')
+              .replace(/\s{2,}/g, ' ')
+              .trim()
+            return `<style${attrs}>${stripped}</style>`
+          })
+          .replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (match, attrs, code) => {
+            if (/\bsrc\s*=/i.test(attrs)) return match
+            const typeMatch = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)
+            const scriptType = typeMatch ? typeMatch[1].toLowerCase() : ''
+            if (scriptType && !['text/javascript', 'application/javascript'].includes(scriptType)) {
+              return match
+            }
+            const trimmed = code.trim()
+            if (!trimmed) return match
+            const minified = minifySync('inline.js', trimmed, {
+              compress: true,
+              mangle: true,
+            })
+            if (minified.errors.length > 0) return match
+            return `<script${attrs}>${minified.code.trim()}</script>`
+          })
+          .replace(/\n{2,}/g, '\n')
+      },
+    },
+  }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -134,6 +173,7 @@ export default defineConfig(({ mode, command }) => {
       createPrecompressedAssetsPlugin(),
       // 官网不加载第三方脚本，只把开发态 http API 源站补进连接/媒体/图片/iframe 指令
       createApiConnectSrcPlugin(env),
+      createHtmlHardeningPlugin(),
       {
         name: 'client-fetch-priority',
         apply: 'build',
@@ -165,6 +205,7 @@ export default defineConfig(({ mode, command }) => {
     define: {
       __VUE_OPTIONS_API__: 'false',
       __VUE_PROD_DEVTOOLS__: 'false',
+      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
     },
     server: {
       headers: {

@@ -97,7 +97,7 @@ for (const app of APPS) {
   const files = readdirSync(distDir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => path.join(entry.parentPath, entry.name));
-  for (const file of files.filter((file) => file.endsWith('.map'))) {
+  for (const file of files.filter((file) => /\.(?:map|map\.gz|map\.br)$/i.test(file))) {
     problems.push(`${app.dir}: 发布产物包含 source map ${path.relative(distDir, file)}`);
   }
 
@@ -112,6 +112,9 @@ for (const app of APPS) {
     if (/%VITE_[A-Z0-9_]+%/.test(html)) {
       problems.push(`${app.dir}: dist/index.html 含未替换的 %VITE_*% 占位符`);
     }
+    if (/<!--/.test(html)) {
+      problems.push(`${app.dir}: dist/index.html 含未清理的 HTML 注释`);
+    }
     if (/coyjs\.cn/i.test(html)) {
       coyjsLeak = true;
     }
@@ -122,6 +125,13 @@ for (const app of APPS) {
 
   for (const file of files.filter((file) => file.endsWith('.js'))) {
     const code = readFileSync(file, 'utf8');
+
+    if (/[/*]#\s*sourceMappingURL=/i.test(code)) {
+      problems.push(`${app.dir}: 产物包含 sourceMappingURL 引用 ${path.relative(distDir, file)}`);
+    }
+    if (/(?:^|[;{},()\n])debugger\s*(?:;|$)/.test(code)) {
+      problems.push(`${app.dir}: 产物包含 debugger 断点语句 ${path.relative(distDir, file)}`);
+    }
 
     // 1. 优先提取显式编译进运行时的 apiBaseURL / apiBaseUrl 配置
     for (const m of code.matchAll(/apiBaseURL?\s*:\s*["'](https?:\/\/[^"']+)["']/gi)) {
@@ -148,6 +158,13 @@ for (const app of APPS) {
 
     if (/https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0)[:/]/.test(code)) localhostLeak = true;
     if (/coyjs\.cn/i.test(code)) coyjsLeak = true;
+  }
+
+  for (const file of files.filter((file) => file.endsWith('.css'))) {
+    const css = readFileSync(file, 'utf8');
+    if (/\/\*#\s*sourceMappingURL=/i.test(css)) {
+      problems.push(`${app.dir}: 样式产物包含 sourceMappingURL 引用 ${path.relative(distDir, file)}`);
+    }
   }
 
   const apiHostList = [...apiHosts];

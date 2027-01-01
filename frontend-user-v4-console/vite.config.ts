@@ -6,7 +6,7 @@ import vueJsx from '@vitejs/plugin-vue-jsx';
 import { TDesignResolver } from 'unplugin-vue-components/resolvers';
 import Components from 'unplugin-vue-components/vite';
 import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
-import { loadEnv } from 'vite';
+import { loadEnv, minifySync } from 'vite';
 import svgLoader from 'vite-svg-loader';
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs';
@@ -53,6 +53,45 @@ function createVncDeploymentConfigPlugin(apiBase = ''): Plugin {
     },
     generateBundle() {
       this.emitFile({ type: 'asset', fileName, source });
+    },
+  };
+}
+
+function createHtmlHardeningPlugin(): Plugin {
+  return {
+    name: 'console-production-html-hardening',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html: string) {
+        return html
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_match, attrs: string, css: string) => {
+            const stripped = css
+              .replace(/\/\*[\s\S]*?\*\//g, '')
+              .replace(/\s*\n\s*/g, ' ')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            return `<style${attrs}>${stripped}</style>`;
+          })
+          .replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (match, attrs: string, code: string) => {
+            if (/\bsrc\s*=/i.test(attrs)) return match;
+            const typeMatch = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs);
+            const scriptType = typeMatch ? typeMatch[1].toLowerCase() : '';
+            if (scriptType && !['text/javascript', 'application/javascript'].includes(scriptType)) {
+              return match;
+            }
+            const trimmed = code.trim();
+            if (!trimmed) return match;
+            const minified = minifySync('inline.js', trimmed, {
+              compress: true,
+              mangle: true,
+            });
+            if (minified.errors.length > 0) return match;
+            return `<script${attrs}>${minified.code.trim()}</script>`;
+          })
+          .replace(/\n{2,}/g, '\n');
+      },
     },
   };
 }
@@ -138,6 +177,10 @@ export default ({ mode }: ConfigEnv): UserConfig => {
   );
   return {
     base: assetBase,
+    define: {
+      __VUE_PROD_DEVTOOLS__: 'false',
+      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
@@ -190,6 +233,7 @@ export default ({ mode }: ConfigEnv): UserConfig => {
       // 极验脚本由后端代理下发（/api/v2/client/auth/captcha-script），控制台与 API 不同源：
       // 开发态 http 源站要补进 connect/img/media/frame-src，脚本本身还要补进 script-src
       createApiConnectSrcPlugin(env, { scriptDirective: 'script-src' }),
+      createHtmlHardeningPlugin(),
       createPrecompressedAssetsPlugin(),
     ],
 

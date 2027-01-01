@@ -5,8 +5,8 @@ import vue from '@vitejs/plugin-vue';
 import vueJsx from '@vitejs/plugin-vue-jsx';
 import { TDesignResolver } from 'unplugin-vue-components/resolvers';
 import Components from 'unplugin-vue-components/vite';
-import type { ConfigEnv, PluginOption, UserConfig } from 'vite';
-import { loadEnv } from 'vite';
+import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
+import { loadEnv, minifySync } from 'vite';
 import svgLoader from 'vite-svg-loader';
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs';
@@ -29,6 +29,45 @@ function createIndexNetworkHintsPlugin(assetBase: string) {
       const preconnectTag = `    <link rel="preconnect" href="${hintOrigin}" crossorigin="anonymous" />`;
 
       return html.replace('</head>', `${dnsPrefetchTag}\n${preconnectTag}\n  </head>`);
+    },
+  };
+}
+
+function createHtmlHardeningPlugin(): Plugin {
+  return {
+    name: 'admin-production-html-hardening',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html: string) {
+        return html
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_match, attrs: string, css: string) => {
+            const stripped = css
+              .replace(/\/\*[\s\S]*?\*\//g, '')
+              .replace(/\s*\n\s*/g, ' ')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            return `<style${attrs}>${stripped}</style>`;
+          })
+          .replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (match, attrs: string, code: string) => {
+            if (/\bsrc\s*=/i.test(attrs)) return match;
+            const typeMatch = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs);
+            const scriptType = typeMatch ? typeMatch[1].toLowerCase() : '';
+            if (scriptType && !['text/javascript', 'application/javascript'].includes(scriptType)) {
+              return match;
+            }
+            const trimmed = code.trim();
+            if (!trimmed) return match;
+            const minified = minifySync('inline.js', trimmed, {
+              compress: true,
+              mangle: true,
+            });
+            if (minified.errors.length > 0) return match;
+            return `<script${attrs}>${minified.code.trim()}</script>`;
+          })
+          .replace(/\n{2,}/g, '\n');
+      },
     },
   };
 }
@@ -134,6 +173,8 @@ export default ({ mode }: ConfigEnv): UserConfig => {
     base: assetBase,
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
+      __VUE_PROD_DEVTOOLS__: 'false',
+      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
     },
     resolve: {
       alias: {
@@ -189,6 +230,7 @@ export default ({ mode }: ConfigEnv): UserConfig => {
       // CSP 是静态书写（index.html），开发态的 http API 源站与登录验证码代理脚本来不及写死：
       // 前者补进 connect/img/media/frame-src，后者（跨源脚本、无 https: 兜底）补进 script-src
       createApiConnectSrcPlugin(env, { scriptDirective: 'script-src' }),
+      createHtmlHardeningPlugin(),
       createPrecompressedAssetsPlugin(),
     ],
 
