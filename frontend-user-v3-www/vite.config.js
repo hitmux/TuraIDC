@@ -69,6 +69,14 @@ function stripAndMinifyHtml(html) {
     }
 
     if (html.startsWith('<!--', lt)) {
+      if (html.startsWith('<!-->', lt)) {
+        i = lt + 5
+        continue
+      }
+      if (html.startsWith('<!--->', lt)) {
+        i = lt + 6
+        continue
+      }
       const searchFrom = lt + 4
       const endStd = html.indexOf('-->', searchFrom)
       const endBang = html.indexOf('--!>', searchFrom)
@@ -83,14 +91,20 @@ function stripAndMinifyHtml(html) {
       continue
     }
 
+    const nextCh = html[lt + 1]
     if (!isAsciiAlpha(html.charCodeAt(lt + 1))) {
-      const tagEnd = findTagEnd(html, lt + 1)
-      if (tagEnd === -1) {
-        parts.push(html.slice(lt))
-        break
+      if (nextCh === '!' || nextCh === '?' || nextCh === '/') {
+        const tagEnd = findTagEnd(html, lt + 1)
+        if (tagEnd === -1) {
+          parts.push(html.slice(lt))
+          break
+        }
+        parts.push(html.slice(lt, tagEnd + 1))
+        i = tagEnd + 1
+      } else {
+        parts.push('<')
+        i = lt + 1
       }
-      parts.push(html.slice(lt, tagEnd + 1))
-      i = tagEnd + 1
       continue
     }
 
@@ -119,8 +133,8 @@ function stripAndMinifyHtml(html) {
       if (tagName === 'style') {
         parts.push(openTag, body, closeTag)
       } else {
-        const hasSrc = /\bsrc\s*=/i.test(attrs)
-        const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+        const hasSrc = /(?:^|\s)src\s*=/i.test(attrs)
+        const typeMatch = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
         const scriptType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? '').trim().toLowerCase()
         const isClassicJs = !scriptType || scriptType === 'text/javascript' || scriptType === 'application/javascript'
         const trimmed = body.trim()

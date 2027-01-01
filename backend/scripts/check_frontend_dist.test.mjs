@@ -57,6 +57,9 @@ test('dist guard rejects compressed source maps, HTML comments, sourceMappingURL
           '// required for Chrome debugger',
           'const msg = "open debugger; /#sourceMappingURL=fake";',
           'const re = /[\'"]/;',
+          'const fn1 = s => /\'/.test(s); const msg2 = \'open debugger now\';',
+          'const fn2 = s => /debugger/i.test(s);',
+          'const tpl = `${x.replace(/}/g, "")} debugger text`;',
           'const o = { debugger: 1, apiBaseUrl: "https://api.fixture.dev", cookieDomain: ".fixture.dev" };',
           'o.debugger = 2;',
         ].join('\n'),
@@ -91,6 +94,10 @@ test('dist guard rejects compressed source maps, HTML comments, sourceMappingURL
     'switch(x){case 1:debugger;break}',
     'function a() {\n  debugger;\n}',
     'debugger\nfoo()',
+    "const f = s => /'/.test(s); debugger;",
+    "if (x) /'/.test(y); debugger;",
+    'var a = x++/2; debugger; var b = y/3;',
+    '`${(() => { debugger; return 1 })()}`',
   ];
   for (const sample of debuggerSamples) {
     resetBaseline();

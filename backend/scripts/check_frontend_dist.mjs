@@ -102,13 +102,19 @@ function isIdentChar(code) {
   );
 }
 
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
 /**
- * 跳过 JS 字符串、模板字面量、注释与正则字面量，精确检测是否存在独立 `debugger` 语句。
+ * 跳过 JS 字符串、模板静态片段、注释与正则字面量，精确检测是否存在独立 `debugger` 语句。
  */
 function containsDebuggerStatement(code) {
   let i = 0;
   let lastToken = '';
   let lastPunct = '';
+  // 记录外层 `(` 是否属于控制流语句头（if/while/for/with），用于准确判断 `)` 后是否可接正则字面量
+  const parenControlStack = [];
+  // 记录嵌套模板字面量 `${...}` 内的花括号深度，交由主循环继续做完整词法扫描
+  const templateBraceDepths = [];
 
   const skipString = (quote) => {
     i += 1;
@@ -126,47 +132,40 @@ function containsDebuggerStatement(code) {
     }
   };
 
-  const skipTemplate = () => {
+  // 从模板开头（`）或插值闭合（}）继续扫描静态片段，遇到 `${` 时交回主循环
+  const scanTemplateChunk = () => {
     i += 1;
-    let braceDepth = 0;
     while (i < code.length) {
       const ch = code[i];
       if (ch === '\\') {
         i += 2;
         continue;
       }
-      if (braceDepth === 0) {
-        if (ch === '`') {
-          i += 1;
-          return;
-        }
-        if (ch === '$' && code[i + 1] === '{') {
-          braceDepth = 1;
-          i += 2;
-          continue;
-        }
+      if (ch === '`') {
         i += 1;
-        continue;
+        lastToken = '';
+        lastPunct = '`';
+        return;
       }
-      if (ch === '{') {
-        braceDepth += 1;
-      } else if (ch === '}') {
-        braceDepth -= 1;
-      } else if (ch === "'" || ch === '"') {
-        skipString(ch);
-        continue;
-      } else if (ch === '`') {
-        skipTemplate();
-        continue;
+      if (ch === '$' && code[i + 1] === '{') {
+        templateBraceDepths.push(0);
+        i += 2;
+        lastToken = '';
+        lastPunct = '{';
+        return;
       }
       i += 1;
     }
+    lastToken = '';
+    lastPunct = '`';
   };
 
   const canPrecedeRegex = () => {
     if (!lastToken && !lastPunct) return true;
     if (lastToken) return REGEX_PREFIX_KEYWORDS.has(lastToken);
-    return '([,;:={}!&|?+-*~^%'.includes(lastPunct);
+    if (lastPunct === '++' || lastPunct === '--') return false;
+    if (lastPunct === 'control)') return true;
+    return '([,;:={}!&|?+-*~^%<>'.includes(lastPunct);
   };
 
   while (i < code.length) {
@@ -192,9 +191,7 @@ function containsDebuggerStatement(code) {
       continue;
     }
     if (ch === '`') {
-      skipTemplate();
-      lastToken = '';
-      lastPunct = '`';
+      scanTemplateChunk();
       continue;
     }
     if (ch === '/' && canPrecedeRegex()) {
@@ -206,6 +203,9 @@ function containsDebuggerStatement(code) {
           i += 2;
           continue;
         }
+        if (rch === '\n' || rch === '\r') {
+          break;
+        }
         if (rch === '[') {
           inClass = true;
         } else if (rch === ']') {
@@ -213,8 +213,6 @@ function containsDebuggerStatement(code) {
         } else if (rch === '/' && !inClass) {
           i += 1;
           while (i < code.length && /[a-z]/i.test(code[i])) i += 1;
-          break;
-        } else if (rch === '\n' && !inClass) {
           break;
         }
         i += 1;
@@ -238,6 +236,51 @@ function containsDebuggerStatement(code) {
       }
       lastToken = word;
       lastPunct = '';
+      continue;
+    }
+
+    if (ch === '(') {
+      parenControlStack.push(CONTROL_PAREN_KEYWORDS.has(lastToken));
+      lastToken = '';
+      lastPunct = '(';
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      const isControl = parenControlStack.pop() ?? false;
+      lastToken = '';
+      lastPunct = isControl ? 'control)' : ')';
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      if (templateBraceDepths.length > 0) {
+        templateBraceDepths[templateBraceDepths.length - 1] += 1;
+      }
+      lastToken = '';
+      lastPunct = '{';
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (templateBraceDepths.length > 0) {
+        const top = templateBraceDepths[templateBraceDepths.length - 1];
+        if (top === 0) {
+          templateBraceDepths.pop();
+          scanTemplateChunk();
+          continue;
+        }
+        templateBraceDepths[templateBraceDepths.length - 1] = top - 1;
+      }
+      lastToken = '';
+      lastPunct = '}';
+      i += 1;
+      continue;
+    }
+    if ((ch === '+' && code[i + 1] === '+') || (ch === '-' && code[i + 1] === '-')) {
+      lastToken = '';
+      lastPunct = ch + ch;
+      i += 2;
       continue;
     }
 
