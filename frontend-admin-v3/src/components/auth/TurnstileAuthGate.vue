@@ -2,12 +2,14 @@
   <section class="turnstile-auth-gate" role="dialog" aria-modal="true" aria-labelledby="admin-turnstile-gate-title">
     <div class="turnstile-auth-gate__card">
       <div class="turnstile-auth-gate__badge">Cloudflare Turnstile</div>
-      <h2 id="admin-turnstile-gate-title" class="turnstile-auth-gate__title">请完成人机验证以继续访问管理后台</h2>
-      <p class="turnstile-auth-gate__desc">为保护后台管理与财务数据安全，访问需登录的管理界面前需通过一次人机验证。</p>
+      <h2 id="admin-turnstile-gate-title" class="turnstile-auth-gate__title">
+        {{ $t('components.turnstileAuthGate.title') }}
+      </h2>
+      <p class="turnstile-auth-gate__desc">{{ $t('components.turnstileAuthGate.description') }}</p>
 
       <div class="turnstile-auth-gate__widget-wrap">
         <div v-if="loading && !errorMessage" class="turnstile-auth-gate__placeholder" aria-hidden="true">
-          <t-loading size="small" text="正在加载 Cloudflare Turnstile..." />
+          <t-loading size="small" :text="$t('components.turnstileAuthGate.loadingText')" />
         </div>
         <div ref="widgetContainer" class="turnstile-auth-gate__widget"></div>
       </div>
@@ -15,8 +17,12 @@
       <t-alert v-if="errorMessage" theme="error" :message="errorMessage" class="turnstile-auth-gate__alert" />
 
       <div class="turnstile-auth-gate__actions">
-        <t-button variant="outline" :loading="loading || verifying" @click="reloadWidget">重新验证</t-button>
-        <t-button variant="text" theme="default" @click="handleLogout">退出登录</t-button>
+        <t-button variant="outline" :loading="loading || verifying" @click="reloadWidget">
+          {{ $t('components.turnstileAuthGate.retry') }}
+        </t-button>
+        <t-button variant="text" theme="default" @click="handleLogout">
+          {{ $t('components.turnstileAuthGate.logout') }}
+        </t-button>
       </div>
     </div>
   </section>

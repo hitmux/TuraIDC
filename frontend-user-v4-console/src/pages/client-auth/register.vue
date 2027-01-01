@@ -40,7 +40,7 @@
             @change="emailSuggestion = ''"
           />
           <div v-if="emailSuggestion" class="client-auth-email-suggestion">
-            <span>邮箱疑似拼写有误，是否改为</span>
+            <span>{{ $t('clientAuth.register.emailTypoHint') }}</span>
             <button type="button" class="client-auth-email-suggestion__btn" @click="applyEmailSuggestion">
               {{ emailSuggestion }}
             </button>
@@ -148,7 +148,7 @@
       <div v-show="captchaSlotVisible" class="client-auth-captcha client-auth-captcha--interactive">
         <div v-if="captchaPending" class="client-auth-captcha__placeholder" aria-hidden="true"></div>
         <t-link v-if="captchaInitError" theme="primary" class="client-auth-captcha__retry" @click="handleCaptchaRetry">
-          人机验证加载失败，点击重试
+          {{ $t('clientAuth.register.captchaRetry') }}
         </t-link>
         <div ref="captchaContainer" class="client-auth-captcha__host"></div>
       </div>
