@@ -138,5 +138,82 @@ return [
             'description' => 'Turnstile token 本身即为一次性凭据（约 300 秒过期）。'
                 .'这里额外在本地记录已用过的 token，使重复提交在不请求 Cloudflare 的情况下即被拒绝。',
         ],
+
+        'auth_pages_divider' => [
+            'title' => '需登录界面门禁（仅需登录界面）',
+            'type' => 'divider',
+        ],
+        'auth_pages_notice' => [
+            'title' => '保护范围说明',
+            'type' => 'notice',
+            'theme' => 'info',
+            'content' => '开启后，用户控制台与管理后台等所有需要登录才能访问的界面都会在进入前要求完成一次 Cloudflare Turnstile 人机验证；'
+                .'官网首页、商品目录、帮助文档、公告等无需登录即可查看的公开页面不受影响。',
+        ],
+        'auth_pages_client_enabled' => [
+            'title' => '用户控制台（登录后全部界面）',
+            'type' => 'switch',
+            'value' => true,
+            'required' => false,
+            'description' => '对用户控制台内全部需登录界面开启 Turnstile 人机验证门禁。',
+        ],
+        'auth_pages_admin_enabled' => [
+            'title' => '管理后台（登录后全部界面）',
+            'type' => 'switch',
+            'value' => true,
+            'required' => false,
+            'description' => '对管理后台内全部需登录界面开启 Turnstile 人机验证门禁（可关闭作为逃生通道）。',
+        ],
+        'auth_pages_appearance' => [
+            'title' => '需登录界面呈现方式',
+            'type' => 'select',
+            'value' => 'always',
+            'required' => false,
+            'options' => [
+                ['label' => '始终显示验证组件（推荐）', 'value' => 'always'],
+                ['label' => '无感（仅在需要交互时显示）', 'value' => 'interaction-only'],
+                ['label' => '执行时显示', 'value' => 'execute'],
+            ],
+            'description' => '控制用户控制台与管理后台门禁页中 Turnstile 组件的展示方式。',
+        ],
+        'auth_pages_ttl_minutes' => [
+            'title' => '验证通过有效时长（分钟）',
+            'type' => 'number',
+            'value' => 720,
+            'min' => 5,
+            'max' => 10080,
+            'required' => false,
+            'description' => '单次登录后界面验证通过后，在当前会话令牌内免重复挑战的时长（默认 720 分钟 = 12 小时）。',
+        ],
+
+        'register_interactive_divider' => [
+            'title' => '注册交互式验证',
+            'type' => 'divider',
+        ],
+        'register_interactive_enabled' => [
+            'title' => '注册时强制交互式 Turnstile',
+            'type' => 'switch',
+            'value' => true,
+            'required' => false,
+            'description' => '开启后，注册页面始终以可见交互式形态（appearance: always）展示 Turnstile 验证组件，'
+                .'不受上方全局无感模式影响，防止自动注册脚本绕过。',
+        ],
+        'register_site_key' => [
+            'title' => '注册专用交互式 Site Key（可选）',
+            'type' => 'text',
+            'value' => '',
+            'required' => false,
+            'placeholder' => '留空则复用上方主 Site Key',
+            'description' => '若在 Cloudflare 仪表盘单独创建了 Managed / Interactive 注册专用 Widget，可在此填入其 Site Key。',
+        ],
+        'register_secret_key' => [
+            'title' => '注册专用交互式 Secret Key（可选）',
+            'type' => 'password',
+            'value' => '',
+            'required' => false,
+            'secret' => true,
+            'placeholder' => '留空则复用上方主 Secret Key',
+            'description' => '与注册专用 Site Key 配对的 Secret Key；留空时复用主 Secret Key。',
+        ],
     ], require __DIR__.'/../scene-switches.php'),
 ];

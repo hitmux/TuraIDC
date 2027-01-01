@@ -12,6 +12,7 @@ use App\Http\Controllers\Client\V2\ServiceConsoleController;
 use App\Http\Controllers\Client\V2\ServiceController;
 use App\Http\Controllers\Client\V2\VerificationController;
 use App\Models\User;
+use App\Services\Auth\AuthPageTurnstileGateService;
 use App\Services\Security\EmailPolicyService;
 use App\Support\ApiResponseBuilder;
 use Closure;
@@ -48,6 +49,12 @@ class EnsureClientAuthenticated
         if (ForbidAdminImpersonationMutation::isImpersonation($user->currentAccessToken())
             && ! $this->allowsImpersonation($request)) {
             return ApiResponseBuilder::error(40300, '代登录会话禁止执行此操作', null, 403);
+        }
+
+        $turnstileDenied = app(AuthPageTurnstileGateService::class)
+            ->denyIfRequired($request, AuthPageTurnstileGateService::SCOPE_CLIENT);
+        if ($turnstileDenied !== null) {
+            return $turnstileDenied;
         }
 
         return $next($request);

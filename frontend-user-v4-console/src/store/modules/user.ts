@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 
 import { clientAuthApi, clientPasskeyApi } from '@/api/auth';
 import { isClientLoggedIn, logoutClientSession, removeClientSession } from '@/app/runtime/session';
+import { resetTurnstileGateState, syncTurnstileGateState } from '@/app/runtime/turnstileGate';
 import { resetProfileState } from '@/domains/account/profileState';
 import { store } from '@/store';
 import type { ClientAccountPolicy, ClientAuthSessionPayload, ClientUserInfo } from '@/types/client';
@@ -36,6 +37,7 @@ function normalizeUserInfo(raw: Record<string, unknown> = {}): ClientUserInfo {
   // 账户策略要同步给请求拦截器（40301 对话框按缺失项给直达按钮）；
   // 拦截器不能反向 import store，因此这里把快照写进 utils/accountPolicy。
   setAccountPolicy(accountPolicy);
+  syncTurnstileGateState(raw.turnstile_gate);
 
   return {
     ...raw,
@@ -82,6 +84,7 @@ export const useUserStore = defineStore('user', {
       resetProfileState();
       // 账户策略快照同理：不清会让提示条与 40301 对话框带上一个账号的缺失项
       setAccountPolicy(null);
+      resetTurnstileGateState();
     },
     async clientLogin(loginData: Record<string, unknown>) {
       const res = await clientAuthApi.login(loginData);

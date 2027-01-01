@@ -1,0 +1,223 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use App\Models\AdminUser;
+use App\Models\Role;
+use App\Models\User;
+use App\Services\Auth\AuthPageTurnstileGateService;
+use App\Support\AdminPermissions;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\Client\Request as HttpClientRequest;
+use Illuminate\Routing\Middleware\ThrottleRequests;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+final class AuthPageTurnstileGateTest extends TestCase
+{
+    use DatabaseTransactions;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Cache::flush();
+        $this->withoutMiddleware(ThrottleRequests::class);
+
+        config()->set('security_access.turnstile_gate.enabled', true);
+        config()->set('security_access.turnstile_gate.client_enabled', true);
+        config()->set('security_access.turnstile_gate.admin_enabled', true);
+        config()->set('security_access.turnstile_gate.site_key', '0x4AAAAAAATestGateSiteKey');
+        config()->set('security_access.turnstile_gate.secret_key', '0x4AAAAAAATestGateSecretKey');
+        config()->set('security_access.turnstile_gate.appearance', 'always');
+        config()->set('security_access.turnstile_gate.ttl_minutes', 720);
+    }
+
+    public function test_public_endpoints_do_not_require_turnstile_auth_gate(): void
+    {
+        $this->getJson('/api/v2/site/config')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        $this->getJson('/api/v2/client/auth/captcha-config')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+    }
+
+    public function test_client_authenticated_routes_require_turnstile_and_unlock_after_verify(): void
+    {
+        $user = $this->createClientUser();
+        $plainToken = $user->createToken('client-token')->plainTextToken;
+
+        // 1. auth/info 始终放行并下发 turnstile_gate.required=true（绝不泄露 secret_key）
+        $infoResponse = $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->getJson('/api/v2/client/auth/info')
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.turnstile_gate.enabled', true)
+            ->assertJsonPath('data.turnstile_gate.required', true)
+            ->assertJsonPath('data.turnstile_gate.verified', false)
+            ->assertJsonPath('data.turnstile_gate.site_key', '0x4AAAAAAATestGateSiteKey');
+
+        $this->assertStringNotContainsString('0x4AAAAAAATestGateSecretKey', $infoResponse->getContent());
+
+        // 2. 其他需要登录的客户端接口被 40320 拦截
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->getJson('/api/v2/client/orders')
+            ->assertStatus(403)
+            ->assertJsonPath('code', AuthPageTurnstileGateService::REQUIRED_ERROR_CODE)
+            ->assertJsonPath('data.scope', 'turnstile_auth_gate')
+            ->assertJsonPath('data.turnstile_required', true);
+
+        // 3. 配置一次 Http::fake，按 token 区分无效与有效响应
+        Http::fake([
+            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => static function (HttpClientRequest $request) {
+                if (($request['response'] ?? '') === 'valid-client-token-001') {
+                    return Http::response([
+                        'success' => true,
+                        'action' => 'client_console',
+                    ], 200);
+                }
+
+                return Http::response([
+                    'success' => false,
+                    'error-codes' => ['invalid-input-response'],
+                ], 200);
+            },
+        ]);
+
+        // 提交无效 token 验证失败且门禁维持未通过
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->postJson('/api/v2/client/auth/turnstile-verify', [
+                'token' => 'bad-client-token',
+            ])
+            ->assertStatus(422);
+
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->getJson('/api/v2/client/orders')
+            ->assertStatus(403)
+            ->assertJsonPath('code', AuthPageTurnstileGateService::REQUIRED_ERROR_CODE);
+
+        // 4. 提交有效 Turnstile token 通过校验后，控制台接口立即放行
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->postJson('/api/v2/client/auth/turnstile-verify', [
+                'token' => 'valid-client-token-001',
+            ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.required', false)
+            ->assertJsonPath('data.verified', true);
+
+        Http::assertSent(static function (HttpClientRequest $request): bool {
+            return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+                && ($request['secret'] ?? '') === '0x4AAAAAAATestGateSecretKey'
+                && ($request['response'] ?? '') === 'valid-client-token-001';
+        });
+
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->getJson('/api/v2/client/orders')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+
+        // 5. 退出登录始终放行并清理当前令牌放行缓存
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->postJson('/api/v2/client/auth/logout')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+    }
+
+    public function test_admin_authenticated_routes_require_turnstile_and_support_scope_toggle(): void
+    {
+        $admin = $this->createAdminUser(['username' => 'gateadmin']);
+        $plainToken = $admin->createToken('admin-token')->plainTextToken;
+
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->getJson('/api/v2/admin/auth/info')
+            ->assertOk()
+            ->assertJsonPath('data.turnstile_gate.enabled', true)
+            ->assertJsonPath('data.turnstile_gate.required', true)
+            ->assertJsonPath('data.turnstile_gate.scope', AuthPageTurnstileGateService::SCOPE_ADMIN);
+
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->getJson('/api/v2/admin/security/policy')
+            ->assertStatus(403)
+            ->assertJsonPath('code', AuthPageTurnstileGateService::REQUIRED_ERROR_CODE)
+            ->assertJsonPath('data.scope', 'turnstile_auth_gate');
+
+        Http::fake([
+            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => Http::response([
+                'success' => true,
+                'action' => 'admin_console',
+            ], 200),
+        ]);
+
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->postJson('/api/v2/admin/auth/turnstile-verify', [
+                'token' => 'valid-admin-token-001',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.required', false)
+            ->assertJsonPath('data.verified', true);
+
+        $this->withHeader('Authorization', 'Bearer '.$plainToken)
+            ->getJson('/api/v2/admin/security/policy')
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.turnstile_gate.client_enabled', true)
+            ->assertJsonPath('data.turnstile_gate.admin_enabled', true);
+
+        // 关闭管理端门禁开关后（逃生通道），新令牌无需门禁验证即可访问管理端接口
+        config()->set('security_access.turnstile_gate.admin_enabled', false);
+        $secondToken = $admin->createToken('admin-token-2')->plainTextToken;
+
+        $this->withHeader('Authorization', 'Bearer '.$secondToken)
+            ->getJson('/api/v2/admin/security/policy')
+            ->assertOk()
+            ->assertJsonPath('code', 0);
+    }
+
+    private function createClientUser(array $attributes = []): User
+    {
+        $suffix = bin2hex(random_bytes(4));
+
+        return User::query()->create(array_merge([
+            'email' => "gate-client-{$suffix}@example.test",
+            'password' => 'Temp@123456',
+            'phone' => '13'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT),
+            'status' => 1,
+            'nickname' => '门禁测试用户',
+            'real_name' => '',
+            'id_card' => '',
+            'verification_status' => 0,
+            'verification_message' => '',
+            'verification_certify_id' => null,
+            'member_level_id' => null,
+            'total_sales_amount' => '0.00',
+            'referrer_user_id' => null,
+            'verified_at' => null,
+        ], $attributes));
+    }
+
+    private function createAdminUser(array $attributes = []): AdminUser
+    {
+        $suffix = Str::lower(Str::random(6));
+        $role = Role::query()->create([
+            'name' => 'turnstile_gate_role_'.$suffix,
+            'label' => '门禁测试超管角色',
+            'permissions' => [AdminPermissions::ALL],
+        ]);
+
+        return AdminUser::query()->create(array_merge([
+            'username' => 'gate_admin_'.$suffix,
+            'password' => 'TestPass@123456',
+            'nickname' => '门禁测试超管',
+            'email' => "gate_admin_{$suffix}@example.test",
+            'role_id' => (int) $role->id,
+            'status' => 1,
+        ], $attributes));
+    }
+}

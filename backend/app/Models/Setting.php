@@ -39,6 +39,8 @@ class Setting extends Model
         'alipay_public_key',
         // AI 网关密钥（group=ai）：只存密文，接口只回 has_value 与掩码
         'provider_api_key',
+        // FFraud API Key（group=security）：只存密文，接口只回 has_api_key
+        'ffraud_api_key',
     ];
 
     /**
@@ -241,6 +243,27 @@ class Setting extends Model
             Cache::put($cacheKey, $values, now()->addSeconds(self::CACHE_TTL_SECONDS));
         } catch (\Throwable) {
             // 数据库返回的值也可以用于本次请求。
+        }
+
+        return $values;
+    }
+
+    /** @param array<string, mixed> $defaults */
+    public static function getGroupValues(string $group, array $defaults = []): array
+    {
+        $raw = self::getGroupRawValues($group, required: false);
+        if ($defaults === []) {
+            $values = [];
+            foreach ($raw as $key => $val) {
+                $values[$key] = self::decodeValue((string) $key, $val);
+            }
+
+            return $values;
+        }
+
+        $values = [];
+        foreach ($defaults as $key => $default) {
+            $values[$key] = array_key_exists($key, $raw) ? self::decodeValue($key, $raw[$key]) : $default;
         }
 
         return $values;

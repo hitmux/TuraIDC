@@ -11,6 +11,7 @@ import {
   observeAdminSession,
   removeAdminSession,
 } from '@/app/runtime/session';
+import { requireTurnstileGateFromError, TURNSTILE_GATE_REQUIRED_CODE } from '@/app/runtime/turnstileGate';
 import { ContentTypeEnum } from '@/constants';
 import { t } from '@/locales';
 import router from '@/router';
@@ -94,6 +95,10 @@ const transform: AxiosTransform = {
     const hasSuccess = data && code === 0;
     if (hasSuccess) {
       return data.data;
+    }
+
+    if (code === TURNSTILE_GATE_REQUIRED_CODE) {
+      requireTurnstileGateFromError(data);
     }
 
     const message = toUserMessage(data.message, t('common.requestFailedWithCode', { code }));
@@ -217,6 +222,9 @@ const transform: AxiosTransform = {
       )
     ) {
       redirectLogin();
+    }
+    if (Number(error?.response?.data?.code ?? 0) === TURNSTILE_GATE_REQUIRED_CODE) {
+      requireTurnstileGateFromError(error.response?.data);
     }
     const responseMessage = error?.response?.data?.message;
     if (responseMessage) {

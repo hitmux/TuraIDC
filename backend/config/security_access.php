@@ -124,4 +124,71 @@ return [
     'legacy_password' => [
         'zjmf_authcode' => (string) env('ZJMF_LEGACY_PASSWORD_AUTHCODE', ''),
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | 需登录界面 Cloudflare Turnstile 人机验证门禁（公开无需登录页面不启用）
+    |--------------------------------------------------------------------------
+    |
+    | 仅作用于用户控制台（ensure.client）与管理后台（ensure.admin）等需登录访问的界面。
+    | 优先复用后台「插件管理 → 人机验证 → Cloudflare Turnstile」中的密钥与开关配置；
+    | 亦支持通过环境变量直接启用或覆写（例如无界面部署或应急关闭）。
+    |
+    */
+    'turnstile_gate' => [
+        // null 表示跟随 Cloudflare Turnstile 插件配置；true/false 可由环境变量显式覆写
+        'enabled' => env('SECURITY_TURNSTILE_AUTH_PAGES_ENABLED') === null || env('SECURITY_TURNSTILE_AUTH_PAGES_ENABLED') === ''
+            ? null
+            : (filter_var(env('SECURITY_TURNSTILE_AUTH_PAGES_ENABLED'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false),
+        'client_enabled' => env('SECURITY_TURNSTILE_AUTH_PAGES_CLIENT_ENABLED') === null || env('SECURITY_TURNSTILE_AUTH_PAGES_CLIENT_ENABLED') === ''
+            ? null
+            : (filter_var(env('SECURITY_TURNSTILE_AUTH_PAGES_CLIENT_ENABLED'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false),
+        'admin_enabled' => env('SECURITY_TURNSTILE_AUTH_PAGES_ADMIN_ENABLED') === null || env('SECURITY_TURNSTILE_AUTH_PAGES_ADMIN_ENABLED') === ''
+            ? null
+            : (filter_var(env('SECURITY_TURNSTILE_AUTH_PAGES_ADMIN_ENABLED'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false),
+        'site_key' => trim((string) env('SECURITY_TURNSTILE_AUTH_PAGES_SITE_KEY', '')),
+        'secret_key' => trim((string) env('SECURITY_TURNSTILE_AUTH_PAGES_SECRET_KEY', '')),
+        'appearance' => trim((string) env('SECURITY_TURNSTILE_AUTH_PAGES_APPEARANCE', '')),
+        'theme' => trim((string) env('SECURITY_TURNSTILE_AUTH_PAGES_THEME', '')),
+        'size' => trim((string) env('SECURITY_TURNSTILE_AUTH_PAGES_SIZE', '')),
+        'language' => trim((string) env('SECURITY_TURNSTILE_AUTH_PAGES_LANGUAGE', '')),
+        'ttl_minutes' => env('SECURITY_TURNSTILE_AUTH_PAGES_TTL_MINUTES') !== null && env('SECURITY_TURNSTILE_AUTH_PAGES_TTL_MINUTES') !== ''
+            ? (int) env('SECURITY_TURNSTILE_AUTH_PAGES_TTL_MINUTES')
+            : null,
+        'request_timeout' => (int) env('SECURITY_TURNSTILE_AUTH_PAGES_REQUEST_TIMEOUT', 10),
+        'sdk_timeout' => (int) env('SECURITY_TURNSTILE_AUTH_PAGES_SDK_TIMEOUT', 15),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | 注册期 FFraud（https://ffraud.com/docs）IP + 邮箱信誉风控
+    |--------------------------------------------------------------------------
+    |
+    | 支持公开免密钥端点（/public/ip/{ip}、/public/email/check）与免费密钥端点
+    |（/v1/ip/check、/v1/email/check，通过 X-API-Key 传递）。
+    | 后台安全策略接口可动态覆盖以下默认值。
+    |
+    */
+    'ffraud' => [
+        'enabled' => filter_var(env('SECURITY_FFRAUD_ENABLED', false), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false,
+        'api_base' => rtrim(trim((string) env('SECURITY_FFRAUD_API_BASE', 'https://api.ffraud.com')), '/'),
+        'api_key' => trim((string) env('SECURITY_FFRAUD_API_KEY', '')),
+        'timeout_seconds' => (int) env('SECURITY_FFRAUD_TIMEOUT', 5),
+        'cache_ttl_ip_seconds' => (int) env('SECURITY_FFRAUD_CACHE_TTL_IP', 600),
+        'cache_ttl_email_seconds' => (int) env('SECURITY_FFRAUD_CACHE_TTL_EMAIL', 1800),
+        // open：上游超时/限流时记录告警并放行（FFraud 官方默认建议）；closed：上游故障时拒绝注册
+        'fail_mode' => strtolower(trim((string) env('SECURITY_FFRAUD_FAIL_MODE', 'open'))),
+        'check_ip' => filter_var(env('SECURITY_FFRAUD_CHECK_IP', true), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true,
+        'check_email' => filter_var(env('SECURITY_FFRAUD_CHECK_EMAIL', true), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true,
+        'ip_max_fraud_score' => (int) env('SECURITY_FFRAUD_IP_MAX_FRAUD_SCORE', 85),
+        'ip_block_tor' => filter_var(env('SECURITY_FFRAUD_IP_BLOCK_TOR', true), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true,
+        'ip_block_proxy' => filter_var(env('SECURITY_FFRAUD_IP_BLOCK_PROXY', true), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true,
+        'ip_block_vpn' => filter_var(env('SECURITY_FFRAUD_IP_BLOCK_VPN', false), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false,
+        'ip_block_hosting' => filter_var(env('SECURITY_FFRAUD_IP_BLOCK_HOSTING', false), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false,
+        'ip_block_abuser' => filter_var(env('SECURITY_FFRAUD_IP_BLOCK_ABUSER', true), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true,
+        'email_block_disposable' => filter_var(env('SECURITY_FFRAUD_EMAIL_BLOCK_DISPOSABLE', true), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true,
+        'email_block_alias' => filter_var(env('SECURITY_FFRAUD_EMAIL_BLOCK_ALIAS', true), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true,
+        'email_block_spammer' => filter_var(env('SECURITY_FFRAUD_EMAIL_BLOCK_SPAMMER', true), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true,
+        'email_block_role' => filter_var(env('SECURITY_FFRAUD_EMAIL_BLOCK_ROLE', false), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false,
+    ],
 ];

@@ -180,6 +180,75 @@ class SettingService
     }
 
     /**
+     * 注册期 FFraud（https://ffraud.com/docs）IP + 邮箱信誉风控配置。
+     *
+     * 默认值来自 config/security_access.php（环境变量），后台安全策略设置存在时覆盖默认值。
+     *
+     * @return array<string, mixed>
+     */
+    public function getFfraudConfig(): array
+    {
+        $base = (array) config('security_access.ffraud', []);
+        $defaults = [
+            'ffraud_enabled' => (bool) ($base['enabled'] ?? false),
+            'ffraud_api_base' => rtrim(trim((string) ($base['api_base'] ?? 'https://api.ffraud.com')), '/'),
+            'ffraud_api_key' => trim((string) ($base['api_key'] ?? '')),
+            'ffraud_timeout_seconds' => (int) ($base['timeout_seconds'] ?? 5),
+            'ffraud_cache_ttl_ip_seconds' => (int) ($base['cache_ttl_ip_seconds'] ?? 600),
+            'ffraud_cache_ttl_email_seconds' => (int) ($base['cache_ttl_email_seconds'] ?? 1800),
+            'ffraud_fail_mode' => strtolower(trim((string) ($base['fail_mode'] ?? 'open'))),
+            'ffraud_check_ip' => (bool) ($base['check_ip'] ?? true),
+            'ffraud_check_email' => (bool) ($base['check_email'] ?? true),
+            'ffraud_ip_max_fraud_score' => (int) ($base['ip_max_fraud_score'] ?? 85),
+            'ffraud_ip_block_tor' => (bool) ($base['ip_block_tor'] ?? true),
+            'ffraud_ip_block_proxy' => (bool) ($base['ip_block_proxy'] ?? true),
+            'ffraud_ip_block_vpn' => (bool) ($base['ip_block_vpn'] ?? false),
+            'ffraud_ip_block_hosting' => (bool) ($base['ip_block_hosting'] ?? false),
+            'ffraud_ip_block_abuser' => (bool) ($base['ip_block_abuser'] ?? true),
+            'ffraud_email_block_disposable' => (bool) ($base['email_block_disposable'] ?? true),
+            'ffraud_email_block_alias' => (bool) ($base['email_block_alias'] ?? true),
+            'ffraud_email_block_spammer' => (bool) ($base['email_block_spammer'] ?? true),
+            'ffraud_email_block_role' => (bool) ($base['email_block_role'] ?? false),
+        ];
+
+        $stored = Setting::getGroupValues(self::SECURITY_ACCESS_GROUP);
+        $pick = static fn (string $key): mixed => array_key_exists($key, $stored) ? $stored[$key] : $defaults[$key];
+        $asBool = static fn (mixed $value, bool $fallback): bool => is_bool($value)
+            ? $value
+            : (filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? $fallback);
+
+        $failMode = strtolower(trim((string) $pick('ffraud_fail_mode')));
+        if (! in_array($failMode, ['open', 'closed'], true)) {
+            $failMode = 'open';
+        }
+
+        $storedApiKey = trim((string) $pick('ffraud_api_key'));
+        $apiKey = $storedApiKey !== '' ? $storedApiKey : $defaults['ffraud_api_key'];
+
+        return [
+            'enabled' => $asBool($pick('ffraud_enabled'), $defaults['ffraud_enabled']),
+            'api_base' => rtrim(trim((string) $pick('ffraud_api_base')), '/') ?: 'https://api.ffraud.com',
+            'api_key' => $apiKey,
+            'timeout_seconds' => max(2, min(15, (int) $pick('ffraud_timeout_seconds'))),
+            'cache_ttl_ip_seconds' => max(30, min(86400, (int) $pick('ffraud_cache_ttl_ip_seconds'))),
+            'cache_ttl_email_seconds' => max(30, min(86400, (int) $pick('ffraud_cache_ttl_email_seconds'))),
+            'fail_mode' => $failMode,
+            'check_ip' => $asBool($pick('ffraud_check_ip'), $defaults['ffraud_check_ip']),
+            'check_email' => $asBool($pick('ffraud_check_email'), $defaults['ffraud_check_email']),
+            'ip_max_fraud_score' => max(1, min(100, (int) $pick('ffraud_ip_max_fraud_score'))),
+            'ip_block_tor' => $asBool($pick('ffraud_ip_block_tor'), $defaults['ffraud_ip_block_tor']),
+            'ip_block_proxy' => $asBool($pick('ffraud_ip_block_proxy'), $defaults['ffraud_ip_block_proxy']),
+            'ip_block_vpn' => $asBool($pick('ffraud_ip_block_vpn'), $defaults['ffraud_ip_block_vpn']),
+            'ip_block_hosting' => $asBool($pick('ffraud_ip_block_hosting'), $defaults['ffraud_ip_block_hosting']),
+            'ip_block_abuser' => $asBool($pick('ffraud_ip_block_abuser'), $defaults['ffraud_ip_block_abuser']),
+            'email_block_disposable' => $asBool($pick('ffraud_email_block_disposable'), $defaults['ffraud_email_block_disposable']),
+            'email_block_alias' => $asBool($pick('ffraud_email_block_alias'), $defaults['ffraud_email_block_alias']),
+            'email_block_spammer' => $asBool($pick('ffraud_email_block_spammer'), $defaults['ffraud_email_block_spammer']),
+            'email_block_role' => $asBool($pick('ffraud_email_block_role'), $defaults['ffraud_email_block_role']),
+        ];
+    }
+
+    /**
      * @return list<string>
      */
     private function parseDomainList(mixed $raw): array

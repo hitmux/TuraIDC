@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import type { AdminTwoFactorVerifyLoginPayload } from '@/api/auth';
 import { adminAuthApi, adminPasskeyApi, adminTwoFactorApi } from '@/api/auth';
 import { ensureAdminSession, isAdminLoggedIn, logoutAdminSession, removeAdminSession } from '@/app/runtime/session';
+import { resetTurnstileGateState, syncTurnstileGateState } from '@/app/runtime/turnstileGate';
 import { t } from '@/locales';
 import { usePermissionStore } from '@/store';
 import type { UserInfo } from '@/types/interface';
@@ -115,7 +116,9 @@ export const useUserStore = defineStore('user', {
       const res = (await adminAuthApi.info()) as {
         admin?: Partial<UserInfo> & { permissions?: string[] };
         features?: Record<string, boolean>;
+        turnstile_gate?: unknown;
       };
+      syncTurnstileGateState(res.turnstile_gate);
       const admin = res.admin || {};
       const role = typeof admin.role === 'string' && admin.role ? admin.role : '';
       this.userInfo = {
@@ -134,6 +137,7 @@ export const useUserStore = defineStore('user', {
       this.authenticated = false;
       this.userInfo = { ...InitUserInfo };
       removeAdminSession();
+      resetTurnstileGateState();
     },
     // 仅清理本地会话（token + userInfo），不调用后端 logout 接口。
     // 用于落地登录页时清理已失效的残留会话，避免误触发后端调用。
@@ -141,6 +145,7 @@ export const useUserStore = defineStore('user', {
       this.authenticated = false;
       this.userInfo = { ...InitUserInfo };
       removeAdminSession();
+      resetTurnstileGateState();
     },
   },
   persist: {

@@ -79,6 +79,8 @@ Route::prefix('auth/passkey')->middleware('throttle:admin-auth-passkey')->group(
 
 Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     Route::get('/auth/info', [AuthController::class, 'info']);
+    Route::get('/auth/turnstile-gate', [AuthController::class, 'turnstileGateStatus']);
+    Route::post('/auth/turnstile-verify', [AuthController::class, 'verifyTurnstileGate'])->middleware('throttle:20,1,admin-auth-turnstile-verify');
     Route::put('/auth/profile', [AuthController::class, 'updateProfile']);
     Route::put('/auth/password', [AuthController::class, 'updatePassword'])->middleware('throttle:5,1,admin-auth-password-update');
     Route::post('/auth/logout', [AuthController::class, 'logout']);

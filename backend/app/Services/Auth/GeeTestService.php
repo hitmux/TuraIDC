@@ -86,6 +86,16 @@ class GeeTestService
         return (string) ($this->captchaConfig()['api_endpoint'] ?? '');
     }
 
+    public function getRegisterInteractive(): bool
+    {
+        return (bool) ($this->captchaConfig()['register_interactive'] ?? false);
+    }
+
+    public function getRegisterSiteKey(): string
+    {
+        return (string) ($this->captchaConfig()['register_site_key'] ?? '');
+    }
+
     public function getScriptUrl(): string
     {
         return self::SCRIPT_PROXY_PATH;
@@ -136,7 +146,7 @@ window.initGeetest4 = window.initGeetest4 || function (options, callback) {
 JS;
     }
 
-    public function verify(mixed $payload, ?string $clientIp = null): array
+    public function verify(mixed $payload, ?string $clientIp = null, ?string $scene = null): array
     {
         if (! $this->isEnabled()) {
             return ['ok' => true];
@@ -147,6 +157,9 @@ JS;
         }
 
         $payload['_client_ip'] = trim((string) ($clientIp ?? ''));
+        if ($scene !== null && trim($scene) !== '') {
+            $payload['_scene'] = trim($scene);
+        }
 
         $result = $this->executePlugin('captcha.verify', $payload);
         if (! (bool) ($result['success'] ?? false) || ! (bool) ($result['data']['verified'] ?? false)) {
@@ -190,6 +203,8 @@ JS;
             // 仅在换了 captcha_id 时才需要让前端重新拉取。
             'script_version' => (string) ($data['script_version'] ?? ($data['captcha_id'] ?? '')),
             'script_url' => $this->getScriptUrl(),
+            'register_interactive' => (bool) ($data['register_interactive'] ?? false),
+            'register_site_key' => (string) ($data['register_site_key'] ?? ''),
         ];
 
         // 透传插件自定义的前端初始化参数（如 Cap 的 api_endpoint）

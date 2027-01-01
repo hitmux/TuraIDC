@@ -14,12 +14,15 @@ use App\Http\Resources\Admin\V2\SecurityEmailBlockResource;
 use App\Http\Resources\Admin\V2\SecurityIpBlockResource;
 use App\Models\SecurityEmailBlock;
 use App\Models\SecurityIpBlock;
+use App\Services\Auth\AuthPageTurnstileGateService;
 use App\Services\Security\EdgeWafSyncService;
 use App\Services\Security\EmailPolicyService;
+use App\Services\Security\FfraudReputationService;
 use App\Services\Security\IpBlockService;
 use App\Services\System\SettingService;
 use App\Support\ApiResponseBuilder;
 use App\Support\SqlLike;
+use App\Support\SubmittedSecret;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 
@@ -30,6 +33,8 @@ class SecurityAccessController extends Controller
         private readonly EmailPolicyService $emailPolicy,
         private readonly IpBlockService $ipBlocks,
         private readonly EdgeWafSyncService $edgeSync,
+        private readonly FfraudReputationService $ffraud,
+        private readonly AuthPageTurnstileGateService $turnstileGate,
     ) {}
 
     public function policy(): JsonResponse
@@ -43,6 +48,8 @@ class SecurityAccessController extends Controller
                 'email_ban_auto_ban_enabled' => (bool) config('security_access.email_ban.auto_ban_ip_enabled', true),
             ],
             'edge_sync' => $this->edgeSync->statusSummary(),
+            'ffraud' => $this->ffraud->publicPolicyConfig(),
+            'turnstile_gate' => $this->turnstileGate->policySummary(),
         ]);
     }
 
@@ -67,12 +74,55 @@ class SecurityAccessController extends Controller
             $payload['email_block_gmail_dots'] = $request->boolean('email_block_gmail_dots') ? '1' : '0';
         }
 
+        foreach ([
+            'ffraud_enabled',
+            'ffraud_check_ip',
+            'ffraud_check_email',
+            'ffraud_ip_block_tor',
+            'ffraud_ip_block_proxy',
+            'ffraud_ip_block_vpn',
+            'ffraud_ip_block_hosting',
+            'ffraud_ip_block_abuser',
+            'ffraud_email_block_disposable',
+            'ffraud_email_block_alias',
+            'ffraud_email_block_spammer',
+            'ffraud_email_block_role',
+        ] as $boolField) {
+            if ($request->exists($boolField)) {
+                $payload[$boolField] = $request->boolean($boolField) ? '1' : '0';
+            }
+        }
+
+        if ($request->exists('ffraud_fail_mode')) {
+            $payload['ffraud_fail_mode'] = (string) $request->validated('ffraud_fail_mode');
+        }
+
+        if ($request->exists('ffraud_timeout_seconds')) {
+            $payload['ffraud_timeout_seconds'] = (string) (int) $request->validated('ffraud_timeout_seconds');
+        }
+
+        if ($request->exists('ffraud_ip_max_fraud_score')) {
+            $payload['ffraud_ip_max_fraud_score'] = (string) (int) $request->validated('ffraud_ip_max_fraud_score');
+        }
+
+        if ($request->boolean('ffraud_clear_api_key')) {
+            $payload['ffraud_api_key'] = '';
+        } elseif ($request->exists('ffraud_api_key')) {
+            $rawKey = (string) ($request->validated('ffraud_api_key') ?? '');
+            SubmittedSecret::rejectMask($rawKey);
+            if (trim($rawKey) !== '') {
+                $payload['ffraud_api_key'] = trim($rawKey);
+            }
+        }
+
         if ($payload !== []) {
             $this->settings->saveGroupSettings(SettingService::SECURITY_ACCESS_GROUP, $payload);
         }
 
         return $this->success([
             'email' => $this->emailPolicy->whitelistConfig(),
+            'ffraud' => $this->ffraud->publicPolicyConfig(),
+            'turnstile_gate' => $this->turnstileGate->policySummary(),
         ], '安全准入策略已更新');
     }
 

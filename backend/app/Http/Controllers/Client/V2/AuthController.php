@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Client\V2;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\ForbidAdminImpersonationMutation;
+use App\Http\Requests\Auth\V2\VerifyTurnstileGateRequest;
 use App\Http\Requests\Client\V2\Auth\ExchangeLoginAsCodeRequest;
 use App\Http\Requests\Client\V2\Auth\LoginByCodeRequest;
 use App\Http\Requests\Client\V2\Auth\LoginRequest;
@@ -25,6 +26,7 @@ use App\Models\MessageLog;
 use App\Models\User;
 use App\Models\UserTwoFactor;
 use App\Services\Auth\AccountPolicyService;
+use App\Services\Auth\AuthPageTurnstileGateService;
 use App\Services\Auth\AuthService;
 use App\Services\Auth\CaptchaPolicyService;
 use App\Services\Auth\GeeTestService;
@@ -33,6 +35,7 @@ use App\Services\Auth\MessageRateLimitService;
 use App\Services\Auth\TwoFactor\TwoFactorService;
 use App\Services\Auth\VerificationCodeService;
 use App\Services\Security\EmailPolicyService;
+use App\Services\Security\FfraudReputationService;
 use App\Services\System\NotificationService;
 use App\Services\System\SmsService;
 use App\Support\AccountIdentifier;
@@ -55,6 +58,8 @@ class AuthController extends Controller
         private AccountPolicyService $accountPolicy,
         private EmailPolicyService $emailPolicyService,
         private TwoFactorService $twoFactorService,
+        private AuthPageTurnstileGateService $turnstileGateService,
+        private FfraudReputationService $ffraudReputationService,
     ) {}
 
     /**
@@ -109,6 +114,18 @@ class AuthController extends Controller
 
         if (empty($result['requires_2fa'])) {
             $this->loginRiskControlService->clearSuccessfulLogin($normalizedAccount, $requestIp);
+
+            // 登录阶段已通过 Cloudflare Turnstile 验证时，同步为刚签发的会话令牌标记门禁通过，避免重复弹窗
+            if ($captchaActive
+                && $this->geeTestService->getProvider() === 'turnstile'
+                && is_string($result['token'] ?? null)
+                && is_numeric($result['user']['id'] ?? null)) {
+                $this->turnstileGateService->markVerifiedForPlainToken(
+                    AuthPageTurnstileGateService::SCOPE_CLIENT,
+                    (int) $result['user']['id'],
+                    (string) $result['token']
+                );
+            }
         }
 
         return $this->success($result, '登录成功');
@@ -218,9 +235,18 @@ class AuthController extends Controller
         // 若放在后面，机器人用一个无效的人机验证就能把受害者的验证码次数耗光。
         // 注册是刷号的主入口，且攻击者每次换新账号——按失败次数计数的风控在这里天然失效，
         // 因此这一处的人机验证不可省，与「发码时已验过」并不重复。
+        $registerCaptchaActive = $this->captchaPolicyService->requiresCaptcha(CaptchaPolicyService::SCENE_CLIENT_REGISTER);
         if ($response = $this->ensureCaptchaVerified($request, CaptchaPolicyService::SCENE_CLIENT_REGISTER)) {
             return $response;
         }
+
+        // FFraud（https://ffraud.com/docs）IP + 邮箱信誉风控校验：
+        // 位于人机验证之后、验证码核对与建号之前，阻断高危 IP 与临时/滥用邮箱批量刷号。
+        $this->ffraudReputationService->assertRegistrationAllowed(
+            (string) $request->ip(),
+            $candidateEmail,
+            'client_register'
+        );
 
         $verified = $accountType === 'phone'
             ? $this->codeService->verifyPhoneCode('guest', $account, (string) $data['code'], 'register')
@@ -238,6 +264,17 @@ class AuthController extends Controller
             ]),
             $request->ip()
         );
+
+        if ($registerCaptchaActive
+            && $this->geeTestService->getProvider() === 'turnstile'
+            && is_string($result['token'] ?? null)
+            && is_numeric($result['user']['id'] ?? null)) {
+            $this->turnstileGateService->markVerifiedForPlainToken(
+                AuthPageTurnstileGateService::SCOPE_CLIENT,
+                (int) $result['user']['id'],
+                (string) $result['token']
+            );
+        }
 
         return $this->success($result, '注册成功');
     }
@@ -264,6 +301,9 @@ class AuthController extends Controller
             'script_url' => $this->geeTestService->getScriptUrl(),
             // 插件自定义的前端初始化参数（如 Cap 自托管服务端地址）
             'api_endpoint' => $this->geeTestService->getApiEndpoint(),
+            // 注册页是否强制交互式 Turnstile 以及可选专用交互式 Site Key
+            'register_interactive' => $this->geeTestService->getRegisterInteractive(),
+            'register_site_key' => $this->geeTestService->getRegisterSiteKey(),
             'scenes' => $this->captchaPolicyService->sceneMap(),
         ])->header('Cache-Control', 'public, max-age=30');
     }
@@ -371,6 +411,7 @@ class AuthController extends Controller
             // 账户策略随用户信息下发：老用户被收紧后第一次进控制台就能看到「还缺哪几项」，
             // 不必先点一次下单撞出 403。（只读接口一律不拦，见 AccountPolicyService 注释。）
             'account_policy' => $this->accountPolicy->payload($user),
+            'turnstile_gate' => $this->turnstileGateService->statusFor($request, AuthPageTurnstileGateService::SCOPE_CLIENT),
             'last_login_at' => $user->last_login_at?->format('Y-m-d H:i:s'),
             'last_login_ip' => (string) ($user->last_login_ip ?? ''),
             'verified_at' => $user->verified_at?->format('Y-m-d H:i:s'),
@@ -400,9 +441,28 @@ class AuthController extends Controller
      */
     public function logout(Request $request)
     {
+        $this->turnstileGateService->clearForRequest($request, AuthPageTurnstileGateService::SCOPE_CLIENT);
         $request->user()->currentAccessToken()->delete();
 
         return $this->success(null, '已退出登录');
+    }
+
+    public function turnstileGateStatus(Request $request)
+    {
+        return $this->success(
+            $this->turnstileGateService->statusFor($request, AuthPageTurnstileGateService::SCOPE_CLIENT)
+        );
+    }
+
+    public function verifyTurnstileGate(VerifyTurnstileGateRequest $request)
+    {
+        $status = $this->turnstileGateService->verifyToken(
+            $request,
+            AuthPageTurnstileGateService::SCOPE_CLIENT,
+            (string) $request->validated('token')
+        );
+
+        return $this->success($status, '人机验证已通过');
     }
 
     public function updateProfile(UpdateProfileRequest $request)
@@ -575,6 +635,12 @@ class AuthController extends Controller
             if ($currentPhone === '' || $currentPhone !== $phone) {
                 return $this->error(42200, '目标手机号与当前绑定不一致');
             }
+        } elseif ($purpose === 'register') {
+            $this->ffraudReputationService->assertRegistrationAllowed(
+                (string) $request->ip(),
+                null,
+                'register_phone_code'
+            );
         }
 
         $userId = $this->resolveCodeOwnerId($request);
@@ -682,6 +748,14 @@ class AuthController extends Controller
                 (string) $request->ip(),
                 $currentUser instanceof User ? (int) $currentUser->id : null
             );
+
+            if ($purpose === 'register') {
+                $this->ffraudReputationService->assertRegistrationAllowed(
+                    (string) $request->ip(),
+                    $email,
+                    'register_email_code'
+                );
+            }
         }
 
         $userId = $this->resolveCodeOwnerId($request);
@@ -881,7 +955,7 @@ class AuthController extends Controller
             return null;
         }
 
-        $result = $this->geeTestService->verify($request->input('captcha'), (string) $request->ip());
+        $result = $this->geeTestService->verify($request->input('captcha'), (string) $request->ip(), $scene);
 
         if (! ($result['ok'] ?? false)) {
             return $this->error(

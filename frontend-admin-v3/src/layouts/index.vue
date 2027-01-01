@@ -6,7 +6,10 @@
         <t-aside><layout-side-nav /></t-aside>
         <t-layout>
           <t-header><layout-header /></t-header>
-          <t-content><layout-content /></t-content>
+          <t-content>
+            <turnstile-auth-gate v-if="turnstileGateRequired" @verified="handleTurnstileVerified" />
+            <layout-content v-else :key="turnstileUnlockSeq" />
+          </t-content>
         </t-layout>
       </t-layout>
     </template>
@@ -16,7 +19,8 @@
         <t-header><layout-header /> </t-header>
         <t-layout :class="mainLayoutCls">
           <layout-side-nav />
-          <layout-content />
+          <turnstile-auth-gate v-if="turnstileGateRequired" @verified="handleTurnstileVerified" />
+          <layout-content v-else :key="turnstileUnlockSeq" />
         </t-layout>
       </t-layout>
     </template>
@@ -28,9 +32,11 @@
 import '@/style/layout.less';
 
 import { storeToRefs } from 'pinia';
-import { computed, onMounted, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 
+import { turnstileGateState } from '@/app/runtime/turnstileGate';
+import TurnstileAuthGate from '@/components/auth/TurnstileAuthGate.vue';
 import { prefix } from '@/config/global';
 import { useSettingStore, useTabsRouterStore } from '@/store';
 
@@ -43,6 +49,12 @@ const route = useRoute();
 const settingStore = useSettingStore();
 const tabsRouterStore = useTabsRouterStore();
 const setting = storeToRefs(settingStore);
+const turnstileGateRequired = computed(() => turnstileGateState.required);
+const turnstileUnlockSeq = ref(0);
+
+const handleTurnstileVerified = () => {
+  turnstileUnlockSeq.value += 1;
+};
 
 const mainLayoutCls = computed(() => [
   {
