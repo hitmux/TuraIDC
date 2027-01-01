@@ -87,7 +87,7 @@ class ServiceStatusSyncMofangStatusTest extends TestCase
         return [
             'unknown' => ['unknown'],
             'pending' => ['pending'],
-            '' => [''],
+            'empty' => [''],
         ];
     }
 
