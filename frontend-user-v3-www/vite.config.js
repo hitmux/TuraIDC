@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, minifySync } from 'vite'
 
 import { createApiConnectSrcPlugin } from '../shared/vite/apiConnectSrcPlugin.mjs'
 import {
@@ -11,6 +11,169 @@ import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
+
+function isAsciiAlpha(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function isTagNameTerminator(ch) {
+  return ch === undefined || ch === '>' || ch === '/' || /\s/.test(ch)
+}
+
+function findTagEnd(html, start) {
+  let quote = ''
+  for (let i = start; i < html.length; i += 1) {
+    const ch = html[i]
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '>') {
+      return i
+    }
+  }
+  return -1
+}
+
+function findClosingRawTag(html, from, tagName) {
+  const lower = html.toLowerCase()
+  const needle = `</${tagName}`
+  let pos = from
+  while (pos < lower.length) {
+    const idx = lower.indexOf(needle, pos)
+    if (idx === -1) return null
+    let cursor = idx + needle.length
+    while (cursor < html.length && /\s/.test(html[cursor])) cursor += 1
+    if (html[cursor] === '>') {
+      return { start: idx, end: cursor }
+    }
+    pos = idx + needle.length
+  }
+  return null
+}
+
+function stripAndMinifyHtml(html) {
+  const parts = []
+  let i = 0
+
+  while (i < html.length) {
+    const lt = html.indexOf('<', i)
+    if (lt === -1) {
+      parts.push(html.slice(i))
+      break
+    }
+    if (lt > i) {
+      parts.push(html.slice(i, lt))
+    }
+
+    if (html.startsWith('<!--', lt)) {
+      if (html.startsWith('<!-->', lt)) {
+        i = lt + 5
+        continue
+      }
+      if (html.startsWith('<!--->', lt)) {
+        i = lt + 6
+        continue
+      }
+      const searchFrom = lt + 4
+      const endStd = html.indexOf('-->', searchFrom)
+      const endBang = html.indexOf('--!>', searchFrom)
+      let next = -1
+      if (endStd !== -1 && (endBang === -1 || endStd < endBang)) {
+        next = endStd + 3
+      } else if (endBang !== -1) {
+        next = endBang + 4
+      }
+      if (next === -1) break
+      i = next
+      continue
+    }
+
+    const nextCh = html[lt + 1]
+    if (!isAsciiAlpha(html.charCodeAt(lt + 1))) {
+      if (nextCh === '!' || nextCh === '?' || nextCh === '/') {
+        const tagEnd = findTagEnd(html, lt + 1)
+        if (tagEnd === -1) {
+          parts.push(html.slice(lt))
+          break
+        }
+        parts.push(html.slice(lt, tagEnd + 1))
+        i = tagEnd + 1
+      } else {
+        parts.push('<')
+        i = lt + 1
+      }
+      continue
+    }
+
+    let nameEnd = lt + 1
+    while (nameEnd < html.length && !isTagNameTerminator(html[nameEnd])) {
+      nameEnd += 1
+    }
+    const tagName = html.slice(lt + 1, nameEnd).toLowerCase()
+    const tagEnd = findTagEnd(html, nameEnd)
+    if (tagEnd === -1) {
+      parts.push(html.slice(lt))
+      break
+    }
+
+    const openTag = html.slice(lt, tagEnd + 1)
+    if (tagName === 'style' || tagName === 'script') {
+      const closing = findClosingRawTag(html, tagEnd + 1, tagName)
+      if (!closing) {
+        parts.push(html.slice(lt))
+        break
+      }
+      const attrs = html.slice(nameEnd, tagEnd)
+      const body = html.slice(tagEnd + 1, closing.start)
+      const closeTag = html.slice(closing.start, closing.end + 1)
+
+      if (tagName === 'style') {
+        parts.push(openTag, body, closeTag)
+      } else {
+        const hasSrc = /(?:^|\s)src\s*=/i.test(attrs)
+        const typeMatch = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+        const scriptType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? '').trim().toLowerCase()
+        const isClassicJs = !scriptType || scriptType === 'text/javascript' || scriptType === 'application/javascript'
+        const trimmed = body.trim()
+        if (hasSrc || !isClassicJs || !trimmed) {
+          parts.push(openTag, body, closeTag)
+        } else {
+          const minified = minifySync('inline.js', trimmed, {
+            compress: { target: 'es2018' },
+            mangle: true,
+          })
+          if (minified.errors.length > 0) {
+            throw new Error(`内联脚本压缩失败：${minified.errors.map((e) => e.message).join('; ')}`)
+          }
+          parts.push(openTag, minified.code.trim(), closeTag)
+        }
+      }
+      i = closing.end + 1
+      continue
+    }
+
+    parts.push(openTag)
+    i = tagEnd + 1
+  }
+
+  return parts.join('').replace(/\r?\n(?:[ \t]*\r?\n)+/g, '\n')
+}
+
+function createHtmlHardeningPlugin() {
+  return {
+    name: 'www-production-html-hardening',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        return stripAndMinifyHtml(html)
+      },
+    },
+  }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -134,6 +297,7 @@ export default defineConfig(({ mode, command }) => {
       createPrecompressedAssetsPlugin(),
       // 官网不加载第三方脚本，只把开发态 http API 源站补进连接/媒体/图片/iframe 指令
       createApiConnectSrcPlugin(env),
+      createHtmlHardeningPlugin(),
       {
         name: 'client-fetch-priority',
         apply: 'build',
@@ -165,6 +329,7 @@ export default defineConfig(({ mode, command }) => {
     define: {
       __VUE_OPTIONS_API__: 'false',
       __VUE_PROD_DEVTOOLS__: 'false',
+      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
     },
     server: {
       headers: {
