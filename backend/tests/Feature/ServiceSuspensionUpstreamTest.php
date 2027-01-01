@@ -5,13 +5,18 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\ClientServiceConsole\ServiceSuspensionService;
+use App\Services\ClientServiceConsole\ServiceTransformService;
+use App\Services\System\OperationLogService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use Mockery;
 use Tests\TestCase;
 
 /**
@@ -81,6 +86,64 @@ class ServiceSuspensionUpstreamTest extends TestCase
         $this->assertSame(ServiceStatus::SUSPENDED, (int) $service->fresh()->status);
     }
 
+    public function test_kuaikuai_ecs_try_suspend_and_unsuspend_return_true_while_manual_actions_return_422(): void
+    {
+        $this->activateIntegrationPluginForTest('upstream', 'kuaikuai_ecs');
+        $stack = $this->makeServiceStackForPlugin('kuaikuai_ecs', 'ecs-kuaikuai-99');
+        $service = $stack['service'];
+        $suspensions = app(ServiceSuspensionService::class);
+
+        // 到期自动暂停/续费后解挂：kuaikuai_ecs 不支持 suspend，应返回 true 放行本地状态收敛而不抛 fatal。
+        $this->assertTrue($suspensions->trySuspendUpstream($service, '到期自动暂停'));
+        $this->assertTrue($suspensions->tryUnsuspendUpstream($service, true));
+
+        try {
+            $suspensions->suspendForUser($stack['user'], (int) $service->id, ['reason' => '手工暂停'], []);
+            $this->fail('kuaikuai_ecs 手工暂停必须返回 42200');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+            $this->assertSame('当前实例不支持该操作', $exception->getMessage());
+        }
+
+        $service->forceFill(['status' => ServiceStatus::SUSPENDED])->save();
+        try {
+            $suspensions->unsuspendForUser($stack['user'], (int) $service->id, []);
+            $this->fail('kuaikuai_ecs 手工解除暂停必须返回 42200');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+            $this->assertSame('当前实例不支持该操作', $exception->getMessage());
+        }
+
+        // 无 ProvidesHostSuspension 且无 put() 的 runtime 也必须同样兜底。
+        $minimalRuntime = new class {};
+        $detail = Mockery::mock(ServiceDetailService::class);
+        $detail->shouldReceive('findUserService')->twice()->andReturn($service);
+        $detail->shouldReceive('resolveUpstreamContext')->andReturn([$minimalRuntime, $stack['supplier'], 'ecs-kuaikuai-99', 'jwt']);
+        $transform = Mockery::mock(ServiceTransformService::class);
+        $transform->shouldReceive('canManageService')->andReturnTrue();
+        $transform->shouldReceive('supportsConsoleAction')->with($service, 'suspend')->andReturnTrue();
+
+        $guarded = new ServiceSuspensionService(Mockery::mock(OperationLogService::class), $detail, $transform);
+        $this->assertTrue($guarded->trySuspendUpstream($service));
+        $this->assertTrue($guarded->tryUnsuspendUpstream($service, true));
+
+        $service->forceFill(['status' => ServiceStatus::ACTIVE])->save();
+        try {
+            $guarded->suspendForUser($stack['user'], (int) $service->id, [], []);
+            $this->fail('无 put() 的 runtime 暂停必须返回 42200');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+        }
+
+        $service->forceFill(['status' => ServiceStatus::SUSPENDED])->save();
+        try {
+            $guarded->unsuspendForUser($stack['user'], (int) $service->id, []);
+            $this->fail('无 put() 的 runtime 解除暂停必须返回 42200');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+        }
+    }
+
     /**
      * 构建挂接 demo_servers 假上游的完整服务栈（与 OpenApiWriteEndpointsTest 同构）。
      *
@@ -88,10 +151,18 @@ class ServiceSuspensionUpstreamTest extends TestCase
      */
     private function makeDemoServiceStack(): array
     {
+        return $this->makeServiceStackForPlugin('demo_servers', '42111');
+    }
+
+    /**
+     * @return array{user: User, supplier: Supplier, product: Product, service: Service}
+     */
+    private function makeServiceStackForPlugin(string $pluginKey, string $upstreamServiceId): array
+    {
         $unique = 'suspend-'.bin2hex(random_bytes(4));
         $pluginId = (int) DB::table('integration_plugins')
             ->where('domain', 'upstream')
-            ->where('plugin_key', 'demo_servers')
+            ->where('plugin_key', $pluginKey)
             ->value('id');
         $this->assertGreaterThan(0, $pluginId);
 
@@ -105,7 +176,7 @@ class ServiceSuspensionUpstreamTest extends TestCase
         $supplier = Supplier::query()->create([
             'name' => 'Suspend Demo Supplier '.$unique,
             'code' => $unique,
-            'interface_type' => 'demo_servers',
+            'interface_type' => $pluginKey,
             'api_url' => 'https://demo-'.$unique.'.example.test',
             'api_username' => 'demo',
             'api_key' => 'secret',
@@ -125,13 +196,13 @@ class ServiceSuspensionUpstreamTest extends TestCase
             'auto_setup' => 1,
             'supplier_id' => (int) $supplier->id,
             'supplier_product_id' => 42001,
-            'provision_module' => 'demo_servers',
+            'provision_module' => $pluginKey,
         ]);
 
         $supplierBindingId = (int) DB::table('supplier_plugin_bindings')->insertGetId([
             'supplier_id' => (int) $supplier->id,
             'plugin_id' => $pluginId,
-            'provider_key' => 'demo_servers',
+            'provider_key' => $pluginKey,
             'environment' => 'production',
             'status' => 1,
             'priority' => 0,
@@ -143,7 +214,7 @@ class ServiceSuspensionUpstreamTest extends TestCase
             'product_id' => (int) $product->id,
             'supplier_plugin_binding_id' => $supplierBindingId,
             'plugin_id' => $pluginId,
-            'provider_key' => 'demo_servers',
+            'provider_key' => $pluginKey,
             'upstream_product_id' => '42001',
             'auto_setup' => 1,
             'status' => 1,
@@ -161,10 +232,10 @@ class ServiceSuspensionUpstreamTest extends TestCase
             'status' => ServiceStatus::ACTIVE,
             'locked_pricing' => [],
             'provision_data' => [
-                'provider' => 'demo_servers',
+                'provider' => $pluginKey,
                 'supplier_id' => (int) $supplier->id,
                 'supplier_product_id' => 42001,
-                'upstream_host_id' => 42111,
+                'upstream_host_id' => $upstreamServiceId,
             ],
             'expires_at' => now()->addMonth(),
             'auto_renew' => 1,
@@ -175,8 +246,8 @@ class ServiceSuspensionUpstreamTest extends TestCase
             'product_upstream_binding_id' => $productBindingId,
             'supplier_plugin_binding_id' => $supplierBindingId,
             'plugin_id' => $pluginId,
-            'provider_key' => 'demo_servers',
-            'upstream_service_id' => '42111',
+            'provider_key' => $pluginKey,
+            'upstream_service_id' => $upstreamServiceId,
             'status_snapshot' => 'active',
             'created_at' => now(),
             'updated_at' => now(),

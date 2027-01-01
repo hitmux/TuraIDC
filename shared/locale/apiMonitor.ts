@@ -333,12 +333,11 @@ export function resolveMonitorLocale(locale: unknown): MonitorLocale {
       ? locale.trim().toLowerCase().replace(/-/g, "_")
       : "";
   if (tag === "en_us" || tag === "en" || tag.startsWith("en_")) return "en_US";
-  if (tag === "zh_tw" || tag === "zh_hant_tw") return "zh_TW";
+  if (tag.startsWith("zh_tw") || tag.startsWith("zh_hant_tw")) return "zh_TW";
   if (
-    tag === "zh_hk" ||
-    tag === "zh_hant_hk" ||
-    tag === "zh_hant" ||
-    tag.startsWith("zh_h")
+    tag.startsWith("zh_hk") ||
+    tag.startsWith("zh_mo") ||
+    tag.startsWith("zh_hant")
   )
     return "zh_HK";
   return "zh_CN";

@@ -23,9 +23,11 @@ use App\Models\ServiceRefundHold;
 use App\Models\ServiceUpstreamDeletionEvidence;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\Automation\BillingAutomationService;
 use App\Services\Automation\ServiceStatusSyncService;
 use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\Finance\AdminOrderNotificationService;
+use App\Services\Finance\CheckoutService;
 use App\Services\Finance\CouponService;
 use App\Services\Finance\InvoiceRefundResourceGuard;
 use App\Services\Finance\InvoiceService;
@@ -43,6 +45,7 @@ use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\ProviderResolver;
 use App\Services\User\UserService;
+use App\Support\StockReservation;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -1245,10 +1248,11 @@ class InvoiceRefundResourceGuardTest extends TestCase
         app(UserService::class)->refundService($user->fresh(), (int) $pending->id, [
             'refund_method' => 'balance',
             'amount' => '50.00',
-            'remark' => '内部对账显式豁免',
+            'remark' => '内部对账显式豁免资源守卫但仍保留退款 hold',
         ], $this->adminContext(), false);
-        $this->assertSame(0, ServiceRefundHold::query()->where('invoice_id', (int) $invoice->id)->count());
-        $this->assertSame(0, ServiceRefundHold::query()
+        // 解耦资源守卫与退款 hold：即使 $enforceResourceGuard=false，仍须写入 ServiceRefundHold 阻止并发/后续开通。
+        $this->assertGreaterThanOrEqual(1, ServiceRefundHold::query()->where('invoice_id', (int) $invoice->id)->count());
+        $this->assertSame(1, ServiceRefundHold::query()
             ->where('service_id', (int) $pending->id)
             ->where('active_flag', ServiceRefundHold::ACTIVE_FLAG)
             ->count());
@@ -1851,5 +1855,266 @@ class InvoiceRefundResourceGuardTest extends TestCase
             $this->createMock(CouponService::class),
             new InvoiceService,
         );
+    }
+
+    public function test_renew_fulfillment_and_recovery_block_on_active_hold_and_processing_original_refund(): void
+    {
+        [$user, $product, $order, $invoice, $service] = $this->renewFixture();
+        $originalExpiry = $service->expires_at->format('Y-m-d H:i:s');
+        $invoice->forceFill([
+            'paid_at' => now()->subMinutes(5),
+            'config_snapshot' => [
+                'fulfillment_pending' => true,
+                'fulfillment_type' => InvoiceType::RENEW,
+            ],
+        ])->save();
+
+        // 1. 存在 active ServiceRefundHold 时续费履约直接抛 RefundHoldException，且自动恢复任务跳过。
+        $hold = ServiceRefundHold::query()->create([
+            'service_id' => 0,
+            'user_id' => (int) $user->id,
+            'order_id' => (int) $order->id,
+            'invoice_id' => (int) $invoice->id,
+            'reason' => 'refund_pending',
+            'created_by' => 'test',
+            'active_flag' => ServiceRefundHold::ACTIVE_FLAG,
+            'released_at' => null,
+        ]);
+
+        try {
+            app(ServiceRenewService::class)->processPaidRenewInvoice($invoice->fresh());
+            $this->fail('命中 active hold 时续费履约必须抛 RefundHoldException');
+        } catch (RefundHoldException) {
+            $this->addToAssertionCount(1);
+        }
+        $this->assertSame($originalExpiry, $service->fresh()->expires_at?->format('Y-m-d H:i:s'));
+
+        $recoveryBefore = app(PaymentService::class)->recoverPaidInvoiceFulfillments();
+        $this->assertSame(0, $recoveryBefore['fulfillment_dispatch_requested']);
+        $this->assertSame(0, $recoveryBefore['fulfillment_recovered']);
+
+        $recoverStuck = new ReflectionMethod(BillingAutomationService::class, 'recoverStuckFulfillments');
+        $this->assertSame(0, $recoverStuck->invoke(app(BillingAutomationService::class)));
+
+        // 2. 释放 hold 但存在 original_refund.state = processing 时，同样抛 RefundHoldException 且恢复任务跳过。
+        $hold->forceFill(['active_flag' => null, 'released_at' => now(), 'release_reason' => 'test'])->save();
+        $payment = $this->makePayment($user, $order, $invoice, [
+            'callback_raw' => [
+                'original_refund' => ['state' => 'processing', 'claim_id' => 'claim-renew-1'],
+            ],
+        ]);
+        $this->assertSame('processing', data_get($payment->fresh()->callback_raw, 'original_refund.state'));
+
+        try {
+            app(ServiceRenewService::class)->processPaidRenewInvoice($invoice->fresh());
+            $this->fail('存在 processing 原路退款时续费履约必须抛 RefundHoldException');
+        } catch (RefundHoldException) {
+            $this->addToAssertionCount(1);
+        }
+        $this->assertSame($originalExpiry, $service->fresh()->expires_at?->format('Y-m-d H:i:s'));
+        $this->assertSame(0, $recoverStuck->invoke(app(BillingAutomationService::class)));
+        $this->assertSame(0, app(PaymentService::class)->recoverPaidInvoiceFulfillments()['fulfillment_dispatch_requested']);
+    }
+
+    public function test_no_order_provision_fallback_blocks_on_refund_hold_and_auto_refund_acquires_hold(): void
+    {
+        // 1. 无订单兜底开通分支命中 active hold 时抛 RefundHoldException 且不创建服务。
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::factory()->create();
+        $product = Product::query()->create([
+            'name' => 'No Order Hold Product '.$suffix,
+            'product_type' => 'vps',
+            'pricing' => ['monthly' => '30.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => -1,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+        $orphanInvoice = Invoice::query()->create([
+            'invoice_no' => Invoice::generateInvoiceNo(),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'type' => 'normal',
+            'amount' => '30.00',
+            'discount' => '0.00',
+            'paid_amount' => '30.00',
+            'billing_cycle' => 'monthly',
+            'status' => InvoiceStatus::PAID,
+            'paid_at' => now(),
+            'due_date' => now()->addDays(7),
+        ]);
+        ServiceRefundHold::query()->create([
+            'service_id' => 0,
+            'user_id' => (int) $user->id,
+            'order_id' => null,
+            'invoice_id' => (int) $orphanInvoice->id,
+            'reason' => 'refund_pending',
+            'created_by' => 'test',
+            'active_flag' => ServiceRefundHold::ACTIVE_FLAG,
+            'released_at' => null,
+        ]);
+
+        try {
+            app(ProvisionService::class)->processPaidInvoice($orphanInvoice->fresh());
+            $this->fail('无订单兜底分支命中 hold 必须抛 RefundHoldException');
+        } catch (RefundHoldException) {
+            $this->addToAssertionCount(1);
+        }
+        $this->assertNull($orphanInvoice->fresh()->service_id);
+
+        // 2. AutoRefund 路径（enforceResourceGuard=false）退款 PENDING 服务时仍写入 ServiceRefundHold，阻止后续开通。
+        [$u2, $p2, $o2, $i2] = $this->paidFixture();
+        $pendingService = $this->makeService($u2, $p2, [
+            'order_id' => (int) $o2->id,
+            'invoice_id' => (int) $i2->id,
+            'status' => ServiceStatus::PENDING,
+        ]);
+        $o2->forceFill(['service_id' => (int) $pendingService->id])->save();
+        $i2->forceFill(['service_id' => (int) $pendingService->id])->save();
+
+        app(PaymentService::class)->refundInvoiceToBalance(
+            $u2->fresh(),
+            $i2->fresh(),
+            ['amount' => '50.00', 'remark' => 'auto refund settle'],
+            ['operator_name' => 'auto_refund', 'trace_id' => 'auto-refund-hold-'.$suffix],
+            enforceResourceGuard: false,
+        );
+
+        $this->assertGreaterThanOrEqual(1, ServiceRefundHold::query()
+            ->where('invoice_id', (int) $i2->id)
+            ->where('active_flag', ServiceRefundHold::ACTIVE_FLAG)
+            ->count());
+        $this->assertNotNull(app(ServiceRefundHoldService::class)->activeHoldForProvision($pendingService->fresh(), (int) $o2->id));
+    }
+
+    public function test_expired_unpaid_order_cancel_after_upstream_stock_sync_does_not_inflate_stock(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $user = User::factory()->create();
+        $supplier = Supplier::query()->create([
+            'name' => 'Stock Sync Supplier '.$suffix,
+            'code' => 'stocksync-'.$suffix,
+            'status' => 1,
+        ]);
+        $pluginId = (int) DB::table('integration_plugins')
+            ->where('domain', 'upstream')
+            ->where('plugin_key', ProviderKey::ZJMF_FINANCE_API)
+            ->value('id');
+        if ($pluginId <= 0) {
+            $this->activateIntegrationPluginForTest('upstream', 'zjmf_finance');
+            $pluginId = (int) DB::table('integration_plugins')
+                ->where('domain', 'upstream')
+                ->where('plugin_key', ProviderKey::ZJMF_FINANCE_API)
+                ->value('id');
+        }
+        $this->assertGreaterThan(0, $pluginId);
+        $supplierBindingId = DB::table('supplier_plugin_bindings')->insertGetId([
+            'supplier_id' => (int) $supplier->id,
+            'plugin_id' => (int) $pluginId,
+            'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+            'status' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $product = Product::query()->create([
+            'name' => 'Finite Sync Stock Product '.$suffix,
+            'product_type' => 'vps',
+            'supplier_id' => (int) $supplier->id,
+            'pricing' => ['monthly' => '20.00'],
+            'setup_fee' => '0.00',
+            'config_options' => [],
+            'purchase_requires' => [],
+            'stock' => 0,
+            'status' => 1,
+            'auto_setup' => 0,
+        ]);
+        DB::table('product_upstream_bindings')->insert([
+            'product_id' => (int) $product->id,
+            'supplier_plugin_binding_id' => (int) $supplierBindingId,
+            'plugin_id' => (int) $pluginId,
+            'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+            'upstream_product_id' => '9901',
+            'status' => 1,
+            'upstream_product_snapshot_json' => json_encode([
+                'stock' => 1,
+                'stock_observation_version' => 2,
+                'stock_reservation_deficit' => 0,
+            ], JSON_UNESCAPED_UNICODE),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // 订单 A 超时超过 5 分钟（不在 openQuantities 窗口内），上游同步已将本地 stock 置为 0、deficit=0。
+        $orderA = Order::query()->create([
+            'order_no' => Order::generateOrderNo(),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'type' => 'new',
+            'amount' => '20.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config_snapshot' => ['stock_reserved' => 1],
+            'status' => OrderStatus::PENDING,
+        ]);
+        $invoiceA = Invoice::query()->forceCreate([
+            'invoice_no' => Invoice::generateInvoiceNo(),
+            'order_id' => (int) $orderA->id,
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'type' => InvoiceType::NEW_PURCHASE,
+            'amount' => '20.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config_snapshot' => ['stock_reserved' => 1],
+            'status' => InvoiceStatus::UNPAID,
+            'due_date' => now()->addDays(7),
+            'created_at' => now()->subMinutes(10),
+            'updated_at' => now()->subMinutes(10),
+        ]);
+
+        $this->assertFalse(StockReservation::countsAsOpen($orderA, (int) $product->id, $invoiceA));
+        app(CheckoutService::class)->cancel($invoiceA->fresh());
+        $this->assertSame(0, (int) $product->fresh()->stock, '通过 CheckoutService::cancel 取消超时单不得虚增库存');
+
+        // 同样验证 OrderService::cancel 路径。
+        $orderB = Order::query()->create([
+            'order_no' => Order::generateOrderNo(),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'type' => 'new',
+            'amount' => '20.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config_snapshot' => ['stock_reserved' => 1],
+            'status' => OrderStatus::PENDING,
+        ]);
+        Invoice::query()->forceCreate([
+            'invoice_no' => Invoice::generateInvoiceNo(),
+            'order_id' => (int) $orderB->id,
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'type' => InvoiceType::NEW_PURCHASE,
+            'amount' => '20.00',
+            'discount' => '0.00',
+            'paid_amount' => '0.00',
+            'billing_cycle' => 'monthly',
+            'quantity' => 1,
+            'config_snapshot' => ['stock_reserved' => 1],
+            'status' => InvoiceStatus::UNPAID,
+            'due_date' => now()->addDays(7),
+            'created_at' => now()->subMinutes(10),
+            'updated_at' => now()->subMinutes(10),
+        ]);
+
+        app(OrderService::class)->cancel($orderB->fresh());
+        $this->assertSame(0, (int) $product->fresh()->stock, '通过 OrderService::cancel 取消超时单不得虚增库存');
     }
 }

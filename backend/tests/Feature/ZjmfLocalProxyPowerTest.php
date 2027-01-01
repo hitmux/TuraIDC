@@ -10,7 +10,9 @@ use App\Exceptions\BusinessException;
 use App\Models\ServiceUpstreamBinding;
 use App\Models\User;
 use App\Models\ZjmfUpstreamBinding;
+use App\Services\ClientServiceConsole\ServicePowerService;
 use App\Services\ClientServiceConsole\ServiceTransformService;
+use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\ZjmfUpstream\LocalProxyPowerService;
 use App\Services\ZjmfUpstream\LocalProxyRuntime;
 use Illuminate\Http\Client\Factory;
@@ -287,6 +289,36 @@ final class ZjmfLocalProxyPowerTest extends ZjmfLocalProxyTestCase
         $this->assertCount(1, Http::recorded(fn (Request $request): bool => $request->method() === 'POST'
             && $request->url() === $endpoint));
         $this->assertDatabaseHas('zjmf_local_control_requests', ['action' => 'reboot', 'service_id' => $service->id, 'receipt' => null]);
+    }
+
+    public function test_plain_business_exception_after_claim_keeps_power_idempotency_placeholder(): void
+    {
+        $service = $this->activeLocalHost();
+        $bindingRow = ServiceUpstreamBinding::query()->where('service_id', $service->id)->firstOrFail();
+        $supplier = app(PluginBindingResolver::class)
+            ->supplierWithRuntimeCredentials($bindingRow->supplierPluginBinding->supplier);
+
+        $powerMock = $this->createMock(ServicePowerService::class);
+        $powerMock->expects($this->once())
+            ->method('powerActionForUser')
+            ->willReturnCallback(function ($user, $serviceId, $action, $context = [], $beforeWrite = null) use ($supplier): array {
+                $beforeWrite($supplier, 88);
+
+                throw new BusinessException('普通业务异常模拟出站后未知故障');
+            });
+        $this->app->instance(ServicePowerService::class, $powerMock);
+
+        $result = app(LocalProxyPowerService::class)->execute($this->buyer, (int) $service->id, 'reboot', 'plain-biz-power');
+        $this->assertSame(409, $result['status']);
+        $this->assertDatabaseHas('zjmf_local_control_requests', [
+            'action' => 'reboot',
+            'service_id' => $service->id,
+            'receipt' => null,
+        ]);
+
+        // 同键重放命中占位返回 409，不再触发第二次 powerActionForUser。
+        $replay = app(LocalProxyPowerService::class)->execute($this->buyer, (int) $service->id, 'reboot', 'plain-biz-power');
+        $this->assertSame(409, $replay['status']);
     }
 
     public function test_rapid_different_key_same_action_is_blocked_without_second_outbound(): void

@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\ProductType;
+use App\Exceptions\BusinessException;
 use App\Jobs\ProcessPaidOrderFulfillmentJob;
 use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Jobs\SyncSupplierBalanceJob;
@@ -685,6 +686,75 @@ class ZjmfV10CloudQuoteTest extends TestCase
         $this->delete(self::CONSOLE.'/cart', $unboundSite, $this->auth)
             ->assertJsonPath('status', 400)
             ->assertJsonPath('msg', '请在上游 API 白名单中填写财务服务器的独立出口 IP 后重新登录');
+    }
+
+    public function test_direct_balance_payment_on_v10_purchase_invoice_is_blocked_without_matching_identity_or_open_gates(): void
+    {
+        $this->allowPurchase();
+        app(AccountService::class)->setCashBalance($this->buyer, '100.00');
+        $site = $this->site();
+        $this->lookup($site);
+        $this->addCloud();
+        $data = $this->settleCloud($site)->assertJsonPath('status', 200)->json('data');
+        $invoice = Invoice::query()->where('order_id', $data['order_id'])->sole();
+        $binding = ZjmfUpstreamBinding::query()->where('invoice_id', $invoice->id)->sole();
+        $identity = (string) ($binding->payload['identity'] ?? '');
+        $payments = app(PaymentService::class);
+
+        // 绕过 V10 支付入口、不带会话绑定身份或带错误身份，直接余额支付必须被拦截。
+        foreach ([null, str_repeat('0', 64)] as $badIdentity) {
+            try {
+                $payments->payByBalance($invoice->fresh(), $this->buyer, [
+                    'local_purchase_identity' => $badIdentity,
+                ]);
+                $this->fail('缺少或错误的 V10 会话身份不应允许直接余额支付');
+            } catch (BusinessException) {
+            }
+        }
+
+        // 即使携带正确 identity，v10_purchase_enabled=false 时也必须拒绝。
+        config(['services.zjmf_upstream.v10_purchase_enabled' => false]);
+        try {
+            $payments->payByBalance($invoice->fresh(), $this->buyer, [
+                'local_purchase_identity' => $identity,
+            ]);
+            $this->fail('v10_purchase_enabled 关闭时不应允许余额支付');
+        } catch (BusinessException $exception) {
+            $this->assertSame('暂未开放自动开通', $exception->getMessage());
+        }
+        config(['services.zjmf_upstream.v10_purchase_enabled' => true]);
+
+        // 商品移出 V10 目录准入范围后也必须拒绝。
+        config(['services.zjmf_upstream.v10_product_ids' => []]);
+        try {
+            $payments->payByBalance($invoice->fresh(), $this->buyer, [
+                'local_purchase_identity' => $identity,
+            ]);
+            $this->fail('商品移出 V10 目录后不应允许余额支付');
+        } catch (BusinessException $exception) {
+            $this->assertSame('商品不可用', $exception->getMessage());
+        }
+
+        $this->assertSame('100.00', $this->buyer->fresh()->balance);
+        $this->assertSame(InvoiceStatus::UNPAID, (int) $invoice->refresh()->status);
+        $this->assertTrue((bool) ($invoice->service->fresh()->provision_data['zjmf_awaiting_payment'] ?? false));
+        Http::assertNothingSent();
+    }
+
+    public function test_v10_purchase_rejects_private_or_insecure_downstream_url(): void
+    {
+        $this->allowPurchase();
+        $site = $this->site();
+        foreach ([
+            'http://finance.example.test/path',
+            'https://127.0.0.1/path',
+            'https://10.0.0.5/path',
+            'https://169.254.169.254/latest',
+        ] as $unsafeUrl) {
+            $this->delete(self::CONSOLE.'/cart', ['downstream_url' => $unsafeUrl] + $site, $this->auth)
+                ->assertOk()->assertJsonPath('status', 400)->assertJsonPath('msg', '下游回推地址无效');
+        }
+        $this->assertSame(0, ZjmfUpstreamBinding::query()->where('user_id', $this->buyer->id)->count());
     }
 
     private function allowPurchase(): void

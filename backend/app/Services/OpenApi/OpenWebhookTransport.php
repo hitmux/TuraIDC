@@ -5,16 +5,17 @@ declare(strict_types=1);
 namespace App\Services\OpenApi;
 
 use App\Exceptions\BusinessException;
-use App\Support\PublicHttpUrl;
+use App\Support\OutboundEndpointPolicy;
+use ReflectionMethod;
 
 /**
  * Webhook 出站传输与 SSRF 防线。
  *
- * - 只接受规范公网 HTTPS 域名：禁 http、凭据、查询、片段、非 443 端口、IP 字面量；
- * - 先解析、再用 main PublicHttpUrl::assertPublicTarget 逐 IP 校验，私网/回环/
- *   保留段/云元数据/映射 IPv6 全部拒绝；operator 显式 allowed hosts 逃生口沿用 main；
+ * - 只接受规范公网 HTTPS 域名：禁 http、凭据、查询、片段、非 443 端口、尾随点域名、IP 字面量；
+ * - 统一走 OutboundEndpointPolicy::validate(..., httpsOnly: true, allowedHosts: []) 逐 IP 校验，
+ *   私网/回环/保留段/云元数据/映射 IPv6 全部拒绝，不继承 ZJMF 下游白名单；
  * - 把通过校验的解析结果通过 CURLOPT_RESOLVE 钉死到该次连接，防 DNS rebinding；
- * - 禁重定向、限制连接/总超时、只允许 TLS 验证、响应体与响应头上限。
+ * - 禁重定向、禁代理、限制连接/总超时、只允许 TLS 验证、响应体与响应头上限。
  */
 class OpenWebhookTransport
 {
@@ -44,19 +45,52 @@ class OpenWebhookTransport
     }
 
     /**
-     * @return array{host: string, ip: string, url: string}
+     * @return array{host: string, ip: string, url: string, curl_resolve: list<string>}
      */
     protected function validatedTarget(string $url): array
     {
         [$host, $url] = $this->assertEndpointSyntax($url);
-        $ips = $this->resolveCallbackAddresses($host);
-        if ($ips === []) {
-            throw new BusinessException('Webhook 目标地址暂时无法解析，请稍后重试', 42200, 422);
-        }
-        try {
-            PublicHttpUrl::assertPublicTarget($url, static fn (string $ignored): array => $ips);
-        } catch (BusinessException) {
-            throw new BusinessException('Webhook 目标地址不可用：仅允许公网 HTTPS 域名', 42200, 422);
+        if ($this->usesCustomAddressResolver()) {
+            $ips = $this->resolveCallbackAddresses($host);
+            if ($ips === []) {
+                throw new BusinessException('Webhook 目标地址暂时无法解析，请稍后重试', 42200, 422);
+            }
+            $validatedAddresses = [];
+            foreach ($ips as $candidate) {
+                $normalized = trim((string) $candidate, '[]');
+                if (filter_var($normalized, FILTER_VALIDATE_IP) === false) {
+                    throw new BusinessException('Webhook 目标地址不可用：仅允许公网 HTTPS 域名', 42200, 422);
+                }
+                try {
+                    $ipTarget = OutboundEndpointPolicy::validate(
+                        'https://'.(str_contains($normalized, ':') ? '['.$normalized.']' : $normalized),
+                        httpsOnly: true,
+                        allowedHosts: [],
+                    );
+                } catch (BusinessException) {
+                    throw new BusinessException('Webhook 目标地址不可用：仅允许公网 HTTPS 域名', 42200, 422);
+                }
+                foreach ($ipTarget['addresses'] as $address) {
+                    $validatedAddresses[] = $address;
+                }
+            }
+            $ips = array_values(array_unique($validatedAddresses));
+            try {
+                $curlResolve = OutboundEndpointPolicy::curlResolveForValidatedAddresses($host, 443, $ips);
+            } catch (BusinessException) {
+                throw new BusinessException('Webhook 目标地址不可用：仅允许公网 HTTPS 域名', 42200, 422);
+            }
+        } else {
+            try {
+                $validated = OutboundEndpointPolicy::validate($url, httpsOnly: true, allowedHosts: []);
+            } catch (BusinessException $exception) {
+                if (str_contains($exception->getMessage(), '无法解析')) {
+                    throw new BusinessException('Webhook 目标地址暂时无法解析，请稍后重试', 42200, 422);
+                }
+                throw new BusinessException('Webhook 目标地址不可用：仅允许公网 HTTPS 域名', 42200, 422);
+            }
+            $ips = $validated['addresses'];
+            $curlResolve = $validated['curl_resolve'];
         }
 
         // 优先 IPv4，避免部分 cURL 构建对 IPv6 CURLOPT_RESOLVE 格式差异；
@@ -76,7 +110,7 @@ class OpenWebhookTransport
             throw new BusinessException('Webhook 目标地址不可用：仅允许公网 HTTPS 域名', 42200, 422);
         }
 
-        return ['host' => $host, 'ip' => $ip, 'url' => $url];
+        return ['host' => $host, 'ip' => $ip, 'url' => $url, 'curl_resolve' => $curlResolve];
     }
 
     /**
@@ -95,10 +129,15 @@ class OpenWebhookTransport
             $this->rejectEndpoint();
         }
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        $host = strtolower(rtrim((string) ($parts['host'] ?? ''), '.'));
+        $rawHost = (string) ($parts['host'] ?? '');
+        // 显式拒绝带尾点的 FQDN（如 example.com.），防止 CURLOPT_URL 与 CURLOPT_RESOLVE 主机名不一致绕过固定 IP。
+        if ($rawHost === '' || str_ends_with($rawHost, '.')) {
+            $this->rejectEndpoint();
+        }
+        $host = strtolower($rawHost);
         $port = $parts['port'] ?? null;
         $path = (string) ($parts['path'] ?? '');
-        if ($scheme !== 'https' || $host === '' || strlen($host) > self::MAX_HOST_LENGTH
+        if ($scheme !== 'https' || strlen($host) > self::MAX_HOST_LENGTH
             || isset($parts['user']) || isset($parts['pass'])
             || array_key_exists('query', $parts) || array_key_exists('fragment', $parts)
             || ($port !== null && (int) $port !== 443)
@@ -113,6 +152,13 @@ class OpenWebhookTransport
         }
 
         return [$host, $url];
+    }
+
+    private function usesCustomAddressResolver(): bool
+    {
+        return (new ReflectionMethod($this, 'resolveCallbackAddresses'))
+            ->getDeclaringClass()
+            ->getName() !== self::class;
     }
 
     /**
@@ -155,11 +201,15 @@ class OpenWebhookTransport
         #[\SensitiveParameter] string $secret,
         bool $verify
     ): array {
+        if (trim($secret) === '') {
+            throw new BusinessException('Webhook 签名密钥无效', 50000, 500);
+        }
+
         $target = $this->validatedTarget($url);
         $stamp = (string) time();
         $signature = 'sha256='.hash_hmac('sha256', $stamp.'.'.$body, $secret);
         $options = $this->curlOptions($target);
-        [$status, $proof] = $this->post($url, $body, [
+        [$status, $proof] = $this->post($target['url'], $body, [
             'Content-Type: application/json',
             'X-Webhook-Id: '.$eventId,
             'X-Webhook-Timestamp: '.$stamp,
@@ -183,7 +233,7 @@ class OpenWebhookTransport
     }
 
     /**
-     * @param  array{host: string, ip: string, url: string}  $target
+     * @param  array{host: string, ip: string, url: string, curl_resolve?: list<string>}  $target
      * @return array<int, mixed>
      */
     protected function curlOptions(array $target): array
@@ -191,6 +241,7 @@ class OpenWebhookTransport
         return [
             CURLOPT_URL => $target['url'],
             CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_PROXY => '',
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_MAXREDIRS => 0,
             CURLOPT_CONNECTTIMEOUT => 2,
@@ -199,7 +250,7 @@ class OpenWebhookTransport
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_NOSIGNAL => true,
             CURLOPT_USERAGENT => 'TuraIDC-Webhook/1.0',
-            CURLOPT_RESOLVE => [$target['host'].':443:'.$target['ip']],
+            CURLOPT_RESOLVE => $target['curl_resolve'] ?? [$target['host'].':443:'.$target['ip']],
         ];
     }
 

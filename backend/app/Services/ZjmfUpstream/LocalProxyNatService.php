@@ -109,14 +109,10 @@ final class LocalProxyNatService
                 $flags = get_object_vars($exception);
                 $hasPluginFlags = array_key_exists('explicitRejection', $flags) || array_key_exists('connectionFailed', $flags);
                 $explicit = $hasPluginFlags
-                    ? (($flags['explicitRejection'] ?? false) === true && ($flags['connectionFailed'] ?? false) !== true)
-                    : $exception instanceof BusinessException;
+                    && ($flags['explicitRejection'] ?? false) === true
+                    && ($flags['connectionFailed'] ?? false) !== true;
                 if ($explicit) {
-                    $message = $hasPluginFlags
-                        ? '主控明确拒绝端口转发操作，未执行'
-                        : (trim($exception->getMessage()) ?: '端口转发请求被拒绝，未执行');
-
-                    return $attempt->rejected($message);
+                    return $attempt->rejected('主控明确拒绝端口转发操作，未执行');
                 }
 
                 return ['status' => 409, 'msg' => '端口转发结果未确认，请刷新列表核对', 'data' => []];

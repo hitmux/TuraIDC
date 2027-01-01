@@ -11,9 +11,11 @@ use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Exceptions\ProvisionRetryNotAllowedException;
+use App\Exceptions\RefundHoldException;
 use App\Exceptions\UpstreamStockShortageException;
 use App\Models\Invoice;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
@@ -31,6 +33,7 @@ use App\Services\Upstream\Contracts\ProvidesDirectHostUpgrade;
 use App\Services\Upstream\Contracts\ProvidesDirectUpgradeReconciliation;
 use App\Services\Upstream\ProviderResolver;
 use App\Support\OrderInvoiceNoGenerator;
+use App\Support\SecretLogData;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -388,11 +391,11 @@ class ServiceUpgradeService
         ]);
     }
 
-    public function processPaidUpgradeOrder(Order $order): ?Service
+    public function processPaidUpgradeOrder(Order $order, bool $fromAutomaticFulfillment = false): ?Service
     {
         try {
             return Cache::lock("lock:host-upgrade:order:{$order->id}", 300)
-                ->block(3, fn () => $this->processPaidUpgradeOrderLocked($order));
+                ->block(3, fn () => $this->processPaidUpgradeOrderLocked($order, $fromAutomaticFulfillment));
         } catch (LockTimeoutException) {
             // 不能返回服务快照当「已履约」：调用方 PaymentService::provisionPaidOrder
             // 拿到返回值后无条件 return true，等于把实际没执行的升级标成完成，
@@ -409,7 +412,7 @@ class ServiceUpgradeService
         }
     }
 
-    private function processPaidUpgradeOrderLocked(Order $order): ?Service
+    private function processPaidUpgradeOrderLocked(Order $order, bool $fromAutomaticFulfillment = false): ?Service
     {
         // 锁内首先刷新订单最新状态：等锁期间另一进程可能已将订单标记为 COMPLETED，
         // 必须基于 DB 最新状态判断幂等边界，避免重复向上游提交升降级。
@@ -450,7 +453,8 @@ class ServiceUpgradeService
             $resolvedHostId = $hostId;
 
             if ($catalog instanceof ProvidesDirectHostUpgrade) {
-                Cache::lock("lock:renew:direct:{$service->id}", 120)->block(5, function () use ($catalog, $service, $supplier, $hostId, $order): void {
+                Cache::lock("lock:renew:direct:{$service->id}", 120)->block(5, function () use ($catalog, $service, $supplier, $hostId, $order, $fromAutomaticFulfillment): void {
+                    $this->assertDirectUpgradeSubmissionAllowed($order, $service, $fromAutomaticFulfillment);
                     $catalog->fulfillUpgrade($service->refresh(), $supplier, (string) $hostId, $order->refresh());
                 });
                 $service->refresh()->load('product');
@@ -563,8 +567,8 @@ class ServiceUpgradeService
 
             return $service->fresh(['product.supplier', 'order']) ?? $service;
         } catch (\Throwable $exception) {
-            // 未取得实例锁说明另一升级正在执行：不是本次失败，绝不能写任何服务状态。
-            if ($exception instanceof LockTimeoutException) {
+            // 未取得实例锁或命中退款保护：不是本次升级失败，绝不能写 upgrade_error 或改订单状态。
+            if ($exception instanceof LockTimeoutException || $exception instanceof RefundHoldException) {
                 throw $exception;
             }
             $this->calibrateTargetStockForUpgrade($order, $exception);
@@ -747,11 +751,66 @@ class ServiceUpgradeService
         ));
     }
 
+    private function assertDirectUpgradeSubmissionAllowed(Order $order, Service $service, bool $fromAutomaticFulfillment): void
+    {
+        DB::transaction(function () use ($order, $service, $fromAutomaticFulfillment): void {
+            $lockedInvoice = Invoice::query()->where('order_id', (int) $order->id)->lockForUpdate()->first();
+            $lockedOrder = Order::query()->lockForUpdate()->findOrFail((int) $order->id);
+            $lockedService = Service::query()->lockForUpdate()->findOrFail((int) $service->id);
+
+            $holdService = app(ServiceRefundHoldService::class);
+            $hasHold = $holdService->activeHoldForOrder((int) $lockedOrder->id) !== null
+                || ($lockedInvoice instanceof Invoice && $holdService->activeHoldForInvoice((int) $lockedInvoice->id) !== null)
+                || $holdService->activeHoldForProvision($lockedService, (int) $lockedOrder->id) !== null;
+            if ($hasHold) {
+                throw new RefundHoldException('该升级订单存在退款处理中，暂不能提交升级；请等待退款完成或人工核对后再试');
+            }
+
+            if ($lockedInvoice instanceof Invoice) {
+                foreach (Payment::query()->where('invoice_id', (int) $lockedInvoice->id)->lockForUpdate()->get() as $payment) {
+                    if (in_array((string) data_get($payment->callback_raw, 'original_refund.state', ''), ['processing', 'unknown'], true)) {
+                        throw new RefundHoldException('该升级账单存在待核对的原路退款，暂不能提交升级；请等待核对后再试');
+                    }
+                }
+            }
+
+            ServiceChangeRecovery::lockPaidOrderForSubmission($lockedOrder);
+
+            if ($fromAutomaticFulfillment) {
+                $reconciledFailed = data_get($lockedOrder->config_snapshot, 'direct_upgrade_reconciliation.status') === 'failed'
+                    || ($lockedInvoice instanceof Invoice && data_get($lockedInvoice->config_snapshot, 'direct_upgrade_reconciliation.status') === 'failed')
+                    || data_get($lockedService->provision_data, 'direct_upgrade_reconciliation.status') === 'failed';
+                throw_if(
+                    $reconciledFailed,
+                    new ProvisionRetryNotAllowedException('该升级单已人工核实失败，已停止自动重试，请确认退款或人工发起重试')
+                );
+            }
+        }, 3);
+    }
+
     private function persistUpgradeInflight(Service $service, Order $order, int $productId, string $billingCycle): void
     {
         DB::transaction(function () use ($service, $order, $productId, $billingCycle): void {
-            ServiceChangeRecovery::lockPaidOrderForSubmission($order);
+            $lockedInvoice = Invoice::query()->where('order_id', (int) $order->id)->lockForUpdate()->first();
+            $lockedOrder = Order::query()->lockForUpdate()->findOrFail((int) $order->id);
             $locked = Service::query()->lockForUpdate()->find((int) $service->id) ?? $service;
+
+            $holdService = app(ServiceRefundHoldService::class);
+            $hasHold = $holdService->activeHoldForOrder((int) $lockedOrder->id) !== null
+                || ($lockedInvoice instanceof Invoice && $holdService->activeHoldForInvoice((int) $lockedInvoice->id) !== null)
+                || $holdService->activeHoldForProvision($locked, (int) $lockedOrder->id) !== null;
+            if ($hasHold) {
+                throw new RefundHoldException('该升级订单存在退款处理中，暂不能提交升级；请等待退款完成或人工核对后再试');
+            }
+            if ($lockedInvoice instanceof Invoice) {
+                foreach (Payment::query()->where('invoice_id', (int) $lockedInvoice->id)->lockForUpdate()->get() as $payment) {
+                    if (in_array((string) data_get($payment->callback_raw, 'original_refund.state', ''), ['processing', 'unknown'], true)) {
+                        throw new RefundHoldException('该升级账单存在待核对的原路退款，暂不能提交升级；请等待核对后再试');
+                    }
+                }
+            }
+
+            ServiceChangeRecovery::lockPaidOrderForSubmission($lockedOrder);
             $provisionData = $this->serviceProvisionData($locked);
             throw_if(! empty($provisionData['upgrade_inflight']) || ! empty($provisionData['traffic_inflight']),
                 new ProvisionRetryNotAllowedException('当前实例已有服务变更待核对'));
@@ -765,7 +824,7 @@ class ServiceUpgradeService
             ];
 
             $locked->forceFill(['provision_data' => $provisionData])->save();
-        });
+        }, 3);
     }
 
     private function checkpointUpgradeUpstreamInvoice(Service $service, Order $order, int $invoiceId, int $productId, string $billingCycle): void
@@ -1110,6 +1169,7 @@ class ServiceUpgradeService
                 ];
                 $order->forceFill(['status' => OrderStatus::PAID, 'config_snapshot' => $orderSnapshot])->save();
                 $invoiceSnapshot = is_array($invoice->config_snapshot) ? $invoice->config_snapshot : [];
+                $invoiceSnapshot['fulfillment_pending'] = false;
                 $invoiceSnapshot['direct_upgrade_reconciliation'] = [
                     'status' => 'failed', 'confirmed_at' => now()->format('Y-m-d H:i:s'),
                     'order_id' => (int) $order->id, 'operator_id' => (int) ($context['operator_id'] ?? 0),
@@ -1164,20 +1224,14 @@ class ServiceUpgradeService
             : '';
     }
 
-    /** 人工核实自由文本进审计/证据快照前，基本脱敏密码、token、secret 等值。 */
+    /** 人工核实自由文本进审计/证据快照前，委托统一脱敏工具处理密码、token、secret 等值。 */
     private function redactSensitiveText(string $text): string
     {
         if ($text === '') {
             return '';
         }
-        $text = preg_replace_callback(
-            '/(?i)(["\']?)(password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|api[_-]?key|apikey|authorization)\1(\s*[:=]\s*)("[^"]*"|\'[^\']*\'|Bearer\s+[^\s,;&]+|[^\s,;&]+)/',
-            static fn (array $matches): string => $matches[1].$matches[2].$matches[1].$matches[3].'[REDACTED]',
-            $text
-        ) ?? $text;
-        $text = preg_replace('/(?i)\bBearer\s+[A-Za-z0-9._~+\/-]+=*/', 'Bearer [REDACTED]', $text) ?? $text;
 
-        return $text;
+        return SecretLogData::text($text);
     }
 
     /**

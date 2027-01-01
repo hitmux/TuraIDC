@@ -73,11 +73,16 @@ final class LocalProxyRescueService
             $outcome = 'accepted';
         } catch (\Throwable $exception) {
             LocalProxyRuntime::invalidate($id);
+            if (! $attempt->claimed()) {
+                return $this->failure($exit
+                    ? '退出救援指令被拒绝，未提交'
+                    : '救援指令被拒绝，未提交');
+            }
             $flags = get_object_vars($exception);
             $hasPluginFlags = array_key_exists('explicitRejection', $flags) || array_key_exists('connectionFailed', $flags);
             $explicit = $hasPluginFlags
-                ? (($flags['explicitRejection'] ?? false) === true && ($flags['connectionFailed'] ?? false) !== true)
-                : $exception instanceof BusinessException;
+                && ($flags['explicitRejection'] ?? false) === true
+                && ($flags['connectionFailed'] ?? false) !== true;
             if ($explicit) {
                 return $attempt->rejected($exit
                     ? '退出救援指令被拒绝，未提交'
@@ -85,9 +90,13 @@ final class LocalProxyRescueService
             }
 
             // 主控错误可能回显提交的密码；仅返回固定文案，不回传上游响应。
-            return $this->failure($exit
-                ? '未能确认退出救援指令受理，请先核对救援状态，勿重复提交'
-                : '未能确认救援指令受理，请查看实例状态');
+            return [
+                'status' => 409,
+                'msg' => $exit
+                    ? '未能确认退出救援指令受理，请先核对救援状态，勿重复提交'
+                    : '未能确认救援指令受理，请查看实例状态',
+                'data' => [],
+            ];
         } finally {
             try {
                 Log::info('财务本地代理救援操作结果', [

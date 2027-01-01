@@ -168,7 +168,7 @@ class ServiceNatService
 
         return [
             'message' => $message,
-            'detail' => $this->getNatForwardingsForUser($user, $serviceId),
+            'detail' => $this->refreshNatForwardingsAfterWrite($user, $serviceId, 'create'),
         ];
     }
 
@@ -228,8 +228,39 @@ class ServiceNatService
 
         return [
             'message' => $message,
-            'detail' => $this->getNatForwardingsForUser($user, $serviceId),
+            'detail' => $this->refreshNatForwardingsAfterWrite($user, $serviceId, 'delete'),
         ];
+    }
+
+    /**
+     * 主控创建或删除已确认成功后，刷新列表失败应降级返回，不能推翻已成功的写操作。
+     *
+     * @return array<string, mixed>
+     */
+    private function refreshNatForwardingsAfterWrite(User $user, int $serviceId, string $action): array
+    {
+        try {
+            return $this->getNatForwardingsForUser($user, $serviceId);
+        } catch (\Throwable $exception) {
+            Log::warning('[服务控制台] NAT 转发写操作后刷新列表失败，已降级返回', [
+                'service_id' => $serviceId,
+                'action' => $action,
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+            ]);
+
+            return [
+                'supported' => true,
+                'message' => '',
+                'error' => '读取 NAT 转发失败，请稍后重试',
+                'module_key' => 'nat_acl',
+                'module_name' => 'NAT 转发',
+                'endpoint' => '',
+                'can_create' => false,
+                'protocols' => [],
+                'list' => [],
+                'summary' => ['total' => 0],
+            ];
+        }
     }
 
     // ── NAT ACL context resolution ─────────────────────────────────────────

@@ -209,21 +209,17 @@ final class LocalProxySystemService
             return $attempt->accepted($accepted, ! $reinstall);
         } catch (\Throwable $exception) {
             // 主控异常和回执可能复述请求密码。不要传出原始异常、响应或请求。
-            if (! $submitted) {
+            if (! $submitted || ! $attempt->claimed()) {
                 return $this->failure('未能核实实例绑定或配置，未提交操作，请刷新后核对');
             }
 
             $flags = get_object_vars($exception);
             $hasPluginFlags = array_key_exists('explicitRejection', $flags) || array_key_exists('connectionFailed', $flags);
             $explicit = $hasPluginFlags
-                ? (($flags['explicitRejection'] ?? false) === true && ($flags['connectionFailed'] ?? false) !== true)
-                : $exception instanceof BusinessException;
+                && ($flags['explicitRejection'] ?? false) === true
+                && ($flags['connectionFailed'] ?? false) !== true;
             if ($explicit) {
-                $message = $hasPluginFlags
-                    ? '主控明确拒绝系统操作，未执行'
-                    : (trim($exception->getMessage()) ?: '系统操作被拒绝，未执行');
-
-                return $attempt->rejected($message);
+                return $attempt->rejected('主控明确拒绝系统操作，未执行');
             }
 
             return ['status' => 409, 'msg' => '未能确认主控受理，请查看实例状态，勿重复提交', 'data' => []];

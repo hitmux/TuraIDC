@@ -25,18 +25,25 @@ class AutoRenewService
         private PaymentService $paymentService,
     ) {}
 
+    public static function graceWindowStart(?array $automationConfig = null): Carbon
+    {
+        $config = $automationConfig ?? app(SettingService::class)->getAutomationConfig();
+        $graceDays = max(1, (int) ($config['expire_terminate_after_days'] ?? 1))
+            + max(0, (int) ($config['expire_suspend_after_days'] ?? 0));
+
+        return now()->subDays($graceDays)->startOfDay();
+    }
+
     public function handle(): array
     {
         $aheadDays = (int) config('idc.auto_renew_days_before', 3);
         $automationConfig = app(SettingService::class)->getAutomationConfig();
-        $graceDays = max(1, (int) ($automationConfig['expire_terminate_after_days'] ?? 1))
-            + max(0, (int) ($automationConfig['expire_suspend_after_days'] ?? 0));
         // 滚动窗口覆盖：
         // 1) [今天, aheadDays 天后] 内待续费的 ACTIVE / EXPIRED 服务；
         // 2) 刚因过期被自动暂停（SUSPENDED + expired）且仍在宽限终止窗口内的服务，
         //    避免生命周期维护任务先一步暂停导致自动续费直接错过窗口。
         $windowStart = now()->startOfDay()->toDateTimeString();
-        $graceWindowStart = now()->subDays($graceDays)->startOfDay()->toDateTimeString();
+        $graceWindowStart = self::graceWindowStart($automationConfig)->toDateTimeString();
         $windowEnd = now()->addDays($aheadDays)->endOfDay()->toDateTimeString();
 
         $summary = [

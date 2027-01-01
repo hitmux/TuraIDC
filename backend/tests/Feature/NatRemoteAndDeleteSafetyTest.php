@@ -118,6 +118,41 @@ class NatRemoteAndDeleteSafetyTest extends TestCase
         $this->assertSame(1, $runtime->deleteCalls);
     }
 
+    public function test_write_succeeds_with_degraded_detail_when_post_write_list_refresh_throws(): void
+    {
+        $supplier = $this->makeSupplier();
+        $service = $this->makeService(934);
+        $rule = [
+            'id' => 9, 'name' => '自定义', 'is_default' => false, 'can_delete' => true,
+            'protocol' => 'tcp', 'external_address' => '203.0.113.5:10001',
+            'external_host' => '203.0.113.5', 'external_port' => '10001', 'internal_port' => '8080',
+        ];
+        $runtime = $this->makeNativeDriver('native-jwt', [$rule]);
+        $detail = Mockery::mock(ServiceDetailService::class);
+        $detail->shouldReceive('findUserService')->once()->andReturn($service);
+        $detail->shouldReceive('findUserService')->once()->andThrow(new BusinessException('模拟删除后刷新异常'));
+        $detail->shouldReceive('resolveManagedSupplierAndHost')->once()->with($service)->andReturn([$supplier, 89]);
+        $detail->shouldReceive('resolveRuntimeCapabilityForSupplier')->once()->with($supplier)->andReturn($runtime);
+        $detail->shouldReceive('assertSuccess')->twice()->andReturnNull();
+        $detail->shouldReceive('extractPayload')->once()->andReturn([
+            'protocols' => [['value' => 'tcp', 'label' => 'TCP']],
+            'list' => [$rule],
+        ]);
+        $transform = Mockery::mock(ServiceTransformService::class);
+        $transform->shouldReceive('canExecuteConsoleActions')->once()->with($service)->andReturnTrue();
+        $transform->shouldReceive('canManageService')->once()->with($service)->andReturnTrue();
+        $logs = Mockery::mock(OperationLogService::class);
+        $logs->shouldReceive('writeServiceConsoleLog')->once();
+        $nat = new ServiceNatService($logs, $detail, $transform);
+
+        $result = $nat->deleteNatForwardingForUser(new User, 934, 9);
+
+        $this->assertSame('删除成功', $result['message']);
+        $this->assertSame(1, $runtime->deleteCalls);
+        $this->assertSame('读取 NAT 转发失败，请稍后重试', $result['detail']['error']);
+        $this->assertSame([], $result['detail']['list']);
+    }
+
     public function test_delete_is_fail_closed_when_rule_list_is_empty_or_rule_has_no_id(): void
     {
         foreach ([

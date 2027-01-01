@@ -156,12 +156,13 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // 2. 身份边界、Open API Key 与权限中间件位于 ThrottleRequests 之后（保留 Open API 入口限流防爆破）
         // 且早于路由模型绑定（SubstituteBindings）执行，防止越权/未认证请求借由 404 vs 401/403 差异枚举资源 ID；
-        // EnsureAdminAuthenticated 位于 CheckPermission 之前，保证普通用户越权返回 403。
+        // EnsureAdminAuthenticated / EnsureClientAuthenticated 位于 AuthenticateApiKey 之前，保证控制台代理路由
+        // 先完成身份边界与代登录写拦截校验，且 EnsureAdminAuthenticated 位于 CheckPermission 之前，保证普通用户越权返回 403。
         foreach ([
             VerifyInternalSubsystemSignature::class,
-            AuthenticateApiKey::class,
             EnsureAdminAuthenticated::class,
             EnsureClientAuthenticated::class,
+            AuthenticateApiKey::class,
             CheckPermission::class,
         ] as $authorizationMiddleware) {
             $middleware->prependToPriorityList(

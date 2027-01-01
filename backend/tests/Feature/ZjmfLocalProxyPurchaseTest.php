@@ -258,4 +258,19 @@ final class ZjmfLocalProxyPurchaseTest extends ZjmfLocalProxyTestCase
         $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === 'POST'
             && $request->url() === 'https://cloud.example.test/v1/clouds'));
     }
+
+    public function test_local_purchase_rejects_private_or_insecure_downstream_url(): void
+    {
+        $site = $this->purchaseFixture();
+        foreach ([
+            'http://finance.example.test/shop',
+            'https://127.0.0.1/shop',
+            'https://10.0.0.5/shop',
+            'https://169.254.169.254/shop',
+        ] as $unsafeUrl) {
+            $this->clearCart(['downstream_url' => $unsafeUrl] + $site)
+                ->assertJsonPath('status', 400)->assertJsonPath('msg', '下游站点地址无效');
+        }
+        $this->assertSame(0, ZjmfUpstreamBinding::query()->where('user_id', $this->buyer->id)->count());
+    }
 }

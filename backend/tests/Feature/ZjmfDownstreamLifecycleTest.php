@@ -96,6 +96,34 @@ class ZjmfDownstreamLifecycleTest extends TestCase
     }
 
     #[Test]
+    public function pure_local_expired_service_cannot_be_unsuspended(): void
+    {
+        Queue::fake();
+        $suffix = bin2hex(random_bytes(4));
+        $user = $this->makeApiUser($suffix);
+        $jwt = $this->apiJwt($suffix);
+        $headers = ['Authorization' => 'Bearer '.$jwt];
+        $service = $this->makeLocalService($user, $suffix);
+        $service->forceFill([
+            'status' => ServiceStatus::SUSPENDED,
+            'suspended_reason' => '下游人工暂停',
+            'provision_data' => ['suspended_origin' => 'downstream'],
+            'expires_at' => now()->subMinute(),
+        ])->save();
+
+        $this->postJson('/api/v2/zjmf/provision/default', [
+            'id' => (int) $service->id,
+            'func' => 'unsuspend',
+        ], $headers)
+            ->assertOk()
+            ->assertJsonPath('status', 400)
+            ->assertJsonPath('msg', '服务因到期欠费停机，请续费后由系统自动恢复');
+
+        $this->assertSame(ServiceStatus::SUSPENDED, (int) $service->refresh()->status);
+        Queue::assertNotPushed(PushServiceToZjmfDownstreamJob::class);
+    }
+
+    #[Test]
     public function controllable_upstream_suspend_and_unsuspend_are_confirmed_and_idempotent(): void
     {
         Queue::fake();

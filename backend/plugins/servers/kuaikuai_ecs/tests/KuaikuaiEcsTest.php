@@ -12,6 +12,7 @@ use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Exceptions\ProvisionRetryNotAllowedException;
+use App\Exceptions\RefundHoldException;
 use App\Http\Requests\Admin\V2\UserService\StoreUserServiceRequest;
 use App\Http\Requests\Admin\V2\UserService\UpdateUserServiceMetaRequest;
 use App\Models\AdminUser;
@@ -52,6 +53,7 @@ use App\Services\Upstream\ProviderResolver;
 use App\Services\User\UserService;
 use App\Services\ZjmfUpstream\V10CatalogService;
 use App\Support\AdminPermissions;
+use App\Support\SecretLogData;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Request;
@@ -1336,7 +1338,9 @@ final class KuaikuaiEcsTest extends TestCase
         $this->assertSame(OrderStatus::COMPLETED, (int) $order->status);
         $this->assertArrayNotHasKey('direct_upgrade_submitted_at', $order->config_snapshot ?? []);
         $this->assertSame('succeeded', $order->config_snapshot['direct_upgrade_reconciliation']['status'] ?? null);
-        $redactedResult = 'ticket=upgrade-ok-1 token=[REDACTED] password=[REDACTED]';
+        $redactedResult = SecretLogData::text($payload['upstream_result']);
+        $this->assertStringNotContainsString('secret-abc', $redactedResult);
+        $this->assertStringNotContainsString('p@ss', $redactedResult);
         $this->assertSame($redactedResult, $order->config_snapshot['direct_upgrade_reconciliation']['upstream_result'] ?? null);
         $invoice->refresh();
         $this->assertSame(InvoiceStatus::PAID, (int) $invoice->status);
@@ -1699,6 +1703,83 @@ final class KuaikuaiEcsTest extends TestCase
         }
         $this->assertSame(InvoiceStatus::PAID, (int) $invoice2->fresh()->status);
         $this->assertSame(0, Refund::query()->where('invoice_id', (int) $invoice2->id)->count());
+    }
+
+    public function test_direct_upgrade_blocks_on_refund_hold_and_processing_original_refund_and_skips_auto_retry_after_failed_reconcile(): void
+    {
+        // 1. 命中 active ServiceRefundHold 时直扣升级抛 RefundHoldException 且不发上游 upgrade 请求。
+        [$service, $target, $upgrade, $invoice] = $this->upgradeFixture(false);
+        $order = $invoice->order->fresh();
+        $hold = ServiceRefundHold::query()->create([
+            'service_id' => 0,
+            'user_id' => (int) $service->user_id,
+            'order_id' => (int) $order->id,
+            'invoice_id' => (int) $invoice->id,
+            'reason' => 'refund_pending',
+            'created_by' => 'test',
+            'active_flag' => ServiceRefundHold::ACTIVE_FLAG,
+            'released_at' => null,
+        ]);
+
+        try {
+            $upgrade->processPaidUpgradeOrder($order->fresh());
+            $this->fail('存在 active hold 时直扣升级必须抛 RefundHoldException');
+        } catch (RefundHoldException) {
+            $this->addToAssertionCount(1);
+        }
+        $this->assertSame(0, collect(Http::recorded())
+            ->filter(fn (array $pair): bool => $this->endpoint($pair[0]) === 'upgrade')->count());
+        $this->assertArrayNotHasKey('direct_upgrade_submitted_at', (array) ($order->fresh()->config_snapshot ?? []));
+        $this->assertArrayNotHasKey('direct_upgrade_pending', (array) ($service->fresh()->provision_data ?? []));
+        $this->assertSame(OrderStatus::PAID, (int) $order->fresh()->status);
+
+        // 2. 释放 hold 但存在 original_refund.state = processing 时同样抛 RefundHoldException 且不发上游请求。
+        $hold->forceFill(['active_flag' => null, 'released_at' => now(), 'release_reason' => 'test'])->save();
+        $payment = $this->createInvoicePayment($invoice);
+        $payment->forceFill([
+            'callback_raw' => [
+                'original_refund' => ['state' => 'processing', 'claim_id' => 'kk-upgrade-refund-claim'],
+            ],
+        ])->save();
+
+        try {
+            $upgrade->processPaidUpgradeOrder($order->fresh());
+            $this->fail('存在 processing 原路退款时直扣升级必须抛 RefundHoldException');
+        } catch (RefundHoldException) {
+            $this->addToAssertionCount(1);
+        }
+        $this->assertSame(0, collect(Http::recorded())
+            ->filter(fn (array $pair): bool => $this->endpoint($pair[0]) === 'upgrade')->count());
+    }
+
+    public function test_direct_upgrade_auto_fulfillment_skips_after_admin_confirmed_failure(): void
+    {
+        [$service2, , $upgrade2, $invoice2] = $this->upgradeFixture(true);
+        try {
+            $upgrade2->processPaidUpgradeOrder($invoice2->order->fresh());
+            $this->fail('首次升级应失败并留检查点');
+        } catch (BusinessException) {
+            $this->addToAssertionCount(1);
+        }
+        $order2 = $invoice2->order->fresh();
+        $admin = $this->createAdmin([AdminPermissions::SERVICE_MANAGE]);
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v2/admin/upgrade-reconciliations/{$order2->id}/confirm-failed", [
+            'confirm' => true,
+            'reason' => '确认未执行升级准备退款',
+        ])->assertOk();
+        $this->assertFalse((bool) ($invoice2->fresh()->config_snapshot['fulfillment_pending'] ?? true));
+
+        $beforeUpgradeCount = collect(Http::recorded())
+            ->filter(fn (array $pair): bool => $this->endpoint($pair[0]) === 'upgrade')->count();
+        try {
+            $upgrade2->processPaidUpgradeOrder($order2->fresh(), fromAutomaticFulfillment: true);
+            $this->fail('人工确认失败后的升级单不得由自动履约通道重放');
+        } catch (ProvisionRetryNotAllowedException) {
+            $this->addToAssertionCount(1);
+        }
+        $this->assertSame($beforeUpgradeCount, collect(Http::recorded())
+            ->filter(fn (array $pair): bool => $this->endpoint($pair[0]) === 'upgrade')->count());
     }
 
     public function test_product_toggle_restore_preserves_binding_status_for_multi_binding_and_non_managed_products(): void

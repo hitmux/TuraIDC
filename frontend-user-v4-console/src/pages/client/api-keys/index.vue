@@ -330,20 +330,36 @@ function resolveTab(): CredentialTab {
 
 const activeTab = ref<CredentialTab>(resolveTab());
 
+// 魔方财务对接分区挂载即自行加载状态；首次切到该标签才渲染，避免多余的接口请求
+const upstreamReady = ref(activeTab.value === 'upstream');
+
+watch(
+  () => route.query.tab,
+  () => {
+    const nextTab = resolveTab();
+    if (activeTab.value !== nextTab) {
+      activeTab.value = nextTab;
+    }
+  },
+);
+
 watch(activeTab, (tab) => {
-  const query = tab === 'keys' ? {} : { tab };
+  if (tab === 'upstream') upstreamReady.value = true;
+
+  const nextTab = tab === 'keys' ? undefined : tab;
+  if (route.query.tab === nextTab) return;
+
+  const query = { ...route.query };
+  if (nextTab) {
+    query.tab = nextTab;
+  } else {
+    delete query.tab;
+  }
   void router.replace({ path: '/client/api-keys', query });
 });
 
 const monitorLocale = computed(() => i18n.global.locale.value);
 const monitorTitle = computed(() => monitorText(monitorLocale.value, 'title'));
-
-// 魔方财务对接分区挂载即自行加载状态；首次切到该标签才渲染，避免多余的接口请求
-const upstreamReady = ref(activeTab.value === 'upstream');
-
-watch(activeTab, (tab) => {
-  if (tab === 'upstream') upstreamReady.value = true;
-});
 
 const {
   loading,

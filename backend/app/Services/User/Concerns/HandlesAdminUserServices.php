@@ -23,6 +23,7 @@ use App\Models\User;
 use App\Services\ClientServiceConsole\ServiceDetailService;
 use App\Services\ClientServiceConsole\ServiceUpgradeService;
 use App\Services\Finance\ServiceDeletionEvidenceService;
+use App\Services\Finance\ServiceRefundHoldService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
@@ -332,7 +333,7 @@ trait HandlesAdminUserServices
         $amountChanged = false;
         $upstreamHostChanged = false;
 
-        DB::transaction(function () use (
+        $service = DB::transaction(function () use (
             $service,
             $newAmount,
             $newStatus,
@@ -340,7 +341,6 @@ trait HandlesAdminUserServices
             $selectedSupplier,
             $upstreamHostId,
             $upstreamProductId,
-            $currentProvisionData,
             $traceId,
             $operatorId,
             $operatorName,
@@ -351,14 +351,27 @@ trait HandlesAdminUserServices
             &$supplierProductChanged,
             &$amountChanged,
             &$upstreamHostChanged,
-            $previousAmount,
-            $previousSupplierId,
-            $previousUpstreamProductId,
-            $previousUpstreamHostId
-        ) {
-            // 与免费加时、本地续费共用同一服务行锁，明确串行化状态订正/元数据更新的提交顺序。
-            Service::query()->lockForUpdate()->findOrFail($service->id);
-            $provisionData = $currentProvisionData;
+            &$previousStatus,
+            &$previousStatusLabel,
+            &$previousCustomHostname,
+            &$previousAmount,
+            &$previousSupplierId,
+            &$previousUpstreamProductId,
+            &$previousUpstreamHostId
+        ): Service {
+            // 与免费加时、本地续费共用同一服务行锁，明确串行化状态订正/元数据更新的提交顺序；
+            // 所有状态与 provision_data 合并必须在锁内基于最新行重读，防止并发覆盖。
+            $locked = Service::query()->lockForUpdate()->findOrFail($service->id);
+            $locked->loadMissing(['product.supplier', 'user']);
+            $this->bindingResolver()->forgetService((int) $locked->id);
+            $provisionData = ManualServiceStatusOverride::keepLegacyMarker($this->serviceProvisionData($locked), $locked);
+            $previousStatus = (int) $locked->status;
+            $previousStatusLabel = ServiceStatus::$labels[$previousStatus] ?? (string) $previousStatus;
+            $previousCustomHostname = ServiceHostname::custom($provisionData);
+            $previousAmount = round((float) ($locked->amount ?? 0), 2);
+            $previousSupplierId = $this->resolveServiceSupplierId($locked, $provisionData);
+            $previousUpstreamProductId = $this->resolveServiceUpstreamProductId($locked, $provisionData);
+            $previousUpstreamHostId = $this->resolveServiceUpstreamHostId($locked, $provisionData);
             $fillData = [];
 
             if ($newStatus !== null) {
@@ -377,7 +390,7 @@ trait HandlesAdminUserServices
                 $existingOverride = ManualServiceStatusOverride::fromArray($provisionData);
                 $provisionData = ManualServiceStatusOverride::clear($provisionData);
                 if ($existingOverride !== null
-                    && (string) ($service->suspended_reason ?? '') === (string) ($existingOverride['suspended_reason'] ?? '')) {
+                    && (string) ($locked->suspended_reason ?? '') === (string) ($existingOverride['suspended_reason'] ?? '')) {
                     $fillData['suspended_reason'] = null;
                 }
             }
@@ -394,7 +407,7 @@ trait HandlesAdminUserServices
                 $provisionData['source_type'] = 'upstream';
                 $provisionData['provider_key'] = $providerKey;
                 $provisionData['supplier_id'] = (int) $selectedSupplier->id;
-                $provisionData['upstream_product_id'] = $upstreamProductId ?? $this->resolveProductUpstreamProductId($service->product);
+                $provisionData['upstream_product_id'] = $upstreamProductId ?? $this->resolveProductUpstreamProductId($locked->product);
                 $supplierChanged = (int) $selectedSupplier->id !== $previousSupplierId;
                 $supplierProductChanged = (int) $provisionData['upstream_product_id'] !== $previousUpstreamProductId;
             }
@@ -403,15 +416,15 @@ trait HandlesAdminUserServices
                 $provisionData['source_type'] = 'upstream';
                 $existingProvider = $selectedSupplier instanceof Supplier
                     ? $this->resolveSupplierProviderKey($selectedSupplier)
-                    : $this->resolveServiceProviderKey($service, $provisionData);
+                    : $this->resolveServiceProviderKey($locked, $provisionData);
                 throw_if($existingProvider === '', new BusinessException('服务未配置上游插件绑定，无法绑定上游实例'));
 
                 $provisionData['provider_key'] = $existingProvider;
                 $provisionData['supplier_id'] = $selectedSupplier instanceof Supplier
                     ? (int) $selectedSupplier->id
-                    : $this->resolveServiceSupplierId($service, $provisionData);
+                    : $this->resolveServiceSupplierId($locked, $provisionData);
                 $provisionData['upstream_product_id'] = $upstreamProductId
-                    ?? $this->resolveServiceUpstreamProductId($service, $provisionData);
+                    ?? $this->resolveServiceUpstreamProductId($locked, $provisionData);
                 $supplierProductChanged = (int) $provisionData['upstream_product_id'] !== $previousUpstreamProductId;
                 $provisionData['upstream_host_id'] = $upstreamHostId;
                 $provisionData['last_manual_linked_at'] = now()->format('Y-m-d H:i:s');
@@ -462,12 +475,12 @@ trait HandlesAdminUserServices
             }
 
             if ($newServiceName !== 'skip') {
-                $provisionData = ServiceHostname::rememberDefaultServiceName($provisionData, (string) ($service->name ?? ''));
+                $provisionData = ServiceHostname::rememberDefaultServiceName($provisionData, (string) ($locked->name ?? ''));
                 $provisionData = ServiceHostname::writeCustomServiceName($provisionData, (string) $newServiceName, [
                     'operator_id' => $operatorId,
                     'operator_name' => $operatorName,
                 ]);
-                $fillData['name'] = ServiceHostname::resolveInstanceName($service, $provisionData);
+                $fillData['name'] = ServiceHostname::resolveInstanceName($locked, $provisionData);
             }
 
             if ($newCustomHostname !== 'skip') {
@@ -483,20 +496,22 @@ trait HandlesAdminUserServices
                 $fillData['locked_pricing'] = $newLockedPricing;
             }
 
-            $service->forceFill($fillData)->save();
+            $locked->forceFill($fillData)->save();
 
             if ($newStatus !== null && $newStatus !== ServiceStatus::CANCELLED) {
                 app(ServiceDeletionEvidenceService::class)->invalidateForServiceId(
-                    (int) $service->id,
+                    (int) $locked->id,
                     'manual_status_change'
                 );
             }
             if ($supplierChanged || $supplierProductChanged || $upstreamHostChanged) {
                 app(ServiceDeletionEvidenceService::class)->invalidateForServiceId(
-                    (int) $service->id,
+                    (int) $locked->id,
                     'manual_binding_change'
                 );
             }
+
+            return $locked;
         });
 
         $service = $service->refresh()->loadMissing(['product', 'order']);
@@ -1581,8 +1596,10 @@ trait HandlesAdminUserServices
         }
 
         try {
-            DB::transaction(function () use ($user, $serviceId, $expectedHostId, $context): void {
+            // 第一段短事务：持行锁完成绑定、状态及全部在途守卫检查后即刻释放行锁，避免跨外部 HTTP 持锁。
+            [$service, $localStatus] = DB::transaction(function () use ($user, $serviceId, $expectedHostId): array {
                 $service = Service::query()->where('user_id', $user->id)->lockForUpdate()->findOrFail($serviceId);
+                $this->bindingResolver()->forgetService((int) $service->id);
                 throw_if($expectedHostId <= 0, new BusinessException('缺少有效的上游实例编号'));
                 throw_if(
                     $this->bindingResolver()->providerKeyForService($service) !== ProviderKey::MOFANG_CLOUD_API,
@@ -1593,102 +1610,105 @@ trait HandlesAdminUserServices
                     new BusinessException('上游绑定已变化，请刷新列表后重试')
                 );
 
-                $provisionData = $this->serviceProvisionData($service);
-                throw_if(! empty($provisionData['renew_inflight']), new BusinessException('实例正在续费，请稍后重试'));
-                $inflightOrder = Order::query()
-                    ->where('service_id', (int) $service->id)
-                    ->whereIn('type', [OrderType::RENEW, OrderType::UPGRADE])
-                    ->where('status', OrderStatus::PROCESSING)
-                    ->exists();
-                throw_if($inflightOrder, new BusinessException('实例存在进行中的续费或升级操作，请稍后重试'));
+                $this->assertNoInflightOperationsBeforeTermination($service);
 
-                $detail = app(ServiceDetailService::class);
-                [$runtime, $supplier, $hostId, $jwt] = $detail->resolveUpstreamContext($service);
+                return [$service, (int) $service->status];
+            });
+
+            $detail = app(ServiceDetailService::class);
+            [$runtime, $supplier, $hostId, $jwt] = $detail->resolveUpstreamContext($service);
+            throw_if(
+                ! $runtime instanceof ProvidesHostTermination
+                    || ! method_exists($runtime, 'getHostDetail')
+                    || (int) $hostId !== $expectedHostId,
+                new BusinessException('无法确认实例的上游删除能力或绑定')
+            );
+            /** @var callable(Supplier, int, ?string): array<string, mixed> $fetchHostDetail */
+            $fetchHostDetail = [$runtime, 'getHostDetail'];
+
+            $readStatus = function () use ($detail, $fetchHostDetail, $supplier, $hostId, $jwt): string {
+                $response = $fetchHostDetail($supplier, $hostId, $jwt);
+                $detail->assertSuccess($response, '核对魔方云实例状态');
+                $payload = $detail->extractPayload($response);
+                $host = is_array($payload['host'] ?? null) ? $payload['host'] : $payload;
                 throw_if(
-                    ! $runtime instanceof ProvidesHostTermination
-                        || ! method_exists($runtime, 'getHostDetail')
-                        || (int) $hostId !== $expectedHostId,
-                    new BusinessException('无法确认实例的上游删除能力或绑定')
+                    (int) ($host['id'] ?? 0) !== $hostId,
+                    new BusinessException('主控返回的实例编号与绑定不一致，请核对绑定')
                 );
-                /** @var callable(Supplier, int, ?string): array<string, mixed> $fetchHostDetail */
-                $fetchHostDetail = [$runtime, 'getHostDetail'];
 
-                $readStatus = function () use ($detail, $fetchHostDetail, $supplier, $hostId, $jwt): string {
-                    $response = $fetchHostDetail($supplier, $hostId, $jwt);
-                    $detail->assertSuccess($response, '核对魔方云实例状态');
-                    $payload = $detail->extractPayload($response);
-                    $host = is_array($payload['host'] ?? null) ? $payload['host'] : $payload;
-                    throw_if(
-                        (int) ($host['id'] ?? 0) !== $hostId,
-                        new BusinessException('主控返回的实例编号与绑定不一致，请核对绑定')
-                    );
+                return strtolower(trim((string) ($host['domainstatus'] ?? '')));
+            };
+            // 插件异常类不属于核心 autoload；按公开只读标记读取连接失败语义，不依赖插件命名空间。
+            $connectionFailed = static fn (\Throwable $error): bool => (bool) (get_object_vars($error)['connectionFailed'] ?? false);
 
-                    return strtolower(trim((string) ($host['domainstatus'] ?? '')));
-                };
-                // 插件异常类不属于核心 autoload；按公开只读标记读取连接失败语义，不依赖插件命名空间。
-                $connectionFailed = static fn (\Throwable $error): bool => (bool) (get_object_vars($error)['connectionFailed'] ?? false);
+            try {
+                $status = retry(2, $readStatus, 250, $connectionFailed);
+            } catch (BusinessException $error) {
+                if (! $connectionFailed($error)) {
+                    throw $error;
+                }
+                throw new BusinessException('无法连接魔方云核对实例状态，未发送回收指令，请稍后重试');
+            }
+
+            if ($status !== 'deleted') {
+                throw_if($localStatus === ServiceStatus::CANCELLED, new BusinessException('实例已终止，请先核对主控状态'));
+                throw_if($status === '' || $status === 'unknown', new BusinessException('主控未返回有效实例状态，未发送回收指令'));
 
                 try {
-                    $status = retry(2, $readStatus, 250, $connectionFailed);
+                    $detail->assertSuccess($runtime->terminateHost($supplier, $hostId, '管理员从实例管理回收', $jwt), '回收魔方云实例');
                 } catch (BusinessException $error) {
                     if (! $connectionFailed($error)) {
                         throw $error;
                     }
-                    throw new BusinessException('无法连接魔方云核对实例状态，未发送回收指令，请稍后重试');
+                    // 主控可能已执行回收，只能根据同一实例的最新详情确认结果，绝不重发回收指令。
+                    Log::warning('[管理员回收魔方云实例] 连接中断，正在复查', [
+                        'service_id' => $serviceId,
+                        'host_id' => $hostId,
+                    ]);
                 }
 
-                if ($status !== 'deleted') {
-                    throw_if((int) $service->status === ServiceStatus::CANCELLED, new BusinessException('实例已终止，请先核对主控状态'));
-                    throw_if($status === '' || $status === 'unknown', new BusinessException('主控未返回有效实例状态，未发送回收指令'));
-
-                    try {
-                        $detail->assertSuccess($runtime->terminateHost($supplier, $hostId, '管理员从实例管理回收', $jwt), '回收魔方云实例');
-                    } catch (BusinessException $error) {
-                        if (! $connectionFailed($error)) {
-                            throw $error;
-                        }
-                        // 主控可能已执行回收，只能根据同一实例的最新详情确认结果，绝不重发回收指令。
-                        Log::warning('[管理员回收魔方云实例] 连接中断，正在复查', [
-                            'service_id' => $serviceId,
-                            'host_id' => $hostId,
-                        ]);
-                    }
-
-                    try {
-                        $confirmed = retry(2, $readStatus, 250, $connectionFailed) === 'deleted';
-                    } catch (\Throwable $error) {
-                        Log::warning('[管理员回收魔方云实例] 复查失败', [
-                            'service_id' => $serviceId,
-                            'host_id' => $hostId,
-                            'exception' => $error::class,
-                        ]);
-                        $confirmed = false;
-                    }
-                    throw_unless(
-                        $confirmed,
-                        new BusinessException('魔方云尚未确认回收结果，请先同步实例状态，勿重复提交', context: ['termination_pending' => true])
-                    );
+                try {
+                    $confirmed = retry(2, $readStatus, 250, $connectionFailed) === 'deleted';
+                } catch (\Throwable $error) {
+                    Log::warning('[管理员回收魔方云实例] 复查失败', [
+                        'service_id' => $serviceId,
+                        'host_id' => $hostId,
+                        'exception' => $error::class,
+                    ]);
+                    $confirmed = false;
                 }
+                throw_unless(
+                    $confirmed,
+                    new BusinessException('魔方云尚未确认回收结果，请先同步实例状态，勿重复提交', context: ['termination_pending' => true])
+                );
+            }
 
-                if (ManualServiceStatusOverride::forService($service) !== null) {
+            // 第二段短事务：重新加行锁复核绑定未变化、落库终态、删除证据与操作审计。
+            $terminatedService = DB::transaction(function () use ($user, $serviceId, $expectedHostId, $detail, $hostId, $context): Service {
+                $locked = Service::query()->where('user_id', $user->id)->lockForUpdate()->findOrFail($serviceId);
+                $this->bindingResolver()->forgetService((int) $locked->id);
+                throw_if(
+                    $this->bindingResolver()->providerKeyForService($locked) !== ProviderKey::MOFANG_CLOUD_API
+                        || (string) $this->bindingResolver()->upstreamServiceIdForService($locked) !== (string) $expectedHostId,
+                    new BusinessException('上游绑定已变化，请刷新列表后重试')
+                );
+
+                if (ManualServiceStatusOverride::forService($locked) !== null) {
                     // 管理员确认回收成功是明确的状态终态：保留覆盖标记并把覆盖状态收敛到已取消。
-                    $service->forceFill([
+                    $locked->forceFill([
                         'provision_data' => ManualServiceStatusOverride::updateStatus(
-                            is_array($service->provision_data ?? null) ? $service->provision_data : [],
+                            is_array($locked->provision_data ?? null) ? $locked->provision_data : [],
                             ServiceStatus::CANCELLED,
                             null
                         ),
                     ])->save();
                 }
-                $detail->syncServiceFromRemote($service, ['domainstatus' => 'deleted']);
-                $detail->forgetDetailCaches($service);
-                $service->refresh();
-                PushServiceToZjmfDownstreamJob::dispatch(
-                    (int) $service->id,
-                    ZjmfDownstreamPushService::TYPE_TERMINATE
-                );
+
+                $detail->syncServiceFromRemote($locked, ['id' => $hostId, 'domainstatus' => 'deleted']);
+                $locked->refresh();
+
                 try {
-                    $this->operationLogService->writeServiceConsoleLog($service, 'service.console.terminate', [
+                    $this->operationLogService->writeServiceConsoleLog($locked, 'service.console.terminate', [
                         'category' => 'service',
                         'summary' => '管理员回收魔方云实例',
                         'host_id' => $hostId,
@@ -1700,10 +1720,64 @@ trait HandlesAdminUserServices
                         'message' => $exception->getMessage(),
                     ]);
                 }
+
+                return $locked;
             });
+
+            $detail->forgetDetailCaches($terminatedService);
+            PushServiceToZjmfDownstreamJob::dispatch(
+                (int) $terminatedService->id,
+                ZjmfDownstreamPushService::TYPE_TERMINATE
+            );
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * 回收前校验服务是否存在任何在途续费、升降级、流量包、待履约账单或活动退款锁定。
+     */
+    private function assertNoInflightOperationsBeforeTermination(Service $service): void
+    {
+        $provisionData = $this->serviceProvisionData($service);
+        throw_if(! empty($provisionData['renew_inflight']), new BusinessException('实例正在续费，请稍后重试'));
+        throw_if(
+            ! empty($provisionData['upgrade_inflight']) || ! empty($provisionData['direct_upgrade_pending']),
+            new BusinessException('实例存在进行中的升级操作，请稍后重试')
+        );
+        throw_if(! empty($provisionData['traffic_inflight']), new BusinessException('实例存在进行中的流量包变更操作，请稍后重试'));
+
+        $inflightOrder = Order::query()
+            ->where('service_id', (int) $service->id)
+            ->whereIn('type', [OrderType::RENEW, OrderType::UPGRADE])
+            ->whereIn('status', [OrderStatus::PROCESSING, OrderStatus::PAID])
+            ->exists();
+        throw_if($inflightOrder, new BusinessException('实例存在进行中的续费或升级操作，请稍后重试'));
+
+        $paidInvoices = Invoice::query()
+            ->select(['id', 'config_snapshot'])
+            ->where('status', InvoiceStatus::PAID)
+            ->whereNotNull('config_snapshot')
+            ->where(function ($query) use ($service): void {
+                $query->where('service_id', (int) $service->id);
+                if ((int) ($service->invoice_id ?? 0) > 0) {
+                    $query->orWhere('id', (int) $service->invoice_id);
+                }
+                if ((int) ($service->order_id ?? 0) > 0) {
+                    $query->orWhere('order_id', (int) $service->order_id);
+                }
+            })
+            ->get();
+
+        $hasPendingFulfillmentInvoice = $paidInvoices->contains(static function (Invoice $invoice): bool {
+            $snapshot = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
+
+            return in_array($snapshot['fulfillment_pending'] ?? null, [true, 1, '1', 'true'], true);
+        });
+        throw_if($hasPendingFulfillmentInvoice, new BusinessException('实例存在待履约的已支付账单，请稍后重试'));
+
+        $activeRefundHold = app(ServiceRefundHoldService::class)->activeHoldForProvision($service);
+        throw_if($activeRefundHold !== null, new BusinessException('实例存在处理中的退款锁定，请核对后再试'));
     }
 
     /**

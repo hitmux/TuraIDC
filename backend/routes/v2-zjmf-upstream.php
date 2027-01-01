@@ -30,8 +30,8 @@ use Illuminate\Support\Facades\Route;
 Route::post('/zjmf_api_login', [AuthController::class, 'login'])
     ->middleware('throttle:20,1');
 
-// 财务 3.8 选择「智简魔方」并使用 mf_cloud 本地代理：目录/新购/续费、生命周期、电源与只读资源。
-// VNC/重装/改密/救援、NAT、VPC 写均未注册。
+// 财务 3.8 选择「智简魔方」并使用 mf_cloud 本地代理：目录/新购/续费、生命周期、
+// 电源/VNC/重装/改密/救援、NAT 转发、VPC 规划与只读资源（写接口均受独立开关与限流控制）。
 Route::prefix('local')->group(function (): void {
     Route::post('/zjmf_api_login', [LocalProxyController::class, 'login'])->middleware(ThrottleLocalProxyLogin::class);
 

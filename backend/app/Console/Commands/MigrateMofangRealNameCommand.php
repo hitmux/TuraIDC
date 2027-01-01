@@ -7,7 +7,9 @@ namespace App\Console\Commands;
 use App\Models\User;
 use App\Models\VerificationHistory;
 use Illuminate\Console\Command;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -78,31 +80,12 @@ class MigrateMofangRealNameCommand extends Command
 
         $dryRun = (bool) $this->option('dry-run');
         $overwriteExisting = (bool) $this->option('overwrite-existing');
-        $records = $this->readRecords($connection);
-
-        $latestByUser = [];
-        foreach ($records as $record) {
-            $current = $latestByUser[$record['user_id']] ?? null;
-            if ($current === null || ($record['updated_at'] ?? '') >= ($current['updated_at'] ?? '')) {
-                $latestByUser[$record['user_id']] = $record;
-            }
-        }
-
-        $sourceUserIds = array_values(array_unique(array_column($records, 'user_id')));
-        $users = User::query()->whereIn('id', $sourceUserIds)->get()->keyBy('id');
-        $missingUsers = count(array_diff($sourceUserIds, $users->keys()->map(static fn (mixed $id): int => (int) $id)->all()));
-
-        $bizCodes = array_column($records, 'verification_biz_code');
-        $existingHistories = VerificationHistory::query()
-            ->whereIn('verification_biz_code', $bizCodes)
-            ->get()
-            ->keyBy('verification_biz_code');
 
         $result = [
-            'records' => count($records),
-            'users' => $latestByUser === [] ? 0 : count(array_intersect(array_keys($latestByUser), $users->keys()->all())),
-            'missing_users' => $missingUsers,
-            'histories' => count($records),
+            'records' => 0,
+            'users' => 0,
+            'missing_users' => 0,
+            'histories' => 0,
             'histories_new' => 0,
             'histories_existing' => 0,
             'history_conflicts' => 0,
@@ -116,82 +99,162 @@ class MigrateMofangRealNameCommand extends Command
             'overwrite_existing' => $overwriteExisting,
         ];
 
-        foreach ($records as $record) {
-            if (! isset($latestByUser[$record['user_id']]) || ! $users->has($record['user_id'])) {
-                continue;
-            }
+        /** @var array<int, array<string, mixed>> $latestByUser */
+        $latestByUser = [];
+        /** @var array<int, bool> $knownUserExists */
+        $knownUserExists = [];
 
-            $payload = $this->historyPayload($record);
-            $existing = $existingHistories->get($record['verification_biz_code']);
-            if ($existing instanceof VerificationHistory) {
-                if ($this->sameHistory($existing, $payload)) {
-                    $result['histories_existing']++;
-                } else {
-                    // 认证历史是审计记录：即使 --overwrite-existing 也不改旧历史，只报告冲突。
-                    $result['history_conflicts']++;
+        $this->eachRecordChunk($connection, function (array $chunk) use (
+            &$result,
+            &$latestByUser,
+            &$knownUserExists,
+            $dryRun
+        ): void {
+            $result['records'] += count($chunk);
+            $result['histories'] += count($chunk);
+
+            $unknownUserIds = [];
+            foreach ($chunk as $record) {
+                $uid = (int) $record['user_id'];
+                if (! array_key_exists($uid, $knownUserExists)) {
+                    $unknownUserIds[$uid] = $uid;
                 }
-
-                continue;
             }
 
-            $result['histories_new']++;
-            if ($dryRun) {
-                continue;
-            }
-            try {
-                VerificationHistory::query()->create($payload);
-            } catch (Throwable $exception) {
-                Log::warning('[实名迁移] 认证历史写入失败', [
-                    'user_id' => (int) $record['user_id'],
-                    'source_type' => (string) $record['source_type'],
-                    'source_id' => (int) $record['source_id'],
-                    'exception' => $exception::class,
-                ]);
-                $result['users_failed']++;
-            }
-        }
-
-        foreach ($latestByUser as $userId => $record) {
-            $user = $users->get($userId);
-            if (! $user instanceof User) {
-                continue;
+            if ($unknownUserIds !== []) {
+                foreach (array_chunk(array_values($unknownUserIds), 500) as $idChunk) {
+                    $foundIds = User::query()
+                        ->whereIn('id', $idChunk)
+                        ->pluck('id')
+                        ->map(static fn (mixed $id): int => (int) $id)
+                        ->all();
+                    $foundLookup = array_fill_keys($foundIds, true);
+                    foreach ($idChunk as $uid) {
+                        $knownUserExists[$uid] = isset($foundLookup[$uid]);
+                    }
+                }
             }
 
-            $payload = $this->userPayload($record);
-            $comparison = $this->compareUser($user, $payload);
-            if ($comparison['same']) {
-                $result['users_unchanged']++;
+            $validRecords = [];
+            $bizCodes = [];
+            foreach ($chunk as $record) {
+                $uid = (int) $record['user_id'];
+                if (! ($knownUserExists[$uid] ?? false)) {
+                    continue;
+                }
+                $validRecords[] = $record;
+                $bizCodes[] = (string) $record['verification_biz_code'];
 
-                continue;
+                $current = $latestByUser[$uid] ?? null;
+                $recordTime = $this->effectiveRecordTime($record);
+                $currentTime = $current !== null ? $this->effectiveRecordTime($current) : '';
+                if ($current === null || $recordTime >= $currentTime) {
+                    $latestByUser[$uid] = $record;
+                }
             }
-            if ($comparison['has_existing']) {
-                $result['users_conflicts']++;
-                if (! $overwriteExisting) {
-                    $result['users_skipped_conflicts']++;
+
+            if ($validRecords === []) {
+                return;
+            }
+
+            /** @var array<string, VerificationHistory> $existingHistories */
+            $existingHistories = [];
+            foreach (array_chunk(array_values(array_unique($bizCodes)), 500) as $codeChunk) {
+                foreach (VerificationHistory::query()->whereIn('verification_biz_code', $codeChunk)->get() as $history) {
+                    $existingHistories[(string) $history->verification_biz_code] = $history;
+                }
+            }
+
+            foreach ($validRecords as $record) {
+                $payload = $this->historyPayload($record);
+                $existing = $existingHistories[(string) $record['verification_biz_code']] ?? null;
+                if ($existing instanceof VerificationHistory) {
+                    if ($this->sameHistory($existing, $payload)) {
+                        $result['histories_existing']++;
+                    } else {
+                        // 认证历史是审计记录：即使 --overwrite-existing 也不改旧历史，只报告冲突。
+                        $result['history_conflicts']++;
+                    }
 
                     continue;
                 }
-            }
 
-            $result['users_updated']++;
-            if ($overwriteExisting && $comparison['has_existing']) {
-                $result['users_overwritten']++;
-            }
-            if ($dryRun) {
-                continue;
-            }
-            try {
-                $user->forceFill($payload)->saveQuietly();
-            } catch (Throwable $exception) {
-                Log::warning('[实名迁移] 目标用户写入失败', [
-                    'user_id' => (int) $userId,
-                    'exception' => $exception::class,
-                ]);
-                $result['users_updated']--;
-                if ($overwriteExisting && $comparison['has_existing']) {
-                    $result['users_overwritten']--;
+                $result['histories_new']++;
+                if ($dryRun) {
+                    continue;
                 }
-                $result['users_failed']++;
+                try {
+                    VerificationHistory::query()->create($payload);
+                } catch (Throwable $exception) {
+                    Log::warning('[实名迁移] 认证历史写入失败', [
+                        'user_id' => (int) $record['user_id'],
+                        'source_type' => (string) $record['source_type'],
+                        'source_id' => (int) $record['source_id'],
+                        'exception' => $exception::class,
+                    ]);
+                    $result['histories_new']--;
+                    $result['users_failed']++;
+                }
+            }
+        });
+
+        $result['users'] = count($latestByUser);
+        $missingUsers = 0;
+        foreach ($knownUserExists as $exists) {
+            if (! $exists) {
+                $missingUsers++;
+            }
+        }
+        $result['missing_users'] = $missingUsers;
+
+        foreach (array_chunk($latestByUser, 500, true) as $userChunk) {
+            $users = User::query()
+                ->whereIn('id', array_keys($userChunk))
+                ->get()
+                ->keyBy('id');
+
+            foreach ($userChunk as $userId => $record) {
+                $user = $users->get($userId);
+                if (! $user instanceof User) {
+                    continue;
+                }
+
+                $payload = $this->userPayload($record);
+                $comparison = $this->compareUser($user, $payload);
+                if ($comparison['same']) {
+                    $result['users_unchanged']++;
+
+                    continue;
+                }
+                if ($comparison['has_existing']) {
+                    $result['users_conflicts']++;
+                    if (! $overwriteExisting) {
+                        $result['users_skipped_conflicts']++;
+
+                        continue;
+                    }
+                }
+
+                $result['users_updated']++;
+                if ($overwriteExisting && $comparison['has_existing']) {
+                    $result['users_overwritten']++;
+                }
+                if ($dryRun) {
+                    continue;
+                }
+                try {
+                    $user->forceFill($payload)->saveQuietly();
+                } catch (Throwable $exception) {
+                    Log::warning('[实名迁移] 目标用户写入失败', [
+                        'user_id' => (int) $userId,
+                        'exception' => $exception::class,
+                    ]);
+                    $result['users_updated']--;
+                    if ($overwriteExisting && $comparison['has_existing']) {
+                        $result['users_overwritten']--;
+                    }
+                    $result['users_failed']++;
+                }
             }
         }
 
@@ -210,44 +273,58 @@ class MigrateMofangRealNameCommand extends Command
     }
 
     /**
-     * @return list<array<string, mixed>>
+     * 按主键游标分批读取两张源表，避免大表一次性加载导致内存溢出。
+     *
+     * @param  callable(list<array<string, mixed>>): void  $callback
      */
-    private function readRecords(mixed $connection): array
+    private function eachRecordChunk(ConnectionInterface $connection, callable $callback): void
     {
-        $records = [];
         foreach ([
             'shd_certifi_person' => ['source_type' => 'person', 'verification_type' => 'personal'],
             'shd_certifi_company' => ['source_type' => 'company', 'verification_type' => 'company'],
         ] as $table => $types) {
-            foreach ($connection->table($table)->orderBy('id')->get() as $row) {
-                $userId = (int) ($row->auth_user_id ?? 0);
-                $sourceId = (int) ($row->id ?? 0);
-                if ($userId <= 0 || $sourceId <= 0) {
-                    continue;
-                }
-                $bizCode = "mofang_{$types['source_type']}_{$sourceId}";
-                if (mb_strlen($bizCode) > 30) {
-                    continue;
-                }
+            $connection->table($table)->chunkById(500, function (Collection $rows) use ($types, $callback): void {
+                $records = [];
                 $isCompany = $types['source_type'] === 'company';
-                $records[] = [
-                    'source_id' => $sourceId,
-                    'source_type' => $types['source_type'],
-                    'user_id' => $userId,
-                    'verification_type' => $types['verification_type'],
-                    'verification_biz_code' => $bizCode,
-                    'real_name' => mb_substr(trim((string) ($isCompany ? ($row->company_name ?? '') : ($row->auth_real_name ?? ''))), 0, 50),
-                    'id_card' => trim((string) ($isCompany ? ($row->company_organ_code ?? '') : ($row->auth_card_number ?? ''))),
-                    'status' => $this->mapStatus((int) ($row->status ?? 0)),
-                    'message' => mb_substr(trim((string) ($row->auth_fail ?? '')), 0, 255),
-                    'certify_id' => mb_substr(trim((string) ($row->certify_id ?? '')), 0, 100),
-                    'created_at' => $this->timestamp($row->create_time ?? 0),
-                    'updated_at' => $this->timestamp($row->update_time ?? 0),
-                ];
-            }
-        }
+                foreach ($rows as $row) {
+                    $userId = (int) ($row->auth_user_id ?? 0);
+                    $sourceId = (int) ($row->id ?? 0);
+                    if ($userId <= 0 || $sourceId <= 0) {
+                        continue;
+                    }
+                    $bizCode = "mofang_{$types['source_type']}_{$sourceId}";
+                    if (mb_strlen($bizCode) > 30) {
+                        continue;
+                    }
+                    $records[] = [
+                        'source_id' => $sourceId,
+                        'source_type' => $types['source_type'],
+                        'user_id' => $userId,
+                        'verification_type' => $types['verification_type'],
+                        'verification_biz_code' => $bizCode,
+                        'real_name' => mb_substr(trim((string) ($isCompany ? ($row->company_name ?? '') : ($row->auth_real_name ?? ''))), 0, 50),
+                        'id_card' => trim((string) ($isCompany ? ($row->company_organ_code ?? '') : ($row->auth_card_number ?? ''))),
+                        'status' => $this->mapStatus((int) ($row->status ?? 0)),
+                        'message' => mb_substr(trim((string) ($row->auth_fail ?? '')), 0, 255),
+                        'certify_id' => mb_substr(trim((string) ($row->certify_id ?? '')), 0, 100),
+                        'created_at' => $this->timestamp($row->create_time ?? 0),
+                        'updated_at' => $this->timestamp($row->update_time ?? 0),
+                    ];
+                }
 
-        return $records;
+                if ($records !== []) {
+                    $callback($records);
+                }
+            }, 'id');
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $record
+     */
+    private function effectiveRecordTime(array $record): string
+    {
+        return (string) ($record['updated_at'] ?: ($record['created_at'] ?? ''));
     }
 
     /**
@@ -281,8 +358,10 @@ class MigrateMofangRealNameCommand extends Command
     private function userPayload(array $record): array
     {
         $status = (int) $record['status'];
-        $payload = [
+
+        return [
             'real_name' => (string) $record['real_name'],
+            'id_card' => (string) $record['id_card'],
             'verification_status' => $status,
             'is_verified' => $status === 2 ? 1 : 0,
             'verification_message' => (string) $record['message'],
@@ -291,11 +370,6 @@ class MigrateMofangRealNameCommand extends Command
                 ? ($record['updated_at'] ?: $record['created_at'])
                 : null,
         ];
-        if ($record['id_card'] !== '') {
-            $payload['id_card'] = (string) $record['id_card'];
-        }
-
-        return $payload;
     }
 
     /**
@@ -369,7 +443,9 @@ class MigrateMofangRealNameCommand extends Command
         }
 
         try {
-            return Carbon::createFromTimestampUTC($timestamp)->toDateTimeString();
+            $timezone = (string) config('app.timezone', 'Asia/Shanghai');
+
+            return Carbon::createFromTimestamp($timestamp, $timezone)->toDateTimeString();
         } catch (Throwable) {
             return null;
         }

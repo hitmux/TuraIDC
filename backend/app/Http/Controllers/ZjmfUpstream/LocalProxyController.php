@@ -190,7 +190,7 @@ final class LocalProxyController extends Controller
             : $metrics->read($host, $action, $request->query()));
     }
 
-    public function nat(LocalProxyNatRequest $request, LocalProxyAccess $access, LocalProxyNatService $service): JsonResponse
+    public function nat(LocalProxyNatRequest $request, LocalProxyNatService $service): JsonResponse
     {
         return $this->respond($service->execute(
             $this->upstreamUser($request),

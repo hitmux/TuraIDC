@@ -32,6 +32,9 @@ final class LocalProxyVpcService
     public function create(User $user, array $ids, int $product, array $data): array
     {
         LocalProxyAccess::assertPurchaseEnabled();
+        if (config('services.zjmf_upstream.local_vpc_enabled') !== true) {
+            throw new BusinessException('当前主控未提供独立客户隔离，本地代理暂不开放 VPC/固定 NAT 新购开通');
+        }
         $area = (int) $data['data_center_id'];
         $detail = $this->available($user, $ids, $product, $area);
         if (! $detail || ($detail['product']['stock_control'] && ! $detail['product']['qty'])) {

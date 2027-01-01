@@ -692,7 +692,7 @@ final class DownstreamLifecycleService
             if ((int) $service->status !== ServiceStatus::SUSPENDED) {
                 throw new BusinessException('服务当前状态不支持解除暂停');
             }
-            if ((string) $service->suspended_reason === Service::SUSPENDED_REASON_EXPIRED) {
+            if ((string) $service->suspended_reason === Service::SUSPENDED_REASON_EXPIRED || $service->isExpired()) {
                 throw new BusinessException('服务因到期欠费停机，请续费后由系统自动恢复');
             }
 

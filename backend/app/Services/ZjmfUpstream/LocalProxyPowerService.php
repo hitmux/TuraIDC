@@ -35,17 +35,16 @@ final class LocalProxyPowerService
         try {
             $this->power->powerActionForUser($user, (int) $service->id, $action, beforeWrite: $attempt->claim(...));
         } catch (\Throwable $exception) {
+            if (! $attempt->claimed() && $exception instanceof BusinessException) {
+                return ['status' => 400, 'msg' => trim($exception->getMessage()) ?: '电源指令被拒绝，未执行', 'data' => []];
+            }
             $flags = get_object_vars($exception);
             $hasPluginFlags = array_key_exists('explicitRejection', $flags) || array_key_exists('connectionFailed', $flags);
             $explicitRejection = $hasPluginFlags
-                ? (($flags['explicitRejection'] ?? false) === true && ($flags['connectionFailed'] ?? false) !== true)
-                : $exception instanceof BusinessException;
+                && ($flags['explicitRejection'] ?? false) === true
+                && ($flags['connectionFailed'] ?? false) !== true;
             if ($explicitRejection) {
-                $message = $hasPluginFlags
-                    ? '主控明确拒绝电源指令，未执行'
-                    : (trim($exception->getMessage()) ?: '电源指令被拒绝，未执行');
-
-                return $attempt->rejected($message);
+                return $attempt->rejected('主控明确拒绝电源指令，未执行');
             }
             Log::warning('财务本地代理未能确认电源指令受理', [
                 'service_id' => $id,

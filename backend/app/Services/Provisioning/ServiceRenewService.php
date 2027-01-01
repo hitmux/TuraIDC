@@ -12,9 +12,11 @@ use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Exceptions\InsufficientBalanceException;
 use App\Exceptions\ProvisionRetryNotAllowedException;
+use App\Exceptions\RefundHoldException;
 use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\Invoice;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
@@ -26,6 +28,7 @@ use App\Services\Finance\CheckoutService;
 use App\Services\Finance\CouponService;
 use App\Services\Finance\InvoiceService;
 use App\Services\Finance\PaymentService;
+use App\Services\Finance\ServiceRefundHoldService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Support\ProviderErrorMapper;
@@ -998,6 +1001,8 @@ class ServiceRenewService
             return $service->fresh(['product.supplier']) ?? $service;
         }
 
+        $this->assertNoRefundHoldForRenewInvoice($invoice);
+
         if ($this->hasDirectRenewCheckpoint($invoice) && $this->resolveDirectRenewalTarget($service) === null) {
             $message = '上游续费结果待核实：实例绑定或直扣续费能力异常，已停止本地续费';
             $this->syncInvoiceRenewFulfillmentSnapshot($invoice, self::RENEW_FULFILLMENT_FAILED, [
@@ -1225,6 +1230,10 @@ class ServiceRenewService
 
                     return $this->finalizeRenewInvoiceSuccess($service, $invoice, $provisionData, $nextExpiresAt);
                 } catch (\Throwable $exception) {
+                    if ($exception instanceof RefundHoldException) {
+                        throw $exception;
+                    }
+
                     // 恢复：检查上游续费账单是否已生成或已支付（fund 后崩溃保护）
                     $currentService = $service->fresh(['product.supplier']) ?? $service;
                     $currentProvisionData = $this->serviceProvisionData($currentService);
@@ -1472,6 +1481,7 @@ class ServiceRenewService
             if ($this->isRenewInvoiceFulfilled($invoice, $service)) {
                 return $service;
             }
+            $this->assertNoRefundHoldForRenewInvoice($invoice);
             throw_if((int) $invoice->status !== InvoiceStatus::PAID
                 || ! in_array((int) $service->status, [ServiceStatus::ACTIVE, ServiceStatus::SUSPENDED, ServiceStatus::EXPIRED], true),
                 new BusinessException('当前账单或实例状态不允许向上游续费'));
@@ -1503,8 +1513,16 @@ class ServiceRenewService
                     ? Carbon::parse($service->expires_at)->getTimestamp()
                     : 0;
                 $checkpoint = ['invoice_id' => (int) $invoice->id, 'host_id' => $hostId, 'supplier_id' => (int) $supplier->id];
-                // 检查点以账单为准；服务详情和定时同步不会改写账单快照。
-                $this->syncInvoiceRenewFulfillmentSnapshot($invoice, self::RENEW_FULFILLMENT_PROCESSING, ['direct_renew_checkpoint' => $checkpoint, 'renew_error' => null]);
+                // 在持 Invoice 行锁事务内原子核验付款状态、退款 hold 与未决原路退款，再落库直扣检查点。
+                DB::transaction(function () use ($invoice, $checkpoint): void {
+                    $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail((int) $invoice->id);
+                    throw_if((int) $lockedInvoice->status !== InvoiceStatus::PAID || $lockedInvoice->requiresPaymentReconciliation(),
+                        new RefundHoldException('续费账单状态已变化，暂不能向上游续费'));
+                    $this->assertNoRefundHoldForRenewInvoice($lockedInvoice, lockForUpdate: true);
+                    $this->syncInvoiceRenewFulfillmentSnapshot($lockedInvoice, self::RENEW_FULFILLMENT_PROCESSING, ['direct_renew_checkpoint' => $checkpoint, 'renew_error' => null]);
+                    $invoice->setAttribute('config_snapshot', $lockedInvoice->config_snapshot);
+                    $invoice->syncOriginalAttribute('config_snapshot');
+                }, 3);
                 $result = $renewal->renewInstance($supplier, $hostId, $cycle);
                 $nextDueAt = $result['next_due_at'];
                 throw_if($nextDueAt <= max($previousDueAt, now()->timestamp),
@@ -1673,6 +1691,11 @@ class ServiceRenewService
             // 自动续费开关和其它续费标记，只合并本次续费允许覆盖的字段。
             $current = Service::query()->lockForUpdate()->findOrFail((int) $service->id);
             $lockedInvoice = Invoice::query()->lockForUpdate()->with('order')->findOrFail((int) $invoice->id);
+            if (($provisionData['last_renew_source'] ?? null) === 'local_invoice') {
+                throw_if((int) $lockedInvoice->status !== InvoiceStatus::PAID || $lockedInvoice->requiresPaymentReconciliation(),
+                    new RefundHoldException('续费账单状态已变化，暂不能完成本地续费'));
+                $this->assertNoRefundHoldForRenewInvoice($lockedInvoice, lockForUpdate: true);
+            }
             $previousStatus = (int) $current->status;
             $manualOverride = ManualServiceStatusOverride::forService($current);
             $resolvedStatus = ManualServiceStatusOverride::resolveStatus(
@@ -1771,7 +1794,7 @@ class ServiceRenewService
                 $manualOverride === null && in_array($previousStatus, [ServiceStatus::EXPIRED, ServiceStatus::SUSPENDED], true),
                 $manualOverride === null,
             ];
-        });
+        }, 3);
 
         $updatedService = $service->fresh(['product.supplier']) ?? $service;
         $this->serviceBindingWriter()->syncServiceState($updatedService, $updatedService->product, $persistedProvisionData);
@@ -2614,6 +2637,11 @@ class ServiceRenewService
         $mergedProvisionData = DB::transaction(function () use ($service, $invoice, $status, $statusPayload): array {
             $lockedService = Service::query()->lockForUpdate()->findOrFail((int) $service->id);
             $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail((int) $invoice->id);
+            if ($status === self::RENEW_FULFILLMENT_PROCESSING) {
+                throw_if((int) $lockedInvoice->status !== InvoiceStatus::PAID || $lockedInvoice->requiresPaymentReconciliation(),
+                    new RefundHoldException('续费账单状态已变化，暂不能向上游续费'));
+                $this->assertNoRefundHoldForRenewInvoice($lockedInvoice, lockForUpdate: true);
+            }
             if (($statusPayload['renew_inflight']['status'] ?? '') === 'pending_submit') {
                 throw_if(
                     $this->renewAttemptForInvoice($lockedService, $lockedInvoice) !== []
@@ -2632,12 +2660,32 @@ class ServiceRenewService
             $invoice->setAttribute('config_snapshot', $lockedInvoice->config_snapshot);
 
             return $merged;
-        });
+        }, 3);
 
         $updatedService = $service->fresh(['product.supplier']) ?? $service;
         $this->serviceBindingWriter()->syncServiceState($updatedService, $updatedService->product, $mergedProvisionData);
 
         return $updatedService;
+    }
+
+    private function assertNoRefundHoldForRenewInvoice(Invoice $invoice, bool $lockForUpdate = false): void
+    {
+        $holdService = app(ServiceRefundHoldService::class);
+        $hasHold = $holdService->activeHoldForInvoice((int) $invoice->id) !== null
+            || ((int) ($invoice->order_id ?? 0) > 0 && $holdService->activeHoldForOrder((int) $invoice->order_id) !== null);
+        if ($hasHold) {
+            throw new RefundHoldException('该续费账单存在退款处理中，暂不能续费；请等待退款完成或人工核对后再试');
+        }
+
+        $payments = Payment::query()
+            ->where('invoice_id', (int) $invoice->id)
+            ->when($lockForUpdate, static fn ($query) => $query->lockForUpdate())
+            ->get();
+        foreach ($payments as $payment) {
+            if (in_array((string) data_get($payment->callback_raw, 'original_refund.state', ''), ['processing', 'unknown'], true)) {
+                throw new RefundHoldException('该续费账单存在待核对的原路退款，暂不能续费；请等待核对后再试');
+            }
+        }
     }
 
     private function syncInvoiceRenewFulfillmentSnapshot(Invoice $invoice, string $status, array $payload = []): void

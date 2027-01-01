@@ -292,6 +292,57 @@ class CouponAgentEligibilityConsistencyTest extends TestCase
             ->assertJsonPath('data.list.0.allow_agent', false);
     }
 
+    public function test_disabled_agent_group_user_can_claim_receive_and_use_non_agent_coupon(): void
+    {
+        $suffix = bin2hex(random_bytes(4));
+        $disabledGroup = AgentGroup::query()->create([
+            'name' => "coupon-disabled-agent-{$suffix}",
+            'code' => "coupon-disabled-agent-{$suffix}",
+            'status' => 0,
+        ]);
+        $user = $this->createUser('disabled-agent', $suffix, (int) $disabledGroup->id);
+        $product = new Product;
+        $service = app(CouponService::class);
+
+        $publicRestricted = $this->createCoupon("disabled-group-public-{$suffix}", [
+            'allow_agent' => false,
+            'discount_scope' => 'recurring',
+        ]);
+
+        // 停用代理组用户对公开非代理券可见、可领、可预览、可预占。
+        $publicPage = $service->paginatePublicForUser($user, ['keyword' => $suffix, 'status' => 'available']);
+        $this->assertSame([(int) $publicRestricted->id], array_column($publicPage['list'], 'id'));
+
+        $claimed = $service->claimPublicCoupon($user, $publicRestricted);
+        $userCouponId = (int) ($claimed['id'] ?? 0);
+        $this->assertGreaterThan(0, $userCouponId);
+        $this->assertSame(
+            '10.00',
+            $service->previewOwnedCoupon($userCouponId, (int) $user->id, $product, 'monthly', 100.0, 'new')['discount_amount'] ?? null,
+        );
+        $reserved = $service->reserveOwnedCouponForInvoice($userCouponId, (int) $user->id, $product, 'monthly', 100.0, 'new');
+        $this->assertSame('10.00', $reserved['discount_amount'] ?? null);
+
+        // 管理员向停用代理组用户定向发放 allow_agent=false 私有券应成功。
+        $privateCreated = $service->createCoupon(
+            $this->privateCouponPayload("disabled-group-private-{$suffix}", false, [(int) $user->id])
+        );
+        $this->assertGreaterThan(0, (int) ($privateCreated['id'] ?? 0));
+
+        // 代理组重新启用后，立即按代理拦截使用与定向发放。
+        $disabledGroup->forceFill(['status' => 1])->save();
+        $this->assertBusinessException(
+            fn () => $service->previewOwnedCoupon($userCouponId, (int) $user->id, $product, 'monthly', 100.0, 'new'),
+            '代理用户不可使用当前优惠券',
+        );
+        $this->assertBusinessException(
+            fn () => $service->createCoupon(
+                $this->privateCouponPayload("reenabled-group-private-{$suffix}", false, [(int) $user->id])
+            ),
+            '当前优惠券不允许发放给代理用户',
+        );
+    }
+
     private function createAgentGroup(string $suffix): AgentGroup
     {
         return AgentGroup::query()->create([

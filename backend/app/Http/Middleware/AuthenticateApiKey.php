@@ -67,6 +67,7 @@ class AuthenticateApiKey
                 throw new BusinessException('开放接口已关闭', 40300, 403);
             }
 
+            $loginUser = null;
             if ($mode === 'console') {
                 $loginUser = $request->user();
                 if (! $loginUser instanceof User) {
@@ -94,9 +95,12 @@ class AuthenticateApiKey
             }
             $this->keys->assertIpAllowed($key, $ip);
 
-            $user = $key->relationLoaded('user')
-                ? $key->getRelation('user')
-                : User::query()->find((int) $key->user_id);
+            // console 模式保留带 Sanctum currentAccessToken() 的原登录用户对象，避免丢失代登录等会话上下文。
+            $user = $loginUser instanceof User
+                ? $loginUser
+                : ($key->relationLoaded('user')
+                    ? $key->getRelation('user')
+                    : User::query()->find((int) $key->user_id));
             if (! $user instanceof User || (int) $user->status !== 1 || $user->trashed()) {
                 throw new BusinessException('密钥所属账号不可用', 40300, 403);
             }

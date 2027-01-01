@@ -159,6 +159,7 @@ class ServiceRescueWiringTest extends TestCase
         $detail->shouldReceive('resolveUpstreamContext')->once()->andReturn([$runtime, $this->supplier(), 88, 'jwt-x']);
         $transform = Mockery::mock(ServiceTransformService::class);
         $transform->shouldReceive('canExecuteConsoleActions')->once()->andReturnTrue();
+        $transform->shouldReceive('supportsConsoleAction')->once()->with($service, 'rescue')->andReturnTrue();
         $power = new ServicePowerService(
             Mockery::mock(OperationLogService::class),
             $detail,
@@ -197,6 +198,66 @@ class ServiceRescueWiringTest extends TestCase
         $this->assertSame([['/v1/hosts/88/module/rescue', ['system' => '2'], 'jwt-x']], $runtime->puts);
     }
 
+    public function test_kuaikuai_ecs_or_runtime_without_rest_methods_rejects_rescue_and_exit_rescue_with_422(): void
+    {
+        $service = $this->service();
+        $detail = Mockery::mock(ServiceDetailService::class);
+        $detail->shouldReceive('findUserService')->twice()->andReturn($service);
+        $detail->shouldNotReceive('resolveUpstreamContext');
+        $transform = Mockery::mock(ServiceTransformService::class);
+        $transform->shouldReceive('canExecuteConsoleActions')->twice()->andReturnTrue();
+        $transform->shouldReceive('supportsConsoleAction')->twice()->with($service, 'rescue')->andReturnFalse();
+
+        $power = new ServicePowerService(
+            Mockery::mock(OperationLogService::class),
+            $detail,
+            $transform,
+            Mockery::mock(PluginBindingResolver::class)
+        );
+
+        foreach ([
+            fn () => $power->rescueForUser($this->user(), 88, ['system' => '1']),
+            fn () => $power->exitRescueForUser($this->user(), 88),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('不支持救援动作的插件必须返回 42200');
+            } catch (BusinessException $exception) {
+                $this->assertSame(42200, $exception->getErrorCode());
+                $this->assertSame('当前实例不支持该操作', $exception->getMessage());
+            }
+        }
+
+        // 即使未声明动作策略，runtime 既无具名方法又无 put()/post() 时也不应触发 undefined method 500。
+        $minimalRuntime = new class {};
+        $detail2 = Mockery::mock(ServiceDetailService::class);
+        $detail2->shouldReceive('findUserService')->twice()->andReturn($service);
+        $detail2->shouldReceive('resolveUpstreamContext')->twice()->andReturn([$minimalRuntime, $this->supplier(), 88, 'jwt-x']);
+        $transform2 = Mockery::mock(ServiceTransformService::class);
+        $transform2->shouldReceive('canExecuteConsoleActions')->twice()->andReturnTrue();
+        $transform2->shouldReceive('supportsConsoleAction')->twice()->with($service, 'rescue')->andReturnTrue();
+
+        $power2 = new ServicePowerService(
+            Mockery::mock(OperationLogService::class),
+            $detail2,
+            $transform2,
+            Mockery::mock(PluginBindingResolver::class)
+        );
+
+        foreach ([
+            fn () => $power2->rescueForUser($this->user(), 88, ['system' => '1']),
+            fn () => $power2->exitRescueForUser($this->user(), 88),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('缺少 rescue/put 或 exitRescue/post 的 runtime 必须返回 42200');
+            } catch (BusinessException $exception) {
+                $this->assertSame(42200, $exception->getErrorCode());
+                $this->assertSame('当前实例不支持该操作', $exception->getMessage());
+            }
+        }
+    }
+
     private function makePower(object $runtime, OperationLogService $logs, string $jwt = 'mofang-cloud:legacy'): ServicePowerService
     {
         $service = $this->service();
@@ -210,6 +271,7 @@ class ServiceRescueWiringTest extends TestCase
         $detail->shouldReceive('extractSecondVerify')->andReturn([]);
         $transform = Mockery::mock(ServiceTransformService::class);
         $transform->shouldReceive('canExecuteConsoleActions')->once()->andReturnTrue();
+        $transform->shouldReceive('supportsConsoleAction')->once()->with($service, 'rescue')->andReturnTrue();
         $transform->shouldReceive('transformDetail')->zeroOrMoreTimes()->andReturn([]);
 
         return new ServicePowerService($logs, $detail, $transform, Mockery::mock(PluginBindingResolver::class));

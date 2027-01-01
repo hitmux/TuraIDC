@@ -177,6 +177,7 @@ final class OpenSnapshotPolicyController extends Controller
             '当前上游不支持自动快照策略',
             '当前服务未接入可控的上游主机',
             '当前服务不可操作快照',
+            '当前实例状态不支持该操作',
             '无权管理此策略',
             '策略归属不明确，已停止操作',
             '请先取消策略与所有磁盘的关联',

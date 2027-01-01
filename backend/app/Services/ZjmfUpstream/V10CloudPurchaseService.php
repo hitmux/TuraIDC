@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Models\ZjmfUpstreamBinding;
 use App\Services\Finance\CheckoutService;
 use App\Services\Provisioning\ProvisionService;
+use App\Support\OutboundEndpointPolicy;
 use App\ValueObjects\Money;
 use Illuminate\Database\UniqueConstraintViolationException;
 
@@ -124,7 +125,7 @@ final class V10CloudPurchaseService
         }
         $this->requireNewPurchase();
         $this->assertAutomatic($this->catalog->cloud((int) $invoice->product_id)->product);
-        $paidNow = $this->credit->payOrRecover($invoice, $user);
+        $paidNow = $this->credit->payOrRecover($invoice, $user, $identity);
 
         return $this->paidResult($invoice, $binding, $paidNow);
     }
@@ -158,6 +159,12 @@ final class V10CloudPurchaseService
     private function site(User $user, array $data): array
     {
         $url = DownstreamOrderIdentity::normalizeSite($data['downstream_url']) ?? throw new BusinessException('下游回推地址无效');
+        $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
+        try {
+            OutboundEndpointPolicy::validate($url, httpsOnly: true, allowedHosts: $allowedHosts);
+        } catch (BusinessException) {
+            throw new BusinessException('下游回推地址无效');
+        }
         $host = (int) $data['downstream_host_id'];
         $client = (int) $data['downstream_client_id'];
         $token = $data['downstream_token'];

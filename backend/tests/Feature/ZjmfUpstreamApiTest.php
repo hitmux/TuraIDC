@@ -26,7 +26,6 @@ use App\Services\Ticket\TicketUpstreamCallbackService;
 use App\Services\ZjmfUpstream\DcimService;
 use App\Services\ZjmfUpstream\UpstreamProvisionService;
 use App\Support\UpstreamJwt;
-use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Crypt;
@@ -1998,7 +1997,7 @@ class ZjmfUpstreamApiTest extends TestCase
                     'internal_ip' => '',
                 ])),
             ], $provisionOverrides),
-            'expires_at' => Carbon::parse('2026-12-20 00:00:00'),
+            'expires_at' => now()->addMonth(),
             'auto_renew' => 0,
         ]);
         $this->serviceIds[] = (int) $service->id;

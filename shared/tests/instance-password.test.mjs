@@ -22,12 +22,24 @@ test('instance password meets upstream panels category and character rules', () 
   }
 })
 
-test('instance password output is not fixed and has no category-order prefix', () => {
-  const samples = new Set(
-    Array.from({ length: 30 }, () => generateInstancePassword()),
+test('instance password output is shuffled across character categories', () => {
+  const sampleList = Array.from({ length: 100 }, () =>
+    generateInstancePassword(),
   )
+  const samples = new Set(sampleList)
   assert.ok(samples.size > 1)
-  for (const password of samples) {
-    assert.doesNotMatch(password, /^[a-z][A-Z][2-9][!@#*_\-+=]/)
-  }
+  assert.ok(
+    sampleList.some((password) => !/^[a-z][A-Z][2-9][!@#*_\-+=]/.test(password)),
+    'expected shuffled passwords not all starting with fixed category order',
+  )
+  const firstCategories = new Set(
+    sampleList.map((password) =>
+      CATEGORY_PATTERNS.findIndex((pattern) => pattern.test(password[0])),
+    ),
+  )
+  firstCategories.delete(-1)
+  assert.ok(
+    firstCategories.size >= 3,
+    `expected first character to span multiple categories, got ${firstCategories.size}`,
+  )
 })

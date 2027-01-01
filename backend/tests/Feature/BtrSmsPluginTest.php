@@ -21,6 +21,7 @@ use Illuminate\Http\Request as HttpRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 use TuraIDC\Plugins\Sms\Btr\BtrPlugin;
@@ -317,6 +318,45 @@ class BtrSmsPluginTest extends TestCase
 
         $this->assertFalse($result['success']);
         $this->assertStringContainsString('请稍后重试', $result['message']);
+    }
+
+    public function test_warning_logs_mask_phone_and_redact_api_key_and_secrets(): void
+    {
+        $warnings = [];
+        Log::shouldReceive('warning')
+            ->times(3)
+            ->andReturnUsing(static function (string $title, array $context = []) use (&$warnings): void {
+                $warnings[] = ['title' => $title, 'context' => $context];
+            });
+
+        $client = new BtrSmsClient(['api_key' => self::API_KEY]);
+
+        // 1. 业务失败日志：手机号脱敏，消息不包含明文 API Key。
+        $this->fakeApi(Http::response(['code' => 1003, 'message' => '模板未审核通过'], 200));
+        $client->send('13800138000', 'BTR-X', []);
+
+        // 2. 连接异常日志：手机号脱敏，异常消息中的 API Key 与 Bearer Token 均脱敏。
+        $this->fakeApi(static function (): never {
+            throw new ConnectionException('connect failed key='.self::API_KEY.' Bearer secret-jwt-token-999');
+        });
+        $client->send('13800138000', 'BTR-X', []);
+
+        // 3. 通用异常日志：手机号脱敏，异常消息中的 API Key 与 password 均脱敏。
+        $this->fakeApi(static function (): never {
+            throw new \RuntimeException('unexpected error '.self::API_KEY.' password=top-secret-value');
+        });
+        $client->send('13800138000', 'BTR-X', []);
+
+        $this->assertCount(3, $warnings);
+        foreach ($warnings as $entry) {
+            $context = $entry['context'];
+            $this->assertSame('138****8000', $context['phone'] ?? null);
+            $encoded = (string) json_encode($context, JSON_UNESCAPED_UNICODE);
+            $this->assertStringNotContainsString('13800138000', $encoded);
+            $this->assertStringNotContainsString(self::API_KEY, $encoded);
+            $this->assertStringNotContainsString('secret-jwt-token-999', $encoded);
+            $this->assertStringNotContainsString('top-secret-value', $encoded);
+        }
     }
 
     public function test_fallback_system_template_code_is_called_out_in_the_error(): void

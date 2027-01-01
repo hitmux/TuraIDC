@@ -1,7 +1,9 @@
 import importlib.util
 import sys
 import unittest
+from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT_PATH = Path(__file__).with_name("mofang_to_turaidc_migrator.py")
@@ -160,27 +162,40 @@ class MofangMigratorEnhancementsTest(unittest.TestCase):
         self.assertEqual(7, credit["user_id"])
         self.assertEqual("legacy", credit["account_type"])
         self.assertEqual("manual_recharge", credit["event_type"])
-        self.assertEqual(30.0, credit["change_amount"])
+        self.assertEqual(Decimal("30.00"), credit["change_amount"])
+        self.assertEqual(Decimal("0.00"), credit["balance_after"])
         self.assertEqual("CNY", credit["currency"])
         self.assertEqual("legacy_accounts", credit["origin_type"])
         self.assertEqual("legacy_account", credit["source_type"])
+
+        # 验证 Decimal 精度：0.30 - 0.10 不出现浮点 0.19999999999999998 误差。
+        precise_source = {**credit_source, "id": 9, "amount_in": "0.30", "amount_out": "0.10"}
+        precise_mapped = accounts_mapper.map_row(precise_source)
+        migrator._post_map_fix(accounts_mapper, precise_mapped, precise_source)
+        self.assertEqual(Decimal("0.20"), precise_mapped["change_amount"])
 
         shd_credit_mapper = self.mapper("shd_credit", "account_transactions")
         first_credit = {"id": 1, "uid": 7, "amount": "100.00", "balance": "100.00", "relid": 0, "description": "add funds", "create_time": 1767225600}
         mapped_first = shd_credit_mapper.map_row(first_credit)
         migrator._post_map_fix(shd_credit_mapper, mapped_first, first_credit)
-        self.assertEqual(100.0, mapped_first["change_amount"])
-        self.assertEqual(100.0, mapped_first["balance_after"])
+        self.assertEqual(Decimal("100.00"), mapped_first["change_amount"])
+        self.assertEqual(Decimal("100.00"), mapped_first["balance_after"])
         self.assertEqual("manual_recharge", mapped_first["event_type"])
         self.assertEqual("legacy_credit", mapped_first["source_type"])
 
         second_credit = {"id": 2, "uid": 7, "amount": "-20.00", "balance": "80.00", "relid": 77, "description": "invoice applied", "create_time": 1767312000}
         mapped_second = shd_credit_mapper.map_row(second_credit)
         migrator._post_map_fix(shd_credit_mapper, mapped_second, second_credit)
-        self.assertEqual(-20.0, mapped_second["change_amount"])
+        self.assertEqual(Decimal("-20.00"), mapped_second["change_amount"])
         self.assertEqual("consume", mapped_second["event_type"])
         self.assertEqual("invoice", mapped_second["source_type"])
-        self.assertEqual(80.0, migrator._credit_last_balance[7])
+        self.assertEqual(Decimal("80.00"), migrator._credit_last_balance[7])
+
+        third_credit = {"id": 3, "uid": 7, "amount": "-0.10", "balance": "79.90", "relid": 78, "description": "invoice applied", "create_time": 1767312100}
+        mapped_third = shd_credit_mapper.map_row(third_credit)
+        migrator._post_map_fix(shd_credit_mapper, mapped_third, third_credit)
+        self.assertEqual(Decimal("-0.10"), mapped_third["change_amount"])
+        self.assertEqual(Decimal("79.90"), mapped_third["balance_after"])
 
     def test_payments_only_orders_mappers_and_keeps_payment_gateway_whitelist(self):
         only_payments = self.migrator(payments_only=True)
@@ -330,16 +345,222 @@ class MofangMigratorEnhancementsTest(unittest.TestCase):
         self.assertLess(events.index("migrate:orders"), events.index("relations"))
         self.assertEqual("migrate:payments", events[-1])
 
+    def test_three_level_groups_and_products_end_to_end_with_catalog_history_sync_and_relations(self):
+        migrator = migrator_module.Migrator(
+            dump_path=Path("source.sql"),
+            db_config=migrator_module.DbConfig(),
+            dry_run=False,
+        )
+        fake_conn = FakeConnection()
+        migrator.conn = fake_conn
+        migrator._first_product_group_ids = {
+            "vps": 58,
+            "dedicated": 86,
+            "hosting": 87,
+            "domain": 88,
+            "other": 89,
+        }
+
+        source_rows = {
+            "shd_product_first_groups": [
+                (["id", "name", "order", "hidden", "create_time", "update_time"], [(5, "云服务器", 1, 0, 0, 0)]),
+            ],
+            "shd_product_groups": [
+                (["id", "gid", "name", "headline", "order", "hidden", "create_time", "update_time"], [(12, 5, "华东线路", "BGP", 1, 0, 0, 0)]),
+            ],
+            "shd_currencies": [
+                (["id", "code"], [(1, "CNY")]),
+            ],
+            "shd_pricing": [
+                (
+                    ["id", "type", "relid", "currency", "monthly", "msetupfee", "quarterly", "semiannually", "annually"],
+                    [(49, "product", 7, 1, "19.90", "0.00", -1, -1, -1)],
+                ),
+            ],
+            "shd_products": [
+                (
+                    [
+                        "id", "gid", "name", "type", "stock_control", "qty", "auto_setup",
+                        "pay_type", "pay_method", "is_truename", "hidden", "retired",
+                        "zjmf_api_id", "upstream_pid", "tax", "prorata_billing", "allow_qty", "order",
+                    ],
+                    [(7, 12, "云主机", "vps", 1, 5, "", "recurring", "prepayment", 0, 0, 0, 0, 0, 0, 0, 0, 1)],
+                ),
+            ],
+        }
+        migrator.catalog = migrator_module.CatalogHistory(source_rows)
+
+        inserted: dict[str, list[dict]] = {}
+
+        def capture_batch_insert(table, rows):
+            inserted.setdefault(table, []).extend(rows)
+
+        migrator._batch_insert = capture_batch_insert
+        migrator._migrate_table(self.mapper("shd_product_first_groups", "second_product_groups"), source_rows["shd_product_first_groups"])
+        migrator._migrate_table(self.mapper("shd_product_groups", "third_product_groups"), source_rows["shd_product_groups"])
+        migrator._migrate_table(self.mapper("shd_products", "products"), source_rows["shd_products"])
+
+        self.assertEqual(105, inserted["second_product_groups"][0]["id"])
+        self.assertEqual(58, inserted["second_product_groups"][0]["first_product_group_id"])
+        self.assertEqual(1012, inserted["third_product_groups"][0]["id"])
+        self.assertEqual(105, inserted["third_product_groups"][0]["second_product_group_id"])
+        self.assertEqual(1012, inserted["products"][0]["product_group_id"])
+        self.assertEqual(1, inserted["products"][0]["status"])
+
+        evidence = list(migrator._catalog_evidence())
+        by_table = {(item["source_table"], item["source_id"]): item["payload"] for item in evidence}
+        self.assertEqual(105, by_table[("shd_product_first_groups", 5)]["target_id"])
+        self.assertEqual(58, by_table[("shd_product_first_groups", 5)]["first_group_id"])
+        self.assertEqual(1012, by_table[("shd_product_groups", 12)]["target_id"])
+        self.assertEqual(105, by_table[("shd_product_groups", 12)]["second_group_id"])
+        self.assertEqual(1012, by_table[("shd_products", 7)]["target_group_id"])
+
+        # 验证 _sync_third_product_groups 兜底同步保持 +1000/+100 偏移。
+        inserted.clear()
+        fake_conn.fetchall_results = [[{"id": 105}]]
+        migrator._sync_third_product_groups(source_rows["shd_product_groups"])
+        self.assertEqual(1, len(inserted.get("third_product_groups", [])))
+        self.assertEqual(1012, inserted["third_product_groups"][0]["id"])
+        self.assertEqual(105, inserted["third_product_groups"][0]["second_product_group_id"])
+
+        # 验证 _check_relations 对内置 first_product_groups 外键使用真实存在性检查而非 1=1。
+        fake_conn.executed.clear()
+        fake_conn.fetchall_results = [[
+            {"child": "second_product_groups", "link": "first_product_group_id", "parent": "first_product_groups", "parent_key": "id"},
+            {"child": "third_product_groups", "link": "second_product_group_id", "parent": "second_product_groups", "parent_key": "id"},
+            {"child": "products", "link": "product_group_id", "parent": "third_product_groups", "parent_key": "id"},
+        ]]
+        fake_conn.fetchone_results = [None, None, None]
+        migrator._check_relations({"second_product_groups", "third_product_groups", "products"})
+        fk_checks = [sql for sql, _ in fake_conn.executed if "LEFT JOIN" in (sql or "")]
+        self.assertEqual(3, len(fk_checks))
+        self.assertTrue(all("p.`id` IS NULL" in sql and "AND 1=1" not in sql for sql in fk_checks))
+
+    def test_soft_delete_duplicate_payments_does_not_commit_early(self):
+        migrator = migrator_module.Migrator(
+            dump_path=Path("source.sql"),
+            db_config=migrator_module.DbConfig(),
+            dry_run=False,
+        )
+        fake_conn = FakeConnection()
+        fake_conn.rowcount = 1
+        migrator.conn = fake_conn
+        migrator._duplicate_payment_numbers = {"MFACC-43"}
+        stats = migrator_module.MigrationStats(table="shd_accounts", target="payments", inserted=2)
+
+        with patch.object(migrator, "_ensure_conn", side_effect=AssertionError("不得在事务内调用 _ensure_conn")):
+            migrator._soft_delete_duplicate_payments(stats)
+
+        self.assertEqual(0, fake_conn.commit_count)
+        self.assertEqual(1, stats.inserted)
+        self.assertTrue(any("UPDATE payments SET deleted_at = CURRENT_TIMESTAMP" in (sql or "") for sql, _ in fake_conn.executed))
+
+    def test_invoice_refund_metadata_survives_history_adapt(self):
+        invoice_mapper = self.mapper("shd_invoices", "invoices")
+        migrator = self.migrator()
+
+        # 场景 1：shd_accounts 无退款流水，但源 shd_invoices 含核实的退款元数据。
+        source_without_ledger = {
+            "id": 12, "uid": 7, "invoice_num": "INV12", "total": "100.00", "subtotal": "100.00",
+            "credit": "0", "type": "product", "status": "Refunded",
+            "refund_time": 1767398400, "refund_amount": "100.00", "refund_method": "balance",
+            "refund_trace_id": "RF-12", "refund_reason": "用户申请退款",
+        }
+        history = migrator_module.History({
+            "shd_invoices": [(list(source_without_ledger), [tuple(source_without_ledger.values())])],
+        })
+        mapped = invoice_mapper.map_row(source_without_ledger)
+        migrator._post_map_fix(invoice_mapper, mapped, source_without_ledger)
+        history.adapt("invoices", source_without_ledger, mapped)
+        self.assertEqual(5, mapped["status"])
+        self.assertEqual(Decimal("100.00"), mapped["paid_amount"])
+        self.assertEqual(Decimal("100.00"), mapped["refund_amount"])
+        self.assertEqual("balance", mapped["refund_method"])
+        self.assertEqual("RF-12", mapped["refund_trace_id"])
+        self.assertEqual("needs_reconciliation", mapped["config_snapshot"]["migration_payment_state"])
+
+        # 场景 2：shd_accounts 有完整入账与退款流水时，仍保留源表显式的 refund_method（不覆写为 legacy）。
+        history_with_ledger = migrator_module.History({
+            "shd_invoices": [(list(source_without_ledger), [tuple(source_without_ledger.values())])],
+            "shd_accounts": [
+                (["id", "uid", "invoice_id", "currency", "amount_in", "amount_out", "fees", "delete_time"],
+                 [(1, 7, 12, "CNY", "100.00", "0.00", "0.00", 0), (2, 7, 12, "CNY", "0.00", "100.00", "0.00", 0)]),
+            ],
+        })
+        mapped2 = invoice_mapper.map_row(source_without_ledger)
+        migrator._post_map_fix(invoice_mapper, mapped2, source_without_ledger)
+        history_with_ledger.adapt("invoices", source_without_ledger, mapped2)
+        self.assertEqual(Decimal("100.00"), mapped2["paid_amount"])
+        self.assertEqual(Decimal("100.00"), mapped2["refund_amount"])
+        self.assertEqual("balance", mapped2["refund_method"])
+
+    def test_post_process_relations_filters_soft_deleted_and_cross_user_rows(self):
+        migrator = self.migrator()
+        fake_conn = FakeConnection()
+        migrator.conn = fake_conn
+        source_rows = {
+            "shd_invoices": [
+                (["id", "uid", "delete_time"], [
+                    (50, 7, 0),    # 正常同用户账单
+                    (51, 8, 0),    # 跨用户账单（uid=8 != order uid=7）
+                    (52, 7, 100),  # 软删账单
+                ]),
+            ],
+            "shd_orders": [
+                (["id", "uid", "invoiceid", "delete_time"], [
+                    (5, 7, 50, 0),    # 正常
+                    (6, 7, 51, 0),    # 跨用户账单
+                    (7, 7, 52, 0),    # 指向软删账单
+                    (8, 7, 50, 100),  # 软删订单
+                ]),
+            ],
+            "shd_host": [
+                (["id", "uid", "orderid", "productid", "delete_time"], [
+                    (100, 7, 5, 10, 0),    # 正常
+                    (101, 9, 5, 11, 0),    # 跨用户服务（uid=9 != 7）
+                    (102, 7, 5, 12, 100),  # 软删服务
+                    (103, 7, 6, 13, 0),    # 订单 6 正常（与账单 51 跨用户，但与订单 6 同用户）
+                    (104, 7, 8, 14, 0),    # 指向软删订单 8
+                ]),
+            ],
+        }
+        migrator._post_process_relations(source_rows)
+        invoice_updates = [params for sql, params in fake_conn.executed if "UPDATE `invoices`" in (sql or "")]
+        order_updates = [params for sql, params in fake_conn.executed if "UPDATE `orders`" in (sql or "")]
+        service_updates = [params for sql, params in fake_conn.executed if "UPDATE `services`" in (sql or "")]
+
+        self.assertEqual([(5, 10, 100, 50)], invoice_updates)
+        self.assertEqual([(100, 10, 5), (103, 13, 6)], order_updates)
+        self.assertEqual([(50, 100)], service_updates)
+
+    def test_main_payments_only_dry_run_requires_credentials(self):
+        argv = [
+            "mofang_to_turaidc_migrator.py",
+            "--dump", str(Path(__file__)),
+            "--config", "/nonexistent/mofang_migrate.conf",
+            "--payments-only",
+            "--dry-run",
+        ]
+        with patch.object(sys, "argv", argv), \
+             patch.dict("os.environ", {}, clear=True), \
+             patch.object(migrator_module.Migrator, "run", side_effect=AssertionError("缺少凭据前不应调用 run()")), \
+             self.assertLogs("migrator", "ERROR"):
+            self.assertEqual(2, migrator_module.main())
+
 
 class FakeConnection:
     def __init__(self):
         self.executed = []
+        self.commit_count = 0
+        self.rowcount = 0
+        self.fetchall_results = []
+        self.fetchone_results = []
 
     def cursor(self, *args, **kwargs):
         return FakeCursor(self)
 
     def commit(self):
-        pass
+        self.commit_count += 1
 
     def close(self):
         pass
@@ -348,6 +569,7 @@ class FakeConnection:
 class FakeCursor:
     def __init__(self, connection):
         self.connection = connection
+        self.rowcount = connection.rowcount
 
     def __enter__(self):
         return self
@@ -357,9 +579,17 @@ class FakeCursor:
 
     def execute(self, sql, params=None):
         self.connection.executed.append((sql, params))
+        self.rowcount = self.connection.rowcount
 
     def fetchall(self):
+        if self.connection.fetchall_results:
+            return self.connection.fetchall_results.pop(0)
         return []
+
+    def fetchone(self):
+        if self.connection.fetchone_results:
+            return self.connection.fetchone_results.pop(0)
+        return None
 
 
 if __name__ == "__main__":

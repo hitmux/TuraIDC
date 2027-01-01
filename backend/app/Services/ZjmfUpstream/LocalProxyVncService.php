@@ -7,6 +7,7 @@ namespace App\Services\ZjmfUpstream;
 use App\Exceptions\BusinessException;
 use App\Models\User;
 use App\Services\ClientServiceConsole\ServiceVncService;
+use App\Support\OutboundEndpointPolicy;
 use App\Support\PublicUrl;
 
 final class LocalProxyVncService
@@ -27,6 +28,8 @@ final class LocalProxyVncService
             $this->validateNativeForm($data);
             [$service, $binding] = $this->access->resolve($user, $id);
             $this->access->controllerTarget($service);
+            $site = (string) $binding->downstream_url;
+            $origin = $this->financeOrigin($site);
         } catch (BusinessException $exception) {
             return $this->failure($exception->getMessage());
         } catch (\Throwable) {
@@ -34,8 +37,6 @@ final class LocalProxyVncService
         }
 
         try {
-            $site = (string) $binding->downstream_url;
-            $origin = $this->financeOrigin($site);
             $relay = $this->relayPrefix($origin);
             if ($relay === null) {
                 return $this->failure('本站 VNC 中转地址与财务站点不兼容');
@@ -85,8 +86,34 @@ final class LocalProxyVncService
             || array_intersect(['user', 'pass', 'query', 'fragment'], array_keys($parts))) {
             throw new BusinessException('原购买绑定缺少有效的财务站点');
         }
+        if ($scheme !== 'https' && ! $this->isAllowedInsecureOriginHost($host)) {
+            throw new BusinessException('原购买绑定的财务站点必须使用 HTTPS');
+        }
 
         return $scheme.'://'.$host.($port !== null && $port !== ($scheme === 'https' ? 443 : 80) ? ':'.$port : '');
+    }
+
+    private function isAllowedInsecureOriginHost(string $host): bool
+    {
+        $normalizedHost = rtrim(strtolower(trim($host, '[]')), '.');
+        $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
+        foreach ($allowedHosts as $pattern) {
+            $normalizedPattern = rtrim(strtolower(trim($pattern, '[]')), '.');
+            if ($normalizedPattern === '') {
+                continue;
+            }
+            if ($normalizedPattern === $normalizedHost) {
+                return true;
+            }
+            if (str_starts_with($normalizedPattern, '*.')) {
+                $suffix = substr($normalizedPattern, 1);
+                if ($normalizedHost !== substr($suffix, 1) && str_ends_with($normalizedHost, $suffix)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private function relayPrefix(string $origin): ?string

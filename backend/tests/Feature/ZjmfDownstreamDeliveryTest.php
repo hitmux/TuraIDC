@@ -522,6 +522,33 @@ class ZjmfDownstreamDeliveryTest extends TestCase
     }
 
     #[Test]
+    public function recorded_reason_redacts_pushed_connection_password_and_structured_secrets(): void
+    {
+        $token = str_repeat('t', 32);
+        Http::fake([
+            '*' => Http::response([
+                'status' => 400,
+                'msg' => 'sync rejected for PushPass123 password=InlineSecret99 token='.$token,
+            ], 400),
+        ]);
+
+        [$service, $binding] = $this->makeServiceWithBinding(
+            ServiceStatus::SUSPENDED,
+            self::PUBLIC_URL,
+            $token
+        );
+
+        $this->runJob($service, ZjmfDownstreamPushService::TYPE_SUSPEND, $this->event(100))->assertNotReleased();
+
+        $binding->refresh();
+        $reason = (string) $this->deliveryState($binding)['reason'];
+        $this->assertStringNotContainsString('PushPass123', $reason);
+        $this->assertStringNotContainsString('InlineSecret99', $reason);
+        $this->assertStringNotContainsString($token, $reason);
+        $this->assertStringContainsString('[redacted]', $reason);
+    }
+
+    #[Test]
     public function retry_command_dispatches_due_and_manual_bindings(): void
     {
         Queue::fake();

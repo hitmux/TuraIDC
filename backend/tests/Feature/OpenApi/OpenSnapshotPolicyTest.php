@@ -307,6 +307,7 @@ final class OpenSnapshotPolicyTest extends TestCase
         );
         $transform = Mockery::mock(ServiceTransformService::class);
         $transform->shouldReceive('canManageService')->andReturn(true);
+        $transform->shouldReceive('canExecuteConsoleActions')->andReturn(true);
         $service = new ServiceSnapshotService(
             Mockery::mock(OperationLogService::class),
             $detailService,
@@ -332,6 +333,27 @@ final class OpenSnapshotPolicyTest extends TestCase
             ->assertDontSee('当前上游不支持自动快照策略');
     }
 
+    public function test_change_snapshot_policy_rejects_non_active_or_unexecutable_service_before_runtime(): void
+    {
+        $this->service->forceFill(['status' => ServiceStatus::SUSPENDED])->save();
+        $before = count($this->runtime->changes);
+
+        try {
+            app(ServiceSnapshotService::class)->changeSnapshotPolicyForUser(
+                $this->owner,
+                (int) $this->service->id,
+                ['action' => 'create', 'name' => '每日', 'weekdays' => [1], 'hours' => [0], 'keep_days' => 7, 'overwrite' => false],
+                []
+            );
+            $this->fail('非 ACTIVE 状态实例不应允许修改快照策略');
+        } catch (BusinessException $exception) {
+            $this->assertSame(42200, $exception->getErrorCode());
+            $this->assertSame('当前实例状态不支持该操作', $exception->getMessage());
+        }
+
+        $this->assertCount($before, $this->runtime->changes);
+    }
+
     private function bindRealSnapshotServiceWithFakeRuntime(): void
     {
         $detailService = Mockery::mock(ServiceDetailService::class);
@@ -340,13 +362,16 @@ final class OpenSnapshotPolicyTest extends TestCase
                 throw new BusinessException('服务不存在', 40400, 404);
             }
 
-            return $this->service;
+            return $this->service->refresh();
         });
         $detailService->shouldReceive('resolveUpstreamContext')->andReturnUsing(
             fn (Service $service): array => [$this->runtime, $this->supplier, 'host-99', 'jwt']
         );
         $transform = Mockery::mock(ServiceTransformService::class);
         $transform->shouldReceive('canManageService')->andReturn(true);
+        $transform->shouldReceive('canExecuteConsoleActions')->andReturnUsing(
+            static fn (Service $service): bool => (int) $service->status === ServiceStatus::ACTIVE
+        );
         $logs = Mockery::mock(OperationLogService::class);
         $logs->shouldReceive('writeServiceConsoleLog')->andReturnNull();
         $logs->shouldReceive('write')->andReturnNull();

@@ -7,6 +7,7 @@ namespace App\Services\OpenApi;
 use App\Exceptions\BusinessException;
 use App\Models\ApiKey;
 use App\Models\User;
+use App\Services\Security\EmailPolicyService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -73,8 +74,17 @@ final class OpenAutomationAccess
             ->enabled()
             ->where('user_id', (int) $row->user_id)
             ->find((int) $row->api_key_id);
-        if (! $key instanceof ApiKey || $key->isExpired()
-            || ! User::query()->where('status', 1)->whereKey($key->user_id)->exists()) {
+        if (! $key instanceof ApiKey || $key->isExpired()) {
+            return null;
+        }
+        $user = User::query()->where('status', 1)->find($key->user_id);
+        if (! $user instanceof User
+            || $user->api_access_status !== 'approved'
+            || (int) $key->api_access_version !== (int) $user->api_access_version) {
+            return null;
+        }
+        $email = trim((string) ($user->email ?? ''));
+        if ($email !== '' && app(EmailPolicyService::class)->isBanned($email)) {
             return null;
         }
         try {
@@ -85,6 +95,8 @@ final class OpenAutomationAccess
         } catch (BusinessException) {
             return null;
         }
+
+        $key->setRelation('user', $user);
 
         return $key;
     }

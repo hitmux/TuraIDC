@@ -20,9 +20,14 @@ accepted('/client/payments?order_id=123&from=website');
 accepted('/client/payments?order_id=123&next=%2Fclient%2Forders%3Fpage%3D2%26tab%3Dall');
 accepted('/client/pay?return_url=https%3A%2F%2Fexample.com%2Fcallback%3Fa%3D1%26b%3D2');
 accepted('/client/search?q=%E4%B8%AD%E6%96%87%20%E6%90%9C%E7%B4%A2&tag=a%26b');
+accepted('/client/orders/100%25');
 accepted('/client/orders/100%25?x=1');
+accepted('/client/orders/%E4%B8%AD%E6%96%87/100%25');
 accepted('/client/invoices#/detail');
 accepted('/client/pay?order_id=1#pay');
+
+// 退出登录预编码包含合法 %25 的路径，解一层后仍放行
+assert.equal(resolveRedirectPath(encodeURIComponent('/client/orders/100%25?x=1')), '/client/orders/100%25?x=1');
 
 // 退出登录的 Header 会先用 encodeURIComponent 传 redirect，这里只解一层并保留嵌套编码
 assert.equal(
@@ -78,6 +83,10 @@ rejected('/client/pay?x=1\n');
 rejected('/client/pay?x=%0A');
 rejected('/client/pay?x=%250D%250A');
 rejected('/client/pay?x=%00');
+rejected('/client/pay?x=%0D%0A&y=%ZZ');
+rejected('/client/pay?x=%00&y=%');
+rejected('/client/pay?x=%FF%0A&y=1');
+rejected('/client/pay?x=%E2%80%A8&y=%ZZ');
 rejected('/client/pay#%09tab');
 
 // 编码绕过：%2F、%5C、控制字符编码、多重编码与畸形编码
@@ -103,6 +112,13 @@ rejected('/client/%00evil.com');
 rejected('/client/%2e%2e//evil.com');
 rejected('/client/%ZZ');
 rejected('/client/100%');
+
+// 多重编码 + 孤立/非法 % 组合绕过
+rejected('/%252Fevil.com/100%25');
+rejected('/%255Cevil.com/100%25');
+rejected('/%250D%250Aevil/100%25');
+rejected('%2F%25252Fevil.com%2525');
+rejected('/%25252Fevil.com/100%25');
 
 // 自定义 fallback 只在拒绝时生效
 assert.equal(resolveRedirectPath('//evil.com', '/client/login'), '/client/login');

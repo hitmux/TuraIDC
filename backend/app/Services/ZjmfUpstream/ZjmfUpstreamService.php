@@ -42,7 +42,7 @@ class ZjmfUpstreamService
     public function jwtKey(string $protocol = 'finance'): string
     {
         $key = (string) config('app.key');
-        if (trim($key) === '' || $key === 'base64:') {
+        if (! UpstreamJwt::isUsableKey($key)) {
             return '';
         }
 

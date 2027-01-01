@@ -32,7 +32,8 @@ final class LocalProxyNatRequest extends FormRequest
     {
         return [function (Validator $validator): void {
             $allowed = $this->rules() + array_fill_keys(self::TRANSPORT_FIELDS, true);
-            if (array_diff_key($this->all(), $allowed)
+            if (($this->isMethod('POST') && $this->query->count() > 0)
+                || array_diff_key($this->all(), $allowed)
                 || array_filter($this->all(), static fn ($value) => $value !== null && ! is_string($value) && ! is_int($value))) {
                 $validator->errors()->add('request', '端口转发请求包含无效参数');
             }

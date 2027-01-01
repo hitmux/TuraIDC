@@ -177,6 +177,18 @@ class ApiKeyService
             throw new BusinessException('API 密钥不可用或已过期', 40300, 403);
         }
 
+        $user = User::query()->find($userId);
+        if (! $user instanceof User) {
+            throw new BusinessException('API 密钥不可用或已过期', 40300, 403);
+        }
+
+        app(ApiAccessService::class)->assertApproved($user);
+        if ((int) $key->api_access_version !== (int) $user->api_access_version) {
+            throw new BusinessException('API 密钥已撤销，请重新生成', 40300, 403);
+        }
+
+        $key->setRelation('user', $user);
+
         return $key;
     }
 

@@ -77,6 +77,7 @@ class OrderService
             ZjmfV10Reservation::assertOrderHasItsInvoice($lockedOrder, $invoice);
             $releasedV10Stock = false;
 
+            $wasInFlight = false;
             if ($invoice instanceof Invoice) {
                 throw_if(
                     $invoice->requiresPaymentReconciliation(),
@@ -114,15 +115,17 @@ class OrderService
                     $this->paymentService->syncProjection($pendingPayment);
                 }
 
+                $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id, $invoice);
                 $releasedV10Stock = ZjmfV10Reservation::release($invoice);
                 if ((int) $invoice->status !== InvoiceStatus::CANCELLED) {
                     $invoice->forceFill([
                         'status' => InvoiceStatus::CANCELLED,
                     ])->save();
                 }
+            } else {
+                $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id, null);
             }
 
-            $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id);
             $lockedOrder->forceFill([
                 'status' => OrderStatus::CANCELLED,
             ])->save();

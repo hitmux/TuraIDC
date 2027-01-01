@@ -9,10 +9,12 @@ use App\Constants\OrderStatus;
 use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductUpstreamBinding;
 use App\Services\Finance\CheckoutSecurityService;
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -61,13 +63,43 @@ final class StockReservation
             ->all();
     }
 
-    public static function countsAsOpen(Order $order, int $productId): bool
+    public static function countsAsOpen(Order $order, int $productId, ?Invoice $invoice = null): bool
     {
-        return (int) $order->product_id === $productId
-            && $order->type === OrderType::NEW
-            && data_get($order->config_snapshot, 'legacy.source_status') === null
-            && in_array((int) $order->status, self::OPEN_ORDER_STATUSES, true)
-            && ($order->service_id === null || $order->service()->where('status', ServiceStatus::PENDING)->exists());
+        if (
+            (int) $order->product_id !== $productId
+            || $order->type !== OrderType::NEW
+            || data_get($order->config_snapshot, 'legacy.source_status') !== null
+            || ! in_array((int) $order->status, self::OPEN_ORDER_STATUSES, true)
+            || ($order->service_id !== null && ! $order->service()->where('status', ServiceStatus::PENDING)->exists())
+        ) {
+            return false;
+        }
+
+        $resolvedInvoice = $invoice instanceof Invoice
+            ? $invoice
+            : ($order->relationLoaded('invoice') ? $order->invoice : $order->invoice()->first());
+
+        return $resolvedInvoice instanceof Invoice && self::invoiceCountsAsOpen($resolvedInvoice);
+    }
+
+    private static function invoiceCountsAsOpen(Invoice $invoice): bool
+    {
+        $status = (int) $invoice->status;
+        if (in_array($status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_REFUNDED], true)) {
+            return true;
+        }
+
+        if (! in_array($status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true)) {
+            return false;
+        }
+
+        if ($invoice->created_at === null) {
+            return false;
+        }
+
+        return Carbon::parse($invoice->created_at)->gt(
+            now()->subSeconds(CheckoutSecurityService::paymentSessionTtlSeconds())
+        );
     }
 
     public static function available(int $remoteStock, int $reserved): int

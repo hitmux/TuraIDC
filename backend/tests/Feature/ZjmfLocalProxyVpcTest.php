@@ -61,9 +61,12 @@ final class ZjmfLocalProxyVpcTest extends ZjmfLocalProxyTestCase
         }
         $form = ['name' => 'VPC-A1', 'data_center_id' => (string) $id, 'ips' => ''];
         $this->post($path, $form)->assertJsonPath('status', 405);
-        config(['services.zjmf_upstream.local_purchase_enabled' => false]);
+        config(['services.zjmf_upstream.local_purchase_enabled' => false, 'services.zjmf_upstream.local_vpc_enabled' => true]);
         $this->post($path, $form, $auth)->assertJsonPath('status', 400);
-        config(['services.zjmf_upstream.local_purchase_enabled' => true]);
+        config(['services.zjmf_upstream.local_purchase_enabled' => true, 'services.zjmf_upstream.local_vpc_enabled' => false]);
+        $this->post($path, $form, $auth)->assertJsonPath('status', 400)
+            ->assertJsonPath('msg', '当前主控未提供独立客户隔离，本地代理暂不开放 VPC/固定 NAT 新购开通');
+        config(['services.zjmf_upstream.local_vpc_enabled' => true]);
         foreach ([
             ['ips' => '10.0.0.0/24'], ['name' => '<invalid>'], ['name' => ''],
             ['data_center_id' => $id + 1], ['downstream_client_id' => 1], ['vpc' => 3],
@@ -82,6 +85,7 @@ final class ZjmfLocalProxyVpcTest extends ZjmfLocalProxyTestCase
 
     public function test_vpc_add_claims_logical_network_and_settle_explicitly_refuses_unisolated_master_purchase(): void
     {
+        config(['services.zjmf_upstream.local_vpc_enabled' => true]);
         $site = $this->purchaseFixture();
         $network = $this->createNetwork();
         $other = $this->createNetwork();
@@ -96,6 +100,7 @@ final class ZjmfLocalProxyVpcTest extends ZjmfLocalProxyTestCase
         $otherSite = ['downstream_host_id' => 37, 'downstream_id' => 37, 'downstream_client_id' => 8] + $site;
         $this->clearCart($otherSite)->assertJsonPath('status', 200);
         $this->addCart($otherSite, $options)->assertJsonPath('status', 400);
+        config(['services.zjmf_upstream.local_vpc_enabled' => false]);
         $this->settleCart($site)->assertJsonPath('status', 400)
             ->assertJsonPath('msg', '当前主控未提供独立客户隔离，本地代理暂不开放 VPC/固定 NAT 新购开通');
         $this->assertFalse(Invoice::where('user_id', $this->buyer->id)->exists());
@@ -105,6 +110,7 @@ final class ZjmfLocalProxyVpcTest extends ZjmfLocalProxyTestCase
 
     public function test_fixed_customer_or_network_fields_are_rejected_and_fixed_nat_has_no_client_vpc_name(): void
     {
+        config(['services.zjmf_upstream.local_vpc_enabled' => true]);
         $site = $this->purchaseFixture();
         $network = $this->createNetwork();
         $identity = 'a'.str_repeat('b', 63);

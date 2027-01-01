@@ -42,6 +42,7 @@ use App\Services\Upstream\ProviderResolver;
 use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
 use App\Services\ZjmfUpstream\LocalProxyRuntime;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
+use App\Support\DatabaseSchema;
 use App\Support\ManualServiceStatusOverride;
 use App\Support\Money;
 use App\Support\ProductAutoSetup;
@@ -238,6 +239,23 @@ class ProvisionService
         $product = $invoice->product;
         if (! $product) {
             return null;
+        }
+
+        if (app(ServiceRefundHoldService::class)->activeHoldForInvoice((int) $invoice->id) !== null) {
+            throw new RefundHoldException;
+        }
+
+        $hasPendingOriginalRefund = DatabaseSchema::hasTable('payments')
+            && Payment::query()
+                ->where('invoice_id', (int) $invoice->id)
+                ->get()
+                ->contains(static fn (Payment $payment): bool => in_array(
+                    (string) data_get($payment->callback_raw, 'original_refund.state', ''),
+                    ['processing', 'unknown'],
+                    true
+                ));
+        if ($hasPendingOriginalRefund) {
+            throw new RefundHoldException('账单存在待核对的原路退款，暂不能开通；请人工核对');
         }
 
         Log::info('[自动开通] 基于账单开通（无关联订单）', [

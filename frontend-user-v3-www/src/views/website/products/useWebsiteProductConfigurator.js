@@ -79,7 +79,12 @@ export function shouldShowNumberConfigInSummary(cfg, value) {
     return false;
   }
 
-  return !(DATA_DISK_KEY.test(String(cfg?.key || "")) && Number(value) <= 0);
+  if (DATA_DISK_KEY.test(String(cfg?.key || ""))) {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0;
+  }
+
+  return true;
 }
 
 // 上游把「明确禁止」这类购买须知做成了普通单选配置项，后端归一化后
@@ -668,7 +673,7 @@ export function useWebsiteProductConfigurator(productDetail) {
       return `${text}${unit}`;
     }
 
-    if (["system_disk_size", "data_disk_size"].includes(key)) {
+    if (key === "system_disk_size" || DATA_DISK_KEY.test(key)) {
       return `${text}G`;
     }
 

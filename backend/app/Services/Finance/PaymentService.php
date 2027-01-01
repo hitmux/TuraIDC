@@ -29,6 +29,7 @@ use App\Models\Service;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\Auth\AccountPolicyService;
+use App\Services\Automation\AutoRenewService;
 use App\Services\ClientServiceConsole\ServiceChangeRecovery;
 use App\Services\ClientServiceConsole\ServiceTrafficPackageService;
 use App\Services\ClientServiceConsole\ServiceUpgradeService;
@@ -48,6 +49,7 @@ use App\Services\Referral\ReferralService;
 use App\Services\User\AccountService;
 use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
 use App\Services\ZjmfUpstream\LocalProxyRenewalService;
+use App\Support\DatabaseSchema;
 use App\Support\SecretLogData;
 use App\Support\StockReservation;
 use App\Support\VersionedJson;
@@ -136,14 +138,24 @@ class PaymentService
             return DB::transaction(function () use ($invoice, $user, $traceId, $context, $autoRenewServiceId, $expectedExpiresAt) {
                 $lockedService = null;
                 if ($autoRenewServiceId !== null) {
+                    $windowStart = now()->startOfDay();
+                    $graceWindowStart = AutoRenewService::graceWindowStart();
                     // 与续费建单保持同一行锁顺序（服务 -> 账单 -> 订单 -> 支付 -> 用户），扣款提交前串行化授权撤销、状态与到期时间变更。
                     $lockedService = Service::query()
                         ->where('id', $autoRenewServiceId)
                         ->where('user_id', (int) $user->id)
                         ->where('auto_renew', 1)
-                        ->whereIn('status', [ServiceStatus::ACTIVE, ServiceStatus::EXPIRED])
                         ->where('expires_at', $expectedExpiresAt)
-                        ->where('expires_at', '>=', now()->startOfDay())
+                        ->where(function ($query) use ($windowStart, $graceWindowStart): void {
+                            $query->where(function ($activeQuery) use ($windowStart): void {
+                                $activeQuery->whereIn('status', [ServiceStatus::ACTIVE, ServiceStatus::EXPIRED])
+                                    ->where('expires_at', '>=', $windowStart);
+                            })->orWhere(function ($graceQuery) use ($graceWindowStart): void {
+                                $graceQuery->where('status', ServiceStatus::SUSPENDED)
+                                    ->where('suspended_reason', Service::SUSPENDED_REASON_EXPIRED)
+                                    ->where('expires_at', '>=', $graceWindowStart);
+                            });
+                        })
                         ->lockForUpdate()
                         ->first();
                     if (! $lockedService instanceof Service) {
@@ -319,6 +331,9 @@ class PaymentService
                 if ($lockedInvoice instanceof Invoice) {
                     $this->assertInvoicePaymentReconciled($lockedInvoice);
                     $this->assertVerifiedLegacyPaymentAttempt($lockedInvoice);
+                    if (isset($context['expected_invoice_amount']) && $context['expected_invoice_amount'] !== (string) $lockedInvoice->amount) {
+                        throw new BusinessException('账单金额与预期不一致，已停止支付，请重新核对', 40900, 409);
+                    }
                 }
 
                 throw_if(
@@ -351,6 +366,11 @@ class PaymentService
                             'trace_id' => $traceId,
                         ]
                     );
+                }
+
+                if ($lockedOrder->invoice instanceof Invoice) {
+                    // 原生 V10/本地代理预留：与余额扣款同一事务确认付款并标记待履约；普通账单与续费账单无副作用。
+                    ZjmfV10Reservation::confirmPayment($lockedOrder->invoice, $context['local_purchase_identity'] ?? null);
                 }
 
                 $lockedOrder->forceFill([
@@ -2578,7 +2598,9 @@ class PaymentService
         // 原路退款与余额退款的叠加超额退款。
         $invoiceIdForKey = $targetInvoice instanceof Invoice
             ? (int) $targetInvoice->id
-            : (int) (Invoice::query()->where('order_id', (int) $order->id)->orderByDesc('id')->value('id') ?? 0);
+            : ((int) ($context['expected_refund_invoice_id'] ?? 0) > 0
+                ? (int) $context['expected_refund_invoice_id']
+                : (int) (Invoice::query()->where('order_id', (int) $order->id)->orderByDesc('id')->value('id') ?? 0));
         $lockKey = $invoiceIdForKey > 0
             ? "lock:refund:invoice:{$invoiceIdForKey}"
             : "lock:refund:{$gateway}:order:{$order->id}";
@@ -2681,15 +2703,12 @@ class PaymentService
                     );
                     throw_if(abs($refundAmount - $refundableAmount) > 0.00001, new BusinessException('当前仅支持按原支付金额全额退款'));
 
-                    $holdResult = ['active_ids' => [], 'created_ids' => []];
-                    if ($enforceResourceGuard) {
-                        if ($serviceChangeNotApplied !== true) {
-                            app(InvoiceRefundResourceGuard::class)->assertRefundable($invoice);
-                        }
-                        $holdResult = $this->refundHoldService()->acquireForInvoice($invoice, array_merge($context, [
-                            'refund_hold_reason' => 'admin_refund_pending',
-                        ]));
+                    if ($enforceResourceGuard && $serviceChangeNotApplied !== true) {
+                        app(InvoiceRefundResourceGuard::class)->assertRefundable($invoice);
                     }
+                    $holdResult = $this->refundHoldService()->acquireForInvoice($invoice, array_merge($context, [
+                        'refund_hold_reason' => $enforceResourceGuard ? 'admin_refund_pending' : 'refund_pending',
+                    ]));
 
                     $refundReason = trim((string) ($payload['remark'] ?? ''));
                     if ($refundReason === '') {
@@ -2727,8 +2746,11 @@ class PaymentService
                     return $snapshot;
                 }, 3);
             };
-            $snapshot = $enforceResourceGuard && $targetInvoice instanceof Invoice
-                ? $this->withProvisionOrderLocks($targetInvoice, $preflight)
+            $lockInvoice = $targetInvoice instanceof Invoice
+                ? $targetInvoice
+                : ($invoiceIdForKey > 0 ? Invoice::query()->find($invoiceIdForKey) : null);
+            $snapshot = $lockInvoice instanceof Invoice
+                ? $this->withProvisionOrderLocks($lockInvoice, $preflight)
                 : $preflight();
 
             return $this->submitOriginalRefund($snapshot, $context);
@@ -2899,7 +2921,7 @@ class PaymentService
         } catch (Throwable $gatewayException) {
             if (! isset($snapshot['cash_hold_id']) && $this->isDefiniteGatewayRefundFailure($gatewayException)) {
                 $this->releaseClaimAfterDefiniteGatewayFailure($snapshot, $gatewayException);
-                if ($enforceResourceGuard && $createdHoldIds !== []) {
+                if ($createdHoldIds !== []) {
                     try {
                         $released = $this->refundHoldService()->releaseForAttempt($createdHoldIds, 'gateway_refund_rejected');
                         Log::warning('[退款hold] 网关明确拒绝退款，已释放本次新建 hold', [
@@ -2924,7 +2946,7 @@ class PaymentService
                 throw $gatewayException;
             }
 
-            if ($enforceResourceGuard) {
+            if ($enforceResourceGuard || $activeHoldIds !== [] || $createdHoldIds !== []) {
                 // 超时/连接失败/响应丢失/响应解析异常：上游可能已执行退款，绝不能释放 hold。
                 Log::error('[退款hold] 网关退款结果不确定，保留 hold 等待人工对账', [
                     'gateway' => $gateway,
@@ -3243,6 +3265,10 @@ class PaymentService
             ])->save();
             $this->syncProjection($payment);
 
+            $wasInFlight = $lockedOrder instanceof Order
+                ? StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id, $invoice)
+                : false;
+
             $this->markInvoiceRefunded(
                 $invoice,
                 $refundRecord,
@@ -3266,7 +3292,6 @@ class PaymentService
                 ];
             }
 
-            $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id);
             $lockedOrder->forceFill([
                 'status' => OrderStatus::REFUNDED,
             ])->save();
@@ -3504,12 +3529,15 @@ class PaymentService
                     throw_if($refundAmount <= 0, new BusinessException('退款金额不正确'));
                     throw_if($refundAmount - $refundableAmount > 0.00001, new BusinessException('退款金额超过原单可退金额'));
 
-                    if ($enforceResourceGuard) {
-                        if ($serviceChangeNotApplied !== true) {
-                            app(InvoiceRefundResourceGuard::class)->assertRefundable($lockedInvoice);
-                        }
+                    if ($enforceResourceGuard && $serviceChangeNotApplied !== true) {
+                        app(InvoiceRefundResourceGuard::class)->assertRefundable($lockedInvoice);
+                    }
+                    if ($enforceResourceGuard
+                        || (int) ($lockedInvoice->order_id ?? 0) > 0
+                        || (int) ($lockedInvoice->service_id ?? 0) > 0
+                        || $this->refundHoldService()->provisionLockOrderIdsForInvoice($lockedInvoice) !== []) {
                         $this->refundHoldService()->acquireForInvoice($lockedInvoice, array_merge($context, [
-                            'refund_hold_reason' => 'admin_refund_pending',
+                            'refund_hold_reason' => $enforceResourceGuard ? 'admin_refund_pending' : 'refund_pending',
                         ]));
                     }
 
@@ -3589,6 +3617,10 @@ class PaymentService
                         $this->syncProjection($payment);
                     }
 
+                    $wasInFlight = $isFullyRefunded && $order instanceof Order
+                        ? StockReservation::countsAsOpen($order, (int) $order->product_id, $lockedInvoice)
+                        : false;
+
                     if ($isFullyRefunded) {
                         $this->markInvoiceRefunded($lockedInvoice, $refundRecord, $refundMethod, $refundAmount, $context);
                     } else {
@@ -3603,7 +3635,6 @@ class PaymentService
                     // 全额退款时强制同步关联订单状态并回补库存，不依赖外部 payload.scope 是否包含 'order'，
                     // 避免仅传 scope=['payment'] 时留下「账单已全退、订单仍 PAID、库存未回补」的脏状态。
                     if ($isFullyRefunded && $order instanceof Order) {
-                        $wasInFlight = StockReservation::countsAsOpen($order, (int) $order->product_id);
                         $order->forceFill([
                             'status' => OrderStatus::REFUNDED,
                         ])->save();
@@ -3638,9 +3669,7 @@ class PaymentService
                 }, 3);
             };
 
-            return $enforceResourceGuard
-                ? $this->withProvisionOrderLocks($invoice, $refund)
-                : $refund();
+            return $this->withProvisionOrderLocks($invoice, $refund);
         }, '退款处理中，请勿重复提交');
     }
 
@@ -4046,7 +4075,7 @@ class PaymentService
                     app(PluginConsolePurchaseService::class)->fulfill($order);
                 } elseif ($upgradeKind === 'host_upgrade') {
                     app(ServiceUpgradeService::class)
-                        ->processPaidUpgradeOrder($order);
+                        ->processPaidUpgradeOrder($order, fromAutomaticFulfillment: true);
                 } else {
                     app(ServiceTrafficPackageService::class)
                         ->processPaidTrafficPackageOrder($order);
@@ -4173,7 +4202,27 @@ class PaymentService
                 foreach ($invoices as $invoice) {
                     $snapshot = (array) $invoice->config_snapshot;
                     if (empty($snapshot['fulfillment_pending']) || $invoice->requiresPaymentReconciliation()
-                        || ! empty($snapshot['requires_refund'])) {
+                        || ! empty($snapshot['requires_refund'])
+                        || data_get($snapshot, 'direct_upgrade_reconciliation.status') === 'failed') {
+                        continue;
+                    }
+
+                    $holdService = $this->refundHoldService();
+                    if ($holdService->activeHoldForInvoice((int) $invoice->id) !== null
+                        || ((int) ($invoice->order_id ?? 0) > 0 && $holdService->activeHoldForOrder((int) $invoice->order_id) !== null)) {
+                        continue;
+                    }
+
+                    $hasPendingOriginalRefund = DatabaseSchema::hasTable('payments')
+                        && Payment::query()
+                            ->where('invoice_id', (int) $invoice->id)
+                            ->get()
+                            ->contains(static fn (Payment $payment): bool => in_array(
+                                (string) data_get($payment->callback_raw, 'original_refund.state', ''),
+                                ['processing', 'unknown'],
+                                true
+                            ));
+                    if ($hasPendingOriginalRefund) {
                         continue;
                     }
 
@@ -4384,8 +4433,8 @@ class PaymentService
             ZjmfV10Reservation::release($invoice);
         }
 
-        $invoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
         $wasInFlight = $this->cancelLinkedPendingOrderForInvoice($invoice);
+        $invoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
         $this->couponService->releaseInvoiceCoupon($invoice);
         if (! $v10) {
             $this->restoreStockForCancelledInvoice($invoice, $wasInFlight);
@@ -4540,7 +4589,7 @@ class PaymentService
         $order = $orderId > 0 ? Order::query()->lockForUpdate()->find($orderId) : null;
 
         if ($order instanceof Order && (int) $order->status === OrderStatus::PENDING) {
-            $wasInFlight = StockReservation::countsAsOpen($order, (int) $invoice->product_id);
+            $wasInFlight = StockReservation::countsAsOpen($order, (int) $invoice->product_id, $invoice);
             $order->forceFill(['status' => OrderStatus::CANCELLED])->save();
 
             return $wasInFlight;

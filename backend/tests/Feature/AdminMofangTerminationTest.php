@@ -4,16 +4,19 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\InvoiceStatus;
 use App\Constants\OrderStatus;
 use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\AdminUser;
+use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Role;
 use App\Models\Service;
+use App\Models\ServiceRefundHold;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\ClientServiceConsole\ServiceDetailService;
@@ -93,6 +96,9 @@ class AdminMofangTerminationTest extends TestCase
                     ->whereIn('subject_id', $this->serviceIds)
                     ->where('action', 'service.console.terminate')
                     ->delete();
+                DB::table('service_refund_holds')->whereIn('service_id', $this->serviceIds)->delete();
+                DB::table('invoices')->whereIn('service_id', $this->serviceIds)->delete();
+                DB::table('orders')->whereIn('service_id', $this->serviceIds)->delete();
                 DB::table('service_upstream_bindings')->whereIn('service_id', $this->serviceIds)->delete();
                 DB::table('service_runtime_snapshots')->whereIn('service_id', $this->serviceIds)->delete();
                 DB::table('service_connection_snapshots')->whereIn('service_id', $this->serviceIds)->delete();
@@ -319,6 +325,111 @@ class AdminMofangTerminationTest extends TestCase
             $this->fail('有进行中续费/升级订单时不应允许回收');
         } catch (BusinessException $error) {
             $this->assertStringContainsString('进行中的续费或升级操作', $error->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_termination_rejects_upgrade_traffic_direct_upgrade_paid_order_pending_invoice_and_refund_hold(): void
+    {
+        // 1. upgrade_inflight
+        [$user, $service] = $this->context([
+            'upgrade_inflight' => ['order_id' => 101, 'status' => 'submitted'],
+        ]);
+        try {
+            app(UserService::class)->terminateMofangInstance($user, (int) $service->id, self::HOST_ID, []);
+            $this->fail('存在 upgrade_inflight 时不应允许回收');
+        } catch (BusinessException $error) {
+            $this->assertStringContainsString('进行中的升级操作', $error->getMessage());
+        }
+        Http::assertNothingSent();
+
+        // 2. direct_upgrade_pending
+        [$userDirect, $serviceDirect] = $this->context([
+            'direct_upgrade_pending' => 202,
+        ]);
+        try {
+            app(UserService::class)->terminateMofangInstance($userDirect, (int) $serviceDirect->id, self::HOST_ID, []);
+            $this->fail('存在 direct_upgrade_pending 时不应允许回收');
+        } catch (BusinessException $error) {
+            $this->assertStringContainsString('进行中的升级操作', $error->getMessage());
+        }
+        Http::assertNothingSent();
+
+        // 3. traffic_inflight
+        [$userTraffic, $serviceTraffic] = $this->context([
+            'traffic_inflight' => ['order_id' => 303, 'status' => 'submitted'],
+        ]);
+        try {
+            app(UserService::class)->terminateMofangInstance($userTraffic, (int) $serviceTraffic->id, self::HOST_ID, []);
+            $this->fail('存在 traffic_inflight 时不应允许回收');
+        } catch (BusinessException $error) {
+            $this->assertStringContainsString('流量包变更操作', $error->getMessage());
+        }
+        Http::assertNothingSent();
+
+        // 4. 已支付待履约（OrderStatus::PAID）的续费/升级订单
+        [$userPaidOrder, $servicePaidOrder] = $this->context();
+        Order::query()->create([
+            'user_id' => (int) $userPaidOrder->id,
+            'service_id' => (int) $servicePaidOrder->id,
+            'type' => OrderType::RENEW,
+            'status' => OrderStatus::PAID,
+            'amount' => '99.00',
+            'order_no' => 'RNW-'.bin2hex(random_bytes(4)),
+        ]);
+        try {
+            app(UserService::class)->terminateMofangInstance($userPaidOrder, (int) $servicePaidOrder->id, self::HOST_ID, []);
+            $this->fail('存在已支付待履约续费订单时不应允许回收');
+        } catch (BusinessException $error) {
+            $this->assertStringContainsString('进行中的续费或升级操作', $error->getMessage());
+        }
+        Http::assertNothingSent();
+
+        // 5. fulfillment_pending 已支付账单
+        [$userPendingInvoice, $servicePendingInvoice] = $this->context();
+        Invoice::query()->create([
+            'invoice_no' => 'INV-'.bin2hex(random_bytes(4)),
+            'user_id' => (int) $userPendingInvoice->id,
+            'service_id' => (int) $servicePendingInvoice->id,
+            'type' => OrderType::RENEW,
+            'amount' => '99.00',
+            'paid_amount' => '99.00',
+            'status' => InvoiceStatus::PAID,
+            'config_snapshot' => ['fulfillment_pending' => true],
+        ]);
+        try {
+            app(UserService::class)->terminateMofangInstance($userPendingInvoice, (int) $servicePendingInvoice->id, self::HOST_ID, []);
+            $this->fail('存在 fulfillment_pending 账单时不应允许回收');
+        } catch (BusinessException $error) {
+            $this->assertStringContainsString('待履约的已支付账单', $error->getMessage());
+        }
+        Http::assertNothingSent();
+
+        // 6. 活动中的退款锁定（ServiceRefundHold）
+        [$userHold, $serviceHold] = $this->context();
+        $holdInvoice = Invoice::query()->create([
+            'invoice_no' => 'INV-H-'.bin2hex(random_bytes(4)),
+            'user_id' => (int) $userHold->id,
+            'service_id' => (int) $serviceHold->id,
+            'type' => 'normal',
+            'amount' => '99.00',
+            'paid_amount' => '99.00',
+            'status' => InvoiceStatus::PAID,
+        ]);
+        ServiceRefundHold::query()->create([
+            'service_id' => (int) $serviceHold->id,
+            'user_id' => (int) $userHold->id,
+            'invoice_id' => (int) $holdInvoice->id,
+            'reason' => 'refund_pending',
+            'created_by' => 'admin',
+            'active_flag' => ServiceRefundHold::ACTIVE_FLAG,
+            'released_at' => null,
+        ]);
+        try {
+            app(UserService::class)->terminateMofangInstance($userHold, (int) $serviceHold->id, self::HOST_ID, []);
+            $this->fail('存在活动退款锁定时不应允许回收');
+        } catch (BusinessException $error) {
+            $this->assertStringContainsString('退款锁定', $error->getMessage());
         }
         Http::assertNothingSent();
     }

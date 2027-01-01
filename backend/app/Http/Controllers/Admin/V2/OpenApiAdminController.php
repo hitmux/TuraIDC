@@ -42,12 +42,6 @@ class OpenApiAdminController extends Controller
     public function saveConfig(SaveOpenApiConfigRequest $request): JsonResponse
     {
         $data = $request->validated();
-        if ($request->has('debug_enabled')) {
-            $debugData = $request->validate([
-                'debug_enabled' => ['in:0,1,true,false'],
-            ]);
-            $data['debug_enabled'] = $debugData['debug_enabled'];
-        }
 
         $values = [];
         foreach (['enabled', 'debug_enabled', 'require_phone', 'require_verified'] as $booleanKey) {

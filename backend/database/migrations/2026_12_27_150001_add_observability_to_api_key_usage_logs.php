@@ -42,7 +42,10 @@ return new class extends Migration
             });
         }
 
-        if (! Schema::hasIndex('api_key_usage_logs', 'api_key_usage_logs_channel_created_idx')) {
+        if (
+            ! Schema::hasIndex('api_key_usage_logs', 'api_key_usage_logs_channel_created_idx')
+            && ! Schema::hasIndex('api_key_usage_logs', ['channel', 'created_at'])
+        ) {
             Schema::table('api_key_usage_logs', function (Blueprint $table): void {
                 $table->index(['channel', 'created_at'], 'api_key_usage_logs_channel_created_idx');
             });

@@ -300,10 +300,27 @@ class History:
         key = int(row["id"])
         owner = int(row.get("uid") or 0)
         if target == "invoices":
-            mapped.update(self.invoices[key])
-            if self.invoices[key]["status"] in (5, 6) and self.invoices[key]["refund_amount"]:
-                mapped["refund_method"] = "legacy"
-            if not self.invoices[key]["paid_amount"] and row["status"] not in ("Paid", "Refunded"):
+            prior_paid = mapped.get("paid_amount")
+            prior_refund = mapped.get("refund_amount")
+            prior_method = mapped.get("refund_method")
+            invoice_data = self.invoices[key]
+            mapped.update(invoice_data)
+            if row.get("status") == "Refunded":
+                # 源表已明确记录退款元数据时，避免对账缺失分支把已核实的源退款字段抹成 None/0。
+                if invoice_data["refund_amount"] is None and prior_refund is not None:
+                    prior_refund_amount = money(prior_refund)
+                    if prior_refund_amount > ZERO:
+                        mapped["refund_amount"] = prior_refund_amount
+                if invoice_data["paid_amount"] == ZERO and prior_paid is not None:
+                    prior_paid_amount = money(prior_paid)
+                    if prior_paid_amount > ZERO:
+                        mapped["paid_amount"] = prior_paid_amount
+            if mapped.get("status") in (5, 6) and mapped.get("refund_amount"):
+                if prior_method is not None and str(prior_method).strip():
+                    mapped["refund_method"] = str(prior_method).strip()[:32]
+                elif not mapped.get("refund_method"):
+                    mapped["refund_method"] = "legacy"
+            if not mapped.get("paid_amount") and row["status"] not in ("Paid", "Refunded"):
                 mapped["paid_at"] = None
         elif target == "orders":
             invoice = int(row.get("invoiceid") or 0)

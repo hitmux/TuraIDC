@@ -92,16 +92,30 @@ class CatalogHistoryTest(unittest.TestCase):
         self.assertEqual(target["status"], 0)
         self.assertIn("unknown_or_invalid_stock", history.product_evidence[42]["reasons"])
 
-    def test_relation_keeps_second_group_as_third_parent(self):
+    def test_relation_keeps_three_level_offsets_and_parent_ids(self):
         history = catalog()
-        target = {}
-        self.assertTrue(history.patch_row("second_product_groups", GROUP, target))
-        self.assertEqual(target["first_product_group_id"], 9)
-        self.assertEqual(history.group_evidence["second_product_groups", 14]["third_group_parent_id"], 14)
+        second = {"first_product_group_id": 58}
+        self.assertTrue(history.patch_row("second_product_groups", ROOT, second))
+        self.assertEqual(second["id"], 109)
+        self.assertEqual(second["first_product_group_id"], 58)
+        self.assertEqual(history.group_evidence["second_product_groups", 9]["target_id"], 109)
+        self.assertEqual(history.group_evidence["second_product_groups", 9]["first_group_id"], 58)
+
+        third = {}
+        self.assertTrue(history.patch_row("third_product_groups", GROUP, third))
+        self.assertEqual(third["id"], 1014)
+        self.assertEqual(third["second_product_group_id"], 109)
+        self.assertEqual(history.group_evidence["third_product_groups", 14]["target_id"], 1014)
+        self.assertEqual(history.group_evidence["third_product_groups", 14]["second_group_id"], 109)
+
+        valid_product = {}
+        history.patch_row("products", PRODUCT, valid_product)
+        self.assertEqual(valid_product["product_group_id"], 1014)
+        self.assertEqual(history.product_evidence[42]["target_group_id"], 1014)
 
         orphan = {**GROUP, "gid": 259}
         history = catalog(product_groups=[orphan])
-        self.assertFalse(history.patch_row("second_product_groups", orphan, {}))
+        self.assertFalse(history.patch_row("third_product_groups", orphan, {}))
         target = {}
         history.patch_row("products", PRODUCT, target)
         self.assertIsNone(target["product_group_id"])

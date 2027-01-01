@@ -221,11 +221,13 @@ class CheckoutService
      */
     public function priceQuoteForUser(Product $product, ?User $user, array $quote, bool $standard = false): array
     {
-        $discountBaseAmount = (float) ($quote['discountable_config_amount'] ?? 0)
-            + (float) ($quote['base_amount'] ?? 0)
-            + (float) ($quote['setup_fee'] ?? 0);
-        $exemptConfigAmount = (float) ($quote['discount_exempt_config_amount'] ?? 0);
-        $originalAmount = (float) ($quote['total_amount'] ?? 0);
+        $discountBaseAmount = Money::add(
+            (float) ($quote['discountable_config_amount'] ?? 0),
+            (float) ($quote['base_amount'] ?? 0),
+            (float) ($quote['setup_fee'] ?? 0),
+        );
+        $exemptConfigAmount = Money::round((float) ($quote['discount_exempt_config_amount'] ?? 0));
+        $originalAmount = Money::round((float) ($quote['total_amount'] ?? 0));
 
         if ($standard || ! $user instanceof User) {
             $amount = Money::round($originalAmount);
@@ -256,7 +258,7 @@ class CheckoutService
         }
 
         $pricing = ($this->agentDiscountService ?? new AgentDiscountService)->apply($product, $user, $discountBaseAmount);
-        $amount = (float) $pricing['discounted_amount'] + $exemptConfigAmount;
+        $amount = Money::add((float) $pricing['discounted_amount'], $exemptConfigAmount);
 
         return [
             'amount' => $amount,
@@ -716,12 +718,14 @@ class CheckoutService
                         $this->paymentService->syncProjection($pending);
                     }
 
+                    $wasInFlight = $linkedOrder instanceof Order
+                        && (int) $linkedOrder->status === OrderStatus::PENDING
+                        && StockReservation::countsAsOpen($linkedOrder, (int) $lockedInvoice->product_id, $lockedInvoice);
+
                     $releasedV10Stock = ZjmfV10Reservation::release($lockedInvoice);
                     $lockedInvoice->forceFill(['status' => InvoiceStatus::CANCELLED])->save();
 
-                    $wasInFlight = false;
                     if ($linkedOrder instanceof Order && (int) $linkedOrder->status === OrderStatus::PENDING) {
-                        $wasInFlight = StockReservation::countsAsOpen($linkedOrder, (int) $lockedInvoice->product_id);
                         $linkedOrder->forceFill(['status' => OrderStatus::CANCELLED])->save();
                     }
 

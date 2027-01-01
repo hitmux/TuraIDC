@@ -76,8 +76,12 @@ final readonly class ValidateCouponEligibilityAction
         }
 
         if ($userId !== null && $userId > 0 && ! (bool) ($coupon->allow_agent ?? true)) {
-            $user = User::query()->select(['id', 'agent_group_id'])->find($userId);
-            if ($user instanceof User && (int) ($user->agent_group_id ?? 0) > 0) {
+            $isActiveAgent = User::query()
+                ->whereKey($userId)
+                ->where('agent_group_id', '>', 0)
+                ->whereHas('agentGroup', static fn ($query) => $query->where('status', 1))
+                ->exists();
+            if ($isActiveAgent) {
                 throw new BusinessException('代理用户不可使用当前优惠券');
             }
         }

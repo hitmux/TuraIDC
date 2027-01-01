@@ -876,9 +876,9 @@ MAPPERS: list[TableMapper] = [
             FieldMap(src="uid", tgt="user_id", fn=lambda v: to_int(v)),
             FieldMap(src=None, tgt="account_type", static="cash"),
             FieldMap(src=None, tgt="event_type", static="adjust"),
-            FieldMap(src="amount", tgt="change_amount", fn=to_float),
+            FieldMap(src="amount", tgt="change_amount", fn=money),
             FieldMap(src=None, tgt="currency", static="CNY"),
-            FieldMap(src="balance", tgt="balance_after", fn=to_float),
+            FieldMap(src="balance", tgt="balance_after", fn=money),
             FieldMap(src="relid", tgt="source_id", fn=lambda v: to_int(v) or None),
             FieldMap(src=None, tgt="source_type", static="invoice"),
             FieldMap(src=None, tgt="origin_type", static="legacy_credit"),
@@ -1248,7 +1248,7 @@ class Migrator:
 
         self.stats: list[MigrationStats] = []
         self._stats_by_key: dict[tuple[str, str], MigrationStats] = {}
-        self._credit_last_balance: dict[int, float] = {}
+        self._credit_last_balance: dict[int, Decimal] = {}
         self._seen_settings: set[tuple[str, str]] = set()
         self._seen_user_emails: set[str] = set()
         self._seen_user_phones: set[str] = set()
@@ -1382,6 +1382,7 @@ class Migrator:
             if self.conn is not None and not self.dry_run and not self.payments_only:
                 if "second_product_groups" in targets and "third_product_groups" not in targets and "shd_product_groups" in source_rows:
                     self._sync_third_product_groups(source_rows["shd_product_groups"])
+                    targets.add("third_product_groups")
                 if targets & {"orders", "invoices", "services"}:
                     self._post_process_relations(source_rows)
                 if "products" in targets:
@@ -1390,7 +1391,7 @@ class Migrator:
                     self._insert_rows("mofang_migration_evidence", self.history.evidence_rows())
                     if "invoice_items" not in targets and source_rows.get("shd_invoice_items"):
                         self._insert_rows("invoice_items", self.history.invoice_items())
-                if targets & {"products", "first_product_groups", "second_product_groups"}:
+                if targets & {"products", "first_product_groups", "second_product_groups", "third_product_groups"}:
                     self._insert_rows("mofang_migration_evidence", self._catalog_evidence())
 
             for mapper in pending_payment_mappers:
@@ -1461,7 +1462,7 @@ class Migrator:
         for key, payload in self.catalog.product_evidence.items():
             yield {"source_table": "shd_products", "source_id": key, "payload": payload}
         for (table, key), payload in self.catalog.group_evidence.items():
-            source_table = "shd_product_first_groups" if table == "first_product_groups" else "shd_product_groups"
+            source_table = "shd_product_groups" if table == "third_product_groups" else "shd_product_first_groups"
             yield {"source_table": source_table, "source_id": key, "payload": payload}
 
     def _foreign_keys(self, cursor):
@@ -1475,6 +1476,7 @@ class Migrator:
 
     def _check_relations(self, targets: set[str]) -> None:
         """外键可因循环关联而暂缓，提交前校验恢复完整性。"""
+        builtin_parents = {"first_product_groups"} if self._first_product_group_ids else set()
         with self.conn.cursor() as cursor:
             if not hasattr(cursor, "fetchone"):
                 return
@@ -1482,7 +1484,7 @@ class Migrator:
                 child, parent, link, parent_key = (key[name] for name in ("child", "parent", "link", "parent_key"))
                 if child not in targets:
                     continue
-                missing = f"p.`{parent_key}` IS NULL" if parent in targets else "1=1"
+                missing = f"p.`{parent_key}` IS NULL" if (parent in targets or parent in builtin_parents) else "1=1"
                 # 业务数据和它的身份父级同批导入，防止仅凭相同数字连接其他来源的记录。
                 sql = f"""
                     SELECT 1 FROM `{child}` AS c
@@ -1530,7 +1532,7 @@ class Migrator:
                     raise ValueError(f"不能替换仍被批次外数据引用的父表 {parent} ← {child}.{link}")
             evidence = set(ARCHIVE_FIELDS) if "invoices" in targets else set()
             evidence.update(m.source_table for m in self._ordered_mappers
-                            if m.target_table in targets & {"products", "first_product_groups", "second_product_groups"})
+                            if m.target_table in targets & {"products", "first_product_groups", "second_product_groups", "third_product_groups"})
             evidence.intersection_update(source_tables)
             if evidence:
                 placeholders = ",".join(["%s"] * len(evidence))
@@ -1540,19 +1542,19 @@ class Migrator:
                 cur.execute(f"DELETE FROM `{table}`")
 
     def _ensure_conn(self) -> None:
-        """确保数据库连接可用；连接失效时自动重建。"""
+        """确保数据库连接可用；连接失效时重建（不在事务内隐式提交）。"""
         if self.conn is not None:
             try:
-                self.conn.ping(reconnect=True)
+                self.conn.ping(reconnect=False)
                 return
             except Exception:
                 pass
         try:
             self.conn = self._connect()
-            if not self.payments_only:
-                with self.conn.cursor() as cur:
+            with self.conn.cursor() as cur:
+                cur.execute("SET time_zone = '+00:00'")
+                if not self.payments_only:
                     cur.execute("SET FOREIGN_KEY_CHECKS=0")
-                self.conn.commit()
         except Exception as err:
             logger.warning("重建连接失败: %s", err)
 
@@ -1567,8 +1569,8 @@ class Migrator:
                 return
 
             if mapper.source_table == "shd_accounts":
-                amount_in = to_float(source.get("amount_in"))
-                amount_out = to_float(source.get("amount_out"))
+                amount_in = money(source.get("amount_in"))
+                amount_out = money(source.get("amount_out"))
                 change = amount_in - amount_out
                 mapped["account_type"] = "legacy"
                 mapped["event_type"] = (
@@ -1577,11 +1579,11 @@ class Migrator:
                     else "adjust"
                 )
                 mapped["change_amount"] = change
-                mapped["balance_after"] = 0
+                mapped["balance_after"] = money(0)
                 mapped["source_type"] = "legacy_account"
             else:
-                current_balance = to_float(source.get("balance"))
-                previous_balance = self._credit_last_balance.get(user_id, 0.0)
+                current_balance = money(source.get("balance"))
+                previous_balance = self._credit_last_balance.get(user_id, money(0))
                 change = current_balance - previous_balance
                 description = to_str(source.get("description")).lower()
                 mapped["event_type"] = (
@@ -1845,7 +1847,6 @@ class Migrator:
         if self.conn is None or self.dry_run or not self._duplicate_payment_numbers:
             return
 
-        self._ensure_conn()
         updated = new_rows = 0
         with self.conn.cursor() as cursor:
             for payment_no in sorted(self._duplicate_payment_numbers):
@@ -1858,7 +1859,6 @@ class Migrator:
                 updated += changed
                 if payment_no not in self._existing_migration_payments:
                     new_rows += changed
-        self.conn.commit()
         stats.inserted = max(stats.inserted - new_rows, 0)
         logger.info("[payments] 同账单重复流水软删除 %d 条", updated)
 
@@ -2012,40 +2012,48 @@ class Migrator:
         self,
         product_groups_batches: list[tuple[list[str], list[tuple]]],
     ) -> None:
-        """同步 second_product_groups 到 third_product_groups（无显式三级组映射时兜底）。"""
+        """无显式三级组映射时，从 shd_product_groups 补齐 third_product_groups（保持 +100/+1000 偏移）。"""
         assert self.conn is not None
 
-        source_ids = sorted({int(dict(zip(columns, row))["id"])
-                             for columns, rows in product_groups_batches for row in rows})
-        if not source_ids:
+        third_mapper = next(
+            (m for m in self.mappers if m.source_table == "shd_product_groups" and m.target_table == "third_product_groups"),
+            None,
+        )
+        if third_mapper is None:
             return
-        placeholders = ",".join(["%s"] * len(source_ids))
-        with self.conn.cursor() as cur:
-            cur.execute(f"""
-                SELECT id, first_product_group_id, name, slug, description,
-                       sort_order, is_visible, created_at, updated_at
-                FROM second_product_groups WHERE id IN ({placeholders})
-            """, source_ids)
-            rows = cur.fetchall()
 
-        if not rows:
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT id FROM second_product_groups")
+            existing_second_ids = {to_int(r.get("id")) for r in cur.fetchall() if to_int(r.get("id")) > 0}
+
+        if not existing_second_ids:
             logger.info("[third_groups] second_product_groups 表为空，跳过")
             return
 
-        cols = ["id", "second_product_group_id", "name", "slug", "description",
-                "sort_order", "is_visible", "created_at", "updated_at"]
-        placeholders = ",".join(["%s"] * len(cols))
-        col_names = ",".join(f"`{c}`" for c in cols)
-        sql = f"INSERT INTO `third_product_groups` ({col_names}) VALUES ({placeholders})"
-        values = [
-            (r["id"], r["id"], r["name"], r["slug"],
-             r["description"], r["sort_order"], r["is_visible"],
-             r["created_at"], r["updated_at"])
-            for r in rows
-        ]
-        with self.conn.cursor() as cur:
-            cur.executemany(sql, values)
-        logger.info("[third_groups] 完成，写入 %d 行", len(values))
+        rows_to_insert: list[dict[str, Any]] = []
+        for columns, rows in product_groups_batches:
+            if not columns:
+                continue
+            for row in rows:
+                source_dict = {col: (row[i] if i < len(row) else None) for i, col in enumerate(columns)}
+                mapped = third_mapper.map_row(source_dict)
+                if not mapped:
+                    continue
+                self._post_map_fix(third_mapper, mapped, source_dict)
+                if not mapped:
+                    continue
+                if hasattr(self, "catalog") and not self.catalog.patch_row("third_product_groups", source_dict, mapped):
+                    continue
+                if to_int(mapped.get("second_product_group_id")) not in existing_second_ids:
+                    continue
+                rows_to_insert.append(mapped)
+
+        if not rows_to_insert:
+            logger.info("[third_groups] 无可同步的三级分组，跳过")
+            return
+
+        self._insert_rows("third_product_groups", rows_to_insert)
+        logger.info("[third_groups] 完成，写入 %d 行", len(rows_to_insert))
 
     def _post_process_pricing(
         self,
@@ -2058,7 +2066,7 @@ class Migrator:
         self,
         source_rows: dict[str, list[tuple[list[str], list[tuple]]]],
     ) -> None:
-        """用旧库交叉引用补齐订单、账单和服务之间的关系。"""
+        """用旧库交叉引用补齐订单、账单和服务之间的关系（过滤软删行并校验同客户）。"""
         assert self.conn is not None
 
         def iter_source(table: str) -> Iterable[dict[str, Any]]:
@@ -2066,34 +2074,78 @@ class Migrator:
                 for row in rows:
                     yield dict(zip(columns, row))
 
-        host_by_order: dict[int, dict[str, int]] = {}
+        def is_active(row: dict[str, Any]) -> bool:
+            return to_int(row.get("delete_time")) <= 0
+
+        def same_owner(uid_a: int, uid_b: int) -> bool:
+            return uid_a == 0 or uid_b == 0 or uid_a == uid_b
+
+        has_source_invoices = bool(source_rows.get("shd_invoices"))
+        invoices_by_id: dict[int, dict[str, Any]] = {}
+        for inv in iter_source("shd_invoices"):
+            inv_id = to_int(inv.get("id"))
+            if inv_id > 0:
+                invoices_by_id[inv_id] = inv
+
+        hosts_by_order: dict[int, list[dict[str, int]]] = {}
         for host in iter_source("shd_host"):
+            if not is_active(host):
+                continue
             host_id = to_int(host.get("id"))
             order_id = to_int(host.get("orderid"))
             if host_id <= 0 or order_id <= 0:
                 continue
-            host_by_order.setdefault(order_id, {
+            hosts_by_order.setdefault(order_id, []).append({
                 "service_id": host_id,
                 "product_id": to_int(host.get("productid")) or 0,
+                "uid": to_int(host.get("uid")) or 0,
             })
 
         order_invoice_pairs: list[tuple[int, int]] = []
         order_service_pairs: list[tuple[int, int, int]] = []
         invoice_links: list[tuple[int, int, int, int]] = []
+        invoice_by_order: dict[int, tuple[int, int]] = {}
         for order in iter_source("shd_orders"):
+            if not is_active(order):
+                continue
             order_id = to_int(order.get("id"))
+            if order_id <= 0:
+                continue
+            order_uid = to_int(order.get("uid"))
             invoice_id = to_int(order.get("invoiceid"))
-            relation = host_by_order.get(order_id, {})
+            matched_hosts = [
+                h for h in hosts_by_order.get(order_id, [])
+                if same_owner(order_uid, h["uid"])
+            ]
+            relation = matched_hosts[0] if matched_hosts else {}
             order_product_id = int(relation.get("product_id") or 0)
             if order_product_id <= 0:
                 order_product_id = to_int(order.get("productid"))
             if order_product_id <= 0:
                 order_product_id = to_int(order.get("product_id"))
             service_id = int(relation.get("service_id") or 0)
-            if order_id > 0 and invoice_id > 0:
+
+            invoice_valid = False
+            invoice_uid = 0
+            if invoice_id > 0:
+                if has_source_invoices:
+                    inv = invoices_by_id.get(invoice_id)
+                    if inv is not None and is_active(inv):
+                        invoice_uid = to_int(inv.get("uid"))
+                        invoice_valid = same_owner(order_uid, invoice_uid)
+                else:
+                    invoice_valid = True
+
+            if invoice_valid:
                 order_invoice_pairs.append((invoice_id, order_id))
-                invoice_links.append((invoice_id, order_id, order_product_id, service_id))
-            if order_id > 0 and service_id > 0:
+                invoice_service_id = (
+                    service_id
+                    if service_id > 0 and same_owner(int(relation.get("uid") or 0), invoice_uid)
+                    else 0
+                )
+                invoice_links.append((invoice_id, order_id, order_product_id, invoice_service_id))
+                invoice_by_order[order_id] = (invoice_id, order_uid or invoice_uid)
+            if service_id > 0:
                 order_service_pairs.append((
                     order_id,
                     service_id,
@@ -2120,16 +2172,20 @@ class Migrator:
                     "UPDATE `orders` SET `service_id` = %s, `product_id` = NULLIF(%s, 0) WHERE `id` = %s",
                     (service_id, product_id, order_id),
                 )
-            invoice_by_order = {source_order_id: source_invoice_id for source_invoice_id, source_order_id in order_invoice_pairs}
             for host in iter_source("shd_host"):
+                if not is_active(host):
+                    continue
                 host_id = to_int(host.get("id"))
                 order_id = to_int(host.get("orderid"))
-                invoice_id = invoice_by_order.get(order_id, 0)
-                if host_id > 0 and invoice_id > 0:
-                    cursor.execute(
-                        "UPDATE `services` SET `invoice_id` = %s WHERE `id` = %s",
-                        (invoice_id, host_id),
-                    )
+                host_uid = to_int(host.get("uid"))
+                linked = invoice_by_order.get(order_id)
+                if host_id > 0 and linked is not None:
+                    invoice_id, owner_uid = linked
+                    if same_owner(host_uid, owner_uid):
+                        cursor.execute(
+                            "UPDATE `services` SET `invoice_id` = %s WHERE `id` = %s",
+                            (invoice_id, host_id),
+                        )
 
         logger.info(
             "[relations] 补齐订单-账单 %d 条（含账单产品/服务关联）、订单-服务 %d 条",
@@ -2335,7 +2391,7 @@ def main() -> int:
             )
 
     # 缺少连接凭据时给出清晰指引（凭据来自命令行/环境变量/配置文件）
-    if not args.dry_run and (not user or not password):
+    if (not args.dry_run or args.payments_only) and (not user or not password):
         logger.error(
             "缺少目标库连接凭据（user/password）。请用 --user/--password 指定，"
             "或设置环境变量 %sUSER / %sPASSWORD，"

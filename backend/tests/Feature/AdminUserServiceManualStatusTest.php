@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\BillingCycle;
 use App\Constants\ServiceStatus;
 use App\Http\Requests\Admin\V2\UserService\UpdateUserServiceMetaRequest;
 use App\Jobs\ServiceConsoleSyncJob;
@@ -21,6 +22,7 @@ use App\Support\ManualServiceStatusOverride;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
@@ -387,5 +389,79 @@ class AdminUserServiceManualStatusTest extends TestCase
         $request = UpdateUserServiceMetaRequest::create('/', 'PUT', ['status' => 99]);
         $request->setContainer($this->app)->setRedirector($this->app['redirect']);
         $request->validateResolved();
+    }
+
+    public function test_request_and_meta_update_preserve_biennially_and_triennially_locked_pricing(): void
+    {
+        $request = UpdateUserServiceMetaRequest::create('/', 'PUT', [
+            'locked_pricing' => [
+                BillingCycle::MONTHLY => ['enabled' => true, 'manual_amount' => '88.00'],
+                BillingCycle::BIENNIALLY => ['enabled' => true, 'manual_amount' => '1888.80'],
+                BillingCycle::TRIENNIALLY => ['enabled' => true, 'manual_amount' => '2666.60'],
+            ],
+        ]);
+        $request->setContainer($this->app)->setRedirector($this->app['redirect']);
+        $request->validateResolved();
+        $payload = $request->payload();
+
+        $this->assertSame(1888.8, $payload['locked_pricing'][BillingCycle::BIENNIALLY]['manual_amount'] ?? null);
+        $this->assertTrue((bool) ($payload['locked_pricing'][BillingCycle::BIENNIALLY]['enabled'] ?? false));
+        $this->assertSame(2666.6, $payload['locked_pricing'][BillingCycle::TRIENNIALLY]['manual_amount'] ?? null);
+        $this->assertTrue((bool) ($payload['locked_pricing'][BillingCycle::TRIENNIALLY]['enabled'] ?? false));
+
+        [$user, $service] = $this->serviceWithProvisionData();
+        $service->product->forceFill([
+            'pricing' => [
+                BillingCycle::MONTHLY => '99.00',
+                BillingCycle::QUARTERLY => '297.00',
+                BillingCycle::BIENNIALLY => '1999.00',
+                BillingCycle::TRIENNIALLY => '2899.00',
+            ],
+        ])->save();
+
+        Sanctum::actingAs($this->createAdmin([AdminPermissions::USER_MANAGE]));
+        $this->putJson('/api/v2/admin/users/'.$user->id.'/services/'.$service->id.'/meta', [
+            'locked_pricing' => [
+                BillingCycle::BIENNIALLY => ['enabled' => true, 'manual_amount' => '1888.80'],
+                BillingCycle::TRIENNIALLY => ['enabled' => true, 'manual_amount' => '2666.60'],
+            ],
+        ])->assertOk();
+
+        $fresh = Service::query()->findOrFail($service->id);
+        $this->assertSame('1888.80', $fresh->locked_pricing[BillingCycle::BIENNIALLY]['manual_amount'] ?? null);
+        $this->assertSame('2666.60', $fresh->locked_pricing[BillingCycle::TRIENNIALLY]['manual_amount'] ?? null);
+    }
+
+    public function test_update_service_meta_reloads_latest_provision_data_inside_lock(): void
+    {
+        [$user, $service] = $this->serviceWithProvisionData();
+        $admin = $this->createAdmin([AdminPermissions::USER_MANAGE]);
+        Sanctum::actingAs($admin);
+
+        // 在 lockForUpdate 之前模拟并发流程写入新的 provision_data 字段，验证锁内重读不丢字段。
+        $beforeLockUpdated = false;
+        Service::retrieved(function (Service $model) use ($service, &$beforeLockUpdated): void {
+            if ($beforeLockUpdated || (int) $model->id !== (int) $service->id) {
+                return;
+            }
+            $beforeLockUpdated = true;
+            $latest = (array) $model->provision_data;
+            $latest['concurrent_checkpoint'] = 'keep-me-v1';
+            DB::table('services')
+                ->where('id', (int) $service->id)
+                ->update(['provision_data' => json_encode($latest, JSON_UNESCAPED_UNICODE)]);
+        });
+
+        try {
+            $this->putJson('/api/v2/admin/users/'.$user->id.'/services/'.$service->id.'/meta', [
+                'status' => ServiceStatus::SUSPENDED,
+            ])->assertOk();
+        } finally {
+            Event::forget('eloquent.retrieved: '.Service::class);
+        }
+
+        $fresh = Service::query()->findOrFail($service->id);
+        $this->assertSame(ServiceStatus::SUSPENDED, (int) $fresh->status);
+        $this->assertSame('keep-me-v1', $fresh->provision_data['concurrent_checkpoint'] ?? null);
     }
 }

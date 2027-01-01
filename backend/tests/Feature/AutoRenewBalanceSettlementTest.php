@@ -199,6 +199,67 @@ class AutoRenewBalanceSettlementTest extends TestCase
         ]);
     }
 
+    public function test_auto_renew_charges_expired_suspended_service_within_grace_window_and_blocks_manual_or_past_grace(): void
+    {
+        [$user, $service, $order, $invoice] = $this->createRenewal(
+            amount: '60.00',
+            balance: '100.00',
+        );
+        $graceExpiresAt = now()->subDay()->setTime(12, 0);
+        $service->forceFill([
+            'status' => ServiceStatus::SUSPENDED,
+            'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
+            'expires_at' => $graceExpiresAt,
+        ])->save();
+        $this->mock(PaidOrderBusinessFlowDispatcher::class)->shouldReceive('dispatchPaidInvoice')->once();
+
+        $summary = app(AutoRenewService::class)->handle();
+
+        $this->assertSame(1, $summary['matched']);
+        $this->assertSame(1, $summary['paid']);
+        $this->assertSame(0, $summary['skipped']);
+        $this->assertSame('40.00', $user->fresh()->balance);
+        $this->assertSame(InvoiceStatus::PAID, (int) $invoice->fresh()->status);
+        $this->assertTrue((bool) ($invoice->fresh()->config_snapshot['fulfillment_pending'] ?? false));
+        $this->assertSame(OrderStatus::PAID, (int) $order->fresh()->status);
+
+        // 管理员违规暂停（非 expired）绝不允许自动续费扣款。
+        [$manualUser, $manualService, $manualOrder, $manualInvoice] = $this->createRenewal(
+            amount: '60.00',
+            balance: '100.00',
+        );
+        $manualService->forceFill([
+            'status' => ServiceStatus::SUSPENDED,
+            'suspended_reason' => 'admin_violation',
+            'expires_at' => $graceExpiresAt,
+        ])->save();
+        $this->assertNull(app(PaymentService::class)->payAutoRenewByBalance(
+            $manualInvoice,
+            $manualUser,
+            (int) $manualService->id,
+            $manualService->fresh()->expires_at,
+        ));
+        $this->assertUnpaidRenewal($manualUser, $manualOrder, $manualInvoice);
+
+        // 超出宽限窗口的过期暂停服务绝不允许自动续费扣款。
+        [$pastUser, $pastService, $pastOrder, $pastInvoice] = $this->createRenewal(
+            amount: '60.00',
+            balance: '100.00',
+        );
+        $pastService->forceFill([
+            'status' => ServiceStatus::SUSPENDED,
+            'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
+            'expires_at' => AutoRenewService::graceWindowStart()->subDay(),
+        ])->save();
+        $this->assertNull(app(PaymentService::class)->payAutoRenewByBalance(
+            $pastInvoice,
+            $pastUser,
+            (int) $pastService->id,
+            $pastService->fresh()->expires_at,
+        ));
+        $this->assertUnpaidRenewal($pastUser, $pastOrder, $pastInvoice);
+    }
+
     /** @return array{User, Service, Order, Invoice} */
     private function createRenewal(
         string $amount = '100.00',

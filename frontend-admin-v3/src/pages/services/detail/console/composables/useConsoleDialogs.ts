@@ -1,6 +1,6 @@
 import { generateInstancePassword } from '@turaidc/shared/runtime';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { reactive, ref } from 'vue';
+import { reactive, ref, watch } from 'vue';
 
 import { t } from '@/locales';
 
@@ -88,9 +88,20 @@ export function useConsoleDialogs(options: UseConsoleDialogsOptions) {
   const passwordVisible = ref(false);
   const passwordForm = reactive({ password: '', password_confirmation: '' });
 
-  function openPasswordDialog() {
+  function clearPasswordForm() {
     passwordForm.password = '';
     passwordForm.password_confirmation = '';
+  }
+
+  // 对话框无论通过取消、关闭按钮或遮罩关闭，都立即清空内存中的明文密码
+  watch(passwordVisible, (visible) => {
+    if (!visible) {
+      clearPasswordForm();
+    }
+  });
+
+  function openPasswordDialog() {
+    clearPasswordForm();
     passwordVisible.value = true;
   }
 

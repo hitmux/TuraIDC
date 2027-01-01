@@ -10,6 +10,7 @@ use App\Services\OpenApi\ApiKeyUsageLogService;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
@@ -28,6 +29,11 @@ use Throwable;
  */
 final class AuditOpenApi
 {
+    /** 单 IP 每分钟最多落库的 429 审计样本数，防止限流后高频请求放大数据库写入。 */
+    private const RATE_LIMIT_AUDIT_MAX_PER_MINUTE = 20;
+
+    private const RATE_LIMIT_AUDIT_WINDOW_SECONDS = 60;
+
     public function __construct(
         private readonly ApiKeyUsageLogService $logs,
         private readonly ApiAlerts $alerts,
@@ -58,21 +64,27 @@ final class AuditOpenApi
         $request->headers->set('X-Request-Id', $requestId);
         $response->headers->set('X-Request-Id', $requestId);
 
-        try {
-            $entry = $this->logs->record(
-                0,
-                0,
-                (string) $request->method(),
-                (string) $request->path(),
-                $response->getStatusCode(),
-                (string) $request->ip(),
-                (int) round((microtime(true) - $startedAt) * 1000),
-                ApiKeyUsageLog::CHANNEL_OPEN_API,
-                $requestId,
-                $this->safeBusinessCode($response),
-            );
+        $statusCode = $response->getStatusCode();
+        $ip = (string) $request->ip();
 
-            if ($response->getStatusCode() === 429) {
+        try {
+            $entry = null;
+            if ($statusCode !== 429 || $this->shouldRecordRateLimitAudit($ip)) {
+                $entry = $this->logs->record(
+                    0,
+                    0,
+                    (string) $request->method(),
+                    (string) $request->path(),
+                    $statusCode,
+                    $ip,
+                    (int) round((microtime(true) - $startedAt) * 1000),
+                    ApiKeyUsageLog::CHANNEL_OPEN_API,
+                    $requestId,
+                    $this->safeBusinessCode($response),
+                );
+            }
+
+            if ($statusCode === 429) {
                 $this->alerts->platformLimit($entry);
             }
         } catch (Throwable $exception) {
@@ -84,6 +96,17 @@ final class AuditOpenApi
         }
 
         return $response;
+    }
+
+    private function shouldRecordRateLimitAudit(string $ip): bool
+    {
+        $bucket = (int) floor(now()->timestamp / self::RATE_LIMIT_AUDIT_WINDOW_SECONDS);
+        $cacheKey = 'open:audit:429:'.hash('sha256', $ip).':'.$bucket;
+
+        Cache::add($cacheKey, 0, self::RATE_LIMIT_AUDIT_WINDOW_SECONDS + 5);
+        $count = (int) Cache::increment($cacheKey);
+
+        return $count <= self::RATE_LIMIT_AUDIT_MAX_PER_MINUTE;
     }
 
     /**

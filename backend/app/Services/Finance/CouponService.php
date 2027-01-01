@@ -1502,7 +1502,11 @@ class CouponService
             return false;
         }
 
-        return User::query()->whereKey($userId)->where('agent_group_id', '>', 0)->exists();
+        return User::query()
+            ->whereKey($userId)
+            ->where('agent_group_id', '>', 0)
+            ->whereHas('agentGroup', static fn ($query) => $query->where('status', 1))
+            ->exists();
     }
 
     private function couponAllowsAgent(Coupon $coupon): bool
@@ -1570,7 +1574,11 @@ class CouponService
             // 目标名单里已经持有该券的 OWNED 代理用户也要拦住，否则再次提交含代理的
             // 发放名单会表面成功，实际却继续保留不可用持有记录。
             throw_if(
-                User::query()->whereKey($userIds)->where('agent_group_id', '>', 0)->exists(),
+                User::query()
+                    ->whereKey($userIds)
+                    ->where('agent_group_id', '>', 0)
+                    ->whereHas('agentGroup', static fn ($query) => $query->where('status', 1))
+                    ->exists(),
                 new BusinessException('当前优惠券不允许发放给代理用户')
             );
         }

@@ -9,16 +9,20 @@ use App\Constants\InvoiceStatus;
 use App\Constants\OrderType;
 use App\Constants\ServiceStatus;
 use App\Constants\UserNotificationType;
+use App\Exceptions\RefundHoldException;
 use App\Models\AutomationLog;
 use App\Models\Invoice;
+use App\Models\Payment;
 use App\Models\Service;
 use App\Services\Finance\PaymentService;
+use App\Services\Finance\ServiceRefundHoldService;
 use App\Services\Finance\ZjmfV10Reservation;
 use App\Services\Notification\UserNotificationService;
 use App\Services\Provisioning\ServiceDeliveryNotification;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\System\NotificationService;
 use App\Services\System\SettingService;
+use App\Support\DatabaseSchema;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -653,11 +657,40 @@ class BillingAutomationService
         }
 
         $stuckInvoices = $query->lazyById(100);
+        $holdService = app(ServiceRefundHoldService::class);
 
         $count = 0;
 
         foreach ($stuckInvoices as $invoice) {
             try {
+                if ($holdService->activeHoldForInvoice((int) $invoice->id) !== null
+                    || ((int) ($invoice->order_id ?? 0) > 0 && $holdService->activeHoldForOrder((int) $invoice->order_id) !== null)) {
+                    Log::info('[定时任务] 续费账单存在退款处理中 hold，跳过履约补偿', [
+                        'invoice_id' => $invoice->id,
+                        'invoice_no' => $invoice->invoice_no ?? '',
+                    ]);
+
+                    continue;
+                }
+
+                $hasPendingOriginalRefund = DatabaseSchema::hasTable('payments')
+                    && Payment::query()
+                        ->where('invoice_id', (int) $invoice->id)
+                        ->get()
+                        ->contains(static fn (Payment $payment): bool => in_array(
+                            (string) data_get($payment->callback_raw, 'original_refund.state', ''),
+                            ['processing', 'unknown'],
+                            true
+                        ));
+                if ($hasPendingOriginalRefund) {
+                    Log::info('[定时任务] 续费账单存在未决原路退款，跳过履约补偿', [
+                        'invoice_id' => $invoice->id,
+                        'invoice_no' => $invoice->invoice_no ?? '',
+                    ]);
+
+                    continue;
+                }
+
                 $fulfilledDuringRecovery = false;
                 if (! $this->serviceRenewService->isRenewInvoiceFulfilled($invoice)) {
                     $service = $this->serviceRenewService->processPaidRenewInvoice($invoice);
@@ -686,6 +719,12 @@ class BillingAutomationService
                     'invoice_no' => $invoice->invoice_no ?? '',
                 ]);
                 $count++;
+            } catch (RefundHoldException $exception) {
+                Log::info('[定时任务] 续费账单命中退款保护，跳过履约补偿', [
+                    'invoice_id' => $invoice->id,
+                    'invoice_no' => $invoice->invoice_no ?? '',
+                    'message' => $exception->getMessage(),
+                ]);
             } catch (\Throwable $exception) {
                 Log::warning('[定时任务] 续费履约补偿恢复失败', [
                     'invoice_id' => $invoice->id,

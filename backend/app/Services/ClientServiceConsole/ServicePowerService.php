@@ -632,6 +632,7 @@ class ServicePowerService
             'order:id,order_no,status,paid_at,created_at',
         ]);
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, 'rescue'), new BusinessException('当前实例不支持该操作', 42200));
 
         $system = (string) ($data['system'] ?? '1');
         throw_if(! in_array($system, ['1', '2'], true), new BusinessException('不支持的救援系统', 42200));
@@ -677,6 +678,10 @@ class ServicePowerService
                     $message = '救援模式指令已提交';
                 }
             } else {
+                throw_unless(
+                    is_callable([$runtime, 'put']),
+                    new BusinessException('当前实例不支持该操作', 42200)
+                );
                 $response = $this->withControlReceiptContext(fn (): array => $runtime->put(
                     $supplier,
                     "/v1/hosts/{$hostId}/module/rescue",
@@ -725,9 +730,13 @@ class ServicePowerService
             'order:id,order_no,status,paid_at,created_at',
         ]);
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, 'rescue'), new BusinessException('当前实例不支持该操作', 42200));
 
         return $this->withConsoleActionLock($service->id, function () use ($service, $context): array {
             [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            if (! is_callable([$runtime, 'exitRescue']) && ! is_callable([$runtime, 'post'])) {
+                throw new BusinessException('当前实例不支持该操作', 42200);
+            }
             $response = $this->withControlReceiptContext(fn (): array => is_callable([$runtime, 'exitRescue'])
                 ? $runtime->exitRescue($supplier, $hostId, $jwt)
                 : $runtime->post(

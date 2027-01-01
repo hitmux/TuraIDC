@@ -127,14 +127,26 @@ final class OpenApiRouteScanner
             if ($colon === false) {
                 return '';
             }
-            $params = explode(',', substr($middleware, $colon + 1));
+            $params = array_map('trim', explode(',', substr($middleware, $colon + 1)));
             if (in_array('console', $params, true)) {
                 return false;
             }
-            $domain = trim((string) $params[0]);
-            $level = trim((string) ($params[1] ?? 'read'));
+            $domain = $params[0];
+            $level = ($params[1] ?? '') !== '' ? $params[1] : 'read';
+            $third = $params[2] ?? '';
+            $fourth = $params[3] ?? '';
+            $additionalDomain = ($third !== '' && $third !== 'bearer') ? $third : $fourth;
 
-            return $domain !== '' ? $domain.':'.$level : '';
+            if ($domain === '') {
+                return '';
+            }
+
+            $scopes = [$domain.':'.$level];
+            if ($additionalDomain !== '' && $additionalDomain !== $domain) {
+                $scopes[] = $additionalDomain.':'.$level;
+            }
+
+            return implode(',', $scopes);
         }
 
         return false;

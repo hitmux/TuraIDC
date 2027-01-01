@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Models\ZjmfUpstreamBinding;
 use App\Services\Finance\CheckoutService;
 use App\Services\Provisioning\ProvisionService;
+use App\Support\OutboundEndpointPolicy;
 use App\ValueObjects\Money;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Cache;
@@ -40,6 +41,12 @@ final class LocalProxyPurchaseService
         }
 
         $url = DownstreamOrderIdentity::normalizeSite($data['downstream_url']) ?? throw new BusinessException('下游站点地址无效');
+        $allowedHosts = OutboundEndpointPolicy::parseAllowedHosts(config('services.zjmf_upstream.downstream_allowed_hosts', ''));
+        try {
+            OutboundEndpointPolicy::validate($url, httpsOnly: true, allowedHosts: $allowedHosts);
+        } catch (BusinessException) {
+            throw new BusinessException('下游站点地址无效');
+        }
         $host = (int) $data['downstream_host_id'];
         $client = (int) $data['downstream_client_id'];
         $node = (int) $data['direct_upstream_node_id'];

@@ -49,6 +49,15 @@ function viewInvoiceText(): string {
   return dict.services.console.viewInvoice;
 }
 
+function invoiceDetailText(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const file = path.resolve(here, '../../src/locales/lang/zh_CN.json');
+  const dict = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+    users: { detail: { invoiceDetail: string } };
+  };
+  return dict.users.detail.invoiceDetail;
+}
+
 /** 概览与头部共用的字段标签（主机名 / 公网 IP），同样从语言包读，不写死中文。 */
 function consoleLabel(key: 'hostname' | 'publicIp' | 'publicIpLabel'): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -187,7 +196,7 @@ test('实例顶部可从成交价直达原账单抽屉', async ({ page }) => {
 
   await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('invoices');
   await expect.poll(() => new URL(page.url()).searchParams.get('invoice')).toBe('9001');
-  const invoiceDrawer = page.locator('.t-drawer').filter({ hasText: '账单详情' }).first();
+  const invoiceDrawer = page.locator('.t-drawer').filter({ hasText: invoiceDetailText() }).first();
   await expect(invoiceDrawer).toBeVisible();
   await expect(page.getByText('INV202612270001')).toBeVisible();
 });

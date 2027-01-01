@@ -7,8 +7,10 @@ namespace App\Services\ZjmfUpstream;
 use App\Constants\ServiceStatus;
 use App\Models\Service;
 use App\Models\ZjmfUpstreamBinding;
+use App\Support\SecretLogData;
 use Closure;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -198,8 +200,7 @@ final class DownstreamDelivery
                     $body = $sent['body'];
                     $code = (int) ($body['status'] ?? 0);
                     $rawMessage = is_string($body['msg'] ?? null) ? $body['msg'] : '下游未受理';
-                    $message = $rawMessage;
-                    $message = $this->maskToken($message, (string) $binding->downstream_token);
+                    $message = $this->sanitizeReason($rawMessage, $current, $binding);
                     $reason = sprintf('HTTP %d，业务码 %d，%s', $http, $code, $message);
                     $temporary = array_key_exists('retryable', $sent)
                         ? (bool) $sent['retryable']
@@ -215,16 +216,17 @@ final class DownstreamDelivery
                     $record = $this->failure($record, $reason, $temporary);
                 }
             } catch (Throwable $exception) {
+                $sanitized = $this->sanitizeReason($exception->getMessage(), $current, $binding);
                 $record = $this->failure(
                     $record,
-                    $this->maskToken($exception->getMessage(), (string) $binding->downstream_token),
+                    $sanitized,
                     false
                 );
                 Log::warning('[zjmf-upstream] 下游状态投递异常', [
                     'binding_id' => $bindingId,
                     'event' => $event,
                     'type' => $type,
-                    'message' => $this->maskToken($exception->getMessage(), (string) $binding->downstream_token),
+                    'message' => $sanitized,
                 ]);
             }
 
@@ -495,6 +497,32 @@ final class DownstreamDelivery
             'delivered_type' => $deliveredType,
             'delivered_at' => $deliveredAt,
         ];
+    }
+
+    private function sanitizeReason(string $message, Service $service, ZjmfUpstreamBinding $binding): string
+    {
+        $secrets = [(string) $binding->downstream_token];
+        $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
+        $connectionSecret = trim((string) ($provisionData['connection_secret'] ?? ''));
+        if ($connectionSecret !== '') {
+            try {
+                $decoded = json_decode((string) Crypt::decryptString($connectionSecret), true);
+                if (is_array($decoded) && is_string($decoded['password'] ?? null)) {
+                    $secrets[] = $decoded['password'];
+                }
+            } catch (Throwable) {
+                // 无法解密连接密文时不阻断脱敏流程。
+            }
+        }
+        if (is_string($provisionData['password'] ?? null)) {
+            $secrets[] = $provisionData['password'];
+        }
+
+        foreach ($secrets as $secret) {
+            $message = $this->maskToken($message, $secret);
+        }
+
+        return SecretLogData::text($message);
     }
 
     private function maskToken(string $message, string $token): string

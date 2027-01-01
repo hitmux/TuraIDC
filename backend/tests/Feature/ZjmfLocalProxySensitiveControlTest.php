@@ -5,14 +5,19 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Constants\ServiceStatus;
+use App\Exceptions\BusinessException;
 use App\Jobs\ConfirmLocalProxyPasswordResetJob;
 use App\Models\ServiceUpstreamBinding;
 use App\Models\SupplierPluginBinding;
 use App\Models\User;
 use App\Models\ZjmfUpstreamBinding;
+use App\Services\ClientServiceConsole\ServiceDetailService;
+use App\Services\ClientServiceConsole\ServicePowerService;
 use App\Services\ClientServiceConsole\ServiceTransformService;
 use App\Services\ClientServiceConsole\ServiceVncService;
+use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
+use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
 use App\Services\ZjmfUpstream\LocalProxySnapshot;
 use App\Services\ZjmfUpstream\LocalProxySystemService;
 use App\Services\ZjmfUpstream\UpstreamApiCredentialService;
@@ -501,5 +506,97 @@ final class ZjmfLocalProxySensitiveControlTest extends ZjmfLocalProxyTestCase
         $this->post($path.'/rescue', $rescue, $auth)->assertJsonPath('status', 200)
             ->assertJsonPath('msg', '发起救援系统成功');
         $this->assertCount(2, Http::recorded(fn (Request $r) => $r->method() === 'POST' && $r->url() === self::LEGACY.'rescue'));
+    }
+
+    public function test_plain_business_exception_after_claim_keeps_placeholder_on_rescue_and_reset_password(): void
+    {
+        $service = $this->activeLocalHost();
+        $bindingRow = ServiceUpstreamBinding::query()->where('service_id', $service->id)->firstOrFail();
+        $supplier = app(PluginBindingResolver::class)
+            ->supplierWithRuntimeCredentials($bindingRow->supplierPluginBinding->supplier);
+        $auth = $this->login();
+        $path = self::CONSOLE.'/mf_cloud/'.$service->id;
+
+        $powerMock = $this->createMock(ServicePowerService::class);
+        $powerMock->expects($this->once())
+            ->method('submitDownstreamRescue')
+            ->willReturnCallback(function ($user, $serviceId, $system, $password, $beforeWrite) use ($supplier): void {
+                $beforeWrite($supplier, 88);
+
+                throw new BusinessException('普通异常不代表主控明确拒绝');
+            });
+        $this->app->instance(ServicePowerService::class, $powerMock);
+
+        $rescue = ['type' => '1', 'password' => self::PASSWORD, '_idempotency_key' => 'plain-biz-rescue'];
+        $this->post($path.'/rescue', $rescue, $auth)->assertOk()->assertJsonPath('status', 409);
+        $this->assertDatabaseHas('zjmf_local_control_requests', [
+            'service_id' => $service->id,
+            'action' => 'rescue',
+            'receipt' => null,
+        ]);
+        $this->post($path.'/rescue', $rescue, $auth)->assertOk()->assertJsonPath('status', 409)
+            ->assertJsonPath('msg', '原控制请求结果待核实，请查看主机状态，勿重复提交');
+
+        // reset_password 出站后遇普通 BusinessException（无插件显式拒绝标记）同样保留占位返回 409。
+        $runtimeStub = new class
+        {
+            public int $calls = 0;
+
+            public function submitDownstreamPasswordReset($supplier, $hostId, $password): array
+            {
+                $this->calls++;
+
+                throw new BusinessException('出站后普通异常');
+            }
+        };
+        $detailMock = \Mockery::mock(ServiceDetailService::class);
+        $detailMock->shouldReceive('resolveManagedSupplierAndHost')->andReturn([$supplier, 88]);
+        $detailMock->shouldReceive('resolveRuntimeCapabilityForSupplier')->andReturn($runtimeStub);
+        $this->app->instance(ServiceDetailService::class, $detailMock);
+
+        $reset = ['password' => self::PASSWORD, '_idempotency_key' => 'plain-biz-reset'];
+        $this->post($path.'/reset_password', $reset, $auth)->assertOk()->assertJsonPath('status', 409);
+        $this->assertDatabaseHas('zjmf_local_control_requests', [
+            'service_id' => $service->id,
+            'action' => 'reset_password',
+            'receipt' => null,
+        ]);
+        $this->post($path.'/reset_password', $reset, $auth)->assertOk()->assertJsonPath('status', 409);
+        $this->assertSame(1, $runtimeStub->calls);
+    }
+
+    public function test_vnc_rejects_non_https_origin_unless_explicitly_whitelisted(): void
+    {
+        Http::fake([self::LEGACY.'vnc' => Http::response([
+            'vnc_url' => 'wss://desktop.example.test/websockify?session=fixture-ticket',
+            'vnc_pass' => 'fixture-VNC~1',
+        ])]);
+        $service = $this->activeLocalHost();
+        $binding = ZjmfUpstreamBinding::query()->where('service_id', $service->id)->sole();
+        $invoice = $service->invoice;
+        $httpUrl = 'http://finance.example.test/shop';
+        $key = DownstreamOrderIdentity::localKey((int) $this->buyer->id, $httpUrl, (int) $binding->downstream_id);
+        $identity = DownstreamOrderIdentity::localIdentity(
+            $key,
+            (int) $binding->payload['downstream_client_id'],
+            (string) $binding->downstream_token,
+            (int) $binding->payload['direct_upstream_node_id'],
+            (int) $service->product_id,
+        );
+        $invoice->forceFill(['idempotency_key' => $key])->save();
+        $payload = $binding->payload;
+        $payload['identity'] = $identity;
+        $binding->forceFill(['downstream_url' => $httpUrl, 'payload' => $payload])->save();
+
+        config(['services.zjmf_upstream.downstream_allowed_hosts' => '']);
+        $auth = $this->login();
+        $path = self::CONSOLE.'/mf_cloud/'.$service->id.'/vnc';
+        $this->post($path, [], $auth)->assertOk()->assertJsonPath('status', 400)
+            ->assertJsonPath('msg', '原购买绑定的财务站点必须使用 HTTPS');
+        $this->assertCount(0, Http::recorded(fn (Request $r) => str_ends_with($r->url(), '/vnc')));
+
+        // 显式加入 downstream_allowed_hosts 后允许该非 HTTPS 财务站点签发中转票据。
+        config(['services.zjmf_upstream.downstream_allowed_hosts' => 'finance.example.test']);
+        $this->post($path, [], $auth)->assertOk()->assertJsonPath('status', 200);
     }
 }

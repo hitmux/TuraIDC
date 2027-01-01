@@ -16,11 +16,14 @@ assert.equal(DATA_DISK_KEY.test('system_disk_size'), false)
 assert.equal(DATA_DISK_KEY.test('data_disk'), false)
 assert.equal(DATA_DISK_KEY.test('data_disk_size_tmp'), false)
 
-// 数据盘 <=0 不进摘要；正值正常展示
+// 数据盘 <=0 或非有限数值不进摘要；正值正常展示
 assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size' }, 0), false)
 assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size' }, '0'), false)
 assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size_2' }, -10), false)
 assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size_2' }, ''), false)
+assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size' }, 'abc'), false)
+assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size_2' }, Number.NaN), false)
+assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size_2' }, Number.POSITIVE_INFINITY), false)
 assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size' }, 20), true)
 assert.equal(shouldShowNumberConfigInSummary({ key: 'data_disk_size_12' }, '20'), true)
 
@@ -84,10 +87,18 @@ const productDetail = ref({
     }),
     numberConfig({
       id: 4,
+      field: 'data_disk_size_3',
+      form_key: 'data_disk_size_3',
+      name: '数据盘 3',
+      sort_order: 4,
+      unit: '',
+    }),
+    numberConfig({
+      id: 5,
       field: 'custom_quota',
       form_key: 'custom_quota',
       name: '自定义配额',
-      sort_order: 4,
+      sort_order: 5,
       unit: 'GB',
     }),
   ],
@@ -130,19 +141,22 @@ assert.deepEqual(
 
 configForm.data_disk_size_num = '0'
 configForm.data_disk_size_2_num = 30
+configForm.data_disk_size_3_num = 50
 items = summaryItems.value
 assert.deepEqual(
   items.map((item) => [item.key, item.value]),
   [
     ['system_disk_size', '40G'],
     ['data_disk_size_2', '30GB'],
+    ['data_disk_size_3', '50G'],
     ['custom_quota', '0GB'],
   ],
 )
 
-// 负数数据盘同样视为未启用
+// 负数及非数字数据盘同样视为未启用
 configForm.data_disk_size_num = -10
-configForm.data_disk_size_2_num = 0
+configForm.data_disk_size_2_num = 'invalid'
+configForm.data_disk_size_3_num = 0
 assert.equal(
   summaryItems.value.some((item) => DATA_DISK_KEY.test(item.key)),
   false,

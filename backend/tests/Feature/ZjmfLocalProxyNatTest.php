@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Exceptions\BusinessException;
 use App\Models\Service;
 use App\Models\ServiceUpstreamBinding;
+use App\Models\Supplier;
 use App\Models\SupplierPluginBinding;
 use App\Models\User;
+use App\Services\ClientServiceConsole\ServiceNatService;
+use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\ZjmfUpstream\UpstreamApiCredentialService;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
@@ -352,6 +356,50 @@ final class ZjmfLocalProxyNatTest extends ZjmfLocalProxyTestCase
             ->assertOk()->assertJsonPath('status', 400)
             ->assertJsonPath('msg', '实例或供应商账号绑定已变化，请刷新后重试');
         Http::assertNotSent(fn (Request $request) => $request->method() === 'DELETE');
+    }
+
+    public function test_post_with_url_query_params_is_rejected_and_plain_business_exception_after_claim_preserves_idempotency(): void
+    {
+        $host = $this->activeLocalHost();
+        $auth = $this->login();
+        $path = $this->endpoint($host);
+        config(['services.zjmf_upstream.local_control_enabled' => true]);
+        $this->stubCloud([]);
+
+        // POST 携带 URL query 参数必须被拒绝，不得出站。
+        $this->post($path.'?int_port=80', self::FORM, $auth)
+            ->assertOk()->assertJsonPath('status', 400);
+        Http::assertNothingSent();
+
+        // 出站已 claim 后，无插件标记的普通 BusinessException 不得误删占位，必须保留占位返回 409。
+        $natMock = $this->createMock(ServiceNatService::class);
+        $natMock->expects($this->once())
+            ->method('createNatForwardingForUser')
+            ->willReturnCallback(function ($user, $serviceId, $form, $context = [], $beforeWrite = null) use ($host): array {
+                $supplier = Supplier::query()->findOrFail(
+                    ServiceUpstreamBinding::query()->where('service_id', $host->id)->value('supplier_plugin_binding_id')
+                        ? SupplierPluginBinding::query()->whereKey(
+                            ServiceUpstreamBinding::query()->where('service_id', $host->id)->value('supplier_plugin_binding_id')
+                        )->value('supplier_id')
+                        : 0
+                );
+                $supplier = app(PluginBindingResolver::class)->supplierWithRuntimeCredentials($supplier);
+                $beforeWrite($supplier, 88, ['mode' => 'native', 'can_create' => true, 'list' => []]);
+
+                throw new BusinessException('上游响应解析异常');
+            });
+        $this->app->instance(ServiceNatService::class, $natMock);
+
+        $form = ['_idempotency_key' => 'plain-biz-after-claim'] + self::FORM;
+        $this->post($path, $form, $auth)->assertOk()->assertJsonPath('status', 409);
+        $this->assertDatabaseHas('zjmf_local_control_requests', [
+            'service_id' => $host->id,
+            'action' => 'nat_POST',
+            'receipt' => null,
+        ]);
+        // 同键重放直接返回 409 待核实，不再调用 createNatForwardingForUser（expects once 保障）。
+        $this->post($path, $form, $auth)->assertOk()->assertJsonPath('status', 409)
+            ->assertJsonPath('msg', '原控制请求结果待核实，请查看主机状态，勿重复提交');
     }
 
     private function endpoint(Service $host): string

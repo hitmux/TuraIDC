@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TuraIDC\Plugins\Sms\Btr\Lib;
 
 use App\Support\OutboundEndpointPolicy;
+use App\Support\SecretLogData;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
@@ -21,6 +22,8 @@ use Illuminate\Support\Facades\Log;
 class BtrSmsClient
 {
     private const ENDPOINT = 'https://api.btr.cc/api/v1/sms/yx';
+
+    private const CONNECT_TIMEOUT_SECONDS = 5;
 
     private const TIMEOUT_SECONDS = 15;
 
@@ -90,11 +93,11 @@ class BtrSmsClient
         }
 
         Log::warning('[短信] BTR 短信发送失败', [
-            'phone' => $normalizedPhone,
+            'phone' => $this->maskPhone($normalizedPhone),
             'template_id' => $templateId,
             'http_status' => $httpStatus,
             'code' => $code,
-            'message' => $message,
+            'message' => $this->sanitizeLogMessage($message),
         ]);
 
         return $this->failure($message, $this->sanitizeRaw($json));
@@ -168,17 +171,17 @@ class BtrSmsClient
             $response = $this->http()->post(self::ENDPOINT, $body);
         } catch (ConnectionException $exception) {
             Log::warning('[短信] BTR 短信接口连接失败', [
-                'phone' => $phone,
+                'phone' => $this->maskPhone($phone),
                 'template_id' => $templateId,
-                'message' => $exception->getMessage(),
+                'message' => $this->sanitizeLogMessage($exception->getMessage()),
             ]);
 
             return null;
         } catch (\Throwable $exception) {
             Log::warning('[短信] BTR 短信接口请求异常', [
-                'phone' => $phone,
+                'phone' => $this->maskPhone($phone),
                 'template_id' => $templateId,
-                'message' => $exception->getMessage(),
+                'message' => $this->sanitizeLogMessage($exception->getMessage()),
             ]);
 
             return null;
@@ -194,7 +197,27 @@ class BtrSmsClient
             ->acceptJson()
             ->withOptions(OutboundEndpointPolicy::httpOptions(self::ENDPOINT, httpsOnly: true))
             ->withHeaders(['x-api-key' => $this->configString('api_key')])
+            ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
             ->timeout(self::TIMEOUT_SECONDS);
+    }
+
+    private function maskPhone(string $phone): string
+    {
+        if (mb_strlen($phone) <= 7) {
+            return $phone;
+        }
+
+        return mb_substr($phone, 0, 3).'****'.mb_substr($phone, -4);
+    }
+
+    private function sanitizeLogMessage(string $message): string
+    {
+        $apiKey = $this->configString('api_key');
+        if ($apiKey !== '') {
+            $message = str_replace($apiKey, '[API Key]', $message);
+        }
+
+        return SecretLogData::text($message);
     }
 
     /**

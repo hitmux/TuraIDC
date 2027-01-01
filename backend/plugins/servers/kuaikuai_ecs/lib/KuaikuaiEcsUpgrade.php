@@ -11,11 +11,15 @@ use App\Constants\OrderType;
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Exceptions\RefundHoldException;
 use App\Models\Invoice;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
+use App\Services\ClientServiceConsole\ServiceChangeRecovery;
+use App\Services\Finance\ServiceRefundHoldService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Provisioning\ServiceRenewService;
@@ -138,6 +142,7 @@ final readonly class KuaikuaiEcsUpgrade
             || ($meta['upstream_host_id'] ?? null) !== $id || empty($order->paid_at),
             new BusinessException('升级支付或实例绑定信息不符'));
         throw_if(! empty($order->config_snapshot['direct_upgrade_submitted_at']), new BusinessException('升级结果待核实，请勿重复扣费'));
+        $this->assertNoRefundHoldForUpgrade($invoice, $order, $service, lockForUpdate: false);
         $target = $this->targets($service, $supplier, $id, $productId)[$productId] ?? throw new BusinessException('目标配置已变化');
         $quotedHash = $meta['quote']['binding_hash'] ?? null;
         throw_if(! is_string($quotedHash) || ! hash_equals((string) $target['hash'], $quotedHash), new BusinessException('升级商品或实例绑定已变化'));
@@ -145,11 +150,28 @@ final readonly class KuaikuaiEcsUpgrade
         throw_if($this->catalog->positiveMoney($price, '升级差价') > $this->catalog->positiveMoney($order->amount, '升级账单金额'),
             new BusinessException('最新升级差价已超账单金额，已停止扣费'));
 
-        // 升级没有上游幂等键。发起前独立持久化，超时、崩溃和同一实例其他订单均不得重复扣费。
+        // 升级没有上游幂等键。发起前在行锁事务内复核付款、退款 hold 与未决原路退款后独立持久化，
+        // 超时、崩溃和同一实例其他订单均不得重复扣费。
         DB::transaction(function () use ($order, $service): void {
-            $order->forceFill(['config_snapshot' => ['direct_upgrade_submitted_at' => now()->toDateTimeString()] + (array) $order->config_snapshot])->save();
-            $service->forceFill(['provision_data' => ['direct_upgrade_pending' => $order->id] + (array) $service->provision_data])->save();
-        });
+            $lockedInvoice = Invoice::query()->where('order_id', (int) $order->id)->lockForUpdate()->first();
+            $lockedOrder = Order::query()->lockForUpdate()->findOrFail((int) $order->id);
+            $lockedService = Service::query()->lockForUpdate()->findOrFail((int) $service->id);
+            throw_if(! $lockedInvoice instanceof Invoice, new BusinessException('升级支付或实例绑定信息不符'));
+            $this->assertNoRefundHoldForUpgrade($lockedInvoice, $lockedOrder, $lockedService, lockForUpdate: true);
+            ServiceChangeRecovery::lockPaidOrderForSubmission($lockedOrder);
+            throw_if(
+                ! empty($lockedOrder->config_snapshot['direct_upgrade_submitted_at'])
+                    || ! empty($lockedService->provision_data['direct_upgrade_pending']),
+                new BusinessException('升级结果待核实，请勿重复扣费')
+            );
+
+            $orderSnapshot = ['direct_upgrade_submitted_at' => now()->toDateTimeString()] + (array) $lockedOrder->config_snapshot;
+            $serviceData = ['direct_upgrade_pending' => (int) $lockedOrder->id] + (array) $lockedService->provision_data;
+            $lockedOrder->forceFill(['config_snapshot' => $orderSnapshot])->save();
+            $lockedService->forceFill(['provision_data' => $serviceData])->save();
+            $order->setAttribute('config_snapshot', $orderSnapshot);
+            $service->setAttribute('provision_data', $serviceData);
+        }, 3);
         $this->client->request($supplier, 'upgrade', $target['payload']);
         DB::transaction(function () use ($service, $target, $productId, $id): void {
             $service->refresh();
@@ -166,6 +188,27 @@ final readonly class KuaikuaiEcsUpgrade
             throw_if(! app(ServiceUpstreamBindingWriter::class)->syncServiceState($service, $product, $data),
                 new BusinessException('升级后绑定保存失败，请核对上游结果'));
         });
+    }
+
+    private function assertNoRefundHoldForUpgrade(Invoice $invoice, Order $order, Service $service, bool $lockForUpdate): void
+    {
+        $holdService = app(ServiceRefundHoldService::class);
+        $hasHold = $holdService->activeHoldForInvoice((int) $invoice->id) !== null
+            || $holdService->activeHoldForOrder((int) $order->id) !== null
+            || $holdService->activeHoldForProvision($service, (int) $order->id) !== null;
+        if ($hasHold) {
+            throw new RefundHoldException('该升级订单存在退款处理中，暂不能提交升级；请等待退款完成或人工核对后再试');
+        }
+
+        $payments = Payment::query()
+            ->where('invoice_id', (int) $invoice->id)
+            ->when($lockForUpdate, static fn ($query) => $query->lockForUpdate())
+            ->get();
+        foreach ($payments as $payment) {
+            if (in_array((string) data_get($payment->callback_raw, 'original_refund.state', ''), ['processing', 'unknown'], true)) {
+                throw new RefundHoldException('该升级账单存在待核对的原路退款，暂不能提交升级；请等待核对后再试');
+            }
+        }
     }
 
     /**

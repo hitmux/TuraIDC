@@ -167,6 +167,21 @@ class ZjmfV10UpstreamAuthTest extends TestCase
         UpstreamJwt::encode(['uid' => $this->user->id], '');
     }
 
+    public function test_weak_or_placeholder_app_key_cannot_bypass_usable_key_check_via_hkdf(): void
+    {
+        $service = app(ZjmfUpstreamService::class);
+        foreach (['short-key', 'SomeRandomStringSomeRandomString', 'base64:'.base64_encode('too-short')] as $weakKey) {
+            config(['app.key' => $weakKey]);
+            $this->assertSame('', $service->jwtKey('finance'));
+            $this->assertSame('', $service->jwtKey('v10'));
+            $this->assertSame('', $service->jwtKey('local'));
+            $this->post(self::AUTH, $this->credentials)
+                ->assertOk()->assertJsonPath('status', 400)->assertJsonMissingPath('data.jwt');
+            $this->post('/api/v2/zjmf/local/zjmf_api_login', $this->credentials)
+                ->assertOk()->assertJsonPath('status', 400)->assertJsonMissingPath('jwt');
+        }
+    }
+
     private function login(): string
     {
         return $this->post(self::AUTH, $this->credentials)

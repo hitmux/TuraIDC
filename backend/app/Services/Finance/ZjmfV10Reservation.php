@@ -22,6 +22,7 @@ use App\Services\Provisioning\ProvisionService;
 use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
 use App\Services\ZjmfUpstream\LocalProxyQuoteService;
 use App\Services\ZjmfUpstream\LocalProxyRenewalService;
+use App\Services\ZjmfUpstream\V10CatalogService;
 use App\Support\StockReservation;
 use Illuminate\Support\Facades\Schema;
 
@@ -163,7 +164,7 @@ final class ZjmfV10Reservation
         $binding = $bindings->first();
         throw_if(
             $bindings->count() !== 1 || ! DownstreamOrderIdentity::bindingMatches($invoice, $binding)
-            || ($paying && $binding->isFinanceLocal() && ($localIdentity === null
+            || ($paying && ($binding->isFinanceLocal() || $binding->isFinanceUsingV10()) && ($localIdentity === null
                 || ! hash_equals((string) ($binding->payload['identity'] ?? ''), $localIdentity)))
             || ($paying && ! DownstreamOrderIdentity::matchesAmount($invoice, $binding)),
             $error
@@ -171,6 +172,12 @@ final class ZjmfV10Reservation
         if ($paying && $binding->isFinanceLocal()) {
             // 与余额扣减同一事务，快照、授权、库存口径或价格变更时整笔回滚；取消预留不依赖当前配置。
             app(LocalProxyQuoteService::class)->checkPayment($invoice, $binding);
+        }
+        if ($paying && $binding->isFinanceUsingV10()) {
+            if (config('services.zjmf_upstream.v10_purchase_enabled') !== true) {
+                throw new BusinessException('暂未开放自动开通');
+            }
+            app(V10CatalogService::class)->cloud((int) $invoice->product_id);
         }
 
         $services = Service::withTrashed()

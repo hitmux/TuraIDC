@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Admin\V2\UserService;
 
+use App\Constants\BillingCycle;
 use App\Constants\ServiceStatus;
 use App\Http\Requests\Admin\V2\Common\AdminFormRequest;
 use App\Support\UpstreamInstanceId;
@@ -25,6 +26,13 @@ class UpdateUserServiceMetaRequest extends AdminFormRequest
             ];
         }
 
+        $lockedPricingRules = ['locked_pricing' => ['nullable', 'array']];
+        foreach (array_keys(BillingCycle::EXTENDED_LABELS) as $cycle) {
+            $lockedPricingRules["locked_pricing.{$cycle}"] = ['nullable', 'array'];
+            $lockedPricingRules["locked_pricing.{$cycle}.enabled"] = ['nullable', 'boolean'];
+            $lockedPricingRules["locked_pricing.{$cycle}.manual_amount"] = ['nullable', 'numeric', 'min:0', 'max:99999999.99'];
+        }
+
         return [
             'status' => ['sometimes', 'required', 'integer', Rule::in(array_keys(ServiceStatus::$labels))],
             'amount' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
@@ -41,19 +49,7 @@ class UpdateUserServiceMetaRequest extends AdminFormRequest
             'service_name' => ['nullable', 'string', 'max:120'],
             'custom_hostname' => ['nullable', 'string', 'max:200'],
 
-            'locked_pricing' => ['nullable', 'array'],
-            'locked_pricing.monthly' => ['nullable', 'array'],
-            'locked_pricing.monthly.enabled' => ['nullable', 'boolean'],
-            'locked_pricing.monthly.manual_amount' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
-            'locked_pricing.quarterly' => ['nullable', 'array'],
-            'locked_pricing.quarterly.enabled' => ['nullable', 'boolean'],
-            'locked_pricing.quarterly.manual_amount' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
-            'locked_pricing.semiannually' => ['nullable', 'array'],
-            'locked_pricing.semiannually.enabled' => ['nullable', 'boolean'],
-            'locked_pricing.semiannually.manual_amount' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
-            'locked_pricing.annually' => ['nullable', 'array'],
-            'locked_pricing.annually.enabled' => ['nullable', 'boolean'],
-            'locked_pricing.annually.manual_amount' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
+            ...$lockedPricingRules,
 
             // clear_locked_pricing=true 时恢复默认购买快照定价
             'clear_locked_pricing' => ['nullable', 'boolean'],
@@ -109,7 +105,7 @@ class UpdateUserServiceMetaRequest extends AdminFormRequest
         if (! empty($validated['clear_locked_pricing'])) {
             $lockedPricing = null;
         } elseif (isset($validated['locked_pricing']) && is_array($validated['locked_pricing'])) {
-            $allowedCycles = ['monthly', 'quarterly', 'semiannually', 'annually'];
+            $allowedCycles = array_keys(BillingCycle::EXTENDED_LABELS);
             $lockedPricing = [];
 
             foreach ($allowedCycles as $cycle) {

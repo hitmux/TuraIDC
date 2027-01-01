@@ -373,6 +373,7 @@ class ServiceSnapshotService
     public function changeSnapshotPolicyForUser(User $user, int $serviceId, array $data, array $context = []): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, ['product.supplier']);
+        throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
         [$runtime, $supplier, $hostId] = $this->detailService->resolveUpstreamContext($service);
         throw_unless($runtime instanceof ProvidesSnapshotPolicies, new BusinessException('当前上游不支持自动快照策略'));
         $runtime->changeSnapshotPolicy($service, $supplier, (string) $hostId, $data);

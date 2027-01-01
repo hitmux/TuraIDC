@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Models\VerificationHistory;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use PDO;
@@ -203,6 +204,9 @@ class MigrateMofangRealNameCommandTest extends TestCase
         $this->assertStringNotContainsString('11010519491231002X', $output);
         $this->assertStringNotContainsString('91110000MA00000011', $output);
 
+        $expectedSubmitted = Carbon::createFromTimestamp(1767225600, (string) config('app.timezone'))->toDateTimeString();
+        $expectedCompleted = Carbon::createFromTimestamp(1767312000, (string) config('app.timezone'))->toDateTimeString();
+
         $approvedFresh = $approved->fresh();
         $this->assertSame('批准用户实名', (string) $approvedFresh->real_name);
         $this->assertSame('11010519491231002X', (string) $approvedFresh->id_card);
@@ -210,7 +214,7 @@ class MigrateMofangRealNameCommandTest extends TestCase
         $this->assertSame(1, (int) $approvedFresh->is_verified);
         $this->assertSame('审核通过', (string) $approvedFresh->verification_message);
         $this->assertSame('CERT-10', (string) $approvedFresh->verification_certify_id);
-        $this->assertNotNull($approvedFresh->verified_at);
+        $this->assertSame($expectedCompleted, $approvedFresh->verified_at?->toDateTimeString());
         $rawIdCard = (string) DB::table('users')->where('id', $approvedFresh->id)->value('id_card');
         $this->assertNotSame('11010519491231002X', $rawIdCard);
         $this->assertStringNotContainsString('11010519491231002X', $rawIdCard);
@@ -228,8 +232,8 @@ class MigrateMofangRealNameCommandTest extends TestCase
         $this->assertSame(2, (int) $approvedHistory->verification_status);
         $this->assertSame('批准用户实名', (string) $approvedHistory->real_name);
         $this->assertSame('11010519491231002X', (string) $approvedHistory->id_card);
-        $this->assertNotNull($approvedHistory->submitted_at);
-        $this->assertNotNull($approvedHistory->completed_at);
+        $this->assertSame($expectedSubmitted, $approvedHistory->submitted_at?->toDateTimeString());
+        $this->assertSame($expectedCompleted, $approvedHistory->completed_at?->toDateTimeString());
         $this->assertStringNotContainsString('11010519491231002X', (string) DB::table('verification_histories')->where('id', $approvedHistory->id)->value('id_card'));
 
         $companyHistory = VerificationHistory::query()->where('verification_biz_code', 'mofang_company_11')->firstOrFail();
@@ -341,5 +345,71 @@ class MigrateMofangRealNameCommandTest extends TestCase
                 @unlink($emptyFile);
             }
         }
+    }
+
+    public function test_overwrite_existing_with_empty_source_id_card_clears_old_id_card_and_is_idempotent(): void
+    {
+        $user = $this->user('empty-idcard', [
+            'real_name' => '旧人工姓名',
+            'id_card' => 'OLD-ID-9999',
+            'verification_status' => 2,
+            'is_verified' => 1,
+            'verification_message' => '旧人工通过',
+            'verification_certify_id' => 'OLD-CERT',
+            'verified_at' => now()->subDay(),
+        ]);
+        $this->insertPerson(30, (int) $user->id, '新驳回记录', '', 3, [
+            'message' => '证件号缺失',
+            'certify_id' => '',
+        ]);
+
+        [$code, , $result] = $this->runCommand(['--overwrite-existing' => true]);
+        $this->assertSame(0, $code);
+        $this->assertSame(1, $result['users_updated'] ?? null);
+        $this->assertSame(1, $result['users_overwritten'] ?? null);
+
+        $fresh = $user->fresh();
+        $this->assertSame('新驳回记录', (string) $fresh->real_name);
+        $this->assertSame('', (string) $fresh->id_card);
+        $this->assertSame(3, (int) $fresh->verification_status);
+        $this->assertSame(0, (int) $fresh->is_verified);
+
+        // 幂等复跑不再冲突，也不会重复覆盖。
+        [$code2, , $result2] = $this->runCommand(['--overwrite-existing' => true]);
+        $this->assertSame(0, $code2);
+        $this->assertSame(0, $result2['users_updated'] ?? null);
+        $this->assertSame(0, $result2['users_conflicts'] ?? null);
+        $this->assertSame(1, $result2['users_unchanged'] ?? null);
+    }
+
+    public function test_selects_latest_record_using_created_at_when_updated_at_is_zero(): void
+    {
+        $user = $this->user('latest-created');
+        $this->insertPerson(40, (int) $user->id, '较早记录', '110105194912310040', 3, [
+            'create_time' => 1767225600,
+            'update_time' => 1767225600,
+            'message' => '旧驳回',
+        ]);
+        $this->insertCompany(41, (int) $user->id, '较新无更新时间企业', '91110000MA00000041', 1, [
+            'create_time' => 1767398400,
+            'update_time' => 0,
+            'message' => '新通过',
+        ]);
+
+        [$code, , $result] = $this->runCommand();
+        $this->assertSame(0, $code);
+        $this->assertSame(2, $result['records'] ?? null);
+        $this->assertSame(1, $result['users'] ?? null);
+        $this->assertSame(2, $result['histories_new'] ?? null);
+        $this->assertSame(1, $result['users_updated'] ?? null);
+
+        $fresh = $user->fresh();
+        $this->assertSame('较新无更新时间企业', (string) $fresh->real_name);
+        $this->assertSame('91110000MA00000041', (string) $fresh->id_card);
+        $this->assertSame(2, (int) $fresh->verification_status);
+        $this->assertSame(
+            Carbon::createFromTimestamp(1767398400, (string) config('app.timezone'))->toDateTimeString(),
+            $fresh->verified_at?->toDateTimeString()
+        );
     }
 }

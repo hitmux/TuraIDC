@@ -213,11 +213,11 @@ php artisan app:sync-upstreams --api-keys-file /tmp/keys.json   # 推荐提供�
 老站實名在 `shd_certifi_person`（約 584 條）與 `shd_certifi_company`（約 15 條）；`shd_certification` 空表忽略。
 
 ```bash
-# 必须指定隔离的魔方源库（--source-db 与目标库不同）；建议先 dry-run + JSON 核对数量
+# 必須指定隔離的魔方源庫（--source-db 與目標庫不同）；建議先 dry-run + JSON 核對數量
 php artisan app:migrate-real-name --source-connection=mysql --source-db=mofang_source --dry-run --json
-# 正式写入：默认只补齐目标空实名资料；已有实名资料/历史冲突会跳过并计数
+# 正式寫入：默認只補齊目標空實名資料；已有實名資料/歷史衝突會跳過並計數
 php artisan app:migrate-real-name --source-connection=mysql --source-db=mofang_source
-# 仅在明确确认要以源库覆盖目标已有实名资料时显式加 --overwrite-existing（不会覆盖既有认证历史）
+# 僅在明確確認要以源庫覆蓋目標已有實名資料時顯式加 --overwrite-existing（不會覆蓋既有認證歷史）
 php artisan app:migrate-real-name --source-connection=mysql --source-db=mofang_source --overwrite-existing
 ```
 
