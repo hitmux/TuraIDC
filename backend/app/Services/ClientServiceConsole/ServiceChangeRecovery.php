@@ -12,6 +12,7 @@ use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Service;
+use App\Services\Finance\InvoiceRefundResourceGuard;
 use App\Support\SecretLogData;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -223,6 +224,16 @@ final class ServiceChangeRecovery
         $service = Service::query()->find($order->service_id);
         if ((int) data_get($service?->provision_data, "{$key}.order_id", 0) === (int) $order->id) {
             return false;
+        }
+
+        if ($service instanceof Service && InvoiceRefundResourceGuard::isFailedDirectUpgradeNotDelivered($invoice, $order, $service)) {
+            return true;
+        }
+
+        if ((int) $order->status === OrderStatus::COMPLETED
+            && (int) data_get($service?->provision_data, 'direct_upgrade_pending', 0) !== (int) $order->id
+            && trim((string) data_get($order->config_snapshot, 'direct_upgrade_submitted_at', '')) === '') {
+            return null;
         }
 
         return (int) data_get($invoice->config_snapshot, 'service_change_recovery.order_id', 0) === (int) $order->id

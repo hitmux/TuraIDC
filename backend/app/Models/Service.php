@@ -54,8 +54,6 @@ class Service extends Model
 
     public const SUPPORTED_RENEW_BILLING_CYCLES = BillingCycle::RENEWABLE_LABELS;
 
-    private const SUPPORTED_RENEW_BILLING_CYCLE_MONTHS = BillingCycle::RENEWABLE_MONTHS;
-
     protected $fillable = [
         'user_id', 'product_id', 'order_id', 'invoice_id', 'name', 'domain',
         'billing_cycle', 'amount', 'locked_pricing', 'status', 'provision_data',
@@ -105,13 +103,33 @@ class Service extends Model
     }
 
     /**
+     * 普通/本地实例始终只有四个常规续费周期；两年、三年付仅在商品显式定价时
+     * 才纳入续费，避免按月价折算外溢到未声明支持长周期的上游。
+     *
+     * @return array<string, string>
+     */
+    public static function supportedRenewCyclesForPricing(array $pricing): array
+    {
+        $cycles = self::SUPPORTED_RENEW_BILLING_CYCLES;
+
+        foreach ([BillingCycle::BIENNIALLY, BillingCycle::TRIENNIALLY] as $cycle) {
+            $amount = self::normalizeRenewPricingAmount($pricing[$cycle] ?? null);
+            if ($amount !== null && $amount > 0) {
+                $cycles[$cycle] = BillingCycle::EXTENDED_LABELS[$cycle];
+            }
+        }
+
+        return $cycles;
+    }
+
+    /**
      * 提取受支持的续费周期价格。
      */
     public static function extractSupportedRenewPricing(array $pricing): array
     {
         $normalized = [];
 
-        foreach (self::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach (self::supportedRenewCyclesForPricing($pricing) as $cycle => $label) {
             $amount = self::normalizeRenewPricingAmount($pricing[$cycle] ?? null);
             if ($amount === null || $amount <= 0) {
                 continue;
@@ -126,25 +144,42 @@ class Service extends Model
     /**
      * 根据快照价格构建默认续费配置。
      */
-    public static function buildDefaultRenewPricing(array $pricing = [], string $currentBillingCycle = '', mixed $currentAmount = null): array
-    {
+    public static function buildDefaultRenewPricing(
+        array $pricing = [],
+        string $currentBillingCycle = '',
+        mixed $currentAmount = null,
+        ?array $cycles = null
+    ): array {
+        $cycles ??= self::supportedRenewCyclesForPricing($pricing);
         $basePricing = self::extractSupportedRenewPricing($pricing);
         $currentCycle = trim($currentBillingCycle);
         $currentCycleAmount = self::normalizeRenewPricingAmount($currentAmount);
-        $currentCycleMonths = self::SUPPORTED_RENEW_BILLING_CYCLE_MONTHS[$currentCycle] ?? 0;
+        $currentCycleMonths = BillingCycle::EXTENDED_MONTHS[$currentCycle] ?? 0;
 
-        if ($currentCycleMonths > 0 && $currentCycleAmount !== null && $currentCycleAmount > 0) {
+        if (array_key_exists($currentCycle, $cycles)
+            && $currentCycleMonths > 0
+            && $currentCycleAmount !== null
+            && $currentCycleAmount > 0) {
             $monthlyBaseAmount = (float) $currentCycleAmount / $currentCycleMonths;
             $derivedPricing = [];
 
-            foreach (self::SUPPORTED_RENEW_BILLING_CYCLE_MONTHS as $cycle => $months) {
+            foreach ($cycles as $cycle => $label) {
+                $months = BillingCycle::EXTENDED_MONTHS[$cycle] ?? 0;
+                if ($months > 12) {
+                    // 两年/三年付只认商品显式价格，绝不按月价折算。
+                    if (isset($basePricing[$cycle])) {
+                        $derivedPricing[$cycle] = $basePricing[$cycle];
+                    }
+
+                    continue;
+                }
                 $derivedPricing[$cycle] = self::formatRenewPricingAmount(round($monthlyBaseAmount * $months, 2));
             }
 
             $basePricing = array_filter($derivedPricing, fn ($amount) => $amount !== null);
         } elseif (
             $currentCycle !== ''
-            && array_key_exists($currentCycle, self::SUPPORTED_RENEW_BILLING_CYCLES)
+            && array_key_exists($currentCycle, $cycles)
             && ! isset($basePricing[$currentCycle])
             && $currentCycleAmount !== null
             && $currentCycleAmount > 0
@@ -154,7 +189,7 @@ class Service extends Model
 
         $config = [];
 
-        foreach (self::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach ($cycles as $cycle => $label) {
             $baseAmount = self::normalizeRenewPricingAmount($basePricing[$cycle] ?? null);
             $config[$cycle] = [
                 'enabled' => $baseAmount !== null && $baseAmount > 0,
@@ -176,8 +211,10 @@ class Service extends Model
      *
      * 取值优先级：
      *  1. 续费账单/订单快照里的 original_renew_amount（本次续费的基准原价）；
-     *  2. 新购定价快照的合计金额（下单时的未打折原价）；
-     *  3. 兜底：实付额加回优惠券抵扣额（老数据没有定价快照时维持原有口径）。
+     *  2. 新购定价快照里显式记录的 renew_base_amount（如 V10 新购不含初装费的续费原价，
+     *     普通下单/旧快照没有该字段时自动跳过）；
+     *  3. 新购定价快照的合计金额（下单时的未打折原价）；
+     *  4. 兜底：实付额加回优惠券抵扣额（老数据没有定价快照时维持原有口径）。
      *
      * @param  array<string, mixed>  $pricingSnapshot  新购 config_pricing_snapshot
      * @param  array<string, mixed>  $renewSnapshot  续费 config_snapshot
@@ -191,6 +228,13 @@ class Service extends Model
         $originalRenewAmount = self::normalizeRenewPricingAmount($renewSnapshot['original_renew_amount'] ?? null);
         if ($originalRenewAmount !== null && $originalRenewAmount > 0) {
             return $originalRenewAmount;
+        }
+
+        $explicitRenewBase = self::normalizeRenewPricingAmount(
+            $pricingSnapshot['renew_base_amount'] ?? $renewSnapshot['renew_base_amount'] ?? null
+        );
+        if ($explicitRenewBase !== null && $explicitRenewBase > 0) {
+            return $explicitRenewBase;
         }
 
         foreach (['total_amount', 'unit_total_amount', 'base_amount'] as $key) {
@@ -208,17 +252,33 @@ class Service extends Model
     /**
      * 解析服务续费配置，兼容旧版纯金额结构。
      */
-    public function resolveRenewPricingConfig(array $fallbackPricing = []): array
+    public function resolveRenewPricingConfig(array $fallbackPricing = [], ?array $cycles = null): array
     {
-        $defaultConfig = self::buildDefaultRenewPricing($fallbackPricing, (string) $this->billing_cycle, $this->amount);
+        $cycles ??= self::supportedRenewCyclesForPricing($fallbackPricing);
         $lockedPricing = is_array($this->locked_pricing ?? null) ? $this->locked_pricing : [];
+
+        foreach ([BillingCycle::BIENNIALLY, BillingCycle::TRIENNIALLY] as $cycle) {
+            if (array_key_exists($cycle, $cycles)) {
+                continue;
+            }
+            $entry = $lockedPricing[$cycle] ?? null;
+            $explicit = is_array($entry)
+                ? (self::normalizeRenewPricingAmount($entry['base_amount'] ?? null)
+                    ?? self::normalizeRenewPricingAmount($entry['manual_amount'] ?? null))
+                : self::normalizeRenewPricingAmount($entry);
+            if ($explicit !== null && $explicit > 0) {
+                $cycles[$cycle] = BillingCycle::EXTENDED_LABELS[$cycle];
+            }
+        }
+
+        $defaultConfig = self::buildDefaultRenewPricing($fallbackPricing, (string) $this->billing_cycle, $this->amount, $cycles);
 
         if ($lockedPricing === []) {
             return $defaultConfig;
         }
 
         $hasStructuredCycleConfig = false;
-        foreach (self::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach ($cycles as $cycle => $label) {
             if (is_array($lockedPricing[$cycle] ?? null)) {
                 $hasStructuredCycleConfig = true;
                 break;
@@ -254,7 +314,7 @@ class Service extends Model
 
         $resolved = [];
 
-        foreach (self::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach ($cycles as $cycle => $label) {
             $current = is_array($lockedPricing[$cycle] ?? null) ? $lockedPricing[$cycle] : [];
             $defaultBaseAmount = self::normalizeRenewPricingAmount($defaultConfig[$cycle]['base_amount'] ?? null);
             $storedBaseAmount = self::normalizeRenewPricingAmount($current['base_amount'] ?? null);
@@ -291,7 +351,7 @@ class Service extends Model
         $currentConfig = $this->resolveRenewPricingConfig($fallbackPricing);
         $resetConfig = [];
 
-        foreach (self::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach ($currentConfig as $cycle => $entry) {
             $baseAmount = self::normalizeRenewPricingAmount($currentConfig[$cycle]['base_amount'] ?? null);
             $resetConfig[$cycle] = [
                 'enabled' => $baseAmount !== null && $baseAmount > 0,
@@ -309,7 +369,7 @@ class Service extends Model
     public function getRenewPricingCycle(string $billingCycle, array $fallbackPricing = []): ?array
     {
         $cycle = trim($billingCycle);
-        if ($cycle === '' || ! array_key_exists($cycle, self::SUPPORTED_RENEW_BILLING_CYCLES)) {
+        if ($cycle === '') {
             return null;
         }
 
@@ -365,7 +425,7 @@ class Service extends Model
         }
 
         $hasStructuredCycleConfig = false;
-        foreach (self::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach (array_keys(BillingCycle::EXTENDED_LABELS) as $cycle) {
             if (is_array($lockedPricing[$cycle] ?? null)) {
                 $hasStructuredCycleConfig = true;
                 break;
@@ -378,7 +438,7 @@ class Service extends Model
 
         $config = $this->resolveRenewPricingConfig($fallbackPricing);
 
-        foreach (self::SUPPORTED_RENEW_BILLING_CYCLES as $cycle => $label) {
+        foreach ($config as $cycle => $entry) {
             $entry = $config[$cycle] ?? [];
             $baseAmount = self::normalizeRenewPricingAmount($entry['base_amount'] ?? null);
             $manualAmount = self::normalizeRenewPricingAmount($entry['manual_amount'] ?? null);

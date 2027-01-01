@@ -4,17 +4,22 @@ declare(strict_types=1);
 
 namespace TuraIDC\Plugins\Servers\MofangCloud\Lib;
 
+use Illuminate\Support\Facades\Log;
+
 /**
  * 魔方云老版本接口（legacy `/v1`）能力实现。
  *
  * 协议细节来自智简魔方财务 3.7.6 的 `app/common/logic/DcimCloud.php`（见
  * `C:\Windows\Temp\mfcloud-research\old-api-contract.md`），要点：
  *
- * - 响应体是**平**的：详情字段直接在顶层，列表在 `data` 里（NAT 另有 `nat_host_ip`）；
+ * - 详情字段通常在顶层、列表在 `data` 里（NAT 另有 `nat_host_ip`），状态接口也可能带 `data` 信封；
  * - `status` 字段含义随端点而变：写在业务响应里是「成功标志」(`success`)，写在
  *   `/clouds/{id}/status` 里是「云主机运行状态」(`on`/`off`/…)，两者不能混用；
- * - 成功判定按能力分两档（契约 §5.2）：电源/VNC/重装/改密/救援/暂停/恢复只认
- *   `status === "success"`；NAT/安全组这类写操作还接受 `200`；
+ * - 救援、重装和改密保留 HTTP 202 受理语义，另行检查业务拒绝和二次验证；
+ *   电源回执可以没有业务状态，实际电源状态以查询结果为准；
+ *   改密回执没有明确结果时，只读核对同一实例的密码记录；
+ *   重装也接受 `200`，回执未给出结果时只读核对重装任务；
+ *   暂停/恢复只认 `status === "success"`；NAT/安全组这类写操作还接受 `200`；
  * - 删机特殊：`DELETE /clouds/{id}` 返回 HTTP 404 也算删除成功（实例已不存在）。
  *
  * 失败一律抛 {@see CloudApiException}（消息面向用户可读），不返回半成品结构。
@@ -49,11 +54,16 @@ final class LegacyCloudOperations implements CloudOperations
     public function hostDetail(int $hostId): array
     {
         $body = $this->client->request('GET', '/clouds/'.$hostId);
+        $status = strtolower($this->string($body['status'] ?? ''));
+        $code = $this->string($body['code'] ?? $status);
+        if (in_array($code, ['400', '401', '403', '404', '410'], true)) {
+            throw new CloudApiException($this->failureMessage($body, '获取实例详情失败'), (int) $code, CloudApiMode::Legacy);
+        }
 
         return [
             'id' => (int) ($body['id'] ?? $hostId),
             'domain' => $this->string($body['hostname'] ?? ''),
-            'domainstatus' => $this->mapStatus($body['status'] ?? ''),
+            'domainstatus' => in_array($status, ['deleted', 'recycle'], true) ? 'deleted' : $this->mapStatus($status),
             'dedicatedip' => $this->string($body['mainip'] ?? ''),
             'assignedips' => $this->assignedIps($body),
             'username' => $this->string($body['osuser'] ?? ''),
@@ -79,14 +89,76 @@ final class LegacyCloudOperations implements CloudOperations
         ];
     }
 
+    public function confirmedProvisionDetail(int $hostId): array
+    {
+        $host = $this->hostDetail($hostId);
+        $raw = $host['raw'];
+        if (! isset($raw['id']) || ! $this->consistentHost($raw, $hostId)) {
+            return [];
+        }
+        if (in_array($host['domainstatus'], ['suspend', 'deleted'], true)) {
+            return $host;
+        }
+
+        return in_array($raw['status'] ?? null, ['on', 'off'], true) && $this->noTask($raw) ? $host : [];
+    }
+
+    public function idlePower(int $hostId): ?string
+    {
+        $current = $this->hostStatus($hostId);
+        $raw = $current['raw'];
+
+        return in_array($current['status'], ['on', 'off'], true)
+            && $this->consistentHost($raw, $hostId) && $this->noTask($raw) ? $current['status'] : null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     */
+    private function consistentHost(array $body, int $id): bool
+    {
+        if ($id < 1 || (isset($body['data']) && ! is_array($body['data']))) {
+            return false;
+        }
+        foreach ([$body, is_array($body['data'] ?? null) ? $body['data'] : []] as $row) {
+            if (! empty($row['error']) || ! empty($row['second_verify'])
+                || ! in_array($row['code'] ?? '', ['', 200, '200'], true)
+                || (array_key_exists('id', $row) && ! in_array($row['id'], [$id, (string) $id], true))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     */
+    private function noTask(array $body): bool
+    {
+        return empty($body['task']) && empty($body['task_name'])
+            && empty($body['data']['task']) && empty($body['data']['task_name']);
+    }
+
     public function hostStatus(int $hostId): array
     {
         $body = $this->client->request('GET', '/clouds/'.$hostId.'/status');
 
+        // 老版状态接口既有平铺响应，也有 status=success、状态字段放在 data 的响应。
+        $state = $this->isStrictSuccess($body) && is_array($body['data'] ?? null) ? $body['data'] : $body;
+        $status = $this->mapStatus($state['status'] ?? '');
+        $task = $this->string($state['task'] ?? '');
+        $taskName = $this->string($state['task_name'] ?? '');
+        $reinstalling = $status === 'task' && (
+            in_array(strtolower($task), ['reinstall', 'rebuid', 'rebuild'], true)
+            || str_contains($taskName, '重装')
+        );
+
         return [
-            'status' => $this->mapStatus($body['status'] ?? ''),
-            'task' => $this->string($body['task'] ?? ''),
-            'task_name' => $this->string($body['task_name'] ?? ''),
+            'status' => $status,
+            'task' => $task,
+            'task_name' => $taskName,
+            'reinstalling' => $reinstalling,
             'raw' => $body,
         ];
     }
@@ -108,12 +180,36 @@ final class LegacyCloudOperations implements CloudOperations
         };
 
         $body = $this->client->request('POST', '/clouds/'.$hostId.'/'.$endpoint);
-        // 电源类只认字符串 success（契约 §5.2）
-        $this->assertStrictSuccess($body, '电源操作失败');
+        $status = $body['status'] ?? '';
+        $code = $body['code'] ?? '';
+        $unconfirmed = $status === '' && $code === '';
+        $message = $this->string($body['msg'] ?? '') ?: $this->string($body['message'] ?? '');
+
+        // 冲突标志、明确拒绝或二次验证不能被「无业务状态」的回执兜底吞成成功。
+        try {
+            $this->assertControlReceipt($body, '电源操作失败', 200);
+        } catch (CloudApiException $exception) {
+            throw new CloudApiException(
+                $message ?: $this->failureMessage($body, '电源操作失败'),
+                null,
+                CloudApiMode::Legacy,
+                explicitRejection: $exception->explicitRejection,
+            );
+        }
+
+        // 旧版魔方财务客户端会替成功的 HTTP 回执补 success，主控原始响应可以不带此字段。
+        if (! empty($body['error'])
+            || ($status !== '' && ! in_array($this->string($status), [self::STATUS_SUCCESS, (string) self::STATUS_OK], true))
+            || ($code !== '' && $this->string($code) !== (string) self::STATUS_OK)
+            || ($unconfirmed && $message !== '')) {
+            throw new CloudApiException($message ?: $this->failureMessage($body, '电源操作失败'), null, CloudApiMode::Legacy);
+        }
 
         return [
             'ok' => true,
-            'message' => $this->string($body['msg'] ?? '操作已提交'),
+            'message' => $unconfirmed
+                ? '电源指令已发送，主控未明确确认，请稍后查看实例状态'
+                : ($message ?: '电源指令已提交，请稍后查看实例状态'),
             'raw' => $body,
         ];
     }
@@ -121,40 +217,111 @@ final class LegacyCloudOperations implements CloudOperations
     public function vnc(int $hostId): array
     {
         $body = $this->client->request('POST', '/clouds/'.$hostId.'/vnc');
-        $this->assertStrictSuccess($body, '获取 VNC 连接失败');
 
-        $https = $this->string($body['vnc_url_https'] ?? '');
-        $http = $this->string($body['vnc_url_http'] ?? '');
-        $ws = $this->string($body['vnc_url'] ?? '');
+        // 主控可直接返回平铺的连接信息，但显式失败不能被地址字段覆盖。
+        if ((array_key_exists('status', $body) && ! $this->isStrictSuccess($body))
+            || (array_key_exists('code', $body) && $this->string($body['code']) !== (string) self::STATUS_OK)
+            || ! empty($body['error'])
+            || ! empty($body['second_verify'])
+            || ! empty($body['data']['error'])
+            || ! empty($body['data']['second_verify'])) {
+            throw new CloudApiException($this->failureMessage($body, '获取 VNC 连接失败'), null, CloudApiMode::Legacy);
+        }
 
         // Never fall back to cleartext HTTP. Only HTTPS/WSS VNC endpoints are safe.
-        $url = $https !== '' ? $https : $ws;
-        $scheme = strtolower((string) (parse_url($url, PHP_URL_SCHEME) ?: ''));
-        if (! in_array($scheme, ['https', 'wss'], true)) {
-            $url = '';
+        foreach (['vnc_url_https', 'vnc_url'] as $key) {
+            $url = $this->string($body[$key] ?? '');
+            if (filter_var($url, FILTER_VALIDATE_URL) === false
+                || ! in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['https', 'wss'], true)) {
+                continue;
+            }
+
+            return [
+                'url' => $url,
+                'token' => $this->string($body['token'] ?? ''),
+                'pass' => $this->string($body['vnc_pass'] ?? ''),
+                'raw' => $body,
+            ];
+        }
+
+        throw new CloudApiException($this->failureMessage($body, '获取 VNC 连接失败'), null, CloudApiMode::Legacy);
+    }
+
+    public function resetPassword(int $hostId, #[\SensitiveParameter] string $password, string $username = '', bool $allowPending = false): array
+    {
+        // 老接口改密只收 password，没有 username 参数（传了也不认），故忽略 $username
+        $response = $this->requestWithStatus('PUT', '/clouds/'.$hostId.'/password', [
+            'password' => $password,
+        ]);
+        $body = $response['body'];
+
+        if ($response['http_status'] === 202) {
+            $this->assertControlReceipt($body, '主控未确认改密受理');
+            $pending = ! $this->matchesRecordedPassword($hostId, $password);
+            // 202 只是受理：未看到本实例已记录目标密码前，不能让上层缓存新密码。
+            if ($pending && ! $allowPending) {
+                throw new CloudApiException('重置密码指令已提交，请稍后刷新实例详情，勿重复提交', 202, CloudApiMode::Legacy);
+            }
+
+            return [
+                'ok' => true,
+                'message' => $pending ? '重置密码指令已提交' : '主控已记录新密码，请稍后登录验证',
+                'raw' => $body,
+                'password_pending' => $pending,
+            ];
+        }
+
+        $status = $body['status'] ?? '';
+        $code = $body['code'] ?? '';
+        $needsCheck = $status === '' && $code === '';
+        $message = $this->string($body['msg'] ?? '') ?: $this->string($body['message'] ?? '');
+
+        if (! empty($body['error'])
+            || ! empty($body['second_verify'])
+            || ! empty($body['data']['error'])
+            || ! empty($body['data']['second_verify'])
+            || ! in_array($status, ['', self::STATUS_SUCCESS, self::STATUS_OK, '200'], true)
+            || ! in_array($code, ['', self::STATUS_OK, '200'], true)
+            || ($needsCheck && $message !== '')) {
+            $rejected = ! empty($body['error']) || ! empty($body['second_verify']) || ! empty($body['data']['error']) || ! empty($body['data']['second_verify'])
+                || in_array($status, ['error', 'failed', 'fail', 400, '400'], true)
+                || in_array($code, [400, '400', 403, '403', 422, '422'], true);
+            throw new CloudApiException($message ?: $this->failureMessage($body, '重置密码失败'), null, CloudApiMode::Legacy, explicitRejection: $rejected);
+        }
+
+        $this->assertControlReceipt($body, '主控未确认改密受理', $response['http_status']);
+
+        // 上层收到成功回执后会缓存新密码。主控未给出结果时只核对一次，不重发改密指令。
+        if ($needsCheck && ! $this->matchesRecordedPassword($hostId, $password)) {
+            throw new CloudApiException('重置密码请求已发送，主控暂未确认，请稍后刷新实例详情，勿重复提交', null, CloudApiMode::Legacy);
         }
 
         return [
-            'url' => $url,
-            'token' => $this->string($body['token'] ?? ''),
-            'pass' => $this->string($body['vnc_pass'] ?? ''),
+            'ok' => true,
+            'message' => $needsCheck ? '主控已记录新密码，请稍后登录验证' : '重置密码指令已提交',
             'raw' => $body,
         ];
     }
 
-    public function resetPassword(int $hostId, string $password, string $username = ''): array
+    private function matchesRecordedPassword(int $hostId, #[\SensitiveParameter] string $password): bool
     {
-        // 老接口改密只收 password，没有 username 参数（传了也不认），故忽略 $username
-        $body = $this->client->request('PUT', '/clouds/'.$hostId.'/password', [
-            'password' => $password,
-        ]);
-        $this->assertStrictSuccess($body, '重置密码失败');
+        try {
+            $host = $this->hostDetail($hostId);
+        } catch (CloudApiException) {
+            return false;
+        }
 
-        return [
-            'ok' => true,
-            'message' => '发起重置密码成功',
-            'raw' => $body,
-        ];
+        // 归一化详情会补齐缺失的 ID、去除密码两端的空白，核对时必须使用原始值。
+        $raw = $host['raw'];
+
+        return in_array($raw['id'] ?? null, [$hostId, (string) $hostId], true)
+            && empty($raw['error']) && empty($raw['data']['error'])
+            && empty($raw['second_verify']) && empty($raw['data']['second_verify'])
+            && in_array($raw['code'] ?? '', ['', self::STATUS_OK, '200'], true)
+            && (($raw['status'] ?? '') === '' || ! in_array($host['domainstatus'], ['unknown', 'deleted'], true))
+            && trim($password, '*') !== ''
+            && ! in_array(strtolower(trim($password)), ['hidden', 'masked', 'secret'], true)
+            && ($raw['rootpassword'] ?? null) === $password;
     }
 
     public function reinstallOptions(int $hostId): array
@@ -197,28 +364,116 @@ final class LegacyCloudOperations implements CloudOperations
             $payload['system_disk_size'] = $params['system_disk_size'];
         }
 
-        $body = $this->client->request('PUT', '/clouds/'.$hostId.'/reinstall', $payload);
-        $this->assertStrictSuccess($body, '重装失败，请确认是否有其他任务正在执行');
+        $response = $this->requestWithStatus('PUT', '/clouds/'.$hostId.'/reinstall', $payload);
+        $body = $response['body'];
+        $accepted = $response['http_status'] === 202;
+
+        if ($accepted) {
+            $this->assertControlReceipt($body, '主控未确认重装受理');
+            $message = '重装系统指令已提交';
+        } else {
+            // 非 202 的明确业务拒绝、二次验证或冲突标志必须保留失败，不能用任务查询洗成成功。
+            try {
+                $this->assertControlReceipt($body, '重装失败', $response['http_status']);
+            } catch (CloudApiException $exception) {
+                throw new CloudApiException(
+                    $this->failureMessage($body, '重装失败'),
+                    null,
+                    CloudApiMode::Legacy,
+                    explicitRejection: $exception->explicitRejection,
+                );
+            }
+
+            $status = $body['status'] ?? '';
+            $code = $body['code'] ?? '';
+            $statusText = $status === '' ? '' : $this->string($status);
+            $codeText = $code === '' ? '' : $this->string($code);
+            $messageText = $this->string($body['msg'] ?? $body['message'] ?? '');
+
+            if ($this->isStrictSuccess($body)
+                || $statusText === (string) self::STATUS_OK
+                || $codeText === (string) self::STATUS_OK) {
+                $message = '重装发起成功';
+            } elseif ($statusText !== '' || $codeText !== '' || $messageText !== '') {
+                throw new CloudApiException(
+                    $this->failureMessage($body, '重装失败'),
+                    null,
+                    CloudApiMode::Legacy,
+                    explicitRejection: $statusText !== '' || $codeText !== '' || $messageText !== '',
+                );
+            } else {
+                // 回执没有明确结果时只查任务，不重发重装，也不把已有任务归因于本次请求。
+                $message = '重装请求已发送，主控尚未确认，请稍后在实例页面查看状态';
+                try {
+                    if ($this->hostStatus($hostId)['reinstalling']) {
+                        $message = '主控显示正在重装，可在实例页面查看状态';
+                    }
+                } catch (CloudApiException) {
+                    // 状态读取失败时保留已发送的回执，由实例页面继续查询。
+                }
+            }
+        }
 
         return [
             'ok' => true,
-            'message' => '重装发起成功',
+            'async_accepted' => $accepted,
+            'message' => $message,
             // 上游重装后会返回新密码（data.password / data.user），平台要回写
-            'password' => $this->string($body['data']['password'] ?? ''),
-            'username' => $this->string($body['data']['user'] ?? ''),
+            'password' => $this->string($body['data']['password'] ?? ($accepted ? ($body['password'] ?? '') : '')),
+            'username' => $this->string($body['data']['user'] ?? ($accepted ? ($body['user'] ?? '') : '')),
             'raw' => $body,
         ];
     }
 
-    public function rescue(int $hostId, string $system = 'linux'): array
+    public function rescue(int $hostId, string $system = 'linux', #[\SensitiveParameter] ?string $temporaryPassword = null): array
     {
-        $system = strtolower(trim($system));
+        $system = trim($system);
+        $exit = strtolower($system) === 'exit';
+        $failure = $exit ? '退出救援系统失败' : '发起救援系统失败';
+        $explicitPassword = $temporaryPassword !== null;
 
-        // `exit` 走退出救援（DELETE /clouds/{id}/rescue）
-        if ($system === 'exit') {
-            $body = $this->client->request('DELETE', '/clouds/'.$hostId.'/rescue');
-            $this->assertStrictSuccess($body, '退出救援系统失败');
+        if (! $exit) {
+            if ($explicitPassword) {
+                $type = match (strtolower(trim($system))) {
+                    'windows', 'win', '2' => 2,
+                    'linux', 'lin', '1' => 1,
+                    default => throw new CloudApiException('不支持的救援系统类型', null, CloudApiMode::Legacy),
+                };
+                if (trim((string) $temporaryPassword) === '') {
+                    throw new CloudApiException('请输入临时密码', null, CloudApiMode::Legacy);
+                }
+                $tempPass = $temporaryPassword;
+            } else {
+                // 允许 `linux:临时密码` 形式显式指定；不指定时随机生成并回传，因为老接口 temp_pass 必填
+                [$type, $tempPass] = $this->rescueTarget($system);
+            }
+            $payload = ['type' => $type, 'temp_pass' => $tempPass];
+        } else {
+            $tempPass = '';
+            $payload = [];
+        }
 
+        try {
+            // `exit` 走退出救援（DELETE /clouds/{id}/rescue）
+            $response = $this->requestWithStatus($exit ? 'DELETE' : 'POST', '/clouds/'.$hostId.'/rescue', $payload);
+        } catch (CloudApiException $exception) {
+            // 主控的错误文案可能回显临时密码，不把原异常或响应交给上层。
+            throw new CloudApiException(
+                $failure,
+                $exception->httpCode(),
+                CloudApiMode::Legacy,
+                connectionFailed: $exception->connectionFailed,
+                explicitRejection: $exception->explicitRejection,
+            );
+        }
+        $body = $response['body'];
+        $this->assertControlReceipt($body, $failure, $response['http_status']);
+        if ($response['http_status'] !== 202 && ! $this->isStrictSuccess($body)
+            && ! ($exit && in_array($body['status'] ?? null, [200, '200'], true))) {
+            throw new CloudApiException($failure, null, CloudApiMode::Legacy);
+        }
+
+        if ($exit) {
             return [
                 'ok' => true,
                 'message' => '退出救援系统发起成功',
@@ -226,14 +481,14 @@ final class LegacyCloudOperations implements CloudOperations
             ];
         }
 
-        // 允许 `linux:临时密码` 形式显式指定；不指定时随机生成并回传，因为老接口 temp_pass 必填
-        [$type, $tempPass] = $this->rescueTarget($system);
-
-        $body = $this->client->request('POST', '/clouds/'.$hostId.'/rescue', [
-            'type' => $type,
-            'temp_pass' => $tempPass,
-        ]);
-        $this->assertStrictSuccess($body, '发起救援系统失败');
+        if ($explicitPassword) {
+            // 调用方已持有用户提交的临时密码；响应和异常都不能再次回显或传播上游回包。
+            return [
+                'ok' => true,
+                'message' => '发起救援系统成功',
+                'raw' => $body,
+            ];
+        }
 
         return [
             'ok' => true,
@@ -319,11 +574,198 @@ final class LegacyCloudOperations implements CloudOperations
         return $points;
     }
 
+    public function localProxyFlow(int $hostId): array
+    {
+        $body = $this->client->request('GET', '/net_info', [], ['host_id' => $hostId]);
+        $this->assertMetricResponse($body);
+        $meta = is_array($body['meta'] ?? null) ? $body['meta'] : [];
+        if (! is_numeric($meta['traffic_quota'] ?? null) || ! is_numeric($meta['tmp_traffic'] ?? 0)) {
+            throw new CloudApiException('主控流量信息不完整', null, CloudApiMode::Legacy);
+        }
+        $limit = (float) $meta['traffic_quota'];
+        $reset = $meta['flow_reset_time'] ?? null;
+
+        return [
+            'total' => $limit > 0 ? ($limit + (float) ($meta['tmp_traffic'] ?? 0)).' GB' : '-',
+            'leave' => '-',
+            'reset_flow_date' => is_string($reset) && $this->validFlowTime($reset) ? $reset : '-',
+        ];
+    }
+
+    private function validFlowTime(string $time): bool
+    {
+        return preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/D', $time) === 1
+            && date('Y-m-d H:i:s', (int) strtotime($time)) === $time;
+    }
+
+    private function assertMetricResponse(array $body, bool $hostDetail = false): void
+    {
+        if (! in_array($body['code'] ?? 200, [200, '200'], true) || ! empty($body['error'])
+            || ! empty($body['second_verify']) || ! empty($body['data']['error']) || ! empty($body['data']['second_verify'])
+            || ! in_array($body['status'] ?? 200, $hostDetail ? [200, '200', 'success', 'on', 'off', 'task', 'paused', 'wait_reboot'] : [200, '200', 'success'], true)) {
+            throw new CloudApiException('主控未确认监控数据', null, CloudApiMode::Legacy);
+        }
+    }
+
+    public function localProxyFlowData(int $hostId, array $query): array
+    {
+        $body = $this->client->request('GET', '/clouds/'.$hostId.'/flow_data', [], [
+            'type' => 2, 'unit' => 'GB',
+            'start_time' => $this->millisecond($query['start_time']),
+            'end_time' => $this->millisecond($query['end_time']),
+        ]);
+        $this->assertMetricResponse($body);
+        $rawUnit = $body['unit'] ?? 'GB';
+        if ($rawUnit === '') {
+            $rawUnit = 'GB';
+        }
+        $unit = is_string($rawUnit) ? strtoupper(trim($rawUnit)) : '';
+        $factor = match ($unit) {
+            'GB' => 1.0,
+            'MB' => 1 / 1024,
+            'KB' => 1 / 1048576,
+            'B' => 1 / self::GB_DIVISOR,
+            'TB' => 1024.0,
+            default => throw new CloudApiException('主控流量单位不受支持', null, CloudApiMode::Legacy),
+        };
+        if (! is_array($body['data'] ?? null) || ! array_is_list($body['data'])) {
+            throw new CloudApiException('主控流量单位或数据格式不正确', null, CloudApiMode::Legacy);
+        }
+        $list = [];
+        foreach ($body['data'] as $item) {
+            if (! is_array($item)) {
+                throw new CloudApiException('主控流量采样不完整', null, CloudApiMode::Legacy);
+            }
+            $time = $item['time'] ?? null;
+            if (is_string($time) && $this->validFlowTime($time)) {
+                $timestamp = $time;
+            } elseif (is_int($time) || is_float($time) || (is_string($time) && ctype_digit(trim($time)))) {
+                $seconds = (int) $time;
+                if (is_float($time) && (! is_finite($time) || $time <= 0) || $seconds <= 0) {
+                    throw new CloudApiException('主控流量采样时间无效', null, CloudApiMode::Legacy);
+                }
+                if ($seconds >= 1_000_000_000_000) {
+                    $seconds = intdiv($seconds, 1000);
+                }
+                $timestamp = date('Y-m-d H:i:s', $seconds);
+            } else {
+                throw new CloudApiException('主控流量采样时间无效', null, CloudApiMode::Legacy);
+            }
+            $in = $item['in'] ?? null;
+            $out = $item['out'] ?? null;
+            if (! is_numeric($in) || ! is_numeric($out) || ! is_finite((float) $in) || ! is_finite((float) $out)
+                || min((float) $in, (float) $out) < 0) {
+                throw new CloudApiException('主控流量采样不完整', null, CloudApiMode::Legacy);
+            }
+            $inBytes = round((float) $in * self::GB_DIVISOR * $factor);
+            $outBytes = round((float) $out * self::GB_DIVISOR * $factor);
+            if (! is_finite($inBytes) || ! is_finite($outBytes) || $inBytes < 0 || $outBytes < 0
+                || $inBytes > PHP_INT_MAX || $outBytes > PHP_INT_MAX) {
+                throw new CloudApiException('主控流量采样超出支持范围', null, CloudApiMode::Legacy);
+            }
+            $list[] = [
+                'time' => $timestamp,
+                'in' => (int) $inBytes,
+                'out' => (int) $outBytes,
+            ];
+        }
+
+        return ['list' => $list];
+    }
+
+    public function localProxyChart(int $hostId, array $query): array
+    {
+        [$metric, $columns] = match ($query['type'] ?? null) {
+            'cpu' => ['cpu', [1 => 'value']],
+            'memory' => ['memory', [2 => 'total', 3 => 'used']],
+            'disk_io' => ['disk', [1 => 'read_bytes', 2 => 'write_bytes', 3 => 'read_iops', 4 => 'write_iops']],
+            'bw' => ['network', [1 => 'in_bw', 2 => 'out_bw']],
+            default => throw new CloudApiException('主控不支持该监控类型', null, CloudApiMode::Legacy),
+        };
+        $rows = $this->statisticsRows($hostId, $metric, [
+            'st' => $this->millisecond($query['start_time']),
+            'et' => $this->millisecond($query['end_time']),
+        ], true);
+        $list = [];
+        foreach ($rows as $item) {
+            $point = is_array($item) ? $this->localProxyChartPoint($item, $columns) : null;
+            if ($point !== null) {
+                $list[] = $point;
+            }
+        }
+
+        return ['list' => $list];
+    }
+
+    private function statisticsRows(int $hostId, string $metric, array $query, bool $verify = false): array
+    {
+        $detail = $this->client->request('GET', '/clouds/'.$hostId);
+        if ($verify) {
+            $this->assertMetricResponse($detail, true);
+            if (! in_array($detail['id'] ?? null, [$hostId, (string) $hostId], true)) {
+                throw new CloudApiException('主控实例不匹配', null, CloudApiMode::Legacy);
+            }
+        }
+        $nodeId = (int) ($detail['node_id'] ?? 0);
+        $kvmid = $this->string($detail['kvmid'] ?? '');
+        if ($nodeId <= 0 || $kvmid === '') {
+            throw new CloudApiException('缺少实例监控所需的节点或虚机编号', null, CloudApiMode::Legacy);
+        }
+        $params = [
+            'node_id' => $nodeId, 'kvm' => $kvmid,
+            'type' => match ($metric) {
+                'disk' => 'disk_io',
+                'network' => 'net_adapter',
+                default => 'kvm_info',
+            },
+            'st' => $this->string($query['st'] ?? $query['start'] ?? ''),
+            'et' => $this->string($query['et'] ?? $query['end'] ?? ''),
+        ];
+        if ($metric === 'disk') {
+            $params['dev_name'] = $this->string($query['dev_name'] ?? $query['select'] ?? 'vda');
+        }
+        if ($metric === 'network') {
+            $params['kvm_ifname'] = $this->string($query['kvm_ifname'] ?? $kvmid.'.0');
+        }
+        /** @var array<int|string, mixed> $body */
+        $body = $this->client->request('GET', '/statistics', [], $params);
+        if ($verify) {
+            $this->assertMetricResponse($body);
+            if (! array_is_list($body) && (! is_array($body['data'] ?? null) || ! array_is_list($body['data']))) {
+                throw new CloudApiException('主控监控数据格式错误', null, CloudApiMode::Legacy);
+            }
+        }
+
+        return array_is_list($body) ? $body : $this->rows($body);
+    }
+
+    private function localProxyChartPoint(array $item, array $columns): ?array
+    {
+        $time = $this->timestamp($item[0] ?? 0);
+        if ($time <= 0) {
+            return null;
+        }
+        foreach (array_keys($columns) as $index) {
+            if (! is_numeric($item[$index] ?? null) || ! is_finite((float) $item[$index]) || $item[$index] < 0) {
+                return null;
+            }
+        }
+        $point = ['time' => $time];
+        foreach ($columns as $index => $name) {
+            $point[$name] = $this->float($item[$index]);
+        }
+
+        return $point;
+    }
+
     public function statistics(int $hostId, string $type, array $query): array
     {
         $detail = $this->client->request('GET', '/clouds/'.$hostId);
         $nodeId = (int) ($detail['node_id'] ?? 0);
         $kvmid = $this->string($detail['kvmid'] ?? '');
+        if ($nodeId <= 0 || $kvmid === '') {
+            throw new CloudApiException('缺少实例监控所需的节点或虚机编号', null, CloudApiMode::Legacy);
+        }
 
         // 行形状：cpu/memory 走 kvm_info，disk 走 disk_io，network 走 net_adapter（契约 §4.3）
         $metric = match (strtolower(trim($type))) {
@@ -353,10 +795,18 @@ final class LegacyCloudOperations implements CloudOperations
             $params['kvm_ifname'] = $this->string($query['kvm_ifname'] ?? $kvmid.'.0');
         }
 
+        /** @var array<int|string, mixed> $body */
         $body = $this->client->request('GET', '/statistics', [], $params);
 
         $points = [];
-        foreach ($this->rows($body) as $item) {
+        // 旧主控同时支持无信封的二维数组和包含 data 的对象。
+        $rows = array_is_list($body) ? $body : $this->rows($body);
+        foreach ($rows as $item) {
+            if (! is_array($item)
+                || ! is_numeric($item[$metric === 'memory' ? 2 : 1] ?? null)
+                || ($metric !== 'cpu' && ! is_numeric($item[$metric === 'memory' ? 3 : 2] ?? null))) {
+                continue;
+            }
             $points[] = $this->statisticsPoint($metric, $item);
         }
 
@@ -410,8 +860,8 @@ final class LegacyCloudOperations implements CloudOperations
         try {
             $body = $this->client->request('DELETE', '/clouds/'.$hostId);
         } catch (CloudApiException $exception) {
-            // 实例已不存在（404）视为删除成功，与魔方财务同口径（契约 §5.2）
-            if ($exception->httpCode() === 404) {
+            // 已明确不存在的实例按幂等成功处理，通用路由 404 仍报错。
+            if ($this->isConfirmedMissingInstance($exception)) {
                 return [
                     'ok' => true,
                     'message' => '删除成功',
@@ -422,13 +872,34 @@ final class LegacyCloudOperations implements CloudOperations
             throw $exception;
         }
 
-        $this->assertStrictSuccess($body, '删除失败');
+        if (! $this->isStrictSuccess($body)) {
+            // 部分主控已回收实例但未返回 success，只读回查，避免重复下发删除。
+            try {
+                $deleted = ($this->hostDetail($hostId)['domainstatus'] ?? '') === 'deleted';
+            } catch (CloudApiException $exception) {
+                // 保留复查时的连接错误，供调用方只读核对回收结果。
+                if ($exception->connectionFailed) {
+                    throw $exception;
+                }
+                $deleted = $this->isConfirmedMissingInstance($exception);
+            }
+
+            if (! $deleted) {
+                $this->assertStrictSuccess($body, '删除失败');
+            }
+        }
 
         return [
             'ok' => true,
             'message' => '删除成功',
             'raw' => $body,
         ];
+    }
+
+    private function isConfirmedMissingInstance(CloudApiException $exception): bool
+    {
+        return $exception->confirmsMissingInstance()
+            || ($exception->httpCode() === 404 && strcasecmp(trim($exception->getMessage()), 'Host not found') === 0);
     }
 
     public function mirrorOs(): array
@@ -489,22 +960,49 @@ final class LegacyCloudOperations implements CloudOperations
     public function natRules(int $hostId): array
     {
         $body = $this->client->request('GET', '/clouds/'.$hostId.'/nat_acl', [], ['list_type' => 'all']);
+        // 空规则必须由主控明确返回。错误响应或无数据的回执不能用来判断某条规则已删除。
+        if (! empty($body['error'])
+            || (isset($body['status']) && ! in_array($body['status'], ['success', 200, '200'], true))
+            || (isset($body['code']) && ! in_array($body['code'], [200, '200'], true))
+            || ! is_array($body['data'] ?? null) || ! array_is_list($body['data'])) {
+            throw new CloudApiException($this->failureMessage($body, '读取 NAT 转发失败'), null, CloudApiMode::Legacy);
+        }
+        $this->assertControlReceipt($body, '主控未确认 NAT 列表有效', 200);
+        $this->assertNatHost($body, $hostId);
         $hostIp = $this->string($body['nat_host_ip'] ?? '');
 
         $rules = [];
-        foreach ($this->rows($body) as $item) {
+        foreach ($body['data'] as $item) {
+            $id = is_array($item) ? ($item['id'] ?? null) : null;
+            if ((! is_string($id) && ! is_int($id))
+                || (int) $id < 1 || (string) (int) $id !== (string) $id) {
+                throw new CloudApiException('主控返回的 NAT 规则编号无效', null, CloudApiMode::Legacy);
+            }
+            $this->assertNatHost($item, $hostId);
+            if (isset($rules[$id])) {
+                throw new CloudApiException('主控返回的 NAT 规则编号重复', null, CloudApiMode::Legacy);
+            }
             // 老接口把 NAT 出口 IP 放在列表外层，逐条补进去便于前端直接展示
             $item['nat_host_ip'] = $hostIp;
-            $rules[] = $item;
+            $rules[$id] = $item;
         }
 
-        return $rules;
+        return array_values($rules);
+    }
+
+    /** 老主控通常只在请求路径指定实例。返回归属时须逐项一致，规则自身的 id 不能当作实例编号。 */
+    private function assertNatHost(array $row, int $hostId): void
+    {
+        foreach (['hostid', 'host_id', 'cloud_id'] as $key) {
+            if (array_key_exists($key, $row) && ! in_array($row[$key], [$hostId, (string) $hostId], true)) {
+                throw new CloudApiException('主控返回的 NAT 规则与当前实例不一致', null, CloudApiMode::Legacy);
+            }
+        }
     }
 
     public function createNatRule(int $hostId, array $payload): array
     {
-        $body = $this->client->request('POST', '/clouds/'.$hostId.'/nat_acl', $payload);
-        $this->assertLooseSuccess($body, '创建 NAT 转发失败');
+        $body = $this->writeNatRule($hostId, 'POST', '/clouds/'.$hostId.'/nat_acl', $payload, []);
 
         return [
             'ok' => true,
@@ -516,8 +1014,7 @@ final class LegacyCloudOperations implements CloudOperations
     public function deleteNatRule(int $hostId, int $ruleId): array
     {
         // hostid 放 query（契约 §3.10）；魔方财务那边的空值 bug 与本实现无关
-        $body = $this->client->request('DELETE', '/nat_acl/'.$ruleId, [], ['hostid' => $hostId]);
-        $this->assertLooseSuccess($body, '删除 NAT 转发失败');
+        $body = $this->writeNatRule($hostId, 'DELETE', '/nat_acl/'.$ruleId, [], ['hostid' => $hostId]);
 
         return [
             'ok' => true,
@@ -526,20 +1023,94 @@ final class LegacyCloudOperations implements CloudOperations
         ];
     }
 
+    private function writeNatRule(int $hostId, string $method, string $path, array $data, array $query): array
+    {
+        try {
+            $body = $this->client->request($method, $path, $data, $query);
+        } catch (CloudApiException $exception) {
+            if ($exception->httpCode() !== null && $exception->httpCode() < 500) {
+                throw $exception;
+            }
+            throw new CloudApiException('端口转发结果未确认，请刷新列表核对', $exception->httpCode(), CloudApiMode::Legacy);
+        }
+        if (! empty($body['error'])
+            || ! in_array($body['code'] ?? '', ['', 200, '200'], true)
+            || ! in_array($body['status'] ?? null, ['success', 200, '200'], true)) {
+            $fallback = $method === 'POST' ? '创建 NAT 转发失败' : '删除 NAT 转发失败';
+            throw new CloudApiException($this->failureMessage($body, $fallback), null, CloudApiMode::Legacy, explicitRejection: true);
+        }
+        $this->assertControlReceipt($body, '端口转发结果未确认，请刷新列表核对', 200);
+        $this->assertNatHost($body, $hostId);
+        if (is_array($body['data'] ?? null)) {
+            $this->assertNatHost($body['data'], $hostId);
+        }
+
+        return $body;
+    }
+
     /* ------------------------------ 开通 / 流量包 ------------------------------ */
 
     public function provision(array $params): array
     {
         // 老接口开通必须带 `client`（上游客户 ID）：先确保客户存在，再组装报文
         $clientId = $this->ensureUpstreamClient($params);
+        if (! empty($params['require_new_client']) && is_callable($params['client_ready_callback'] ?? null)) {
+            ($params['client_ready_callback'])($clientId, $this->string($params['client_username'] ?? ''));
+        }
 
         $body = $this->client->request('POST', '/clouds', $this->provisionPayload($params, $clientId));
-        $this->assertStrictSuccess($body, '开通失败：上游未返回成功标志');
 
-        // 开通成功的唯一凭据就是上游回的新主机 ID（契约 §7 取回流程）
-        $hostId = (int) ($body['data']['id'] ?? 0);
+        // 开通成功的唯一凭据就是上游回的新主机 ID（契约 §7 取回流程）。
+        // 契约写 status=success + data.id，但实测该上游创建成功时是无信封的 {"id":N}（与 /user/check 同款），
+        // 不认的话实例已在上游建好，本地却当成失败，重试还会重复下单。
+        $id = $body['data']['id'] ?? $body['id'] ?? null;
+        $hostId = is_int($id) || is_string($id) ? (int) $id : 0;
+        $explicitRejectedStatus = array_key_exists('status', $body)
+            && ! in_array($body['status'], ['success', 200, '200'], true);
+        if (! empty($params['local_purchase']) && (! $this->consistentHost($body, $hostId) || $explicitRejectedStatus)) {
+            // 本地代理直接使用下游订单开通，没有上游账单可核对；回包编号不唯一/不合法时禁止当作实例回执。
+            throw new CloudApiException(
+                '开通回执缺少可信的实例编号，请人工核对原订单',
+                null,
+                CloudApiMode::Legacy,
+                explicitRejection: $explicitRejectedStatus,
+            );
+        }
+        $status = $body['status'] ?? null;
+        $code = $body['code'] ?? null;
+        $statusText = $status === null || $status === '' ? '' : $this->string($status);
+        $codeText = $code === null || $code === '' ? '' : $this->string($code);
+        $nested = is_array($body['data'] ?? null) ? $body['data'] : [];
+        $explicitFailure = ! empty($body['error']) || ! empty($body['second_verify'])
+            || ! empty($nested['error']) || ! empty($nested['second_verify'])
+            || $this->hasRejectedControlFlag($body) || $this->hasRejectedControlFlag($nested)
+            || ($status !== null && $status !== '' && ! in_array($statusText, [self::STATUS_SUCCESS, (string) self::STATUS_OK], true))
+            || ($code !== null && $code !== '' && $codeText !== (string) self::STATUS_OK);
+        $accepted = ! $explicitFailure && (
+            $this->isStrictSuccess($body)
+            || (int) ($status ?? 0) === self::STATUS_OK
+            || $codeText === (string) self::STATUS_OK
+            || ($statusText === '' && $codeText === '' && $hostId > 0)
+        );
+
+        if (! $accepted) {
+            // 原始响应可能含密码/token 等敏感字段，只写脱敏摘要日志，不拼进用户可见消息。
+            $this->logReceiptDigest('魔方云开通回执未通过校验', $body);
+            throw new CloudApiException(
+                $this->failureMessage($body, '开通失败：上游未返回成功标志'),
+                null,
+                CloudApiMode::Legacy,
+                explicitRejection: $explicitFailure,
+            );
+        }
+
         if ($hostId <= 0) {
-            throw new CloudApiException('开通失败：上游未返回云主机 ID', null, CloudApiMode::Legacy);
+            $this->logReceiptDigest('魔方云开通回执缺少实例编号', $body);
+            throw new CloudApiException(
+                '开通失败：上游未返回云主机 ID',
+                null,
+                CloudApiMode::Legacy
+            );
         }
 
         return [
@@ -979,9 +1550,14 @@ final class LegacyCloudOperations implements CloudOperations
     private function ensureUpstreamClient(array $params): int
     {
         $config = is_array($params['config_options'] ?? null) ? $params['config_options'] : [];
+        $isolated = ! empty($params['require_new_client']);
 
         $explicit = (int) ($config['client'] ?? $config['client_id'] ?? 0);
         if ($explicit > 0) {
+            if ($isolated) {
+                throw new CloudApiException('独立 VPC 订单禁止指定主控客户', null, CloudApiMode::Legacy);
+            }
+
             return $explicit;
         }
 
@@ -993,9 +1569,25 @@ final class LegacyCloudOperations implements CloudOperations
                 CloudApiMode::Legacy
             );
         }
+        if ($isolated && preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $username) !== 1) {
+            throw new CloudApiException('独立 VPC 客户名无效', null, CloudApiMode::Legacy);
+        }
+        $savedId = (int) ($params['isolated_client_id'] ?? 0);
+        if ($isolated && $savedId > 0) {
+            $verified = $this->findUpstreamClientId($username, true);
+            if ($verified !== $savedId) {
+                throw new CloudApiException('原订单独立客户归属不一致，禁止复用', null, CloudApiMode::Legacy);
+            }
 
-        $existing = $this->findUpstreamClientId($username);
+            return $savedId;
+        }
+
+        $existing = $this->findUpstreamClientId($username, $isolated);
         if ($existing > 0) {
+            if ($isolated) {
+                throw new CloudApiException('独立 VPC 客户已存在，请核对原订单，禁止复用', null, CloudApiMode::Legacy);
+            }
+
             return $existing;
         }
 
@@ -1015,9 +1607,18 @@ final class LegacyCloudOperations implements CloudOperations
             }
         }
 
-        $this->client->request('POST', '/user', $payload);
+        $profile = $this->client->request('POST', '/user', $payload);
 
-        $created = $this->findUpstreamClientId($username);
+        $created = $this->findUpstreamClientId($username, $isolated);
+        if ($isolated) {
+            $profileId = $profile['data']['id'] ?? $profile['id'] ?? $created;
+            if (! in_array($profile['status'] ?? 200, [200, '200', 'success'], true)
+                || ! empty($profile['error']) || ! empty($profile['second_verify'])
+                || (is_int($profileId) || is_string($profileId)) && (int) $profileId !== $created
+                || $created <= 0) {
+                throw new CloudApiException('无法确认独立 VPC 客户归属', null, CloudApiMode::Legacy);
+            }
+        }
         if ($created <= 0) {
             throw new CloudApiException(
                 '上游客户建档后仍查不到 ID（username='.$username.'）',
@@ -1035,7 +1636,7 @@ final class LegacyCloudOperations implements CloudOperations
      * 契约（`DcimCloud.php:2596`）用的是 `POST /user/check` 表单；同款接口在部分版本上只接受
      * GET query，所以仅对 404/405 回退一次 GET，其它错误照抛，不做无差别重试。
      */
-    private function findUpstreamClientId(string $username): int
+    private function findUpstreamClientId(string $username, bool $strict = false): int
     {
         try {
             $body = $this->client->request('POST', '/user/check', ['username' => $username]);
@@ -1047,7 +1648,16 @@ final class LegacyCloudOperations implements CloudOperations
             $body = $this->client->request('GET', '/user/check', [], ['username' => $username]);
         }
 
-        return (int) ($body['data']['id'] ?? 0);
+        // 契约写的是 data.id，但实测部分版本直接返回顶层 {"id":253}（查不到为 {"id":0}）。
+        // 只认 data.id 会把「已存在」误判成「不存在」，转头重复建档并被上游以「用户名已存在」拒绝。
+        $id = $body['data']['id'] ?? $body['id'] ?? null;
+        if ($strict && ((! is_int($id) && ! is_string($id)) || (string) (int) $id !== (string) $id
+            || (int) $id < 0 || ! empty($body['error']) || ! empty($body['second_verify'])
+            || ! in_array($body['status'] ?? 200, [200, '200', 'success'], true))) {
+            throw new CloudApiException('独立 VPC 客户查询结果不明确', null, CloudApiMode::Legacy);
+        }
+
+        return (int) $id;
     }
 
     /**
@@ -1078,7 +1688,7 @@ final class LegacyCloudOperations implements CloudOperations
             'client' => $clientId,
             'hostname' => $this->string($params['hostname'] ?? ''),
             'rootpass' => $this->string($params['password'] ?? ''),
-            'os' => $this->string($params['os_id'] ?? ''),
+            'os' => $this->resolveImageId($params),
             'area' => $this->string($params['area_id'] ?? ''),
             'cpu' => (int) ($params['cpu'] ?? 0),
             'memory' => (int) ($params['memory'] ?? 0),
@@ -1147,7 +1757,11 @@ final class LegacyCloudOperations implements CloudOperations
         // VPC：已经指定 vpc / vpc_name 就不查；否则挑一个挂载最少的网络（契约 §7）
         $networkType = $this->string($payload['network_type'] ?? '');
         $hasVpc = isset($config['vpc']) && $config['vpc'] !== '';
-        if ($networkType === 'vpc' && ! $hasVpc && ! isset($payload['vpc_name']) && isset($payload['client'])) {
+        if ($networkType === 'vpc' && ! empty($params['require_new_client'])
+            && ($payload['nat_acl_limit'] ?? 0) > 0) {
+            // 固定 NAT 的独立客户由主控自动规划网络，不提交本站 vpc_name，也不查可复用网络。
+            unset($payload['vpc_name']);
+        } elseif ($networkType === 'vpc' && ! $hasVpc && ! isset($payload['vpc_name']) && isset($payload['client'])) {
             $payload += $this->resolveVpc((int) $payload['client'], $payload);
         } elseif ($hasVpc) {
             $payload['vpc'] = $config['vpc'];
@@ -1230,6 +1844,52 @@ final class LegacyCloudOperations implements CloudOperations
     }
 
     /**
+     * 开通用的上游镜像 ID。
+     *
+     * 入参带 `os_name`（适配器按商品配置项算出）时，按名称在上游可用镜像里换出真实 ID——
+     * 迁移来的商品里系统选项的值是旧系统行号，不是上游镜像 ID。找不到就地报错，绝不拿行号盲发。
+     * 没有 `os_name`（调用方直接给的就是上游镜像 ID）时原样透传。
+     *
+     * @param  array<string, mixed>  $params
+     */
+    private function resolveImageId(array $params): string
+    {
+        $osId = $this->string($params['os_id'] ?? '');
+        $name = $this->string($params['os_name'] ?? '');
+        if ($name === '') {
+            return $osId;
+        }
+
+        $images = $this->imageList();
+
+        // 迁移商品里 os_id 常是旧系统行号，但旧主控自建商品的 os_id 本来就是上游镜像 ID。
+        // 标签与镜像名不一致很正常：只要 os_id 在上游镜像 ID 集合里就直接使用，不按名称重解析。
+        if ($osId !== '') {
+            foreach ($images as $item) {
+                if ($this->string($item['id'] ?? '') === $osId) {
+                    return $osId;
+                }
+            }
+        }
+
+        // os_id 不在集合里才按名称解析；仍找不到就地报错，绝不拿行号盲发。
+        foreach ($images as $item) {
+            // status=1 为可用；缺少该字段的版本按可用处理
+            $available = ! array_key_exists('status', $item) || (int) $item['status'] === 1;
+
+            if ($available && strcasecmp($this->string($item['name'] ?? ''), $name) === 0 && (int) ($item['id'] ?? 0) > 0) {
+                return (string) (int) $item['id'];
+            }
+        }
+
+        throw new CloudApiException(
+            '开通失败：上游没有可用的镜像「'.$name.'」，请核对商品的系统选项与上游镜像是否对应',
+            null,
+            CloudApiMode::Legacy
+        );
+    }
+
+    /**
      * `GET /image` 的镜像列表（列表在 `data` 里）。
      *
      * @return array<int, array<string, mixed>>
@@ -1247,8 +1907,8 @@ final class LegacyCloudOperations implements CloudOperations
     /**
      * 列表类响应的数据数组；`data` 不是数组时按空列表处理。
      *
-     * @param  array<string, mixed>  $body
-     * @return array<int, array<string, mixed>>
+     * @param  array<int|string, mixed>  $body
+     * @return array<int, array<int|string, mixed>>
      */
     private function rows(array $body): array
     {
@@ -1393,7 +2053,7 @@ final class LegacyCloudOperations implements CloudOperations
             $pass = trim($pass);
         }
 
-        $type = match (trim($system)) {
+        $type = match (strtolower(trim($system))) {
             'windows', 'win', '2' => 2,
             'linux', 'lin', '1' => 1,
             default => throw new CloudApiException(
@@ -1477,7 +2137,7 @@ final class LegacyCloudOperations implements CloudOperations
     }
 
     /**
-     * 电源/VNC/重装/改密/救援/暂停/恢复/删机：只认字符串 `success`（契约 §5.2）。
+     * 暂停/恢复/删机/流量包：只认字符串 `success`（契约 §5.2）。
      *
      * @param  array<string, mixed>  $body
      */
@@ -1510,6 +2170,108 @@ final class LegacyCloudOperations implements CloudOperations
     private function isStrictSuccess(array $body): bool
     {
         return $this->string($body['status'] ?? '') === self::STATUS_SUCCESS;
+    }
+
+    /**
+     * 旧主控控制类回执的受理检查。
+     *
+     * HTTP 202 可能只给任务标识或空响应；明确拒绝、冲突标志或二次验证时，202 也不算受理。
+     *
+     * @param  array<string, mixed>  $body
+     */
+    private function assertControlReceipt(array $body, string $failure, int $httpStatus = 202): void
+    {
+        $statuses = $httpStatus === 202 ? ['', 'success', 'accepted', 200, '200', 202, '202'] : ['', 'success', 200, '200'];
+        $codes = $httpStatus === 202 ? ['', 200, '200', 202, '202'] : ['', 200, '200'];
+
+        foreach ([$body, is_array($body['data'] ?? null) ? $body['data'] : []] as $part) {
+            if ($this->hasRejectedControlFlag($part)
+                || ! empty($part['error']) || ! empty($part['second_verify'])
+                || ! in_array($part['status'] ?? '', $statuses, true)
+                || ! in_array($part['code'] ?? '', $codes, true)) {
+                $explicitRejection = $this->hasExplicitFalseControlFlag($part)
+                    || ! empty($part['error']) || ! empty($part['second_verify'])
+                    || in_array($part['status'] ?? '', ['error', 'failed', 'fail'], true);
+                throw new CloudApiException($failure, $httpStatus, CloudApiMode::Legacy, explicitRejection: $explicitRejection);
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $part
+     */
+    private function hasExplicitFalseControlFlag(array $part): bool
+    {
+        foreach (['success', 'accepted', 'ok'] as $flag) {
+            if (array_key_exists($flag, $part) && in_array($part[$flag], [false, 0, '0', 'false'], true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $part
+     */
+    private function hasRejectedControlFlag(array $part): bool
+    {
+        foreach (['success', 'accepted', 'ok'] as $flag) {
+            if (array_key_exists($flag, $part) && ! in_array($part[$flag], [true, 1, '1', 'true'], true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $query
+     * @return array{http_status: int, body: array<string, mixed>}
+     */
+    private function requestWithStatus(string $method, string $path, array $payload = [], array $query = []): array
+    {
+        if ($this->client instanceof LegacyCloudClient) {
+            return $this->client->requestWithStatus($method, $path, $payload, $query);
+        }
+
+        return ['http_status' => 200, 'body' => $this->client->request($method, $path, $payload, $query)];
+    }
+
+    /**
+     * 原始响应的脱敏摘要：只有长度、哈希与顶层键名，绝不回显字段值。
+     *
+     * 异常消息面向用户，上游原始响应可能带密码、token、内网地址等敏感字段，
+     * 这里只产出可用于排障对照的指纹，写入 warning 日志。
+     *
+     * @param  array<string, mixed>  $body
+     * @return array{body_length: int, body_sha1: string, body_keys: string}
+     */
+    private function receiptDigest(array $body): array
+    {
+        $json = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        return [
+            'body_length' => is_string($json) ? mb_strlen($json) : 0,
+            'body_sha1' => is_string($json) ? sha1($json) : '',
+            'body_keys' => implode(',', array_map(
+                static fn (mixed $key): string => (string) $key,
+                array_keys($body)
+            )),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     */
+    private function logReceiptDigest(string $message, array $body): void
+    {
+        try {
+            Log::warning($message, $this->receiptDigest($body));
+        } catch (\Throwable) {
+            // 诊断日志失败不能改变开通结果。
+        }
     }
 
     /**

@@ -6,11 +6,13 @@ use App\Services\Upstream\Contracts\ProvidesBatchStatusSync;
 use App\Services\Upstream\Contracts\ProvidesCheckoutStock;
 use App\Services\Upstream\Contracts\ProvidesConsoleCatalog;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
+use App\Services\Upstream\Contracts\ProvidesContextualRenewalRecovery;
 use App\Services\Upstream\Contracts\ProvidesInvoiceRenewal;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\ProvidesRenewableCycleFiltering;
 use App\Services\Upstream\Contracts\ProvidesRenewal;
+use App\Services\Upstream\Contracts\ProvidesRenewalQuote;
 use App\Services\Upstream\Contracts\ProvidesRenewalRecovery;
 use App\Services\Upstream\Contracts\ProvidesStatusSync;
 use App\Services\Upstream\Contracts\ProvidesSupplierBalance;
@@ -32,6 +34,7 @@ return [
             ProvidesCheckoutStock::class,
             ProvidesConsoleCatalog::class,
             ProvidesConsoleRuntime::class,
+            ProvidesContextualRenewalRecovery::class,
             ProvidesInvoiceRenewal::class,
             ProvidesOrderProvisioning::class,
             ProvidesProvisioning::class,
@@ -41,6 +44,7 @@ return [
             ProvidesSupplierBalance::class,
             ProvidesUpstreamQuoting::class,
             ProvidesRenewableCycleFiltering::class,
+            ProvidesRenewalQuote::class,
             // 字符串能力名（不是契约接口）：配置项升级与流量包。
             // 对外声明在清单里，下游/编排层读的是这份，驱动类里的同名常量要保持一致。
             'host_upgrade',

@@ -195,7 +195,14 @@ class AppServiceProvider extends ServiceProvider
             $perMinute = app(OpenApiConfig::class)->rateLimitPerMinute();
             $accountId = (int) $request->attributes->get('zjmf_upstream_user')?->id;
 
-            return Limit::perMinute($perMinute)->by('zjmf:'.$accountId.':'.$request->ip());
+            // V10/local 的读取与财务旧协议分开计数，避免批量选配或目录读取挤占旧协议配额。
+            $prefix = match (true) {
+                $request->is('api/v2/zjmf/v10/*') => 'zjmf-v10:',
+                $request->is('api/v2/zjmf/local/*') => 'zjmf-local:',
+                default => 'zjmf:',
+            };
+
+            return Limit::perMinute($perMinute)->by($prefix.$accountId.':'.$request->ip());
         });
 
         RateLimiter::for('zjmf-upstream-write', function (Request $request) {

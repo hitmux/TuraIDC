@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Provisioning\Actions;
 
 use App\Constants\BillingCycle;
+use App\Constants\ServiceStatus;
 use App\Enums\OrderStatusEnum;
 use App\Enums\ServiceStatusEnum;
 use App\Exceptions\BusinessException;
@@ -15,6 +16,7 @@ use App\Models\Service;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Upstream\ProviderKey;
+use App\Support\ManualServiceStatusOverride;
 use App\Support\SensitiveDataSanitizer;
 use Carbon\Carbon;
 use Illuminate\Contracts\Cache\Lock;
@@ -53,8 +55,9 @@ final class BindUpstreamServiceAction
     public function resolveServiceStatusFromUpstream(array $hostDetail): ServiceStatusEnum
     {
         return match (strtolower(trim((string) ($hostDetail['domainstatus'] ?? '')))) {
-            'active' => ServiceStatusEnum::Active,
-            'suspended' => ServiceStatusEnum::Suspended,
+            'active', 'on', 'off', 'task', 'wait_reboot', 'paused' => ServiceStatusEnum::Active,
+            'suspended', 'suspend' => ServiceStatusEnum::Suspended,
+            'expired' => ServiceStatusEnum::Expired,
             'cancelled', 'deleted' => ServiceStatusEnum::Cancelled,
             default => ServiceStatusEnum::Pending,
         };
@@ -130,7 +133,11 @@ final class BindUpstreamServiceAction
         $hostDetail = is_array($result['host_detail'] ?? null) ? $result['host_detail'] : [];
         $requestedHost = (string) ($result['requested_host'] ?? '');
         $serviceStatus = $this->resolveServiceStatusFromUpstream($hostDetail);
-        $orderStatus = $this->resolveOrderStatusForServiceStatus($serviceStatus);
+        $markerService = $this->refreshProvisionServiceModel($service) ?? $service;
+        $override = ManualServiceStatusOverride::forService($markerService);
+        $resolvedUpstreamProductId = isset($result['upstream_product_id']) && is_numeric($result['upstream_product_id'])
+            ? (int) $result['upstream_product_id']
+            : $upstreamProductId;
 
         $provisionData = array_merge($this->latestServiceProvisionData($service), [
             'provider_key' => $providerKey,
@@ -140,7 +147,8 @@ final class BindUpstreamServiceAction
             'upstream_host_id' => $result['upstream_host_id'] ?? null,
             'upstream_host_ids' => $result['upstream_host_ids'] ?? null,
             'downstream_id' => $result['downstream_id'] ?? null,
-            'upstream_product_id' => $upstreamProductId,
+            'upstream_product_id' => $resolvedUpstreamProductId,
+            ...(isset($result['product_upstream_binding_id']) ? ['product_upstream_binding_id' => (int) $result['product_upstream_binding_id']] : []),
             'upstream_product_name' => trim((string) ($hostDetail['product_name'] ?? '')),
             'upstream_status' => (string) ($hostDetail['domainstatus'] ?? ''),
             'dedicated_ip' => (string) ($hostDetail['dedicatedip'] ?? ''),
@@ -162,12 +170,20 @@ final class BindUpstreamServiceAction
             $provisionData['upstream_provision_local_attempt'],
             $provisionData['upstream_provision_landing_pending_at'],
         );
+        $provisionData = ManualServiceStatusOverride::keepLegacyMarker($provisionData, $markerService);
         $persistedProvisionData = $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
+        $resolvedServiceStatus = ManualServiceStatusOverride::resolveStatus($override, $serviceStatus->value);
+        $resolvedSuspendedReason = ManualServiceStatusOverride::resolveSuspendedReason($override, null);
+        $orderStatus = $resolvedServiceStatus === ServiceStatus::ACTIVE
+            ? OrderStatusEnum::Completed
+            : OrderStatusEnum::Processing;
 
         DB::transaction(function () use (
             $service,
             $order,
             $serviceStatus,
+            $resolvedServiceStatus,
+            $resolvedSuspendedReason,
             $orderStatus,
             $hostDetail,
             $requestedHost,
@@ -175,18 +191,21 @@ final class BindUpstreamServiceAction
             $provisionData,
             $result,
             $supplierId,
-            $upstreamProductId,
+            $resolvedUpstreamProductId,
             $reconcileActiveOrder,
         ): void {
             $product = $order->product instanceof Product ? $order->product : null;
             $serviceName = (string) ($service->name ?: $order->display_product_name ?: ($product !== null ? $product->name : '') ?: '未命名服务');
 
             $service->forceFill([
-                'status' => $serviceStatus->value,
+                'status' => $resolvedServiceStatus,
                 'name' => $serviceName,
                 'domain' => (string) ($hostDetail['domain'] ?? $requestedHost),
-                'expires_at' => $this->resolveServiceExpiry($hostDetail, $order),
-                'suspended_reason' => null,
+                'expires_at' => $serviceStatus === ServiceStatusEnum::Pending && empty($hostDetail['nextduedate'])
+                    && is_string($result['upstream_host_id'] ?? null) && ! ctype_digit($result['upstream_host_id'])
+                    ? $service->expires_at
+                    : $this->resolveServiceExpiry($hostDetail, $order),
+                'suspended_reason' => $resolvedSuspendedReason,
                 'provision_data' => $persistedProvisionData,
             ])->save();
 
@@ -200,7 +219,7 @@ final class BindUpstreamServiceAction
                     'order_id' => (int) $order->id,
                     'order_no' => (string) $order->order_no,
                     'supplier_id' => $supplierId,
-                    'upstream_product_id' => $upstreamProductId,
+                    'upstream_product_id' => $resolvedUpstreamProductId,
                     'requested_host' => $result['requested_host'] ?? null,
                 ],
                 [
@@ -216,7 +235,7 @@ final class BindUpstreamServiceAction
                 'service_snapshot' => $this->buildServiceSnapshot($service),
             ])->save();
 
-            if ($serviceStatus === ServiceStatusEnum::Active) {
+            if ($resolvedServiceStatus === ServiceStatus::ACTIVE) {
                 $reconcileActiveOrder($service);
             }
         });
@@ -301,10 +320,15 @@ final class BindUpstreamServiceAction
             unset($provisionData['upstream_provision_local_attempt']);
         }
 
+        $markerService = $this->refreshProvisionServiceModel($service) ?? $service;
+        $override = ManualServiceStatusOverride::forService($markerService);
+        $provisionData = ManualServiceStatusOverride::keepLegacyMarker($provisionData, $markerService);
         $persistedProvisionData = $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData);
+        $resolvedServiceStatus = ManualServiceStatusOverride::resolveStatus($override, ServiceStatusEnum::Pending->value);
+        $resolvedSuspendedReason = ManualServiceStatusOverride::resolveSuspendedReason($override, mb_substr($message, 0, 200));
         $service->forceFill([
-            'status' => ServiceStatusEnum::Pending->value,
-            'suspended_reason' => mb_substr($message, 0, 200),
+            'status' => $resolvedServiceStatus,
+            'suspended_reason' => $resolvedSuspendedReason,
             'provision_data' => $persistedProvisionData,
         ])->save();
 
@@ -661,8 +685,13 @@ final class BindUpstreamServiceAction
         unset($provisionData['upstream_invoice_id'], $provisionData['upstream_host_ids'], $provisionData['upstream_provision_local_attempt']);
 
         $service->forceFill([
-            'provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData($provisionData),
-            'suspended_reason' => null,
+            'provision_data' => $this->pluginBindingResolver()->sanitizeServiceProvisionData(
+                ManualServiceStatusOverride::keepLegacyMarker($provisionData, $service)
+            ),
+            'suspended_reason' => ManualServiceStatusOverride::resolveSuspendedReason(
+                ManualServiceStatusOverride::forService($service),
+                null
+            ),
         ])->save();
 
         Log::warning('[自动开通] 管理员确认上游未生成订单，已清除未确认标记', [

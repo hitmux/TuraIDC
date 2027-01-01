@@ -108,7 +108,7 @@ class ServiceNatService
         }
     }
 
-    public function createNatForwardingForUser(User $user, int $serviceId, array $data, array $context = []): array
+    public function createNatForwardingForUser(User $user, int $serviceId, array $data, array $context = [], ?\Closure $beforeWrite = null): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, [
             'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
@@ -120,6 +120,9 @@ class ServiceNatService
         [$runtime, $supplier, $hostId, $jwt, $natContext] = $this->resolveNatAclContext($service, true);
         $protocol = trim((string) ($data['protocol'] ?? ''));
         $this->assertNatProtocolAllowed((array) ($natContext['protocols'] ?? []), $protocol);
+        if ($beforeWrite !== null) {
+            $beforeWrite($supplier, $hostId, $natContext);
+        }
 
         if ($this->isNativeNatContext($natContext)) {
             // 原生通道：驱动没实现 createNatRule 时按能力缺口拒绝，不落到空 endpoint 的 HTML 提交。
@@ -165,11 +168,11 @@ class ServiceNatService
 
         return [
             'message' => $message,
-            'detail' => $this->getNatForwardingsForUser($user, $serviceId),
+            'detail' => $this->refreshNatForwardingsAfterWrite($user, $serviceId, 'create'),
         ];
     }
 
-    public function deleteNatForwardingForUser(User $user, int $serviceId, int $forwardingId, array $context = []): array
+    public function deleteNatForwardingForUser(User $user, int $serviceId, int $forwardingId, array $context = [], ?\Closure $beforeWrite = null): array
     {
         $service = $this->detailService->findUserService($user, $serviceId, [
             'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
@@ -180,9 +183,16 @@ class ServiceNatService
         throw_if($forwardingId <= 0, new BusinessException('端口转发规则不存在', 40400, 404));
 
         [$runtime, $supplier, $hostId, $jwt, $natContext] = $this->resolveNatAclContext($service, true);
+        if ($beforeWrite !== null) {
+            $beforeWrite($supplier, $hostId, $natContext);
+        }
 
         // 归属校验必须发生在任何删除请求之前（严格 default-deny，不允许空规则集放行跨实例越权删除）。
-        $this->assertNatForwardingOwned(is_array($natContext) ? $natContext : [], (int) $forwardingId);
+        if (! is_array($natContext)) {
+            throw new BusinessException('端口转发规则不存在或不属于当前实例', 42200);
+        }
+        $this->assertNatForwardingOwned($natContext, (int) $forwardingId);
+        $this->assertNatForwardingDeletable($natContext, (int) $forwardingId);
 
         if ($this->isNativeNatContext($natContext)) {
             throw_if(
@@ -218,8 +228,39 @@ class ServiceNatService
 
         return [
             'message' => $message,
-            'detail' => $this->getNatForwardingsForUser($user, $serviceId),
+            'detail' => $this->refreshNatForwardingsAfterWrite($user, $serviceId, 'delete'),
         ];
+    }
+
+    /**
+     * 主控创建或删除已确认成功后，刷新列表失败应降级返回，不能推翻已成功的写操作。
+     *
+     * @return array<string, mixed>
+     */
+    private function refreshNatForwardingsAfterWrite(User $user, int $serviceId, string $action): array
+    {
+        try {
+            return $this->getNatForwardingsForUser($user, $serviceId);
+        } catch (\Throwable $exception) {
+            Log::warning('[服务控制台] NAT 转发写操作后刷新列表失败，已降级返回', [
+                'service_id' => $serviceId,
+                'action' => $action,
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+            ]);
+
+            return [
+                'supported' => true,
+                'message' => '',
+                'error' => '读取 NAT 转发失败，请稍后重试',
+                'module_key' => 'nat_acl',
+                'module_name' => 'NAT 转发',
+                'endpoint' => '',
+                'can_create' => false,
+                'protocols' => [],
+                'list' => [],
+                'summary' => ['total' => 0],
+            ];
+        }
     }
 
     // ── NAT ACL context resolution ─────────────────────────────────────────
@@ -485,6 +526,44 @@ class ServiceNatService
             ! in_array($forwardingId, $ownedIds, true),
             new BusinessException('端口转发规则不存在或不属于当前实例', 40400, 404)
         );
+    }
+
+    /**
+     * 默认登录映射和显式标记为不可删除的规则必须受保护。
+     *
+     * 前端虽然按 can_delete 隐藏按钮，但删除接口可以直接被构造请求调用；
+     * 这里在出站前拒绝，避免用户误删默认入口或上游锁定规则。
+     *
+     * @param  array<string, mixed>  $natContext
+     */
+    private function assertNatForwardingDeletable(array $natContext, int $forwardingId): void
+    {
+        if ($forwardingId <= 0) {
+            throw new BusinessException('端口转发规则不存在或不属于当前实例', 42200);
+        }
+
+        $rules = $natContext['list'] ?? null;
+        if (! is_array($rules) || $rules === []) {
+            throw new BusinessException('端口转发规则不存在或不属于当前实例', 42200);
+        }
+
+        $matched = null;
+        foreach ($rules as $rule) {
+            if (! is_array($rule) || ! is_numeric($rule['id'] ?? null) || (int) $rule['id'] !== $forwardingId) {
+                continue;
+            }
+            $matched = $rule;
+            break;
+        }
+
+        if ($matched === null) {
+            throw new BusinessException('端口转发规则不存在或不属于当前实例', 42200);
+        }
+        $isDefault = in_array($matched['is_default'] ?? false, [true, 1, '1', 'true', 'yes'], true);
+        $canDelete = in_array($matched['can_delete'] ?? null, [true, 1, '1', 'true', 'yes'], true);
+        if ($isDefault || ! $canDelete) {
+            throw new BusinessException('默认或不可删除的端口转发规则不能删除', 42200);
+        }
     }
 
     // ── NAT ACL HTML parsing ───────────────────────────────────────────────

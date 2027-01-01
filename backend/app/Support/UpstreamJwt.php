@@ -168,6 +168,16 @@ final class UpstreamJwt
 
     private static function keyMaterial(#[SensitiveParameter] string $key): ?string
     {
+        if ($key === '' || $key === str_repeat("\0", strlen($key))) {
+            return null;
+        }
+
+        // 32 字节及以上的原始二进制派生密钥（例如 V10/local 使用 hash_hkdf 派生的 32 字节密钥）
+        // 不做 trim()，避免首尾字节恰好落入 0x00/0x09/0x0a/0x0b/0x0d/0x20 时被截短导致验签失败。
+        if (preg_match('/[^\x09\x0a\x0d\x20-\x7e]/', $key) === 1) {
+            return strlen($key) >= self::MIN_KEY_BYTES && ! self::isExampleKey($key) ? $key : null;
+        }
+
         $key = trim($key);
         if ($key === '' || self::isExampleKey($key)) {
             return null;

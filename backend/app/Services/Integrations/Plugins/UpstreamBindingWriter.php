@@ -13,6 +13,7 @@ use App\Services\Upstream\ProviderRegistry;
 use App\Services\Upstream\Support\WebSessionCookieParser;
 use App\Support\DatabaseSchema;
 use App\Support\SubmittedSecret;
+use App\Support\VersionedJson;
 use Illuminate\Support\Facades\DB;
 
 class UpstreamBindingWriter
@@ -145,6 +146,7 @@ class UpstreamBindingWriter
         mixed $upstreamProductId = null,
         ?array $upstreamSnapshot = null,
         ?array $optionSchema = null,
+        ?array $productConfig = null,
         bool $resetStockObservation = false,
     ): ?int {
         if (! $this->hasTables(['supplier_plugin_bindings', 'product_upstream_bindings', 'integration_plugins'])) {
@@ -168,7 +170,21 @@ class UpstreamBindingWriter
         }
 
         $resolvedUpstreamProductId = trim((string) ($upstreamProductId ?? ''));
-        if ($resolvedUpstreamProductId === '') {
+        // 魔方云可按节点与镜像开通，不要求远端套餐 ID；其它 provider 仍必须有 SKU。
+        $isProviderOnlyBinding = $resolvedUpstreamProductId === ''
+            && trim((string) ($supplierBinding->provider_key ?? '')) === ProviderKey::MOFANG_CLOUD_API;
+        if ($isProviderOnlyBinding) {
+            // 已有带远端套餐号的绑定（原生 V10/其他采购商品）时，不带 SKU 的同步只是确保绑定存在，
+            // 绝不能另外插入一条空 SKU 的 provider-only 记录改变解析结果。
+            $hasRemoteProduct = DB::table('product_upstream_bindings')
+                ->where('product_id', (int) $product->id)
+                ->where('upstream_product_id', '<>', '')
+                ->exists();
+            if ($hasRemoteProduct) {
+                return $existingProductBindingId;
+            }
+        }
+        if ($resolvedUpstreamProductId === '' && ! $isProviderOnlyBinding) {
             return $existingProductBindingId;
         }
 
@@ -179,6 +195,16 @@ class UpstreamBindingWriter
             'upstream_product_id' => $resolvedUpstreamProductId,
         ];
         $existingRow = $this->findBindingRow('product_upstream_bindings', $identity);
+        $storedPolicy = VersionedJson::decodeToArray($existingRow->provision_policy_json ?? null);
+        $policy = $storedPolicy ?? [];
+        $policy['purchase_requires'] = (array) ($product->purchase_requires ?? []);
+        if ($productConfig !== null) {
+            // 只合并本次显式提供的采购配置，保留既有 product_config 字段（如 max_cycle_costs）。
+            $policy['product_config'] = array_replace(
+                is_array($policy['product_config'] ?? null) ? $policy['product_config'] : [],
+                $productConfig,
+            );
+        }
 
         $payload = [
             'product_id' => (int) $product->id,
@@ -188,18 +214,21 @@ class UpstreamBindingWriter
             'upstream_product_id' => $resolvedUpstreamProductId,
             'upstream_product_snapshot_json' => $this->encodeJson($upstreamSnapshot ?? [
                 'name' => $product->supplier_product_name ?: $product->name,
-                'source' => 'product_sync',
+                'source' => $isProviderOnlyBinding ? 'provider_only_binding' : 'product_sync',
+                'remote_product_id_available' => ! $isProviderOnlyBinding,
             ]),
             'option_schema_json' => $this->encodeJson($optionSchema ?? (array) ($product->config_options ?? [])),
-            'provision_policy_json' => $this->encodeJson([
-                'purchase_requires' => (array) ($product->purchase_requires ?? []),
-            ]),
             'auto_setup' => (int) ($product->auto_setup ?? 0) === 1 ? 1 : 0,
             'status' => (int) ($product->status ?? 0),
-            'last_synced_at' => $now,
+            'last_synced_at' => $isProviderOnlyBinding ? null : $now,
             'last_sync_error' => null,
             'updated_at' => $now,
         ];
+        // 库存/快照同步只更新自己的列；采购策略未变化时不回写整列，
+        // 避免整列覆盖抹掉管理员保存的 product_config.max_cycle_costs 等设置。
+        if ($storedPolicy === null || $policy != $storedPolicy) {
+            $payload['provision_policy_json'] = $this->encodeJson($policy);
+        }
 
         if ($existingRow === null) {
             $bindingId = (int) DB::table('product_upstream_bindings')

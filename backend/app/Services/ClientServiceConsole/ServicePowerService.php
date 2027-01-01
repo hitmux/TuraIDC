@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\ClientServiceConsole;
 
+use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Jobs\ServiceConsoleSyncJob;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
@@ -14,6 +16,8 @@ use App\Services\System\OperationLogService;
 use App\Services\Upstream\Contracts\ProvidesReinstallTimeout;
 use App\Support\SensitiveDataSanitizer;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Context;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -23,6 +27,9 @@ use Illuminate\Support\Facades\Log;
  */
 class ServicePowerService
 {
+    /** 与 LegacyCloudClient::CONTROL_RECEIPT_CONTEXT 相同，仅用于关联控制请求日志，不解密任何请求内容。 */
+    private const CONTROL_RECEIPT_CONTEXT = 'mofang_cloud.control_operation_id';
+
     /**
      * 重装系统选项缓存时长（秒）。
      *
@@ -71,8 +78,26 @@ class ServicePowerService
         }
     }
 
-    public function powerActionForUser(User $user, int $serviceId, string $action, array $context = []): array
+    /**
+     * @template TReceiptResult
+     *
+     * @param  callable(): TReceiptResult  $callback
+     * @return TReceiptResult
+     */
+    private function withControlReceiptContext(callable $callback)
     {
+        return Context::scope($callback, hidden: [
+            self::CONTROL_RECEIPT_CONTEXT => bin2hex(random_bytes(16)),
+        ]);
+    }
+
+    public function powerActionForUser(
+        User $user,
+        int $serviceId,
+        string $action,
+        array $context = [],
+        ?callable $beforeWrite = null,
+    ): array {
         $service = $this->detailService->findUserService($user, $serviceId, [
             'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
             'product.productGroup.secondProductGroup.firstProductGroup',
@@ -82,10 +107,14 @@ class ServicePowerService
 
         $action = trim($action);
         throw_if(! isset(ClientServiceConsoleService::POWER_ACTIONS[$action]), new BusinessException('不支持的电源动作', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, $action), new BusinessException('当前上游不支持此电源动作'));
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
 
-        return $this->withConsoleActionLock($service->id, function () use ($service, $action, $context): array {
+        return $this->withConsoleActionLock($service->id, function () use ($service, $action, $context, $beforeWrite): array {
             [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            if ($beforeWrite !== null) {
+                $beforeWrite($supplier, $hostId);
+            }
             // 契约分层：实现具名 powerAction 的驱动走具名协议，通用 REST runtime
             // 回退 PUT /v1/hosts/{hostId}/module/{action}。
             $response = is_callable([$runtime, 'powerAction'])
@@ -307,15 +336,16 @@ class ServicePowerService
             'order:id,order_no,status,paid_at,created_at',
         ]);
         throw_if(! $this->transformService->canResetPassword($service), new BusinessException('当前实例状态不支持该操作', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, 'password_reset'), new BusinessException('当前上游不支持重置密码'));
 
         return $this->withConsoleActionLock($service->id, function () use ($service, $data, $context): array {
             [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
             $password = (string) ($data['password'] ?? '');
-            $response = is_callable([$runtime, 'resetPassword'])
+            $response = $this->withControlReceiptContext(fn (): array => is_callable([$runtime, 'resetPassword'])
                 ? $runtime->resetPassword($supplier, $hostId, $password, $jwt)
                 : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/repassword", [
                     'password' => $password,
-                ], $jwt);
+                ], $jwt));
             $this->detailService->assertSuccess($response, '重置密码');
             $secondVerify = $this->detailService->extractSecondVerify($response);
 
@@ -357,16 +387,59 @@ class ServicePowerService
             'order:id,order_no,status,paid_at,created_at',
         ]);
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, 'reinstall'), new BusinessException('当前上游不支持重装系统'));
 
-        return $this->withConsoleActionLock($service->id, function () use ($service, $data, $context): array {
+        $port = null;
+        if (array_key_exists('port', $data) && $data['port'] !== null && $data['port'] !== '') {
+            $rawPort = $data['port'];
+            $validPort = is_int($rawPort)
+                ? $rawPort >= 1 && $rawPort <= 65535
+                : (is_string($rawPort) && preg_match('/^[1-9][0-9]{0,4}$/D', $rawPort) === 1 && (int) $rawPort <= 65535);
+            throw_unless($validPort, new BusinessException('远程端口不合法', 42200));
+            $port = (int) $rawPort;
+        }
+
+        return $this->withConsoleActionLock($service->id, function () use ($service, $data, $context, $port): array {
             [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
             $osId = (string) ($data['os_id'] ?? '');
 
+            // 重装会清空系统盘。仅凭本地旧快照（可能仍是重启前的 on）无法判断主控是否空闲，
+            // 支持预检的驱动必须在提交前确认主控返回明确 on/off 且没有任务。
+            if (is_callable([$runtime, 'idlePower'])) {
+                try {
+                    $idlePower = $runtime->idlePower($supplier, $hostId);
+                } catch (\Throwable $idleException) {
+                    $idlePower = null;
+                    Log::warning('[控制台] 重装前读取主控空闲状态失败，已拒绝提交', [
+                        'service_id' => $service->id,
+                        'host_id' => $hostId,
+                        'message' => SensitiveDataSanitizer::sanitizeText($idleException->getMessage()),
+                    ]);
+                }
+                throw_unless(
+                    in_array($idlePower, ['on', 'off'], true),
+                    new BusinessException('主控实例状态未确认或有任务执行中，未提交重装', 42200)
+                );
+            }
+
             // 契约分层：实现具名 reinstall 的驱动走具名协议，通用 REST runtime
             // 回退 PUT /v1/hosts/{hostId}/module/reinstall。
-            $submit = fn (string $submitOsId): array => is_callable([$runtime, 'reinstall'])
-                ? $runtime->reinstall($supplier, $hostId, $submitOsId, $jwt)
-                : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/reinstall", ['os_id' => $submitOsId], $jwt);
+            $submit = function (string $submitOsId) use ($runtime, $supplier, $hostId, $port, $jwt): array {
+                if ($port !== null) {
+                    throw_unless(
+                        is_callable([$runtime, 'reinstallWithPort']),
+                        new BusinessException('当前上游不支持指定重装端口', 42200)
+                    );
+
+                    return $this->withControlReceiptContext(fn (): array => $runtime->reinstallWithPort($supplier, $hostId, $submitOsId, $port, $jwt));
+                }
+
+                $call = fn (): array => is_callable([$runtime, 'reinstall'])
+                    ? $runtime->reinstall($supplier, $hostId, $submitOsId, $jwt)
+                    : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/reinstall", ['os_id' => $submitOsId], $jwt);
+
+                return $this->withControlReceiptContext($call);
+            };
 
             $response = $submit($osId);
 
@@ -384,6 +457,10 @@ class ServicePowerService
             $this->detailService->assertSuccess($response, '重装系统');
 
             $payload = ['os_id' => $osId];
+            $secondVerify = $this->detailService->extractSecondVerify($response);
+            if ($secondVerify === []) {
+                $this->recordReinstallReceipt($service, $supplier, $hostId, $port, $this->detailService->extractPayload($response));
+            }
 
             $taskStatus = null;
             try {
@@ -409,16 +486,66 @@ class ServicePowerService
                 'host_id' => $hostId,
                 'os_id' => $payload['os_id'],
                 'message' => $message,
-                'second_verify_required' => $this->detailService->extractSecondVerify($response) !== [],
+                'second_verify_required' => $secondVerify !== [],
             ], $context);
 
             return [
                 'message' => $message,
-                'second_verify' => $this->detailService->extractSecondVerify($response),
+                'second_verify' => $secondVerify,
                 'status' => $taskStatus,
                 'detail' => $this->transformService->transformDetail($service),
             ];
         });
+    }
+
+    /**
+     * 主控受理重装后不能重放指令。先保存回执中的新凭据，实际镜像和运行状态等回源确认。
+     *
+     * @param  array<string, mixed>  $receipt
+     */
+    private function recordReinstallReceipt(Service $service, Supplier $supplier, int|string $hostId, ?int $port, array $receipt): void
+    {
+        $password = is_string($receipt['password'] ?? null) ? $receipt['password'] : '';
+        $username = is_string($receipt['username'] ?? null) ? trim($receipt['username']) : '';
+        $usablePassword = trim($password) !== ''
+            && preg_match('/^\*+$/D', trim($password)) !== 1
+            && ! in_array(strtolower(trim($password)), ['hidden', 'masked', 'secret'], true);
+
+        if ($usablePassword) {
+            try {
+                DB::transaction(function () use ($service, $supplier, $hostId, $username, $password, $port): void {
+                    $current = Service::query()->where('user_id', $service->user_id)->lockForUpdate()->findOrFail($service->id);
+                    $this->bindingResolver()->forgetService((int) $current->id);
+                    $boundSupplierId = (int) ($this->bindingResolver()->supplierIdForService($current) ?? 0);
+                    $boundHostId = (string) ($this->bindingResolver()->upstreamServiceIdForService($current) ?? '');
+                    if ($boundSupplierId !== (int) $supplier->id || $boundHostId !== (string) $hostId) {
+                        throw new BusinessException('重装期间实例绑定已变更，跳过凭据回写', 42200);
+                    }
+                    $this->transformService->cacheSubmittedPasswordForService($current, $password, $username, $port);
+                });
+                $service->refresh();
+                $this->detailService->forgetDetailCaches($service);
+            } catch (\Throwable $exception) {
+                Log::warning('[控制台] 重装已受理，连接信息回写失败', [
+                    'service_id' => $service->id,
+                    'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+                ]);
+            }
+        }
+
+        if (! $usablePassword && $username === '' && $port === null) {
+            return;
+        }
+
+        try {
+            // 部分主控仅返回 204，复用已有的只读同步任务，后续仍由定时同步核对。
+            ServiceConsoleSyncJob::dispatch((int) $service->id, (int) $service->user_id)->delay(now()->addMinute());
+        } catch (\Throwable $exception) {
+            Log::warning('[控制台] 重装已受理，派发详情复查失败', [
+                'service_id' => $service->id,
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+            ]);
+        }
     }
 
     /**
@@ -428,7 +555,7 @@ class ServicePowerService
      */
     private function remapStaleReinstallOsId(
         Supplier $supplier,
-        int $hostId,
+        int|string $hostId,
         object $runtime,
         ?string $jwt,
         string $staleOsId,
@@ -505,19 +632,66 @@ class ServicePowerService
             'order:id,order_no,status,paid_at,created_at',
         ]);
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, 'rescue'), new BusinessException('当前实例不支持该操作', 42200));
 
         $system = (string) ($data['system'] ?? '1');
         throw_if(! in_array($system, ['1', '2'], true), new BusinessException('不支持的救援系统', 42200));
+        $rawTemporaryPassword = $data['temp_pass'] ?? $data['temp_password'] ?? $data['temporary_password'] ?? null;
+        $hasExplicitPassword = $rawTemporaryPassword !== null && $rawTemporaryPassword !== '';
+        if ($hasExplicitPassword) {
+            throw_unless(is_string($rawTemporaryPassword), new BusinessException('临时密码无效', 42200));
+            throw_if(
+                trim($rawTemporaryPassword) === ''
+                    || mb_strlen($rawTemporaryPassword) > 100
+                    || preg_match('/[\x00-\x1F\x7F]/', $rawTemporaryPassword) === 1,
+                new BusinessException('临时密码无效', 42200)
+            );
+        }
 
-        return $this->withConsoleActionLock($service->id, function () use ($service, $system, $context): array {
+        return $this->withConsoleActionLock($service->id, function () use ($service, $system, $hasExplicitPassword, $rawTemporaryPassword, $context): array {
             [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
             $payload = ['system' => $system];
-            $response = is_callable([$runtime, 'rescue'])
-                ? $runtime->rescue($supplier, $hostId, $system, $jwt)
-                : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/rescue", $payload, $jwt);
+            $temporaryPassword = '';
+            if ($hasExplicitPassword) {
+                // 用户已自带临时密码（上游财务/V10 契约）：只走显式密码协议，不把密码写进响应、异常或日志。
+                throw_unless(
+                    is_callable([$runtime, 'rescueWithTemporaryPassword']),
+                    new BusinessException('当前上游不支持使用临时密码进入救援', 42200)
+                );
+                $response = $this->withControlReceiptContext(fn (): array => $runtime->rescueWithTemporaryPassword(
+                    $supplier,
+                    $hostId,
+                    (int) $system,
+                    (string) $rawTemporaryPassword
+                ));
+                $message = '发起救援系统成功';
+            } elseif (is_callable([$runtime, 'rescue'])) {
+                $response = $this->withControlReceiptContext(fn (): array => $runtime->rescue($supplier, $hostId, $system, $jwt));
+                $message = trim((string) ($response['msg'] ?? '')) ?: '救援模式指令已提交';
+                $responsePayload = is_array($response['data'] ?? null) ? $response['data'] : $response;
+                $generatedPassword = is_string($responsePayload['temporary_password'] ?? null)
+                    ? trim($responsePayload['temporary_password'])
+                    : '';
+                if ($generatedPassword !== '') {
+                    $temporaryPassword = $generatedPassword;
+                    // 主架自动生成的临时密码只交给本次认证响应，绝不能落进消息/操作日志。
+                    $message = '救援模式指令已提交';
+                }
+            } else {
+                throw_unless(
+                    is_callable([$runtime, 'put']),
+                    new BusinessException('当前实例不支持该操作', 42200)
+                );
+                $response = $this->withControlReceiptContext(fn (): array => $runtime->put(
+                    $supplier,
+                    "/v1/hosts/{$hostId}/module/rescue",
+                    $payload,
+                    $jwt
+                ));
+                $message = trim((string) ($response['msg'] ?? '')) ?: '救援模式指令已提交';
+            }
             $this->detailService->assertSuccess($response, '进入救援模式');
 
-            $message = trim((string) ($response['msg'] ?? '')) ?: '救援模式指令已提交';
             $this->operationLogService->writeServiceConsoleLog($service, 'service.console.rescue.submit', [
                 'category' => 'reinstall',
                 'summary' => '提交进入救援模式请求',
@@ -528,11 +702,16 @@ class ServicePowerService
                 'second_verify_required' => $this->detailService->extractSecondVerify($response) !== [],
             ], $context);
 
-            return [
+            $result = [
                 'message' => $message,
                 'second_verify' => $this->detailService->extractSecondVerify($response),
                 'detail' => $this->transformService->transformDetail($service),
             ];
+            if ($temporaryPassword !== '') {
+                $result['temporary_password'] = $temporaryPassword;
+            }
+
+            return $result;
         });
     }
 
@@ -551,10 +730,14 @@ class ServicePowerService
             'order:id,order_no,status,paid_at,created_at',
         ]);
         throw_if(! $this->transformService->canExecuteConsoleActions($service), new BusinessException('当前实例状态不支持该操作', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, 'rescue'), new BusinessException('当前实例不支持该操作', 42200));
 
         return $this->withConsoleActionLock($service->id, function () use ($service, $context): array {
             [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
-            $response = is_callable([$runtime, 'exitRescue'])
+            if (! is_callable([$runtime, 'exitRescue']) && ! is_callable([$runtime, 'post'])) {
+                throw new BusinessException('当前实例不支持该操作', 42200);
+            }
+            $response = $this->withControlReceiptContext(fn (): array => is_callable([$runtime, 'exitRescue'])
                 ? $runtime->exitRescue($supplier, $hostId, $jwt)
                 : $runtime->post(
                     $supplier,
@@ -562,7 +745,7 @@ class ServicePowerService
                     ['id' => $hostId, 'func' => 'exit_rescue', 'is_api' => 1],
                     $jwt,
                     ['content-type: application/x-www-form-urlencoded']
-                );
+                ));
             $this->detailService->assertSuccess($response, '退出救援模式');
 
             $message = trim((string) ($response['msg'] ?? '')) ?: '退出救援指令已提交';
@@ -622,6 +805,60 @@ class ServicePowerService
                 'second_verify' => $this->detailService->extractSecondVerify($response),
                 'detail' => $this->transformService->transformDetail($service),
             ];
+        });
+    }
+
+    /** 财务本地代理独立救援协议：固定系统类型/临时密码出站，未知结果不重放。 */
+    public function submitDownstreamRescue(
+        User $user,
+        int $serviceId,
+        ?int $system = null,
+        #[\SensitiveParameter] ?string $temporaryPassword = null,
+        ?callable $beforeWrite = null,
+    ): void {
+        $exit = $system === null;
+        $this->withConsoleActionLock($serviceId, function () use ($user, $serviceId, $system, $temporaryPassword, $exit, $beforeWrite): void {
+            $service = $this->detailService->findUserService($user, $serviceId);
+            throw_if(
+                (int) $service->status !== ServiceStatus::ACTIVE || ! $this->transformService->canExecuteConsoleActions($service),
+                new BusinessException('当前实例状态不支持该操作', 42200)
+            );
+            [$supplier, $hostId] = $this->detailService->resolveManagedSupplierAndHost($service);
+            $runtime = $this->detailService->resolveRuntimeCapabilityForSupplier($supplier);
+            $method = $exit ? 'exitRescue' : 'rescueWithTemporaryPassword';
+            $this->bindingResolver()->forgetService($serviceId);
+            $identity = $this->bindingResolver()->serviceUpstreamIdentity($service);
+            throw_if(
+                ($identity['supplier_id'] ?? null) !== (int) $supplier->id
+                    || ($identity['upstream_host_id'] ?? null) !== (string) $hostId,
+                new BusinessException('实例绑定已变化，请刷新后重试', 42200)
+            );
+            throw_unless(
+                is_int($hostId) && is_callable([$runtime, $method]),
+                new BusinessException('当前上游不支持该救援操作', 42200)
+            );
+
+            if ($beforeWrite !== null) {
+                $beforeWrite($supplier, $hostId);
+            }
+            $response = $exit
+                ? $runtime->exitRescue($supplier, $hostId)
+                : $runtime->rescueWithTemporaryPassword($supplier, $hostId, $system, $temporaryPassword ?? '');
+            throw_unless(
+                ($response['status'] ?? null) === 200 && $this->detailService->extractSecondVerify($response) === [],
+                new BusinessException($exit ? '退出救援系统失败' : '发起救援系统失败', 42200)
+            );
+
+            $this->operationLogService->writeServiceConsoleLog(
+                $service,
+                $exit ? 'service.console.rescue.exit' : 'service.console.rescue.submit',
+                [
+                    'category' => 'reinstall',
+                    'summary' => $exit ? '提交退出救援模式请求' : '提交进入救援模式请求',
+                    'host_id' => $hostId,
+                    'rescue_system' => $system,
+                ],
+            );
         });
     }
 }

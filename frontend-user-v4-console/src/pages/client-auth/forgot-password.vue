@@ -119,6 +119,7 @@ import PasswordToggle from '@/components/auth/PasswordToggle.vue';
 import { useGeeTestCaptcha } from '@/composables/useGeeTestCaptcha';
 import { t } from '@/locales';
 import { buildAccountPayload, detectAccountType, normalizeAccountValue } from '@/utils/account';
+import { authRedirectQuery } from '@/utils/authRedirect';
 
 interface ResetPasswordForm {
   account: string;
@@ -158,7 +159,7 @@ let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
 const loginLink = computed(() => ({
   path: '/client/login',
-  query: route.query.redirect ? { redirect: route.query.redirect } : {},
+  query: authRedirectQuery(route.query.redirect),
 }));
 
 const form = reactive<ResetPasswordForm>({
@@ -330,7 +331,7 @@ async function runResetPassword() {
     MessagePlugin.success(t('clientAuth.forgotPassword.passwordResetSuccess'));
     await router.push({
       path: '/client/login',
-      query: { account: normalizeAccountValue(form.account) },
+      query: { ...loginLink.value.query, account: normalizeAccountValue(form.account) },
     });
   } catch (error: unknown) {
     const runtimeError = error as RuntimeHandledError;

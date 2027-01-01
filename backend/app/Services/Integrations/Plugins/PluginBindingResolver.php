@@ -11,6 +11,7 @@ use App\Models\Supplier;
 use App\Models\SupplierPluginBinding;
 use App\Services\Upstream\ProviderRegistry;
 use App\Support\DatabaseSchema;
+use App\Support\ManualServiceStatusOverride;
 use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
@@ -139,6 +140,26 @@ class PluginBindingResolver
         return $supplierId > 0 ? $supplierId : null;
     }
 
+    /**
+     * 退款守卫与同步证据使用实际实例绑定，不能回退商品绑定或用运行快照补身份。
+     *
+     * @return array{binding_id: int, supplier_id: int|null, upstream_host_id: string|null, provider_key: string|null}|null
+     */
+    public function serviceUpstreamIdentity(Service $service): ?array
+    {
+        $binding = $this->serviceBinding((int) $service->id);
+        if ($binding === null) {
+            return null;
+        }
+
+        return [
+            'binding_id' => (int) $binding->id,
+            'supplier_id' => $this->positiveInt($binding->supplier_id ?? null),
+            'upstream_host_id' => $this->nullableString($binding->upstream_service_id ?? null),
+            'provider_key' => $this->nullableString($binding->provider_key ?? null),
+        ];
+    }
+
     public function supplierForService(Service $service): ?Supplier
     {
         $supplierId = $this->supplierIdForService($service);
@@ -180,6 +201,56 @@ class PluginBindingResolver
         $binding = $this->productBindingForProduct($product);
 
         return $this->nullableString($binding->upstream_product_id ?? null);
+    }
+
+    /**
+     * 采购绑定身份：绑定行、供应商插件绑定或远端商品变化都会改变指纹。
+     *
+     * @return array{id:int,supplier_id:int|null,upstream_product_id:string,config:array<string,mixed>,fingerprint:string}|null
+     */
+    public function productPurchaseBinding(Product $product): ?array
+    {
+        $binding = $this->productBindingForProduct($product);
+        if ($binding === null) {
+            return null;
+        }
+
+        return [
+            'id' => (int) $binding->id,
+            'supplier_id' => $this->supplierIdFromProductBinding($binding),
+            'upstream_product_id' => (string) $binding->upstream_product_id,
+            'config' => $this->configFromProductBindingPolicy($binding->provision_policy_json ?? null),
+            'fingerprint' => hash('sha256', implode(':', [$binding->id, $binding->supplier_plugin_binding_id, $binding->upstream_product_id])),
+        ];
+    }
+
+    /**
+     * 服务实例建立时冻结的商品绑定配置；商品换绑后实例仍按原绑定核价。
+     *
+     * @return array<string, mixed>
+     */
+    public function productBindingConfigForService(Service $service): array
+    {
+        $binding = $this->serviceBinding((int) $service->id);
+        $bindingId = $this->positiveInt($binding->product_upstream_binding_id ?? null);
+        if ($bindingId === null) {
+            return [];
+        }
+        $policy = DB::table('product_upstream_bindings')->where('id', $bindingId)
+            ->where('supplier_plugin_binding_id', $binding->supplier_plugin_binding_id)
+            ->value('provision_policy_json');
+
+        return $this->configFromProductBindingPolicy($policy);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function configFromProductBindingPolicy(mixed $policy): array
+    {
+        $config = $this->decodePayload($policy)['product_config'] ?? [];
+
+        return is_array($config) ? $config : [];
     }
 
     /**
@@ -341,6 +412,9 @@ class PluginBindingResolver
 
             $runtimeSnapshot = $this->decodePayload($binding->runtime_snapshot_json ?? null);
             $connectionSnapshot = $this->decodePayload($binding->connection_snapshot_json ?? null);
+            // 连接快照的 hostname 是客户实际连接地址（可能是独立 IP），不是实例主机名。
+            // 放进通用投影会被状态同步等读改写路径回灌成 provision_data.hostname。
+            unset($connectionSnapshot['hostname']);
             $projection = array_replace($projection, $runtimeSnapshot, $connectionSnapshot);
         }
 
@@ -350,6 +424,19 @@ class PluginBindingResolver
 
         if ($connection !== []) {
             $projection = array_replace($projection, $connection);
+        }
+
+        // 通用 hostname 只应由 legacy provision_data 提供；投影不提供它，
+        // 调用方 array_replace($legacy, $projection) 时就不会覆盖已有正确主机名。
+        unset($projection['hostname']);
+        // 管理端人工状态覆盖只认 services.provision_data 的原始标记，绑定快照不得回灌旧值。
+        $rawManualStatus = is_array($service->provision_data ?? null)
+            ? ($service->provision_data[ManualServiceStatusOverride::KEY] ?? null)
+            : null;
+        if ($rawManualStatus !== null) {
+            $projection[ManualServiceStatusOverride::KEY] = $rawManualStatus;
+        } else {
+            unset($projection[ManualServiceStatusOverride::KEY]);
         }
 
         return array_filter($projection, static fn (mixed $value): bool => $value !== null && $value !== '');
@@ -365,6 +452,36 @@ class PluginBindingResolver
     public function sanitizeServiceProvisionData(array $provisionData): array
     {
         unset($provisionData['downstream_token'], $provisionData['ticket_callback_token']);
+
+        return $this->removePollutedProvisionHostname($provisionData);
+    }
+
+    /**
+     * 移除被连接地址污染的顶层 hostname。
+     *
+     * 历史版本会把连接快照的 hostname（独立 IP）投影回 provision_data；
+     * 这里只在「存在不同的 requested_host，且 hostname 是 IP 或等于 dedicated_ip」
+     * 时清理。requested_host 本身是 IP、或两者相同时必须保留，避免误删合法值。
+     *
+     * @param  array<string, mixed>  $provisionData
+     * @return array<string, mixed>
+     */
+    public function removePollutedProvisionHostname(array $provisionData): array
+    {
+        $hostname = trim((string) ($provisionData['hostname'] ?? ''));
+        $requestedHost = trim((string) ($provisionData['requested_host'] ?? ''));
+
+        if ($hostname === '' || $requestedHost === '' || $hostname === $requestedHost) {
+            return $provisionData;
+        }
+
+        $dedicatedIp = trim((string) ($provisionData['dedicated_ip'] ?? ''));
+        $looksLikeIp = filter_var($hostname, FILTER_VALIDATE_IP) !== false;
+        $equalsDedicatedIp = $dedicatedIp !== '' && $hostname === $dedicatedIp;
+
+        if ($looksLikeIp || $equalsDedicatedIp) {
+            unset($provisionData['hostname']);
+        }
 
         return $provisionData;
     }
@@ -891,6 +1008,8 @@ class PluginBindingResolver
             'nat_remote_port' => $this->positiveInt($snapshot->port ?? null),
             'connection_cached_at' => $this->formatDateTime($snapshot->checked_at ?? null),
         ]);
+        // 这里的 hostname 是连接地址，只能映射为 connection_cached_hostname。
+        unset($connection['hostname']);
 
         if ($includeSecrets) {
             $secrets = $this->decryptPayload($snapshot->secret_json ?? null);

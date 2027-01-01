@@ -96,6 +96,28 @@ class RouteAuthorizationMatrixTest extends TestCase
     ];
 
     /**
+     * 经审计允许免 zjmf.upstream 的登录签发入口。
+     *
+     * @var list<string>
+     */
+    private const array AUDITED_PUBLIC_ZJMF_LOGIN_ROUTES = [
+        'POST api/v2/zjmf/zjmf_api_login',
+        'POST api/v2/zjmf/local/zjmf_api_login',
+        'POST api/v2/zjmf/v10/api/v1/auth',
+    ];
+
+    /**
+     * 经审计绑定 zjmf.upstream:v10,catalog 且允许匿名只读访问的公开商品目录入口。
+     *
+     * @var list<string>
+     */
+    private const array AUDITED_PUBLIC_ZJMF_CATALOG_ROUTES = [
+        'GET api/v2/zjmf/v10/api/v1/product',
+        'GET api/v2/zjmf/v10/api/v1/group/product',
+        'GET api/v2/zjmf/v10/api/v1/product/{id}',
+    ];
+
+    /**
      * 回调类免登录路由必须绑定对应的签名校验中间件。
      *
      * @var array<string, list<string>>
@@ -166,11 +188,13 @@ class RouteAuthorizationMatrixTest extends TestCase
             }
 
             if (str_starts_with($uri, 'api/v2/zjmf/')) {
-                if ($uri === 'api/v2/zjmf/zjmf_api_login' && $methods === ['POST']) {
-                    continue;
-                }
-                if (! $this->hasAnyMiddleware($middlewares, ['zjmf.upstream', EnsureZjmfUpstreamAuthenticated::class])) {
-                    $violations[] = sprintf('[zjmf-auth] %s /%s 缺少 zjmf.upstream 中间件', implode('|', $methods), $uri);
+                foreach ($methods as $method) {
+                    if (in_array("{$method} {$uri}", self::AUDITED_PUBLIC_ZJMF_LOGIN_ROUTES, true)) {
+                        continue;
+                    }
+                    if (! $this->hasAnyMiddleware($middlewares, ['zjmf.upstream', EnsureZjmfUpstreamAuthenticated::class])) {
+                        $violations[] = sprintf('[zjmf-auth] %s /%s 缺少 zjmf.upstream 中间件', $method, $uri);
+                    }
                 }
 
                 continue;
@@ -222,7 +246,11 @@ class RouteAuthorizationMatrixTest extends TestCase
                     }
                 } elseif (str_starts_with($uri, 'api/v2/open/')) {
                     $checkedCount++;
-                    $status = $this->json($method, $this->materializeUri($uri))->getStatusCode();
+                    // 为每条 Open API 路由分配独立测试源 IP，避免单 IP 连续探测 70+ 路由触发 open-api 限流（429）干扰鉴权断言。
+                    $openIp = '198.51.101.'.(($checkedCount % 200) + 1);
+                    $status = $this->withServerVariables(['REMOTE_ADDR' => $openIp])
+                        ->json($method, $this->materializeUri($uri))
+                        ->getStatusCode();
                     if (! in_array($status, [401, 403], true)) {
                         $failures[] = "[guest->open] {$method} /{$uri} 返回 HTTP {$status}";
                     }
@@ -240,7 +268,9 @@ class RouteAuthorizationMatrixTest extends TestCase
                     if (! in_array($unsignedStatus, [401, 403], true)) {
                         $failures[] = "[guest->internal:unsigned] {$method} /{$uri} 返回 HTTP {$unsignedStatus}";
                     }
-                } elseif (str_starts_with($uri, 'api/v2/zjmf/') && ! ($uri === 'api/v2/zjmf/zjmf_api_login' && $method === 'POST')) {
+                } elseif (str_starts_with($uri, 'api/v2/zjmf/')
+                    && ! in_array("{$method} {$uri}", self::AUDITED_PUBLIC_ZJMF_LOGIN_ROUTES, true)
+                    && ! in_array("{$method} {$uri}", self::AUDITED_PUBLIC_ZJMF_CATALOG_ROUTES, true)) {
                     $checkedCount++;
                     // 为每条 ZJMF 路由分配独立测试源 IP，避免单 IP 连续探测 50+ 路由时触发限流干扰鉴权断言。
                     $zjmfIp = '198.51.100.'.(($checkedCount % 200) + 1);

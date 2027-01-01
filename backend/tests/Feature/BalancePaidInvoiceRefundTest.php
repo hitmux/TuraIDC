@@ -290,8 +290,9 @@ class BalancePaidInvoiceRefundTest extends TestCase
         $this->assertSame(5, (int) $product->fresh()->stock);
         $this->assertTrue((bool) data_get($order->fresh()->config_snapshot ?? [], 'stock_restored', false));
 
-        // 2. 再退余额：Order 已有 stock_restored=true，不再二次回补库存
-        app(PaymentService::class)->refundInvoiceToBalance($user, $invoice->fresh());
+        // 2. 再退余额：资源守卫默认拦截软删服务，这里显式传 enforceResourceGuard: false 走内部豁免退款路径，
+        // 验证 Order 已有 stock_restored=true 时不再二次回补库存
+        app(PaymentService::class)->refundInvoiceToBalance($user, $invoice->fresh(), enforceResourceGuard: false);
         $this->assertSame(5, (int) $product->fresh()->stock, '先删服务后退余额不得双倍回补库存');
         $this->assertSame(OrderStatus::REFUNDED, (int) $order->fresh()->status);
     }

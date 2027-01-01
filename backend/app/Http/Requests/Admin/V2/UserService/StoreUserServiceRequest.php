@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\Admin\V2\UserService;
 
 use App\Http\Requests\Admin\V2\Common\AdminFormRequest;
+use App\Support\UpstreamInstanceId;
 
 class StoreUserServiceRequest extends AdminFormRequest
 {
@@ -28,7 +29,14 @@ class StoreUserServiceRequest extends AdminFormRequest
             'port' => ['nullable', 'integer', 'between:1,65535'],
             'username' => ['nullable', 'string', 'max:100'],
             'password' => ['nullable', 'string', 'max:200'],
-            'upstream_host_id' => ['nullable', 'required_if:source_type,upstream,upstream_import', 'integer', 'min:1'],
+            'upstream_host_id' => ['nullable', 'required_if:source_type,upstream,upstream_import', function (string $attribute, mixed $value, \Closure $fail): void {
+                if ($value === null || $value === '') {
+                    return;
+                }
+                if (UpstreamInstanceId::normalize($value) === null) {
+                    $fail('请输入有效的上游主机 ID');
+                }
+            }],
             'upstream_status' => ['nullable', 'string', 'max:50'],
             'import_reference' => ['nullable', 'string', 'max:200'],
             'os' => ['nullable', 'string', 'max:100'],
@@ -39,7 +47,7 @@ class StoreUserServiceRequest extends AdminFormRequest
 
     public function payload(): array
     {
-        return $this->safe()->only([
+        $payload = $this->safe()->only([
             'product_id',
             'billing_cycle',
             'source_type',
@@ -63,5 +71,11 @@ class StoreUserServiceRequest extends AdminFormRequest
             'os',
             'remark',
         ]);
+
+        if (array_key_exists('upstream_host_id', $payload)) {
+            $payload['upstream_host_id'] = UpstreamInstanceId::normalize($payload['upstream_host_id']);
+        }
+
+        return $payload;
     }
 }

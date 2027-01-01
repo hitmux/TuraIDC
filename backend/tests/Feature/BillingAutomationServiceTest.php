@@ -72,7 +72,7 @@ class BillingAutomationServiceTest extends TestCase
 
         Schema::connection('sqlite')->create('invoices', function (Blueprint $table) {
             $table->id();
-            $table->string('type')->nullable();
+            $table->string('type')->nullable()->default('new');
             $table->unsignedBigInteger('order_id')->nullable();
             $table->unsignedBigInteger('service_id')->nullable();
             $table->unsignedTinyInteger('status')->default(InvoiceStatus::UNPAID);

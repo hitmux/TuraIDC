@@ -31,6 +31,7 @@ use App\Services\Automation\ServiceStatusSyncService;
 use App\Services\ClientServiceConsole\ClientServiceConsoleService;
 use App\Services\ClientServiceConsole\ServiceChangeRecovery;
 use App\Services\Finance\FinanceLedgerQueryService;
+use App\Services\Finance\InvoiceRefundResourceGuard;
 use App\Services\Finance\InvoiceService;
 use App\Services\Finance\PaymentService;
 use App\Services\Provisioning\ProvisionService;
@@ -427,7 +428,7 @@ class UserService
     public function invoices(User $user, array $filters, int $perPage = 20)
     {
         $query = $user->invoices()->with([
-            'order:id,order_no,status,type,service_id,paid_at,product_id,billing_cycle',
+            'order:id,user_id,order_no,status,type,service_id,paid_at,product_id,billing_cycle,config_snapshot',
             'order.product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
             'product:id,product_type,service_type_code,product_group_id,config_options,purchase_requires',
             'service:id,name,status,expires_at',
@@ -585,7 +586,7 @@ class UserService
                 'amount' => $data['amount'] ?? null,
                 'remark' => $data['remark'] ?? '',
                 'scope' => $scope,
-            ], $context),
+            ], $context, true),
             'original' => $this->refundInvoiceByOriginalRoute($user, $invoice, $paymentSummary, $refundActions, $data, $context),
             default => throw new BusinessException('不支持的退款方式'),
         };
@@ -624,8 +625,13 @@ class UserService
     /**
      * 从服务实例发起退款（管理端 → 用户 → 产品/服务 → 退款）
      */
-    public function refundService(User $user, int $serviceId, array $data, array $context = []): array
-    {
+    public function refundService(
+        User $user,
+        int $serviceId,
+        array $data,
+        array $context = [],
+        bool $enforceResourceGuard = true,
+    ): array {
         $service = Service::query()
             ->where('id', $serviceId)
             ->where('user_id', $user->id)
@@ -633,15 +639,27 @@ class UserService
 
         $order = $service->order;
         throw_if(! $order, new BusinessException('该服务未关联账单，无法退款'));
-        throw_if((int) $order->user_id !== (int) $user->id, new BusinessException('账单与用户不匹配'));
+        $orderUserId = (int) $order->user_id;
+        throw_if($orderUserId !== (int) $user->id, new BusinessException('账单与用户不匹配'));
 
-        $order->loadMissing(['invoice.payments', 'user']);
+        // 服务入口只操作订单唯一关联的账单；多张账单时禁止按 HasOne 任取一张。
+        $invoices = Invoice::query()
+            ->where('order_id', (int) $order->id)
+            ->where('user_id', $orderUserId)
+            ->orderBy('id')
+            ->get();
+        throw_if(
+            $invoices->count() > 1,
+            new BusinessException('该订单关联多张账单，请从账单入口选择目标账单后核对退款')
+        );
+        $targetInvoice = $invoices->first();
+        $order->loadMissing(['user']);
 
         $result = $this->paymentService->refundOrder($order, [
             'refund_method' => $data['refund_method'] ?? 'balance',
             'amount' => $data['amount'] ?? null,
             'remark' => $data['remark'] ?? '',
-        ], $context);
+        ], $context, $targetInvoice instanceof Invoice ? (int) $targetInvoice->id : null, $enforceResourceGuard);
 
         if (($result['already_refunded'] ?? false) !== true) {
             $refund = (array) ($result['refund'] ?? []);
@@ -656,7 +674,7 @@ class UserService
                     'service_id' => (int) $service->id,
                     'service_name' => (string) ($service->name ?? ''),
                     'order_no' => (string) $order->order_no,
-                    'invoice_id' => $order->invoice !== null ? (int) $order->invoice->id : 0,
+                    'invoice_id' => (int) ($targetInvoice->id ?? 0),
                     'refund_method' => (string) ($refund['refund_method'] ?? ''),
                     'refund_amount' => (string) ($refund['refund_amount'] ?? ''),
                     'refund_reason' => (string) ($refund['refund_reason'] ?? ''),
@@ -991,7 +1009,7 @@ class UserService
             return $this->paymentService->refundInvoiceToBalance($user, $invoice, [
                 'amount' => $data['amount'] ?? null,
                 'remark' => $data['remark'] ?? '后台按原余额路径退款',
-            ], $context);
+            ], $context, true);
         }
 
         $normalizedGateway = PaymentGatewayCode::normalize($gateway);
@@ -1133,7 +1151,6 @@ class UserService
         $normalizedInvoiceType = InvoiceType::normalize((string) ($invoice->type ?? ''));
         $supportsOriginalRefund = $this->paymentService->gatewaySupportsRefund($paymentGateway);
         $partialOriginalRefundBlocked = (int) $invoice->status === InvoiceStatus::PARTIALLY_REFUNDED;
-        $service = $invoice->service;
         $blockedReason = '';
         $originalBlockedReason = '';
         $canBalance = false;
@@ -1154,10 +1171,9 @@ class UserService
                 && (int) ($paymentSummary['status'] ?? 0) === PaymentStatus::SUCCESS;
             $blockedReason = $canOriginal ? '' : '未找到可原路冲回的充值支付';
             $originalBlockedReason = $blockedReason;
-        } elseif ($service && (int) $service->id > 0 && (int) ($service->status ?? 0) !== 0
-            && (! $invoice->order instanceof Order || ServiceChangeRecovery::confirmedNotApplied($invoice->order, $invoice) !== true)) {
-            // 已开通服务需先在服务控制台处理资源再退款
-            $blockedReason = '账单已开通服务，请先在服务控制台处理资源后再退款';
+        } elseif ((! $invoice->order instanceof Order || ServiceChangeRecovery::confirmedNotApplied($invoice->order, $invoice) !== true)
+            && ($resourceBlockedReason = app(InvoiceRefundResourceGuard::class)->blockedReason($invoice)) !== null) {
+            $blockedReason = $resourceBlockedReason;
         } elseif (! is_array($paymentSummary) || $paymentGateway === PaymentGatewayCode::BALANCE) {
             // 余额支付 / 内部账务结算的账单没有第三方支付单：余额扣款走
             // account_transactions，不产生 payments 记录。这类账单原路退款

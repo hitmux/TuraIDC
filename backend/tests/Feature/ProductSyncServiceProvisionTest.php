@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Constants\InvoiceStatus;
+use App\Constants\InvoiceType;
 use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Service;
@@ -101,7 +104,7 @@ class ProductSyncServiceProvisionTest extends TestCase
         ]);
         $this->bindProductToZjmf($supplier, $product, $supplierProductId);
 
-        Order::query()->create([
+        $order = Order::query()->create([
             'order_no' => 'ORDPROVISION'.strtoupper($suffix),
             'user_id' => (int) $user->id,
             'product_id' => (int) $product->id,
@@ -117,6 +120,7 @@ class ProductSyncServiceProvisionTest extends TestCase
             'status' => OrderStatus::PENDING,
             'service_id' => null,
         ]);
+        $this->createReservationInvoice($order, InvoiceStatus::UNPAID);
 
         $transport = $this->createMock(HostingPanelApiTransport::class);
         $transport->expects($this->once())
@@ -263,6 +267,7 @@ class ProductSyncServiceProvisionTest extends TestCase
             'status' => OrderStatus::PROCESSING,
             'service_id' => null,
         ]);
+        $this->createReservationInvoice($order, InvoiceStatus::PAID);
 
         $service = Service::query()->create([
             'user_id' => (int) $user->id,
@@ -491,6 +496,24 @@ class ProductSyncServiceProvisionTest extends TestCase
         ]);
 
         $this->assertSame(0, (int) $product->fresh()->trial_enabled, '上游显式 ontrial=0 时应关闭本地试用');
+    }
+
+    private function createReservationInvoice(Order $order, int $status, ?\DateTimeInterface $createdAt = null): void
+    {
+        $invoice = Invoice::query()->create([
+            'invoice_no' => 'INVSTOCK'.$order->id,
+            'user_id' => (int) $order->user_id,
+            'order_id' => (int) $order->id,
+            'product_id' => (int) $order->product_id,
+            'type' => InvoiceType::NEW_PURCHASE,
+            'amount' => $order->amount,
+            'billing_cycle' => $order->billing_cycle,
+            'quantity' => $order->quantity,
+            'status' => $status,
+        ]);
+        if ($createdAt !== null) {
+            $invoice->forceFill(['created_at' => $createdAt])->saveQuietly();
+        }
     }
 
     private function makeProviderResolver(HostingPanelApiTransport $transport): ProviderResolver

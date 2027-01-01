@@ -13,6 +13,7 @@ use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Services\Finance\ServiceDeletionEvidenceService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Support\ProviderErrorMapper;
@@ -20,13 +21,16 @@ use App\Services\System\OperationLogService;
 use App\Services\Upstream\Contracts\ProvidesConsoleRuntime;
 use App\Services\Upstream\ProviderResolver;
 use App\Services\Upstream\Support\WebSessionCookieParser;
+use App\Support\ManualServiceStatusOverride;
 use App\Support\SensitiveDataSanitizer;
 use App\Support\ServiceHostname;
 use App\Support\SqlLike;
 use App\Support\TextSanitizer;
+use App\Support\UpstreamInstanceId;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -439,80 +443,108 @@ class ServiceDetailService
             return;
         }
 
-        $currentProvisionData = $this->serviceProvisionData($service, includeSecrets: true);
-        $cachedConnection = $this->transformService->readCachedConnection($currentProvisionData);
-        $natRemote = $this->transformService->resolveNatRemoteSnapshot($currentProvisionData, $nat);
-        $normalizedHostStatus = strtolower(trim((string) ($host['domainstatus'] ?? '')));
-        $shouldResetRuntimeSnapshot = $host !== []
-            && $normalizedHostStatus !== ''
-            && $normalizedHostStatus !== 'active';
+        [$saved, $provisionData] = DB::transaction(function () use ($service, $host, $runtime, $nat): array {
+            // 上游快照可能是在并发加时、续费、人工状态订正或连接刷新之前读取的。
+            // 整个合并必须以锁内最新行作为基底，只覆盖本次允许上游提供的快照字段。
+            $current = Service::query()->lockForUpdate()->find($service->id);
+            if (! $current instanceof Service) {
+                return [null, []];
+            }
 
-        // 上游空值不覆盖本地快照（重装/迁移期间上游只回一部分字段）。
-        $mergedConnection = ServiceHostname::mergeConnection(
-            $host,
-            $cachedConnection,
-            $service,
-            $currentProvisionData
-        );
-        if ($mergedConnection['port'] <= 0) {
-            // 机器类产品上游不下发 SSH 端口：沿用原口径兜底 22，面板类保持 0。
-            $mergedConnection['port'] = $this->resolveConnectionPort($service, $host, $cachedConnection);
+            $override = ManualServiceStatusOverride::forService($current);
+            $currentProvisionData = $this->serviceProvisionData($current, includeSecrets: true);
+            $currentProvisionData = ManualServiceStatusOverride::keepLegacyMarker($currentProvisionData, $current);
+            $cachedConnection = $this->transformService->readCachedConnection($currentProvisionData);
+            $natRemote = $this->transformService->resolveNatRemoteSnapshot($currentProvisionData, $nat);
+            $normalizedHostStatus = strtolower(trim((string) ($host['domainstatus'] ?? '')));
+            $shouldResetRuntimeSnapshot = $host !== []
+                && $normalizedHostStatus !== ''
+                && $normalizedHostStatus !== 'active';
+
+            // 上游空值不覆盖本地快照（重装/迁移期间上游只回一部分字段）。
+            $mergedConnection = ServiceHostname::mergeConnection(
+                $host,
+                $cachedConnection,
+                $current,
+                $currentProvisionData
+            );
+            if ($mergedConnection['port'] <= 0) {
+                // 机器类产品上游不下发 SSH 端口：沿用原口径兜底 22，面板类保持 0。
+                $mergedConnection['port'] = $this->resolveConnectionPort($current, $host, $cachedConnection);
+            }
+
+            $provisionData = array_merge($currentProvisionData, [
+                'provision_error' => null,
+                'upstream_status' => (string) ($host['domainstatus'] ?? ($currentProvisionData['upstream_status'] ?? '')),
+                'upstream_product_id' => (int) (($host['product_id'] ?? ($currentProvisionData['upstream_product_id'] ?? 0)) ?: 0),
+                'upstream_product_name' => trim((string) ($host['product_name'] ?? ($currentProvisionData['upstream_product_name'] ?? ''))),
+                'dedicated_ip' => ServiceHostname::preferNonEmpty($host['dedicatedip'] ?? null, $currentProvisionData['dedicated_ip'] ?? ''),
+                'assigned_ips' => is_array($host['assignedips'] ?? null) && $host['assignedips'] !== []
+                    ? $host['assignedips']
+                    : (array) ($currentProvisionData['assigned_ips'] ?? []),
+                'host_config_option' => is_array($host['config_option'] ?? null) ? $host['config_option'] : (array) ($currentProvisionData['host_config_option'] ?? []),
+                'bw_usage' => is_numeric($host['bwusage'] ?? null)
+                    ? number_format((float) $host['bwusage'], 2, '.', '')
+                    : (string) ($currentProvisionData['bw_usage'] ?? ''),
+                'bw_limit' => is_numeric($host['bwlimit'] ?? null)
+                    ? (int) $host['bwlimit']
+                    : (int) ($currentProvisionData['bw_limit'] ?? 0),
+                'os' => (string) ($host['os'] ?? ($currentProvisionData['os'] ?? '')),
+                'runtime_status' => array_key_exists('status', $runtime)
+                    ? (string) ($runtime['status'] ?? '')
+                    : ($shouldResetRuntimeSnapshot ? '' : (string) ($currentProvisionData['runtime_status'] ?? '')),
+                'runtime_description' => array_key_exists('des', $runtime)
+                    ? (string) ($runtime['des'] ?? '')
+                    : ($shouldResetRuntimeSnapshot ? '' : (string) ($currentProvisionData['runtime_description'] ?? '')),
+                'nat_remote_address' => $natRemote['remote_address'],
+                'nat_remote_host' => $natRemote['host'],
+                'nat_remote_port' => $natRemote['port'],
+                'nat_remote_checked_at' => $natRemote['checked_at'],
+                'connection_cached_hostname' => $mergedConnection['hostname'],
+                'connection_secret' => $mergedConnection['password'] === '' && ! empty($currentProvisionData['connection_secret'])
+                    ? $currentProvisionData['connection_secret']
+                    : $this->transformService->writeCachedConnection($mergedConnection),
+                'connection_cached_at' => now()->format('Y-m-d H:i:s'),
+                'last_synced_at' => now()->format('Y-m-d H:i:s'),
+            ]);
+            $provisionData = ManualServiceStatusOverride::keepLegacyMarker($provisionData, $current);
+
+            $upstreamStatus = $host !== []
+                ? $this->transformService->resolveServiceStatusFromUpstream((string) ($host['domainstatus'] ?? ''))
+                : (int) $current->status;
+            $resolvedStatus = $host !== []
+                ? $this->resolveConsoleSyncedServiceStatus($current, $upstreamStatus)
+                : (int) $current->status;
+            $resolvedStatus = ManualServiceStatusOverride::resolveStatus($override, $resolvedStatus);
+            $resolvedSuspendedReason = ManualServiceStatusOverride::resolveSuspendedReason(
+                $override,
+                $this->resolveConsoleSyncedSuspendedReason($current, $resolvedStatus)
+            );
+
+            $current->forceFill([
+                'name' => ServiceHostname::resolveInstanceName($current, $provisionData, $host),
+                'domain' => ServiceHostname::preferNonEmpty($host['domain'] ?? null, $current->domain),
+                'status' => $resolvedStatus,
+                'expires_at' => $host !== []
+                    ? $this->transformService->resolveExpiry($host, $current)
+                    : $current->expires_at,
+                'suspended_reason' => $resolvedSuspendedReason,
+                'provision_data' => $this->bindingResolver->sanitizeServiceProvisionData($provisionData),
+            ])->save();
+
+            return [$current, $provisionData];
+        }, 3);
+        if (! $saved instanceof Service) {
+            return;
         }
-
-        $provisionData = array_merge($currentProvisionData, [
-            'provision_error' => null,
-            'upstream_status' => (string) ($host['domainstatus'] ?? ($currentProvisionData['upstream_status'] ?? '')),
-            'upstream_product_id' => (int) (($host['product_id'] ?? ($currentProvisionData['upstream_product_id'] ?? 0)) ?: 0),
-            'upstream_product_name' => trim((string) ($host['product_name'] ?? ($currentProvisionData['upstream_product_name'] ?? ''))),
-            'dedicated_ip' => ServiceHostname::preferNonEmpty($host['dedicatedip'] ?? null, $currentProvisionData['dedicated_ip'] ?? ''),
-            'assigned_ips' => is_array($host['assignedips'] ?? null) && $host['assignedips'] !== []
-                ? $host['assignedips']
-                : (array) ($currentProvisionData['assigned_ips'] ?? []),
-            'host_config_option' => is_array($host['config_option'] ?? null) ? $host['config_option'] : (array) ($currentProvisionData['host_config_option'] ?? []),
-            'bw_usage' => is_numeric($host['bwusage'] ?? null)
-                ? number_format((float) $host['bwusage'], 2, '.', '')
-                : (string) ($currentProvisionData['bw_usage'] ?? ''),
-            'bw_limit' => is_numeric($host['bwlimit'] ?? null)
-                ? (int) $host['bwlimit']
-                : (int) ($currentProvisionData['bw_limit'] ?? 0),
-            'os' => (string) ($host['os'] ?? ($currentProvisionData['os'] ?? '')),
-            'runtime_status' => array_key_exists('status', $runtime)
-                ? (string) ($runtime['status'] ?? '')
-                : ($shouldResetRuntimeSnapshot ? '' : (string) ($currentProvisionData['runtime_status'] ?? '')),
-            'runtime_description' => array_key_exists('des', $runtime)
-                ? (string) ($runtime['des'] ?? '')
-                : ($shouldResetRuntimeSnapshot ? '' : (string) ($currentProvisionData['runtime_description'] ?? '')),
-            'nat_remote_address' => $natRemote['remote_address'],
-            'nat_remote_host' => $natRemote['host'],
-            'nat_remote_port' => $natRemote['port'],
-            'nat_remote_checked_at' => $natRemote['checked_at'],
-            'connection_cached_hostname' => $mergedConnection['hostname'],
-            'connection_secret' => $mergedConnection['password'] === '' && ! empty($currentProvisionData['connection_secret'])
-                ? $currentProvisionData['connection_secret']
-                : $this->transformService->writeCachedConnection($mergedConnection),
-            'connection_cached_at' => now()->format('Y-m-d H:i:s'),
-            'last_synced_at' => now()->format('Y-m-d H:i:s'),
-        ]);
-
-        $upstreamStatus = $host !== []
-            ? $this->transformService->resolveServiceStatusFromUpstream((string) ($host['domainstatus'] ?? ''))
-            : (int) $service->status;
-        $resolvedStatus = $host !== []
-            ? $this->resolveConsoleSyncedServiceStatus($service, $upstreamStatus)
-            : (int) $service->status;
-
-        $persistedProvisionData = $this->bindingResolver->sanitizeServiceProvisionData($provisionData);
-        $service->forceFill([
-            'name' => ServiceHostname::resolveInstanceName($service, $provisionData, $host),
-            'domain' => ServiceHostname::preferNonEmpty($host['domain'] ?? null, $service->domain),
-            'status' => $resolvedStatus,
-            'expires_at' => $host !== []
-                ? $this->transformService->resolveExpiry($host, $service)
-                : $service->expires_at,
-            'suspended_reason' => $this->resolveConsoleSyncedSuspendedReason($service, $resolvedStatus),
-            'provision_data' => $persistedProvisionData,
-        ])->save();
+        $service->refresh();
         $this->serviceBindingWriter()->syncServiceState($service, null, $provisionData);
+        app(ServiceDeletionEvidenceService::class)->recordFromHost(
+            $service,
+            $host,
+            ServiceDeletionEvidenceService::SOURCE_HOST_DETAIL,
+            (string) ($service->trace_id ?? ($provisionData['trace_id'] ?? '')),
+        );
     }
 
     /**
@@ -558,7 +590,8 @@ class ServiceDetailService
             $runtime = $this->resolveRuntimeCapabilityForSupplier($supplier);
         } else {
             $provisionData = $this->serviceProvisionData($service);
-            $hostId = (int) (($provisionData['upstream_host_id'] ?? 0) ?: 0);
+            $hostId = UpstreamInstanceId::normalize($provisionData['upstream_host_id'] ?? null);
+            throw_if($hostId === null, new BusinessException('当前服务未绑定有效的上游主机', 42200));
             $runtime = $this->resolveRuntimeCapabilityForSupplier($supplier);
         }
 
@@ -576,6 +609,9 @@ class ServiceDetailService
             $this->assertSuccess($detailResponse, '读取主机详情', $this->providerKeyForSupplier($supplier));
             $detailPayload = $this->extractPayload($detailResponse);
         } catch (\Throwable $exception) {
+            if (! is_callable([$runtime, 'getText'])) {
+                throw $exception;
+            }
             Log::info('[实例详情] 上游 API 详情不可用，尝试网页登录详情接口', [
                 'service_id' => (int) $service->id,
                 'supplier_id' => (int) $supplier->id,
@@ -691,7 +727,7 @@ class ServiceDetailService
      *
      * @return array<int, string>
      */
-    private function fetchAreaHtmlFragments(object $runtime, Supplier $supplier, int $hostId, string $jwt): array
+    private function fetchAreaHtmlFragments(object $runtime, Supplier $supplier, int|string $hostId, string $jwt): array
     {
         if ($jwt === '' || ! is_callable([$runtime, 'fetchCustomModulePage'])) {
             return [];
@@ -742,12 +778,15 @@ class ServiceDetailService
         return $fragments;
     }
 
-    private function fetchWebServiceDetailPayload(object $runtime, Supplier $supplier, int $hostId): array
+    private function fetchWebServiceDetailPayload(ProvidesConsoleRuntime $runtime, Supplier $supplier, int|string $hostId): array
     {
         $headers = $this->buildSupplierWebSessionHeaders($supplier);
         throw_if($headers === [], new BusinessException('供应商 API 登录失败，且未配置网页登录会话 Cookie', 42200));
         $baseUrl = $this->resolveSupplierBaseUrl($supplier);
         throw_if($baseUrl === '', new BusinessException('供应商未配置上游插件 API 地址', 42200));
+        if (! method_exists($runtime, 'getText')) {
+            throw new BusinessException('当前供应商不支持网页登录详情接口', 42200);
+        }
 
         $responseText = $runtime->getText(
             $supplier,
@@ -787,7 +826,7 @@ class ServiceDetailService
             ->all();
     }
 
-    public function fetchSupportedModules(Supplier $supplier, int $hostId, string $jwt, bool $fresh = false): array
+    public function fetchSupportedModules(Supplier $supplier, int|string $hostId, string $jwt, bool $fresh = false): array
     {
         $cacheKey = $this->buildMonitorModuleCacheKey($supplier, $hostId);
         $cachedModules = $fresh ? null : Cache::get($cacheKey);
@@ -867,8 +906,8 @@ class ServiceDetailService
                 new BusinessException('当前服务绑定的上游类型不支持实例控制', 42200)
             );
 
-            $hostId = (int) (($this->bindingResolver->upstreamServiceIdForService($service) ?? '') ?: 0);
-            throw_if($hostId <= 0, new BusinessException('当前服务未绑定有效的上游主机', 42200));
+            $hostId = UpstreamInstanceId::normalize($this->bindingResolver->upstreamServiceIdForService($service));
+            throw_if($hostId === null, new BusinessException('当前服务未绑定有效的上游主机', 42200));
 
             return [$supplier, $hostId];
         }
@@ -937,7 +976,7 @@ class ServiceDetailService
         return is_array($payload['second_verify'] ?? null) ? $payload['second_verify'] : [];
     }
 
-    public function fetchModuleStatusPayload(Supplier $supplier, int $hostId, string $jwt, string $type): array
+    public function fetchModuleStatusPayload(Supplier $supplier, int|string $hostId, string $jwt, string $type): array
     {
         $normalizedType = $this->normalizeModuleStatusType($type);
         $runtime = $this->resolveRuntimeCapabilityForSupplier($supplier);
@@ -1035,7 +1074,7 @@ class ServiceDetailService
         ];
     }
 
-    public function buildReinstallOptionsCacheKey(Supplier $supplier, int $hostId): string
+    public function buildReinstallOptionsCacheKey(Supplier $supplier, int|string $hostId): string
     {
         return 'upstream:'.$this->providerKeyForSupplier($supplier).":reinstall_options:{$supplier->id}:{$hostId}";
     }
@@ -1056,7 +1095,7 @@ class ServiceDetailService
             .optional($service->product?->updated_at)?->timestamp;
     }
 
-    public function buildMonitorModuleCacheKey(Supplier $supplier, int $hostId): string
+    public function buildMonitorModuleCacheKey(Supplier $supplier, int|string $hostId): string
     {
         // v3：chart 模块选项名改读上游 module_chart.title（原先误读 label/name，标签退化），
         // 旧缓存里存的是退化后的标签，必须换版本号让它自然失效。
@@ -1272,7 +1311,7 @@ class ServiceDetailService
      *   [['label' => '1024GB', 'target_value' => 1024, 'price' => '20.00', 'enabled' => 1, 'sort_order' => 1, 'flow_packet_id' => 1], ...]
      * 无法获取或解析时返回空数组。
      */
-    public function fetchFlowPacketList(Supplier $supplier, int $hostId, string $jwt = ''): array
+    public function fetchFlowPacketList(Supplier $supplier, int|string $hostId, string $jwt = ''): array
     {
         $rootUrl = $this->resolveSupplierRootUrl($supplier);
         $url = $rootUrl.'/servicedetail?'.http_build_query([
@@ -1523,13 +1562,40 @@ class ServiceDetailService
         return trim((string) ($provisionData['nat_remote_checked_at'] ?? '')) === '';
     }
 
-    private function fetchNatRemoteConnection(Supplier $supplier, int $hostId, string $jwt): array
+    private function fetchNatRemoteConnection(Supplier $supplier, int|string $hostId, string $jwt): array
     {
+        $runtime = $this->resolveRuntimeCapabilityForSupplier($supplier);
+        if (is_callable([$runtime, 'getNatRules'])) {
+            $response = $runtime->getNatRules($supplier, $hostId, $jwt);
+            $this->assertSuccess($response, '读取端口转发');
+            $rules = $this->extractPayload($response)['list'] ?? [];
+            // 用户另建的端口转发可能指向任意应用，不能当作默认登录入口。
+            foreach ($rules as $rule) {
+                if (! is_array($rule) || empty($rule['is_default']) || ! in_array($rule['protocol'] ?? '', ['tcp', 'tcp+udp'], true)) {
+                    continue;
+                }
+                $host = trim((string) ($rule['external_host'] ?? ''));
+                $port = (int) ($rule['external_port'] ?? 0);
+                if ($host !== '' && $port > 0 && $port <= 65535) {
+                    return [
+                        'checked' => true,
+                        'remote_address' => $rule['external_address'] ?? $host.':'.$port,
+                        'host' => $host,
+                        'port' => $port,
+                    ];
+                }
+            }
+
+            return ['checked' => true];
+        }
+        if (! is_callable([$runtime, 'getText'])) {
+            return [];
+        }
+
         $url = $this->resolveNatRemoteDetailRootUrl($supplier).'/servicedetail?'.http_build_query([
             'action' => 'nat',
             'id' => $hostId,
         ]);
-        $runtime = $this->resolveRuntimeCapabilityForSupplier($supplier);
         $html = $runtime->getText($supplier, $url, $jwt);
         $parsed = $this->parseNatServiceDetailPage($html);
 
@@ -1565,7 +1631,7 @@ class ServiceDetailService
      * 「外网地址:端口」放在规则行的单元格里，所以按「第一个含冒号的单元格」取即可，
      * 不为模板差异再分一次支。
      */
-    private function extractNatRemoteAddressFromModulePage(object $runtime, Supplier $supplier, int $hostId, string $jwt): string
+    private function extractNatRemoteAddressFromModulePage(object $runtime, Supplier $supplier, int|string $hostId, string $jwt): string
     {
         if (! is_callable([$runtime, 'fetchCustomModulePage'])) {
             return '';

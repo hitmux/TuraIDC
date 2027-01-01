@@ -10,6 +10,8 @@ from typing import Any
 
 # 目标的商品配置只接受这四个周期；报价以正价为有效周期。
 SALE_CYCLES = ("monthly", "quarterly", "semiannually", "annually")
+SECOND_GROUP_ID_OFFSET = 100
+THIRD_GROUP_ID_OFFSET = 1000
 CYCLE_SETUP_FIELDS = {
     "hour": "hsetupfee",
     "day": "dsetupfee",
@@ -134,7 +136,7 @@ class CatalogHistory:
         self.group_evidence: dict[tuple[str, int], dict] = {}
 
     def patch_row(self, target_table: str, source: dict, mapped: dict) -> bool:
-        if target_table in ("first_product_groups", "second_product_groups"):
+        if target_table in ("first_product_groups", "second_product_groups", "third_product_groups"):
             return self._patch_group(target_table, source, mapped)
         if target_table == "products":
             self._patch_product(source, mapped)
@@ -154,7 +156,6 @@ class CatalogHistory:
         source_id = _integer(source.get("id"))
         if source_id is None or source_id <= 0:
             return False
-        parent_id = _integer(source.get("gid"))
         source_name = _text(source.get("name"))
         hidden = _integer(source.get("hidden"))
         reasons = []
@@ -162,20 +163,43 @@ class CatalogHistory:
             reasons.append("missing_group_name")
         if hidden not in (0, 1):
             reasons.append("unknown_group_visibility")
-        if target_table == "second_product_groups" and self._group_path(source_id) is None:
-            reasons.append("missing_or_ambiguous_first_group")
-        evidence = {"source_id": source_id, "reasons": reasons}
+        evidence: dict[str, Any] = {"source_id": source_id, "reasons": reasons}
+
         if target_table == "second_product_groups":
-            # 原 gid 指向一级分组。三级合成节点的父级是本行 id。
-            mapped["first_product_group_id"] = parent_id
-            evidence.update(first_group_id=parent_id, third_group_parent_id=source_id)
+            # shd_product_first_groups → second_product_groups（id = old_id + 100）。
+            # 保留迁移器映射好的内置一级商品类型 first_product_group_id，不能覆写为 None。
+            target_id = source_id + SECOND_GROUP_ID_OFFSET
+            mapped["id"] = target_id
+            evidence.update(
+                target_id=target_id,
+                first_group_id=_integer(mapped.get("first_product_group_id")),
+            )
+        elif target_table == "third_product_groups":
+            # shd_product_groups → third_product_groups（id = old_id + 1000，second_product_group_id = gid + 100）。
+            parent_source_id = _integer(source.get("gid"))
+            target_id = source_id + THIRD_GROUP_ID_OFFSET
+            target_parent_id = (
+                parent_source_id + SECOND_GROUP_ID_OFFSET
+                if parent_source_id is not None and parent_source_id > 0
+                else None
+            )
+            if self._group_path(source_id) is None:
+                reasons.append("missing_or_ambiguous_first_group")
+            mapped["id"] = target_id
+            mapped["second_product_group_id"] = target_parent_id
+            evidence.update(
+                target_id=target_id,
+                source_parent_id=parent_source_id,
+                second_group_id=target_parent_id,
+            )
+
         self.group_evidence[(target_table, source_id)] = evidence
         mapped.update(
             name=source_name[:100] or f"历史分组 {source_id}",
             slug=f"mofang-{source_id}",
             is_visible=int(hidden == 0 and bool(source_name)),
         )
-        # 二级表的父列非空，不能将缺失父级改成猜测值。
+        # 三级组的父列非空，不能将缺失父级改成猜测值。
         return "missing_or_ambiguous_first_group" not in reasons
 
     def _patch_product(self, source: dict, mapped: dict) -> None:
@@ -260,8 +284,13 @@ class CatalogHistory:
             reasons.append("source_product_not_for_sale")
         on_sale = not reasons
 
+        target_group_id = (
+            group_id + THIRD_GROUP_ID_OFFSET
+            if group_path is not None and group_id is not None and group_id > 0
+            else None
+        )
         mapped.update(
-            product_group_id=group_id if group_path is not None else None,
+            product_group_id=target_group_id,
             pricing=pricing,
             setup_fee=setup_fee,
             config_options=config_options,

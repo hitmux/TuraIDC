@@ -9,6 +9,7 @@ import { useSiteBrandingStore } from '@/app/stores/siteBranding';
 import { t } from '@/locales';
 import router from '@/router';
 import { getPermissionStore, useUserStore } from '@/store';
+import { resolveRedirectPath } from '@/utils/authRedirect';
 
 const DYNAMIC_IMPORT_RELOAD_KEY = 'client-router-dynamic-import-reload';
 const dynamicImportErrorPattern = /Failed to fetch dynamically imported module|Importing a module script failed/i;
@@ -17,10 +18,6 @@ const dynamicImportErrorPattern = /Failed to fetch dynamically imported module|I
 let inFlightUserPromise: Promise<unknown> | null = null;
 
 NProgress.configure({ showSpinner: false });
-
-function resolveRedirectPath(raw: unknown, fallback = '/client/dashboard') {
-  return resolveSafeInternalPath(raw, fallback);
-}
 
 function resolvePageTitle(raw: unknown) {
   if (typeof raw === 'string') {

@@ -43,9 +43,14 @@ class ServiceSuspensionService
         ]);
 
         throw_if(! $this->transformService->canManageService($service), new BusinessException('当前实例未接入可控的上游主机', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, 'suspend'), new BusinessException('当前实例不支持该操作', 42200));
         throw_if((int) $service->status !== ServiceStatus::ACTIVE, new BusinessException('仅已开通的实例可以暂停', 42200));
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+        throw_if(
+            ! $runtime instanceof ProvidesHostSuspension && ! is_callable([$runtime, 'put']),
+            new BusinessException('当前实例不支持该操作', 42200)
+        );
         $response = $runtime instanceof ProvidesHostSuspension
             ? $runtime->suspendHost($supplier, $hostId, $jwt)
             : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/suspend", [], $jwt);
@@ -100,9 +105,14 @@ class ServiceSuspensionService
         ]);
 
         throw_if(! $this->transformService->canManageService($service), new BusinessException('当前实例未接入可控的上游主机', 42200));
+        throw_if(! $this->transformService->supportsConsoleAction($service, 'suspend'), new BusinessException('当前实例不支持该操作', 42200));
         throw_if((int) $service->status !== ServiceStatus::SUSPENDED, new BusinessException('仅已暂停的实例可以解除暂停', 42200));
 
         [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+        throw_if(
+            ! $runtime instanceof ProvidesHostSuspension && ! is_callable([$runtime, 'put']),
+            new BusinessException('当前实例不支持该操作', 42200)
+        );
         $response = $runtime instanceof ProvidesHostSuspension
             ? $runtime->unsuspendHost($supplier, $hostId, $jwt)
             : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/unsuspend", [], $jwt);
@@ -148,11 +158,15 @@ class ServiceSuspensionService
     public function trySuspendUpstream(Service $service, string $reason = '到期自动暂停'): bool
     {
         try {
-            if (! $this->transformService->canManageService($service)) {
+            if (! $this->transformService->canManageService($service)
+                || ! $this->transformService->supportsConsoleAction($service, 'suspend')) {
                 return true;
             }
 
             [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            if (! $runtime instanceof ProvidesHostSuspension && ! is_callable([$runtime, 'put'])) {
+                return true;
+            }
             $response = $runtime instanceof ProvidesHostSuspension
                 ? $runtime->suspendHost($supplier, $hostId, $jwt)
                 : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/suspend", [], $jwt);
@@ -228,7 +242,14 @@ class ServiceSuspensionService
                 return false;
             }
 
+            if (! $this->transformService->supportsConsoleAction($service, 'suspend')) {
+                return true;
+            }
+
             [$runtime, $supplier, $hostId, $jwt] = $this->detailService->resolveUpstreamContext($service);
+            if (! $runtime instanceof ProvidesHostSuspension && ! is_callable([$runtime, 'put'])) {
+                return true;
+            }
             $response = $runtime instanceof ProvidesHostSuspension
                 ? $runtime->unsuspendHost($supplier, $hostId, $jwt)
                 : $runtime->put($supplier, "/v1/hosts/{$hostId}/module/unsuspend", [], $jwt);

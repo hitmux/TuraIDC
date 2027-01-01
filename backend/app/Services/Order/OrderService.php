@@ -19,10 +19,12 @@ use App\Models\Product;
 use App\Services\Finance\CheckoutSecurityService;
 use App\Services\Finance\CouponService;
 use App\Services\Finance\PaymentService;
+use App\Services\Finance\ZjmfV10Reservation;
 use App\Services\Order\Concerns\HandlesOrderCalculation;
 use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
+use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
 use App\Support\PaymentChannelProjection;
 use App\Support\StockReservation;
 use Carbon\Carbon;
@@ -60,6 +62,11 @@ class OrderService
                 ->lockForUpdate()
                 ->findOrFail($order->id);
 
+            if ((int) $lockedOrder->status === OrderStatus::CANCELLED
+                && $invoice instanceof Invoice && DownstreamOrderIdentity::isPurchaseInvoice($invoice)) {
+                return null;
+            }
+
             throw_if(
                 (int) $lockedOrder->status !== OrderStatus::PENDING,
                 new BusinessException('仅待付款订单可取消')
@@ -67,6 +74,10 @@ class OrderService
             throw_if($lockedOrder->requiresPaymentReconciliation(), new BusinessException('历史订单仍在对账，暂不能取消'));
 
             $lockedOrder->setRelation('invoice', $invoice);
+            ZjmfV10Reservation::assertOrderHasItsInvoice($lockedOrder, $invoice);
+            $releasedV10Stock = false;
+
+            $wasInFlight = false;
             if ($invoice instanceof Invoice) {
                 throw_if(
                     $invoice->requiresPaymentReconciliation(),
@@ -104,20 +115,23 @@ class OrderService
                     $this->paymentService->syncProjection($pendingPayment);
                 }
 
+                $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id, $invoice);
+                $releasedV10Stock = ZjmfV10Reservation::release($invoice);
                 if ((int) $invoice->status !== InvoiceStatus::CANCELLED) {
                     $invoice->forceFill([
                         'status' => InvoiceStatus::CANCELLED,
                     ])->save();
                 }
+            } else {
+                $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id, null);
             }
 
-            $wasInFlight = StockReservation::countsAsOpen($lockedOrder, (int) $lockedOrder->product_id);
             $lockedOrder->forceFill([
                 'status' => OrderStatus::CANCELLED,
             ])->save();
 
             // 仅新购订单在创建时预扣库存，取消时按创建时实际预扣量对称恢复（先 Product 后 Coupon/UserCoupon）。
-            if ((string) $lockedOrder->type === OrderType::NEW && $lockedOrder->product_id) {
+            if (! $releasedV10Stock && (string) $lockedOrder->type === OrderType::NEW && $lockedOrder->product_id) {
                 $product = Product::query()
                     ->lockForUpdate()
                     ->find($lockedOrder->product_id);
@@ -133,6 +147,10 @@ class OrderService
 
             return $lockedOrder->fresh(['user:id,email,nickname', 'product', 'invoice', 'service']) ?? $lockedOrder;
         }, 3);
+
+        if ($updatedOrder === null) {
+            return $order->fresh(['user:id,email,nickname', 'product', 'invoice', 'service']) ?? $order;
+        }
 
         $actorType = trim((string) ($context['actor_type'] ?? 'system')) ?: 'system';
         $actorUserId = isset($context['actor_user_id']) ? (int) $context['actor_user_id'] : 0;

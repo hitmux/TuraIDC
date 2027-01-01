@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\OpenApi\ApiKeyUsageLogService;
 use App\Services\ZjmfUpstream\UpstreamCredentialPolicy;
 use App\Services\ZjmfUpstream\ZjmfUpstreamService;
+use App\Support\IpAllowlistMatcher;
 use App\Support\UpstreamJwt;
 use Closure;
 use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
@@ -34,17 +35,22 @@ class EnsureZjmfUpstreamAuthenticated implements AuthenticatesRequests
         private readonly ApiKeyUsageLogService $usageLogs,
     ) {}
 
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, string $mode = 'required', string $protocol = 'finance'): Response
     {
         if (! $this->service->enabled()) {
             return $this->unauthorized($request, 'disabled', 0, '上游 API 未开放');
         }
 
-        if (! UpstreamJwt::isUsableKey($this->service->jwtKey())) {
+        // V10 公开目录允许匿名读公开价；只要带了 Authorization 头（哪怕无效）就必须完整验签。
+        if ($mode === 'catalog' && ! $request->headers->has('Authorization')) {
+            return $next($request);
+        }
+
+        if (! UpstreamJwt::isUsableKey($this->service->jwtKey($protocol))) {
             return $this->unauthorized($request, 'jwt_config_invalid', 0, '上游 API 配置无效');
         }
 
-        $claims = $this->resolveClaims($request);
+        $claims = $this->resolveClaims($request, $protocol);
         if ($claims === []) {
             return $this->unauthorized($request, 'jwt_invalid', 0, 'JWT 无效或已过期');
         }
@@ -56,11 +62,19 @@ class EnsureZjmfUpstreamAuthenticated implements AuthenticatesRequests
             return $this->unauthorized($request, 'account_unavailable', $userId, '对接账号不可用');
         }
 
-        // JWT 有效期（约 2 小时）内策略可能被改动：关闭对接、凭据过期、IP 白名单收紧。
-        // 因此每个请求都要重新判定，不能只在登录时判一次。
-        if (! isset($claims['api_version']) || (int) $claims['api_version'] !== (int) $user->api_access_version
-            || ! is_string($claims['credential'] ?? null)
-            || ! hash_equals(hash_hmac('sha256', (string) $user->api_password, $this->service->jwtKey()), $claims['credential'])) {
+        // JWT 有效期（约 2 小时）内策略可能被改动：关闭对接、凭据过期、IP 白名单收紧、重置密码/撤销访问。
+        // 因此每个请求都要重新核对 api_version 与对应协议的 credential 绑定，不能只在登录时判一次。
+        if (! isset($claims['api_version']) || (int) $claims['api_version'] !== (int) $user->api_access_version) {
+            return $this->unauthorized($request, 'credential_revoked', $userId, 'API 凭据已撤销');
+        }
+
+        if ($protocol !== 'finance') {
+            $tag = $this->service->credentialTag($user, (string) $request->ip(), $protocol);
+            if ($tag === '' || ! is_string($claims['credential'] ?? null) || ! hash_equals($tag, $claims['credential'])) {
+                return $this->unauthorized($request, 'credential_changed', $userId, 'JWT 无效或已过期');
+            }
+        } elseif (! is_string($claims['credential'] ?? null)
+            || ! hash_equals(hash_hmac('sha256', (string) $user->api_password, $this->service->jwtKey('finance')), $claims['credential'])) {
             return $this->unauthorized($request, 'credential_revoked', $userId, 'API 凭据已撤销');
         }
 
@@ -69,8 +83,28 @@ class EnsureZjmfUpstreamAuthenticated implements AuthenticatesRequests
             return $this->unauthorized($request, 'policy_rejected', $userId, $reason);
         }
 
+        if ($protocol === 'local') {
+            $ids = $this->policy->localProductIds($user);
+            if ($ids === []) {
+                return $this->unauthorized($request, 'local_revoked', $userId, '未授权本地代理商品');
+            }
+            $request->attributes->set('zjmf_local_products', $ids);
+        }
+
         $request->setUserResolver(fn () => $user);
         $request->attributes->set('zjmf_upstream_user', $user);
+
+        if ($protocol === 'v10') {
+            // V10 采购会话：必须是 32 位 hex jti，且当前出口 IP 命中凭据里**显式配置**的白名单
+            // （精确 IP 或 CIDR，复用准入同一匹配器）。空白名单/仅账号准入不授予交易会话。
+            $session = (string) ($claims['jti'] ?? '');
+            if (preg_match('/^[a-f0-9]{32}$/D', $session)) {
+                $allowlist = $this->policy->ipAllowlist($user);
+                if ($allowlist !== [] && IpAllowlistMatcher::matchesAny((string) $request->ip(), $allowlist)) {
+                    $request->attributes->set('zjmf_v10_purchase_session', $session);
+                }
+            }
+        }
 
         $response = $next($request);
         $this->logUsage($request, $user, $response->getStatusCode());
@@ -103,14 +137,14 @@ class EnsureZjmfUpstreamAuthenticated implements AuthenticatesRequests
     /**
      * @return array<string, mixed>
      */
-    private function resolveClaims(Request $request): array
+    private function resolveClaims(Request $request, string $protocol): array
     {
-        $header = (string) $request->header('Authorization', '');
-        if (! preg_match('/^\s*Bearer\s+(\S+)\s*$/i', $header, $matches)) {
+        $header = trim((string) $request->header('Authorization', ''));
+        if (! preg_match('/^Bearer\s+(\S+)$/iD', $header, $matches)) {
             return [];
         }
 
-        $claims = UpstreamJwt::decode(trim($matches[1]), $this->service->jwtKey());
+        $claims = UpstreamJwt::decode($matches[1], $this->service->jwtKey($protocol));
 
         return is_array($claims) ? $claims : [];
     }
@@ -134,6 +168,6 @@ class EnsureZjmfUpstreamAuthenticated implements AuthenticatesRequests
             'path' => $request->path(),
         ]);
 
-        return response()->json(['status' => 405, 'msg' => $message], 200);
+        return response()->json(['status' => 405, 'msg' => $message], 200, ['Cache-Control' => 'private, no-store']);
     }
 }

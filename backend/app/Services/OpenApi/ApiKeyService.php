@@ -14,8 +14,42 @@ use Illuminate\Support\Str;
 
 class ApiKeyService
 {
-    /** 业务域 => 支持级别（write 蕴含 read） */
-    public const SCOPE_DOMAINS = ['products', 'orders', 'services', 'finance', 'tickets'];
+    /** 自动化读权限：只读域，不继承旧业务域的 write 语义。 */
+    public const AUTOMATION_READ_SCOPES = [
+        'batch_status',
+        'batches',
+        'webhooks',
+        'deliveries',
+        'notifications',
+        'security_groups',
+        'snapshot_policies',
+    ];
+
+    /** 自动化写权限：每个危险动作独立授予 write，旧 services:write 不自动扩权。 */
+    public const AUTOMATION_WRITE_SCOPES = [
+        'batch_power',
+        'batch_auto_renew',
+        'batch_renew_order',
+        'batch_cancel',
+        'webhook_manage',
+        'webhook_retry',
+        'security_group_manage',
+        'snapshot_policy_manage',
+    ];
+
+    /**
+     * 业务域 => 支持级别（旧域 write 蕴含 read；自动化域固定只读或只写）。
+     * 旧 5 域保持原样，尤其 tickets:write 不被收窄。
+     */
+    public const SCOPE_DOMAINS = [
+        'products',
+        'orders',
+        'services',
+        'finance',
+        'tickets',
+        ...self::AUTOMATION_READ_SCOPES,
+        ...self::AUTOMATION_WRITE_SCOPES,
+    ];
 
     /** last_used_at 回写节流窗口（分钟）：该字段仅用于控制台展示，无需逐请求精度 */
     public const LAST_USED_THROTTLE_MINUTES = 5;
@@ -127,13 +161,46 @@ class ApiKeyService
         return $candidate;
     }
 
+    /**
+     * 控制台代理模式：凭登录用户身份读取自己名下仍启用且未过期的密钥。
+     *
+     * 前端只能提交密钥编号，不能伪造归属；已删除、停用、过期或不属于当前用户的
+     * 密钥统一拒绝，不泄露密钥是否存在。
+     */
+    public function activeOwnedKey(int $userId, int $keyId): ApiKey
+    {
+        $key = ApiKey::query()
+            ->where('user_id', $userId)
+            ->enabled()
+            ->find($keyId);
+        if (! $key instanceof ApiKey || $key->isExpired()) {
+            throw new BusinessException('API 密钥不可用或已过期', 40300, 403);
+        }
+
+        $user = User::query()->find($userId);
+        if (! $user instanceof User) {
+            throw new BusinessException('API 密钥不可用或已过期', 40300, 403);
+        }
+
+        app(ApiAccessService::class)->assertApproved($user);
+        if ((int) $key->api_access_version !== (int) $user->api_access_version) {
+            throw new BusinessException('API 密钥已撤销，请重新生成', 40300, 403);
+        }
+
+        $key->setRelation('user', $user);
+
+        return $key;
+    }
+
     /** 校验 scope：write 蕴含 read */
     public function assertScope(ApiKey $key, string $domain, string $level): void
     {
         $scopes = is_array($key->scopes) ? $key->scopes : [];
         $granted = (string) ($scopes[$domain] ?? '');
 
-        if ($granted === $level || ($level === 'read' && $granted === 'write')) {
+        if (self::supportsScopeLevel($domain, $level)
+            && self::supportsScopeLevel($domain, $granted)
+            && ($granted === $level || ($level === 'read' && $granted === 'write'))) {
             return;
         }
         throw new BusinessException("当前密钥缺少 {$domain}:{$level} 权限", 40300, 403);
@@ -172,12 +239,30 @@ class ApiKeyService
         $normalized = [];
         foreach (self::SCOPE_DOMAINS as $domain) {
             $value = (string) ($scopes[$domain] ?? '');
-            if (in_array($value, ['read', 'write'], true)) {
+            if (self::supportsScopeLevel($domain, $value)) {
                 $normalized[$domain] = $value;
             }
         }
 
         return $normalized;
+    }
+
+    /**
+     * 自动化读域只支持 read、自动化写域只支持 write；旧 5 域保持 read/write 兼容。
+     */
+    public static function supportsScopeLevel(string $domain, string $level): bool
+    {
+        if (! in_array($domain, self::SCOPE_DOMAINS, true)) {
+            return false;
+        }
+        if (in_array($domain, self::AUTOMATION_READ_SCOPES, true)) {
+            return $level === 'read';
+        }
+        if (in_array($domain, self::AUTOMATION_WRITE_SCOPES, true)) {
+            return $level === 'write';
+        }
+
+        return in_array($level, ['read', 'write'], true);
     }
 
     public function hashSecret(string $secret): string

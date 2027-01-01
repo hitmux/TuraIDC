@@ -346,7 +346,7 @@
   </auth-shell>
 </template>
 <script setup lang="ts">
-import { resolveSafeInternalPath, sanitizeHttpUrl } from '@turaidc/shared/runtime';
+import { sanitizeHttpUrl } from '@turaidc/shared/runtime';
 import { LockOnIcon, UserIcon } from 'tdesign-icons-vue-next';
 import type { FormInstanceFunctions, FormRule, FormValidateMessage, SubmitContext } from 'tdesign-vue-next';
 import { MessagePlugin } from 'tdesign-vue-next';
@@ -363,6 +363,7 @@ import { useGeeTestCaptcha } from '@/composables/useGeeTestCaptcha';
 import { t } from '@/locales';
 import { useUserStore } from '@/store';
 import { buildAccountPayload, detectAccountType, normalizeAccountValue } from '@/utils/account';
+import { authRedirectQuery, resolveRedirectPath } from '@/utils/authRedirect';
 import { authEntryQuery } from '@/utils/referralCode';
 import { savePendingSocialRegister } from '@/utils/socialRegisterSession';
 import { toUserMessage } from '@/utils/userMessage';
@@ -701,18 +702,25 @@ const codeRules: Record<keyof CodeLoginForm, FormRule[]> = {
   ],
 };
 
-const redirectPath = computed(() => resolveSafeInternalPath(route.query.redirect, '/client/dashboard'));
+const redirectPath = computed(() => resolveRedirectPath(route.query.redirect));
+
+const authQuery = computed(() => {
+  const entry = authEntryQuery(route.query);
+  return {
+    ...authRedirectQuery(route.query.redirect),
+    ...(entry.ref ? { ref: entry.ref } : {}),
+  };
+});
 
 const registerLink = computed(() => ({
   path: '/client/register',
-  query: authEntryQuery(route.query),
+  query: authQuery.value,
 }));
 
 const forgotPasswordLink = computed(() => {
-  const query: Record<string, string> = {};
-  if (typeof route.query.redirect === 'string' && route.query.redirect) {
-    query.redirect = route.query.redirect;
-  }
+  const query: Record<string, string> = {
+    ...authRedirectQuery(route.query.redirect),
+  };
   const account = normalizeAccountValue(form.account);
   if (account) {
     query.account = account;
@@ -1171,7 +1179,7 @@ async function handleOAuthExchange(exchangeCode: string) {
       navigated = true;
       await router.replace({
         path: '/client/register',
-        query: { ...authEntryQuery(route.query), social: '1' },
+        query: { ...authQuery.value, social: '1' },
       });
       return;
     }
@@ -1238,7 +1246,7 @@ async function handleSocialCallback(channel: string, code: string, state: string
       navigated = true;
       await router.replace({
         path: '/client/register',
-        query: { ...authEntryQuery(route.query), social: '1' },
+        query: { ...authQuery.value, social: '1' },
       });
       return;
     }

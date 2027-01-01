@@ -76,6 +76,7 @@ class CheckoutSecurityService
             'user_id' => max((int) ($context['user_id'] ?? 0), 0),
             'request_id' => trim((string) ($context['request_id'] ?? '')),
             'ip_address' => trim((string) ($context['ip_address'] ?? '')),
+            'upstream_purchase_fingerprint' => $context['upstream_purchase_fingerprint'] ?? null,
             'issued_at' => $now->toIso8601String(),
             'expires_at' => $expiresAt->toIso8601String(),
         ], $expiresAt);
@@ -97,6 +98,7 @@ class CheckoutSecurityService
         ?int $couponId = null,
         array $pricing = [],
         int $userId = 0,
+        ?string $upstreamPurchaseFingerprint = null,
     ): array {
         $payload = $this->volatileStore()->get($this->quoteCacheKey($token));
 
@@ -126,7 +128,8 @@ class CheckoutSecurityService
         );
 
         throw_if(
-            $tokenOriginalAmount !== $this->normalizeAmount($originalAmount)
+            ($payload['upstream_purchase_fingerprint'] ?? null) !== $upstreamPurchaseFingerprint
+            || $tokenOriginalAmount !== $this->normalizeAmount($originalAmount)
             || $tokenCouponId !== (int) ($couponId ?? 0)
             || $tokenAmount !== $this->normalizeAmount($amount),
             new BusinessException('报价已变更，请刷新页面后重试')

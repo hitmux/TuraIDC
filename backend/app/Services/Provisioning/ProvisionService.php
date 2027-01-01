@@ -10,8 +10,10 @@ use App\Constants\OrderStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Exceptions\ProvisionRetryNotAllowedException;
+use App\Exceptions\RefundHoldException;
 use App\Exceptions\UpstreamStockShortageException;
 use App\Jobs\PushServiceToZjmfDownstreamJob;
+use App\Jobs\ServiceConsoleSyncJob;
 use App\Jobs\SyncSupplierBalanceJob;
 use App\Models\Invoice;
 use App\Models\Order;
@@ -20,6 +22,7 @@ use App\Models\Product;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\SupplierBalanceLog;
+use App\Services\Finance\ServiceRefundHoldService;
 use App\Services\Integrations\Plugins\PluginBindingResolver;
 use App\Services\Integrations\Plugins\ServiceUpstreamBindingWriter;
 use App\Services\Integrations\Plugins\UpstreamBindingWriter;
@@ -30,11 +33,17 @@ use App\Services\Provisioning\Actions\BindUpstreamServiceAction;
 use App\Services\Provisioning\Actions\ResolveProvisionHostnameAction;
 use App\Services\Supplier\SupplierBalanceService;
 use App\Services\System\SettingService;
+use App\Services\Upstream\Contracts\ProvidesManagedProductImport;
 use App\Services\Upstream\Contracts\ProvidesOrderProvisioning;
 use App\Services\Upstream\Contracts\ProvidesProvisioning;
 use App\Services\Upstream\Contracts\ProvidesUpstreamQuoting;
+use App\Services\Upstream\ProviderKey;
 use App\Services\Upstream\ProviderResolver;
+use App\Services\ZjmfUpstream\DownstreamOrderIdentity;
+use App\Services\ZjmfUpstream\LocalProxyRuntime;
 use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
+use App\Support\DatabaseSchema;
+use App\Support\ManualServiceStatusOverride;
 use App\Support\Money;
 use App\Support\ProductAutoSetup;
 use App\Support\ProductConfigOptionPresenter;
@@ -98,6 +107,10 @@ class ProvisionService
                 'status' => (int) ($order->status ?? -1),
             ]);
 
+            if (in_array((int) $order->status, [OrderStatus::REFUNDED, OrderStatus::CANCELLED], true)) {
+                throw new RefundHoldException('账单或订单已退款/取消，暂不能开通；请人工核对');
+            }
+
             throw new BusinessException('订单未支付或状态不允许开通', 42200);
         }
 
@@ -114,10 +127,50 @@ class ProvisionService
                 'invoice_status' => (int) ($relatedInvoice->status ?? -1),
             ]);
 
-            throw new BusinessException('关联账单未支付或状态不允许开通', 42200);
+            throw new RefundHoldException('账单未支付或已退款/取消，暂不能开通；请人工核对');
+        }
+
+        $downstream = DownstreamOrderIdentity::isPurchaseOrder($order);
+        $downstreamInvoice = null;
+        if ($downstream) {
+            $downstreamInvoice = Invoice::query()->where('order_id', $order->id)->where('user_id', $order->user_id)
+                ->where(fn ($query) => $query->where('idempotency_key', 'like', 'zjmf10:n%')
+                    ->orWhere('idempotency_key', 'like', 'zjmf10:l%'))->first();
+            if (! $downstreamInvoice instanceof Invoice
+                || ! DownstreamOrderIdentity::isPurchaseInvoice($downstreamInvoice)
+                || (int) $downstreamInvoice->status !== InvoiceStatus::PAID
+                || ! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING, OrderStatus::COMPLETED], true)
+                || ! $order->service_id || (int) $downstreamInvoice->service_id !== (int) $order->service_id) {
+                throw new ProvisionRetryNotAllowedException('原购买账单尚未支付或预留主机与原订单不一致，不能开通');
+            }
         }
 
         $service = $this->ensureLocalService($order);
+        $this->assertNoRefundHold($order, $service);
+
+        // V10 的支付重放只能沿用原实例。失败留给人工核对，已有主机由状态同步完成订单。
+        if ($downstream) {
+            if ((int) $service->invoice_id !== (int) $downstreamInvoice->id) {
+                throw new ProvisionRetryNotAllowedException('预留主机与原订单不一致，禁止再次开通');
+            }
+            if ((int) $order->status === OrderStatus::COMPLETED
+                || in_array((int) $service->status, [ServiceStatus::CANCELLED, ServiceStatus::SUSPENDED, ServiceStatus::EXPIRED], true)) {
+                return $service;
+            }
+            if ((int) $service->status === ServiceStatus::PENDING) {
+                $state = $service->provision_data;
+                throw_if(! empty($state['provision_error']), new ProvisionRetryNotAllowedException('下游原订单开通失败，请核实主控结果'));
+                if (! empty($state['last_provisioned_at']) && $this->resolveServiceUpstreamServiceId($service) !== null) {
+                    return $service;
+                }
+            }
+        }
+
+        $manualOverride = $this->manualStatusOverrideFor($service);
+        if ($manualOverride !== null && $manualOverride['status'] === ServiceStatus::CANCELLED) {
+            // 管理员已手工取消：不再对该实例自动开通或完成订单，等待人工核对/清除覆盖。
+            return $service;
+        }
 
         // 管理员手动开通的服务在建单时就已就绪，事后付款只需完成订单，
         // 不能因为商品非自动开通就把已激活的服务打回待开通。
@@ -131,7 +184,11 @@ class ProvisionService
             return $service;
         }
 
-        if (! $this->shouldAutoProvision($order->product)) {
+        $orderProduct = $order->product;
+        if (! $orderProduct instanceof Product || ! $this->shouldAutoProvision(
+            $orderProduct,
+            ! ($downstreamInvoice instanceof Invoice && DownstreamOrderIdentity::isLocalPurchase($downstreamInvoice)),
+        )) {
             $this->markPending($order, $service, '待人工开通');
 
             return $service;
@@ -184,6 +241,23 @@ class ProvisionService
             return null;
         }
 
+        if (app(ServiceRefundHoldService::class)->activeHoldForInvoice((int) $invoice->id) !== null) {
+            throw new RefundHoldException;
+        }
+
+        $hasPendingOriginalRefund = DatabaseSchema::hasTable('payments')
+            && Payment::query()
+                ->where('invoice_id', (int) $invoice->id)
+                ->get()
+                ->contains(static fn (Payment $payment): bool => in_array(
+                    (string) data_get($payment->callback_raw, 'original_refund.state', ''),
+                    ['processing', 'unknown'],
+                    true
+                ));
+        if ($hasPendingOriginalRefund) {
+            throw new RefundHoldException('账单存在待核对的原路退款，暂不能开通；请人工核对');
+        }
+
         Log::info('[自动开通] 基于账单开通（无关联订单）', [
             'invoice_id' => $invoice->id,
             'invoice_no' => $invoice->invoice_no,
@@ -226,14 +300,14 @@ class ProvisionService
     {
         $order->loadMissing(['product.supplier', 'user', 'service']);
 
-        if (! $order->exists || $order->type !== 'new' || ! $order->product) {
+        $orderProduct = $order->product;
+        if (! $order->exists || $order->type !== 'new' || ! $orderProduct instanceof Product) {
             throw new BusinessException('订单未关联可自动开通商品，无法重新提交上游购买');
         }
         $this->assertHistoricalInvoiceIsReconciled($order);
 
         $service = $this->ensureLocalService($order);
-
-        if (! $this->shouldAutoProvision($order->product)) {
+        if (! $this->shouldAutoProvision($orderProduct)) {
             throw new BusinessException('当前商品未接入自动开通上游，无法重新提交上游购买');
         }
 
@@ -242,8 +316,8 @@ class ProvisionService
             return $service;
         }
 
-        $this->assertNoUnresolvedUpstreamProvisionInvoice($service);
-
+        // prepare 会清 provision_error 等开通标记，必须放到共享订单锁内、重读并复核 hold 后再做；
+        // 否则 hold 命中前已经改了服务，孤儿单会被误认为已处理。
         return $this->submitUpstreamProvision($order, $service, true, prepareRetry: true);
     }
 
@@ -275,6 +349,7 @@ class ProvisionService
         }
 
         $service = $this->ensureLocalService($order);
+        $this->assertNoRefundHold($order, $service);
 
         // 已经有上游实例标识（绑定或上次回填）就绝不再下一单：管理员手滑点两下也不该多买一台。
         throw_if(
@@ -299,40 +374,50 @@ class ProvisionService
      * 开头的幂等回查就能看到已落库的上游实例并直接复用。锁不改变任何既有判断逻辑，
      * 单通道重试场景下没有竞争，语义与改动前一致。
      */
-    private function submitUpstreamProvision(Order $order, Service $service, bool $throwOnFailure = false, bool $prepareRetry = false): Service
-    {
+    private function submitUpstreamProvision(
+        Order $order,
+        Service $service,
+        bool $throwOnFailure = false,
+        bool $prepareRetry = false,
+    ): Service {
+        $run = function () use ($order, $service, $throwOnFailure, $prepareRetry): Service {
+            if ($order::class === Order::class && $order->exists) {
+                $order = $order->fresh(['product.supplier', 'user', 'invoice']) ?? $order;
+            }
+            $service = $service->fresh() ?? $service;
+
+            if ((int) $service->status === ServiceStatus::ACTIVE
+                && $this->resolveReusableServiceUpstreamServiceId($service) !== null
+                && ! $this->canReconcileUpstreamProvision($service)) {
+                return $service;
+            }
+
+            throw_if(
+                ! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING, OrderStatus::COMPLETED], true),
+                new BusinessException('当前订单状态不支持上游开通')
+            );
+
+            $this->assertHistoricalInvoiceIsReconciled($order);
+            if ($prepareRetry) {
+                $this->assertNoRefundHold($order, $service);
+            }
+            $this->assertNoUnresolvedUpstreamProvisionInvoice($service);
+            if ($prepareRetry) {
+                $this->prepareServiceForProvisionRetry($order, $service);
+                $service = $service->fresh() ?? $service;
+            }
+
+            return $this->submitUpstreamProvisionUnlocked($order, $service, $throwOnFailure);
+        };
+
         // 未落库订单没有稳定锁键（部分过渡链路的内存模型），直接走原逻辑
         if (! $order->exists || (int) $order->id <= 0) {
-            return $this->submitUpstreamProvisionUnlocked($order, $service, $throwOnFailure);
+            return $run();
         }
 
         return self::orderProvisionLock((int) $order->id)->block(
             $this->provisionSerializationWaitSeconds(),
-            function () use ($order, $service, $throwOnFailure, $prepareRetry): Service {
-                if ($order::class === Order::class) {
-                    $order = $order->fresh(['product.supplier', 'user', 'invoice']) ?? $order;
-                }
-                $service = $service->fresh() ?? $service;
-
-                if ((int) $service->status === ServiceStatus::ACTIVE
-                    && $this->resolveReusableServiceUpstreamServiceId($service) !== null
-                    && ! $this->canReconcileUpstreamProvision($service)) {
-                    return $service;
-                }
-
-                throw_if(
-                    ! in_array((int) $order->status, [OrderStatus::PAID, OrderStatus::PROCESSING, OrderStatus::COMPLETED], true),
-                    new BusinessException('当前订单状态不支持上游开通')
-                );
-
-                $this->assertHistoricalInvoiceIsReconciled($order);
-                $this->assertNoUnresolvedUpstreamProvisionInvoice($service);
-                if ($prepareRetry) {
-                    $this->prepareServiceForProvisionRetry($order, $service);
-                }
-
-                return $this->submitUpstreamProvisionUnlocked($order, $service, $throwOnFailure);
-            }
+            $run
         );
     }
 
@@ -367,6 +452,8 @@ class ProvisionService
                         new ProvisionRetryNotAllowedException('账单原路退款待核对，暂不能上游开通'));
                 }
                 $service->refresh();
+                // 已持有订单开通串行锁，出站前以当前数据库 hold 为最终闸门。
+                $this->assertNoRefundHold($lockedOrder, $service);
                 $data = (array) $service->provision_data;
                 throw_if(! empty($data['upstream_provision_local_attempt'])
                     && ! $this->canReconcileUpstreamProvision($service)
@@ -378,6 +465,8 @@ class ProvisionService
                 $this->markPending($order, $service);
             });
         } else {
+            // 已持有订单开通串行锁，出站前以当前数据库 hold 为最终闸门。
+            $this->assertNoRefundHold($order, $service);
             $this->markPending($order, $service);
         }
 
@@ -400,6 +489,11 @@ class ProvisionService
                 fn (Service $activeService) => $this->reconcileActiveOrder($activeService),
             );
             $persistedProvisionCommitted = true;
+
+            // 开通成功：清掉账单上的「已付未履约」标记，否则财务会把它当成待退款单。
+            $this->clearInvoiceRequiresRefundFlag($order);
+
+            $this->dispatchPendingMofangStatusCheck($service, $this->serviceProvisionData($service));
 
             // 开通成功后刷新该上游余额：开通才是真正扣减上游余额的动作，此刻拉取
             // 才能拿到消耗后的真实值。异步进行，不拖慢开通链路，失败也不影响开通结果。
@@ -466,6 +560,104 @@ class ProvisionService
         }
     }
 
+    /**
+     * 主控已创建实例但尚未给出明确状态时，稍后只读复查已有实例，避免等待全量状态同步。
+     *
+     * @param  array<string, mixed>  $provisionData
+     */
+    private function dispatchPendingMofangStatusCheck(Service $service, array $provisionData): void
+    {
+        $hostId = (int) ($provisionData['upstream_host_id'] ?? 0);
+        $providerKey = trim((string) ($provisionData['provider_key'] ?? ''));
+        $supplierId = (int) ($provisionData['supplier_id'] ?? 0);
+        if ((int) $service->status !== ServiceStatus::PENDING
+            || $providerKey !== ProviderKey::MOFANG_CLOUD_API
+            || $hostId <= 0
+            || $supplierId <= 0) {
+            return;
+        }
+
+        try {
+            $supplierPluginBindingId = $this->resolvePendingSupplierPluginBindingId($service, $providerKey, $hostId);
+            $pending = [
+                'host_id' => $hostId,
+                'provider_key' => $providerKey,
+                'supplier_id' => $supplierId,
+                'supplier_plugin_binding_id' => $supplierPluginBindingId,
+            ];
+            $service->loadMissing('order.invoice');
+            $pendingOrder = $service->order;
+            $invoice = $pendingOrder instanceof Order ? $pendingOrder->invoice : null;
+            if ($invoice instanceof Invoice && DownstreamOrderIdentity::isLocalPurchase($invoice)) {
+                $pending['local_scope'] = app(LocalProxyRuntime::class)->provisioningScope($service);
+            }
+            ServiceConsoleSyncJob::dispatch((int) $service->id, (int) $service->user_id, array_filter(
+                $pending,
+                static fn (mixed $value): bool => $value !== null,
+            ))->delay(now()->addMinute());
+        } catch (\Throwable $exception) {
+            Log::warning('[自动开通] 无法派发实例状态复查，等待定时同步', [
+                'service_id' => (int) $service->id,
+                'upstream_host_id' => $hostId,
+                'message' => $exception->getMessage(),
+            ]);
+        }
+    }
+
+    private function resolvePendingSupplierPluginBindingId(Service $service, string $providerKey, int $hostId): ?int
+    {
+        try {
+            $binding = DB::table('service_upstream_bindings')
+                ->where('service_id', (int) $service->id)
+                ->where('provider_key', $providerKey)
+                ->where('upstream_service_id', (string) $hostId)
+                ->orderByDesc('id')
+                ->first(['supplier_plugin_binding_id']);
+            $bindingId = (int) ($binding->supplier_plugin_binding_id ?? 0);
+
+            return $bindingId > 0 ? $bindingId : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * 开通成功后清掉账单上的 requires_refund 标记。
+     *
+     * 履约失败时会给已付账单打这个标记供人工核实退款；但如果管理员随后手动开通成功，
+     * 标记还留着，财务就会把一台正常在跑的机器当成「已付未开通」去退款。
+     */
+    private function clearInvoiceRequiresRefundFlag(Order $order): void
+    {
+        try {
+            $invoice = $order->invoice()->first();
+
+            if (! $invoice instanceof Invoice) {
+                return;
+            }
+
+            $snapshot = is_array($invoice->config_snapshot ?? null) ? $invoice->config_snapshot : [];
+            if (empty($snapshot['requires_refund'])) {
+                return;
+            }
+
+            unset($snapshot['requires_refund']);
+            $snapshot['requires_refund_cleared_at'] = now()->toDateTimeString();
+
+            $invoice->forceFill(['config_snapshot' => $snapshot])->saveQuietly();
+
+            Log::info('[自动开通] 服务已开通成功，清除账单的待退款标记', [
+                'order_id' => (int) $order->id,
+                'invoice_id' => (int) $invoice->id,
+            ]);
+        } catch (\Throwable $exception) {
+            Log::warning('[自动开通] 清除待退款标记失败', [
+                'order_id' => (int) $order->id,
+                'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
+            ]);
+        }
+    }
+
     private function assertHistoricalInvoiceIsReconciled(Order $order): void
     {
         $invoice = Invoice::query()->where('order_id', $order->id)->first();
@@ -526,6 +718,32 @@ class ProvisionService
         });
     }
 
+    /**
+     * 仅从 V10 结算事务调用。预留本地编号时不能查询主控、启动计费或提交开通。
+     */
+    public function reserveDownstreamService(Invoice $invoice, Product $product): Service
+    {
+        $order = $invoice->order()->where('user_id', $invoice->user_id)->where('product_id', $product->id)
+            ->where('type', 'new')->where('status', OrderStatus::PENDING)->whereNull('service_id')->lockForUpdate()->first();
+        if (! $order instanceof Order || ! DownstreamOrderIdentity::isPurchaseInvoice($invoice)
+            || (int) $invoice->product_id !== (int) $product->id || $invoice->service_id
+            || ! in_array((int) $invoice->status, [InvoiceStatus::UNPAID, InvoiceStatus::OVERDUE], true)
+            || $order->paid_at !== null || $invoice->paid_at !== null
+            || (int) $order->quantity !== 1 || (int) $invoice->quantity !== 1
+            || Service::withTrashed()->where(fn ($query) => $query->where('order_id', $order->id)
+                ->orWhere('invoice_id', $invoice->id))->exists()) {
+            throw new BusinessException('无法为原订单预留主机，请核对账单与订单');
+        }
+
+        $order->setRelation('product', $product);
+        $service = $this->createLocalService($order, $invoice, true);
+        // 预留编号是协议的一部分，不能沿用普通开通中允许失败的事后补绑。
+        $invoice->forceFill(['service_id' => $service->id])->saveOrFail();
+        $invoice->setRelation('order', $order);
+
+        return $service;
+    }
+
     private function ensureLocalService(Order $order): Service
     {
         if ($order->service) {
@@ -556,7 +774,7 @@ class ProvisionService
         });
     }
 
-    private function createLocalService(Order $order): Service
+    private function createLocalService(Order $order, ?Invoice $invoice = null, bool $awaitingPayment = false): Service
     {
         $hostname = $this->resolveProvisionHostname($order);
         $instanceName = ServiceHostname::resolveInstanceNameFromProduct(
@@ -587,8 +805,8 @@ class ProvisionService
                 $renewBaseAmount
             );
 
-        return DB::transaction(function () use ($order, $hostname, $instanceName, $renewBaseAmount, $lockedPricing): Service {
-            $service = Service::create([
+        return DB::transaction(function () use ($order, $invoice, $awaitingPayment, $hostname, $instanceName, $renewBaseAmount, $lockedPricing): Service {
+            $serviceData = [
                 'user_id' => $order->user_id,
                 'product_id' => (int) ($order->product->id ?? $order->product_id),
                 'order_id' => $order->id,
@@ -613,7 +831,14 @@ class ProvisionService
                     ),
                     'created_from_order' => $order->order_no,
                 ],
-            ]);
+            ];
+            if ($invoice instanceof Invoice) {
+                $serviceData['invoice_id'] = (int) $invoice->id;
+            }
+            if ($awaitingPayment) {
+                $serviceData['provision_data']['zjmf_awaiting_payment'] = true;
+            }
+            $service = Service::create($serviceData);
 
             $order->forceFill([
                 'service_id' => $service->id,
@@ -794,9 +1019,10 @@ class ProvisionService
 
     private function markPending(Order $order, Service $service, ?string $reason = null): void
     {
+        $override = $this->manualStatusOverrideFor($service);
         $service->forceFill([
-            'status' => ServiceStatus::PENDING,
-            'suspended_reason' => $reason,
+            'status' => ManualServiceStatusOverride::resolveStatus($override, ServiceStatus::PENDING),
+            'suspended_reason' => ManualServiceStatusOverride::resolveSuspendedReason($override, $reason),
         ])->save();
 
         $order->forceFill([
@@ -806,13 +1032,16 @@ class ProvisionService
         ])->save();
     }
 
-    private function shouldAutoProvision(Product $product): bool
+    public function shouldAutoProvision(Product $product, bool $requireUpstreamProductId = false): bool
     {
         $this->ensureProductBinding($product);
+        $hasUpstreamProduct = $this->resolveUpstreamProductId($product) > 0;
+        $providerKey = $this->resolveProviderKeyForProduct($product);
+        $providerOnlyAllowed = ! $requireUpstreamProductId && $providerKey === ProviderKey::MOFANG_CLOUD_API;
 
         return ProductAutoSetup::autoProvisionsAfterPayment((int) $product->auto_setup)
             && $this->resolveProductSupplierId($product) > 0
-            && $this->resolveUpstreamProductId($product) > 0
+            && ($hasUpstreamProduct || $providerOnlyAllowed)
             && $this->providerResolver->resolveForProduct($product)->supports(ProvidesProvisioning::class);
     }
 
@@ -832,6 +1061,13 @@ class ProvisionService
     private function provisionViaUpstream(Order $order, ?Service $service = null): array
     {
         $product = $order->product;
+        $frozen = $order->config_pricing_snapshot['upstream_purchase_fingerprint'] ?? null;
+        if ($frozen !== null && $product instanceof Product
+            && $this->providerResolver->resolveForProduct($product)->supports(ProvidesManagedProductImport::class)
+            && (! $service instanceof Service || $this->resolveServiceUpstreamServiceId($service) === null)) {
+            $current = $this->pluginBindingResolver()->productPurchaseBinding($product)['fingerprint'] ?? null;
+            throw_if($frozen !== $current, new ProvisionRetryNotAllowedException('订单的上游套餐绑定已变更，禁止按新规格开通，请人工核对'));
+        }
         $supplier = $this->resolveProductSupplier($product);
 
         if (! $supplier instanceof Supplier) {
@@ -1131,10 +1367,12 @@ class ProvisionService
     private function buildUpstreamConfigOptionMap(Product $product, array $configSnapshot): array
     {
         $result = [];
+        $options = ProductConfigOptionPresenter::present($product->config_options);
+        $selectableFieldCounts = $this->selectableFieldCounts($options);
 
         // present() 补出商品内唯一的 form_key：官网按它提交，快照里的键也是它，
         // 这里必须同一口径，否则虚拟主机/CDN 这类 field 被复用的商品取不到值。
-        foreach (ProductConfigOptionPresenter::present($product->config_options) as $item) {
+        foreach ($options as $item) {
             $optionId = $this->resolveOptionId($item);
             $field = $this->parseField($item);
 
@@ -1142,9 +1380,14 @@ class ProvisionService
                 continue;
             }
 
+            // 「流量说明」等提示项不参与上游 configoption 提交。
+            if ($this->isTextConfigOption($item)) {
+                continue;
+            }
+
             if (ProductConfigOptionPresenter::isRangeOptionType($item['option_type'] ?? 0)
                 || ($item['option_mode'] ?? '') === 'range') {
-                $value = $configSnapshot[$field] ?? null;
+                $value = $this->resolveSelectedConfigValue($item, $configSnapshot, $selectableFieldCounts);
                 if ($value === null || $value === '') {
                     continue;
                 }
@@ -1159,7 +1402,7 @@ class ProvisionService
                 continue;
             }
 
-            $selected = $configSnapshot[$field] ?? null;
+            $selected = $this->resolveSelectedConfigValue($item, $configSnapshot, $selectableFieldCounts);
             if ($selected === null || $selected === '') {
                 continue;
             }
@@ -1171,6 +1414,70 @@ class ProvisionService
         }
 
         return $result;
+    }
+
+    /**
+     * 统计真实可提交配置项里每个原始 field 的出现次数，供唯一 field 回退判断。
+     *
+     * @param  array<int, array<string, mixed>>  $options
+     * @return array<string, int>
+     */
+    private function selectableFieldCounts(array $options): array
+    {
+        $counts = [];
+
+        foreach ($options as $item) {
+            if ($this->isTextConfigOption($item)) {
+                continue;
+            }
+
+            $field = trim((string) ($item['field'] ?? ''));
+            if ($field !== '') {
+                $counts[$field] = ($counts[$field] ?? 0) + 1;
+            }
+        }
+
+        return $counts;
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     */
+    private function isTextConfigOption(array $item): bool
+    {
+        return trim((string) ($item['option_mode'] ?? '')) === ProductConfigOptionPresenter::MODE_TEXT;
+    }
+
+    /**
+     * 优先按商品内唯一 form_key 取值；缺失时只有原始 field 唯一才回退。
+     *
+     * @param  array<string, mixed>  $item
+     * @param  array<string, mixed>  $configSnapshot
+     * @param  array<string, int>  $selectableFieldCounts
+     */
+    private function resolveSelectedConfigValue(array $item, array $configSnapshot, array $selectableFieldCounts): mixed
+    {
+        $formKey = trim((string) ($item['form_key'] ?? ''));
+        $values = [];
+
+        if ($formKey !== '') {
+            $values[] = $configSnapshot[$formKey] ?? null;
+        }
+
+        $field = trim((string) ($item['field'] ?? ''));
+        if ($field !== '' && ($selectableFieldCounts[$field] ?? 0) === 1) {
+            $values[] = $configSnapshot[$field] ?? null;
+        }
+
+        foreach ($values as $value) {
+            if ($value === null || (is_string($value) && trim($value) === '')) {
+                continue;
+            }
+
+            return $value;
+        }
+
+        return null;
     }
 
     private function resolveOptionId(array $item): int
@@ -1212,6 +1519,29 @@ class ProvisionService
 
             if ($selected === (string) $subId || $selected === $optionNameFirst || $selected === $optionName) {
                 return $subId > 0 ? $subId : null;
+            }
+        }
+
+        // 商品名推导的紧凑数字兜底值（如 1核1G → cpu=1、memory=1）与
+        // 上游子项文案「1核 vCPU」「1G」按开头数字对齐。完整订单值已在
+        // 上面的精确匹配阶段命中，不会进入这里。
+        if (is_numeric($selected)) {
+            foreach ((array) ($item['sub'] ?? []) as $sub) {
+                $subId = (int) ($sub['id'] ?? 0);
+                if ($subId <= 0) {
+                    continue;
+                }
+
+                foreach (['option_name_first', 'option_name', 'version'] as $labelKey) {
+                    $label = trim((string) ($sub[$labelKey] ?? ''));
+                    if ($label === '' || preg_match('/^(\d+(?:\.\d+)?)/u', $label, $matches) !== 1) {
+                        continue;
+                    }
+
+                    if (abs((float) $matches[1] - (float) $selected) < 0.000001) {
+                        return $subId;
+                    }
+                }
             }
         }
 
@@ -1619,6 +1949,29 @@ class ProvisionService
         return $this->bindUpstreamServiceAction()->canReconcileUpstreamProvision($service);
     }
 
+    private function assertNoRefundHold(Order $order, Service $service): void
+    {
+        if ((int) $service->status !== ServiceStatus::PENDING) {
+            return;
+        }
+
+        $hold = app(ServiceRefundHoldService::class)->activeHoldForProvision($service, (int) $order->id);
+        if ($hold !== null) {
+            throw new RefundHoldException;
+        }
+
+        if (in_array((int) $order->status, [OrderStatus::REFUNDED, OrderStatus::CANCELLED], true)) {
+            throw new RefundHoldException('账单或订单已退款/取消，暂不能开通；请人工核对');
+        }
+
+        $invoice = (int) ($service->invoice_id ?? 0) > 0
+            ? Invoice::query()->find((int) $service->invoice_id)
+            : Invoice::query()->where('order_id', (int) $order->id)->orderByDesc('id')->first();
+        if ($invoice instanceof Invoice && (int) $invoice->status !== InvoiceStatus::PAID) {
+            throw new RefundHoldException('账单未支付或已退款/取消，暂不能开通；请人工核对');
+        }
+    }
+
     /**
      * 管理员已核实「上一轮上游开通没有在上游生成任何订单」后，清除不确定标记与残留账单号，
      * 允许重新发起一次上游采购。这是唯一的清除入口，不做任何自动清理。
@@ -1727,6 +2080,25 @@ class ProvisionService
     private function ensureProductBinding(Product $product): void
     {
         app(UpstreamBindingWriter::class)->syncProductBinding($product);
+    }
+
+    private function freshServiceOrSelf(Service $service): Service
+    {
+        if (! $service->exists || (int) $service->getKey() <= 0) {
+            return $service;
+        }
+
+        $fresh = Service::query()->find($service->getKey());
+
+        return $fresh instanceof Service ? $fresh : $service;
+    }
+
+    /**
+     * @return array{status: int, suspended_reason: ?string, raw: array<string, mixed>}|null
+     */
+    private function manualStatusOverrideFor(Service $service): ?array
+    {
+        return ManualServiceStatusOverride::forService($this->freshServiceOrSelf($service));
     }
 
     private function serviceProvisionData(Service $service, bool $includeSecrets = false): array

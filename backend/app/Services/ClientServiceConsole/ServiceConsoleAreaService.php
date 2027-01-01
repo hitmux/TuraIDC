@@ -615,7 +615,7 @@ class ServiceConsoleAreaService
      * @param  array<int, mixed>  $modules
      * @return array{areas: array<int, array{key: string, name: string}>, nat_supported: bool, monitor_supported: bool}
      */
-    private function deriveModuleCapabilities(array $modules, int $hostId): array
+    private function deriveModuleCapabilities(array $modules, int|string $hostId): array
     {
         $areas = [];
         $areaKeys = [];
@@ -748,7 +748,7 @@ class ServiceConsoleAreaService
         array $capabilities,
         object $runtime,
         Supplier $supplier,
-        int $hostId,
+        int|string $hostId,
         string $jwt
     ): array {
         if (! is_callable([$runtime, 'getHostHeaderPayload'])) {
@@ -811,7 +811,7 @@ class ServiceConsoleAreaService
         Service $service,
         object $runtime,
         Supplier $supplier,
-        int $hostId,
+        int|string $hostId,
         string $jwt,
         array $capabilities
     ): array {
@@ -819,7 +819,7 @@ class ServiceConsoleAreaService
         $current = ($capabilities['nat_supported'] ?? false) === true;
 
         // 上游 id 或主机 id 缺失时无从定位，按本次探测结果下发，不制造跨主机串味的记忆。
-        if ($supplierId <= 0 || $hostId <= 0) {
+        if ($supplierId <= 0 || ! is_int($hostId) || $hostId <= 0) {
             return $capabilities;
         }
 
@@ -955,7 +955,7 @@ class ServiceConsoleAreaService
         return $current || $remembered;
     }
 
-    private function buildNatCapabilityMemoryKey(int $supplierId, int $hostId): string
+    private function buildNatCapabilityMemoryKey(int $supplierId, int|string $hostId): string
     {
         return 'service_console:nat_capability:'.$supplierId.':'.$hostId;
     }
@@ -964,7 +964,7 @@ class ServiceConsoleAreaService
      * 与正向记忆分开一把键：正向是「有」，负向是「探过了、确实没有」。
      * 混用同一个键会让负向标记在探到 NAT 后立刻变成正向记忆，语义就乱了。
      */
-    private function buildNatProbedCacheKey(int $supplierId, int $hostId): string
+    private function buildNatProbedCacheKey(int $supplierId, int|string $hostId): string
     {
         return 'service_console:nat_probed_miss:'.$supplierId.':'.$hostId;
     }
@@ -1077,7 +1077,7 @@ class ServiceConsoleAreaService
      *   1. 剥离上游渲染进片段的转售 API 凭据（片段会原样下发给终端用户）；
      *   2. 注入本地运行时并包成完整文档（片段是「半页」HTML，假定父页面提供全局依赖）。
      */
-    private function rewriteModulePage(string $html, int $hostId, Supplier $supplier, string $ticket): string
+    private function rewriteModulePage(string $html, int|string $hostId, Supplier $supplier, string $ticket): string
     {
         $relativeActionUrl = 'actions';
         $rootUrl = rtrim($this->detailService->resolveSupplierRootUrl($supplier), '/');

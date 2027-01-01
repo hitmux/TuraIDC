@@ -1,5 +1,6 @@
+import { generateInstancePassword } from '@turaidc/shared/runtime';
 import { MessagePlugin } from 'tdesign-vue-next';
-import { reactive, ref } from 'vue';
+import { reactive, ref, watch } from 'vue';
 
 import { t } from '@/locales';
 
@@ -87,40 +88,27 @@ export function useConsoleDialogs(options: UseConsoleDialogsOptions) {
   const passwordVisible = ref(false);
   const passwordForm = reactive({ password: '', password_confirmation: '' });
 
-  function openPasswordDialog() {
+  function clearPasswordForm() {
     passwordForm.password = '';
     passwordForm.password_confirmation = '';
+  }
+
+  // 对话框无论通过取消、关闭按钮或遮罩关闭，都立即清空内存中的明文密码
+  watch(passwordVisible, (visible) => {
+    if (!visible) {
+      clearPasswordForm();
+    }
+  });
+
+  function openPasswordDialog() {
+    clearPasswordForm();
     passwordVisible.value = true;
   }
 
   function generateStrongPassword() {
-    const lower = 'abcdefghijkmnopqrstuvwxyz';
-    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-    const digits = '23456789';
-    const symbols = '!@#$%^&*_-+=';
-    const pools = [lower, upper, digits, symbols];
-    const all = pools.join('');
-    const pick = (pool: string) => pool[randomInt(pool.length)];
-    const chars = [...pools.map(pick), ...Array.from({ length: 12 }).fill(pick(all))];
-
-    for (let index = chars.length - 1; index > 0; index -= 1) {
-      const swapIndex = randomInt(index + 1);
-      [chars[index], chars[swapIndex]] = [chars[swapIndex], chars[index]];
-    }
-
-    const password = chars.join('');
+    const password = generateInstancePassword();
     passwordForm.password = password;
     passwordForm.password_confirmation = password;
-  }
-
-  function randomInt(max: number): number {
-    if (max <= 0) return 0;
-    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
-      const array = new Uint32Array(1);
-      window.crypto.getRandomValues(array);
-      return array[0] % max;
-    }
-    return Math.floor(Math.random() * max);
   }
 
   async function submitResetPassword() {

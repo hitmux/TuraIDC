@@ -26,6 +26,7 @@ use App\Http\Controllers\Admin\V2\MediaFileController;
 use App\Http\Controllers\Admin\V2\MemberLevelController;
 use App\Http\Controllers\Admin\V2\OAuthProviderController;
 use App\Http\Controllers\Admin\V2\OpenApiAdminController;
+use App\Http\Controllers\Admin\V2\OpenApiDocsController;
 use App\Http\Controllers\Admin\V2\OrderController;
 use App\Http\Controllers\Admin\V2\PasskeyController;
 use App\Http\Controllers\Admin\V2\PaymentChannelController;
@@ -202,6 +203,11 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
 
     Route::middleware(['permission:'.AdminPermissions::SERVICE_MANAGE])->group(function (): void {
         Route::post('/services/custom-hostnames/batch', [ServiceController::class, 'batchUpdateCustomHostnames']);
+        Route::get('/upgrade-reconciliations', [UserServiceController::class, 'pendingDirectUpgradeReconciliations']);
+        Route::post('/upgrade-reconciliations/{order}/confirm-success', [UserServiceController::class, 'confirmDirectUpgradeSuccess'])
+            ->whereNumber('order')->middleware('throttle:6,1,admin-upgrade-reconcile-confirm');
+        Route::post('/upgrade-reconciliations/{order}/confirm-failed', [UserServiceController::class, 'confirmDirectUpgradeFailure'])
+            ->whereNumber('order')->middleware('throttle:6,1,admin-upgrade-reconcile-confirm');
     });
 
     Route::middleware(['permission:'.AdminPermissions::USER_MANAGE])->group(function (): void {
@@ -215,6 +221,7 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
         Route::post('/users/{user}/services/refresh-statuses', [UserServiceController::class, 'refreshStatuses']);
         Route::put('/users/{user}/services/{service}/meta', [UserServiceController::class, 'updateMeta']);
         Route::post('/users/{user}/services/{service}/upstream-provision', [UserServiceController::class, 'provisionUpstream'])->middleware('throttle:6,1,admin-service-upstream-provision');
+        Route::post('/users/{user}/services/{service}/termination', [UserServiceController::class, 'terminate'])->middleware('throttle:6,1,admin-service-termination');
         Route::delete('/users/{user}/services/{service}', [UserServiceController::class, 'destroy']);
         Route::post('/users/{user}/services/{service}/power-actions', [UserController::class, 'servicePower']);
         Route::post('/users/{user}/services/{service}/password-resets', [UserController::class, 'resetServicePassword']);
@@ -283,6 +290,8 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     });
 
     Route::middleware(['permission:'.AdminPermissions::TICKET_MANAGE])->group(function (): void {
+        // 批量关闭：路径里没有 {ticket} 段，不会和单张关闭 /tickets/{ticket}/closures 混淆
+        Route::post('/tickets/closures/batch', [TicketController::class, 'batchClose']);
         Route::post('/tickets/{ticket}/closures', [TicketController::class, 'close']);
         Route::post('/tickets/{ticket}/reopen', [TicketController::class, 'reopen'])->middleware('throttle:10,1,admin-ticket-reopen');
         Route::put('/tickets/{ticket}/assignment', [TicketController::class, 'assign']);
@@ -577,12 +586,32 @@ Route::middleware(['auth:sanctum', 'ensure.admin'])->group(function (): void {
     });
 
     Route::middleware(['permission:'.AdminPermissions::OPEN_API_VIEW])->group(function (): void {
+        Route::get('/open-api/monitor', [OpenApiAdminController::class, 'monitor'])->middleware('throttle:30,1,admin-api-monitor');
         Route::get('/open-api/config', [OpenApiAdminController::class, 'config']);
         Route::get('/open-api/keys', [OpenApiAdminController::class, 'keys']);
         Route::get('/open-api/keys/{id}/usage-logs', [OpenApiAdminController::class, 'usageLogs']);
         // 魔方财务上游链路审计（channel=zjmf_upstream，api_key_id=0 哨兵，
         // 走上面的 usageLogs() 会被 findKey(0) 挡下）
         Route::get('/open-api/upstream-usage-logs', [OpenApiAdminController::class, 'upstreamUsageLogs']);
+    });
+
+    Route::prefix('open-api/docs')->controller(OpenApiDocsController::class)->group(function (): void {
+        Route::middleware('permission:'.AdminPermissions::OPEN_API_DOCS_VIEW)->group(function (): void {
+            Route::get('/', 'state');
+            Route::get('/scan', 'scan');
+            Route::get('/releases', 'releases');
+            Route::get('/releases/{id}', 'release')->whereNumber('id');
+        });
+        Route::middleware('permission:'.AdminPermissions::OPEN_API_DOCS_EDIT)->group(function (): void {
+            Route::post('/sync', 'sync');
+            Route::put('/operations/{operation}', 'operation')->whereNumber('operation');
+            Route::put('/categories/{code}', 'category')->where('code', '[a-z0-9_-]+');
+        });
+        Route::middleware('permission:'.AdminPermissions::OPEN_API_DOCS_PUBLISH)->group(function (): void {
+            Route::post('/publish', 'publish');
+            Route::post('/rollback', 'rollback');
+            Route::post('/sdk', 'sdk')->middleware('throttle:10,1,admin-sdk');
+        });
     });
 
     Route::middleware(['permission:'.AdminPermissions::SETTINGS_MANAGE])->group(function (): void {
