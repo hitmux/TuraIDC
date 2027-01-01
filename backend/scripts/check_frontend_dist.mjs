@@ -76,6 +76,179 @@ function isDisallowedBuildDomain(urlString, expectedHost) {
   );
 }
 
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'else',
+  'do',
+  'yield',
+  'await',
+]);
+
+function isIdentChar(code) {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  );
+}
+
+/**
+ * 跳过 JS 字符串、模板字面量、注释与正则字面量，精确检测是否存在独立 `debugger` 语句。
+ */
+function containsDebuggerStatement(code) {
+  let i = 0;
+  let lastToken = '';
+  let lastPunct = '';
+
+  const skipString = (quote) => {
+    i += 1;
+    while (i < code.length) {
+      const ch = code[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        i += 1;
+        return;
+      }
+      i += 1;
+    }
+  };
+
+  const skipTemplate = () => {
+    i += 1;
+    let braceDepth = 0;
+    while (i < code.length) {
+      const ch = code[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (braceDepth === 0) {
+        if (ch === '`') {
+          i += 1;
+          return;
+        }
+        if (ch === '$' && code[i + 1] === '{') {
+          braceDepth = 1;
+          i += 2;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      if (ch === '{') {
+        braceDepth += 1;
+      } else if (ch === '}') {
+        braceDepth -= 1;
+      } else if (ch === "'" || ch === '"') {
+        skipString(ch);
+        continue;
+      } else if (ch === '`') {
+        skipTemplate();
+        continue;
+      }
+      i += 1;
+    }
+  };
+
+  const canPrecedeRegex = () => {
+    if (!lastToken && !lastPunct) return true;
+    if (lastToken) return REGEX_PREFIX_KEYWORDS.has(lastToken);
+    return '([,;:={}!&|?+-*~^%'.includes(lastPunct);
+  };
+
+  while (i < code.length) {
+    const ch = code[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      i = nl === -1 ? code.length : nl + 1;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      i = end === -1 ? code.length : end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      skipString(ch);
+      lastToken = '';
+      lastPunct = '"';
+      continue;
+    }
+    if (ch === '`') {
+      skipTemplate();
+      lastToken = '';
+      lastPunct = '`';
+      continue;
+    }
+    if (ch === '/' && canPrecedeRegex()) {
+      i += 1;
+      let inClass = false;
+      while (i < code.length) {
+        const rch = code[i];
+        if (rch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (rch === '[') {
+          inClass = true;
+        } else if (rch === ']') {
+          inClass = false;
+        } else if (rch === '/' && !inClass) {
+          i += 1;
+          while (i < code.length && /[a-z]/i.test(code[i])) i += 1;
+          break;
+        } else if (rch === '\n' && !inClass) {
+          break;
+        }
+        i += 1;
+      }
+      lastToken = '';
+      lastPunct = '/';
+      continue;
+    }
+
+    if (isIdentChar(code.charCodeAt(i))) {
+      const start = i;
+      while (i < code.length && isIdentChar(code.charCodeAt(i))) i += 1;
+      const word = code.slice(start, i);
+      if (word === 'debugger' && lastPunct !== '.') {
+        let lookahead = i;
+        while (lookahead < code.length && /\s/.test(code[lookahead])) lookahead += 1;
+        // 排除对象字面量属性键 `{ debugger: ... }`
+        if (code[lookahead] !== ':') {
+          return true;
+        }
+      }
+      lastToken = word;
+      lastPunct = '';
+      continue;
+    }
+
+    lastToken = '';
+    lastPunct = ch;
+    i += 1;
+  }
+
+  return false;
+}
+
 const expectedHost = parseExpectHost(process.argv.slice(2));
 
 const APPS = [
@@ -106,6 +279,7 @@ for (const app of APPS) {
   let localhostLeak = false;
   let coyjsLeak = false;
 
+  // 仅校验 Vite 构建入口 dist/index.html；public/vnc/vnc.html 等静态托管附件不经 Vite HTML 管线。
   const indexHtmlPath = path.join(distDir, 'index.html');
   if (existsSync(indexHtmlPath)) {
     const html = readFileSync(indexHtmlPath, 'utf8');
@@ -123,13 +297,13 @@ for (const app of APPS) {
     }
   }
 
-  for (const file of files.filter((file) => file.endsWith('.js'))) {
+  for (const file of files.filter((file) => /\.(?:m?js|cjs)$/i.test(file))) {
     const code = readFileSync(file, 'utf8');
 
-    if (/[/*]#\s*sourceMappingURL=/i.test(code)) {
+    if (/(?:\/\/|\/\*)[#@]\s*sourceMappingURL=/i.test(code)) {
       problems.push(`${app.dir}: 产物包含 sourceMappingURL 引用 ${path.relative(distDir, file)}`);
     }
-    if (/(?:^|[;{},()\n])debugger\s*(?:;|$)/.test(code)) {
+    if (containsDebuggerStatement(code)) {
       problems.push(`${app.dir}: 产物包含 debugger 断点语句 ${path.relative(distDir, file)}`);
     }
 
@@ -162,7 +336,7 @@ for (const app of APPS) {
 
   for (const file of files.filter((file) => file.endsWith('.css'))) {
     const css = readFileSync(file, 'utf8');
-    if (/\/\*#\s*sourceMappingURL=/i.test(css)) {
+    if (/\/\*[#@]\s*sourceMappingURL=/i.test(css)) {
       problems.push(`${app.dir}: 样式产物包含 sourceMappingURL 引用 ${path.relative(distDir, file)}`);
     }
   }

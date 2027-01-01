@@ -57,6 +57,142 @@ function createVncDeploymentConfigPlugin(apiBase = ''): Plugin {
   };
 }
 
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameTerminator(ch: string | undefined): boolean {
+  return ch === undefined || ch === '>' || ch === '/' || /\s/.test(ch);
+}
+
+function findTagEnd(html: string, start: number): number {
+  let quote = '';
+  for (let i = start; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findClosingRawTag(html: string, from: number, tagName: string): { start: number; end: number } | null {
+  const lower = html.toLowerCase();
+  const needle = `</${tagName}`;
+  let pos = from;
+  while (pos < lower.length) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx === -1) return null;
+    let cursor = idx + needle.length;
+    while (cursor < html.length && /\s/.test(html[cursor])) cursor += 1;
+    if (html[cursor] === '>') {
+      return { start: idx, end: cursor };
+    }
+    pos = idx + needle.length;
+  }
+  return null;
+}
+
+function stripAndMinifyHtml(html: string): string {
+  const parts: string[] = [];
+  let i = 0;
+
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) {
+      parts.push(html.slice(i));
+      break;
+    }
+    if (lt > i) {
+      parts.push(html.slice(i, lt));
+    }
+
+    if (html.startsWith('<!--', lt)) {
+      const searchFrom = lt + 4;
+      const endStd = html.indexOf('-->', searchFrom);
+      const endBang = html.indexOf('--!>', searchFrom);
+      let next = -1;
+      if (endStd !== -1 && (endBang === -1 || endStd < endBang)) {
+        next = endStd + 3;
+      } else if (endBang !== -1) {
+        next = endBang + 4;
+      }
+      if (next === -1) break;
+      i = next;
+      continue;
+    }
+
+    if (!isAsciiAlpha(html.charCodeAt(lt + 1))) {
+      const tagEnd = findTagEnd(html, lt + 1);
+      if (tagEnd === -1) {
+        parts.push(html.slice(lt));
+        break;
+      }
+      parts.push(html.slice(lt, tagEnd + 1));
+      i = tagEnd + 1;
+      continue;
+    }
+
+    let nameEnd = lt + 1;
+    while (nameEnd < html.length && !isTagNameTerminator(html[nameEnd])) {
+      nameEnd += 1;
+    }
+    const tagName = html.slice(lt + 1, nameEnd).toLowerCase();
+    const tagEnd = findTagEnd(html, nameEnd);
+    if (tagEnd === -1) {
+      parts.push(html.slice(lt));
+      break;
+    }
+
+    const openTag = html.slice(lt, tagEnd + 1);
+    if (tagName === 'style' || tagName === 'script') {
+      const closing = findClosingRawTag(html, tagEnd + 1, tagName);
+      if (!closing) {
+        parts.push(html.slice(lt));
+        break;
+      }
+      const attrs = html.slice(nameEnd, tagEnd);
+      const body = html.slice(tagEnd + 1, closing.start);
+      const closeTag = html.slice(closing.start, closing.end + 1);
+
+      if (tagName === 'style') {
+        parts.push(openTag, body, closeTag);
+      } else {
+        const hasSrc = /\bsrc\s*=/i.test(attrs);
+        const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+        const scriptType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? '').trim().toLowerCase();
+        const isClassicJs = !scriptType || scriptType === 'text/javascript' || scriptType === 'application/javascript';
+        const trimmed = body.trim();
+        if (hasSrc || !isClassicJs || !trimmed) {
+          parts.push(openTag, body, closeTag);
+        } else {
+          const minified = minifySync('inline.js', trimmed, {
+            compress: { target: 'es2018' },
+            mangle: true,
+          });
+          if (minified.errors.length > 0) {
+            throw new Error(`内联脚本压缩失败：${minified.errors.map((e) => e.message).join('; ')}`);
+          }
+          parts.push(openTag, minified.code.trim(), closeTag);
+        }
+      }
+      i = closing.end + 1;
+      continue;
+    }
+
+    parts.push(openTag);
+    i = tagEnd + 1;
+  }
+
+  return parts.join('').replace(/\r?\n(?:[ \t]*\r?\n)+/g, '\n');
+}
+
 function createHtmlHardeningPlugin(): Plugin {
   return {
     name: 'console-production-html-hardening',
@@ -64,33 +200,7 @@ function createHtmlHardeningPlugin(): Plugin {
     transformIndexHtml: {
       order: 'post',
       handler(html: string) {
-        return html
-          .replace(/<!--[\s\S]*?-->/g, '')
-          .replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_match, attrs: string, css: string) => {
-            const stripped = css
-              .replace(/\/\*[\s\S]*?\*\//g, '')
-              .replace(/\s*\n\s*/g, ' ')
-              .replace(/\s{2,}/g, ' ')
-              .trim();
-            return `<style${attrs}>${stripped}</style>`;
-          })
-          .replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (match, attrs: string, code: string) => {
-            if (/\bsrc\s*=/i.test(attrs)) return match;
-            const typeMatch = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs);
-            const scriptType = typeMatch ? typeMatch[1].toLowerCase() : '';
-            if (scriptType && !['text/javascript', 'application/javascript'].includes(scriptType)) {
-              return match;
-            }
-            const trimmed = code.trim();
-            if (!trimmed) return match;
-            const minified = minifySync('inline.js', trimmed, {
-              compress: true,
-              mangle: true,
-            });
-            if (minified.errors.length > 0) return match;
-            return `<script${attrs}>${minified.code.trim()}</script>`;
-          })
-          .replace(/\n{2,}/g, '\n');
+        return stripAndMinifyHtml(html);
       },
     },
   };

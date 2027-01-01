@@ -30,6 +30,10 @@ server {
         return 403;
     }
 
+    if ($uri ~* "\.map(?:\.(?:gz|br))?$") {
+        return 404;
+    }
+
     error_page 502 =502 /.safeline/bad_gateway_page;
     error_page 504 =504 /.safeline/gateway_timeout_page;
     gzip on;
@@ -85,6 +89,10 @@ server {
         return 403;
     }
 
+    if ($uri ~* "\.map(?:\.(?:gz|br))?$") {
+        return 404;
+    }
+
     error_page 502 =502 /.safeline/bad_gateway_page;
     error_page 504 =504 /.safeline/gateway_timeout_page;
     gzip on;
@@ -138,6 +146,10 @@ server {
 
     if ($realip_remote_addr != "127.0.0.1") {
         return 403;
+    }
+
+    if ($uri ~* "\.map(?:\.(?:gz|br))?$") {
+        return 404;
     }
 
     error_page 502 =502 /.safeline/bad_gateway_page;
