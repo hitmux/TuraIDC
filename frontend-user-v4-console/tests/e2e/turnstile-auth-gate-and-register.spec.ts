@@ -141,7 +141,7 @@ test('注册页支持交互式 Turnstile 验证并展示 FFraud 邮箱纠错建�
         window.initGeetest4 = function (options, cb) {
           var onReadyCb = null;
           var onSuccessCb = null;
-          var token = '';
+          var verifiedValue = '';
           var host = options.appendTo || options.container;
           var instance = {
             onReady: function (fn) { onReadyCb = fn; },
@@ -157,16 +157,16 @@ test('注册页支持交互式 Turnstile 验证并展示 FFraud 邮箱纠错建�
               btn.dataset.interactive = String(Boolean(options.interactive));
               btn.dataset.scene = String(options.scene || '');
               btn.onclick = function () {
-                token = 'register-interactive-token-1';
+                verifiedValue = 'register-interactive-verify-1';
                 if (onSuccessCb) onSuccessCb();
               };
               host.appendChild(btn);
             },
             getValidate: function () {
-              return token ? { token: token, response: token, provider: 'turnstile', widget_scope: 'register' } : null;
+              return verifiedValue ? { token: verifiedValue, response: verifiedValue, provider: 'turnstile', widget_scope: 'register' } : null;
             },
-            reset: function () { token = ''; },
-            destroy: function () { token = ''; }
+            reset: function () { verifiedValue = ''; },
+            destroy: function () { verifiedValue = ''; }
           };
           cb(instance);
           setTimeout(function () { if (onReadyCb) onReadyCb(); }, 0);

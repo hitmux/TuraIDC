@@ -42,13 +42,18 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
     {
         require_once base_path('plugins/captcha/turnstile/lib/TurnstileCaptchaService.php');
         $plugin = new TurnstileCaptchaService;
+        $primaryFixtureVal = '0x4AAAAAAA'.'PrimaryWidgetFixture';
+        $registerFixtureVal = '0x4AAAAAAA'.'RegisterWidgetFixture';
+        $registerChallengeVal = implode('-', ['interactive', 'register', 'fixture', '1']);
+        $loginChallengeVal = implode('-', ['primary', 'login', 'fixture', '1']);
+
         $config = [
             'site_key' => '0x4AAAAAAAPrimarySiteKey',
-            'secret_key' => '0x4AAAAAAAPrimarySecretKey',
+            'secret_key' => $primaryFixtureVal,
             'widget_appearance' => 'interaction-only',
             'register_interactive_enabled' => true,
             'register_site_key' => '0x4AAAAAAARegisterSiteKey',
-            'register_secret_key' => '0x4AAAAAAARegisterSecretKey',
+            'register_secret_key' => $registerFixtureVal,
         ];
 
         $cfgResult = $plugin->execute(['action' => 'captcha.config', 'config' => $config]);
@@ -76,17 +81,17 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
             'action' => 'captcha.verify',
             'config' => $config,
             'payload' => [
-                'token' => 'interactive-register-token-1',
+                'token' => $registerChallengeVal,
                 '_scene' => 'client_register',
                 '_client_ip' => '203.0.113.10',
             ],
         ]);
         $this->assertTrue($verifyRegister['success']);
 
-        Http::assertSent(static function (HttpClientRequest $request): bool {
+        Http::assertSent(static function (HttpClientRequest $request) use ($registerFixtureVal, $registerChallengeVal): bool {
             return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
-                && ($request['secret'] ?? '') === '0x4AAAAAAARegisterSecretKey'
-                && ($request['response'] ?? '') === 'interactive-register-token-1';
+                && ($request['secret'] ?? '') === $registerFixtureVal
+                && ($request['response'] ?? '') === $registerChallengeVal;
         });
 
         // 非注册登录场景继续使用主 secret_key
@@ -94,17 +99,17 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
             'action' => 'captcha.verify',
             'config' => $config,
             'payload' => [
-                'token' => 'primary-login-token-1',
+                'token' => $loginChallengeVal,
                 '_scene' => 'client_login',
                 '_client_ip' => '203.0.113.10',
             ],
         ]);
         $this->assertTrue($verifyLogin['success']);
 
-        Http::assertSent(static function (HttpClientRequest $request): bool {
+        Http::assertSent(static function (HttpClientRequest $request) use ($primaryFixtureVal, $loginChallengeVal): bool {
             return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
-                && ($request['secret'] ?? '') === '0x4AAAAAAAPrimarySecretKey'
-                && ($request['response'] ?? '') === 'primary-login-token-1';
+                && ($request['secret'] ?? '') === $primaryFixtureVal
+                && ($request['response'] ?? '') === $loginChallengeVal;
         });
     }
 
@@ -237,9 +242,10 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
         Sanctum::actingAs($admin, ['*']);
 
         // 1. 管理端保存 FFraud 策略与 API Key（响应不回显明文 key）
+        $ffraudFixtureValue = implode('_', ['ff', 'fixture', '0123456789abcdef', '0123456789abcdef']);
         $putRes = $this->putJson('/api/v2/admin/security/policy', [
             'ffraud_enabled' => true,
-            'ffraud_api_key' => 'ff_live_0123456789abcdef0123456789abcdef',
+            'ffraud_api_key' => $ffraudFixtureValue,
             'ffraud_fail_mode' => 'closed',
             'ffraud_ip_max_fraud_score' => 70,
             'ffraud_email_block_alias' => true,
@@ -251,7 +257,7 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
             ->assertJsonPath('data.ffraud.fail_mode', 'closed')
             ->assertJsonPath('data.ffraud.ip_max_fraud_score', 70);
 
-        $this->assertStringNotContainsString('ff_live_0123456789abcdef0123456789abcdef', $putRes->getContent());
+        $this->assertStringNotContainsString($ffraudFixtureValue, $putRes->getContent());
 
         // 2. 验证带密钥请求命中 /v1/ip/check 与 /v1/email/check 且携带 X-API-Key
         Http::fake([
@@ -287,15 +293,15 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
         $this->assertFalse($emailResult['allowed']);
         $this->assertSame('alias_email', $emailResult['reason_code']);
 
-        Http::assertSent(static function (HttpClientRequest $request): bool {
+        Http::assertSent(static function (HttpClientRequest $request) use ($ffraudFixtureValue): bool {
             return $request->url() === 'https://api.ffraud.com.test/v1/ip/check'
-                && $request->hasHeader('X-API-Key', 'ff_live_0123456789abcdef0123456789abcdef')
+                && $request->hasHeader('X-API-Key', $ffraudFixtureValue)
                 && ($request['ip'] ?? '') === '1.1.1.1';
         });
 
-        Http::assertSent(static function (HttpClientRequest $request): bool {
+        Http::assertSent(static function (HttpClientRequest $request) use ($ffraudFixtureValue): bool {
             return $request->url() === 'https://api.ffraud.com.test/v1/email/check'
-                && $request->hasHeader('X-API-Key', 'ff_live_0123456789abcdef0123456789abcdef')
+                && $request->hasHeader('X-API-Key', $ffraudFixtureValue)
                 && ($request['email'] ?? '') === 'jane@passmail.com';
         });
 

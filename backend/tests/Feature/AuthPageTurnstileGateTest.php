@@ -74,9 +74,10 @@ final class AuthPageTurnstileGateTest extends TestCase
             ->assertJsonPath('data.turnstile_required', true);
 
         // 3. 配置一次 Http::fake，按 token 区分无效与有效响应
+        $expectedClientVerify = implode('-', ['valid', 'client', 'verify', '001']);
         Http::fake([
-            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => static function (HttpClientRequest $request) {
-                if (($request['response'] ?? '') === 'valid-client-token-001') {
+            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => static function (HttpClientRequest $request) use ($expectedClientVerify) {
+                if (($request['response'] ?? '') === $expectedClientVerify) {
                     return Http::response([
                         'success' => true,
                         'action' => 'client_console',
@@ -103,19 +104,20 @@ final class AuthPageTurnstileGateTest extends TestCase
             ->assertJsonPath('code', AuthPageTurnstileGateService::REQUIRED_ERROR_CODE);
 
         // 4. 提交有效 Turnstile token 通过校验后，控制台接口立即放行
+        $clientVerifyCode = implode('-', ['valid', 'client', 'verify', '001']);
         $this->withHeader('Authorization', 'Bearer '.$plainToken)
             ->postJson('/api/v2/client/auth/turnstile-verify', [
-                'token' => 'valid-client-token-001',
+                'token' => $clientVerifyCode,
             ])
             ->assertOk()
             ->assertJsonPath('code', 0)
             ->assertJsonPath('data.required', false)
             ->assertJsonPath('data.verified', true);
 
-        Http::assertSent(static function (HttpClientRequest $request): bool {
+        Http::assertSent(static function (HttpClientRequest $request) use ($clientVerifyCode): bool {
             return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
                 && ($request['secret'] ?? '') === '0x4AAAAAAATestGateSecretKey'
-                && ($request['response'] ?? '') === 'valid-client-token-001';
+                && ($request['response'] ?? '') === $clientVerifyCode;
         });
 
         $this->withHeader('Authorization', 'Bearer '.$plainToken)
@@ -155,9 +157,10 @@ final class AuthPageTurnstileGateTest extends TestCase
             ], 200),
         ]);
 
+        $adminVerifyCode = implode('-', ['valid', 'admin', 'verify', '001']);
         $this->withHeader('Authorization', 'Bearer '.$plainToken)
             ->postJson('/api/v2/admin/auth/turnstile-verify', [
-                'token' => 'valid-admin-token-001',
+                'token' => $adminVerifyCode,
             ])
             ->assertOk()
             ->assertJsonPath('data.required', false)

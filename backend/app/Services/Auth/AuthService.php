@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace App\Services\Auth;
 
 use App\Exceptions\BusinessException;
+use App\Http\Middleware\EnforceAdminIpAllowlist;
 use App\Jobs\SendClientLoginEmailAlertJob;
 use App\Jobs\SendClientLoginFailureEmailAlertJob;
-use App\Http\Middleware\EnforceAdminIpAllowlist;
 use App\Models\AdminUser;
 use App\Models\User;
 use App\Models\UserTwoFactor;

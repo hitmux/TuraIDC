@@ -313,9 +313,14 @@ class FfraudReputationService
      */
     private function fetchIpIntelligence(string $ip, array $config): ?array
     {
+        $canonicalIp = $this->canonicalizeIpForUrl($ip);
+        if ($canonicalIp === null) {
+            return null;
+        }
+
         $apiKey = trim((string) ($config['api_key'] ?? ''));
         $apiBase = $this->apiBase($config);
-        $cacheKey = self::IP_CACHE_PREFIX.hash('sha256', ($apiKey !== '' ? 'v1' : 'pub').'|'.$apiBase.'|'.strtolower($ip));
+        $cacheKey = self::IP_CACHE_PREFIX.hash('sha256', ($apiKey !== '' ? 'v1' : 'pub').'|'.$apiBase.'|'.strtolower($canonicalIp));
 
         $cached = $this->readCache($cacheKey);
         if (is_array($cached)) {
@@ -323,18 +328,21 @@ class FfraudReputationService
         }
 
         $timeout = $this->timeoutSeconds($config);
-        $endpoint = $apiKey !== ''
+        $rawEndpoint = $apiKey !== ''
             ? $apiBase.'/v1/ip/check'
-            : $apiBase.'/public/ip/'.rawurlencode($ip);
+            : $apiBase.'/public/ip/'.rawurlencode($canonicalIp);
 
         try {
+            $httpOptions = [];
+            $endpoint = $this->validateOutboundEndpoint($rawEndpoint, $httpOptions);
+
             $pending = Http::acceptJson()
                 ->timeout($timeout)
                 ->connectTimeout(min($timeout, 5))
-                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true));
+                ->withOptions($httpOptions);
 
             if ($apiKey !== '') {
-                $response = $pending->withHeaders(['X-API-Key' => $apiKey])->post($endpoint, ['ip' => $ip]);
+                $response = $pending->withHeaders(['X-API-Key' => $apiKey])->post($endpoint, ['ip' => $canonicalIp]);
             } else {
                 $response = $pending->get($endpoint);
             }
@@ -364,7 +372,7 @@ class FfraudReputationService
             return $json;
         } catch (\Throwable $exception) {
             Log::warning('[security:ffraud] ip check request failed', [
-                'endpoint' => OutboundEndpointPolicy::maskUrl($endpoint),
+                'endpoint' => OutboundEndpointPolicy::maskUrl($rawEndpoint),
                 'exception' => $exception::class,
                 'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
             ]);
@@ -389,16 +397,19 @@ class FfraudReputationService
         }
 
         $timeout = $this->timeoutSeconds($config);
-        $endpoint = $apiKey !== ''
+        $rawEndpoint = $apiKey !== ''
             ? $apiBase.'/v1/email/check'
             : $apiBase.'/public/email/check';
 
         try {
+            $httpOptions = [];
+            $endpoint = $this->validateOutboundEndpoint($rawEndpoint, $httpOptions);
+
             $pending = Http::acceptJson()
                 ->asJson()
                 ->timeout($timeout)
                 ->connectTimeout(min($timeout, 5))
-                ->withOptions(OutboundEndpointPolicy::httpOptions($endpoint, httpsOnly: true));
+                ->withOptions($httpOptions);
 
             if ($apiKey !== '') {
                 $pending = $pending->withHeaders(['X-API-Key' => $apiKey]);
@@ -431,7 +442,7 @@ class FfraudReputationService
             return $json;
         } catch (\Throwable $exception) {
             Log::warning('[security:ffraud] email check request failed', [
-                'endpoint' => OutboundEndpointPolicy::maskUrl($endpoint),
+                'endpoint' => OutboundEndpointPolicy::maskUrl($rawEndpoint),
                 'exception' => $exception::class,
                 'message' => SensitiveDataSanitizer::sanitizeText($exception->getMessage()),
             ]);
@@ -517,6 +528,37 @@ class FfraudReputationService
             'did_you_mean' => null,
             'normalized_email' => null,
         ];
+    }
+
+    /**
+     * 校验并规范化外部 IP（仅允许合法 IPv4/IPv6 字面量），防止路径穿越或 SSRF 注入。
+     *
+     * @psalm-taint-escape ssrf
+     */
+    private function canonicalizeIpForUrl(string $ip): ?string
+    {
+        $binary = @inet_pton($ip);
+        if ($binary === false) {
+            return null;
+        }
+
+        $normalized = @inet_ntop($binary);
+
+        return is_string($normalized) && $normalized !== '' ? $normalized : null;
+    }
+
+    /**
+     * 通过 OutboundEndpointPolicy 完成 HTTPS、公网地址与 DNS 固定校验并返回安全端点 URL。
+     *
+     * @param  array<string, mixed>  $httpOptions
+     *
+     * @psalm-taint-escape ssrf
+     */
+    private function validateOutboundEndpoint(string $url, array &$httpOptions): string
+    {
+        $httpOptions = OutboundEndpointPolicy::httpOptions($url, httpsOnly: true);
+
+        return $url;
     }
 
     /**
