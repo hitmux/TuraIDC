@@ -16,7 +16,6 @@ use App\Support\DatabaseSchema;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
-use Laravel\Sanctum\PersonalAccessToken;
 use Symfony\Component\HttpFoundation\Response;
 use TuraIDC\Plugins\Captcha\Turnstile\Lib\TurnstileCaptchaService;
 
@@ -464,9 +463,9 @@ final class AuthPageTurnstileGateService
             return null;
         }
 
-        $accessToken = $user->currentAccessToken();
-        if ($accessToken instanceof PersonalAccessToken && (int) $accessToken->getKey() > 0) {
-            return $this->buildCacheKey($scope, $userId, 'pat:'.(int) $accessToken->getKey());
+        $accessTokenId = data_get($user->currentAccessToken(), 'id');
+        if (is_numeric($accessTokenId) && (int) $accessTokenId > 0) {
+            return $this->buildCacheKey($scope, $userId, 'pat:'.(int) $accessTokenId);
         }
 
         $bearer = trim((string) $request->bearerToken());

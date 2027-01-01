@@ -1986,6 +1986,16 @@ class AuthService
 
     private function verifyPassword(#[\SensitiveParameter] string $plaintext, #[\SensitiveParameter] string $stored, bool &$needsPasswordRehash = false): bool
     {
+        $legacyMatched = $this->legacyPasswordVerifier->verify($plaintext, $stored, $needsPasswordRehash);
+        if ($legacyMatched !== null) {
+            if (! $legacyMatched) {
+                // 旧哈希验密失败时补齐一次 bcrypt 耗时保护，避免时序侧信道。
+                Hash::check($plaintext, self::PASSWORD_TIMING_GUARD_HASH);
+            }
+
+            return $legacyMatched;
+        }
+
         if ($this->isBcryptHash($stored)) {
             if (! Hash::check($plaintext, $stored)) {
                 return false;
@@ -1997,12 +2007,7 @@ class AuthService
             return true;
         }
 
-        $legacyMatched = $this->legacyPasswordVerifier->verify($plaintext, $stored, $needsPasswordRehash);
-        if ($legacyMatched === true) {
-            return true;
-        }
-
-        // 未命中任何旧哈希验证器或验密失败时执行一次 bcrypt 耗时保护，避免时序侧信道。
+        // 未命中任何旧哈希验证器或非 bcrypt 哈希时执行一次 bcrypt 耗时保护，避免时序侧信道。
         Hash::check($plaintext, self::PASSWORD_TIMING_GUARD_HASH);
 
         return false;

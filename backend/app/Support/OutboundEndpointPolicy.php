@@ -18,6 +18,7 @@ final class OutboundEndpointPolicy
      * HTTP 插件使用相同准入及 cURL 连接固定，不跟随跳转或环境代理。
      *
      * @param  list<string>  $allowedHosts  显式允许解析到内网/保留地址的受信任 host 白名单（支持 *.example.com）
+     * @return array<string, mixed>
      */
     public static function httpOptions(string $url, bool $httpsOnly = true, array $allowedHosts = []): array
     {
