@@ -9,6 +9,7 @@ import { acceptAdminSession, ensureAdminSession, getAdminSessionState } from '@/
 import { hasPermissionInList } from '@/constants/permissions';
 import { t } from '@/locales';
 import router from '@/router';
+import { normalizeInternalAdminRedirect } from '@/router/adminHistory';
 import { getPermissionStore, useUserStore } from '@/store';
 import type { UserInfo } from '@/types/interface';
 import { resolveAdminHomePath } from '@/utils/route/adminHome';
@@ -87,8 +88,9 @@ router.beforeEach(async (to, from, next) => {
           next({ path: to.path, query: to.query, hash: to.hash, replace: true });
         } else {
           const rawRedirect = Array.isArray(from.query.redirect) ? from.query.redirect[0] : from.query.redirect;
+          const normalizedRedirect = rawRedirect ? normalizeInternalAdminRedirect(rawRedirect) : '';
           const safeRedirect = resolveSafeInternalPath(
-            rawRedirect || to.fullPath,
+            normalizedRedirect || to.fullPath,
             resolveAdminHomePath(userStore.userInfo?.permissions || []),
           );
           // 站内回跳地址可能携带 query（如 /admin/services?user=1），直接传 string 交由 router 原生解析
@@ -142,6 +144,8 @@ router.beforeEach(async (to, from, next) => {
     /* white list router */
     if (whiteListRouters.includes(to.path)) {
       next();
+    } else if (to.path === '/' || to.path === '/admin' || to.path === '/admin/') {
+      next({ path: '/admin/login', replace: true });
     } else {
       next({
         path: '/admin/login',

@@ -6,6 +6,7 @@ import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router
 import type { LocalizedTitle } from '@/locales';
 import { i18n, t } from '@/locales';
 
+import { createAdminWebHistory } from './adminHistory';
 import { resolveMenuActivePath } from './menuAlias';
 
 const env = import.meta.env.MODE || 'development';
@@ -107,12 +108,15 @@ export const getActive = (maxLevel = 3): string => {
 };
 
 const router = createRouter({
-  // 演示站用 hash 路由。管理端路由本身带 /admin 前缀，所以 base 仍是 '/'，
-  // 静态资源前缀由 Vite base（VITE_BASE_URL=/admin/）负责，两者互不牵连。
+  // 演示站用 hash 路由。默认部署（/ 或 /admin/）沿用 createWebHistory('/')；
+  // 配置了自定义隐藏管理入口（如 ADMIN_URL=https://example.com/control-7a91c4e6）时，
+  // 由 createAdminWebHistory 在应用层将内部 /admin/* 与外部隐藏前缀双向映射，对外不泄露 /admin。
   history:
     import.meta.env.VITE_DEMO_MODE === 'true'
       ? createWebHashHistory('/')
-      : createWebHistory(env === 'site' ? '/starter/vue-next/' : '/'),
+      : env === 'site'
+        ? createWebHistory('/starter/vue-next/')
+        : createAdminWebHistory(import.meta.env.BASE_URL),
   routes: allRoutes,
   scrollBehavior() {
     return {

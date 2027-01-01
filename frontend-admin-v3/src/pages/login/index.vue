@@ -152,6 +152,7 @@ import { adminPasskeyApi } from '@/api/auth';
 import hitmuxLogoUrl from '@/assets/hitmux-logo.svg?url';
 import { useGeeTestCaptcha } from '@/hooks/useGeeTestCaptcha';
 import { t } from '@/locales';
+import { normalizeInternalAdminRedirect } from '@/router/adminHistory';
 import { useSettingStore, useUserStore } from '@/store';
 import { resolveAdminHomePath } from '@/utils/route/adminHome';
 import { errorMessage as resolveErrorMessage } from '@/utils/userMessage';
@@ -301,10 +302,12 @@ function backToPassword() {
 
 function goAfterLogin() {
   const fallbackHome = resolveAdminHomePath(userStore.userInfo?.permissions ?? []);
-  const redirect = router.currentRoute.value.query.redirect;
+  const rawRedirect = router.currentRoute.value.query.redirect;
+  const redirectValue = Array.isArray(rawRedirect) ? rawRedirect[0] : rawRedirect;
+  const normalizedRedirect = typeof redirectValue === 'string' ? normalizeInternalAdminRedirect(redirectValue) : '';
   // 无 redirect 或非法外链时落当前角色可访问的首页：仅持非视图权限的角色（如只有 ticket.manage）
   // 不应落到无权限的 /admin/dashboard，否则守卫会反复重定向导致页面卡死。
-  router.push(resolveSafeInternalPath(redirect, fallbackHome));
+  router.push(resolveSafeInternalPath(normalizedRedirect, fallbackHome));
 }
 
 async function handlePasskeyLogin() {
