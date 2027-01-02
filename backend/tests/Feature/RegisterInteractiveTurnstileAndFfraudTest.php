@@ -67,7 +67,7 @@ final class RegisterInteractiveTurnstileAndFfraudTest extends TestCase
         $this->assertStringContainsString('REGISTER_INTERACTIVE = true', $script);
         $this->assertStringContainsString('0x4AAAAAAARegisterSiteKey', $script);
         $this->assertStringContainsString("isRegisterInteractive ? 'always' : APPEARANCE", $script);
-        $this->assertStringContainsString("isRegisterInteractive ? 'client_register' : ''", $script);
+        $this->assertStringContainsString("isRegisterInteractive ? 'client_register' : safeSceneAction", $script);
 
         Http::fake([
             'https://challenges.cloudflare.com/turnstile/v0/siteverify' => static function (HttpClientRequest $request) use ($registerFixtureVal) {
