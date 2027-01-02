@@ -41,8 +41,8 @@ class AuthService
 
     private const ADMIN_LOGIN_MAX_FAILED_ATTEMPTS = 5;
 
-    /** 账号级全局锁定阈值：仅当来自多 IP 轮换攻击时才生效，防止单 IP 恶意锁死管理员账号 */
-    private const ADMIN_LOGIN_GLOBAL_MAX_FAILED_ATTEMPTS = 10;
+    /** 账号级全局锁定阈值：仅当来自多 IP 轮换攻击（>=3 个不同 IP）时才生效，防止单 IP 恶意锁死管理员账号 */
+    private const ADMIN_LOGIN_GLOBAL_MAX_FAILED_ATTEMPTS = 5;
 
     /** 触发管理员账号级全局锁定所需的最少不同失败来源 IP 数 */
     private const ADMIN_LOGIN_GLOBAL_MIN_IPS = 3;
@@ -2565,7 +2565,7 @@ class AuthService
             }
         }
 
-        // 2. 账号级全局锁定：有 IP 上下文时仅在多 IP 轮换攻击（>=3 个不同来源 IP 且累计 >=10 次）时才生效；
+        // 2. 账号级全局锁定：有 IP 上下文时仅在多 IP 轮换攻击（>=3 个不同来源 IP 且累计 >=5 次）时才生效；
         // 无 IP 上下文（CLI 等场景）保持原 5 次兜底阈值。
         $globalAttempts = (int) $store->get($this->adminLoginFailureKey($normalizedUsername), 0);
         if ($normalizedIp === '') {

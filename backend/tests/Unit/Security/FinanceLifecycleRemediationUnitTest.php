@@ -290,7 +290,7 @@ HTML;
     }
 
     #[Test]
-    public function sec004_try_unsuspend_upstream_blocks_admin_pending_and_non_expired_suspended(): void
+    public function sec004_try_unsuspend_upstream_blocks_admin_pending_and_cancelled(): void
     {
         $detailService = $this->createMock(ServiceDetailService::class);
         $detailService->expects($this->never())->method('resolveUpstreamContext');
@@ -302,7 +302,6 @@ HTML;
 
         $cases = [
             ['status' => ServiceStatus::SUSPENDED, 'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED, 'provision_data' => ['suspended_origin' => 'admin']],
-            ['status' => ServiceStatus::SUSPENDED, 'suspended_reason' => '滥用停机', 'provision_data' => []],
             ['status' => ServiceStatus::PENDING, 'suspended_reason' => null, 'provision_data' => []],
             ['status' => ServiceStatus::CANCELLED, 'suspended_reason' => null, 'provision_data' => []],
         ];

@@ -333,7 +333,7 @@ trait HandlesAdminLogCleanup
             fclose($outHandle);
             $outHandle = null;
 
-            if (! $writeFailed && ($taskRemovedCount > 0 || $systemRemovedCount > 0) && ! is_link($logPath)) {
+            if (! $writeFailed && ($taskRemovedCount > 0 || $systemRemovedCount > 0) && ! $this->isSymlinkPath($logPath)) {
                 $perms = @fileperms($logPath);
                 @chmod($tempPath, $perms !== false ? ($perms & 0777) : 0640);
                 if (@rename($tempPath, $logPath)) {
@@ -355,6 +355,13 @@ trait HandlesAdminLogCleanup
             'task' => $taskRemovedCount,
             'runtime' => $systemRemovedCount,
         ];
+    }
+
+    private function isSymlinkPath(string $path): bool
+    {
+        clearstatcache(true, $path);
+
+        return is_link($path);
     }
 
     private function businessAuditLogCount(): int
