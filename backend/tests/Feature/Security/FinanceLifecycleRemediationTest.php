@@ -184,20 +184,19 @@ final class FinanceLifecycleRemediationTest extends TestCase
         $this->assertNotSame((int) $supplierA->id, (int) $supplierB->id);
         $this->assertNotSame((int) $serviceA->id, (int) $serviceB->id);
 
-        // 跨不同 provider_key 共享同名 upstream_ticket_id 且未提供作用域时，必须返回 40900 拒绝歧义投递
-        $sharedTid = 'shared-tid-'.$suffix;
-        $this->createTicketBinding($user, $product, 'sup-c-'.$suffix, $sharedTid, 'provider_alpha_'.$suffix);
-        $this->createTicketBinding($user, $product, 'sup-d-'.$suffix, $sharedTid, 'provider_beta_'.$suffix);
+        // 非 zjmf_finance_api provider_key 的绑定不得被 ZJMF 回调入口命中（40400 fail-closed）
+        $otherProviderTid = 'other-provider-tid-'.$suffix;
+        $this->createTicketBinding($user, $product, 'sup-c-'.$suffix, $otherProviderTid, 'provider_other_'.$suffix);
 
         try {
             $callbackService->receiveReply($sign([
-                'tid' => $sharedTid,
-                'event_id' => 'evt-ambiguous-'.$suffix,
-                'content' => '歧义同名工单回复',
+                'tid' => $otherProviderTid,
+                'event_id' => 'evt-other-provider-'.$suffix,
+                'content' => '非 ZJMF 供应商回复',
             ]), false, false);
-            $this->fail('跨供应商命中同名 tid 且未提供作用域时应返回 40900');
+            $this->fail('非 zjmf_finance_api 绑定不应被回调命中');
         } catch (BusinessException $exception) {
-            $this->assertSame(40900, $exception->getErrorCode());
+            $this->assertSame(40400, $exception->getErrorCode());
         }
     }
 
@@ -264,6 +263,7 @@ final class FinanceLifecycleRemediationTest extends TestCase
             'order_no' => 'ORD-SEC008-'.strtoupper(bin2hex(random_bytes(4))),
             'user_id' => (int) $user->id,
             'product_id' => (int) $product->id,
+            'type' => 'new',
             'billing_cycle' => BillingCycle::MONTHLY,
             'amount' => '30.00',
             'paid_amount' => '30.00',
