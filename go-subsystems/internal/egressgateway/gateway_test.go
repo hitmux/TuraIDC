@@ -1172,6 +1172,27 @@ func TestGateway_PrecheckRejectsStreamingUnsignedBodyWithConnectionClose(t *test
 		t.Fatalf("request body was read %d times on failed precheck, want 0", reads)
 	}
 
+	// 1b. Forged 64-char hex signature with valid timestamp/nonce/body-hash MUST be rejected at 0 body reads.
+	bodyForged := &trackingBody{}
+	reqForged := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110"+EndpointFetch, bodyForged)
+	reqForged.RemoteAddr = "127.0.0.1:54322"
+	reqForged.Header.Set(internalauth.HeaderTimestamp, fmt.Sprintf("%d", time.Now().UTC().Unix()))
+	reqForged.Header.Set(internalauth.HeaderNonce, "0123456789abcdef")
+	reqForged.Header.Set(internalauth.HeaderBodySHA256, strings.Repeat("0", 64))
+	reqForged.Header.Set(internalauth.HeaderSignature, strings.Repeat("0", 64))
+	recForged := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recForged, reqForged)
+
+	if recForged.Code != http.StatusUnauthorized {
+		t.Fatalf("forged signature status = %d, want 401", recForged.Code)
+	}
+	if got := strings.ToLower(recForged.Header().Get("Connection")); got != "close" {
+		t.Fatalf("forged signature Connection header = %q, want close", got)
+	}
+	if reads := bodyForged.reads.Load(); reads != 0 {
+		t.Fatalf("request body was read %d times on forged signature precheck, want 0", reads)
+	}
+
 	// 2. Non-loopback RemoteAddr is rejected with 403 + Connection: close and zero body reads by default.
 	bodyRemote := &trackingBody{}
 	reqRemote := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110"+EndpointFetch, bodyRemote)

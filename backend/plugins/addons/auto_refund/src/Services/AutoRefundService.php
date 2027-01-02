@@ -618,6 +618,8 @@ final class AutoRefundService
                             'expected_refund_invoice_id' => $invoiceId,
                             'expected_completed_refund_amount' => $expectedCompletedRefund,
                             'idempotency_key' => $idempotencyKey,
+                            'skip_upstream_termination' => true,
+                            'skip_downstream_push' => true,
                         ]), false);
                         $refundSucceeded = true;
 

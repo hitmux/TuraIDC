@@ -25,6 +25,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -593,6 +594,8 @@ def run_default_data_bootstrap(*, dry_run: bool, base_env: dict[str, str] | None
 
 def main() -> int:
     global ENV_FILE
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda _signum, _frame: (_ for _ in ()).throw(SystemExit(143)))
     args = parse_args()
 
     try:

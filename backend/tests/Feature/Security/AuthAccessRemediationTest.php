@@ -66,8 +66,13 @@ final class AuthAccessRemediationTest extends TestCase
         $user = $this->createClientUser();
         $cred = $this->bindPasskey($user);
 
-        // 1. 客户端注册挑战与删除均要求 Step-Up
+        // 1. 客户端注册挑战、Step-Up 挑战路由与删除均要求正确授权与 Step-Up
         Sanctum::actingAs($user);
+        $this->postJson('/api/v2/client/auth/passkey/step-up/options')
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonStructure(['data' => ['publicKey' => ['challenge', 'allowCredentials'], 'challenge_token']]);
+
         $this->postJson('/api/v2/client/auth/passkey/register/options', [])
             ->assertStatus(422)
             ->assertJsonPath('code', 42200);
@@ -154,12 +159,23 @@ final class AuthAccessRemediationTest extends TestCase
                 ->assertJsonPath('code', 40300);
         }
 
-        // 仅持 SETTINGS_* 权限的管理员无权经通用 /settings 访问商品域 traffic_package_catalog
+        // 仅持 SETTINGS_* 权限的管理员无权经通用 /settings 访问商品域、财务域、站点与安全域
         Sanctum::actingAs($settingsOnlyAdmin);
-        $this->postJson('/api/v2/admin/settings', [
-            'group' => 'traffic_package_catalog',
-            'settings' => ['items' => '[]'],
-        ])->assertForbidden()->assertJsonPath('code', 40300);
+        foreach (['traffic_package_catalog', 'traffic_package', 'product_display', 'finance', 'security', 'home_hero'] as $restrictedGroup) {
+            $this->postJson('/api/v2/admin/settings', [
+                'group' => $restrictedGroup,
+                'settings' => ['items' => '[]'],
+            ])->assertForbidden()->assertJsonPath('code', 40300);
+        }
+
+        // 只读 settings.view 访客无权经通用 /settings 读取 finance 与 security 分组
+        $visitorAdmin = $this->createAdmin([AdminPermissions::SETTINGS_VIEW]);
+        Sanctum::actingAs($visitorAdmin);
+        foreach (['finance', 'security'] as $sensitiveGroup) {
+            $this->getJson('/api/v2/admin/settings?group='.$sensitiveGroup)
+                ->assertForbidden()
+                ->assertJsonPath('code', 40300);
+        }
 
         // SEC-003：超管尝试保存已启用且 price=0 的流量包必须被 422 拒绝
         Sanctum::actingAs($superAdmin);

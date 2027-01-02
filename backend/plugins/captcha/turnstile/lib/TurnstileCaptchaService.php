@@ -317,14 +317,20 @@ class TurnstileCaptchaService
                 ]);
             }
 
-            // 防止将高权限门禁专用 action（client_console / admin_console）的 Turnstile token 跨场景重放至登录/注册等入口
+            // 防止将任意其他场景签发的 Turnstile token 跨场景重放（如 client_console/admin_console 或 client_register -> admin_login）；
+            // 注册页内联组件（action=client_register）同时承载注册与注册发码（email_code/phone_code + _purpose=register），按同口径放行。
+            $allowedActions = [$scene];
+            if ($purpose === 'register' && in_array($scene, ['email_code', 'phone_code'], true)) {
+                $allowedActions[] = 'client_register';
+            }
+
             if ($expectedAction === ''
                 && $scene !== ''
                 && $returnedAction !== ''
-                && in_array($returnedAction, ['client_console', 'admin_console'], true)
-                && $returnedAction !== $scene) {
-                Log::info('[captcha:turnstile] siteverify gate token replayed on different scene', [
+                && ! in_array($returnedAction, $allowedActions, true)) {
+                Log::info('[captcha:turnstile] siteverify token replayed on different scene', [
                     'scene' => $scene,
+                    'purpose' => $purpose,
                     'returned_action' => $returnedAction,
                 ]);
 

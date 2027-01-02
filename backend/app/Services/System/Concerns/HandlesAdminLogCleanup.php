@@ -212,8 +212,12 @@ trait HandlesAdminLogCleanup
     }
 
     /**
-     * 使用 SplFileObject 流式读取 + flock 排他锁 + 临时文件原子替换清理单个日志文件，
-     * 避免对大日志文件执行 file_get_contents 造成内存耗尽，并显式拒绝符号链接。
+     * 使用流式读取 + flock 排他锁清理单个日志文件，避免对大日志文件执行 file_get_contents 造成内存耗尽，
+     * 并显式拒绝符号链接。
+     *
+     * 对仍在被 PHP-FPM / 队列 worker 追加写入的活跃日志文件（laravel.log 与当日 laravel-YYYY-MM-DD.log），
+     * 在持有目标文件 LOCK_EX 的前提下执行同 inode copy-truncate，避免 rename() 替换 inode 导致并发写入
+     * 落入已 unlink 的旧 inode 而静默丢失；历史已轮转归档文件继续使用临时文件原子 rename()。
      *
      * @return array{task: int, runtime: int}
      */
@@ -223,7 +227,8 @@ trait HandlesAdminLogCleanup
             return ['task' => 0, 'runtime' => 0];
         }
 
-        $lockHandle = @fopen($logPath, 'rb');
+        $isActiveLog = $this->isActiveLogFile($logPath);
+        $lockHandle = @fopen($logPath, $isActiveLog ? 'c+b' : 'rb');
         if (! is_resource($lockHandle)) {
             return ['task' => 0, 'runtime' => 0];
         }
@@ -245,7 +250,7 @@ trait HandlesAdminLogCleanup
             }
 
             $tempPath = dirname($logPath).DIRECTORY_SEPARATOR.'.'.basename($logPath).'.cleanup.'.bin2hex(random_bytes(8)).'.tmp';
-            $outHandle = @fopen($tempPath, 'wb');
+            $outHandle = @fopen($tempPath, 'w+b');
             if (! is_resource($outHandle)) {
                 return ['task' => 0, 'runtime' => 0];
             }
@@ -296,13 +301,8 @@ trait HandlesAdminLogCleanup
                 return $writeLines($entry);
             };
 
-            $reader = new \SplFileObject($logPath, 'rb');
-            while (! $reader->eof()) {
-                $rawLine = $reader->fgets();
-                if ($rawLine === '' && $reader->eof()) {
-                    break;
-                }
-
+            rewind($lockHandle);
+            while (($rawLine = fgets($lockHandle)) !== false) {
                 $line = rtrim($rawLine, "\r\n");
                 $logDate = $this->extractLogDate($line);
                 if ($logDate !== null) {
@@ -330,15 +330,33 @@ trait HandlesAdminLogCleanup
             }
 
             fflush($outHandle);
-            fclose($outHandle);
-            $outHandle = null;
 
             if (! $writeFailed && ($taskRemovedCount > 0 || $systemRemovedCount > 0) && ! $this->isSymlinkPath($logPath)) {
-                $perms = @fileperms($logPath);
-                @chmod($tempPath, $perms !== false ? ($perms & 0777) : 0640);
-                if (@rename($tempPath, $logPath)) {
-                    $replaced = true;
+                if ($isActiveLog) {
+                    // 同 inode 流式回写 + ftruncate：保留原 inode，避免并发写入旧 fd 的日志静默丢失；
+                    // 仅在完整写回全部字节时截断，防止磁盘满等短写场景静默截断日志。
+                    $expectedSize = ftell($outHandle);
+                    rewind($outHandle);
+                    rewind($lockHandle);
+                    $copied = stream_copy_to_stream($outHandle, $lockHandle);
+                    if ($expectedSize !== false && $copied !== false && $copied === $expectedSize) {
+                        ftruncate($lockHandle, $copied);
+                        fflush($lockHandle);
+                    }
+                    fclose($outHandle);
+                    $outHandle = null;
+                } else {
+                    fclose($outHandle);
+                    $outHandle = null;
+                    $perms = @fileperms($logPath);
+                    @chmod($tempPath, $perms !== false ? ($perms & 0777) : 0640);
+                    if (@rename($tempPath, $logPath)) {
+                        $replaced = true;
+                    }
                 }
+            } else {
+                fclose($outHandle);
+                $outHandle = null;
             }
         } finally {
             if (is_resource($outHandle)) {
@@ -355,6 +373,13 @@ trait HandlesAdminLogCleanup
             'task' => $taskRemovedCount,
             'runtime' => $systemRemovedCount,
         ];
+    }
+
+    private function isActiveLogFile(string $logPath): bool
+    {
+        $base = basename($logPath);
+
+        return $base === 'laravel.log' || $base === 'laravel-'.now()->format('Y-m-d').'.log';
     }
 
     private function isSymlinkPath(string $path): bool

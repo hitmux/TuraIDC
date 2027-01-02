@@ -288,22 +288,47 @@ final class AuthAccessRemediationUnitTest extends TestCase
             $this->assertSame(40300, $exception->getErrorCode());
         }
 
-        // 负向 3：仅持有 SETTINGS_* 权限的管理员无权修改商品域 traffic_package_catalog
-        try {
-            $service->assertGenericGroupAuthorized('traffic_package_catalog', SettingService::GENERIC_OPERATION_WRITE, $settingsAdmin);
-            $this->fail('缺少 product.manage 的管理员不应能写 traffic_package_catalog');
-        } catch (BusinessException $exception) {
-            $this->assertSame(40300, $exception->getErrorCode());
+        // 负向 3：仅持有 SETTINGS_* 权限的管理员无权修改商品域、财务域、站点与安全域分组
+        foreach (['traffic_package_catalog', 'traffic_package', 'product_display', 'finance', 'security', 'home_hero'] as $restrictedGroup) {
+            try {
+                $service->assertGenericGroupAuthorized($restrictedGroup, SettingService::GENERIC_OPERATION_WRITE, $settingsAdmin);
+                $this->fail("仅持 settings.manage 的管理员不应能写 {$restrictedGroup}");
+            } catch (BusinessException $exception) {
+                $this->assertSame(40300, $exception->getErrorCode());
+            }
+        }
+
+        // 负向 4：仅持有 settings.view 的只读角色无权读取 finance 与 security 分组
+        $visitorAdmin = $this->makeAdminStub([AdminPermissions::SETTINGS_VIEW]);
+        foreach (['finance', 'security'] as $sensitiveGroup) {
+            try {
+                $service->assertGenericGroupAuthorized($sensitiveGroup, SettingService::GENERIC_OPERATION_READ, $visitorAdmin);
+                $this->fail("仅持 settings.view 的管理员不应能读 {$sensitiveGroup}");
+            } catch (BusinessException $exception) {
+                $this->assertSame(40300, $exception->getErrorCode());
+            }
         }
 
         // 正向：合法分组与对应域权限放行（保证前端页面不回归）
-        foreach (['basic', 'system', 'notification', 'finance', 'security', 'home_hero', 'referral', 'automation', 'account', 'log_archive', 'product_display', 'traffic_package'] as $allowed) {
+        foreach (['basic', 'system', 'notification', 'referral', 'automation', 'account', 'log_archive'] as $allowed) {
             $service->assertGenericGroupAuthorized($allowed, SettingService::GENERIC_OPERATION_READ, $settingsAdmin);
             $service->assertGenericGroupAuthorized($allowed, SettingService::GENERIC_OPERATION_WRITE, $settingsAdmin);
         }
 
-        $service->assertGenericGroupAuthorized('traffic_package_catalog', SettingService::GENERIC_OPERATION_READ, $productAdmin);
-        $service->assertGenericGroupAuthorized('traffic_package_catalog', SettingService::GENERIC_OPERATION_WRITE, $productAdmin);
+        $siteAdmin = $this->makeAdminStub([AdminPermissions::SITE_VIEW, AdminPermissions::SITE_MANAGE]);
+        $financeAdmin = $this->makeAdminStub([AdminPermissions::INVOICE_MANAGE]);
+
+        $service->assertGenericGroupAuthorized('home_hero', SettingService::GENERIC_OPERATION_READ, $siteAdmin);
+        $service->assertGenericGroupAuthorized('home_hero', SettingService::GENERIC_OPERATION_WRITE, $siteAdmin);
+        $service->assertGenericGroupAuthorized('finance', SettingService::GENERIC_OPERATION_READ, $financeAdmin);
+        $service->assertGenericGroupAuthorized('finance', SettingService::GENERIC_OPERATION_WRITE, $financeAdmin);
+        $service->assertGenericGroupAuthorized('security', SettingService::GENERIC_OPERATION_READ, $superAdmin);
+        $service->assertGenericGroupAuthorized('security', SettingService::GENERIC_OPERATION_WRITE, $superAdmin);
+
+        foreach (['traffic_package_catalog', 'traffic_package', 'product_display'] as $productGroup) {
+            $service->assertGenericGroupAuthorized($productGroup, SettingService::GENERIC_OPERATION_READ, $productAdmin);
+            $service->assertGenericGroupAuthorized($productGroup, SettingService::GENERIC_OPERATION_WRITE, $productAdmin);
+        }
         $service->assertGenericGroupAuthorized('traffic_package_catalog', SettingService::GENERIC_OPERATION_WRITE, $superAdmin);
 
         $this->assertTrue(true);

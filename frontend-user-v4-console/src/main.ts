@@ -2,6 +2,11 @@
 import { DEFAULT_LOCALE, applyDocumentLang } from '@turaidc/shared/locale';
 import { createApp } from 'vue';
 
+// 兼容部分第三方依赖读取 window.global，移出 index.html 内联脚本
+if (typeof window !== 'undefined' && !('global' in window)) {
+  (window as unknown as Record<string, unknown>).global = window;
+}
+
 import App from './App.vue';
 import router from './router';
 import { getSettingStore, store } from './store';

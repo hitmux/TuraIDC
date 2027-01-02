@@ -240,12 +240,31 @@ func TestSigner_PrecheckRequest(t *testing.T) {
 		}
 	}
 
-	// Valid header shapes pass PrecheckRequest without needing the body.
+	// Missing X-TuraIDC-Body-SHA256 -> ErrMissingHeader.
+	reqNoBodyHash := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	reqNoBodyHash.Header.Set(HeaderTimestamp, "1735200030")
+	reqNoBodyHash.Header.Set(HeaderNonce, "0123456789abcdef")
+	reqNoBodyHash.Header.Set(HeaderSignature, strings.Repeat("ab", 32))
+	if err := signer.PrecheckRequest(reqNoBodyHash); !errors.Is(err, ErrMissingHeader) {
+		t.Fatalf("PrecheckRequest missing body hash = %v, want ErrMissingHeader", err)
+	}
+
+	// Forged 64-char hex signature with valid timestamp/nonce/body-hash MUST be rejected at precheck.
+	reqForgedSig := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
+	reqForgedSig.Header.Set(HeaderTimestamp, "1735200030")
+	reqForgedSig.Header.Set(HeaderNonce, "0123456789abcdef")
+	reqForgedSig.Header.Set(HeaderBodySHA256, strings.Repeat("0", 64))
+	reqForgedSig.Header.Set(HeaderSignature, strings.Repeat("0", 64))
+	if err := signer.PrecheckRequest(reqForgedSig); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("PrecheckRequest forged signature = %v, want ErrInvalidSignature", err)
+	}
+
+	// Genuinely signed request passes PrecheckRequest without needing r.Body to be read.
 	reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8110/v1/egress/fetch", nil)
-	reqOK.Header.Set(HeaderTimestamp, "1735200030")
-	reqOK.Header.Set(HeaderNonce, "0123456789abcdef")
-	reqOK.Header.Set(HeaderSignature, strings.Repeat("ab", 32))
+	if err := signer.SignRequest(reqOK, []byte(`{"url":"https://example.com"}`)); err != nil {
+		t.Fatalf("SignRequest: %v", err)
+	}
 	if err := signer.PrecheckRequest(reqOK); err != nil {
-		t.Fatalf("PrecheckRequest valid headers failed: %v", err)
+		t.Fatalf("PrecheckRequest valid signed headers failed: %v", err)
 	}
 }

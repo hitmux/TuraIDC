@@ -97,11 +97,11 @@ final class PluginsIoSsrfRemediationUnitTest extends TestCase
             $this->assertStringNotContainsString($secret, $encodedSanitized, "SensitiveDataSanitizer::sanitize 未覆盖 {$key}");
         }
 
-        $queryUrl = 'https://ju.zixiyun.cn/connect.php?appid=1001&appkey=QUERY_APPKEY_999&vkey=QUERY_VKEY_888&accesshash=QUERY_HASH_777&now_jwt=QUERY_JWT_666';
+        $queryUrl = 'https://ju.zixiyun.cn/connect.php?appid=1001&appkey=QUERY_APPKEY_999&vkey=QUERY_VKEY_888&accesshash=QUERY_HASH_777&now_jwt=QUERY_JWT_666&password=QUERY_PASS_555&api_key=QUERY_APIKEY_444&signature=QUERY_SIG_333';
         $maskedLogText = SecretLogData::text($queryUrl);
         $maskedSanitizerText = SensitiveDataSanitizer::sanitizeText($queryUrl);
 
-        foreach (['QUERY_APPKEY_999', 'QUERY_VKEY_888', 'QUERY_HASH_777', 'QUERY_JWT_666'] as $secret) {
+        foreach (['QUERY_APPKEY_999', 'QUERY_VKEY_888', 'QUERY_HASH_777', 'QUERY_JWT_666', 'QUERY_PASS_555', 'QUERY_APIKEY_444', 'QUERY_SIG_333'] as $secret) {
             $this->assertStringNotContainsString($secret, $maskedLogText);
             $this->assertStringNotContainsString($secret, $maskedSanitizerText);
         }
@@ -180,9 +180,15 @@ final class PluginsIoSsrfRemediationUnitTest extends TestCase
             $this->assertStringNotContainsString('<', $decodedAgain, '多层嵌套实体不得在下游二次解码后还原为标签');
         }
 
-        // 正向回归：普通中文与常规 & 文本保持原样
+        // 正向回归：普通中文、常规 & 文本以及伴随深层实体的 URL 查询参数保持原样
         $this->assertSame("hhh\n& 客服\n已处理", TextSanitizer::cleanHtml('<p>hhh</p><p>&amp; 客服</p><script>alert(1)</script>已处理', true));
         $this->assertSame('AT&T 普通文本', TextSanitizer::clean('AT&T 普通文本'));
+
+        $urlWithDeepEntity = 'https://cloud.hitmux.com/callback?state=1&nonce=2&code=3 &amp;amp;amp;amp;lt;img src=x&amp;amp;amp;amp;gt; &l&#99999999t;script&g&#99999999t;';
+        $cleanedUrlText = TextSanitizer::clean($urlWithDeepEntity);
+        $this->assertStringContainsString('https://cloud.hitmux.com/callback?state=1&nonce=2&code=3', $cleanedUrlText);
+        $this->assertStringNotContainsString('<', $cleanedUrlText);
+        $this->assertStringNotContainsString('<', html_entity_decode($cleanedUrlText, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
     }
 
     // ── SEC-018: RichHtmlSanitizer ────────────────────────────────────────
@@ -512,12 +518,17 @@ final class PluginsIoSsrfRemediationUnitTest extends TestCase
 
         app()->useStoragePath($tempStorage);
         try {
+            $singleLogInodeBefore = @fileinode($singleLog);
             $cutoff = now()->subDays(7)->startOfDay();
             $affected = $cleaner->runFileCleanup('all_file', $cutoff);
 
             $this->assertSame(1, $affected['task'] ?? null);
             $this->assertSame(1, $affected['runtime'] ?? null);
             $this->assertSame(1, $affected['daily_files'] ?? null);
+
+            // 活跃 laravel.log 必须保持原 inode 不变（同 inode copy-truncate，防并发 worker 丢日志）
+            clearstatcache(true, $singleLog);
+            $this->assertSame($singleLogInodeBefore, @fileinode($singleLog));
 
             $remaining = (string) file_get_contents($singleLog);
             $this->assertStringNotContainsString('old runtime failure', $remaining);

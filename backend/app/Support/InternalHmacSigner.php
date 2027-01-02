@@ -24,6 +24,8 @@ final readonly class InternalHmacSigner
 
     public const HEADER_SIGNATURE = 'X-TuraIDC-Signature';
 
+    public const HEADER_BODY_SHA256 = 'X-TuraIDC-Body-SHA256';
+
     public const DEFAULT_MAX_SKEW_SECONDS = 60;
 
     private SecretSigner $signer;
@@ -96,6 +98,7 @@ final readonly class InternalHmacSigner
         return [
             self::HEADER_TIMESTAMP => (string) $ts,
             self::HEADER_NONCE => $resolvedNonce,
+            self::HEADER_BODY_SHA256 => hash('sha256', $rawBody),
             self::HEADER_SIGNATURE => $this->sign($method, $path, $ts, $resolvedNonce, $rawBody),
         ];
     }

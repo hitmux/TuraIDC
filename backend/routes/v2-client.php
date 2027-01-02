@@ -137,9 +137,10 @@ Route::middleware(['auth:sanctum', 'ensure.client'])->group(function (): void {
         Route::post('/recovery-codes', [TwoFactorController::class, 'regenerate'])->middleware(['forbid.impersonated.mutation', 'throttle:5,1,client-auth-2fa-recovery-codes']);
     });
 
-    // 个人安全设置：Passkey 自助管理（添加 / 列表 / 删除，禁止代登录会话变更并独立限流）
+    // 个人安全设置：Passkey 自助管理（添加 / 列表 / 删除 / Step-Up 挑战，禁止代登录会话变更并独立限流）
     Route::prefix('auth/passkey')->group(function (): void {
         Route::get('/', [PasskeyController::class, 'index']);
+        Route::post('/step-up/options', [PasskeyController::class, 'stepUpOptions'])->middleware(['forbid.impersonated.mutation', 'throttle:10,1,client-auth-passkey-step-up-options']);
         Route::post('/register/options', [PasskeyController::class, 'registerOptions'])->middleware(['forbid.impersonated.mutation', 'throttle:10,1,client-auth-passkey-register-options']);
         Route::post('/register', [PasskeyController::class, 'register'])->middleware(['forbid.impersonated.mutation', 'throttle:10,1,client-auth-passkey-register']);
         Route::delete('/{credential}', [PasskeyController::class, 'destroy'])->middleware(['forbid.impersonated.mutation', 'throttle:10,1,client-auth-passkey-delete'])->whereNumber('credential');

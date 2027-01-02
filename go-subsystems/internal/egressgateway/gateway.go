@@ -336,12 +336,21 @@ func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request, max
 		return nil, false
 	}
 
-	// Pre-check auth headers before reading r.Body and force Connection: close on
-	// failure so net/http does not drain unread streaming bodies for Keep-Alive.
+	// Verify shared-secret HMAC over headers + X-TuraIDC-Body-SHA256 before reading a single byte
+	// of r.Body, and check nonce replay immediately after HMAC passes so neither unauthenticated
+	// callers nor captured-header replays can force a 32 MiB body read.
 	if err := s.signer.PrecheckRequest(r); err != nil {
 		s.metrics.IncAuthRejected()
 		s.logger.Warn("egress_gateway_auth_rejected", "path", r.URL.Path, "reason", err.Error())
 		writeJSONAndClose(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: " + err.Error()})
+		return nil, false
+	}
+
+	nonce := strings.TrimSpace(r.Header.Get(internalauth.HeaderNonce))
+	if !s.nonces.CheckAndMark(nonce) {
+		s.metrics.IncAuthRejected()
+		s.logger.Warn("egress_gateway_nonce_replayed", "path", r.URL.Path)
+		writeJSONAndClose(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: replayed nonce"})
 		return nil, false
 	}
 
@@ -360,15 +369,7 @@ func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request, max
 	if err := s.signer.VerifyRequest(r, body); err != nil {
 		s.metrics.IncAuthRejected()
 		s.logger.Warn("egress_gateway_auth_rejected", "path", r.URL.Path, "reason", err.Error())
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: " + err.Error()})
-		return nil, false
-	}
-
-	nonce := strings.TrimSpace(r.Header.Get(internalauth.HeaderNonce))
-	if !s.nonces.CheckAndMark(nonce) {
-		s.metrics.IncAuthRejected()
-		s.logger.Warn("egress_gateway_nonce_replayed", "path", r.URL.Path)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: replayed nonce"})
+		writeJSONAndClose(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: " + err.Error()})
 		return nil, false
 	}
 

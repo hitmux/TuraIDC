@@ -46,6 +46,20 @@ final class PasskeyController extends Controller
         ]);
     }
 
+    /** Step-Up 二次验证第一步：下发当前客户已有 Passkey 的断言挑战（用于无密码/纯 OAuth 账号增删备用 Passkey） */
+    public function stepUpOptions(Request $request): JsonResponse
+    {
+        $user = $this->currentUser($request);
+
+        return $this->success(
+            $this->webAuthn->createStepUpOptions(
+                UserTwoFactor::TYPE_CLIENT,
+                (int) $user->id,
+                $request->userAgent(),
+            )
+        );
+    }
+
     /** 添加 Passkey 第一步：完成 step-up 核验后下发注册挑战 */
     public function registerOptions(ClientPasskeyStepUpRequest $request): JsonResponse
     {

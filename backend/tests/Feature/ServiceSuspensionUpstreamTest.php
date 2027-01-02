@@ -60,7 +60,7 @@ class ServiceSuspensionUpstreamTest extends TestCase
         $service = $stack['service'];
         $service->forceFill([
             'status' => ServiceStatus::SUSPENDED,
-            'suspended_reason' => '到期暂停',
+            'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
         ])->save();
 
         $restored = app(ServiceSuspensionService::class)->tryUnsuspendUpstream($service, true);
@@ -76,7 +76,7 @@ class ServiceSuspensionUpstreamTest extends TestCase
         // 但可以通过移除服务绑定让 resolveUpstreamContext 抛异常，验证失败路径被吞掉。
         $stack = $this->makeDemoServiceStack();
         $service = $stack['service'];
-        $service->forceFill(['status' => ServiceStatus::SUSPENDED, 'suspended_reason' => 'x'])->save();
+        $service->forceFill(['status' => ServiceStatus::SUSPENDED, 'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED])->save();
 
         DB::table('service_upstream_bindings')->where('service_id', (int) $service->id)->delete();
 
@@ -105,7 +105,10 @@ class ServiceSuspensionUpstreamTest extends TestCase
             $this->assertSame('当前实例不支持该操作', $exception->getMessage());
         }
 
-        $service->forceFill(['status' => ServiceStatus::SUSPENDED])->save();
+        $service->forceFill([
+            'status' => ServiceStatus::SUSPENDED,
+            'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
+        ])->save();
         try {
             $suspensions->unsuspendForUser($stack['user'], (int) $service->id, []);
             $this->fail('kuaikuai_ecs 手工解除暂停必须返回 42200');
@@ -135,7 +138,10 @@ class ServiceSuspensionUpstreamTest extends TestCase
             $this->assertSame(42200, $exception->getErrorCode());
         }
 
-        $service->forceFill(['status' => ServiceStatus::SUSPENDED])->save();
+        $service->forceFill([
+            'status' => ServiceStatus::SUSPENDED,
+            'suspended_reason' => Service::SUSPENDED_REASON_EXPIRED,
+        ])->save();
         try {
             $guarded->unsuspendForUser($stack['user'], (int) $service->id, []);
             $this->fail('无 put() 的 runtime 解除暂停必须返回 42200');

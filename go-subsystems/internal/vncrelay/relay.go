@@ -631,6 +631,11 @@ func (s *Server) relaySession(clientConn, upstreamConn *websocket.Conn, maskedTo
 
 		done := make(chan error, 1)
 		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					done <- fmt.Errorf("close conn panic: %T", rec)
+				}
+			}()
 			done <- conn.Close(code, truncateCloseReason(reason))
 		}()
 

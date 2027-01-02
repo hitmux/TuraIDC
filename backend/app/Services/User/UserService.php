@@ -13,6 +13,7 @@ use App\Constants\PaymentStatus;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
 use App\Http\Resources\Finance\FinanceLedgerResource;
+use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\AccountTransaction;
 use App\Models\AgentGroup;
 use App\Models\ApiKey;
@@ -34,6 +35,7 @@ use App\Models\WebAuthnCredential;
 use App\Services\Automation\ServiceStatusSyncService;
 use App\Services\ClientServiceConsole\ClientServiceConsoleService;
 use App\Services\ClientServiceConsole\ServiceChangeRecovery;
+use App\Services\ClientServiceConsole\ServiceSuspensionService;
 use App\Services\Finance\FinanceLedgerQueryService;
 use App\Services\Finance\InvoiceRefundResourceGuard;
 use App\Services\Finance\InvoiceService;
@@ -45,6 +47,7 @@ use App\Services\System\NotificationService;
 use App\Services\System\OperationLogService;
 use App\Services\System\SettingService;
 use App\Services\User\Concerns\HandlesAdminUserServices;
+use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
 use App\Support\AccountIdentifier;
 use App\Support\DatabaseSchema;
 use App\Support\SqlLike;
@@ -758,8 +761,9 @@ class UserService
         $shouldCancelService = $isFullRefund || ! empty($data['terminate_service']);
 
         // 全额退款（或显式要求终止服务）完成后，持行锁将服务置为 CANCELLED，防止「已退款但服务仍继续运行」
+        $serviceCancelled = false;
         if ($shouldCancelService) {
-            DB::transaction(function () use ($service, $user): void {
+            $serviceCancelled = DB::transaction(function () use ($service, $user): bool {
                 $lockedService = Service::query()
                     ->where('id', (int) $service->id)
                     ->where('user_id', (int) $user->id)
@@ -771,8 +775,44 @@ class UserService
                         'status' => ServiceStatus::CANCELLED,
                         'suspended_reason' => '服务已退款取消',
                     ])->save();
+
+                    return true;
                 }
+
+                return false;
             });
+        }
+
+        // 事务提交后同步通知 ZJMF 下游并尽力销毁上游宿主机（失败仅落盘待补做标记，不回滚已完成退款）；
+        // 内部编排方（如 AutoRefundService）已自行依据站点策略控制下游推送与上游退订时，可通过内部上下文标记避免重复执行或绕过策略开关。
+        $skipDownstreamPush = (bool) ($context['skip_downstream_push'] ?? false);
+        $skipUpstreamTermination = (bool) ($context['skip_upstream_termination'] ?? false);
+        if ($serviceCancelled) {
+            if (! $skipDownstreamPush) {
+                PushServiceToZjmfDownstreamJob::dispatch(
+                    (int) $service->id,
+                    ZjmfDownstreamPushService::TYPE_TERMINATE
+                );
+            }
+
+            if (! $skipUpstreamTermination) {
+                $freshService = $service->fresh() ?? $service;
+                $upstreamTerminated = app(ServiceSuspensionService::class)
+                    ->tryTerminateUpstream($freshService, '管理员退款终止');
+
+                if (! $upstreamTerminated) {
+                    DB::transaction(function () use ($service): void {
+                        $locked = Service::query()->lockForUpdate()->find((int) $service->id);
+                        if (! $locked instanceof Service) {
+                            return;
+                        }
+                        $provisionData = is_array($locked->provision_data ?? null) ? $locked->provision_data : [];
+                        $provisionData['admin_refund_upstream_terminate_pending'] = true;
+                        $provisionData['admin_refund_upstream_terminate_pending_at'] = now()->toDateTimeString();
+                        $locked->forceFill(['provision_data' => $provisionData])->save();
+                    });
+                }
+            }
         }
 
         if (($result['already_refunded'] ?? false) !== true) {

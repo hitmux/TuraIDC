@@ -46,8 +46,16 @@ class TextSanitizer
         }
 
         if (! $converged && self::decodeEntitiesOnce($normalized) !== $normalized) {
-            // 超过 3 轮仍存在可解码的嵌套实体：fail-closed 剥离残留实体标记，避免下游二次解码还原标签。
-            $normalized = preg_replace('/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);?/i', '', $normalized) ?? $normalized;
+            // 超过 3 轮仍存在可解码的嵌套实体：有界循环剥离分号结尾实体、数字实体以及无分号尖括号/嵌套实体，
+            // 既防止拼接载荷（如 &l&#99999999t;）剥离后重新拼出实体，又不误删普通 URL 查询串中的 &param=value。
+            for ($stripPass = 0; $stripPass < self::MAX_ENTITY_DECODE_PASSES; $stripPass++) {
+                $beforeStrip = $normalized;
+                $normalized = preg_replace('/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i', '', $normalized) ?? $normalized;
+                $normalized = preg_replace('/&(?:#[0-9]+|#x[0-9a-f]+|(?:lt|gt|amp)(?![a-z0-9]))/i', '', $normalized) ?? $normalized;
+                if ($normalized === $beforeStrip) {
+                    break;
+                }
+            }
         }
 
         return $normalized;

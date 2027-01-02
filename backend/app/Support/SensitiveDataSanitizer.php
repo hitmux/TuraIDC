@@ -311,7 +311,7 @@ final class SensitiveDataSanitizer
         }
 
         $sanitized = preg_replace(
-            '/([?&](?:secret|token|access_token|refresh_token|code|code_verifier|social_exchange|app[-_]?key|app[-_]?secret|v[-_]?key|vaptcha[-_]?vkey|access[-_]?hash|now[-_]?jwt|jwt|api[-_]?secret|client[-_]?key)=)([^&\s#"\']+)/iu',
+            '/([?&](?:code|'.SecretLogData::FIELD.')=)([^&\s#"\']+)/iu',
             '$1"'.self::REDACTED.'"',
             $sanitized
         ) ?? $sanitized;

@@ -54,6 +54,7 @@ LUA;
             'verify_bound_email' => 'verify_bound_email',
             'change_email', 'bind_email' => 'change_email',
             'verify_bound_phone', 'verify_phone' => 'verify_bound_phone',
+            'passkey_step_up' => 'passkey_step_up',
             'change_phone', 'phone_change', 'update_phone' => 'change_phone',
             'bind_phone', 'new_phone' => 'bind_phone',
             'alipay_account' => 'alipay_account',

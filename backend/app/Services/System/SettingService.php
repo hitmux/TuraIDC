@@ -82,14 +82,14 @@ class SettingService
             self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
         ],
         'finance' => [
-            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
-            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_READ => AdminPermissions::INVOICE_MANAGE,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::INVOICE_MANAGE,
             self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
         ],
         'security' => [
-            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
-            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
-            self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
+            self::GENERIC_OPERATION_READ => AdminPermissions::ALL,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::ALL,
+            self::GENERIC_OPERATION_SECRET => AdminPermissions::ALL,
         ],
         'log_archive' => [
             self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
@@ -97,13 +97,13 @@ class SettingService
             self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
         ],
         'home_hero' => [
-            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
-            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_READ => AdminPermissions::SITE_VIEW,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::SITE_MANAGE,
             self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
         ],
         'traffic_package' => [
-            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
-            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_READ => AdminPermissions::PRODUCT_LIST,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::PRODUCT_MANAGE,
             self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
         ],
         'traffic_package_catalog' => [
@@ -117,8 +117,8 @@ class SettingService
             self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
         ],
         'product_display' => [
-            self::GENERIC_OPERATION_READ => AdminPermissions::SETTINGS_VIEW,
-            self::GENERIC_OPERATION_WRITE => AdminPermissions::SETTINGS_MANAGE,
+            self::GENERIC_OPERATION_READ => AdminPermissions::PRODUCT_LIST,
+            self::GENERIC_OPERATION_WRITE => AdminPermissions::PRODUCT_MANAGE,
             self::GENERIC_OPERATION_SECRET => AdminPermissions::SETTINGS_SECRET_REVEAL,
         ],
         'content' => [

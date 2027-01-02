@@ -160,10 +160,33 @@ export interface ClientUpdateEmailPayload {
   [key: string]: unknown;
 }
 
+/** 客户端 Passkey Step-Up 二次断言载荷 */
+export interface ClientPasskeyAssertionPayload {
+  challenge_token: string;
+  credential_id: string;
+  client_data_json: string;
+  authenticator_data: string;
+  signature: string;
+}
+
+/** 客户端 Passkey 敏感操作（注册挑战下发 / 删除凭证）的 Step-Up 请求体 */
+export interface ClientPasskeyStepUpPayload {
+  password?: string;
+  code?: string;
+  recovery_code?: string;
+  email_code?: string;
+  phone_code?: string;
+  step_up_token?: string;
+  passkey_assertion?: ClientPasskeyAssertionPayload;
+  [key: string]: unknown;
+}
+
 /** 客户端 Passkey（WebAuthn）：无密码登录 + 自助管理，与管理员侧同一套动作名 */
 export const clientPasskeyApi = {
   list: () => getEnvelope<{ items: ClientPasskeyCredential[] }>('/v2/client/auth/passkey'),
-  registerOptions: () => postEnvelope<ClientPasskeyChallenge>('/v2/client/auth/passkey/register/options'),
+  stepUpOptions: () => postEnvelope<ClientPasskeyChallenge>('/v2/client/auth/passkey/step-up/options'),
+  registerOptions: (data: ClientPasskeyStepUpPayload) =>
+    postEnvelope<ClientPasskeyChallenge>('/v2/client/auth/passkey/register/options', data),
   register: (data: {
     challenge_token: string;
     client_data_json: string;
@@ -171,8 +194,8 @@ export const clientPasskeyApi = {
     label?: string;
     transports?: string[];
   }) => postEnvelope<{ credential: ClientPasskeyCredential }>('/v2/client/auth/passkey/register', data),
-  remove: (credentialId: number) =>
-    request.delete(`/v2/client/auth/passkey/${credentialId}`) as Promise<ApiEnvelope<null>>,
+  remove: (credentialId: number, data: ClientPasskeyStepUpPayload) =>
+    request.delete(`/v2/client/auth/passkey/${credentialId}`, { data }) as Promise<ApiEnvelope<null>>,
   loginOptions: (username: string) =>
     postEnvelope<ClientPasskeyChallenge>('/v2/client/auth/passkey/login/options', { username }, SILENT_ERROR_CONFIG),
   login: (data: {

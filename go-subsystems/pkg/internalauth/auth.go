@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	HeaderTimestamp = "X-TuraIDC-Timestamp"
-	HeaderNonce     = "X-TuraIDC-Nonce"
-	HeaderSignature = "X-TuraIDC-Signature"
+	HeaderTimestamp  = "X-TuraIDC-Timestamp"
+	HeaderNonce      = "X-TuraIDC-Nonce"
+	HeaderSignature  = "X-TuraIDC-Signature"
+	HeaderBodySHA256 = "X-TuraIDC-Body-SHA256"
 
 	DefaultMaxSkew = 60 * time.Second
 	MinNonceLength = 8
@@ -29,6 +30,7 @@ var (
 	ErrMissingHeader    = errors.New("internalauth: missing required authentication header")
 	ErrInvalidTimestamp = errors.New("internalauth: invalid timestamp header")
 	ErrInvalidNonce     = errors.New("internalauth: invalid nonce header")
+	ErrInvalidBodyHash  = errors.New("internalauth: invalid body hash header")
 	ErrClockSkew        = errors.New("internalauth: timestamp outside allowed clock skew window")
 	ErrInvalidSignature = errors.New("internalauth: invalid signature")
 )
@@ -99,27 +101,39 @@ func defaultNonce() (string, error) {
 	return hex.EncodeToString(buf[:]), nil
 }
 
-// CanonicalString builds the exact HMAC payload:
-// METHOD + "\n" + PATH + "\n" + TIMESTAMP + "\n" + NONCE + "\n" + SHA256_HEX(BODY).
+// CanonicalStringWithBodyHash builds the exact HMAC payload using a precomputed lowercase hex SHA-256 body digest:
+// METHOD + "\n" + PATH + "\n" + TIMESTAMP + "\n" + NONCE + "\n" + BODY_SHA256_HEX.
 // Non-root paths have trailing slashes stripped to align with Laravel $request->path().
-func CanonicalString(method, path, timestamp, nonce string, body []byte) string {
+func CanonicalStringWithBodyHash(method, path, timestamp, nonce, bodyHashHex string) string {
 	trimmedPath := strings.Trim(strings.TrimSpace(path), "/")
 	normalizedPath := "/"
 	if trimmedPath != "" {
 		normalizedPath = "/" + trimmedPath
 	}
-	bodySum := sha256.Sum256(body)
 	return strings.ToUpper(strings.TrimSpace(method)) + "\n" +
 		normalizedPath + "\n" +
 		strings.TrimSpace(timestamp) + "\n" +
 		strings.TrimSpace(nonce) + "\n" +
-		hex.EncodeToString(bodySum[:])
+		strings.ToLower(strings.TrimSpace(bodyHashHex))
+}
+
+// CanonicalString builds the exact HMAC payload:
+// METHOD + "\n" + PATH + "\n" + TIMESTAMP + "\n" + NONCE + "\n" + SHA256_HEX(BODY).
+// Non-root paths have trailing slashes stripped to align with Laravel $request->path().
+func CanonicalString(method, path, timestamp, nonce string, body []byte) string {
+	bodySum := sha256.Sum256(body)
+	return CanonicalStringWithBodyHash(method, path, timestamp, nonce, hex.EncodeToString(bodySum[:]))
+}
+
+func (s *Signer) computeMACWithBodyHash(method, path, timestamp, nonce, bodyHashHex string) []byte {
+	mac := hmac.New(sha256.New, s.secret)
+	_, _ = mac.Write([]byte(CanonicalStringWithBodyHash(method, path, timestamp, nonce, bodyHashHex)))
+	return mac.Sum(nil)
 }
 
 func (s *Signer) computeMAC(method, path, timestamp, nonce string, body []byte) []byte {
-	mac := hmac.New(sha256.New, s.secret)
-	_, _ = mac.Write([]byte(CanonicalString(method, path, timestamp, nonce, body)))
-	return mac.Sum(nil)
+	bodySum := sha256.Sum256(body)
+	return s.computeMACWithBodyHash(method, path, timestamp, nonce, hex.EncodeToString(bodySum[:]))
 }
 
 // Sign generates timestamp, nonce, and hex-encoded HMAC-SHA256 signature.
@@ -136,7 +150,7 @@ func (s *Signer) Sign(method, path string, body []byte) (timestamp, nonce, signa
 	return timestamp, nonce, signature, nil
 }
 
-// SignRequest attaches X-TuraIDC-Timestamp, X-TuraIDC-Nonce, and X-TuraIDC-Signature to req.
+// SignRequest attaches X-TuraIDC-Timestamp, X-TuraIDC-Nonce, X-TuraIDC-Body-SHA256, and X-TuraIDC-Signature to req.
 func (s *Signer) SignRequest(req *http.Request, body []byte) error {
 	if req == nil || req.URL == nil {
 		return errors.New("internalauth: nil request or URL")
@@ -145,25 +159,54 @@ func (s *Signer) SignRequest(req *http.Request, body []byte) error {
 	if err != nil {
 		return err
 	}
+	bodySum := sha256.Sum256(body)
 	req.Header.Set(HeaderTimestamp, ts)
 	req.Header.Set(HeaderNonce, nonce)
+	req.Header.Set(HeaderBodySHA256, hex.EncodeToString(bodySum[:]))
 	req.Header.Set(HeaderSignature, sig)
 	return nil
 }
 
-// PrecheckRequest validates internal authentication headers (presence, nonce length,
-// timestamp format and clock skew window, and 64-char hex signature format) before
-// reading r.Body so unauthenticated or malformed requests can be rejected cheaply.
+// PrecheckRequest validates internal authentication headers AND proves shared-secret possession
+// in constant time against X-TuraIDC-Body-SHA256 before reading a single byte of r.Body.
+// Unauthenticated callers (even with syntactically valid headers) are rejected at 0 body bytes.
 func (s *Signer) PrecheckRequest(req *http.Request) error {
 	if req == nil || req.URL == nil {
 		return errors.New("internalauth: nil request or URL")
 	}
-	_, err := s.precheckHeaders(
-		req.Header.Get(HeaderTimestamp),
-		req.Header.Get(HeaderNonce),
-		req.Header.Get(HeaderSignature),
-	)
-	return err
+	ts := req.Header.Get(HeaderTimestamp)
+	nonce := req.Header.Get(HeaderNonce)
+	sig := req.Header.Get(HeaderSignature)
+	gotMAC, err := s.precheckHeaders(ts, nonce, sig)
+	if err != nil {
+		return err
+	}
+
+	bodyHashHex, err := validateHexDigest(req.Header.Get(HeaderBodySHA256))
+	if err != nil {
+		return err
+	}
+
+	expectedMAC := s.computeMACWithBodyHash(req.Method, req.URL.Path, ts, nonce, bodyHashHex)
+	if !hmac.Equal(gotMAC, expectedMAC) {
+		return ErrInvalidSignature
+	}
+	return nil
+}
+
+func validateHexDigest(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return "", ErrMissingHeader
+	}
+	if len(trimmed) != hex.EncodedLen(sha256.Size) {
+		return "", ErrInvalidBodyHash
+	}
+	decoded, err := hex.DecodeString(trimmed)
+	if err != nil || len(decoded) != sha256.Size {
+		return "", ErrInvalidBodyHash
+	}
+	return trimmed, nil
 }
 
 func (s *Signer) precheckHeaders(timestamp, nonce, signature string) ([]byte, error) {
@@ -226,10 +269,22 @@ func (s *Signer) Verify(method, path string, body []byte, timestamp, nonce, sign
 	return nil
 }
 
-// VerifyRequest extracts the three internal auth headers from req and verifies them.
+// VerifyRequest extracts the internal auth headers from req and verifies them against body.
+// If X-TuraIDC-Body-SHA256 is present, it must also match SHA-256(body) in constant time.
 func (s *Signer) VerifyRequest(req *http.Request, body []byte) error {
 	if req == nil || req.URL == nil {
 		return errors.New("internalauth: nil request or URL")
+	}
+	if rawHash := strings.TrimSpace(req.Header.Get(HeaderBodySHA256)); rawHash != "" {
+		headerHash, err := validateHexDigest(rawHash)
+		if err != nil {
+			return err
+		}
+		actualSum := sha256.Sum256(body)
+		actualHash := hex.EncodeToString(actualSum[:])
+		if !hmac.Equal([]byte(headerHash), []byte(actualHash)) {
+			return ErrInvalidSignature
+		}
 	}
 	return s.Verify(
 		req.Method,

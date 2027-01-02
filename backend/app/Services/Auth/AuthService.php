@@ -2596,20 +2596,23 @@ class AuthService
         $store = Cache::store('redis_volatile');
         $expiresAt = now()->addSeconds(self::ADMIN_LOGIN_FAILED_WINDOW_SECONDS);
 
+        // 先 add(0, ttl) 再原子 increment，避免并发丢计数及每次失败无限续期 TTL
         $accountKey = $this->adminLoginFailureKey($normalizedUsername);
-        $attempts = (int) $store->increment($accountKey, 1);
-        $store->put($accountKey, $attempts, $expiresAt);
+        $store->add($accountKey, 0, $expiresAt);
+        $store->increment($accountKey, 1);
 
         $normalizedIp = trim((string) ($ip ?? ''));
         if ($normalizedIp !== '') {
             $ipKey = $this->adminLoginIpFailureKey($normalizedUsername, $normalizedIp);
-            $ipAttempts = (int) $store->increment($ipKey, 1);
-            $store->put($ipKey, $ipAttempts, $expiresAt);
+            $store->add($ipKey, 0, $expiresAt);
+            $store->increment($ipKey, 1);
 
             $ipsKey = $this->adminLoginFailedIpsKey($normalizedUsername);
             $ips = (array) $store->get($ipsKey, []);
-            $ips[$normalizedIp] = true;
-            $store->put($ipsKey, $ips, $expiresAt);
+            if (! isset($ips[$normalizedIp])) {
+                $ips[$normalizedIp] = true;
+                $store->put($ipsKey, $ips, $expiresAt);
+            }
         }
 
         $this->loginRiskControlService->recordFailedAttempt(

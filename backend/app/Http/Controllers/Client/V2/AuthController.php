@@ -625,8 +625,8 @@ class AuthController extends Controller
             return $this->sendAnonymousLoginCode($request, 'sms', $phone, $purpose);
         }
 
-        // 旧手机验证场景：目标必须是当前账号已绑定的手机，防止向任意号码发送旧码
-        if ($purpose === 'verify_bound_phone') {
+        // 旧手机 / Passkey Step-Up 验证场景：目标必须是当前账号已绑定的手机，防止向任意号码发码
+        if (in_array($purpose, ['verify_bound_phone', 'passkey_step_up'], true)) {
             $currentUser = $this->resolveAuthenticatedClient($request);
             $currentPhone = $currentUser instanceof User ? trim((string) ($currentUser->phone ?? '')) : '';
             if ($currentPhone === '' || $currentPhone !== $phone) {
@@ -729,8 +729,8 @@ class AuthController extends Controller
             return $this->sendAnonymousLoginCode($request, 'email', $email, 'reset_password');
         }
 
-        // 旧邮箱验证场景：只校验黑名单，不以新注册白名单拦截存量老邮箱
-        if ($purpose === 'verify_bound_email') {
+        // 旧邮箱 / Passkey Step-Up 验证场景：只校验黑名单，不以新注册白名单拦截存量老邮箱，且必须与当前绑定邮箱一致
+        if (in_array($purpose, ['verify_bound_email', 'passkey_step_up'], true)) {
             $this->emailPolicyService->assertNotBanned($email, (string) $request->ip());
             $currentUser = $this->resolveAuthenticatedClient($request);
             $currentEmail = $currentUser instanceof User ? trim((string) ($currentUser->email ?? '')) : '';

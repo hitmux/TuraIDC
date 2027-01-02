@@ -26,6 +26,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2089,6 +2090,8 @@ def run_migration(
 
 
 def main() -> int:
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda _signum, _frame: (_ for _ in ()).throw(SystemExit(143)))
     args = parse_args()
     dump_path = Path(args.dump).expanduser().resolve()
     env_file = Path(args.env).expanduser().resolve()

@@ -7,14 +7,18 @@ namespace Tests\Feature\Security;
 use App\Constants\BillingCycle;
 use App\Constants\InvoiceStatus;
 use App\Constants\InvoiceType;
+use App\Constants\OrderStatus;
 use App\Constants\PaymentGatewayCode;
 use App\Constants\PaymentStatus;
 use App\Constants\ProductType;
 use App\Constants\ServiceStatus;
 use App\Exceptions\BusinessException;
+use App\Jobs\PushServiceToZjmfDownstreamJob;
 use App\Models\IntegrationPlugin;
 use App\Models\IntegrationPluginBinding;
 use App\Models\Invoice;
+use App\Models\OperationLog;
+use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Product;
 use App\Models\Service;
@@ -24,6 +28,8 @@ use App\Models\SupplierPluginBinding;
 use App\Models\Ticket;
 use App\Models\TicketUpstreamBinding;
 use App\Models\User;
+use App\Services\ClientServiceConsole\SecurityGroupOwnershipBackfillService;
+use App\Services\ClientServiceConsole\ServiceSuspensionService;
 use App\Services\Finance\PaymentService;
 use App\Services\Integrations\Payments\PaymentChannelService;
 use App\Services\Integrations\Plugins\PluginConfigRepository;
@@ -34,8 +40,12 @@ use App\Services\Integrations\Plugins\PluginScanner;
 use App\Services\Provisioning\ServiceRenewService;
 use App\Services\Ticket\TicketUpstreamCallbackService;
 use App\Services\Upstream\ProviderKey;
+use App\Services\User\UserService;
 use App\Services\ZjmfUpstream\UpgradeService;
+use App\Services\ZjmfUpstream\ZjmfDownstreamPushService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Queue;
+use Mockery;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionMethod;
 use Tests\TestCase;
@@ -173,6 +183,140 @@ final class FinanceLifecycleRemediationTest extends TestCase
         $this->assertSame(1, $ticketB->replies()->count());
         $this->assertNotSame((int) $supplierA->id, (int) $supplierB->id);
         $this->assertNotSame((int) $serviceA->id, (int) $serviceB->id);
+
+        // 跨不同 provider_key 共享同名 upstream_ticket_id 且未提供作用域时，必须返回 40900 拒绝歧义投递
+        $sharedTid = 'shared-tid-'.$suffix;
+        $this->createTicketBinding($user, $product, 'sup-c-'.$suffix, $sharedTid, 'provider_alpha_'.$suffix);
+        $this->createTicketBinding($user, $product, 'sup-d-'.$suffix, $sharedTid, 'provider_beta_'.$suffix);
+
+        try {
+            $callbackService->receiveReply($sign([
+                'tid' => $sharedTid,
+                'event_id' => 'evt-ambiguous-'.$suffix,
+                'content' => '歧义同名工单回复',
+            ]), false, false);
+            $this->fail('跨供应商命中同名 tid 且未提供作用域时应返回 40900');
+        } catch (BusinessException $exception) {
+            $this->assertSame(40900, $exception->getErrorCode());
+        }
+    }
+
+    #[Test]
+    public function sec005_backfill_owned_security_group_ids_replays_create_delete_and_ignores_apply(): void
+    {
+        $user = $this->createUser('sec005-bf', verified: true);
+        $product = $this->createProduct('sec005-bf');
+        $service = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'name' => 'Backfill SG Service',
+            'billing_cycle' => BillingCycle::MONTHLY,
+            'amount' => '20.00',
+            'status' => ServiceStatus::ACTIVE,
+            'provision_data' => ['owned_security_group_ids' => [901]],
+            'expires_at' => now()->addMonth(),
+        ]);
+
+        // create(101), create(102), delete(101), apply(777 必须忽略), create(101 再次创建)
+        foreach ([
+            [SecurityGroupOwnershipBackfillService::ACTION_CREATE, ['group_id' => 101, 'group_name' => 'sg-101']],
+            [SecurityGroupOwnershipBackfillService::ACTION_CREATE, ['group_id' => 102, 'group_name' => 'sg-102']],
+            [SecurityGroupOwnershipBackfillService::ACTION_DELETE, ['group_id' => 101, 'group_name' => 'sg-101']],
+            ['service.console.security_group.apply', ['group_id' => 777, 'group_name' => 'shared-default']],
+            [SecurityGroupOwnershipBackfillService::ACTION_CREATE, ['group_id' => 103, 'group_name' => 'sg-103']],
+        ] as [$action, $ctx]) {
+            OperationLog::query()->create([
+                'user_id' => (int) $user->id,
+                'user_type' => 'client',
+                'action' => $action,
+                'module' => 'service',
+                'subject_id' => (int) $service->id,
+                'context' => $ctx,
+            ]);
+        }
+
+        $backfill = app(SecurityGroupOwnershipBackfillService::class);
+        $drySummary = $backfill->backfill((int) $service->id, dryRun: true);
+        $this->assertSame(1, $drySummary['updated_services']);
+        $this->assertSame(2, $drySummary['backfilled_group_links']);
+        $this->assertSame([901], $service->fresh()->provision_data['owned_security_group_ids']);
+
+        $applySummary = $backfill->backfill((int) $service->id, dryRun: false);
+        $this->assertSame(1, $applySummary['updated_services']);
+        $this->assertSame(2, $applySummary['backfilled_group_links']);
+        $this->assertSame([102, 103, 901], $service->fresh()->provision_data['owned_security_group_ids']);
+
+        // 幂等重跑不再产生新写入
+        $repeatSummary = $backfill->backfill((int) $service->id, dryRun: false);
+        $this->assertSame(0, $repeatSummary['updated_services']);
+        $this->assertSame(0, $repeatSummary['backfilled_group_links']);
+    }
+
+    #[Test]
+    public function sec008_admin_refund_service_cancels_service_terminates_upstream_and_dispatches_downstream(): void
+    {
+        Queue::fake();
+
+        $user = $this->createUser('sec008-admin', verified: true);
+        $product = $this->createProduct('sec008-admin');
+
+        $order = Order::query()->create([
+            'order_no' => 'ORD-SEC008-'.strtoupper(bin2hex(random_bytes(4))),
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'billing_cycle' => BillingCycle::MONTHLY,
+            'amount' => '30.00',
+            'paid_amount' => '30.00',
+            'status' => OrderStatus::PAID,
+            'paid_at' => now(),
+        ]);
+
+        $invoice = Invoice::query()->create([
+            'invoice_no' => Invoice::generateInvoiceNo(),
+            'order_id' => (int) $order->id,
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'type' => InvoiceType::NEW_PURCHASE,
+            'amount' => '30.00',
+            'paid_amount' => '30.00',
+            'status' => InvoiceStatus::PAID,
+            'paid_at' => now(),
+            'due_date' => now()->addDay(),
+        ]);
+
+        $service = Service::query()->create([
+            'user_id' => (int) $user->id,
+            'product_id' => (int) $product->id,
+            'order_id' => (int) $order->id,
+            'invoice_id' => (int) $invoice->id,
+            'name' => 'Admin Refund Service',
+            'billing_cycle' => BillingCycle::MONTHLY,
+            'amount' => '30.00',
+            'status' => ServiceStatus::ACTIVE,
+            'expires_at' => now()->addMonth(),
+        ]);
+
+        $order->forceFill(['service_id' => (int) $service->id])->save();
+
+        $suspensionMock = Mockery::mock(ServiceSuspensionService::class);
+        $suspensionMock->shouldReceive('tryTerminateUpstream')
+            ->once()
+            ->withArgs(static fn (Service $svc, string $reason): bool => (int) $svc->id === (int) $service->id && $reason !== '')
+            ->andReturnTrue();
+        $this->app->instance(ServiceSuspensionService::class, $suspensionMock);
+
+        $result = app(UserService::class)->refundService($user, (int) $service->id, [
+            'refund_method' => 'balance',
+            'remark' => 'SEC-008 全额退款退订',
+        ], ['operator_id' => 1, 'operator_name' => 'tester', 'ip_address' => '127.0.0.1'], enforceResourceGuard: false);
+
+        $this->assertSame(ServiceStatus::CANCELLED, (int) $result['service_status']);
+        $this->assertSame(ServiceStatus::CANCELLED, (int) $service->fresh()->status);
+
+        Queue::assertPushed(PushServiceToZjmfDownstreamJob::class, static function (PushServiceToZjmfDownstreamJob $job) use ($service): bool {
+            return (int) $job->serviceId === (int) $service->id
+                && $job->type === ZjmfDownstreamPushService::TYPE_TERMINATE;
+        });
     }
 
     #[Test]
@@ -367,8 +511,13 @@ final class FinanceLifecycleRemediationTest extends TestCase
     /**
      * @return array{0: Supplier, 1: Service, 2: Ticket}
      */
-    private function createTicketBinding(User $user, Product $product, string $code, string $upstreamTicketId): array
-    {
+    private function createTicketBinding(
+        User $user,
+        Product $product,
+        string $code,
+        string $upstreamTicketId,
+        string $providerKey = ProviderKey::ZJMF_FINANCE_API,
+    ): array {
         $supplier = Supplier::query()->create([
             'name' => 'Supplier '.$code,
             'code' => $code,
@@ -387,7 +536,7 @@ final class FinanceLifecycleRemediationTest extends TestCase
         SupplierPluginBinding::query()->create([
             'supplier_id' => (int) $supplier->id,
             'plugin_id' => (int) $plugin->id,
-            'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+            'provider_key' => $providerKey,
             'environment' => 'production',
             'status' => 1,
             'base_url' => 'https://'.$code.'.example.test/api',
@@ -414,7 +563,7 @@ final class FinanceLifecycleRemediationTest extends TestCase
         ]);
         TicketUpstreamBinding::query()->create([
             'ticket_id' => (int) $ticket->id,
-            'provider_key' => ProviderKey::ZJMF_FINANCE_API,
+            'provider_key' => $providerKey,
             'supplier_id' => (int) $supplier->id,
             'upstream_department_id' => '1',
             'upstream_service_id' => '1',

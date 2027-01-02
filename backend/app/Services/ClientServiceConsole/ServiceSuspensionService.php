@@ -241,10 +241,12 @@ class ServiceSuspensionService
             $provisionData = is_array($service->provision_data ?? null) ? $service->provision_data : [];
             $suspendedOrigin = strtolower(trim((string) ($provisionData['suspended_origin'] ?? '')));
             $status = (int) $service->status;
+            $suspendedReason = trim((string) ($service->suspended_reason ?? ''));
 
-            // 纵深防御：严禁通过续费自动解封管理员暂停、待开通或已取消的实例。
+            // 纵深防御：严禁通过续费自动解封管理员暂停、非到期暂停、待开通或已取消的实例。
             if ($suspendedOrigin === 'admin'
-                || in_array($status, [ServiceStatus::PENDING, ServiceStatus::CANCELLED], true)) {
+                || in_array($status, [ServiceStatus::PENDING, ServiceStatus::CANCELLED], true)
+                || ($status === ServiceStatus::SUSPENDED && $suspendedReason !== Service::SUSPENDED_REASON_EXPIRED)) {
                 return false;
             }
 

@@ -458,9 +458,9 @@ server {
     }
 }
 
-# 本机回环专用内部控制面监听块（供同机 Go 边车 turaidc-edge 调用 /api/internal/v1/*；
-# 倒置 WAF 回环模式下因 127.0.0.1:8080 承接来自 SafeLine :10080 的公网回源流量，故使用独立端口 127.0.0.1:8089
-# 与公网链路物理隔离；独立 TLS 模式下对应 deploy/nginx/backend-api.conf.example 底部的 127.0.0.1:8080 监听块）
+# 本機迴環專用內部控制面監聽區塊（供同機 Go 邊車 turaidc-edge 呼叫 /api/internal/v1/*；
+# 倒置 WAF 迴環模式下因 127.0.0.1:8080 承接來自 SafeLine :10080 的公網回源流量，故使用獨立埠 127.0.0.1:8089
+# 與公網鏈路物理隔離；獨立 TLS 模式下對應 deploy/nginx/backend-api.conf.example 底部的 127.0.0.1:8080 監聽區塊）
 server {
     listen 127.0.0.1:8089;
     server_name 127.0.0.1 localhost api.example.com;

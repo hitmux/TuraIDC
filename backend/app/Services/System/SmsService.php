@@ -369,7 +369,7 @@ class SmsService
         return match ($purpose) {
             'login', 'register', 'reset', 'reset_password', 'password_reset',
             'change_phone', 'phone_change', 'update_phone', 'bind_phone', 'new_phone',
-            'verify_bound_phone', 'verify_phone' => $purpose,
+            'verify_bound_phone', 'verify_phone', 'passkey_step_up' => $purpose,
             default => 'generic',
         };
     }
@@ -484,7 +484,7 @@ class SmsService
             'change_phone', 'phone_change', 'update_phone' => '尊敬的客户，您正在进行修改手机号操作，您的验证码为${code}。以上验证码${min}分钟内有效，请注意保密，切勿告知他人。',
             'reset', 'reset_password', 'password_reset' => '尊敬的客户，您正在进行重置密码操作，您的验证码为${code}。以上验证码${min}分钟内有效，请注意保密，切勿告知他人。',
             'bind_phone', 'new_phone' => '尊敬的客户，您正在进行绑定手机号操作，您的验证码为${code}。以上验证码${min}分钟内有效，请注意保密，切勿告知他人。',
-            'verify_bound_phone', 'verify_phone' => '尊敬的客户，您正在验证绑定手机号操作，您的验证码为${code}。以上验证码${min}分钟内有效，请注意保密，切勿告知他人。',
+            'verify_bound_phone', 'verify_phone', 'passkey_step_up' => '尊敬的客户，您正在验证绑定手机号操作，您的验证码为${code}。以上验证码${min}分钟内有效，请注意保密，切勿告知他人。',
             default // login, register, generic
             => '您的验证码为${code}。尊敬的客户，以上验证码${min}分钟内有效，请注意保密，切勿告知他人。',
         };
